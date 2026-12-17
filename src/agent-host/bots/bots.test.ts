@@ -5827,11 +5827,11 @@ describe('Bot topics and grouped retries (#3696)', () => {
     ).rejects.toThrow(/retry_of/)
   })
 
-  it('同一任务多次失败后通过 retry_of 重试并最终成功时，旧失败尝试不计入 needsYouCount 且重启后仍归零', async () => {
+  it('failed work attempts never inflate needsYouCount or override running status, across retries and restarts', async () => {
     const bot = await makeBot()
     await manager.sendMain({ botId: bot.id, text: 'Run deploy checks' })
 
-    // 第 1 次尝试当日失败：未被取代时应正常计入 needsYouCount。
+    // First attempt fails today: historical failures stay in Not done without setting needs_you.
     const r1 = await manager.dispatch({ botId: bot.id, ...work('Deploy check') })
     await manager.onLocalSessionUpdate({
       sessionId: r1.sessionId!,
@@ -5840,16 +5840,16 @@ describe('Bot topics and grouped retries (#3696)', () => {
       error: 'Network timeout #1',
     })
     let view = await manager.get(bot.id)
-    expect(view.needsYouCount).toBe(1)
-    expect(view.status).toBe('needs_you')
+    expect(view.needsYouCount).toBe(0)
+    expect(view.status).toBe('idle')
 
-    // 通过 retry_of 发起第 2 次尝试：r1 已被取代，运行中不应继续残留 needs_you。
+    // Retrying via retry_of runs cleanly with needsYouCount=0.
     const r2 = await manager.dispatch({ botId: bot.id, ...work('Deploy check', r1.id) })
     view = await manager.get(bot.id)
     expect(view.needsYouCount).toBe(0)
     expect(view.status).toBe('running')
 
-    // 第 2 次尝试再次失败：仅最新失败尝试计 1，不累加已被取代的 r1。
+    // Second attempt fails again: still does not turn the Bot into needs_you.
     await manager.onLocalSessionUpdate({
       sessionId: r2.sessionId!,
       status: 'failed',
@@ -5857,13 +5857,32 @@ describe('Bot topics and grouped retries (#3696)', () => {
       error: 'Network timeout #2',
     })
     view = await manager.get(bot.id)
-    expect(view.needsYouCount).toBe(1)
-    expect(view.status).toBe('needs_you')
+    expect(view.needsYouCount).toBe(0)
+    expect(view.status).toBe('idle')
 
-    // 第 3 次尝试最终成功交付：所有旧失败尝试均带 supersededBy，needsYouCount 归 0 且无 needs_you 残留。
+    // Third attempt succeeds; an unrelated unretried failure alongside a running task keeps status=running.
     const r3 = await manager.dispatch({ botId: bot.id, ...work('Deploy check', r2.id) })
     await manager.onLocalSessionUpdate({
       sessionId: r3.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+    })
+    const unretried = await manager.dispatch({ botId: bot.id, ...work('Unretried task') })
+    await manager.onLocalSessionUpdate({
+      sessionId: unretried.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Still broken',
+    })
+    const concurrent = await manager.dispatch({ botId: bot.id, ...work('Active follow-up') })
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(0)
+    expect(view.activeCount).toBe(1)
+    expect(view.status).toBe('running')
+
+    await manager.onLocalSessionUpdate({
+      sessionId: concurrent.sessionId!,
       status: 'ready',
       permissionCount: 0,
       lastTurnEndedAt: Date.now(),
@@ -5873,53 +5892,7 @@ describe('Bot topics and grouped retries (#3696)', () => {
     expect(view.activeCount).toBe(0)
     expect(view.status).toBe('idle')
 
-    // 同期另有一条未被取代的当日失败任务，仍应正常计入 needsYouCount。
-    const unretried = await manager.dispatch({ botId: bot.id, ...work('Unretried task') })
-    await manager.onLocalSessionUpdate({
-      sessionId: unretried.sessionId!,
-      status: 'failed',
-      permissionCount: 0,
-      error: 'Still broken',
-    })
-    view = await manager.get(bot.id)
-    expect(view.needsYouCount).toBe(1)
-    expect(view.status).toBe('needs_you')
-
-    // 重启恢复后，持久化账本中旧失败尝试依然带 supersededBy，仅保留未取代的那 1 条。
-    await manager.dispose()
-    manager = new BotManager({
-      userDataPath: tmpDir,
-      platform: 'darwin',
-      hostName: () => 'MacBook Pro',
-      settings: () => makeHostSettings(),
-      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
-      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
-      sessions: sessions.bridge,
-      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
-      emit: () => {},
-      log: () => {},
-      reportDebounceMs: 5,
-    })
-    await manager.load()
-    view = await manager.get(bot.id)
-    expect(view.needsYouCount).toBe(1)
-    expect(view.status).toBe('needs_you')
-
-    // 当未取代的失败任务也被重试并最终成功后，needsYouCount 彻底归 0，重启后亦不反弹。
-    const fixed = await manager.dispatch({
-      botId: bot.id,
-      ...work('Unretried task', unretried.id),
-    })
-    await manager.onLocalSessionUpdate({
-      sessionId: fixed.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-      lastTurnEndedAt: Date.now(),
-    })
-    view = await manager.get(bot.id)
-    expect(view.needsYouCount).toBe(0)
-    expect(view.status).toBe('idle')
-
+    // Restart recovery preserves needsYouCount=0 for unarchived failures.
     await manager.dispose()
     manager = new BotManager({
       userDataPath: tmpDir,
@@ -10129,7 +10102,8 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(cleanView.needsYouCount).toBe(0)
     expect(cleanView.status).toBe('idle')
 
-    // 再额外写入一条未被取代的当日失败，应正常计入 needsYouCount=1 且状态为 needs_you。
+    // Unarchived failed and approval_timeout items must not increment needsYouCount on recovery;
+    // only active actionable items (such as waiting_user or delivery awaiting choice) do.
     await manager.dispose()
     await storage.saveRequests([
       ...(await storage.loadRequests()),
@@ -10142,12 +10116,57 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
         endedAt: clock - 500,
         updatedAt: clock - 500,
       },
+      {
+        ...base,
+        id: 'req-real-timeout',
+        title: 'Timed-out approval',
+        sessionId: 'work-real-timeout',
+        status: 'approval_timeout',
+        error: null,
+        endedAt: null,
+        releasedAt: clock - 400,
+        updatedAt: clock - 400,
+      },
     ])
     const reloaded = makeRecoveryManager(sessions)
     await reloaded.load()
-    const failedView = await reloaded.get(bot.id)
-    expect(failedView.needsYouCount).toBe(1)
-    expect(failedView.status).toBe('needs_you')
+    const passiveView = await reloaded.get(bot.id)
+    expect(passiveView.needsYouCount).toBe(0)
+    expect(passiveView.status).toBe('idle')
+
+    await reloaded.dispose()
+    await storage.saveRequests([
+      ...(await storage.loadRequests()),
+      {
+        ...base,
+        id: 'req-active-delivery-wait',
+        title: 'Pending delivery decision',
+        sessionId: 'work-active-delivery',
+        status: 'delivered',
+        error: null,
+        summary: 'Ready for review',
+        delivery: {
+          summary: 'Ready for review',
+          checks: [],
+          checksMs: null,
+          rule: null,
+          steps: [],
+          base: 'dev',
+          added: 3,
+          removed: 1,
+          files: 1,
+          reportedAt: clock - 200,
+        },
+        endedAt: clock - 200,
+        updatedAt: clock - 200,
+      },
+    ])
+    const withActive = makeRecoveryManager(sessions)
+    await withActive.load()
+    const activeView = await withActive.get(bot.id)
+    expect(activeView.needsYouCount).toBe(1)
+    expect(activeView.status).toBe('needs_you')
+    await withActive.dispose()
   })
 
   it('readWorkStateProbe 与 resumeInterruptedWaiting 严格区分 offline 与非离线 failed，绝不误报主机离线', async () => {

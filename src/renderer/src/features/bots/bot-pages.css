@@ -4201,31 +4201,9 @@ button.kbs-crumb:hover {
 .kbp-ask--clickable:hover {
   background: var(--bg-hover);
 }
-.kbp-ask--dismissible {
-  background: var(--bg-surface);
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
-}
-.kbp-ask--dismissible:hover {
-  background: var(--bg-hover);
-}
 .kbp-ask .kbp-it__tile {
   background: color-mix(in srgb, var(--attention-dot) 10%, transparent);
   color: var(--attention);
-}
-.kbp-ask--dismissible .kbp-it__tile[data-tone='bad'] {
-  background: var(--danger-tint);
-  color: var(--danger);
-}
-.kbp-ask--dismissible .kbp-it__tile[data-tone='warn'] {
-  background: var(--warning-tint);
-  color: var(--warning);
-}
-.kbp-needs-clear {
-  font-size: var(--text-small);
-  font-weight: var(--weight-medium);
-}
-.kbp-needs-clear:disabled {
-  opacity: 0.5;
 }
 .kbp-ask__acts {
   display: flex;

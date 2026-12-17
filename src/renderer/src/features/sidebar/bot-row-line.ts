@@ -119,24 +119,14 @@ export function botRowLine(
   const isWaitingDelivery = (r: BotRequest) =>
     r.status === 'delivered' && botDeliveryWaits(r.delivery)
 
-  const open = requests.filter((r) => r.archivedAt === null && !r.supersededBy)
   const { rows } = groupBotAttempts(requests)
   const activeRows = rows.filter((r) => r.archivedAt === null && !r.supersededBy)
   const newest = (list: BotRequest[]) => list.sort((a, b) => b.updatedAt - a.updatedAt)[0]
 
-  // 主机已将主对话提问计入 `needsYouCount`，此处与 BotManager.toView() 口径保持一致，
-  // 避免前几日失败、审批超时或待发出回帖误把进行中的任务顶成「等你」。
-  const workAskingCount = open.filter(
-    (r) =>
-      r.status === 'waiting_user' ||
-      r.status === 'approval_timeout' ||
-      isTodayFailed(r) ||
-      isWaitingDelivery(r),
-  ).length
   const waiting = newest(
     activeRows.filter((r) => r.status === 'waiting_user' || isWaitingDelivery(r)),
   )
-  if (waiting || bot.needsYouCount > workAskingCount || (live && live.liveWaitingCount > 0)) {
+  if (waiting || bot.needsYouCount > 0 || (live && live.liveWaitingCount > 0)) {
     return {
       kind: 'needs',
       title: waiting?.waitingTitle ?? waiting?.title ?? live?.waitingWorkflowTitle ?? null,
@@ -168,12 +158,11 @@ export function botRowLine(
   const waitingHost = newest(activeRows.filter((r) => r.status === 'waiting_host'))
   if (waitingHost) return { kind: 'waiting-host', host: hostOf(waitingHost) }
 
-  // 仅当无进行中/排队/等待主机任务时，才展示当日未重试覆盖的失败记录。
   const failed = newest(activeRows.filter(isTodayFailed))
   if (failed) return { kind: 'failed', title: failed.title }
 
   const timedOut = newest(activeRows.filter((r) => r.status === 'approval_timeout'))
-  if (timedOut) return { kind: 'needs', title: timedOut.waitingTitle ?? timedOut.title }
+  if (timedOut) return { kind: 'failed', title: timedOut.waitingTitle ?? timedOut.title }
 
   if (bot.unread) {
     const done = activeRows
@@ -365,14 +354,15 @@ export function botStatus(
       unread: false,
     }
   }
+  const running =
+    !bot.paused &&
+    ((counts?.running ?? 0) > 0 || bot.status === 'running' || Boolean(live?.isLiveWorking))
   return {
     waiting: Math.max(counts?.waiting ?? 0, bot.needsYouCount, live?.liveWaitingCount ?? 0),
-    failed: (counts?.failed ?? 0) > 0,
+    failed: !running && (counts?.failed ?? 0) > 0,
     // Paused Bot avatars show their own paused state; the primary slot does not show running.
-    running:
-      !bot.paused &&
-      ((counts?.running ?? 0) > 0 || bot.status === 'running' || Boolean(live?.isLiveWorking)),
-    interrupted: (counts?.interrupted ?? 0) > 0,
+    running,
+    interrupted: !running && (counts?.interrupted ?? 0) > 0,
     background: null,
     starting: (counts?.starting ?? 0) > 0,
     unread: unreadState.hasUnread,
