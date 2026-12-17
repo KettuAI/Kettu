@@ -2127,6 +2127,21 @@ describe('fromHost and fromHostEvent fast qualification paths', () => {
         structured: { worktree: { path: string } }
       }
       expect(pageTool.structured.worktree.path).toBe(onHost(HOST_A, '/wt/tool-page'))
+
+      const pageWindow = fromHost(HOST_A, 'sessions.pageWindow', {
+        entries: makeEntries('win'),
+        older: null,
+        newer: 200,
+      }) as { entries: Array<Record<string, unknown>> }
+      const winUser = pageWindow.entries.find((e) => e.kind === 'user') as {
+        from: { handoff: { botId: string } }
+      }
+      expect(winUser.from.handoff.botId).toBe(botKey(HOST_A, 'bot-ho-win'))
+      expect(routeOf('artifacts.get', { id: 'art-fast-win' })).toBe(HOST_A)
+      const winTool = pageWindow.entries.find((e) => e.kind === 'tool') as {
+        structured: { worktree: { path: string } }
+      }
+      expect(winTool.structured.worktree.path).toBe(onHost(HOST_A, '/wt/tool-win'))
     } finally {
       forgetHostSessions(HOST_A)
     }

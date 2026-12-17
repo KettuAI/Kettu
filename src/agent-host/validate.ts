@@ -4357,6 +4357,23 @@ export function createValidators(platform: Platform): Validators {
         ...(o.from === undefined ? {} : { from: position(o, 'from') }),
       }
     },
+    'sessions.pageWindow': (params) => {
+      const o = fields(params)
+      const before = position(o, 'before')
+      const from = o.from === undefined ? undefined : position(o, 'from')
+      const entryId = o.entryId === undefined ? undefined : string(o, 'entryId', ACP_ID_CHARS)
+      if (from === undefined && entryId === undefined) {
+        throw invalidParams('from or entryId is required')
+      }
+      const alignTurn = optionalFlag(o, 'alignTurn')
+      return {
+        sessionId: sessionId(o),
+        before,
+        ...(from === undefined ? {} : { from }),
+        ...(entryId === undefined ? {} : { entryId }),
+        ...(alignTurn === undefined ? {} : { alignTurn }),
+      }
+    },
     'sessions.entry': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }

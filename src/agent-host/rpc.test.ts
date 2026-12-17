@@ -381,6 +381,7 @@ describe('structured-diff capability negotiation and legacy fallback', () => {
       'sessions.open': { entries: [digestedTool] },
       'sessions.snapshot': { entries: [TOOL_WITH_STRUCTURED] },
       'sessions.page': { entries: [TOOL_WITH_STRUCTURED] },
+      'sessions.pageWindow': { entries: [TOOL_WITH_STRUCTURED], older: null, newer: 20 },
       'sessions.entry': TOOL_WITH_STRUCTURED,
       'sessions.requests': { entries: [TOOL_WITH_STRUCTURED], askedAt: { 't:1': 1 } },
     })
@@ -400,13 +401,14 @@ describe('structured-diff capability negotiation and legacy fallback', () => {
       'sessions.page',
       'sessions.entry',
       'sessions.requests',
+      'sessions.pageWindow',
     ] as const
     for (const [idx, method] of methods.entries()) {
       const id = idx + 1
-      win.request(id, method, { sessionId: 's1', entryId: 't:1', before: 10 })
-      modern.request(id, method, { sessionId: 's1', entryId: 't:1', before: 10 })
-      legacyWithRefs.request(id, method, { sessionId: 's1', entryId: 't:1', before: 10 })
-      legacyNoRefs.request(id, method, { sessionId: 's1', entryId: 't:1', before: 10 })
+      win.request(id, method, { sessionId: 's1', entryId: 't:1', before: 10, from: 0 })
+      modern.request(id, method, { sessionId: 's1', entryId: 't:1', before: 10, from: 0 })
+      legacyWithRefs.request(id, method, { sessionId: 's1', entryId: 't:1', before: 10, from: 0 })
+      legacyNoRefs.request(id, method, { sessionId: 's1', entryId: 't:1', before: 10, from: 0 })
     }
     await settle()
 
@@ -441,7 +443,7 @@ describe('structured-diff capability negotiation and legacy fallback', () => {
       { type: 'diff', path: '/repo/multi.ts', oldText: 'a2\nb2\n', newText: 'a2\nB2\n' },
       { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', blob: BLOB_HASH } },
     ]
-    for (const id of [2, 3, 5]) {
+    for (const id of [2, 3, 5, 6]) {
       expect(legacyWithRefs.answer(id)!.result).toMatchObject({
         entries: [{ id: 't:1', content: expectedLegacyContent }],
       })

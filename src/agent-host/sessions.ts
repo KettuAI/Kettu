@@ -315,6 +315,7 @@ import {
   type FromSession,
   type MemoryWriteEntry,
   type OlderPage,
+  type PageWindow,
   type Patch,
   type PatchBatch,
   type PluginAttached,
@@ -828,6 +829,7 @@ import {
   LEFT_KINDS,
   mapRefs,
   opensTurn,
+  PAGE_ENTRIES,
   PAGE_LIMIT,
   pageStart,
   settled,
@@ -837,6 +839,7 @@ import {
   withImageBytes,
   type ImageMode,
   type OutlineRow,
+  type PageWindowOptions,
   type PositionedEntry,
   type StoredBlob,
   type StoredEntry,
@@ -847,6 +850,7 @@ import {
   type StoredWindow,
   type ThreadHead,
   type ThreadPage,
+  type ThreadPageWindow,
   type ThreadWrite,
   WINDOW_TURNS,
 } from './threads/model'
@@ -13415,13 +13419,13 @@ export class SessionManager {
   // it is live and from the thread store otherwise.
 
   /** The stored thread's page, or null when there is none for the session's current ACP session. */
-  private async readPage(
+  private async readPage<T extends ThreadPage>(
     record: SessionRecord,
-    read: (store: ThreadStore) => Promise<ThreadPage | null>,
-  ): Promise<ThreadPage | null> {
+    read: (store: ThreadStore) => Promise<T | null>,
+  ): Promise<T | null> {
     const store = this.deps.threads
     if (!store || !record.acpSessionId) return null
-    let page: ThreadPage | null
+    let page: T | null
     try {
       page = await read(store)
     } catch (error) {
@@ -13603,10 +13607,10 @@ export class SessionManager {
     return changed ? { ...thread, entries } : thread
   }
 
-  private async hydratePage(
+  private async hydratePage<T extends ThreadPage>(
     sessionId: string,
-    page: ThreadPage | null,
-  ): Promise<ThreadPage | null> {
+    page: T | null,
+  ): Promise<T | null> {
     if (!page) return null
     const entries = await this.hydrateTurnEntries(sessionId, page.entries)
     return entries === page.entries ? page : { ...page, entries }
@@ -13856,8 +13860,36 @@ export class SessionManager {
     if (from !== undefined) {
       start = Math.min(start, end)
       while (start > 0 && !opensTurn(byId[order[start]!]!, byId[order[start - 1]!]!)) start--
+      if (end - start > PAGE_LIMIT) start = end - PAGE_LIMIT
     }
     return { start, end }
+  }
+
+  /**
+   * The indexes of a bounded window starting at or around `targetPos` and strictly below `before`,
+   * as memory holds the thread; null when no entry in memory lies in `[targetPos, before)`.
+   */
+  private pageWindowRange(
+    live: Live,
+    before: number,
+    targetPos: number,
+    alignTurn: boolean,
+  ): { start: number; end: number; bound: number } | null {
+    const { order, byId } = live.thread
+    const bound = this.indexAt(live, before)
+    const targetIdx = this.indexAt(live, targetPos)
+    if (targetIdx >= bound) return null
+    let start = targetIdx
+    if (alignTurn) {
+      while (start > 0 && !opensTurn(byId[order[start]!]!, byId[order[start - 1]!]!)) start--
+      const maxBeforeTarget = Math.max(1, PAGE_LIMIT - PAGE_ENTRIES)
+      if (targetIdx - start > maxBeforeTarget) start = targetIdx - maxBeforeTarget
+    }
+    const maxEnd = Math.min(bound, start + PAGE_LIMIT)
+    let end = Math.min(maxEnd, Math.max(start + PAGE_ENTRIES, targetIdx + PAGE_ENTRIES))
+    while (end < maxEnd && !opensTurn(byId[order[end]!]!, byId[order[end - 1]!]!)) end++
+    if (bound <= start + PAGE_LIMIT && bound - end <= PAGE_ENTRIES) end = bound
+    return { start, end, bound }
   }
 
   /** Whether a snapshot from `from`, or the latest page, reaches before what the window holds. */
@@ -13869,10 +13901,10 @@ export class SessionManager {
   }
 
   /** A page of a live session read from the store, once what it holds is stored. */
-  private async readBack(
+  private async readBack<T extends ThreadPage>(
     live: Live,
-    read: (store: ThreadStore) => Promise<ThreadPage | null>,
-  ): Promise<ThreadPage | null> {
+    read: (store: ThreadStore) => Promise<T | null>,
+  ): Promise<T | null> {
     await this.flushed(live)
     return this.hydratePage(live.id, await this.readPage(live.record, read))
   }
@@ -13911,7 +13943,7 @@ export class SessionManager {
 
   /**
    * The page before the position `before`, for a renderer scrolling back through the thread; with
-   * `from`, everything back to the start of the turn holding that position, for a jump.
+   * `from`, reaching back toward the turn holding that position, still bounded by `PAGE_LIMIT`.
    */
   async page(
     sessionId: string,
@@ -13923,8 +13955,13 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) {
       if (this.leftOut(live) > 0) {
-        const { start } = this.pageRange(live, before, from)
-        if (before <= live.windowFrom || this.posAt(live, start) < live.windowFrom) {
+        const { start, end } = this.pageRange(live, before, from)
+        const startPos = this.posAt(live, start)
+        const needsStore =
+          before <= live.windowFrom ||
+          startPos < live.windowFrom ||
+          (start === 0 && (from === undefined || from < live.windowFrom) && end < PAGE_LIMIT)
+        if (needsStore) {
           const page = await this.readBack(live, (store) =>
             store.page(sessionId, before, from ?? null, images, digest),
           )
@@ -13948,7 +13985,7 @@ export class SessionManager {
         const { start, end } = this.pageRange(live, before, from)
         return {
           entries: order.slice(start, end).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
-          older: start > 0 ? this.posAt(live, start) : null,
+          older: start > 0 || this.leftOut(live) > 0 ? this.posAt(live, start) : null,
         }
       })
     }
@@ -13969,6 +14006,96 @@ export class SessionManager {
     const result: OlderPage = {
       entries: hydrated.entries.map((entry) => settled(entry, now)),
       older: hydrated.older,
+    }
+    return hydrated.digested ? markPageDigested(result) : result
+  }
+
+  /**
+   * A bounded window of entries starting at or around `options.from` / `options.entryId` and
+   * strictly below `before`, for direct outline/search jumps and on-demand gap loading.
+   */
+  async pageWindow(
+    sessionId: string,
+    before: number,
+    options: PageWindowOptions,
+    images: ImageMode = 'refs',
+    digest = false,
+  ): Promise<PageWindow> {
+    const alignTurn = options.alignTurn !== false
+    const live = this.live.get(sessionId)
+    if (live) {
+      const targetPos =
+        options.from !== undefined
+          ? options.from
+          : options.entryId !== undefined
+            ? live.positions.get(options.entryId)
+            : undefined
+      if (targetPos === undefined || targetPos >= before) {
+        return this.withBytes(live, images, () => {
+          this.flushPatches(live)
+          return { entries: [], older: null, newer: null }
+        })
+      }
+      if (this.leftOut(live) > 0) {
+        const range =
+          targetPos >= live.windowFrom && before > live.windowFrom
+            ? this.pageWindowRange(live, before, targetPos, alignTurn)
+            : null
+        const needsStore =
+          targetPos < live.windowFrom ||
+          before <= live.windowFrom ||
+          (range !== null && this.posAt(live, range.start) < live.windowFrom) ||
+          (alignTurn && range !== null && range.start === 0)
+        if (needsStore) {
+          const page = await this.readBack<ThreadPageWindow>(live, (store) =>
+            store.pageWindow(sessionId, before, { from: targetPos, alignTurn }, images, digest),
+          )
+          if (this.live.get(sessionId) !== live) {
+            return this.pageWindow(sessionId, before, options, images, digest)
+          }
+          return this.withBytes(live, images, () => {
+            this.flushPatches(live)
+            const result: PageWindow = {
+              entries: this.heldNow(live, page?.entries ?? [], false),
+              older: page?.older ?? null,
+              newer: page?.newer ?? null,
+            }
+            return page?.digested ? markPageDigested(result) : result
+          })
+        }
+      }
+      return this.withBytes(live, images, () => {
+        this.flushPatches(live)
+        const { order, byId } = live.thread
+        const range = this.pageWindowRange(live, before, targetPos, alignTurn)
+        if (!range) return { entries: [], older: null, newer: null }
+        return {
+          entries: order
+            .slice(range.start, range.end)
+            .map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
+          older: range.start > 0 || this.leftOut(live) > 0 ? this.posAt(live, range.start) : null,
+          newer: range.end < range.bound ? this.posAt(live, range.end) : null,
+        }
+      })
+    }
+    const record = this.recordOf(sessionId)
+    const page = await this.readPage<ThreadPageWindow>(record, (store) =>
+      store.pageWindow(sessionId, before, options, images, digest),
+    )
+    if (this.live.has(sessionId) || !this.has(sessionId)) {
+      return this.pageWindow(sessionId, before, options, images, digest)
+    }
+    const hydrated = await this.hydratePage(sessionId, page)
+    if (!hydrated) return { entries: [], older: null, newer: null }
+    await this.persistStaleBotTargetCards(record, hydrated.entries)
+    if (this.live.has(sessionId) || !this.has(sessionId)) {
+      return this.pageWindow(sessionId, before, options, images, digest)
+    }
+    const now = this.now()
+    const result: PageWindow = {
+      entries: hydrated.entries.map((entry) => settled(entry, now)),
+      older: hydrated.older,
+      newer: hydrated.newer,
     }
     return hydrated.digested ? markPageDigested(result) : result
   }

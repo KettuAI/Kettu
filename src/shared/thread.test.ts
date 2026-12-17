@@ -25,7 +25,9 @@ import {
   parseFromSession,
   parseLegacyBotWorkReport,
   PENDING_INTER_SESSION_SUMMARY_CHARS,
+  insertEntriesBefore,
   prependEntries,
+  replacePrefixBefore,
   retryableTurn,
   samePendingInterSessionTasks,
   sessionReportFrom,
@@ -283,6 +285,54 @@ describe('pages', () => {
     expect(after.order).toEqual(['e:1', 'm:1'])
     expect(after.byId['m:1']).toBe(before.byId['m:1'])
     expect(prependEntries(after, [user])).toBe(after)
+  })
+
+  it('inserts entries immediately before an anchor entry without duplicating existing ids', () => {
+    const u0: ThreadEntry = { kind: 'user', id: 'u0', content: [{ type: 'text', text: 'first' }] }
+    const u1: ThreadEntry = { kind: 'user', id: 'u1', content: [{ type: 'text', text: 'mid1' }] }
+    const u2: ThreadEntry = { kind: 'user', id: 'u2', content: [{ type: 'text', text: 'mid2' }] }
+    const tail: ThreadEntry = {
+      kind: 'user',
+      id: 'tail',
+      content: [{ type: 'text', text: 'tail' }],
+    }
+    const base = state([u0, tail])
+
+    const filled = insertEntriesBefore(base, 'tail', [u0, u1, u2, u2, tail])
+    expect(filled.order).toEqual(['u0', 'u1', 'u2', 'tail'])
+    expect(filled.byId['u0']).toBe(base.byId['u0'])
+    expect(filled.byId['tail']).toBe(base.byId['tail'])
+    expect(insertEntriesBefore(filled, 'tail', [u1])).toBe(filled)
+    expect(insertEntriesBefore(filled, 'missing', [agent])).toBe(filled)
+  })
+
+  it('replaces the prefix before an anchor while keeping the live tail intact', () => {
+    const u0: ThreadEntry = { kind: 'user', id: 'u0', content: [{ type: 'text', text: 'old' }] }
+    const u1: ThreadEntry = { kind: 'user', id: 'u1', content: [{ type: 'text', text: 'new' }] }
+    const tail0: ThreadEntry = {
+      kind: 'user',
+      id: 't0',
+      content: [{ type: 'text', text: 'tail0' }],
+    }
+    const tail1: ThreadEntry = {
+      kind: 'agent',
+      id: 't1',
+      markdown: 'live',
+      attachments: [],
+      streaming: true,
+    }
+    const base = state([u0, tail0, tail1])
+
+    const replaced = replacePrefixBefore(base, 't0', [u1, tail0])
+    expect(replaced.order).toEqual(['u1', 't0', 't1'])
+    expect('u0' in replaced.byId).toBe(false)
+    expect(replaced.byId['t0']).toBe(base.byId['t0'])
+    expect(replaced.byId['t1']).toBe(base.byId['t1'])
+
+    const collapsed = replacePrefixBefore(replaced, 't0', [])
+    expect(collapsed.order).toEqual(['t0', 't1'])
+    expect('u1' in collapsed.byId).toBe(false)
+    expect(replacePrefixBefore(collapsed, 't0', [])).toBe(collapsed)
   })
 })
 

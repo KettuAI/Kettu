@@ -3096,6 +3096,17 @@ export interface OlderPage {
 }
 
 /**
+ * A bounded window of entries around a target position or advancing an unloaded history gap.
+ * `older` is the cursor before `entries` (null at the thread's start) and `newer` is the cursor
+ * for the next unloaded entry below the request's `before` bound (null when `entries` reach it).
+ */
+export interface PageWindow {
+  entries: ThreadEntry[]
+  older: number | null
+  newer: number | null
+}
+
+/**
  * What stands for a tool output too long to send in the pages of a device that sent
  * `TOOL_DIGESTS_FEATURE`; `sessions.entry` reads the entry whole. `size` is the left-out text's
  * length in UTF-8 bytes, a diff's old and new text together.
@@ -3176,6 +3187,13 @@ export type DigestedSnapshot = Omit<SessionSnapshot, 'entries'> & {
 export interface DigestedPage {
   entries: DigestedThreadEntry[]
   older: number | null
+}
+
+/** `PageWindow` as a device that sent `TOOL_DIGESTS_FEATURE` gets it. */
+export interface DigestedPageWindow {
+  entries: DigestedThreadEntry[]
+  older: number | null
+  newer: number | null
 }
 
 /** A session's thread, normalized so one entry can change without touching the others. */
@@ -3478,13 +3496,82 @@ export function entryMessageId(id: string): string | null {
 
 /** Puts older entries before the thread's own, skipping any it already has. */
 export function prependEntries(state: ThreadState, entries: readonly ThreadEntry[]): ThreadState {
-  const added = entries.filter((entry) => !(entry.id in state.byId))
+  const added: ThreadEntry[] = []
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    if (entry.id in state.byId || seen.has(entry.id)) continue
+    seen.add(entry.id)
+    added.push(entry)
+  }
   if (added.length === 0) return state
   const byId = { ...state.byId }
   for (const entry of added) byId[entry.id] = entry
   return {
     session: state.session,
     order: [...added.map((entry) => entry.id), ...state.order],
+    byId,
+  }
+}
+
+/**
+ * Inserts `entries` immediately before `beforeEntryId`, skipping any already in `state`.
+ * Used to grow a jumped history window forward or the live tail backward into an unloaded gap.
+ */
+export function insertEntriesBefore(
+  state: ThreadState,
+  beforeEntryId: string,
+  entries: readonly ThreadEntry[],
+): ThreadState {
+  const at = state.order.indexOf(beforeEntryId)
+  if (at < 0) return state
+  const added: ThreadEntry[] = []
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    if (entry.id in state.byId || seen.has(entry.id)) continue
+    seen.add(entry.id)
+    added.push(entry)
+  }
+  if (added.length === 0) return state
+  const byId = { ...state.byId }
+  for (const entry of added) byId[entry.id] = entry
+  return {
+    session: state.session,
+    order: [
+      ...state.order.slice(0, at),
+      ...added.map((entry) => entry.id),
+      ...state.order.slice(at),
+    ],
+    byId,
+  }
+}
+
+/**
+ * Replaces everything before `beforeEntryId` with `entries` while keeping the live tail from
+ * `beforeEntryId` onward untouched (deduplicating any overlap with the kept tail).
+ */
+export function replacePrefixBefore(
+  state: ThreadState,
+  beforeEntryId: string,
+  entries: readonly ThreadEntry[],
+): ThreadState {
+  const at = state.order.indexOf(beforeEntryId)
+  if (at < 0) return state
+  const tailOrder = state.order.slice(at)
+  const byId: Record<string, ThreadEntry> = {}
+  for (const id of tailOrder) {
+    const entry = state.byId[id]
+    if (entry) byId[id] = entry
+  }
+  const prefixIds: string[] = []
+  for (const entry of entries) {
+    if (entry.id in byId) continue
+    byId[entry.id] = entry
+    prefixIds.push(entry.id)
+  }
+  if (at === 0 && prefixIds.length === 0) return state
+  return {
+    session: state.session,
+    order: [...prefixIds, ...tailOrder],
     byId,
   }
 }

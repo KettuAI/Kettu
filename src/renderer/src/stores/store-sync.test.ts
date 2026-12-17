@@ -3392,6 +3392,312 @@ describe('renderer store async synchronization races', () => {
       expect(threadsMod.useThreadsStore.getState().replicas['S-multi']?.older).toBe(500)
     })
 
+    it('loads a bounded window on outline jump, supports on-demand gap loading, preserves live tail, and handles errors and legacy hosts (#6137)', async () => {
+      const threadsMod = await import('@renderer/stores/threads')
+
+      const makeEntries = (prefix: string, start: number, count: number): ThreadEntry[] =>
+        Array.from({ length: count }, (_, i) => ({
+          kind: 'user' as const,
+          id: `${prefix}-${start + i}`,
+          content: [{ type: 'text' as const, text: `msg ${start + i}` }],
+        }))
+
+      const windowCalls: Array<{
+        sessionId: string
+        before: number
+        from?: number
+        entryId?: string
+        alignTurn?: boolean
+      }> = []
+      const pageCalls: Array<{ sessionId: string; before: number; from?: number }> = []
+      const snapshotCalls: Array<{ sessionId: string; from?: number }> = []
+      let failNextWindow = false
+      let failNextGap = false
+
+      hostMock.mockImplementation(
+        (
+          method: string,
+          params?: {
+            sessionId?: string
+            before?: number
+            from?: number
+            entryId?: string
+            alignTurn?: boolean
+          },
+        ) => {
+          const id = params?.sessionId ?? ''
+          if (method === 'sessions.watch' || method === 'sessions.unwatch') {
+            return Promise.resolve(undefined)
+          }
+          if (method === 'sessions.open') {
+            return Promise.resolve({
+              ...makeSnapshot(id, 10),
+              entries: makeEntries('e', 79500, 500),
+              older: 79500,
+            })
+          }
+          if (method === 'sessions.snapshot') {
+            snapshotCalls.push({ sessionId: id, from: params?.from })
+            const from = params?.from ?? 79500
+            return Promise.resolve({
+              ...makeSnapshot(id, 50),
+              entries: makeEntries('e', from, 80002 - from),
+              older: from,
+            })
+          }
+          if (method === 'sessions.pageWindow') {
+            if (id.startsWith('legacy:')) {
+              return Promise.reject(
+                Object.assign(new Error('Unknown method "sessions.pageWindow"'), {
+                  code: 'unknown_method',
+                }),
+              )
+            }
+            windowCalls.push({
+              sessionId: id,
+              before: params?.before ?? 0,
+              from: params?.from,
+              entryId: params?.entryId,
+              alignTurn: params?.alignTurn,
+            })
+            if (failNextWindow) {
+              failNextWindow = false
+              return Promise.reject(new Error('Request timed out'))
+            }
+            if (failNextGap && params?.alignTurn === false) {
+              failNextGap = false
+              return Promise.reject(new Error('Host busy'))
+            }
+            const start = params?.from ?? 0
+            if (start === 0) {
+              return Promise.resolve({
+                entries: makeEntries('e', 0, 80),
+                older: null,
+                newer: 80,
+              })
+            }
+            if (start === 80) {
+              return Promise.resolve({
+                entries: makeEntries('e', 80, 80),
+                older: 80,
+                newer: 160,
+              })
+            }
+            if (start === 40000) {
+              return Promise.resolve({
+                entries: makeEntries('e', 40000, 80),
+                older: 40000,
+                newer: 40080,
+              })
+            }
+            if (start === 40080) {
+              return Promise.resolve({
+                entries: makeEntries('e', 40080, 40),
+                older: 40080,
+                newer: null,
+              })
+            }
+            return Promise.resolve({ entries: [], older: null, newer: null })
+          }
+          if (method === 'sessions.page') {
+            const before = params?.before ?? 0
+            pageCalls.push({ sessionId: id, before, from: params?.from })
+            if (id.startsWith('legacy:')) {
+              const from = params?.from ?? Math.max(0, before - 120)
+              const count = Math.max(0, before - from)
+              return Promise.resolve({
+                entries: makeEntries('leg', from, count),
+                older: from > 0 ? from : null,
+              })
+            }
+            if (before === 79500) {
+              return Promise.resolve({
+                entries: makeEntries('e', 79400, 100),
+                older: 79400,
+              })
+            }
+            return Promise.resolve({ entries: [], older: null })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      // 1. Open long session at tail [79500..79999] and jump directly to pos 0.
+      threadsMod.keepWatched(['S-long'])
+      await threadsMod.focusSession('S-long')
+      expect(threadsMod.useThreadsStore.getState().replicas['S-long']?.older).toBe(79500)
+
+      const firstJump = await threadsMod.loadForJump('S-long', { pos: 0, entryId: 'e-0' })
+      expect(firstJump).toEqual({ ok: true })
+      expect(windowCalls.at(-1)).toEqual({
+        sessionId: 'S-long',
+        before: 79500,
+        from: 0,
+        entryId: undefined,
+        alignTurn: true,
+      })
+      const afterJump = threadsMod.useThreadsStore.getState().replicas['S-long']!
+      expect(afterJump.older).toBeNull()
+      expect(afterJump.state?.order).toHaveLength(580)
+      expect(afterJump.state?.order[0]).toBe('e-0')
+      expect(afterJump.state?.order.at(-1)).toBe('e-79999')
+      expect(afterJump.gap).toEqual({
+        from: 80,
+        before: 79500,
+        beforeEntryId: 'e-79500',
+        loading: false,
+        failure: null,
+      })
+
+      // 2. Live streaming patches still append cleanly to the tail while viewing the jumped prefix.
+      threadsMod.receiveBatch({
+        sessionId: 'S-long',
+        seq: 11,
+        patches: [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'agent',
+              id: 'live-1',
+              markdown: 'hi',
+              attachments: [],
+              streaming: true,
+            },
+          },
+        ],
+      })
+      await flushMicrotasks()
+      expect(threadsMod.useThreadsStore.getState().replicas['S-long']?.state?.order.at(-1)).toBe(
+        'live-1',
+      )
+
+      // 3. On-demand gap loading forward ('after') fails cleanly with retry state, then succeeds on retry.
+      failNextGap = true
+      expect(await threadsMod.loadGap('S-long', 'after', true)).toBe(false)
+      expect(threadsMod.useThreadsStore.getState().replicas['S-long']?.gap?.failure?.message).toBe(
+        'Host busy',
+      )
+      expect(await threadsMod.loadGap('S-long', 'after', true)).toBe(true)
+      const afterForward = threadsMod.useThreadsStore.getState().replicas['S-long']!
+      expect(afterForward.gap).toMatchObject({ from: 160, before: 79500, failure: null })
+      expect(afterForward.state?.byId['e-159']).toBeDefined()
+
+      // 4. On-demand gap loading backward ('before') from the live tail retreats gap.before & beforeEntryId.
+      expect(await threadsMod.loadGap('S-long', 'before', true)).toBe(true)
+      const afterBackward = threadsMod.useThreadsStore.getState().replicas['S-long']!
+      expect(afterBackward.gap).toMatchObject({
+        from: 160,
+        before: 79400,
+        beforeEntryId: 'e-79400',
+      })
+      expect(afterBackward.state?.byId['e-79400']).toBeDefined()
+
+      // 5. Resync snapshot (seq gap) requests `from: gap.before` (NOT 0!) and preserves the jumped prefix.
+      threadsMod.receiveBatch({
+        sessionId: 'S-long',
+        seq: 50,
+        patches: [{ op: 'session.update', changes: { title: 'gap' } }],
+      })
+      await flushMicrotasks()
+      await vi.waitFor(() => expect(snapshotCalls.length).toBe(1))
+      expect(snapshotCalls[0]).toEqual({ sessionId: 'S-long', from: 79400 })
+      const afterResync = threadsMod.useThreadsStore.getState().replicas['S-long']!
+      expect(afterResync.older).toBeNull()
+      expect(afterResync.state?.byId['e-0']).toBeDefined()
+      expect(afterResync.state?.byId['e-80001']).toBeDefined()
+      expect(afterResync.gap).toMatchObject({ from: 160, before: 79400, beforeEntryId: 'e-79400' })
+
+      // 6. Jump to a mid-thread target inside the gap replaces old prefix, then gap closes when newer=null.
+      failNextWindow = true
+      const jumpError = await threadsMod.loadForJump('S-long', { pos: 40000, entryId: 'e-40000' })
+      expect(jumpError).toEqual({ ok: false, error: 'Request timed out' })
+
+      const midJump = await threadsMod.loadForJump('S-long', { pos: 40000, entryId: 'e-40000' })
+      expect(midJump).toEqual({ ok: true })
+      const afterMid = threadsMod.useThreadsStore.getState().replicas['S-long']!
+      expect(afterMid.older).toBe(40000)
+      expect(afterMid.state?.byId['e-0']).toBeUndefined()
+      expect(afterMid.state?.byId['e-40000']).toBeDefined()
+      expect(afterMid.gap).toMatchObject({ from: 40080, before: 79400 })
+
+      expect(await threadsMod.loadGap('S-long', 'after', true)).toBe(true)
+      expect(threadsMod.useThreadsStore.getState().replicas['S-long']?.gap).toBeNull()
+
+      // 7. Jump back to pos 0 then collapseHistoryGap drops the jumped prefix and restores older=79400.
+      await threadsMod.loadForJump('S-long', { pos: 0, entryId: 'e-0' })
+      expect(threadsMod.useThreadsStore.getState().replicas['S-long']?.gap).not.toBeNull()
+      threadsMod.collapseHistoryGap('S-long')
+      const collapsed = threadsMod.useThreadsStore.getState().replicas['S-long']!
+      expect(collapsed.gap).toBeNull()
+      expect(collapsed.older).toBe(40000)
+      expect(collapsed.state?.byId['e-0']).toBeUndefined()
+      expect(collapsed.state?.order[0]).toBe('e-40000')
+
+      // 8. Rapid superseding loadForJump discards the earlier late rejection without surfacing an error.
+      let rejectSlow!: (err: Error) => void
+      const slowPromise = new Promise<never>((_, reject) => {
+        rejectSlow = reject
+      })
+      const baseImpl = hostMock.getMockImplementation()!
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.pageWindow' && params?.from === 1000) return slowPromise
+        return baseImpl(method, params)
+      })
+      const slowJump = threadsMod.loadForJump('S-long', { pos: 1000, entryId: 'e-1000' })
+      const fastJump = await threadsMod.loadForJump('S-long', { pos: 0, entryId: 'e-0' })
+      expect(fastJump).toEqual({ ok: true })
+      rejectSlow(new Error('stale failure'))
+      expect(await slowJump).toEqual({ ok: false })
+      expect(
+        threadsMod.useThreadsStore.getState().replicas['S-long']?.state?.byId['e-0'],
+      ).toBeDefined()
+
+      // 9. Legacy remote host returning unknown_method falls back to a bounded sessions.page slice.
+      const legacyId = 'legacy:S-old'
+      threadsMod.keepWatched([legacyId])
+      await threadsMod.focusSession(legacyId)
+      const legacyJump = await threadsMod.loadForJump(legacyId, { pos: 0, entryId: 'leg-0' })
+      expect(legacyJump).toEqual({ ok: true })
+      expect(pageCalls.at(-1)).toEqual({ sessionId: legacyId, before: 120, from: 0 })
+      const legacyReplica = threadsMod.useThreadsStore.getState().replicas[legacyId]!
+      expect(legacyReplica.state?.byId['leg-0']).toBeDefined()
+      expect(legacyReplica.gap).toMatchObject({ from: 120, before: 79500 })
+
+      // 10. Outline ReadingTracker readingAt ignores unloaded gap messages until the gap scrolls past.
+      const { readingAt } = await import('@renderer/features/session/outline/rail')
+      const outlineIds = ['u0', 'u1', 'u-gap-1', 'u-gap-2', 'u-tail']
+      const posOf = new Map<string, number | null>([
+        ['u0', 0],
+        ['u1', 10],
+        ['u-gap-1', 500],
+        ['u-gap-2', 600],
+        ['u-tail', 79500],
+      ])
+      const placed = new Set(['u0', 'u1', 'u-tail'])
+      const passedAbove = new Set(['u0'])
+      expect(
+        readingAt(outlineIds, placed, passedAbove, {
+          gap: { from: 80, before: 79500 },
+          gapPassed: false,
+          posOf,
+        }),
+      ).toBe('u0')
+      expect(
+        readingAt(outlineIds, placed, passedAbove, {
+          gap: { from: 80, before: 79500 },
+          gapPassed: true,
+          posOf,
+        }),
+      ).toBe('u-gap-2')
+      expect(
+        readingAt(outlineIds, placed, new Set(['u0', 'u1', 'u-tail']), {
+          gap: { from: 80, before: 79500 },
+          gapPassed: true,
+          posOf,
+        }),
+      ).toBe('u-tail')
+    })
+
     it('caches estimateOf across identical and shareSignatureSlot-linked byId snapshots', async () => {
       const { estimateOf, shareSignatureSlot } =
         await import('@renderer/features/session/thread-items')

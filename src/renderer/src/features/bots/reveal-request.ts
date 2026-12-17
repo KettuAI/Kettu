@@ -66,7 +66,12 @@ export async function revealBotRequest(
     if (!(await threadLoaded(sessionId))) return
     entryId = loadedCard(sessionId, request)
   }
-  // A card older than the loaded pages: the cards carry no position, so read back to the start.
-  if (!entryId && (await loadThrough(sessionId, 0))) entryId = loadedCard(sessionId, request)
+  // A card older than the loaded pages: page back in bounded chunks and stop as soon as found.
+  if (
+    !entryId &&
+    (await loadThrough(sessionId, 0, () => loadedCard(sessionId, request) !== null))
+  ) {
+    entryId = loadedCard(sessionId, request)
+  }
   if (entryId) revealMessage({ sessionId, entryId, pos: null })
 }

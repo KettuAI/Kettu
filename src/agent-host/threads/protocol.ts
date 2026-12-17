@@ -9,7 +9,14 @@ import type { RoutineCall } from '../routines/calls'
 import type { TaskCall } from '../workflow/model'
 import type { AutoFixCall } from '../autofix/calls'
 import type { ThreadEntry } from '@shared/thread'
-import type { ImageMode, PositionedEntry, StoredSession, ThreadHead, ThreadWrite } from './model'
+import type {
+  ImageMode,
+  PageWindowOptions,
+  PositionedEntry,
+  StoredSession,
+  ThreadHead,
+  ThreadWrite,
+} from './model'
 import type { StoredOrigin } from './origins'
 
 /**
@@ -55,6 +62,15 @@ export type ThreadRequest =
       sessionId: string
       before: number | null
       from: number | null
+      images?: ImageMode
+      digest?: boolean
+    }
+  | {
+      id: number
+      op: 'pageWindow'
+      sessionId: string
+      before: number
+      options: PageWindowOptions
       images?: ImageMode
       digest?: boolean
     }

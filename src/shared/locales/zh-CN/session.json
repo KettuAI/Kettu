@@ -1741,6 +1741,8 @@
     "label": "对话",
     "loadOlder": "加载更早的消息",
     "olderFailed": "无法加载更早的消息",
+    "loadMore": "加载更多消息",
+    "gapFailed": "无法加载更多消息",
     "tokens_other": "{{tokens}} token",
     "phase": {
       "thinking": "正在思考",
@@ -1820,7 +1822,8 @@
       "filterCount": "{{matched}}/{{total}}",
       "noMatch": "没有消息包含“{{query}}”",
       "running": "运行中",
-      "loading": "加载中"
+      "loading": "加载中",
+      "jumpFailed": "无法跳转到该消息"
     },
     "jump": {
       "label": "跳到最新",

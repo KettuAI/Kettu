@@ -172,15 +172,32 @@ export function alignOutlineList({
 
 /**
  * The message the reader is at: the last whose top has passed the line, else the first. A message
- * with no element lies above the rendered part of the thread, so it has passed too.
+ * with no element lies above the rendered part of the thread (so it has passed too), except when
+ * it sits inside an unloaded middle history gap, in which case it has passed only once the gap
+ * itself has scrolled past the reading line.
  */
 export function readingAt(
   ids: readonly string[],
   placed: { has(id: string): boolean },
   passed: { has(id: string): boolean },
+  options?: {
+    gap?: { from: number; before: number } | null
+    gapPassed?: boolean
+    posOf?: ReadonlyMap<string, number | null>
+  },
 ): string | null {
+  const gap = options?.gap ?? null
+  const gapPassed = options?.gapPassed ?? false
+  const posOf = options?.posOf
   for (let i = ids.length - 1; i >= 0; i--) {
     const id = ids[i]!
+    if (gap !== null && posOf) {
+      const pos = posOf.get(id)
+      if (pos !== null && pos !== undefined && pos >= gap.from && pos < gap.before) {
+        if (gapPassed) return id
+        continue
+      }
+    }
     if (!placed.has(id) || passed.has(id)) return id
   }
   return ids[0] ?? null
@@ -197,9 +214,13 @@ const READING_MARGIN = `${ABOVE_PX}px 0px -66.667% 0px`
  */
 export class ReadingTracker {
   private ids: readonly string[] = []
+  private posOf = new Map<string, number | null>()
   private wanted = new Set<string>()
   private readonly placed = new Map<string, Element>()
   private readonly passed = new Set<string>()
+  private gap: { from: number; before: number } | null = null
+  private gapElement: Element | null = null
+  private gapPassed = false
   private current: string | null = null
   private readonly listeners = new Set<() => void>()
   private intersections: IntersectionObserver | null = null
@@ -213,6 +234,10 @@ export class ReadingTracker {
     this.intersections = new IntersectionObserver(
       (records) => {
         for (const record of records) {
+          if (record.target === this.gapElement) {
+            this.gapPassed = record.isIntersecting
+            continue
+          }
           const id = (record.target as HTMLElement).dataset.messageId
           if (!id) continue
           if (record.isIntersecting) this.passed.add(id)
@@ -242,11 +267,24 @@ export class ReadingTracker {
     this.content = null
     this.placed.clear()
     this.passed.clear()
+    this.gapElement = null
+    this.gapPassed = false
   }
 
-  /** The user messages, oldest first, by the ids their items carry. */
-  setMessages(ids: readonly string[]): void {
+  /** The user messages, oldest first, by the ids (and optional positions) their items carry. */
+  setMessages(entries: readonly (string | { entryId: string; pos: number | null })[]): void {
+    const ids: string[] = []
+    const posOf = new Map<string, number | null>()
+    for (const item of entries) {
+      if (typeof item === 'string') {
+        ids.push(item)
+      } else {
+        ids.push(item.entryId)
+        posOf.set(item.entryId, item.pos)
+      }
+    }
     this.ids = ids
+    this.posOf = posOf
     this.wanted = new Set(ids)
     for (const [id, element] of this.placed) {
       if (!this.wanted.has(id)) this.unplace(element)
@@ -255,15 +293,39 @@ export class ReadingTracker {
     this.update()
   }
 
+  /** Unloaded middle history range, when a jumped prefix sits ahead of a gap before the live tail. */
+  setGap(gap: { from: number; before: number } | null): void {
+    if (this.gap?.from === gap?.from && this.gap?.before === gap?.before) return
+    this.gap = gap
+    if (gap === null) this.gapPassed = false
+    this.update()
+  }
+
   private place(node: Node): void {
-    const id = node instanceof HTMLElement ? node.dataset.messageId : undefined
-    if (!id || !this.intersections || !this.wanted.has(id) || this.placed.get(id) === node) return
+    if (!(node instanceof HTMLElement) || !this.intersections) return
+    if ('historyGap' in node.dataset) {
+      if (this.gapElement === node) return
+      if (this.gapElement) this.intersections.unobserve(this.gapElement)
+      this.gapElement = node
+      this.gapPassed = false
+      this.intersections.observe(node)
+      return
+    }
+    const id = node.dataset.messageId
+    if (!id || !this.wanted.has(id) || this.placed.get(id) === node) return
     this.placed.set(id, node as Element)
     this.intersections.observe(node as Element)
   }
 
   private unplace(node: Node): void {
-    const id = node instanceof HTMLElement ? node.dataset.messageId : undefined
+    if (!(node instanceof HTMLElement)) return
+    if (node === this.gapElement) {
+      this.intersections?.unobserve(node)
+      this.gapElement = null
+      this.gapPassed = false
+      return
+    }
+    const id = node.dataset.messageId
     if (!id || this.placed.get(id) !== node) return
     this.placed.delete(id)
     this.passed.delete(id)
@@ -271,7 +333,11 @@ export class ReadingTracker {
   }
 
   private update(): void {
-    const next = readingAt(this.ids, this.placed, this.passed)
+    const next = readingAt(this.ids, this.placed, this.passed, {
+      gap: this.gap,
+      gapPassed: this.gapPassed,
+      posOf: this.posOf,
+    })
     if (next === this.current) return
     this.current = next
     for (const listener of this.listeners) listener()
