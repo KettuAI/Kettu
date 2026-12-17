@@ -616,6 +616,213 @@ describe('ArtifactProjectFiles', () => {
     await store.flush()
     expect(await readFile(path.join(project, 'docs/Draft.md'), 'utf8')).toBe('# Draft v2\n')
   })
+
+  it('waits for an in-flight Markdown sync write before stop resolves and skips queued writes', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-stop-barrier-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const versions = new Map<number, string>([
+      [1, '# Plan v1\n'],
+      [2, '# Plan v2\n'],
+      [3, '# Plan v3\n'],
+    ])
+    let head = 1
+    const entered = gate()
+    const resume = gate()
+    let writeCalls = 0
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Plan', head },
+          version: { version: version ?? head },
+          files: [],
+          type: { name: 'document', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async (found) => [
+        { path: 'document.md', bytes: Buffer.from(versions.get(found.version.version)!) },
+      ],
+      office: async () => new Uint8Array(),
+      write: async (root, relative, bytes, replace, expectedStamp) => {
+        writeCalls += 1
+        if (writeCalls === 2) {
+          entered.resolve()
+          await resume.promise
+        }
+        await files.save(root, relative, bytes, replace, expectedStamp)
+      },
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    await store.save({ id: ID, version: 1, file: 'docs/plan.md', sync: true, replace: false })
+    head = 2
+    const syncV2 = store.versioned(ID, 2)
+    await entered.promise
+
+    head = 3
+    const syncV3 = store.versioned(ID, 3)
+
+    let stopResolved = false
+    const stopping = store.stop(ID).then(() => {
+      stopResolved = true
+    })
+    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(stopResolved).toBe(false)
+
+    resume.resolve()
+    await stopping
+    await Promise.all([syncV2, syncV3])
+    expect(stopResolved).toBe(true)
+    expect(await store.synced(ID)).toBeNull()
+    expect(writeCalls).toBe(2)
+    expect(await readFile(path.join(project, 'docs/plan.md'), 'utf8')).toBe('# Plan v2\n')
+
+    await writeFile(path.join(project, 'docs/plan.md'), '# User edit after stop\n')
+    await store.flush()
+    expect(await readFile(path.join(project, 'docs/plan.md'), 'utf8')).toBe(
+      '# User edit after stop\n',
+    )
+  })
+
+  it('skips a Markdown sync write when stop is called before the file save starts', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-stop-prewrite-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const versions = new Map<number, string>([
+      [1, '# Plan v1\n'],
+      [2, '# Plan v2\n'],
+    ])
+    let head = 1
+    const entered = gate()
+    const resume = gate()
+    let writeCalls = 0
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Plan', head },
+          version: { version: version ?? head },
+          files: [],
+          type: { name: 'document', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async (found) => {
+        if (found.version.version === 2) {
+          entered.resolve()
+          await resume.promise
+        }
+        return [{ path: 'document.md', bytes: Buffer.from(versions.get(found.version.version)!) }]
+      },
+      office: async () => new Uint8Array(),
+      write: async (root, relative, bytes, replace, expectedStamp) => {
+        writeCalls += 1
+        await files.save(root, relative, bytes, replace, expectedStamp)
+      },
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    await store.save({ id: ID, version: 1, file: 'docs/plan.md', sync: true, replace: false })
+    head = 2
+    const syncV2 = store.versioned(ID, 2)
+    await entered.promise
+
+    const stopping = store.stop(ID)
+    resume.resolve()
+    await Promise.all([stopping, syncV2])
+
+    expect(await store.synced(ID)).toBeNull()
+    expect(writeCalls).toBe(1)
+    expect(await readFile(path.join(project, 'docs/plan.md'), 'utf8')).toBe('# Plan v1\n')
+  })
+
+  it('does not re-enable sync or catch up when stop is called during a sync-enabling save', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-stop-enabling-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const versions = new Map<number, string>([
+      [1, '# Plan v1\n'],
+      [2, '# Plan v2\n'],
+    ])
+    let head = 1
+    const entered = gate()
+    const resume = gate()
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Plan', head },
+          version: { version: version ?? head },
+          files: [],
+          type: { name: 'document', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async (found) => [
+        { path: 'document.md', bytes: Buffer.from(versions.get(found.version.version)!) },
+      ],
+      office: async () => new Uint8Array(),
+      write: async (root, relative, bytes, replace, expectedStamp) => {
+        if (head === 1) {
+          entered.resolve()
+          await resume.promise
+        }
+        await files.save(root, relative, bytes, replace, expectedStamp)
+      },
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    const saving = store.save({
+      id: ID,
+      version: 1,
+      file: 'docs/plan.md',
+      sync: true,
+      replace: false,
+    })
+    await entered.promise
+    head = 2
+    const syncV2 = store.versioned(ID, 2)
+    let stopResolved = false
+    const stopping = store.stop(ID).then(() => {
+      stopResolved = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(stopResolved).toBe(false)
+
+    resume.resolve()
+    await Promise.all([saving, stopping, syncV2])
+    await store.flush()
+
+    expect(await store.synced(ID)).toBeNull()
+    expect(await readFile(path.join(project, 'docs/plan.md'), 'utf8')).toBe('# Plan v1\n')
+  })
 })
 
 describe('Office files', () => {
@@ -998,5 +1205,67 @@ describe('Office files', () => {
       },
     })
     expect(parsed).not.toHaveProperty(['synced', ID2, 'imagesDir'])
+  })
+
+  it('waits for an in-flight Office sync write before stop resolves', async () => {
+    const base = await realpath(await tempFolder('kettu-project-files-stop-office-'))
+    const project = path.join(base, 'project')
+    await mkdir(project)
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+    const file = path.join(project, 'budget.xlsx')
+    await writeFile(file, 'Original')
+    const entered = gate()
+    const resume = gate()
+    let writeCalls = 0
+    const store = new ArtifactProjectFiles({
+      userDataPath: base,
+      log: () => {},
+      read: async (_id, version) =>
+        ({
+          artifact: { id: ID, project, title: 'Budget', head: version ?? 2 },
+          version: { version: version ?? 2 },
+          files: [],
+          type: { name: 'sheet', format: 1 },
+        }) as unknown as FoundVersion,
+      markdown: async () => [],
+      office: async (found) => Buffer.from(`xlsx v${found.version.version}`),
+      write: async (root, relative, bytes, replace, expectedStamp) => {
+        writeCalls += 1
+        entered.resolve()
+        await resume.promise
+        await files.save(root, relative, bytes, replace, expectedStamp)
+      },
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      scratch: () => false,
+      changed: () => {},
+    })
+
+    await store.link(ID, 'budget.xlsx', true, await files.fileStamp(project, 'budget.xlsx'))
+    const syncV2 = store.versioned(ID, 2)
+    await entered.promise
+
+    let stopResolved = false
+    const stopping = store.stop(ID).then(() => {
+      stopResolved = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(stopResolved).toBe(false)
+
+    resume.resolve()
+    await Promise.all([stopping, syncV2])
+    expect(stopResolved).toBe(true)
+    expect(writeCalls).toBe(1)
+    expect(await store.office(ID)).toMatchObject({ path: 'budget.xlsx', sync: false })
+    expect(await readFile(file, 'utf8')).toBe('xlsx v2')
+
+    await writeFile(file, 'User edit after stop')
+    await store.flush()
+    expect(await readFile(file, 'utf8')).toBe('User edit after stop')
   })
 })
