@@ -48,6 +48,8 @@ describe('protected-location and EPERM classifier', () => {
   it('matches POSIX EPERM text only and rejects EACCES / Permission denied', () => {
     expect(isEpermText('cat: /Users/alice/Library/Mail/V10: Operation not permitted')).toBe(true)
     expect(isEpermText('Error: EPERM: operation not permitted, open ...')).toBe(true)
+    expect(isEpermText('[EPERM] cannot open file')).toBe(true)
+    expect(isEpermText('{"code":"EPERM"}')).toBe(true)
     expect(isEpermText('failed to read file (os error 1)')).toBe(true)
     expect(isEpermText('[Errno 1] Operation not permitted')).toBe(true)
 
@@ -56,6 +58,11 @@ describe('protected-location and EPERM classifier', () => {
     expect(isEpermText('failed to read file (os error 13)')).toBe(false)
     expect(isEpermText('[Errno 13] Permission denied')).toBe(false)
     expect(isEpermText('No such file or directory')).toBe(false)
+    expect(isEpermText('/Volumes/Work/worktrees/app 6f0c6c199 [fix/1234-wsl-fchmod-eperm]')).toBe(
+      false,
+    )
+    expect(isEpermText('handles EPERM errors in fallback tests')).toBe(false)
+    expect(isEpermText('const EPERM_RE = /foo/')).toBe(false)
   })
 
   it('classifies other app containers and group containers with readable app names and breadcrumbs', () => {
@@ -194,6 +201,152 @@ describe('protected-location and EPERM classifier', () => {
       status: 'completed',
     })
     expect(extractProtectedEpermFromTurn([userEntry, epermTool, calledTool], HOME)).toBeNull()
+  })
+
+  it('ignores succeeded tools and unrelated output lines, while still catching non-zero ACP execute failures', () => {
+    const userEntry: ThreadEntry = {
+      id: 'u-1',
+      kind: 'user',
+      content: [{ type: 'text', text: 'Check worktrees' }],
+    }
+
+    // Succeeded ACP shell command (`Command exited with code 0.`) listing /Volumes paths and a
+    // branch name containing `eperm` must never trigger a fallback card.
+    const worktreeListTool = makeToolEntry({
+      id: 't-worktree',
+      status: 'completed',
+      toolKind: 'execute',
+      title: 'git worktree list',
+      rawInput: JSON.stringify({
+        CommandLine: 'git -C /Volumes/Work/repos/app worktree list',
+      }),
+      content: [
+        {
+          type: 'markdown',
+          markdown:
+            'Created At: 2026-12-17T23:23:30+08:00\n' +
+            'Completed At: 2026-12-17T23:23:31+08:00\n' +
+            'Command exited with code 0.\n\n' +
+            'Command output:\n' +
+            '/Volumes/Work/repos/app 5b4b44177 [dev]\n' +
+            '/Volumes/Work/worktrees/w1/app 6f0c6c199 [fix/1234-wsl-fchmod-eperm]\n',
+        },
+      ],
+    })
+    expect(extractProtectedEpermFromTurn([userEntry, worktreeListTool], HOME)).toBeNull()
+
+    // Succeeded read of a source file under /Volumes mentioning `Operation not permitted` must be ignored.
+    const readSourceTool = makeToolEntry({
+      id: 't-read-source',
+      status: 'completed',
+      toolKind: 'read',
+      title: 'Read /Volumes/Work/repos/app/src/shared/file-access.ts',
+      rawInput: JSON.stringify({
+        Path: '/Volumes/Work/repos/app/src/shared/file-access.ts',
+      }),
+      content: [
+        {
+          type: 'markdown',
+          markdown: `cat: ${HOME}/Library/Mail/V10: Operation not permitted`,
+        },
+      ],
+    })
+    expect(extractProtectedEpermFromTurn([userEntry, readSourceTool], HOME)).toBeNull()
+
+    // Succeeded execute tool without a non-zero exit code header (e.g. rg matching error text) is ignored.
+    const searchCmdTool = makeToolEntry({
+      id: 't-rg',
+      status: 'completed',
+      toolKind: 'execute',
+      title: 'Run rg "Operation not permitted" /Volumes/Work/repos/app/src',
+      content: [
+        {
+          type: 'markdown',
+          markdown: `/Volumes/Work/repos/app/src/file.ts:1:Operation not permitted`,
+        },
+      ],
+    })
+    expect(extractProtectedEpermFromTurn([userEntry, searchCmdTool], HOME)).toBeNull()
+
+    // Completed ACP execute tool whose header reports a non-zero exit code IS inspected.
+    const acpFailedCmd = makeToolEntry({
+      id: 't-acp-fail',
+      status: 'completed',
+      toolKind: 'execute',
+      title: `cat "${HOME}/Library/Safari/Bookmarks.plist"`,
+      rawInput: JSON.stringify({
+        CommandLine: `cat "${HOME}/Library/Safari/Bookmarks.plist"`,
+      }),
+      content: [
+        {
+          type: 'markdown',
+          markdown:
+            'Created At: 2026-12-17T23:23:30+08:00\n' +
+            'Completed At: 2026-12-17T23:23:31+08:00\n' +
+            'Command exited with code 1.\n\n' +
+            'Command output:\n' +
+            '/Volumes/Work/repos/app\n' +
+            `cat: ${HOME}/Library/Safari/Bookmarks.plist: Operation not permitted\n`,
+        },
+      ],
+    })
+    expect(extractProtectedEpermFromTurn([userEntry, acpFailedCmd], HOME)).toEqual({
+      paths: [`${HOME}/Library/Safari/Bookmarks.plist`],
+      access: 'read',
+      hasDirectory: false,
+    })
+
+    // When an EPERM line names a non-protected path, unrelated /Volumes paths in command inputs are not flagged.
+    const nonProtectedEperm = makeToolEntry({
+      id: 't-tmp-eperm',
+      status: 'failed',
+      toolKind: 'execute',
+      title: 'Run node /Volumes/Work/repos/app/script.mjs',
+      rawInput: JSON.stringify({
+        command: 'node /Volumes/Work/repos/app/script.mjs',
+      }),
+      content: [
+        {
+          type: 'markdown',
+          markdown: "Error: EPERM: operation not permitted, fchmod '/tmp/locked-file'",
+        },
+      ],
+    })
+    expect(extractProtectedEpermFromTurn([userEntry, nonProtectedEperm], HOME)).toBeNull()
+
+    // When the EPERM line omits the path, fall back to tool input paths including uppercase `Path`.
+    const pathlessReadEperm = makeToolEntry({
+      id: 't-pathless',
+      status: 'failed',
+      toolKind: 'read',
+      title: 'Read file',
+      rawInput: JSON.stringify({ Path: `${HOME}/Documents/plan.md` }),
+      content: [{ type: 'markdown', markdown: 'failed to read file (os error 1)' }],
+    })
+    expect(extractProtectedEpermFromTurn([userEntry, pathlessReadEperm], HOME)).toEqual({
+      paths: [`${HOME}/Documents/plan.md`],
+      access: 'read',
+      hasDirectory: false,
+    })
+
+    // Paths containing spaces on an EPERM error line are extracted intact without truncated prefixes.
+    const spacedPathEperm = makeToolEntry({
+      id: 't-spaced',
+      status: 'failed',
+      toolKind: 'execute',
+      title: 'Run cat',
+      content: [
+        {
+          type: 'markdown',
+          markdown: `cat: ${HOME}/Documents/My Folder/report.txt: Operation not permitted`,
+        },
+      ],
+    })
+    expect(extractProtectedEpermFromTurn([userEntry, spacedPathEperm], HOME)).toEqual({
+      paths: [`${HOME}/Documents/My Folder/report.txt`],
+      access: 'read',
+      hasDirectory: false,
+    })
   })
 })
 
