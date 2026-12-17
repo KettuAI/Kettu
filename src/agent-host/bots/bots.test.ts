@@ -8,7 +8,11 @@ import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
-import { botDeliveryMerged, botDeliveryWaits } from '@shared/bot-delivery'
+import {
+  botDeliveryMerged,
+  botDeliveryWaits,
+  isBotDeliveryPendingDecision,
+} from '@shared/bot-delivery'
 import {
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
@@ -13043,6 +13047,127 @@ describe('Concurrent handoff_to_bot scope and lifecycle race (#6783)', () => {
       expect(
         (await mgr.get(backend.id)).handoffs?.filter((h) => h.status === 'running'),
       ).toHaveLength(2)
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps manual merge action available when report_delivery misfills rule with test/build checks and empty steps (#6822)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-6822-'))
+    const localSessions = makeFakeSessionBridge()
+    const removeOutcome = new Map<string, 'removed' | 'merged_kept' | 'kept' | 'gone'>()
+    localSessions.bridge.botWorkChange = async () => ({
+      base: 'main',
+      added: 18,
+      removed: 3,
+      files: 2,
+      uncommitted: 0,
+    })
+    localSessions.bridge.removeBotWorktree = async (sessionId) =>
+      removeOutcome.get(sessionId) ?? 'kept'
+    localSessions.bridge.isBotWorktreeMerged = async () => false
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/local/repo', name: 'repo', missing: false, lastOpenedAt: 0 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: localSessions.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Builder Bot',
+        handle: 'builder-bot',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/local/repo', level: 'commands' }],
+      })
+
+      // 1. Worker misfills `rule` with test/build checks while `steps` is empty, then ends turn
+      // with unmerged commits still in its worktree.
+      const workA = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Fix flaky timer',
+        prompt: 'Fix flaky timer. Do not push or merge on your own.',
+      })
+      const replyText = await mgr.reportDelivery(workA.sessionId!, {
+        summary: 'Fixed flaky timer',
+        checks: [
+          { name: 'Type check', ok: true },
+          { name: 'Tests', ok: true, count: 5 },
+        ],
+        checksMs: 900,
+        rule: 'Run tests and build before delivery',
+        steps: [],
+      })
+      expect(replyText).not.toMatch(/Now deliver as the rule says/i)
+      expect(replyText).toMatch(/No automated git delivery steps/i)
+      expect(replyText).toMatch(/leave the change committed in its worktree/i)
+
+      removeOutcome.set(workA.sessionId!, 'kept')
+      await mgr.onLocalSessionUpdate({
+        sessionId: workA.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 1_000,
+        lastTurnReason: 'end_turn',
+      })
+
+      const afterTurnA = (await mgr.workOf(bot.id)).find((w) => w.id === workA.id)!
+      expect(afterTurnA.status).toBe('delivered')
+      expect(botDeliveryWaits(afterTurnA.delivery)).toBe(true)
+      expect(isBotDeliveryPendingDecision(afterTurnA.delivery)).toBe(true)
+      expect((await mgr.get(bot.id)).needsYouCount).toBeGreaterThanOrEqual(1)
+
+      // User clicks "Merge into main" on the delivery card -> must succeed instead of rejecting.
+      const sentBefore = localSessions.sent.length
+      const afterMergeClick = await mgr.deliveryAction(workA.id, 'merge')
+      expect(afterMergeClick.delivery?.choice).toBe('merge')
+      expect(afterMergeClick.delivery?.steps).toEqual([
+        { kind: 'push', state: 'todo' },
+        { kind: 'merge', state: 'todo', into: 'main' },
+        { kind: 'cleanup', state: 'todo' },
+      ])
+      expect(botDeliveryWaits(afterMergeClick.delivery)).toBe(false)
+      expect(localSessions.sent.length).toBe(sentBefore + 1)
+      expect(localSessions.sent.at(-1)?.text).toContain('chose to merge this change into main')
+
+      // 2. If the worktree was actually merged before end_turn, cleanup still converges to merged.
+      const workB = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Clean up logs',
+        prompt: 'Clean up logs',
+      })
+      await mgr.reportDelivery(workB.sessionId!, {
+        summary: 'Cleaned up logs',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 300,
+        rule: 'Run tests before delivery',
+        steps: [],
+      })
+      removeOutcome.set(workB.sessionId!, 'removed')
+      await mgr.onLocalSessionUpdate({
+        sessionId: workB.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 2_000,
+        lastTurnReason: 'end_turn',
+      })
+      await vi.waitFor(async () => {
+        const latestB = (await mgr.workOf(bot.id)).find((w) => w.id === workB.id)!
+        expect(botDeliveryMerged(latestB.delivery)).toBe(true)
+        expect(botDeliveryWaits(latestB.delivery)).toBe(false)
+      })
     } finally {
       await mgr.dispose()
       await rm(tmp, { recursive: true, force: true })
