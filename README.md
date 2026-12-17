@@ -54,13 +54,19 @@ Kettu is free and open source. Everything on your own computers and local networ
 
 | Platform       | Target & Requirements                                              | Download                                                                                                                                                                                                                |
 | :------------- | :----------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **macOS**      | Apple silicon & Intel · Signed & notarized `.dmg`                  | [**Download**](https://www.kettu.sh/download/) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                           |
+| **macOS**      | Apple silicon & Intel · Signed & notarized `.dmg`                  | [**Download**](https://www.kettu.sh/download/) · [Homebrew](https://formulae.brew.sh/cask/kettu) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                         |
 | **Windows**    | x64 & Arm64 · `setup.exe` _(unsigned: **More info → Run anyway**)_ | [**Download**](https://www.kettu.sh/download/) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                           |
 | **Linux**      | x64 & Arm64 · `.AppImage` _(`libfuse2` / `libfuse2t64`)_           | [**x64**](https://download.kettu.sh/latest/download/Kettu-x86_64.AppImage) · [**Arm64**](https://download.kettu.sh/latest/download/Kettu-arm64.AppImage) · [Releases](https://github.com/KettuAI/Kettu/releases/latest) |
 | **iOS & iPad** | Native SwiftUI · iOS 18+ · Public beta (pairs with desktop)        | [**TestFlight**](https://testflight.apple.com/join/zsbFyAPQ) · [Source](https://github.com/KettuAI/ios)                                                                                                                 |
 | **Android**    | Native Kotlin with in-app updates · Android 8.0+                   | [**`Kettu.apk`**](https://download.kettu.sh/android/latest/download/Kettu.apk) · [Releases](https://github.com/KettuAI/android/releases/latest)                                                                         |
 | **HarmonyOS**  | Community-driven native ArkTS & ArkUI · HarmonyOS NEXT (API 23+)   | [**`KettuAI/harmonyos`**](https://github.com/KettuAI/harmonyos)                                                                                                                                                         |
 | **Web**        | Any modern browser · End-to-end encrypted remote access            | [**`app.kettu.sh`**](https://app.kettu.sh)                                                                                                                                                                              |
+
+**Install on macOS via Homebrew:**
+
+```sh
+brew install --cask kettu
+```
 
 <details>
 <summary><b>Headless servers, Docker & self-hosted relay</b></summary>

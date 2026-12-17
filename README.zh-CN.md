@@ -54,13 +54,19 @@ Kettu 开源免费。本机与局域网内的全部功能**无需注册账号**�
 
 | 平台           | 架构与环境要求                                                          | 获取方式                                                                                                                                                                                                                |
 | :------------- | :---------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **macOS**      | Apple 芯片 & Intel · 已签名并公证的 `.dmg`                              | [**官网下载**](https://www.kettu.sh/zh-CN/download/) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                     |
+| **macOS**      | Apple 芯片 & Intel · 已签名并公证的 `.dmg`                              | [**官网下载**](https://www.kettu.sh/zh-CN/download/) · [Homebrew](https://formulae.brew.sh/cask/kettu) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                   |
 | **Windows**    | x64 & Arm64 · `setup.exe` _（未签名，提示时点「更多信息 → 仍要运行」）_ | [**官网下载**](https://www.kettu.sh/zh-CN/download/) · [Releases](https://github.com/KettuAI/Kettu/releases/latest)                                                                                                     |
 | **Linux**      | x64 & Arm64 · `.AppImage` _（需 `libfuse2` / `libfuse2t64`）_           | [**x64**](https://download.kettu.sh/latest/download/Kettu-x86_64.AppImage) · [**Arm64**](https://download.kettu.sh/latest/download/Kettu-arm64.AppImage) · [Releases](https://github.com/KettuAI/Kettu/releases/latest) |
 | **iOS & iPad** | 原生 SwiftUI · iOS 18+ · 公开测试（需配对电脑端）                       | [**TestFlight**](https://testflight.apple.com/join/zsbFyAPQ) · [源码](https://github.com/KettuAI/ios)                                                                                                                   |
 | **Android**    | 原生 Kotlin，支持应用内更新 · Android 8.0+                              | [**`Kettu.apk`**](https://download.kettu.sh/android/latest/download/Kettu.apk) · [Releases](https://github.com/KettuAI/android/releases/latest)                                                                         |
 | **HarmonyOS**  | 社区共建原生 ArkTS / ArkUI · HarmonyOS NEXT（API 23+）                  | [**`KettuAI/harmonyos`**](https://github.com/KettuAI/harmonyos)                                                                                                                                                         |
 | **Web 客户端** | 任意现代浏览器 · 跨网络端到端加密连回电脑                               | [**`app.kettu.sh`**](https://app.kettu.sh)                                                                                                                                                                              |
+
+**macOS 通过 Homebrew 安装：**
+
+```sh
+brew install --cask kettu
+```
 
 <details>
 <summary><b>远程开发机 Daemon、Docker 与开源自建中继部署</b></summary>
