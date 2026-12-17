@@ -578,6 +578,31 @@ export function shouldDismissUpdatedNoticeOnReleaseNotesClose(
   return targetVersion === currentVersion
 }
 
+export interface UpdateModalsState<TTarget = { version: string; context: ReleaseNotesContext }> {
+  dialogOpen: boolean
+  releaseNotesTarget: TTarget | null
+}
+
+/**
+ * Transitions the update prompt open state without allowing the release notes modal to stay open
+ * alongside it.
+ */
+export function transitionUpdateDialogOpen<TTarget>(
+  current: UpdateModalsState<TTarget>,
+  open: boolean,
+): UpdateModalsState<TTarget> {
+  return open
+    ? { dialogOpen: true, releaseNotesTarget: null }
+    : { dialogOpen: false, releaseNotesTarget: current.releaseNotesTarget }
+}
+
+/**
+ * Transitions modal state when opening release notes so it never stacks above the update prompt.
+ */
+export function transitionReleaseNotesOpen<TTarget>(target: TTarget): UpdateModalsState<TTarget> {
+  return { dialogOpen: false, releaseNotesTarget: target }
+}
+
 /**
  * Whether the Settings > Updates page header should render its action bar (including the
  * "Check for updates" button). Applies to both desktop and web clients whenever the connected

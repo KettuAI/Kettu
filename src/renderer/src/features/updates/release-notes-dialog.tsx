@@ -59,8 +59,8 @@ import {
   getCachedReleaseHighlight,
   getCachedReleaseNotes,
   getCachedReleaseNotesRange,
-  openUpdateDialog,
   releaseNotesCacheKey,
+  restartToUpdate,
   setCachedReleaseHighlight,
   setCachedReleaseNotesRange,
   useUpdatesStore,
@@ -453,7 +453,6 @@ export interface ReleaseNotesDialogViewProps {
   context: ReleaseNotesContext
   canRestart: boolean
   overDialog?: boolean
-  overProtected?: boolean
   loadState: ReleaseNotesLoadState
   selectedVersion: string
   highlightImageUrl: string | null
@@ -471,7 +470,6 @@ export function ReleaseNotesDialogView({
   context,
   canRestart,
   overDialog = false,
-  overProtected = false,
   loadState,
   selectedVersion,
   highlightImageUrl,
@@ -621,12 +619,12 @@ export function ReleaseNotesDialogView({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} protected={overProtected} surface="update">
+    <Dialog open={open} onOpenChange={onOpenChange} surface="update">
       <DialogContent
         ref={popupRef}
         initialFocus={popupRef}
         showCloseButton={false}
-        forceOverlay={overDialog || overProtected}
+        forceOverlay={overDialog}
         data-slot="release-notes-dialog"
         className="rn-dlg"
       >
@@ -842,7 +840,6 @@ function ReleaseNotesDialogSession({ target }: { target: ReleaseNotesTarget }) {
   const readyVersion = useUpdatesStore((s) =>
     s.status?.state.kind === 'ready' ? s.status.state.version : null,
   )
-  const updateDialogOpen = useUpdatesStore((s) => s.dialogOpen)
   const normalized = releaseNotesCacheKey(target.version)
   const normalizedFrom = useMemo(() => {
     if (!target.fromVersion) return null
@@ -937,12 +934,7 @@ function ReleaseNotesDialogSession({ target }: { target: ReleaseNotesTarget }) {
 
   const handleRestartToUpdate = () => {
     closeReleaseNotes()
-    openUpdateDialog(false)
-    void window.kettu.updates
-      .restart()
-      .catch((error: unknown) =>
-        console.warn(`Could not restart to update: ${errorMessage(error)}`),
-      )
+    restartToUpdate()
   }
 
   const canRestart = readyVersion !== null && releaseNotesCacheKey(readyVersion) === normalized
@@ -955,7 +947,6 @@ function ReleaseNotesDialogSession({ target }: { target: ReleaseNotesTarget }) {
       context={target.context}
       canRestart={canRestart}
       overDialog={target.overDialog}
-      overProtected={updateDialogOpen}
       loadState={loadState}
       selectedVersion={activeRelease?.version ?? selectedVersion}
       highlightImageUrl={highlightImageUrl}

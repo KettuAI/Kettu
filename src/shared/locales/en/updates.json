@@ -140,7 +140,6 @@
     "cgroupKillWarning": " On Linux, restarting kettu.service (KillMode=mixed) immediately terminates all remaining background processes in its cgroup (including nohup and setsid jobs).",
     "stops": "They stop for the restart. Your sessions and drafts come back after it.",
     "waiting": "Kettu restarts by itself once these sessions finish. Your sessions and drafts come back after the restart.",
-    "releaseNotes": "Full release notes",
     "later": "Later",
     "restart": "Restart now",
     "restartWhenIdle": "Restart when they finish",
