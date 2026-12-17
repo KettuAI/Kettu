@@ -524,6 +524,7 @@ import {
   DEFAULT_MODEL as CLAUDE_DEFAULT_MODEL,
   OPTION_IDS as CLAUDE_OPTION_IDS,
 } from './claude/config'
+import { isCodexLimitRejectionError } from './codex/account'
 import { MODE_ID as CODEX_MODE_ID, peerSpeedOptionId } from './codex/config'
 import { isReservedCodexTitle } from './codex/mapper'
 import { CONFIG as DSH_CONFIG } from './dsh/options'
@@ -33248,6 +33249,18 @@ export class SessionManager {
       updatedAt: now,
     }
     const turnTokens = models.length > 0 ? sumModelTokens(models, tokens) : tokens
+    if (
+      stopReason === 'end_turn' &&
+      harnessOf(live.record.agentId) === 'codex' &&
+      !live.record.provider &&
+      (turn.hadOutput || (turnTokens?.total ?? 0) > 0)
+    ) {
+      this.deps.agents.noteCodexTurnSucceeded?.(live.record.agentId, {
+        model: this.modelOptionOf(live.thread.session.config, live.record.model),
+        turnStartedAt: turn.startedAt,
+        now,
+      })
+    }
     if (turnTokens) {
       const usage = live.thread.session.usage
       const pending = usage?.pending === true
@@ -34007,6 +34020,14 @@ export class SessionManager {
       !(error instanceof BotReportStallError) &&
       !isNonLimitTurnError(failureText) &&
       !(rawError !== undefined && isNonLimitTurnError(rawError))
+    if (
+      allowLimit &&
+      harnessOf(live.record.agentId) === 'codex' &&
+      !live.record.provider &&
+      isCodexLimitRejectionError(error, mapped)
+    ) {
+      this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
+    }
     const nextLastTurn = this.failedTurn(live, failureText, now, { allowLimit })
     const autoBackup =
       nextLastTurn.reason === 'limit' &&
@@ -34406,7 +34427,16 @@ export class SessionManager {
       failure.code !== 'auth_required' &&
       !isNonLimitTurnError(failure.message) &&
       !(rawConnectError !== undefined && isNonLimitTurnError(rawConnectError))
-    live.record.lastTurn = this.failedTurn(live, failure.message, this.now(), { allowLimit })
+    const failedAt = this.now()
+    if (
+      allowLimit &&
+      harnessOf(live.record.agentId) === 'codex' &&
+      !live.record.provider &&
+      isCodexLimitRejectionError(error, failure)
+    ) {
+      this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, failedAt)
+    }
+    live.record.lastTurn = this.failedTurn(live, failure.message, failedAt, { allowLimit })
     const connectBackup =
       live.record.lastTurn.reason === 'limit' && !turn.cancelRequested
         ? this.selectAutoSwitchBackup(

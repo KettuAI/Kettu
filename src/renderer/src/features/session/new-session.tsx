@@ -968,8 +968,8 @@ function DraftComposer({
   const reachedLimitKey = useClock((now) => {
     if (displayProvider || agentOfficialDisabled || !limits || limits.length === 0) return ''
     const tightest = tightestLimit(limitsForModel(limits, model), now)
-    if (tightest?.state !== 'reached' || !tightest.resetsAt) return ''
-    return `${limits.indexOf(tightest)}:${resetTime(tightest.resetsAt, now)}`
+    if (tightest?.state !== 'reached' || (!tightest.resetsAt && !tightest.extraUsage)) return ''
+    return `${limits.indexOf(tightest)}:${tightest.resetsAt ? resetTime(tightest.resetsAt, now) : ''}`
   })
   const reachedSep = reachedLimitKey.indexOf(':')
   const reached =
@@ -1721,7 +1721,7 @@ function DraftComposer({
               commands={commands}
               commandsNote={commandsNote}
               placeholder={
-                reached?.resetsAt
+                reached && (reached.resetsAt || reached.extraUsage)
                   ? tc(
                       reached.extraUsage
                         ? 'prompt.placeholder.limitExtraUsage'

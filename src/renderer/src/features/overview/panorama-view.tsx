@@ -18,6 +18,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { SessionPullRequest } from '@shared/agent-host'
 import { botDeliveryMerged, botDeliveryPr } from '@shared/bot-delivery'
 import { isPendingBotWorktreeDelivery } from '@shared/home-inbox'
+import { isLimitExhausted } from '@shared/plan-limits'
 import { isActiveRun } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -212,12 +213,18 @@ export function PanoramaView({
     )
     if (!tightest) return null
     const pct = Math.min(100, Math.max(0, Math.round(tightest.limit.usedPercent ?? 0)))
-    const tone: 'ok' | 'warn' | 'bad' =
-      tightest.limit.state === 'reached' || pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : 'ok'
+    const reached = isLimitExhausted(tightest.limit, now)
+    const tone: 'ok' | 'warn' | 'bad' = tightest.limit.extraUsage
+      ? 'warn'
+      : reached || pct >= 90
+        ? 'bad'
+        : pct >= 70
+          ? 'warn'
+          : 'ok'
     const resetShort = tightest.limit.resetsAt ? planResetShort(tightest.limit.resetsAt, now) : null
     return {
       percent: pct,
-      reached: tightest.limit.state === 'reached',
+      reached,
       tone,
       accountName: tightest.account.name,
       windowLabel: limitShort(tightest.limit),

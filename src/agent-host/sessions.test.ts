@@ -28196,6 +28196,177 @@ describe('limit cancelContinue and byAgent wakeup (#4766)', () => {
     const upgraded = (await restarted.file.load()).sessions.find((item) => item.id === legacyId)
     expect(upgraded?.cancelledLimit).toEqual({ window: 'five_hour', resetsAt: resetsAt5h })
   })
+
+  it('confirms Codex credit extraUsage on successful official turn and revokes it on backend limit rejection (#6812)', async () => {
+    const repo = path.join(dir, 'repo-codex-credits-6812')
+    await mkdir(repo, { recursive: true })
+
+    let clock = 1_800_000_000_000
+    const resetsAt7d = clock + 5 * 24 * 3_600_000
+    const targets = new Map<string, SessionTarget>()
+    let acpSeq = 0
+    let agentLimits: PlanLimit[] = [
+      {
+        window: 'seven_day',
+        label: 'Weekly',
+        usedPercent: 100,
+        resetsAt: resetsAt7d,
+        state: 'reached',
+        observedAt: clock - 10_000,
+      },
+    ]
+
+    let promptBehavior: 'reject_limit' | 'succeed' | 'network_error' = 'reject_limit'
+    const capabilities = {
+      resumeSession: true,
+      loadSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: (acpId: string, target: SessionTarget) => {
+        targets.set(acpId, target)
+      },
+      unregister: (acpId: string) => {
+        targets.delete(acpId)
+      },
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-codex-${++acpSeq}`, config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      prompt: async (acpId: string) => {
+        if (promptBehavior === 'reject_limit') {
+          throw new AgentRequestError('agent_error', 'You have reached your usage limit', null, {
+            codexErrorInfo: 'usageLimitExceeded',
+          })
+        }
+        if (promptBehavior === 'network_error') {
+          throw new AgentRequestError('agent_error', 'Connection reset by peer (ECONNRESET)')
+        }
+        targets.get(acpId)?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: `a-${clock}`,
+                markdown: 'Working on credits.',
+                attachments: [],
+                streaming: false,
+              },
+            },
+          ],
+          effects: [],
+        })
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = { init: { capabilities }, connection }
+    const turnSucceededCalls: Array<{ turnStartedAt: number; now: number }> = []
+    const limitRejectedCalls: number[] = []
+    const agentStatus = () => ({
+      id: 'codex' as const,
+      name: 'Codex',
+      state: 'ready' as const,
+      capabilities,
+      account: { kind: 'account' as const, label: 'ChatGPT Pro 200', email: 'pro@example.com' },
+      limits: agentLimits,
+    })
+
+    const { sessions } = manager(
+      {},
+      {
+        now: () => clock,
+        settings: { continueAfterLimit: false },
+        agents: {
+          name: () => 'Codex',
+          has: () => true,
+          isDisabled: () => false,
+          status: agentStatus,
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          refreshLimits: async () => {},
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+          noteCodexTurnSucceeded: (
+            _agentId: string,
+            details: { turnStartedAt: number; now?: number },
+          ) => {
+            const now = details.now ?? clock
+            turnSucceededCalls.push({ turnStartedAt: details.turnStartedAt, now })
+            agentLimits = agentLimits.map((limit) =>
+              limit.state === 'reached'
+                ? {
+                    ...limit,
+                    extraUsage: true as const,
+                    observedAt: Math.max(limit.observedAt, now),
+                  }
+                : limit,
+            )
+          },
+          noteCodexLimitRejected: (_agentId: string, now?: number) => {
+            const at = now ?? clock
+            limitRejectedCalls.push(at)
+            agentLimits = agentLimits.map((limit) => {
+              if (!limit.extraUsage) return limit
+              const next = { ...limit, observedAt: Math.max(limit.observedAt, at) }
+              delete next.extraUsage
+              return next
+            })
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. Before enabling credits, turn fails and records reason: 'limit'.
+    const created = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'First try without credits' }],
+    })
+    const sid = created.id
+    await vi.waitFor(() => {
+      expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+    })
+    expect(limitRejectedCalls).toHaveLength(1)
+
+    // 2. User enables credit overage and sends a message: turn succeeds, clears lastTurn='limit',
+    //    and confirms extraUsage on the exhausted weekly window.
+    clock += 10_000
+    promptBehavior = 'succeed'
+    await sessions.prompt(sid, [{ type: 'text', text: 'Now with credits enabled' }])
+    await vi.waitFor(() => {
+      expect(sessions.summary(sid).lastTurn?.reason).toBe('end_turn')
+    })
+    expect(turnSucceededCalls).toHaveLength(1)
+    expect(agentLimits[0]?.extraUsage).toBe(true)
+
+    // 3. A transient network failure while on credits must NOT revoke extraUsage or classify as limit.
+    clock += 10_000
+    promptBehavior = 'network_error'
+    await sessions.prompt(sid, [{ type: 'text', text: 'Transient disconnect' }])
+    await vi.waitFor(() => {
+      expect(sessions.summary(sid).lastTurn?.reason).toBe('failed')
+    })
+    expect(limitRejectedCalls).toHaveLength(1)
+    expect(agentLimits[0]?.extraUsage).toBe(true)
+
+    // 4. Once credits run out or overage is turned off, backend usageLimitExceeded revokes extraUsage
+    //    BEFORE failedTurn classifies the error so lastTurn immediately returns to reason: 'limit'.
+    clock += 10_000
+    promptBehavior = 'reject_limit'
+    await sessions.prompt(sid, [{ type: 'text', text: 'After credits depleted' }])
+    await vi.waitFor(() => {
+      expect(sessions.summary(sid).lastTurn?.reason).toBe('limit')
+    })
+    expect(limitRejectedCalls).toHaveLength(2)
+    expect(agentLimits[0]?.extraUsage).toBeUndefined()
+  })
 })
 
 describe('ACP v1 跨目录导入列表与缺少 cwd 时的优雅降级 (#4778)', () => {

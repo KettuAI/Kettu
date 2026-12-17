@@ -58,6 +58,19 @@ export class LimitNotices {
     const account = status.account?.label || status.name
     for (const limit of status.limits) {
       const key = `${accountKey(status)}:${limit.window}`
+      if (limit.extraUsage) {
+        // Extra usage covers this window: suppress "reached" notices without falsely announcing "reset".
+        const before = this.seen.get(key)
+        if (before) {
+          before.level = 'near'
+          before.resetsAt = limit.resetsAt
+          before.said.delete('reached')
+          before.said.add('near')
+        } else {
+          this.seen.set(key, { level: 'near', resetsAt: limit.resetsAt, said: new Set(['near']) })
+        }
+        continue
+      }
       const level = levelOf(limit)
       const before = this.seen.get(key)
       if (!before) {

@@ -3,7 +3,7 @@
 
 import type { AgentStatus, PlanLimit, PlanResets, ResetsError } from '@shared/agent-host'
 import { planAccountCardKey, planAccountKey, planOwnKey } from '@shared/plan-accounts'
-import { summarizeAgentPlanLimits } from '@shared/plan-limits'
+import { isLimitExhausted, summarizeAgentPlanLimits } from '@shared/plan-limits'
 import type { AgentId } from '@shared/thread'
 
 /** What picking an account's newest plan limit reading inspects on each agent. */
@@ -261,7 +261,8 @@ export function tightestAccountOf(
   for (const account of focused) {
     const limit = summaryOf(account)
     if (!limit || limit.usedPercent === null) continue
-    const rank = (l: PlanLimit) => (l.state === 'reached' ? 1000 : 0) + (l.usedPercent ?? 0)
+    const rank = (l: PlanLimit) =>
+      (isLimitExhausted(l, now) ? 1000 : 0) + (l.extraUsage ? 0 : (l.usedPercent ?? 0))
     if (!best || rank(limit) > rank(best.limit)) best = { account, limit }
   }
   return best

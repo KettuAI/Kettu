@@ -146,6 +146,11 @@ export interface ConnectionHooks {
   account(account: AgentAccount): void
   /** The account's balances read alongside its plan limits (such as Codex credits). */
   balances?(balances: ProviderBalance[]): void
+  /**
+   * Reports Codex credit availability from rate-limit reads or rolling updates.
+   * Omitted on sparse updates that carry no credit metadata.
+   */
+  codexCredits?(state: 'available' | 'unavailable', observedAt: number): void
   /** The providers an agent that signs in to each one itself lists models from (Pi). */
   modelProviders?(providers: ModelProvider[]): void
   /**

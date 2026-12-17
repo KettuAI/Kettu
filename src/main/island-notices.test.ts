@@ -252,6 +252,43 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     expect(tracker.observe(disabledOfficial, NOW)).toEqual([])
   })
 
+  it('suppresses LimitNotices reached/reset alerts while extraUsage covers an exhausted window and resumes once revoked (#6812)', () => {
+    const tracker = new LimitNotices()
+    const baseAgent = (limit: PlanLimit) =>
+      makeAgent({
+        id: 'codex',
+        harnessId: 'codex',
+        name: 'Codex',
+        account: { kind: 'account', label: 'ChatGPT Pro 200', email: 'pro@example.com' },
+        limits: [limit],
+      })
+
+    const reachedUncovered = makeLimit({
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 100,
+      resetsAt: NOW + 4 * DAY,
+      state: 'reached',
+    })
+    const coveredByCredits = makeLimit({
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 100,
+      resetsAt: NOW + 4 * DAY,
+      state: 'reached',
+      extraUsage: true,
+    })
+
+    // First sight is quiet.
+    expect(tracker.observe(baseAgent(reachedUncovered), NOW)).toEqual([])
+    // Switching to credit overage must NOT emit a false "reset" or "reached" notification.
+    expect(tracker.observe(baseAgent(coveredByCredits), NOW + 1_000)).toEqual([])
+    // Once credits run out or overage is turned off, a fresh "reached" notification fires.
+    const revoked = tracker.observe(baseAgent(reachedUncovered), NOW + 2_000)
+    expect(revoked).toHaveLength(1)
+    expect(revoked[0]?.level).toBe('reached')
+  })
+
   it('reports Used up when Gemini primary itself is exhausted', () => {
     setLocale('zh-CN')
     const geminiExhausted = makeAgent({
