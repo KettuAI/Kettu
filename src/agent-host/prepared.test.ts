@@ -208,4 +208,30 @@ describe('watchSettings', () => {
       }
     }
   })
+
+  it('stops startup reconciliation once unwatched', async () => {
+    const root = await makeTempDir('kettu-prepared-unwatch-')
+    const home = path.join(root, 'home')
+    const project = path.join(root, 'project')
+    const piDir = path.join(project, '.pi')
+    await mkdir(path.join(home, '.pi', 'agent'), { recursive: true })
+    await mkdir(project, { recursive: true })
+
+    const targets = settingsTargets('pi', project, () => undefined, home, testPlatform())
+    let changes = 0
+    const unwatch = watchSettings(
+      targets,
+      () => {
+        changes += 1
+      },
+      30,
+      () => {},
+    )
+
+    unwatch()
+    await mkdir(piDir, { recursive: true })
+    await writeFile(path.join(piDir, 'settings.json'), '{"provider":"openai"}\n')
+    await wait(250)
+    expect(changes).toBe(0)
+  })
 })
