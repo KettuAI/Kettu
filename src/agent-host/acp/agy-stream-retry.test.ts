@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -173,33 +173,33 @@ describe('AgyStreamRetryWatcher', () => {
       '.gemini',
       'antigravity-cli',
       'log',
-      `acp-server-20261217_194000-${pid}.log`,
+      `acp-server-20250615_194000-${pid}.log`,
     )
     const otherPidFile = path.join(
       home,
       '.gemini',
       'antigravity-cli',
       'log',
-      `acp-server-20261217_194500-99999.log`,
+      `acp-server-20250615_194500-99999.log`,
     )
 
     // Pre-existing retry from an earlier turn before prompt start.
     await writeFile(
       logFile,
-      'I1217 19:41:00.000000 100 machine_generate.go:598] Run: attempt 1 failed (stream reading error: old timeout), retrying in 4s\n',
+      'I0615 19:41:00.000000 100 machine_generate.go:598] Run: attempt 1 failed (stream reading error: old timeout), retrying in 4s\n',
       'utf8',
     )
     await writeFile(
       otherPidFile,
-      'I1217 19:49:36.000000 100 machine_generate.go:598] Run: attempt 9 failed (wrong pid error), retrying in 4s\n',
+      'I0615 19:49:36.000000 100 machine_generate.go:598] Run: attempt 9 failed (wrong pid error), retrying in 4s\n',
       'utf8',
     )
 
-    let currentNow = new Date(2026, 11, 17, 19, 44, 31, 0).getTime()
+    let currentNow = new Date(2025, 5, 15, 19, 44, 31, 0).getTime()
     const emitted: Array<{ sessionId: string; effect: ModelRetryEffect }> = []
     const watcher = new AgyStreamRetryWatcher({
       home: () => home,
-      processOf: () => ({ pid, startedAt: new Date(2026, 11, 17, 19, 40, 0, 0).getTime() }),
+      processOf: () => ({ pid, startedAt: new Date(2025, 5, 15, 19, 40, 0, 0).getTime() }),
       appDataDirOf: () => 'antigravity-cli',
       emit: (sessionId, effect) => emitted.push({ sessionId, effect }),
       pollMs: 0,
@@ -212,10 +212,10 @@ describe('AgyStreamRetryWatcher', () => {
     expect(emitted).toEqual([])
 
     // Attempt 1 fails after 5m idle timeout.
-    currentNow = new Date(2026, 11, 17, 19, 49, 37, 0).getTime()
+    currentNow = new Date(2025, 5, 15, 19, 49, 37, 0).getTime()
     await appendFile(
       logFile,
-      'I1217 19:49:36.100000 447 machine_generate.go:598] Run: attempt 1 failed (request failed: stream idle timeout (5m0s): context deadline exceeded), retrying in 4s\n',
+      'I0615 19:49:36.100000 447 machine_generate.go:598] Run: attempt 1 failed (request failed: stream idle timeout (5m0s): context deadline exceeded), retrying in 4s\n',
       'utf8',
     )
     await watcher.pollNow('ses-1')
@@ -231,20 +231,20 @@ describe('AgyStreamRetryWatcher', () => {
     expect(emitted).toHaveLength(1)
 
     // Attempt 2 and attempt 3 follow.
-    currentNow = new Date(2026, 11, 17, 19, 54, 42, 0).getTime()
+    currentNow = new Date(2025, 5, 15, 19, 54, 42, 0).getTime()
     await appendFile(
       logFile,
-      'I1217 19:54:41.200000 447 machine_generate.go:598] Run: attempt 2 failed (request failed: stream idle timeout (5m0s): context deadline exceeded), retrying in 8s\n',
+      'I0615 19:54:41.200000 447 machine_generate.go:598] Run: attempt 2 failed (request failed: stream idle timeout (5m0s): context deadline exceeded), retrying in 8s\n',
       'utf8',
     )
     await watcher.pollNow('ses-1')
     expect(emitted).toHaveLength(2)
     expect(emitted[1]!.effect.attempt).toBe(2)
 
-    currentNow = new Date(2026, 11, 17, 19, 59, 48, 0).getTime()
+    currentNow = new Date(2025, 5, 15, 19, 59, 48, 0).getTime()
     await appendFile(
       logFile,
-      'I1217 19:59:47.300000 447 machine_generate.go:598] Run: attempt 3 failed (request failed: stream idle timeout (5m0s): context deadline exceeded), retrying in 12s\n',
+      'I0615 19:59:47.300000 447 machine_generate.go:598] Run: attempt 3 failed (request failed: stream idle timeout (5m0s): context deadline exceeded), retrying in 12s\n',
       'utf8',
     )
     await watcher.pollNow('ses-1')
@@ -252,11 +252,11 @@ describe('AgyStreamRetryWatcher', () => {
     expect(emitted[2]!.effect.attempt).toBe(3)
 
     // Live output arrives -> onActivity suppresses stale retry timestamps.
-    currentNow = new Date(2026, 11, 17, 20, 5, 9, 0).getTime()
+    currentNow = new Date(2025, 5, 15, 20, 5, 9, 0).getTime()
     watcher.onActivity('ses-1')
     await appendFile(
       logFile,
-      'I1217 20:04:50.000000 447 machine_generate.go:598] Run: attempt 4 failed (stale error before output), retrying in 4s\n',
+      'I0615 20:04:50.000000 447 machine_generate.go:598] Run: attempt 4 failed (stale error before output), retrying in 4s\n',
       'utf8',
     )
     await watcher.pollNow('ses-1')
@@ -273,13 +273,13 @@ describe('AgyStreamRetryWatcher', () => {
       '.gemini',
       'antigravity-cli',
       'log',
-      `acp-server-20261217_194000-${pid}.log`,
+      `acp-server-20250615_194000-${pid}.log`,
     )
     await writeFile(logFile, '', 'utf8')
 
     let waitingBg = true
     let concurrent = false
-    const now = new Date(2026, 11, 17, 19, 45, 0, 0).getTime()
+    const now = new Date(2025, 5, 15, 19, 45, 0, 0).getTime()
     const emitted: ModelRetryEffect[] = []
     const watcher = new AgyStreamRetryWatcher({
       home: () => home,
@@ -295,7 +295,7 @@ describe('AgyStreamRetryWatcher', () => {
     watcher.onPromptStart('ses-bg')
     await appendFile(
       logFile,
-      'I1217 19:45:01.000000 447 machine_generate.go:598] Run: attempt 1 failed (request failed: EOF), retrying in 4s\n',
+      'I0615 19:45:01.000000 447 machine_generate.go:598] Run: attempt 1 failed (request failed: EOF), retrying in 4s\n',
       'utf8',
     )
     await watcher.pollNow('ses-bg')
@@ -310,6 +310,42 @@ describe('AgyStreamRetryWatcher', () => {
     await watcher.pollNow('ses-bg')
     expect(emitted).toHaveLength(1)
     expect(emitted[0]!.attempt).toBe(1)
+
+    watcher.stop()
+  })
+
+  it('ignores stale log files written before the current process started (PID reuse)', async () => {
+    const home = await makeAgyHome()
+    const pid = 61616
+    const logFile = path.join(
+      home,
+      '.gemini',
+      'antigravity-cli',
+      'log',
+      `acp-server-20250615_180000-${pid}.log`,
+    )
+    await writeFile(
+      logFile,
+      'I0615 19:45:01.000000 447 machine_generate.go:598] Run: attempt 1 failed (stale reused pid error), retrying in 4s\n',
+      'utf8',
+    )
+    const staleMtime = new Date(2025, 5, 15, 19, 30, 0, 0)
+    await utimes(logFile, staleMtime, staleMtime)
+
+    const now = new Date(2025, 5, 15, 19, 45, 0, 0).getTime()
+    const emitted: ModelRetryEffect[] = []
+    const watcher = new AgyStreamRetryWatcher({
+      home: () => home,
+      processOf: () => ({ pid, startedAt: new Date(2025, 5, 15, 19, 40, 0, 0).getTime() }),
+      appDataDirOf: () => 'antigravity-cli',
+      emit: (_id, effect) => emitted.push(effect),
+      pollMs: 0,
+      now: () => now,
+    })
+
+    watcher.onPromptStart('ses-stale')
+    await watcher.pollNow('ses-stale')
+    expect(emitted).toEqual([])
 
     watcher.stop()
   })
