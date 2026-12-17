@@ -4195,6 +4195,8 @@ export interface HostContract {
       level?: BotGrantLevel
       /** When true with `allow_permanent` on an unregistered local folder, registers it as a sidebar project. */
       registerProject?: boolean
+      /** When true with `allow_permanent` on an unregister-project card, unregisters the selected sidebar projects. */
+      unregisterProject?: boolean
     }
     result: void
   }

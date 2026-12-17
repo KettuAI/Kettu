@@ -595,7 +595,9 @@ function accessEntryMeta(
         requestKind: 'access',
         title: entry.requestedProjectName
           ? `${entry.botName} · ${entry.requestedProjectName}`
-          : `${entry.botName} · ${entry.hostName}`,
+          : entry.unregisterProjectOnly && entry.availableProjects.length > 0
+            ? `${entry.botName} · ${entry.availableProjects.map((p) => p.name).join(', ')}`
+            : `${entry.botName} · ${entry.hostName}`,
         mono: false,
       }
     case 'bot_ssh_access':

@@ -253,7 +253,8 @@
     "escalate_work_request": "Escalate work request",
     "handoff_to_bot": "Hand off to Bot",
     "open_bot_chat": "Open Bot chat",
-    "register_project": "Register folder as project"
+    "register_project": "Register folder as project",
+    "unregister_project": "Unregister sidebar project"
   },
   "agyTool": {
     "invoke_subagent": "Start sub-agent",

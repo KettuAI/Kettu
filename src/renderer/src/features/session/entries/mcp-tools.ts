@@ -177,6 +177,7 @@ const TARGETS = {
   handoff_to_bot: ['bot', 'title'],
   open_bot_chat: ['title', 'bot'],
   register_project: [{ path: 'path' }],
+  unregister_project: [{ path: 'path' }, { list: 'paths', separator: ', ' }],
 } satisfies Record<KettuTool, readonly Target[]>
 
 const known = (tool: string): tool is KettuTool => Object.hasOwn(TARGETS, tool)

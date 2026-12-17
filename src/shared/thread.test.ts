@@ -1109,6 +1109,39 @@ describe('isThreadEntry', () => {
     const botTargetAccess = valid.find((entry) => entry.kind === 'bot_target_access')!
     expect(isThreadEntry({ ...botTargetAccess, existingFolderGrantLevel: 'admin' })).toBe(false)
     expect(isThreadEntry({ ...botTargetAccess, registerProjectOnly: false })).toBe(false)
+    expect(isThreadEntry({ ...botTargetAccess, unregisterProjectOnly: true })).toBe(true)
+    expect(isThreadEntry({ ...botTargetAccess, unregisterProjectOnly: false })).toBe(false)
+    expect(
+      isThreadEntry({
+        ...botTargetAccess,
+        registerProjectOnly: true,
+        unregisterProjectOnly: true,
+      }),
+    ).toBe(false)
+    expect(
+      isThreadEntry({
+        ...botTargetAccess,
+        unregisterProjectOnly: true,
+        outcome: {
+          decision: 'allow_permanent',
+          projectMode: 'selected_projects',
+          projectPaths: ['/srv/demo'],
+          unregisteredProjects: true,
+        },
+      }),
+    ).toBe(true)
+    expect(
+      isThreadEntry({
+        ...botTargetAccess,
+        outcome: {
+          decision: 'allow_permanent',
+          projectMode: 'selected_projects',
+          projectPaths: ['/srv/demo'],
+          promotedProject: true,
+          unregisteredProjects: true,
+        },
+      }),
+    ).toBe(false)
     expect(isThreadEntry(null)).toBe(false)
     expect(isThreadEntry({ kind: 'mystery', id: 'x' })).toBe(false)
     expect(isThreadEntry({ kind: 'user', content: [] })).toBe(false)

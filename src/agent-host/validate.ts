@@ -6962,8 +6962,21 @@ export function createValidators(platform: Platform): Validators {
         }
         registerProject = o.registerProject
       }
+      let unregisterProject: boolean | undefined
+      if (o.unregisterProject !== undefined) {
+        if (typeof o.unregisterProject !== 'boolean') {
+          throw invalidParams('unregisterProject must be a boolean')
+        }
+        unregisterProject = o.unregisterProject
+      }
+      if (registerProject === true && unregisterProject === true) {
+        throw invalidParams('registerProject and unregisterProject cannot both be true')
+      }
       if (registerProject === true && decision !== 'allow_permanent') {
         throw invalidParams('registerProject requires decision allow_permanent')
+      }
+      if (unregisterProject === true && decision !== 'allow_permanent') {
+        throw invalidParams('unregisterProject requires decision allow_permanent')
       }
       if (
         decision !== 'decline' &&
@@ -6980,6 +6993,7 @@ export function createValidators(platform: Platform): Validators {
         ...(projectPaths === undefined ? {} : { projectPaths }),
         ...(o.level === undefined ? {} : { level: grantLevel(o.level) }),
         ...(registerProject === undefined ? {} : { registerProject }),
+        ...(unregisterProject === undefined ? {} : { unregisterProject }),
       }
     },
     'sessions.undoMemory': (params) => {

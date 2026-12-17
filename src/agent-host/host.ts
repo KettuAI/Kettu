@@ -1887,6 +1887,8 @@ export class AgentHost {
       delete: (botId) => this.bots.delete(botId),
       inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
       inspectRegisterProject: (params) => this.bots.inspectRegisterProject(params),
+      inspectUnregisterProjects: (params) => this.bots.inspectUnregisterProjects(params),
+      applyUnregisterProjects: (params) => this.bots.applyUnregisterProjects(params),
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) =>
         this.bots.accessWaitMs(this.sessions.botRefOf(sessionId), sessionId),
@@ -3896,6 +3898,14 @@ export class AgentHost {
       settings: () => this.settings,
       projects: () => this.projects.list(),
       addProject: (folderPath) => this.projects.add(folderPath),
+      removeProject: async (projectPath) => {
+        const record = this.projects.findPrimary(projectPath)
+        if (!record) return false
+        await this.autofix.removeProject(record.path, record.folders)
+        this.projects.remove(record)
+        this.options.send({ type: 'host:media-revoke', sessionId: null })
+        return true
+      },
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.agentOptions.get(agentId),
       refreshAgentLimits: (agentId) =>
@@ -11470,7 +11480,16 @@ export class AgentHost {
         this.bots.dropMemoryProposal(sessionId, entryId)
       },
       'sessions.answerBotTargetAccess': (
-        { sessionId, entryId, decision, projectMode, projectPaths, level, registerProject },
+        {
+          sessionId,
+          entryId,
+          decision,
+          projectMode,
+          projectPaths,
+          level,
+          registerProject,
+          unregisterProject,
+        },
         { device },
       ) =>
         sessions.answerBotTargetAccess(
@@ -11482,6 +11501,7 @@ export class AgentHost {
           fromDevice(device),
           level,
           registerProject,
+          unregisterProject,
         ),
       'sessions.undoMemory': ({ sessionId, entryId }) => {
         sessions.assertUserWritable(sessionId)

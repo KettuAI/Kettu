@@ -237,7 +237,8 @@
     "escalate_work_request": "上报工作请求",
     "handoff_to_bot": "转交给 Bot",
     "open_bot_chat": "打开 Bot 对话",
-    "register_project": "将文件夹添加为项目"
+    "register_project": "将文件夹添加为项目",
+    "unregister_project": "从侧边栏移除项目"
   },
   "agyTool": {
     "invoke_subagent": "启动子智能体",

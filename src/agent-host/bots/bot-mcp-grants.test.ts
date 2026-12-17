@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -22,6 +22,7 @@ import {
   BotTools,
   REGISTER_PROJECT,
   REQUEST_BOT_TARGET_ACCESS,
+  UNREGISTER_PROJECT,
   UPDATE_BOT,
   botToolsForRole,
   isBotToolAllowedForRole,
@@ -200,6 +201,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
   async function createBotManager(options?: {
     projects?: Project[]
     addProject?: (folderPath: string) => Promise<Project>
+    removeProject?: (projectPath: string) => Promise<boolean>
     remoteTargets?: Array<{
       hostId: string
       name: string
@@ -223,6 +225,14 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         projectList.push(added)
         return added
       })
+    const removeProject =
+      options?.removeProject ??
+      vi.fn(async (projectPath: string): Promise<boolean> => {
+        const idx = projectList.findIndex((item) => item.path === projectPath)
+        if (idx === -1) return false
+        projectList.splice(idx, 1)
+        return true
+      })
     const sessionBridge = makeSessionBridge()
     if (options?.markBotContextDirty) {
       sessionBridge.markBotContextDirty = options.markBotContextDirty
@@ -236,6 +246,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       settings: () => makeHostSettings(),
       projects: () => [...projectList],
       addProject,
+      removeProject,
       agents: () => [
         fakeAgentStatus('claude-code', 'Claude Code'),
         fakeAgentStatus('codex', 'Codex'),
@@ -253,7 +264,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     const manager = new BotManager(deps)
     await manager.load()
     botManagers.push(manager)
-    return { manager, projectList, addProject, events }
+    return { manager, projectList, addProject, removeProject, events }
   }
 
   async function createSessionHarness(options: {
@@ -1590,5 +1601,354 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         level: 'commands',
       },
     ])
+  })
+
+  it('requires explicit user confirmation for unregister_project (single & batch), enforces card security, cleans up standalone project grants, and preserves disk files (#6813)', async () => {
+    const repoA = path.join(fakeHome, 'workspace', 'repo-a')
+    const repoB = path.join(fakeHome, 'workspace', 'repo-b')
+    const repoC = path.join(fakeHome, 'workspace', 'repo-c')
+    const repoALink = path.join(fakeHome, 'workspace', 'repo-a-link')
+    const goneRepo = path.join(fakeHome, 'workspace', 'gone-repo')
+    const unregisteredRepo = path.join(fakeHome, 'workspace', 'not-registered')
+    await mkdir(repoA, { recursive: true })
+    await mkdir(repoB, { recursive: true })
+    await mkdir(repoC, { recursive: true })
+    await writeFile(path.join(repoA, 'README.md'), 'keep me on disk')
+    await symlink(repoA, repoALink, process.platform === 'win32' ? 'junction' : 'dir')
+
+    const { manager, projectList, removeProject } = await createBotManager({
+      projects: [
+        { path: repoA, name: 'repo-a', missing: false, lastOpenedAt: 1 },
+        { path: repoB, name: 'repo-b', missing: false, lastOpenedAt: 2 },
+        { path: repoC, name: 'repo-c', missing: false, lastOpenedAt: 3 },
+        { path: goneRepo, name: 'gone-repo', missing: true, lastOpenedAt: 4 },
+      ],
+    })
+    const botA = await manager.create({
+      name: 'Cleanup Bot',
+      handle: 'cleanupbot',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'computer', hostId: null, level: 'full' },
+        { kind: 'project', hostId: null, path: repoA, name: 'repo-a', level: 'commands' },
+        { kind: 'project', hostId: null, path: repoB, name: 'repo-b', level: 'write' },
+        { kind: 'project', hostId: null, path: repoC, name: 'repo-c', level: 'read' },
+        { kind: 'folder', hostId: null, path: path.join(fakeHome, 'workspace'), level: 'read' },
+        {
+          kind: 'project',
+          hostId: 'remote-1',
+          hostName: 'Build Box',
+          path: repoA,
+          name: 'repo-a',
+          level: 'commands',
+        },
+      ],
+    })
+    const peerBot = await manager.create({
+      name: 'Peer Bot',
+      handle: 'peerbot',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: repoA, name: 'repo-a', level: 'write' }],
+    })
+
+    // 1. Role visibility matches register_project: bot_main and bot_work only.
+    expect(
+      botToolsForRole({ origin: 'bot_main', isDerived: false }).some(
+        (t) => t.name === UNREGISTER_PROJECT,
+      ),
+    ).toBe(true)
+    expect(
+      botToolsForRole({ origin: 'bot_work', isDerived: false }).some(
+        (t) => t.name === UNREGISTER_PROJECT,
+      ),
+    ).toBe(true)
+    expect(isBotToolAllowedForRole(UNREGISTER_PROJECT, { origin: 'user', isDerived: false })).toBe(
+      false,
+    )
+    expect(
+      isBotToolAllowedForRole(UNREGISTER_PROJECT, { origin: 'routine', isDerived: false }),
+    ).toBe(false)
+    expect(
+      isBotToolAllowedForRole(UNREGISTER_PROJECT, { origin: 'subagent', isDerived: true }),
+    ).toBe(false)
+
+    // 2. Rejects traversal, relative, and null-byte paths before showing any card.
+    for (const badPath of ['relative/path', `${fakeHome}/workspace/../escape`, `${repoA}\0bad`]) {
+      const inspected = await manager.inspectUnregisterProjects({
+        botId: botA.id,
+        paths: [badPath],
+        reason: 'test',
+      })
+      expect(inspected.kind).toBe('denied')
+    }
+
+    // 3. Returns not_registered cleanly when none of the paths are registered.
+    const notFound = await manager.inspectUnregisterProjects({
+      botId: botA.id,
+      paths: [unregisteredRepo],
+      reason: 'cleanup',
+    })
+    expect(notFound).toEqual({ kind: 'not_registered', missingPaths: [unregisteredRepo] })
+
+    // 4. SessionManager.answerBotTargetAccess enforces unregisterProjectOnly boundaries.
+    const { sessions } = await createSessionHarness({ botManager: manager })
+    const wsDir = path.join(tmpDir, 'ws-unreg')
+    await mkdir(wsDir, { recursive: true })
+    const { sessionId: unregSessionId } = await sessions.createBotMainSession({
+      bot: {
+        id: botA.id,
+        name: botA.name,
+        handle: botA.handle,
+        description: '',
+        avatar: botA.avatar,
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: botA.grants,
+        limits: botA.limits,
+        paused: false,
+        mainSessionId: null,
+        createdAt: botA.createdAt,
+        updatedAt: botA.updatedAt,
+      },
+      workspaceDir: wsDir,
+      workspaceScoped: true,
+      title: botA.name,
+    })
+    const batchInspect = await manager.inspectUnregisterProjects({
+      botId: botA.id,
+      paths: [repoB, repoC, goneRepo, unregisteredRepo],
+      reason: 'Remove mistaken batch imports',
+    })
+    expect(batchInspect.kind).toBe('ask')
+    if (batchInspect.kind !== 'ask') throw new Error('expected ask')
+    expect(batchInspect.notRegistered).toEqual([unregisteredRepo])
+    expect(batchInspect.card).toMatchObject({
+      unregisterProjectOnly: true,
+      requestedProjectPath: null,
+      requestedProjectName: null,
+      availableProjects: [
+        { path: repoB, name: 'repo-b' },
+        { path: repoC, name: 'repo-c' },
+        { path: goneRepo, name: 'gone-repo' },
+      ],
+    })
+    const askedOnSession = sessions.botTargetAccessAsked(unregSessionId, batchInspect.card, 60_000)
+    expect(askedOnSession).not.toBeNull()
+    expect(sessions.pendingBotTargetAsks(botA.id)).toEqual([
+      expect.objectContaining({
+        entryId: askedOnSession!.entryId,
+        unregisterProjectOnly: true,
+        unregisterProjectCount: 3,
+      }),
+    ])
+    // Reject allow_once, allow_permanent without unregisterProject, all_projects, and paths not on card.
+    expect(() =>
+      sessions.answerBotTargetAccess(
+        unregSessionId,
+        askedOnSession!.entryId,
+        'allow_once',
+        'selected_projects',
+        [repoB],
+      ),
+    ).toThrow(/unregister/i)
+    expect(() =>
+      sessions.answerBotTargetAccess(
+        unregSessionId,
+        askedOnSession!.entryId,
+        'allow_permanent',
+        'selected_projects',
+        [repoB],
+      ),
+    ).toThrow(/unregister/i)
+    expect(() =>
+      sessions.answerBotTargetAccess(
+        unregSessionId,
+        askedOnSession!.entryId,
+        'allow_permanent',
+        'all_projects',
+        [repoB],
+        undefined,
+        undefined,
+        false,
+        true,
+      ),
+    ).toThrow(/select/i)
+    expect(() =>
+      sessions.answerBotTargetAccess(
+        unregSessionId,
+        askedOnSession!.entryId,
+        'allow_permanent',
+        'selected_projects',
+        [repoA],
+        undefined,
+        undefined,
+        false,
+        true,
+      ),
+    ).toThrow(/unregister/i)
+    // Accept partial selection (user unchecked repoC) -> resolves with unregisteredProjects: true!
+    sessions.answerBotTargetAccess(
+      unregSessionId,
+      askedOnSession!.entryId,
+      'allow_permanent',
+      'selected_projects',
+      [repoB, goneRepo],
+      undefined,
+      undefined,
+      false,
+      true,
+    )
+    await expect(askedOnSession!.answer).resolves.toMatchObject({
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: [repoB, goneRepo],
+      unregisteredProjects: true,
+    })
+
+    // 5. End-to-end BotTools flow: even with canAutoApproveTargetAccess=true, ALWAYS asks!
+    let pendingAnswer: ((answer: BotTargetAccessAnswer) => void) | null = null
+    const asks: BotTargetAccessAsk[] = []
+    const tools = new BotTools({
+      list: () => manager.list(),
+      get: (id) => manager.get(id),
+      findByHandle: async (h) => {
+        const found = manager.findByHandle(h)
+        return found ? manager.get(found.id) : null
+      },
+      create: (d) => manager.create(d),
+      update: (id, c) => manager.update(id, c),
+      delete: (id) => manager.delete(id),
+      inspectTargetAccess: (p) => manager.inspectTargetAccess(p),
+      inspectRegisterProject: (p) => manager.inspectRegisterProject(p),
+      inspectUnregisterProjects: (p) => manager.inspectUnregisterProjects(p),
+      applyUnregisterProjects: (p) => manager.applyUnregisterProjects(p),
+      applyTargetAccessGrant: (p) => manager.applyTargetAccessGrant(p),
+      canAutoApproveTargetAccess: () => true,
+      workOf: (id) => manager.workOf(id),
+      handoff: vi.fn(),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => botA.id,
+      sessionAgent: () => 'claude-code',
+      agents: () => [fakeAgentStatus('claude-code', 'Claude Code')],
+      ask: () => ({ entryId: 'c1', answer: new Promise<BotAnswer>(() => {}) }),
+      settle: () => {},
+      askTargetAccess: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `ta-${asks.length}`,
+          answer: new Promise<BotTargetAccessAnswer>((resolve) => {
+            pendingAnswer = resolve
+          }),
+        }
+      },
+    })
+
+    // 5a. Single path (via symlink) declined -> nothing changes.
+    const declineCall = tools.call({ sessionId: 's-unreg', project: tmpDir }, UNREGISTER_PROJECT, {
+      path: repoALink,
+      reason: 'Remove accidental project registration',
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(1))
+    expect(asks[0]).toMatchObject({
+      unregisterProjectOnly: true,
+      requestedProjectPath: repoA,
+      requestedProjectName: 'repo-a',
+      availableProjects: [{ path: repoA, name: 'repo-a' }],
+    })
+    pendingAnswer!({ decision: 'decline' })
+    const declineRes = await declineCall
+    expect(declineRes.structuredContent).toMatchObject({
+      outcome: 'decline',
+      unregisteredProjects: false,
+    })
+    expect(removeProject).not.toHaveBeenCalled()
+
+    // 5b. Single path confirmed -> removes sidebar project & standalone local project grant,
+    // preserves disk files, computer/folder/remote grants, and peer Bot's grants!
+    const singleConfirm = tools.call(
+      { sessionId: 's-unreg', project: tmpDir },
+      UNREGISTER_PROJECT,
+      {
+        path: repoALink,
+        reason: 'Remove accidental project registration',
+      },
+    )
+    await vi.waitFor(() => expect(asks).toHaveLength(2))
+    pendingAnswer!({
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: [repoA],
+      unregisteredProjects: true,
+    })
+    const singleRes = await singleConfirm
+    expect(singleRes.structuredContent).toMatchObject({
+      outcome: 'allow_permanent',
+      unregisteredProjects: true,
+      removedProjects: [{ path: repoA, name: 'repo-a' }],
+      keptProjects: [],
+      removedGrantCount: 1,
+    })
+    expect(projectList.some((p) => p.path === repoA)).toBe(false)
+    // Disk directory and file MUST remain untouched!
+    await expect(access(path.join(repoA, 'README.md'))).resolves.toBeUndefined()
+    // Calling Bot lost ONLY standalone local repoA project grant; computer, folder, remote, repoB, repoC intact!
+    const botAAfterSingle = await manager.get(botA.id)
+    expect(botAAfterSingle.grants).toEqual([
+      { kind: 'computer', hostId: null, level: 'full' },
+      { kind: 'project', hostId: null, path: repoB, name: 'repo-b', level: 'write' },
+      { kind: 'project', hostId: null, path: repoC, name: 'repo-c', level: 'read' },
+      { kind: 'folder', hostId: null, path: path.join(fakeHome, 'workspace'), level: 'read' },
+      {
+        kind: 'project',
+        hostId: 'remote-1',
+        hostName: 'Build Box',
+        path: repoA,
+        name: 'repo-a',
+        level: 'commands',
+      },
+    ])
+    // Peer Bot's grant is untouched!
+    expect((await manager.get(peerBot.id)).grants).toEqual([
+      { kind: 'project', hostId: null, path: repoA, name: 'repo-a', level: 'write' },
+    ])
+
+    // 5c. Batch unregister with partial check + cleanupGrants: false + missing-on-disk project + unregistered path.
+    const batchCall = tools.call({ sessionId: 's-unreg', project: tmpDir }, UNREGISTER_PROJECT, {
+      paths: [repoB, repoC, goneRepo, repoB, unregisteredRepo],
+      cleanupGrants: false,
+      reason: 'Bulk cleanup of migrated subdirectories',
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(3))
+    expect(asks[2]?.availableProjects).toEqual([
+      { path: repoB, name: 'repo-b' },
+      { path: repoC, name: 'repo-c' },
+      { path: goneRepo, name: 'gone-repo' },
+    ])
+    // User unchecks repoC and confirms repoB + goneRepo!
+    pendingAnswer!({
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: [repoB, goneRepo],
+      unregisteredProjects: true,
+    })
+    const batchRes = await batchCall
+    expect(batchRes.structuredContent).toMatchObject({
+      outcome: 'allow_permanent',
+      unregisteredProjects: true,
+      removedProjects: [
+        { path: repoB, name: 'repo-b' },
+        { path: goneRepo, name: 'gone-repo' },
+      ],
+      keptProjects: [{ path: repoC, name: 'repo-c' }],
+      notRegistered: [unregisteredRepo],
+      removedGrantCount: 0,
+    })
+    // Only repoC remains registered in sidebar; repoB's grant stayed because cleanupGrants was false!
+    expect(projectList.map((p) => p.path)).toEqual([repoC])
+    expect(
+      (await manager.get(botA.id)).grants.some((g) => g.kind === 'project' && g.path === repoB),
+    ).toBe(true)
   })
 })

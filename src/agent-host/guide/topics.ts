@@ -897,8 +897,11 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'When a target is not granted, `start_session` or `request_bot_target_access` asks the ' +
       'user with a card (Deny, Just this once, Add to grants, or Add as project & allow for an ' +
       'unregistered local folder). To propose registering a newly created or cloned local folder ' +
-      'as a sidebar project, call `register_project`, which ALWAYS waits for an explicit ' +
-      'confirmation card even in Full access mode.\n' +
+      'as a sidebar project, call `register_project`. To propose removing one or more registered ' +
+      'local projects from the sidebar (`path` or `paths`, without deleting local disk files or ' +
+      'existing session history), call `unregister_project`, which ALWAYS waits for an explicit ' +
+      'interactive confirmation card (even in Full access mode or with Strict permissions off) ' +
+      'where the user can check or uncheck individual projects.\n' +
       '- A Bot work session with write access in a registered project automatically isolates in a ' +
       'git worktree (overriding `worktree: false` with a note in the `start_session` result; to ' +
       'run directly in place without a worktree, use a read-only grant, an authorized extra ' +
