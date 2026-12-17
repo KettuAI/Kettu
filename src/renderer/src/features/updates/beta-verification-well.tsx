@@ -55,6 +55,7 @@ export function BetaVerificationWell() {
   const [reason, setReason] = useState('')
   const [attachReport, setAttachReport] = useState(true)
   const [submitting, setSubmitting] = useState<'approve' | 'block' | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
 
   if (isWeb || cloudOff) return null
@@ -93,11 +94,115 @@ export function BetaVerificationWell() {
     )
   }
 
+  const handleRefresh = async (): Promise<void> => {
+    if (refreshing) return
+    setRefreshing(true)
+    try {
+      await refreshBetaStatus(true)
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
   const status = beta?.status ?? null
   const votingOpen = isBetaVotingOpen(status)
-  if (!beta || !status || !status.isActiveBeta || (!votingOpen && !status.myVote)) return null
+  const version = status?.version || updateStatus?.current || beta?.version || ''
 
-  const version = status.version || updateStatus?.current || beta.version
+  if (!beta) return null
+
+  // Keep the verification area discoverable on the beta channel when status fails to load or
+  // when a recently tested version has already promoted or has no active verification gate.
+  if (!status) {
+    if (channel !== 'beta') return null
+    const hasError = Boolean(beta.error)
+    return (
+      <div className="k-beta-well">
+        <div className="k-beta-well__top">
+          <div className="k-beta-well__body">
+            <div className="k-beta-well__title">
+              <span className="k-dot" data-tone={hasError ? 'warn' : 'new'} aria-hidden="true" />
+              <span>
+                {hasError
+                  ? t('updates:beta.wellErrorTitle')
+                  : t('updates:beta.wellInactiveTitle', { version })}
+              </span>
+            </div>
+            <div className="k-beta-well__meta">
+              <span>
+                {hasError ? t('updates:beta.wellErrorDesc') : t('updates:beta.wellInactiveDesc')}
+              </span>
+            </div>
+          </div>
+          <div className="k-beta-well__actions">
+            <SetButton
+              variant={hasError ? 'secondary' : 'ghost'}
+              size="sm"
+              loading={refreshing}
+              onClick={() => void handleRefresh()}
+            >
+              {hasError ? t('common:actions.retry') : t('updates:beta.refreshStatus')}
+            </SetButton>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (!votingOpen && !status.myVote) {
+    if (channel !== 'beta') return null
+    const promoted =
+      status.gateStatus === 'rolling_out' ||
+      status.gateStatus === 'full' ||
+      status.gateStatus === 'paused'
+    const closed =
+      status.gateStatus === 'blocked' ||
+      status.gateStatus === 'abandoned' ||
+      status.gateStatus === 'rolled_back'
+    return (
+      <div className="k-beta-well">
+        <div className="k-beta-well__top">
+          <div className="k-beta-well__body">
+            <div className="k-beta-well__title">
+              <span
+                className="k-dot"
+                data-tone={promoted ? 'ok' : closed ? 'warn' : 'new'}
+                aria-hidden="true"
+              />
+              <span>
+                {promoted
+                  ? t('updates:beta.wellPromotedTitle', { version })
+                  : closed
+                    ? t('updates:beta.wellClosedTitle', { version })
+                    : t('updates:beta.wellInactiveTitle', { version })}
+              </span>
+            </div>
+            <div className="k-beta-well__meta">
+              <span>
+                {promoted
+                  ? t('updates:beta.wellPromotedDesc')
+                  : closed
+                    ? t('updates:beta.wellClosedDesc')
+                    : t('updates:beta.wellInactiveDesc')}
+              </span>
+            </div>
+          </div>
+          {!promoted && !closed && (
+            <div className="k-beta-well__actions">
+              <SetButton
+                variant="ghost"
+                size="sm"
+                loading={refreshing}
+                onClick={() => void handleRefresh()}
+              >
+                {t('updates:beta.refreshStatus')}
+              </SetButton>
+            </div>
+          )}
+        </div>
+      </div>
+    )
+  }
+
   const { summary, rewards, myVote, minActiveMinutes } = status
   const activeMinutes = beta.activeMinutes
   const remainingMinutes = Math.max(0, minActiveMinutes - activeMinutes)

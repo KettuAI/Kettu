@@ -559,6 +559,17 @@
     "cardThanksBlocked": "Reviewed with priority",
     "dismissTooltip": "Don’t show again for this version",
     "dismissedToast": "Dismissed for this version. You can confirm anytime in Settings › Updates.",
+    "snoozeButton": "Still testing · remind in {{minutes}} min",
+    "snoozedToast": "Reminder snoozed for {{minutes}} more active min. You can also confirm anytime in Settings › Updates.",
+    "wellErrorTitle": "Could not load Beta verification status",
+    "wellErrorDesc": "Check your network or proxy connection and try again.",
+    "wellPromotedTitle": "Beta {{version}} has been promoted to Stable",
+    "wellPromotedDesc": "Verification has closed for this release. You can confirm again on the next Beta.",
+    "wellClosedTitle": "Verification for Beta {{version}} has closed",
+    "wellClosedDesc": "This build is no longer accepting new confirmation votes.",
+    "wellInactiveTitle": "No active Beta verification for {{version}}",
+    "wellInactiveDesc": "When you run an active Beta build, you can confirm stability or report issues here.",
+    "refreshStatus": "Refresh",
     "votingClosed": "Voting has closed for this Beta version."
   }
 }

@@ -146,6 +146,13 @@ describe('beta verification helpers', () => {
     expect(isBetaPromptEligible({ ...base, signedIn: false })).toBe(false)
     expect(isBetaPromptEligible({ ...base, dismissedPrompt: true })).toBe(false)
     expect(isBetaPromptEligible({ ...base, activeMinutes: 9 })).toBe(false)
+    expect(isBetaPromptEligible({ ...base, activeMinutes: 10, snoozedUntilMinutes: 40 })).toBe(
+      false,
+    )
+    expect(isBetaPromptEligible({ ...base, activeMinutes: 39, snoozedUntilMinutes: 40 })).toBe(
+      false,
+    )
+    expect(isBetaPromptEligible({ ...base, activeMinutes: 40, snoozedUntilMinutes: 40 })).toBe(true)
     expect(
       isBetaPromptEligible({
         ...base,

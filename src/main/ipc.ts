@@ -1367,6 +1367,7 @@ export function registerIpcHandlers({
   })
   handle('update:beta-vote', 1, (_, input) => betaVerification.vote(input))
   handle('update:dismiss-beta-prompt', 0, () => betaVerification.dismissPrompt())
+  handle('update:snooze-beta-prompt', 0, () => betaVerification.snoozePrompt())
 
   handle('agent-host:restart', 0, () => {
     agentHost.restart()
