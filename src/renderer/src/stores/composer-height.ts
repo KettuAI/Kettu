@@ -24,12 +24,29 @@ export function composerBoxHeightValue(height: number): string {
   return `min(${height}px, ${MAX_HEIGHT_SHARE * 100}svh)`
 }
 
-/** Applies or clears `--box-height` directly on cached composer host elements during a drag. */
+/** CSS custom properties for a dragged composer height, empty while automatic. */
+export function composerBoxHeightStyle(
+  height: number | null,
+): Record<'--box-height' | '--box-content-min-height', string> | Record<never, never> {
+  if (height === null) return {}
+  return {
+    '--box-height': composerBoxHeightValue(height),
+    // Fill a dragged scroller without clamping long content via `align-self: stretch`.
+    '--box-content-min-height': '100%',
+  }
+}
+
+/** Applies or clears height variables directly on cached composer host elements during a drag. */
 export function previewComposerHeight(hosts: readonly HTMLElement[], height: number | null): void {
   const value = height === null ? null : composerBoxHeightValue(height)
   for (const el of hosts) {
-    if (value === null) el.style.removeProperty('--box-height')
-    else el.style.setProperty('--box-height', value)
+    if (value === null) {
+      el.style.removeProperty('--box-height')
+      el.style.removeProperty('--box-content-min-height')
+    } else {
+      el.style.setProperty('--box-height', value)
+      el.style.setProperty('--box-content-min-height', '100%')
+    }
   }
 }
 
