@@ -368,6 +368,7 @@
     "announceAdded": "已添加 {{name}}",
     "announceRemoved": "已移除 {{name}}",
     "add": "添加文件、照片或文件夹",
+    "addTextOnly": "添加到输入",
     "addFiles": "添加文件或照片…",
     "uploadFromThisComputer": "从本机上传…",
     "addFilesFromHost": "从 {{host}} 选择文件…",

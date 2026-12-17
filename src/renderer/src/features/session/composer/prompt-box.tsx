@@ -17,7 +17,10 @@ import { useTranslation } from 'react-i18next'
 import type { DelegateTargetAgent } from '@shared/agent-host'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import { SESSION_MENTION_LIMIT, type GrantedBotSessionRow } from '@shared/bot-session-mentions'
-import { resolveEmptyBackspaceAttachment } from '@shared/composer-attachments'
+import {
+  resolveEmptyBackspaceAttachment,
+  resolveVisibleAttachmentHiddenKeys,
+} from '@shared/composer-attachments'
 import {
   clearMentionQuery,
   mentionBrowseRestoreKey,
@@ -310,7 +313,17 @@ export const PromptBox = memo(function PromptBox({
   onKeyDown: (event: KeyboardEvent, state?: { popoverOpen: boolean }) => void
 }) {
   const { t } = useTranslation('composer')
-  const { draft, projectPath, disabled, source, attachments, update, editor, setCaret } = box
+  const {
+    draft,
+    projectPath,
+    disabled,
+    attachmentsDisabled,
+    source,
+    attachments,
+    update,
+    editor,
+    setCaret,
+  } = box
   // The `/` whose list Esc or leaving the box closed.
   const [slashDismissed, setSlashDismissed] = useState<number | null>(null)
   // The slash token just chosen from the list, kept suppressed if selection lands on its edge or
@@ -820,9 +833,15 @@ export const PromptBox = memo(function PromptBox({
   }, [open, active, listId])
   const choose = (row: MentionRow) => {
     if (!mention || !projectPath) return
-    const inserted = mentionInsertName(row, projectPath)
+    // In text-only mode insert the project-relative path without creating a draft attachment so
+    // the mention stays a clickable file chip while keeping attachments empty.
+    const inserted = mentionInsertName(
+      attachmentsDisabled ? { ...row, disambiguate: true } : row,
+      projectPath,
+    )
     const next = replaceMention(source.text, mention, inserted)
     update(next.text, next.caret)
+    if (attachmentsDisabled) return
     box.limitError(
       attachMention(
         draft,
@@ -961,6 +980,8 @@ export const PromptBox = memo(function PromptBox({
     focused,
     popoverOpen: open,
   })
+
+  const trayHidden = resolveVisibleAttachmentHiddenKeys(chips.hidden, attachmentsDisabled)
 
   const clearActiveMentionQuery = () => {
     if (!mention || mention.query === '') return
@@ -1115,7 +1136,7 @@ export const PromptBox = memo(function PromptBox({
         viewing !== null,
       composing: compositionStore.current !== null,
       attachments: draftAttachments(draft),
-      hidden: chips.hidden,
+      hidden: trayHidden,
     })
     if (backspaceAttachment) {
       event.preventDefault()
@@ -1185,7 +1206,7 @@ export const PromptBox = memo(function PromptBox({
           onPasteAsText={box.pasteAsText}
           onError={box.setError}
           onLeave={box.focus}
-          hidden={chips.hidden}
+          hidden={trayHidden}
         />
         <div className="kettu-prompt__editor flex min-h-0 min-w-0 shrink flex-col">
           <ComposerEditor
@@ -1630,7 +1651,7 @@ export const PromptBox = memo(function PromptBox({
           onPicked={() => requestAnimationFrame(() => box.focus())}
         />
       )}
-      {(hostId !== null || isWeb) && box.remoteFolderPickerMounted && (
+      {!attachmentsDisabled && (hostId !== null || isWeb) && box.remoteFolderPickerMounted && (
         <HostFolderDialog
           hostId={hostId}
           open={box.remoteFolderPickerOpen}
@@ -1645,7 +1666,7 @@ export const PromptBox = memo(function PromptBox({
           }}
         />
       )}
-      {(hostId !== null || isWeb) && box.remoteFilePickerMounted && (
+      {!attachmentsDisabled && (hostId !== null || isWeb) && box.remoteFilePickerMounted && (
         <HostFilePickerDialog
           hostId={hostId}
           open={box.remoteFilePickerOpen}

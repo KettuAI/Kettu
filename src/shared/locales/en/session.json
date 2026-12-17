@@ -1562,6 +1562,7 @@
       "worktreeHint": "A task works in a worktree and on a branch of its own.",
       "worktreeNote": "A task works in its own worktree, on a new branch cut from <base>{{base}}</base>. Kettu names it when you send.",
       "textOnly": "A task takes text only: remove the attachments to send it.",
+      "attachmentsDisabled": "Workflow launch takes text only and does not accept file or image attachments.",
       "stepAgents": "Choose an enabled agent to run workflow steps.",
       "previewFoot": "Auto steps pick models automatically from your prompt complexity and plan limits",
       "previewFootAuto": "Auto steps pick models automatically from your prompt complexity and plan limits",
