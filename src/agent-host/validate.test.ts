@@ -4443,6 +4443,62 @@ describe('worktree requests', () => {
         registerProject: 'yes',
       }),
     )
+    expect(
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['/tmp/old-repo'],
+        unregisterProject: true,
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      entryId: 'e:1',
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: ['/tmp/old-repo'],
+      unregisterProject: true,
+    })
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_once',
+        projectMode: 'selected_projects',
+        projectPaths: ['/tmp/old-repo'],
+        unregisterProject: true,
+      }),
+    )
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'decline',
+        unregisterProject: true,
+      }),
+    )
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['/tmp/old-repo'],
+        registerProject: true,
+        unregisterProject: true,
+      }),
+    )
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['/tmp/old-repo'],
+        unregisterProject: 'yes',
+      }),
+    )
     rejects(() =>
       posix['sessions.answerBotTargetAccess']({
         sessionId: 's1',

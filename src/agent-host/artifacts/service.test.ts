@@ -145,6 +145,7 @@ describe('the servers a session attaches with', () => {
       'get_bot',
       'request_bot_target_access',
       'register_project',
+      'unregister_project',
       'report_delivery',
       'read_bot_work',
       'answer_work_request',

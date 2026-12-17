@@ -883,6 +883,8 @@ export interface BotManagerDeps {
   projects(): readonly Project[]
   /** Registers an existing local directory as a sidebar project after explicit user confirmation. */
   addProject?(folderPath: string): Promise<Project>
+  /** Unregisters a local sidebar project by primary path without deleting files or session history. */
+  removeProject?(projectPath: string): Promise<boolean>
   agents(): readonly AgentStatus[]
   agentOptions?(agentId: AgentId): AgentOptions | null
   /** 触发无人值守配额保护前按需刷新本地 Agent 最新套餐额度，避免官方提前重置后仍被旧缓存误拦。 */
@@ -1059,6 +1061,7 @@ export type BotTargetAccessCardDraft = Pick<
   | 'requestedProjectName'
   | 'requestedFolder'
   | 'registerProjectOnly'
+  | 'unregisterProjectOnly'
   | 'existingFolderGrantLevel'
   | 'availableProjects'
   | 'existingProjects'
@@ -7324,6 +7327,269 @@ export class BotManager {
         reason: params.reason.trim().slice(0, 500),
         level: wanted,
       },
+    }
+  }
+
+  /**
+   * Validates one or more local project paths for explicit user-confirmed sidebar project
+   * unregistration (`unregister_project`). Never auto-unregisters, never touches files on disk,
+   * and never deletes existing session history.
+   */
+  async inspectUnregisterProjects(params: {
+    botId: string
+    paths: readonly string[]
+    reason: string
+  }): Promise<
+    | { kind: 'denied'; reason: string }
+    | { kind: 'not_registered'; missingPaths: string[] }
+    | { kind: 'ask'; card: BotTargetAccessCardDraft; notRegistered: string[] }
+  > {
+    await this.load()
+    const bot = this.bots.get(params.botId)
+    if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    if (!this.deps.removeProject) {
+      return {
+        kind: 'denied',
+        reason: 'Unregistering sidebar projects is unavailable on this host.',
+      }
+    }
+    if (params.paths.length === 0) {
+      return { kind: 'denied', reason: 'At least one local project path is required.' }
+    }
+
+    const platform = this.deps.platform
+    const homeDir = this.homeDir()
+    const candidates: Array<{ raw: string; expanded: string }> = []
+    for (const item of params.paths) {
+      const raw = item.trim()
+      if (!raw || raw.includes('\0')) {
+        return { kind: 'denied', reason: 'A valid absolute local project path is required.' }
+      }
+      if (raw.split(/[/\\]+/).some((segment) => segment === '..')) {
+        return {
+          kind: 'denied',
+          reason: 'Path traversal segments ("..") are not allowed when unregistering a project.',
+        }
+      }
+      const isAbs =
+        platform === 'win32'
+          ? /^[a-zA-Z]:[\\/]/.test(raw) || /^\\\\[^\\]+\\[^\\]+/.test(raw)
+          : raw.startsWith('/')
+      if (!isAbs && !isHomeRelativeBotFolderPath(raw, platform)) {
+        return {
+          kind: 'denied',
+          reason:
+            'An absolute local project path (or ~/... path) is required to unregister a project.',
+        }
+      }
+      const expanded = isHomeRelativeBotFolderPath(raw, platform)
+        ? `${homeDir}${raw.slice(1)}`
+        : raw
+      candidates.push({ raw, expanded })
+    }
+
+    const registeredByKey = new Map<string, Project>()
+    for (const proj of this.deps.projects()) {
+      const directKey = normalizeBotProjectPath(proj.path, platform)
+      if (directKey && !registeredByKey.has(directKey)) {
+        registeredByKey.set(directKey, proj)
+      }
+      const canonicalProj = await realpath(proj.path).catch(() => null)
+      if (canonicalProj) {
+        const canonicalKey = normalizeBotProjectPath(canonicalProj, platform)
+        if (canonicalKey && !registeredByKey.has(canonicalKey)) {
+          registeredByKey.set(canonicalKey, proj)
+        }
+      }
+    }
+
+    const matched: { path: string; name: string }[] = []
+    const matchedKeys = new Set<string>()
+    const notRegistered: string[] = []
+    const seenMissing = new Set<string>()
+    for (const { raw, expanded } of candidates) {
+      const directKey = normalizeBotProjectPath(expanded, platform)
+      let found = directKey ? registeredByKey.get(directKey) : undefined
+      if (!found) {
+        const canonical = await realpath(expanded).catch(() => null)
+        if (canonical) {
+          const canonicalKey = normalizeBotProjectPath(canonical, platform)
+          if (canonicalKey) found = registeredByKey.get(canonicalKey)
+        }
+      }
+      if (found) {
+        const key = normalizeBotProjectPath(found.path, platform)
+        if (!matchedKeys.has(key)) {
+          matchedKeys.add(key)
+          matched.push({ path: found.path, name: found.name })
+        }
+      } else if (!seenMissing.has(raw)) {
+        seenMissing.add(raw)
+        notRegistered.push(raw)
+      }
+    }
+
+    if (matched.length === 0) {
+      return { kind: 'not_registered', missingPaths: notRegistered }
+    }
+
+    const localHost = (await this.discoverAllTargets({ allowCached: true })).find(
+      (target) => target.hostId === null,
+    )
+    const hostName = localHost?.name ?? (this.deps.hostName().trim() || os.hostname())
+    const existingPermanent =
+      targetPolicy(bot).authorizedHosts?.some((h) => h.hostId === null) ?? false
+    const single = matched.length === 1 ? matched[0]! : null
+
+    return {
+      kind: 'ask',
+      card: {
+        botId: bot.id,
+        botName: bot.name,
+        botHandle: bot.handle,
+        hostId: null,
+        hostName,
+        platform,
+        online: true,
+        alreadyAuthorizedHost: existingPermanent,
+        requestedProjectPath: single ? single.path : null,
+        requestedProjectName: single ? single.name : null,
+        unregisterProjectOnly: true,
+        availableProjects: matched,
+        existingProjects: [],
+        reason: params.reason.trim().slice(0, 500),
+      },
+      notRegistered,
+    }
+  }
+
+  /**
+   * Unregisters user-confirmed local sidebar projects without deleting disk directories or
+   * existing session history, and optionally removes matching standalone local `project` grants
+   * on the requesting Bot (never altering `computer`, `folder`, remote, or peer Bots' grants).
+   */
+  async applyUnregisterProjects(params: {
+    botId: string
+    projectPaths: readonly string[]
+    cleanupGrants?: boolean
+  }): Promise<{
+    hostName: string
+    removedProjects: { path: string; name: string }[]
+    alreadyGone: string[]
+    removedGrantCount: number
+  }> {
+    await this.load()
+    const bot = this.bots.get(params.botId)
+    if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    if (!this.deps.removeProject) {
+      throw new HostError(
+        'unavailable',
+        'Unregistering sidebar projects is unavailable on this host.',
+      )
+    }
+
+    const platform = this.deps.platform
+    const localHost = (await this.discoverAllTargets({ allowCached: true })).find(
+      (target) => target.hostId === null,
+    )
+    const hostName = localHost?.name ?? (this.deps.hostName().trim() || os.hostname())
+
+    const registeredByKey = new Map<string, Project>()
+    for (const proj of this.deps.projects()) {
+      const directKey = normalizeBotProjectPath(proj.path, platform)
+      if (directKey && !registeredByKey.has(directKey)) {
+        registeredByKey.set(directKey, proj)
+      }
+      const canonicalProj = await realpath(proj.path).catch(() => null)
+      if (canonicalProj) {
+        const canonicalKey = normalizeBotProjectPath(canonicalProj, platform)
+        if (canonicalKey && !registeredByKey.has(canonicalKey)) {
+          registeredByKey.set(canonicalKey, proj)
+        }
+      }
+    }
+
+    const removedProjects: { path: string; name: string }[] = []
+    const alreadyGone: string[] = []
+    const removedKeys = new Set<string>()
+    const handledKeys = new Set<string>()
+
+    for (const raw of params.projectPaths) {
+      const directKey = normalizeBotProjectPath(raw, platform)
+      let found = directKey ? registeredByKey.get(directKey) : undefined
+      if (!found) {
+        const canonical = await realpath(raw).catch(() => null)
+        if (canonical) {
+          const canonicalKey = normalizeBotProjectPath(canonical, platform)
+          if (canonicalKey) found = registeredByKey.get(canonicalKey)
+        }
+      }
+      if (!found) {
+        if (directKey && !handledKeys.has(directKey)) {
+          handledKeys.add(directKey)
+          alreadyGone.push(raw)
+        }
+        continue
+      }
+      const primaryKey = normalizeBotProjectPath(found.path, platform)
+      if (handledKeys.has(primaryKey)) continue
+      handledKeys.add(primaryKey)
+
+      const pathKeys = (await this.targetPaths(null, found.path))
+        .map((p) => normalizeBotProjectPath(p, platform))
+        .filter((k) => k.length > 0)
+      const removed = await this.deps.removeProject(found.path)
+      if (removed) {
+        removedProjects.push({ path: found.path, name: found.name })
+        if (primaryKey) removedKeys.add(primaryKey)
+        for (const k of pathKeys) removedKeys.add(k)
+      } else {
+        alreadyGone.push(found.path)
+      }
+    }
+
+    let removedGrantCount = 0
+    if (params.cleanupGrants !== false && removedKeys.size > 0) {
+      let nextBot: Bot | null = null
+      await this.writeBot(bot.id, async () => {
+        const current = this.bots.get(bot.id) ?? bot
+        const kept: BotGrant[] = []
+        for (const grant of current.grants) {
+          if (grant.kind === 'project' && grant.hostId === null) {
+            const grantKeys = (await this.targetPaths(null, grant.path))
+              .map((p) => normalizeBotProjectPath(p, platform))
+              .filter((k) => k.length > 0)
+            if (grantKeys.some((k) => removedKeys.has(k))) {
+              removedGrantCount++
+              continue
+            }
+          }
+          kept.push(grant)
+        }
+        if (removedGrantCount > 0) {
+          nextBot = {
+            ...current,
+            grants: normalizeBotGrants(kept),
+            updatedAt: this.now(),
+          }
+          await this.storage.saveBotConfig(nextBot)
+          this.bots.set(current.id, nextBot)
+        }
+      })
+      if (nextBot !== null) {
+        const changed: Bot = nextBot
+        for (const sessionId of this.openChatSessions(changed)) {
+          this.deps.sessions.markBotContextDirty?.(sessionId)
+        }
+        await this.emitBotChanged(changed)
+      }
+    }
+
+    return {
+      hostName,
+      removedProjects,
+      alreadyGone,
+      removedGrantCount,
     }
   }
 

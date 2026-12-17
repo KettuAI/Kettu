@@ -2329,6 +2329,8 @@ export interface BotTargetAccessEntry {
   requestedFolder?: boolean
   /** True when the card specifically proposes registering an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
+  /** True when the card specifically proposes unregistering one or more local sidebar projects. */
+  unregisterProjectOnly?: true
   /**
    * Present when the requested registered project already has an exact same-path permanent `folder`
    * grant on this host (for example, a paired remote directory later registered as a project),
@@ -4367,6 +4369,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.requestedProjectName === null || typeof value.requestedProjectName === 'string') &&
         (value.requestedFolder === undefined || typeof value.requestedFolder === 'boolean') &&
         (value.registerProjectOnly === undefined || value.registerProjectOnly === true) &&
+        (value.unregisterProjectOnly === undefined || value.unregisterProjectOnly === true) &&
+        !(value.registerProjectOnly === true && value.unregisterProjectOnly === true) &&
         (value.existingFolderGrantLevel === undefined ||
           isBotGrantLevel(value.existingFolderGrantLevel)) &&
         Array.isArray(value.availableProjects) &&
