@@ -41,8 +41,17 @@ const PORT_PROBE_TIMEOUT_MS = 3_000
 /** 客户端读取 `core:ports` 响应体的最大允许字节数（256 KiB）。 */
 const MAX_PORTS_RESPONSE_BYTES = 256 * 1024
 
+const DEFAULT_PORTS_READ_TIMEOUT_MS = 15_000
+
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
+
+function abortError(reason?: unknown): Error {
+  if (reason instanceof Error) return reason
+  const error = new Error(typeof reason === 'string' && reason.length > 0 ? reason : 'Aborted')
+  error.name = 'AbortError'
+  return error
+}
 
 export type LoopbackConnectFn = (host: string, port: number) => net.Socket
 export interface ForwardLookupAddress {
@@ -969,6 +978,9 @@ export class UserForwardsService {
             cleanup()
             socket.destroy()
           }
+          if (!stream.closed) {
+            void stream.cancel().catch(() => {})
+          }
         })
         .finally(() => {
           pendingSocketWrites--
@@ -992,6 +1004,9 @@ export class UserForwardsService {
           if (!cleanedUp) {
             cleanup()
             socket.destroy()
+          }
+          if (!stream.closed) {
+            void stream.cancel().catch(() => {})
           }
         })
     })
@@ -1077,23 +1092,100 @@ export async function discoverRemoteLoopbackPorts(
   hostId: string,
   options: OpenDataStreamOptions = {},
 ): Promise<DiscoveredLoopbackPort[]> {
+  if (options.signal?.aborted) {
+    throw abortError(options.signal.reason)
+  }
   const stream = await openDataStream(
     hostId,
     { kind: 'core', service: 'ports' },
     undefined,
     options,
   )
+  let cleanupRead = (): void => {}
   try {
-    await stream.end()
+    if (options.signal?.aborted) {
+      throw abortError(options.signal.reason)
+    }
+    const readTimeoutMs =
+      typeof options.timeoutMs === 'number' &&
+      Number.isFinite(options.timeoutMs) &&
+      options.timeoutMs > 0
+        ? options.timeoutMs
+        : DEFAULT_PORTS_READ_TIMEOUT_MS
     const chunks: Uint8Array[] = []
     let total = 0
-    await new Promise<void>((resolve, reject) => {
+    const readPromise = new Promise<void>((resolve, reject) => {
+      let settled = false
       let ended = false
-      stream.onData((chunk) => {
+      let timer: ReturnType<typeof setTimeout> | null = null
+      let offData = (): void => {}
+      let offEnd = (): void => {}
+      let offClose = (): void => {}
+
+      const cleanup = (): void => {
+        if (timer !== null) {
+          clearTimeout(timer)
+          timer = null
+        }
+        options.signal?.removeEventListener('abort', onAbort)
+        offData()
+        offEnd()
+        offClose()
+      }
+      cleanupRead = cleanup
+
+      const finishResolve = (): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      }
+
+      const finishReject = (err: Error): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(err)
+      }
+
+      const onAbort = (): void => {
+        void stream
+          .cancel({ code: 'unavailable', message: 'Port discovery aborted' })
+          .catch(() => {})
+        finishReject(abortError(options.signal?.reason))
+      }
+
+      if (options.signal) {
+        if (options.signal.aborted) {
+          onAbort()
+          return
+        }
+        options.signal.addEventListener('abort', onAbort, { once: true })
+      }
+
+      timer = setTimeout(() => {
+        timer = null
+        void stream
+          .cancel({ code: 'timeout', message: 'Timed out reading loopback ports response' })
+          .catch(() => {})
+        finishReject(
+          new PortRequestError({
+            code: 'timeout',
+            message: 'Timed out reading loopback ports response',
+          }),
+        )
+      }, readTimeoutMs)
+      timer.unref?.()
+
+      // Attach listeners before sending local EOF so a fast peer response cannot race ahead.
+      offData = stream.onData((chunk) => {
+        if (settled) return
         total += chunk.length
         if (total > MAX_PORTS_RESPONSE_BYTES) {
-          void stream.cancel({ code: 'invalid_params', message: 'Port list payload too large' })
-          reject(
+          void stream
+            .cancel({ code: 'invalid_params', message: 'Port list payload too large' })
+            .catch(() => {})
+          finishReject(
             new PortRequestError({
               code: 'invalid_params',
               message: 'Port list payload exceeded maximum size',
@@ -1104,20 +1196,34 @@ export async function discoverRemoteLoopbackPorts(
         chunks.push(chunk.slice())
         stream.consume(chunk.length)
       })
-      stream.onEnd(() => {
+      if (settled) {
+        offData()
+        return
+      }
+      offEnd = stream.onEnd(() => {
         ended = true
-        resolve()
+        finishResolve()
       })
-      stream.onClose((error) => {
+      if (settled) {
+        offEnd()
+        return
+      }
+      offClose = stream.onClose((error) => {
         if (!ended) {
-          reject(
+          finishReject(
             error
               ? new PortRequestError(error)
               : new Error('Port discovery stream closed before EOF'),
           )
         }
       })
+      if (settled) {
+        offClose()
+      }
     })
+    readPromise.catch(() => {})
+
+    await Promise.all([stream.end(), readPromise])
 
     const combined = new Uint8Array(total)
     let offset = 0
@@ -1145,6 +1251,7 @@ export async function discoverRemoteLoopbackPorts(
     }
     return ports
   } catch (error) {
+    cleanupRead()
     if (!stream.closed) {
       await stream.cancel().catch(() => {})
     }
