@@ -686,7 +686,7 @@ export class AgentOptionsStore {
       return []
     }
     if (
-      harnessOf(agentId) === 'codebuddy' &&
+      (harnessOf(agentId) === 'codebuddy' || harnessOf(agentId) === 'devin') &&
       current &&
       hasModelOption(current.config) &&
       !hasModelOption(config)
@@ -767,7 +767,7 @@ export class AgentOptionsStore {
         return
       }
       if (
-        harnessOf(agentId) === 'codebuddy' &&
+        (harnessOf(agentId) === 'codebuddy' || harnessOf(agentId) === 'devin') &&
         hasModelOption(current.config) &&
         !hasModelOption(config)
       ) {

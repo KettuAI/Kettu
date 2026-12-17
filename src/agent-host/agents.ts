@@ -8452,6 +8452,24 @@ export class AgentManager {
             })
           }
         }
+      } else if (slot.def.id === 'devin') {
+        const missingModels =
+          !this.hooks.optionsKnown(slot.id) ||
+          this.hooks.optionsMeta?.(slot.id)?.hasModelOption === false
+        if (wasRequired || modelsChangedByAccount || missingModels) {
+          slot.genericOptionsProbedAt = 0
+          slot.genericOptionsProbedFingerprint = null
+          if (slot.runtime || slot.starting) {
+            this.scheduleOptionsRefresh(slot)
+          } else if (
+            !this.stopped &&
+            !this.isDisabled(slot.id) &&
+            !slot.optionsRun &&
+            !slot.firstOptionsRun
+          ) {
+            void this.readOptions(slot.id)
+          }
+        }
       } else if (modelsChangedByAccount) {
         this.scheduleOptionsRefresh(slot)
       }
@@ -8684,7 +8702,9 @@ export class AgentManager {
       const runtime = shouldStart ? await this.ensureReady(agentId) : this.runtime(agentId)
       if (!runtime?.connection.unpromptedSessions) {
         if (runtime && genericCheck) {
-          slot.genericOptionsUnsupportedFingerprint = genericCheck.fingerprint
+          const current = await this.computeGenericOptionsFingerprint(slot)
+          slot.genericOptionsUnsupportedFingerprint =
+            current.fingerprint ?? genericCheck.fingerprint
         }
         return null
       }
@@ -8841,6 +8861,9 @@ export class AgentManager {
     await this.afterOpenings(slot)
     await slot.limitsRun?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
+    if (genericCheck?.stale && this.hooks.optionsKnown(agentId)) {
+      genericCheck = await this.inspectGenericOptions(slot)
+    }
     if (
       !wasKnown &&
       this.hooks.optionsKnown(agentId) &&
@@ -8861,7 +8884,10 @@ export class AgentManager {
       return
     }
     if (!runtime.connection.unpromptedSessions) {
-      if (genericCheck) slot.genericOptionsUnsupportedFingerprint = genericCheck.fingerprint
+      if (genericCheck) {
+        const current = await this.computeGenericOptionsFingerprint(slot)
+        slot.genericOptionsUnsupportedFingerprint = current.fingerprint ?? genericCheck.fingerprint
+      }
       return
     }
     const log = (message: string): void =>
@@ -9028,6 +9054,8 @@ export class AgentManager {
           !runtime.connection.isClosed &&
           !this.antigravityBusy(slot)
 
+        const emptyDevinModels = slot.def.id === 'devin' && !hasModelOption(setup.config)
+
         try {
           if (willRetry) {
             log(
@@ -9039,6 +9067,8 @@ export class AgentManager {
             log('hidden session returned an empty or missing model table; keeping cached options')
           } else if (suspiciousShrink) {
             log('hidden session returned a degraded single-model subset; keeping cached options')
+          } else if (emptyDevinModels) {
+            log('hidden session returned no selectable models; keeping cached options')
           } else {
             slot.agyOptionsRefreshPending = false
             slot.agyOptionsAllowShrink = false
@@ -9056,7 +9086,7 @@ export class AgentManager {
               )
             }
           }
-          if (!willRetry) this.signedIn(agentId)
+          if (!willRetry && !emptyDevinModels) this.signedIn(agentId)
         } finally {
           const removing = remove(setup.sessionId)
           slot.optionsRemoval = removing
@@ -9116,31 +9146,24 @@ export class AgentManager {
   }
 
   /**
-   * Computes a lightweight runtime/binary fingerprint for a generic agent and checks whether its
-   * persisted options cache is stale due to a CLI/adapter update or age past `optionsStaleMs`.
+   * Computes a lightweight runtime/binary fingerprint for a generic agent so updates to the
+   * installed binary, Windows shim, or adapter invalidate cached options.
    */
-  private async inspectGenericOptions(slot: Slot): Promise<GenericOptionsCheck> {
-    if (!this.usesGenericOptionsFreshness(slot)) {
-      return { fingerprint: null, stale: false }
-    }
-    const meta = this.hooks.optionsMeta?.(slot.id) ?? null
-    if (!meta || !this.hooks.optionsKnown(slot.id)) {
-      return { fingerprint: null, stale: false }
-    }
-    if (slot.h.detection === null) await this.detectAll()
+  private async computeGenericOptionsFingerprint(
+    slot: Slot,
+    options?: { waitForBinaryVersion?: boolean },
+  ): Promise<{ fingerprint: string | null; binaryMtimeMs: number }> {
     const detection = slot.h.detection
     if (detection?.state !== 'available' || !detection.spec) {
-      return { fingerprint: null, stale: false }
+      return { fingerprint: null, binaryMtimeMs: 0 }
     }
     const program = binaryProgramOf(slot.def, detection)
     const adapter = detection.adapter
     const adapterVersion = adapter?.current?.version ?? adapter?.fallback?.version ?? null
-    const storedHasVersion =
-      meta.configFingerprint !== null && /^runtime:[^|]+\|/.test(meta.configFingerprint)
     if (
+      options?.waitForBinaryVersion === true &&
       slot.h.binaryVersion === null &&
       !detection.cli?.version &&
-      storedHasVersion &&
       slot.h.binaryVersionAsked
     ) {
       await slot.h.binaryVersionAsked
@@ -9169,23 +9192,60 @@ export class AgentManager {
       binaryPart = `adapter:${adapterVersion}`
     }
     const fingerprint = version || binaryPart ? `runtime:${version ?? ''}|${binaryPart}` : null
+    return { fingerprint, binaryMtimeMs }
+  }
+
+  /**
+   * Computes a lightweight runtime/binary fingerprint for a generic agent and checks whether its
+   * persisted options cache is stale due to a CLI/adapter update, age past `optionsStaleMs`, or
+   * cold-start absence for agents that support safe unprompted option probing (Devin).
+   */
+  private async inspectGenericOptions(slot: Slot): Promise<GenericOptionsCheck> {
+    if (!this.usesGenericOptionsFreshness(slot)) {
+      return { fingerprint: null, stale: false }
+    }
+    const meta = this.hooks.optionsMeta?.(slot.id) ?? null
+    const known = meta !== null && this.hooks.optionsKnown(slot.id)
+    if (!known && slot.def.id !== 'devin') {
+      return { fingerprint: null, stale: false }
+    }
+    if (slot.h.detection === null) await this.detectAll()
+    const detection = slot.h.detection
+    if (detection?.state !== 'available' || !detection.spec) {
+      return { fingerprint: null, stale: false }
+    }
+    const storedHasVersion =
+      known && meta.configFingerprint !== null && /^runtime:[^|]+\|/.test(meta.configFingerprint)
+    const { fingerprint, binaryMtimeMs } = await this.computeGenericOptionsFingerprint(slot, {
+      waitForBinaryVersion: storedHasVersion,
+    })
 
     const now = Date.now()
+    const coldUncached = !known
     const versionChanged =
+      !coldUncached &&
       fingerprint !== null &&
       (slot.genericOptionsFingerprint !== null
         ? fingerprint !== slot.genericOptionsFingerprint
         : meta.configFingerprint !== null
           ? fingerprint !== meta.configFingerprint
           : binaryMtimeMs > 0 && meta.observedAt > 0 && binaryMtimeMs > meta.observedAt)
-    const ageStale = meta.observedAt > 0 && now - meta.observedAt >= this.timings.optionsStaleMs
-    const missingModel = meta.hasModelOption === false
+    const ageStale =
+      !coldUncached && meta.observedAt > 0 && now - meta.observedAt >= this.timings.optionsStaleMs
+    const missingModel = !coldUncached && meta.hasModelOption === false
     const agyCatalogContradictsLimits =
+      !coldUncached &&
       slot.def.id === 'antigravity' &&
       meta.config !== undefined &&
       antigravityLimitsExpectMultipleModels([...slot.limits.values()]) &&
       validAgyModelChoices(meta.config).length <= 1
-    if (!versionChanged && !ageStale && !missingModel && !agyCatalogContradictsLimits) {
+    if (
+      !coldUncached &&
+      !versionChanged &&
+      !ageStale &&
+      !missingModel &&
+      !agyCatalogContradictsLimits
+    ) {
       if (
         fingerprint !== null &&
         slot.genericOptionsFingerprint === null &&
@@ -9221,40 +9281,23 @@ export class AgentManager {
     if (!this.usesGenericOptionsFreshness(slot)) return
     let fingerprint = check?.fingerprint ?? null
     if (fingerprint === null || /^runtime:\|/.test(fingerprint)) {
-      if (slot.h.binaryVersion === null && slot.h.binaryVersionAsked) {
-        await slot.h.binaryVersionAsked
-      }
-      const detection = slot.h.detection
-      const program = detection?.state === 'available' ? binaryProgramOf(slot.def, detection) : null
-      const adapter = detection?.state === 'available' ? detection.adapter : null
-      const adapterVersion = adapter?.current?.version ?? adapter?.fallback?.version ?? null
-      const version =
-        slot.h.binaryVersion ??
-        detection?.cli?.version ??
-        slot.h.installedCli ??
-        adapterVersion ??
-        slot.init?.version ??
-        null
-      let binaryPart = ''
-      if (program) {
-        const resolved = await realpath(program).catch(() => program)
-        const info = await stat(resolved, { bigint: true }).catch(() => null)
-        binaryPart = info
-          ? `bin:${pathKey(resolved, this.deps.platform)}:${info.ino}:${info.size}:${info.mtimeNs}`
-          : `cmd:${pathKey(program, this.deps.platform)}`
-      } else if (adapterVersion) {
-        binaryPart = `adapter:${adapterVersion}`
-      }
-      fingerprint = version || binaryPart ? `runtime:${version ?? ''}|${binaryPart}` : fingerprint
-    }
-    if (fingerprint !== null) {
-      slot.genericOptionsFingerprint = fingerprint
-      this.hooks.optionsFingerprintSeen?.(slot.id, fingerprint)
+      const computed = await this.computeGenericOptionsFingerprint(slot, {
+        waitForBinaryVersion: true,
+      })
+      fingerprint = computed.fingerprint ?? fingerprint
     }
     if (hasModel) {
+      if (fingerprint !== null) {
+        slot.genericOptionsFingerprint = fingerprint
+        this.hooks.optionsFingerprintSeen?.(slot.id, fingerprint)
+      }
       slot.genericOptionsProbedAt = 0
       slot.genericOptionsProbedFingerprint = null
     } else {
+      if (fingerprint !== null && this.hooks.optionsKnown(slot.id)) {
+        slot.genericOptionsFingerprint = fingerprint
+        this.hooks.optionsFingerprintSeen?.(slot.id, fingerprint)
+      }
       // Throttle retries when a live probe still reports no model option.
       slot.genericOptionsProbedAt = Date.now()
       slot.genericOptionsProbedFingerprint = fingerprint
@@ -10429,6 +10472,10 @@ export class AgentManager {
       if (afterSignIn && wasRequired && slot.signIn === 'required' && !signInVerified) {
         this.clearUnverifiableRequiredAfterSignIn(slot)
       }
+      if (slot.def.id === 'devin' && (force || afterSignIn)) {
+        slot.genericOptionsProbedAt = 0
+        slot.genericOptionsProbedFingerprint = null
+      }
       if (
         this.usesGenericOptionsFreshness(slot) &&
         slot.signIn !== 'required' &&
@@ -11124,7 +11171,15 @@ export class AgentManager {
         )
       })
     }
-    if (slot.def.id === 'codebuddy' && !slot.optionsRun && runtime.connection.unpromptedSessions) {
+    if (
+      (slot.def.id === 'codebuddy' || slot.def.id === 'devin') &&
+      !slot.optionsRun &&
+      runtime.connection.unpromptedSessions
+    ) {
+      if (slot.def.id === 'devin') {
+        slot.genericOptionsProbedAt = 0
+        slot.genericOptionsProbedFingerprint = null
+      }
       this.scheduleOptionsRefresh(slot)
     }
   }
