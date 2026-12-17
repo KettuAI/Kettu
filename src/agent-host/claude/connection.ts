@@ -1453,6 +1453,11 @@ export class ClaudeConnection implements AgentConnection {
       ...(providerFlagEnv ?? {}),
     }
     const flags: Record<string, unknown> = {}
+    // Default thinking summaries on for visible sessions so newer models still stream thinking
+    // blocks unless the resolved settings already configure showThinkingSummaries.
+    if (!hidden && settings.known && typeof settings.values.showThinkingSummaries !== 'boolean') {
+      flags.showThinkingSummaries = true
+    }
     // Through the SDK, Claude Code runs the hooks and the helper commands of a folder's own
     // settings without asking, the helpers as soon as it starts, and takes its env, which may send
     // requests and sign-ins elsewhere; a hidden session runs no hooks.

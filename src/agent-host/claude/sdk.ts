@@ -198,6 +198,7 @@ export interface FlagSettings {
   ultracode?: boolean
   effortLevel?: string | null
   fastMode?: boolean
+  showThinkingSummaries?: boolean
   [key: string]: unknown
 }
 
