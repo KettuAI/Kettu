@@ -338,6 +338,13 @@ export interface ProviderTestResult {
   isLocal: boolean
   latencyMs: number | null
   models: readonly ProviderDiscoveredModel[]
+  /**
+   * True when every configured models endpoint either returned a listing or explicitly has no
+   * models endpoint, so absence from `models` reflects upstream removal. False on partial
+   * discovery (when at least one distinct models URL failed or was skipped) or when no models
+   * endpoint succeeded.
+   */
+  modelsComplete?: boolean
   message: string | null
   httpStatus?: number | null
   errorKind?: ProviderErrorKind | null
@@ -354,6 +361,8 @@ export interface ProviderSyncModelsResult {
   added: readonly ProviderDiscoveredModel[]
   missing: readonly string[]
   unchanged: readonly string[]
+  /** False when at least one distinct models endpoint failed, so absent models were not marked missing. */
+  modelsComplete?: boolean
 }
 
 export interface ProviderSyncApplyInput {

@@ -285,8 +285,10 @@ function cloneProvider(provider: StoredProvider): StoredProvider {
 
 /**
  * Reconciles a provider's cached models against a fresh upstream `/v1/models` listing:
- * - Removes `synced` models that disappeared upstream and flags `preset`/`custom` models as
- *   `missingUpstream` (clearing the flag if they reappear).
+ * - When `complete` is true (default), removes `synced` models that disappeared upstream and flags
+ *   `preset`/`custom` models as `missingUpstream` (clearing the flag if they reappear).
+ * - When `complete` is false (partial discovery across multi-endpoint providers), preserves absent
+ *   models and their flags/enabled state while still refreshing matched models and adding new ones.
  * - Refreshes metadata on unchanged models unless the user edited them (`userModified`).
  * - Appends newly discovered models, auto-enabling them for local/curated catalogs while
  *   keeping explicit user toggles untouched.
@@ -298,10 +300,12 @@ export function mergeUpstreamModels(
     isLocal: boolean
     isLocalPreset?: boolean
     presetId: string | null
+    complete?: boolean
   },
 ): { changed: boolean; models: ProviderModel[] } {
+  const complete = options.complete !== false
   if (upstream.length === 0) {
-    if (!options.isLocal || currentModels.length === 0) {
+    if (!complete || !options.isLocal || currentModels.length === 0) {
       return { changed: false, models: [...currentModels] }
     }
     let changed = false
@@ -327,9 +331,12 @@ export function mergeUpstreamModels(
   const existingEnabled = currentModels.filter((m) => m.enabled).length
   const allExistingEnabled = currentModels.length === 0 || existingEnabled === currentModels.length
   const isLocalLike = options.isLocal || options.isLocalPreset === true
+  const catalogSize = complete
+    ? upstreamById.size
+    : Math.max(upstreamById.size, currentModels.length)
   const isSmallCuratedCatalog =
     addedCount <= AUTO_ENABLE_MAX_ADDED &&
-    (allExistingEnabled || upstreamById.size <= AUTO_ENABLE_CURATED_MAX_UPSTREAM)
+    (allExistingEnabled || catalogSize <= AUTO_ENABLE_CURATED_MAX_UPSTREAM)
   const shouldAutoEnableNew =
     isLocalLike ||
     (options.presetId === null && isSmallCuratedCatalog) ||
@@ -339,6 +346,10 @@ export function mergeUpstreamModels(
   for (const model of currentModels) {
     const match = upstreamById.get(model.id)
     if (!match) {
+      if (!complete) {
+        nextModels.push(model)
+        continue
+      }
       if (model.source === 'synced') {
         continue
       }
@@ -1369,6 +1380,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           isLocal: isLocalEndpoints(existing.endpoints),
           isLocalPreset: preset?.category === 'local',
           presetId: existing.presetId,
+          complete: result.modelsComplete !== false,
         })
         if (merged.changed) {
           existing.models = merged.models
@@ -1434,6 +1446,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const checkedAt = this.now()
     this.modelsCheckedAt.set(providerId, checkedAt)
 
+    const catalogComplete = probe.modelsComplete !== false
     const upstreamIds = new Set(probe.models.map((model) => model.id))
     const currentIds = new Set(current.models.map((model) => model.id))
 
@@ -1443,7 +1456,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     for (const model of current.models) {
       if (upstreamIds.has(model.id)) {
         unchanged.push(model.id)
-      } else {
+      } else if (catalogComplete) {
         missing.push(model.id)
       }
     }
@@ -1451,9 +1464,13 @@ export class ProviderLibrary implements ProviderLibraryService {
     // Flag missing models in state so UI reflects them immediately even before removal.
     let flaggedChanged = false
     for (const model of current.models) {
-      const isMissing = !upstreamIds.has(model.id)
-      if (Boolean(model.missingUpstream) !== isMissing) {
-        model.missingUpstream = isMissing || undefined
+      if (upstreamIds.has(model.id)) {
+        if (model.missingUpstream) {
+          delete model.missingUpstream
+          flaggedChanged = true
+        }
+      } else if (catalogComplete && !model.missingUpstream) {
+        model.missingUpstream = true
         flaggedChanged = true
       }
     }
@@ -1487,6 +1504,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       added,
       missing,
       unchanged,
+      modelsComplete: catalogComplete,
     }
   }
 
@@ -1596,6 +1614,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         isLocal: isLocalEndpoints(current.endpoints),
         isLocalPreset: preset?.category === 'local',
         presetId: current.presetId,
+        complete: probe.modelsComplete !== false,
       })
       const statusChanged = current.status.state !== 'connected'
       if (!merged.changed && !statusChanged) {
