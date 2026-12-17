@@ -12669,3 +12669,383 @@ describe('Non-Git project Bot work sessions skip worktree delivery (#6622)', () 
     }
   })
 })
+
+describe('Concurrent handoff_to_bot scope and lifecycle race (#6783)', () => {
+  it('preserves full level, scope, and handoff tracking across concurrent handoff_to_bot calls and view reconciliation', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-6783-'))
+    const ranks = new Map<string, ModeRank>()
+    const localSessions = makeFakeSessionBridge()
+    let nowMs = 1_765_000_000_000
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () =>
+        makeHostSettings({
+          agents: { pi: { permissionModes: true } },
+          startModes: { pi: 'full-access' },
+          bots: { maxConcurrent: 6, allowAgentHandoff: true },
+        }),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('pi', 'Pi', true)],
+      sessions: {
+        ...localSessions.bridge,
+        starterRank: (sessionId) => ranks.get(sessionId) ?? null,
+      },
+      emit: () => {},
+      log: () => {},
+      now: () => (nowMs += 1),
+    })
+
+    try {
+      await mgr.load()
+      const fullGrants = [{ kind: 'computer' as const, hostId: null, level: 'full' as const }]
+      const coordinator = await mgr.create({
+        name: 'Coordinator',
+        handle: 'coordinator',
+        agentId: 'pi',
+        grants: fullGrants,
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+      })
+      const reviewer = await mgr.create({
+        name: 'Reviewer',
+        handle: 'reviewer',
+        agentId: 'pi',
+        grants: fullGrants,
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+      })
+      const coordinatorMain = await mgr.ensureMainSession(coordinator.id)
+      ranks.set(coordinatorMain, 4)
+
+      // Wire BotTools the same way host.ts does: findByHandle resolves via manager.get(found.id),
+      // which invokes reconcileLocalActiveWork while sibling handoff_to_bot calls are starting.
+      const tools = new BotTools({
+        list: () => mgr.list(),
+        get: (id) => mgr.get(id),
+        findByHandle: async (handle) => {
+          const found = mgr.findByHandle(handle)
+          return found ? mgr.get(found.id) : null
+        },
+        create: (d) => mgr.create(d),
+        update: (id, c) => mgr.update(id, c),
+        delete: (id) => mgr.delete(id),
+        workOf: (id) => mgr.workOf(id),
+        handoff: (p) => mgr.handoff(p),
+        canSeeBot: (sid, botId) => mgr.canSeeBot(sid, botId),
+        countSessions: (id) => mgr.countSessions(id),
+        allowAgentHandoff: () => true,
+        botIdOfSession: (sid) => mgr.botIdOfMainSession(sid),
+        sessionAgent: () => 'pi',
+        agents: () => [fakeAgent('pi', 'Pi', true)],
+        ask: () => {
+          throw new Error('unexpected ask')
+        },
+        settle: () => {},
+      })
+
+      // 1. Deterministic race: pause the first handoff's persistHandoffs window while sibling
+      //    handoff_to_bot calls and view reads invoke reconcileLocalActiveWork.
+      const origSaveHandoffs = BotStorage.prototype.saveHandoffs
+      let releaseFirstSave!: () => void
+      let firstSaveEntered!: () => void
+      const firstSaveReady = new Promise<void>((resolve) => {
+        firstSaveEntered = resolve
+      })
+      const firstSaveGate = new Promise<void>((resolve) => {
+        releaseFirstSave = resolve
+      })
+      let saveCalls = 0
+      const saveSpy = vi
+        .spyOn(BotStorage.prototype, 'saveHandoffs')
+        .mockImplementation(async function (this: BotStorage, ...args) {
+          saveCalls++
+          if (saveCalls === 1) {
+            firstSaveEntered()
+            await firstSaveGate
+          }
+          return origSaveHandoffs.apply(this, args)
+        })
+
+      try {
+        const caller = { sessionId: coordinatorMain, project: '/Users/dev/app' }
+        const firstCall = tools.call(caller, HANDOFF_TO_BOT, {
+          bot: '@reviewer',
+          title: 'Concurrent job 1',
+          text: 'Inspect module A',
+        })
+        await firstSaveReady
+
+        // Sibling calls arrive while job 1 is mid-startup inside handoffToWork.
+        const siblingCalls = [2, 3, 4].map((idx) =>
+          tools.call(caller, HANDOFF_TO_BOT, {
+            bot: '@reviewer',
+            title: `Concurrent job ${idx}`,
+            text: `Inspect module ${idx}`,
+          }),
+        )
+        // Also exercise bots.get(), bots.list(), and bots.workOf() concurrently during startup.
+        const concurrentViews = Promise.all([
+          mgr.get(reviewer.id),
+          mgr.list(),
+          mgr.workOf(reviewer.id),
+        ])
+        // Let sibling resolveBot -> get -> reconcileLocalActiveWork run before unblocking job 1.
+        await new Promise((r) => setTimeout(r, 15))
+        releaseFirstSave()
+
+        const [firstRes, ...restRes] = await Promise.all([firstCall, ...siblingCalls])
+        await concurrentViews
+
+        for (const res of [firstRes, ...restRes]) {
+          expect(res.isError).toBeUndefined()
+        }
+      } finally {
+        saveSpy.mockRestore()
+      }
+
+      const workCalls = vi.mocked(localSessions.bridge.createWorkSession).mock.calls
+      expect(workCalls).toHaveLength(4)
+      for (const [params] of workCalls) {
+        expect(params.level).toBe('full')
+        expect(params.bot.sourceKind).toBe('handoff')
+      }
+
+      const requests = await mgr.workOf(reviewer.id)
+      expect(requests).toHaveLength(4)
+      for (const req of requests) {
+        expect(req.level).toBe('full')
+        expect(req.scope).toEqual({ level: 'commands', web: true })
+        expect(req.handoffChain).toEqual([coordinator.id, reviewer.id])
+        expect(req.status).toBe('running')
+      }
+
+      // Persisted state/bots-requests.json matches full level and commands scope for every job.
+      const persistedLedger = JSON.parse(
+        await readFile(path.join(tmp, 'state', 'bots-requests.json'), 'utf8'),
+      ) as { requests: BotRequest[] }
+      expect(persistedLedger.requests).toHaveLength(4)
+      for (const persisted of persistedLedger.requests) {
+        expect(persisted.level).toBe('full')
+        expect(persisted.scope).toEqual({ level: 'commands', web: true })
+      }
+
+      // No spurious premature failure report or failed handoff entry update occurred.
+      expect(localSessions.reports).toEqual([])
+      expect(localSessions.handoffs.filter((h) => h.status === 'failed')).toEqual([])
+
+      // Every handoff remains live and reports back cleanly once its work finishes.
+      const reviewerView = await mgr.get(reviewer.id)
+      expect(reviewerView.handoffs?.filter((h) => h.status === 'running')).toHaveLength(4)
+      for (const req of requests) {
+        await mgr.onLocalSessionUpdate({
+          sessionId: req.sessionId!,
+          status: 'ready',
+          permissionCount: 0,
+          lastTurnEndedAt: (nowMs += 10),
+        })
+      }
+      expect(localSessions.reports).toHaveLength(4)
+      for (const report of localSessions.reports) {
+        expect(report.sessionId).toBe(coordinatorMain)
+        expect(report.from.handoff?.status).toBe('completed')
+      }
+
+      // 2. Concurrent cold load() calls coalesce cleanly and never wipe an in-flight handoff,
+      //    while a genuinely orphaned waiting_requests handoff (not starting) is still reconciled.
+      await mgr.dispose()
+      await writeFile(
+        path.join(tmp, 'state', 'bots-handoffs.json'),
+        JSON.stringify({
+          version: 1,
+          handoffs: [
+            {
+              id: 'ho_orphan_6783',
+              botId: reviewer.id,
+              sourceSessionId: coordinatorMain,
+              entryId: 'entry-orphan-6783',
+              prompt: 'Orphaned work',
+              phase: 'waiting_requests',
+              requestIds: [],
+              callerLevel: 'full',
+              fromBotId: coordinator.id,
+              title: 'Orphaned work',
+              chain: [coordinator.id, reviewer.id],
+              origin: 'owner',
+              createdAt: nowMs - 1_000,
+              updatedAt: nowMs - 1_000,
+            },
+          ],
+          history: [],
+        }),
+        'utf8',
+      )
+      const reloaded = new BotManager({
+        userDataPath: tmp,
+        platform: 'darwin',
+        hostName: () => 'Local Mac',
+        settings: () =>
+          makeHostSettings({
+            agents: { pi: { permissionModes: true } },
+            startModes: { pi: 'full-access' },
+            bots: { maxConcurrent: 6, allowAgentHandoff: true },
+          }),
+        projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+        agents: () => [fakeAgent('pi', 'Pi', true)],
+        sessions: {
+          ...localSessions.bridge,
+          starterRank: (sessionId) => ranks.get(sessionId) ?? null,
+        },
+        emit: () => {},
+        log: () => {},
+        now: () => (nowMs += 1),
+      })
+      try {
+        const loadSpy = vi.spyOn(BotStorage.prototype, 'loadAllBots')
+        const [view1, view2, coldHandoff] = await Promise.all([
+          reloaded.get(reviewer.id),
+          reloaded.list(),
+          reloaded.handoff({
+            botId: reviewer.id,
+            sessionId: coordinatorMain,
+            title: 'Cold concurrent handoff',
+            text: 'Run after restart',
+          }),
+        ])
+        expect(loadSpy).toHaveBeenCalledTimes(1)
+        loadSpy.mockRestore()
+        expect(view1.id).toBe(reviewer.id)
+        expect(view2.bots.some((b) => b.id === reviewer.id)).toBe(true)
+        const coldReq = (await reloaded.workOf(reviewer.id)).find(
+          (r) => r.id === coldHandoff.requestId,
+        )
+        expect(coldReq).toMatchObject({
+          level: 'full',
+          scope: { level: 'commands', web: true },
+          handoffChain: [coordinator.id, reviewer.id],
+        })
+        // The persisted orphan handoff was settled as failed on startup reconciliation.
+        expect(
+          (await reloaded.get(reviewer.id)).handoffs?.find((h) => h.id === 'ho_orphan_6783'),
+        ).toMatchObject({ status: 'failed' })
+      } finally {
+        await reloaded.dispose()
+      }
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('does not settle an in-flight handoff when reconciliation runs during ensureWorkspace with Pi permissionModes off', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-6783-ws-'))
+    const localSessions = makeFakeSessionBridge()
+    let nowMs = 1_765_100_000_000
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () =>
+        makeHostSettings({
+          agents: {},
+          startModes: { pi: 'full-access' },
+          bots: { maxConcurrent: 6, allowAgentHandoff: true },
+        }),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('pi', 'Pi', true)],
+      sessions: {
+        ...localSessions.bridge,
+        // Simulate piPermissionModesEnabled === false where starterRank returns null and
+        // workspaceBaseLevel resolves from the Bot's configured chatLevel: 'full'.
+        starterRank: () => null,
+      },
+      emit: () => {},
+      log: () => {},
+      now: () => (nowMs += 1),
+    })
+
+    try {
+      await mgr.load()
+      const fullGrants = [{ kind: 'computer' as const, hostId: null, level: 'full' as const }]
+      const coordinator = await mgr.create({
+        name: 'Coordinator',
+        handle: 'coordinator',
+        agentId: 'pi',
+        chatLevel: 'full',
+        grants: fullGrants,
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+      })
+      const backend = await mgr.create({
+        name: 'Backend',
+        handle: 'backend',
+        agentId: 'pi',
+        chatLevel: 'full',
+        grants: fullGrants,
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+      })
+      const coordinatorMain = await mgr.ensureMainSession(coordinator.id)
+
+      const origEnsureWorkspace = BotStorage.prototype.ensureWorkspace
+      let releaseFirstWorkspace!: () => void
+      let firstWorkspaceEntered!: () => void
+      const firstWorkspaceReady = new Promise<void>((resolve) => {
+        firstWorkspaceEntered = resolve
+      })
+      const firstWorkspaceGate = new Promise<void>((resolve) => {
+        releaseFirstWorkspace = resolve
+      })
+      let ensureCalls = 0
+      const ensureSpy = vi
+        .spyOn(BotStorage.prototype, 'ensureWorkspace')
+        .mockImplementation(async function (this: BotStorage, botId: string) {
+          ensureCalls++
+          if (ensureCalls === 1) {
+            firstWorkspaceEntered()
+            await firstWorkspaceGate
+          }
+          return origEnsureWorkspace.call(this, botId)
+        })
+
+      try {
+        const first = mgr.handoff({
+          botId: backend.id,
+          sessionId: coordinatorMain,
+          title: 'Workspace job 1',
+          text: 'Check API layer',
+        })
+        await firstWorkspaceReady
+
+        // Reconcile while job 1 is mid-dispatchToWorkspace awaiting ensureWorkspace.
+        await Promise.all([mgr.get(backend.id), mgr.list(), mgr.workOf(backend.id)])
+        const second = mgr.handoff({
+          botId: backend.id,
+          sessionId: coordinatorMain,
+          title: 'Workspace job 2',
+          text: 'Check DB layer',
+        })
+        releaseFirstWorkspace()
+
+        const [res1, res2] = await Promise.all([first, second])
+        expect(res1.requestId).toBeTruthy()
+        expect(res2.requestId).toBeTruthy()
+      } finally {
+        ensureSpy.mockRestore()
+      }
+
+      const requests = await mgr.workOf(backend.id)
+      expect(requests).toHaveLength(2)
+      for (const req of requests) {
+        expect(req.level).toBe('full')
+        expect(req.scope).toEqual({ level: 'commands', web: true })
+        expect(req.handoffChain).toEqual([coordinator.id, backend.id])
+      }
+      expect(localSessions.reports).toEqual([])
+      expect(localSessions.handoffs.filter((h) => h.status === 'failed')).toEqual([])
+      expect(
+        (await mgr.get(backend.id)).handoffs?.filter((h) => h.status === 'running'),
+      ).toHaveLength(2)
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+})

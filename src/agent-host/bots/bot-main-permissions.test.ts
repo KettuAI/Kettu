@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
-import type { Bot, BotGrantLevel } from '@shared/bots'
+import { DEFAULT_BOT_LIMITS, type Bot, type BotGrantLevel } from '@shared/bots'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type {
   ConfigOption,
   FromSession,
@@ -18,6 +19,9 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SESSION_TIMINGS, SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
+import { BotManager } from './manager'
+import { BotStorage } from './storage'
+import { BotTools, HANDOFF_TO_BOT } from './tools'
 
 const ALLOW_AND_DENY: PermissionOption[] = [
   { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
@@ -2143,5 +2147,312 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
       interval: 5,
     })
     expect(harness.sessions.summary(workId).status).toBe('closed')
+  })
+
+  it('persists full-access permissionPolicy and sessionAlwaysAllow on every concurrent Pi handoff_to_bot session (#6783)', async () => {
+    const targetsByAcpId = new Map<string, SessionTarget>()
+    let acpSeq = 0
+    const piMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'plan', name: 'Plan' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'full-access', name: 'Full access' },
+      ],
+    }
+    const settings: HostSettings = {
+      locale: 'en',
+      initialSetupDone: true,
+      agents: { pi: { permissionModes: true } },
+      addedAgents: [],
+      disabledAgents: [],
+      proxy: { mode: 'environment' },
+      git: { ...DEFAULT_SETTINGS.git },
+      mcp: { kettu: { off: [] } },
+      marketplace: { mcp: [], skills: [] },
+      startModes: { pi: 'full-access' },
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      bots: { maxConcurrent: 6, allowAgentHandoff: true },
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: 'pi',
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: (acpId: string, t: SessionTarget) => {
+        targetsByAcpId.set(acpId, t)
+      },
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({
+        sessionId: `acp-pi-${++acpSeq}`,
+        config: structuredClone([piMode]),
+        commands: [],
+      }),
+      loadSession: async () => ({
+        config: structuredClone([piMode]),
+        commands: [],
+      }),
+      setConfigOption: async (_acpId: string, optionId: string, value: string | boolean) =>
+        [piMode].map((opt) => (opt.id === optionId ? ({ ...opt, value } as ConfigOption) : opt)),
+      setMode: async () => {},
+      // Keep prompts running so we can inspect live permission gating on each work session.
+      prompt: () => new Promise<PromptResult>(() => {}),
+      cancel: async () => {},
+      closeSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'pi' as const,
+      init: {
+        capabilities: {
+          loadSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: () => true,
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: unknown[]) => config,
+        status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+        name: () => 'Pi',
+        signedIn: () => {},
+        authRequired: () => {},
+        hasContext: () => false,
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [],
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(tmpDir, () => {}),
+      returned: returnedFile(tmpDir, () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(tmpDir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({} as SessionEvents, {
+        get: () => () => {},
+      }),
+      settings: () => settings as never,
+    })
+    managers.push(sessions)
+    await sessions.load()
+
+    const botManager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => settings,
+      projects: () => [],
+      agents: () => [
+        {
+          id: 'pi',
+          name: 'Pi',
+          harnessId: 'pi',
+          harnessName: 'Pi',
+          isDefault: true,
+          hidden: false,
+          disabled: false,
+          apiKey: null,
+          state: 'ready',
+          version: '1.0.0',
+          package: null,
+          signIn: 'signed-in',
+          authMethods: [],
+          canLogout: false,
+          account: null,
+          limits: [],
+          capabilities: {
+            mcp: true,
+            mcpHttp: true,
+            resumeSession: true,
+            forkSession: false,
+            image: false,
+            audio: false,
+            embeddedContext: false,
+            loadSession: true,
+          },
+          kettuServer: { runs: true, ready: true },
+          installed: true,
+          authenticated: true,
+          message: null,
+        } as unknown as ReturnType<ConstructorParameters<typeof BotManager>[0]['agents']>[number],
+      ],
+      sessions: {
+        createMainSession: (p) => sessions.createBotMainSession(p),
+        createWorkSession: (p) => sessions.createBotWorkSession(p),
+        sendMessage: async () => {},
+        readLatestReply: async () => null,
+        archiveSession: async () => {},
+        deleteSession: async () => {},
+        deleteBotSessions: async () => [],
+        countBotWorkSessions: () => 0,
+        isSessionRunning: () => false,
+        starterRank: (sid) => (sessions.has(sid) ? sessions.starterRank(sid) : null),
+        addHandoffEntry: () => 'entry-1',
+        updateHandoffEntry: () => {},
+        upsertReceiptJob: () => {},
+      },
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await botManager.load()
+      const fullGrants = [{ kind: 'computer' as const, hostId: null, level: 'full' as const }]
+      const coordinator = await botManager.create({
+        name: 'Coordinator',
+        handle: 'coordinator',
+        agentId: 'pi',
+        grants: fullGrants,
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+      })
+      const reviewer = await botManager.create({
+        name: 'Reviewer',
+        handle: 'reviewer',
+        agentId: 'pi',
+        grants: fullGrants,
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+      })
+      const coordinatorMain = await botManager.ensureMainSession(coordinator.id)
+
+      const tools = new BotTools({
+        list: () => botManager.list(),
+        get: (id) => botManager.get(id),
+        findByHandle: async (handle) => {
+          const found = botManager.findByHandle(handle)
+          return found ? botManager.get(found.id) : null
+        },
+        create: (d) => botManager.create(d),
+        update: (id, c) => botManager.update(id, c),
+        delete: (id) => botManager.delete(id),
+        workOf: (id) => botManager.workOf(id),
+        handoff: (p) => botManager.handoff(p),
+        canSeeBot: (sid, botId) => botManager.canSeeBot(sid, botId),
+        countSessions: (id) => botManager.countSessions(id),
+        allowAgentHandoff: () => true,
+        botIdOfSession: (sid) => botManager.botIdOfMainSession(sid),
+        sessionAgent: () => 'pi',
+        agents: () => [],
+        ask: () => {
+          throw new Error('unexpected ask')
+        },
+        settle: () => {},
+      })
+
+      const origSaveHandoffs = BotStorage.prototype.saveHandoffs
+      let releaseFirstSave!: () => void
+      let firstSaveEntered!: () => void
+      const firstSaveReady = new Promise<void>((resolve) => {
+        firstSaveEntered = resolve
+      })
+      const firstSaveGate = new Promise<void>((resolve) => {
+        releaseFirstSave = resolve
+      })
+      let saveCalls = 0
+      const saveSpy = vi
+        .spyOn(BotStorage.prototype, 'saveHandoffs')
+        .mockImplementation(async function (this: BotStorage, ...args) {
+          saveCalls++
+          if (saveCalls === 1) {
+            firstSaveEntered()
+            await firstSaveGate
+          }
+          return origSaveHandoffs.apply(this, args)
+        })
+
+      let sessionIds: string[]
+      try {
+        const caller = { sessionId: coordinatorMain, project: workspaceDir }
+        const firstCall = tools.call(caller, HANDOFF_TO_BOT, {
+          bot: '@reviewer',
+          title: 'Pi concurrent job 1',
+          text: 'Run bash check 1',
+        })
+        await firstSaveReady
+        const siblingCalls = [2, 3].map((idx) =>
+          tools.call(caller, HANDOFF_TO_BOT, {
+            bot: '@reviewer',
+            title: `Pi concurrent job ${idx}`,
+            text: `Run bash check ${idx}`,
+          }),
+        )
+        await new Promise((r) => setTimeout(r, 15))
+        releaseFirstSave()
+        const results = await Promise.all([firstCall, ...siblingCalls])
+        for (const res of results) {
+          expect(res.isError).toBeUndefined()
+        }
+        const workReqs = await botManager.workOf(reviewer.id)
+        expect(workReqs).toHaveLength(3)
+        for (const req of workReqs) {
+          expect(req.level).toBe('full')
+          expect(req.scope).toEqual({ level: 'commands', web: true })
+        }
+        sessionIds = workReqs.map((r) => r.sessionId!).filter(Boolean)
+      } finally {
+        saveSpy.mockRestore()
+      }
+
+      await sessions.flush()
+      const persistedSessions = JSON.parse(
+        await readFile(path.join(tmpDir, 'state', 'sessions.json'), 'utf8'),
+      ) as {
+        sessions: Array<{
+          id: string
+          acpSessionId: string
+          permissionPolicy?: { source: string; level: string | null }
+          sessionAlwaysAllow?: boolean
+        }>
+      }
+
+      expect(sessionIds).toHaveLength(3)
+      for (const sid of sessionIds) {
+        const rec = persistedSessions.sessions.find((s) => s.id === sid)
+        expect(rec).toMatchObject({
+          permissionPolicy: { source: 'explicit', level: 'full-access' },
+          sessionAlwaysAllow: true,
+        })
+        const target = targetsByAcpId.get(rec!.acpSessionId)!
+        expect(target).toBeDefined()
+        // Ordinary command execution is auto-approved rather than blocking in awaiting_permission.
+        expect(
+          await target.requestPermission(
+            makeToolPermissionRequest(`bash-${sid}`, 'execute', []),
+            new AbortController().signal,
+          ),
+        ).toEqual({ optionId: 'allow-once' })
+      }
+    } finally {
+      await botManager.dispose()
+    }
   })
 })
