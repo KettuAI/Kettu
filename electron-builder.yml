@@ -42,7 +42,7 @@ asarUnpack:
   - node_modules/agent-device/**
   # The remote host's WebRTC loads its prebuilt addon from the real file system.
   - node_modules/@node-datachannel/**
-  - out/main/chunks/router-*.js
+  - out/main/chunks/router-*.cjs
 # The postinstall step (tools/install/app-deps.mjs) already readied node-pty for Electron: its
 # prebuilt binaries on Windows, a build from source on macOS and Linux.
 npmRebuild: false
