@@ -12,7 +12,8 @@ import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { askUpdateList, checkForUpdates } from '@renderer/stores/updates'
+import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
+import { checkForUpdates } from '@renderer/stores/updates'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   openArtifacts,
@@ -101,7 +102,7 @@ export function useAppCommands(): void {
             openMarketplace()
             break
           case 'open-updates':
-            askUpdateList()
+            openUpdatesFromCommand()
             break
           case 'open-task':
             if (useTasksStore.getState().summaries[command.taskId]) openTask(command.taskId)

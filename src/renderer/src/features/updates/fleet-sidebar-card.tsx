@@ -62,7 +62,11 @@ import {
   dismissBrowserExtensionUpdate,
   openBrowserExtensionUpdateDialog,
 } from '@renderer/stores/browser-extension-updates'
-import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
+import {
+  openReleaseNotes,
+  registerUpdateListSurface,
+  useUpdatesStore,
+} from '@renderer/stores/updates'
 import { deriveFleetViewModel, type FleetTaskItem, type FleetViewModel } from './fleet-view-model'
 import {
   retryFleetHarnessUpdate,
@@ -90,18 +94,24 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
   const { t } = useTranslation('updates')
   const [open, setOpen] = useState(false)
   const cardRef = useRef<HTMLDivElement>(null)
-  const listAsked = useUpdatesStore((s) => s.listAsked)
-  const asked = useRef(listAsked)
   const hadTasksRef = useRef(false)
   const now = useClock((at) => Math.floor(at / MINUTE)) * MINUTE
 
-  useEffect(() => {
-    if (listAsked === asked.current) return
-    asked.current = listAsked
-    setOpen(true)
-  }, [listAsked])
-
   const view = deriveFleetViewModel(fleet, { now, t })
+
+  const shouldMount = shouldMountFleetSidebarSurface({
+    shouldShowSidebar: fleet.combined.shouldShowSidebar,
+    viewState: view.state,
+    taskCount: view.tasks.length,
+    programCount: view.programs.length,
+    totalUpdated: fleet.combined.totalUpdated,
+    dismissed: false,
+  })
+
+  useEffect(() => {
+    if (!shouldMount) return
+    return registerUpdateListSurface(() => setOpen(true))
+  }, [shouldMount])
 
   // Once all pending attention tasks clear out, close the popover and settle the batch so the
   // ProtectedSurface wrapper unmounts cleanly instead of lingering with reserved footer height.
@@ -123,15 +133,6 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
     const timer = setTimeout(resetFleetCompleted, DONE_AUTO_HIDE_MS)
     return () => clearTimeout(timer)
   }, [view.state, open])
-
-  const shouldMount = shouldMountFleetSidebarSurface({
-    shouldShowSidebar: fleet.combined.shouldShowSidebar,
-    viewState: view.state,
-    taskCount: view.tasks.length,
-    programCount: view.programs.length,
-    totalUpdated: fleet.combined.totalUpdated,
-    dismissed: false,
-  })
 
   if (!shouldMount) return null
 
