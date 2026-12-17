@@ -2235,12 +2235,12 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
     title: t('tasks.steps.deliver'),
     detail: discarded
       ? t('delivery.outcome.discarded')
-      : delivery.rule !== null
-        ? delivery.rule
-        : delivery.choice === 'merge'
-          ? t('delivery.merge', { base: delivery.base ?? '' })
-          : delivery.choice === 'push_pr'
-            ? t('delivery.pushPr')
+      : delivery.choice === 'merge'
+        ? t('delivery.merge', { base: delivery.base ?? '' })
+        : delivery.choice === 'push_pr'
+          ? t('delivery.pushPr')
+          : delivery.rule !== null
+            ? delivery.rule
             : t('delivery.noRule', { project }),
   })
   const cleanup = delivery.steps.some((step) => step.kind === 'cleanup')

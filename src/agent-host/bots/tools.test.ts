@@ -2171,4 +2171,26 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
       }),
     ).toBe(false)
   })
+
+  it('tightens report_delivery rule schema to git delivery workflows and requires null for check/manual-merge rules (#6822)', () => {
+    const tool = botToolsForRole({
+      origin: 'bot_work',
+      isDerived: false,
+      hasWorktree: true,
+    }).find((entry) => entry.name === REPORT_DELIVERY)
+    expect(tool).toBeDefined()
+
+    const properties = tool!.inputSchema.properties as Record<
+      string,
+      { type?: unknown; description?: string }
+    >
+    expect(properties.rule?.type).toEqual(['string', 'null'])
+    expect(properties.rule?.description).toMatch(/ONLY for git delivery workflow/i)
+    expect(properties.rule?.description).toMatch(/auto-push|opening a PR|merge commands/i)
+    expect(properties.rule?.description).toMatch(/MUST be null/i)
+    expect(properties.rule?.description).toMatch(/tests, builds, lint, or reviews/i)
+    expect(properties.rule?.description).toMatch(/manual user merge/i)
+    expect(properties.steps?.description).toMatch(/automated git delivery steps/i)
+    expect(properties.steps?.description).toMatch(/Leave empty when rule is null/i)
+  })
 })

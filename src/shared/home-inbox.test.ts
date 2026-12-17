@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from './agent-host'
 import { shouldNotifySessionOnInboxAnswer, type AgentInboxItem } from './agent-inbox'
-import type { BotDelivery } from './bot-delivery'
+import { botDeliveryWaits, type BotDelivery } from './bot-delivery'
 import type { BotRequest, BotView } from './bots'
 import {
   applyAgentInboxArchiveReports,
@@ -1156,6 +1156,7 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     expect(isPendingBotWorktreeDelivery(null)).toBe(false)
     expect(isPendingBotWorktreeDelivery(awaitingChoice)).toBe(true)
     expect(isPendingBotWorktreeDelivery(ruleWithoutSteps)).toBe(true)
+    expect(botDeliveryWaits(ruleWithoutSteps.delivery)).toBe(true)
     expect(isPendingBotWorktreeDelivery(heldBeforeMerge)).toBe(true)
     expect(isPendingBotWorktreeDelivery(failedStep)).toBe(true)
     expect(isPendingBotWorktreeDelivery(stoppedShort)).toBe(true)

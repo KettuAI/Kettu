@@ -801,11 +801,16 @@ export const BOT_TOOLS: Tool[] = [
         rule: {
           type: ['string', 'null'],
           description:
-            "The role file's delivery rule for this project in one line; null when it says nothing.",
+            'ONLY for git delivery workflow instructions in ROLE.md (such as auto-push, opening ' +
+            'a PR, or specific merge commands, paired with matching steps). MUST be null if ' +
+            'ROLE.md only describes tests, builds, lint, or reviews, asks to wait for manual ' +
+            'user merge, or if the task prompt says not to push or merge.',
         },
         steps: {
           type: 'array',
-          description: 'The steps the rule asks for, in order, each with its state now.',
+          description:
+            'The automated git delivery steps (push, pr, ci, merge) the rule asks for, in order, ' +
+            'each with its state now. Leave empty when rule is null.',
           items: {
             type: 'object',
             properties: {

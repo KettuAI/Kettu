@@ -173,6 +173,11 @@ export interface BotDeliveryStuck {
   failed: boolean
 }
 
+/** Whether a delivery records any automated git delivery step (push, pr, ci or merge). */
+export function botDeliveryHasSteps(delivery: BotDelivery | null | undefined): boolean {
+  return delivery?.steps.some((step) => step.kind !== 'cleanup') === true
+}
+
 /**
  * The step a delivery with steps did not get through: one that failed, or, once its work
  * session's turn ended, the first one still to do. A merge the user held is not left to do.
@@ -193,18 +198,19 @@ export function botDeliveryStuck(
 }
 
 /**
- * Whether a delivery waits for the user: the role file said nothing for its project, so the change
- * stays in its worktree until the user picks what happens to it; or its steps stopped short.
+ * Whether a delivery waits for the user: the role file said nothing for its project (or no
+ * automated git delivery steps were recorded), so the change stays in its worktree until the user
+ * picks what happens to it; or its steps stopped short.
  */
 export function botDeliveryWaits(delivery: BotDelivery | null | undefined): boolean {
   if (!delivery) return false
   if (botDeliveryMerged(delivery)) return false
-  const noRule =
+  const awaitingChoice =
     delivery.empty !== true &&
-    delivery.rule === null &&
     delivery.choice === undefined &&
-    delivery.cleanedAt === undefined
-  return noRule || botDeliveryStuck(delivery) !== null
+    delivery.cleanedAt === undefined &&
+    (delivery.rule === null || !botDeliveryHasSteps(delivery))
+  return awaitingChoice || botDeliveryStuck(delivery) !== null
 }
 
 /** The pull request a delivery opened, from its `pr` step. */
@@ -228,6 +234,6 @@ export function isBotDeliveryPendingDecision(delivery: BotDelivery | null | unde
   if (botDeliveryMerged(delivery)) return false
   if (delivery.held === true) return true
   const awaitingChoice =
-    delivery.choice === undefined && (delivery.rule === null || delivery.steps.length === 0)
+    delivery.choice === undefined && (delivery.rule === null || !botDeliveryHasSteps(delivery))
   return awaitingChoice || botDeliveryStuck(delivery) !== null
 }

@@ -7,6 +7,7 @@ import {
   BOT_DELIVERY_MAX_CHECKS,
   BOT_DELIVERY_RULE_CHARS,
   BOT_DELIVERY_SUMMARY_CHARS,
+  botDeliveryHasSteps,
   botDeliveryMerged,
   botDeliveryStuck,
   isBotDeliveryStepKind,
@@ -60,7 +61,7 @@ export function parseDeliveryReport(o: Record<string, unknown>): BotDeliveryRepo
     return 'checks_seconds must be a number of seconds.'
   }
   if (o.rule !== undefined && o.rule !== null && typeof o.rule !== 'string') {
-    return 'rule must be a string, or null when the role file says nothing.'
+    return 'rule must be a string, or null when no git delivery workflow rule applies.'
   }
   const rule = typeof o.rule === 'string' && o.rule.trim() ? o.rule.trim() : null
   if (o.steps !== undefined && !Array.isArray(o.steps)) return 'steps must be an array.'
@@ -249,6 +250,15 @@ export function deliveryNextText(delivery: BotDelivery): string {
       'Recorded. The role file says nothing about delivering this project, so leave the change ' +
       'committed in its worktree: do not push it, open no pull request and merge nothing. End ' +
       'your turn with a short note; the user picks what happens from the delivery card.'
+    )
+  }
+  if (!botDeliveryHasSteps(delivery) && delivery.choice === undefined) {
+    return (
+      'Recorded. No automated git delivery steps (push, pr, ci, merge) were reported, so leave ' +
+      'the change committed in its worktree: do not push it, open no pull request and merge ' +
+      'nothing. End your turn with a short note; the user picks what happens from the delivery ' +
+      'card. If the role file requires automated git delivery steps, call report_delivery again ' +
+      'with those steps.'
     )
   }
   const failed = botDeliveryStuck(delivery)
@@ -531,7 +541,7 @@ export function deliveryContext(params: {
     deliveryRules
       ? 'Only if the assigned task changes code or files: keep every change in this worktree and commit it. Before delivering, run the checks named in the task or the delivery rules below (when none are named, run the type check, the tests related to your change, and the build that this project has). When a check fails, do not deliver: keep fixing, or say where you are stuck.'
       : 'Only if the assigned task changes code or files: keep every change in this worktree and commit it. Before delivering, run the checks named in the task (when none are named, run the type check, the tests related to your change, and the build that this project has). When a check fails, do not deliver: keep fixing, or say where you are stuck.',
-    `Once the checks pass for a code change, call ${REPORT_DELIVERY} once with a one-line summary of what was done, the checks you ran with their results, how long they took, the delivery rule for this project in one line (null when none applies), and the steps that rule asks for (push, pr, ci, merge) in order. Its answer tells you what to do next.`,
+    `Once the checks pass for a code change, call ${REPORT_DELIVERY} once with a one-line summary of what was done, the checks you ran with their results, how long they took, the git delivery workflow rule for this project in one line (pass null when rules only cover tests, builds, or reviews, ask to wait for manual user merge, or the task says not to push or merge), and the git delivery steps that rule asks for (push, pr, ci, merge) in order. Its answer tells you what to do next.`,
     'When no delivery rule applies to this project, leave the change committed in the worktree, do not push it, and stop: the user chooses. Pushing, opening pull requests, and merging use the user’s own git and gh, within your level; Kettu removes the worktree after the merge.',
     deliveryRules
       ? `\n## Delivery & check rules (apply only when changing code)\n${deliveryRules}`
