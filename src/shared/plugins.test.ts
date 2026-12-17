@@ -71,6 +71,17 @@ describe('describing a permission', () => {
     })
   })
 
+  it('describes projects.add as a caution-risk confirmation-gated permission with expected locale keys', () => {
+    expect(isPluginPermission('projects.add')).toBe(true)
+    expect(describePermission('projects.add')).toEqual({
+      permission: 'projects.add',
+      risk: 'caution',
+      nameKey: 'plugin.permission.projectsAdd.name',
+      descriptionKey: 'plugin.permission.projectsAdd.description',
+      params: {},
+    })
+  })
+
   it('names the domain of a network permission as declared, a wildcard with its star', () => {
     expect(describePermission('network:api.example.com')!.params).toEqual({
       domain: 'api.example.com',

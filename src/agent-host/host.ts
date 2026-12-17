@@ -387,6 +387,7 @@ import { InstalledScripts } from './plugin-runtime/installed'
 import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
+import { PluginProjectAddService } from './plugin-runtime/projects-api'
 import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
 import {
   createBinaryHttpsTransport,
@@ -1170,6 +1171,19 @@ export class AgentHost {
   private readonly pluginCustomBinaryTransport: BinaryHttpTransport
   /** What plugins downloaded with `network.download`, until they hand it to Kettu. */
   private readonly pluginFiles = new PluginFiles()
+  /** User-confirmed project additions requested by plugins via `projects.add`. */
+  private readonly pluginProjectAdds = new PluginProjectAddService({
+    platform: () => this.options.platform,
+    userDataPath: () => this.options.userDataPath,
+    hostName: () => this.localHostName(),
+    projects: () => this.projects.list(),
+    addProject: (canonicalPath, options) => this.projects.add(canonicalPath, options),
+    pluginInfo: (pluginId) => this.plugins.infoOf(pluginId, this.settings.locale),
+    interactivePorts: () => this.hub.interactivePorts(),
+    isInteractivePort: (portId) => this.hub.isInteractivePort(portId),
+    broadcast: (event) => this.hub.broadcast(event),
+    log: (level, message) => writeLog(level, 'plugins', message),
+  })
   /** Safe image validator/proxy shared by plugin link cards and default web link previews. */
   private readonly cardImages: CardImageProxy
   /** Automatic Open Graph / meta preview service for ordinary public web links. */
@@ -1254,6 +1268,7 @@ export class AgentHost {
         hostId: () => os.hostname(),
         cachedLimits: (agentId) => this.agents.cachedUsageLimits(agentId),
       },
+      projects: this.pluginProjectAdds,
     }),
     onStatus: (statuses, dropped = []) => {
       const active = new Set<string>()
@@ -1263,12 +1278,14 @@ export class AgentHost {
         } else {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
+          this.pluginProjectAdds.pluginStopped(st.id)
         }
       }
       for (const id of dropped) {
         if (active.has(id)) continue
         this.pluginWebSockets.closeAll(id)
         this.pluginFiles.clear(id)
+        this.pluginProjectAdds.pluginStopped(id)
       }
       // Wait for an in-flight script reload pass to finish before broadcasting so windows never
       // read during the unregister -> register window.
@@ -5278,6 +5295,7 @@ export class AgentHost {
     this.mcpDrafts.delete(portId)
     this.runtimeRequests.portClosed(portId)
     this.consents.portClosed(portId)
+    this.pluginProjectAdds.portClosed()
     this.deviceBrowser.portClosed(portId)
     this.browserTurns.portClosed(portId)
     for (const { sessionId, tabs } of this.browserTabs.clearSource(portId, (id) =>
@@ -9263,6 +9281,7 @@ export class AgentHost {
       await this.dispatcher.flush()
       this.pluginWebSockets.dispose()
       this.pluginFiles.dispose()
+      this.pluginProjectAdds.dispose()
       const reopenItems = this.fileAccessTools.pendingReopenItems()
       if (reopenItems.length > 0) {
         await saveFileAccessReopen(this.options.userDataPath, reopenItems).catch(() => {})
@@ -10817,6 +10836,9 @@ export class AgentHost {
       'plugins.clearLogs': ({ pluginId }) => {
         this.pluginHost.clearLogs(pluginId)
       },
+      'plugins.pendingProjectAdds': () => ({ asks: this.pluginProjectAdds.pendingAsks() }),
+      'plugins.answerProjectAdd': ({ requestId, allow }, { portId }) =>
+        this.pluginProjectAdds.answer(requestId, allow, portId),
       'commands.list': async () => ({ commands: await this.commands.list() }),
       'roles.list': async () => ({ roles: await this.roles.list() }),
       'roles.listEditable': async () => ({

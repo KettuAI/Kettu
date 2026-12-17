@@ -616,6 +616,18 @@ describe('createValidators', () => {
     rejects(() => posix['plugins.checkUpdates']({ pluginId: 'x' }))
     expect(posix['plugins.resources']({ kind: 'roles' })).toEqual({ kind: 'roles' })
     rejects(() => posix['plugins.resources']({ kind: 'scripts' }))
+    expect(posix['plugins.pendingProjectAdds'](undefined)).toBeUndefined()
+    expect(posix['plugins.answerProjectAdd']({ requestId: 'req_1', allow: true })).toEqual({
+      requestId: 'req_1',
+      allow: true,
+    })
+    expect(posix['plugins.answerProjectAdd']({ requestId: 'req_2', allow: false })).toEqual({
+      requestId: 'req_2',
+      allow: false,
+    })
+    rejects(() => posix['plugins.answerProjectAdd']({ requestId: '', allow: true }))
+    rejects(() => posix['plugins.answerProjectAdd']({ requestId: 'req_1' }))
+    rejects(() => posix['plugins.answerProjectAdd']({ requestId: 'req_1', allow: 'yes' }))
   })
 
   it('checks which plugin view is opened and what an action sends', () => {

@@ -23,6 +23,7 @@ import {
   type HttpTransport,
 } from './network'
 import { ownCalls, type PluginOwnDeps } from './own-api'
+import { projectCalls, type PluginProjectsDeps } from './projects-api'
 import { remoteCalls, type PluginRemoteDeps } from './remote-api'
 import { sessionCalls, type PluginSessionsDeps } from './sessions-api'
 import { usageCalls, type PluginUsageDeps } from './usage-api'
@@ -87,6 +88,8 @@ export interface PluginApiDeps {
   remote?: PluginRemoteDeps
   /** Read-only cached per-account subscription quota snapshots (`usage.limits.list`). */
   usage?: PluginUsageDeps
+  /** User-confirmed local folder project registration (`projects.add`). */
+  projects?: PluginProjectsDeps
 }
 
 export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, PluginApiCall>> {
@@ -163,5 +166,6 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     ...connectorCalls,
     ...remoteCalls(deps.remote, deps.files),
     ...usageCalls(deps.usage),
+    ...projectCalls(deps.projects),
   })
 }

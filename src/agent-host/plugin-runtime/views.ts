@@ -139,7 +139,7 @@ export class PluginViews {
       ...(input.row === undefined ? {} : { row: input.row }),
       ...(input.values === undefined ? {} : { values: input.values }),
     }
-    const asked = await this.ask(pluginId, viewTrigger(viewId), 'view.action', request)
+    const asked = await this.ask(pluginId, viewTrigger(viewId), 'view.action', request, 'action')
     if (!asked.ok) return asked
     if (asked.reply.answers.length === 0) {
       return { ok: false, error: silence(asked.reply, NO_ACTION) }
@@ -166,7 +166,7 @@ export class PluginViews {
       return { ok: false, error: { code: 'not_found' } }
     }
     const request: PluginActionRunRequest = { action: actionId, locale: this.deps.locale() }
-    const asked = await this.ask(pluginId, actionTrigger(actionId), 'action.run', request)
+    const asked = await this.ask(pluginId, actionTrigger(actionId), 'action.run', request, 'action')
     if (!asked.ok) return asked
     if (asked.reply.answers.length === 0) {
       return { ok: false, error: silence(asked.reply, NO_RUN) }
@@ -189,17 +189,18 @@ export class PluginViews {
     trigger: string,
     event: 'view.data' | 'view.action' | 'action.run',
     payload: unknown,
+    deadline: PluginDeadline = 'call',
   ): Promise<Asked> {
     const { client } = this.deps
     try {
       await client.activate(pluginId, trigger)
       try {
-        return { ok: true, reply: await client.hookReply(pluginId, event, payload, 'call') }
+        return { ok: true, reply: await client.hookReply(pluginId, event, payload, deadline) }
       } catch (error) {
         // A request that ran first stopped the script before this one reached it: start it again.
         if (!(error instanceof PluginRequestError && error.code === 'not_active')) throw error
         await client.activate(pluginId, trigger)
-        return { ok: true, reply: await client.hookReply(pluginId, event, payload, 'call') }
+        return { ok: true, reply: await client.hookReply(pluginId, event, payload, deadline) }
       }
     } catch (error) {
       const out = failure(error)
