@@ -1,5 +1,9 @@
 import { createMermaidPlugin, type MermaidConfig } from '@streamdown/mermaid'
 import { renderWithMermaidFallback } from '@shared/mermaid-fallback'
+import {
+  DEFAULT_STANDALONE_MERMAID_FONT_FAMILY,
+  resolveStandaloneMermaidFontFamily,
+} from '@shared/mermaid-font'
 import type { SettingsFile } from '@shared/settings'
 import type { Theme } from '@shared/themes'
 import { createCssColorResolver, normalizeCssColor } from '@renderer/lib/css-color'
@@ -19,7 +23,7 @@ export type MermaidRenderResult = MermaidPicture | { error: string }
 export const MERMAID_RENDER_ID_PREFIX = 'kettu-mermaid-'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
-const RENDER_CONFIG_VERSION = 'v2|strict|base|htmlLabels:false|padding:14|rx8'
+const RENDER_CONFIG_VERSION = 'v3|strict|base|htmlLabels:false|padding:14|rx8|standalone-font'
 const IDLE_TIMEOUT_MS = 120
 
 const DESKTOP_CACHE_LIMITS = {
@@ -97,6 +101,15 @@ export function sanitizeMermaidThemeVariables(
   }
 }
 
+function readPageFontFamilies(): string[] {
+  if (typeof document === 'undefined' || !document.fonts) return []
+  const families: string[] = []
+  document.fonts.forEach((face) => {
+    if (face.family) families.push(face.family)
+  })
+  return families
+}
+
 /**
  * The diagram's colors from the theme's tokens, read as normalized sRGB values: Mermaid derives
  * shades via `khroma`, which rejects `var()` and modern CSS color functions such as `color-mix()`
@@ -105,7 +118,7 @@ export function sanitizeMermaidThemeVariables(
  */
 export function readMermaidThemeVariables(): Record<string, string> {
   if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
-    return { fontFamily: 'sans-serif', fontSize: '12px' }
+    return { fontFamily: DEFAULT_STANDALONE_MERMAID_FONT_FAMILY, fontSize: '12px' }
   }
   const style = getComputedStyle(document.documentElement)
   const resolver = createCssColorResolver({
@@ -130,6 +143,9 @@ export function readMermaidThemeVariables(): Record<string, string> {
     const clusterBg = token('--diagram-cluster-bg') || subtle
     const edge = token('--diagram-edge') || strongLine
     const labelBg = token('--diagram-label-bg') || token('--bg-app') || surface
+    const rawFontFamily =
+      (document.body && getComputedStyle(document.body).fontFamily) || 'sans-serif'
+    const fontFamily = resolveStandaloneMermaidFontFamily(rawFontFamily, readPageFontFamilies())
     return {
       background: labelBg,
       mainBkg: primaryBg,
@@ -149,7 +165,7 @@ export function readMermaidThemeVariables(): Record<string, string> {
       titleColor: text,
       edgeLabelBackground: labelBg,
       lineColor: edge,
-      fontFamily: (document.body && getComputedStyle(document.body).fontFamily) || 'sans-serif',
+      fontFamily,
       fontSize: '12px',
     }
   } finally {
@@ -219,9 +235,17 @@ export function pictureOf(svg: string, background: string): MermaidRenderResult 
   const root = new DOMParser().parseFromString(svg, 'text/html').body.querySelector('svg')
   if (!root) return { error: 'The output holds no SVG.' }
   const [x = 0, y = 0, width, height] = (root.getAttribute('viewBox') ?? '')
+    .trim()
     .split(/[\s,]+/)
     .map(Number)
   if (!width || !height) return { error: 'The SVG has no usable view box.' }
+  // Prevent subpixel glyph rounding or fractional DPI scaling from slicing off label edges inside
+  // tightly sized Mermaid `<foreignObject>` containers.
+  for (const foreignObject of root.querySelectorAll('foreignObject')) {
+    if (!foreignObject.hasAttribute('overflow')) {
+      foreignObject.setAttribute('overflow', 'visible')
+    }
+  }
   root.setAttribute('width', String(width))
   root.setAttribute('height', String(height))
   root.removeAttribute('style')
@@ -393,11 +417,15 @@ function defaultCleanupTempNodes(renderId: string): void {
 }
 
 export function buildMermaidConfig(variables: Record<string, string>): MermaidConfig {
+  const themeVariables = sanitizeMermaidThemeVariables(variables)
   return {
     startOnLoad: false,
     securityLevel: 'strict',
     theme: 'base',
-    themeVariables: sanitizeMermaidThemeVariables(variables),
+    // Override @streamdown/mermaid's default `fontFamily: 'monospace'` so `--mermaid-font-family`
+    // and diagram renderers that read top-level `config.fontFamily` match `themeVariables`.
+    fontFamily: themeVariables.fontFamily || DEFAULT_STANDALONE_MERMAID_FONT_FAMILY,
+    themeVariables,
     themeCSS:
       '.node rect, .node polygon { rx: 8px; ry: 8px; } .cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; }',
     flowchart: { htmlLabels: false, padding: 14 },
