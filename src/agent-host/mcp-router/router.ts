@@ -35,18 +35,26 @@ import { startCommand, type CommandDeps } from './command'
 import {
   Instance,
   Link,
+  modernResult,
   type CallOutcome,
   type LinkPolicy,
   type Sharing,
   type Upstream,
 } from './engine'
 import {
+  earlierVersion,
+  errorResponse,
   isRecord,
   isRequest,
+  LEGACY_VERSION,
   META_VERSION,
   metaOf,
   MODERN_VERSION,
   readMessage,
+  requestEra,
+  UNSUPPORTED_PROTOCOL_VERSION,
+  type Era,
+  type Id,
   type Message,
 } from './jsonrpc'
 import { toolGuard, type ToolChanges } from './tool-changes'
@@ -164,6 +172,18 @@ function refuse(
 ): void {
   res.writeHead(status, { 'Content-Type': 'application/json', ...headers })
   res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }))
+}
+
+function refuseVersion(res: http.ServerResponse, id: Id, requested: string): void {
+  res.writeHead(400, { 'Content-Type': 'application/json' })
+  res.end(
+    JSON.stringify(
+      errorResponse(id, UNSUPPORTED_PROTOCOL_VERSION, 'Unsupported protocol version', {
+        supported: [MODERN_VERSION, LEGACY_VERSION],
+        requested,
+      }),
+    ),
+  )
 }
 
 /** A refusal before the upgrade, which the bridge prints as its one line. */
@@ -320,8 +340,16 @@ export class McpRouter {
     const opens = messages.some((item) => isRecord(item) && item.method === 'initialize')
     if (opens) return this.openSession(sdk, req, res, caller, server, parsed)
     const message = messages.length === 1 ? readMessage(messages[0]) : null
-    if (message && this.stateless_(message)) {
-      return this.statelessFor(caller, server).transport.deliver(res, message)
+    if (message) {
+      if (isRequest(message)) {
+        const version = metaOf(message.params)[META_VERSION]
+        if (typeof version === 'string' && version !== MODERN_VERSION) {
+          return refuseVersion(res, message.id, version)
+        }
+      }
+      if (this.stateless_(message)) {
+        return this.statelessFor(caller, server).transport.deliver(res, message)
+      }
     }
     refuse(res, 400, 'Open the server with initialize first')
   }
@@ -415,21 +443,54 @@ export class McpRouter {
     this.empties.add(socket)
     socket.once('close', () => this.empties.delete(socket))
     const transport = new LineTransport(socket)
+    let era: Era | null = null
+    const serverInfo = { name, version: this.deps.appVersion }
     transport.onmessage = (received) => {
       const message = received as Message
       if (!isRequest(message)) return
-      const answer = (result: Record<string, unknown>) =>
-        void transport.send({ jsonrpc: '2.0', id: message.id, result } as never)
+      const requestedVersion = metaOf(message.params)[META_VERSION]
+      if (typeof requestedVersion === 'string' && requestedVersion !== MODERN_VERSION) {
+        void transport.send(
+          errorResponse(message.id, UNSUPPORTED_PROTOCOL_VERSION, 'Unsupported protocol version', {
+            supported: [MODERN_VERSION, LEGACY_VERSION],
+            requested: requestedVersion,
+          }) as never,
+        )
+        return
+      }
+      const modern = (era ?? requestEra(message)) === 'modern'
+      const answer = (result: Record<string, unknown>, shape = modern) =>
+        void transport.send({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: shape
+            ? modernResult(message.method, result, { serverInfo, forcePrivateNoCache: true })
+            : result,
+        } as never)
       switch (message.method) {
         case 'initialize': {
+          era = 'legacy'
           const asked = (message.params as { protocolVersion?: unknown } | undefined)
             ?.protocolVersion
-          return answer({
-            protocolVersion: typeof asked === 'string' ? asked : MODERN_VERSION,
-            capabilities: { tools: {}, resources: {}, prompts: {} },
-            serverInfo: { name, version: this.deps.appVersion },
-          })
+          return answer(
+            {
+              protocolVersion:
+                typeof asked === 'string' ? earlierVersion(asked, LEGACY_VERSION) : LEGACY_VERSION,
+              capabilities: { tools: {}, resources: {}, prompts: {} },
+              serverInfo,
+            },
+            false,
+          )
         }
+        case 'server/discover':
+          era = 'modern'
+          return answer(
+            {
+              supportedVersions: [MODERN_VERSION],
+              capabilities: { tools: {}, resources: {}, prompts: {} },
+            },
+            true,
+          )
         case 'tools/list':
           return answer({ tools: [] })
         case 'resources/list':
