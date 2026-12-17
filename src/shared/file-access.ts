@@ -432,17 +432,21 @@ export function describeFileAccessPath(
   }
 }
 
-const EPERM_RE = /\bOperation not permitted\b|\bEPERM\b|\(os error 1\)|\bErrno 1\b/i
+const EPERM_PHRASE_RE = /\bOperation not permitted\b|\(os error 1\)|\[Errno 1\]|\bErrno 1\b/i
+// Match bare POSIX `EPERM` only in uppercase error-code contexts (e.g. `EPERM:`, `[EPERM]`,
+// `(EPERM)`, `"EPERM"`, `=EPERM`) so hyphenated identifiers and prose never false-positive.
+const EPERM_CODE_RE = /(?:^|[\s:([{"'=])EPERM(?::|\s*[,)\]"'}]|$)/m
 
 /**
  * Returns true only for POSIX EPERM ("Operation not permitted"), never for EACCES ("Permission
  * denied"), which indicates ordinary file permissions that macOS privacy grants cannot fix.
  */
 export function isEpermText(text: string): boolean {
-  return EPERM_RE.test(text)
+  return EPERM_PHRASE_RE.test(text) || EPERM_CODE_RE.test(text)
 }
 
 const DIRECTORY_CMD_RE = /^\s*(?:ls|find|tree|du|fd|rg|grep)\b/i
+const HEADER_EXIT_CODE_RE = /^(?:Command exited with code|Exit code:?)\s+(-?\d+)\.?$/i
 
 function collectStrings(value: unknown, out: string[]): void {
   if (typeof value === 'string') {
@@ -457,6 +461,7 @@ function collectStrings(value: unknown, out: string[]): void {
     const rec = value as Record<string, unknown>
     for (const key of [
       'path',
+      'Path',
       'filePath',
       'file_path',
       'targetPath',
@@ -472,22 +477,69 @@ function collectStrings(value: unknown, out: string[]): void {
 /** Extracts candidate absolute or `~/` paths from command lines and error messages. */
 function extractPathCandidates(text: string): string[] {
   const out: string[] = []
+  let remainder = text
   // Quoted paths (may contain spaces such as `Application Support` or `Group Containers`).
   const quoted = /["']((?:~\/|\/)[^"'\r\n]+)["']/g
-  for (const match of text.matchAll(quoted)) {
-    if (match[1]) out.push(match[1])
-  }
+  remainder = remainder.replace(quoted, (_full, captured: string) => {
+    out.push(captured)
+    return ' '
+  })
   // Error lines of the form `<cmd>: <path>: Operation not permitted` (path may contain spaces).
   const errLine = /:\s*((?:~\/|\/)[^\r\n:]+?):\s*(?:Operation not permitted|EPERM)/gi
-  for (const match of text.matchAll(errLine)) {
-    if (match[1]) out.push(match[1].trim())
-  }
+  remainder = remainder.replace(errLine, (_full, captured: string) => {
+    out.push(captured.trim())
+    return ' '
+  })
   // Unquoted paths (with optional backslash-escaped spaces).
   const unquoted = /(?:^|[\s(=`])((?:~\/|\/)(?:\\ |[^\s"'`):;<>|])+)/g
-  for (const match of text.matchAll(unquoted)) {
+  for (const match of remainder.matchAll(unquoted)) {
     if (match[1]) out.push(match[1].replace(/\\ /g, ' '))
   }
   return out
+}
+
+function extractEpermOutputPaths(output: string): string[] {
+  const paths: string[] = []
+  for (const line of output.split(/\r?\n/)) {
+    if (!isEpermText(line)) continue
+    paths.push(...extractPathCandidates(line))
+  }
+  return paths
+}
+
+/**
+ * Reads an explicit shell exit code from the leading metadata header of a tool's output (such as
+ * ACP shell runners' `Command exited with code N.` preamble before `Command output:`).
+ */
+function commandHeaderExitCode(output: string): number | null {
+  const lines = output.split(/\r?\n/)
+  let checked = 0
+  for (const raw of lines) {
+    const line = raw.trim()
+    if (!line || line.startsWith('```')) continue
+    if (/^Command output:/i.test(line)) break
+    const match = HEADER_EXIT_CODE_RE.exec(line)
+    if (match) {
+      const code = Number.parseInt(match[1]!, 10)
+      return Number.isFinite(code) ? code : null
+    }
+    checked++
+    if (checked >= 5) break
+  }
+  return null
+}
+
+/**
+ * Only failed tool calls (or completed `execute` calls whose leading command header reports a
+ * non-zero exit code) can represent an OS EPERM failure. Succeeded reads, searches, and zero-exit
+ * commands may legitimately print source code or git refs containing `EPERM`.
+ */
+function isFailedToolEntry(entry: ToolEntry, output: string): boolean {
+  if (entry.status === 'failed') return true
+  if (entry.status !== 'completed') return false
+  if (entry.toolKind !== 'execute') return false
+  const exitCode = commandHeaderExitCode(output)
+  return exitCode !== null && exitCode !== 0
 }
 
 function toolOutputText(entry: ToolEntry): string {
@@ -522,7 +574,9 @@ function toolInputCandidates(entry: ToolEntry): { paths: string[]; isDirCmd: boo
             ? rec.command
             : typeof rec.cmd === 'string'
               ? rec.cmd
-              : null
+              : typeof rec.CommandLine === 'string'
+                ? rec.CommandLine
+                : null
         if (cmd) {
           if (DIRECTORY_CMD_RE.test(cmd)) isDirCmd = true
           paths.push(...extractPathCandidates(cmd))
@@ -571,17 +625,21 @@ export function extractProtectedEpermFromTurn(
   for (const entry of turnEntries) {
     if (entry.kind !== 'tool') continue
     const output = toolOutputText(entry)
+    if (!isFailedToolEntry(entry, output)) continue
     if (!isEpermText(output)) continue
 
     const isWrite =
       entry.toolKind === 'edit' || entry.toolKind === 'delete' || entry.toolKind === 'move'
-    if (isWrite) access = 'write'
 
     const { paths: inputPaths, isDirCmd } = toolInputCandidates(entry)
-    const candidates = [...inputPaths, ...extractPathCandidates(output)]
+    const outputPaths = extractEpermOutputPaths(output)
+    // Prefer paths cited on actual EPERM error lines; only fall back to tool input paths when
+    // the error message itself omitted the path (for example `failed to read file (os error 1)`).
+    const candidates = outputPaths.length > 0 ? outputPaths : inputPaths
     for (const candidate of candidates) {
       const info = classifyProtectedPath(candidate, homeDir)
       if (!info) continue
+      if (isWrite) access = 'write'
       if (isDirCmd) hasDirectory = true
       if (info.isDirectory) hasDirectory = true
       if (!found.has(info.path) && found.size < FILE_ACCESS_MAX_PATHS) {
