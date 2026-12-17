@@ -21831,6 +21831,7 @@ export class SessionManager {
 
   /** Resets the parent's thread and every known subagent below it for a replay. */
   private prepareReplay(live: Live, connection: AgentConnection): void {
+    this.endBackground(live)
     live.replaying = true
     live.partial = false
     live.emptyReplay = false
@@ -21860,6 +21861,7 @@ export class SessionManager {
     live.partial = !ok
     this.restoreOrigins(live, kept)
     this.restoreKept(live)
+    if (ok) this.closeOpenEntries(live)
     if (ok && live.thread.order.length === 0) {
       live.emptyReplay = true
       this.deps.diagnostics.log(
@@ -21874,6 +21876,7 @@ export class SessionManager {
       child.replaying = false
       this.restoreKept(child)
       if (ok && child.mentioned) {
+        this.closeOpenEntries(child)
         if (child.thread.session.status === 'starting') this.update(child, { status: 'ready' })
         this.touch(child.id)
         this.checkpoint(child)

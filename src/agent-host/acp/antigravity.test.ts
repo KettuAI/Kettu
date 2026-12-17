@@ -6348,6 +6348,427 @@ describe("agy's steered /compact and error notices", () => {
       await fs.rm(fakeHome, { recursive: true, force: true })
     }
   })
+
+  it('settles background commands from session_message and session_message_chunk without leaving ghost running entries (#6725)', async () => {
+    let clientRef!: AgentContext
+    const { connection } = connect('1.5.30', async (client, sessionId) => {
+      clientRef = client
+      // Command 1 fails mid-turn via session_message while its original tool_call stays in_progress.
+      await client.notify(
+        methods.client.session.update,
+        update(sessionId, {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'bg-sql-mid',
+          name: 'run_command',
+          title: 'Run run_command',
+          status: 'in_progress',
+          rawInput: {
+            CommandLine: 'mysql -e "SELECT label_type FROM items"',
+            toolSummary: 'Query label_type',
+            WaitMsBeforeAsync: 500,
+          },
+          content: [
+            {
+              type: 'content',
+              content: {
+                type: 'text',
+                text: `Tool is running as a background task with task id: ${sessionId}/task-12`,
+              },
+            },
+          ],
+        } as unknown as SessionUpdate),
+      )
+      await client.notify(
+        methods.client.session.update,
+        update(sessionId, {
+          sessionUpdate: 'session_message',
+          messageId: 'sm-mid-12',
+          senderSessionId: `${sessionId}/task-12`,
+          content: [
+            {
+              type: 'text',
+              text:
+                `Task id "${sessionId}/task-12" finished with result:\n` +
+                'Duration: 1s\nCommand exited with code 1.\n\n' +
+                "Command output:\nERROR 1054: Unknown column 'label_type' in 'field list'",
+            },
+          ],
+        } as unknown as SessionUpdate),
+      )
+
+      // Command 2 outlives the turn, receives a heartbeat, then finishes via streamed chunks.
+      await client.notify(
+        methods.client.session.update,
+        update(sessionId, {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'bg-sql-after',
+          name: 'run_command',
+          title: 'Run run_command',
+          status: 'in_progress',
+          rawInput: {
+            CommandLine: 'mysql -e "SELECT name FROM items"',
+            toolSummary: 'Query name',
+            WaitMsBeforeAsync: 500,
+          },
+          content: [
+            {
+              type: 'content',
+              content: {
+                type: 'text',
+                text: `Tool is running as a background task with task id: ${sessionId}/task-16`,
+              },
+            },
+          ],
+        } as unknown as SessionUpdate),
+      )
+    })
+
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const thread = recording()
+    connection.register(sessionId, thread.target)
+
+    await connection.prompt(sessionId, text('run queries'))
+
+    // Command 1 already failed mid-turn: its tool entry is failed and only Command 2 is carried.
+    expect(thread.entries().find((e) => e.id === 't:bg-sql-mid')).toMatchObject({
+      status: 'failed',
+    })
+    expect(thread.last('tasks')?.tasks).toMatchObject([{ id: 'bg-sql-after', status: 'running' }])
+    expect(thread.last('backgroundRunning')).toMatchObject({ running: true })
+
+    // Heartbeat ping must not prematurely settle Command 2.
+    await clientRef.notify(
+      methods.client.session.update,
+      update(sessionId, {
+        sessionUpdate: 'session_message',
+        messageId: 'sm-ping-16',
+        senderSessionId: `${sessionId}/task-16`,
+        content: [
+          {
+            type: 'text',
+            text: 'Background command is still running after 120s: mysql -e "SELECT name FROM items"',
+          },
+        ],
+      } as unknown as SessionUpdate),
+    )
+    expect(thread.last('tasks')?.tasks).toMatchObject([{ id: 'bg-sql-after', status: 'running' }])
+
+    // Streamed completion chunks settle Command 2 and its linked tool entry to failed.
+    await clientRef.notify(
+      methods.client.session.update,
+      update(sessionId, {
+        sessionUpdate: 'session_message',
+        messageId: 'sm-done-16',
+        senderSessionId: `${sessionId}/task-16`,
+        content: [{ type: 'text', text: `Task id "${sessionId}/task-16" finished with result:\n` }],
+      } as unknown as SessionUpdate),
+    )
+    await clientRef.notify(
+      methods.client.session.update,
+      update(sessionId, {
+        sessionUpdate: 'session_message_chunk',
+        messageId: 'sm-done-16',
+        content: {
+          type: 'text',
+          text:
+            'Duration: 2s\nCommand exited with code 1.\n\n' +
+            "Command output:\nERROR 1054: Unknown column 'name' in 'field list'",
+        },
+      } as unknown as SessionUpdate),
+    )
+
+    await vi.waitFor(() =>
+      expect(thread.last('tasks')?.tasks).toMatchObject([
+        {
+          id: 'bg-sql-after',
+          status: 'failed',
+          summary: 'Command exited with code 1.',
+        },
+      ]),
+    )
+    expect(thread.last('backgroundRunning')).toMatchObject({ running: false })
+    expect(thread.entries().find((e) => e.id === 't:bg-sql-after')).toMatchObject({
+      status: 'failed',
+    })
+    connection.close()
+  })
+
+  it('reconciles exited background commands automatically via periodic liveness and transcript checks (#6725)', async () => {
+    const fakeHome = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-reconcile-'))
+    try {
+      const now = Date.now()
+      let rows = [
+        { pid: 900, ppid: 1, pgid: 900, startedAt: now - 30_000, command: 'agy acp' },
+        {
+          pid: 941,
+          ppid: 900,
+          pgid: 941,
+          startedAt: now,
+          command: 'mysql -e "SELECT label_type FROM items"',
+        },
+      ]
+      let transcriptPath = ''
+
+      const { connection } = connect(
+        '1.5.30',
+        async (client, sessionId) => {
+          const logsDir = path.join(
+            fakeHome,
+            '.gemini',
+            'antigravity-cli',
+            'brain',
+            sessionId,
+            '.system_generated',
+            'logs',
+          )
+          await mkdir(logsDir, { recursive: true })
+          transcriptPath = path.join(logsDir, 'transcript.jsonl')
+          await writeFile(transcriptPath, '', 'utf8')
+
+          await client.notify(
+            methods.client.session.update,
+            update(sessionId, {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'bg-reconcile-1',
+              name: 'run_command',
+              title: 'Run run_command',
+              status: 'in_progress',
+              rawInput: {
+                CommandLine: 'mysql -e "SELECT label_type FROM items"',
+                toolSummary: 'Query label_type',
+                WaitMsBeforeAsync: 500,
+              },
+              content: [
+                {
+                  type: 'content',
+                  content: {
+                    type: 'text',
+                    text: `Tool is running as a background task with task id: ${sessionId}/task-31`,
+                  },
+                },
+              ],
+            } as unknown as SessionUpdate),
+          )
+        },
+        [],
+        true,
+        'end_turn',
+        {
+          home: fakeHome,
+          platform: 'darwin',
+          process: { pid: 900, startedAt: now - 30_000 },
+          agyCommandReconcileMs: 25,
+          processControl: {
+            platform: 'darwin',
+            list: async () => rows,
+            listWithCommand: async () => rows,
+            kill: () => {},
+            taskkill: async () => {},
+            delay: async () => {},
+          },
+        },
+      )
+
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/repo')
+      const thread = recording()
+      connection.register(sessionId, thread.target)
+
+      await connection.prompt(sessionId, text('run query'))
+      expect(thread.last('tasks')?.tasks).toMatchObject([
+        { id: 'bg-reconcile-1', status: 'running' },
+      ])
+
+      // Simulate the command exiting with code 1 while agy emits no ACP update.
+      await writeFile(
+        transcriptPath,
+        `${JSON.stringify({
+          step_index: 32,
+          type: 'SYSTEM_MESSAGE',
+          status: 'DONE',
+          content: `Task id "${sessionId}/task-31" finished with result:\nDuration: 1s\nCommand exited with code 1.\n`,
+        })}\n`,
+        'utf8',
+      )
+      rows = [{ pid: 900, ppid: 1, pgid: 900, startedAt: now - 30_000, command: 'agy acp' }]
+
+      await vi.waitFor(() =>
+        expect(thread.last('tasks')?.tasks).toMatchObject([
+          {
+            id: 'bg-reconcile-1',
+            status: 'failed',
+            summary: 'Command exited with code 1.',
+          },
+        ]),
+      )
+      expect(thread.last('backgroundRunning')).toMatchObject({ running: false })
+      expect(thread.entries().find((e) => e.id === 't:bg-reconcile-1')).toMatchObject({
+        status: 'failed',
+      })
+      connection.close()
+    } finally {
+      await rm(fakeHome, { recursive: true, force: true })
+    }
+  })
+
+  it('converges stale running background command on Stop when missing from process tree and transcript, while rejecting ambiguous live matches (#6725)', async () => {
+    const now = Date.now()
+    let rows = [{ pid: 900, ppid: 1, pgid: 900, startedAt: now - 30_000, command: 'agy acp' }]
+    const { connection } = connect(
+      '1.5.30',
+      async (client, sessionId) => {
+        await client.notify(
+          methods.client.session.update,
+          update(sessionId, {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'bg-missing-1',
+            name: 'run_command',
+            title: 'Run run_command',
+            status: 'in_progress',
+            rawInput: {
+              CommandLine: 'mysql -e "SELECT missing_col FROM items"',
+              toolSummary: 'Missing process query',
+              IsDaemon: true,
+            },
+          } as unknown as SessionUpdate),
+        )
+        await client.notify(
+          methods.client.session.update,
+          update(sessionId, {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'bg-ambiguous-1',
+            name: 'run_command',
+            title: 'Run run_command',
+            status: 'in_progress',
+            rawInput: {
+              CommandLine: 'python3 -m http.server 9090',
+              toolSummary: 'Ambiguous server',
+              IsDaemon: true,
+            },
+          } as unknown as SessionUpdate),
+        )
+      },
+      [],
+      true,
+      'end_turn',
+      {
+        platform: 'darwin',
+        process: { pid: 900, startedAt: now - 30_000 },
+        agyCommandReconcileMs: 0,
+        processControl: {
+          platform: 'darwin',
+          list: async () => rows,
+          listWithCommand: async () => rows,
+          kill: () => {},
+          taskkill: async () => {},
+          delay: async () => {},
+        },
+      },
+    )
+
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const thread = recording()
+    connection.register(sessionId, thread.target)
+
+    await connection.prompt(sessionId, text('start commands'))
+
+    // Clicking Stop on a command absent from the process tree reconciles it instead of deadlocking.
+    await connection.stopTask!(sessionId, 'bg-missing-1')
+    expect(thread.last('tasks')?.tasks).toMatchObject([
+      { id: 'bg-missing-1', status: 'stopped' },
+      { id: 'bg-ambiguous-1', status: 'running' },
+    ])
+    expect(thread.entries().find((e) => e.id === 't:bg-missing-1')).toMatchObject({
+      status: 'cancelled',
+    })
+
+    // Ambiguous live processes must still reject so the wrong process is never killed or dismissed.
+    rows = [
+      { pid: 900, ppid: 1, pgid: 900, startedAt: now - 30_000, command: 'agy acp' },
+      { pid: 951, ppid: 900, pgid: 951, startedAt: now, command: 'python3 -m http.server 9090' },
+      { pid: 952, ppid: 900, pgid: 952, startedAt: now, command: 'python3 -m http.server 9090' },
+    ]
+    await expect(connection.stopTask!(sessionId, 'bg-ambiguous-1')).rejects.toThrow(
+      /Multiple matching background processes/i,
+    )
+    expect(thread.last('tasks')?.tasks).toMatchObject([
+      { id: 'bg-missing-1', status: 'stopped' },
+      { id: 'bg-ambiguous-1', status: 'running' },
+    ])
+    connection.close()
+  })
+
+  it('clears stale background commands on loadSession, resumeSession, and agy server restart notices (#6725)', async () => {
+    let clientRef!: AgentContext
+    const { connection } = connect('1.5.30', async (client, sessionId) => {
+      clientRef = client
+      await client.notify(
+        methods.client.session.update,
+        update(sessionId, {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'bg-ghost-1',
+          name: 'run_command',
+          title: 'Run run_command',
+          status: 'in_progress',
+          rawInput: {
+            CommandLine: 'mysql -e "SELECT 1"',
+            toolSummary: 'Ghost query',
+            IsDaemon: true,
+          },
+        } as unknown as SessionUpdate),
+      )
+    })
+
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const thread = recording()
+    connection.register(sessionId, thread.target)
+
+    // 1. Server restart notice stops all running background commands immediately.
+    await connection.prompt(sessionId, text('run 1'))
+    expect(thread.last('tasks')?.tasks).toMatchObject([{ id: 'bg-ghost-1', status: 'running' }])
+    await clientRef.notify(
+      methods.client.session.update,
+      update(sessionId, {
+        sessionUpdate: 'session_message',
+        messageId: 'sm-restart',
+        content: [
+          {
+            type: 'text',
+            text: '[Notice] All your subagents and background tasks have been stopped due to server restart.',
+          },
+        ],
+      } as unknown as SessionUpdate),
+    )
+    await vi.waitFor(() =>
+      expect(thread.last('tasks')?.tasks).toMatchObject([{ id: 'bg-ghost-1', status: 'stopped' }]),
+    )
+    expect(thread.last('backgroundRunning')).toMatchObject({ running: false })
+
+    // 2. resumeSession clears stale commands belonging to the previous agy child process.
+    await connection.prompt(sessionId, text('run 2'))
+    expect(thread.last('backgroundRunning')).toMatchObject({ running: false })
+
+    const { sessionId: session2 } = await connection.newSession('/repo')
+    const thread2 = recording()
+    connection.register(session2, thread2.target)
+    await connection.prompt(session2, text('run on session 2'))
+    expect(thread2.last('tasks')?.tasks).toMatchObject([{ id: 'bg-ghost-1', status: 'running' }])
+
+    await connection.resumeSession(session2, '/repo')
+    expect(thread2.last('tasks')?.tasks).toEqual([])
+    expect(thread2.last('backgroundRunning')).toMatchObject({ running: false })
+
+    // 3. loadSession also clears stale commands from a prior process.
+    await connection.prompt(session2, text('run again'))
+    expect(thread2.last('tasks')?.tasks).toMatchObject([{ id: 'bg-ghost-1', status: 'running' }])
+    await connection.loadSession(session2, '/repo')
+    expect(thread2.last('tasks')?.tasks).toEqual([])
+    expect(thread2.last('backgroundRunning')).toMatchObject({ running: false })
+    connection.close()
+  })
 })
 
 describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker 按需加载）', () => {

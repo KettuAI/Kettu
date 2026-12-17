@@ -36,10 +36,13 @@ import {
   harnessOf,
   parseAgyInlineWarning,
   type AgentId,
+  type BackgroundTaskView,
   type ConfigOption,
+  type Patch,
   type PendingConfig,
   type PermissionOption,
   type TokenTotals,
+  type ToolEntry,
 } from '@shared/thread'
 import {
   AgentRequestError,
@@ -76,6 +79,7 @@ import { getEnv, type Env } from '../find-command'
 import {
   findCommandRoots,
   findUniqueDirectChild,
+  isProcess,
   processControl,
   stopCommandInTree,
   type ProcessControl,
@@ -156,6 +160,7 @@ import {
   findAgyTaskLogFromTranscript,
   readFileLogSlice,
   resolveSafeAgyTaskLogFile,
+  type AgyTaskTranscriptCompletion,
 } from './agy-task-log'
 import {
   agyModelOptionOf,
@@ -452,6 +457,8 @@ const SESSION_PROCESS_META = 'sh.kettu/session-process'
 const REUSE_CHILD_META = 'sh.kettu/reuse-child'
 /** Timeout for in-process `agy acp` `/usage` quota reads. */
 const AGY_ACP_USAGE_TIMEOUT_MS = 15_000
+/** Default interval (ms) for reconciling running agy background commands against process/transcript state. */
+const DEFAULT_AGY_COMMAND_RECONCILE_MS = 5_000
 
 /** Whether a user prompt is a standalone `/usage` slash command for `agy acp`. */
 function isAgyUsagePrompt(prompt: readonly PromptBlock[]): boolean {
@@ -537,6 +544,8 @@ export interface AcpOptions {
   agySwarmDebounceMs?: number
   /** 可选的 agy Swarm 磁盘轮询兜底毫秒数，便于单元测试注入。 */
   agySwarmPollMs?: number
+  /** Optional poll interval (ms) for reconciling exited agy background commands; 0 disables. */
+  agyCommandReconcileMs?: number
   /** ACP protocol selection for dual-stack negotiation: auto-negotiate (default), v1, or v2. */
   protocol?: 'auto' | 1 | 2
 }
@@ -1040,6 +1049,10 @@ export class AcpConnection implements AgentConnection {
   private readonly sessionProcesses = new Map<string, ProcessId>()
   /** 已执行过一次性 OS 进程绑定探测的 agy 后台命令 toolCallId（按 sessionId 分组防重复）。 */
   private readonly agyBoundProbed = new Map<string, Set<string>>()
+  /** Periodic liveness reconciler timers per agy session while background commands are running. */
+  private readonly agyCommandReconcilers = new Map<string, ReturnType<typeof setInterval>>()
+  /** Single-flight guard preventing overlapping background-command reconciliations per session. */
+  private readonly agyReconciling = new Set<string>()
   /** agy's sub-agents, once `initialize` named a version they were measured on. */
   private subagents: AgySubagents | null = null
   /** Antigravity Swarm 只读监听与无盘降级引擎。 */
@@ -1696,63 +1709,68 @@ export class AcpConnection implements AgentConnection {
             }),
           )
         }
+        const finalizeEnded = (
+          status: Exclude<BackgroundTaskView['status'], 'running'>,
+          summary: string | null,
+        ): void => {
+          commands.markEnded(taskId, status, summary)
+          const target = this.targets.get(sessionId)
+          if (target) this.showCommands(target, commands)
+          this.syncAgyCommandReconciler(sessionId, commands)
+          if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
+            this.triggerSwitchPending(sessionId)
+          }
+        }
         const root = this.sessionProcessRoot(sessionId)
         if (!root) {
-          throw new AgentRequestError('agent_error', t('session.backgroundTaskProcessMissing'))
+          const completed = await this.resolveAgyTaskCompletion(sessionId, taskId, task, commands)
+          this.hooks.log(
+            'warn',
+            `Background agy command ${taskId} has no live session process root; reconciling board state`,
+          )
+          finalizeEnded(
+            completed?.status ?? 'stopped',
+            completed?.summary ?? t('session.backgroundTaskAlreadyExited'),
+          )
+          return
         }
         const control = this.hooks.processControl ?? processControl(this.hooks.platform ?? platform)
         const outcome = await stopCommandInTree(control, root, task.command, task.startedAt, {
           boundProcess: task.boundProcess,
         })
         if (outcome.status === 'exited') {
+          const completed = await this.resolveAgyTaskCompletion(sessionId, taskId, task, commands)
           this.hooks.log(
             'info',
             `Background agy command ${taskId} (pid: ${outcome.pid}) had already exited; reconciling board state`,
           )
-          commands.markEnded(taskId, 'completed', t('session.backgroundTaskAlreadyExited'))
-          const target = this.targets.get(sessionId)
-          if (target) this.showCommands(target, commands)
-          if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
-            this.triggerSwitchPending(sessionId)
-          }
+          finalizeEnded(
+            completed?.status ?? 'completed',
+            completed?.summary ?? t('session.backgroundTaskAlreadyExited'),
+          )
           return
         }
         if (outcome.status === 'missing') {
-          // 若进程树中未匹配且此前未绑定过 PID，检查同会话 transcript 是否已明确记录该任务结束，
-          // 仅在有确凿结束证据时收口状态，绝不把独立进程中仍在运行的任务误判为已退出。
-          if (task.taskId || task.logPath) {
-            const appDataDir =
-              this.agyAppDataDirOf(sessionId) ??
-              (this.hooks.agyAppDataDir
-                ? await this.hooks.agyAppDataDir(sessionId)
-                : await resolveAgyAppDataDir(sessionId, hooks.home)) ??
-              DEFAULT_AGY_APP_DATA_DIR
-            const completed = await findAgyTaskCompletionFromTranscript(
-              sessionId,
-              task.taskId,
-              task.logPath,
-              hooks.home,
-              appDataDir,
+          const completed = await this.resolveAgyTaskCompletion(sessionId, taskId, task, commands)
+          if (completed) {
+            this.hooks.log(
+              'info',
+              `Background agy command ${taskId} confirmed finished via transcript (${completed.status}); reconciling board state`,
             )
-            if (completed) {
-              this.hooks.log(
-                'info',
-                `Background agy command ${taskId} confirmed finished via transcript (${completed.status}); reconciling board state`,
-              )
-              commands.markEnded(
-                taskId,
-                completed.status,
-                completed.summary ?? t('session.backgroundTaskAlreadyExited'),
-              )
-              const target = this.targets.get(sessionId)
-              if (target) this.showCommands(target, commands)
-              if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
-                this.triggerSwitchPending(sessionId)
-              }
-              return
-            }
+            finalizeEnded(
+              completed.status,
+              completed.summary ?? t('session.backgroundTaskAlreadyExited'),
+            )
+            return
           }
-          throw new AgentRequestError('agent_error', t('session.backgroundTaskProcessMissing'))
+          // Process is absent from the agent process tree; converge stale running state instead
+          // of trapping the entry in a permanent running state on Stop.
+          this.hooks.log(
+            'warn',
+            `Background agy command ${taskId} was not found in the agent process tree; reconciling stale running state`,
+          )
+          finalizeEnded('stopped', t('session.backgroundTaskAlreadyExited'))
+          return
         }
         if (outcome.status === 'ambiguous') {
           throw new AgentRequestError('agent_error', t('session.backgroundTaskProcessAmbiguous'))
@@ -1767,12 +1785,7 @@ export class AcpConnection implements AgentConnection {
           'info',
           `Stopped agy background command ${taskId} (pids: ${outcome.pids.join(', ')})`,
         )
-        commands.markStopped(taskId, t('session.backgroundTaskStoppedByUser'))
-        const target = this.targets.get(sessionId)
-        if (target) this.showCommands(target, commands)
-        if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
-          this.triggerSwitchPending(sessionId)
-        }
+        finalizeEnded('stopped', t('session.backgroundTaskStoppedByUser'))
       }
       this.taskLog = async (sessionId, taskId, options) => {
         const commands = this.agyCommands.get(sessionId)
@@ -1805,7 +1818,14 @@ export class AcpConnection implements AgentConnection {
             hooks.home,
             appDataDir,
           )
-          if (logFile) commands.setResolvedLogPath(taskId, logFile)
+          if (logFile && commands.setResolvedLogPath(taskId, logFile)) {
+            const target = this.targets.get(sessionId)
+            if (target) this.showCommands(target, commands)
+            this.syncAgyCommandReconciler(sessionId, commands)
+            if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
+              this.triggerSwitchPending(sessionId)
+            }
+          }
         }
         if (!logFile) {
           return {
@@ -2340,8 +2360,11 @@ export class AcpConnection implements AgentConnection {
     }
     if (this.shouldSuppressAgyRestartUpdate(sessionId, update)) return
     if (!target.context().replaying && matchesAgyServerRestartUpdate(update)) {
-      // agy stopped all subagents when its server restarted; converge tracked running children.
-      void this.subagents?.reconcileRestarted(this.agyRootOf(sessionId))
+      // agy stopped all subagents and background tasks when its server restarted; converge both.
+      const rootId = this.agyRootOf(sessionId)
+      void this.subagents?.reconcileRestarted(rootId)
+      this.stopSessionCommandsForRestart(sessionId)
+      if (rootId !== sessionId) this.stopSessionCommandsForRestart(rootId)
     }
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
       const replaying = target.context().replaying
@@ -2672,6 +2695,7 @@ export class AcpConnection implements AgentConnection {
     if (access) access.pending = null
     this.agyPlans.delete(sessionId)
     this.agyBuildModes.delete(sessionId)
+    this.stopAgyCommandReconciler(sessionId)
     this.agyCommands.get(sessionId)?.dispose()
     this.agyCommands.delete(sessionId)
     this.sessionProcesses.delete(sessionId)
@@ -2728,6 +2752,9 @@ export class AcpConnection implements AgentConnection {
     this.cancelAllPromptConfigWaiters()
     this.cancelTraces.clear()
     this.prompting.clear()
+    for (const timer of this.agyCommandReconcilers.values()) clearInterval(timer)
+    this.agyCommandReconcilers.clear()
+    this.agyReconciling.clear()
     for (const commands of this.agyCommands.values()) commands.dispose()
     this.agyCommands.clear()
     this.sessionProcesses.clear()
@@ -3157,6 +3184,7 @@ export class AcpConnection implements AgentConnection {
                     : commands.setWaiting(false, now)
                 if (waiting) this.bindBackgroundCommands(sessionId, commands)
                 if (changed) this.showCommands(target, commands)
+                this.syncAgyCommandReconciler(sessionId, commands)
               }
               target.apply({
                 patches: [],
@@ -3432,7 +3460,8 @@ export class AcpConnection implements AgentConnection {
       await this.agySessionArgsMeta(sessionId),
       grokMeta,
     )
-    // The replay shows its sub-agents again, below.
+    // The replay shows its sub-agents again, below; drop stale background commands from any prior run.
+    this.clearSessionCommands(sessionId)
     this.subagents?.forget(sessionId)
     this.agySwarm?.forget(sessionId)
     this.clearLoadedSubagentsOf(sessionId)
@@ -3631,7 +3660,8 @@ export class AcpConnection implements AgentConnection {
     this.allowWithoutAsking(sessionId, options)
     this.openedAgy(sessionId, cwd, options)
     this.agyMetrics?.onExistingSession(sessionId)
-    // Its process started again, without the sub-agents it ran.
+    // Its process started again, without the sub-agents or background commands it ran.
+    this.clearSessionCommands(sessionId)
     this.clearLoadedSubagentsOf(sessionId)
     await this.subagents?.reconcileRestarted(sessionId)
     void this.agySwarm?.refresh(sessionId)
@@ -3999,6 +4029,7 @@ export class AcpConnection implements AgentConnection {
     this.agyHidden.delete(sessionId)
     this.agyDirtyHidden.delete(sessionId)
     this.agySessionGrants.delete(sessionId)
+    this.stopAgyCommandReconciler(sessionId)
     this.agyCommands.get(sessionId)?.dispose()
     this.agyCommands.delete(sessionId)
     this.sessionProcesses.delete(sessionId)
@@ -4437,13 +4468,29 @@ export class AcpConnection implements AgentConnection {
    */
   private noteCommand(sessionId: string, update: SessionUpdate, target: SessionTarget): void {
     if (!this.agy) return
-    if (update.sessionUpdate === 'session_message' && update.senderSessionId) {
+    if (
+      update.sessionUpdate === 'session_message' ||
+      update.sessionUpdate === 'session_message_chunk'
+    ) {
+      if (target.context().replaying) return
       const commands = this.agyCommands.get(sessionId)
-      if (commands?.onSenderEvent(update.senderSessionId, Date.now())) {
-        this.showCommands(target, commands)
-        if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
-          this.triggerSwitchPending(sessionId)
-        }
+      if (!commands) return
+      const result = commands.followSessionMessage(update, Date.now())
+      if (result.boardChanged) {
+        this.showCommands(target, commands, result.settled)
+      } else if (result.settled.length > 0) {
+        this.settleCommandEntries(target, result.settled)
+      }
+      this.syncAgyCommandReconciler(sessionId, commands)
+      if (result.unmatchedCompletion) {
+        void this.reconcileBackgroundCommands(sessionId, commands, { checkTranscript: true })
+      }
+      if (
+        (result.boardChanged || result.settled.length > 0) &&
+        !this.prompting.has(sessionId) &&
+        !this.runsCommands(sessionId)
+      ) {
+        this.triggerSwitchPending(sessionId)
       }
       return
     }
@@ -4459,6 +4506,7 @@ export class AcpConnection implements AgentConnection {
           const tracked = this.agyCommands.get(sessionId)
           if (!current || !tracked || tracked !== commands) return
           this.showCommands(current, tracked)
+          this.syncAgyCommandReconciler(sessionId, tracked)
           if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
             this.triggerSwitchPending(sessionId)
           }
@@ -4468,6 +4516,7 @@ export class AcpConnection implements AgentConnection {
     }
     const changed = commands.follow(update, inTurn, Date.now())
     this.bindBackgroundCommands(sessionId, commands)
+    this.syncAgyCommandReconciler(sessionId, commands)
     if (!changed) return
     this.showCommands(target, commands)
     if (!inTurn && !this.runsCommands(sessionId)) this.triggerSwitchPending(sessionId)
@@ -4477,9 +4526,304 @@ export class AcpConnection implements AgentConnection {
   private carryCommands(sessionId: string, aborted = false): void {
     const commands = this.agyCommands.get(sessionId)
     const target = this.targets.get(sessionId)
-    if (!commands || !target || !commands.turnEnded(aborted)) return
+    if (!commands || !target) return
+    const changed = commands.turnEnded(aborted)
+    this.syncAgyCommandReconciler(sessionId, commands)
+    if (!changed) return
     this.bindBackgroundCommands(sessionId, commands)
     this.showCommands(target, commands)
+  }
+
+  private stopAgyCommandReconciler(sessionId: string): void {
+    const timer = this.agyCommandReconcilers.get(sessionId)
+    if (timer) {
+      clearInterval(timer)
+      this.agyCommandReconcilers.delete(sessionId)
+    }
+    this.agyReconciling.delete(sessionId)
+  }
+
+  /** Clears stale background command tracking when a session process reloads or restarts. */
+  private clearSessionCommands(sessionId: string): void {
+    this.stopAgyCommandReconciler(sessionId)
+    this.agyBoundProbed.delete(sessionId)
+    const prev = this.agyCommands.get(sessionId)
+    if (!prev) return
+    const hadVisible = prev.tasks().length > 0 || prev.running || prev.scheduledCount > 0
+    prev.dispose()
+    this.agyCommands.delete(sessionId)
+    if (!hadVisible) return
+    const target = this.targets.get(sessionId)
+    if (!target) return
+    target.apply({
+      patches: [],
+      effects: [
+        { kind: 'tasks', tasks: [] },
+        { kind: 'backgroundRunning', running: false, listed: false },
+        { kind: 'scheduled', jobs: 0 },
+      ],
+    })
+  }
+
+  /** Marks all tracked background tasks stopped after agy reports an internal server restart. */
+  private stopSessionCommandsForRestart(sessionId: string): void {
+    const commands = this.agyCommands.get(sessionId)
+    if (!commands) return
+    const changed = commands.markAllStopped(t('session.backgroundTaskAlreadyExited'), Date.now())
+    this.syncAgyCommandReconciler(sessionId, commands)
+    if (!changed) return
+    const target = this.targets.get(sessionId)
+    if (target) this.showCommands(target, commands)
+    if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
+      this.triggerSwitchPending(sessionId)
+    }
+  }
+
+  /** Arms or disarms the periodic liveness reconciler while agy has running background commands. */
+  private syncAgyCommandReconciler(sessionId: string, commands: AgyCommands): void {
+    if (this.isClosed || this.agyCommands.get(sessionId) !== commands) {
+      this.stopAgyCommandReconciler(sessionId)
+      return
+    }
+    const intervalMs = this.hooks.agyCommandReconcileMs ?? DEFAULT_AGY_COMMAND_RECONCILE_MS
+    if (!commands.hasRunningBackgroundCommands || intervalMs <= 0) {
+      this.stopAgyCommandReconciler(sessionId)
+      return
+    }
+    if (this.agyCommandReconcilers.has(sessionId)) return
+    const timer = setInterval(() => {
+      const current = this.agyCommands.get(sessionId)
+      if (
+        this.isClosed ||
+        !current ||
+        current !== commands ||
+        !current.hasRunningBackgroundCommands
+      ) {
+        this.stopAgyCommandReconciler(sessionId)
+        return
+      }
+      void this.reconcileBackgroundCommands(sessionId, current, { checkTranscript: true })
+    }, intervalMs)
+    timer.unref?.()
+    this.agyCommandReconcilers.set(sessionId, timer)
+  }
+
+  /** Resolves a task's transcript completion record, discovering its log path first if missing. */
+  private async resolveAgyTaskCompletion(
+    sessionId: string,
+    toolCallId: string,
+    task: { command: string; startedAt: number; taskId: string | null; logPath: string | null },
+    commands: AgyCommands,
+  ): Promise<AgyTaskTranscriptCompletion | null> {
+    const appDataDir =
+      this.agyAppDataDirOf(sessionId) ??
+      (this.hooks.agyAppDataDir
+        ? await this.hooks.agyAppDataDir(sessionId)
+        : await resolveAgyAppDataDir(sessionId, this.hooks.home)) ??
+      DEFAULT_AGY_APP_DATA_DIR
+    let logPath = task.logPath
+    if (!task.taskId && !logPath) {
+      const discovered = await findAgyTaskLogFromTranscript(
+        sessionId,
+        task.command,
+        task.startedAt,
+        this.hooks.home,
+        appDataDir,
+      )
+      if (discovered) {
+        commands.setResolvedLogPath(toolCallId, discovered)
+        logPath = discovered
+      }
+    }
+    if (!task.taskId && !logPath) return null
+    return await findAgyTaskCompletionFromTranscript(
+      sessionId,
+      task.taskId,
+      logPath,
+      this.hooks.home,
+      appDataDir,
+    )
+  }
+
+  /**
+   * Reconciles running agy background commands against the OS process tree and `transcript.jsonl`.
+   * Converges tasks whose bound process exited, whose session root died, or whose transcript
+   * confirms completion/cancellation so exited commands never remain stuck in running state.
+   */
+  private async reconcileBackgroundCommands(
+    sessionId: string,
+    commands: AgyCommands,
+    options: { checkTranscript: boolean },
+  ): Promise<void> {
+    if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return
+    if (this.agyReconciling.has(sessionId)) return
+    const active = commands.activeBackgroundCommands()
+    if (active.length === 0) {
+      this.stopAgyCommandReconciler(sessionId)
+      return
+    }
+    this.agyReconciling.add(sessionId)
+    try {
+      const root = this.sessionProcessRoot(sessionId)
+      const platform = this.hooks.platform ?? (process.platform as Platform)
+      const control = this.hooks.processControl ?? processControl(platform)
+      let changed = false
+      let transcriptCandidates: typeof active = []
+
+      if (root && control.listWithCommand) {
+        const rows = await control.listWithCommand().catch(() => null)
+        if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return
+        if (rows) {
+          const rootGone = rows.length > 0 && !rows.some((row) => isProcess(row, root))
+          if (rootGone) {
+            for (const item of active) {
+              const completed = options.checkTranscript
+                ? await this.resolveAgyTaskCompletion(sessionId, item.toolCallId, item, commands)
+                : null
+              if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return
+              if (
+                commands.markEnded(
+                  item.toolCallId,
+                  completed?.status ?? 'stopped',
+                  completed?.summary ?? t('session.backgroundTaskAlreadyExited'),
+                )
+              ) {
+                changed = true
+              }
+            }
+          } else {
+            const unresolved: typeof active = []
+            for (const item of active) {
+              if (item.boundProcess) {
+                const stillAlive = rows.some(
+                  (row) =>
+                    row.pid > 1 &&
+                    row.pid !== root.pid &&
+                    row.pid !== process.pid &&
+                    isProcess(row, item.boundProcess!),
+                )
+                if (stillAlive) continue
+                const fallbackRoots = findCommandRoots(
+                  rows,
+                  root,
+                  control.platform,
+                  item.command,
+                  item.startedAt,
+                )
+                if (fallbackRoots.length > 0) continue
+                const completed = options.checkTranscript
+                  ? await this.resolveAgyTaskCompletion(sessionId, item.toolCallId, item, commands)
+                  : null
+                if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return
+                if (
+                  commands.markEnded(
+                    item.toolCallId,
+                    completed?.status ?? 'completed',
+                    completed?.summary ?? t('session.backgroundTaskAlreadyExited'),
+                  )
+                ) {
+                  changed = true
+                }
+                continue
+              }
+              const roots = findCommandRoots(
+                rows,
+                root,
+                control.platform,
+                item.command,
+                item.startedAt,
+              )
+              if (roots.length === 1) {
+                commands.setBoundProcess(item.toolCallId, {
+                  pid: roots[0]!.pid,
+                  startedAt: roots[0]!.startedAt,
+                })
+              } else {
+                unresolved.push(item)
+              }
+            }
+            if (unresolved.length === 1 && commands.unboundBackgroundCommands().length === 1) {
+              const item = unresolved[0]!
+              const uniqueChild = findUniqueDirectChild(
+                rows,
+                root,
+                control.platform,
+                item.startedAt,
+                commands.boundProcesses(),
+              )
+              if (uniqueChild) {
+                commands.setBoundProcess(item.toolCallId, {
+                  pid: uniqueChild.pid,
+                  startedAt: uniqueChild.startedAt,
+                })
+                unresolved.length = 0
+              }
+            }
+            transcriptCandidates = unresolved
+          }
+        } else {
+          transcriptCandidates = active.filter((item) => !item.boundProcess)
+        }
+      } else {
+        transcriptCandidates = active
+      }
+
+      if (options.checkTranscript) {
+        for (const item of transcriptCandidates) {
+          if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return
+          const completed = await this.resolveAgyTaskCompletion(
+            sessionId,
+            item.toolCallId,
+            item,
+            commands,
+          )
+          if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return
+          if (!completed) continue
+          if (
+            commands.markEnded(
+              item.toolCallId,
+              completed.status,
+              completed.summary ?? t('session.backgroundTaskAlreadyExited'),
+            )
+          ) {
+            changed = true
+          }
+        }
+      }
+
+      if (changed) {
+        const target = this.targets.get(sessionId)
+        if (target) this.showCommands(target, commands)
+        if (!this.prompting.has(sessionId) && !this.runsCommands(sessionId)) {
+          this.triggerSwitchPending(sessionId)
+        }
+      }
+      this.syncAgyCommandReconciler(sessionId, commands)
+    } finally {
+      this.agyReconciling.delete(sessionId)
+    }
+  }
+
+  /** Patches linked tool entries to their terminal status when background tasks settle or refine. */
+  private settleCommandEntries(
+    target: SessionTarget,
+    settled: readonly {
+      toolCallId: string
+      status: Exclude<BackgroundTaskView['status'], 'running'>
+    }[],
+  ): void {
+    const ctx = target.context()
+    const patches: Patch[] = []
+    for (const item of settled) {
+      const entryId = findToolEntryId(ctx, item.toolCallId) ?? `t:${item.toolCallId}`
+      const entry = ctx.thread.byId[entryId]
+      if (entry?.kind !== 'tool') continue
+      const nextStatus: ToolEntry['status'] =
+        item.status === 'failed' ? 'failed' : item.status === 'stopped' ? 'cancelled' : 'completed'
+      if (entry.status === nextStatus) continue
+      patches.push({ op: 'entry.update', id: entryId, changes: { status: nextStatus } })
+    }
+    if (patches.length > 0) target.apply({ patches, effects: [] })
   }
 
   /** 记录 `session-router` 回传的当前会话专属子进程身份。 */
@@ -4559,15 +4903,43 @@ export class AcpConnection implements AgentConnection {
       .catch(() => {})
   }
 
-  private showCommands(target: SessionTarget, commands: AgyCommands): void {
+  private showCommands(
+    target: SessionTarget,
+    commands: AgyCommands,
+    settled?: readonly {
+      toolCallId: string
+      status: Exclude<BackgroundTaskView['status'], 'running'>
+    }[],
+  ): void {
     const ctx = target.context()
+    const refinedIds = settled?.length ? new Set(settled.map((item) => item.toolCallId)) : null
+    const patches: Patch[] = []
     const tasks = commands.tasks().map((task) => {
       if (!task.entryId) return task
       const entryId = findToolEntryId(ctx, task.id)
+      const resolvedId = entryId ?? task.entryId
+      if (task.status !== 'running') {
+        const entry = ctx.thread.byId[resolvedId]
+        const nextStatus: ToolEntry['status'] =
+          task.status === 'failed'
+            ? 'failed'
+            : task.status === 'stopped'
+              ? 'cancelled'
+              : 'completed'
+        if (
+          entry?.kind === 'tool' &&
+          entry.status !== nextStatus &&
+          (entry.status === 'pending' ||
+            entry.status === 'in_progress' ||
+            refinedIds?.has(task.id) === true)
+        ) {
+          patches.push({ op: 'entry.update', id: resolvedId, changes: { status: nextStatus } })
+        }
+      }
       return entryId && entryId !== task.entryId ? { ...task, entryId } : task
     })
     target.apply({
-      patches: [],
+      patches,
       effects: [
         { kind: 'tasks', tasks },
         { kind: 'backgroundRunning', running: commands.running, listed: false },
