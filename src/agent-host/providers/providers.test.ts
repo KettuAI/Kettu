@@ -13,7 +13,7 @@ import {
   parseProviderManifest,
   verifyProviderManifest,
 } from './manifest'
-import { deriveProtocolEndpointsFromBaseUrl } from './probe'
+import { deriveProtocolEndpointsFromBaseUrl, fetchProviderModels } from './probe'
 import {
   validateProviderCreate,
   validateProviderRefreshModels,
@@ -2009,5 +2009,370 @@ describe('bundled 45-provider catalog, single-address detection, and protocol er
     expect(blockedRes.protocols?.responses?.status).toBe('error')
     expect(blockedRes.protocols?.responses?.httpStatus).toBe(403)
     expect(blockedRes.detectedEndpoints).toEqual({})
+  })
+
+  it('preserves unverified models during multi-endpoint partial failures while pruning on complete catalogs (#6665)', async () => {
+    const dir = await makeTempDir()
+    let nowMs = 3_000_000
+    let chatResponse: () => Promise<Response> = async () =>
+      new Response(JSON.stringify({ data: [{ id: 'model-a', context_window: 128_000 }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    let anthropicResponse: () => Promise<Response> = async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: 'model-b', context_window: 200_000 },
+            { id: 'model-b-disabled', context_window: 200_000 },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      )
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      now: () => nowMs,
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://chat.example.com/v1/models') return chatResponse()
+        if (url === 'https://messages.example.com/v1/models') return anthropicResponse()
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await library.load()
+
+    const custom = await library.create({
+      name: 'Split Endpoints',
+      endpoints: {
+        chat: 'https://chat.example.com/v1',
+        anthropic: 'https://messages.example.com',
+      },
+      apiKey: 'sk-split-key',
+      models: [
+        {
+          id: 'manual-only',
+          contextWindow: 64_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    // 1. Initial complete sync discovers model-a (chat) and model-b (anthropic) as synced,
+    //    and flags manual-only as missingUpstream.
+    const initial = await library.refreshModels({ providerIds: [custom.id], force: true })
+    expect(initial.updatedIds).toEqual([custom.id])
+    const afterInitial = library.get(custom.id)!
+    expect(afterInitial.models.find((m) => m.id === 'model-a')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+      contextWindow: 128_000,
+    })
+    expect(afterInitial.models.find((m) => m.id === 'model-b')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+      contextWindow: 200_000,
+    })
+    expect(afterInitial.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(true)
+
+    // Clear missingUpstream on manual-only and disable model-b-disabled to verify partial
+    // failures preserve both enabled and disabled synced models without flagging custom models.
+    await library.update(custom.id, {
+      models: [
+        ...afterInitial.models
+          .filter((m) => m.id !== 'manual-only')
+          .map((m) =>
+            m.id === 'model-b-disabled' ? { ...m, enabled: false, userModified: true } : m,
+          ),
+        {
+          id: 'manual-only',
+          contextWindow: 64_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    // 2. Partial failure (anthropic times out): chat updates model-a and adds model-c, while
+    //    model-b (synced) is kept with enabled: true and manual-only is NOT flagged missingUpstream.
+    let changeEvents = 0
+    library.onChange(() => {
+      changeEvents++
+    })
+    chatResponse = async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: 'model-a', context_window: 256_000 },
+            { id: 'model-c', context_window: 128_000 },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    anthropicResponse = async () => {
+      const err = new Error('The operation was aborted due to timeout')
+      err.name = 'TimeoutError'
+      throw err
+    }
+
+    nowMs += REMOTE_MODELS_FRESH_MS + 100
+    const partialRefresh = await library.refreshModels({ providerIds: [custom.id] })
+    expect(partialRefresh.updatedIds).toEqual([custom.id])
+    expect(changeEvents).toBe(1)
+
+    const afterPartial = library.get(custom.id)!
+    expect(afterPartial.models.find((m) => m.id === 'model-a')?.contextWindow).toBe(256_000)
+    expect(afterPartial.models.find((m) => m.id === 'model-c')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+    })
+    expect(afterPartial.models.find((m) => m.id === 'model-b')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+      contextWindow: 200_000,
+    })
+    expect(afterPartial.models.find((m) => m.id === 'model-b-disabled')).toMatchObject({
+      source: 'synced',
+      enabled: false,
+      userModified: true,
+    })
+    expect(afterPartial.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBeUndefined()
+
+    // 3. Repeated partial refresh with no additions/updates emits no spurious change event.
+    changeEvents = 0
+    const partialNoop = await library.refreshModels({ providerIds: [custom.id], force: true })
+    expect(partialNoop.updatedIds).toEqual([])
+    expect(changeEvents).toBe(0)
+
+    // 4. HTTP 503 on second endpoint also marks discovery partial across syncModels() and test().
+    anthropicResponse = async () => new Response('service unavailable', { status: 503 })
+    chatResponse = async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: 'model-a', context_window: 256_000 },
+            { id: 'model-c', context_window: 128_000 },
+            { id: 'model-d', context_window: 64_000 },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+
+    const partialSync = await library.syncModels(custom.id)
+    expect(partialSync.modelsComplete).toBe(false)
+    expect(partialSync.added.map((m) => m.id)).toEqual(['model-d'])
+    expect(partialSync.missing).toEqual([])
+    expect(partialSync.unchanged).toEqual(['model-a', 'model-c'])
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-b')).toMatchObject({
+      enabled: true,
+    })
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-b')?.missingUpstream).toBe(
+      undefined,
+    )
+    expect(
+      library.get(custom.id)?.models.find((m) => m.id === 'manual-only')?.missingUpstream,
+    ).toBeUndefined()
+
+    const partialTest = await library.test({ providerId: custom.id })
+    expect(partialTest.outcome).toBe('ok')
+    expect(partialTest.modelsComplete).toBe(false)
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-b')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+    })
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-d')).toMatchObject({
+      source: 'synced',
+    })
+    expect(
+      library.get(custom.id)?.models.find((m) => m.id === 'manual-only')?.missingUpstream,
+    ).toBeUndefined()
+
+    // 5. Recovery: when both endpoints succeed and model-b is genuinely absent upstream, the
+    //    complete catalog prunes model-b and flags manual-only as missingUpstream.
+    anthropicResponse = async () =>
+      new Response(JSON.stringify({ data: [{ id: 'model-e', context_window: 200_000 }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+
+    const recovered = await library.refreshModels({ providerIds: [custom.id], force: true })
+    expect(recovered.updatedIds).toEqual([custom.id])
+    const afterRecovery = library.get(custom.id)!
+    expect(afterRecovery.models.some((m) => m.id === 'model-b')).toBe(false)
+    expect(afterRecovery.models.find((m) => m.id === 'model-e')?.source).toBe('synced')
+    expect(afterRecovery.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(true)
+  })
+
+  it('treats same-URL deduplication and no-models adjacent protocols as complete catalogs while guarding local fallback tests (#6665)', async () => {
+    const dir = await makeTempDir()
+
+    // Case 1: Same-URL deduplication across anthropic/chat/responses makes 1 GET and prunes
+    //         removed synced models as a complete catalog.
+    let sharedRequests = 0
+    const sharedFetch: typeof fetch = async (input) => {
+      sharedRequests++
+      expect(String(input)).toBe('https://shared.example.com/v1/models')
+      return new Response(JSON.stringify({ data: [{ id: 'kept-model' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    const sharedProbe = await fetchProviderModels({
+      endpoints: {
+        anthropic: 'https://shared.example.com',
+        chat: 'https://shared.example.com/v1',
+        responses: 'https://shared.example.com/v1',
+      },
+      authKind: 'bearer',
+      apiKey: 'sk-shared',
+      fetch: sharedFetch,
+    })
+    expect(sharedProbe.outcome).toBe('ok')
+    expect(sharedProbe.modelsComplete).toBe(true)
+    expect(sharedRequests).toBe(1)
+
+    // Case 2: Same URL rejected when anthropic-version is sent, then succeeds on chat -> complete.
+    const sameUrlRetryProbe = await fetchProviderModels({
+      endpoints: {
+        anthropic: 'https://header-strict.example.com',
+        chat: 'https://header-strict.example.com/v1',
+      },
+      authKind: 'bearer',
+      apiKey: 'sk-strict',
+      fetch: async (_input, init) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        if (headers['anthropic-version']) {
+          return new Response('forbidden header', { status: 403 })
+        }
+        return new Response(JSON.stringify({ data: [{ id: 'chat-ok-model' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    })
+    expect(sameUrlRetryProbe.outcome).toBe('ok')
+    expect(sameUrlRetryProbe.modelsComplete).toBe(true)
+    expect(sameUrlRetryProbe.models.map((m) => m.id)).toEqual(['chat-ok-model'])
+
+    // Case 3: Adjacent protocol does not expose /models (404 / HTML) while chat returns 200 ->
+    //         still a complete catalog so disappeared synced models are pruned.
+    let geminiReturns404 = true
+    const adjacentLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://api.deepseek.com/anthropic/v1/models') {
+          return new Response('<html>not found</html>', { status: 200 })
+        }
+        if (url === 'https://api.deepseek.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'deepseek-chat' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (url === 'https://gemini.example.com/v1beta/models?pageSize=1000') {
+          if (geminiReturns404) return new Response('not found', { status: 404 })
+          return new Response('bad gateway', { status: 502 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await adjacentLib.load()
+
+    const adjacent = await adjacentLib.create({
+      name: 'Adjacent No Models',
+      endpoints: {
+        anthropic: 'https://api.deepseek.com/anthropic',
+        chat: 'https://api.deepseek.com/v1',
+        gemini: 'https://gemini.example.com/v1beta',
+      },
+      apiKey: 'sk-adjacent',
+      models: [
+        {
+          id: 'deepseek-chat',
+          contextWindow: 131_072,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'deepseek-obsolete',
+          contextWindow: 131_072,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+      ],
+    })
+
+    // First check: gemini returns 502 alongside anthropic non-JSON and chat 200 -> partial!
+    geminiReturns404 = false
+    const partialWithAdjacent = await adjacentLib.refreshModels({
+      providerIds: [adjacent.id],
+      force: true,
+    })
+    expect(partialWithAdjacent.updatedIds).toEqual([adjacent.id])
+    expect(adjacentLib.get(adjacent.id)?.models.map((m) => m.id)).toEqual([
+      'deepseek-chat',
+      'deepseek-obsolete',
+    ])
+
+    // Second check: gemini returns 404 (noModelsEndpoint) and anthropic returns non-JSON
+    // (noModelsEndpoint) while chat returns 200 -> complete, so deepseek-obsolete is pruned!
+    geminiReturns404 = true
+    const completeWithAdjacent = await adjacentLib.refreshModels({
+      providerIds: [adjacent.id],
+      force: true,
+    })
+    expect(completeWithAdjacent.updatedIds).toEqual([adjacent.id])
+    expect(adjacentLib.get(adjacent.id)?.models.map((m) => m.id)).toEqual(['deepseek-chat'])
+
+    // Case 4: Local gateway with no /v1/models endpoint succeeds on inference probe ->
+    //         modelsComplete is false so existing local models are not marked missingUpstream.
+    const localLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'http://127.0.0.1:4100/v1/models') {
+          return new Response('not found', { status: 404 })
+        }
+        if (url === 'http://127.0.0.1:4100/v1/chat/completions') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await localLib.load()
+
+    const local = await localLib.create({
+      name: 'Local No Models',
+      endpoints: { chat: 'http://127.0.0.1:4100/v1' },
+      models: [
+        {
+          id: 'local-llama',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const localTest = await localLib.test({ providerId: local.id })
+    expect(localTest.outcome).toBe('ok')
+    expect(localTest.modelsComplete).toBe(false)
+    expect(
+      localLib.get(local.id)?.models.find((m) => m.id === 'local-llama')?.missingUpstream,
+    ).toBeUndefined()
   })
 })
