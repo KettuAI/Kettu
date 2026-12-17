@@ -789,6 +789,39 @@ async function packageInstalls(
 }
 
 /**
+ * Whether an already-installed managed package's own `package.json` `engines.node` accepts the
+ * host's Node.js version, so a compatible older install keeps running when the catalog baseline
+ * raised `requiresNode` for a newer release line.
+ */
+async function installedPackageNodeOk(
+  install: InstalledAdapter,
+  packageName: string,
+  nodeVersion: string,
+  platform: Platform,
+  files: CliFiles,
+): Promise<boolean> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const manifestPath = p.join(
+    install.dir,
+    'node_modules',
+    ...packageName.split('/'),
+    'package.json',
+  )
+  const raw = await files.readText(manifestPath, 64 * 1024).catch(() => null)
+  if (!raw) return false
+  let enginesNode: unknown
+  try {
+    const parsed = JSON.parse(raw) as { engines?: { node?: unknown } }
+    enginesNode = parsed?.engines?.node
+  } catch {
+    return false
+  }
+  if (typeof enginesNode !== 'string' || enginesNode.trim() === '') return false
+  const cleanNode = nodeVersion.trim().replace(/^v/i, '')
+  return inNpmRange(cleanNode, enginesNode) || satisfiesNode(nodeVersion, enginesNode)
+}
+
+/**
  * The install a start runs and the CLI version it needs. An SDK pins its CLI, so it is the newest
  * install the user's CLI fits; when none does, the pin installs on the first start, and only a
  * pinned install the CLI does not fit either makes the CLI too old.
@@ -1135,6 +1168,39 @@ export async function detectAgent(def: AgentDefinition, ctx: DetectContext): Pro
     if (!(await ctx.isExecutable(chosen))) return chosenUnusable(def, chosen)
     if (await isDesktopApp(chosen, ctx)) return chosenDesktopApp(def, chosen)
     if (!def.cli) {
+      const files = ctx.cliFiles ?? CLI_FILES
+      const resolved =
+        launch.kind === 'package' && launch.command && needsShell(chosen, ctx.platform)
+          ? await packageCli(launch.command, launch.installedAt).resolve(
+              chosen,
+              ctx.platform,
+              files,
+              ctx.node.nodePath,
+              ctx.env,
+            )
+          : null
+      if (resolved) {
+        const probeEnv = { ...ctx.env, ...resolved.env }
+        const runnerArgs = resolved.runnerArgs?.length ? resolved.runnerArgs : undefined
+        const asked = ctx.probeCli
+          ? resolved.runner
+            ? await ctx.probeCli(resolved.runner, probeEnv, [...(runnerArgs ?? []), resolved.path])
+            : await ctx.probeCli(resolved.path, probeEnv)
+          : null
+        const version = asked && 'version' in asked ? asked.version : null
+        const installed = { path: resolved.path, version, variable: null, problem: null }
+        return ownProgramDetection(
+          def,
+          launch,
+          {
+            installed,
+            env: resolved.env,
+            ...(resolved.runner ? { runner: resolved.runner } : {}),
+            ...(runnerArgs ? { runnerArgs } : {}),
+          },
+          ctx,
+        )
+      }
       const asked = ctx.probeCli ? await ctx.probeCli(chosen, ctx.env) : null
       const version = asked && 'version' in asked ? asked.version : null
       const installed = { path: chosen, version, variable: null, problem: null }
@@ -1201,27 +1267,47 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
       if (!library && (!nodePath || !nodeVersion)) {
         return nodeMissing(def, ctx.node, 'detect.nodeMissing')
       }
+      let effectiveOther = other
       if (
         !library &&
         nodeVersion &&
         def.requiresNode &&
         !satisfiesNode(nodeVersion, def.requiresNode)
       ) {
-        const minimum = nodeMinimum(def)
-        return {
-          state: 'node-outdated',
-          detail: t('detect.nodeOutdated', {
-            agent: def.name,
-            required: minimum ?? '',
-            installed: nodeVersion,
-          }),
-          reason: { kind: 'needs-node', minimum, installed: nodeVersion },
+        const runnableCurrent =
+          current &&
+          (await installedPackageNodeOk(current, launch.package, nodeVersion, ctx.platform, files))
+            ? current
+            : null
+        const runnableFallback =
+          !runnableCurrent &&
+          other &&
+          (await installedPackageNodeOk(other, launch.package, nodeVersion, ctx.platform, files))
+            ? other
+            : null
+        if (!runnableCurrent && !runnableFallback) {
+          const minimum = nodeMinimum(def)
+          return {
+            state: 'node-outdated',
+            detail: t('detect.nodeOutdated', {
+              agent: def.name,
+              required: minimum ?? '',
+              installed: nodeVersion,
+            }),
+            reason: { kind: 'needs-node', minimum, installed: nodeVersion },
+          }
+        }
+        // Keep a compatible older managed install (such as dsh 0.2.x on Node 24.9–24.22.2) running
+        // directly instead of forcing a baseline upgrade that requires a newer Node.js.
+        if (runnableFallback) {
+          current = runnableFallback
+          effectiveOther = null
         }
       }
-      if (!current && !other && (!nodePath || !nodeVersion)) {
+      if (!current && !effectiveOther && (!nodePath || !nodeVersion)) {
         return nodeMissing(def, ctx.node, 'detect.nodeToInstall')
       }
-      if (!current && !npmPath && !other) {
+      if (!current && !npmPath && !effectiveOther) {
         return {
           state: 'not-installed',
           detail: t('detect.npmMissing', { agent: def.name, hint: t(def.install.hint) }),
@@ -1280,7 +1366,7 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
         return installedSpec(def, nodePath, install, lookup, {}, ctx.sessionRouterPath ?? null)
       }
       const spec = current ? await specFor(current) : null
-      const fallbackSpec = other ? await specFor(other) : null
+      const fallbackSpec = effectiveOther ? await specFor(effectiveOther) : null
       return {
         state: 'available',
         spec,
@@ -1293,8 +1379,8 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
           nodeVersion,
           npm: npmPath,
           fallback:
-            other && fallbackSpec
-              ? { version: other.version, dir: other.dir, spec: fallbackSpec }
+            effectiveOther && fallbackSpec
+              ? { version: effectiveOther.version, dir: effectiveOther.dir, spec: fallbackSpec }
               : null,
         },
         ...(cli ? { cli: cli.installed } : {}),

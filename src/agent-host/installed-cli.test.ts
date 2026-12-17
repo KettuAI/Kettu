@@ -6,8 +6,10 @@ import type { ProgramOptions, ProgramRun } from './adapter-install'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE } from './agents/claude-code'
 import { CODEX } from './agents/codex'
+import { DEEPSEEK } from './agents/deepseek'
 import { ZCODE } from './agents/zcode'
 import { detectAgent, type DetectContext } from './catalog'
+import { BUNDLED, acceptsVersion } from './harness-versions'
 import { currentLocale, setLocale } from './i18n'
 import {
   AGY_CLI,
@@ -17,6 +19,8 @@ import {
   CODEX_CLI,
   CliVersions,
   ZCODE_CLI,
+  asarArchiveOf,
+  electronCmdShim,
   findInstalledCli,
   packageCli,
   parseClaudeCodeVersion,
@@ -1008,5 +1012,316 @@ describe('CODEX Windows npm shim, hoisted/stale platform packages, and standalon
       expect(brokenOverride.cli?.problem).toEqual({ kind: 'unsupported', reason: 'windows-shim' })
       expect(brokenOverride.detail).toContain('`irm https://chatgpt.com/codex/install.ps1 | iex`')
     }
+  })
+})
+
+describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd', () => {
+  const dshDir = 'E:\\Softw\\dsh\\resources\\runtime\\cli\\bin'
+  const dshCmd = `${dshDir}\\dsh.cmd`
+  const dshExe = 'E:\\Softw\\dsh\\DeepSeek Harness.exe'
+  const dshAsar = 'E:\\Softw\\dsh\\resources\\app.asar'
+  const dshCliJs = `${dshAsar}\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js`
+
+  const relativeDesktopShim = [
+    '@echo off',
+    'setlocal',
+    'set "ELECTRON_RUN_AS_NODE=1"',
+    '"%~dp0\\..\\..\\..\\..\\DeepSeek Harness.exe" "%~dp0\\..\\..\\..\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js" %*',
+  ].join('\r\n')
+
+  const absoluteDesktopShim = [
+    '@echo off',
+    'setlocal',
+    'set "ELECTRON_RUN_AS_NODE=1"',
+    `"${dshExe}" "${dshCliJs}" %*`,
+  ].join('\r\n')
+
+  const forVarDesktopShim = [
+    '@echo off',
+    'setlocal',
+    'set "ELECTRON_RUN_AS_NODE=1"',
+    'for %%I in ("%~dp0\\..\\..\\..\\..") do set "APP_DIR=%%~fI"',
+    '"%APP_DIR%\\DeepSeek Harness.exe" "%APP_DIR%\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js" %*',
+  ].join('\r\n')
+
+  it('extracts .asar archive paths and parses ELECTRON_RUN_AS_NODE .cmd shims', () => {
+    expect(asarArchiveOf(dshCliJs, 'win32')).toBe(dshAsar)
+    expect(asarArchiveOf(dshAsar, 'win32')).toBeNull()
+    expect(
+      asarArchiveOf('/Applications/DeepSeek.app/Contents/Resources/app.asar/cli.js', 'darwin'),
+    ).toBe('/Applications/DeepSeek.app/Contents/Resources/app.asar')
+    expect(asarArchiveOf('/usr/local/bin/dsh', 'darwin')).toBeNull()
+
+    for (const shimText of [relativeDesktopShim, absoluteDesktopShim, forVarDesktopShim]) {
+      expect(electronCmdShim(shimText, dshCmd)).toEqual({
+        path: dshCliJs,
+        runner: dshExe,
+        env: { ELECTRON_RUN_AS_NODE: '1' },
+      })
+    }
+
+    // Without ELECTRON_RUN_AS_NODE=1, a generic wrapper is not treated as an Electron shim.
+    expect(electronCmdShim(`@echo off\r\n"${dshExe}" "${dshCliJs}" %*\r\n`, dshCmd)).toBeNull()
+  })
+
+  it('stats the enclosing .asar archive in CliVersions.probe for packed Electron scripts', async () => {
+    const statCalls: string[] = []
+    const runCalls: ProgramOptions[] = []
+    const versions = new CliVersions({
+      platform: 'win32',
+      stat: async (file) => {
+        statCalls.push(file)
+        return file === dshAsar ? { size: 4096, mtimeMs: 1234 } : null
+      },
+      run: async (options): Promise<ProgramRun> => {
+        runCalls.push(options)
+        return {
+          code: 0,
+          signal: null,
+          stdout: '0.3.0-rc.2\n',
+          output: new TextRing(1024),
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      isDesktopApp: async () => false,
+    })
+
+    const result = await versions.probe(dshExe, { ELECTRON_RUN_AS_NODE: '1' }, [dshCliJs])
+    expect(result).toEqual({ version: '0.3.0-rc.2' })
+    expect(statCalls).toEqual([dshCliJs, dshAsar])
+    expect(runCalls[0]).toMatchObject({
+      program: dshExe,
+      args: [dshCliJs, '--version'],
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    })
+  })
+
+  it('accepts both v0.2 and v0.3 DeepSeek Harness versions and rejects unrelated versions', async () => {
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.2.2-rc.2')).toBe(true)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.2.2-rc.5')).toBe(true)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.3.0-rc.2')).toBe(true)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.3.0-rc.4')).toBe(true)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.2.1')).toBe(false)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.4.0')).toBe(false)
+    expect(acceptsVersion(DEEPSEEK, BUNDLED, '0.25.10')).toBe(false)
+
+    for (const version of ['0.2.2-rc.5', '0.3.0-rc.2', '0.3.0-rc.4']) {
+      const detected = await detectAgent(DEEPSEEK, {
+        platform: 'darwin',
+        env: { PATH: '/Users/alice/.nvm/versions/node/v24.22.0/bin' },
+        nodeRuntime: { command: '/Users/alice/.nvm/versions/node/v24.22.0/bin/node', env: {} },
+        binaryOverride: null,
+        node: {
+          nodePath: '/Users/alice/.nvm/versions/node/v24.22.0/bin/node',
+          nodeVersion: '24.22.0',
+          npmPath: '/Users/alice/.nvm/versions/node/v24.22.0/bin/npm',
+        },
+        adaptersDir: '/Users/alice/.kettu/harnesses',
+        versions: { wanted: '0.3.0-rc.2', floor: true },
+        isExecutable: async (file) => file === '/Users/alice/.nvm/versions/node/v24.22.0/bin/dsh',
+        isDesktopApp: async () => false,
+        installed: async () => [],
+        probeCli: async () => ({ version }),
+      })
+      expect(detected.state).toBe('available')
+      if (detected.state === 'available') {
+        expect(detected.cli?.version).toBe(version)
+        expect(detected.spec?.command).toBe('/Users/alice/.nvm/versions/node/v24.22.0/bin/dsh')
+        expect(detected.adapter).toBeNull()
+      }
+    }
+
+    // Unrelated dsh (e.g. Homebrew Dancer's shell 0.25.10) is marked unused out of range.
+    const unrelated = await detectAgent(DEEPSEEK, {
+      platform: 'darwin',
+      env: { PATH: '/opt/homebrew/bin' },
+      nodeRuntime: { command: '/usr/local/bin/node', env: {} },
+      binaryOverride: null,
+      node: {
+        nodePath: '/usr/local/bin/node',
+        nodeVersion: '24.22.3',
+        npmPath: '/usr/local/bin/npm',
+      },
+      adaptersDir: '/Users/alice/.kettu/harnesses',
+      versions: { wanted: '0.3.0-rc.2', floor: true },
+      isExecutable: async (file) => file === '/opt/homebrew/bin/dsh',
+      isDesktopApp: async () => false,
+      installed: async () => [],
+      probeCli: async () => ({ version: '0.25.10' }),
+    })
+    expect(unrelated.unused).toMatchObject({
+      installed: { path: '/opt/homebrew/bin/dsh', version: '0.25.10' },
+      why: { kind: 'range', range: '~0.2.2-rc.2 || ~0.3.0-rc.2' },
+    })
+  })
+
+  it('auto-detects and unwraps Windows DeepSeek Harness Desktop dsh.cmd on PATH and binaryOverride', async () => {
+    const entries = {
+      [dshCmd]: relativeDesktopShim,
+      [dshExe]: 'MZ',
+      [dshAsar]: 'ASAR',
+    }
+    const probed: Array<{
+      program: string
+      env: Record<string, string | undefined>
+      words?: readonly string[]
+    }> = []
+    const makeProbe =
+      (version: string) =>
+      async (
+        program: string,
+        env: Record<string, string | undefined>,
+        words?: readonly string[],
+      ) => {
+        probed.push({ program, env, words })
+        return { version }
+      }
+
+    for (const version of ['0.2.2-rc.3', '0.3.0-rc.2']) {
+      const detected = await detectAgent(
+        DEEPSEEK,
+        winDetectContext(entries, {
+          env: { PATH: dshDir, PATHEXT: '.COM;.EXE;.BAT;.CMD', USERPROFILE: 'C:\\Users\\alice' },
+          versions: { wanted: '0.3.0-rc.2', floor: true },
+          probeCli: makeProbe(version),
+        }),
+      )
+      expect(detected.state).toBe('available')
+      if (detected.state === 'available') {
+        expect(detected.spec).toMatchObject({
+          command: dshExe,
+          args: [dshCliJs],
+          shell: false,
+          env: { ELECTRON_RUN_AS_NODE: '1' },
+        })
+        expect(detected.cli).toMatchObject({ path: dshCliJs, version })
+        expect(detected.adapter).toBeNull()
+      }
+      expect(probed.at(-1)).toMatchObject({
+        program: dshExe,
+        words: [dshCliJs],
+        env: { ELECTRON_RUN_AS_NODE: '1' },
+      })
+    }
+
+    const overrideDetected = await detectAgent(
+      DEEPSEEK,
+      winDetectContext(entries, {
+        env: { PATH: '', PATHEXT: '.COM;.EXE;.BAT;.CMD', USERPROFILE: 'C:\\Users\\alice' },
+        binaryOverride: dshCmd,
+        versions: { wanted: '0.3.0-rc.2', floor: true },
+        probeCli: makeProbe('0.3.0-rc.3'),
+      }),
+    )
+    expect(overrideDetected.state).toBe('available')
+    if (overrideDetected.state === 'available') {
+      expect(overrideDetected.spec).toMatchObject({
+        command: dshExe,
+        args: [dshCliJs],
+        shell: false,
+        env: { ELECTRON_RUN_AS_NODE: '1' },
+      })
+      expect(overrideDetected.cli).toMatchObject({ path: dshCliJs, version: '0.3.0-rc.3' })
+    }
+  })
+
+  it('keeps an existing managed dsh v0.2 install runnable on Node 24.9–24.22.2 and gates fresh installs at 24.22.3', async () => {
+    const installDir = '/Users/alice/.kettu/harnesses/deepseek/0.2.2-rc.5'
+    const entry = `${installDir}/node_modules/@deepseek-ai/dsh/lib/bin.js`
+    const pkgJson = `${installDir}/node_modules/@deepseek-ai/dsh/package.json`
+    const v02Install = { version: '0.2.2-rc.5', dir: installDir, entry, installedAt: 100 }
+    const files: CliFiles = {
+      isFile: async (file) => file === entry || file === pkgJson,
+      realpath: async (file) => file,
+      readText: async (file) => {
+        if (file === pkgJson) return JSON.stringify({ engines: { node: '>=24.9.0' } })
+        throw new Error(`ENOENT: ${file}`)
+      },
+    }
+
+    // Existing v0.2 managed install runs directly on Node 24.22.0 instead of failing with node-outdated.
+    const keptOnOlderNode = await detectAgent(DEEPSEEK, {
+      platform: 'darwin',
+      env: { PATH: '' },
+      nodeRuntime: { command: '/usr/local/bin/node', env: {} },
+      binaryOverride: null,
+      node: {
+        nodePath: '/usr/local/bin/node',
+        nodeVersion: '24.22.0',
+        npmPath: '/usr/local/bin/npm',
+      },
+      adaptersDir: '/Users/alice/.kettu/harnesses',
+      versions: {
+        wanted: '0.3.0-rc.2',
+        floor: true,
+        refused: (v) => !acceptsVersion(DEEPSEEK, BUNDLED, v),
+      },
+      isExecutable: async () => false,
+      isDesktopApp: async () => false,
+      installed: async () => [v02Install],
+      cliFiles: files,
+      probeCli: async () => ({ error: 'not found' }),
+    })
+    expect(keptOnOlderNode.state).toBe('available')
+    if (keptOnOlderNode.state === 'available') {
+      expect(keptOnOlderNode.spec?.version).toBe('0.2.2-rc.5')
+      expect(keptOnOlderNode.adapter?.installed).toBe(true)
+      expect(keptOnOlderNode.adapter?.current?.version).toBe('0.2.2-rc.5')
+      expect(keptOnOlderNode.adapter?.fallback).toBeNull()
+    }
+
+    // With Node >=24.22.3, existing v0.2 stays as fallback (not refused) alongside the 0.3.0-rc.2 baseline.
+    const keptAsFallback = await detectAgent(DEEPSEEK, {
+      platform: 'darwin',
+      env: { PATH: '' },
+      nodeRuntime: { command: '/usr/local/bin/node', env: {} },
+      binaryOverride: null,
+      node: {
+        nodePath: '/usr/local/bin/node',
+        nodeVersion: '24.22.3',
+        npmPath: '/usr/local/bin/npm',
+      },
+      adaptersDir: '/Users/alice/.kettu/harnesses',
+      versions: {
+        wanted: '0.3.0-rc.2',
+        floor: true,
+        refused: (v) => !acceptsVersion(DEEPSEEK, BUNDLED, v),
+      },
+      isExecutable: async () => false,
+      isDesktopApp: async () => false,
+      installed: async () => [v02Install],
+      cliFiles: files,
+      probeCli: async () => ({ error: 'not found' }),
+    })
+    expect(keptAsFallback.state).toBe('available')
+    if (keptAsFallback.state === 'available') {
+      expect(keptAsFallback.adapter?.fallback?.version).toBe('0.2.2-rc.5')
+    }
+
+    // Without any compatible managed install, Node 24.22.0 still reports node-outdated for fresh v0.3 install.
+    const freshOnOlderNode = await detectAgent(DEEPSEEK, {
+      platform: 'darwin',
+      env: { PATH: '' },
+      nodeRuntime: { command: '/usr/local/bin/node', env: {} },
+      binaryOverride: null,
+      node: {
+        nodePath: '/usr/local/bin/node',
+        nodeVersion: '24.22.0',
+        npmPath: '/usr/local/bin/npm',
+      },
+      adaptersDir: '/Users/alice/.kettu/harnesses',
+      versions: {
+        wanted: '0.3.0-rc.2',
+        floor: true,
+        refused: (v) => !acceptsVersion(DEEPSEEK, BUNDLED, v),
+      },
+      isExecutable: async () => false,
+      isDesktopApp: async () => false,
+      installed: async () => [],
+      cliFiles: files,
+      probeCli: async () => ({ error: 'not found' }),
+    })
+    expect(freshOnOlderNode.state).toBe('node-outdated')
   })
 })
