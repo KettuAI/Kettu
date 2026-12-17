@@ -47,6 +47,7 @@ import {
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
+import { hasQuotaOrRateLimitJsonError } from '../errors'
 import { deleteEnv, getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
@@ -229,6 +230,21 @@ function hiddenUserSettings(settings: Record<string, unknown>): Record<string, u
 /** How Claude Code says a request failed for want of a sign-in. */
 const SIGN_IN_TEXT =
   /please run \/login|not logged in|invalid api key|oauth token (has expired|revoked)|authentication_failed/i
+
+/**
+ * Classifies whether a Claude Code turn error requires sign-in.
+ * Checks structured JSON `type`/`code` for quota or rate-limit rejections first so HTTP 403
+ * gateway quota errors (which the CLI may tag as `authentication_failed`) stay ordinary errors.
+ */
+export function isClaudeSignInError(
+  failure: string | null,
+  text: string,
+  notice?: string | null,
+): boolean {
+  if (hasQuotaOrRateLimitJsonError(text)) return false
+  if (notice && notice !== text && hasQuotaOrRateLimitJsonError(notice)) return false
+  return failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
+}
 
 class Input implements AsyncIterable<UserInput> {
   private readonly items: UserInput[] = []
@@ -1830,7 +1846,7 @@ export class ClaudeConnection implements AgentConnection {
     else if (turn.error) turn.reject(turn.error)
     else if (turn.failure) {
       const text = turn.notice || turn.failure
-      const signIn = turn.failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
+      const signIn = isClaudeSignInError(turn.failure, text, turn.notice)
       const missing = !signIn && missingSession(text)
       turn.reject(
         new AgentRequestError(
@@ -2163,7 +2179,7 @@ export class ClaudeConnection implements AgentConnection {
         (result.subtype === 'success' ? result.result : result.errors?.join('\n')) ||
         turn.notice ||
         result.subtype
-      const signIn = turn.failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
+      const signIn = isClaudeSignInError(turn.failure, text, turn.notice)
       const missing = !signIn && missingSession(text)
       turn.error = new AgentRequestError(
         signIn ? 'auth_required' : 'agent_error',
