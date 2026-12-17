@@ -121,6 +121,7 @@ describe('CardImageProxy', () => {
     expect(await proxy.resolve('https://example.com/to-private', { kind: 'public' })).toBeNull()
     expect(await proxy.resolve('http://169.254.169.254/latest', { kind: 'public' })).toBeNull()
     expect(await proxy.resolve('https://localhost/a.png', { kind: 'public' })).toBeNull()
+    expect(await proxy.resolve('https://service.test/a.png', { kind: 'public' })).toBeNull()
     expect(seen).not.toContain('http://127.0.0.1/secret.png')
   })
 })

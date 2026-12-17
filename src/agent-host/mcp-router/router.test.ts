@@ -988,6 +988,10 @@ describe('remoteFetch SSRF, redirect, and secret-header isolation (#6382)', () =
       'https://169.254.169.254/latest/meta-data',
       'https://10.0.0.5/mcp',
       'https://service.local/mcp',
+      'https://service.test/mcp',
+      'https://SERVICE.TEST./mcp',
+      'https://router.lan/mcp',
+      'https://service.invalid/mcp',
       'http://mcp.example.com/mcp',
     ]) {
       const server = httpServer(badUrl, { source: 'registry' })
