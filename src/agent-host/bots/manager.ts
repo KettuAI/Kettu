@@ -1636,6 +1636,8 @@ export class BotManager {
   private readonly suppressedDeliveries = new Set<string>()
   private remoteEventsNeeded = false
   private loaded = false
+  /** Singleflight promise for concurrent `load()` callers so startup never runs twice or clears live state. */
+  private loadPromise: Promise<void> | null = null
   /** Coalesces and serializes atomic writes to bots-requests.json and bots-handoffs.json. */
   private readonly requestsWriter = new CoalescedWriter(() => this.writeRequestsToStorage())
   private readonly handoffsWriter = new CoalescedWriter(() => this.writeHandoffsToStorage())
@@ -1770,6 +1772,17 @@ export class BotManager {
 
   /** Loads persisted Bots, dispatch ledger, in-flight handoffs, and external channel adapters. */
   async load(): Promise<void> {
+    if (this.disposed) return
+    if (this.loadPromise) return this.loadPromise
+    if (this.loaded) return
+    const loading = this.loadInternal().finally(() => {
+      if (this.loadPromise === loading) this.loadPromise = null
+    })
+    this.loadPromise = loading
+    return loading
+  }
+
+  private async loadInternal(): Promise<void> {
     if (this.loaded || this.disposed) return
     const [storedBots, storedRequests, handoffLedger, runtime] = await Promise.all([
       this.storage.loadAllBots(),
@@ -10445,13 +10458,12 @@ export class BotManager {
     this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
     if (resolvedBefore) this.waitBehind(request, resolvedBefore, false)
+    const linkedWorkHandoff = served ? this.linkWorkHandoff(served, request.id) : null
     const titleSync = await this.syncChatTitleFromTask(bot, request)
     const titledBot = titleSync.bot
-    const linkedHandoff = served
-      ? this.linkWorkHandoff(served, request.id)
-      : fromMainChat
-        ? this.attachRequestIdToActiveHandoff(titledBot.id, request.id)
-        : null
+    const linkedHandoff =
+      linkedWorkHandoff ??
+      (fromMainChat ? this.attachRequestIdToActiveHandoff(titledBot.id, request.id) : null)
     if (resolvedBefore) {
       await this.queueBehind(titledBot, request, resolvedBefore, linkedHandoff)
       return request
@@ -15323,6 +15335,7 @@ export class BotManager {
       .filter(
         (h) =>
           (!options.botId || h.botId === options.botId) &&
+          !this.startingHandoffs.has(h.id) &&
           h.phase === 'waiting_requests' &&
           !this.hasActiveHandoffRequests(h) &&
           !this.hasPendingMainReportForHandoff(h.botId, h),
@@ -15330,6 +15343,15 @@ export class BotManager {
       .sort((a, b) => a.createdAt - b.createdAt)
     for (const handoff of staleHandoffs) {
       if (this.disposed) return
+      if (
+        this.startingHandoffs.has(handoff.id) ||
+        !this.handoffs.has(handoff.id) ||
+        handoff.phase !== 'waiting_requests' ||
+        this.hasActiveHandoffRequests(handoff) ||
+        this.hasPendingMainReportForHandoff(handoff.botId, handoff)
+      ) {
+        continue
+      }
       await this.settleHandoffFromRequests(handoff)
     }
   }
@@ -17207,6 +17229,7 @@ export class BotManager {
       .filter(
         (h) =>
           h.botId === botId &&
+          !this.startingHandoffs.has(h.id) &&
           h.phase === 'waiting_requests' &&
           h.requestIds.some((id) => settledIds.has(id)) &&
           !this.hasActiveHandoffRequests(h) &&
@@ -18206,6 +18229,7 @@ export class BotManager {
     const ordered = [...this.handoffs.values()].sort((a, b) => a.createdAt - b.createdAt)
     let dirty = false
     for (const handoff of ordered) {
+      if (this.startingHandoffs.has(handoff.id)) continue
       const bot = this.bots.get(handoff.botId)
       if (!bot) {
         await this.settleHandoff(handoff, 'failed', 'The target Bot no longer exists.', false)
