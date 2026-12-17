@@ -22,10 +22,11 @@ export function offersSessionFlag(meta: unknown, flag: string): boolean {
  * once more after a while as claude-agent-acp needs (DELETE_AGAIN_MS), `session/close`, or
  * `close-and-clean`（先等待 worker 退出再由外部清理命令删除磁盘记录，如 agy 1.5.19+ 的
  * `agy conversations clean --yes`）。
- * `close-unprompted` is a close that leaves no trace only for a session never prompted, so such a
- * session may only be opened and read, as the agent menu's options are.
+ * `close-unprompted` and `delete-unprompted` leave no trace only for a session never prompted, so
+ * such a session may only be opened and read, as the agent menu's options are.
  */
-export type Removal = 'delete' | 'delete-again' | 'close' | 'close-unprompted' | 'close-and-clean'
+export type Removal =
+  'delete' | 'delete-again' | 'delete-unprompted' | 'close' | 'close-unprompted' | 'close-and-clean'
 
 /** agy 引入 `agy conversations clean --yes <id>` 支持静默清理隐藏会话的起始版本。 */
 export const AGY_CLEAN_MIN_VERSION = '1.5.19'
@@ -47,6 +48,11 @@ const REMOVALS: Partial<Record<AgentId, Removal>> = {
   // `--no-session-persistence`; unprompted option probes pass that flag through the session router
   // and close the session child immediately afterwards.
   codebuddy: 'close-unprompted',
+  // Devin persists sessions on `session/new` (`persistOnCreate`); `session/close` keeps the row
+  // listed, while `session/delete` removes an unprompted probe session completely from its local
+  // session store and `session/list`. Keep it unprompted-only so Kettu never sends background
+  // prompts whose prompt history has not been verified for cleanup.
+  devin: 'delete-unprompted',
   // The fake agent removes a session as claude-agent-acp 0.94 did, which its tests keep.
   'fake-agent': 'delete-again',
 }
@@ -118,7 +124,7 @@ export function hiddenRemoval(
 
 /** Whether a hidden session removed so may be prompted, rather than only opened and read. */
 export function promptsHidden(removal: Removal | null): boolean {
-  return removal !== null && removal !== 'close-unprompted'
+  return removal !== null && removal !== 'close-unprompted' && removal !== 'delete-unprompted'
 }
 
 // claude-agent-acp 0.94 deletes the transcript without waiting for Claude Code to exit, and

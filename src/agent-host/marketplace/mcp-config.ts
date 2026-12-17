@@ -313,10 +313,12 @@ export function configuredMcp(
 }
 
 function readDocument(text: string, layout: ConfigLayout): Dictionary {
+  const content = text.startsWith('\uFEFF') ? text.slice(1) : text
+  if (content.trim() === '') return {}
   if (layout === 'codex') {
     let result: unknown
     try {
-      result = parseToml(text)
+      result = parseToml(content)
     } catch (error) {
       throw tomlConfigError(error, 'parse')
     }
@@ -325,7 +327,7 @@ function readDocument(text: string, layout: ConfigLayout): Dictionary {
   if (layout === 'yaml') {
     let result: unknown
     try {
-      const document = parseDocument(text, {
+      const document = parseDocument(content, {
         customTags: [
           {
             tag: 'tag:yaml.org,2002:js',
@@ -341,6 +343,7 @@ function readDocument(text: string, layout: ConfigLayout): Dictionary {
         const pos = firstError.linePos?.[0]
         throw new McpConfigError('invalid-yaml', pos?.line, pos?.col)
       }
+      if (document.contents === null) return {}
       result = document.toJS({ maxAliasCount: 0 })
       if (Array.isArray(result)) return { patches: result }
     } catch (error) {
@@ -350,12 +353,16 @@ function readDocument(text: string, layout: ConfigLayout): Dictionary {
     return object(result) ?? invalid()
   }
   const errors: ParseError[] = []
-  const parsed: unknown = parseJsonc(text, errors, { allowTrailingComma: true })
+  const parsed: unknown = parseJsonc(content, errors, {
+    allowTrailingComma: true,
+    allowEmptyContent: true,
+  })
   const error = errors[0]
   if (error) {
-    const { line, column } = jsonLineColumn(text, error.offset)
+    const { line, column } = jsonLineColumn(content, error.offset)
     throw new McpConfigError('invalid-json', line, column)
   }
+  if (parsed === undefined) return {}
   return object(parsed) ?? invalid()
 }
 

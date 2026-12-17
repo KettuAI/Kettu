@@ -25,7 +25,6 @@ import {
 import { cn } from '@renderer/lib/utils'
 import {
   getCachedReleaseNotesRange,
-  openReleaseNotes,
   openUpdateDialog,
   releaseNotesCacheKey,
   releaseNotesRangeCacheKey,
@@ -173,7 +172,6 @@ export interface UpdateDialogViewProps {
   onRestartNow: () => void
   onRestartWhenIdle: () => void
   onStopWaiting: () => void
-  onOpenReleaseNotes?: () => void
 }
 
 /**
@@ -198,7 +196,6 @@ export function UpdateDialogView({
   onRestartNow,
   onRestartWhenIdle,
   onStopWaiting,
-  onOpenReleaseNotes,
 }: UpdateDialogViewProps) {
   const { t, i18n } = useTranslation('updates')
   const locale = activeReleaseLocale(i18n.language)
@@ -355,15 +352,6 @@ export function UpdateDialogView({
           </AlertDialogDescription>
         </div>
         <AlertDialogFooter className="mt-4.5 shrink-0 items-center px-5.5">
-          {version !== null && (
-            <button
-              type="button"
-              onClick={onOpenReleaseNotes}
-              className="mr-auto cursor-pointer border-0 bg-transparent p-0 text-control text-secondary underline underline-offset-2 hover:text-foreground focus-ring"
-            >
-              {t('dialog.releaseNotes')}
-            </button>
-          )}
           {waiting ? (
             <>
               <Button variant="ghost" size="dialog" onClick={onStopWaiting}>
@@ -442,16 +430,6 @@ export function UpdateDialog() {
     warnOnFailure(window.kettu.updates.cancelRestartWhenIdle(), 'stop waiting to restart')
   }
 
-  const openReleaseNotesModal = () => {
-    if (!ready) return
-    openReleaseNotes({
-      version: ready.version,
-      fromVersion: current && current !== ready.version ? current : null,
-      context: 'pending',
-      overDialog: true,
-    })
-  }
-
   return (
     <UpdateDialogView
       open={shown}
@@ -468,7 +446,6 @@ export function UpdateDialog() {
       onRestartNow={restartNow}
       onRestartWhenIdle={restartWhenIdle}
       onStopWaiting={stopWaiting}
-      onOpenReleaseNotes={openReleaseNotesModal}
     />
   )
 }

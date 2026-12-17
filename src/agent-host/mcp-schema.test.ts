@@ -20,7 +20,7 @@ import {
   toGeminiCompatibleInputSchema,
   toGeminiCompatibleTool,
 } from './mcp-schema'
-import { MEMORY_TOOLS } from './memory/tools'
+import { MEMORY_TOOLS, memoryToolsFor } from './memory/tools'
 import { SUGGEST_TOOLS } from './next-message'
 import { PLAN_TOOLS } from './plan-tool'
 import { REPORT_TOOLS } from './report-tool'
@@ -150,6 +150,7 @@ function fullCatalog(): Tool[] {
     ...MARKET_TOOLS,
     ...SKILL_TOOLS,
     ...MEMORY_TOOLS,
+    ...memoryToolsFor({ globalProject: false, bot: true }),
     ...WORKFLOW_TOOLS,
     ...DEVICE_TOOLS,
     ...TERMINAL_TOOLS,

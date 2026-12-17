@@ -57,7 +57,10 @@ export function useEditable(sessionId: string, entryId: string): boolean {
     if (!state) return false
     const place = placeOf(state)
     const at = place.at.get(entryId)
-    return at !== undefined && canEditAt(state, at, place.switchAt, replica.older !== null)
+    if (at === undefined) return false
+    const gapAt = replica.gap ? (place.at.get(replica.gap.beforeEntryId) ?? -1) : -1
+    const hasOlderBefore = replica.older !== null || (gapAt >= 0 && at >= gapAt)
+    return canEditAt(state, at, place.switchAt, hasOlderBefore)
   })
   return !!view?.ok && capable && !archived && editable
 }

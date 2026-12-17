@@ -33,6 +33,7 @@ permission fails with an error that names it.
 | `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                           |
 | `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (verified at runtime by the host)                                                                                                       |
 | `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots; no PII or extra provider requests)                                                                                                           |
+| `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu project; never adds without confirmation)                                                                                    |
 
 ## Tools, settings and storage
 

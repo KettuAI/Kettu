@@ -487,7 +487,7 @@ export function PinnedSortMenuItems({
         onValueChange={(next) => onChange(next as PinnedSessionSortMode)}
       >
         {PINNED_SESSION_SORT_MODES.map((mode) => (
-          <DropdownMenuRadioItem key={mode} value={mode}>
+          <DropdownMenuRadioItem key={mode} value={mode} closeOnClick>
             {t(`sort.${mode}`)}
           </DropdownMenuRadioItem>
         ))}
@@ -513,7 +513,7 @@ export function ProjectSortMenuItems({
         onValueChange={(next) => onChange(next as ProjectSortMode)}
       >
         {PROJECT_SORT_MODES.map((mode) => (
-          <DropdownMenuRadioItem key={mode} value={mode}>
+          <DropdownMenuRadioItem key={mode} value={mode} closeOnClick>
             {t(`projectSort.${mode}`)}
           </DropdownMenuRadioItem>
         ))}
@@ -539,7 +539,7 @@ export function SidebarPinsMenuItems({
         onValueChange={(next) => onChange(next as SidebarPinsMode)}
       >
         {SIDEBAR_PINS_MODES.map((mode) => (
-          <DropdownMenuRadioItem key={mode} value={mode}>
+          <DropdownMenuRadioItem key={mode} value={mode} closeOnClick>
             {t(`pinned.placement.${mode}`)}
           </DropdownMenuRadioItem>
         ))}

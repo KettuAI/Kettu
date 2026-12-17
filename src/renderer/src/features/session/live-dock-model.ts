@@ -1,5 +1,10 @@
 import type { TFunction } from 'i18next'
 import type { ActiveControl, ControlAsk, SurfaceControl } from '@shared/control'
+import {
+  isAgentPasswordWaiting,
+  type TerminalOwner,
+  type TerminalWaitingSource,
+} from '@shared/terminal-host'
 import type { BackgroundTaskView, ComputerUseView } from '@shared/thread'
 import { timeLeft } from '@renderer/lib/format'
 
@@ -36,6 +41,8 @@ export interface DockTerminalInput {
   name: string
   control: SurfaceControl
   waiting: 'password' | null
+  waitingSource?: TerminalWaitingSource | null
+  owner?: TerminalOwner | null
 }
 
 export interface DockDeviceInput {
@@ -478,10 +485,17 @@ export function buildDockEntries(input: DockInput): DockEntry[] {
       })
     }
 
-    // Terminals: password requests and asks always stay ungrouped in P1.
+    // Terminals: agent-awaited password requests and asks always stay ungrouped in P1.
     const agentTerminals: DockGroupItem[] = []
     for (const terminal of terminals) {
-      if (terminal.waiting === 'password') {
+      if (
+        isAgentPasswordWaiting({
+          waiting: terminal.waiting,
+          waitingSource: terminal.waitingSource,
+          owner: terminal.owner ?? null,
+          control: terminal.control,
+        })
+      ) {
         p1.push({
           key: `terminal:password:${terminal.id}`,
           kind: 'terminal-password',

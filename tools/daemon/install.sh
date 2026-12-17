@@ -143,11 +143,69 @@ else
   fail 'Checking the download needs sha256sum or shasum'
 fi
 
+read_systemd_user_env() {
+  command -v systemctl > /dev/null 2>&1 || return 1
+  if env_out=$(systemctl --user show-environment < /dev/null 2> /dev/null); then
+    printf '%s\n' "$env_out"
+    return 0
+  fi
+  user_name=${USER:-${LOGNAME:-}}
+  if [ -z "$user_name" ]; then
+    user_name=$(id -un 2> /dev/null || true)
+  fi
+  case $user_name in
+    '' | . | .. | -* | *' '* | *'	'* | */* | *\\* | *@*) return 1 ;;
+  esac
+  systemctl --machine="$user_name@.host" --user show-environment < /dev/null 2> /dev/null
+}
+
+systemd_env_value() {
+  raw=$(printf '%s\n' "$1" | awk -v key="$2" 'index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }')
+  case $raw in
+    \"*\")
+      raw=${raw#\"}
+      raw=${raw%\"}
+      ;;
+    \'*\')
+      raw=${raw#\'}
+      raw=${raw%\'}
+      ;;
+  esac
+  printf '%s' "$raw"
+}
+
 share=${XDG_DATA_HOME:-}
 case $share in
   /*) ;;
   *) share=$HOME/.local/share ;;
 esac
+if [ "$os" = linux ] && [ "$service" = 1 ]; then
+  # Non-interactive SSH shells often omit the systemd user bus variables even when the user
+  # manager is running under /run/user/<uid>.
+  if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    uid=$(id -u 2> /dev/null || true)
+    if [ -n "$uid" ] && [ -d "/run/user/$uid" ]; then
+      XDG_RUNTIME_DIR="/run/user/$uid"
+      export XDG_RUNTIME_DIR
+    fi
+  fi
+  if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "${XDG_RUNTIME_DIR%/}/bus" ]; then
+    DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR%/}/bus"
+    export DBUS_SESSION_BUS_ADDRESS
+  fi
+  # Match the systemd user manager's XDG_DATA_HOME when installing a service so binaries and
+  # daemon data stay in the same folder even when the shell exports a different XDG_DATA_HOME.
+  if mgr_env=$(read_systemd_user_env); then
+    mgr_home=$(systemd_env_value "$mgr_env" HOME)
+    if [ -z "$mgr_home" ] || [ "$mgr_home" = "$HOME" ]; then
+      mgr_share=$(systemd_env_value "$mgr_env" XDG_DATA_HOME)
+      case $mgr_share in
+        /*) share=$mgr_share ;;
+        *) share=$HOME/.local/share ;;
+      esac
+    fi
+  fi
+fi
 versions=$share/kettu/versions
 bin=$HOME/.local/bin
 link=$bin/kettu
@@ -157,7 +215,17 @@ previous=''
 if [ -L "$link" ]; then
   previous=$(readlink "$link")
   case $previous in
-    "$versions"/*/bin/kettu) previous=${previous%/bin/kettu} ;;
+    */../* | */.. | */./* | */.)
+      fail "$link links to $previous, not to a Kettu daemon; move it and run this again"
+      ;;
+    "$versions"/*/bin/kettu)
+      previous=${previous%/bin/kettu}
+      ;;
+    /*/kettu/versions/[0-9]*.[0-9]*.[0-9]*/bin/kettu)
+      # Upgrade in place when an existing Kettu install lives under a different XDG_DATA_HOME.
+      previous=${previous%/bin/kettu}
+      versions=${previous%/*}
+      ;;
     *) fail "$link links to $previous, not to a Kettu daemon; move it and run this again" ;;
   esac
 elif [ -e "$link" ]; then
@@ -347,21 +415,6 @@ mv "$package" "$target"
 staged=1
 
 if [ "$service" = 1 ]; then
-  if [ "$os" = linux ]; then
-    # Non-interactive SSH shells often omit the systemd user bus variables even when the user
-    # manager is running under /run/user/<uid>.
-    if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-      uid=$(id -u 2>/dev/null || true)
-      if [ -n "$uid" ] && [ -d "/run/user/$uid" ]; then
-        XDG_RUNTIME_DIR="/run/user/$uid"
-        export XDG_RUNTIME_DIR
-      fi
-    fi
-    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "${XDG_RUNTIME_DIR%/}/bus" ]; then
-      DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR%/}/bus"
-      export DBUS_SESSION_BUS_ADDRESS
-    fi
-  fi
   # Set up the service before switching ~/.local/bin/kettu so a failed upgrade rolls back cleanly.
   if "$target/bin/kettu" service install; then
     activate

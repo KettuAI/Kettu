@@ -95,8 +95,16 @@ describe('SessionManager bot_work memory prompt assembly (#4951)', () => {
     await rm(tmpDir, { recursive: true, force: true })
   })
 
-  function createHarness(options: { ownInstructions?: boolean } = {}) {
+  function createHarness(
+    options: {
+      ownInstructions?: boolean
+      memoryEnabled?: boolean
+      botMemoryEnabled?: boolean
+    } = {},
+  ) {
     const ownInstructions = options.ownInstructions ?? true
+    const memoryEnabled = options.memoryEnabled ?? true
+    const botMemoryEnabled = options.botMemoryEnabled ?? memoryEnabled
     const registered = new Map<string, { path: string; name: string }>([
       [registeredProject, { path: registeredProject, name: 'project-alpha' }],
     ])
@@ -142,7 +150,8 @@ describe('SessionManager bot_work memory prompt assembly (#4951)', () => {
       connection,
     }
     const memory: SessionMemoryDeps = {
-      enabled: true,
+      enabled: memoryEnabled,
+      botEnabled: botMemoryEnabled,
       index: async (project, tools, botMemory) =>
         indexText({
           project: project ? { name: path.basename(project), entries: [] } : null,
@@ -423,5 +432,141 @@ describe('SessionManager bot_work memory prompt assembly (#4951)', () => {
     const memoryText = attachCalls[0]!.memory?.text ?? ''
     expect(memoryText).not.toContain('<kettu-bot-memory')
     expect(memoryText).not.toContain('When this work is done, in the same last turn')
+  })
+
+  it('keeps Bot memory active for bot_main and bot_work while leaving regular sessions untouched when memory.enabled is off and botEnabled is on (#6496)', async () => {
+    const { sessions, attachCalls } = createHarness({
+      memoryEnabled: false,
+      botMemoryEnabled: true,
+    })
+    await sessions.load()
+
+    // 1. Regular project session receives NO Kettu memory so native CLI memory stays untouched.
+    await sessions.create({
+      agentId: 'claude-code',
+      projectPath: registeredProject,
+      prompt: [{ type: 'text', text: 'Regular project prompt' }],
+    })
+    expect(attachCalls).toHaveLength(1)
+    expect(attachCalls[0]!.memory).toBeUndefined()
+
+    // 2. bot_main session receives bot-only <kettu-memory> guidance without global/project entries.
+    await sessions.createBotMainSession({
+      workspaceDir: botFolder,
+      workspaceScoped: false,
+      title: 'Orchestrator',
+      bot: {
+        id: 'bot-orch',
+        name: 'Orchestrator',
+        handle: 'orch',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: {
+          maxConcurrent: 3,
+          maxDaily: 50,
+          timeLimitMinutes: 60,
+          maxUnattendedRounds: 10,
+        },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    })
+    expect(attachCalls).toHaveLength(2)
+    const mainMemory = attachCalls[1]!.memory?.text ?? ''
+    expect(mainMemory).toContain('<kettu-memory>')
+    expect(mainMemory).toContain('global and project memory are turned off')
+    expect(mainMemory).toContain('Only layer "bot" is enabled in this session.')
+    expect(mainMemory).not.toContain('Project memory')
+    expect(mainMemory).not.toContain('Global memory')
+    expect(mainMemory).not.toContain('<kettu-bot-memory')
+
+    // 3. bot_work session bound to a registered project receives <kettu-bot-memory> routed strictly to layer bot.
+    await sessions.createBotWorkSession({
+      projectPath: registeredProject,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Inspect project tests',
+      title: 'Inspect tests',
+      level: 'read',
+      bot: {
+        botId: 'bot-orch',
+        role: 'work',
+        homeHostId: null,
+        botName: 'Orchestrator',
+        botHandle: 'orch',
+        sourceKind: 'main',
+      },
+    })
+    expect(attachCalls).toHaveLength(3)
+    const workMemory = attachCalls[2]!.memory?.text ?? ''
+    expect(workMemory).toContain('<kettu-bot-memory bot="Orchestrator">')
+    expect(workMemory).toContain('- [prefer-concise] Keep updates concise')
+    expect(workMemory).toContain(botMemoryOnFinish(false, false))
+    expect(workMemory).not.toContain('layer "project"')
+    expect(workMemory).not.toContain('Project memory (project-alpha):')
+    expect(workMemory).not.toContain('Global memory (about the user):')
+  })
+
+  it('omits <kettu-bot-memory> and botMemoryOnFinish when memory.enabled is on and botEnabled is off (#6496)', async () => {
+    const { sessions, attachCalls } = createHarness({
+      memoryEnabled: true,
+      botMemoryEnabled: false,
+    })
+    await sessions.load()
+
+    await sessions.createBotWorkSession({
+      projectPath: registeredProject,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Inspect project tests',
+      title: 'Inspect tests',
+      level: 'read',
+      bot: {
+        botId: 'bot-orch',
+        role: 'work',
+        homeHostId: null,
+        botName: 'Orchestrator',
+        botHandle: 'orch',
+        sourceKind: 'main',
+      },
+    })
+    expect(attachCalls).toHaveLength(1)
+    const workMemory = attachCalls[0]!.memory?.text ?? ''
+    expect(workMemory).toContain('Project memory (project-alpha):')
+    expect(workMemory).not.toContain('<kettu-bot-memory')
+    expect(workMemory).not.toContain('When this work is done, in the same last turn')
+  })
+
+  it('omits memory from all sessions when both memory.enabled and botEnabled are off (#6496)', async () => {
+    const { sessions, attachCalls } = createHarness({
+      memoryEnabled: false,
+      botMemoryEnabled: false,
+    })
+    await sessions.load()
+
+    await sessions.createBotWorkSession({
+      projectPath: registeredProject,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Inspect project tests',
+      title: 'Inspect tests',
+      level: 'read',
+      bot: {
+        botId: 'bot-orch',
+        role: 'work',
+        homeHostId: null,
+        botName: 'Orchestrator',
+        botHandle: 'orch',
+        sourceKind: 'main',
+      },
+    })
+    expect(attachCalls).toHaveLength(1)
+    expect(attachCalls[0]!.memory).toBeUndefined()
   })
 })

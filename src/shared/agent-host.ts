@@ -139,6 +139,7 @@ import type {
   HostFsListDirResult,
   HostFsRootsResult,
   HostFsStatResult,
+  ProjectPathStat,
 } from './files'
 import type { ArtifactContentFile, BackgroundWork } from './host-control'
 import type {
@@ -174,7 +175,7 @@ export type {
 import type { ProjectScript } from './project-scripts'
 import type { ProtocolBridgeStatus } from './protocol-bridge'
 export type { ProjectScript, ProjectScriptIcon } from './project-scripts'
-export type { SessionInterrupted, SessionInterruptedReason } from './thread'
+export type { SessionInterrupted, SessionInterruptedReason, TurnWaitState } from './thread'
 import type {
   AgentOwnPlugins,
   BuiltinSkillsResult,
@@ -256,6 +257,7 @@ import type {
   InstalledKettuPlugin,
   PluginLogEntry,
   PluginPlan,
+  PluginProjectAddAsk,
   PluginResource,
   PluginSource,
   PluginTemplateSummary,
@@ -376,8 +378,10 @@ import type {
   Attachment,
   ConfigOption,
   DigestedPage,
+  DigestedPageWindow,
   DigestedSnapshot,
   OlderPage,
+  PageWindow,
   PatchBatch,
   PlanItem,
   PromptCache,
@@ -402,6 +406,7 @@ import type {
   ThreadEntry,
   ToolEntry,
   ToolKind,
+  TurnWaitState,
   UserContent,
 } from './thread'
 
@@ -925,6 +930,10 @@ export interface AgentStatus {
   limitsReason?: LimitsReason
   /** Legacy flag sent by older hosts when per-agent Antigravity plan-limit reading was turned off. */
   limitsOff?: boolean
+  /** True when the agent's official/native source is disabled in Model Providers settings. */
+  officialDisabled?: boolean
+  /** True when the agent has at least one routable bound Model API provider. */
+  hasUsableProvider?: boolean
   /** Its sign-in and session history are shared with the vendor's own apps (Antigravity). */
   sharesSignIn?: boolean
   /** Antigravity account isolation state and fallback CLI commands; absent for other harnesses. */
@@ -1516,6 +1525,9 @@ export interface SessionSummary {
   // What its running turn does now, as the thread's nine dots act it out; null between turns;
   // absent from older hosts
   phase?: TurnPhase['phase'] | null
+  // Live model-wait / stream-retry progress when the running turn waits silently or retries;
+  // null otherwise; absent from older hosts
+  modelWait?: TurnWaitState | null
   // How its last turn ended; null while a turn runs and before any ended; absent from older hosts
   lastTurn?: LastTurn | null
   // Background work currently running for this session (between turns and during active turns);
@@ -2862,6 +2874,10 @@ export interface HostContract {
   }
   // Clears the in-memory runtime log buffer for one plugin.
   'plugins.clearLogs': { params: { pluginId: string }; result: void }
+  // Currently pending `projects.add` confirmation cards waiting for the user on this host.
+  'plugins.pendingProjectAdds': { params: void; result: { asks: PluginProjectAddAsk[] } }
+  // The user's answer to a `plugins.projectAddAsked` card; the first answer settles it everywhere.
+  'plugins.answerProjectAdd': { params: { requestId: string; allow: boolean }; result: void }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: KettuCommand[] } }
   // Kettu's roles that the plugins that are on and the user's own folder hold, for New session and sessions.
@@ -3091,11 +3107,24 @@ export interface HostContract {
     result: SessionSnapshot
     deviceResult: SessionSnapshot | DigestedSnapshot
   }
-  // With `from`, reaching back to the turn holding that position, for a jump in the outline.
+  // With `from`, reaching back toward the turn holding that position (bounded by PAGE_LIMIT).
   'sessions.page': {
     params: { sessionId: string; before: number; from?: number }
     result: OlderPage
     deviceResult: OlderPage | DigestedPage
+  }
+  // A bounded window around `from` or `entryId` strictly below `before`, for outline/search jumps
+  // and on-demand gap loading without pulling the entire intervening history.
+  'sessions.pageWindow': {
+    params: {
+      sessionId: string
+      before: number
+      from?: number
+      entryId?: string
+      alignTurn?: boolean
+    }
+    result: PageWindow
+    deviceResult: PageWindow | DigestedPageWindow
   }
   // One entry whole, as a device whose page held its tool output as a digest opens it.
   'sessions.entry': { params: { sessionId: string; entryId: string }; result: ThreadEntry }
@@ -3715,6 +3744,8 @@ export interface HostContract {
   'files.unwatch': { params: { projectPath: string }; result: void }
   // A folder's direct children, for an ignored folder that `files.list` leaves unread.
   'files.listFolder': { params: { projectPath: string; path: string }; result: FolderList }
+  // Lightweight existence and kind check for a relative path strictly inside the project root.
+  'files.stat': { params: { projectPath: string; path: string }; result: ProjectPathStat | null }
   // `asText` reads a media file as any other file, as an SVG's source.
   'files.read': {
     params: { projectPath: string; path: string; asText?: boolean }
@@ -4188,6 +4219,8 @@ export interface HostContract {
       level?: BotGrantLevel
       /** When true with `allow_permanent` on an unregistered local folder, registers it as a sidebar project. */
       registerProject?: boolean
+      /** When true with `allow_permanent` on an unregister-project card, unregisters the selected sidebar projects. */
+      unregisterProject?: boolean
     }
     result: void
   }
@@ -4231,6 +4264,7 @@ export interface HostContract {
   'memory.moveToGlobal': { params: { project: string; id: string }; result: MemoryEntry }
   // Off: no index and no memory tools, and each harness keeps its own memory as it had it.
   'memory.setEnabled': { params: { enabled: boolean }; result: void }
+  'memory.setBotEnabled': { params: { enabled: boolean }; result: void }
   // Updates per-layer memory backend routing (`defaultBackend` + optional `layerOverrides`).
   'memory.setProviders': { params: MemoryProvidersConfig; result: MemoryProvidersConfig }
   // Probes live health, counts, and quota for `'builtin'` or an installed memory backend plugin.
@@ -4639,6 +4673,7 @@ export const HOST_METHODS = [
   'sessions.open',
   'sessions.snapshot',
   'sessions.page',
+  'sessions.pageWindow',
   'sessions.entry',
   'sessions.requests',
   'sessions.outline',
@@ -4835,6 +4870,8 @@ export const HOST_METHODS = [
   'plugins.templates',
   'plugins.logs',
   'plugins.clearLogs',
+  'plugins.pendingProjectAdds',
+  'plugins.answerProjectAdd',
   'commands.list',
   'roles.list',
   'roles.listEditable',
@@ -4932,6 +4969,7 @@ export const HOST_METHODS = [
   'files.watch',
   'files.unwatch',
   'files.listFolder',
+  'files.stat',
   'files.read',
   'files.search',
   'files.agentFolder',
@@ -5050,6 +5088,7 @@ export const HOST_METHODS = [
   'memory.remove',
   'memory.moveToGlobal',
   'memory.setEnabled',
+  'memory.setBotEnabled',
   'memory.setProviders',
   'memory.backendStatus',
   'memory.importScan',
@@ -5168,6 +5207,8 @@ export type HostEvent =
   // To the windows showing a session: its agent's open_settings, Settings at a row.
   | { type: 'settings.open'; section: CatalogSection; item: string | null; row: string }
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
+  | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }
+  | { type: 'plugins.projectAddSettled'; requestId: string }
   | { type: 'memory.changed' } // Kettu's memory or its switch changed; a page showing it reads again
   // A server's sign-in changed; `loginId` and `error` close a Connect the window started.
   | {

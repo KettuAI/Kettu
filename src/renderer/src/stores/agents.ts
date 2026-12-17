@@ -25,6 +25,11 @@ import {
 } from '@shared/thread'
 import { errorMessage, host, hostAt, type HostRequest } from '@renderer/lib/host'
 import { newestReadings, type PlanReading } from '@renderer/lib/plan-readings'
+import {
+  useAgentProvidersStore,
+  withOfficialDisabledAgents,
+  type HostProviderState,
+} from '@renderer/stores/agent-providers'
 import { useSettingsStore } from '@renderer/stores/settings'
 
 /** One host's agents, in the order the menus list them. */
@@ -243,25 +248,35 @@ export function listedAgents(agents: HostAgents): AgentStatus[] {
 function readingsOf(
   byId: HostAgents['byId'],
   hosts: AgentsStore['hosts'],
+  providersByHost: Record<string, HostProviderState>,
 ): Map<string, PlanReading> {
-  const all = (agents: HostAgents['byId']) =>
-    Object.values(agents).filter((a): a is AgentStatus => !!a)
+  const all = (agents: HostAgents['byId'], hostId: string | null) =>
+    withOfficialDisabledAgents(
+      Object.values(agents).filter((a): a is AgentStatus => !!a),
+      providersByHost,
+      hostId,
+    )
   return newestReadings([
-    { hostId: null, agents: all(byId) },
-    ...Object.entries(hosts).map(([hostId, agents]) => ({ hostId, agents: all(agents.byId) })),
+    { hostId: null, agents: all(byId, null) },
+    ...Object.entries(hosts).map(([hostId, agents]) => ({
+      hostId,
+      agents: all(agents.byId, hostId),
+    })),
   ])
 }
 
 /** The newest plan limits read of each account on any host this window knows. */
 export function planReadingsOf(
   state: Pick<AgentsStore, 'byId' | 'hosts'>,
+  providersByHost: Record<string, HostProviderState> = useAgentProvidersStore.getState().byHost,
 ): Map<string, PlanReading> {
-  return readingsOf(state.byId, state.hosts)
+  return readingsOf(state.byId, state.hosts, providersByHost)
 }
 
 export function usePlanReadings(): ReadonlyMap<string, PlanReading> {
   const { byId, hosts } = useAgentsStore(useShallow((s) => ({ byId: s.byId, hosts: s.hosts })))
-  return useMemo(() => readingsOf(byId, hosts), [byId, hosts])
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
+  return useMemo(() => readingsOf(byId, hosts, providersByHost), [byId, hosts, providersByHost])
 }
 
 /** The agents of the host named, null being this computer; none while another's are unread. */
@@ -611,6 +626,8 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   'fast-agent': 'fast-agent',
   minion: 'Minion Code',
   zcode: 'ZCode',
+  kiro: 'Kiro CLI',
+  trae: 'TRAE CLI',
   'fake-agent': 'Fake agent',
 }
 

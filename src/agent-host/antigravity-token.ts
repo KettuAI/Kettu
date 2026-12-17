@@ -1,6 +1,7 @@
 // Google Antigravity (`agy`) 隔离配置目录的只读登录态检查、目录探测、环境变量净化与日志身份解析。
 //
 // `agy` 1.5.16+ 在设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 时将 OAuth 凭据写入隔离目录内的
+// `<gemini-dir>/antigravity-cli/antigravity-oauth-token-unified`（1.5.32+ 统一登录）或
 // `<gemini-dir>/antigravity-cli/antigravity-oauth-token`，由官方 `agy` CLI 自行完成 OAuth 登录与刷新。
 // Kettu 绝不读取或修改系统钥匙串、绝不导入第三方令牌，也绝不使用令牌发起外部 HTTP 请求；
 // 仅对本地隔离目录内的官方文件与日志做只读元数据检查（存在性、有效期、账号邮箱）。
@@ -19,11 +20,26 @@ export const AGY_FILE_TOKEN_ENV = 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE'
 /** Minimum `agy` CLI version that honors `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`. */
 export const AGY_ISOLATION_MIN_VERSION = '1.5.16'
 
-/** OAuth token filename inside `<home>/.gemini/antigravity-cli/`. */
+/** Unified OAuth token filename written by `agy` (>= 1.5.32) interactive/unified sign-in inside `<home>/.gemini/antigravity-cli/`. */
+export const AGY_UNIFIED_TOKEN_FILENAME = 'antigravity-oauth-token-unified'
+
+/** Companion session file for unified OAuth sign-in inside `<home>/.gemini/antigravity-cli/`. */
+export const AGY_UNIFIED_SESSION_FILENAME = 'antigravity-oauth-token-unified-session'
+
+/** Companion unified session file path used by some `agy` builds under `<home>/.gemini/` or `<home>/.gemini/antigravity-cli/`. */
+export const AGY_LEGACY_UNIFIED_SESSION_FILENAME = 'antigravity-unified-session'
+
+/** Legacy OAuth token filename inside `<home>/.gemini/antigravity-cli/`. */
 export const AGY_TOKEN_FILENAME = 'antigravity-oauth-token'
 
 /** Legacy standalone token filename written by interactive `agy` in some versions. */
 export const AGY_LEGACY_TOKEN_FILENAME = 'jetski-standalone-oauth-token'
+
+/** Supported file-backed OAuth token filenames under `<home>/.gemini/antigravity-cli/`. */
+export type AgyTokenFileName = typeof AGY_UNIFIED_TOKEN_FILENAME | typeof AGY_TOKEN_FILENAME
+
+/** Which file-backed OAuth token format produced a resolved summary. */
+export type AgyTokenKind = 'unified' | 'legacy'
 
 const MAX_TOKEN_FILE_BYTES = 1024 * 1024
 const MAX_LOG_READ_BYTES = 64 * 1024
@@ -72,6 +88,17 @@ export interface AgyTokenSummary {
   email: string | null
   authMethod: string | null
   expired: boolean
+  /** Optional display name of the plan tier stored in `antigravity-oauth-token-unified` (`tier_display_name`). */
+  tierDisplayName?: string
+  /** Optional tier identifier stored in `antigravity-oauth-token-unified` (`user_tier`). */
+  userTier?: string
+}
+
+export interface AgyResolvedTokenSummary extends AgyTokenSummary {
+  /** Resolved token file path (`antigravity-oauth-token-unified` preferred over `antigravity-oauth-token`), or null when absent. */
+  path: string | null
+  /** Matched token file kind (`'unified'` or `'legacy'`), or null when absent. */
+  kind: AgyTokenKind | null
 }
 
 export interface AgyLogIdentity {
@@ -82,8 +109,12 @@ export interface AgyLogIdentity {
 export interface AgyObservedIdentity extends AgyLogIdentity {
   /** Opaque fingerprint of the local file/log state that produced this observation, or null. */
   sourceKey: string | null
-  /** Whether `<home>/.gemini/antigravity-cli/antigravity-oauth-token` holds a usable file token. */
+  /** Whether `<home>/.gemini/antigravity-cli/antigravity-oauth-token-unified` or `antigravity-oauth-token` holds a usable file token. */
   tokenUsable?: boolean
+  /** Optional plan tier display name read from a file-backed unified token. */
+  tierDisplayName?: string
+  /** Optional plan tier identifier read from a file-backed unified token. */
+  userTier?: string
 }
 
 function pathMod(platform: Platform): path.PlatformPath {
@@ -116,12 +147,28 @@ export function antigravityUsageProbeHome(
   return pathMod(platform).join(targetHome, AGY_USAGE_PROBE_DIR)
 }
 
+/** Path to the unified file-backed OAuth token (`agy` 1.5.32+) inside an Antigravity home folder. */
+export function antigravityUnifiedTokenFile(
+  home: string,
+  platform: Platform = process.platform as Platform,
+): string {
+  return pathMod(platform).join(home, '.gemini', 'antigravity-cli', AGY_UNIFIED_TOKEN_FILENAME)
+}
+
 /** Path to the file-backed OAuth token inside an Antigravity home folder. */
 export function antigravityTokenFile(
   home: string,
   platform: Platform = process.platform as Platform,
 ): string {
   return pathMod(platform).join(home, '.gemini', 'antigravity-cli', AGY_TOKEN_FILENAME)
+}
+
+/** File-backed OAuth token candidates inside an Antigravity home folder, ordered by `agy` priority (unified first). */
+export function antigravityTokenFiles(
+  home: string,
+  platform: Platform = process.platform as Platform,
+): readonly [string, string] {
+  return [antigravityUnifiedTokenFile(home, platform), antigravityTokenFile(home, platform)]
 }
 
 /** Deletes an environment variable from `out`, matching case-insensitively on Windows. */
@@ -231,6 +278,12 @@ function cleanString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+function cleanMetadataText(value: unknown, maxLength = 120): string | undefined {
+  const trimmed = cleanString(value)
+  if (!trimmed || trimmed.length > maxLength || /[\r\n\t\0]/.test(trimmed)) return undefined
+  return trimmed
+}
+
 function emailFromJwt(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
   const parts = raw.split('.')
@@ -245,8 +298,8 @@ function emailFromJwt(raw: unknown): string | null {
 }
 
 /**
- * 只读解析官方 `agy` 写入本地隔离目录的 `antigravity-oauth-token` 元数据。
- * 仅提取是否存在有效令牌、是否过期、邮箱及认证方式，绝不向外暴露令牌明文。
+ * 只读解析官方 `agy` 写入本地隔离目录的 `antigravity-oauth-token-unified` 或 `antigravity-oauth-token` 元数据。
+ * 仅提取是否存在有效令牌、是否过期、邮箱、认证方式及可选套餐展示名，绝不向外暴露令牌明文。
  */
 function inspectNativeAgyToken(raw: string, now: number): Omit<AgyTokenSummary, 'exists'> | null {
   const text = raw.trim()
@@ -269,13 +322,20 @@ function inspectNativeAgyToken(raw: string, now: number): Omit<AgyTokenSummary, 
   const expiryMs = Number.isFinite(rawExpiry) && rawExpiry > 0 ? rawExpiry : null
   const expired = expiryMs !== null && now >= expiryMs
   const email =
-    cleanEmail(obj.id_token_email) ?? emailFromJwt(obj.id_token) ?? emailFromJwt(token.id_token)
+    cleanEmail(obj.id_token_email) ??
+    cleanEmail(obj.email) ??
+    emailFromJwt(obj.id_token) ??
+    emailFromJwt(token.id_token)
   const authMethod = cleanString(obj.auth_method) || null
+  const tierDisplayName = cleanMetadataText(obj.tier_display_name)
+  const userTier = cleanMetadataText(obj.user_tier)
   return {
     usable: hasRefreshToken || (hasAccessToken && !expired),
     email,
     authMethod,
     expired,
+    ...(tierDisplayName ? { tierDisplayName } : {}),
+    ...(userTier ? { userTier } : {}),
   }
 }
 
@@ -298,13 +358,47 @@ export async function readAgyTokenSummary(
   }
 }
 
-/** Atomically writes a serialized token payload to `<targetHome>/.gemini/antigravity-cli/antigravity-oauth-token` with mode 0600. */
+/**
+ * Reads a non-sensitive summary for an Antigravity home directory, checking
+ * `antigravity-oauth-token-unified` first (matching `agy`'s keyring/file priority) and falling
+ * back to `antigravity-oauth-token` when unified is absent or unusable.
+ */
+export async function readAgyHomeTokenSummary(
+  home: string,
+  platform: Platform = process.platform as Platform,
+  now = Date.now(),
+): Promise<AgyResolvedTokenSummary> {
+  const [unifiedPath, legacyPath] = antigravityTokenFiles(home, platform)
+  const [unified, legacy] = await Promise.all([
+    readAgyTokenSummary(unifiedPath, now),
+    readAgyTokenSummary(legacyPath, now),
+  ])
+  if (unified.usable) return { ...unified, path: unifiedPath, kind: 'unified' }
+  if (legacy.usable) return { ...legacy, path: legacyPath, kind: 'legacy' }
+  if (unified.exists) return { ...unified, path: unifiedPath, kind: 'unified' }
+  if (legacy.exists) return { ...legacy, path: legacyPath, kind: 'legacy' }
+  return {
+    exists: false,
+    usable: false,
+    email: null,
+    authMethod: null,
+    expired: false,
+    path: null,
+    kind: null,
+  }
+}
+
+/** Atomically writes a serialized token payload under `<targetHome>/.gemini/antigravity-cli/` with mode 0600. */
 export async function writeAgyTokenFile(
   targetHome: string,
   json: string,
   platform: Platform = process.platform as Platform,
+  filename: AgyTokenFileName = AGY_TOKEN_FILENAME,
 ): Promise<string> {
-  const file = antigravityTokenFile(targetHome, platform)
+  const file =
+    filename === AGY_UNIFIED_TOKEN_FILENAME
+      ? antigravityUnifiedTokenFile(targetHome, platform)
+      : antigravityTokenFile(targetHome, platform)
   await mkdir(pathMod(platform).dirname(file), { recursive: true, mode: 0o700 })
   const tmp = `${file}.kettu-${process.pid}-${Date.now()}`
   await writeFile(tmp, json, { encoding: 'utf8', mode: 0o600 })
@@ -324,8 +418,12 @@ export async function removeAgyLocalSignIn(
 ): Promise<void> {
   const p = pathMod(platform)
   const files = [
+    p.join(targetHome, '.gemini', 'antigravity-cli', AGY_UNIFIED_TOKEN_FILENAME),
+    p.join(targetHome, '.gemini', 'antigravity-cli', AGY_UNIFIED_SESSION_FILENAME),
+    p.join(targetHome, '.gemini', 'antigravity-cli', AGY_LEGACY_UNIFIED_SESSION_FILENAME),
     p.join(targetHome, '.gemini', 'antigravity-cli', AGY_TOKEN_FILENAME),
     p.join(targetHome, '.gemini', AGY_LEGACY_TOKEN_FILENAME),
+    p.join(targetHome, '.gemini', AGY_LEGACY_UNIFIED_SESSION_FILENAME),
     p.join(targetHome, '.gemini', 'antigravity-cli', 'cache', 'acp-auth-state.json'),
   ]
   await Promise.all([
@@ -343,8 +441,7 @@ export async function probeAntigravityFolder(
   platform: Platform = process.platform as Platform,
 ): Promise<AgyFolderProbe> {
   const p = pathMod(platform)
-  const tokenPath = antigravityTokenFile(folder, platform)
-  const summary = await readAgyTokenSummary(tokenPath)
+  const summary = await readAgyHomeTokenSummary(folder, platform)
   const configDir = p.join(folder, '.gemini', 'config')
   const convDir = p.join(folder, '.gemini', 'antigravity-cli', 'conversations')
   const [hasConfig, hasSessions] = await Promise.all([
@@ -685,12 +782,11 @@ export async function readDefaultAgyObservedIdentity(
   home: string,
   platform: Platform = process.platform as Platform,
 ): Promise<AgyObservedIdentity> {
-  const tokenPath = antigravityTokenFile(home, platform)
-  const [log, tokenInfo, tokenSummary] = await Promise.all([
+  const [log, tokenSummary] = await Promise.all([
     readAgyLogObservation(home, platform),
-    stat(tokenPath).catch(() => null),
-    readAgyTokenSummary(tokenPath),
+    readAgyHomeTokenSummary(home, platform),
   ])
+  const tokenInfo = tokenSummary.path ? await stat(tokenSummary.path).catch(() => null) : null
 
   const tokenFileUsable = Boolean(tokenInfo?.isFile() && tokenSummary.usable)
   if (tokenFileUsable && tokenInfo && tokenSummary.email) {
@@ -707,8 +803,10 @@ export async function readDefaultAgyObservedIdentity(
       return {
         email: tokenSummary.email,
         usesFileStorage: true,
-        sourceKey: `token:${tokenMtimeMs}:${tokenInfo.size}:${hashIdentityValue(tokenSummary.email)}`,
+        sourceKey: `token:${tokenSummary.kind ?? 'legacy'}:${tokenMtimeMs}:${tokenInfo.size}:${hashIdentityValue(tokenSummary.email)}`,
         tokenUsable: true,
+        ...(tokenSummary.tierDisplayName ? { tierDisplayName: tokenSummary.tierDisplayName } : {}),
+        ...(tokenSummary.userTier ? { userTier: tokenSummary.userTier } : {}),
       }
     }
   }
@@ -896,7 +994,7 @@ export async function detectAgyRecentAcpTransientNetworkError(
   if (!options.home) return null
   const platform = options.platform ?? (process.platform as Platform)
   const now = options.now ?? Date.now()
-  const tokenSummary = await readAgyTokenSummary(antigravityTokenFile(options.home, platform), now)
+  const tokenSummary = await readAgyHomeTokenSummary(options.home, platform, now)
   if (options.fileTokenRequired && !tokenSummary.usable) return null
   if (tokenSummary.exists && !tokenSummary.usable) return null
 

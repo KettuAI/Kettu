@@ -151,4 +151,31 @@ describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
     )
     expect(request).not.toHaveBeenCalled()
   })
+
+  it('persists and normalizes appearance.sidebarPins and appearance.projectSort in browser storage', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 10)
+    expect(first.current().appearance.sidebarPins).toBe('byHost')
+    expect(first.current().appearance.projectSort).toBe('manual')
+
+    const updated = await first.update({
+      appearance: { sidebarPins: 'global', projectSort: 'activity' },
+    })
+    expect(updated.appearance.sidebarPins).toBe('global')
+    expect(updated.appearance.projectSort).toBe('activity')
+
+    const reloaded = new WebSettings(storage, 10)
+    expect(reloaded.current().appearance.sidebarPins).toBe('global')
+    expect(reloaded.current().appearance.projectSort).toBe('activity')
+
+    storage.setItem(
+      'kettu.settings',
+      JSON.stringify({
+        appearance: { sidebarPins: 'bogus', projectSort: 'bogus' },
+      }),
+    )
+    const fallback = new WebSettings(storage, 10)
+    expect(fallback.current().appearance.sidebarPins).toBe('byHost')
+    expect(fallback.current().appearance.projectSort).toBe('manual')
+  })
 })

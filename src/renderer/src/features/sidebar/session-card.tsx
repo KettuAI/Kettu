@@ -188,12 +188,22 @@ function State({
     )
   }
   if (status.running || status.starting) {
+    const waitingModel = status.running && summary.phase === 'waiting_model'
+    const attempt = summary.modelWait?.attempt
+    const label = waitingModel
+      ? attempt !== undefined
+        ? t('indicator.retryingModel', { attempt })
+        : t('indicator.waitingModel')
+      : t(status.running ? 'indicator.running' : 'indicator.starting')
     return (
-      <span className="flex min-w-0 items-center gap-1.5">
-        <TurnDots phase={status.running ? 'working' : 'thinking'} />
-        <span className="truncate font-medium text-secondary">
-          {t(status.running ? 'indicator.running' : 'indicator.starting')}
-        </span>
+      <span
+        className="flex min-w-0 items-center gap-1.5"
+        title={waitingModel ? summary.modelWait?.error : undefined}
+      >
+        <TurnDots
+          phase={waitingModel ? 'waiting_model' : status.running ? 'working' : 'thinking'}
+        />
+        <span className="truncate font-medium text-secondary">{label}</span>
       </span>
     )
   }

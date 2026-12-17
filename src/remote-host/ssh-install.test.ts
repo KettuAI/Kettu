@@ -184,6 +184,7 @@ const sh = (input: string | null, args: string[], home: string, env: Record<stri
   })
 
 const INSTALL = path.resolve('tools/daemon/install.sh')
+const UNINSTALL = path.resolve('tools/daemon/uninstall.sh')
 
 describe.skipIf(!system.supported)('the install script with checksums given', () => {
   it('installs when the script the app sends checks the package against them, with none downloaded', () => {
@@ -421,11 +422,73 @@ describe.skipIf(!system.supported)('the install script rollback when service ins
     expect(run.stdout).toContain('The daemon is installed, but its service is not set up')
     expect(t.linked()).toBe(true)
   })
+
+  it('upgrades in place and uninstalls cleanly when shell XDG_DATA_HOME differs from the existing install', () => {
+    const newKettu = [
+      '#!/bin/sh',
+      'case $1 in',
+      '  --version) echo 0.2.0 ;;',
+      '  service) exit 0 ;;',
+      '  logout) exit 0 ;;',
+      '  status) exit 3 ;;',
+      'esac',
+      '',
+    ].join('\n')
+    const prevKettu = '#!/bin/sh\necho 0.1.82\n'
+    const t = setup(undefined, newKettu)
+    installPrevious(t.home, '0.1.82', prevKettu)
+
+    const dotfilesData = path.join(t.root, 'dotfiles-data')
+    const run = sh(null, [INSTALL, '--no-service', '--version', '0.2.0'], t.home, {
+      [CHECKSUMS_ENV]: `${t.hash}  ${t.file}\n`,
+      [RELEASES_ENV]: t.releases,
+      XDG_DATA_HOME: dotfilesData,
+    })
+    expect(run.status).toBe(0)
+    expect(readlinkSync(t.linkPath)).toBe(path.join(t.versionsDir, '0.2.0', 'bin', 'kettu'))
+    expect(existsSync(path.join(dotfilesData, 'kettu'))).toBe(false)
+
+    const removed = sh(null, [UNINSTALL], t.home, { XDG_DATA_HOME: dotfilesData })
+    expect(removed.status).toBe(0)
+    expect(removed.stdout).toContain('kettu-uninstall done')
+    expect(existsSync(t.linkPath)).toBe(false)
+    expect(existsSync(t.versionsDir)).toBe(false)
+  })
 })
 
 describe.skipIf(!system.supported || process.platform !== 'linux')(
   'the install script systemd user bus environment on Linux',
   () => {
+    it('uses systemd user manager XDG_DATA_HOME on Linux service installs when shell XDG_DATA_HOME differs', () => {
+      const fakeBin = mkdtempSync(path.join(tmpdir(), 'kettu-fake-bin-'))
+      folders.push(fakeBin)
+      const t = setup(
+        undefined,
+        [
+          '#!/bin/sh',
+          'case $1 in',
+          '  --version) echo 0.2.0 ;;',
+          '  service) exit 0 ;;',
+          'esac',
+          '',
+        ].join('\n'),
+      )
+      writeFileSync(
+        path.join(fakeBin, 'systemctl'),
+        `#!/bin/sh\nif [ "$1" = "--user" ] && [ "$2" = "show-environment" ]; then\n  printf 'HOME=%s\\nPATH=/usr/bin\\n' '${t.home}'\n  exit 0\nfi\nexit 1\n`,
+        { mode: 0o755 },
+      )
+      const dotfilesData = path.join(t.root, 'dotfiles-data')
+      const script = installRun('0.2.0', `${t.hash}  ${t.file}\n`, { [RELEASES_ENV]: t.releases })
+      const run = sh(script, [], t.home, {
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+        XDG_DATA_HOME: dotfilesData,
+      })
+      expect(run.status).toBe(0)
+      expect(readlinkSync(t.linkPath)).toBe(path.join(t.versionsDir, '0.2.0', 'bin', 'kettu'))
+      expect(existsSync(path.join(dotfilesData, 'kettu'))).toBe(false)
+    })
+
     it('exports DBUS_SESSION_BUS_ADDRESS from XDG_RUNTIME_DIR/bus before service install when unset', async () => {
       const envOut = path.join(mkdtempSync(path.join(tmpdir(), 'kettu-install-env-')), 'env')
       folders.push(path.dirname(envOut))

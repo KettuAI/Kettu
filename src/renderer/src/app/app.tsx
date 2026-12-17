@@ -60,6 +60,7 @@ import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
 import { useOverlayPresence } from '@renderer/stores/overlays'
+import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
 import { useReportStore } from '@renderer/stores/report'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useSharingStore } from '@renderer/stores/sharing'
@@ -68,6 +69,7 @@ import { loadSiteIcons } from '@renderer/stores/site-icons'
 import { useThemesStore } from '@renderer/stores/themes'
 import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
 import { useUpdatesStore } from '@renderer/stores/updates'
+import { UnsavedGuardHost } from '@renderer/components/unsaved-prompt'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
@@ -176,6 +178,11 @@ const ThemeFailureNotice = lazy(() =>
     default: m.ThemeFailureNotice,
   })),
 )
+const PluginProjectAddDialog = lazy(() =>
+  import('@renderer/features/plugin-views/project-add-dialog').then((m) => ({
+    default: m.PluginProjectAddDialog,
+  })),
+)
 
 /** Latches true once active so lazy dialogs stay mounted through their close transitions. */
 function useMountedOnce(active: boolean): boolean {
@@ -244,6 +251,9 @@ export function App() {
     useFileDragStore((s) => s.dragging !== null || s.settling !== null),
   )
   const themeFailureMounted = useMountedOnce(useThemesStore((s) => s.state.failed !== null))
+  const pluginProjectAddMounted = useMountedOnce(
+    usePluginProjectAddsStore((s) => s.asks.length > 0),
+  )
   useEffect(loadSiteIcons, [])
   // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
   // without mounting the modal or injecting Settings stylesheets ahead of time.
@@ -352,6 +362,11 @@ export function App() {
           </Suspense>
         )}
         <ArtifactConsentDialog />
+        {pluginProjectAddMounted && (
+          <Suspense fallback={null}>
+            <PluginProjectAddDialog />
+          </Suspense>
+        )}
         {cloud && autoPublishMounted && (
           <Suspense fallback={null}>
             <AutoPublishNotice />
@@ -416,6 +431,7 @@ export function App() {
           </Suspense>
         )}
         <LinkConfirmHost />
+        <UnsavedGuardHost />
         {boardDragMounted && (
           <Suspense fallback={null}>
             <BoardDragOverlay />

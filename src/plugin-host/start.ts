@@ -94,7 +94,11 @@ function servePort(
             message.pluginId,
             message.name,
             message.args,
-            message.deadline === 'before-send' ? 'before-send' : 'call',
+            message.deadline === 'before-send'
+              ? 'before-send'
+              : message.deadline === 'action'
+                ? 'action'
+                : 'call',
           )
         case 'event':
           if (!isPluginId(message.pluginId) || typeof message.name !== 'string') {
@@ -109,7 +113,11 @@ function servePort(
             message.pluginId,
             message.name,
             message.payload,
-            message.deadline === 'call' ? 'call' : 'before-send',
+            message.deadline === 'call'
+              ? 'call'
+              : message.deadline === 'action'
+                ? 'action'
+                : 'before-send',
           )
         case 'deactivate':
           if (!isPluginId(message.pluginId)) return invalid('The plugin is not valid')

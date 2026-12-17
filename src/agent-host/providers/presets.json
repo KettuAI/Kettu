@@ -1,6 +1,6 @@
 {
-  "sequence": 8,
-  "updatedAt": "2026-12-14T00:00:00Z",
+  "sequence": 9,
+  "updatedAt": "2026-12-17T00:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -196,6 +196,102 @@
           "contextWindow": 131072,
           "reasoning": true,
           "price": { "currency": "USD", "input": 0.33, "output": 0.65 }
+        }
+      ]
+    },
+    {
+      "id": "hrouter",
+      "name": "HRouter",
+      "zhName": "HRouter",
+      "icon": "hrouter",
+      "category": "partner",
+      "catalogGroup": "partner",
+      "description": "AI Coding Gateway · PAYG & Invoices",
+      "zhDescription": "AI 编程按量路由 · 可验真可开票",
+      "currency": "CNY",
+      "keyUrl": "https://www.kettu.sh/go/hrouter/app-provider",
+      "consoleName": "HRouter",
+      "zhConsoleName": "HRouter",
+      "dashboardUrl": "https://www.kettu.sh/go/hrouter/app-provider",
+      "endpoints": {
+        "anthropic": "https://hrouter.net",
+        "chat": "https://hrouter.net/v1",
+        "responses": "https://hrouter.net/v1",
+        "gemini": "https://hrouter.net/v1beta"
+      },
+      "authKind": "bearer",
+      "balance": {
+        "reader": "sub2api"
+      },
+      "modelKeywords": ["claude", "gpt", "codex", "gemini", "deepseek", "minimax"],
+      "servedModelCounts": {
+        "claude": 11,
+        "gpt": 12,
+        "deepseek": 1,
+        "minimax": 1
+      },
+      "models": [
+        {
+          "id": "claude-sonnet-5-5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": {
+            "currency": "CNY",
+            "input": 3.2,
+            "output": 16,
+            "cacheRead": 0.64,
+            "cacheWrite": 5.6
+          }
+        },
+        {
+          "id": "claude-opus-5-5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "price": {
+            "currency": "CNY",
+            "input": 6.4,
+            "output": 32,
+            "cacheRead": 1.12,
+            "cacheWrite": 11.04
+          }
+        },
+        {
+          "id": "gpt-6.1-sol",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "recommended": true,
+          "price": {
+            "currency": "CNY",
+            "input": 0.4,
+            "output": 2,
+            "cacheRead": 0.052,
+            "cacheWrite": 0.56
+          }
+        },
+        {
+          "id": "gpt-5.6-sol",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "price": {
+            "currency": "CNY",
+            "input": 1,
+            "output": 6,
+            "cacheRead": 0.13,
+            "cacheWrite": 1
+          }
+        },
+        {
+          "id": "deepseek-v4.1-flash",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "price": {
+            "currency": "CNY",
+            "input": 0.027,
+            "output": 0.108,
+            "cacheRead": 0.0005,
+            "cacheWrite": 0.0338
+          }
         }
       ]
     },

@@ -118,6 +118,17 @@ describe('the sh.kettu entry', () => {
     expect(withoutPerm.kettu?.permissions).toEqual([])
   })
 
+  it('accepts projects.add when declared in permissions and deduplicates duplicates', () => {
+    const withPerm = read(
+      kettu({
+        script: './sh.kettu/main.js',
+        api: 1,
+        permissions: ['projects.add', 'projects.add'],
+      }),
+    )
+    expect(withPerm.kettu?.permissions).toEqual(['projects.add'])
+  })
+
   it('reads views of every kind, with titles by language', () => {
     const parsed = read(
       kettu({

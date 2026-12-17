@@ -86,18 +86,21 @@ function parseLimit(value: unknown): PlanLimit | null {
  */
 export function toTrayHostAgent(value: unknown): TrayHostAgent | null {
   if (typeof value !== 'object' || value === null) return null
-  const { id, harnessId, account, limits } = value as Record<string, unknown>
+  const { id, harnessId, account, limits, officialDisabled } = value as Record<string, unknown>
   if (!isAgentId(id) || !isHarnessId(harnessId) || !Array.isArray(limits)) return null
   const parsedLimits: PlanLimit[] = []
-  for (const item of limits) {
-    const parsed = parseLimit(item)
-    if (parsed) parsedLimits.push(parsed)
+  if (officialDisabled !== true) {
+    for (const item of limits) {
+      const parsed = parseLimit(item)
+      if (parsed) parsedLimits.push(parsed)
+    }
   }
   return {
     id,
     harnessId,
     account: parseAccount(account),
     limits: parsedLimits,
+    ...(officialDisabled === true ? { officialDisabled: true } : {}),
   }
 }
 

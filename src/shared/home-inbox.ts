@@ -223,8 +223,23 @@ export function isAgentInboxDeferred(item: Pick<AgentInboxItem, 'laterAt'>, now:
 export function selectOpenAgentInboxItems(
   byId: Readonly<Record<string, AgentInboxItem>>,
   now: number,
+  options?: {
+    tasksById?: Readonly<Record<string, Pick<TaskSummary, 'archivedAt'>>>
+    sessionsById?: Readonly<
+      Record<string, { archivedAt: number | null; task?: { taskId: string } | null }>
+    >
+  },
 ): AgentInboxItem[] {
-  const open = Object.values(byId).filter((item) => item.status === 'open')
+  const tasksById = options?.tasksById
+  const sessionsById = options?.sessionsById
+  const open = Object.values(byId).filter((item) => {
+    if (item.status !== 'open') return false
+    const session = sessionsById?.[item.sessionId]
+    if (session?.archivedAt != null) return false
+    const taskId = item.taskId ?? session?.task?.taskId
+    if (taskId && tasksById?.[taskId]?.archivedAt != null) return false
+    return true
+  })
   return open.sort((a, b) => {
     const aDeferred = isAgentInboxDeferred(a, now)
     const bDeferred = isAgentInboxDeferred(b, now)

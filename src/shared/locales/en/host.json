@@ -106,6 +106,8 @@
     },
     "notFound": "This session no longer exists",
     "subSessionProject": "A sub-session belongs to the project of its parent",
+    "subSessionNested": "Only a top-level session can have sub-sessions",
+    "subSessionNotUser": "Only a user session can have sub-sessions",
     "worktreeNeedsRepo": "A worktree needs a project in a Git repository",
     "noWorktree": "This session has no worktree",
     "noWorktreeToRemove": "This session has no worktree to remove",
@@ -1008,6 +1010,14 @@
         "name": "Full access",
         "description": "Never asks. Use it in a sandbox or a worktree"
       }
+    }
+  },
+  "trae": {
+    "auth": {
+      "personal": "Sign in with a TRAE account",
+      "personalDescription": "Runs `traecli login --personal` in a terminal",
+      "fromApp": "Use the TRAE app's sign-in",
+      "fromAppDescription": "Runs `traecli login --from-app` in a terminal, which takes the account the TRAE app is signed in with"
     }
   },
   "claude": {

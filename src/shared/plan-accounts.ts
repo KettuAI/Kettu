@@ -13,7 +13,14 @@ export interface PlanAccountPlace {
 /** Fields inspected when grouping configured agents by subscription account. */
 export type PlanAccountAgent = Pick<
   AgentStatus,
-  'id' | 'name' | 'harnessId' | 'account' | 'disabled' | 'registered' | 'providers'
+  | 'id'
+  | 'name'
+  | 'harnessId'
+  | 'account'
+  | 'disabled'
+  | 'registered'
+  | 'providers'
+  | 'officialDisabled'
 >
 
 /** One host's configured agents, null being this computer. */
@@ -82,7 +89,7 @@ export function collectAccountPlaces(
   const seen = new Map<string, Set<string>>()
   for (const { hostId, agents } of hosts) {
     for (const agent of agents) {
-      if (agent.disabled || agent.registered === false) continue
+      if (agent.disabled || agent.registered === false || agent.officialDisabled === true) continue
       if (hasOpenCodeProviderCard(agent)) continue
       const key = planAccountKey(agent)
       if (key === null) continue
@@ -177,6 +184,7 @@ export type PlanLimitReadAgent = Pick<
   | 'state'
   | 'disabled'
   | 'registered'
+  | 'officialDisabled'
   | 'account'
   | 'limits'
   | 'balances'
@@ -236,6 +244,7 @@ export function selectPlanLimitReads(input: {
   for (const { hostId, agents } of input.shownHosts) {
     const usedHere = input.used[hostId ?? ''] ?? []
     for (const agent of agents) {
+      if (agent.officialDisabled === true) continue
       if (
         agent.harnessId === 'opencode' &&
         agent.registered !== false &&

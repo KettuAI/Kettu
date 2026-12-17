@@ -219,6 +219,149 @@ export function parseClaudeInitVersion(output: string): string | null {
 const RUNTIME_BIN_RE = /^(?:node|bun)(?:\.exe)?$/i
 const MAX_SHIM_DEPTH = 3
 
+/**
+ * When `file` points inside an Electron `.asar` archive (e.g. `...\app.asar\...\cli.js`),
+ * returns the `.asar` archive file path on disk; otherwise null.
+ */
+export function asarArchiveOf(file: string, platform: Platform): string | null {
+  const sep = platform === 'win32' ? '[\\\\/]' : '/'
+  const match = new RegExp(`^(.*?\\.asar)${sep}.+$`, 'i').exec(file)
+  return match?.[1] ?? null
+}
+
+function expandCmdVars(raw: string, dp0: string, vars: ReadonlyMap<string, string>): string {
+  let out = raw.replace(/%~dp0/gi, dp0)
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = false
+    out = out.replace(/%([A-Za-z_][A-Za-z0-9_]*)%/g, (full, name: string) => {
+      const val = vars.get(name.toUpperCase())
+      if (val === undefined) return full
+      changed = true
+      return val
+    })
+    if (!changed) break
+  }
+  return out
+}
+
+function splitCmdTokens(line: string): string[] {
+  const tokens: string[] = []
+  let i = 0
+  while (i < line.length) {
+    while (i < line.length && /\s/.test(line[i]!)) i++
+    if (i >= line.length) break
+    let token = ''
+    let inQuotes = false
+    while (i < line.length) {
+      const ch = line[i]!
+      if (ch === '"') {
+        inQuotes = !inQuotes
+        i++
+        continue
+      }
+      if (!inQuotes && /\s/.test(ch)) break
+      token += ch
+      i++
+    }
+    if (token) tokens.push(token)
+  }
+  return tokens
+}
+
+/**
+ * Parses a Windows `.cmd` / `.bat` wrapper that sets `ELECTRON_RUN_AS_NODE=1` and invokes an
+ * Electron desktop executable against a JS entry script (including entries inside `app.asar`),
+ * such as DeepSeek Harness Desktop's `dsh.cmd`.
+ */
+export function electronCmdShim(
+  text: string,
+  shim: string,
+  env?: Env,
+): (ResolvedCli & { runner: string }) | null {
+  const lines = text.split(/\r?\n/)
+  const shimDir = path.win32.dirname(shim)
+  const dp0 = shimDir.endsWith('\\') ? shimDir : `${shimDir}\\`
+  const vars = new Map<string, string>()
+  if (env) {
+    for (const [key, value] of Object.entries(env)) {
+      if (typeof value === 'string') vars.set(key.toUpperCase(), value)
+    }
+  }
+  vars.set('DP0', dp0)
+  let electronRunAsNode = false
+
+  for (const raw of lines) {
+    const line = raw.trim()
+    if (!line || /^@?rem\b/i.test(line) || line.startsWith('::')) continue
+    if (/^@?set\s+"?ELECTRON_RUN_AS_NODE\s*=\s*1"?$/i.test(line)) {
+      electronRunAsNode = true
+      continue
+    }
+    const forSet =
+      /^@?for\s+%%[A-Za-z]\s+in\s+\(\s*"([^"\r\n]+)"\s*\)\s+do\s+@?set\s+"?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*%%~f[A-Za-z]"?$/i.exec(
+        line,
+      )
+    if (forSet) {
+      const expanded = expandCmdVars(forSet[1]!, dp0, vars)
+      if (!expanded.includes('%')) {
+        vars.set(forSet[2]!.toUpperCase(), path.win32.resolve(shimDir, expanded))
+      }
+      continue
+    }
+    const assign =
+      /^@?set\s+(?:"([A-Za-z_][A-Za-z0-9_]*)=([^"\r\n]*)"|([A-Za-z_][A-Za-z0-9_]*)=([^\r\n]*))$/i.exec(
+        line,
+      )
+    if (assign) {
+      const name = (assign[1] ?? assign[3] ?? '').toUpperCase()
+      const value = expandCmdVars((assign[2] ?? assign[4] ?? '').trim(), dp0, vars)
+      if (name && !value.includes('%')) vars.set(name, value)
+    }
+  }
+
+  if (!electronRunAsNode) return null
+
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const raw = lines[i]!.trim()
+    if (!raw || /^@?rem\b/i.test(raw) || raw.startsWith('::')) continue
+    if (!raw.includes('%*')) continue
+    const stripped = raw
+      .replace(/^@+/, '')
+      .replace(/^call\s+/i, '')
+      .trim()
+    const expanded = expandCmdVars(stripped, dp0, vars)
+    const tokens = splitCmdTokens(expanded)
+    const starIndex = tokens.indexOf('%*')
+    if (starIndex < 2) continue
+    const beforeStar = tokens.slice(0, starIndex)
+    const runnerToken = beforeStar[0]!
+    if (
+      runnerToken.includes('%') ||
+      !/\.exe$/i.test(runnerToken) ||
+      RUNTIME_BIN_RE.test(path.win32.basename(runnerToken))
+    ) {
+      continue
+    }
+    const scriptToken = beforeStar.at(-1)!
+    if (scriptToken.includes('%') || !/\.(?:cjs|mjs|js)$/i.test(scriptToken)) continue
+    const runnerArgs = beforeStar.slice(1, -1)
+    if (runnerArgs.some((arg) => arg.includes('%'))) continue
+    const runner = path.win32.isAbsolute(runnerToken)
+      ? path.win32.normalize(runnerToken)
+      : path.win32.resolve(shimDir, runnerToken)
+    const script = path.win32.isAbsolute(scriptToken)
+      ? path.win32.normalize(scriptToken)
+      : path.win32.resolve(shimDir, scriptToken)
+    return {
+      path: script,
+      runner,
+      ...(runnerArgs.length > 0 ? { runnerArgs } : {}),
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    }
+  }
+  return null
+}
+
 /** 检查脚本是否包含除常规 shim 临时变量外的自定义 SET 赋值，避免误拆解带环境变量逻辑的自定义 wrapper。 */
 function hasCustomSet(lines: readonly string[]): boolean {
   for (const raw of lines) {
@@ -472,7 +615,17 @@ export function packageCli(command: string, installedAt: readonly string[] = [])
   return {
     command,
     pinsVersion: false,
-    resolve: async (found, platform, files, node) => {
+    resolve: async (found, platform, files, node, env) => {
+      if (platform === 'win32' && /\.(?:cmd|bat)$/i.test(found)) {
+        const text = await files.readText(found, SHIM_LIMIT).catch(() => null)
+        const electron = text === null ? null : electronCmdShim(text, found, env)
+        if (electron && (await files.isFile(electron.runner))) {
+          const asar = asarArchiveOf(electron.path, platform)
+          const scriptExists =
+            (await files.isFile(electron.path)) || (asar !== null && (await files.isFile(asar)))
+          if (scriptExists) return electron
+        }
+      }
       const file = await startable(found, platform, files)
       if (!file || platform !== 'win32' || isWindowsProgram(file)) {
         return file ? { path: file, env: {} } : null
@@ -566,9 +719,12 @@ export class CliVersions {
     words: readonly string[] = [],
     options?: CliProbeOptions,
   ): Promise<CliVersion> {
-    // A script changes, not the runner that runs it.
+    // A script changes, not the runner that runs it. For entries packed inside an Electron `.asar`
+    // archive (which Node's `stat` cannot descend into), stat the archive file itself.
     const file = words.at(-1) ?? program
-    const info = await (this.options.stat ?? ((file) => stat(file).catch(() => null)))(file)
+    const statFile = this.options.stat ?? ((target: string) => stat(target).catch(() => null))
+    const asar = asarArchiveOf(file, this.options.platform)
+    const info = (await statFile(file)) ?? (asar ? await statFile(asar) : null)
     if (!info) return { error: t('agent.program.fileNotFound', { file }) }
     const strategy = options?.strategy
     const key = [strategy ?? '', program, ...words, info.size, info.mtimeMs].join('\0')

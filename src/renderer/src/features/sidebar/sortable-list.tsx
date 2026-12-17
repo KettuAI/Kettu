@@ -9,12 +9,59 @@ import {
   type ReactNode,
 } from 'react'
 import { DragDropProvider, type DragEndEvent, type DragOverEvent } from '@dnd-kit/react'
-import { isSortable, useSortable } from '@dnd-kit/react/sortable'
+import { isSortable, useSortable, type UseSortableInput } from '@dnd-kit/react/sortable'
+import {
+  isPointWithinSortableDropBounds,
+  resolveVerticalSortableCollision,
+} from '@shared/sidebar-sortable'
 import { tabSensors } from '@renderer/components/tab-sensors'
 import { cn } from '@renderer/lib/utils'
 
 // How far a pointer may travel during a held press that still counts as a click on the heading.
 const PRESS_TRAVEL = 10
+
+type SortableCollisionDetector = NonNullable<UseSortableInput['collisionDetector']>
+type SortableCollision = NonNullable<ReturnType<SortableCollisionDetector>>
+
+// Numeric enum values from @dnd-kit/abstract: PointerIntersection (2), High priority (3).
+const POINTER_INTERSECTION_COLLISION_TYPE = 2 as SortableCollision['type']
+const HIGH_COLLISION_PRIORITY = 3
+
+function sortableIndex(value: unknown): number | null {
+  if (typeof value !== 'object' || value === null || !('index' in value)) return null
+  const { index } = value as { index: unknown }
+  return typeof index === 'number' && Number.isInteger(index) ? index : null
+}
+
+const verticalSortableCollisionDetector: SortableCollisionDetector = ({
+  dragOperation,
+  droppable,
+}) => {
+  const activator = dragOperation.activatorEvent
+  if (activator && activator.type.startsWith('key')) return null
+  const source = dragOperation.source
+  const sourceIndex = sortableIndex(source)
+  const targetIndex = sortableIndex(droppable)
+  if (!source || sourceIndex === null || targetIndex === null) return null
+  const pointer = dragOperation.position.current
+  const rect = droppable.shape?.boundingRectangle
+  if (!pointer || !rect) return null
+  const match = resolveVerticalSortableCollision({
+    sourceId: source.id,
+    sourceIndex,
+    targetId: droppable.id,
+    targetIndex,
+    pointerY: pointer.y,
+    targetRect: rect,
+  })
+  if (!match) return null
+  return {
+    id: droppable.id,
+    value: match.score,
+    type: POINTER_INTERSECTION_COLLISION_TYPE,
+    priority: HIGH_COLLISION_PRIORITY,
+  }
+}
 
 export type SortableDisabled = boolean | { draggable?: boolean; droppable?: boolean }
 
@@ -157,8 +204,38 @@ export function SortableList({
   onPreview?: (preview: { from: number; to: number } | null) => void
   children: ReactNode
 }) {
-  const list = useRef<HTMLDivElement>(null)
   const [drawn, setDrawn] = useState(0)
+  const reset = useCallback(() => setDrawn((count) => count + 1), [])
+  return (
+    <SortableListInner
+      key={drawn}
+      onMove={onMove}
+      onPress={onPress}
+      onPreview={onPreview}
+      onReset={reset}
+      className={className}
+    >
+      {children}
+    </SortableListInner>
+  )
+}
+
+function SortableListInner({
+  onMove,
+  onPress,
+  onPreview,
+  onReset,
+  className,
+  children,
+}: {
+  className?: string
+  onMove: (from: number, to: number) => void
+  onPress?: (id: string) => void
+  onPreview?: (preview: { from: number; to: number } | null) => void
+  onReset: () => void
+  children: ReactNode
+}) {
+  const list = useRef<HTMLDivElement>(null)
   const [registry] = useState(() => new SortableRegistry())
   const dragOver = (event: DragOverEvent) => {
     if (!onPreview) return
@@ -171,23 +248,28 @@ export function SortableList({
     const source = event.operation.source ?? null
     if (event.canceled || !isSortable(source)) return
     const { initial, current } = event.operation.position
+    const eventType = event.nativeEvent?.type ?? ''
+    const isPointerEvent = eventType.startsWith('pointer') || eventType.startsWith('mouse')
     if (source.index === source.initialIndex) {
       const travel = Math.hypot(current.x - initial.x, current.y - initial.y)
-      if (event.nativeEvent?.type.startsWith('pointer') && travel < PRESS_TRAVEL) {
+      if (isPointerEvent && travel < PRESS_TRAVEL) {
         onPress?.(String(source.id))
       }
       return
     }
-    const box = list.current?.getBoundingClientRect()
+    const listBox = list.current?.getBoundingClientRect() ?? null
+    const sidebarBox = list.current?.closest('.ui-as-side')?.getBoundingClientRect() ?? null
     if (
-      !box ||
-      current.x < box.left ||
-      current.x > box.right ||
-      current.y < box.top ||
-      current.y > box.bottom
+      !isPointWithinSortableDropBounds({
+        point: current,
+        listRect: listBox,
+        containerRect: sidebarBox,
+        isPointerEvent,
+      })
     ) {
-      // The groups' elements were moved while dragging; drawn afresh, they are back in place.
-      setDrawn((count) => count + 1)
+      // Tear down both the list DOM and DragDropProvider together so active drop animations cannot
+      // leave the fresh DOM out of sync with store order.
+      onReset()
       return
     }
     onMove(source.initialIndex, source.index)
@@ -197,7 +279,7 @@ export function SortableList({
       {/* Keep the list's DOM subtree outside this DragDropProvider so nested draggables (such as
           sidebar session rows) stay registered with an outer provider instead of being shadowed. */}
       <SortableListContext value={registry}>
-        <div ref={list} key={drawn} className={cn('flex shrink-0 flex-col', className)}>
+        <div ref={list} className={cn('flex shrink-0 flex-col', className)}>
           {children}
         </div>
       </SortableListContext>
@@ -223,7 +305,12 @@ function SortableBridge({ entry }: { entry: SortableEntry }) {
     entry.getProps,
     entry.getProps,
   )
-  const { ref, handleRef, isDragging } = useSortable({ id, index, disabled })
+  const { ref, handleRef, isDragging } = useSortable({
+    id,
+    index,
+    disabled,
+    collisionDetector: verticalSortableCollisionDetector,
+  })
 
   useLayoutEffect(() => entry.bind(ref, handleRef), [entry, ref, handleRef])
 

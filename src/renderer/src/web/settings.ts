@@ -3,6 +3,8 @@
 // stays in its localStorage, as a window's would stay with that window.
 
 import { isNotificationSoundTiming, normalizeNotificationSounds } from '@shared/notification-sounds'
+import { readProjectSortMode } from '@shared/project-sort'
+import { readSidebarPinsMode } from '@shared/sidebar-pins'
 import {
   HOST_SETTING_KEYS,
   READ_ONLY_HOST_SETTING_KEYS,
@@ -278,6 +280,8 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     conversationWidth: isConversationWidth(next.appearance.conversationWidth)
       ? next.appearance.conversationWidth
       : DEFAULT_SETTINGS.appearance.conversationWidth,
+    sidebarPins: readSidebarPinsMode(next.appearance.sidebarPins),
+    projectSort: readProjectSortMode(next.appearance.projectSort),
     sidebarOrder: readSidebarOrder(next.appearance.sidebarOrder),
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),
     ...toolbar,

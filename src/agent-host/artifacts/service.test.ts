@@ -145,6 +145,7 @@ describe('the servers a session attaches with', () => {
       'get_bot',
       'request_bot_target_access',
       'register_project',
+      'unregister_project',
       'report_delivery',
       'read_bot_work',
       'answer_work_request',
@@ -4008,5 +4009,120 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
       update: false,
       forget: false,
     })
+  })
+
+  it('exposes bot-only memory tools strictly to Bot sessions when enabled is false and botEnabled is true (#6496)', async () => {
+    const state = { enabled: false, botEnabled: true }
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: {
+        info: (sessionId: string) => {
+          if (sessionId === 'bot-main-1') return { origin: 'bot_main', startedBy: null }
+          if (sessionId === 'bot-work-1') return { origin: 'bot_work', startedBy: null }
+          if (sessionId === 'bot-routine-1') {
+            return { origin: 'routine', startedBy: null, botId: 'bot-1' }
+          }
+          return { origin: 'user', startedBy: null }
+        },
+      },
+      memory: {
+        service: {
+          get enabled() {
+            return state.enabled
+          },
+          get botEnabled() {
+            return state.botEnabled
+          },
+          listsNothing: async () => true,
+        },
+        projectOf: () => '/repo',
+        botOf: (caller: { sessionId: string }) =>
+          caller.sessionId.startsWith('bot-') ? 'bot-1' : null,
+        written: () => {},
+        proposed: () => 'added',
+        agentOf: () => 'claude-code',
+      },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const rpcFor = async <T>(sessionId: string, method: string, params: unknown): Promise<T> => {
+      const [server] = service.servers(sessionId, '/repo')
+      if (!server || server.type !== 'http') throw new Error('expected http server')
+      const headers = Object.fromEntries(server.headers.map((h) => [h.name, h.value]))
+      const res = await fetch(server.url, {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      })
+      const body = (await res.json()) as { result: T }
+      return body.result
+    }
+    const listFor = async (sessionId: string): Promise<Tool[]> =>
+      (await rpcFor<{ tools: Tool[] }>(sessionId, 'tools/list', {})).tools
+
+    // Regular session: no memory tools, no memory guide hint, no memory autoAllow, null access.
+    const regularTools = await listFor('user-1')
+    expect(regularTools.some((tool) => tool.name === 'remember')).toBe(false)
+    expect(regularTools.some((tool) => tool.name === 'list_memories')).toBe(false)
+    expect(service.memoryAccessFor('user-1')).toBeNull()
+    expect(service.guidePrompt(false, 'core', false, true, 'user-1')).not.toContain(
+      'or your memory names',
+    )
+    const regularInit = await rpcFor<{ instructions?: string }>('user-1', 'initialize', INITIALIZE)
+    expect(regularInit.instructions).not.toContain('Memory:')
+    const [regularServer] = service.servers('user-1', '/repo')
+    expect(regularServer?.type === 'http' ? regularServer.autoAllow : []).not.toContain('remember')
+
+    // External MCP: no memory tools when global/project memory is off.
+    expect(service.externalTools().some((tool) => tool.name === 'remember')).toBe(false)
+
+    // Bot sessions (bot_main, bot_work, Bot routine): receive bot-only narrowed memory tools + directTools.
+    for (const sid of ['bot-main-1', 'bot-work-1', 'bot-routine-1']) {
+      const botTools = await listFor(sid)
+      const remember = botTools.find((tool) => tool.name === 'remember')
+      expect(remember).toBeDefined()
+      const layer = (remember!.inputSchema.properties as Record<string, Record<string, unknown>>)
+        .layer
+      expect(layer?.enum).toEqual(['bot'])
+      expect(layer?.default).toBe('bot')
+      expect(service.memoryAccessFor(sid)).toEqual({
+        read: true,
+        list: true,
+        write: true,
+        update: true,
+        forget: true,
+      })
+      expect(service.guidePrompt(false, 'core', false, true, sid)).toContain('or your memory names')
+      const botInit = await rpcFor<{ instructions?: string }>(sid, 'initialize', INITIALIZE)
+      expect(botInit.instructions).toContain('Memory:')
+      const [botServer] = service.servers(sid, '/repo')
+      expect(botServer?.type === 'http' ? botServer.autoAllow : []).toContain('remember')
+      expect(await service.directToolsForSession(sid)).toEqual(
+        expect.arrayContaining(['remember', 'read_memory', 'update_memory', 'forget_memory']),
+      )
+    }
+
+    // Turning botEnabled off as well removes memory tools from Bot sessions too.
+    state.botEnabled = false
+    await service.notifyMemoryConfigChanged()
+    const botToolsOff = await listFor('bot-main-1')
+    expect(botToolsOff.some((tool) => tool.name === 'remember')).toBe(false)
+    expect(service.memoryAccessFor('bot-main-1')).toBeNull()
+    expect(service.guidePrompt(false, 'core', false, true, 'bot-main-1')).not.toContain(
+      'or your memory names',
+    )
+    const botInitOff = await rpcFor<{ instructions?: string }>(
+      'bot-main-1',
+      'initialize',
+      INITIALIZE,
+    )
+    expect(botInitOff.instructions).not.toContain('Memory:')
   })
 })

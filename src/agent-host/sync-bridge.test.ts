@@ -2173,9 +2173,35 @@ describe('AgentHostSyncBridge', () => {
 
     try {
       const snap = await bridge.readSnapshot()
-      // Only builtin-routed project layer is exported; externally routed global layer is omitted!
+      // Only builtin-routed project layer is exported; externally routed global layer is omitted
+      // and explicitly marked unavailable so sync diff never tombstones synced global memories.
       expect(snap.memories?.map((m) => m.layer)).toEqual(['project'])
+      expect(snap.unavailableScopes).toEqual(['memory.global'])
       expect(snap.memoryProviders).toEqual({
+        defaultBackend: 'builtin',
+        layerOverrides: { global: externalBackendId },
+      })
+
+      // Routing defaultBackend externally marks every non-overridden memory layer unavailable.
+      await memory.syncApplyProviders({
+        defaultBackend: externalBackendId,
+        layerOverrides: { bot: 'builtin' },
+      })
+      const snapDefaultExt = await bridge.readSnapshot()
+      expect(snapDefaultExt.memories).toEqual([])
+      expect(snapDefaultExt.unavailableScopes).toEqual(['memory.global', 'memory.project'])
+
+      await memory.syncApplyProviders({ defaultBackend: externalBackendId })
+      const snapAllExt = await bridge.readSnapshot()
+      expect(snapAllExt.memories).toEqual([])
+      expect(snapAllExt.unavailableScopes).toEqual([
+        'memory.global',
+        'memory.project',
+        'memory.bot',
+      ])
+
+      // Restore single-layer external override before exercising applyChanges deferral.
+      await memory.syncApplyProviders({
         defaultBackend: 'builtin',
         layerOverrides: { global: externalBackendId },
       })
@@ -2219,6 +2245,47 @@ describe('AgentHostSyncBridge', () => {
       })
       expect(memory.providersConfig()).toEqual({ defaultBackend: 'builtin' })
       expect(memory.isBuiltinLayer('global')).toBe(true)
+      const snapRestored = await bridge.readSnapshot()
+      expect(snapRestored.unavailableScopes).toEqual([])
+      expect(snapRestored.memories?.some((m) => m.layer === 'global')).toBe(true)
+
+      // If bot personas fail to read, memory.bot is also marked unavailable so bot memories are not tombstoned.
+      const brokenBotsBridge = new AgentHostSyncBridge({
+        plugins: {
+          listForSync: async () => [],
+          syncUpsert: async () => ({ status: 'skipped' }),
+          syncRemove: async () => ({ removed: false }),
+        },
+        marketSkills: {
+          exportCustomSkillsForSync: async () => [],
+          syncUpsertCustomSkill: async () => {
+            throw new Error('unused')
+          },
+          syncDeleteCustomSkill: async () => false,
+          sync: async () => {},
+        },
+        bots: {
+          exportPersonasForSync: async () => {
+            throw new Error('bots store unavailable')
+          },
+          syncUpsertPersona: async () => ({ status: 'skipped' }),
+          syncDeletePersona: async () => false,
+        },
+        routines: {
+          listRawForSync: async () => [],
+          syncUpsertTemplate: async () => ({ status: 'skipped' }),
+          syncDeleteTemplate: async () => false,
+        },
+        providers: {
+          list: () => [],
+          syncUpsertStructure: async () => ({ status: 'skipped' }),
+          syncRemoveStructure: async () => false,
+        },
+        memory,
+        listProjects: () => [{ path: projPath, name: 'Repo Demo' }],
+      })
+      const snapBrokenBots = await brokenBotsBridge.readSnapshot()
+      expect(snapBrokenBots.unavailableScopes).toEqual(['optional.botPersonas', 'memory.bot'])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

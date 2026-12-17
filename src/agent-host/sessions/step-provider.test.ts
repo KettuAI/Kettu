@@ -1042,3 +1042,542 @@ describe('Side Chat provider routing and officialDisabled (#5870)', () => {
     })
   })
 })
+
+describe('Explicit bare model provider resolution and runtime config sync (#6703)', () => {
+  async function createSyncHarness(params: {
+    agentId?: AgentId
+    agentProvidersConfig: Partial<Record<AgentId, AgentProvidersConfig>>
+    providers: ModelProvider[]
+    initialModel?: string
+    offeredModels?: string[]
+    seedProjectDefaultModel?: string
+    seedRememberedModel?: string
+    signIn?: 'unknown' | 'signed-in' | 'required'
+  }) {
+    const agentId: AgentId = params.agentId ?? 'codex'
+    const harnessId = agentId.startsWith('claude-code') ? 'claude-code' : 'codex'
+    const dir = await makeTempDir('kettu-6703-')
+    const repoDir = path.join(dir, 'repo')
+    await mkdir(repoDir, { recursive: true })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      ...params.agentProvidersConfig,
+    }
+    const key = randomBytes(32)
+    const agentProviders = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === agentId ? harnessId : null),
+        nameOf: () => (harnessId === 'codex' ? 'Codex' : 'Claude Code'),
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => [agentId],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: dir,
+      port: {
+        listProviders: async () => params.providers,
+        getProvider: async (id) => params.providers.find((p) => p.id === id) ?? null,
+        getProviderSync: (id) => params.providers.find((p) => p.id === id) ?? null,
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-6703-secret',
+        importProvider: async () => params.providers[0]!,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(dir, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(dir, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    const offered = params.offeredModels ?? ['gpt-6.1-terra', 'gpt-6.3-astra', 'gpt-6.4-nova']
+    const makeConfig = (activeModel: string, effort = 'medium'): ConfigOption[] => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: harnessId === 'codex' ? 'agent' : 'default',
+        choices:
+          harnessId === 'codex'
+            ? [
+                { value: 'read-only', name: 'Read only' },
+                { value: 'agent', name: 'Agent' },
+                { value: 'agent-full-access', name: 'Full access' },
+              ]
+            : [{ value: 'default', name: 'Default' }],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: activeModel,
+        choices: offered.map((id) => ({ value: id, name: id })),
+      },
+      {
+        id: harnessId === 'codex' ? 'reasoning_effort' : 'effort',
+        name: 'Reasoning effort',
+        category: 'thought_level',
+        type: 'select',
+        value: effort,
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+    ]
+
+    const launches: SessionOptions[] = []
+    const setConfigCalls: { acpId: string; optionId: string; value: string | boolean }[] = []
+    const activeByAcp = new Map<string, { model: string; effort: string }>()
+    const targets = new Map<
+      string,
+      { apply: (output: { patches: unknown[]; effects: unknown[] }) => void }
+    >()
+
+    const fakeConnection: Partial<AgentConnection> = {
+      isClosed: false,
+      newSession: async (_cwd, opts) => {
+        launches.push(opts ?? {})
+        const acpId = `acp-${launches.length}`
+        const launchedModel =
+          opts?.providerLaunch?.codexThreadConfig?.model ??
+          opts?.providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL ??
+          params.initialModel ??
+          offered[0]!
+        activeByAcp.set(acpId, { model: launchedModel, effort: 'medium' })
+        return { sessionId: acpId, config: makeConfig(launchedModel, 'medium') }
+      },
+      setConfigOption: async (acpId, optionId, value) => {
+        setConfigCalls.push({ acpId, optionId, value })
+        const cur = activeByAcp.get(acpId) ?? { model: offered[0]!, effort: 'medium' }
+        if (optionId === 'model') cur.model = String(value)
+        else if (optionId === 'reasoning_effort' || optionId === 'effort') {
+          cur.effort = String(value)
+        }
+        activeByAcp.set(acpId, cur)
+        return makeConfig(cur.model, cur.effort)
+      },
+      prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+      cancel: async () => {},
+      register: (acpId, target) => {
+        targets.set(
+          acpId,
+          target as unknown as {
+            apply: (output: { patches: unknown[]; effects: unknown[] }) => void
+          },
+        )
+      },
+      unregister: (acpId) => {
+        targets.delete(acpId)
+      },
+      closeSession: async () => {},
+    }
+
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+    })
+    await optionsStore.load()
+    if (params.seedProjectDefaultModel) {
+      optionsStore.started(agentId, makeConfig(params.seedProjectDefaultModel), repoDir)
+    }
+    if (params.seedRememberedModel) {
+      const seededConfig = makeConfig(params.seedProjectDefaultModel ?? offered[0]!)
+      const modelOpt = seededConfig.find((o) => o.category === 'model')!
+      optionsStore.chose(agentId, modelOpt, params.seedRememberedModel, seededConfig)
+    }
+
+    const fakeRuntime = {
+      init: {
+        capabilities: {
+          loadSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: fakeConnection,
+    }
+    const store = sessionsFile(dir, () => {})
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: () => true,
+        name: () => (harnessId === 'codex' ? 'Codex' : 'Claude Code'),
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: unknown[]) => config,
+        status: () => ({
+          isDefault: !agentId.includes('~'),
+          capabilities: fakeRuntime.init.capabilities,
+          limits: [],
+          signIn: params.signIn ?? 'signed-in',
+          account: params.signIn === 'required' ? { kind: 'none', label: '', email: null } : null,
+        }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => fakeRuntime,
+        ensureReady: async () => fakeRuntime,
+        authRequired: () => {},
+        signedIn: () => {},
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      agentProviders,
+      options: optionsStore,
+      projects: {
+        list: () => [],
+        find: () => null,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false, create: async () => dir } as unknown as ScratchFolders,
+      file: store,
+      returned: returnedFile(dir, () => {}),
+      portOpen: () => true,
+      threads: null,
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+      settings: () =>
+        ({
+          startModes: {},
+          sessionTitles: false,
+          lightModel: { mode: 'small' },
+        }) as never,
+    })
+    managers.push(sessions)
+    return { sessions, store, repoDir, launches, setConfigCalls, targets, makeConfig }
+  }
+
+  it('resolves explicit bare model passed by start_session and createBotWorkSession onto session.provider.model instead of stale defaults', async () => {
+    const provider = makeProvider({
+      id: 'gateway-codex',
+      name: 'Gateway Codex',
+      endpoints: { responses: 'https://gateway.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-6.1-terra',
+          name: 'GPT-6.1 Terra',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+        {
+          id: 'gpt-6.3-astra',
+          name: 'GPT-6.3 Astra',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const { sessions, store, repoDir, launches } = await createSyncHarness({
+      providers: [provider],
+      seedProjectDefaultModel: 'gpt-6.1-terra',
+      seedRememberedModel: 'gpt-6.3-astra',
+      agentProvidersConfig: {
+        codex: {
+          bindings: [{ providerId: 'gateway-codex', mainModel: 'gpt-6.1-terra' }],
+          defaultSelection: {
+            kind: 'provider',
+            providerId: 'gateway-codex',
+            model: 'gpt-6.1-terra',
+          },
+        },
+      },
+    })
+
+    // 1) Local start_session (`startedBy`) with explicit bare model + effort.
+    const localChild = await sessions.create({
+      agentId: 'codex',
+      projectPath: repoDir,
+      prompt: [{ type: 'text', text: 'Run task on Astra' }],
+      options: { model: 'gpt-6.3-astra', reasoning_effort: 'high' },
+      startedBy: 'parent-1',
+    })
+    expect(localChild.provider).toMatchObject({
+      providerId: 'gateway-codex',
+      model: 'gpt-6.3-astra',
+      protocol: 'responses',
+    })
+    expect(localChild.model).toBe('gpt-6.3-astra')
+    expect(launches[0]?.providerLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_gateway-codex',
+      model: 'gpt-6.3-astra',
+    })
+
+    // 2) Paired-host start_session (`remoteStartedBy`) with explicit bare model.
+    const remoteChild = await sessions.create({
+      agentId: 'codex',
+      projectPath: repoDir,
+      prompt: [{ type: 'text', text: 'Remote task on Astra' }],
+      options: { model: 'gpt-6.3-astra', reasoning_effort: 'high' },
+      remoteStartedBy: { hostId: 'mac-home', hostName: 'Mac', sessionId: 'origin-1' },
+    })
+    expect(remoteChild.provider).toMatchObject({
+      providerId: 'gateway-codex',
+      model: 'gpt-6.3-astra',
+      protocol: 'responses',
+    })
+    expect(remoteChild.model).toBe('gpt-6.3-astra')
+
+    // 3) Bot work session dispatch with explicit bare model.
+    const botWork = await sessions.createBotWorkSession({
+      projectPath: repoDir,
+      agentId: 'codex',
+      model: 'gpt-6.3-astra',
+      effort: 'high',
+      prompt: 'Bot task on Astra',
+      title: 'Bot Astra',
+      level: 'read',
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        homeHostId: null,
+        botName: 'Helper',
+        botHandle: 'helper',
+      },
+    })
+    const botSummary = sessions.summary(botWork.sessionId)
+    expect(botSummary.provider).toMatchObject({
+      providerId: 'gateway-codex',
+      model: 'gpt-6.3-astra',
+      protocol: 'responses',
+    })
+    expect(botSummary.model).toBe('gpt-6.3-astra')
+
+    await sessions.flush()
+    const saved = await store.load()
+    for (const id of [localChild.id, remoteChild.id, botWork.sessionId]) {
+      const record = saved.sessions.find((s) => s.id === id)
+      expect(record?.provider?.model).toBe('gpt-6.3-astra')
+      expect(record?.model).toBe('gpt-6.3-astra')
+      expect(record?.config?.model).toBe('gpt-6.3-astra')
+      const opened = await sessions.open(id)
+      expect(opened.session.provider?.model).toBe('gpt-6.3-astra')
+    }
+  })
+
+  it('resolves explicit bare model under officialDisabled and across multiple bindings without hijacking official defaultSelection', async () => {
+    const providerA = makeProvider({
+      id: 'prov-a',
+      endpoints: { responses: 'https://a.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-6.1-terra',
+          name: 'GPT-6.1 Terra',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const providerB = makeProvider({
+      id: 'prov-b',
+      endpoints: { responses: 'https://b.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-6.3-astra',
+          name: 'GPT-6.3 Astra',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+
+    // 1) officialDisabled with no defaultSelection picks the binding supporting the requested bare model.
+    const disabledHarness = await createSyncHarness({
+      providers: [providerA, providerB],
+      agentProvidersConfig: {
+        codex: {
+          bindings: [
+            { providerId: 'prov-a', mainModel: 'gpt-6.1-terra' },
+            { providerId: 'prov-b', mainModel: 'gpt-6.3-astra' },
+          ],
+          officialDisabled: true,
+        },
+      },
+    })
+    const routed = await disabledHarness.sessions.create({
+      agentId: 'codex',
+      projectPath: disabledHarness.repoDir,
+      options: { model: 'gpt-6.3-astra' },
+      startedBy: 'parent-1',
+    })
+    expect(routed.provider).toMatchObject({
+      providerId: 'prov-b',
+      model: 'gpt-6.3-astra',
+    })
+    expect(routed.model).toBe('gpt-6.3-astra')
+    expect(disabledHarness.launches[0]?.providerLaunch?.codexThreadConfig).toMatchObject({
+      modelProvider: 'kettu_prov-b',
+      model: 'gpt-6.3-astra',
+    })
+
+    // 2) defaultSelection: official stays official even when a bound provider lists the same bare model.
+    const officialHarness = await createSyncHarness({
+      providers: [providerA, providerB],
+      agentProvidersConfig: {
+        codex: {
+          bindings: [{ providerId: 'prov-b', mainModel: 'gpt-6.3-astra' }],
+          defaultSelection: { kind: 'official' },
+        },
+      },
+    })
+    const official = await officialHarness.sessions.create({
+      agentId: 'codex',
+      projectPath: officialHarness.repoDir,
+      options: { model: 'gpt-6.3-astra' },
+      startedBy: 'parent-1',
+    })
+    expect(official.provider).toBeNull()
+    expect(officialHarness.launches[0]?.providerLaunch).toBeUndefined()
+  })
+
+  it('keeps session.provider.model and session.model synchronized across applyStartOptions, setConfigOption, and agent config updates', async () => {
+    // Provider catalog is stale (only lists gpt-6.1-terra), while Codex accepts gpt-6.3-astra / gpt-6.4-nova at runtime.
+    const staleCatalogProvider = makeProvider({
+      id: 'gateway-stale',
+      endpoints: { responses: 'https://gateway.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-6.1-terra',
+          name: 'GPT-6.1 Terra',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const { sessions, store, repoDir, targets, makeConfig } = await createSyncHarness({
+      providers: [staleCatalogProvider],
+      agentProvidersConfig: {
+        codex: {
+          bindings: [{ providerId: 'gateway-stale', mainModel: 'gpt-6.1-terra' }],
+          defaultSelection: {
+            kind: 'provider',
+            providerId: 'gateway-stale',
+            model: 'gpt-6.1-terra',
+          },
+        },
+      },
+    })
+
+    // 1) Runtime applyStartOptions switches from stale catalog default to gpt-6.3-astra.
+    const created = await sessions.create({
+      agentId: 'codex',
+      projectPath: repoDir,
+      prompt: [{ type: 'text', text: 'Start on unlisted model' }],
+      options: { model: 'gpt-6.3-astra' },
+      startedBy: 'parent-1',
+    })
+    expect(created.provider).toMatchObject({
+      providerId: 'gateway-stale',
+      model: 'gpt-6.3-astra',
+    })
+    expect(created.model).toBe('gpt-6.3-astra')
+    expect((await sessions.open(created.id)).session.provider?.model).toBe('gpt-6.3-astra')
+
+    // Wait for the opening prompt turn to finish before testing idle runtime model switches.
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+    // 2) Direct runtime setConfigOption updates session.provider.model and session.model.
+    await sessions.setConfigOption(created.id, 'model', 'gpt-6.4-nova')
+    expect(sessions.summary(created.id).provider?.model).toBe('gpt-6.4-nova')
+    expect(sessions.summary(created.id).model).toBe('gpt-6.4-nova')
+    expect((await sessions.open(created.id)).session.provider?.model).toBe('gpt-6.4-nova')
+
+    // 3) Agent-pushed session.update config notification updates session.provider.model and session.model.
+    const acpId = sessions.summary(created.id).acpSessionId!
+    targets.get(acpId)!.apply({
+      patches: [{ op: 'session.update', changes: { config: makeConfig('gpt-6.1-terra', 'high') } }],
+      effects: [],
+    })
+    expect(sessions.summary(created.id).provider?.model).toBe('gpt-6.1-terra')
+    expect(sessions.summary(created.id).model).toBe('gpt-6.1-terra')
+    expect((await sessions.open(created.id)).session.provider?.model).toBe('gpt-6.1-terra')
+
+    await sessions.flush()
+    const saved = await store.load()
+    const persistedRecord = saved.sessions.find((s) => s.id === created.id)
+    expect(persistedRecord?.provider?.model).toBe('gpt-6.1-terra')
+    expect(persistedRecord?.model).toBe('gpt-6.1-terra')
+    expect(persistedRecord?.config?.model).toBe('gpt-6.1-terra')
+  })
+
+  it('does not clobber Claude Code provider.model when runtime config reports the default sentinel', async () => {
+    const claudeProvider = makeProvider({
+      id: 'deepseek',
+      endpoints: { anthropic: 'https://api.deepseek.com/anthropic' },
+      models: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+        {
+          id: 'deepseek-reasoner',
+          name: 'DeepSeek Reasoner',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const { sessions, repoDir, targets, makeConfig } = await createSyncHarness({
+      agentId: 'claude-code',
+      providers: [claudeProvider],
+      offeredModels: ['default', 'deepseek-chat', 'deepseek-reasoner'],
+      agentProvidersConfig: {
+        'claude-code': {
+          bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+          defaultSelection: {
+            kind: 'provider',
+            providerId: 'deepseek',
+            model: 'deepseek-chat',
+          },
+        },
+      },
+    })
+
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repoDir,
+      options: { model: 'deepseek-reasoner' },
+      startedBy: 'parent-1',
+    })
+    expect(created.provider).toMatchObject({
+      providerId: 'deepseek',
+      model: 'deepseek-reasoner',
+    })
+
+    // A runtime config push reporting Claude Code's 'default' alias must not overwrite provider.model.
+    const acpId = sessions.summary(created.id).acpSessionId!
+    targets.get(acpId)!.apply({
+      patches: [{ op: 'session.update', changes: { config: makeConfig('default') } }],
+      effects: [],
+    })
+    expect(sessions.summary(created.id).provider?.model).toBe('deepseek-reasoner')
+    expect(sessions.summary(created.id).model).toBe('deepseek-reasoner')
+  })
+})

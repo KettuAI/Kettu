@@ -477,6 +477,7 @@ async function runMinimalProbe(
         isLocal,
         latencyMs,
         models: [],
+        modelsComplete: false,
         httpStatus: response.status,
         message: null,
         protocols: {
@@ -519,6 +520,34 @@ interface SingleProbeOutcome {
   models: ProviderDiscoveredModel[]
   networkFailed?: boolean
   noModelsEndpoint?: boolean
+}
+
+type ModelsUrlProbeState = 'ok' | 'no_models_endpoint' | 'failed' | 'skipped'
+
+function recordModelsUrlState(
+  states: Map<string, ModelsUrlProbeState>,
+  url: string,
+  next: ModelsUrlProbeState,
+): void {
+  const prev = states.get(url)
+  if (prev === 'ok') return
+  if (next === 'ok' || next === 'failed') {
+    states.set(url, next)
+    return
+  }
+  if (!prev) states.set(url, next)
+}
+
+function isModelsCatalogComplete(states: ReadonlyMap<string, ModelsUrlProbeState>): boolean {
+  let anyOk = false
+  for (const state of states.values()) {
+    if (state === 'ok') {
+      anyOk = true
+    } else if (state !== 'no_models_endpoint') {
+      return false
+    }
+  }
+  return anyOk
 }
 
 /**
@@ -938,6 +967,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
       isLocal,
       latencyMs: inferenceLatency ?? modelsLatency,
       models,
+      modelsComplete: modelsOk,
       httpStatus: 200,
       message: null,
       protocols,
@@ -1036,6 +1066,7 @@ export async function testProviderConnection(
   let anyNoModelsOnly = false
   let anyOk = false
   const probedModelsUrls = new Map<string, SingleProbeOutcome>()
+  const modelsUrlStates = new Map<string, ModelsUrlProbeState>()
 
   for (const proto of PROVIDER_PROTOCOLS) {
     const rawUrl = endpoints[proto]?.trim()
@@ -1048,6 +1079,7 @@ export async function testProviderConnection(
       }
       continue
     }
+    const modelsUrl = modelsEndpointUrl(rawUrl, proto)
     if (abortive) {
       protocols[proto] = {
         protocol: proto,
@@ -1055,10 +1087,10 @@ export async function testProviderConnection(
         url: rawUrl,
         latencyMs: null,
       }
+      recordModelsUrlState(modelsUrlStates, modelsUrl, 'skipped')
       continue
     }
 
-    const modelsUrl = modelsEndpointUrl(rawUrl, proto)
     let probe: SingleProbeOutcome
     if (proto === 'responses' && probedModelsUrls.has(modelsUrl)) {
       // When `responses` shares the exact same base URL as `chat` (e.g. OpenAI `/v1`),
@@ -1073,6 +1105,15 @@ export async function testProviderConnection(
     } else {
       probe = await probeModelsRoute(proto, rawUrl, options, isLocal)
       probedModelsUrls.set(modelsUrl, probe)
+      recordModelsUrlState(
+        modelsUrlStates,
+        modelsUrl,
+        probe.result.status === 'ok'
+          ? 'ok'
+          : probe.noModelsEndpoint
+            ? 'no_models_endpoint'
+            : 'failed',
+      )
       if (probe.noModelsEndpoint || probe.result.errorKind === 'auth_forbidden') {
         // Endpoints may omit `/v1/models` (returning 404/405/501/HTML or 403) while inference works,
         // or omit both `/v1/models` and the inference route (`unsupported`).
@@ -1134,6 +1175,7 @@ export async function testProviderConnection(
       isLocal,
       latencyMs: bestLatency,
       models,
+      modelsComplete: isModelsCatalogComplete(modelsUrlStates),
       httpStatus: okResults[0]!.httpStatus ?? 200,
       message: null,
       protocols,
@@ -1231,6 +1273,7 @@ export async function fetchProviderModels(
   let okHttpStatus: number | null = null
   const succeededUrls = new Set<string>()
   const unreachableUrls = new Set<string>()
+  const modelsUrlStates = new Map<string, ModelsUrlProbeState>()
 
   for (const proto of PROVIDER_PROTOCOLS) {
     const rawUrl = endpoints[proto]?.trim()
@@ -1242,6 +1285,7 @@ export async function fetchProviderModels(
     protocols[proto] = probe.result
     if (probe.result.status === 'ok') {
       succeededUrls.add(modelsUrl)
+      recordModelsUrlState(modelsUrlStates, modelsUrl, 'ok')
       models = mergeDiscoveredModels(models, probe.models)
       if (probe.result.latencyMs !== null) {
         bestLatency =
@@ -1252,16 +1296,23 @@ export async function fetchProviderModels(
       if (okHttpStatus === null) okHttpStatus = probe.result.httpStatus ?? 200
     } else if (probe.networkFailed) {
       unreachableUrls.add(modelsUrl)
+      recordModelsUrlState(modelsUrlStates, modelsUrl, 'failed')
       anyNetworkFailed = true
       if (!firstError) firstError = probe.result
     } else if (
       probe.result.errorKind === 'auth_invalid' ||
       probe.result.errorKind === 'auth_forbidden'
     ) {
+      recordModelsUrlState(modelsUrlStates, modelsUrl, 'failed')
       if (!firstAuthError) firstAuthError = probe.result
       if (!firstError) firstError = probe.result
     } else {
-      if (probe.noModelsEndpoint) anyNoModelsOnly = true
+      if (probe.noModelsEndpoint) {
+        recordModelsUrlState(modelsUrlStates, modelsUrl, 'no_models_endpoint')
+        anyNoModelsOnly = true
+      } else {
+        recordModelsUrlState(modelsUrlStates, modelsUrl, 'failed')
+      }
       if (!firstError) firstError = probe.result
     }
   }
@@ -1273,6 +1324,7 @@ export async function fetchProviderModels(
       isLocal,
       latencyMs: bestLatency,
       models,
+      modelsComplete: isModelsCatalogComplete(modelsUrlStates),
       httpStatus: okHttpStatus ?? 200,
       message: null,
       protocols,

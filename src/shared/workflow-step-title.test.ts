@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { extractEditableStepSuffix, resolveStepTitleParts } from './workflow-step-title'
+import {
+  extractEditableStepSuffix,
+  isWorkflowStepSystemPromptTitle,
+  resolveStepTitleParts,
+  workflowStepFallbackTitle,
+} from './workflow-step-title'
 
 describe('workflow-step-title', () => {
   it('renders tree density with immutable prefix and working fallback when no generated title yet', () => {
@@ -164,5 +169,112 @@ describe('workflow-step-title', () => {
     expect(unstartedSameName.badge).toBe('04 Ship')
     expect(unstartedSameName.suffix).toBe('')
     expect(unstartedSameName.full).toBe('[04 Ship]')
+  })
+
+  it('builds human-readable fallback titles from task/workflow and step name', () => {
+    expect(
+      workflowStepFallbackTitle({
+        taskTitle: 'Fix login timeout',
+        workflowName: 'Bug Fix',
+        stepName: 'Investigate',
+        stepPrefix: '01 Investigate',
+        stepId: 'investigate',
+      }),
+    ).toBe('Fix login timeout · Investigate')
+
+    expect(
+      workflowStepFallbackTitle({
+        taskTitle: '   ',
+        workflowName: 'Bug Fix',
+        stepName: 'Investigate',
+      }),
+    ).toBe('Bug Fix · Investigate')
+
+    expect(
+      workflowStepFallbackTitle({
+        workflowShortName: 'Ship',
+        stepPrefix: '02 Design',
+        stepId: 'design',
+      }),
+    ).toBe('Ship · Design')
+
+    expect(
+      workflowStepFallbackTitle({
+        taskTitle: 'Plan',
+        stepName: 'Plan',
+      }),
+    ).toBe('Plan')
+
+    expect(workflowStepFallbackTitle({ stepId: 'verify' })).toBe('verify')
+    expect(workflowStepFallbackTitle({})).toBeNull()
+  })
+
+  it('detects raw workflow system prompt slices and never exposes them as dynamic suffixes (#6823)', () => {
+    const polluted = 'You are doing one step of a task that Kettu runs through the'
+    expect(isWorkflowStepSystemPromptTitle(polluted)).toBe(true)
+    expect(
+      isWorkflowStepSystemPromptTitle(
+        'You are doing one remote step on host "builder" for the workflow "Ship".',
+      ),
+    ).toBe(true)
+    expect(isWorkflowStepSystemPromptTitle('The step "Plan" starts again (round 2).')).toBe(true)
+    expect(isWorkflowStepSystemPromptTitle('Fix login timeout · Investigate')).toBe(false)
+    expect(isWorkflowStepSystemPromptTitle('Audit auth timeout')).toBe(false)
+
+    const summary = {
+      title: polluted,
+      task: {
+        taskId: 't-1',
+        stepId: 'investigate',
+        roundId: 'r-1',
+        stepIndex: 1,
+        stepName: 'Investigate',
+        stepPrefix: '01 Investigate',
+        round: 1,
+        workflowShortName: 'Bug Fix',
+        taskTitle: 'Fix login timeout',
+        stepMode: 'auto' as const,
+        generatedTitle: null,
+      },
+    }
+
+    const running = resolveStepTitleParts({
+      density: 'flat',
+      summary,
+      workingLabel: 'Working…',
+      waitingInputLabel: 'Waiting for input…',
+    })
+    expect(running.badge).toBe('Bug Fix · 01 Investigate')
+    expect(running.suffix).toBe('Working…')
+    expect(running.hasDynamicTitle).toBe(false)
+    expect(running.full).not.toContain('You are doing one step')
+    expect(extractEditableStepSuffix(summary)).toBe('')
+
+    const customPrefixFallback = {
+      title: 'Ship v0.2 · Requirement Brief',
+      task: {
+        taskId: 't-2',
+        stepId: 'brief',
+        roundId: 'r-1',
+        stepIndex: 1,
+        stepName: 'Requirement Brief',
+        stepPrefix: '01 Brief',
+        round: 1,
+        workflowShortName: 'Release',
+        taskTitle: 'Ship v0.2',
+        stepMode: 'auto' as const,
+        generatedTitle: null,
+      },
+    }
+    const resolvedCustom = resolveStepTitleParts({
+      density: 'flat',
+      summary: customPrefixFallback,
+      workingLabel: 'Working…',
+      waitingInputLabel: 'Waiting for input…',
+    })
+    expect(resolvedCustom.badge).toBe('Release · 01 Brief')
+    expect(resolvedCustom.suffix).toBe('Working…')
+    expect(resolvedCustom.hasDynamicTitle).toBe(false)
+    expect(extractEditableStepSuffix(customPrefixFallback)).toBe('')
   })
 })

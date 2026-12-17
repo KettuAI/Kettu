@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import type { HostEvent } from '@shared/agent-host'
+import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import {
   hasUsableBoundProvider,
   resolveProviderRoute,
@@ -37,6 +37,60 @@ const EMPTY_HOST_STATE: HostProviderState = {
 
 function hostKey(hostId: string | null): string {
   return hostId ?? '__local__'
+}
+
+/** Whether `agent`'s official/native source is disabled via its status or loaded host configs. */
+export function isAgentOfficialDisabled(
+  byHost: Record<string, HostProviderState>,
+  hostId: string | null,
+  agent: Pick<AgentStatus, 'id' | 'harnessId' | 'officialDisabled'>,
+): boolean {
+  if (agent.officialDisabled === true) return true
+  return (
+    supportsModelProviders(agent.harnessId) &&
+    byHost[hostKey(hostId)]?.configs[agent.id]?.officialDisabled === true
+  )
+}
+
+/**
+ * Overlays loaded `officialDisabled` flags onto an agent list for older remote hosts whose
+ * `AgentStatus` does not yet carry `officialDisabled` or clear cached official limits.
+ */
+export function withOfficialDisabledAgents(
+  agents: AgentStatus[],
+  byHost: Record<string, HostProviderState>,
+  hostId: string | null,
+): AgentStatus[] {
+  const configs = byHost[hostKey(hostId)]?.configs
+  if (!configs) return agents
+  let changed = false
+  for (const agent of agents) {
+    if (
+      agent.officialDisabled !== true &&
+      supportsModelProviders(agent.harnessId) &&
+      configs[agent.id]?.officialDisabled === true
+    ) {
+      changed = true
+      break
+    }
+  }
+  if (!changed) return agents
+  return agents.map((agent) =>
+    agent.officialDisabled !== true &&
+    supportsModelProviders(agent.harnessId) &&
+    configs[agent.id]?.officialDisabled === true
+      ? {
+          ...agent,
+          officialDisabled: true,
+          limits: [],
+          limitsError: undefined,
+          limitsErrorAction: undefined,
+          resets: undefined,
+          resetsError: undefined,
+          balances: undefined,
+        }
+      : agent,
+  )
 }
 
 interface AgentProvidersStore {

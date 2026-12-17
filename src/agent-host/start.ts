@@ -579,6 +579,16 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         }
         break
       }
+      case 'host:browser-bound': {
+        if (
+          Array.isArray(message.sessionIds) &&
+          message.sessionIds.every((id): id is string => typeof id === 'string' && id.length > 0)
+        ) {
+          const sessionIds = [...message.sessionIds]
+          withHost((h) => h.browserBound(sessionIds))
+        }
+        break
+      }
       case 'host:power':
         withHost((h) => h.power(message.state))
         break

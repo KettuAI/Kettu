@@ -431,8 +431,10 @@ export class AgySubagents {
             this.markChildSwarmWaiting(sessionId)
           }
         } else if (isActiveSubagentUpdate(update)) {
-          selfKnown.nonRunningStreak = 0
-          selfKnown.lastActivityAt = Date.now()
+          if (!selfKnown.swarmWaiting || update.sessionUpdate === 'tool_call') {
+            selfKnown.nonRunningStreak = 0
+            selfKnown.lastActivityAt = Date.now()
+          }
           if (selfKnown.swarmWaiting && !selfKnown.killed && update.sessionUpdate === 'tool_call') {
             this.markChildSwarmAwake(sessionId)
           } else if (
@@ -710,23 +712,54 @@ export class AgySubagents {
   }
 
   /**
+   * Clears `swarmWaiting` and triggers a fast SQLite probe when a Swarm member transitions from
+   * `waiting` to `working` on disk (`members.json` / `board.jsonl`).
+   */
+  noteSwarmMemberDiskWake(childId: string): void {
+    const known = this.known.get(childId)
+    if (!known || known.killed || !known.swarmWaiting) return
+    known.swarmWaiting = false
+    this.watching.add(known.parentId)
+    this.requestFastProbe()
+  }
+
+  /**
    * 当 `AgySwarm` 从磁盘观测到成员 `killed` / `waiting` / `stopped` / `model` / `workspaceMode` 变更时，
    * 同步刷新对应子代理的运行态与 `SubagentInfo.swarmMember`，确保侧栏与 `directPromptable` 与磁盘一致。
    */
-  syncSwarmSnapshot(coordinatorId: string, snapshot: SwarmSnapshot): void {
+  syncSwarmSnapshot(
+    coordinatorId: string,
+    snapshot: SwarmSnapshot,
+    diskStates?: ReadonlyMap<string, SwarmMemberState>,
+  ): void {
     const coordTarget = this.host.target(coordinatorId)
     const coordinatorSessionId = coordTarget?.context().thread.session.id ?? coordinatorId
     const endedRoots = new Set<string>()
     let wakeProbe = false
+    let deferredWaitCheck = false
+    const now = Date.now()
     for (const member of snapshot.members) {
       if (member.role === 'coordinator' || !member.conversationId) continue
       const known = this.known.get(member.conversationId)
       if (!known) continue
-      const killed = member.state === 'killed' || known.killed
+      const diskState = diskStates?.get(member.conversationId)
+      const effectiveState = diskState ?? member.state
+      const killed = member.state === 'killed' || effectiveState === 'killed' || known.killed
+      const recentLiveActivity =
+        known.lastActivityAt > 0 && now - known.lastActivityAt < CHILD_ACTIVITY_GRACE_MS
       const waitingOrStopped =
         !killed &&
-        (member.state === 'waiting' || member.state === 'stopped') &&
-        !this.host.prompting(member.conversationId)
+        !this.host.prompting(member.conversationId) &&
+        (effectiveState === 'stopped' || (effectiveState === 'waiting' && !recentLiveActivity))
+      if (
+        !killed &&
+        !this.host.prompting(member.conversationId) &&
+        effectiveState === 'waiting' &&
+        recentLiveActivity &&
+        known.running
+      ) {
+        deferredWaitCheck = true
+      }
       const stopRunning = (killed || waitingOrStopped) && known.running
       const next: SwarmMemberInfo = {
         coordinatorSessionId: known.swarmMember?.coordinatorSessionId ?? coordinatorSessionId,
@@ -748,7 +781,7 @@ export class AgySubagents {
         known.staleRunning = false
         known.running = false
         known.nonRunningStreak = 0
-      } else if (member.state === 'working' && known.swarmWaiting) {
+      } else if (!diskStates && member.state === 'working' && known.swarmWaiting) {
         known.swarmWaiting = false
         this.watching.add(known.parentId)
         wakeProbe = true
@@ -760,7 +793,7 @@ export class AgySubagents {
           subagent(member.conversationId, {
             ...(stopRunning
               ? {
-                  state: killed || member.state === 'stopped' ? cancelledState() : idleState(),
+                  state: killed || effectiveState === 'stopped' ? cancelledState() : idleState(),
                 }
               : {}),
             ...(swarmChanged ? { swarmMember: next } : {}),
@@ -776,6 +809,7 @@ export class AgySubagents {
       if (!this.running(root)) this.host.settled(root)
     }
     if (wakeProbe) this.requestFastProbe()
+    else if (deferredWaitCheck && !this.timer && !this.reading) this.schedule(IDLE_BACKOFF_MS[0])
   }
 
   private markChildSwarmWaiting(childId: string, stopped = false): void {
@@ -785,6 +819,7 @@ export class AgySubagents {
     known.swarmWaiting = true
     known.staleRunning = false
     known.nonRunningStreak = 0
+    known.lastActivityAt = 0
     if (!wasRunning) return
     known.running = false
     this.host.target(known.parentId)?.apply(
@@ -1295,16 +1330,25 @@ export class AgySubagents {
         known.killed ||
         hostSwarmKilled ||
         this.isSwarmNameKilled(row.parentId, row.agent)
+      const recentLiveActivity =
+        known.lastActivityAt > 0 && Date.now() - known.lastActivityAt < CHILD_ACTIVITY_GRACE_MS
+      const deferredSwarmWaiting =
+        !killed &&
+        !this.host.prompting(row.id) &&
+        hostSwarm?.state === 'waiting' &&
+        recentLiveActivity
       const hostSwarmWaiting =
         !killed &&
         !this.host.prompting(row.id) &&
-        (hostSwarm?.state === 'waiting' || hostSwarm?.state === 'stopped')
+        (hostSwarm?.state === 'stopped' || (hostSwarm?.state === 'waiting' && !recentLiveActivity))
       if (killed || !RUNNING.has(row.status) || this.host.prompting(row.id)) {
         known.staleRunning = false
         known.swarmWaiting = false
       }
       if (hostSwarmWaiting) {
         known.swarmWaiting = true
+      } else if (deferredSwarmWaiting && known.running) {
+        this.pendingConfirm = true
       }
       const running =
         !killed && !known.staleRunning && !known.swarmWaiting && RUNNING.has(row.status)

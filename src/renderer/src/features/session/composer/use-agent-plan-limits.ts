@@ -1,8 +1,14 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
-import type { AgentId } from '@shared/thread'
+import { supportsModelProviders } from '@shared/agent-providers'
+import { harnessOf, type AgentId } from '@shared/thread'
 import { accountKey, readAtOf, type PlanReading } from '@renderer/lib/plan-readings'
+import {
+  isAgentOfficialDisabled,
+  useAgentProvidersStore,
+  type HostProviderState,
+} from '@renderer/stores/agent-providers'
 import { agentsOn, planReadingsOf, useAgentsStore, type AgentsStore } from '@renderer/stores/agents'
 
 const EMPTY_PLAN_READINGS: ReadonlyMap<string, PlanReading> = new Map()
@@ -14,21 +20,28 @@ const EMPTY_PLAN_READINGS: ReadonlyMap<string, PlanReading> = new Map()
  */
 function selectAgentNewestLimits(
   state: Pick<AgentsStore, 'byId' | 'order' | 'hosts'>,
+  providersByHost: Record<string, HostProviderState>,
   hostId: string | null,
   agentId: AgentId | null,
 ): PlanLimit[] | undefined {
   if (!agentId) return undefined
   const target = agentsOn(state, hostId).byId[agentId]
-  if (!target) return undefined
+  if (!target || isAgentOfficialDisabled(providersByHost, hostId, target)) return undefined
   const key = accountKey(target)
   if (key === null) return target.limits
 
   let bestLimits: PlanLimit[] | undefined
   let bestReadAt = -Infinity
 
-  const scan = (agents: Partial<Record<AgentId, AgentStatus>>) => {
+  const scan = (agents: Partial<Record<AgentId, AgentStatus>>, candidateHostId: string | null) => {
     for (const candidate of Object.values(agents)) {
-      if (!candidate || candidate.limits.length === 0) continue
+      if (
+        !candidate ||
+        candidate.limits.length === 0 ||
+        isAgentOfficialDisabled(providersByHost, candidateHostId, candidate)
+      ) {
+        continue
+      }
       if (accountKey(candidate) !== key) continue
       const readAt = readAtOf(candidate.limits)
       if (readAt === null) continue
@@ -39,9 +52,9 @@ function selectAgentNewestLimits(
     }
   }
 
-  scan(state.byId)
-  for (const hostAgents of Object.values(state.hosts)) {
-    scan(hostAgents.byId)
+  scan(state.byId, null)
+  for (const [remoteHostId, hostAgents] of Object.entries(state.hosts)) {
+    scan(hostAgents.byId, remoteHostId)
   }
 
   return bestLimits ?? target.limits
@@ -52,7 +65,18 @@ export function useAgentNewestLimits(
   hostId: string | null,
   agentId: AgentId | null,
 ): PlanLimit[] | undefined {
-  return useAgentsStore((s) => selectAgentNewestLimits(s, hostId, agentId))
+  const providerOfficialDisabled = useAgentProvidersStore((s) =>
+    agentId
+      ? supportsModelProviders(harnessOf(agentId)) &&
+        s.byHost[hostId ?? '__local__']?.configs[agentId]?.officialDisabled === true
+      : false,
+  )
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
+  return useAgentsStore((s) =>
+    providerOfficialDisabled
+      ? undefined
+      : selectAgentNewestLimits(s, providersByHost, hostId, agentId),
+  )
 }
 
 /**
@@ -63,8 +87,12 @@ export function usePlanReadingsWhen(enabled: boolean): ReadonlyMap<string, PlanR
   const { byId, hosts } = useAgentsStore(
     useShallow((s) => (enabled ? { byId: s.byId, hosts: s.hosts } : { byId: null, hosts: null })),
   )
+  const providersByHost = useAgentProvidersStore((s) => (enabled ? s.byHost : null))
   return useMemo(
-    () => (byId && hosts ? planReadingsOf({ byId, hosts }) : EMPTY_PLAN_READINGS),
-    [byId, hosts],
+    () =>
+      byId && hosts
+        ? planReadingsOf({ byId, hosts }, providersByHost ?? undefined)
+        : EMPTY_PLAN_READINGS,
+    [byId, hosts, providersByHost],
   )
 }

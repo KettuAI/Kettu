@@ -123,6 +123,7 @@ export const BY_PHASE: Record<RunningPhase, DotPattern> = {
   writing: 'write',
   compacting: 'compact',
   waiting_background: 'think',
+  waiting_model: 'think',
   working: 'chase',
 }
 

@@ -1,0 +1,195 @@
+import type * as acp from '@agentclientprotocol/sdk/unstable'
+import { describe, expect, it } from 'vitest'
+import { AgyCommands } from './agy-commands'
+
+function runCommandCall(
+  toolCallId: string,
+  command: string,
+  extra: Partial<acp.ToolCallUpdate> = {},
+): acp.ToolCallUpdate {
+  return {
+    toolCallId,
+    title: 'Run run_command',
+    kind: 'execute',
+    status: 'in_progress',
+    rawInput: { CommandLine: command, toolSummary: 'Query database', WaitMsBeforeAsync: 500 },
+    ...extra,
+  }
+}
+
+describe('AgyCommands background lifecycle convergence', () => {
+  it('settles a backgrounded run_command from session_message before turnEnded so it is never carried as running', () => {
+    let now = 10_000
+    const commands = new AgyCommands({ now: () => now })
+
+    commands.follow(
+      runCommandCall('tc-sql-1', 'mysql -e "SELECT label_type FROM items"', {
+        content: [
+          {
+            type: 'content',
+            content: {
+              type: 'text',
+              text: 'Tool is running as a background task with task id: conv-1/task-16',
+            },
+          },
+        ],
+      }),
+      true,
+      now,
+    )
+
+    now += 1_500
+    const res = commands.followSessionMessage(
+      {
+        sessionUpdate: 'session_message',
+        messageId: 'sm-1',
+        senderSessionId: 'conv-1/task-16',
+        content: [
+          {
+            type: 'text',
+            text:
+              'Task id "conv-1/task-16" finished with result:\n' +
+              'Duration: 1s\n' +
+              'Command exited with code 1.\n\n' +
+              "Command output:\nERROR 1054 (42S22): Unknown column 'label_type' in 'field list'",
+          },
+        ],
+      },
+      now,
+    )
+
+    expect(res.settled).toEqual([{ toolCallId: 'tc-sql-1', status: 'failed' }])
+    expect(commands.inspect('tc-sql-1')?.status).toBe('failed')
+    expect(commands.hasActiveBackground).toBe(false)
+
+    // Late duplicate in_progress update must never resurrect a settled task.
+    commands.follow(
+      {
+        toolCallId: 'tc-sql-1',
+        status: 'in_progress',
+      },
+      true,
+      now + 100,
+    )
+    expect(commands.inspect('tc-sql-1')?.status).toBe('failed')
+
+    // Ending the turn must not carry the already-failed command onto the board as running.
+    expect(commands.turnEnded(false, now + 200)).toBe(false)
+    expect(commands.tasks()).toEqual([])
+    expect(commands.running).toBe(false)
+  })
+
+  it('refines status across streamed session_message_chunk frames and ignores still-running heartbeats', () => {
+    const now = 20_000
+    const commands = new AgyCommands({ now: () => now })
+
+    commands.follow(
+      runCommandCall('tc-sql-2', 'mysql -e "SELECT name FROM items"', {
+        content: [
+          {
+            type: 'content',
+            content: {
+              type: 'text',
+              text: 'Tool is running as a background task with task id: conv-1/task-22',
+            },
+          },
+        ],
+      }),
+      true,
+      now,
+    )
+    expect(commands.turnEnded(false, now + 500)).toBe(true)
+    expect(commands.tasks()).toMatchObject([{ id: 'tc-sql-2', status: 'running' }])
+
+    // NotificationTimeoutSeconds still-running heartbeat must keep the command running.
+    const ping = commands.followSessionMessage(
+      {
+        sessionUpdate: 'session_message',
+        messageId: 'sm-ping',
+        senderSessionId: 'conv-1/task-22',
+        content: [
+          {
+            type: 'text',
+            text: 'Background command is still running after 120s: mysql -e "SELECT name FROM items"',
+          },
+        ],
+      },
+      now + 1_000,
+    )
+    expect(ping.boardChanged).toBe(false)
+    expect(commands.tasks()).toMatchObject([{ id: 'tc-sql-2', status: 'running' }])
+
+    // Header chunk arrives first, then exit-code chunk refines status from completed to failed.
+    const first = commands.followSessionMessage(
+      {
+        sessionUpdate: 'session_message',
+        messageId: 'sm-done',
+        senderSessionId: 'conv-1/task-22',
+        content: [{ type: 'text', text: 'Task id "conv-1/task-22" finished with result:\n' }],
+      },
+      now + 2_000,
+    )
+    expect(first.boardChanged).toBe(true)
+    expect(commands.tasks()).toMatchObject([{ id: 'tc-sql-2', status: 'completed' }])
+
+    const second = commands.followSessionMessage(
+      {
+        sessionUpdate: 'session_message_chunk',
+        messageId: 'sm-done',
+        content: { type: 'text', text: 'Duration: 2s\nCommand exited with code 1.\n' },
+      },
+      now + 2_100,
+    )
+    expect(second.boardChanged).toBe(true)
+    expect(commands.tasks()).toMatchObject([
+      {
+        id: 'tc-sql-2',
+        status: 'failed',
+        summary: 'Command exited with code 1.',
+      },
+    ])
+    expect(commands.running).toBe(false)
+  })
+
+  it('matches buffered completions once a task log path is resolved and converges all running tasks on markAllStopped', () => {
+    const now = 30_000
+    const commands = new AgyCommands({ now: () => now })
+
+    commands.follow(runCommandCall('tc-late-id', 'mysql -e "SELECT 1"'), true, now)
+    commands.follow(runCommandCall('tc-other', 'sleep 30'), true, now)
+    commands.turnEnded(false, now + 500)
+
+    const early = commands.followSessionMessage(
+      {
+        sessionUpdate: 'session_message',
+        messageId: 'sm-early',
+        content: [
+          {
+            type: 'text',
+            text: 'Task id "conv-1/task-77" was canceled with result:\nTool execution was canceled\n',
+          },
+        ],
+      },
+      now + 1_000,
+    )
+    expect(early.boardChanged).toBe(false)
+    expect(early.unmatchedCompletion).toBe(true)
+
+    const settled = commands.setResolvedLogPath(
+      'tc-late-id',
+      '/tmp/brain/conv-1/.system_generated/tasks/task-77.log',
+    )
+    expect(settled).toBe(true)
+    expect(commands.tasks()).toMatchObject([
+      { id: 'tc-late-id', status: 'stopped', summary: 'Tool execution was canceled' },
+      { id: 'tc-other', status: 'running' },
+    ])
+
+    expect(commands.markAllStopped('Process had already exited', now + 2_000)).toBe(true)
+    expect(commands.tasks()).toMatchObject([
+      { id: 'tc-late-id', status: 'stopped' },
+      { id: 'tc-other', status: 'stopped', summary: 'Process had already exited' },
+    ])
+    expect(commands.running).toBe(false)
+  })
+})

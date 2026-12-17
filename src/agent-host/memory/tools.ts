@@ -65,6 +65,11 @@ const LAYER = {
   description:
     "project: this project's memory. bot: this Bot's memory. global: user memory for all projects.",
 }
+const BOT_ONLY_LAYER = {
+  type: 'string',
+  enum: ['bot'],
+  description: "bot: this Bot's memory (global and project memory are turned off).",
+}
 const ID = {
   type: 'string',
   pattern: PLUGIN_MEMORY_ENTRY_ID.source,
@@ -189,6 +194,34 @@ export const MEMORY_TOOLS: Tool[] = [
     _meta: LISTED,
   },
 ]
+
+const BOT_ONLY_MEMORY_TOOLS: Tool[] = MEMORY_TOOLS.map((tool) => {
+  const properties = (tool.inputSchema as { properties?: Record<string, Record<string, unknown>> })
+    .properties
+  if (!properties?.layer) return tool
+  const nextLayer =
+    tool.name === REMEMBER_TOOL
+      ? { ...BOT_ONLY_LAYER, default: 'bot' }
+      : tool.name === LIST_MEMORIES_TOOL
+        ? { ...BOT_ONLY_LAYER, description: "This Bot's memory; optional (defaults to bot)." }
+        : BOT_ONLY_LAYER
+  return {
+    ...tool,
+    inputSchema: {
+      ...tool.inputSchema,
+      properties: { ...properties, layer: nextLayer },
+    },
+  }
+})
+
+/**
+ * Returns the MCP tool declarations matching the active memory mode: full 3-layer schemas when
+ * global/project memory is enabled, or `layer: "bot"`-scoped schemas in Bot-only mode.
+ */
+export function memoryToolsFor(options: { globalProject: boolean; bot: boolean }): Tool[] {
+  if (!options.globalProject && !options.bot) return []
+  return options.globalProject ? MEMORY_TOOLS : BOT_ONLY_MEMORY_TOOLS
+}
 
 export interface MemoryToolsDeps {
   service: MemoryService
@@ -391,11 +424,20 @@ const NO_PROJECT =
 export class MemoryTools {
   constructor(private readonly deps: MemoryToolsDeps) {}
 
+  private botMemoryEnabled(): boolean {
+    const service = this.deps.service
+    return service.botEnabled ?? service.enabled
+  }
+
   /** Serves a call; a refusal becomes a tool error whose text says why. */
   async call(caller: Caller, name: string, input: unknown): Promise<CallToolResult> {
     if (!isMemoryToolName(name)) throw new Error(`Unknown tool ${name}`)
     try {
-      if (!this.deps.service.enabled) {
+      const service = this.deps.service
+      const botId = caller.external ? null : (this.deps.botOf?.(caller) ?? null)
+      const globalProjectOn = service.enabled
+      const botOn = botId !== null && this.botMemoryEnabled()
+      if (!globalProjectOn && !botOn) {
         throw new MemoryError(
           'off',
           "Kettu's memory is turned off. Do not use the memory tools in this session.",
@@ -409,7 +451,7 @@ export class MemoryTools {
           return await this.read(caller, layerOf(o, null), idOf(o))
         case REMEMBER_TOOL: {
           const defaultLayer: MemoryLayer =
-            this.deps.projectOf(caller) === null && this.deps.botOf?.(caller) ? 'bot' : 'project'
+            botOn && (!globalProjectOn || this.deps.projectOf(caller) === null) ? 'bot' : 'project'
           return await this.remember(caller, layerOf(o, defaultLayer)!, {
             title: field(o, 'title', true)!,
             description: field(o, 'description', true)!,
@@ -439,12 +481,38 @@ export class MemoryTools {
     }
   }
 
+  private assertLayerEnabled(caller: Caller, layer: MemoryLayer): void {
+    const service = this.deps.service
+    const botEnabled = this.botMemoryEnabled()
+    const hasBot = !caller.external && Boolean(this.deps.botOf?.(caller))
+    if (layer === 'bot') {
+      if (!botEnabled) {
+        throw new MemoryError(
+          'off',
+          service.enabled
+            ? 'Bot memory is turned off. Use project or global memory instead.'
+            : "Kettu's memory is turned off. Do not use the memory tools in this session.",
+        )
+      }
+      return
+    }
+    if (!service.enabled) {
+      throw new MemoryError(
+        'off',
+        hasBot && botEnabled
+          ? 'Global and project memory are turned off; only layer "bot" is enabled in this session.'
+          : "Kettu's memory is turned off. Do not use the memory tools in this session.",
+      )
+    }
+  }
+
   /** The scope of a layer for the caller: its project, its Bot, or global memory. */
   private scope(caller: Caller, layer: MemoryLayer | null): MemoryScope {
     if (layer === null) throw invalid('layer must be project, bot or global.')
+    this.assertLayerEnabled(caller, layer)
     if (layer === 'global') return { layer: 'global' }
     if (layer === 'bot') {
-      const botId = this.deps.botOf?.(caller) ?? null
+      const botId = caller.external ? null : (this.deps.botOf?.(caller) ?? null)
       if (botId === null) {
         throw invalid('This session does not belong to a Bot, so it has no bot memory.')
       }
@@ -483,15 +551,17 @@ export class MemoryTools {
     query: string | undefined,
     offset: number,
   ): Promise<CallToolResult> {
+    if (layer !== null) this.assertLayerEnabled(caller, layer)
+    const service = this.deps.service
     const project = this.deps.projectOf(caller)
-    const botId = this.deps.botOf?.(caller) ?? null
+    const botId = caller.external ? null : (this.deps.botOf?.(caller) ?? null)
     if (layer === 'project' && project === null) throw invalid(NO_PROJECT)
     if (layer === 'bot' && botId === null) {
       throw invalid('This session does not belong to a Bot, so it has no bot memory.')
     }
     const explicit = layer !== null
     const lines: string[] = []
-    if ((layer === null || layer === 'project') && project !== null) {
+    if (service.enabled && (layer === null || layer === 'project') && project !== null) {
       lines.push(
         ...(await this.listLayer(
           'Project memory:',
@@ -502,12 +572,12 @@ export class MemoryTools {
         )),
       )
     }
-    if ((layer === null || layer === 'bot') && botId !== null) {
+    if (this.botMemoryEnabled() && (layer === null || layer === 'bot') && botId !== null) {
       lines.push(
         ...(await this.listLayer('Bot memory:', { layer: 'bot', botId }, query, offset, explicit)),
       )
     }
-    if (layer === null || layer === 'global') {
+    if (service.enabled && (layer === null || layer === 'global')) {
       lines.push(
         ...(await this.listLayer(
           'Global memory (about the user):',

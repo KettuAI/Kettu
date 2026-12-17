@@ -136,6 +136,20 @@ export type MapperEffect =
   // The agent finished its reply and is idle waiting for background work (sub-agents, background
   // commands, or scheduled timers) while keeping its prompt open.
   | { kind: 'waitingBackground'; waiting: boolean }
+  // The agent or its upstream model stream reported a retryable timeout/error while running.
+  | {
+      kind: 'modelRetry'
+      /** 1-based retry attempt number when known. */
+      attempt?: number
+      /** Maximum retry attempts when reported by the upstream protocol. */
+      maxAttempts?: number
+      /** Concise, sanitized description of the most recent failure or timeout. */
+      error?: string
+      /** Epoch ms when the next retry is scheduled, when reported by upstream backoff. */
+      nextRetryAt?: number
+      /** Epoch ms when the retry was logged/observed, used to drop stale async reads. */
+      observedAt?: number
+    }
   // The active turn entered or left an interruptible wait (such as clock.sleep or Sleep).
   | { kind: 'interruptibleWait'; id: string; active: boolean }
   // The agent's guess at the user's next message, after a turn ended.
@@ -223,7 +237,7 @@ export function repeatsFirstMessage(title: string, message: string | null): bool
  * Bot main context, or mid-message Bot mention guidance) and any blank lines the host added after it.
  */
 const AHEAD_BLOCK =
-  /^\s*<(?:kettu-guide>[\s\S]*?<\/kettu-guide>|kettu-memory>[\s\S]*?<\/kettu-memory>|kettu-role(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-role>|kettu-workspace>[\s\S]*?<\/kettu-workspace>|kettu-bot-context>[\s\S]*?<\/kettu-bot-context>|kettu-bot-mention>[\s\S]*?<\/kettu-bot-mention>)(?:[ \t]*\r?\n)*/
+  /^\s*<(?:kettu-guide>[\s\S]*?<\/kettu-guide>|kettu-memory>[\s\S]*?<\/kettu-memory>|kettu-bot-memory(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-bot-memory>|kettu-role(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-role>|kettu-workspace>[\s\S]*?<\/kettu-workspace>|kettu-bot-context>[\s\S]*?<\/kettu-bot-context>|kettu-bot-mention>[\s\S]*?<\/kettu-bot-mention>)(?:[ \t]*\r?\n)*/
 
 /** A replayed user message's text without any internal Kettu preamble blocks sent ahead of it. */
 export function withoutAhead(text: string): string {
@@ -239,7 +253,7 @@ export function withoutAhead(text: string): string {
 }
 
 const AHEAD_TAG =
-  /^\s*(?:<kettu-(?:guide|memory|workspace|bot-context|bot-mention)>|<kettu-role(?:[\s>]|$))/
+  /^\s*(?:<kettu-(?:guide|memory|workspace|bot-context|bot-mention)>|<kettu-(?:bot-memory|role)(?:[\s>]|$))/
 
 /**
  * A title an agent made from the first prompt, without what Kettu sent ahead of it. Empty when
@@ -978,4 +992,48 @@ export function mergeReadLimits(
       limit.window === 'overage' && !listed.has('overage') && overageStands(limit, inUse, now),
   )
   return [...merged, ...kept]
+}
+
+const MAX_MODEL_RETRY_ERROR_CHARS = 160
+// eslint-disable-next-line no-control-regex
+const RETRY_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g
+const RETRY_BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi
+const RETRY_TOKEN_PREFIX_RE =
+  /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|xox[baprs]|AIza|AKIA)[-_A-Za-z0-9]{8,}\b/g
+const RETRY_SECRET_KV_RE =
+  /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token)\s*[:=]\s*\S+/gi
+const RETRY_EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
+const RETRY_URL_CREDENTIALS_RE = /\b(https?:\/\/)[^/\s@]+@/gi
+const RETRY_HTTP_WRAPPER_RE = /\b(?:Get|Post|Put|Patch|Delete|Head)\s+"https?:\/\/[^"]+":\s*/g
+const RETRY_TCP_ADDR_PAIR_RE =
+  /\b(?:read|write|dial)\s+tcp\s+[\da-fA-F.:[\]]+(?:->[\da-fA-F.:[\]]+)?:\s*/gi
+const RETRY_WIN_PATH_RE = /[A-Za-z]:\\[^\s"'<>|]+/g
+const RETRY_UNC_PATH_RE = /\\\\[^\s"'\\]+\\[^\s"']+/g
+const RETRY_UNIX_ABS_PATH_RE = /(^|[\s"'(=])\/(?:[^\s"'/]+\/)+[^\s"']*/g
+
+/**
+ * Produces a concise, single-line, redacted description of an upstream retry/timeout error safe
+ * for live session state, summaries, and remote views.
+ */
+export function sanitizeModelRetryError(raw: string): string {
+  let text = raw
+    .replace(RETRY_CONTROL_CHARS_RE, ' ')
+    .replace(RETRY_BEARER_RE, '')
+    .replace(RETRY_TOKEN_PREFIX_RE, '')
+    .replace(RETRY_SECRET_KV_RE, '')
+    .replace(RETRY_URL_CREDENTIALS_RE, '$1')
+    .replace(RETRY_EMAIL_RE, '')
+    .replace(RETRY_HTTP_WRAPPER_RE, '')
+    .replace(RETRY_TCP_ADDR_PAIR_RE, '')
+    .replace(RETRY_UNC_PATH_RE, '')
+    .replace(RETRY_WIN_PATH_RE, '')
+    .replace(RETRY_UNIX_ABS_PATH_RE, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!text) return ''
+  text = text.replace(/^[:;,\s]+|[:;,\s]+$/g, '').trim()
+  if (text.length > MAX_MODEL_RETRY_ERROR_CHARS) {
+    text = `${text.slice(0, MAX_MODEL_RETRY_ERROR_CHARS - 1).trimEnd()}…`
+  }
+  return text
 }

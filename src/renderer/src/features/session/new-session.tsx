@@ -404,14 +404,6 @@ export function NewSessionView({
   })
   const [draftBridge] = useState(() => new DraftTextBridge())
 
-  const drop = useFileDrop(draftKey, false)
-  const cornered = usePane()?.cornered
-
-  useEffect(() => {
-    enterNewSession()
-    return () => leaveNewSession()
-  }, [])
-
   const workflowEnabled = useSettingsStore((s) => s.settings.workflow.enabled !== false)
   const taskProject = !parent && !noProject && project && !folderMissing ? project : null
   const taskPathForMode = taskProject ? (startPath ?? taskProject.path) : null
@@ -419,6 +411,18 @@ export function NewSessionView({
     taskPathForMode ? (s.modes[taskPathForMode] ?? 'chat') : 'chat',
   )
   const inWorkflowMode = workflowEnabled && !!taskPathForMode && sessionMode === 'workflow'
+
+  const drop = useFileDrop(draftKey, false, {
+    disabled: inWorkflowMode,
+    onRejected: () =>
+      toast(t('newSession.workflow.attachmentsDisabled'), undefined, { tone: 'warning' }),
+  })
+  const cornered = usePane()?.cornered
+
+  useEffect(() => {
+    enterNewSession()
+    return () => leaveNewSession()
+  }, [])
 
   return (
     <div className="relative flex h-full min-h-0 flex-col" {...drop.handlers}>
@@ -582,6 +586,15 @@ function DraftComposer({
   const projectPath = parent?.projectPath ?? (noProject ? null : (folder ?? project?.path ?? null))
   const folderMissing =
     !inScratch && !!project && !!projectPath && isFolderMissing(project, projectPath)
+  // A sub-session works in its parent's worktree, so only a top-level session in a repository
+  // with a commit (or a multi-repo project with at least one valid repository) chooses one.
+  const workingPath = !parent && !inScratch && project ? (projectPath ?? project.path) : null
+  // A task runs in a project of its own host, never as a sub-session or with No project.
+  const taskProject = !parent && !inScratch && project && !folderMissing ? project : null
+  const taskPath = taskProject ? (workingPath ?? taskProject.path) : null
+  const workflowEnabled = useSettingsStore((s) => s.settings.workflow.enabled !== false)
+  const sessionMode = useWorkflowChoice((s) => (taskPath ? (s.modes[taskPath] ?? 'chat') : 'chat'))
+  const workflowMode = workflowEnabled && !!taskPath && sessionMode === 'workflow'
   const sending = useRef(false)
   const [submitting, setSubmitting] = useState(false)
   const box = usePromptBox({
@@ -592,6 +605,10 @@ function DraftComposer({
     noProject: inScratch,
     hostId,
     disabled: submitting,
+    attachmentsDisabled: workflowMode,
+    attachmentsDisabledReason: workflowMode
+      ? t('newSession.workflow.attachmentsDisabled')
+      : undefined,
     onActivity: noteActivity,
   })
   const { attachments, artifacts, browserAnnotations, editor } = box
@@ -605,9 +622,6 @@ function DraftComposer({
   const hasText = useBoxText(box, (text) => text.trim().length > 0)
   const holdsMessage =
     hasText || attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0
-  // A sub-session works in its parent's worktree, so only a top-level session in a repository
-  // with a commit (or a multi-repo project with at least one valid repository) chooses one.
-  const workingPath = !parent && !inScratch && project ? (projectPath ?? project.path) : null
   const gitStatus = useWorktreeStatus(workingPath ?? '')
   const multiRepoWorktree = !parent && !inScratch && shouldUseMultiRepoWorktree(project)
   const repoCandidates = useWorktreeRepoCandidates(multiRepoWorktree ? project : null, workingPath)
@@ -651,12 +665,7 @@ function DraftComposer({
     }
   }, [shouldLoadProjectRepos, project])
 
-  // A task runs in a project of its own host, never as a sub-session or with No project.
-  const taskProject = !parent && !inScratch && project && !folderMissing ? project : null
-  const taskPath = taskProject ? (workingPath ?? taskProject.path) : null
-  const workflowEnabled = useSettingsStore((s) => s.settings.workflow.enabled !== false)
   const workflows = useHostWorkflows(hostId)
-  const sessionMode = useWorkflowChoice((s) => (taskPath ? (s.modes[taskPath] ?? 'chat') : 'chat'))
   const storedSelection = useWorkflowChoice((s) => (taskPath ? s.selections[taskPath] : undefined))
   const draftStepPins = useWorkflowChoice((s) => s.stepPins)
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
@@ -671,7 +680,6 @@ function DraftComposer({
     draftStepModelMode === 'auto' ||
     draftAutoPoolOverride !== undefined ||
     (draftStepModelMode === 'default' && defaultStepAgent?.mode === 'auto')
-  const workflowMode = workflowEnabled && !!taskPath && sessionMode === 'workflow'
 
   const globalWorkspacePolicy = useHostNewSessionWorkspace(hostId)
   const projectWorkspaceOverride = normalizeProjectNewSessionWorkspace(project?.worktreeDefault)
@@ -960,8 +968,8 @@ function DraftComposer({
   const reachedLimitKey = useClock((now) => {
     if (displayProvider || agentOfficialDisabled || !limits || limits.length === 0) return ''
     const tightest = tightestLimit(limitsForModel(limits, model), now)
-    if (tightest?.state !== 'reached' || !tightest.resetsAt) return ''
-    return `${limits.indexOf(tightest)}:${resetTime(tightest.resetsAt, now)}`
+    if (tightest?.state !== 'reached' || (!tightest.resetsAt && !tightest.extraUsage)) return ''
+    return `${limits.indexOf(tightest)}:${tightest.resetsAt ? resetTime(tightest.resetsAt, now) : ''}`
   })
   const reachedSep = reachedLimitKey.indexOf(':')
   const reached =
@@ -1407,7 +1415,10 @@ function DraftComposer({
     send: () => void send(),
   })
   const shownError =
-    box.error ?? (held && !held.adding ? held.message : null) ?? blockedEnter.refused
+    box.error ??
+    (workflowMode && attachments.length > 0 ? t('newSession.workflow.textOnly') : null) ??
+    (held && !held.adding ? held.message : null) ??
+    blockedEnter.refused
 
   const choose = (id: AgentId) => {
     if (paneId) choosePaneAgent(paneId, id)
@@ -1673,6 +1684,7 @@ function DraftComposer({
         data-kettu-region="composer"
         data-composer=""
         data-composer-session={draftKey}
+        data-attachments-disabled={workflowMode ? '' : undefined}
         data-variant="new"
       >
         <ThemeRegionBackground region="composer" />
@@ -1709,7 +1721,7 @@ function DraftComposer({
               commands={commands}
               commandsNote={commandsNote}
               placeholder={
-                reached?.resetsAt
+                reached && (reached.resetsAt || reached.extraUsage)
                   ? tc(
                       reached.extraUsage
                         ? 'prompt.placeholder.limitExtraUsage'
@@ -1844,8 +1856,8 @@ function DraftComposer({
             composer: name
               ? t('newSession.messageAgent', { agent: name })
               : t('newSession.message'),
-            add: tc('attachments.add'),
-            addMenu: tc('attachments.add'),
+            add: workflowMode ? tc('attachments.addTextOnly') : tc('attachments.add'),
+            addMenu: workflowMode ? tc('attachments.addTextOnly') : tc('attachments.add'),
             approvalMenu: tc('controls.permissionMode'),
             selected: (label) => tc('controls.selected', { label }),
             voiceInput: tc('controls.voiceInput'),

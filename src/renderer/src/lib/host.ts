@@ -687,7 +687,7 @@ export function fromHost(
     qualifySessionSnapshot(hostId, result)
     return result
   }
-  if (method === 'sessions.page') {
+  if (method === 'sessions.page' || method === 'sessions.pageWindow') {
     qualifyOlderPage(hostId, result, sessionId)
     return result
   }
@@ -964,7 +964,7 @@ export function fromLocalHost(method: string, result: unknown, sessionId?: strin
     qualifySessionSnapshot(null, result)
     return result
   }
-  if (method === 'sessions.page') {
+  if (method === 'sessions.page' || method === 'sessions.pageWindow') {
     qualifyOlderPage(null, result, sessionId)
     return result
   }

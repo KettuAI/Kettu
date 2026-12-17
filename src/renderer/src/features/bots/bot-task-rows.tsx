@@ -1,13 +1,10 @@
 // Extra and Needs-you rows in a Bot's Tasks section: Workflow tasks, pending grant requests,
-// waiting open chats, dismissible failed/timed-out reminders, and paused calls.
+// waiting open chats, and paused calls.
 
 import { useState, type ReactNode } from 'react'
 import {
-  Alert02Icon,
   ArrowUpRight01Icon,
   BubbleChatIcon,
-  Cancel01Icon,
-  Clock01Icon,
   InformationCircleIcon,
   ServerStack01Icon,
   Shield01Icon,
@@ -44,7 +41,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { closeBotManage, openSession, openTask } from '@renderer/stores/view'
-import { botErrorOneLine, hasUsableBotSession, isInteractiveRowTarget } from './bot-tasks'
+import { isInteractiveRowTarget } from './bot-tasks'
 import { ChannelMark } from './channel-mark'
 import { useChannelName, useChannelView } from './channel-view'
 
@@ -314,107 +311,6 @@ export function ChatWaitingRow({
   )
 }
 
-/**
- * A dismissible Needs-you reminder (`failed` today or `approval_timeout`) surfaced in the unified
- * Needs-you section with direct session jump, retry/restart, dismiss, and Detail entry (#4325).
- */
-export function NeedsYouDismissibleRow({
-  bot,
-  request,
-  now,
-  offline,
-  busy,
-  onOpen,
-  onOpenSession,
-  onRetry,
-  onDismiss,
-}: {
-  bot: BotView
-  request: BotRequest
-  now: number
-  offline: string | null
-  busy: boolean
-  onOpen: () => void
-  onOpenSession?: () => void
-  onRetry: () => void
-  onDismiss: () => void
-}) {
-  const { t } = useTranslation('bots')
-  const isTimeout = request.status === 'approval_timeout'
-  const at = request.releasedAt ?? request.endedAt ?? request.updatedAt
-  const place = request.workspace ? t('tasks.space', { name: bot.name }) : request.projectName
-  const summary = isTimeout
-    ? t('tasks.timeoutNote')
-    : (botErrorOneLine(request.error) ?? t('tasks.failed'))
-  const hasUsableSession = hasUsableBotSession(request)
-  const openPrimary = () => {
-    if (hasUsableSession) {
-      if (onOpenSession) onOpenSession()
-      else if (request.sessionId) {
-        openSession(request.sessionId, onHost(request.targetHostId, request.projectPath))
-      }
-      return
-    }
-    onOpen()
-  }
-
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      className="kbp-ask kbp-ask--clickable kbp-ask--dismissible"
-      onClick={(event) => {
-        if (isInteractiveRowTarget(event.target)) return
-        openPrimary()
-      }}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          openPrimary()
-        }
-      }}
-    >
-      <span className="kbp-it__tile" data-tone={isTimeout ? 'warn' : 'bad'}>
-        <Glyph icon={isTimeout ? Clock01Icon : Alert02Icon} size={15} />
-      </span>
-      <div className="kbp-it__main">
-        <span className="kbp-it__t" title={request.title}>
-          {request.title}
-        </span>
-        <span className="kbp-it__d kbp-clamp-2" title={summary}>
-          {summary}
-        </span>
-        <span className="kbp-it__m">
-          <NeedsYouBadge tone={isTimeout ? 'warn' : 'bad'}>
-            {isTimeout ? t('needsYou.kinds.timeout') : t('needsYou.kinds.failed')}
-          </NeedsYouBadge>
-          <span>{place}</span>
-          <Sep />
-          <span>{shortAgo(at, now)}</span>
-        </span>
-        <div className="kbp-ask__acts">
-          {!offline && (
-            <>
-              <Button type="button" variant="outline" size="xs" disabled={busy} onClick={onRetry}>
-                {isTimeout ? t('tasks.restart') : t('tasks.retryShort')}
-              </Button>
-              <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={onDismiss}>
-                <Glyph icon={Cancel01Icon} size={12} data-icon="inline-start" />
-                {t('tasks.dismiss')}
-              </Button>
-            </>
-          )}
-          <Button type="button" variant="ghost" size="xs" onClick={onOpen}>
-            <Glyph icon={InformationCircleIcon} size={12} data-icon="inline-start" />
-            <span>{t('tasks.detailShort')}</span>
-          </Button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 /** A pending grant request rendered as an attention card with in-place actions when possible. */
 export function GrantAskRow({
   bot,
@@ -469,8 +365,13 @@ export function GrantAskRow({
     }
   }
 
-  const answerTarget = async (decision: BotTargetAccessDecision, registerProject = false) => {
+  const answerTarget = async (
+    decision: BotTargetAccessDecision,
+    options?: { registerProject?: boolean; unregisterProject?: boolean },
+  ) => {
     if (busy) return
+    const registerProject = options?.registerProject === true
+    const unregisterProject = options?.unregisterProject === true
     setBusy(true)
     try {
       await host('sessions.answerBotTargetAccess', {
@@ -482,7 +383,7 @@ export function GrantAskRow({
           : {
               projectMode: 'selected_projects' as const,
               projectPaths: [requestedPath],
-              level: ask.level,
+              ...(unregisterProject ? { unregisterProject: true } : { level: ask.level }),
               ...(registerProject ? { registerProject: true } : {}),
             }),
       })
@@ -494,7 +395,10 @@ export function GrantAskRow({
   }
 
   const isFolderMigration =
-    !ask.ssh && !ask.registerProjectOnly && Boolean(ask.existingFolderGrantLevel)
+    !ask.ssh &&
+    !ask.registerProjectOnly &&
+    !ask.unregisterProjectOnly &&
+    Boolean(ask.existingFolderGrantLevel)
   const what =
     ask.projectName === null
       ? t('targetAccess.askHost')
@@ -505,30 +409,43 @@ export function GrantAskRow({
     ? request.title
     : ask.ssh
       ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', { name })
-      : ask.registerProjectOnly
-        ? t('targetAccess.askRowRegisterProject', { name })
-        : isFolderMigration
-          ? t('targetAccess.askRowMigrateProject', { name })
-          : t('targetAccess.askRow', { what, name })
+      : ask.unregisterProjectOnly
+        ? ask.projectName
+          ? t('targetAccess.askRowUnregisterProject', { name })
+          : t('targetAccess.askRowUnregisterProjects', {
+              count: ask.unregisterProjectCount ?? 1,
+            })
+        : ask.registerProjectOnly
+          ? t('targetAccess.askRowRegisterProject', { name })
+          : isFolderMigration
+            ? t('targetAccess.askRowMigrateProject', { name })
+            : t('targetAccess.askRow', { what, name })
   const desc = ask.ssh
     ? t(ask.ssh.level === 'exec' ? 'profile.grantSshExec' : 'profile.grantSshRead', {
         name,
         bot: bot.name,
       })
-    : ask.registerProjectOnly
-      ? t('profile.grantRegisterProject', { name, bot: bot.name })
-      : isFolderMigration && ask.existingFolderGrantLevel
-        ? t('profile.grantMigrateProject', {
-            name,
+    : ask.unregisterProjectOnly
+      ? ask.projectName
+        ? t('profile.grantUnregisterProject', { name, bot: bot.name })
+        : t('profile.grantUnregisterProjects', {
+            count: ask.unregisterProjectCount ?? 1,
             bot: bot.name,
-            level: t(`grants.levels.${ask.existingFolderGrantLevel}`),
           })
-        : ask.projectName
-          ? t(ask.level === 'read' ? 'profile.grantRead' : 'profile.grantWrite', {
-              name: ask.projectName,
+      : ask.registerProjectOnly
+        ? t('profile.grantRegisterProject', { name, bot: bot.name })
+        : isFolderMigration && ask.existingFolderGrantLevel
+          ? t('profile.grantMigrateProject', {
+              name,
               bot: bot.name,
+              level: t(`grants.levels.${ask.existingFolderGrantLevel}`),
             })
-          : t('profile.grantHost', { name: hostName, bot: bot.name })
+          : ask.projectName
+            ? t(ask.level === 'read' ? 'profile.grantRead' : 'profile.grantWrite', {
+                name: ask.projectName,
+                bot: bot.name,
+              })
+            : t('profile.grantHost', { name: hostName, bot: bot.name })
 
   const tile = request ? (
     <AgentMark
@@ -597,13 +514,33 @@ export function GrantAskRow({
                 {t('targetAccess.decline')}
               </Button>
             </>
+          ) : canAnswerTarget && ask.unregisterProjectOnly ? (
+            <>
+              <Button
+                type="button"
+                size="xs"
+                disabled={busy}
+                onClick={() => void answerTarget('allow_permanent', { unregisterProject: true })}
+              >
+                {t('targetAccess.removeFromSidebar')}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={busy}
+                onClick={() => void answerTarget('decline')}
+              >
+                {t('targetAccess.decline')}
+              </Button>
+            </>
           ) : canAnswerTarget && ask.registerProjectOnly ? (
             <>
               <Button
                 type="button"
                 size="xs"
                 disabled={busy}
-                onClick={() => void answerTarget('allow_permanent', true)}
+                onClick={() => void answerTarget('allow_permanent', { registerProject: true })}
               >
                 {t('targetAccess.addAsProjectAndAllow')}
               </Button>

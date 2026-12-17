@@ -8,6 +8,7 @@ import {
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
+  failedAfterTurnEnd,
   retryableTurn,
   stripLegacyBotContext,
   type AgentId,
@@ -159,6 +160,7 @@ import {
   clearSubmittedNewSessionDraft,
   closeLayoutSession,
   closeSplitPane,
+  expandPinnedGroup,
   handDraftBrowserPanel,
   newSessionAt,
   newSessionNoProjectPanel,
@@ -658,17 +660,16 @@ export async function retrySession(
           ...(language ? { language } : {}),
         }
       : undefined)
-  const retryContent =
-    options?.content ??
-    (() => {
-      const state = useThreadsStore.getState().replicas[sessionId]?.state
-      return state ? retryableTurn(state)?.prompt.content : undefined
-    })()
+  const state = useThreadsStore.getState().replicas[sessionId]?.state
+  const failed = state ? retryableTurn(state) : null
+  const continuesInPlace =
+    state !== null && state !== undefined && failed !== null && failedAfterTurnEnd(state, failed)
+  const retryContent = options?.content ?? failed?.prompt.content
   await host('sessions.retry', switchAgent ? { sessionId, switchAgent } : { sessionId })
   if (pending || options?.switchAgent) {
     setPendingSwitch(sessionId, null)
   }
-  if (!retryContent || retryContent.length === 0) return
+  if (continuesInPlace || !retryContent || retryContent.length === 0) return
   clearReturnedDraft(
     sessionId,
     promptText(retryContent),
@@ -882,6 +883,9 @@ export async function pinSession(
     'sessions.pin',
     pinned && scope !== undefined ? { sessionId, pinned, scope } : { sessionId, pinned },
   )
+  if (pinned && scope !== 'project') {
+    expandPinnedGroup()
+  }
 }
 
 /**

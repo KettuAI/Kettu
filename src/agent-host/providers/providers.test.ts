@@ -13,7 +13,7 @@ import {
   parseProviderManifest,
   verifyProviderManifest,
 } from './manifest'
-import { deriveProtocolEndpointsFromBaseUrl } from './probe'
+import { deriveProtocolEndpointsFromBaseUrl, fetchProviderModels } from './probe'
 import {
   validateProviderCreate,
   validateProviderRefreshModels,
@@ -467,10 +467,10 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
   })
 })
 
-describe('bundled 45-provider catalog, single-address detection, and protocol error kinds', () => {
-  it('loads the bundled 45-entry catalog across all five groups including partner and local loopback presets', () => {
+describe('bundled 46-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 46-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
-    expect(manifest.presets.length).toBe(45)
+    expect(manifest.presets.length).toBe(46)
     const yuyu = manifest.presets.find((p) => p.id === 'yuyu')
     expect(yuyu?.category).toBe('partner')
     expect(yuyu?.balance).toEqual({ reader: 'new-api' })
@@ -501,6 +501,18 @@ describe('bundled 45-provider catalog, single-address detection, and protocol er
       { id: 'cn', chat: 'https://infistar.cc/v1' },
       { id: 'global', chat: 'https://infistar.ai/v1' },
     ])
+    const hrouter = manifest.presets.find((p) => p.id === 'hrouter')
+    expect(hrouter?.category).toBe('partner')
+    expect(hrouter?.currency).toBe('CNY')
+    expect(hrouter?.balance).toEqual({ reader: 'sub2api' })
+    expect(hrouter?.keyUrl).toBe('https://www.kettu.sh/go/hrouter/app-provider')
+    expect(hrouter?.dashboardUrl).toBe('https://www.kettu.sh/go/hrouter/app-provider')
+    expect(hrouter?.endpoints).toEqual({
+      anthropic: 'https://hrouter.net',
+      chat: 'https://hrouter.net/v1',
+      responses: 'https://hrouter.net/v1',
+      gemini: 'https://hrouter.net/v1beta',
+    })
     const locals = manifest.presets.filter((p) => p.category === 'local')
     expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])
     for (const preset of manifest.presets) {
@@ -2009,5 +2021,728 @@ describe('bundled 45-provider catalog, single-address detection, and protocol er
     expect(blockedRes.protocols?.responses?.status).toBe('error')
     expect(blockedRes.protocols?.responses?.httpStatus).toBe(403)
     expect(blockedRes.detectedEndpoints).toEqual({})
+  })
+
+  it('preserves unverified models during multi-endpoint partial failures while pruning on complete catalogs (#6665)', async () => {
+    const dir = await makeTempDir()
+    let nowMs = 3_000_000
+    let chatResponse: () => Promise<Response> = async () =>
+      new Response(JSON.stringify({ data: [{ id: 'model-a', context_window: 128_000 }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    let anthropicResponse: () => Promise<Response> = async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: 'model-b', context_window: 200_000 },
+            { id: 'model-b-disabled', context_window: 200_000 },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      )
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      now: () => nowMs,
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://chat.example.com/v1/models') return chatResponse()
+        if (url === 'https://messages.example.com/v1/models') return anthropicResponse()
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await library.load()
+
+    const custom = await library.create({
+      name: 'Split Endpoints',
+      endpoints: {
+        chat: 'https://chat.example.com/v1',
+        anthropic: 'https://messages.example.com',
+      },
+      apiKey: 'sk-split-key',
+      models: [
+        {
+          id: 'manual-only',
+          contextWindow: 64_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    // 1. Initial complete sync discovers model-a (chat) and model-b (anthropic) as synced,
+    //    and flags manual-only as missingUpstream.
+    const initial = await library.refreshModels({ providerIds: [custom.id], force: true })
+    expect(initial.updatedIds).toEqual([custom.id])
+    const afterInitial = library.get(custom.id)!
+    expect(afterInitial.models.find((m) => m.id === 'model-a')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+      contextWindow: 128_000,
+    })
+    expect(afterInitial.models.find((m) => m.id === 'model-b')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+      contextWindow: 200_000,
+    })
+    expect(afterInitial.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(true)
+
+    // Clear missingUpstream on manual-only and disable model-b-disabled to verify partial
+    // failures preserve both enabled and disabled synced models without flagging custom models.
+    await library.update(custom.id, {
+      models: [
+        ...afterInitial.models
+          .filter((m) => m.id !== 'manual-only')
+          .map((m) =>
+            m.id === 'model-b-disabled' ? { ...m, enabled: false, userModified: true } : m,
+          ),
+        {
+          id: 'manual-only',
+          contextWindow: 64_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    // 2. Partial failure (anthropic times out): chat updates model-a and adds model-c, while
+    //    model-b (synced) is kept with enabled: true and manual-only is NOT flagged missingUpstream.
+    let changeEvents = 0
+    library.onChange(() => {
+      changeEvents++
+    })
+    chatResponse = async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: 'model-a', context_window: 256_000 },
+            { id: 'model-c', context_window: 128_000 },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    anthropicResponse = async () => {
+      const err = new Error('The operation was aborted due to timeout')
+      err.name = 'TimeoutError'
+      throw err
+    }
+
+    nowMs += REMOTE_MODELS_FRESH_MS + 100
+    const partialRefresh = await library.refreshModels({ providerIds: [custom.id] })
+    expect(partialRefresh.updatedIds).toEqual([custom.id])
+    expect(changeEvents).toBe(1)
+
+    const afterPartial = library.get(custom.id)!
+    expect(afterPartial.models.find((m) => m.id === 'model-a')?.contextWindow).toBe(256_000)
+    expect(afterPartial.models.find((m) => m.id === 'model-c')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+    })
+    expect(afterPartial.models.find((m) => m.id === 'model-b')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+      contextWindow: 200_000,
+    })
+    expect(afterPartial.models.find((m) => m.id === 'model-b-disabled')).toMatchObject({
+      source: 'synced',
+      enabled: false,
+      userModified: true,
+    })
+    expect(afterPartial.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBeUndefined()
+
+    // 3. Repeated partial refresh with no additions/updates emits no spurious change event.
+    changeEvents = 0
+    const partialNoop = await library.refreshModels({ providerIds: [custom.id], force: true })
+    expect(partialNoop.updatedIds).toEqual([])
+    expect(changeEvents).toBe(0)
+
+    // 4. HTTP 503 on second endpoint also marks discovery partial across syncModels() and test().
+    anthropicResponse = async () => new Response('service unavailable', { status: 503 })
+    chatResponse = async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: 'model-a', context_window: 256_000 },
+            { id: 'model-c', context_window: 128_000 },
+            { id: 'model-d', context_window: 64_000 },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+
+    const partialSync = await library.syncModels(custom.id)
+    expect(partialSync.modelsComplete).toBe(false)
+    expect(partialSync.added.map((m) => m.id)).toEqual(['model-d'])
+    expect(partialSync.missing).toEqual([])
+    expect(partialSync.unchanged).toEqual(['model-a', 'model-c'])
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-b')).toMatchObject({
+      enabled: true,
+    })
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-b')?.missingUpstream).toBe(
+      undefined,
+    )
+    expect(
+      library.get(custom.id)?.models.find((m) => m.id === 'manual-only')?.missingUpstream,
+    ).toBeUndefined()
+
+    const partialTest = await library.test({ providerId: custom.id })
+    expect(partialTest.outcome).toBe('ok')
+    expect(partialTest.modelsComplete).toBe(false)
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-b')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+    })
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-d')).toMatchObject({
+      source: 'synced',
+    })
+    expect(
+      library.get(custom.id)?.models.find((m) => m.id === 'manual-only')?.missingUpstream,
+    ).toBeUndefined()
+
+    // 5. Recovery: when both endpoints succeed and model-b is genuinely absent upstream, the
+    //    complete catalog prunes model-b and flags manual-only as missingUpstream.
+    anthropicResponse = async () =>
+      new Response(JSON.stringify({ data: [{ id: 'model-e', context_window: 200_000 }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+
+    const recovered = await library.refreshModels({ providerIds: [custom.id], force: true })
+    expect(recovered.updatedIds).toEqual([custom.id])
+    const afterRecovery = library.get(custom.id)!
+    expect(afterRecovery.models.some((m) => m.id === 'model-b')).toBe(false)
+    expect(afterRecovery.models.find((m) => m.id === 'model-e')?.source).toBe('synced')
+    expect(afterRecovery.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(true)
+  })
+
+  it('treats same-URL deduplication and no-models adjacent protocols as complete catalogs while guarding local fallback tests (#6665)', async () => {
+    const dir = await makeTempDir()
+
+    // Case 1: Same-URL deduplication across anthropic/chat/responses makes 1 GET and prunes
+    //         removed synced models as a complete catalog.
+    let sharedRequests = 0
+    const sharedFetch: typeof fetch = async (input) => {
+      sharedRequests++
+      expect(String(input)).toBe('https://shared.example.com/v1/models')
+      return new Response(JSON.stringify({ data: [{ id: 'kept-model' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    const sharedProbe = await fetchProviderModels({
+      endpoints: {
+        anthropic: 'https://shared.example.com',
+        chat: 'https://shared.example.com/v1',
+        responses: 'https://shared.example.com/v1',
+      },
+      authKind: 'bearer',
+      apiKey: 'sk-shared',
+      fetch: sharedFetch,
+    })
+    expect(sharedProbe.outcome).toBe('ok')
+    expect(sharedProbe.modelsComplete).toBe(true)
+    expect(sharedRequests).toBe(1)
+
+    // Case 2: Same URL rejected when anthropic-version is sent, then succeeds on chat -> complete.
+    const sameUrlRetryProbe = await fetchProviderModels({
+      endpoints: {
+        anthropic: 'https://header-strict.example.com',
+        chat: 'https://header-strict.example.com/v1',
+      },
+      authKind: 'bearer',
+      apiKey: 'sk-strict',
+      fetch: async (_input, init) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        if (headers['anthropic-version']) {
+          return new Response('forbidden header', { status: 403 })
+        }
+        return new Response(JSON.stringify({ data: [{ id: 'chat-ok-model' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    })
+    expect(sameUrlRetryProbe.outcome).toBe('ok')
+    expect(sameUrlRetryProbe.modelsComplete).toBe(true)
+    expect(sameUrlRetryProbe.models.map((m) => m.id)).toEqual(['chat-ok-model'])
+
+    // Case 3: Adjacent protocol does not expose /models (404 / HTML) while chat returns 200 ->
+    //         still a complete catalog so disappeared synced models are pruned.
+    let geminiReturns404 = true
+    const adjacentLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://api.deepseek.com/anthropic/v1/models') {
+          return new Response('<html>not found</html>', { status: 200 })
+        }
+        if (url === 'https://api.deepseek.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'deepseek-chat' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (url === 'https://gemini.example.com/v1beta/models?pageSize=1000') {
+          if (geminiReturns404) return new Response('not found', { status: 404 })
+          return new Response('bad gateway', { status: 502 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await adjacentLib.load()
+
+    const adjacent = await adjacentLib.create({
+      name: 'Adjacent No Models',
+      endpoints: {
+        anthropic: 'https://api.deepseek.com/anthropic',
+        chat: 'https://api.deepseek.com/v1',
+        gemini: 'https://gemini.example.com/v1beta',
+      },
+      apiKey: 'sk-adjacent',
+      models: [
+        {
+          id: 'deepseek-chat',
+          contextWindow: 131_072,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'deepseek-obsolete',
+          contextWindow: 131_072,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+      ],
+    })
+
+    // First check: gemini returns 502 alongside anthropic non-JSON and chat 200 -> partial!
+    geminiReturns404 = false
+    const partialWithAdjacent = await adjacentLib.refreshModels({
+      providerIds: [adjacent.id],
+      force: true,
+    })
+    expect(partialWithAdjacent.updatedIds).toEqual([adjacent.id])
+    expect(adjacentLib.get(adjacent.id)?.models.map((m) => m.id)).toEqual([
+      'deepseek-chat',
+      'deepseek-obsolete',
+    ])
+
+    // Second check: gemini returns 404 (noModelsEndpoint) and anthropic returns non-JSON
+    // (noModelsEndpoint) while chat returns 200 -> complete, so deepseek-obsolete is pruned!
+    geminiReturns404 = true
+    const completeWithAdjacent = await adjacentLib.refreshModels({
+      providerIds: [adjacent.id],
+      force: true,
+    })
+    expect(completeWithAdjacent.updatedIds).toEqual([adjacent.id])
+    expect(adjacentLib.get(adjacent.id)?.models.map((m) => m.id)).toEqual(['deepseek-chat'])
+
+    // Case 4: Local gateway with no /v1/models endpoint succeeds on inference probe ->
+    //         modelsComplete is false so existing local models are not marked missingUpstream.
+    const localLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'http://127.0.0.1:4100/v1/models') {
+          return new Response('not found', { status: 404 })
+        }
+        if (url === 'http://127.0.0.1:4100/v1/chat/completions') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await localLib.load()
+
+    const local = await localLib.create({
+      name: 'Local No Models',
+      endpoints: { chat: 'http://127.0.0.1:4100/v1' },
+      models: [
+        {
+          id: 'local-llama',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const localTest = await localLib.test({ providerId: local.id })
+    expect(localTest.outcome).toBe('ok')
+    expect(localTest.modelsComplete).toBe(false)
+    expect(
+      localLib.get(local.id)?.models.find((m) => m.id === 'local-llama')?.missingUpstream,
+    ).toBeUndefined()
+  })
+
+  it('clears cached balance on API key and auth config changes without falling back to old key balance (#6664)', async () => {
+    const dir = await makeTempDir()
+    const keyWithBalance = 'sk-fake-key-a-balance-0001'
+    const keyNoBalance = 'sk-fake-key-b-nobal-0002'
+    const keyUnlimited = 'sk-fake-key-c-unlim-0003'
+    const keySecondBalance = 'sk-fake-key-d-bal2-0004'
+
+    const persistedKeys = new Map<string, string>()
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = String(input)
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      const auth = headers['Authorization'] ?? headers['authorization'] ?? ''
+      const xApiKey = headers['x-api-key'] ?? ''
+      const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : xApiKey
+
+      if (url === 'https://quota.example.com/v1/models') {
+        return new Response(JSON.stringify({ data: [{ id: 'shared-model' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url === 'https://quota.example.com/v1/chat/completions') {
+        return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url === 'https://quota.example.com/v1/usage') {
+        if (token === keyWithBalance) {
+          return new Response(JSON.stringify({ remaining: 42.5, unit: 'USD' }), { status: 200 })
+        }
+        if (token === keyUnlimited) {
+          return new Response(JSON.stringify({ unlimited: true, unit: 'USD' }), { status: 200 })
+        }
+        if (token === keySecondBalance) {
+          return new Response(JSON.stringify({ remaining: 9.75, unit: 'USD' }), { status: 200 })
+        }
+        if (token === keyNoBalance) {
+          return new Response('forbidden', { status: 403 })
+        }
+      }
+      return new Response('not found', { status: 404 })
+    }
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async (id, key) => {
+        if (key === null) persistedKeys.delete(id)
+        else persistedKeys.set(id, key)
+      },
+      fetch: fakeFetch,
+    })
+    await library.load()
+
+    const created = await library.create({
+      name: 'Quota Relay',
+      endpoints: { chat: 'https://quota.example.com/v1' },
+      apiKey: keyWithBalance,
+      balanceSpec: { reader: 'sub2api' },
+    })
+
+    // 1. Key A succeeds and records numeric balance.
+    const testA = await library.test({ providerId: created.id })
+    expect(testA.outcome).toBe('ok')
+    expect(testA.balance?.total).toBe(42.5)
+    expect(library.get(created.id)?.balance?.total).toBe(42.5)
+
+    // 2. Replace Key A with Key B (chat works, balance endpoint returns 403):
+    //    setKey clears the cached balance immediately and test() must not fall back to Key A.
+    const afterSetKeyB = await library.setKey(created.id, keyNoBalance)
+    expect(afterSetKeyB.balance).toBeNull()
+    expect(library.get(created.id)?.balance).toBeNull()
+
+    const testB = await library.test({ providerId: created.id })
+    expect(testB.outcome).toBe('ok')
+    expect(testB.balance).toBeUndefined()
+    const afterTestB = library.get(created.id)!
+    expect(afterTestB.balance?.total ?? null).toBeNull()
+    expect(afterTestB.balance?.unlimited).toBeFalsy()
+    expect(afterTestB.balance?.error).toContain('403')
+
+    // 3. Switch to unlimited Key C, then replace with Key B: unlimited flag must not linger.
+    await library.setKey(created.id, keyUnlimited)
+    const testC = await library.test({ providerId: created.id })
+    expect(testC.outcome).toBe('ok')
+    expect(library.get(created.id)?.balance?.unlimited).toBe(true)
+
+    const afterSetKeyB2 = await library.setKey(created.id, keyNoBalance)
+    expect(afterSetKeyB2.balance).toBeNull()
+    await library.test({ providerId: created.id })
+    expect(library.get(created.id)?.balance?.unlimited).toBeFalsy()
+    expect(library.get(created.id)?.balance?.total ?? null).toBeNull()
+
+    // 4. Switch to Key D -> displays Key D's own balance.
+    await library.setKey(created.id, keySecondBalance)
+    expect(library.get(created.id)?.balance).toBeNull()
+    await library.test({ providerId: created.id })
+    expect(library.get(created.id)?.balance?.total).toBe(9.75)
+
+    // 5. Updating non-auth metadata with identical endpoints/authKind/headers preserves balance,
+    //    whereas changing headers or authKind clears the cached balance.
+    const renamed = await library.update(created.id, {
+      name: 'Quota Relay Renamed',
+      endpoints: { chat: 'https://quota.example.com/v1' },
+      authKind: 'bearer',
+      headers: {},
+    })
+    expect(renamed.balance?.total).toBe(9.75)
+
+    const headerChanged = await library.update(created.id, {
+      headers: { 'X-Tenant': 'tenant-b' },
+    })
+    expect(headerChanged.balance).toBeNull()
+
+    await library.refreshBalance(created.id)
+    expect(library.get(created.id)?.balance?.total).toBe(9.75)
+
+    const authKindChanged = await library.update(created.id, {
+      authKind: 'x-api-key',
+    })
+    expect(authKindChanged.balance).toBeNull()
+
+    await library.refreshBalance(created.id)
+    expect(library.get(created.id)?.balance?.total).toBe(9.75)
+
+    // 6. Reloading from disk and hydrating the initial key preserves persisted balance,
+    //    while a subsequent key push via setSecretKeys clears stale balance.
+    const reloaded = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: fakeFetch,
+    })
+    await reloaded.load()
+    reloaded.setSecretKeys({ [created.id]: keySecondBalance })
+    expect(reloaded.get(created.id)?.balance?.total).toBe(9.75)
+
+    reloaded.setSecretKeys({ [created.id]: keyNoBalance })
+    expect(reloaded.get(created.id)?.balance).toBeNull()
+  })
+
+  it('isolates in-flight /models refreshes by auth generation and drops stale commits (#6664)', async () => {
+    const dir = await makeTempDir()
+    let nowMs = 4_000_000
+    const keyA = 'sk-fake-models-key-a-1001'
+    const keyB = 'sk-fake-models-key-b-1002'
+    const keyC = 'sk-fake-models-key-c-1003'
+
+    type DeferredResponse = {
+      auth: string
+      scope: string
+      resolve: (models: string[]) => void
+    }
+    const pending: DeferredResponse[] = []
+    const seenRequests: { auth: string; scope: string }[] = []
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      now: () => nowMs,
+      fetch: async (input, init) => {
+        expect(String(input)).toBe('https://models-gen.example.com/v1/models')
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        const auth = headers['Authorization'] ?? ''
+        const scope = headers['X-Auth-Scope'] ?? ''
+        seenRequests.push({ auth, scope })
+        return await new Promise<Response>((resolve) => {
+          pending.push({
+            auth,
+            scope,
+            resolve: (models) => {
+              resolve(
+                new Response(JSON.stringify({ data: models.map((id) => ({ id })) }), {
+                  status: 200,
+                  headers: { 'content-type': 'application/json' },
+                }),
+              )
+            },
+          })
+        })
+      },
+    })
+    await library.load()
+
+    const provider = await library.create({
+      name: 'Gen Relay',
+      endpoints: { chat: 'https://models-gen.example.com/v1' },
+      apiKey: keyA,
+    })
+
+    // 1. Same-generation concurrent refreshModels calls still deduplicate to a single request.
+    const refreshA1 = library.refreshModels({ providerIds: [provider.id] })
+    const refreshA2 = library.refreshModels({ providerIds: [provider.id] })
+    expect(seenRequests).toHaveLength(1)
+    expect(seenRequests[0]?.auth).toBe(`Bearer ${keyA}`)
+
+    // 2. While Key A's request is still in flight, switching to Key B must NOT reuse Key A's
+    //    in-flight promise when refreshing again.
+    await library.setKey(provider.id, keyB)
+    const refreshB = library.refreshModels({ providerIds: [provider.id] })
+    expect(seenRequests).toHaveLength(2)
+    expect(seenRequests[1]?.auth).toBe(`Bearer ${keyB}`)
+
+    // Key B finishes first and writes Key B's catalog.
+    pending[1]!.resolve(['model-b-1', 'model-b-2'])
+    expect((await refreshB).updatedIds).toEqual([provider.id])
+    expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['model-b-1', 'model-b-2'])
+
+    // Delayed Key A finishes afterwards: must be ignored and must not overwrite Key B's catalog.
+    pending[0]!.resolve(['model-a-only'])
+    expect((await refreshA1).updatedIds).toEqual([])
+    expect((await refreshA2).updatedIds).toEqual([])
+    expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['model-b-1', 'model-b-2'])
+
+    // 3. Delayed old request resolving AFTER setKey (before any new refresh starts) must neither
+    //    overwrite models nor mark the cache fresh (so a non-forced refresh runs immediately).
+    nowMs += REMOTE_MODELS_FRESH_MS + 100
+    const refreshBStale = library.refreshModels({ providerIds: [provider.id] })
+    expect(seenRequests).toHaveLength(3)
+    expect(seenRequests[2]?.auth).toBe(`Bearer ${keyB}`)
+
+    await library.setKey(provider.id, keyC)
+    pending[2]!.resolve(['model-b-late'])
+    expect((await refreshBStale).updatedIds).toEqual([])
+    expect(library.get(provider.id)?.models.some((m) => m.id === 'model-b-late')).toBe(false)
+
+    // Non-forced refresh immediately afterwards (without advancing clock) must fetch Key C.
+    const refreshC = library.refreshModels({ providerIds: [provider.id] })
+    expect(seenRequests).toHaveLength(4)
+    expect(seenRequests[3]?.auth).toBe(`Bearer ${keyC}`)
+    pending[3]!.resolve(['model-c-1'])
+    expect((await refreshC).updatedIds).toEqual([provider.id])
+    expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['model-c-1'])
+
+    // 4. Changing auth headers while a refresh is in flight also starts a new generation.
+    nowMs += REMOTE_MODELS_FRESH_MS + 100
+    const refreshScopeOld = library.refreshModels({ providerIds: [provider.id] })
+    expect(seenRequests).toHaveLength(5)
+    expect(seenRequests[4]?.scope).toBe('')
+
+    await library.update(provider.id, { headers: { 'X-Auth-Scope': 'scope-b' } })
+    const refreshScopeNew = library.refreshModels({ providerIds: [provider.id] })
+    expect(seenRequests).toHaveLength(6)
+    expect(seenRequests[5]?.scope).toBe('scope-b')
+
+    pending[5]!.resolve(['model-scope-b'])
+    expect((await refreshScopeNew).updatedIds).toEqual([provider.id])
+    expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['model-scope-b'])
+
+    pending[4]!.resolve(['model-scope-old'])
+    expect((await refreshScopeOld).updatedIds).toEqual([])
+    expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['model-scope-b'])
+  })
+
+  it('drops stale in-flight test(), refreshBalance(), and syncModels() writes after key change (#6664)', async () => {
+    const dir = await makeTempDir()
+    const keyA = 'sk-fake-race-key-a-2001'
+    const keyB = 'sk-fake-race-key-b-2002'
+    let nowMs = 5_000_000
+
+    const pendingBalances: Array<() => void> = []
+    const pendingModels: Array<(models: string[]) => void> = []
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      now: () => nowMs,
+      fetch: async (input, init) => {
+        const url = String(input)
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        const auth = headers['Authorization'] ?? ''
+
+        if (url === 'https://race.example.com/v1/usage') {
+          if (auth === `Bearer ${keyA}`) {
+            return await new Promise<Response>((resolve) => {
+              pendingBalances.push(() => {
+                resolve(
+                  new Response(JSON.stringify({ remaining: 99, unit: 'USD' }), { status: 200 }),
+                )
+              })
+            })
+          }
+          return new Response('forbidden', { status: 403 })
+        }
+        if (url === 'https://race.example.com/v1/models') {
+          if (auth === `Bearer ${keyA}`) {
+            return await new Promise<Response>((resolve) => {
+              pendingModels.push((models) => {
+                resolve(
+                  new Response(JSON.stringify({ data: models.map((id) => ({ id })) }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                  }),
+                )
+              })
+            })
+          }
+          return new Response(JSON.stringify({ data: [{ id: 'key-b-model' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (url === 'https://race.example.com/v1/chat/completions') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await library.load()
+
+    const provider = await library.create({
+      name: 'Race Relay',
+      endpoints: { chat: 'https://race.example.com/v1' },
+      apiKey: keyA,
+      balanceSpec: { reader: 'sub2api' },
+    })
+
+    // 1. In-flight refreshBalance for Key A resolves after setKey(Key B) -> must not restore Key A's balance.
+    const balPromise = library.refreshBalance(provider.id)
+    expect(pendingBalances).toHaveLength(1)
+    await library.setKey(provider.id, keyB)
+    pendingBalances[0]!()
+    expect(await balPromise).toBeNull()
+    expect(library.get(provider.id)?.balance).toBeNull()
+
+    // 2. In-flight test() for Key A resolves after setKey(Key B) -> must not write Key A's
+    //    balance, models, or freshness timestamp.
+    await library.setKey(provider.id, keyA)
+    const testPromise = library.test({ providerId: provider.id })
+    expect(pendingModels).toHaveLength(1)
+    // Release models probe, wait for balance probe to start, then swap keys mid-test.
+    pendingModels[0]!(['stale-key-a-model'])
+    await new Promise((r) => setTimeout(r, 10))
+    expect(pendingBalances).toHaveLength(2)
+    await library.setKey(provider.id, keyB)
+    pendingBalances[1]!()
+    await testPromise
+
+    expect(library.get(provider.id)?.balance).toBeNull()
+    expect(library.get(provider.id)?.models.some((m) => m.id === 'stale-key-a-model')).toBe(false)
+    // Freshness timestamp was not stamped by stale Key A test, so non-forced refresh fetches Key B.
+    const refreshAfterStaleTest = await library.refreshModels({ providerIds: [provider.id] })
+    expect(refreshAfterStaleTest.updatedIds).toEqual([provider.id])
+    expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['key-b-model'])
+
+    // 3. In-flight syncModels for Key A rejects cleanly and does not stamp freshness after setKey(Key B).
+    await library.setKey(provider.id, keyA)
+    nowMs += REMOTE_MODELS_FRESH_MS + 100
+    const syncPromise = library.syncModels(provider.id)
+    expect(pendingModels).toHaveLength(2)
+    await library.setKey(provider.id, keyB)
+    pendingModels[1]!(['stale-sync-model'])
+    await expect(syncPromise).rejects.toThrow(/configuration changed/i)
+    expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['key-b-model'])
   })
 })

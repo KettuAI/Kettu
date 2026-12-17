@@ -8,6 +8,8 @@ import {
   isBetaVotingOpen,
   shouldDismissUpdatedNoticeOnReleaseNotesClose,
   shouldShowUpdatesHeroActions,
+  transitionReleaseNotesOpen,
+  transitionUpdateDialogOpen,
   type BetaGateStatus,
   type BetaVerificationSnapshot,
   type UpdateStatus,
@@ -71,6 +73,41 @@ describe('shouldDismissUpdatedNoticeOnReleaseNotesClose (#5788)', () => {
         null,
       ),
     ).toBe(false)
+  })
+})
+
+describe('update prompt and release notes modal exclusivity (#6724)', () => {
+  const target = { version: '0.1.83', context: 'pending' as const }
+
+  it('closes any open update prompt when opening release notes so dialogs never stack', () => {
+    expect(transitionReleaseNotesOpen(target)).toEqual({
+      dialogOpen: false,
+      releaseNotesTarget: target,
+    })
+  })
+
+  it('closes any open release notes modal when opening the update prompt for restart confirmation', () => {
+    expect(
+      transitionUpdateDialogOpen({ dialogOpen: false, releaseNotesTarget: target }, true),
+    ).toEqual({
+      dialogOpen: true,
+      releaseNotesTarget: null,
+    })
+  })
+
+  it('preserves unrelated release notes state when explicitly closing the update prompt', () => {
+    expect(
+      transitionUpdateDialogOpen({ dialogOpen: true, releaseNotesTarget: null }, false),
+    ).toEqual({
+      dialogOpen: false,
+      releaseNotesTarget: null,
+    })
+    expect(
+      transitionUpdateDialogOpen({ dialogOpen: false, releaseNotesTarget: target }, false),
+    ).toEqual({
+      dialogOpen: false,
+      releaseNotesTarget: target,
+    })
   })
 })
 
@@ -146,6 +183,13 @@ describe('beta verification helpers', () => {
     expect(isBetaPromptEligible({ ...base, signedIn: false })).toBe(false)
     expect(isBetaPromptEligible({ ...base, dismissedPrompt: true })).toBe(false)
     expect(isBetaPromptEligible({ ...base, activeMinutes: 9 })).toBe(false)
+    expect(isBetaPromptEligible({ ...base, activeMinutes: 10, snoozedUntilMinutes: 40 })).toBe(
+      false,
+    )
+    expect(isBetaPromptEligible({ ...base, activeMinutes: 39, snoozedUntilMinutes: 40 })).toBe(
+      false,
+    )
+    expect(isBetaPromptEligible({ ...base, activeMinutes: 40, snoozedUntilMinutes: 40 })).toBe(true)
     expect(
       isBetaPromptEligible({
         ...base,

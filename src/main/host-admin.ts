@@ -1084,6 +1084,9 @@ export class HostAdmin {
             status.confirmation.initiator.kind !== 'remote' ||
             status.confirmation.initiator.deviceId !== deviceId
           ) {
+            log.warn(
+              `Rejected updates.cancel from ${deviceId}: confirmation belongs to ${status.confirmation.initiator.deviceId ?? status.confirmation.initiator.kind}`,
+            )
             throw new AdminError('forbidden', t('hostAdmin.updateConfirmationWrongCaller'))
           }
         } else if (
@@ -1091,6 +1094,9 @@ export class HostAdmin {
           status.initiator?.kind === 'remote' &&
           status.initiator.deviceId !== deviceId
         ) {
+          log.warn(
+            `Rejected updates.cancel from ${deviceId}: idle restart belongs to ${status.initiator.deviceId ?? status.initiator.kind}`,
+          )
           throw new AdminError('forbidden', t('hostAdmin.updateConfirmationWrongCaller'))
         }
         return updates.cancel('remote') ?? updates.getStatus()
@@ -1113,17 +1119,27 @@ export class HostAdmin {
           throw invalid('"action" must be "now", "whenIdle", or "cancel"')
         }
         const updates = this.requireUpdatePermission(deviceId)
-        const confirmation = updates.getStatus().confirmation
+        const status = updates.getStatus()
+        const confirmation = status.confirmation
         if (!confirmation || confirmation.requestId !== requestId) {
+          log.warn(
+            `Rejected updates.confirm from ${deviceId} (conflict): requestId=${requestId}, active=${confirmation?.requestId ?? 'none'}, phase=${status.phase ?? status.state.kind}`,
+          )
           throw new AdminError('conflict', t('hostAdmin.updateConfirmationStale'))
         }
         if (
           confirmation.initiator.kind !== 'remote' ||
           confirmation.initiator.deviceId !== deviceId
         ) {
+          log.warn(
+            `Rejected updates.confirm from ${deviceId} (forbidden): requestId=${requestId}, owner=${confirmation.initiator.deviceId ?? confirmation.initiator.kind}`,
+          )
           throw new AdminError('forbidden', t('hostAdmin.updateConfirmationWrongCaller'))
         }
         if (!confirmation.choices.includes(action)) {
+          log.warn(
+            `Rejected updates.confirm from ${deviceId} (invalid_params): requestId=${requestId}, action=${action}, allowed=${confirmation.choices.join(',')}`,
+          )
           throw invalid(`Action "${action}" is not allowed for this update request`)
         }
         if (!updates.confirm) {

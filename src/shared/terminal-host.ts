@@ -15,6 +15,9 @@ export interface TerminalOwner {
   fromReply?: true
 }
 
+/** Who triggered or waits on a terminal's password prompt. */
+export type TerminalWaitingSource = 'agent' | 'user'
+
 export interface TerminalInfo {
   id: string
   projectPath: string
@@ -45,8 +48,33 @@ export interface TerminalInfo {
   control: SurfaceControl
   /** What its program waits for the user to type: a password, or nothing known. */
   waiting: 'password' | null
+  /**
+   * Who triggered or waits on the current `waiting` prompt: `'agent'` when an agent's command or
+   * `terminal_wait` expects the input, `'user'` for ordinary user input, or null when not waiting.
+   * Optional on the wire so older hosts remain compatible.
+   */
+  waitingSource?: TerminalWaitingSource | null
   /** Last localhost address with a port seen in output, scanned by the terminal host. */
   localUrl?: string | null
+}
+
+/**
+ * Whether a terminal's password prompt is awaited by an agent (and therefore warrants the live-dock
+ * prompt card and automatic terminal focus), rather than ordinary user input.
+ */
+export function isAgentPasswordWaiting(
+  info: Pick<TerminalInfo, 'waiting' | 'waitingSource' | 'owner' | 'control'>,
+): boolean {
+  if (info.waiting !== 'password') return false
+  if (info.waitingSource !== undefined) return info.waitingSource === 'agent'
+  // Compatibility fallback for older remote hosts that do not send `waitingSource`: exclude user
+  // terminals without agent control, reply-run terminals without agent control, and user takeover.
+  if (info.control.kind === 'you') return false
+  return (
+    info.control.kind === 'agent' ||
+    info.control.kind === 'asks' ||
+    (info.owner !== null && !info.owner.fromReply)
+  )
 }
 
 export interface TerminalContract {

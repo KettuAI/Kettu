@@ -368,6 +368,7 @@
     "announceAdded": "已添加 {{name}}",
     "announceRemoved": "已移除 {{name}}",
     "add": "添加文件、照片或文件夹",
+    "addTextOnly": "添加到输入",
     "addFiles": "添加文件或照片…",
     "uploadFromThisComputer": "从本机上传…",
     "addFilesFromHost": "从 {{host}} 选择文件…",
@@ -676,6 +677,13 @@
     "empty": "当前没有可委派的 Agent",
     "noMatch": "没有匹配的 Agent",
     "loadFailed": "无法加载可用的 Agent",
+    "unavailable": {
+      "nestedSession": "子会话不能再次把任务委派给其他 Agent",
+      "notUserSession": "只有普通用户会话才能把任务委派给其他 Agent",
+      "archived": "请先恢复当前会话，再委派任务",
+      "projectArchived": "请先恢复当前项目，再委派任务",
+      "generic": "当前会话暂不支持委派任务"
+    },
     "current": "当前",
     "statusSignIn": "需要登录",
     "statusInstalling": "安装中…",

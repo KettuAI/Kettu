@@ -1,9 +1,11 @@
-// Light summaries of a project's repositories, for choosing which one to look at: one status and
-// one config read each, a few at a time, kept for a few seconds. None of them is watched.
+// Light summaries of a project's repositories, for choosing which one to look at: bounded
+// background concurrency, adaptive TTL backoff for slow repos, cached git config, and degraded
+// untracked scanning on large or slow repositories. None of them is watched.
 
+import { readFile, stat } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import type { ProjectRepositorySource, RepositorySummary } from '@shared/git'
-import { mapLimit } from '../map-limit'
-import { GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
+import { GIT_TIMEOUT_MS, type Exec, type ExecPriority, type ExecResult } from './exec'
 import {
   parseConfigEntries,
   parseGithubRemote,
@@ -13,6 +15,7 @@ import {
   pickRemote,
   type ParseGitlabRemoteOptions,
 } from './parse'
+import { globalConfigFiles } from './status'
 
 export interface RepositoryTarget {
   root: string
@@ -20,13 +23,26 @@ export interface RepositoryTarget {
   source: ProjectRepositorySource
 }
 
-type GitPart = Omit<RepositorySummary, 'root' | 'name' | 'source'>
+export type RepositorySummaryGitPart = Omit<RepositorySummary, 'root' | 'name' | 'source'>
 
-const SUMMARY_CACHE_MS = 5_000
-const SUMMARY_CACHE_SIZE = 256
-const SUMMARY_CONCURRENCY = 4
+export const SUMMARY_CONCURRENCY = 1
+export const SUMMARY_CACHE_SIZE = 256
+export const SUMMARY_CACHE_FAST_MS = 10_000
+export const SUMMARY_CACHE_MEDIUM_MS = 30_000
+export const SUMMARY_CACHE_SLOW_MS = 60_000
+export const SUMMARY_CACHE_VERY_SLOW_MS = 120_000
+export const SUMMARY_FAILURE_FAST_MS = 5_000
+export const SUMMARY_FAST_THRESHOLD_MS = 200
+export const SUMMARY_SLOW_THRESHOLD_MS = 1_000
+export const SUMMARY_VERY_SLOW_THRESHOLD_MS = 3_000
+/** Index size threshold above which sidebar summaries skip untracked directory crawls. */
+export const LARGE_INDEX_BYTES = 10 * 1024 * 1024
+/** Interval after which a duration-degraded repo probes full untracked status again. */
+export const DEGRADED_REPROBE_MS = 10 * 60_000
 
-const FAILED: GitPart = {
+const MAX_DOT_GIT_FILE_BYTES = 4096
+
+const FAILED: RepositorySummaryGitPart = {
   branch: null,
   upstream: null,
   ahead: 0,
@@ -37,11 +53,124 @@ const FAILED: GitPart = {
   failed: true,
 }
 
-async function run(exec: Exec, root: string, args: string[]): Promise<ExecResult | null> {
+export interface SummaryStat {
+  size: number
+  mtimeMs: number
+  isDirectory(): boolean
+  isFile(): boolean
+}
+
+export interface SummaryFs {
+  stat(path: string): Promise<SummaryStat>
+  readFile(path: string, encoding: 'utf8'): Promise<string>
+}
+
+const DEFAULT_FS: SummaryFs = { stat, readFile }
+
+export interface ReadRepositorySummaryOptions {
+  /** Skip untracked directory traversal (used for large or slow repositories). */
+  skipUntracked?: boolean
+  /** Pre-read git config entries reused from `.git/config` signature cache. */
+  configEntries?: readonly [string, string][]
+  /** Queue scheduling priority passed to `exec` for `git status`. */
+  priority?: ExecPriority
+  /** Clock used as fallback when `ExecResult.durationMs` is absent. */
+  now?: () => number
+}
+
+interface DetailedSummaryRead {
+  value: RepositorySummaryGitPart
+  statusDurationMs: number
+  statusTimedOut: boolean
+  /** Newly read config entries when `git config` ran and exited 0 or 1, else null. */
+  fetchedConfigEntries: [string, string][] | null
+}
+
+/** Adaptive cache TTL scaled by observed `git status` execution duration. */
+export function summaryCacheTtlMs(durationMs: number, failed = false): number {
+  if (failed) {
+    return durationMs >= SUMMARY_SLOW_THRESHOLD_MS
+      ? SUMMARY_CACHE_VERY_SLOW_MS
+      : SUMMARY_FAILURE_FAST_MS
+  }
+  if (durationMs >= SUMMARY_VERY_SLOW_THRESHOLD_MS) return SUMMARY_CACHE_VERY_SLOW_MS
+  if (durationMs >= SUMMARY_SLOW_THRESHOLD_MS) return SUMMARY_CACHE_SLOW_MS
+  if (durationMs >= SUMMARY_FAST_THRESHOLD_MS) return SUMMARY_CACHE_MEDIUM_MS
+  return SUMMARY_CACHE_FAST_MS
+}
+
+async function run(
+  exec: Exec,
+  root: string,
+  args: string[],
+  priority?: ExecPriority,
+): Promise<ExecResult | null> {
   try {
-    return await exec('git', args, { cwd: root, timeoutMs: GIT_TIMEOUT_MS })
+    return await exec('git', args, {
+      cwd: root,
+      timeoutMs: GIT_TIMEOUT_MS,
+      ...(priority !== undefined ? { priority } : {}),
+    })
   } catch {
     return null
+  }
+}
+
+async function readRepositorySummaryDetailed(
+  exec: Exec,
+  root: string,
+  gitlabOptions?: ParseGitlabRemoteOptions,
+  options: ReadRepositorySummaryOptions = {},
+): Promise<DetailedSummaryRead> {
+  const clock = options.now ?? Date.now
+  const untrackedArg = options.skipUntracked ? '--untracked-files=no' : '--untracked-files=normal'
+  const statusStartedAt = clock()
+  const [status, config] = await Promise.all([
+    run(exec, root, ['status', '--porcelain=v2', '--branch', '-z', untrackedArg], options.priority),
+    options.configEntries !== undefined
+      ? Promise.resolve(null)
+      : run(exec, root, [
+          'config',
+          '-z',
+          '--get-regexp',
+          '^(remote\\..+\\.url|branch\\..+\\.remote)$',
+        ]),
+  ])
+  const statusDurationMs = status?.durationMs ?? Math.max(0, clock() - statusStartedAt)
+  const statusTimedOut = status?.failure === 'timeout'
+
+  let fetchedConfigEntries: [string, string][] | null = null
+  if (options.configEntries === undefined && config && config.failure === null) {
+    if (config.code === 0) fetchedConfigEntries = parseConfigEntries(config.stdout)
+    // Exit code 1 means no entry matched.
+    else if (config.code === 1) fetchedConfigEntries = []
+  }
+
+  if (!status || status.failure !== null || status.code !== 0) {
+    return { value: FAILED, statusDurationMs, statusTimedOut, fetchedConfigEntries }
+  }
+  const parsed = parsePorcelainStatus(status.stdout)
+  const entries = parsePorcelainEntries(status.stdout)
+  // An unborn branch has a name in git's output but no commit to compare.
+  const unborn = parsed.oid === null
+  const branch = unborn ? null : parsed.branch
+  const published = parsed.upstream !== null && parsed.ahead !== null
+  const configEntries = options.configEntries ?? fetchedConfigEntries
+  const remote = configEntries ? pickRemote(configEntries, branch) : null
+  return {
+    value: {
+      branch,
+      upstream: published ? parsed.upstream : null,
+      ahead: published ? (parsed.ahead ?? 0) : 0,
+      behind: published ? parsed.behind : 0,
+      changed: entries.paths.length + entries.untrackedPaths.length + entries.folders.length,
+      github: remote ? parseGithubRemote(remote.url) : null,
+      gitlab: remote ? parseGitlabRemote(remote.url, gitlabOptions) : null,
+      ...(unborn ? { unborn: true as const } : {}),
+    },
+    statusDurationMs,
+    statusTimedOut,
+    fetchedConfigEntries,
   }
 }
 
@@ -50,85 +179,334 @@ export async function readRepositorySummary(
   exec: Exec,
   root: string,
   gitlabOptions?: ParseGitlabRemoteOptions,
-): Promise<GitPart> {
-  const [status, config] = await Promise.all([
-    run(exec, root, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=normal']),
-    run(exec, root, ['config', '-z', '--get-regexp', '^(remote\\..+\\.url|branch\\..+\\.remote)$']),
-  ])
-  if (!status || status.failure !== null || status.code !== 0) return FAILED
-  const parsed = parsePorcelainStatus(status.stdout)
-  const entries = parsePorcelainEntries(status.stdout)
-  // An unborn branch has a name in git's output but no commit to compare.
-  const unborn = parsed.oid === null
-  const branch = unborn ? null : parsed.branch
-  const published = parsed.upstream !== null && parsed.ahead !== null
-  // Exit code 1 means no entry matched.
-  const remote =
-    config && config.failure === null && config.code === 0
-      ? pickRemote(parseConfigEntries(config.stdout), branch)
-      : null
-  return {
-    branch,
-    upstream: published ? parsed.upstream : null,
-    ahead: published ? (parsed.ahead ?? 0) : 0,
-    behind: published ? parsed.behind : 0,
-    changed: entries.paths.length + entries.untrackedPaths.length + entries.folders.length,
-    github: remote ? parseGithubRemote(remote.url) : null,
-    gitlab: remote ? parseGitlabRemote(remote.url, gitlabOptions) : null,
-    ...(unborn ? { unborn: true as const } : {}),
+  options?: ReadRepositorySummaryOptions,
+): Promise<RepositorySummaryGitPart> {
+  return (await readRepositorySummaryDetailed(exec, root, gitlabOptions, options)).value
+}
+
+async function resolveGitPaths(
+  root: string,
+  fs: SummaryFs,
+): Promise<{ gitDir: string; commonDir: string } | null> {
+  const dotGit = join(root, '.git')
+  let info: SummaryStat
+  try {
+    info = await fs.stat(dotGit)
+  } catch {
+    return null
   }
+  if (info.isDirectory()) return { gitDir: dotGit, commonDir: dotGit }
+  if (!info.isFile() || info.size === 0 || info.size > MAX_DOT_GIT_FILE_BYTES) return null
+  let content: string
+  try {
+    content = await fs.readFile(dotGit, 'utf8')
+  } catch {
+    return null
+  }
+  const firstLine =
+    content
+      .replace(/^\uFEFF/, '')
+      .split(/\r?\n/, 1)[0]
+      ?.trim() ?? ''
+  const match = /^gitdir:\s*(.+)$/i.exec(firstLine)
+  const pointer = match?.[1]?.trim()
+  if (!pointer) return null
+  const gitDir = resolve(root, pointer)
+  let commonDir = gitDir
+  const commonFile = join(gitDir, 'commondir')
+  try {
+    const commonStat = await fs.stat(commonFile)
+    if (commonStat.isFile() && commonStat.size > 0 && commonStat.size <= MAX_DOT_GIT_FILE_BYTES) {
+      const commonRaw = (await fs.readFile(commonFile, 'utf8'))
+        .replace(/^\uFEFF/, '')
+        .split(/\r?\n/, 1)[0]
+        ?.trim()
+      if (commonRaw) commonDir = resolve(gitDir, commonRaw)
+    }
+  } catch {
+    // Non-worktree gitdir has no commondir file.
+  }
+  return { gitDir, commonDir }
+}
+
+async function statSignature(path: string, fs: SummaryFs): Promise<string> {
+  try {
+    const info = await fs.stat(path)
+    return `${info.mtimeMs}:${info.size}`
+  } catch {
+    return 'missing'
+  }
+}
+
+async function readIndexSize(gitDir: string, fs: SummaryFs): Promise<number> {
+  try {
+    const info = await fs.stat(join(gitDir, 'index'))
+    return info.isFile() ? info.size : 0
+  } catch {
+    return 0
+  }
+}
+
+function lruSet<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > limit) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
+  const max = Math.max(1, Math.trunc(limit))
+  let active = 0
+  const queue: Array<() => void> = []
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= max) {
+      await new Promise<void>((resolveWait) => queue.push(resolveWait))
+    }
+    active += 1
+    try {
+      return await task()
+    } finally {
+      active -= 1
+      const next = queue.shift()
+      if (next) next()
+    }
+  }
+}
+
+export interface RepositorySummariesOptions {
+  /** Awaits an active live `readStatus` refresh for `root` so summary reads reuse its seeded result. */
+  awaitLiveRefresh?: (root: string) => Promise<void>
+  /** Shared concurrency cap across all concurrent summary calls; defaults to `SUMMARY_CONCURRENCY`. */
+  concurrency?: number
+  /** Override for `.git/index` large-repo degradation threshold in bytes. */
+  largeIndexBytes?: number
+  /** Override for degraded untracked re-probe interval in milliseconds. */
+  degradedReprobeMs?: number
+  /** Filesystem hooks, overridable in tests. */
+  fs?: SummaryFs
+  /** Global git config file paths, overridable in tests. */
+  globalConfigFiles?: () => string[]
 }
 
 export interface RepositorySummaryReader {
   (targets: readonly RepositoryTarget[]): Promise<RepositorySummary[]>
-  /** 清除指定仓库根路径的摘要缓存，确保显式刷新或写操作后立即可读到最新状态。 */
+  /** Clears the cached summary for `root` while preserving slow-repo telemetry and config cache. */
   invalidate: (root: string) => void
+  /** Seeds a fresh summary and observed full `git status` duration from a live `readStatus`. */
+  seed: (root: string, value: RepositorySummaryGitPart, durationMs: number) => void
+  /** Records an observed full `git status` duration (for example after a live timeout). */
+  recordStatusDuration: (root: string, durationMs: number, failed?: boolean) => void
 }
 
-/** Summaries of the targets, in their order, each read again once it is a few seconds old. */
+interface RepoSummaryTelemetry {
+  lastDurationMs: number
+  slowNormalDurationMs: number
+  degradedAt: number
+  degradedByDuration: boolean
+}
+
+/** Summaries of the targets, in their order, with shared low concurrency and adaptive TTL backoff. */
 export function createRepositorySummaries(
   exec: Exec,
   now: () => number,
   keyOf: (root: string) => string,
   getGitlabOptions?: () => Promise<ParseGitlabRemoteOptions | undefined>,
+  options: RepositorySummariesOptions = {},
 ): RepositorySummaryReader {
-  const cache = new Map<string, { at: number; value: GitPart }>()
-  const loads = new Map<string, Promise<GitPart>>()
+  const fs = options.fs ?? DEFAULT_FS
+  const getGlobalConfigFiles = options.globalConfigFiles ?? globalConfigFiles
+  const largeIndexBytes = options.largeIndexBytes ?? LARGE_INDEX_BYTES
+  const degradedReprobeMs = options.degradedReprobeMs ?? DEGRADED_REPROBE_MS
+  const limitRun = createLimiter(options.concurrency ?? SUMMARY_CONCURRENCY)
 
-  const read = (root: string): Promise<GitPart> => {
-    const key = keyOf(root)
+  const cache = new Map<string, { at: number; ttlMs: number; value: RepositorySummaryGitPart }>()
+  const configCache = new Map<string, { signature: string; entries: [string, string][] }>()
+  const telemetry = new Map<string, RepoSummaryTelemetry>()
+  const generations = new Map<string, number>()
+  const loads = new Map<string, Promise<RepositorySummaryGitPart>>()
+
+  const bumpGeneration = (key: string): number => {
+    const next = (generations.get(key) ?? 0) + 1
+    lruSet(generations, key, next, SUMMARY_CACHE_SIZE * 2)
+    return next
+  }
+
+  const getFreshCache = (key: string): RepositorySummaryGitPart | null => {
     const cached = cache.get(key)
-    if (cached && now() - cached.at < SUMMARY_CACHE_MS) return Promise.resolve(cached.value)
+    if (!cached) return null
+    if (now() - cached.at < cached.ttlMs) return cached.value
+    return null
+  }
+
+  const recordFullStatusTelemetry = (key: string, durationMs: number, failed: boolean): void => {
+    const prev = telemetry.get(key)
+    const slow = durationMs >= SUMMARY_SLOW_THRESHOLD_MS
+    if (slow) {
+      lruSet(
+        telemetry,
+        key,
+        {
+          lastDurationMs: durationMs,
+          slowNormalDurationMs: durationMs,
+          degradedAt: now(),
+          degradedByDuration: true,
+        },
+        SUMMARY_CACHE_SIZE,
+      )
+    } else if (!failed) {
+      lruSet(
+        telemetry,
+        key,
+        {
+          lastDurationMs: durationMs,
+          slowNormalDurationMs: 0,
+          degradedAt: 0,
+          degradedByDuration: false,
+        },
+        SUMMARY_CACHE_SIZE,
+      )
+    } else if (prev) {
+      lruSet(telemetry, key, { ...prev, lastDurationMs: durationMs }, SUMMARY_CACHE_SIZE)
+    }
+  }
+
+  const read = (root: string): Promise<RepositorySummaryGitPart> => {
+    const key = keyOf(root)
+    const cached = getFreshCache(key)
+    if (cached !== null) return Promise.resolve(cached)
     let load = loads.get(key)
     if (!load) {
-      load = Promise.resolve(getGitlabOptions?.())
-        .then((gitlabOptions) => readRepositorySummary(exec, root, gitlabOptions))
-        .then((value) => {
-          cache.delete(key)
-          cache.set(key, { at: now(), value })
-          while (cache.size > SUMMARY_CACHE_SIZE) {
-            const oldest = cache.keys().next().value
-            if (oldest === undefined) break
-            cache.delete(oldest)
+      load = (async () => {
+        if (options.awaitLiveRefresh) {
+          await options.awaitLiveRefresh(root).catch(() => {})
+          const seeded = getFreshCache(key)
+          if (seeded !== null) return seeded
+        }
+        return await limitRun(async () => {
+          // Re-check cache after waiting in queue in case a live refresh seeded it.
+          const afterWait = getFreshCache(key)
+          if (afterWait !== null) return afterWait
+
+          const gen = generations.get(key) ?? 0
+          const [gitlabOptions, gitPaths] = await Promise.all([
+            Promise.resolve(getGitlabOptions?.()),
+            resolveGitPaths(root, fs),
+          ])
+
+          let configSig: string | null = null
+          let cachedConfigEntries: [string, string][] | undefined
+          let isLargeIndex = false
+          if (gitPaths !== null) {
+            const configPaths = [join(gitPaths.commonDir, 'config'), ...getGlobalConfigFiles()]
+            const [sigParts, indexBytes] = await Promise.all([
+              Promise.all(configPaths.map((path) => statSignature(path, fs))),
+              readIndexSize(gitPaths.gitDir, fs),
+            ])
+            configSig = sigParts.join('|')
+            const hit = configCache.get(key)
+            if (hit && hit.signature === configSig) cachedConfigEntries = hit.entries
+            isLargeIndex = indexBytes >= largeIndexBytes
           }
-          return value
+
+          const priorTelemetry = telemetry.get(key)
+          const reprobeDue =
+            priorTelemetry?.degradedByDuration === true &&
+            now() - priorTelemetry.degradedAt >= degradedReprobeMs
+          const skipUntracked =
+            isLargeIndex || (priorTelemetry?.degradedByDuration === true && !reprobeDue)
+
+          const detailed = await readRepositorySummaryDetailed(exec, root, gitlabOptions, {
+            skipUntracked,
+            configEntries: cachedConfigEntries,
+            priority: 'low',
+            now,
+          })
+
+          if (configSig !== null && detailed.fetchedConfigEntries !== null) {
+            lruSet(
+              configCache,
+              key,
+              { signature: configSig, entries: detailed.fetchedConfigEntries },
+              SUMMARY_CACHE_SIZE,
+            )
+          }
+
+          const failed = detailed.value.failed === true
+          const effectiveDurationMs = detailed.statusTimedOut
+            ? Math.max(detailed.statusDurationMs, SUMMARY_SLOW_THRESHOLD_MS)
+            : detailed.statusDurationMs
+
+          if (!skipUntracked) {
+            recordFullStatusTelemetry(key, effectiveDurationMs, failed)
+          } else {
+            lruSet(
+              telemetry,
+              key,
+              {
+                lastDurationMs: effectiveDurationMs,
+                slowNormalDurationMs: priorTelemetry?.slowNormalDurationMs ?? 0,
+                degradedAt: priorTelemetry?.degradedAt ?? 0,
+                degradedByDuration: priorTelemetry?.degradedByDuration ?? false,
+              },
+              SUMMARY_CACHE_SIZE,
+            )
+          }
+
+          let ttlMs = summaryCacheTtlMs(effectiveDurationMs, failed)
+          if (skipUntracked && !failed) {
+            // Keep degraded large/slow repos on a relaxed cadence even when --untracked-files=no is quick.
+            const floorTtl =
+              priorTelemetry?.degradedByDuration &&
+              priorTelemetry.slowNormalDurationMs >= SUMMARY_VERY_SLOW_THRESHOLD_MS
+                ? SUMMARY_CACHE_SLOW_MS
+                : SUMMARY_CACHE_MEDIUM_MS
+            ttlMs = Math.max(ttlMs, floorTtl)
+          }
+
+          // Only cache if no invalidation or newer seed happened while this read was in flight.
+          if ((generations.get(key) ?? 0) === gen) {
+            lruSet(cache, key, { at: now(), ttlMs, value: detailed.value }, SUMMARY_CACHE_SIZE)
+          }
+          return detailed.value
         })
-        .finally(() => loads.delete(key))
+      })().finally(() => {
+        if (loads.get(key) === load) loads.delete(key)
+      })
       loads.set(key, load)
     }
     return load
   }
 
   const summarize = ((targets: readonly RepositoryTarget[]) =>
-    mapLimit(targets, SUMMARY_CONCURRENCY, async (target) => ({
-      root: target.root,
-      name: target.name,
-      source: target.source,
-      ...(await read(target.root)),
-    }))) as RepositorySummaryReader
+    Promise.all(
+      targets.map(async (target) => ({
+        root: target.root,
+        name: target.name,
+        source: target.source,
+        ...(await read(target.root)),
+      })),
+    )) as RepositorySummaryReader
 
   summarize.invalidate = (root: string) => {
-    cache.delete(keyOf(root))
+    const key = keyOf(root)
+    bumpGeneration(key)
+    cache.delete(key)
+  }
+
+  summarize.seed = (root: string, value: RepositorySummaryGitPart, durationMs: number) => {
+    const key = keyOf(root)
+    bumpGeneration(key)
+    recordFullStatusTelemetry(key, durationMs, value.failed === true)
+    const ttlMs = summaryCacheTtlMs(durationMs, value.failed === true)
+    lruSet(cache, key, { at: now(), ttlMs, value }, SUMMARY_CACHE_SIZE)
+  }
+
+  summarize.recordStatusDuration = (root: string, durationMs: number, failed = false) => {
+    const key = keyOf(root)
+    recordFullStatusTelemetry(key, durationMs, failed)
   }
 
   return summarize

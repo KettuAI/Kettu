@@ -604,8 +604,47 @@ export async function folderSettings(
       return openCodeSettings(harness, cwd, platform, home)
     case 'qwen':
       return qwenSettings(cwd, platform)
+    case 'kiro':
+      return kiroSettings(cwd, platform)
     default:
       return null
+  }
+}
+
+/**
+ * Kiro CLI's project layer, which it loads only in a folder it trusts: the hooks and agents under
+ * `.kiro` from the repository's root down to `cwd`, and its `.kiro/settings/cli.json`. Its MCP
+ * servers are asked about on their own.
+ */
+async function kiroSettings(cwd: string, platform: Platform): Promise<FolderSettings | null> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const base = p.resolve(cwd)
+  const items: DeclaredItem[] = []
+  const files: string[] = []
+  for (const root of await projectRoots(cwd, platform)) {
+    for (const [folder, kind] of [
+      ['hooks', 'hook'],
+      ['agents', 'setting'],
+    ] as const) {
+      for (const file of await filesUnder(p.join(root, '.kiro', folder), base, platform)) {
+        items.push({ kind, target: clip(file) })
+        files.push(file)
+      }
+    }
+    const config = p.join(root, '.kiro', 'settings', 'cli.json')
+    if ((await readText(config)) !== null) {
+      const relative = p.relative(base, config)
+      items.push({ kind: 'setting', target: clip(relative) })
+      files.push(relative)
+    }
+  }
+  if (items.length === 0) return null
+  const unique = [...new Set(files)]
+  return {
+    harness: 'kiro',
+    items,
+    files: unique,
+    digest: sha(await filesDigest(base, unique, platform)),
   }
 }
 

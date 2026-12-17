@@ -1174,4 +1174,144 @@ describe('AgySubagents swarm kill and restart convergence (#5490)', () => {
       subagents.stop()
     }
   })
+
+  it('prevents 300ms ping-pong between live ACP tool_call and stale waiting swarmMemberFor, then converges after grace or swarm_wait (#6671)', async () => {
+    vi.useFakeTimers()
+    let swarmState: 'working' | 'waiting' = 'waiting'
+    const fx = setup({
+      swarmMemberFor: (childId) =>
+        childId === 'w-active-6671'
+          ? {
+              name: 'worker-a',
+              role: 'worker',
+              model: 'gemini-4-neon',
+              workspaceMode: 'inherit',
+              killed: false,
+              state: swarmState,
+            }
+          : null,
+    })
+    try {
+      fx.setRows([
+        {
+          id: 'w-active-6671',
+          parentId: fx.coordId,
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          killed: false,
+          agent: 'worker-a',
+          title: 'Worker A',
+        },
+      ])
+
+      // Discover worker while disk snapshot still transiently reports waiting.
+      fx.subagents.noted(fx.coordId, swarmToolUpdate('tc-status-6671', { action: 'status' }), false)
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS)
+      expect(fx.subagents.running(fx.coordId)).toBe(false)
+      fx.subagents.markLoaded('w-active-6671', fx.coordId)
+      fx.coord.effects.length = 0
+      fx.ended.length = 0
+
+      // Live ACP tool_call wakes the worker; the 300ms fast probe and stale syncSwarmSnapshot must
+      // NOT immediately flip it back to idle during CHILD_ACTIVITY_GRACE_MS.
+      fx.subagents.noted(
+        'w-active-6671',
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-live-work-1',
+          name: 'read_file',
+          title: 'Read file',
+          kind: 'read',
+          status: 'in_progress',
+        } as unknown as acp.SessionUpdate,
+        false,
+      )
+      expect(fx.subagents.running(fx.coordId)).toBe(true)
+      expect(fx.coord.effects).toEqual([
+        expect.objectContaining({ sessionId: 'w-active-6671', state: { kind: 'running' } }),
+      ])
+
+      // 300ms fast probe sees stale swarmState='waiting' but defers during grace window.
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS)
+      expect(fx.subagents.running(fx.coordId)).toBe(true)
+      expect(fx.ended).toEqual([])
+      expect(fx.coord.effects).toHaveLength(1)
+
+      // Stale disk snapshot pushed during grace window also does not flip it back to idle.
+      fx.subagents.syncSwarmSnapshot(
+        fx.coordId,
+        makeSwarmSnapshot(fx.coordId, [
+          {
+            name: 'worker-a',
+            conversationId: 'w-active-6671',
+            state: 'waiting',
+            workspaceMode: 'inherit',
+          },
+        ]),
+        new Map([['w-active-6671', 'waiting']]),
+      )
+      expect(fx.subagents.running(fx.coordId)).toBe(true)
+      expect(fx.ended).toEqual([])
+
+      // Once disk catches up to wake_mode="working", worker stays running indefinitely past grace.
+      swarmState = 'working'
+      await vi.advanceTimersByTimeAsync(CHILD_ACTIVITY_GRACE_MS + READ_MS * 2)
+      expect(fx.subagents.running(fx.coordId)).toBe(true)
+      expect(fx.ended).toEqual([])
+
+      // Explicit swarm_wait (completed) immediately clears live-activity grace and converges to idle,
+      // and a stale diskStates='working' snapshot does not undo swarmWaiting.
+      fx.subagents.noted(
+        'w-active-6671',
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-live-work-2',
+          name: 'post_message',
+          title: 'Run post_message',
+          kind: 'other',
+          rawInput: { text: '@coordinator [done] finished' },
+          status: 'in_progress',
+        } as unknown as acp.SessionUpdate,
+        false,
+      )
+      fx.subagents.noted(
+        'w-active-6671',
+        {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-wait-6671',
+          name: 'swarm_wait',
+          title: 'Run swarm_wait',
+          kind: 'other',
+          status: 'completed',
+        } as unknown as acp.SessionUpdate,
+        false,
+      )
+      expect(fx.subagents.running(fx.coordId)).toBe(false)
+      fx.subagents.syncSwarmSnapshot(
+        fx.coordId,
+        makeSwarmSnapshot(fx.coordId, [
+          {
+            name: 'worker-a',
+            conversationId: 'w-active-6671',
+            state: 'waiting',
+            workspaceMode: 'inherit',
+          },
+        ]),
+        new Map([['w-active-6671', 'working']]),
+      )
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS)
+      expect(fx.subagents.running(fx.coordId)).toBe(false)
+
+      // Disk transition waiting->working wakes via noteSwarmMemberDiskWake and resumes running.
+      fx.subagents.noteSwarmMemberDiskWake('w-active-6671')
+      await vi.advanceTimersByTimeAsync(FIRST_READ_MS)
+      expect(fx.subagents.running(fx.coordId)).toBe(true)
+
+      // If disk says waiting and no live ACP activity arrives past CHILD_ACTIVITY_GRACE_MS, it settles.
+      swarmState = 'waiting'
+      await vi.advanceTimersByTimeAsync(CHILD_ACTIVITY_GRACE_MS + IDLE_BACKOFF_MS[0] * 2)
+      expect(fx.subagents.running(fx.coordId)).toBe(false)
+    } finally {
+      fx.subagents.stop()
+    }
+  })
 })

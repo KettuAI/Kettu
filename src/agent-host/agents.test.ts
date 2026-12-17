@@ -5,13 +5,19 @@ import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentAccount, AgentStatus } from '@shared/agent-host'
+import type { AgentAccount, AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from './agent-options'
-import { AgentManager } from './agents'
+import { agentError, AgentManager } from './agents'
 import type { ExitInfo, SpawnedAgent } from './agent-process'
-import type { AgentConnection, AgentInit, ConnectionHooks, SessionOptions } from './connection'
+import {
+  AgentRequestError,
+  type AgentConnection,
+  type AgentInit,
+  type ConnectionHooks,
+  type SessionOptions,
+} from './connection'
 import type { Env } from './find-command'
 import { formatCommand } from './quote'
 import { TextRing } from './ring'
@@ -96,6 +102,8 @@ async function createManager(options: {
   settings: () => HostSettings
   detect: (def: AgentDefinition, ctx: DetectContext) => Promise<Detection>
   probeCli?: (program: string) => Promise<CliVersion>
+  isOfficialDisabled?: (agentId: AgentId) => boolean
+  hasUsableBoundProvider?: (agentId: AgentId) => boolean
 }) {
   const root = await tempFolder('kettu-agents-remembered-')
   const program = path.join(root, process.platform === 'win32' ? 'agent.cmd' : 'agent')
@@ -138,6 +146,10 @@ async function createManager(options: {
     status: (status) => emitted.push(status),
     processes: () => {},
     authCommands: () => {},
+    ...(options.isOfficialDisabled ? { isOfficialDisabled: options.isOfficialDisabled } : {}),
+    ...(options.hasUsableBoundProvider
+      ? { hasUsableBoundProvider: options.hasUsableBoundProvider }
+      : {}),
   })
   return { agents, program, emitted, rememberedSnapshots }
 }
@@ -5118,5 +5130,740 @@ describe('CodeBuddy model probing and caching (#6241)', () => {
     } finally {
       await agents.stopAll()
     }
+  })
+})
+
+describe('agentError quota/rate-limit downgrade (#6675)', () => {
+  it('downgrades auth_required errors carrying HTTP 403 quota_exceeded or rate_limit JSON to agent_error', () => {
+    const quota = agentError(
+      new AgentRequestError(
+        'auth_required',
+        'API Error: 403 https://gateway.example: {"error":{"code":"group_daily_quota_exceeded","type":"quota_exceeded"}} (HTTP 403)',
+      ),
+    )
+    expect(quota.code).toBe('agent_error')
+
+    const rateLimitData = agentError(
+      new AgentRequestError('auth_required', 'HTTP 403 Forbidden', undefined, {
+        error: { type: 'rate_limit_error', code: 'rate_limit_exceeded' },
+      }),
+    )
+    expect(rateLimitData.code).toBe('agent_error')
+
+    const genuineAuth = agentError(
+      new AgentRequestError('auth_required', 'Failed to authenticate. API Error: 401'),
+    )
+    expect(genuineAuth.code).toBe('auth_required')
+  })
+})
+
+describe('Devin cold-start model discovery (#6684)', () => {
+  it('probes and caches cold-start Devin models on Windows .cmd shims and handles signed-out or unsupported CLIs (#6684)', async () => {
+    const dir = await tempFolder('kettu-devin-cold-start-')
+    const npmDir = path.join(dir, 'AppData', 'Roaming', 'npm')
+    await mkdir(npmDir, { recursive: true })
+    const devinCmd = path.join(npmDir, 'devin.cmd')
+    await writeFile(
+      devinCmd,
+      '@echo off\r\nnode "%~dp0\\node_modules\\devin\\bin\\devin.js" %*\r\n',
+      'utf8',
+    )
+
+    let currentVersion = '3000.17.21'
+    let serverChoices = [
+      { value: 'swe-2-1-max', name: 'SWE-2.1 Max' },
+      { value: 'gpt-6-3-astra-medium', name: 'GPT-6.3 Astra' },
+    ]
+    let unprompted = true
+    let launches = 0
+    let hiddenProbes = 0
+    let removedHidden = 0
+    let releaseFirstProbe: (() => void) | null = null
+
+    const createHarness = async (options?: {
+      blockFirstProbe?: boolean
+      initialChoices?: Array<{ value: string; name: string }>
+      unprompted?: boolean
+      cliVersion?: string | null
+    }) => {
+      serverChoices = options?.initialChoices ?? [
+        { value: 'swe-2-1-max', name: 'SWE-2.1 Max' },
+        { value: 'gpt-6-3-astra-medium', name: 'GPT-6.3 Astra' },
+      ]
+      unprompted = options?.unprompted ?? true
+      launches = 0
+      hiddenProbes = 0
+      removedHidden = 0
+      releaseFirstProbe = null
+
+      let savedOptions: AgentOptionsFile = { version: 1, agents: {} }
+      const optionsFile = {
+        file: path.join(dir, `agent-options-${Math.random().toString(36).slice(2)}.json`),
+        load: async () => savedOptions,
+        save: (next: AgentOptionsFile) => {
+          savedOptions = structuredClone(next)
+        },
+        flush: async () => {},
+      } as unknown as JsonFile<AgentOptionsFile>
+      const optionsStore = new AgentOptionsStore({
+        file: optionsFile,
+        changed: () => {},
+      })
+      await optionsStore.load()
+
+      const env = new EnvironmentService({
+        platform: 'win32',
+        nodeRuntime: { command: process.execPath, env: {} },
+        baseEnv: { PATH: npmDir, APPDATA: path.join(dir, 'AppData', 'Roaming'), USERPROFILE: dir },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      })
+
+      const agents = new AgentManager({
+        catalog: [DEVIN],
+        platform: 'win32',
+        nodeRuntime: { command: process.execPath, env: {} },
+        appVersion: '0.1.82',
+        env,
+        diagnostics: new Diagnostics(),
+        detect: async () => ({
+          state: 'available',
+          spec: {
+            command: devinCmd,
+            args: ['acp'],
+            env: {},
+            shell: true,
+            display: { command: devinCmd, args: ['acp'], env: {} },
+          },
+          adapter: null,
+          ...(options?.cliVersion !== null
+            ? {
+                cli: {
+                  path: devinCmd,
+                  version: options?.cliVersion ?? currentVersion,
+                  variable: null,
+                  problem: null,
+                },
+              }
+            : {}),
+        }),
+        launcher: {
+          launch: (): SpawnedAgent => {
+            launches++
+            let resolveExited!: (info: ExitInfo) => void
+            let exitedFlag = false
+            const exited = new Promise<ExitInfo>((resolve) => {
+              resolveExited = resolve
+            })
+            const finish = (): void => {
+              if (exitedFlag) return
+              exitedFlag = true
+              resolveExited({ code: 0, signal: null })
+            }
+            return {
+              transport: {
+                kind: 'stdio',
+                stdin: new PassThrough(),
+                stdout: new PassThrough(),
+              },
+              child: {} as SpawnedAgent['child'],
+              pid: 9400 + launches,
+              startedAt: Date.now(),
+              exited,
+              get hasExited() {
+                return exitedFlag
+              },
+              stop: async () => {
+                finish()
+                return exited
+              },
+              kill: async () => finish(),
+            }
+          },
+        },
+        drivers: {
+          acp: {
+            kind: 'process',
+            connect: () =>
+              ({
+                unpromptedSessions: unprompted,
+                hiddenSessions: false,
+                initialize: async (): Promise<AgentInit> => ({
+                  protocolVersion: 1,
+                  name: 'Devin Agent',
+                  version: currentVersion,
+                  capabilities: {
+                    loadSession: true,
+                    listSessions: true,
+                    listAllSessions: true,
+                    resumeSession: false,
+                    closeSession: true,
+                    deleteSession: unprompted,
+                    forkSession: false,
+                    forkAtMessage: false,
+                    ownTitles: null,
+                    logout: false,
+                    authStatus: false,
+                    steering: false,
+                    additionalDirectories: true,
+                    mcpHttp: true,
+                    mcpSse: true,
+                    mcpStdio: true,
+                    prompt: { image: true, audio: false, embeddedContext: true },
+                  },
+                  authMethods: [
+                    {
+                      id: 'devin-browser',
+                      name: 'Log in with browser',
+                      type: 'agent',
+                      args: [],
+                      env: {},
+                    },
+                  ],
+                  raw: {},
+                }),
+                authenticate: async () => {
+                  serverChoices = [
+                    { value: 'swe-2-1-max', name: 'SWE-2.1 Max' },
+                    { value: 'gpt-6-3-astra-medium', name: 'GPT-6.3 Astra' },
+                  ]
+                },
+                newSession: async (_cwd: string, opts?: SessionOptions) => {
+                  if (opts?.hidden === 'options') hiddenProbes++
+                  if (options?.blockFirstProbe && hiddenProbes === 1) {
+                    await new Promise<void>((resolve) => {
+                      releaseFirstProbe = resolve
+                    })
+                  }
+                  return {
+                    sessionId: `devin-cold-${hiddenProbes}`,
+                    config: [
+                      {
+                        id: 'mode',
+                        name: 'Session Mode',
+                        category: 'mode' as const,
+                        type: 'select' as const,
+                        value: 'accept-edits',
+                        choices: [{ value: 'accept-edits', name: 'Code' }],
+                      },
+                      {
+                        id: 'model',
+                        name: 'Model',
+                        category: 'model' as const,
+                        type: 'select' as const,
+                        value: serverChoices[0]?.value ?? '',
+                        choices: [...serverChoices],
+                      },
+                    ],
+                  }
+                },
+                loadSession: async () => ({ config: [] }),
+                listSessions: async () => ({ sessions: [], nextCursor: null }),
+                prompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+                cancel: async () => {},
+                setConfigOption: async () => [],
+                closeSession: async () => {},
+                deleteSession: async () => {},
+                removeHidden: async () => {
+                  removedHidden++
+                },
+                register: () => () => {},
+                close: () => {},
+                isClosed: false,
+              }) as unknown as AgentConnection,
+          },
+        },
+        settings: () => makeSettings({ agents: { devin: { enabled: true } } }),
+        reportsDir: path.join(dir, 'reports'),
+        adaptersDir: dir,
+        probeCli: async () => ({ version: currentVersion }),
+        timings: { idleMs: 60_000, optionsStaleMs: 6 * 60 * 60_000, optionsStaleRetryMs: 60_000 },
+        status: () => {},
+        processes: () => {},
+        authCommands: () => {},
+      })
+
+      agents.hooks = {
+        liveSessions: () => 0,
+        activeSessions: () => 0,
+        busySessions: () => 0,
+        agentExited: () => {},
+        signedIn: () => {},
+        accountChanged: () => {},
+        optionsKnown: (id) => optionsStore.known(id),
+        optionsMeta: (id) => {
+          const entry = optionsStore.get(id)
+          if (!entry) return null
+          return {
+            observedAt: entry.observedAt,
+            configFingerprint: optionsStore.configFingerprint(id),
+            hasModelOption: hasModelOption(entry.config),
+            config: entry.config,
+          }
+        },
+        optionsFingerprintSeen: (id, fp) => {
+          optionsStore.setConfigFingerprint(id, fp)
+        },
+        optionsSeen: (id, config) => {
+          optionsStore.started(id, config)
+        },
+        configChanged: () => {},
+      }
+
+      return { agents, optionsStore }
+    }
+
+    // 1. Cold start on Windows devin.cmd: never cached yet, coalesces concurrent readOptions + readFirstOptions.
+    const cold = await createHarness({ blockFirstProbe: true })
+    try {
+      await cold.agents.detectAll()
+      expect(cold.optionsStore.get('devin')).toBeNull()
+      expect(await cold.agents.hasStaleConfigOptions('devin')).toBe(true)
+
+      const bgRead = cold.agents.readOptions('devin')
+      await vi.waitFor(() => {
+        expect(releaseFirstProbe).not.toBeNull()
+      })
+      const firstRead = cold.agents.readFirstOptions('devin')
+      releaseFirstProbe!()
+      await Promise.all([bgRead, firstRead])
+
+      expect(launches).toBe(1)
+      expect(hiddenProbes).toBe(1)
+      expect(removedHidden).toBe(1)
+      expect(
+        cold.optionsStore
+          .get('devin')
+          ?.config.find((o) => o.category === 'model')
+          ?.choices?.map((c) => c.value),
+      ).toEqual(['swe-2-1-max', 'gpt-6-3-astra-medium'])
+      expect(cold.optionsStore.configFingerprint('devin')).toContain('runtime:3000.17.21|bin:')
+      expect(cold.optionsStore.configFingerprint('devin')).toContain('devin.cmd')
+      expect(await cold.agents.hasStaleConfigOptions('devin')).toBe(false)
+
+      // Once cached and stopped, readOptions() does not respawn Devin while fresh.
+      await cold.agents.stop('devin')
+      await cold.agents.readOptions('devin')
+      expect(launches).toBe(1)
+    } finally {
+      await cold.agents.stopAll()
+    }
+
+    // 2. Signed-out cold start returns empty choices: keeps cache clean, throttles retries, and recovers on sign-in.
+    const signedOut = await createHarness({ initialChoices: [] })
+    try {
+      await signedOut.agents.detectAll()
+      expect(await signedOut.agents.hasStaleConfigOptions('devin')).toBe(true)
+
+      await signedOut.agents.readOptions('devin')
+      expect(launches).toBe(1)
+      expect(hiddenProbes).toBe(1)
+      expect(removedHidden).toBe(1)
+      expect(signedOut.optionsStore.get('devin')).toBeNull()
+      expect(signedOut.optionsStore.configFingerprint('devin')).toBeNull()
+      expect(signedOut.agents.status('devin').signIn).toBe('unknown')
+
+      // Throttled while still signed out.
+      expect(await signedOut.agents.hasStaleConfigOptions('devin')).toBe(false)
+      await signedOut.agents.stop('devin')
+      await signedOut.agents.readOptions('devin')
+      expect(launches).toBe(1)
+
+      // Completing browser authenticate() clears throttle and probes & caches the real model catalog.
+      await signedOut.agents.authenticate('devin', 'devin-browser', {
+        device: false,
+        openLink: () => {},
+      })
+      await vi.waitFor(() => {
+        expect(hiddenProbes).toBe(2)
+        expect(
+          signedOut.optionsStore
+            .get('devin')
+            ?.config.find((o) => o.category === 'model')
+            ?.choices?.map((c) => c.value),
+        ).toEqual(['swe-2-1-max', 'gpt-6-3-astra-medium'])
+      })
+      expect(await signedOut.agents.hasStaleConfigOptions('devin')).toBe(false)
+    } finally {
+      await signedOut.agents.stopAll()
+    }
+
+    // 2b. Terminal login followed by refreshAccount(..., { force: true, afterSignIn: true }) clears throttle and caches models.
+    const terminalLogin = await createHarness({ initialChoices: [] })
+    try {
+      await terminalLogin.agents.detectAll()
+      await terminalLogin.agents.readOptions('devin')
+      expect(terminalLogin.optionsStore.get('devin')).toBeNull()
+      expect(await terminalLogin.agents.hasStaleConfigOptions('devin')).toBe(false)
+
+      await terminalLogin.agents.stop('devin')
+      serverChoices = [{ value: 'swe-2-1-pro', name: 'SWE-2.1 Pro' }]
+      await terminalLogin.agents.refreshAccount('devin', { force: true, afterSignIn: true })
+      await vi.waitFor(() => {
+        expect(
+          terminalLogin.optionsStore
+            .get('devin')
+            ?.config.find((o) => o.category === 'model')
+            ?.choices?.map((c) => c.value),
+        ).toEqual(['swe-2-1-pro'])
+      })
+      expect(await terminalLogin.agents.hasStaleConfigOptions('devin')).toBe(false)
+    } finally {
+      await terminalLogin.agents.stopAll()
+    }
+
+    // 3. Older Devin CLI without sessionCapabilities.delete does not repeatedly respawn on cold start.
+    currentVersion = '3000.13.4'
+    const unsupported = await createHarness({ unprompted: false, cliVersion: null })
+    try {
+      await unsupported.agents.detectAll()
+      expect(await unsupported.agents.hasStaleConfigOptions('devin')).toBe(true)
+
+      await unsupported.agents.readOptions('devin')
+      expect(launches).toBe(1)
+      expect(hiddenProbes).toBe(0)
+      expect(await unsupported.agents.hasStaleConfigOptions('devin')).toBe(false)
+
+      await unsupported.agents.stop('devin')
+      expect(await unsupported.agents.hasStaleConfigOptions('devin')).toBe(false)
+      await unsupported.agents.readOptions('devin')
+      expect(launches).toBe(1)
+    } finally {
+      await unsupported.agents.stopAll()
+    }
+  })
+})
+
+describe('AgentManager officialDisabled limit clearing (#6702)', () => {
+  it('clears cached limits, errors, resets, and persisted agents.json when official source is disabled', async () => {
+    let officialDisabled = false
+    const detect = vi.fn(async (): Promise<Detection> => ({
+      state: 'not-installed',
+      detail: 'missing',
+      reason: { kind: 'not-installed' },
+    }))
+    const { agents, emitted, rememberedSnapshots } = await createManager({
+      catalog: [CODEX],
+      settings: () => makeSettings(),
+      detect,
+      isOfficialDisabled: (agentId) => agentId === 'codex' && officialDisabled,
+    })
+
+    const staleLimit = {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 95,
+      resetsAt: 1_770_600_000_000,
+      state: 'warning' as const,
+      observedAt: 1_770_000_000_000,
+    }
+    agents.restore({
+      version: 1,
+      agents: {
+        codex: {
+          account: { kind: 'account', label: 'ChatGPT Plus', email: 'user@example.com' },
+          limits: [staleLimit],
+        },
+      },
+    })
+
+    // Seed internal limitsError, resets, and balances as well to verify complete cleanup.
+    const slot = (
+      agents as unknown as {
+        slots: Map<
+          AgentId,
+          {
+            limitsReadAt: number
+            limitsError: string | null
+            limitsErrorAction: { kind: 'verify-account'; url: string } | null
+            resets: { count: number; each: null; observedAt: number } | null
+            resetsError: 'failed' | null
+            resetsReadAt: number
+            balances: { label: string; amount: number; currency: string }[]
+          }
+        >
+      }
+    ).slots.get('codex')!
+    slot.limitsReadAt = 1_770_000_000_000
+    slot.limitsError = 'rate limit poll failed'
+    slot.limitsErrorAction = { kind: 'verify-account', url: 'https://example.com/verify' }
+    slot.resets = { count: 2, each: null, observedAt: 1_770_000_000_000 }
+    slot.resetsError = 'failed'
+    slot.resetsReadAt = 1_770_000_000_000
+    slot.balances = [{ label: 'Credits', amount: 12, currency: 'USD' }]
+
+    expect(agents.status('codex').limits).toEqual([staleLimit])
+    expect(agents.limitsOf('codex')).toEqual([staleLimit])
+    expect(agents.cachedUsageLimits('codex')).toHaveLength(1)
+
+    emitted.length = 0
+    rememberedSnapshots.length = 0
+
+    // Disabling the official source clears cached official limits in memory and persisted state.
+    officialDisabled = true
+    agents.officialDisabledChanged('codex', true)
+
+    const disabledStatus = agents.status('codex')
+    expect(disabledStatus.officialDisabled).toBe(true)
+    expect(disabledStatus.limits).toEqual([])
+    expect(disabledStatus.limitsError).toBeUndefined()
+    expect(disabledStatus.limitsErrorAction).toBeUndefined()
+    expect(disabledStatus.resets).toBeUndefined()
+    expect(disabledStatus.resetsError).toBeUndefined()
+    expect(disabledStatus.balances).toBeUndefined()
+    expect(disabledStatus.account).toEqual({
+      kind: 'account',
+      label: 'ChatGPT Plus',
+      email: 'user@example.com',
+    })
+
+    expect(slot.limitsReadAt).toBe(0)
+    expect(slot.limitsError).toBeNull()
+    expect(slot.limitsErrorAction).toBeNull()
+    expect(slot.resets).toBeNull()
+    expect(slot.resetsError).toBeNull()
+    expect(slot.resetsReadAt).toBe(0)
+    expect(slot.balances).toEqual([])
+
+    expect(agents.limitsOf('codex')).toEqual([])
+    expect(agents.cachedUsageLimits()).toEqual([])
+    expect(agents.cachedUsageLimits('codex')).toEqual([])
+    expect(emitted.at(-1)).toMatchObject({
+      id: 'codex',
+      officialDisabled: true,
+      limits: [],
+    })
+    expect(rememberedSnapshots.at(-1)?.agents.codex?.limits).toEqual([])
+
+    // Live limit updates and forced/background refreshes stay ignored while officialDisabled is true.
+    agents.setLimit('codex', staleLimit)
+    agents.allowLimits('codex')
+    agents.setExtraUsage('codex', true)
+    await agents.refreshLimits('codex')
+    await agents.refreshLimits('codex', { force: true })
+    expect(detect).not.toHaveBeenCalled()
+    expect(agents.status('codex').limits).toEqual([])
+    expect(agents.limitsOf('codex')).toEqual([])
+
+    // Re-enabling official source clears the flag on status and allows fresh limit recording.
+    emitted.length = 0
+    officialDisabled = false
+    agents.officialDisabledChanged('codex', false)
+    expect(agents.status('codex').officialDisabled).toBeUndefined()
+    expect(emitted.at(-1)?.officialDisabled).toBeUndefined()
+
+    agents.setLimit('codex', { ...staleLimit, usedPercent: 12 })
+    expect(agents.status('codex').limits.map((l) => l.usedPercent)).toEqual([12])
+  })
+
+  it('prunes stale persisted official limits on restore when officialDisabled is already enabled', async () => {
+    const { agents, rememberedSnapshots } = await createManager({
+      catalog: [CODEX],
+      settings: () => makeSettings(),
+      detect: async () => ({
+        state: 'not-installed',
+        detail: 'missing',
+        reason: { kind: 'not-installed' },
+      }),
+      isOfficialDisabled: (agentId) => agentId === 'codex',
+    })
+
+    agents.restore({
+      version: 1,
+      agents: {
+        codex: {
+          account: { kind: 'account', label: 'ChatGPT Plus', email: 'user@example.com' },
+          limits: [
+            {
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 95,
+              resetsAt: 1_770_600_000_000,
+              state: 'warning',
+              observedAt: 1_770_000_000_000,
+            },
+          ],
+        },
+      },
+    })
+
+    expect(agents.status('codex')).toMatchObject({
+      officialDisabled: true,
+      limits: [],
+      account: { kind: 'account', label: 'ChatGPT Plus', email: 'user@example.com' },
+    })
+    expect(agents.limitsOf('codex')).toEqual([])
+    expect(agents.cachedUsageLimits()).toEqual([])
+    expect(rememberedSnapshots.at(-1)?.agents.codex?.limits).toEqual([])
+  })
+
+  it('tracks hasUsableProvider on AgentStatus and refreshes status on provider changes (#6793)', async () => {
+    let officialDisabled = true
+    let usableBound = false
+    const { agents, emitted } = await createManager({
+      catalog: [PI],
+      settings: () => makeSettings(),
+      detect: async () => ({
+        state: 'not-installed',
+        detail: 'missing',
+        reason: { kind: 'not-installed' },
+      }),
+      isOfficialDisabled: (agentId) => agentId === 'pi' && officialDisabled,
+      hasUsableBoundProvider: (agentId) => agentId === 'pi' && usableBound,
+    })
+
+    expect(agents.status('pi').officialDisabled).toBe(true)
+    expect(agents.status('pi').hasUsableProvider).toBeUndefined()
+    expect(await agents.hasStaleConfigOptions('pi')).toBe(false)
+
+    emitted.length = 0
+    usableBound = true
+    agents.refreshProviderStates()
+    expect(agents.status('pi').hasUsableProvider).toBe(true)
+    expect(emitted.at(-1)?.hasUsableProvider).toBe(true)
+
+    emitted.length = 0
+    usableBound = false
+    agents.refreshProviderStates('pi')
+    expect(agents.status('pi').hasUsableProvider).toBeUndefined()
+    expect(emitted.at(-1)?.hasUsableProvider).toBeUndefined()
+    officialDisabled = false
+    agents.officialDisabledChanged('pi', false)
+    expect(agents.status('pi').officialDisabled).toBeUndefined()
+  })
+
+  it('tracks Codex credit-overage extraUsage across successful turns, rolling updates, and limit rejections (#6812)', async () => {
+    const { agents } = await createManager({
+      catalog: [CODEX],
+      settings: () => makeSettings(),
+      detect: async () => ({
+        state: 'not-installed',
+        detail: 'missing',
+        reason: { kind: 'not-installed' },
+      }),
+    })
+
+    const baseNow = 1_800_000_000_000
+    const nextWeek = baseNow + 5 * 24 * 60 * 60 * 1000
+    const slot = (
+      agents as unknown as {
+        slots: Map<
+          string,
+          {
+            account: AgentAccount | null
+            balances: ProviderBalance[]
+            codexCreditsState: 'unknown' | 'available' | 'unavailable'
+            codexCreditsObservedAt: number
+          }
+        >
+      }
+    ).slots.get('codex')!
+    slot.account = { kind: 'account', label: 'ChatGPT Pro 200', email: 'pro@example.com' }
+    slot.balances = [{ label: 'Balance', amount: 120, currency: 'credits' }]
+    slot.codexCreditsState = 'available'
+    slot.codexCreditsObservedAt = baseNow
+
+    const weeklyLimit: PlanLimit = {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 100,
+      resetsAt: nextWeek,
+      state: 'reached',
+      observedAt: baseNow,
+    }
+    const sparkLimit: PlanLimit = {
+      window: 'gpt_5_3_codex_spark_seven_day',
+      label: 'Weekly · GPT-5.3-Codex-Spark',
+      usedPercent: 100,
+      resetsAt: nextWeek,
+      state: 'reached',
+      observedAt: baseNow,
+    }
+    agents.setLimit('codex', weeklyLimit)
+    agents.setLimit('codex', sparkLimit)
+    expect(agents.status('codex').limits.every((l) => !l.extraUsage)).toBe(true)
+
+    // 1. Successful official turn on gpt-5.4 covers the matching weekly pool without touching unrelated spark pool.
+    const modelOption: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gpt-5.4',
+      choices: [
+        { value: 'gpt-5.4', name: 'GPT-5.4' },
+        { value: 'gpt-5.3-codex-spark', name: 'GPT-5.3-Codex-Spark' },
+      ],
+    }
+    agents.noteCodexTurnSucceeded('codex', {
+      model: modelOption,
+      turnStartedAt: baseNow + 1_000,
+      now: baseNow + 5_000,
+    })
+    const afterTurn = agents.status('codex').limits
+    expect(afterTurn.find((l) => l.window === 'seven_day')).toMatchObject({
+      state: 'reached',
+      extraUsage: true,
+      observedAt: baseNow + 5_000,
+    })
+    expect(
+      afterTurn.find((l) => l.window === 'gpt_5_3_codex_spark_seven_day')?.extraUsage,
+    ).toBeUndefined()
+
+    // 2. Subsequent rolling account/rateLimits/updated for the same exhausted period preserves extraUsage.
+    agents.setLimit('codex', {
+      ...weeklyLimit,
+      observedAt: baseNow + 10_000,
+    })
+    expect(agents.status('codex').limits.find((l) => l.window === 'seven_day')?.extraUsage).toBe(
+      true,
+    )
+
+    // 3. Backend rejecting a turn revokes extraUsage and bumps observedAt.
+    agents.noteCodexLimitRejected('codex', baseNow + 15_000)
+    const afterReject = agents.status('codex').limits.find((l) => l.window === 'seven_day')
+    expect(afterReject?.extraUsage).toBeUndefined()
+    expect(afterReject?.observedAt).toBe(baseNow + 15_000)
+
+    // 4. If credits became freshly unavailable during the turn itself, turn completion must NOT re-enable extraUsage.
+    slot.balances = []
+    slot.codexCreditsState = 'unavailable'
+    slot.codexCreditsObservedAt = baseNow + 21_000
+    agents.noteCodexTurnSucceeded('codex', {
+      model: modelOption,
+      turnStartedAt: baseNow + 20_000,
+      now: baseNow + 25_000,
+    })
+    expect(
+      agents.status('codex').limits.find((l) => l.window === 'seven_day')?.extraUsage,
+    ).toBeUndefined()
+
+    // 5. Once weekly window recovers (<100%), extraUsage does not carry over.
+    slot.codexCreditsState = 'available'
+    agents.noteCodexTurnSucceeded('codex', {
+      model: modelOption,
+      turnStartedAt: baseNow + 26_000,
+      now: baseNow + 28_000,
+    })
+    expect(agents.status('codex').limits.find((l) => l.window === 'seven_day')?.extraUsage).toBe(
+      true,
+    )
+    agents.setLimit('codex', {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 3,
+      resetsAt: nextWeek + 7 * 24 * 60 * 60 * 1000,
+      state: 'ok',
+      observedAt: baseNow + 30_000,
+    })
+    const recovered = agents.status('codex').limits.find((l) => l.window === 'seven_day')
+    expect(recovered).toMatchObject({ usedPercent: 3, state: 'ok' })
+    expect(recovered?.extraUsage).toBeUndefined()
   })
 })

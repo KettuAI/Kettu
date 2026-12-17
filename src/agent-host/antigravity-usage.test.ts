@@ -6,7 +6,10 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   AGY_FILE_TOKEN_ENV,
+  AGY_UNIFIED_SESSION_FILENAME,
+  AGY_UNIFIED_TOKEN_FILENAME,
   antigravityTokenFile,
+  antigravityUnifiedTokenFile,
   antigravityUsageProbeHome,
   writeAgyTokenFile,
 } from './antigravity-token'
@@ -449,6 +452,187 @@ describe('readAntigravityUsage isolated probe home environment and token write-b
     expect(seenEnv?.[AGY_FILE_TOKEN_ENV]).toBe('1')
     expect(await readFile(antigravityTokenFile(home, platform), 'utf8')).toBe(externalToken)
   })
+
+  it('copies antigravity-oauth-token-unified, settings.json, and cache/onboarding.json into probe home and writes back refreshed unified tokens (#6795)', async () => {
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const home = await tempFolder('kettu-agy-probe-unified-')
+    const initialUnified = JSON.stringify({
+      token: {
+        access_token: 'ya29.enterprise-initial',
+        refresh_token: '1//enterprise-refresh',
+        token_type: 'Bearer',
+        expiry: '2099-01-01T00:00:00Z',
+      },
+      auth_method: 'gcp',
+      unified: true,
+      id_token_email: 'user@org.edu',
+      project_id: 'my-ge-project',
+      region: 'us',
+      user_tier: 'gcp-ge-standard-tier',
+      tier_display_name: 'Gemini Enterprise Standard',
+      license_type: 1,
+    })
+    const refreshedUnified = JSON.stringify({
+      token: {
+        access_token: 'ya29.enterprise-refreshed',
+        refresh_token: '1//enterprise-refresh',
+        token_type: 'Bearer',
+        expiry: '2099-06-01T00:00:00Z',
+      },
+      auth_method: 'gcp',
+      unified: true,
+      id_token_email: 'user@org.edu',
+      project_id: 'my-ge-project',
+      region: 'us',
+      user_tier: 'gcp-ge-standard-tier',
+      tier_display_name: 'Gemini Enterprise Standard',
+      license_type: 1,
+    })
+    const cliSettings = JSON.stringify({ gcp: { project: 'my-ge-project', location: 'us' } })
+    const geminiSettings = JSON.stringify({ selectedAuthType: 'oauth-business' })
+    const onboarding = JSON.stringify({
+      consumerOnboardingComplete: false,
+      enterpriseOnboardingComplete: true,
+      onboardingComplete: true,
+    })
+
+    await writeAgyTokenFile(home, initialUnified, platform, AGY_UNIFIED_TOKEN_FILENAME)
+    await mkdir(path.join(home, '.gemini', 'antigravity-cli', 'cache'), { recursive: true })
+    await writeFile(
+      path.join(home, '.gemini', 'antigravity-cli', 'settings.json'),
+      cliSettings,
+      'utf8',
+    )
+    await writeFile(path.join(home, '.gemini', 'settings.json'), geminiSettings, 'utf8')
+    await writeFile(
+      path.join(home, '.gemini', 'antigravity-cli', 'cache', 'onboarding.json'),
+      onboarding,
+      'utf8',
+    )
+
+    const probeHome = antigravityUsageProbeHome(home, platform)
+    const probeUnifiedPath = antigravityUnifiedTokenFile(probeHome, platform)
+    const probeLegacyPath = antigravityTokenFile(probeHome, platform)
+    const probeSessionPath = path.join(
+      probeHome,
+      '.gemini',
+      'antigravity-cli',
+      AGY_UNIFIED_SESSION_FILENAME,
+    )
+    // Pre-create a stale legacy token in probeHome to verify it gets removed when absent in ownHome.
+    await mkdir(path.dirname(probeLegacyPath), { recursive: true })
+    await writeFile(probeLegacyPath, makeStoredToken(), 'utf8')
+
+    const homeEnvKey = platform === 'win32' ? 'USERPROFILE' : 'HOME'
+    const usage = await readAntigravityUsage(
+      {
+        name: 'Enterprise Antigravity',
+        program: '/usr/local/bin/agy',
+        args: [],
+        env: { [homeEnvKey]: home },
+        cwd: home,
+        platform,
+        timeoutMs: 5_000,
+        version: '1.5.32',
+        isolatedTokenHome: home,
+        run: async () => {
+          expect(await readFile(probeUnifiedPath, 'utf8')).toBe(initialUnified)
+          await expect(readFile(probeLegacyPath, 'utf8')).rejects.toThrow()
+          expect(
+            await readFile(
+              path.join(probeHome, '.gemini', 'antigravity-cli', 'settings.json'),
+              'utf8',
+            ),
+          ).toBe(cliSettings)
+          expect(await readFile(path.join(probeHome, '.gemini', 'settings.json'), 'utf8')).toBe(
+            geminiSettings,
+          )
+          expect(
+            await readFile(
+              path.join(probeHome, '.gemini', 'antigravity-cli', 'cache', 'onboarding.json'),
+              'utf8',
+            ),
+          ).toBe(onboarding)
+          // Simulate agy refreshing the unified token and writing a companion session file.
+          await writeFile(probeUnifiedPath, refreshedUnified, 'utf8')
+          await writeFile(probeSessionPath, 'probe-session', 'utf8')
+          return makeProgramRun(VALID_USAGE_JSON, VALID_USAGE_JSON, 0)
+        },
+      },
+      Date.now(),
+    )
+
+    expect(usage.limits).toHaveLength(1)
+    // Probe copies of unified token and session file are always removed.
+    await expect(readFile(probeUnifiedPath, 'utf8')).rejects.toThrow()
+    await expect(readFile(probeSessionPath, 'utf8')).rejects.toThrow()
+    // Source unified token receives the atomic refresh write-back; legacy file is not created.
+    expect(await readFile(antigravityUnifiedTokenFile(home, platform), 'utf8')).toBe(
+      refreshedUnified,
+    )
+    await expect(readFile(antigravityTokenFile(home, platform), 'utf8')).rejects.toThrow()
+  })
+
+  it('copies both unified and legacy tokens when both exist and writes back only the refreshed file (#6795)', async () => {
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const home = await tempFolder('kettu-agy-probe-both-')
+    const initialUnified = JSON.stringify({
+      token: {
+        access_token: 'ya29.unified-1',
+        refresh_token: '1//unified',
+        expiry: '2099-01-01T00:00:00Z',
+      },
+      auth_method: 'gcp',
+      unified: true,
+      id_token_email: 'user@org.edu',
+    })
+    const refreshedUnified = JSON.stringify({
+      token: {
+        access_token: 'ya29.unified-2',
+        refresh_token: '1//unified',
+        expiry: '2099-07-01T00:00:00Z',
+      },
+      auth_method: 'gcp',
+      unified: true,
+      id_token_email: 'user@org.edu',
+    })
+    const initialLegacy = makeStoredToken()
+    await writeAgyTokenFile(home, initialUnified, platform, AGY_UNIFIED_TOKEN_FILENAME)
+    await writeAgyTokenFile(home, initialLegacy, platform)
+
+    const probeHome = antigravityUsageProbeHome(home, platform)
+    const probeUnifiedPath = antigravityUnifiedTokenFile(probeHome, platform)
+    const probeLegacyPath = antigravityTokenFile(probeHome, platform)
+    const homeEnvKey = platform === 'win32' ? 'USERPROFILE' : 'HOME'
+
+    await readAntigravityUsage(
+      {
+        name: 'Enterprise Antigravity',
+        program: '/usr/local/bin/agy',
+        args: [],
+        env: { [homeEnvKey]: home },
+        cwd: home,
+        platform,
+        timeoutMs: 5_000,
+        version: '1.5.32',
+        isolatedTokenHome: home,
+        run: async () => {
+          expect(await readFile(probeUnifiedPath, 'utf8')).toBe(initialUnified)
+          expect(await readFile(probeLegacyPath, 'utf8')).toBe(initialLegacy)
+          await writeFile(probeUnifiedPath, refreshedUnified, 'utf8')
+          return makeProgramRun(VALID_USAGE_JSON, VALID_USAGE_JSON, 0)
+        },
+      },
+      Date.now(),
+    )
+
+    await expect(readFile(probeUnifiedPath, 'utf8')).rejects.toThrow()
+    await expect(readFile(probeLegacyPath, 'utf8')).rejects.toThrow()
+    expect(await readFile(antigravityUnifiedTokenFile(home, platform), 'utf8')).toBe(
+      refreshedUnified,
+    )
+    expect(await readFile(antigravityTokenFile(home, platform), 'utf8')).toBe(initialLegacy)
+  })
 })
 
 describe('parseAntigravityAcpUsage', () => {
@@ -532,12 +716,24 @@ describe('parseAntigravityAcpUsage', () => {
     ].join('\n')
 
     const parsed = parseAntigravityAcpUsage(unavailable, now)
+    expect(parsed?.hasQuotaSection).toBe(true)
     expect(parsed?.usage.limits).toHaveLength(1)
     expect(parsed?.usage.limits[0]).toMatchObject({
       window: 'five_hour_gemini_models',
       usedPercent: 20,
       resetsAt: Date.UTC(2026, 11, 15, 14, 0, 0),
     })
+
+    const sessionOnly = [
+      '### Session',
+      '- Context: 4,096 / 1,048,576 tokens (0%)',
+      '- Total tokens: 4,096 (input: 4,000, output: 96)',
+    ].join('\n')
+    const parsedSessionOnly = parseAntigravityAcpUsage(sessionOnly, now)
+    expect(parsedSessionOnly).not.toBeNull()
+    expect(parsedSessionOnly?.hasQuotaSection).toBe(false)
+    expect(parsedSessionOnly?.usage.limits).toEqual([])
+    expect(parsedSessionOnly?.context).toEqual({ used: 4096, size: 1048576 })
 
     expect(parseAntigravityAcpUsage('Here is a normal answer.', now)).toBeNull()
     expect(parseAntigravityAcpResetTime('2026-12-22T16:22:04Z')).toBe(

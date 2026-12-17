@@ -253,7 +253,8 @@
     "escalate_work_request": "Escalate work request",
     "handoff_to_bot": "Hand off to Bot",
     "open_bot_chat": "Open Bot chat",
-    "register_project": "Register folder as project"
+    "register_project": "Register folder as project",
+    "unregister_project": "Unregister sidebar project"
   },
   "agyTool": {
     "invoke_subagent": "Start sub-agent",
@@ -1561,6 +1562,7 @@
       "worktreeHint": "A task works in a worktree and on a branch of its own.",
       "worktreeNote": "A task works in its own worktree, on a new branch cut from <base>{{base}}</base>. Kettu names it when you send.",
       "textOnly": "A task takes text only: remove the attachments to send it.",
+      "attachmentsDisabled": "Workflow launch takes text only and does not accept file or image attachments.",
       "stepAgents": "Choose an enabled agent to run workflow steps.",
       "previewFoot": "Auto steps pick models automatically from your prompt complexity and plan limits",
       "previewFootAuto": "Auto steps pick models automatically from your prompt complexity and plan limits",
@@ -1804,6 +1806,8 @@
     "label": "Thread",
     "loadOlder": "Load earlier messages",
     "olderFailed": "Couldn't load earlier messages",
+    "loadMore": "Load more messages",
+    "gapFailed": "Couldn't load more messages",
     "tokens_one": "{{tokens}} token",
     "tokens_other": "{{tokens}} tokens",
     "phase": {
@@ -1822,7 +1826,14 @@
       "approval": "Waiting for your approval",
       "question": "Waiting for your answer",
       "waiting_background": "Waiting on background tasks",
+      "waiting_model": "Waiting for model response",
       "working": "Working"
+    },
+    "modelWait": {
+      "retrying": "Waiting for model response · retry {{attempt}}",
+      "retryingOf": "Waiting for model response · retry {{attempt}}/{{max}}",
+      "waitedPrefix": "idle ",
+      "lastError": "Last error: {{error}}"
     },
     "resume": "Resume",
     "continuePrompt": "Continue",
@@ -1890,7 +1901,8 @@
       "filterCount": "{{matched}}/{{total}}",
       "noMatch": "No messages match “{{query}}”",
       "running": "Running",
-      "loading": "Loading"
+      "loading": "Loading",
+      "jumpFailed": "Couldn't jump to message"
     },
     "jump": {
       "label": "Jump to latest",

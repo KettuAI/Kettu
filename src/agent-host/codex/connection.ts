@@ -912,6 +912,10 @@ export class CodexConnection implements AgentConnection {
   private threadArchiveUnsupported = false
   /** Set once this Codex process refuses `thread/unarchive`, skipping further unarchive sync calls. */
   private threadUnarchiveUnsupported = false
+  /** Set once this Codex process refuses `thread/name/set`, skipping further title sync calls. */
+  private threadNameSetUnsupported = false
+  /** Thread names recently pushed by Kettu via `renameSession`, to ignore Codex's immediate echo. */
+  private readonly syncedThreadNames = new Map<string, string[]>()
   private initialized = false
   /** The Codex home folder `initialize` reported, for recognizing user-level config files. */
   private codexHome: string | null = null
@@ -1070,6 +1074,7 @@ export class CodexConnection implements AgentConnection {
         closeSession: true,
         deleteSession: true,
         archiveSession: true,
+        renameSession: true,
         forkSession: true,
         forkAtMessage: true,
         // app-server names no thread by itself; Codex's own clients write the titles.
@@ -2450,12 +2455,16 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  /** Runs a thread lifecycle RPC (`thread/archive`, `thread/unarchive`, `thread/delete`), retrying while Codex finishes closing the thread. */
-  private async callThreadLifecycle<T>(method: string, threadId: string): Promise<T> {
+  /** Runs a thread lifecycle RPC (`thread/archive`, `thread/unarchive`, `thread/delete`, `thread/name/set`), retrying while Codex finishes closing the thread. */
+  private async callThreadLifecycle<T>(
+    method: string,
+    threadId: string,
+    extra?: Record<string, unknown>,
+  ): Promise<T> {
     const until = Date.now() + CLOSING_WAIT_MS
     for (;;) {
       try {
-        return await this.call<T>(method, { threadId })
+        return await this.call<T>(method, extra ? { threadId, ...extra } : { threadId })
       } catch (error) {
         const closing = error instanceof AgentRequestError && CLOSING.test(error.message)
         if (!closing || this.isClosed || Date.now() >= until) throw error
@@ -2511,17 +2520,43 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
+  async renameSession(sessionId: string, title: string): Promise<void> {
+    if (this.threadNameSetUnsupported) return
+    const name = title.trim().replace(/\s+/g, ' ')
+    if (!sessionId || !name) return
+    this.noteSyncedThreadName(sessionId, name)
+    try {
+      await this.callThreadLifecycle('thread/name/set', sessionId, { name })
+    } catch (error) {
+      this.unnoteSyncedThreadName(sessionId, name)
+      if (isUnsupportedRpcError(error)) {
+        this.threadNameSetUnsupported = true
+        this.hooks.log(
+          'warn',
+          `Codex does not support thread/name/set: ${(error as Error).message}`,
+        )
+        return
+      }
+      if (error instanceof AgentRequestError && error.code === RESOURCE_NOT_FOUND) {
+        return
+      }
+      throw error
+    }
+  }
+
   async deleteSession(sessionId: string): Promise<void> {
     try {
       await this.callThreadLifecycle('thread/delete', sessionId)
     } catch (error) {
       if (error instanceof AgentRequestError && error.code === RESOURCE_NOT_FOUND) {
         this.threads.delete(sessionId)
+        this.syncedThreadNames.delete(sessionId)
         return
       }
       throw error
     }
     this.threads.delete(sessionId)
+    this.syncedThreadNames.delete(sessionId)
   }
 
   async listSessions(
@@ -2625,6 +2660,37 @@ export class CodexConnection implements AgentConnection {
     }
     const parent = parentId ?? this.parents.get(childId)
     if (parent) this.threads.get(parent)?.mapper.noteSubagentTitled(childId)
+  }
+
+  private noteSyncedThreadName(threadId: string, name: string): void {
+    const pending = this.syncedThreadNames.get(threadId) ?? []
+    pending.push(name)
+    if (pending.length > 8) pending.shift()
+    this.syncedThreadNames.delete(threadId)
+    this.syncedThreadNames.set(threadId, pending)
+    if (this.syncedThreadNames.size > KNOWN_CHILDREN) {
+      this.syncedThreadNames.delete(this.syncedThreadNames.keys().next().value!)
+    }
+  }
+
+  private unnoteSyncedThreadName(threadId: string, name: string): void {
+    const pending = this.syncedThreadNames.get(threadId)
+    if (!pending) return
+    const index = pending.lastIndexOf(name)
+    if (index !== -1) pending.splice(index, 1)
+    if (pending.length === 0) this.syncedThreadNames.delete(threadId)
+  }
+
+  private consumeSyncedThreadName(threadId: string, rawName: string): boolean {
+    const pending = this.syncedThreadNames.get(threadId)
+    if (!pending) return false
+    const normalized = rawName.trim().replace(/\s+/g, ' ')
+    if (!normalized) return false
+    const index = pending.indexOf(normalized)
+    if (index === -1) return false
+    pending.splice(index, 1)
+    if (pending.length === 0) this.syncedThreadNames.delete(threadId)
+    return true
   }
 
   private child(id: string, parent: string): ThreadRecord {
@@ -2949,7 +3015,10 @@ export class CodexConnection implements AgentConnection {
         break
       case 'thread/name/updated': {
         if (p.threadName === undefined) return
-        if (typeof p.threadName === 'string' && isReservedCodexTitle(p.threadName)) return
+        if (typeof p.threadName === 'string') {
+          if (this.consumeSyncedThreadName(threadId, p.threadName)) return
+          if (isReservedCodexTitle(p.threadName)) return
+        }
         const renamed = normalizeSubagentTitle(
           typeof p.threadName === 'string' ? p.threadName : null,
         )
@@ -3337,9 +3406,15 @@ export class CodexConnection implements AgentConnection {
   private pushLimits(snapshot: RateLimitSnapshot | undefined): void {
     if (!snapshot) return
     this.syncPlanFromLimits(snapshot.planType)
-    const mapped = mapRateLimitsSnapshot(snapshot, Date.now())
+    const now = Date.now()
+    const mapped = mapRateLimitsSnapshot(snapshot, now)
     if (mapped.balances.length > 0 || mapped.hasCreditsField) {
       this.hooks.balances?.(mapped.balances)
+    }
+    if (mapped.creditsUnavailable) {
+      this.hooks.codexCredits?.('unavailable', now)
+    } else if (mapped.creditsAvailable) {
+      this.hooks.codexCredits?.('available', now)
     }
     if (mapped.limits.length === 0) return
     // The limits are the account's, so any session can carry them; one with a turn first.
@@ -3917,6 +3992,7 @@ export class CodexConnection implements AgentConnection {
         // The new title comes back as `thread/name/updated`.
         return this.answer(record, async () => {
           if (!rest) return usageMessage(name)
+          this.syncedThreadNames.delete(record.id)
           await this.call('thread/name/set', { threadId: record.id, name: rest })
           return null
         })
@@ -4254,6 +4330,11 @@ export class CodexConnection implements AgentConnection {
     const mapped = mapRateLimitsResponse(response, now)
     if (mapped.balances.length > 0 || mapped.hasCreditsField) {
       this.hooks.balances?.(mapped.balances)
+    }
+    if (mapped.creditsUnavailable) {
+      this.hooks.codexCredits?.('unavailable', now)
+    } else if (mapped.creditsAvailable) {
+      this.hooks.codexCredits?.('available', now)
     }
     return mapped.limits
   }

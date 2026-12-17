@@ -8,7 +8,11 @@ import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
-import { botDeliveryMerged, botDeliveryWaits } from '@shared/bot-delivery'
+import {
+  botDeliveryMerged,
+  botDeliveryWaits,
+  isBotDeliveryPendingDecision,
+} from '@shared/bot-delivery'
 import {
   BOT_WORKSPACE_READ_MAX_BYTES,
   DEFAULT_BOT_LIMITS,
@@ -5823,11 +5827,11 @@ describe('Bot topics and grouped retries (#3696)', () => {
     ).rejects.toThrow(/retry_of/)
   })
 
-  it('同一任务多次失败后通过 retry_of 重试并最终成功时，旧失败尝试不计入 needsYouCount 且重启后仍归零', async () => {
+  it('failed work attempts never inflate needsYouCount or override running status, across retries and restarts', async () => {
     const bot = await makeBot()
     await manager.sendMain({ botId: bot.id, text: 'Run deploy checks' })
 
-    // 第 1 次尝试当日失败：未被取代时应正常计入 needsYouCount。
+    // First attempt fails today: historical failures stay in Not done without setting needs_you.
     const r1 = await manager.dispatch({ botId: bot.id, ...work('Deploy check') })
     await manager.onLocalSessionUpdate({
       sessionId: r1.sessionId!,
@@ -5836,16 +5840,16 @@ describe('Bot topics and grouped retries (#3696)', () => {
       error: 'Network timeout #1',
     })
     let view = await manager.get(bot.id)
-    expect(view.needsYouCount).toBe(1)
-    expect(view.status).toBe('needs_you')
+    expect(view.needsYouCount).toBe(0)
+    expect(view.status).toBe('idle')
 
-    // 通过 retry_of 发起第 2 次尝试：r1 已被取代，运行中不应继续残留 needs_you。
+    // Retrying via retry_of runs cleanly with needsYouCount=0.
     const r2 = await manager.dispatch({ botId: bot.id, ...work('Deploy check', r1.id) })
     view = await manager.get(bot.id)
     expect(view.needsYouCount).toBe(0)
     expect(view.status).toBe('running')
 
-    // 第 2 次尝试再次失败：仅最新失败尝试计 1，不累加已被取代的 r1。
+    // Second attempt fails again: still does not turn the Bot into needs_you.
     await manager.onLocalSessionUpdate({
       sessionId: r2.sessionId!,
       status: 'failed',
@@ -5853,13 +5857,32 @@ describe('Bot topics and grouped retries (#3696)', () => {
       error: 'Network timeout #2',
     })
     view = await manager.get(bot.id)
-    expect(view.needsYouCount).toBe(1)
-    expect(view.status).toBe('needs_you')
+    expect(view.needsYouCount).toBe(0)
+    expect(view.status).toBe('idle')
 
-    // 第 3 次尝试最终成功交付：所有旧失败尝试均带 supersededBy，needsYouCount 归 0 且无 needs_you 残留。
+    // Third attempt succeeds; an unrelated unretried failure alongside a running task keeps status=running.
     const r3 = await manager.dispatch({ botId: bot.id, ...work('Deploy check', r2.id) })
     await manager.onLocalSessionUpdate({
       sessionId: r3.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+    })
+    const unretried = await manager.dispatch({ botId: bot.id, ...work('Unretried task') })
+    await manager.onLocalSessionUpdate({
+      sessionId: unretried.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Still broken',
+    })
+    const concurrent = await manager.dispatch({ botId: bot.id, ...work('Active follow-up') })
+    view = await manager.get(bot.id)
+    expect(view.needsYouCount).toBe(0)
+    expect(view.activeCount).toBe(1)
+    expect(view.status).toBe('running')
+
+    await manager.onLocalSessionUpdate({
+      sessionId: concurrent.sessionId!,
       status: 'ready',
       permissionCount: 0,
       lastTurnEndedAt: Date.now(),
@@ -5869,53 +5892,7 @@ describe('Bot topics and grouped retries (#3696)', () => {
     expect(view.activeCount).toBe(0)
     expect(view.status).toBe('idle')
 
-    // 同期另有一条未被取代的当日失败任务，仍应正常计入 needsYouCount。
-    const unretried = await manager.dispatch({ botId: bot.id, ...work('Unretried task') })
-    await manager.onLocalSessionUpdate({
-      sessionId: unretried.sessionId!,
-      status: 'failed',
-      permissionCount: 0,
-      error: 'Still broken',
-    })
-    view = await manager.get(bot.id)
-    expect(view.needsYouCount).toBe(1)
-    expect(view.status).toBe('needs_you')
-
-    // 重启恢复后，持久化账本中旧失败尝试依然带 supersededBy，仅保留未取代的那 1 条。
-    await manager.dispose()
-    manager = new BotManager({
-      userDataPath: tmpDir,
-      platform: 'darwin',
-      hostName: () => 'MacBook Pro',
-      settings: () => makeHostSettings(),
-      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
-      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
-      sessions: sessions.bridge,
-      remote: async (): Promise<BotRemoteAnswer> => ({ ok: true, data: [] }),
-      emit: () => {},
-      log: () => {},
-      reportDebounceMs: 5,
-    })
-    await manager.load()
-    view = await manager.get(bot.id)
-    expect(view.needsYouCount).toBe(1)
-    expect(view.status).toBe('needs_you')
-
-    // 当未取代的失败任务也被重试并最终成功后，needsYouCount 彻底归 0，重启后亦不反弹。
-    const fixed = await manager.dispatch({
-      botId: bot.id,
-      ...work('Unretried task', unretried.id),
-    })
-    await manager.onLocalSessionUpdate({
-      sessionId: fixed.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-      lastTurnEndedAt: Date.now(),
-    })
-    view = await manager.get(bot.id)
-    expect(view.needsYouCount).toBe(0)
-    expect(view.status).toBe('idle')
-
+    // Restart recovery preserves needsYouCount=0 for unarchived failures.
     await manager.dispose()
     manager = new BotManager({
       userDataPath: tmpDir,
@@ -10125,7 +10102,8 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(cleanView.needsYouCount).toBe(0)
     expect(cleanView.status).toBe('idle')
 
-    // 再额外写入一条未被取代的当日失败，应正常计入 needsYouCount=1 且状态为 needs_you。
+    // Unarchived failed and approval_timeout items must not increment needsYouCount on recovery;
+    // only active actionable items (such as waiting_user or delivery awaiting choice) do.
     await manager.dispose()
     await storage.saveRequests([
       ...(await storage.loadRequests()),
@@ -10138,12 +10116,57 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
         endedAt: clock - 500,
         updatedAt: clock - 500,
       },
+      {
+        ...base,
+        id: 'req-real-timeout',
+        title: 'Timed-out approval',
+        sessionId: 'work-real-timeout',
+        status: 'approval_timeout',
+        error: null,
+        endedAt: null,
+        releasedAt: clock - 400,
+        updatedAt: clock - 400,
+      },
     ])
     const reloaded = makeRecoveryManager(sessions)
     await reloaded.load()
-    const failedView = await reloaded.get(bot.id)
-    expect(failedView.needsYouCount).toBe(1)
-    expect(failedView.status).toBe('needs_you')
+    const passiveView = await reloaded.get(bot.id)
+    expect(passiveView.needsYouCount).toBe(0)
+    expect(passiveView.status).toBe('idle')
+
+    await reloaded.dispose()
+    await storage.saveRequests([
+      ...(await storage.loadRequests()),
+      {
+        ...base,
+        id: 'req-active-delivery-wait',
+        title: 'Pending delivery decision',
+        sessionId: 'work-active-delivery',
+        status: 'delivered',
+        error: null,
+        summary: 'Ready for review',
+        delivery: {
+          summary: 'Ready for review',
+          checks: [],
+          checksMs: null,
+          rule: null,
+          steps: [],
+          base: 'dev',
+          added: 3,
+          removed: 1,
+          files: 1,
+          reportedAt: clock - 200,
+        },
+        endedAt: clock - 200,
+        updatedAt: clock - 200,
+      },
+    ])
+    const withActive = makeRecoveryManager(sessions)
+    await withActive.load()
+    const activeView = await withActive.get(bot.id)
+    expect(activeView.needsYouCount).toBe(1)
+    expect(activeView.status).toBe('needs_you')
+    await withActive.dispose()
   })
 
   it('readWorkStateProbe 与 resumeInterruptedWaiting 严格区分 offline 与非离线 failed，绝不误报主机离线', async () => {
@@ -12663,6 +12686,507 @@ describe('Non-Git project Bot work sessions skip worktree delivery (#6622)', () 
       ).toBeUndefined()
       expect(reloaded.find((r) => r.id === 'req-legacy-no-wt')?.delivery?.cleanedAt).toBeUndefined()
       expect(removeCalls).toEqual([])
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Concurrent handoff_to_bot scope and lifecycle race (#6783)', () => {
+  it('preserves full level, scope, and handoff tracking across concurrent handoff_to_bot calls and view reconciliation', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-6783-'))
+    const ranks = new Map<string, ModeRank>()
+    const localSessions = makeFakeSessionBridge()
+    let nowMs = 1_765_000_000_000
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () =>
+        makeHostSettings({
+          agents: { pi: { permissionModes: true } },
+          startModes: { pi: 'full-access' },
+          bots: { maxConcurrent: 6, allowAgentHandoff: true },
+        }),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('pi', 'Pi', true)],
+      sessions: {
+        ...localSessions.bridge,
+        starterRank: (sessionId) => ranks.get(sessionId) ?? null,
+      },
+      emit: () => {},
+      log: () => {},
+      now: () => (nowMs += 1),
+    })
+
+    try {
+      await mgr.load()
+      const fullGrants = [{ kind: 'computer' as const, hostId: null, level: 'full' as const }]
+      const coordinator = await mgr.create({
+        name: 'Coordinator',
+        handle: 'coordinator',
+        agentId: 'pi',
+        grants: fullGrants,
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+      })
+      const reviewer = await mgr.create({
+        name: 'Reviewer',
+        handle: 'reviewer',
+        agentId: 'pi',
+        grants: fullGrants,
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+      })
+      const coordinatorMain = await mgr.ensureMainSession(coordinator.id)
+      ranks.set(coordinatorMain, 4)
+
+      // Wire BotTools the same way host.ts does: findByHandle resolves via manager.get(found.id),
+      // which invokes reconcileLocalActiveWork while sibling handoff_to_bot calls are starting.
+      const tools = new BotTools({
+        list: () => mgr.list(),
+        get: (id) => mgr.get(id),
+        findByHandle: async (handle) => {
+          const found = mgr.findByHandle(handle)
+          return found ? mgr.get(found.id) : null
+        },
+        create: (d) => mgr.create(d),
+        update: (id, c) => mgr.update(id, c),
+        delete: (id) => mgr.delete(id),
+        workOf: (id) => mgr.workOf(id),
+        handoff: (p) => mgr.handoff(p),
+        canSeeBot: (sid, botId) => mgr.canSeeBot(sid, botId),
+        countSessions: (id) => mgr.countSessions(id),
+        allowAgentHandoff: () => true,
+        botIdOfSession: (sid) => mgr.botIdOfMainSession(sid),
+        sessionAgent: () => 'pi',
+        agents: () => [fakeAgent('pi', 'Pi', true)],
+        ask: () => {
+          throw new Error('unexpected ask')
+        },
+        settle: () => {},
+      })
+
+      // 1. Deterministic race: pause the first handoff's persistHandoffs window while sibling
+      //    handoff_to_bot calls and view reads invoke reconcileLocalActiveWork.
+      const origSaveHandoffs = BotStorage.prototype.saveHandoffs
+      let releaseFirstSave!: () => void
+      let firstSaveEntered!: () => void
+      const firstSaveReady = new Promise<void>((resolve) => {
+        firstSaveEntered = resolve
+      })
+      const firstSaveGate = new Promise<void>((resolve) => {
+        releaseFirstSave = resolve
+      })
+      let saveCalls = 0
+      const saveSpy = vi
+        .spyOn(BotStorage.prototype, 'saveHandoffs')
+        .mockImplementation(async function (this: BotStorage, ...args) {
+          saveCalls++
+          if (saveCalls === 1) {
+            firstSaveEntered()
+            await firstSaveGate
+          }
+          return origSaveHandoffs.apply(this, args)
+        })
+
+      try {
+        const caller = { sessionId: coordinatorMain, project: '/Users/dev/app' }
+        const firstCall = tools.call(caller, HANDOFF_TO_BOT, {
+          bot: '@reviewer',
+          title: 'Concurrent job 1',
+          text: 'Inspect module A',
+        })
+        await firstSaveReady
+
+        // Sibling calls arrive while job 1 is mid-startup inside handoffToWork.
+        const siblingCalls = [2, 3, 4].map((idx) =>
+          tools.call(caller, HANDOFF_TO_BOT, {
+            bot: '@reviewer',
+            title: `Concurrent job ${idx}`,
+            text: `Inspect module ${idx}`,
+          }),
+        )
+        // Also exercise bots.get(), bots.list(), and bots.workOf() concurrently during startup.
+        const concurrentViews = Promise.all([
+          mgr.get(reviewer.id),
+          mgr.list(),
+          mgr.workOf(reviewer.id),
+        ])
+        // Let sibling resolveBot -> get -> reconcileLocalActiveWork run before unblocking job 1.
+        await new Promise((r) => setTimeout(r, 15))
+        releaseFirstSave()
+
+        const [firstRes, ...restRes] = await Promise.all([firstCall, ...siblingCalls])
+        await concurrentViews
+
+        for (const res of [firstRes, ...restRes]) {
+          expect(res.isError).toBeUndefined()
+        }
+      } finally {
+        saveSpy.mockRestore()
+      }
+
+      const workCalls = vi.mocked(localSessions.bridge.createWorkSession).mock.calls
+      expect(workCalls).toHaveLength(4)
+      for (const [params] of workCalls) {
+        expect(params.level).toBe('full')
+        expect(params.bot.sourceKind).toBe('handoff')
+      }
+
+      const requests = await mgr.workOf(reviewer.id)
+      expect(requests).toHaveLength(4)
+      for (const req of requests) {
+        expect(req.level).toBe('full')
+        expect(req.scope).toEqual({ level: 'commands', web: true })
+        expect(req.handoffChain).toEqual([coordinator.id, reviewer.id])
+        expect(req.status).toBe('running')
+      }
+
+      // Persisted state/bots-requests.json matches full level and commands scope for every job.
+      const persistedLedger = JSON.parse(
+        await readFile(path.join(tmp, 'state', 'bots-requests.json'), 'utf8'),
+      ) as { requests: BotRequest[] }
+      expect(persistedLedger.requests).toHaveLength(4)
+      for (const persisted of persistedLedger.requests) {
+        expect(persisted.level).toBe('full')
+        expect(persisted.scope).toEqual({ level: 'commands', web: true })
+      }
+
+      // No spurious premature failure report or failed handoff entry update occurred.
+      expect(localSessions.reports).toEqual([])
+      expect(localSessions.handoffs.filter((h) => h.status === 'failed')).toEqual([])
+
+      // Every handoff remains live and reports back cleanly once its work finishes.
+      const reviewerView = await mgr.get(reviewer.id)
+      expect(reviewerView.handoffs?.filter((h) => h.status === 'running')).toHaveLength(4)
+      for (const req of requests) {
+        await mgr.onLocalSessionUpdate({
+          sessionId: req.sessionId!,
+          status: 'ready',
+          permissionCount: 0,
+          lastTurnEndedAt: (nowMs += 10),
+        })
+      }
+      expect(localSessions.reports).toHaveLength(4)
+      for (const report of localSessions.reports) {
+        expect(report.sessionId).toBe(coordinatorMain)
+        expect(report.from.handoff?.status).toBe('completed')
+      }
+
+      // 2. Concurrent cold load() calls coalesce cleanly and never wipe an in-flight handoff,
+      //    while a genuinely orphaned waiting_requests handoff (not starting) is still reconciled.
+      await mgr.dispose()
+      await writeFile(
+        path.join(tmp, 'state', 'bots-handoffs.json'),
+        JSON.stringify({
+          version: 1,
+          handoffs: [
+            {
+              id: 'ho_orphan_6783',
+              botId: reviewer.id,
+              sourceSessionId: coordinatorMain,
+              entryId: 'entry-orphan-6783',
+              prompt: 'Orphaned work',
+              phase: 'waiting_requests',
+              requestIds: [],
+              callerLevel: 'full',
+              fromBotId: coordinator.id,
+              title: 'Orphaned work',
+              chain: [coordinator.id, reviewer.id],
+              origin: 'owner',
+              createdAt: nowMs - 1_000,
+              updatedAt: nowMs - 1_000,
+            },
+          ],
+          history: [],
+        }),
+        'utf8',
+      )
+      const reloaded = new BotManager({
+        userDataPath: tmp,
+        platform: 'darwin',
+        hostName: () => 'Local Mac',
+        settings: () =>
+          makeHostSettings({
+            agents: { pi: { permissionModes: true } },
+            startModes: { pi: 'full-access' },
+            bots: { maxConcurrent: 6, allowAgentHandoff: true },
+          }),
+        projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+        agents: () => [fakeAgent('pi', 'Pi', true)],
+        sessions: {
+          ...localSessions.bridge,
+          starterRank: (sessionId) => ranks.get(sessionId) ?? null,
+        },
+        emit: () => {},
+        log: () => {},
+        now: () => (nowMs += 1),
+      })
+      try {
+        const loadSpy = vi.spyOn(BotStorage.prototype, 'loadAllBots')
+        const [view1, view2, coldHandoff] = await Promise.all([
+          reloaded.get(reviewer.id),
+          reloaded.list(),
+          reloaded.handoff({
+            botId: reviewer.id,
+            sessionId: coordinatorMain,
+            title: 'Cold concurrent handoff',
+            text: 'Run after restart',
+          }),
+        ])
+        expect(loadSpy).toHaveBeenCalledTimes(1)
+        loadSpy.mockRestore()
+        expect(view1.id).toBe(reviewer.id)
+        expect(view2.bots.some((b) => b.id === reviewer.id)).toBe(true)
+        const coldReq = (await reloaded.workOf(reviewer.id)).find(
+          (r) => r.id === coldHandoff.requestId,
+        )
+        expect(coldReq).toMatchObject({
+          level: 'full',
+          scope: { level: 'commands', web: true },
+          handoffChain: [coordinator.id, reviewer.id],
+        })
+        // The persisted orphan handoff was settled as failed on startup reconciliation.
+        expect(
+          (await reloaded.get(reviewer.id)).handoffs?.find((h) => h.id === 'ho_orphan_6783'),
+        ).toMatchObject({ status: 'failed' })
+      } finally {
+        await reloaded.dispose()
+      }
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('does not settle an in-flight handoff when reconciliation runs during ensureWorkspace with Pi permissionModes off', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-6783-ws-'))
+    const localSessions = makeFakeSessionBridge()
+    let nowMs = 1_765_100_000_000
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () =>
+        makeHostSettings({
+          agents: {},
+          startModes: { pi: 'full-access' },
+          bots: { maxConcurrent: 6, allowAgentHandoff: true },
+        }),
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('pi', 'Pi', true)],
+      sessions: {
+        ...localSessions.bridge,
+        // Simulate piPermissionModesEnabled === false where starterRank returns null and
+        // workspaceBaseLevel resolves from the Bot's configured chatLevel: 'full'.
+        starterRank: () => null,
+      },
+      emit: () => {},
+      log: () => {},
+      now: () => (nowMs += 1),
+    })
+
+    try {
+      await mgr.load()
+      const fullGrants = [{ kind: 'computer' as const, hostId: null, level: 'full' as const }]
+      const coordinator = await mgr.create({
+        name: 'Coordinator',
+        handle: 'coordinator',
+        agentId: 'pi',
+        chatLevel: 'full',
+        grants: fullGrants,
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+      })
+      const backend = await mgr.create({
+        name: 'Backend',
+        handle: 'backend',
+        agentId: 'pi',
+        chatLevel: 'full',
+        grants: fullGrants,
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+      })
+      const coordinatorMain = await mgr.ensureMainSession(coordinator.id)
+
+      const origEnsureWorkspace = BotStorage.prototype.ensureWorkspace
+      let releaseFirstWorkspace!: () => void
+      let firstWorkspaceEntered!: () => void
+      const firstWorkspaceReady = new Promise<void>((resolve) => {
+        firstWorkspaceEntered = resolve
+      })
+      const firstWorkspaceGate = new Promise<void>((resolve) => {
+        releaseFirstWorkspace = resolve
+      })
+      let ensureCalls = 0
+      const ensureSpy = vi
+        .spyOn(BotStorage.prototype, 'ensureWorkspace')
+        .mockImplementation(async function (this: BotStorage, botId: string) {
+          ensureCalls++
+          if (ensureCalls === 1) {
+            firstWorkspaceEntered()
+            await firstWorkspaceGate
+          }
+          return origEnsureWorkspace.call(this, botId)
+        })
+
+      try {
+        const first = mgr.handoff({
+          botId: backend.id,
+          sessionId: coordinatorMain,
+          title: 'Workspace job 1',
+          text: 'Check API layer',
+        })
+        await firstWorkspaceReady
+
+        // Reconcile while job 1 is mid-dispatchToWorkspace awaiting ensureWorkspace.
+        await Promise.all([mgr.get(backend.id), mgr.list(), mgr.workOf(backend.id)])
+        const second = mgr.handoff({
+          botId: backend.id,
+          sessionId: coordinatorMain,
+          title: 'Workspace job 2',
+          text: 'Check DB layer',
+        })
+        releaseFirstWorkspace()
+
+        const [res1, res2] = await Promise.all([first, second])
+        expect(res1.requestId).toBeTruthy()
+        expect(res2.requestId).toBeTruthy()
+      } finally {
+        ensureSpy.mockRestore()
+      }
+
+      const requests = await mgr.workOf(backend.id)
+      expect(requests).toHaveLength(2)
+      for (const req of requests) {
+        expect(req.level).toBe('full')
+        expect(req.scope).toEqual({ level: 'commands', web: true })
+        expect(req.handoffChain).toEqual([coordinator.id, backend.id])
+      }
+      expect(localSessions.reports).toEqual([])
+      expect(localSessions.handoffs.filter((h) => h.status === 'failed')).toEqual([])
+      expect(
+        (await mgr.get(backend.id)).handoffs?.filter((h) => h.status === 'running'),
+      ).toHaveLength(2)
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps manual merge action available when report_delivery misfills rule with test/build checks and empty steps (#6822)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-6822-'))
+    const localSessions = makeFakeSessionBridge()
+    const removeOutcome = new Map<string, 'removed' | 'merged_kept' | 'kept' | 'gone'>()
+    localSessions.bridge.botWorkChange = async () => ({
+      base: 'main',
+      added: 18,
+      removed: 3,
+      files: 2,
+      uncommitted: 0,
+    })
+    localSessions.bridge.removeBotWorktree = async (sessionId) =>
+      removeOutcome.get(sessionId) ?? 'kept'
+    localSessions.bridge.isBotWorktreeMerged = async () => false
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/local/repo', name: 'repo', missing: false, lastOpenedAt: 0 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: localSessions.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Builder Bot',
+        handle: 'builder-bot',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/local/repo', level: 'commands' }],
+      })
+
+      // 1. Worker misfills `rule` with test/build checks while `steps` is empty, then ends turn
+      // with unmerged commits still in its worktree.
+      const workA = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Fix flaky timer',
+        prompt: 'Fix flaky timer. Do not push or merge on your own.',
+      })
+      const replyText = await mgr.reportDelivery(workA.sessionId!, {
+        summary: 'Fixed flaky timer',
+        checks: [
+          { name: 'Type check', ok: true },
+          { name: 'Tests', ok: true, count: 5 },
+        ],
+        checksMs: 900,
+        rule: 'Run tests and build before delivery',
+        steps: [],
+      })
+      expect(replyText).not.toMatch(/Now deliver as the rule says/i)
+      expect(replyText).toMatch(/No automated git delivery steps/i)
+      expect(replyText).toMatch(/leave the change committed in its worktree/i)
+
+      removeOutcome.set(workA.sessionId!, 'kept')
+      await mgr.onLocalSessionUpdate({
+        sessionId: workA.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 1_000,
+        lastTurnReason: 'end_turn',
+      })
+
+      const afterTurnA = (await mgr.workOf(bot.id)).find((w) => w.id === workA.id)!
+      expect(afterTurnA.status).toBe('delivered')
+      expect(botDeliveryWaits(afterTurnA.delivery)).toBe(true)
+      expect(isBotDeliveryPendingDecision(afterTurnA.delivery)).toBe(true)
+      expect((await mgr.get(bot.id)).needsYouCount).toBeGreaterThanOrEqual(1)
+
+      // User clicks "Merge into main" on the delivery card -> must succeed instead of rejecting.
+      const sentBefore = localSessions.sent.length
+      const afterMergeClick = await mgr.deliveryAction(workA.id, 'merge')
+      expect(afterMergeClick.delivery?.choice).toBe('merge')
+      expect(afterMergeClick.delivery?.steps).toEqual([
+        { kind: 'push', state: 'todo' },
+        { kind: 'merge', state: 'todo', into: 'main' },
+        { kind: 'cleanup', state: 'todo' },
+      ])
+      expect(botDeliveryWaits(afterMergeClick.delivery)).toBe(false)
+      expect(localSessions.sent.length).toBe(sentBefore + 1)
+      expect(localSessions.sent.at(-1)?.text).toContain('chose to merge this change into main')
+
+      // 2. If the worktree was actually merged before end_turn, cleanup still converges to merged.
+      const workB = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Clean up logs',
+        prompt: 'Clean up logs',
+      })
+      await mgr.reportDelivery(workB.sessionId!, {
+        summary: 'Cleaned up logs',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 300,
+        rule: 'Run tests before delivery',
+        steps: [],
+      })
+      removeOutcome.set(workB.sessionId!, 'removed')
+      await mgr.onLocalSessionUpdate({
+        sessionId: workB.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 2_000,
+        lastTurnReason: 'end_turn',
+      })
+      await vi.waitFor(async () => {
+        const latestB = (await mgr.workOf(bot.id)).find((w) => w.id === workB.id)!
+        expect(botDeliveryMerged(latestB.delivery)).toBe(true)
+        expect(botDeliveryWaits(latestB.delivery)).toBe(false)
+      })
     } finally {
       await mgr.dispose()
       await rm(tmp, { recursive: true, force: true })

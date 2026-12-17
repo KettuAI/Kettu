@@ -106,6 +106,8 @@
     },
     "notFound": "这个会话已经不存在了",
     "subSessionProject": "子会话要和它的父会话在同一个项目里",
+    "subSessionNested": "只有顶层会话可以创建子会话",
+    "subSessionNotUser": "只有普通用户会话可以创建子会话",
     "worktreeNeedsRepo": "工作树需要项目在 Git 仓库里",
     "noWorktree": "这个会话没有工作树",
     "noWorktreeToRemove": "这个会话没有可以删除的工作树",
@@ -999,6 +1001,14 @@
         "name": "完全访问",
         "description": "从不询问。请在沙箱或工作树里使用"
       }
+    }
+  },
+  "trae": {
+    "auth": {
+      "personal": "使用 TRAE 账号登录",
+      "personalDescription": "在终端运行 `traecli login --personal`",
+      "fromApp": "沿用 TRAE App 的登录",
+      "fromAppDescription": "在终端运行 `traecli login --from-app`，使用 TRAE App 当前登录的账号"
     }
   },
   "claude": {

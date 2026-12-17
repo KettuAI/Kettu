@@ -143,5 +143,13 @@
     "hangMessage": "主题“{{name}}”连续导致窗口无响应，已自动回退到内置主题。",
     "keepBuiltin": "保持内置主题",
     "restoreTheme": "恢复原主题"
+  },
+  "unsaved": {
+    "title": "要保存对「{{name}}」的更改吗？",
+    "description": "不保存的话，你的更改会丢失。",
+    "dontSave": "不保存",
+    "save": "保存",
+    "saving": "保存中…",
+    "indicator": "有未保存修改"
   }
 }

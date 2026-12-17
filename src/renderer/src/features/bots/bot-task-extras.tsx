@@ -158,7 +158,6 @@ export function useBotColumnCounts(bot: BotView): BotColumnCounts {
       channels,
       sessionsById: chatSummaries,
       workflowTasks: tasks,
-      now,
     })
     let runningExtras = (bot.handoffs ?? []).filter(
       (handoff) => handoff.toBotId !== bot.id && handoff.status === 'running',

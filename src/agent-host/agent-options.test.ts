@@ -242,6 +242,50 @@ describe('AgentOptionsStore degraded Antigravity config guard (#6524)', () => {
       codebuddyModels.choices,
     )
   })
+
+  it('preserves cached Devin models against empty-choice started() and opened() updates (#6684)', async () => {
+    const root = await tempFolder('kettu-devin-options-')
+    let changedCalls = 0
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {
+        changedCalls++
+      },
+    })
+
+    const devinModels: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'swe-2-1-max',
+      choices: [
+        { value: 'swe-2-1-max', name: 'SWE-2.1 Max' },
+        { value: 'gpt-6-3-astra-medium', name: 'GPT-6.3 Astra' },
+      ],
+    }
+    const emptyModels: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: '',
+      choices: [],
+    }
+
+    store.started('devin', [MODE_OPTION, devinModels], '/repo')
+    const callsAfterSeed = changedCalls
+
+    expect(store.started('devin', [MODE_OPTION, emptyModels], '/repo')).toEqual([])
+    expect(store.started('devin', [MODE_OPTION], '/repo')).toEqual([])
+    store.opened('devin', [MODE_OPTION, emptyModels])
+    store.opened('devin', [MODE_OPTION])
+
+    expect(changedCalls).toBe(callsAfterSeed)
+    expect(store.get('devin')?.config.find((o) => o.category === 'model')?.choices).toEqual(
+      devinModels.choices,
+    )
+  })
 })
 
 describe('start option normalization, wanted deduplication, and pre-start validation (#6624)', () => {

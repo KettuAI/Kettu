@@ -2191,6 +2191,11 @@ export class ExternalBrowserManager {
     return true
   }
 
+  /** Session ids currently holding explicit external browser mode or target bindings. */
+  boundSessionIds(): string[] {
+    return [...new Set([...this.sessions.keys(), ...this.sessionModes.keys()])]
+  }
+
   /** Releases external browser tracking for sessions or draft keys no longer in the renderer list. */
   setSessions(sessionIds: readonly string[]): void {
     const live = new Set(sessionIds)

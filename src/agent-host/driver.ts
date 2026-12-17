@@ -112,6 +112,8 @@ export interface HostedContext extends DriverContext {
   claudeSettingsDir?: string
   /** The environment that turns a folder's own config off, for an `acp-folders` agent. */
   folderConfigOff?: Readonly<Record<string, string>>
+  /** The launch arguments that turn it off along with `folderConfigOff`. */
+  folderConfigOffArgs?: readonly string[]
   /**
    * Whether Kettu injects its managed permission modes and tool-call gate into interactive Pi
    * sessions (opt-in; off by default so Pi stays native). A test may leave it out.

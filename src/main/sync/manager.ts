@@ -320,7 +320,13 @@ function isScopeUnavailable(
   if (domain === 'skills' && hasSyncPrefixToken(itemId, 'custom:')) {
     return unavailableScopes.has('skills.custom')
   }
-  if (domain === 'memory') return unavailableScopes.has('memory')
+  if (domain === 'memory') {
+    if (unavailableScopes.has('memory')) return true
+    if (hasSyncPrefixToken(itemId, 'global:')) return unavailableScopes.has('memory.global')
+    if (hasSyncPrefixToken(itemId, 'project:')) return unavailableScopes.has('memory.project')
+    if (hasSyncPrefixToken(itemId, 'bot:')) return unavailableScopes.has('memory.bot')
+    return false
+  }
   if (domain === 'tasks-board') return unavailableScopes.has('tasksBoard')
   if (domain === 'secrets') {
     if (hasSyncPrefixToken(itemId, 'ssh-secret:')) return unavailableScopes.has('secrets.ssh')

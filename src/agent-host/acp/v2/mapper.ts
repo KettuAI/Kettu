@@ -61,6 +61,7 @@ import {
   type SubagentState,
 } from '../../session-updates'
 import { CARRIED_DATA_LIMIT, cachedInInput, normalizeUsageCost } from '../mapper'
+import { parseAcpRetryUpdate } from '../agy-stream-retry'
 import type { V2TerminalTracker } from './terminals'
 
 class Output implements MapperOutput {
@@ -1258,6 +1259,12 @@ export function mapV2SessionUpdate(
   }
   if (acp.SessionUpdate.isStateUpdate(update) || acp.SessionUpdate.isReplayComplete(update)) {
     // Handled by `AcpV2Connection`'s session lifecycle state machine.
+    return out
+  }
+
+  const retry = parseAcpRetryUpdate(update, ctx.now)
+  if (retry) {
+    out.effects.push(retry)
     return out
   }
 

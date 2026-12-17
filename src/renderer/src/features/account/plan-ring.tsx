@@ -40,6 +40,7 @@ import { isSelect } from '@renderer/features/session/composer/options'
 import { startConfig } from '@renderer/features/session/new-session/start-options'
 import { useStartConfig } from '@renderer/features/session/new-session/use-start-config'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { isAgentOfficialDisabled, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { useAgentSwitchStore } from '@renderer/stores/agent-switch'
 import { agentsOn, planReadingsOf, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
 import { botEmptyStartKey, resolveBotEmptyStart, useBotsStore } from '@renderer/stores/bots'
@@ -221,10 +222,13 @@ function useShownPlanTarget(): ShownPlanTarget {
     ],
   )
 
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
   const key = useAgentsStore((s) => {
     if (!target.agent || target.customProvider) return null
     const status = agentsOn(s, target.agent.hostId).byId[target.agent.agentId]
-    if (!status) return null
+    if (!status || isAgentOfficialDisabled(providersByHost, target.agent.hostId, status)) {
+      return null
+    }
     const account = accountKey(status)
     return account === null
       ? ownKey(target.agent.hostId, target.agent.agentId)

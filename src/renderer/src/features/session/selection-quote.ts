@@ -42,6 +42,7 @@ export function turnNumberOfEntry(
     | {
         state: Pick<ThreadState, 'order' | 'byId'> | null
         older: number | null
+        gap?: { from: number; before: number } | null
       }
     | undefined,
   outline: readonly Pick<OutlineEntry, 'entryId' | 'pos'>[] | null,
@@ -64,16 +65,18 @@ export function turnNumberOfEntry(
       lastTurnStartId = id
     }
   }
-  if (replica.older === null) {
+  if (replica.older === null && !replica.gap) {
     return turnsInLoaded > 0 ? turnsInLoaded : state.byId[entryId]?.kind === 'agent' ? 1 : undefined
   }
   if (!outline || outline.length === 0) return undefined
   if (lastTurnStartId) {
     const idx = outline.findIndex((item) => item.entryId === lastTurnStartId)
     if (idx >= 0) return idx + 1
+    if (replica.older === null) return undefined
     const olderTurns = outline.filter((item) => item.pos < replica.older!).length
     return olderTurns + turnsInLoaded
   }
+  if (replica.older === null) return undefined
   const olderTurns = outline.filter((item) => item.pos < replica.older!).length
   return olderTurns > 0 ? olderTurns : undefined
 }

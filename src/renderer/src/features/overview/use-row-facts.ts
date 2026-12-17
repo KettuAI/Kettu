@@ -234,7 +234,11 @@ export function useRowFacts(row: OverviewRow): RowFacts {
         : row.state === 'stopped'
           ? t('now.failed')
           : row.state === 'running'
-            ? (front?.name ?? t('now.working'))
+            ? summary.phase === 'waiting_model'
+              ? summary.modelWait?.attempt !== undefined
+                ? t('now.retryingModel', { attempt: summary.modelWait.attempt })
+                : t('now.waitingModel')
+              : (front?.name ?? t('now.working'))
             : row.state === 'waiting'
               ? background && hasNamedBackground(background)
                 ? t('now.waiting', { work: backgroundText(ts, background) })

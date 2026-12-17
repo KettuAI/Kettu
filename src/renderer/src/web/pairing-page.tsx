@@ -11,7 +11,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { PairingPayload } from '@shared/remote/pairing'
-import { DEFAULT_SHORT_PAIRING_BASE, redeemShortPairingCode } from '@shared/remote/short-pairing'
+import { DEFAULT_SHORT_PAIRING_BASE } from '@shared/remote/short-pairing'
 import type { PairProgress } from '@shared/remote/pair'
 import { BrandIcon } from '@renderer/components/brand'
 import { SystemLogo } from '@renderer/components/system-logo'
@@ -33,8 +33,10 @@ import {
 } from './hosted/discovery'
 import {
   initialPairingState,
+  linkPairingCopyKeys,
   PairingController,
   pairingLocationKey,
+  shortCodeRedeemerFor,
   type ActiveDiscoveryPairing,
   type DiscoveryPairController,
   type PairingStateSnapshot,
@@ -149,26 +151,21 @@ export function PairingPage({
     void loadHosts()
   }, [discovery, loadHosts])
 
-  const callbacksRef = useRef({ onPair, discovery, refreshHosts, hosted })
+  const hostedAccountBase = hosted ? hosted.accountBase || DEFAULT_SHORT_PAIRING_BASE : null
+  const callbacksRef = useRef({ onPair, discovery, refreshHosts })
 
   useEffect(() => {
-    callbacksRef.current = { onPair, discovery, refreshHosts, hosted }
+    callbacksRef.current = { onPair, discovery, refreshHosts }
   })
 
   useEffect(() => {
     mounted.current = true
+    const redeemShortCode = shortCodeRedeemerFor(hostedAccountBase)
     const controller = new PairingController({
       initial,
       initialKey: initialLocationKey,
       onPair: (payload, report, signal) => callbacksRef.current.onPair(payload, report, signal),
-      redeemShortCode: (code, signal) =>
-        callbacksRef.current.hosted
-          ? redeemShortPairingCode({
-              base: callbacksRef.current.hosted.accountBase ?? DEFAULT_SHORT_PAIRING_BASE,
-              code,
-              signal,
-            })
-          : Promise.resolve({ ok: false, reason: 'invalid' }),
+      ...(redeemShortCode ? { redeemShortCode } : {}),
       pairDiscovery: (host, report) => {
         const active = callbacksRef.current.discovery
         if (!active) {
@@ -189,7 +186,7 @@ export function PairingPage({
       controller.dispose()
       if (controllerRef.current === controller) controllerRef.current = null
     }
-  }, [initial, initialLocationKey])
+  }, [initial, initialLocationKey, hostedAccountBase])
 
   useEffect(() => {
     if (!discovery || initial) return
@@ -355,6 +352,7 @@ export function PairingView({
   onSubmit(event: FormEvent): void
 }) {
   const { t } = useTranslation('web')
+  const copy = linkPairingCopyKeys(Boolean(hosted))
   const hasDiscovery = hosted?.discovery !== undefined || ownRelay !== undefined
   const linkBusy = added || progress?.state === 'connecting' || progress?.state === 'waiting'
   const backAction = hosted?.onBack ?? ownRelay?.onBack ?? null
@@ -463,7 +461,7 @@ export function PairingView({
                   onClick={onToggleLink}
                   className="inline-flex items-center gap-1.5 text-xs font-medium text-secondary transition-colors hover:text-primary"
                 >
-                  <span>{t('pair.linkToggle')}</span>
+                  <span>{t(copy.toggle)}</span>
                   <HugeiconsIcon
                     icon={linkOpen ? ArrowUp01Icon : ArrowDown01Icon}
                     size={14}
@@ -872,6 +870,7 @@ function LinkPairingForm({
   onSubmit(event: FormEvent): void
 }) {
   const { t } = useTranslation('web')
+  const copy = linkPairingCopyKeys(hosted)
   return (
     <form className="flex flex-col gap-3" onSubmit={onSubmit}>
       {progress?.state === 'failed' && (
@@ -881,18 +880,18 @@ function LinkPairingForm({
         </Alert>
       )}
       <Field data-invalid={invalid || undefined}>
-        <FieldLabel htmlFor="pairing-link">{t('pair.linkLabel')}</FieldLabel>
+        <FieldLabel htmlFor="pairing-link">{t(copy.label)}</FieldLabel>
         <Input
           id="pairing-link"
           value={link}
           onChange={(event) => onLink(event.target.value)}
-          placeholder={t(hosted ? 'pair.linkPlaceholderHosted' : 'pair.linkPlaceholder')}
+          placeholder={t(copy.placeholder)}
           autoComplete="off"
           autoCapitalize="off"
           spellCheck={false}
           aria-invalid={invalid || undefined}
         />
-        {invalid && <FieldError>{t('pair.notLink')}</FieldError>}
+        {invalid && <FieldError>{t(copy.invalid)}</FieldError>}
       </Field>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={link.trim() === ''}>

@@ -39,6 +39,7 @@ const SCOPE_ASKING_MODES: Partial<Record<HarnessId, Record<PermissionScope['leve
   deepseek: { read: 'read-only', edit: 'workspace-write', commands: 'workspace-write' },
   opencode: { read: 'plan', edit: 'build', commands: 'build' },
   zcode: { read: 'plan', edit: 'edit', commands: 'build' },
+  trae: { read: 'plan', edit: 'default', commands: 'default' },
   'fake-agent': { read: 'ask', edit: 'ask', commands: 'ask' },
 }
 

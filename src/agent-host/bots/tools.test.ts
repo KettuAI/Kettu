@@ -28,6 +28,7 @@ import {
   OPEN_BOT_CHAT,
   OPEN_BOT_CHAT_BRIEF_CHARS,
   REQUEST_BOT_TARGET_ACCESS,
+  UNREGISTER_PROJECT,
   UPDATE_BOT,
   type BotAnswer,
   type BotAsk,
@@ -1555,6 +1556,14 @@ describe('BotTools update_bot direct self-update fast-path vs confirmation cards
       }),
     )
 
+    let resolveTargetCard: ((answer: BotTargetAccessAnswer) => void) | null = null
+    const targetAsks: BotTargetAccessAsk[] = []
+    const applyUnregisterSpy = vi.fn(async () => ({
+      hostName: 'This Mac',
+      removedProjects: [{ path: '/Users/dev/old-project', name: 'old-project' }],
+      alreadyGone: [],
+      removedGrantCount: 0,
+    }))
     let strict = false
     const tools = new BotTools({
       ...h.deps,
@@ -1613,11 +1622,37 @@ describe('BotTools update_bot direct self-update fast-path vs confirmation cards
           level: 'write',
         },
       }),
+      inspectUnregisterProjects: async () => ({
+        kind: 'ask',
+        card: {
+          botId: 'bot-dev-1',
+          botName: 'Dev Bot',
+          botHandle: 'dev',
+          hostId: null,
+          hostName: 'This Mac',
+          platform: 'darwin',
+          online: true,
+          alreadyAuthorizedHost: false,
+          requestedProjectPath: '/Users/dev/old-project',
+          requestedProjectName: 'old-project',
+          unregisterProjectOnly: true,
+          availableProjects: [{ path: '/Users/dev/old-project', name: 'old-project' }],
+          existingProjects: [],
+          reason: 'Clean up old project',
+        },
+        notRegistered: [],
+      }),
+      applyUnregisterProjects: applyUnregisterSpy,
       applyTargetAccessGrant: applyGrantSpy,
-      askTargetAccess: vi.fn(() => ({
-        entryId: 'target-card-1',
-        answer: new Promise<BotTargetAccessAnswer>(() => {}),
-      })),
+      askTargetAccess: vi.fn((_sid, ask) => {
+        targetAsks.push(ask)
+        return {
+          entryId: `target-card-${targetAsks.length}`,
+          answer: new Promise<BotTargetAccessAnswer>((resolve) => {
+            resolveTargetCard = resolve
+          }),
+        }
+      }),
     })
 
     // 1. create_bot applies directly with receipt when strict is off.
@@ -1671,7 +1706,22 @@ describe('BotTools update_bot direct self-update fast-path vs confirmation cards
       { decision: 'allow_permanent', promotedProject: true },
     ])
 
-    // 5. delete_bot ALWAYS asks in a confirmation card even when strict is off.
+    // 5. delete_bot and unregister_project ALWAYS ask in a confirmation card even when strict is off.
+    const pendingUnregister = tools.call(h.caller, UNREGISTER_PROJECT, {
+      botId: 'bot-dev-1',
+      path: '/Users/dev/old-project',
+      reason: 'Clean up old project',
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(targetAsks).toHaveLength(1)
+    expect(targetAsks[0]?.unregisterProjectOnly).toBe(true)
+    expect(applyUnregisterSpy).not.toHaveBeenCalled()
+    resolveTargetCard!({ decision: 'decline' })
+    const unregRes = await pendingUnregister
+    expect(
+      (unregRes.structuredContent as { unregisteredProjects?: boolean })?.unregisteredProjects,
+    ).toBe(false)
+
     const pendingDelete = tools.call(h.caller, DELETE_BOT, { bot: 'bot-created-1' })
     await new Promise((r) => setTimeout(r, 10))
     expect(h.asks).toHaveLength(1)
@@ -2120,5 +2170,27 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
         hasWorktree: false,
       }),
     ).toBe(false)
+  })
+
+  it('tightens report_delivery rule schema to git delivery workflows and requires null for check/manual-merge rules (#6822)', () => {
+    const tool = botToolsForRole({
+      origin: 'bot_work',
+      isDerived: false,
+      hasWorktree: true,
+    }).find((entry) => entry.name === REPORT_DELIVERY)
+    expect(tool).toBeDefined()
+
+    const properties = tool!.inputSchema.properties as Record<
+      string,
+      { type?: unknown; description?: string }
+    >
+    expect(properties.rule?.type).toEqual(['string', 'null'])
+    expect(properties.rule?.description).toMatch(/ONLY for git delivery workflow/i)
+    expect(properties.rule?.description).toMatch(/auto-push|opening a PR|merge commands/i)
+    expect(properties.rule?.description).toMatch(/MUST be null/i)
+    expect(properties.rule?.description).toMatch(/tests, builds, lint, or reviews/i)
+    expect(properties.rule?.description).toMatch(/manual user merge/i)
+    expect(properties.steps?.description).toMatch(/automated git delivery steps/i)
+    expect(properties.steps?.description).toMatch(/Leave empty when rule is null/i)
   })
 })

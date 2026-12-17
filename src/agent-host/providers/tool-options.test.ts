@@ -1,0 +1,445 @@
+import { describe, expect, it } from 'vitest'
+import type { AgentOptions, AgentStatus } from '@shared/agent-host'
+import {
+  encodeProviderModelChoice,
+  hasUsableBoundProvider,
+  type AgentProvidersConfig,
+} from '@shared/agent-providers'
+import { resolveToolAgentStatus } from '@shared/host-dispatch'
+import type { ModelProvider } from '@shared/providers'
+import { offered, pickedValues, remotePickedValues } from '../started-options'
+import { mergeProviderToolOptions } from './tool-options'
+
+function makeProvider(overrides: Partial<ModelProvider> = {}): ModelProvider {
+  return {
+    id: 'prov-minimax',
+    name: 'Custom Gateway',
+    icon: 'custom',
+    kind: 'custom',
+    presetId: null,
+    followPresetUpdates: false,
+    isLocal: false,
+    endpoints: { chat: 'https://gateway.example.com/v1' },
+    authKind: 'bearer',
+    headers: {},
+    key: { set: true, last4: '1234' },
+    currency: null,
+    balanceSpec: null,
+    balance: null,
+    budget: null,
+    models: [
+      {
+        id: 'MiniMax-M4',
+        name: 'MiniMax-M4',
+        contextWindow: 200_000,
+        price: null,
+        enabled: true,
+        source: 'custom',
+      },
+      {
+        id: 'Disabled-Model',
+        name: 'Disabled-Model',
+        contextWindow: 128_000,
+        price: null,
+        enabled: false,
+        source: 'custom',
+      },
+    ],
+    status: { state: 'connected', checkedAt: 1, latencyMs: 12, error: null },
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  }
+}
+
+function makePiStatus(overrides: Partial<AgentStatus> = {}): AgentStatus {
+  return {
+    id: 'pi',
+    name: 'Pi',
+    harnessId: 'pi',
+    harnessName: 'Pi',
+    isDefault: true,
+    registered: true,
+    hidden: false,
+    disabled: false,
+    apiKey: null,
+    state: 'available',
+    version: '0.85.0',
+    package: null,
+    signIn: 'required',
+    authMethods: [],
+    canLogout: false,
+    account: null,
+    limits: [],
+    detail: null,
+    installUrl: null,
+    progress: [],
+    launchCommand: 'pi --mode rpc',
+    binaryOverride: null,
+    binaryCommand: 'pi',
+    update: null,
+    updateCheckedAt: null,
+    updateSkipped: false,
+    task: null,
+    installMethods: [],
+    cli: null,
+    configDir: null,
+    kettuServer: { runs: true, active: true },
+    capabilities: {
+      loadSession: true,
+      listSessions: true,
+      resumeSession: true,
+      closeSession: true,
+      deleteSession: true,
+      mcpHttp: true,
+      reports: false,
+      logout: false,
+    },
+    ...overrides,
+  } as AgentStatus
+}
+
+describe('resolveToolAgentStatus with custom Model API providers (#6793)', () => {
+  it('marks Pi ready when official source is disabled and a usable custom provider is bound', () => {
+    const provider = makeProvider()
+    const config: AgentProvidersConfig = {
+      bindings: [{ providerId: provider.id }],
+      officialDisabled: true,
+    }
+    const usable = hasUsableBoundProvider('pi', config, [provider])
+    expect(usable).toBe(true)
+
+    const status = makePiStatus({
+      signIn: 'required',
+      officialDisabled: true,
+      hasUsableProvider: usable,
+    })
+    expect(resolveToolAgentStatus(status)).toBe('ready')
+  })
+
+  it('keeps needs_sign_in when official source is disabled and no usable custom provider exists', () => {
+    const geminiOnly = makeProvider({
+      id: 'prov-gemini',
+      endpoints: { gemini: 'https://gemini.example.com' },
+    })
+    const incompatibleConfig: AgentProvidersConfig = {
+      bindings: [{ providerId: geminiOnly.id }],
+      officialDisabled: true,
+    }
+    expect(hasUsableBoundProvider('pi', incompatibleConfig, [geminiOnly])).toBe(false)
+
+    // No bound provider + official sign-in required -> needs_sign_in.
+    expect(
+      resolveToolAgentStatus(
+        makePiStatus({ signIn: 'required', officialDisabled: true, hasUsableProvider: false }),
+      ),
+    ).toBe('needs_sign_in')
+
+    // Even if native sign-in was signed-in, disabling official with zero usable providers blocks readiness.
+    expect(
+      resolveToolAgentStatus(
+        makePiStatus({ signIn: 'signed-in', officialDisabled: true, hasUsableProvider: false }),
+      ),
+    ).toBe('needs_sign_in')
+
+    // Official enabled + signed out + no usable provider -> still needs_sign_in.
+    expect(resolveToolAgentStatus(makePiStatus({ signIn: 'required' }))).toBe('needs_sign_in')
+  })
+
+  it('marks Pi ready when native sign-in is required but a usable custom provider is bound', () => {
+    expect(
+      resolveToolAgentStatus(
+        makePiStatus({ signIn: 'required', officialDisabled: false, hasUsableProvider: true }),
+      ),
+    ).toBe('ready')
+  })
+
+  it('never marks uninstalled, disabled, hidden, or failed agents ready even with a custom provider', () => {
+    expect(
+      resolveToolAgentStatus(
+        makePiStatus({ state: 'not-installed', officialDisabled: true, hasUsableProvider: true }),
+      ),
+    ).toBe('not_installed')
+    expect(
+      resolveToolAgentStatus(
+        makePiStatus({ disabled: true, officialDisabled: true, hasUsableProvider: true }),
+      ),
+    ).toBeNull()
+    expect(
+      resolveToolAgentStatus(
+        makePiStatus({ hidden: true, officialDisabled: true, hasUsableProvider: true }),
+      ),
+    ).toBeNull()
+    expect(
+      resolveToolAgentStatus(
+        makePiStatus({ state: 'failed', officialDisabled: true, hasUsableProvider: true }),
+      ),
+    ).toBe('failed')
+  })
+})
+
+describe('mergeProviderToolOptions (#6793)', () => {
+  it('exposes enabled custom provider models and efforts for Pi with officialDisabled and no cached native options', () => {
+    const provider = makeProvider()
+    const config: AgentProvidersConfig = {
+      bindings: [{ providerId: provider.id }],
+      officialDisabled: true,
+    }
+
+    const merged = mergeProviderToolOptions({
+      agentId: 'pi',
+      cached: null,
+      config,
+      providers: [provider],
+      officialSignedOut: true,
+    })
+    expect(merged).not.toBeNull()
+
+    const offer = offered(merged)
+    const encoded = encodeProviderModelChoice(provider.id, 'MiniMax-M4')
+    expect(offer.models).toEqual([
+      {
+        id: encoded,
+        name: 'Custom Gateway · MiniMax-M4',
+        efforts: ['off', 'minimal', 'low', 'medium', 'high'],
+      },
+    ])
+    expect(offer.efforts).toBeNull()
+    expect(offer.serviceTiers).toBeNull()
+
+    // Accepts both the canonical encoded model id and the unambiguous bare model id.
+    const byEncoded = pickedValues(
+      merged,
+      {},
+      { model: encoded, effort: 'high' },
+      { id: 'pi', name: 'Pi' },
+    )
+    expect(byEncoded).toEqual({
+      values: { model: encoded, thought_level: 'high' },
+    })
+
+    const byBare = pickedValues(
+      merged,
+      {},
+      { model: 'MiniMax-M4', effort: 'medium' },
+      { id: 'pi', name: 'Pi' },
+    )
+    expect(byBare).toEqual({
+      values: { model: encoded, thought_level: 'medium' },
+    })
+
+    const remoteByBare = remotePickedValues(
+      {
+        id: 'pi',
+        name: 'Pi',
+        models: offer.models,
+        efforts: offer.efforts,
+        effortOptionId: 'thought_level',
+      },
+      { model: 'MiniMax-M4', effort: 'high' },
+      'Windows Box',
+    )
+    expect(remoteByBare).toEqual({
+      options: { model: encoded, thought_level: 'high' },
+    })
+  })
+
+  it('hides cached official models and service tiers when officialDisabled is true', () => {
+    const provider = makeProvider({
+      id: 'prov-relay',
+      name: 'Relay',
+      endpoints: { responses: 'https://relay.example.com/v1' },
+      models: [
+        {
+          id: 'MiniMax-M4',
+          name: 'MiniMax-M4',
+          contextWindow: 200_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+    const cachedCodex: AgentOptions = {
+      agentId: 'codex',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'gpt-5',
+          choices: [{ value: 'gpt-5', name: 'GPT-5' }],
+        },
+        {
+          id: 'reasoning_effort',
+          name: 'Reasoning effort',
+          category: 'thought_level',
+          type: 'select',
+          value: 'high',
+          choices: [
+            { value: 'low', name: 'Low' },
+            { value: 'high', name: 'High' },
+          ],
+        },
+        {
+          id: 'service_tier',
+          name: 'Service tier',
+          category: 'model_config',
+          type: 'select',
+          value: 'standard',
+          choices: [
+            { value: 'standard', name: 'Standard' },
+            { value: 'fast', name: 'Fast' },
+          ],
+        },
+      ],
+      levels: {
+        'gpt-5': {
+          id: 'reasoning_effort',
+          name: 'Reasoning effort',
+          category: 'thought_level',
+          type: 'select',
+          value: 'high',
+          choices: [
+            { value: 'low', name: 'Low' },
+            { value: 'high', name: 'High' },
+          ],
+        },
+      },
+      remembered: { model: 'gpt-5', reasoning_effort: 'high' },
+      observedAt: 100,
+    }
+
+    const merged = mergeProviderToolOptions({
+      agentId: 'codex',
+      cached: cachedCodex,
+      config: { bindings: [{ providerId: provider.id }], officialDisabled: true },
+      providers: [provider],
+    })
+    const offer = offered(merged)
+    const encoded = encodeProviderModelChoice(provider.id, 'MiniMax-M4')
+    expect(offer.models).toEqual([{ id: encoded, name: 'Relay · MiniMax-M4', efforts: [] }])
+    expect(offer.serviceTiers).toBeNull()
+
+    // Non-reasoning custom model rejects explicit effort.
+    const invalidEffort = pickedValues(
+      merged,
+      {},
+      { model: encoded, effort: 'high' },
+      { id: 'codex', name: 'Codex' },
+    )
+    expect('error' in invalidEffort).toBe(true)
+
+    // When officialDisabled is true and no provider is bound, zero official models leak.
+    const empty = mergeProviderToolOptions({
+      agentId: 'codex',
+      cached: cachedCodex,
+      config: { bindings: [], officialDisabled: true },
+      providers: [provider],
+    })
+    expect(empty).toBeNull()
+  })
+
+  it('preserves native mode options (such as OpenCode build/plan) when officialDisabled is true', () => {
+    const provider = makeProvider()
+    const cachedOpenCode: AgentOptions = {
+      agentId: 'opencode',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'openai/gpt-5',
+          choices: [
+            { value: 'openai/gpt-5', name: 'GPT-5' },
+            { value: 'kettu_old/stale', name: 'Stale Injected' },
+          ],
+        },
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          value: 'build',
+          choices: [
+            { value: 'build', name: 'Build' },
+            { value: 'plan', name: 'Plan' },
+          ],
+        },
+      ],
+      levels: {},
+      remembered: { mode: 'plan', model: 'openai/gpt-5' },
+      observedAt: 50,
+    }
+
+    const merged = mergeProviderToolOptions({
+      agentId: 'opencode',
+      cached: cachedOpenCode,
+      config: { bindings: [{ providerId: provider.id }], officialDisabled: true },
+      providers: [provider],
+    })
+    expect(merged?.config.find((o) => o.category === 'mode')).toEqual(cachedOpenCode.config[1])
+    expect(merged?.remembered).toEqual({ mode: 'plan' })
+    expect(offered(merged).models?.map((m) => m.id)).toEqual([
+      encodeProviderModelChoice(provider.id, 'MiniMax-M4'),
+    ])
+  })
+
+  it('unions official and custom provider models when official is enabled and signed in, skipping kettu_* duplicates', () => {
+    const provider = makeProvider()
+    const cachedPi: AgentOptions = {
+      agentId: 'pi',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'anthropic/claude-sonnet',
+          choices: [
+            { value: 'anthropic/claude-sonnet', name: 'Claude Sonnet' },
+            { value: 'kettu_prov_minimax/MiniMax-M4', name: 'Injected M4' },
+          ],
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 50,
+    }
+
+    const merged = mergeProviderToolOptions({
+      agentId: 'pi',
+      cached: cachedPi,
+      config: { bindings: [{ providerId: provider.id }], officialDisabled: false },
+      providers: [provider],
+      officialSignedOut: false,
+    })
+    expect(offered(merged).models?.map((m) => m.id)).toEqual([
+      'anthropic/claude-sonnet',
+      encodeProviderModelChoice(provider.id, 'MiniMax-M4'),
+    ])
+  })
+
+  it('rejects ambiguous bare model ids when two bound providers expose the same model id', () => {
+    const provA = makeProvider({ id: 'prov-a', name: 'Gateway A' })
+    const provB = makeProvider({ id: 'prov-b', name: 'Gateway B' })
+    const merged = mergeProviderToolOptions({
+      agentId: 'pi',
+      cached: null,
+      config: {
+        bindings: [{ providerId: provA.id }, { providerId: provB.id }],
+        officialDisabled: true,
+      },
+      providers: [provA, provB],
+    })
+    const ambiguous = pickedValues(merged, {}, { model: 'MiniMax-M4' }, { id: 'pi', name: 'Pi' })
+    expect('error' in ambiguous).toBe(true)
+    if ('error' in ambiguous) {
+      expect(ambiguous.error).toContain(encodeProviderModelChoice('prov-a', 'MiniMax-M4'))
+      expect(ambiguous.error).toContain(encodeProviderModelChoice('prov-b', 'MiniMax-M4'))
+    }
+  })
+})

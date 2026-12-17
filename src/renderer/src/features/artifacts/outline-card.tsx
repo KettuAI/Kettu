@@ -113,6 +113,20 @@ export function OutlineCard({
 
   const expanded = narrowed ? [...parents] : [...parents].filter((slug) => !folded.includes(slug))
 
+  const focusTreeItem = (preventScroll = false): boolean => {
+    const items = Array.from(
+      treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [],
+    ).filter(
+      (el) =>
+        !el.closest('.ui-tvc__fold:not([data-open])') &&
+        el.getAttribute('aria-disabled') !== 'true',
+    )
+    const target = items.find((el) => el.tabIndex === 0) ?? items[0]
+    if (!target) return false
+    target.focus({ preventScroll })
+    return true
+  }
+
   // Keep the active section visible inside the TOC scroll viewport while reading.
   useEffect(() => {
     if (!current || hoveringRef.current || narrowed) return
@@ -151,10 +165,18 @@ export function OutlineCard({
               className="k-pages__find"
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                if (event.key === 'ArrowDown' && focusTreeItem()) {
+                  event.preventDefault()
+                  return
+                }
                 if (event.key === 'Escape') {
                   event.stopPropagation()
                   setSearching(false)
                   setQuery('')
+                  requestAnimationFrame(() => {
+                    focusTreeItem(true)
+                  })
                 }
               }}
             />

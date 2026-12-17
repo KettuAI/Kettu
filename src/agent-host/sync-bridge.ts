@@ -156,7 +156,8 @@ export class AgentHostSyncBridge {
       return projectIdentities
     }
 
-    // 6. Export builtin-routed memory layers only (Global / Project / Bot); external plugins sync themselves.
+    // 6. Export builtin-routed memory layers only (Global / Project / Bot); mark externally routed layers
+    // unavailable so switching backends never tombstones synced builtin memories on other devices.
     const memories: HostSyncMemoryEntry[] = []
     const isBuiltinMemoryLayer = (layer: MemoryLayer): boolean =>
       this.deps.memory?.isBuiltinLayer ? this.deps.memory.isBuiltinLayer(layer) : true
@@ -177,6 +178,8 @@ export class AgentHostSyncBridge {
               updatedAt: entry.updatedAt,
             })
           }
+        } else {
+          unavailableScopes.push('memory.global')
         }
         if (isBuiltinMemoryLayer('project')) {
           const identities = await getProjectIdentities()
@@ -204,8 +207,12 @@ export class AgentHostSyncBridge {
               })
             }
           }
+        } else {
+          unavailableScopes.push('memory.project')
         }
-        if (isBuiltinMemoryLayer('bot')) {
+        if (!isBuiltinMemoryLayer('bot') || unavailableScopes.includes('optional.botPersonas')) {
+          unavailableScopes.push('memory.bot')
+        } else {
           for (const persona of botPersonas) {
             const botEntries = await this.deps.memory.list({
               layer: 'bot',

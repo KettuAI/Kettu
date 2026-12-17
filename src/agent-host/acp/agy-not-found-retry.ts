@@ -53,6 +53,16 @@ export class AgyNotFoundRetryState {
     return this.stopReason === 'cancelled'
   }
 
+  /** Number of consecutive retry attempts consumed since the last progress. */
+  get attempts(): number {
+    return this.consecutive
+  }
+
+  /** Maximum consecutive retry attempts allowed before surfacing the error. */
+  get maxConsecutive(): number {
+    return this.delaysMs.length
+  }
+
   /** Resets the consecutive failure streak once agy makes real progress again. */
   noteProgress(): void {
     this.consecutive = 0

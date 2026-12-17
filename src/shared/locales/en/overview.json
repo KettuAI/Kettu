@@ -14,6 +14,8 @@
     "working": "Working",
     "waiting": "Waiting on {{work}}",
     "waitingBackground": "Waiting on background tasks",
+    "waitingModel": "Waiting for model response",
+    "retryingModel": "Waiting for model · retry {{attempt}}",
     "interrupted": "Interrupted",
     "finished": "Finished"
   },

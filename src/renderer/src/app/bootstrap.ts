@@ -109,6 +109,11 @@ import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
 import {
+  clearHostPluginProjectAdds,
+  loadPendingPluginProjectAdds,
+  receivePluginProjectAddEvent,
+} from '@renderer/stores/plugin-project-adds'
+import {
   loadHostSshForwards,
   receiveSshForwards,
   receiveSshLeases,
@@ -421,6 +426,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
   }
   receiveArtifactEvent(event, hostId)
+  if (receivePluginProjectAddEvent(event, hostId)) return
   receiveAgentProviderHostEvent(hostId, event)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
   if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
@@ -571,6 +577,7 @@ export async function loadHostState(): Promise<void> {
     loadToday(),
     loadHostModelProviders(null),
     loadHostSshForwards(null),
+    loadPendingPluginProjectAdds(null),
   ])
   scheduleMarketplaceWarmup()
 }
@@ -856,6 +863,7 @@ export function bootstrap(): Promise<unknown> {
     if (state !== 'connected') {
       wasDisconnected = true
       clearHostSessionBrowserTabs(null)
+      clearHostPluginProjectAdds(null)
       return
     }
     if (!wasDisconnected) return
@@ -969,6 +977,7 @@ export function bootstrap(): Promise<unknown> {
         hostRestarted(hostId)
         hostLoadOpened(hostId)
         refreshHostPlugins(hostId, { loadSurfaces: true })
+        void loadPendingPluginProjectAdds(hostId)
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
         showFront(true)
         rewatchGit(hostId)
@@ -980,6 +989,7 @@ export function bootstrap(): Promise<unknown> {
       },
       closed: (hostId) => {
         clearHostSessionBrowserTabs(hostId)
+        clearHostPluginProjectAdds(hostId)
         hostRequestsClosed(hostId)
         artifactsHostClosed(hostId)
         routinesHostClosed(hostId)
@@ -993,6 +1003,7 @@ export function bootstrap(): Promise<unknown> {
         autoFixHostClosed(hostId)
       },
       resync: (hostId) => {
+        fleetHostOpened(hostId)
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
         showFront(true)
         rewatchGit(hostId)
@@ -1060,6 +1071,7 @@ export function bootstrap(): Promise<unknown> {
   void loadGitTools()
   void loadAutoFixSnapshot(null)
   void loadGitHubStar()
+  void loadPendingPluginProjectAdds(null)
   // Leaving the launch view waits for the session list, not for the agents or git tools, whose
   // detection and `gh auth status` can take seconds.
   void Promise.allSettled([settingsReady, sessionState]).then(() =>

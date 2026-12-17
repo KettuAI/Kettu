@@ -6,10 +6,15 @@ const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes('Fi
 
 /**
  * Files and folders dropped anywhere on a column go to the composer of `draft`, a session's or New
- * session's; null takes no drop. Drag events fire on each element the pointer crosses, so a count
- * of entries tells when it has left.
+ * session's; null takes no drop. When `options.disabled` is true, file drops are refused without
+ * showing the drop overlay (and default navigation on web is still prevented). Drag events fire on
+ * each element the pointer crosses, so a count of entries tells when it has left.
  */
-export function useFileDrop(draft: string | null, starting: boolean) {
+export function useFileDrop(
+  draft: string | null,
+  starting: boolean,
+  options?: { disabled?: boolean; onRejected?: () => void },
+) {
   const [over, setOver] = useState(false)
   const depth = useRef(0)
   const leave = () => {
@@ -17,6 +22,29 @@ export function useFileDrop(draft: string | null, starting: boolean) {
     setOver(false)
   }
   if (!draft) return { over: false, handlers: {} }
+  if (options?.disabled) {
+    return {
+      over: false,
+      handlers: {
+        onDragEnter: (event: DragEvent) => {
+          if (!carriesFiles(event)) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'none'
+        },
+        onDragOver: (event: DragEvent) => {
+          if (!carriesFiles(event)) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'none'
+        },
+        onDrop: (event: DragEvent) => {
+          if (!carriesFiles(event)) return
+          event.preventDefault()
+          leave()
+          options.onRejected?.()
+        },
+      },
+    }
+  }
   return {
     over,
     handlers: {

@@ -1,25 +1,35 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http, { type RequestOptions } from 'node:http'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { CancellationToken } from 'electron-updater'
+import { BaseUpdater, CancellationToken } from 'electron-updater'
+import type { DownloadUpdateOptions } from 'electron-updater/out/AppUpdater'
 import { GenericDifferentialDownloader } from 'electron-updater/out/differentialDownloader/GenericDifferentialDownloader'
 import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor'
 import type { Logger } from './log'
 import {
+  abandonUpdaterDownloadAttempt,
   guardUpdaterHttpExecutor,
+  isCancellationError,
   type GuardableUpdater,
   type UpdaterDownloadProgress,
   type UpdaterHttpExecutor,
   type UpdaterRequest,
   type UpdaterResponse,
 } from './update-http'
-import { partFilePaths, writePartMeta } from './update-range-resume'
+import { partFilePaths, readPartMeta, writePartMeta } from './update-range-resume'
+
+const requireFromUpdater = createRequire(createRequire(import.meta.url).resolve('electron-updater'))
+const { CancellationError } = requireFromUpdater('builder-util-runtime') as {
+  CancellationError: new () => Error
+}
 
 const quiet: Logger = { debug() {}, info() {}, warn() {}, error() {} }
 
@@ -592,6 +602,96 @@ describe('guardUpdaterHttpExecutor', () => {
 
     await expect(download).rejects.toThrow(/abort/i)
   })
+
+  it('keeps cancellation and error delivery alive when ClientRequest emits close before response arrives (#6780)', async () => {
+    // Case 1: close arrives before response, then response streams and stalls -> cancel still settles.
+    let activeResponse: FakeIncomingMessage | null = null
+    const executor1 = new TestElectronHttpExecutor((request) => {
+      queueMicrotask(() => {
+        request.emit('close')
+        queueMicrotask(() => {
+          const response = new FakeIncomingMessage(200)
+          activeResponse = response
+          request.respond(response)
+          response.write(Buffer.from('partial'))
+        })
+      })
+    })
+    guardUpdaterHttpExecutor(makeUpdater(executor1), quiet)
+
+    const token1 = new CancellationToken()
+    const download1 = executor1.downloadToBuffer(
+      new URL('https://download.kettu.sh/download/v0.1.82/update.zip'),
+      { cancellationToken: token1 },
+    )
+    await new Promise((done) => setTimeout(done, 15))
+    expect(activeResponse).not.toBeNull()
+
+    token1.cancel()
+    const cancelErr = await download1.catch((err: unknown) => err)
+    expect(cancelErr).toBeInstanceOf(CancellationError)
+    expect(isCancellationError(cancelErr)).toBe(true)
+    expect(executor1.requests[0]!.aborted).toBe(true)
+    expect(activeResponse!.destroyed).toBe(true)
+
+    // Case 2: close arrives before response and request later emits a QUIC error -> error is delivered.
+    const executor2 = new TestElectronHttpExecutor((request) => {
+      queueMicrotask(() => {
+        request.emit('close')
+        queueMicrotask(() => {
+          request.emit('error', new Error('net::ERR_QUIC_PROTOCOL_ERROR'))
+        })
+      })
+    })
+    guardUpdaterHttpExecutor(makeUpdater(executor2), quiet)
+
+    await expect(
+      executor2.downloadToBuffer(new URL('https://download.kettu.sh/download/v0.1.82/update.zip'), {
+        cancellationToken: new CancellationToken(),
+      }),
+    ).rejects.toThrow('net::ERR_QUIC_PROTOCOL_ERROR')
+  })
+
+  it('preserves cancellation across redirect callbacks that drop AsyncLocalStorage context (#6780)', async () => {
+    const runOutsideAls = AsyncLocalStorage.snapshot()
+    let redirectedResponse: FakeIncomingMessage | null = null
+    const executor = new TestElectronHttpExecutor((request) => {
+      const idx = executor.requests.length
+      runOutsideAls(() => {
+        setTimeout(() => {
+          if (idx === 1) {
+            request.redirect(
+              302,
+              'GET',
+              'https://release-assets.githubusercontent.com/Kettu-0.1.82-x64-setup.exe',
+            )
+            return
+          }
+          const response = new FakeIncomingMessage(200)
+          redirectedResponse = response
+          request.respond(response)
+          response.write(Buffer.from('stalled-chunk'))
+        }, 5)
+      })
+    })
+    guardUpdaterHttpExecutor(makeUpdater(executor), quiet)
+
+    const token = new CancellationToken()
+    const download = executor.downloadToBuffer(
+      new URL('https://github.com/KettuAI/Kettu/releases/download/v0.1.82/setup.exe'),
+      { cancellationToken: token },
+    )
+
+    await new Promise((done) => setTimeout(done, 30))
+    expect(executor.requests).toHaveLength(2)
+    expect(redirectedResponse).not.toBeNull()
+
+    token.cancel()
+    const err = await download.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(CancellationError)
+    expect(executor.requests[1]!.aborted).toBe(true)
+    expect(redirectedResponse!.destroyed).toBe(true)
+  })
 })
 
 /** Real Node http.request backed executor so desktop Range resume tests talk to a live local server. */
@@ -820,5 +920,387 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
       expect(existsSync(metaPath)).toBe(false)
       expect(srv.requests.length).toBe(mode === '200' ? 1 : 2)
     }
+  })
+
+  it('settles resumable desktop downloads immediately with CancellationError on stall and after redirects (#6780)', async () => {
+    const runOutsideAls = AsyncLocalStorage.snapshot()
+    const splitAt = 1024
+    const fileName = 'Kettu-0.1.82-x64-setup.exe'
+
+    // Simulate Electron redirect callback losing ALS context plus ClientRequest closing before response.
+    let activeResponse: FakeIncomingMessage | null = null
+    const executor = new TestElectronHttpExecutor((request) => {
+      const idx = executor.requests.length
+      runOutsideAls(() => {
+        setTimeout(() => {
+          if (idx === 1) {
+            request.redirect(
+              302,
+              'GET',
+              `https://release-assets.githubusercontent.com/download/v0.1.82/${fileName}`,
+            )
+            return
+          }
+          request.emit('close')
+          const response = new FakeIncomingMessage(200, {
+            'content-length': String(payload.byteLength),
+            etag: '"gh-0.1.82"',
+          })
+          activeResponse = response
+          request.respond(response)
+          response.write(payload.subarray(0, splitAt))
+        }, 5)
+      })
+    })
+    guardUpdaterHttpExecutor({ httpExecutor: executor as unknown as UpdaterHttpExecutor }, quiet, {
+      resumeDir,
+      CancellationError,
+    })
+
+    const dest = join(workDir, 'pending', `temp-${fileName}`)
+    const token = new CancellationToken()
+    const download = executor.download(
+      new URL(`https://github.com/KettuAI/Kettu/releases/download/v0.1.82/${fileName}`),
+      dest,
+      { cancellationToken: token, sha512: payloadSha512 },
+    )
+
+    // Wait until redirected response wrote the first chunk and stalled.
+    await new Promise((done) => setTimeout(done, 40))
+    expect(executor.requests).toHaveLength(2)
+    expect(activeResponse).not.toBeNull()
+
+    token.cancel()
+    const err = await download.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(CancellationError)
+    expect(executor.requests[1]!.aborted).toBe(true)
+    expect(activeResponse!.destroyed).toBe(true)
+
+    // Late QUIC/HTTP2 errors after cancellation must be absorbed without throwing.
+    expect(() => {
+      executor.requests[1]!.emit('error', new Error('net::ERR_QUIC_PROTOCOL_ERROR'))
+      activeResponse!.emit('error', new Error('net::ERR_HTTP2_PING_FAILED'))
+    }).not.toThrow()
+
+    // Partial bytes and metadata are preserved cleanly for the next source to resume.
+    const { partPath, metaPath } = partFilePaths(resumeDir, {
+      version: '0.1.82',
+      fileName,
+      expectedHash: payloadSha512,
+    })
+    expect((await readFile(partPath)).equals(payload.subarray(0, splitAt))).toBe(true)
+    const meta = await readPartMeta(metaPath)
+    expect(meta?.fileName).toBe(fileName)
+    expect(meta?.totalLength).toBe(payload.byteLength)
+  })
+
+  it('prevents a superseded resumable download from overwriting the active source part or metadata (#6780)', async () => {
+    const splitAt = 1024
+    const fileName = 'Kettu-0.1.82-x64-setup.exe'
+    let firstResponse: FakeIncomingMessage | null = null
+    let secondResponse: FakeIncomingMessage | null = null
+
+    const executor = new TestElectronHttpExecutor((request) => {
+      const idx = executor.requests.length
+      queueMicrotask(() => {
+        if (idx === 1) {
+          const response = new FakeIncomingMessage(200, {
+            'content-length': String(payload.byteLength),
+            etag: '"source-a-etag"',
+          })
+          firstResponse = response
+          request.respond(response)
+          response.write(payload.subarray(0, splitAt))
+          return
+        }
+        const response = new FakeIncomingMessage(206, {
+          'content-range': `bytes ${splitAt}-${payload.byteLength - 1}/${payload.byteLength}`,
+          'content-length': String(payload.byteLength - splitAt),
+          etag: '"source-b-etag"',
+        })
+        secondResponse = response
+        request.respond(response)
+        response.write(payload.subarray(splitAt, splitAt + 512))
+      })
+    })
+    guardUpdaterHttpExecutor({ httpExecutor: executor as unknown as UpdaterHttpExecutor }, quiet, {
+      resumeDir,
+      CancellationError,
+    })
+
+    const dest = join(workDir, 'pending', `temp-${fileName}`)
+    const token1 = new CancellationToken()
+    const firstDownload = executor.download(
+      new URL(`https://download.kettu.sh/download/v0.1.82/${fileName}`),
+      dest,
+      { cancellationToken: token1, sha512: payloadSha512 },
+    )
+    await new Promise((done) => setTimeout(done, 30))
+    expect(firstResponse).not.toBeNull()
+
+    // Start Source B while Source A is still in flight (without cancelling token1 first).
+    const token2 = new CancellationToken()
+    const secondDownload = executor.download(
+      new URL(`https://github.com/KettuAI/Kettu/releases/download/v0.1.82/${fileName}`),
+      dest,
+      { cancellationToken: token2, sha512: payloadSha512 },
+    )
+
+    // Source A is immediately superseded with CancellationError without touching Source B's metadata.
+    const firstErr = await firstDownload.catch((e: unknown) => e)
+    expect(firstErr).toBeInstanceOf(CancellationError)
+    expect(executor.requests[0]!.aborted).toBe(true)
+    expect(firstResponse!.destroyed).toBe(true)
+
+    // Late error from Source A must not clobber Source B's metadata or part file.
+    firstResponse!.emit('error', new Error('net::ERR_QUIC_PROTOCOL_ERROR'))
+    await new Promise((done) => setTimeout(done, 30))
+    expect(secondResponse).not.toBeNull()
+
+    const { metaPath } = partFilePaths(resumeDir, {
+      version: '0.1.82',
+      fileName,
+      expectedHash: payloadSha512,
+    })
+    const metaDuringSecond = await readPartMeta(metaPath)
+    expect(metaDuringSecond?.sourceUrl).toContain('github.com')
+    expect(metaDuringSecond?.etag).toBe('"source-b-etag"')
+
+    // Source B finishes cleanly and writes the verified payload.
+    secondResponse!.end(payload.subarray(splitAt + 512))
+    await secondDownload
+    expect((await readFile(dest)).equals(payload)).toBe(true)
+  })
+
+  it('skips AppUpdater dispatchError on cancellation and isolates abandoned attempts from pending files (#6780)', async () => {
+    const fileName = 'Kettu-0.1.82-x64-setup.exe'
+    const cacheRoot = join(workDir, 'cache')
+
+    class TestBaseUpdater extends BaseUpdater {
+      mode: 'stall-cancel' | 'hang-then-error' | 'complete' = 'stall-cancel'
+      releaseHungAttempt: ((action: 'error' | 'resolve') => void) | null = null
+
+      constructor(executor: TestElectronHttpExecutor) {
+        super(undefined, {
+          version: '0.1.81',
+          name: 'Kettu',
+          isPackaged: true,
+          appUpdateConfigPath: join(workDir, 'app-update.yml'),
+          userDataPath: workDir,
+          baseCachePath: cacheRoot,
+          whenReady: () => Promise.resolve(),
+          quit: () => {},
+          relaunch: () => {},
+          onQuit: () => {},
+        })
+        ;(this as unknown as { httpExecutor: unknown }).httpExecutor = executor
+        ;(this as unknown as { configOnDisk: { value: Promise<unknown> } }).configOnDisk = {
+          value: Promise.resolve({ updaterCacheDirName: 'kettu-updater' }),
+        }
+        ;(this as unknown as { updateInfoAndProvider: unknown }).updateInfoAndProvider = {
+          info: {
+            version: '0.1.82',
+            files: [{ url: fileName, sha512: payloadSha512, size: payload.byteLength }],
+            path: fileName,
+            sha512: payloadSha512,
+            releaseDate: '2026-12-17T00:00:00.000Z',
+          },
+          provider: {
+            fileExtraDownloadHeaders: {},
+            resolveFiles: () => [
+              {
+                url: new URL(`https://download.kettu.sh/download/v0.1.82/${fileName}`),
+                info: { url: fileName, sha512: payloadSha512, size: payload.byteLength },
+              },
+            ],
+          },
+        }
+      }
+
+      getStagedFile(): string | null {
+        return this.downloadedUpdateHelper?.file ?? null
+      }
+
+      async clearStaged(): Promise<void> {
+        await this.downloadedUpdateHelper?.clear()
+      }
+
+      protected override doDownloadUpdate(downloadUpdateOptions: DownloadUpdateOptions) {
+        const fileInfo = downloadUpdateOptions.updateInfoAndProvider.provider.resolveFiles(
+          downloadUpdateOptions.updateInfoAndProvider.info,
+        )[0]!
+        const currentMode = this.mode
+        return this.executeDownload({
+          fileExtension: 'exe',
+          fileInfo,
+          downloadUpdateOptions,
+          task: async (destinationFile, downloadOptions) => {
+            if (currentMode === 'hang-then-error') {
+              await writeFile(destinationFile, Buffer.from('partial-zombie-temp'))
+              await new Promise<void>((resolve, reject) => {
+                this.releaseHungAttempt = (action) => {
+                  if (action === 'error') reject(new Error('net::ERR_QUIC_PROTOCOL_ERROR'))
+                  else resolve()
+                }
+              })
+              return
+            }
+            const exec = (this as unknown as { httpExecutor: TestElectronHttpExecutor })
+              .httpExecutor
+            await exec.download(fileInfo.url, destinationFile, downloadOptions)
+          },
+        })
+      }
+
+      protected override doInstall(): boolean {
+        return true
+      }
+    }
+
+    const executor = new TestElectronHttpExecutor((request) => {
+      queueMicrotask(() => {
+        const response = new FakeIncomingMessage(200, {
+          'content-length': String(payload.byteLength),
+        })
+        request.respond(response)
+        if (updater.mode === 'complete') {
+          response.end(payload)
+        } else {
+          response.write(payload.subarray(0, 512))
+        }
+      })
+    })
+    const updater = new TestBaseUpdater(executor)
+    updater.logger = quiet
+    updater.autoInstallOnAppQuit = false
+    guardUpdaterHttpExecutor(updater, quiet, { resumeDir, CancellationError })
+
+    const errors: Error[] = []
+    const downloadedEvents: unknown[] = []
+    const cancelledEvents: unknown[] = []
+    updater.on('error', (err) => errors.push(err))
+    updater.on('update-downloaded', (info) => downloadedEvents.push(info))
+    updater.on('update-cancelled', (info) => cancelledEvents.push(info))
+
+    // 1. Normal stall cancellation throws CancellationError without dispatching 'error'.
+    const cancelToken = new CancellationToken()
+    const firstTry = updater.downloadUpdate(cancelToken)
+    await new Promise((done) => setTimeout(done, 25))
+    cancelToken.cancel()
+    const cancelErr = await firstTry.catch((e: unknown) => e)
+    expect(cancelErr).toBeInstanceOf(CancellationError)
+    expect(errors).toHaveLength(0)
+    expect(cancelledEvents).toHaveLength(1)
+
+    // 2. Abandoned hung attempt fails AFTER fallback source completes: must not unlink pending file or emit error.
+    updater.mode = 'hang-then-error'
+    const hungToken = new CancellationToken()
+    const hungPromise = updater.downloadUpdate(hungToken)
+    void hungPromise.catch(() => {})
+    await new Promise((done) => setTimeout(done, 25))
+    expect(updater.releaseHungAttempt).not.toBeNull()
+    const releaseZombie = updater.releaseHungAttempt!
+
+    // Simulate CANCEL_SETTLE_GRACE_MS abandoning the hung attempt and starting the fallback source.
+    hungToken.cancel()
+    abandonUpdaterDownloadAttempt(updater)
+    ;(updater as unknown as { downloadPromise: Promise<string[]> | null }).downloadPromise = null
+
+    updater.mode = 'complete'
+    const fallbackFiles = await updater.downloadUpdate(new CancellationToken())
+    const pendingInstaller = fallbackFiles[0]!
+    expect(existsSync(pendingInstaller)).toBe(true)
+    expect((await readFile(pendingInstaller)).equals(payload)).toBe(true)
+    expect(downloadedEvents).toHaveLength(1)
+
+    // Release the abandoned zombie attempt with a late QUIC error.
+    releaseZombie('error')
+    await new Promise((done) => setTimeout(done, 30))
+
+    expect(existsSync(pendingInstaller)).toBe(true)
+    expect((await readFile(pendingInstaller)).equals(payload)).toBe(true)
+    expect(updater.getStagedFile()).toBe(pendingInstaller)
+    expect(errors).toHaveLength(0)
+    expect(downloadedEvents).toHaveLength(1)
+
+    // 3. Abandoned hung attempt completing LATE after fallback finished must not overwrite
+    // pending/<installer> or emit a duplicate update-downloaded event.
+    await updater.clearStaged()
+    downloadedEvents.length = 0
+    updater.releaseHungAttempt = null
+    updater.mode = 'hang-then-error'
+    const hungToken2 = new CancellationToken()
+    const hungPromise2 = updater.downloadUpdate(hungToken2)
+    void hungPromise2.catch(() => {})
+    await new Promise((done) => setTimeout(done, 25))
+    expect(updater.releaseHungAttempt).not.toBeNull()
+    const releaseLateSuccess = updater.releaseHungAttempt!
+
+    hungToken2.cancel()
+    abandonUpdaterDownloadAttempt(updater)
+    ;(updater as unknown as { downloadPromise: Promise<string[]> | null }).downloadPromise = null
+
+    updater.mode = 'complete'
+    const fallbackFiles2 = await updater.downloadUpdate(new CancellationToken())
+    const pendingInstaller2 = fallbackFiles2[0]!
+    expect((await readFile(pendingInstaller2)).equals(payload)).toBe(true)
+    expect(downloadedEvents).toHaveLength(1)
+
+    releaseLateSuccess('resolve')
+    await new Promise((done) => setTimeout(done, 30))
+
+    expect((await readFile(pendingInstaller2)).equals(payload)).toBe(true)
+    expect(updater.getStagedFile()).toBe(pendingInstaller2)
+    expect(errors).toHaveLength(0)
+    expect(downloadedEvents).toHaveLength(1)
+  })
+
+  it('settles immediately with CancellationError when cancelled after a 3xx Location redirect (#6780)', async () => {
+    const runOutsideAls = AsyncLocalStorage.snapshot()
+    const fileName = 'Kettu-0.1.82-x64-setup.exe'
+    let redirectedResponse: FakeIncomingMessage | null = null
+
+    const executor = new TestElectronHttpExecutor((request) => {
+      const idx = executor.requests.length
+      runOutsideAls(() => {
+        setTimeout(() => {
+          if (idx === 1) {
+            const redirectRes = new FakeIncomingMessage(302, {
+              location: `https://release-assets.githubusercontent.com/download/v0.1.82/${fileName}`,
+            })
+            request.respond(redirectRes)
+            return
+          }
+          const response = new FakeIncomingMessage(200, {
+            'content-length': String(payload.byteLength),
+          })
+          redirectedResponse = response
+          request.respond(response)
+          response.write(payload.subarray(0, 512))
+        }, 5)
+      })
+    })
+    guardUpdaterHttpExecutor({ httpExecutor: executor as unknown as UpdaterHttpExecutor }, quiet, {
+      resumeDir,
+      CancellationError,
+    })
+
+    const dest = join(workDir, 'pending', `temp-${fileName}`)
+    const token = new CancellationToken()
+    const download = executor.download(
+      new URL(`https://github.com/KettuAI/Kettu/releases/download/v0.1.82/${fileName}`),
+      dest,
+      { cancellationToken: token, sha512: payloadSha512 },
+    )
+
+    await new Promise((done) => setTimeout(done, 40))
+    expect(executor.requests).toHaveLength(2)
+    expect(redirectedResponse).not.toBeNull()
+
+    token.cancel()
+    const err = await download.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(CancellationError)
+    expect(executor.requests[1]!.aborted).toBe(true)
+    expect(redirectedResponse!.destroyed).toBe(true)
   })
 })

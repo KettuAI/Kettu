@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isActivelyRunning } from '@shared/agent-host'
 import { selectOverviewSignInAgents } from '@shared/home-inbox'
+import { isLimitExhausted } from '@shared/plan-limits'
 import { isActiveRun } from '@shared/routines'
 import { userWaitingCount } from '@shared/session-groups'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -19,6 +20,10 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { accountAgents, tightestAccountOf } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
+import {
+  useAgentProvidersStore,
+  withOfficialDisabledAgents,
+} from '@renderer/stores/agent-providers'
 import { agentsOn, listedAgents, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
@@ -120,10 +125,18 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
 
   // 4. Plan limit window >= 85% across visible hosts.
   const readings = usePlanReadings()
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
 
   const highQuota = useMemo(() => {
     const accounts = accountAgents(
-      hostIds.map((hostId, idx) => ({ hostId, agents: listedAgents(hostAgentLists[idx]!) })),
+      hostIds.map((hostId, idx) => ({
+        hostId,
+        agents: withOfficialDisabledAgents(
+          listedAgents(hostAgentLists[idx]!),
+          providersByHost,
+          hostId,
+        ),
+      })),
       readings,
     )
     const tightest = tightestAccountOf(
@@ -131,17 +144,18 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
       now,
       hostFilter === THIS_COMPUTER ? null : hostFilter,
     )
-    if (!tightest) return null
+    if (!tightest || tightest.limit.extraUsage) return null
     const pct = Math.round(tightest.limit.usedPercent ?? 0)
-    if (tightest.limit.state !== 'reached' && pct < QUOTA_ALERT_PERCENT) return null
+    const reached = isLimitExhausted(tightest.limit, now)
+    if (!reached && pct < QUOTA_ALERT_PERCENT) return null
     return {
       key: `${tightest.account.key}:${tightest.limit.window}:${pct >= 100 ? 'max' : Math.floor(pct / 5)}`,
       name: tightest.account.name,
       percent: pct,
-      reached: tightest.limit.state === 'reached',
+      reached,
       resetsAt: tightest.limit.resetsAt ?? null,
     }
-  }, [hostIds, hostAgentLists, readings, now, hostFilter])
+  }, [hostIds, hostAgentLists, providersByHost, readings, now, hostFilter])
 
   // 5. Downloaded Kettu update ready to install.
   const readyUpdateVersion = useUpdatesStore((s) =>
