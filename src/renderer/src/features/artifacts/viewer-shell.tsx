@@ -15,6 +15,14 @@ import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import {
+  isFocusWithinArtifactViewer,
+  resolvePoppedLeftCardArrowTargetIndex,
+  shouldFocusLeftCardOnOpen,
+  shouldRestoreLeftCardOpenerFocus,
+  shouldRoutePoppedLeftCardArrowKey,
+  type LeftCardCloseReason,
+} from '@shared/artifact-left-card-focus'
+import {
   MAX_TOC_WIDTH,
   MIN_TOC_WIDTH,
   DEFAULT_TOC_WIDTH,
@@ -43,6 +51,51 @@ import {
   type Slot,
 } from './viewer-shell-context'
 import './viewer-shell.css'
+
+const POPPED_ESCAPE_STOP_SELECTOR =
+  '[role="menu"], [role="dialog"], [role="alertdialog"], .ui-as-popover'
+const POPPED_ARROW_EXCLUDED_SELECTOR =
+  '[role="tree"], [role="listbox"], [role="radiogroup"], [role="tablist"], [role="menu"], [role="dialog"], [role="alertdialog"], .ui-as-popover'
+
+function isVisibleTreeItem(el: HTMLElement): boolean {
+  return (
+    !el.closest('.ui-tvc__fold:not([data-open])') && el.getAttribute('aria-disabled') !== 'true'
+  )
+}
+
+function navigableLeftCardItems(body: HTMLElement): HTMLElement[] {
+  const treeItems = Array.from(body.querySelectorAll<HTMLElement>('[role="treeitem"]')).filter(
+    isVisibleTreeItem,
+  )
+  if (treeItems.length > 0) return treeItems
+  return Array.from(body.querySelectorAll<HTMLElement>('[role="option"]:not([disabled])')).filter(
+    (el) => el.getAttribute('aria-disabled') !== 'true',
+  )
+}
+
+function activeLeftCardItemIndex(items: readonly HTMLElement[]): number {
+  if (items.length === 0) return -1
+  if (items[0]?.getAttribute('role') === 'treeitem') {
+    const byTab = items.findIndex((el) => el.tabIndex === 0)
+    if (byTab >= 0) return byTab
+  }
+  return items.findIndex((el) => el.getAttribute('aria-selected') === 'true')
+}
+
+function findInitialLeftCardFocusTarget(
+  body: HTMLElement,
+  fallbackCard: HTMLElement | null,
+): HTMLElement | null {
+  const items = navigableLeftCardItems(body)
+  if (items.length > 0) {
+    const index = activeLeftCardItemIndex(items)
+    return items[index >= 0 ? index : 0] ?? null
+  }
+  const fallbackControl = body.querySelector<HTMLElement>(
+    'input:not([disabled]), button:not([disabled])',
+  )
+  return fallbackControl ?? fallbackCard
+}
 
 /**
  * What a kind puts into one of the shell's places. The left card and the kind's right card show
@@ -120,6 +173,9 @@ export function ArtifactShell({
   const root = useRef<HTMLDivElement>(null)
   const leftResizerRef = useRef<HTMLDivElement>(null)
   const leftDragCleanupRef = useRef<(() => void) | null>(null)
+  const leftFocusPendingRef = useRef(false)
+  const leftOpenerRef = useRef<HTMLElement | null>(null)
+  const wasLeftPoppedRef = useRef(false)
   const [width, setWidth] = useState(0)
   const [bottomH, setBottomH] = useState(0)
   const [targets, setTargets] = useState<Record<Slot, HTMLElement | null>>(NO_SHELL.targets)
@@ -154,18 +210,140 @@ export function ArtifactShell({
   const leftShown = leftWanted && (tier === 'wide' || !right)
   const rightShown = right !== null
   const leftPops = (left?.pop ?? false) && (narrow || (where === 'panel' && tier !== 'wide'))
-  useBackLayer((narrow || leftPops) && leftShown && Boolean(left), () => left?.onOpenChange(false))
+  // The dock and close helpers read these when invoked so callbacks keep stable identities.
+  const latestRef = useRef({ left, right, tier })
+  useLayoutEffect(() => {
+    latestRef.current = { left, right, tier }
+  })
+  const closePoppedLeftCard = useCallback((reason: LeftCardCloseReason) => {
+    const opener = leftOpenerRef.current
+    leftFocusPendingRef.current = false
+    leftOpenerRef.current = null
+    latestRef.current.left?.onOpenChange(false)
+    if (
+      opener &&
+      shouldRestoreLeftCardOpenerFocus({
+        reason,
+        openerConnected: opener.isConnected,
+        openerWithinViewer: Boolean(root.current?.contains(opener)),
+        openerDisabled:
+          (opener instanceof HTMLButtonElement && opener.disabled) ||
+          opener.getAttribute('aria-disabled') === 'true',
+      })
+    ) {
+      opener.focus({ preventScroll: true })
+    }
+  }, [])
+  useBackLayer((narrow || leftPops) && leftShown && Boolean(left), () =>
+    closePoppedLeftCard('outside'),
+  )
   useBackLayer(narrow && Boolean(right), () => right?.onClose())
 
-  // Popped over the content, the left card closes on Esc or a click inside a live frame.
+  // Move focus into the left card when the user opens it or when it pops over the content.
+  useEffect(() => {
+    const poppedOpen = leftShown && leftPops
+    const justPoppedOpen = poppedOpen && !wasLeftPoppedRef.current
+    wasLeftPoppedRef.current = poppedOpen
+
+    if (!leftShown) {
+      leftFocusPendingRef.current = false
+      leftOpenerRef.current = null
+      return
+    }
+
+    const active = document.activeElement
+    const insideCard = Boolean(active && cards.left?.contains(active))
+    const withinViewer = isFocusWithinArtifactViewer({
+      where,
+      hasActive: Boolean(active),
+      activeIsBody: active === document.body,
+      activeInsideViewer: Boolean(active && root.current?.contains(active)),
+    })
+
+    if (justPoppedOpen && withinViewer && !insideCard) {
+      leftFocusPendingRef.current = true
+    }
+
+    const body = targets.left
+    if (!body) return
+
+    if (
+      !shouldFocusLeftCardOnOpen({
+        requestedByUser: leftFocusPendingRef.current,
+        justPoppedOpen,
+        activeInsideCard: insideCard,
+        activeWithinViewer: withinViewer,
+      })
+    ) {
+      return
+    }
+
+    const focusTarget = findInitialLeftCardFocusTarget(body, leftPops ? cards.left : null)
+    if (!focusTarget) return
+    focusTarget.focus({ preventScroll: true })
+    if (focusTarget.matches('[role="treeitem"], [role="option"]')) {
+      focusTarget.scrollIntoView({ block: 'nearest' })
+    }
+    leftFocusPendingRef.current = false
+  }, [leftShown, leftPops, targets.left, cards.left, where])
+
+  // Popped over the content, the left card closes on Esc (ahead of viewer-level Escape handlers)
+  // or a click inside a live frame, and routes fallback ArrowUp/ArrowDown navigation into its list.
   useEffect(() => {
     if (!leftShown || !leftPops || !left) return
-    const onKeyDown = (event: KeyboardEvent) => {
+    const onEscapeCapture = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || isEditable(event.target)) return
       const active = document.activeElement
-      if (active && active !== document.body && !root.current?.contains(active)) return
+      const targetEl = event.target instanceof Element ? event.target : null
+      const withinViewer = isFocusWithinArtifactViewer({
+        where,
+        hasActive: Boolean(active),
+        activeIsBody: active === document.body,
+        activeInsideViewer: Boolean(active && root.current?.contains(active)),
+      })
+      if (!withinViewer || targetEl?.closest(POPPED_ESCAPE_STOP_SELECTOR)) return
       event.preventDefault()
-      left.onOpenChange(false)
+      event.stopPropagation()
+      closePoppedLeftCard('escape')
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isEditable(event.target)) return
+      const active = document.activeElement
+      const targetEl = event.target instanceof Element ? event.target : null
+      const withinViewer = isFocusWithinArtifactViewer({
+        where,
+        hasActive: Boolean(active),
+        activeIsBody: active === document.body,
+        activeInsideViewer: Boolean(active && root.current?.contains(active)),
+      })
+      if (
+        !shouldRoutePoppedLeftCardArrowKey({
+          key: event.key,
+          defaultPrevented: event.defaultPrevented,
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          shiftKey: event.shiftKey,
+          editable: isEditable(event.target),
+          insideExcludedControl: Boolean(targetEl?.closest(POPPED_ARROW_EXCLUDED_SELECTOR)),
+          activeWithinViewer: withinViewer,
+        })
+      ) {
+        return
+      }
+      const body = targets.left
+      if (!body) return
+      const items = navigableLeftCardItems(body)
+      if (items.length === 0) return
+      const nextIndex = resolvePoppedLeftCardArrowTargetIndex({
+        count: items.length,
+        activeIndex: activeLeftCardItemIndex(items),
+        key: event.key as 'ArrowDown' | 'ArrowUp',
+      })
+      const nextItem = nextIndex >= 0 ? items[nextIndex] : null
+      if (!nextItem) return
+      event.preventDefault()
+      nextItem.focus()
     }
     const onBlur = () => {
       const active = document.activeElement
@@ -173,16 +351,18 @@ export function ArtifactShell({
         active instanceof HTMLIFrameElement &&
         root.current?.querySelector('.avs-content')?.contains(active)
       ) {
-        left.onOpenChange(false)
+        closePoppedLeftCard('blur')
       }
     }
+    window.addEventListener('keydown', onEscapeCapture, true)
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('blur', onBlur)
     return () => {
+      window.removeEventListener('keydown', onEscapeCapture, true)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('blur', onBlur)
     }
-  }, [leftShown, leftPops, left])
+  }, [leftShown, leftPops, left, where, targets.left, closePoppedLeftCard])
 
   const leftResizable = Boolean(leftShown && !leftPops && !narrow && left?.resizable)
   const leftWidth =
@@ -211,14 +391,18 @@ export function ArtifactShell({
   const dockTarget = useCallback((el: HTMLElement | null) => setTarget('dock', el), [])
   const pillTarget = useCallback((el: HTMLElement | null) => setTarget('pill', el), [])
   const cornerTarget = useCallback((el: HTMLElement | null) => setTarget('corner', el), [])
-  // The dock's button reads these when pressed, so the shell's value stays the same across renders.
-  const latestRef = useRef({ left, right, tier })
-  useLayoutEffect(() => {
-    latestRef.current = { left, right, tier }
-  })
   const hasLeft = left !== null
   const setLeft = useCallback((shown: boolean) => {
     const now = latestRef.current
+    if (shown) {
+      leftFocusPendingRef.current = true
+      const active = document.activeElement
+      leftOpenerRef.current =
+        active instanceof HTMLElement && root.current?.contains(active) ? active : null
+    } else {
+      leftFocusPendingRef.current = false
+      leftOpenerRef.current = null
+    }
     // Below wide, opening the left card puts the right one away.
     if (shown && now.tier !== 'wide') now.right?.onClose()
     now.left?.onOpenChange(shown)
@@ -448,9 +632,13 @@ export function ArtifactShell({
           <div
             className="avs-content"
             data-ground={ground}
-            onPointerDownCapture={() => {
+            onPointerDownCapture={(event) => {
+              // Portaled cards live under this React subtree; ignore presses inside those portals.
+              if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) {
+                return
+              }
               // When the left card lies over the content, a press on the content folds it.
-              if ((narrow || leftPops) && leftShown) left?.onOpenChange(false)
+              if ((narrow || leftPops) && leftShown) closePoppedLeftCard('outside')
             }}
           >
             {children}
@@ -477,6 +665,7 @@ export function ArtifactShell({
                 className="avs-card"
                 data-side="left"
                 data-pop={leftPops || undefined}
+                tabIndex={leftPops ? -1 : undefined}
                 {...slide(leftPops ? 'top' : 'left')}
               >
                 <div className="avs-card__head">
