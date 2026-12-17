@@ -379,6 +379,7 @@ describe('the Claude Agent SDK driver', () => {
       PATH: '/usr/bin',
       CLAUDE_CONFIG_DIR: '/home/ada/.claude-work',
       CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
+      CLAUDE_CODE_ENTRYPOINT: 'kettu',
     })
     expect(options.env?.CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES).toBeUndefined()
     expect(options.persistSession).toBeUndefined()
@@ -418,6 +419,41 @@ describe('the Claude Agent SDK driver', () => {
     // Hidden probe sessions must never launch in bypassPermissions even if fullAccess is passed.
     await connection.newSession('/repo', { fullAccess: true, hidden: 'sample' })
     expect(sdk.last.options.permissionMode).toBe('default')
+  })
+
+  it('labels every Claude Code process kettu, with its Artifact tools off', async () => {
+    const { sdk, connection } = await setup()
+    await connection.newSession('/repo', {})
+    expect(sdk.last.options.env).toMatchObject({
+      CLAUDE_CODE_ENTRYPOINT: 'kettu',
+      CLAUDE_CODE_ARTIFACT: '0',
+    })
+    // Hidden utility sessions are metered as Kettu's too.
+    await connection.newSession('/repo', { hidden: 'titles' })
+    expect(sdk.last.options.env?.CLAUDE_CODE_ENTRYPOINT).toBe('kettu')
+  })
+
+  it('replaces a label a parent Claude Code session passed down', async () => {
+    for (const inherited of ['sdk-ts', 'sdk-cli', 'cli', 'claude-desktop', 'claude-vscode']) {
+      const { sdk, connection } = await setup({ CLAUDE_CODE_ENTRYPOINT: inherited })
+      await connection.newSession('/repo', {})
+      expect(sdk.last.options.env?.CLAUDE_CODE_ENTRYPOINT).toBe('kettu')
+    }
+  })
+
+  it("keeps a label and an Artifact choice of the user's own", async () => {
+    const { sdk, connection } = await setup({
+      CLAUDE_CODE_ENTRYPOINT: 'my-gateway',
+      CLAUDE_CODE_ARTIFACT: '1',
+    })
+    await connection.newSession('/repo', {})
+    expect(sdk.last.options.env).toMatchObject({
+      CLAUDE_CODE_ENTRYPOINT: 'my-gateway',
+      CLAUDE_CODE_ARTIFACT: '1',
+    })
+    const off = await setup({ CLAUDE_CODE_DISABLE_ARTIFACT: '1' })
+    await off.connection.newSession('/repo', {})
+    expect(off.sdk.last.options.env).not.toHaveProperty('CLAUDE_CODE_ARTIFACT')
   })
 
   it('starts Claude Code from the CLI the host finds again once the first one is gone', async () => {

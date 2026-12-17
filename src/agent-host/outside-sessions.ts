@@ -15,6 +15,7 @@ import {
   scanBackwards,
   type ClaudeTranscriptPathCache,
 } from './prompt-cache'
+import { claudeEntrypoint } from './claude/entrypoint'
 import { projectsFolder } from './usage/readers/claude'
 
 /** The last request of a session's main thread, as its transcript records it. */
@@ -259,14 +260,16 @@ function alive(pid: number): boolean {
 
 /**
  * The process outside any SDK host that has the session open, from the files Claude Code's running
- * processes keep in its `sessions` folder, each named for its process id. An SDK host's own, such
- * as Kettu's, is left out: Kettu attaches its own sessions itself.
+ * processes keep in its `sessions` folder, each named for its process id. An SDK host's own, and
+ * one under `own`, the entry point Kettu's Claude Code runs under, are left out: Kettu attaches
+ * its own sessions itself.
  */
 export async function findHolder(
   folder: string,
   acpSessionId: string,
   isAlive: (pid: number) => boolean = alive,
   ownPids?: ReadonlySet<number>,
+  own: string | null = null,
 ): Promise<SessionHolder | null> {
   const names = await readdir(folder).catch(() => [])
   for (const name of names) {
@@ -286,7 +289,7 @@ export async function findHolder(
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) continue
     if (ownPids?.has(pid)) continue
     const entrypoint = stringOr(entry.entrypoint)
-    if (entrypoint?.startsWith('sdk')) continue
+    if (entrypoint?.startsWith('sdk') || (own !== null && entrypoint === own)) continue
     if (pid !== filePid && !isAlive(pid)) continue
     return { pid, entrypoint, busy: entry.status === 'busy' }
   }
@@ -360,7 +363,8 @@ export function claudeOutside(deps: {
     async holder(agentId, acpSessionId, configDir) {
       if (harnessOf(agentId) !== 'claude-code') return null
       const folder = path.join(path.dirname(await root(configDir)), 'sessions')
-      return findHolder(folder, acpSessionId, undefined, deps.ownPids?.())
+      const own = claudeEntrypoint(await deps.env(), deps.platform)
+      return findHolder(folder, acpSessionId, undefined, deps.ownPids?.(), own)
     },
     async tail(agentId, projectPath, acpSessionId, configDir) {
       const harness = harnessOf(agentId)
@@ -378,8 +382,7 @@ export function claudeOutside(deps: {
       const file = await resolveClaude(projectPath, acpSessionId, configDir)
       if (!file) return null
       try {
-        const own = (await deps.env()).CLAUDE_CODE_ENTRYPOINT ?? null
-        return await readTail(file, own)
+        return await readTail(file, claudeEntrypoint(await deps.env(), deps.platform))
       } catch (error) {
         deps.log('warn', `Could not read ${file}: ${(error as Error).message}`)
         return null
