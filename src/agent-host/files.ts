@@ -34,6 +34,7 @@ import {
   type FileSearch,
   type FileWritten,
   type FolderList,
+  type ProjectPathStat,
 } from '@shared/files'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
@@ -870,6 +871,31 @@ export class FilesService {
     const bytes = await this.readFile(real, size)
     if (isBinary(bytes)) return { kind: 'binary', path: shown, size }
     return { kind: 'text', path: shown, size, ...decode(bytes), version: versionOf(bytes) }
+  }
+
+  /**
+   * Checks whether `relativePath` exists strictly inside `root` as a regular file or folder.
+   * Returns `null` when missing; rejects invalid paths and symlinks escaping `root`.
+   */
+  async stat(root: string, relativePath: string): Promise<ProjectPathStat | null> {
+    const relative = this.normalize(relativePath)
+    let real: string
+    try {
+      real = await this.resolveInside(root, relative)
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'not_found') return null
+      throw error
+    }
+    let info: Stats
+    try {
+      info = await stat(real)
+    } catch (error) {
+      if (isGone(error)) return null
+      throw this.fsError(error, relative)
+    }
+    if (info.isFile()) return { kind: 'file', path: relative }
+    if (info.isDirectory()) return { kind: 'folder', path: relative }
+    return null
   }
 
   /**

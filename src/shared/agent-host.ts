@@ -139,6 +139,7 @@ import type {
   HostFsListDirResult,
   HostFsRootsResult,
   HostFsStatResult,
+  ProjectPathStat,
 } from './files'
 import type { ArtifactContentFile, BackgroundWork } from './host-control'
 import type {
@@ -3717,6 +3718,8 @@ export interface HostContract {
   'files.unwatch': { params: { projectPath: string }; result: void }
   // A folder's direct children, for an ignored folder that `files.list` leaves unread.
   'files.listFolder': { params: { projectPath: string; path: string }; result: FolderList }
+  // Lightweight existence and kind check for a relative path strictly inside the project root.
+  'files.stat': { params: { projectPath: string; path: string }; result: ProjectPathStat | null }
   // `asText` reads a media file as any other file, as an SVG's source.
   'files.read': {
     params: { projectPath: string; path: string; asText?: boolean }
@@ -4934,6 +4937,7 @@ export const HOST_METHODS = [
   'files.watch',
   'files.unwatch',
   'files.listFolder',
+  'files.stat',
   'files.read',
   'files.search',
   'files.agentFolder',
