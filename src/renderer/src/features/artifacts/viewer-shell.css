@@ -913,6 +913,9 @@ button.avs-bar__switch:hover,
     0 0 0 0.5px var(--line-strong),
     var(--elevation-float);
 }
+.avs-card:focus {
+  outline: none;
+}
 .avs-card[data-side='left'] {
   left: 12px;
   width: min(var(--avs-left-w, 248px), calc(100% - 24px));
