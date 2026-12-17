@@ -10,6 +10,7 @@ import { parseCodexWhamUsage, readCodexResets } from '../vendor-usage/codex'
 import {
   chatGptPlanLabel,
   configuredCodexAccount,
+  isCodexLimitRejectionError,
   mapAccount,
   mapRateLimits,
   mapRateLimitsResponse,
@@ -1107,5 +1108,401 @@ describe('ChatGPT Business / Enterprise extra-credit spend controls vs included 
       }),
     ).toHaveLength(2)
     expect(pruneStaleCodexSpendLimits([staleMonthly])).toEqual([staleMonthly])
+  })
+})
+
+describe('Codex credit overage coverage and limit rejection classification (#6812)', () => {
+  const NEXT_WEEK_SEC = Math.floor((NOW + 7 * 24 * 60 * 60 * 1000) / 1000)
+  const NEXT_WEEK_MS = NEXT_WEEK_SEC * 1000
+  const FIVE_HOUR_SEC = Math.floor((NOW + 5 * 60 * 60 * 1000) / 1000)
+
+  it('marks exhausted included windows as extraUsage only when official status confirms allowance with usable credits', () => {
+    const coveredWham = parseCodexWhamUsage(
+      {
+        plan_type: 'pro',
+        rate_limit: {
+          allowed: true,
+          limit_reached: false,
+          primary_window: {
+            used_percent: 32,
+            limit_window_seconds: 300 * 60,
+            reset_at: FIVE_HOUR_SEC,
+          },
+          secondary_window: {
+            used_percent: 100,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC,
+          },
+        },
+        credits: {
+          has_credits: true,
+          unlimited: false,
+          overage_limit_reached: false,
+          balance: '125.40',
+        },
+      },
+      NOW,
+    )!
+
+    expect(coveredWham.creditsAvailable).toBe(true)
+    expect(coveredWham.creditsUnavailable).toBeUndefined()
+    expect(coveredWham.limits).toEqual([
+      expect.objectContaining({ window: 'five_hour', usedPercent: 32, state: 'ok' }),
+      expect.objectContaining({
+        window: 'seven_day',
+        usedPercent: 100,
+        resetsAt: NEXT_WEEK_MS,
+        state: 'reached',
+        extraUsage: true,
+      }),
+    ])
+    expect(coveredWham.limits[0]?.extraUsage).toBeUndefined()
+
+    // Thread-end blocking card is suppressed while composer holdingLimit still exposes extraUsage.
+    expect(
+      resolveLimitReachedNotice({
+        status: 'ready',
+        origin: 'user',
+        limits: coveredWham.limits,
+        agentName: 'Codex',
+        accountLabel: 'ChatGPT Pro 200',
+        now: NOW,
+      }),
+    ).toBeNull()
+    expect(holdingLimit(coveredWham.limits, undefined, NOW)).toEqual({
+      limit: expect.objectContaining({ window: 'seven_day', extraUsage: true }),
+      reached: true,
+    })
+    expect(
+      summarizeAgentPlanLimits(coveredWham.limits, { harnessId: 'codex', now: NOW }).primaryReached,
+    ).toBe(false)
+
+    // Balance omitted while has_credits=true and allowed=true still covers the exhausted window.
+    const omittedBalance = parseCodexWhamUsage(
+      {
+        plan_type: 'pro',
+        rate_limit: {
+          allowed: true,
+          limit_reached: false,
+          primary_window: null,
+          secondary_window: {
+            used_percent: 100,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC,
+          },
+        },
+        credits: { has_credits: true, unlimited: false, overage_limit_reached: false },
+      },
+      NOW,
+    )!
+    expect(omittedBalance.creditsAvailable).toBe(true)
+    expect(omittedBalance.limits[0]).toMatchObject({
+      window: 'seven_day',
+      state: 'reached',
+      extraUsage: true,
+    })
+
+    // app-server ordinaryUsageAllowed=true + credits covers exhausted windows (including top-level credits).
+    const appAllowed = mapRateLimitsResponse(
+      {
+        ordinaryUsageAllowed: true,
+        rateLimits: {
+          limitId: 'codex',
+          limitName: null,
+          planType: 'pro',
+          primary: null,
+          secondary: null,
+          credits: { hasCredits: true, unlimited: false, balance: '80.00' },
+        },
+        rateLimitsByLimitId: {
+          codex: {
+            limitId: 'codex',
+            limitName: null,
+            planType: 'pro',
+            primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: FIVE_HOUR_SEC },
+            secondary: { usedPercent: 100, windowDurationMins: 10_080, resetsAt: NEXT_WEEK_SEC },
+          },
+        },
+      },
+      NOW,
+    )
+    expect(appAllowed.creditsAvailable).toBe(true)
+    expect(appAllowed.limits).toEqual([
+      expect.objectContaining({ window: 'five_hour', state: 'ok' }),
+      expect.objectContaining({ window: 'seven_day', state: 'reached', extraUsage: true }),
+    ])
+  })
+
+  it('never disables blocking notices from a credit balance alone when blocked, unconfirmed, or depleted', () => {
+    // Positive balance with allowed: false / limit_reached: true (e.g. overage toggle disabled).
+    const blockedWithBalance = parseCodexWhamUsage(
+      {
+        plan_type: 'pro',
+        rate_limit: {
+          allowed: false,
+          limit_reached: true,
+          primary_window: null,
+          secondary_window: {
+            used_percent: 100,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC,
+          },
+        },
+        credits: { has_credits: true, unlimited: false, balance: '50.00' },
+      },
+      NOW,
+    )!
+    expect(blockedWithBalance.creditsAvailable).toBe(true)
+    expect(blockedWithBalance.planBlocked).toBe(true)
+    expect(blockedWithBalance.limits[0]?.extraUsage).toBeUndefined()
+    expect(
+      resolveLimitReachedNotice({
+        status: 'ready',
+        origin: 'user',
+        limits: blockedWithBalance.limits,
+        agentName: 'Codex',
+        accountLabel: 'ChatGPT Pro 200',
+        now: NOW,
+      })?.window,
+    ).toBe('seven_day')
+
+    // app-server snapshot without ordinaryUsageAllowed/allowed must not infer extraUsage from balance alone.
+    const unconfirmed = mapRateLimitsSnapshot(
+      {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'pro',
+        primary: null,
+        secondary: { usedPercent: 100, windowDurationMins: 10_080, resetsAt: NEXT_WEEK_SEC },
+        credits: { hasCredits: true, unlimited: false, balance: '50.00' },
+      },
+      NOW,
+    )
+    expect(unconfirmed.creditsAvailable).toBe(true)
+    expect(unconfirmed.limits[0]?.extraUsage).toBeUndefined()
+
+    // Zero balance, overage_limit_reached, or rate_limit_reached_type all stay uncovered and report creditsUnavailable.
+    const zeroBalance = parseCodexWhamUsage(
+      {
+        plan_type: 'pro',
+        rate_limit: {
+          allowed: true,
+          limit_reached: false,
+          primary_window: null,
+          secondary_window: {
+            used_percent: 100,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC,
+          },
+        },
+        credits: { has_credits: true, unlimited: false, balance: '0' },
+      },
+      NOW,
+    )!
+    expect(zeroBalance.creditsUnavailable).toBe(true)
+    expect(zeroBalance.creditsAvailable).toBeUndefined()
+    expect(zeroBalance.limits[0]?.extraUsage).toBeUndefined()
+
+    const reachedTypeBlocked = parseCodexWhamUsage(
+      {
+        plan_type: 'pro',
+        rate_limit: {
+          allowed: true,
+          limit_reached: false,
+          primary_window: null,
+          secondary_window: {
+            used_percent: 100,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC,
+          },
+        },
+        credits: { has_credits: true, unlimited: false, balance: '100' },
+        rate_limit_reached_type: 'rate_limit_reached',
+      },
+      NOW,
+    )!
+    expect(reachedTypeBlocked.limits[0]?.extraUsage).toBeUndefined()
+  })
+
+  it('syncs extraUsage upgrades, revocations, S3b preservation, and window recovery in mergeCodexWhamSupplement', () => {
+    const appReached = mapRateLimitsSnapshot(
+      {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'pro',
+        primary: null,
+        secondary: { usedPercent: 100, windowDurationMins: 10_080, resetsAt: NEXT_WEEK_SEC },
+        credits: { hasCredits: true, unlimited: false, balance: '90.00' },
+      },
+      NOW,
+    )
+
+    // 1. Authoritative wham/usage with allowed=true + credits upgrades app-server's seven_day to extraUsage.
+    const whamCovered = parseCodexWhamUsage(
+      {
+        plan_type: 'pro',
+        rate_limit: {
+          allowed: true,
+          limit_reached: false,
+          primary_window: null,
+          secondary_window: {
+            used_percent: 100,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC,
+          },
+        },
+        credits: { has_credits: true, unlimited: false, balance: '90.00' },
+      },
+      NOW + 1_000,
+    )!
+    const upgraded = mergeCodexWhamSupplement(appReached.limits, appReached.balances, whamCovered)
+    expect(upgraded.limits).toEqual([
+      expect.objectContaining({
+        window: 'seven_day',
+        state: 'reached',
+        extraUsage: true,
+        observedAt: NOW + 1_000,
+      }),
+    ])
+
+    // 2. When wham/usage reports planBlocked while credits remain available:
+    //    - with preserveExtraUsageWhenCreditsAvailable=true (turn-confirmed S3b), extraUsage stays;
+    //    - without it (S3a -> toggle disabled), extraUsage is revoked.
+    const whamBlockedWithCredits = parseCodexWhamUsage(
+      {
+        plan_type: 'pro',
+        rate_limit: {
+          allowed: false,
+          limit_reached: true,
+          primary_window: null,
+          secondary_window: {
+            used_percent: 100,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC,
+          },
+        },
+        credits: { has_credits: true, unlimited: false, balance: '85.00' },
+      },
+      NOW + 2_000,
+    )!
+    const preserved = mergeCodexWhamSupplement(
+      upgraded.limits,
+      upgraded.balances,
+      whamBlockedWithCredits,
+      { preserveExtraUsageWhenCreditsAvailable: true },
+    )
+    expect(preserved.limits[0]?.extraUsage).toBe(true)
+
+    const revokedOnToggleOff = mergeCodexWhamSupplement(
+      upgraded.limits,
+      upgraded.balances,
+      whamBlockedWithCredits,
+      { preserveExtraUsageWhenCreditsAvailable: false },
+    )
+    expect(revokedOnToggleOff.limits[0]?.extraUsage).toBeUndefined()
+    expect(revokedOnToggleOff.limits[0]?.observedAt).toBe(NOW + 2_000)
+
+    // 3. When credits run out, extraUsage and stale positive balance are cleared even if preserve flag is set.
+    const whamDepleted = parseCodexWhamUsage(
+      {
+        plan_type: 'pro',
+        rate_limit: {
+          allowed: false,
+          limit_reached: true,
+          primary_window: null,
+          secondary_window: {
+            used_percent: 100,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC,
+          },
+        },
+        credits: {
+          has_credits: false,
+          unlimited: false,
+          balance: '0',
+          overage_limit_reached: true,
+        },
+      },
+      NOW + 3_000,
+    )!
+    const revokedOnDepleted = mergeCodexWhamSupplement(
+      upgraded.limits,
+      upgraded.balances,
+      whamDepleted,
+      { preserveExtraUsageWhenCreditsAvailable: true },
+    )
+    expect(revokedOnDepleted.limits[0]?.extraUsage).toBeUndefined()
+    expect(revokedOnDepleted.balances).toEqual([])
+
+    // 4. When the weekly window resets in a fresher wham/usage, seven_day recovers to ok without extraUsage.
+    const whamReset = parseCodexWhamUsage(
+      {
+        plan_type: 'pro',
+        rate_limit: {
+          allowed: true,
+          limit_reached: false,
+          primary_window: null,
+          secondary_window: {
+            used_percent: 4,
+            limit_window_seconds: 10_080 * 60,
+            reset_at: NEXT_WEEK_SEC + 7 * 86_400,
+          },
+        },
+        credits: { has_credits: true, unlimited: false, balance: '85.00' },
+      },
+      NOW + 4_000,
+    )!
+    const recovered = mergeCodexWhamSupplement(upgraded.limits, upgraded.balances, whamReset)
+    expect(recovered.limits[0]).toMatchObject({
+      window: 'seven_day',
+      usedPercent: 4,
+      state: 'ok',
+    })
+    expect(recovered.limits[0]?.extraUsage).toBeUndefined()
+  })
+
+  it('classifies Codex quota and credit exhaustion errors without false positives on network/auth/context errors', () => {
+    expect(
+      isCodexLimitRejectionError(
+        { message: 'Quota exceeded', data: { codexErrorInfo: 'usageLimitExceeded' } },
+        { code: 'agent_error', message: 'Quota exceeded' },
+      ),
+    ).toBe(true)
+    expect(
+      isCodexLimitRejectionError(
+        { message: 'Too many requests', data: { status: 429 } },
+        { code: 'agent_error', message: 'Too many requests' },
+      ),
+    ).toBe(true)
+    expect(
+      isCodexLimitRejectionError(new Error('You have exceeded your current quota'), {
+        code: 'agent_error',
+        message: 'You have exceeded your current quota',
+      }),
+    ).toBe(true)
+    expect(
+      isCodexLimitRejectionError(
+        { message: 'Out of credits', data: { status: 402 } },
+        { code: 'agent_error', message: 'Out of credits' },
+      ),
+    ).toBe(true)
+    expect(
+      isCodexLimitRejectionError(
+        { message: 'ECONNRESET', data: { status: 502 } },
+        { code: 'agent_error', message: 'Connection reset by peer' },
+      ),
+    ).toBe(false)
+    expect(
+      isCodexLimitRejectionError(
+        { message: 'Unauthorized', data: { codexErrorInfo: 'unauthorized', status: 401 } },
+        { code: 'auth_required', message: 'Unauthorized' },
+      ),
+    ).toBe(false)
+    expect(
+      isCodexLimitRejectionError(
+        { message: 'context_length_exceeded', data: { codexErrorInfo: 'contextWindowExceeded' } },
+        { code: 'agent_error', message: 'maximum context length exceeded' },
+      ),
+    ).toBe(false)
   })
 })

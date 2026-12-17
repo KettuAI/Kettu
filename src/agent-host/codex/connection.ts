@@ -3337,9 +3337,15 @@ export class CodexConnection implements AgentConnection {
   private pushLimits(snapshot: RateLimitSnapshot | undefined): void {
     if (!snapshot) return
     this.syncPlanFromLimits(snapshot.planType)
-    const mapped = mapRateLimitsSnapshot(snapshot, Date.now())
+    const now = Date.now()
+    const mapped = mapRateLimitsSnapshot(snapshot, now)
     if (mapped.balances.length > 0 || mapped.hasCreditsField) {
       this.hooks.balances?.(mapped.balances)
+    }
+    if (mapped.creditsUnavailable) {
+      this.hooks.codexCredits?.('unavailable', now)
+    } else if (mapped.creditsAvailable) {
+      this.hooks.codexCredits?.('available', now)
     }
     if (mapped.limits.length === 0) return
     // The limits are the account's, so any session can carry them; one with a turn first.
@@ -4254,6 +4260,11 @@ export class CodexConnection implements AgentConnection {
     const mapped = mapRateLimitsResponse(response, now)
     if (mapped.balances.length > 0 || mapped.hasCreditsField) {
       this.hooks.balances?.(mapped.balances)
+    }
+    if (mapped.creditsUnavailable) {
+      this.hooks.codexCredits?.('unavailable', now)
+    } else if (mapped.creditsAvailable) {
+      this.hooks.codexCredits?.('available', now)
     }
     return mapped.limits
   }

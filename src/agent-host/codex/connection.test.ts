@@ -67,16 +67,18 @@ const choice = (label: string, description = '') => ({ label, description })
 function hooks() {
   const accounts: AgentAccount[] = []
   const balances: ProviderBalance[][] = []
+  const codexCredits: Array<'available' | 'unavailable'> = []
   const ignored: string[] = []
   const logs: string[] = []
   const value: ConnectionHooks = {
     traffic: () => {},
     account: (account) => accounts.push(account),
     balances: (next) => balances.push(next),
+    codexCredits: (state) => codexCredits.push(state),
     ignored: (_id, what) => ignored.push(what),
     log: (_level, message) => logs.push(message),
   }
-  return { value, accounts, balances, ignored, logs }
+  return { value, accounts, balances, codexCredits, ignored, logs }
 }
 
 async function connect(options: { run?: (o: ProgramOptions) => Promise<ProgramRun> } = {}) {
@@ -5772,6 +5774,44 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       limit: expect.objectContaining({ window: 'usage', usedPercent: 22 }),
     })
     expect(balances).toHaveLength(1)
+  })
+
+  it('reports codexCredits state on rateLimits reads and updates and marks extraUsage when ordinaryUsageAllowed is true (#6812)', async () => {
+    const { server, connection, codexCredits } = await connect()
+    server.on('account/rateLimits/read', () => ({
+      ordinaryUsageAllowed: true,
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'pro',
+        primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: { usedPercent: 100, windowDurationMins: 10_080, resetsAt: 1_799_366_400 },
+        credits: { hasCredits: true, unlimited: false, balance: '64.50' },
+      },
+      rateLimitsByLimitId: null,
+    }))
+    const limits = await connection.readLimits()
+    expect(codexCredits).toEqual(['available'])
+    expect(limits).toEqual([
+      expect.objectContaining({ window: 'five_hour', state: 'ok' }),
+      expect.objectContaining({ window: 'seven_day', state: 'reached', extraUsage: true }),
+    ])
+
+    const { sessionId } = await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register(sessionId, t.target)
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'pro',
+        primary: null,
+        secondary: { usedPercent: 100, windowDurationMins: 10_080, resetsAt: 1_799_366_400 },
+        credits: { hasCredits: false, unlimited: false, balance: '0' },
+      },
+    })
+    await until(() => codexCredits.length === 2)
+    expect(codexCredits).toEqual(['available', 'unavailable'])
   })
 })
 

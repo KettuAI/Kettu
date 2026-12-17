@@ -103,7 +103,9 @@ export function groupSessions(
  */
 export function tightestLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
   const current = limits.filter((l) => l.resetsAt === null || l.resetsAt > now)
-  const reached = current.find((l) => l.state === 'reached')
+  const reached =
+    current.find((l) => l.state === 'reached' && !l.extraUsage) ??
+    current.find((l) => l.state === 'reached')
   if (reached) return reached
   const known = current.filter((l) => l.usedPercent !== null)
   const fullest = known.sort((a, b) => (b.usedPercent ?? 0) - (a.usedPercent ?? 0))[0]

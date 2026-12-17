@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isActivelyRunning } from '@shared/agent-host'
 import { selectOverviewSignInAgents } from '@shared/home-inbox'
+import { isLimitExhausted } from '@shared/plan-limits'
 import { isActiveRun } from '@shared/routines'
 import { userWaitingCount } from '@shared/session-groups'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -143,14 +144,15 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
       now,
       hostFilter === THIS_COMPUTER ? null : hostFilter,
     )
-    if (!tightest) return null
+    if (!tightest || tightest.limit.extraUsage) return null
     const pct = Math.round(tightest.limit.usedPercent ?? 0)
-    if (tightest.limit.state !== 'reached' && pct < QUOTA_ALERT_PERCENT) return null
+    const reached = isLimitExhausted(tightest.limit, now)
+    if (!reached && pct < QUOTA_ALERT_PERCENT) return null
     return {
       key: `${tightest.account.key}:${tightest.limit.window}:${pct >= 100 ? 'max' : Math.floor(pct / 5)}`,
       name: tightest.account.name,
       percent: pct,
-      reached: tightest.limit.state === 'reached',
+      reached,
       resetsAt: tightest.limit.resetsAt ?? null,
     }
   }, [hostIds, hostAgentLists, providersByHost, readings, now, hostFilter])

@@ -504,8 +504,8 @@ function lengthOf(id: string): Pick<WindowParts, 'kind' | 'count'> | null {
  * is `<provider>:<id>` under the label `<provider> · <window>`.
  */
 export function windowParts(limit: Pick<PlanLimit, 'window' | 'label'>): WindowParts {
-  let id = limit.window
-  let label = limit.label
+  let id = typeof limit.window === 'string' ? limit.window : ''
+  let label = typeof limit.label === 'string' ? limit.label : ''
   let provider: string | null = null
   const colon = id.indexOf(':')
   if (colon >= 0) {
@@ -575,7 +575,10 @@ export function holdingLimit(
   const resets = (limit: PlanLimit): number => limit.resetsAt ?? Infinity
   const reached = current
     .filter((limit) => limit.state === 'reached')
-    .sort((a, b) => resets(b) - resets(a))[0]
+    .sort(
+      (a, b) =>
+        Number(Boolean(a.extraUsage)) - Number(Boolean(b.extraUsage)) || resets(b) - resets(a),
+    )[0]
   if (reached) return { limit: reached, reached: true }
   const used = (limit: PlanLimit): number => Math.round(limit.usedPercent ?? -1)
   const near = current

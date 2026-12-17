@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentAccount, AgentStatus } from '@shared/agent-host'
+import type { AgentAccount, AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from './agent-options'
@@ -5736,5 +5736,134 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     officialDisabled = false
     agents.officialDisabledChanged('pi', false)
     expect(agents.status('pi').officialDisabled).toBeUndefined()
+  })
+
+  it('tracks Codex credit-overage extraUsage across successful turns, rolling updates, and limit rejections (#6812)', async () => {
+    const { agents } = await createManager({
+      catalog: [CODEX],
+      settings: () => makeSettings(),
+      detect: async () => ({
+        state: 'not-installed',
+        detail: 'missing',
+        reason: { kind: 'not-installed' },
+      }),
+    })
+
+    const baseNow = 1_800_000_000_000
+    const nextWeek = baseNow + 5 * 24 * 60 * 60 * 1000
+    const slot = (
+      agents as unknown as {
+        slots: Map<
+          string,
+          {
+            account: AgentAccount | null
+            balances: ProviderBalance[]
+            codexCreditsState: 'unknown' | 'available' | 'unavailable'
+            codexCreditsObservedAt: number
+          }
+        >
+      }
+    ).slots.get('codex')!
+    slot.account = { kind: 'account', label: 'ChatGPT Pro 200', email: 'pro@example.com' }
+    slot.balances = [{ label: 'Balance', amount: 120, currency: 'credits' }]
+    slot.codexCreditsState = 'available'
+    slot.codexCreditsObservedAt = baseNow
+
+    const weeklyLimit: PlanLimit = {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 100,
+      resetsAt: nextWeek,
+      state: 'reached',
+      observedAt: baseNow,
+    }
+    const sparkLimit: PlanLimit = {
+      window: 'gpt_5_3_codex_spark_seven_day',
+      label: 'Weekly · GPT-5.3-Codex-Spark',
+      usedPercent: 100,
+      resetsAt: nextWeek,
+      state: 'reached',
+      observedAt: baseNow,
+    }
+    agents.setLimit('codex', weeklyLimit)
+    agents.setLimit('codex', sparkLimit)
+    expect(agents.status('codex').limits.every((l) => !l.extraUsage)).toBe(true)
+
+    // 1. Successful official turn on gpt-5.4 covers the matching weekly pool without touching unrelated spark pool.
+    const modelOption: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gpt-5.4',
+      choices: [
+        { value: 'gpt-5.4', name: 'GPT-5.4' },
+        { value: 'gpt-5.3-codex-spark', name: 'GPT-5.3-Codex-Spark' },
+      ],
+    }
+    agents.noteCodexTurnSucceeded('codex', {
+      model: modelOption,
+      turnStartedAt: baseNow + 1_000,
+      now: baseNow + 5_000,
+    })
+    const afterTurn = agents.status('codex').limits
+    expect(afterTurn.find((l) => l.window === 'seven_day')).toMatchObject({
+      state: 'reached',
+      extraUsage: true,
+      observedAt: baseNow + 5_000,
+    })
+    expect(
+      afterTurn.find((l) => l.window === 'gpt_5_3_codex_spark_seven_day')?.extraUsage,
+    ).toBeUndefined()
+
+    // 2. Subsequent rolling account/rateLimits/updated for the same exhausted period preserves extraUsage.
+    agents.setLimit('codex', {
+      ...weeklyLimit,
+      observedAt: baseNow + 10_000,
+    })
+    expect(agents.status('codex').limits.find((l) => l.window === 'seven_day')?.extraUsage).toBe(
+      true,
+    )
+
+    // 3. Backend rejecting a turn revokes extraUsage and bumps observedAt.
+    agents.noteCodexLimitRejected('codex', baseNow + 15_000)
+    const afterReject = agents.status('codex').limits.find((l) => l.window === 'seven_day')
+    expect(afterReject?.extraUsage).toBeUndefined()
+    expect(afterReject?.observedAt).toBe(baseNow + 15_000)
+
+    // 4. If credits became freshly unavailable during the turn itself, turn completion must NOT re-enable extraUsage.
+    slot.balances = []
+    slot.codexCreditsState = 'unavailable'
+    slot.codexCreditsObservedAt = baseNow + 21_000
+    agents.noteCodexTurnSucceeded('codex', {
+      model: modelOption,
+      turnStartedAt: baseNow + 20_000,
+      now: baseNow + 25_000,
+    })
+    expect(
+      agents.status('codex').limits.find((l) => l.window === 'seven_day')?.extraUsage,
+    ).toBeUndefined()
+
+    // 5. Once weekly window recovers (<100%), extraUsage does not carry over.
+    slot.codexCreditsState = 'available'
+    agents.noteCodexTurnSucceeded('codex', {
+      model: modelOption,
+      turnStartedAt: baseNow + 26_000,
+      now: baseNow + 28_000,
+    })
+    expect(agents.status('codex').limits.find((l) => l.window === 'seven_day')?.extraUsage).toBe(
+      true,
+    )
+    agents.setLimit('codex', {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 3,
+      resetsAt: nextWeek + 7 * 24 * 60 * 60 * 1000,
+      state: 'ok',
+      observedAt: baseNow + 30_000,
+    })
+    const recovered = agents.status('codex').limits.find((l) => l.window === 'seven_day')
+    expect(recovered).toMatchObject({ usedPercent: 3, state: 'ok' })
+    expect(recovered?.extraUsage).toBeUndefined()
   })
 })

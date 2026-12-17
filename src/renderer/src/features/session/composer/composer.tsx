@@ -1491,9 +1491,9 @@ function ComposerInner({
   const reachedLimitKey = useClock((now) => {
     if (activeRunning || !limits || limits.length === 0) return ''
     const held = holdingLimit(limits, limitModel, now)
-    if (!held?.reached || !held.limit.resetsAt) return ''
+    if (!held?.reached || (!held.limit.resetsAt && !held.limit.extraUsage)) return ''
     const at = typeof continuesAt === 'number' ? continuesAt : held.limit.resetsAt
-    return `${limits.indexOf(held.limit)}:${resetTime(at, now)}`
+    return `${limits.indexOf(held.limit)}:${at ? resetTime(at, now) : ''}`
   })
   const reachedSep = reachedLimitKey.indexOf(':')
   const reached =
@@ -2568,7 +2568,7 @@ function ComposerInner({
         ? t('prompt.placeholder.pickAgent')
         : awaiting
           ? t(asked ? 'prompt.placeholder.awaitingAnswer' : 'prompt.placeholder.awaiting')
-          : !activeRunning && reached?.resetsAt
+          : !activeRunning && reached && (reached.resetsAt || reached.extraUsage)
             ? t(
                 reached.extraUsage
                   ? 'prompt.placeholder.limitExtraUsage'

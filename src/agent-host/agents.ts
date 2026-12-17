@@ -71,10 +71,13 @@ import {
 import {
   chatGptPlanLabel,
   configuredCodexAccount,
+  isExhaustedPlanLimit,
+  isIncludedPlanLimit,
   mergeCodexWhamSupplement,
   planName,
   pruneStaleCodexSpendLimits,
 } from './codex/account'
+import { limitsForModel } from '@shared/plan-limits'
 import type { VendorUsage } from './vendor-usage/common'
 import type { ToolListing } from './tool-gateway'
 import {
@@ -901,6 +904,15 @@ class Slot {
   resetsRun: Promise<void> | null = null
   resetsReadAt = 0
   resetsRetry: ReturnType<typeof setTimeout> | null = null
+  /** Last observed Codex credit coverage state from app-server or wham/usage. */
+  codexCreditsState: 'unknown' | 'available' | 'unavailable' = 'unknown'
+  codexCreditsObservedAt = 0
+  /** True once wham/usage explicitly reported allowed=true with credits covering an exhausted window. */
+  codexWhamAllowedObserved = false
+  /** Timestamp of the latest official Codex turn that succeeded while an included window was exhausted. */
+  codexExtraUsageConfirmedByTurnAt = 0
+  /** Cooldown timestamp for background quota refreshes triggered by live Codex turn outcomes. */
+  codexTurnRefreshAt = 0
   optionsRun: Promise<void> | null = null
   /** Queued background options re-read when an account/plan transition occurs mid-start or mid-read. */
   optionsRefreshPending = false
@@ -5732,6 +5744,21 @@ export class AgentManager {
         slot.balances = balances
         this.emit(slot)
       },
+      codexCredits: (state, observedAt) => {
+        if (
+          slot.def.id !== 'codex' ||
+          throughGateway(slot) ||
+          codexWithoutChatGptAuth(slot) ||
+          this.isOfficialDisabled(agentId)
+        ) {
+          return
+        }
+        slot.codexCreditsState = state
+        slot.codexCreditsObservedAt = observedAt
+        if (state === 'unavailable') {
+          this.revokeCodexExtraUsage(slot, observedAt)
+        }
+      },
       modelProviders: (providers) => {
         if (JSON.stringify(providers) === JSON.stringify(slot.modelProviders)) return
         slot.modelProviders = providers
@@ -5873,6 +5900,7 @@ export class AgentManager {
       if (slot.def.id === 'codex') {
         slot.resets = null
         slot.resetsError = null
+        this.resetCodexCreditsTracking(slot)
       }
     }
     if (named.kind === 'none') {
@@ -5902,6 +5930,7 @@ export class AgentManager {
       slot.resets = null
       slot.resetsError = null
       slot.resetsReadAt = 0
+      this.resetCodexCreditsTracking(slot)
     }
     this.emit(slot)
     if (identityChanged) {
@@ -6218,6 +6247,7 @@ export class AgentManager {
     slot.resets = null
     slot.resetsError = null
     slot.resetsReadAt = 0
+    this.resetCodexCreditsTracking(slot)
   }
 
   /** Clears cached official plan limits when disabled and refreshes emitted agent status. */
@@ -6256,7 +6286,15 @@ export class AgentManager {
       limit.resetsAt !== null &&
       Math.abs(before.resetsAt - limit.resetsAt) < 60_000
     const keep = limit.usedPercent === null && before?.usedPercent != null && samePeriod
-    slot.limits.set(limit.window, keep ? { ...limit, usedPercent: before.usedPercent } : limit)
+    let next = keep ? { ...limit, usedPercent: before.usedPercent } : limit
+    const keepExtraUsage =
+      before?.extraUsage === true &&
+      !next.extraUsage &&
+      next.state === 'reached' &&
+      (before.resetsAt === null || before.resetsAt > next.observedAt) &&
+      (samePeriod || before.resetsAt === null || limit.resetsAt === null)
+    if (keepExtraUsage) next = { ...next, extraUsage: true }
+    slot.limits.set(limit.window, next)
     if (slot.def.id === 'codex') {
       const current = [...slot.limits.values()]
       const pruned = pruneStaleCodexSpendLimits(current, {
@@ -6265,8 +6303,123 @@ export class AgentManager {
       if (pruned.length !== current.length) {
         slot.limits = new Map(pruned.map((item) => [item.window, item]))
       }
+      this.syncCodexExhaustionReset(slot)
     }
     this.emit(slot)
+  }
+
+  private resetCodexCreditsTracking(slot: Slot): void {
+    slot.codexCreditsState = 'unknown'
+    slot.codexCreditsObservedAt = 0
+    slot.codexWhamAllowedObserved = false
+    slot.codexExtraUsageConfirmedByTurnAt = 0
+    slot.codexTurnRefreshAt = 0
+  }
+
+  private revokeCodexExtraUsage(slot: Slot, now: number): void {
+    slot.codexExtraUsageConfirmedByTurnAt = 0
+    let changed = false
+    for (const [window, limit] of slot.limits) {
+      if (!limit.extraUsage) continue
+      const next = { ...limit, observedAt: Math.max(limit.observedAt, now) }
+      delete next.extraUsage
+      slot.limits.set(window, next)
+      changed = true
+    }
+    if (changed) this.emit(slot)
+  }
+
+  private syncCodexExhaustionReset(slot: Slot): void {
+    if (slot.def.id !== 'codex') return
+    const anyExhausted = [...slot.limits.values()].some(
+      (limit) => isIncludedPlanLimit(limit) && isExhaustedPlanLimit(limit),
+    )
+    if (!anyExhausted) {
+      slot.codexWhamAllowedObserved = false
+      slot.codexExtraUsageConfirmedByTurnAt = 0
+    }
+  }
+
+  /**
+   * Records a completed official Codex turn that produced output or consumed tokens.
+   * When an included window governing the session's model is still marked exhausted and credits
+   * were not freshly reported unavailable during this turn, marks that window covered by extra
+   * usage and triggers a background quota refresh if credit availability has not been confirmed.
+   */
+  noteCodexTurnSucceeded(
+    agentId: AgentId,
+    details: { model?: ConfigOption; turnStartedAt: number; now?: number },
+  ): void {
+    const slot = this.slots.get(agentId)
+    if (
+      !slot ||
+      slot.def.id !== 'codex' ||
+      throughGateway(slot) ||
+      codexWithoutChatGptAuth(slot) ||
+      this.isOfficialDisabled(agentId)
+    ) {
+      return
+    }
+    const now = details.now ?? Date.now()
+    const matching = limitsForModel([...slot.limits.values()], details.model)
+    const exhausted = matching.filter(
+      (limit) =>
+        isIncludedPlanLimit(limit) &&
+        isExhaustedPlanLimit(limit) &&
+        (limit.resetsAt === null || limit.resetsAt > now),
+    )
+    if (exhausted.length === 0) return
+
+    const hasPositiveBalance = slot.balances.some((item) => item.amount > 0)
+    const creditsFreshlyUnavailable =
+      slot.codexCreditsState === 'unavailable' &&
+      !hasPositiveBalance &&
+      slot.codexCreditsObservedAt >= details.turnStartedAt
+    if (creditsFreshlyUnavailable) return
+
+    let changed = false
+    for (const limit of exhausted) {
+      if (limit.extraUsage) continue
+      slot.limits.set(limit.window, {
+        ...limit,
+        state: 'reached',
+        extraUsage: true,
+        observedAt: Math.max(limit.observedAt, now),
+      })
+      changed = true
+    }
+    slot.codexExtraUsageConfirmedByTurnAt = now
+    if (changed) this.emit(slot)
+
+    const creditsConfirmed = slot.codexCreditsState === 'available' || hasPositiveBalance
+    if (!creditsConfirmed && slot.runtime && now - slot.codexTurnRefreshAt >= 30_000) {
+      slot.codexTurnRefreshAt = now
+      slot.resetsReadAt = 0
+      void this.refreshLimits(agentId, { force: true }).catch(() => {})
+    }
+  }
+
+  /**
+   * Revokes active Codex extra-usage coverage when the backend rejects a turn for quota or credit
+   * exhaustion so blocking limit notices and auto-fallback immediately resume.
+   */
+  noteCodexLimitRejected(agentId: AgentId, now = Date.now()): void {
+    const slot = this.slots.get(agentId)
+    if (
+      !slot ||
+      slot.def.id !== 'codex' ||
+      throughGateway(slot) ||
+      codexWithoutChatGptAuth(slot) ||
+      this.isOfficialDisabled(agentId)
+    ) {
+      return
+    }
+    this.revokeCodexExtraUsage(slot, now)
+    if (slot.runtime && now - slot.codexTurnRefreshAt >= 30_000) {
+      slot.codexTurnRefreshAt = now
+      slot.resetsReadAt = 0
+      void this.refreshLimits(agentId, { force: true }).catch(() => {})
+    }
   }
 
   /** The plan accepts requests again: a window's block is over unless the window is full. */
@@ -6287,6 +6440,7 @@ export class AgentManager {
   setExtraUsage(agentId: AgentId, inUse: boolean): void {
     const slot = this.slots.get(agentId)
     if (!slot || this.isOfficialDisabled(agentId)) return
+    if (!inUse && slot.def.id === 'codex') slot.codexExtraUsageConfirmedByTurnAt = 0
     const before = [...slot.limits.values()]
     const now = Date.now()
     const after = inUse ? coverWithExtraUsage(before, now) : endExtraUsage(before, now)
@@ -6825,6 +6979,7 @@ export class AgentManager {
         slot.limits.size > 0 || slot.balances.length > 0 || slot.limitsError !== null
       slot.limits.clear()
       slot.balances = []
+      this.resetCodexCreditsTracking(slot)
       this.clearLimitsError(slot)
       if (hadLimits) this.emit(slot)
       return
@@ -6837,6 +6992,7 @@ export class AgentManager {
       this.clearLimitsError(slot)
       slot.limits.clear()
       slot.balances = []
+      this.resetCodexCreditsTracking(slot)
       this.emit(slot)
       return
     }
@@ -6859,6 +7015,7 @@ export class AgentManager {
         : mergedRaw
     slot.limits.clear()
     for (const limit of merged) slot.limits.set(limit.window, limit)
+    this.syncCodexExhaustionReset(slot)
     this.emit(slot)
     // The windows do not wait for the reset credits, which arrive in a status of their own.
     // 当 app-server 未返回任何窗口与余额（例如旧版 Codex CLI 企业版账号）时，等待一次 wham/usage 兜底。
@@ -6943,14 +7100,30 @@ export class AgentManager {
       !codexWithoutChatGptAuth(slot) &&
       slot.account?.kind === 'account'
     ) {
+      const observedAt = place?.now ?? Date.now()
+      if (whamUsage.creditsUnavailable) {
+        slot.codexCreditsState = 'unavailable'
+        slot.codexCreditsObservedAt = observedAt
+        slot.codexExtraUsageConfirmedByTurnAt = 0
+      } else if (whamUsage.creditsAvailable) {
+        slot.codexCreditsState = 'available'
+        slot.codexCreditsObservedAt = observedAt
+      }
+      if (!whamUsage.planBlocked && whamUsage.limits.some((item) => item.extraUsage === true)) {
+        slot.codexWhamAllowedObserved = true
+      }
       const beforeLimits = [...slot.limits.values()]
       const beforeBalances = slot.balances
-      const merged = mergeCodexWhamSupplement(beforeLimits, beforeBalances, whamUsage)
+      const merged = mergeCodexWhamSupplement(beforeLimits, beforeBalances, whamUsage, {
+        preserveExtraUsageWhenCreditsAvailable:
+          !slot.codexWhamAllowedObserved || slot.codexExtraUsageConfirmedByTurnAt > observedAt,
+      })
       if (JSON.stringify(beforeLimits) !== JSON.stringify(merged.limits)) {
         slot.limits.clear()
         for (const limit of merged.limits) slot.limits.set(limit.window, limit)
         usageChanged = true
       }
+      this.syncCodexExhaustionReset(slot)
       if (JSON.stringify(beforeBalances) !== JSON.stringify(merged.balances)) {
         slot.balances = merged.balances
         usageChanged = true
@@ -10419,6 +10592,7 @@ export class AgentManager {
         slot.limitsReadAt = Math.max(0, ...kept.map((limit) => limit.observedAt))
       }
       slot.balances = []
+      this.resetCodexCreditsTracking(slot)
       slot.initRecord = entry.init ?? null
       slot.apiKey = entry.apiKey === true
       slot.answeredSignIn = entry.signIn ?? null
