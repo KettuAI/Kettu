@@ -2498,6 +2498,10 @@ function cloneWorktreeRecord(worktree: WorktreeRecord): WorktreeRecord {
   }
 }
 
+function hasActiveWorktree(worktree: WorktreeRecord | undefined): boolean {
+  return Boolean(worktree && worktree.path !== '' && worktree.removed === undefined)
+}
+
 async function isFolder(value: string): Promise<boolean> {
   if (value === '') return false
   try {
@@ -9998,7 +10002,7 @@ export class SessionManager {
     bot: BotSessionRef
     /** Authoritative origin attribution for the work session's opening prompt. */
     from?: FromSession
-  }): Promise<{ sessionId: string; branch: string | null }> {
+  }): Promise<{ sessionId: string; branch: string | null; worktree: boolean }> {
     const { agents, projects, scratch } = this.deps
     if (!agents.has(params.agentId)) {
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
@@ -10114,7 +10118,11 @@ export class SessionManager {
       }
       throw error
     }
-    return { sessionId: live.id, branch: live.record.branch }
+    return {
+      sessionId: live.id,
+      branch: live.record.branch,
+      worktree: hasActiveWorktree(live.record.worktree),
+    }
   }
 
   /** Appends an @Bot handoff event row inside a regular user session or Bot main chat. */
@@ -10406,6 +10414,18 @@ export class SessionManager {
   }
 
   /**
+   * Whether a local session currently owns an active Git worktree ('active'), previously owned
+   * one that was removed ('removed'), ran in place without a worktree ('none'), or does not exist.
+   */
+  worktreeState(sessionId: string): 'active' | 'removed' | 'none' | null {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record) return null
+    const worktree = record.worktree
+    if (!worktree || worktree.path === '') return 'none'
+    return worktree.removed === undefined ? 'active' : 'removed'
+  }
+
+  /**
    * The change a Bot work session made in its worktree: the branch it merges into, without the
    * remote's name, and the lines and files it changes against it; null without a worktree.
    */
@@ -10476,7 +10496,7 @@ export class SessionManager {
     if (!this.isRemoteBotWork(sessionId)) {
       throw new HostError('forbidden', 'Only Bot work from another computer reports here.')
     }
-    if (!record.worktree || record.worktree.path === '' || record.worktree.removed !== undefined) {
+    if (!hasActiveWorktree(record.worktree)) {
       throw new HostError(
         'conflict',
         'This work does not change code in a worktree of its own, so it has nothing to deliver.',
@@ -16007,13 +16027,21 @@ export class SessionManager {
     record: SessionRecord,
   ): Promise<string | null> {
     const botId = record.bot?.botId
+    if (!botId) return null
+    if (record.origin === 'bot_work' && !hasActiveWorktree(record.worktree)) {
+      return null
+    }
     const read =
       record.origin === 'bot_main'
         ? this.deps.botMainContext
         : record.origin === 'bot_work'
           ? this.deps.botWorkContext
           : undefined
-    if (!botId || !read) return null
+    if (!read) {
+      return record.origin === 'bot_work' && record.bot?.homeHostId && record.botContext
+        ? record.botContext
+        : null
+    }
     try {
       const text = await read(botId, sessionId)
       if (text && text.trim()) return text
@@ -17740,7 +17768,9 @@ export class SessionManager {
       parentId: params.parentId ?? null,
       origin: params.bot ? 'bot_work' : 'user',
       ...(params.bot ? { bot: params.bot } : {}),
-      ...(params.bot && params.botContext ? { botContext: params.botContext } : {}),
+      ...(params.bot && params.botContext && hasActiveWorktree(worktree)
+        ? { botContext: params.botContext }
+        : {}),
       description: null,
       branch: worktree?.branch ?? null,
       ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),

@@ -1395,4 +1395,43 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(legacyPayloads[0]?.from).toEqual(from)
     expect(legacyPayloads[1]?.from).toBeUndefined()
   })
+
+  it('reports real worktree status from remote SessionSummary for non-Git and Git projects (#6622)', async () => {
+    const plainCallHost = vi.fn(async () => ({
+      id: 'remote-plain-1',
+      origin: 'bot_work',
+      branch: null,
+    }))
+    const plainRes = await dispatchRemoteBotSession({
+      call: makeCall(),
+      host: makeHost([SESSION_SCOPE_FEATURE]),
+      callHost: plainCallHost,
+    })
+    expect(plainRes).toEqual({
+      ok: true,
+      data: { sessionId: 'remote-plain-1', branch: null, worktree: false },
+    })
+
+    const gitCallHost = vi.fn(async () => ({
+      id: 'remote-git-1',
+      origin: 'bot_work',
+      branch: 'kettu/remote-fix',
+      worktree: {
+        path: '/tmp/wt-1',
+        branch: 'kettu/remote-fix',
+        base: 'dev',
+        baseOid: 'a'.repeat(40),
+        state: 'copying',
+      },
+    }))
+    const gitRes = await dispatchRemoteBotSession({
+      call: makeCall(),
+      host: makeHost([SESSION_SCOPE_FEATURE]),
+      callHost: gitCallHost,
+    })
+    expect(gitRes).toEqual({
+      ok: true,
+      data: { sessionId: 'remote-git-1', branch: 'kettu/remote-fix', worktree: true },
+    })
+  })
 })
