@@ -111,6 +111,9 @@ const SENSITIVE_FILENAMES = new Set([
   '.git-credentials',
   'authstore.enc',
   'antigravity-oauth-token',
+  'antigravity-oauth-token-unified',
+  'antigravity-oauth-token-unified-session',
+  'antigravity-unified-session',
   'jetski-standalone-oauth-token',
   'id_rsa',
   'id_ed25519',
@@ -662,6 +665,7 @@ function isSensitiveWriteNormalized(
     if (SENSITIVE_HOME_FILES.has(rel)) return { sensitive: true, label: `~/${name}` }
     if (
       rel === '.gemini/antigravity-cli/settings.json' ||
+      rel === '.gemini/settings.json' ||
       rel === '.gemini/config/hooks.json' ||
       rel === '.claude/settings.json' ||
       rel === '.codex/config.toml'
@@ -673,7 +677,11 @@ function isSensitiveWriteNormalized(
   // Protect isolated Antigravity agent settings and hook files under `agentHome`.
   if (normAgentHome && isInsideDir(norm, normAgentHome, platform)) {
     const rel = compareKey(norm, platform).slice(compareKey(normAgentHome, platform).length + 1)
-    if (rel === '.gemini/antigravity-cli/settings.json' || rel === '.gemini/config/hooks.json') {
+    if (
+      rel === '.gemini/antigravity-cli/settings.json' ||
+      rel === '.gemini/settings.json' ||
+      rel === '.gemini/config/hooks.json'
+    ) {
       return { sensitive: true, label: rel }
     }
   }

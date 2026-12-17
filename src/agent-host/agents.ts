@@ -89,6 +89,7 @@ import {
   antigravityQuotaSignature,
   antigravitySignIn,
   antigravitySignInMethod,
+  antigravityTierMultiple,
 } from './vendor-usage/antigravity'
 import { agyVersionSupportsFork, agyVersionSupportsForkAtMessage } from './acp/agy-fork'
 import { cursorModelsConfigOption, parseCursorModelList } from './acp/cursor-config'
@@ -115,17 +116,17 @@ import { AntigravityLoginManager } from './antigravity-login'
 import {
   AGY_FILE_TOKEN_ENV,
   AGY_ISOLATION_MIN_VERSION,
-  antigravityTokenFile,
   antigravityUsageProbeHome,
   isAgyTransientNetworkError,
   probeAntigravityFolder,
+  readAgyHomeTokenSummary,
   readAgyLogIdentity,
-  readAgyTokenSummary,
   readDefaultAgyObservedIdentity,
   removeAgyLocalSignIn,
   sanitizeAgyIsolatedEnv,
   stripAgyFileTokenEnv,
   supportsAgyIsolation,
+  type AgyObservedIdentity,
 } from './antigravity-token'
 import { ensureSharedAgyConfig } from '@shared/antigravity-config-link'
 import { signsInWithKeyOnly } from '@shared/agents'
@@ -7337,7 +7338,7 @@ export class AgentManager {
     await mkdir(this.deps.reportsDir, { recursive: true })
     let isolatedTokenHome: string | null = ownHome
     if (!ownHome && this.antigravityUsesIsolatedProbe(slot)) {
-      const tokenSummary = await readAgyTokenSummary(antigravityTokenFile(home, this.deps.platform))
+      const tokenSummary = await readAgyHomeTokenSummary(home, this.deps.platform)
       if (tokenSummary.usable) {
         isolatedTokenHome = home
       } else {
@@ -7402,7 +7403,7 @@ export class AgentManager {
       : this.shouldAutoReprobeStaleAntigravityCatalog(slot)
     const shouldProbePlan =
       afterSync.accountSwitched ||
-      (slot.agyPlanNeedsRefresh && !slot.account?.label) ||
+      slot.agyPlanNeedsRefresh ||
       (probePlan && !signInProbed) ||
       quotaChanged ||
       catalogStale
@@ -7491,9 +7492,7 @@ export class AgentManager {
     }
     if (kind === 'prompt') {
       if (options.ownHome) {
-        const summary = await readAgyTokenSummary(
-          antigravityTokenFile(options.ownHome, this.deps.platform),
-        )
+        const summary = await readAgyHomeTokenSummary(options.ownHome, this.deps.platform)
         if (!summary.usable) {
           slot.agyTokenPresent = false
           this.authRequired(slot.id)
@@ -7921,9 +7920,25 @@ export class AgentManager {
     let changed = false
     let accountSwitched = false
 
+    const tokenTier = (meta: {
+      tierDisplayName?: string
+      userTier?: string
+    }): string | undefined => {
+      if (!meta.tierDisplayName && !meta.userTier) return undefined
+      return (
+        antigravityTierMultiple({
+          antigravity: {
+            tier: {
+              ...(meta.userTier ? { id: meta.userTier } : {}),
+              ...(meta.tierDisplayName ? { name: meta.tierDisplayName } : {}),
+            },
+          },
+        }) ?? undefined
+      )
+    }
+
     if (ownHome) {
-      const tokenPath = antigravityTokenFile(ownHome, this.deps.platform)
-      const summary = await readAgyTokenSummary(tokenPath)
+      const summary = await readAgyHomeTokenSummary(ownHome, this.deps.platform)
       let email = summary.email
       if (!email) {
         const logInfo = await readAgyLogIdentity(ownHome, this.deps.platform).catch(() => ({
@@ -7957,6 +7972,8 @@ export class AgentManager {
         // Live `auth/status` is authoritative when the process supports it; avoid clearing its
         // account or toggling sign-in state based on absent local token files.
       } else if (summary.usable) {
+        const label = summary.tierDisplayName ?? ''
+        const tier = tokenTier(summary)
         if (slot.signIn !== 'signed-in') {
           slot.signIn = 'signed-in'
           changed = true
@@ -7964,7 +7981,7 @@ export class AgentManager {
         const switched = Boolean(beforeEmail && email && beforeEmail !== email)
         if (switched && email) {
           accountSwitched = true
-          slot.account = { kind: 'account', label: '', email }
+          slot.account = { kind: 'account', label, email, ...(tier ? { tier } : {}) }
           slot.limits.clear()
           slot.limitsReadAt = 0
           this.clearLimitsError(slot)
@@ -7976,12 +7993,25 @@ export class AgentManager {
           method = this.decideSignIn(slot)
           changed = true
         } else if (slot.account) {
-          if (email && slot.account.email !== email) {
-            slot.account = { ...slot.account, email }
+          const nextEmail = email && slot.account.email !== email ? email : slot.account.email
+          const fillLabel = slot.account.kind === 'account' && !slot.account.label && Boolean(label)
+          const nextLabel = fillLabel ? label : slot.account.label
+          const nextTier = fillLabel && !slot.account.tier && tier ? tier : slot.account.tier
+          if (
+            nextEmail !== slot.account.email ||
+            nextLabel !== slot.account.label ||
+            nextTier !== slot.account.tier
+          ) {
+            slot.account = {
+              ...slot.account,
+              email: nextEmail,
+              label: nextLabel,
+              ...(nextTier ? { tier: nextTier } : {}),
+            }
             changed = true
           }
         } else if (!hasExplicitApiKey) {
-          slot.account = { kind: 'account', label: '', email }
+          slot.account = { kind: 'account', label, email, ...(tier ? { tier } : {}) }
           changed = true
         }
       } else if (!hasExplicitApiKey) {
@@ -7998,12 +8028,14 @@ export class AgentManager {
       // Default Antigravity agent: read-only local log/file lookup so external `agy` switches
       // refresh cached identity (and detect file-backed token storage) without triggering OS
       // keychain prompts or overriding live `auth/status` identity.
-      const observed = await readDefaultAgyObservedIdentity(home, this.deps.platform).catch(() => ({
-        email: null,
-        usesFileStorage: null,
-        sourceKey: null,
-        tokenUsable: false,
-      }))
+      const observed = await readDefaultAgyObservedIdentity(home, this.deps.platform).catch(
+        (): AgyObservedIdentity => ({
+          email: null,
+          usesFileStorage: null,
+          sourceKey: null,
+          tokenUsable: false,
+        }),
+      )
       if (slot.agyStateEpoch !== epoch) return { method: slot.signInMethod, accountSwitched: false }
       slot.agyUsesFileStorage = observed.usesFileStorage === true && observed.tokenUsable === true
       if (!slot.runtime?.init.capabilities.authStatus) {
@@ -8018,10 +8050,17 @@ export class AgentManager {
           }
           const isApiKey = slot.account?.kind === 'api_key' || method === 'gemini-api-key'
           if (slot.signIn !== 'required' && !isApiKey) {
+            const label = observed.tierDisplayName ?? ''
+            const tier = tokenTier(observed)
             const switched = Boolean(beforeEmail && beforeEmail !== observed.email)
             if (switched) {
               accountSwitched = true
-              slot.account = { kind: 'account', label: '', email: observed.email }
+              slot.account = {
+                kind: 'account',
+                label,
+                email: observed.email,
+                ...(tier ? { tier } : {}),
+              }
               slot.limits.clear()
               slot.limitsReadAt = 0
               this.clearLimitsError(slot)
@@ -8033,12 +8072,31 @@ export class AgentManager {
               method = this.decideSignIn(slot)
               changed = true
             } else if (slot.account?.kind === 'account') {
-              if (slot.account.email !== observed.email) {
-                slot.account = { ...slot.account, email: observed.email }
+              const nextEmail =
+                slot.account.email !== observed.email ? observed.email : slot.account.email
+              const fillLabel = !slot.account.label && Boolean(label)
+              const nextLabel = fillLabel ? label : slot.account.label
+              const nextTier = fillLabel && !slot.account.tier && tier ? tier : slot.account.tier
+              if (
+                nextEmail !== slot.account.email ||
+                nextLabel !== slot.account.label ||
+                nextTier !== slot.account.tier
+              ) {
+                slot.account = {
+                  ...slot.account,
+                  email: nextEmail,
+                  label: nextLabel,
+                  ...(nextTier ? { tier: nextTier } : {}),
+                }
                 changed = true
               }
             } else if (!slot.account && slot.signIn === 'signed-in') {
-              slot.account = { kind: 'account', label: '', email: observed.email }
+              slot.account = {
+                kind: 'account',
+                label,
+                email: observed.email,
+                ...(tier ? { tier } : {}),
+              }
               changed = true
             }
           }
@@ -10445,7 +10503,7 @@ export class AgentManager {
       if (slot.def.id === 'antigravity') {
         const sync = await this.syncAntigravityIdentity(slot)
         let planProbed = false
-        if (sync.accountSwitched || (slot.agyPlanNeedsRefresh && !slot.account?.label)) {
+        if (sync.accountSwitched || slot.agyPlanNeedsRefresh) {
           await this.releaseAfterAntigravitySwitch(slot)
           await this.probeAntigravityPlan(slot, { allowShrink: sync.accountSwitched })
           planProbed = true
@@ -11451,7 +11509,7 @@ export class AgentManager {
     await this.releaseAfterAntigravitySwitch(slot)
     this.resetAntigravityAccountCache(slot, 'signed-in')
     await this.syncAntigravityIdentity(slot)
-    if (!slot.account?.label || !slot.account?.email) {
+    if (slot.agyPlanNeedsRefresh || !slot.account?.label || !slot.account?.email) {
       await this.probeAntigravityPlan(slot, { allowShrink: true })
     }
     this.emit(slot)

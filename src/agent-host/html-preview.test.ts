@@ -27,6 +27,7 @@ async function setup() {
   await mkdir(path.join(root, 'assets', 'img'), { recursive: true })
   await mkdir(path.join(root, '.answers', 'assets'), { recursive: true })
   await mkdir(path.join(root, '.gemini', 'out'), { recursive: true })
+  await mkdir(path.join(root, '.gemini', 'antigravity-cli'), { recursive: true })
   await mkdir(path.join(root, '.kettu'), { recursive: true })
   await mkdir(path.join(root, '.git', 'hooks'), { recursive: true })
   await mkdir(path.join(root, 'sub', '.git'), { recursive: true })
@@ -49,6 +50,14 @@ async function setup() {
   await writeFile(path.join(root, '.answers', 'assets', 'app.js'), 'console.log("answer")')
   await writeFile(path.join(root, '.answers', '.hidden.html'), '<p>hidden file in dot dir</p>')
   await writeFile(path.join(root, '.gemini', 'out', 'report.html'), '<p>gemini</p>')
+  await writeFile(
+    path.join(root, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified'),
+    '{"token":{"access_token":"secret"}}',
+  )
+  await writeFile(
+    path.join(root, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified-session'),
+    'secret-session',
+  )
   await writeFile(path.join(root, '.kettu', 'view.htm'), '<p>kettu</p>')
   await writeFile(path.join(root, '.env'), 'SECRET=1')
   await writeFile(path.join(root, '.env.local'), 'SECRET=2')
@@ -234,6 +243,8 @@ describe('HtmlPreviews', () => {
       `/${token}/sub/.git/index.html`,
       `/${token}/.ssh/page.html`,
       `/${token}/.aws/credentials`,
+      `/${token}/.gemini/antigravity-cli/antigravity-oauth-token-unified`,
+      `/${token}/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`,
       `/${token}/.hg/page.html`,
       `/${token}/.svn/page.html`,
       `/${token}/certs/server.key`,
