@@ -1348,6 +1348,7 @@ describe('sessions', () => {
   it('unsubscribes on close and deletes for good on delete', async () => {
     const { server, connection, init } = await connect()
     expect(init.capabilities.archiveSession).toBe(true)
+    expect(init.capabilities.renameSession).toBe(true)
     await connection.closeSession('thread-3')
     await connection.deleteSession('thread-3')
     expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: 'thread-3' }])
@@ -1455,6 +1456,92 @@ describe('sessions', () => {
     await expect(connection.unarchiveSession('thread-old-1')).resolves.toBeUndefined()
     await expect(connection.unarchiveSession('thread-old-2')).resolves.toBeUndefined()
     expect(unarchiveUnsupportedCalls).toBe(1)
+  })
+
+  it('syncs thread/name/set with whitespace normalization, closing retry, idempotency, unsupported latch, and self-echo suppression (#6246)', async () => {
+    const { server, connection } = await connect()
+    const target = threadTarget()
+    connection.register('thread-1', target.target)
+    await connection.newSession('/project')
+
+    // 1. Sends trimmed/collapsed name, suppresses own echo, and skips empty/blank titles.
+    server.on('thread/name/set', (params) => {
+      const threadId = params.threadId as string
+      const name = params.name as string
+      setTimeout(() => server.notify('thread/name/updated', { threadId, threadName: name }), 0)
+      return {}
+    })
+    await connection.renameSession('thread-1', '  Fix   token\nrefresh  ')
+    await connection.renameSession('thread-1', '   ')
+    await connection.renameSession('', 'Ignored')
+    expect(server.sent('thread/name/set')).toEqual([
+      { threadId: 'thread-1', name: 'Fix token refresh' },
+    ])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(target.effects.filter((effect) => effect.kind === 'title')).toEqual([])
+
+    // 2. External thread/name/updated and explicit /rename still deliver title updates.
+    server.notify('thread/name/updated', {
+      threadId: 'thread-1',
+      threadName: 'External Codex Title',
+    })
+    await until(() =>
+      target.effects.some(
+        (effect) => effect.kind === 'title' && effect.title === 'External Codex Title',
+      ),
+    )
+    expect(target.effects.filter((effect) => effect.kind === 'title')).toEqual([
+      { kind: 'title', title: 'External Codex Title' },
+    ])
+
+    await connection.prompt('thread-1', [{ type: 'text', text: '/rename Slash Renamed' }])
+    await until(() =>
+      target.effects.some((effect) => effect.kind === 'title' && effect.title === 'Slash Renamed'),
+    )
+
+    // 3. Closing threads wait for thread/closed and retry.
+    let closingRefused = false
+    server.on('thread/name/set', (params) => {
+      const threadId = params.threadId as string
+      if (closingRefused) return {}
+      closingRefused = true
+      setTimeout(() => server.notify('thread/closed', { threadId }), 0)
+      throw new FakeRpcError(-32600, `thread ${threadId} is closing; retry thread/name/set`)
+    })
+    await expect(
+      connection.renameSession('thread-closing', 'Retried Title'),
+    ).resolves.toBeUndefined()
+    expect(
+      server
+        .sent('thread/name/set')
+        .filter((params) => (params as { threadId: string }).threadId === 'thread-closing'),
+    ).toEqual([
+      { threadId: 'thread-closing', name: 'Retried Title' },
+      { threadId: 'thread-closing', name: 'Retried Title' },
+    ])
+
+    // 4. Missing rollout resolves cleanly; active writer errors propagate.
+    server.on('thread/name/set', () => {
+      throw new FakeRpcError(-32600, 'no rollout found for thread id thread-missing')
+    })
+    await expect(connection.renameSession('thread-missing', 'No Rollout')).resolves.toBeUndefined()
+
+    server.on('thread/name/set', () => {
+      throw new FakeRpcError(-32600, 'thread thread-locked already has an active writer')
+    })
+    await expect(connection.renameSession('thread-locked', 'Locked')).rejects.toBeInstanceOf(
+      AgentRequestError,
+    )
+
+    // 5. Unsupported RPC latches and skips further calls on older Codex builds.
+    let unsupportedCalls = 0
+    server.on('thread/name/set', () => {
+      unsupportedCalls++
+      throw new FakeRpcError(-32601, 'Method not found')
+    })
+    await expect(connection.renameSession('thread-old-1', 'Old One')).resolves.toBeUndefined()
+    await expect(connection.renameSession('thread-old-2', 'Old Two')).resolves.toBeUndefined()
+    expect(unsupportedCalls).toBe(1)
   })
 
   it('auto-unarchives and retries thread/resume once when Codex reports an archived session (#6369)', async () => {

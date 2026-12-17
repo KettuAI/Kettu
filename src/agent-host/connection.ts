@@ -210,6 +210,8 @@ export interface AgentInit {
     deleteSession: boolean
     /** Syncs session archive/unarchive state with the upstream agent (e.g. Codex `thread/archive`). */
     archiveSession?: boolean
+    /** Syncs session title changes with the upstream agent (e.g. Codex `thread/name/set`). */
+    renameSession?: boolean
     forkSession: boolean
     /** A fork up to a message, which only some adapters take, outside ACP. */
     forkAtMessage: boolean
@@ -863,6 +865,8 @@ export interface AgentConnection {
   archiveSession?(sessionId: string): Promise<void>
   /** Restores an archived session upstream when `capabilities.archiveSession` is true. */
   unarchiveSession?(sessionId: string): Promise<void>
+  /** Syncs a session's display title upstream when `capabilities.renameSession` is true. */
+  renameSession?(sessionId: string, title: string): Promise<void>
   listSessions(
     cwd: string | null,
     cursor: string | null,
