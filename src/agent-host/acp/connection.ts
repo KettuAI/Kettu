@@ -306,6 +306,12 @@ import {
   AgyNotFoundRetryState,
   isAgyTransientNotFound,
 } from './agy-not-found-retry'
+import {
+  AgyStreamRetryWatcher,
+  parseAcpRetryUpdate,
+  sanitizeModelRetryError,
+  type ModelRetryEffect,
+} from './agy-stream-retry'
 import { addModels, PromptChain, steersAgy, type ChainAnswer } from './agy-steering'
 import {
   agyAutoAllowed,
@@ -546,6 +552,8 @@ export interface AcpOptions {
   agySwarmPollMs?: number
   /** Optional poll interval (ms) for reconciling exited agy background commands; 0 disables. */
   agyCommandReconcileMs?: number
+  /** Optional poll interval (ms) for watching agy acp-server logs for model stream retries; 0 disables. */
+  agyStreamRetryPollMs?: number
   /** ACP protocol selection for dual-stack negotiation: auto-negotiate (default), v1, or v2. */
   protocol?: 'auto' | 1 | 2
 }
@@ -1079,6 +1087,8 @@ export class AcpConnection implements AgentConnection {
   private readonly acpMetrics: AcpMetrics | null = null
   /** Detects when agy finished replying and is idle waiting on background work. */
   private agyWait: AgyBackgroundWait | null = null
+  /** Watches active agy prompts' acp-server logs for upstream stream timeout/retry events. */
+  private agyStreamRetry: AgyStreamRetryWatcher | null = null
   /** Detects when OMP finished replying and is held open waiting on async background jobs. */
   private ompWait: OmpBackgroundWait | null = null
   /** Per-session streaming strippers for agy's hidden `<!--kettu-next: ...-->` marker. */
@@ -1926,11 +1936,14 @@ export class AcpConnection implements AgentConnection {
           hooks.traffic('in', message)
           const variant = unknownVariant(message)
           if (variant) {
-            const sessionId = (message as { params: { sessionId?: unknown } }).params.sessionId
-            hooks.ignored(
-              typeof sessionId === 'string' ? sessionId : null,
-              `session update ${variant}`,
-            )
+            const params = (message as { params: { sessionId?: unknown; update?: unknown } }).params
+            const sessionId = typeof params.sessionId === 'string' ? params.sessionId : null
+            const retry = parseAcpRetryUpdate(params.update)
+            if (retry && sessionId) {
+              this.deliverModelRetry(sessionId, retry)
+              return
+            }
+            hooks.ignored(sessionId, `session update ${variant}`)
             return
           }
           controller.enqueue(this.normalizeIncomingMessage(message))
@@ -2504,6 +2517,17 @@ export class AcpConnection implements AgentConnection {
       }
       this.ompWait?.onUpdate(sessionId, update, replaying)
       this.applyUpdate(sessionId, update, target)
+      if (
+        !replaying &&
+        (update.sessionUpdate === 'agent_message_chunk' ||
+          update.sessionUpdate === 'agent_thought_chunk' ||
+          update.sessionUpdate === 'tool_call' ||
+          update.sessionUpdate === 'tool_call_update' ||
+          update.sessionUpdate === 'compaction_update' ||
+          update.sessionUpdate === 'compaction_summary_chunk')
+      ) {
+        this.agyStreamRetry?.onActivity(sessionId)
+      }
       this.noteCommand(sessionId, update, target)
       this.subagents?.noted(sessionId, update, replaying)
       this.agySwarm?.noted(sessionId, update, replaying)
@@ -2710,6 +2734,7 @@ export class AcpConnection implements AgentConnection {
     this.agyMetrics?.forget(sessionId)
     this.acpMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
+    this.agyStreamRetry?.forget(sessionId)
     this.ompWait?.forget(sessionId)
     this.agySwarm?.forget(sessionId)
     this.clearLoadedSubagentsOf(sessionId)
@@ -2764,6 +2789,7 @@ export class AcpConnection implements AgentConnection {
     this.agyMetrics?.stop()
     this.acpMetrics?.stop()
     this.agyWait?.stop()
+    this.agyStreamRetry?.stop()
     this.ompWait?.stop()
     this.agySwarm?.stop()
     this.loadedSubagents.clear()
@@ -2848,6 +2874,33 @@ export class AcpConnection implements AgentConnection {
 
   private async toAsyncError(error: unknown, sinceMs: number): Promise<AgentRequestError> {
     return this.verifyAgyAuthError(this.toError(error), sinceMs)
+  }
+
+  private agyHomeDir(): string | null {
+    const platform = this.hooks.platform ?? (process.platform as Platform)
+    return (
+      this.hooks.home ??
+      (this.hooks.env
+        ? (getEnv(this.hooks.env, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform) ?? null)
+        : null)
+    )
+  }
+
+  private hasConcurrentAgySession(sessionId: string, pid: number): boolean {
+    if (this.subagents?.running(sessionId) === true) return true
+    for (const otherId of this.prompting.keys()) {
+      if (otherId === sessionId) continue
+      if (this.agyWait?.isWaiting(otherId) === true) continue
+      if (this.sessionProcessRoot(otherId)?.pid === pid) return true
+    }
+    return false
+  }
+
+  private deliverModelRetry(sessionId: string, effect: ModelRetryEffect): void {
+    if (this.muted.has(sessionId) || this.isClosed) return
+    const target = this.targets.get(sessionId)
+    if (!target || target.context().replaying) return
+    target.apply({ patches: [], effects: [effect] })
   }
 
   private async verifyAgyAuthError(
@@ -3200,6 +3253,23 @@ export class AcpConnection implements AgentConnection {
     if (this.agyWait) {
       const wait = this.agyWait
       void this.connection.closed.then(() => wait.stop())
+    }
+    this.agyStreamRetry?.stop()
+    this.agyStreamRetry = this.agy
+      ? new AgyStreamRetryWatcher({
+          home: () => this.agyHomeDir(),
+          platform: this.hooks.platform,
+          processOf: (sessionId) => this.sessionProcessRoot(sessionId),
+          appDataDirOf: (sessionId) => this.agyAppDataDirOf(sessionId),
+          isWaitingBackground: (sessionId) => this.agyWait?.isWaiting(sessionId) === true,
+          hasConcurrentSession: (sessionId, pid) => this.hasConcurrentAgySession(sessionId, pid),
+          emit: (sessionId, effect) => this.deliverModelRetry(sessionId, effect),
+          pollMs: this.hooks.agyStreamRetryPollMs,
+        })
+      : null
+    if (this.agyStreamRetry) {
+      const retryWatcher = this.agyStreamRetry
+      void this.connection.closed.then(() => retryWatcher.stop())
     }
     this.ompWait?.stop()
     this.ompWait = this.omp
@@ -4051,6 +4121,7 @@ export class AcpConnection implements AgentConnection {
     this.agyMetrics?.forget(sessionId)
     this.acpMetrics?.forget(sessionId)
     this.agyWait?.forget(sessionId)
+    this.agyStreamRetry?.forget(sessionId)
     this.ompWait?.forget(sessionId)
     this.agySuggestions.delete(sessionId)
     this.agyTurnNotice.delete(sessionId)
@@ -4199,6 +4270,7 @@ export class AcpConnection implements AgentConnection {
       sessionId,
       this.targets.get(sessionId)?.context().thread.session.usage?.used ?? null,
     )
+    this.agyStreamRetry?.onPromptStart(sessionId)
     this.ompWait?.onPromptStart(sessionId)
     this.chunkUsage.delete(sessionId)
     this.gooseCalls.delete(sessionId)
@@ -4267,6 +4339,15 @@ export class AcpConnection implements AgentConnection {
                 'warn',
                 `agy session ${sessionId}: transient 404 (${attemptError.message}), retrying in ${delay}ms`,
               )
+              const observedAt = Date.now()
+              this.deliverModelRetry(sessionId, {
+                kind: 'modelRetry',
+                attempt: agyRetry.attempts,
+                maxAttempts: agyRetry.maxConsecutive,
+                error: sanitizeModelRetryError(attemptError.message),
+                nextRetryAt: observedAt + delay,
+                observedAt,
+              })
               this.agyWait?.onSteered(sessionId)
               const proceed = await agyRetry.wait(delay)
               if (!proceed) {
@@ -4307,6 +4388,15 @@ export class AcpConnection implements AgentConnection {
                 'warn',
                 `agy session ${sessionId}: transient 404 (${trailingNotice.message}), retrying in ${delay}ms`,
               )
+              const observedAt = Date.now()
+              this.deliverModelRetry(sessionId, {
+                kind: 'modelRetry',
+                attempt: agyRetry.attempts,
+                maxAttempts: agyRetry.maxConsecutive,
+                error: sanitizeModelRetryError(trailingNotice.message),
+                nextRetryAt: observedAt + delay,
+                observedAt,
+              })
               this.agyWait?.onSteered(sessionId)
               const proceed = await agyRetry.wait(delay)
               if (!proceed) {
@@ -4384,6 +4474,7 @@ export class AcpConnection implements AgentConnection {
         this.clearAgyCleanResume(sessionId)
         this.prompting.delete(sessionId)
         this.agyWait?.onPromptEnd(sessionId)
+        this.agyStreamRetry?.onPromptEnd(sessionId)
         this.ompWait?.onPromptEnd(sessionId)
         chunked = this.chunkUsage.get(sessionId) ?? null
         this.chunkUsage.delete(sessionId)
@@ -5340,6 +5431,7 @@ export class AcpConnection implements AgentConnection {
         this.agyNotFoundRetry.get(sessionId)?.noteProgress()
         const isCompact = sentCompact(prompt)
         this.agyWait?.onSteered(sessionId, before, { compact: isCompact })
+        this.agyStreamRetry?.onActivity(sessionId)
         const state = this.agySuggestions.get(sessionId)
         if (isCompact) {
           this.agyPendingCompact.add(sessionId)

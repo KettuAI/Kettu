@@ -1756,7 +1756,14 @@
       "approval": "等待你的授权",
       "question": "等待你的回答",
       "waiting_background": "等待后台任务",
+      "waiting_model": "等待模型响应",
       "working": "处理中"
+    },
+    "modelWait": {
+      "retrying": "等待模型响应 · 第 {{attempt}} 次重试",
+      "retryingOf": "等待模型响应 · 第 {{attempt}}/{{max}} 次重试",
+      "waitedPrefix": "已等待 ",
+      "lastError": "最近错误：{{error}}"
     },
     "resume": "继续",
     "continuePrompt": "继续",

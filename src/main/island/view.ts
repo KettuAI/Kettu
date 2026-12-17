@@ -476,6 +476,7 @@ const PHASES: Record<TurnPhase['phase'], IslandPhase | null> = {
   writing: 'write',
   compacting: 'compact',
   waiting_background: 'think',
+  waiting_model: 'think',
   working: 'execute',
   approval: null,
   question: null,
@@ -503,6 +504,11 @@ function runningLine(summary: SessionSummary): string {
   const phase = phaseOf(summary)
   if (phase === 'compact') return islandT('line.compacting')
   if (summary.phase === 'waiting_background') return islandT('line.waitingBackground')
+  if (summary.phase === 'waiting_model') {
+    return summary.modelWait?.attempt !== undefined
+      ? islandT('line.retryingModel', { attempt: summary.modelWait.attempt })
+      : islandT('line.waitingModel')
+  }
   if (summary.activity) return activityLine(summary.activity, summary.projectPath)
   if (phase === 'think') return islandT('line.thinking')
   if (phase === 'write') return islandT('line.writing')

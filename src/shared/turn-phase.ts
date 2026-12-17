@@ -20,6 +20,7 @@ export interface TurnPhase {
     | 'approval'
     | 'question'
     | 'waiting_background'
+    | 'waiting_model'
     | 'working'
   count: number
 }
@@ -69,6 +70,10 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
   if (state.session.waitingBackground) {
     return { phase: 'waiting_background', count: 1 }
   }
+  const modelWait = state.session.status === 'running' ? (state.session.modelWait ?? null) : null
+  const waitingModel: TurnPhase | null = modelWait
+    ? { phase: 'waiting_model', count: modelWait.attempt ?? 1 }
+    : null
   const { order, byId } = state
   const running: ToolEntry[] = []
   let tools = false
@@ -81,7 +86,7 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
       continue
     }
     // A subagent's card after the message: the agent waits on it rather than writes.
-    if (entry.kind === 'subagent' && !tools) return WORKING
+    if (entry.kind === 'subagent' && !tools) return waitingModel ?? WORKING
     // A pending control request waits for the user instead of continuing an earlier writing phase.
     if (entry.kind === 'control_ask' && entry.outcome === null && !tools) return WORKING
     // A blocking GenUI card waits for the user instead of continuing an earlier writing phase.
@@ -106,17 +111,21 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
       continue
     }
     if (tools) break
-    if (entry.kind === 'thought') return entry.streaming ? { phase: 'thinking', count: 1 } : WORKING
-    if (entry.kind === 'agent') return entry.streaming ? { phase: 'writing', count: 1 } : WORKING
     if (entry.kind === 'compaction' && entry.status === 'in_progress') {
       return { phase: 'compacting', count: 1 }
     }
+    if (waitingModel) return waitingModel
+    if (entry.kind === 'thought') return entry.streaming ? { phase: 'thinking', count: 1 } : WORKING
+    if (entry.kind === 'agent') return entry.streaming ? { phase: 'writing', count: 1 } : WORKING
     // The turn's own message, or anything that ends a step.
     return WORKING
   }
   const phase = running[0] && TOOL_PHASES[running[0].toolKind]
-  if (!phase) return WORKING
-  return { phase, count: running.filter((tool) => TOOL_PHASES[tool.toolKind] === phase).length }
+  if (phase) {
+    return { phase, count: running.filter((tool) => TOOL_PHASES[tool.toolKind] === phase).length }
+  }
+  if (running.length > 0) return WORKING
+  return waitingModel ?? WORKING
 }
 
 /**
@@ -126,7 +135,13 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
  */
 export function writingEntryId(state: ThreadState | null | undefined): string | null {
   if (!state) return null
-  if (state.session.status !== 'running' || state.session.waitingBackground) return null
+  if (
+    state.session.status !== 'running' ||
+    state.session.waitingBackground ||
+    state.session.modelWait != null
+  ) {
+    return null
+  }
   const { order, byId } = state
   for (let i = order.length - 1; i >= Math.max(0, order.length - LOOKBACK); i--) {
     const entry = byId[order[i]!]

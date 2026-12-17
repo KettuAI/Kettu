@@ -774,7 +774,20 @@ export const SessionRow = memo(function SessionRow({
             <Glyph icon={PinIcon} size={11.5} />
           </span>
         )}
-        {!away && <SessionIndicator status={status} expiring={expiring} collapseEmpty />}
+        {!away && (
+          <SessionIndicator
+            status={status}
+            expiring={expiring}
+            label={
+              status.running && node.summary.phase === 'waiting_model'
+                ? node.summary.modelWait?.attempt !== undefined
+                  ? t('indicator.retryingModel', { attempt: node.summary.modelWait.attempt })
+                  : t('indicator.waitingModel')
+                : undefined
+            }
+            collapseEmpty
+          />
+        )}
       </RowEnd>
     </RowBody>
   )

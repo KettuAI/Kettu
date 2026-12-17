@@ -591,6 +591,8 @@
     "error": "Error",
     "interrupted": "Interrupted by restart",
     "running": "Running",
+    "waitingModel": "Waiting for model response",
+    "retryingModel": "Waiting for model · retry {{attempt}}",
     "starting": "Starting",
     "background": "Still running in background: {{work}}",
     "backgroundUnnamed": "Still running in background",

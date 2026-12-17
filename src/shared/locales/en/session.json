@@ -1826,7 +1826,14 @@
       "approval": "Waiting for your approval",
       "question": "Waiting for your answer",
       "waiting_background": "Waiting on background tasks",
+      "waiting_model": "Waiting for model response",
       "working": "Working"
+    },
+    "modelWait": {
+      "retrying": "Waiting for model response · retry {{attempt}}",
+      "retryingOf": "Waiting for model response · retry {{attempt}}/{{max}}",
+      "waitedPrefix": "idle ",
+      "lastError": "Last error: {{error}}"
     },
     "resume": "Resume",
     "continuePrompt": "Continue",

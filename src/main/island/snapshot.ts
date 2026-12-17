@@ -144,6 +144,7 @@ const RUNNING_PHASES: Record<TurnPhase['phase'], IslandPhase | null> = {
   writing: 'write',
   compacting: 'compact',
   waiting_background: 'think',
+  waiting_model: 'think',
   working: 'execute',
   approval: null,
   question: null,
@@ -341,6 +342,11 @@ function safeWaitingActivity(pending: PendingRequest | undefined): string {
 function safeRunningActivity(summary: SessionSummary, activity: SessionActivity | null): string {
   const phase = runningPhaseOf(summary)
   if (phase === 'compact') return 'Compacting'
+  if (summary.phase === 'waiting_model') {
+    return summary.modelWait?.attempt !== undefined
+      ? `Retrying model (${summary.modelWait.attempt})`
+      : 'Waiting for model'
+  }
   if (activity) {
     const mcp = safeMcpActivity(activity.title)
     if (mcp) return mcp
