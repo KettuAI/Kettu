@@ -18726,11 +18726,14 @@ describe('stop_session cascade teardown (#3505)', () => {
 
   it('cascade: false stops only the target turn without stopping nested subagents or descendant sessions', async () => {
     const fx = await setupStopHarness('repo-stop-no-cascade')
+    const otherRepo = path.join(dir, 'repo-stop-no-cascade-other')
+    await mkdir(otherRepo, { recursive: true })
     const caller = await fx.sessions.create({ agentId: 'codex', projectPath: fx.repo })
     await fx.sessions.open(caller.id)
     const callerCtx = { sessionId: caller.id, project: fx.repo }
 
     const childId = await fx.sessions.startFromTool(caller.id, {
+      projectPath: otherRepo,
       prompt: 'Parent worker',
       title: 'Child worker',
       options: {},
@@ -18757,10 +18760,10 @@ describe('stop_session cascade teardown (#3505)', () => {
       ],
     })
 
-    // Also attach a running descendant Kettu session under childId.
+    // Also attach a running descendant Kettu session under childId (top-level in otherRepo).
     const grandchild = await fx.sessions.create({
       agentId: 'codex',
-      projectPath: fx.repo,
+      projectPath: otherRepo,
       parentId: childId,
       startedBy: childId,
       prompt: [{ type: 'text', text: 'Grandchild work' }],

@@ -17782,6 +17782,17 @@ export class SessionManager {
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     agents.assertEnabled(params.agentId)
+    if (params.bot !== undefined && params.parentId !== undefined) {
+      throw invalidParams('Bot work sessions cannot specify parentId')
+    }
+    if (params.projectPath === null && params.parentId !== undefined) {
+      throw invalidParams(t('session.subSessionProject'))
+    }
+    if (params.parentId !== undefined) {
+      this.assertValidParentForChild(params.parentId, {
+        allowNonUserOrigin: params.startedBy !== undefined,
+      })
+    }
     // Before a prepared session is taken over, so a refused prompt leaves it prepared. What
     // another session's agent sends is no command of the user's.
     let prompt = params.prompt && this.hydrate(params.prompt)
@@ -17819,12 +17830,6 @@ export class SessionManager {
       })
       if (adopted) return adopted
     }
-    if (params.bot !== undefined && params.parentId !== undefined) {
-      throw invalidParams('Bot work sessions cannot specify parentId')
-    }
-    if (params.projectPath === null && params.parentId !== undefined) {
-      throw invalidParams(t('session.subSessionProject'))
-    }
     let projectPath =
       params.projectPath === null
         ? await scratch.create()
@@ -17845,7 +17850,9 @@ export class SessionManager {
       if (resolved.kind === 'existing_worktree') existingWorktree = resolved.worktree
     }
     if (params.parentId !== undefined) {
-      const parent = this.recordOf(params.parentId)
+      const parent = this.assertValidParentForChild(params.parentId, {
+        allowNonUserOrigin: params.startedBy !== undefined,
+      })
       if (!samePath(parent.projectPath, projectPath, this.deps.platform)) {
         throw invalidParams(t('session.subSessionProject'))
       }
@@ -18650,6 +18657,9 @@ export class SessionManager {
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     }
     this.deps.agents.assertEnabled(params.agentId)
+    if (params.parentId !== undefined) {
+      this.assertValidParentForChild(params.parentId, { allowNonUserOrigin: false })
+    }
     const resolved = this.resolveInitialProvider(params.agentId, params.provider, params.options)
     const key = preparedKey({
       agentId: params.agentId,
@@ -18751,7 +18761,7 @@ export class SessionManager {
     let projectPath: string
     let worktree: WorktreeRecord | undefined
     if (params.parentId !== undefined) {
-      const parent = this.recordOf(params.parentId)
+      const parent = this.assertValidParentForChild(params.parentId, { allowNonUserOrigin: false })
       projectPath = parent.projectPath
       if (
         params.projectPath !== null &&
@@ -19341,7 +19351,16 @@ export class SessionManager {
       if (live.record.parentId !== null) {
         const parent =
           this.live.get(live.record.parentId)?.record ?? this.records.get(live.record.parentId)
-        if (!parent) return null
+        if (
+          !parent ||
+          parent.parentId !== null ||
+          parent.origin === 'subagent' ||
+          (params.user && parent.origin !== 'user') ||
+          this.isArchived(parent) ||
+          this.isProjectArchived(parent)
+        ) {
+          return null
+        }
         const expected = parent.worktree?.path ?? null
         const actual = live.record.worktree?.path ?? null
         if (
@@ -41164,13 +41183,39 @@ export class SessionManager {
   }
 
   /**
+   * Validates that `parentId` can parent a new child session, enforcing the same single-level
+   * session-tree depth (`parentId === null`) and archive boundaries as manual delegation.
+   */
+  private assertValidParentForChild(
+    parentId: string,
+    options: { allowNonUserOrigin: boolean },
+  ): SessionRecord {
+    const parent = this.recordOf(parentId)
+    if (this.live.get(parentId)?.prepared) throw notFound(t('session.notFound'))
+    if (parent.parentId !== null || parent.origin === 'subagent') {
+      throw new HostError('restricted', t('session.subSessionNested'))
+    }
+    if (!options.allowNonUserOrigin && parent.origin !== 'user') {
+      throw new HostError('restricted', t('session.subSessionNotUser'))
+    }
+    if (this.isArchived(parent)) {
+      throw new HostError('restricted', t('session.archived'))
+    }
+    if (this.isProjectArchived(parent)) {
+      throw new HostError('restricted', t('session.projectArchived'))
+    }
+    return parent
+  }
+
+  /**
    * Why a session cannot manually delegate tasks to another agent, or null when allowed.
-   * Mirrors `start_session` nesting and archive boundaries: only non-archived top-level user
-   * sessions can spawn delegated child sessions.
+   * Nesting depth is determined solely by the session tree (`parentId === null`): top-level user
+   * sessions launched via `start_session` carry `startedBy` provenance metadata and remain
+   * eligible to delegate, while child sessions (`parentId !== null`) cannot nest further.
    */
   private delegateUnavailableReason(record: SessionRecord): DelegateUnavailableReason | null {
     if (record.origin !== 'user') return 'not_user_session'
-    if (record.startedBy !== undefined || record.parentId !== null) return 'nested_session'
+    if (record.parentId !== null) return 'nested_session'
     if (this.isArchived(record)) return 'archived'
     if (this.isProjectArchived(record)) return 'project_archived'
     return null
@@ -43159,7 +43204,7 @@ export class SessionManager {
       const owner =
         projects.find(projectPath) ??
         (record.projectOwner !== undefined ? projects.findPrimary(record.projectOwner) : undefined)
-      return owner?.archivedAt !== undefined
+      return owner?.archivedAt != null
     }
     const owner = projects
       .list()
