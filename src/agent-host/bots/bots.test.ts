@@ -12151,3 +12151,148 @@ describe('Bot read-only mode worktree bypass and handoff full-access preservatio
     }
   })
 })
+
+describe('Bot worktree workContext ROLE.md isolation (#6363)', () => {
+  it('keeps full ROLE.md in mainContextPreamble while stripping coordinator/dispatch ROLE.md from local and remote worktree contexts', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-6363-'))
+    const sessions = makeFakeSessionBridge()
+    const remoteCalls: BotRemoteCall[] = []
+    let remoteSeq = 1
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [
+        { path: '/local/java-app', name: 'java-app', missing: false, lastOpenedAt: 0 },
+      ],
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      sessions: sessions.bridge,
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-win',
+                name: 'Windows Box',
+                platform: 'win32',
+                online: true,
+                self: false,
+                projects: [{ path: 'C:/work/java-app', name: 'java-app' }],
+                agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ] satisfies BotHostTarget[],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return {
+            ok: true,
+            data: { sessionId: `remote-work-${remoteSeq++}`, branch: 'kettu/remote-check' },
+          }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      const coordinatorRole =
+        '你只负责统筹调度和结果验证。收到新会话先读 `rules/triage.md`，再把具体任务分派给工作会话执行。'
+      const bot = await mgr.create({
+        name: 'Triage Bot',
+        handle: 'triage-bot',
+        agentId: 'codex',
+        roleMarkdown: coordinatorRole,
+        grants: [
+          { kind: 'project', hostId: null, path: '/local/java-app', level: 'commands' },
+          { kind: 'project', hostId: 'host-win', path: 'C:/work/java-app', level: 'commands' },
+        ],
+      })
+
+      // 1. Main chat still receives full ROLE.md under ## Role instructions (ROLE.md) plus guidance
+      //    that work sessions do not inherit ROLE.md orchestration instructions.
+      const mainPreamble = await mgr.mainContextPreamble(bot.id)
+      expect(mainPreamble).toContain('## Role instructions (ROLE.md)')
+      expect(mainPreamble).toContain('rules/triage.md')
+      expect(mainPreamble).toContain('统筹调度')
+      expect(mainPreamble).toContain('do not inherit your ROLE.md orchestration instructions')
+
+      // 2. Local writable worktree session dispatched for a prompt-level read-only inspection task
+      //    must NOT inherit coordinator ROLE.md, and must tell the worker not to edit/dispatch.
+      const localWorktree = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/java-app',
+        title: 'Inspect Java field usages',
+        prompt: '只读核对某个 Java 字段的调用位置，返回文件和行号。勿写入，勿建新任务。',
+        agentId: 'codex',
+      })
+      expect(localWorktree.worktree).toBe(true)
+      const localCtx = await mgr.workContext(bot.id, localWorktree.sessionId!)
+      expect(localCtx).toBeTruthy()
+      expect(localCtx).toContain('<kettu-bot-work>')
+      expect(localCtx).toContain('do not triage or re-dispatch this task')
+      expect(localCtx).toContain('read-only, investigative, or requires no code changes')
+      expect(localCtx).not.toContain('## Role instructions (ROLE.md)')
+      expect(localCtx).not.toContain('rules/triage.md')
+      expect(localCtx).not.toContain('统筹调度')
+      expect(localCtx).not.toContain('分派给工作会话')
+
+      // 3. Explicit mode="read-only" skips worktree and returns null workContext.
+      const localReadOnly = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/java-app',
+        title: 'Read-only mode check',
+        prompt: 'Inspect field usages',
+        agentId: 'codex',
+        mode: 'read-only',
+      })
+      expect(localReadOnly.worktree).toBe(false)
+      expect(await mgr.workContext(bot.id, localReadOnly.sessionId!)).toBeNull()
+
+      // 4. Remote worktree dispatch also strips coordinator ROLE.md while preserving delivery rules
+      //    when a Bot adds a delivery section later.
+      await mgr.update(bot.id, {
+        roleMarkdown: [
+          coordinatorRole,
+          '',
+          '## 交付规则',
+          '- 改动后运行 `mvn test`，提 PR 到 `dev` 分支。',
+        ].join('\n'),
+      })
+      const remoteWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-win',
+        projectPath: 'C:/work/java-app',
+        title: 'Remote Java fix',
+        prompt: 'Fix null check',
+        agentId: 'codex',
+      })
+      expect(remoteWork.worktree).toBe(true)
+      const remoteDispatch = remoteCalls.find(
+        (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+          c.kind === 'dispatch_session',
+      )
+      expect(remoteDispatch?.context).toContain('<kettu-bot-work>')
+      expect(remoteDispatch?.context).toContain(
+        '## Delivery & check rules (apply only when changing code)',
+      )
+      expect(remoteDispatch?.context).toContain('mvn test')
+      expect(remoteDispatch?.context).toContain('提 PR 到 `dev` 分支')
+      expect(remoteDispatch?.context).not.toContain('## Role instructions (ROLE.md)')
+      expect(remoteDispatch?.context).not.toContain('rules/triage.md')
+      expect(remoteDispatch?.context).not.toContain('统筹调度')
+      expect(remoteDispatch?.context).not.toContain('分派给工作会话')
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+})
