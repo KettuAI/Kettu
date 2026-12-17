@@ -5150,3 +5150,386 @@ describe('agentError quota/rate-limit downgrade (#6675)', () => {
     expect(genuineAuth.code).toBe('auth_required')
   })
 })
+
+describe('Devin cold-start model discovery (#6684)', () => {
+  it('probes and caches cold-start Devin models on Windows .cmd shims and handles signed-out or unsupported CLIs (#6684)', async () => {
+    const dir = await tempFolder('kettu-devin-cold-start-')
+    const npmDir = path.join(dir, 'AppData', 'Roaming', 'npm')
+    await mkdir(npmDir, { recursive: true })
+    const devinCmd = path.join(npmDir, 'devin.cmd')
+    await writeFile(
+      devinCmd,
+      '@echo off\r\nnode "%~dp0\\node_modules\\devin\\bin\\devin.js" %*\r\n',
+      'utf8',
+    )
+
+    let currentVersion = '3000.17.21'
+    let serverChoices = [
+      { value: 'swe-2-1-max', name: 'SWE-2.1 Max' },
+      { value: 'gpt-6-3-astra-medium', name: 'GPT-6.3 Astra' },
+    ]
+    let unprompted = true
+    let launches = 0
+    let hiddenProbes = 0
+    let removedHidden = 0
+    let releaseFirstProbe: (() => void) | null = null
+
+    const createHarness = async (options?: {
+      blockFirstProbe?: boolean
+      initialChoices?: Array<{ value: string; name: string }>
+      unprompted?: boolean
+      cliVersion?: string | null
+    }) => {
+      serverChoices = options?.initialChoices ?? [
+        { value: 'swe-2-1-max', name: 'SWE-2.1 Max' },
+        { value: 'gpt-6-3-astra-medium', name: 'GPT-6.3 Astra' },
+      ]
+      unprompted = options?.unprompted ?? true
+      launches = 0
+      hiddenProbes = 0
+      removedHidden = 0
+      releaseFirstProbe = null
+
+      let savedOptions: AgentOptionsFile = { version: 1, agents: {} }
+      const optionsFile = {
+        file: path.join(dir, `agent-options-${Math.random().toString(36).slice(2)}.json`),
+        load: async () => savedOptions,
+        save: (next: AgentOptionsFile) => {
+          savedOptions = structuredClone(next)
+        },
+        flush: async () => {},
+      } as unknown as JsonFile<AgentOptionsFile>
+      const optionsStore = new AgentOptionsStore({
+        file: optionsFile,
+        changed: () => {},
+      })
+      await optionsStore.load()
+
+      const env = new EnvironmentService({
+        platform: 'win32',
+        nodeRuntime: { command: process.execPath, env: {} },
+        baseEnv: { PATH: npmDir, APPDATA: path.join(dir, 'AppData', 'Roaming'), USERPROFILE: dir },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      })
+
+      const agents = new AgentManager({
+        catalog: [DEVIN],
+        platform: 'win32',
+        nodeRuntime: { command: process.execPath, env: {} },
+        appVersion: '0.1.82',
+        env,
+        diagnostics: new Diagnostics(),
+        detect: async () => ({
+          state: 'available',
+          spec: {
+            command: devinCmd,
+            args: ['acp'],
+            env: {},
+            shell: true,
+            display: { command: devinCmd, args: ['acp'], env: {} },
+          },
+          adapter: null,
+          ...(options?.cliVersion !== null
+            ? {
+                cli: {
+                  path: devinCmd,
+                  version: options?.cliVersion ?? currentVersion,
+                  variable: null,
+                  problem: null,
+                },
+              }
+            : {}),
+        }),
+        launcher: {
+          launch: (): SpawnedAgent => {
+            launches++
+            let resolveExited!: (info: ExitInfo) => void
+            let exitedFlag = false
+            const exited = new Promise<ExitInfo>((resolve) => {
+              resolveExited = resolve
+            })
+            const finish = (): void => {
+              if (exitedFlag) return
+              exitedFlag = true
+              resolveExited({ code: 0, signal: null })
+            }
+            return {
+              transport: {
+                kind: 'stdio',
+                stdin: new PassThrough(),
+                stdout: new PassThrough(),
+              },
+              child: {} as SpawnedAgent['child'],
+              pid: 9400 + launches,
+              startedAt: Date.now(),
+              exited,
+              get hasExited() {
+                return exitedFlag
+              },
+              stop: async () => {
+                finish()
+                return exited
+              },
+              kill: async () => finish(),
+            }
+          },
+        },
+        drivers: {
+          acp: {
+            kind: 'process',
+            connect: () =>
+              ({
+                unpromptedSessions: unprompted,
+                hiddenSessions: false,
+                initialize: async (): Promise<AgentInit> => ({
+                  protocolVersion: 1,
+                  name: 'Devin Agent',
+                  version: currentVersion,
+                  capabilities: {
+                    loadSession: true,
+                    listSessions: true,
+                    listAllSessions: true,
+                    resumeSession: false,
+                    closeSession: true,
+                    deleteSession: unprompted,
+                    forkSession: false,
+                    forkAtMessage: false,
+                    ownTitles: null,
+                    logout: false,
+                    authStatus: false,
+                    steering: false,
+                    additionalDirectories: true,
+                    mcpHttp: true,
+                    mcpSse: true,
+                    mcpStdio: true,
+                    prompt: { image: true, audio: false, embeddedContext: true },
+                  },
+                  authMethods: [
+                    {
+                      id: 'devin-browser',
+                      name: 'Log in with browser',
+                      type: 'agent',
+                      args: [],
+                      env: {},
+                    },
+                  ],
+                  raw: {},
+                }),
+                authenticate: async () => {
+                  serverChoices = [
+                    { value: 'swe-2-1-max', name: 'SWE-2.1 Max' },
+                    { value: 'gpt-6-3-astra-medium', name: 'GPT-6.3 Astra' },
+                  ]
+                },
+                newSession: async (_cwd: string, opts?: SessionOptions) => {
+                  if (opts?.hidden === 'options') hiddenProbes++
+                  if (options?.blockFirstProbe && hiddenProbes === 1) {
+                    await new Promise<void>((resolve) => {
+                      releaseFirstProbe = resolve
+                    })
+                  }
+                  return {
+                    sessionId: `devin-cold-${hiddenProbes}`,
+                    config: [
+                      {
+                        id: 'mode',
+                        name: 'Session Mode',
+                        category: 'mode' as const,
+                        type: 'select' as const,
+                        value: 'accept-edits',
+                        choices: [{ value: 'accept-edits', name: 'Code' }],
+                      },
+                      {
+                        id: 'model',
+                        name: 'Model',
+                        category: 'model' as const,
+                        type: 'select' as const,
+                        value: serverChoices[0]?.value ?? '',
+                        choices: [...serverChoices],
+                      },
+                    ],
+                  }
+                },
+                loadSession: async () => ({ config: [] }),
+                listSessions: async () => ({ sessions: [], nextCursor: null }),
+                prompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+                cancel: async () => {},
+                setConfigOption: async () => [],
+                closeSession: async () => {},
+                deleteSession: async () => {},
+                removeHidden: async () => {
+                  removedHidden++
+                },
+                register: () => () => {},
+                close: () => {},
+                isClosed: false,
+              }) as unknown as AgentConnection,
+          },
+        },
+        settings: () => makeSettings({ agents: { devin: { enabled: true } } }),
+        reportsDir: path.join(dir, 'reports'),
+        adaptersDir: dir,
+        probeCli: async () => ({ version: currentVersion }),
+        timings: { idleMs: 60_000, optionsStaleMs: 6 * 60 * 60_000, optionsStaleRetryMs: 60_000 },
+        status: () => {},
+        processes: () => {},
+        authCommands: () => {},
+      })
+
+      agents.hooks = {
+        liveSessions: () => 0,
+        activeSessions: () => 0,
+        busySessions: () => 0,
+        agentExited: () => {},
+        signedIn: () => {},
+        accountChanged: () => {},
+        optionsKnown: (id) => optionsStore.known(id),
+        optionsMeta: (id) => {
+          const entry = optionsStore.get(id)
+          if (!entry) return null
+          return {
+            observedAt: entry.observedAt,
+            configFingerprint: optionsStore.configFingerprint(id),
+            hasModelOption: hasModelOption(entry.config),
+            config: entry.config,
+          }
+        },
+        optionsFingerprintSeen: (id, fp) => {
+          optionsStore.setConfigFingerprint(id, fp)
+        },
+        optionsSeen: (id, config) => {
+          optionsStore.started(id, config)
+        },
+        configChanged: () => {},
+      }
+
+      return { agents, optionsStore }
+    }
+
+    // 1. Cold start on Windows devin.cmd: never cached yet, coalesces concurrent readOptions + readFirstOptions.
+    const cold = await createHarness({ blockFirstProbe: true })
+    try {
+      await cold.agents.detectAll()
+      expect(cold.optionsStore.get('devin')).toBeNull()
+      expect(await cold.agents.hasStaleConfigOptions('devin')).toBe(true)
+
+      const bgRead = cold.agents.readOptions('devin')
+      await vi.waitFor(() => {
+        expect(releaseFirstProbe).not.toBeNull()
+      })
+      const firstRead = cold.agents.readFirstOptions('devin')
+      releaseFirstProbe!()
+      await Promise.all([bgRead, firstRead])
+
+      expect(launches).toBe(1)
+      expect(hiddenProbes).toBe(1)
+      expect(removedHidden).toBe(1)
+      expect(
+        cold.optionsStore
+          .get('devin')
+          ?.config.find((o) => o.category === 'model')
+          ?.choices?.map((c) => c.value),
+      ).toEqual(['swe-2-1-max', 'gpt-6-3-astra-medium'])
+      expect(cold.optionsStore.configFingerprint('devin')).toContain('runtime:3000.17.21|bin:')
+      expect(cold.optionsStore.configFingerprint('devin')).toContain('devin.cmd')
+      expect(await cold.agents.hasStaleConfigOptions('devin')).toBe(false)
+
+      // Once cached and stopped, readOptions() does not respawn Devin while fresh.
+      await cold.agents.stop('devin')
+      await cold.agents.readOptions('devin')
+      expect(launches).toBe(1)
+    } finally {
+      await cold.agents.stopAll()
+    }
+
+    // 2. Signed-out cold start returns empty choices: keeps cache clean, throttles retries, and recovers on sign-in.
+    const signedOut = await createHarness({ initialChoices: [] })
+    try {
+      await signedOut.agents.detectAll()
+      expect(await signedOut.agents.hasStaleConfigOptions('devin')).toBe(true)
+
+      await signedOut.agents.readOptions('devin')
+      expect(launches).toBe(1)
+      expect(hiddenProbes).toBe(1)
+      expect(removedHidden).toBe(1)
+      expect(signedOut.optionsStore.get('devin')).toBeNull()
+      expect(signedOut.optionsStore.configFingerprint('devin')).toBeNull()
+      expect(signedOut.agents.status('devin').signIn).toBe('unknown')
+
+      // Throttled while still signed out.
+      expect(await signedOut.agents.hasStaleConfigOptions('devin')).toBe(false)
+      await signedOut.agents.stop('devin')
+      await signedOut.agents.readOptions('devin')
+      expect(launches).toBe(1)
+
+      // Completing browser authenticate() clears throttle and probes & caches the real model catalog.
+      await signedOut.agents.authenticate('devin', 'devin-browser', {
+        device: false,
+        openLink: () => {},
+      })
+      await vi.waitFor(() => {
+        expect(hiddenProbes).toBe(2)
+        expect(
+          signedOut.optionsStore
+            .get('devin')
+            ?.config.find((o) => o.category === 'model')
+            ?.choices?.map((c) => c.value),
+        ).toEqual(['swe-2-1-max', 'gpt-6-3-astra-medium'])
+      })
+      expect(await signedOut.agents.hasStaleConfigOptions('devin')).toBe(false)
+    } finally {
+      await signedOut.agents.stopAll()
+    }
+
+    // 2b. Terminal login followed by refreshAccount(..., { force: true, afterSignIn: true }) clears throttle and caches models.
+    const terminalLogin = await createHarness({ initialChoices: [] })
+    try {
+      await terminalLogin.agents.detectAll()
+      await terminalLogin.agents.readOptions('devin')
+      expect(terminalLogin.optionsStore.get('devin')).toBeNull()
+      expect(await terminalLogin.agents.hasStaleConfigOptions('devin')).toBe(false)
+
+      await terminalLogin.agents.stop('devin')
+      serverChoices = [{ value: 'swe-2-1-pro', name: 'SWE-2.1 Pro' }]
+      await terminalLogin.agents.refreshAccount('devin', { force: true, afterSignIn: true })
+      await vi.waitFor(() => {
+        expect(
+          terminalLogin.optionsStore
+            .get('devin')
+            ?.config.find((o) => o.category === 'model')
+            ?.choices?.map((c) => c.value),
+        ).toEqual(['swe-2-1-pro'])
+      })
+      expect(await terminalLogin.agents.hasStaleConfigOptions('devin')).toBe(false)
+    } finally {
+      await terminalLogin.agents.stopAll()
+    }
+
+    // 3. Older Devin CLI without sessionCapabilities.delete does not repeatedly respawn on cold start.
+    currentVersion = '3000.13.4'
+    const unsupported = await createHarness({ unprompted: false, cliVersion: null })
+    try {
+      await unsupported.agents.detectAll()
+      expect(await unsupported.agents.hasStaleConfigOptions('devin')).toBe(true)
+
+      await unsupported.agents.readOptions('devin')
+      expect(launches).toBe(1)
+      expect(hiddenProbes).toBe(0)
+      expect(await unsupported.agents.hasStaleConfigOptions('devin')).toBe(false)
+
+      await unsupported.agents.stop('devin')
+      expect(await unsupported.agents.hasStaleConfigOptions('devin')).toBe(false)
+      await unsupported.agents.readOptions('devin')
+      expect(launches).toBe(1)
+    } finally {
+      await unsupported.agents.stopAll()
+    }
+  })
+})

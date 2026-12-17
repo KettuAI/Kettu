@@ -2492,4 +2492,68 @@ describe('DualAcpConnection protocol negotiation', () => {
       conn.close()
     }
   })
+
+  it('enables unprompted option probing for Devin over ACP v2 when session.delete is advertised (#6684)', async () => {
+    const deletedSessions: string[] = []
+    const closedSessions: string[] = []
+    let seq = 0
+
+    const app = v2Agent({ name: 'affogato-v2' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'affogato', title: 'Devin Agent', version: '3000.17.21' },
+        capabilities: {
+          session: { delete: {} },
+        },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({
+        sessionId: `devin-v2-${++seq}`,
+        configOptions: [
+          {
+            configId: 'model',
+            name: 'Model',
+            category: 'model' as const,
+            type: 'select' as const,
+            currentValue: 'swe-2-1-max',
+            options: [
+              { value: 'swe-2-1-max', name: 'SWE-2.1 Max' },
+              { value: 'gpt-6-3-astra-medium', name: 'GPT-6.3 Astra' },
+            ],
+          },
+        ],
+      }))
+      .onRequest(v2Methods.agent.session.delete, (ctx) => {
+        deletedSessions.push(ctx.params.sessionId)
+        return {}
+      })
+      .onRequest(v2Methods.agent.session.close, (ctx) => {
+        closedSessions.push(ctx.params.sessionId)
+        return {}
+      })
+
+    const conn = AcpV2Connection.connect(inProcessTransport(app), {
+      agentId: 'devin',
+      name: 'Devin',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      await conn.initialize('0.1.82')
+      expect(conn.unpromptedSessions).toBe(true)
+      expect(conn.hiddenSessions).toBe(false)
+
+      const hidden = await conn.newSession('/tmp/reports', { hidden: 'options' })
+      expect(hidden.config.find((o) => o.category === 'model')?.choices).toEqual([
+        { value: 'swe-2-1-max', name: 'SWE-2.1 Max' },
+        { value: 'gpt-6-3-astra-medium', name: 'GPT-6.3 Astra' },
+      ])
+      await conn.removeHidden(hidden.sessionId, () => {})
+      expect(deletedSessions).toEqual([hidden.sessionId])
+      expect(closedSessions).toEqual([])
+    } finally {
+      conn.close()
+    }
+  })
 })
