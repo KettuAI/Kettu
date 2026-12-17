@@ -1,0 +1,358 @@
+import { EventEmitter } from 'node:events'
+import { createRequire } from 'node:module'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CancellationToken } from 'electron-updater'
+import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
+import type { AppStateStore } from './app-state'
+import { GITHUB_SOURCE, SourceRun, type UpdateSource } from './update-sources'
+
+const requireFromUpdater = createRequire(createRequire(import.meta.url).resolve('electron-updater'))
+const { CancellationError } = requireFromUpdater('builder-util-runtime') as {
+  CancellationError: new () => Error
+}
+
+const KETTU_SOURCE: UpdateSource = {
+  id: 'kettu',
+  url: 'https://download.kettu.sh',
+}
+
+class FakeAutoUpdater extends EventEmitter {
+  logger: { info(m?: unknown): void; warn(m?: unknown): void; error(m?: unknown): void } | null =
+    null
+  allowPrerelease = false
+  allowDowngrade = false
+  autoDownload = true
+  autoInstallOnAppQuit = true
+  disableDifferentialDownload = false
+  disableWebInstaller = false
+  netSession = { setProxy: vi.fn(async () => {}) }
+  downloadPromise: Promise<string[]> | null = null
+  setFeedURL = vi.fn()
+  checkForUpdates = vi.fn(async () => {
+    this.emit('update-available', {
+      version: '0.1.82',
+      files: [{ url: 'Kettu-0.1.82-x64-setup.exe', sha512: 'abc', size: 1000 }],
+      releaseNotes: null,
+    })
+    return {
+      isUpdateAvailable: true,
+      updateInfo: { version: '0.1.82', files: [] },
+    }
+  })
+  downloadUpdate = vi.fn<(token?: CancellationToken) => Promise<string[]>>(async () => [])
+  quitAndInstall = vi.fn()
+}
+
+const mockState = vi.hoisted(() => ({
+  appEmitter: null as EventEmitter | null,
+  squirrel: null as EventEmitter | null,
+  autoUpdater: null as FakeAutoUpdater | null,
+  checkedCallback: null as ((run: SourceRun) => void) | null,
+  downloadSourceCallback: null as (() => UpdateSource | null) | null,
+  broadcast: vi.fn(),
+}))
+
+vi.mock('electron', async () => {
+  const { EventEmitter: Emitter } = await import('node:events')
+  const emitter = (mockState.appEmitter ??= new Emitter())
+  const squirrel = (mockState.squirrel ??= new Emitter())
+  return {
+    app: Object.assign(emitter, {
+      name: 'Kettu',
+      isPackaged: true,
+      getVersion: () => '0.1.81',
+      getPath: () => '/tmp/kettu-updater-test',
+      quit: vi.fn(),
+      hide: vi.fn(),
+      relaunch: vi.fn(),
+      commandLine: { hasSwitch: () => false, getSwitchValue: () => '' },
+    }),
+    autoUpdater: squirrel,
+    BrowserWindow: {
+      getAllWindows: () => [],
+      getFocusedWindow: () => null,
+    },
+    dialog: { showMessageBox: vi.fn(async () => ({ response: 1 })) },
+    shell: { openPath: vi.fn(async () => '') },
+  }
+})
+
+vi.mock('./auto-updater', () => ({
+  loadAutoUpdater: async () => ({
+    autoUpdater: mockState.autoUpdater!,
+    CancellationToken,
+    CancellationError,
+    Provider: class {},
+  }),
+}))
+
+vi.mock('./update-provider', () => ({
+  sourcesProvider: (
+    _Provider: unknown,
+    _Token: unknown,
+    deps: {
+      checked: (run: SourceRun) => void
+      downloadSource: () => UpdateSource | null
+    },
+  ) => {
+    mockState.checkedCallback = deps.checked
+    mockState.downloadSourceCallback = deps.downloadSource
+    return class {}
+  },
+}))
+
+vi.mock('./events', () => ({
+  broadcast: (...args: unknown[]) => mockState.broadcast(...args),
+}))
+
+vi.stubEnv('MAIN_VITE_UPDATE_MODE', 'install')
+
+const { Updater } = await import('./updater')
+
+function makeSettings(): SettingsFile {
+  return {
+    ...DEFAULT_SETTINGS,
+    updates: {
+      ...DEFAULT_SETTINGS.updates,
+      automatic: 'notify',
+    },
+  }
+}
+
+function makeAppState(): AppStateStore {
+  return {
+    get: () => ({
+      lastRunVersion: '0.1.81',
+      dismissedUpdate: null,
+      updateAfterMove: null,
+      updateSources: null,
+      notifiedUpdate: null,
+      askedClients: [],
+      windowsPinnedAppId: null,
+      rolloutSeed: '0123456789abcdef0123456789abcdef',
+      versionActiveMinutes: null,
+      dismissedBetaPromptVersion: null,
+    }),
+    ensureRolloutSeed: () => '0123456789abcdef0123456789abcdef',
+    update: vi.fn(),
+  } as unknown as AppStateStore
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 12; i++) {
+    await Promise.resolve()
+  }
+}
+
+describe('Updater download cancellation and zombie-attempt isolation (#6780)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mockState.appEmitter?.removeAllListeners()
+    mockState.squirrel?.removeAllListeners()
+    mockState.autoUpdater = new FakeAutoUpdater()
+    mockState.checkedCallback = null
+    mockState.downloadSourceCallback = null
+    mockState.broadcast.mockReset()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function createUpdater(options?: {
+    platform?: 'win32' | 'darwin' | 'linux'
+    requestRestart?: () => boolean
+  }) {
+    const requestRestart = vi.fn(options?.requestRestart ?? (() => true))
+    const updater = new Updater({
+      appState: makeAppState(),
+      settings: () => makeSettings(),
+      platform: options?.platform ?? 'win32',
+      requestRestart,
+      waitableSessions: async () => 0,
+      requestMove: () => false,
+    })
+    return { updater, requestRestart }
+  }
+
+  it('fails over cleanly on stall when cancellation settles with CancellationError without dispatching error', async () => {
+    const { updater, requestRestart } = createUpdater()
+    const auto = mockState.autoUpdater!
+
+    auto.checkForUpdates.mockImplementationOnce(async () => {
+      mockState.checkedCallback?.(new SourceRun([KETTU_SOURCE, GITHUB_SOURCE], 0, 15_000))
+      auto.emit('update-available', {
+        version: '0.1.82',
+        files: [{ url: 'Kettu-0.1.82-x64-setup.exe', sha512: 'abc', size: 1000 }],
+        releaseNotes: null,
+      })
+      return { isUpdateAvailable: true, updateInfo: { version: '0.1.82', files: [] } }
+    })
+
+    const sourcesTried: string[] = []
+    auto.downloadUpdate
+      .mockImplementationOnce((token?: CancellationToken) => {
+        sourcesTried.push(mockState.downloadSourceCallback?.()?.id ?? 'none')
+        return new Promise<string[]>((_resolve, reject) => {
+          token?.once('cancel', () => reject(new CancellationError()))
+        })
+      })
+      .mockImplementationOnce(async () => {
+        sourcesTried.push(mockState.downloadSourceCallback?.()?.id ?? 'none')
+        auto.emit('download-progress', {
+          total: 1000,
+          transferred: 1000,
+          delta: 1000,
+          percent: 100,
+        })
+        auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+        return ['pending/Kettu-0.1.82-x64-setup.exe']
+      })
+
+    await updater.check()
+    const download = updater.download()
+    await flushMicrotasks()
+    expect(sourcesTried).toEqual(['kettu'])
+
+    // Advance past 15 s stall threshold (well below the 5 s cancel-settle grace timeout).
+    await vi.advanceTimersByTimeAsync(15_100)
+    await download
+
+    expect(sourcesTried).toEqual(['kettu', 'github'])
+    expect(updater.getStatus().state).toEqual({ kind: 'ready', version: '0.1.82' })
+    expect(requestRestart).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores late errors and late update-downloaded from an abandoned attempt after fallback source completes', async () => {
+    const { updater, requestRestart } = createUpdater()
+    const auto = mockState.autoUpdater!
+
+    auto.checkForUpdates.mockImplementationOnce(async () => {
+      mockState.checkedCallback?.(new SourceRun([KETTU_SOURCE, GITHUB_SOURCE], 0, 15_000))
+      auto.emit('update-available', {
+        version: '0.1.82',
+        files: [{ url: 'Kettu-0.1.82-x64-setup.exe', sha512: 'abc', size: 1000 }],
+        releaseNotes: null,
+      })
+      return { isUpdateAvailable: true, updateInfo: { version: '0.1.82', files: [] } }
+    })
+
+    let rejectZombie!: (err: Error) => void
+    let resolveFallback!: (files: string[]) => void
+
+    auto.downloadUpdate
+      .mockImplementationOnce(() => {
+        const p = new Promise<string[]>((_resolve, reject) => {
+          rejectZombie = reject
+        }).finally(() => {
+          auto.downloadPromise = null
+        })
+        auto.downloadPromise = p
+        return p
+      })
+      .mockImplementationOnce(() => {
+        const p = new Promise<string[]>((resolve) => {
+          resolveFallback = resolve
+        }).finally(() => {
+          auto.downloadPromise = null
+        })
+        auto.downloadPromise = p
+        return p
+      })
+
+    await updater.check()
+    const download = updater.download()
+    await flushMicrotasks()
+
+    // Stall at 15 s + cancel-settle grace timeout at +5 s abandons attempt 1 and starts github fallback.
+    await vi.advanceTimersByTimeAsync(20_100)
+    await flushMicrotasks()
+    expect(auto.downloadUpdate).toHaveBeenCalledTimes(2)
+    const fallbackPromise = auto.downloadPromise
+    expect(fallbackPromise).not.toBeNull()
+
+    // Zombie attempt settles with a late QUIC error while fallback is in flight: fallback's
+    // downloadPromise must be preserved and fallback must still complete cleanly.
+    rejectZombie(new Error('net::ERR_QUIC_PROTOCOL_ERROR'))
+    await flushMicrotasks()
+    expect(auto.downloadPromise).toBe(fallbackPromise)
+
+    // Fallback finishes and transitions to ready.
+    auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+    resolveFallback(['pending/Kettu-0.1.82-x64-setup.exe'])
+    await download
+
+    expect(updater.getStatus().state).toEqual({ kind: 'ready', version: '0.1.82' })
+    expect(requestRestart).toHaveBeenCalledTimes(1)
+
+    // Late QUIC error emitted on autoUpdater after ready must NOT overwrite ready state.
+    auto.emit('error', new Error('net::ERR_QUIC_PROTOCOL_ERROR'))
+    expect(updater.getStatus().state).toEqual({ kind: 'ready', version: '0.1.82' })
+
+    // Late duplicate update-downloaded emitted by a zombie attempt must NOT re-trigger restart.
+    auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+    expect(updater.getStatus().state).toEqual({ kind: 'ready', version: '0.1.82' })
+    expect(requestRestart).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores late progress, update-downloaded, and error events after a user-cancelled download times out its settle grace', async () => {
+    const { updater, requestRestart } = createUpdater()
+    const auto = mockState.autoUpdater!
+
+    auto.downloadUpdate.mockImplementationOnce(
+      () =>
+        // Hung attempt that ignores cancellation token.
+        new Promise<string[]>(() => {}),
+    )
+
+    await updater.check()
+    const download = updater.download()
+    await flushMicrotasks()
+    expect(updater.getStatus().state.kind).toBe('downloading')
+
+    updater.cancel('local')
+    await vi.advanceTimersByTimeAsync(5_100)
+    await download
+
+    expect(updater.getStatus().state).toEqual({
+      kind: 'available',
+      version: '0.1.82',
+      mode: 'install',
+    })
+    expect(updater.getStatus().outcome?.kind).toBe('cancelled')
+
+    // Late events from the abandoned zombie attempt must all be ignored.
+    auto.emit('download-progress', { percent: 80 })
+    auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+    auto.emit('error', new Error('net::ERR_HTTP2_PING_FAILED'))
+
+    expect(updater.getStatus().state).toEqual({
+      kind: 'available',
+      version: '0.1.82',
+      mode: 'install',
+    })
+    expect(requestRestart).not.toHaveBeenCalled()
+  })
+
+  it('still reports genuine Squirrel.Mac errors while preparing a ready macOS update', async () => {
+    const { updater } = createUpdater({ platform: 'darwin' })
+    const auto = mockState.autoUpdater!
+
+    auto.downloadUpdate.mockImplementationOnce(async () => {
+      auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
+      return ['pending/Kettu-0.1.82-arm64-mac.zip']
+    })
+
+    await updater.check()
+    await updater.download()
+    expect(updater.getStatus().state).toEqual({ kind: 'ready', version: '0.1.82' })
+
+    // Squirrel.Mac has not finished preparing yet (squirrelPreparing is active), so a Squirrel error
+    // must still transition ready -> error.
+    auto.emit('error', new Error('Could not verify code signature'))
+    expect(updater.getStatus().state).toMatchObject({
+      kind: 'error',
+      message: 'Could not verify code signature',
+    })
+  })
+})
