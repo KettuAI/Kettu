@@ -3,6 +3,7 @@ import type { BaseUIEvent } from '@base-ui/react/types'
 import { isDefaultAgent } from '@shared/agents'
 import type { SessionPinScope, SessionSummary } from '@shared/agent-host'
 import type { BotWorkVisibility } from '@shared/bots'
+import { canCreateChildSession } from '@shared/delegation'
 import {
   archiveWavesForAlone,
   canArchiveSession,
@@ -11,7 +12,13 @@ import {
 } from '@shared/session-archive'
 import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
 
-export { archiveWavesForAlone, canArchiveSession, isBotWorkSessionActive, rootSessionIds }
+export {
+  archiveWavesForAlone,
+  canArchiveSession,
+  canCreateChildSession,
+  isBotWorkSessionActive,
+  rootSessionIds,
+}
 
 export type SessionMenuItem =
   | 'stop'
@@ -269,6 +276,7 @@ export function sessionMenuGroups(
   const { status } = summary
   const forks: SessionMenuItem[] =
     topLevel && canFork ? (worktree ? ['fork', 'forkSame'] : ['fork']) : []
+  const newSubSession: SessionMenuItem[] = canCreateChildSession(summary) ? ['newSubSession'] : []
   const ending: SessionMenuItem[] = [
     ...(place === 'row' ? (['closeTerminals'] as const) : []),
     ...(place === 'more' && leave ? (['leave'] as const) : []),
@@ -297,7 +305,7 @@ export function sessionMenuGroups(
       : [
           recovery,
           [...pinItems, 'unread', 'rename', 'regenerateTitle'],
-          [...forks, 'newSubSession', ...(subagents ? (['subagents'] as const) : [])],
+          [...forks, ...newSubSession, ...(subagents ? (['subagents'] as const) : [])],
           [
             ...(shown ? [] : (['openInSplit'] as const)),
             ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0

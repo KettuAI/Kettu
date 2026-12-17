@@ -17,8 +17,13 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { DelegateAgentsResult, DelegateTargetAgent } from '@shared/agent-host'
+import type {
+  DelegateAgentsResult,
+  DelegateTargetAgent,
+  DelegateUnavailableReason,
+} from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
+import { resolveDelegatePickerEmptyState } from '@shared/delegation'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -143,17 +148,32 @@ export function DelegateAgentPickerPopover({
   const { t } = useTranslation('composer')
   const currentTarget = useDraftDelegateTarget(draft)
   const [query, setQuery] = useState('')
-  const [wasOpen, setWasOpen] = useState(open)
+  const openKey = open ? (sessionId ?? '__open__') : null
+  const [prevOpenKey, setPrevOpenKey] = useState(openKey)
   const [fetchState, setFetchState] = useState<{
     loading: boolean
     error: string | null
+    canDelegate: boolean
+    unavailableReason: DelegateUnavailableReason | null
     agents: DelegateTargetAgent[]
-  }>({ loading: open && sessionId !== null, error: null, agents: [] })
-  if (wasOpen !== open) {
-    setWasOpen(open)
+  }>({
+    loading: open && sessionId !== null,
+    error: null,
+    canDelegate: true,
+    unavailableReason: null,
+    agents: [],
+  })
+  if (prevOpenKey !== openKey) {
+    setPrevOpenKey(openKey)
     if (open) {
       setQuery('')
-      setFetchState((prev) => ({ ...prev, loading: sessionId !== null, error: null }))
+      setFetchState({
+        loading: sessionId !== null,
+        error: null,
+        canDelegate: true,
+        unavailableReason: null,
+        agents: [],
+      })
     }
   }
   const [highlight, setHighlight] = useState({ key: '', index: -1 })
@@ -172,6 +192,8 @@ export function DelegateAgentPickerPopover({
         setFetchState({
           loading: false,
           error: null,
+          canDelegate: result.canDelegate,
+          unavailableReason: result.canDelegate ? null : (result.reason ?? null),
           agents: result.canDelegate ? result.agents : [],
         })
       })
@@ -180,6 +202,8 @@ export function DelegateAgentPickerPopover({
         setFetchState({
           loading: false,
           error: errorMessage(error) || t('delegation.loadFailed'),
+          canDelegate: true,
+          unavailableReason: null,
           agents: [],
         })
       })
@@ -188,7 +212,7 @@ export function DelegateAgentPickerPopover({
     }
   }, [open, sessionId, loadAgents, t])
 
-  const { loading, error: loadError, agents } = fetchState
+  const { loading, error: loadError, canDelegate, unavailableReason, agents } = fetchState
 
   // Focus the search field once the popover opens after the '+' menu closes.
   useEffect(() => {
@@ -275,11 +299,13 @@ export function DelegateAgentPickerPopover({
     return null
   }
 
-  const emptyMessage = loadError
-    ? loadError
-    : query.trim()
-      ? t('delegation.noMatch')
-      : t('delegation.empty')
+  const emptyState = resolveDelegatePickerEmptyState({
+    loadError,
+    canDelegate,
+    unavailableReason,
+    query,
+  })
+  const emptyMessage = emptyState.kind === 'error' ? emptyState.message : t(emptyState.key)
 
   return (
     <Popover.Root

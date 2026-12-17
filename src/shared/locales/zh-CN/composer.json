@@ -676,6 +676,13 @@
     "empty": "当前没有可委派的 Agent",
     "noMatch": "没有匹配的 Agent",
     "loadFailed": "无法加载可用的 Agent",
+    "unavailable": {
+      "nestedSession": "子会话不能再次把任务委派给其他 Agent",
+      "notUserSession": "只有普通用户会话才能把任务委派给其他 Agent",
+      "archived": "请先恢复当前会话，再委派任务",
+      "projectArchived": "请先恢复当前项目，再委派任务",
+      "generic": "当前会话暂不支持委派任务"
+    },
     "current": "当前",
     "statusSignIn": "需要登录",
     "statusInstalling": "安装中…",

@@ -106,6 +106,8 @@
     },
     "notFound": "This session no longer exists",
     "subSessionProject": "A sub-session belongs to the project of its parent",
+    "subSessionNested": "Only a top-level session can have sub-sessions",
+    "subSessionNotUser": "Only a user session can have sub-sessions",
     "worktreeNeedsRepo": "A worktree needs a project in a Git repository",
     "noWorktree": "This session has no worktree",
     "noWorktreeToRemove": "This session has no worktree to remove",
