@@ -305,6 +305,7 @@
     "addFirst": "Add first memory",
     "fieldTitle": "Title",
     "fieldTitlePlaceholder": "Title, e.g. Release notes format",
+    "titleRequired": "Enter a memory title.",
     "fieldDescription": "Summary line",
     "fieldDescriptionPlaceholder": "One-line summary for quick recall (optional)",
     "fieldBody": "Details",
