@@ -126,6 +126,7 @@ import {
   normalizeCursorConfig,
   type CursorBooleanSelectEncoding,
 } from '../cursor-config'
+import { runWithCursorWorkspaceTrust } from '../cursor-trust'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
 import {
   describeHiddenDeniedTool,
@@ -1288,6 +1289,25 @@ export class AcpV2Connection implements AgentConnection {
     }
   }
 
+  private withCursorWorkspaceTrust<T>(
+    cwd: string,
+    options: SessionOptions,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    return runWithCursorWorkspaceTrust(
+      {
+        isCursor: this.cursor,
+        cwd,
+        hidden: options.hidden,
+        env: this.hooks.env,
+        home: this.hooks.home,
+        platform: this.hooks.platform,
+        log: (level, message) => this.hooks.log(level, message),
+      },
+      run,
+    )
+  }
+
   private async toAsyncError(error: unknown, sinceMs: number): Promise<AgentRequestError> {
     return this.verifyAgyAuthError(this.toError(error), sinceMs)
   }
@@ -1672,21 +1692,23 @@ export class AcpV2Connection implements AgentConnection {
         ? { ...baseMeta, [SESSION_FLAG_META]: true }
         : baseMeta
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
-    const response = await this.call(() =>
-      this.connection.agent.request(methods.agent.session.new, {
-        cwd,
-        ...this.extraDirectories(options),
-        ...(servers.length > 0 ? { mcpServers: servers } : {}),
-        ...(this.supportsSystemPrompt && options.systemPromptAppend
-          ? {
-              systemPrompt: {
-                mode: 'append' as const,
-                content: [{ type: 'text' as const, text: options.systemPromptAppend }],
-              },
-            }
-          : {}),
-        ...(meta ? { _meta: meta } : {}),
-      }),
+    const response = await this.withCursorWorkspaceTrust(cwd, options, () =>
+      this.call(() =>
+        this.connection.agent.request(methods.agent.session.new, {
+          cwd,
+          ...this.extraDirectories(options),
+          ...(servers.length > 0 ? { mcpServers: servers } : {}),
+          ...(this.supportsSystemPrompt && options.systemPromptAppend
+            ? {
+                systemPrompt: {
+                  mode: 'append' as const,
+                  content: [{ type: 'text' as const, text: options.systemPromptAppend }],
+                },
+              }
+            : {}),
+          ...(meta ? { _meta: meta } : {}),
+        }),
+      ),
     )
     if (options.hidden) {
       this.hiddenCwds.set(response.sessionId, cwd)
@@ -1727,15 +1749,17 @@ export class AcpV2Connection implements AgentConnection {
     run.replay = { expected: true, sawComplete: false }
     let response
     try {
-      response = await this.call(() =>
-        this.connection.agent.request(methods.agent.session.resume, {
-          sessionId,
-          cwd,
-          ...this.extraDirectories(options),
-          ...(servers.length > 0 ? { mcpServers: servers } : {}),
-          replayFrom: { type: 'start' },
-          ...(meta ? { _meta: meta } : {}),
-        }),
+      response = await this.withCursorWorkspaceTrust(cwd, options, () =>
+        this.call(() =>
+          this.connection.agent.request(methods.agent.session.resume, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            ...(servers.length > 0 ? { mcpServers: servers } : {}),
+            replayFrom: { type: 'start' },
+            ...(meta ? { _meta: meta } : {}),
+          }),
+        ),
       )
     } finally {
       const replay = run.replay
@@ -1764,14 +1788,16 @@ export class AcpV2Connection implements AgentConnection {
     const hasMeta = Object.keys(meta).length > 0
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
     this.clearChildrenOf(sessionId)
-    const response = await this.call(() =>
-      this.connection.agent.request(methods.agent.session.resume, {
-        sessionId,
-        cwd,
-        ...this.extraDirectories(options),
-        ...(servers.length > 0 ? { mcpServers: servers } : {}),
-        ...(hasMeta ? { _meta: meta } : {}),
-      }),
+    const response = await this.withCursorWorkspaceTrust(cwd, options, () =>
+      this.call(() =>
+        this.connection.agent.request(methods.agent.session.resume, {
+          sessionId,
+          cwd,
+          ...this.extraDirectories(options),
+          ...(servers.length > 0 ? { mcpServers: servers } : {}),
+          ...(hasMeta ? { _meta: meta } : {}),
+        }),
+      ),
     )
     this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
     const previousModel = this.agy
@@ -1818,22 +1844,24 @@ export class AcpV2Connection implements AgentConnection {
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...(forkMeta ?? {}), [SESSION_FLAG_META]: true } : forkMeta
-      return this.call(() =>
-        this.connection.agent.request(methods.agent.session.fork, {
-          sessionId,
-          cwd,
-          ...this.extraDirectories(options),
-          ...(servers.length > 0 ? { mcpServers: servers } : {}),
-          ...(this.supportsSystemPrompt && options.systemPromptAppend && !options.hidden
-            ? {
-                systemPrompt: {
-                  mode: 'append' as const,
-                  content: [{ type: 'text' as const, text: options.systemPromptAppend }],
-                },
-              }
-            : {}),
-          ...(sent ? { _meta: sent } : {}),
-        }),
+      return this.withCursorWorkspaceTrust(cwd, options, () =>
+        this.call(() =>
+          this.connection.agent.request(methods.agent.session.fork, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            ...(servers.length > 0 ? { mcpServers: servers } : {}),
+            ...(this.supportsSystemPrompt && options.systemPromptAppend && !options.hidden
+              ? {
+                  systemPrompt: {
+                    mode: 'append' as const,
+                    content: [{ type: 'text' as const, text: options.systemPromptAppend }],
+                  },
+                }
+              : {}),
+            ...(sent ? { _meta: sent } : {}),
+          }),
+        ),
       )
     }
     const full = this.agy && this.fullAccess && options.fullAccess === true && !options.hidden

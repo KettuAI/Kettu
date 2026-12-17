@@ -316,6 +316,7 @@ import {
   normalizeCursorConfig,
   type CursorBooleanSelectEncoding,
 } from './cursor-config'
+import { runWithCursorWorkspaceTrust } from './cursor-trust'
 import {
   SESSION_MODELS_META,
   mergeHermesModelConfig,
@@ -2764,6 +2765,25 @@ export class AcpConnection implements AgentConnection {
     }
   }
 
+  private withCursorWorkspaceTrust<T>(
+    cwd: string,
+    options: SessionOptions,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    return runWithCursorWorkspaceTrust(
+      {
+        isCursor: this.cursor,
+        cwd,
+        hidden: options.hidden,
+        env: this.hooks.env,
+        home: this.hooks.home,
+        platform: this.hooks.platform,
+        log: (level, message) => this.hooks.log(level, message),
+      },
+      run,
+    )
+  }
+
   private async toAsyncError(error: unknown, sinceMs: number): Promise<AgentRequestError> {
     return this.verifyAgyAuthError(this.toError(error), sinceMs)
   }
@@ -3283,13 +3303,15 @@ export class AcpConnection implements AgentConnection {
     )
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
-      return this.call(() =>
-        this.connection.agent.request(methods.agent.session.new, {
-          cwd,
-          ...this.extraDirectories(options),
-          mcpServers: mcpServers(options.mcpServers),
-          ...(sent ? { _meta: sent } : {}),
-        }),
+      return this.withCursorWorkspaceTrust(cwd, options, () =>
+        this.call(() =>
+          this.connection.agent.request(methods.agent.session.new, {
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: mcpServers(options.mcpServers),
+            ...(sent ? { _meta: sent } : {}),
+          }),
+        ),
       )
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
@@ -3371,14 +3393,16 @@ export class AcpConnection implements AgentConnection {
       this.agySuppressedMessages.delete(sessionId)
     }
     const sendLoad = () =>
-      this.call(() =>
-        this.connection.agent.request(methods.agent.session.load, {
-          sessionId,
-          cwd,
-          ...this.extraDirectories(options),
-          mcpServers: mcpServers(options.mcpServers),
-          ...(meta ? { _meta: meta } : {}),
-        }),
+      this.withCursorWorkspaceTrust(cwd, options, () =>
+        this.call(() =>
+          this.connection.agent.request(methods.agent.session.load, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: mcpServers(options.mcpServers),
+            ...(meta ? { _meta: meta } : {}),
+          }),
+        ),
       )
     let response: Awaited<ReturnType<typeof sendLoad>>
     let modelFallback: SessionSetup['modelFallback']
@@ -3493,14 +3517,16 @@ export class AcpConnection implements AgentConnection {
     )
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
-      return this.call(() =>
-        this.connection.agent.request(methods.agent.session.resume, {
-          sessionId,
-          cwd,
-          ...this.extraDirectories(options),
-          mcpServers: mcpServers(options.mcpServers),
-          ...(sent ? { _meta: sent } : {}),
-        }),
+      return this.withCursorWorkspaceTrust(cwd, options, () =>
+        this.call(() =>
+          this.connection.agent.request(methods.agent.session.resume, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: mcpServers(options.mcpServers),
+            ...(sent ? { _meta: sent } : {}),
+          }),
+        ),
       )
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
@@ -3681,14 +3707,16 @@ export class AcpConnection implements AgentConnection {
     const forkMeta = point ? { ...meta, ...forkPointMeta(point) } : meta
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...(forkMeta ?? {}), [SESSION_FLAG_META]: true } : forkMeta
-      return this.call(() =>
-        this.connection.agent.request(methods.agent.session.fork, {
-          sessionId,
-          cwd,
-          ...this.extraDirectories(options),
-          mcpServers: mcpServers(options.mcpServers),
-          ...(sent ? { _meta: sent } : {}),
-        }),
+      return this.withCursorWorkspaceTrust(cwd, options, () =>
+        this.call(() =>
+          this.connection.agent.request(methods.agent.session.fork, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: mcpServers(options.mcpServers),
+            ...(sent ? { _meta: sent } : {}),
+          }),
+        ),
       )
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
