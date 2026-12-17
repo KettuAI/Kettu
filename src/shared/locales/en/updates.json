@@ -302,6 +302,8 @@
     "failedCauseGeneric": "The update didn’t finish",
     "failedCauseForeground": "Running in the foreground without a background service",
     "failedCauseRestartIncomplete": "Still running the previous version after restart",
+    "failedCauseConfirmTimeout": "Confirmation request timed out — check the connection and try again",
+    "failedCauseConfirmNotApplied": "The remote host did not apply this confirmation — try again",
     "taskCommandsTitle_one": "Confirm 1 update command on {{host}}",
     "taskCommandsTitle_other": "Confirm {{count}} update commands on {{host}}",
     "taskCommandsSub": "You installed {{names}} yourself. Confirm before running.",

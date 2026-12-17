@@ -40,11 +40,13 @@ import {
   type ReverseHost,
 } from '@shared/remote/discovery'
 import {
+  deviceId as derivePublicKeyDeviceId,
   parsePortDevice,
   type NewDevice,
   type PairedDevice,
   type PortDevice,
 } from '@shared/remote/device'
+import { importKeyPair } from '@shared/remote/noise'
 import {
   parseClientRelayNodes,
   parseHostPairingState,
@@ -302,6 +304,7 @@ export class RemoteHost {
   private changes: Promise<void> = Promise.resolve()
   private latest: RemoteHostStatus | null = null
   private ownKey: string | null = null
+  private ownDeviceId: string | null = null
   private direct: string | null = null
   /** Whether devices may use the terminal, as the running process was last told. */
   private terminal: boolean | null = null
@@ -391,6 +394,11 @@ export class RemoteHost {
   /** This computer's public key as a host, once it has served devices in this run. */
   get publicKey(): string | null {
     return this.ownKey
+  }
+
+  /** This computer's client device id when connecting to paired remote hosts, once loaded. */
+  get deviceId(): string | null {
+    return this.ownDeviceId
   }
 
   /** Whether this computer is pairing with a host now, or listing the account's hosts. */
@@ -1431,12 +1439,25 @@ export class RemoteHost {
       this.device = await this.deps.deviceKey()
       this.platform = await this.deps.devicePlatform()
       this.deviceFailed = false
+      this.ownDeviceId = await this.deriveDeviceId(this.device.privateKey)
     } catch (error) {
       log.error('Cannot connect to other hosts without the device key', error)
       this.deviceFailed = true
+      this.ownDeviceId = null
     }
     this.deps.hostsChanged?.()
     return this.device
+  }
+
+  private async deriveDeviceId(privateKeyBase64: string): Promise<string | null> {
+    try {
+      const raw = Buffer.from(privateKeyBase64, 'base64')
+      if (raw.length !== 32) return null
+      const pair = await importKeyPair(raw)
+      return await derivePublicKeyDeviceId(pair.publicKey)
+    } catch {
+      return null
+    }
   }
 
   /** The identity, or null when the system cannot decrypt it, which remote access then says. */

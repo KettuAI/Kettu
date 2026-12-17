@@ -278,6 +278,8 @@
     "failedCauseGeneric": "更新没有完成",
     "failedCauseForeground": "正在前台运行且未安装后台服务",
     "failedCauseRestartIncomplete": "重启后仍在运行旧版本",
+    "failedCauseConfirmTimeout": "确认请求超时，请检查连接后重试",
+    "failedCauseConfirmNotApplied": "远端主机未受理此次确认，请重试",
     "taskCommandsTitle_other": "确认 {{host}} 上的 {{count}} 条更新命令",
     "taskCommandsSub": "{{names}} 是你自己安装的，确认命令后才会运行。",
     "viewCommand": "查看命令",
