@@ -2,20 +2,27 @@ import type { ITheme, Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import { isSummaryBotWorkReadOnly } from '@renderer/stores/bots'
 import { isTerminalControlKey, matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
-import { TERMINAL_FLOW } from '@shared/terminal-host'
+import { DEFAULT_TERMINAL_SIZE, TERMINAL_FLOW } from '@shared/terminal-host'
 import { emitAppEvent } from '@renderer/app/events'
 import { openSessionLink } from '@renderer/features/session/open-link'
 import { isShellResizing } from '@renderer/features/shell/shell-resize'
 import { createCssColorResolver } from '@renderer/lib/css-color'
-import { notifyTerminal, terminals } from '@renderer/lib/host'
+import { notifyTerminal, terminalHost, terminals } from '@renderer/lib/host'
 import { isMac, isMod, isWeb, platform } from '@renderer/lib/platform'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { holdsTerminalInput, setSink, useTerminalsStore } from '@renderer/stores/terminals'
 import { onColorsChange } from '@renderer/stores/themes'
-import { terminalFontStack } from './font-stack'
 import { attachShellIntegration, type ShellIntegration } from './shell-integration'
 import { createTerminalKeyController } from './terminal-keys'
+import {
+  loadTerminalFont,
+  setLiveTerminalSizeProvider,
+  setWebglAvailable,
+  TERMINAL_LINE_HEIGHT,
+  TERMINAL_OVERVIEW_RULER_WIDTH,
+  terminalFontFamily,
+} from './terminal-size'
 import { MODERN_UNICODE_PROVIDER, MODERN_UNICODE_VERSION } from './unicode-provider'
 
 // 终端实例注册表：保留当前可见终端及最近使用的一小批隐藏 xterm.js 实例，避免频繁切标签页时重复重放；
@@ -45,7 +52,7 @@ function loadModules(): Promise<Modules> {
     import('@xterm/addon-webgl'),
     import('@xterm/addon-web-links'),
     import('@xterm/xterm/css/xterm.css'),
-    loadFont(),
+    loadTerminalFont(),
   ]).then(([xterm, fit, webgl, links]) => ({
     Terminal: xterm.Terminal,
     FitAddon: fit.FitAddon,
@@ -68,12 +75,43 @@ export interface Instance {
   webgl: { addon: { dispose(): void }; canvas: HTMLCanvasElement | null } | null
   /** OSC 133 command prompt tracker, when attached. */
   shellIntegration?: ShellIntegration
+  /** Resolves an in-flight replay write if the instance is disposed before xterm drains it. */
+  cancelReplay?: () => void
   /** 防止异步创建与销毁竞态下重复调用 dispose。 */
   disposed?: boolean
 }
 
 const instances = new Map<string, Promise<Instance>>()
 const ready = new Map<string, Instance>()
+
+setLiveTerminalSizeProvider((panel, split) => {
+  if (split) return null
+  const store = useTerminalsStore.getState()
+  const rightId = store.split[panel] ?? null
+  const preferredId =
+    rightId && store.focusedSide[panel] === 'right' ? rightId : (store.active[panel] ?? null)
+  const candidates = preferredId ? [ready.get(preferredId), ...ready.values()] : [...ready.values()]
+  const seen = new Set<Instance>()
+  for (const instance of candidates) {
+    if (!instance || seen.has(instance)) continue
+    seen.add(instance)
+    if (!instance.visible || !instance.element.isConnected || isGlidingClosed(instance)) continue
+    const host =
+      instance.element.closest('[data-bottom-terminal]') ??
+      instance.element.closest('[data-side-panel]')
+    if (!host) continue
+    const hostPanel =
+      host.getAttribute('data-bottom-terminal') ?? host.getAttribute('data-side-panel')
+    if (hostPanel !== panel) continue
+    const dims = instance.fit.proposeDimensions()
+    if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows)) continue
+    return {
+      cols: Math.max(2, Math.min(1000, dims.cols)),
+      rows: Math.max(1, Math.min(1000, dims.rows)),
+    }
+  }
+  return null
+})
 
 /** xterm.js parses hex and comma rgb()/rgba() cleanly, so normalize modern CSS theme colors. */
 function readTheme(): ITheme {
@@ -119,28 +157,12 @@ function readTheme(): ITheme {
   }
 }
 
-function fontFamily(): string {
-  const theme =
-    getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'monospace'
-  return terminalFontStack(useSettingsStore.getState().settings.terminal.fontFamily, theme)
-}
-
-/** xterm.js measures its cells as a terminal opens, so the face must be loaded by then. */
-async function loadFont(): Promise<void> {
-  const size = useSettingsStore.getState().settings.terminal.fontSize
-  try {
-    await document.fonts.load(`${size}px ${fontFamily()}`)
-  } catch (error) {
-    console.warn('Terminal font unavailable; using a fallback', error)
-  }
-}
-
 let watching = false
 
 /** A face must load before xterm.js measures it, so the instances follow once it has. */
 function syncFontFamily(): void {
-  void loadFont().then(() => {
-    const family = fontFamily()
+  void loadTerminalFont().then(() => {
+    const family = terminalFontFamily()
     for (const instance of ready.values()) {
       if (instance.term.options.fontFamily === family) continue
       instance.term.options.fontFamily = family
@@ -234,16 +256,18 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
   watchOnce()
   const term = new m.Terminal({
     allowProposedApi: true,
+    cols: DEFAULT_TERMINAL_SIZE.cols,
+    rows: DEFAULT_TERMINAL_SIZE.rows,
     scrollback: isWeb ? Math.min(TERMINAL_FLOW.scrollback, 2_000) : TERMINAL_FLOW.scrollback,
-    fontFamily: fontFamily(),
+    fontFamily: terminalFontFamily(),
     fontSize: useSettingsStore.getState().settings.terminal.fontSize,
     fontWeight: '400',
     fontWeightBold: '600',
-    lineHeight: 1.32,
+    lineHeight: TERMINAL_LINE_HEIGHT,
     customGlyphs: true,
     rescaleOverlappingGlyphs: true,
     smoothScrollDuration: 100,
-    overviewRuler: { width: 8 },
+    overviewRuler: { width: TERMINAL_OVERVIEW_RULER_WIDTH },
     cursorStyle: readCursorStyle(),
     cursorWidth: 2,
     cursorBlink: true,
@@ -341,19 +365,24 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
     true,
   )
 
-  // Output written before the replay arrives would be duplicated by it, so it waits.
+  // Track attach/replay phases so replay parses at the PTY's exact size before mount fits,
+  // local FIFO pre-attach data is not duplicated, and post-attach bursts stay ordered.
   let unacked = 0
-  let replayed = false
-  const early: string[] = []
+  let phase: 'attaching' | 'replaying' | 'live' = 'attaching'
+  const local = terminalHost(id) === null
+  const queued: string[] = []
+  const ack = (chars: number) => {
+    unacked += chars
+    if (unacked >= TERMINAL_FLOW.ackChars) {
+      const send = unacked
+      unacked = 0
+      notifyTerminal('terminals.ack', { id, chars: send })
+    }
+  }
   const write = (data: string) => {
     if (instance.disposed) return
     term.write(data, () => {
-      unacked += data.length
-      if (unacked >= TERMINAL_FLOW.ackChars) {
-        const chars = unacked
-        unacked = 0
-        notifyTerminal('terminals.ack', { id, chars })
-      }
+      ack(data.length)
     })
     if (!instance.visible) markActivity(id)
   }
@@ -365,8 +394,14 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
   setSink(
     id,
     (data) => {
-      if (replayed) write(data)
-      else early.push(data)
+      if (phase === 'live') {
+        write(data)
+      } else if (phase === 'attaching' && local) {
+        // Sent on the local FIFO port before `attach` resolved, so it is already in `replay`.
+        ack(data.length)
+      } else {
+        queued.push(data)
+      }
     },
     // Another host's terminal, attached again or caught up after falling behind.
     (replay) => {
@@ -377,9 +412,40 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
   )
   let attached = false
   try {
-    const { replay } = await terminals('terminals.attach', { id })
+    const { replay, cols, rows } = await terminals('terminals.attach', { id })
     attached = true
-    if (replay && isCurrent()) term.write(replay)
+    phase = 'replaying'
+    if (isCurrent()) {
+      const validCols =
+        typeof cols === 'number' && Number.isInteger(cols) && cols >= 2 && cols <= 1000
+          ? cols
+          : null
+      const validRows =
+        typeof rows === 'number' && Number.isInteger(rows) && rows >= 1 && rows <= 1000
+          ? rows
+          : null
+      if (validCols !== null && validRows !== null) {
+        if (term.cols !== validCols || term.rows !== validRows) {
+          term.resize(validCols, validRows)
+        }
+        instance.size = { cols: validCols, rows: validRows }
+      }
+      if (replay) {
+        // Wait for xterm to finish parsing `replay` at the PTY's dimensions before `mount()`
+        // resizes to the viewport, so zsh `PROMPT_SP` erases cleanly without wrapping `%`.
+        await new Promise<void>((resolve) => {
+          let done = false
+          const finish = () => {
+            if (done) return
+            done = true
+            instance.cancelReplay = undefined
+            resolve()
+          }
+          instance.cancelReplay = finish
+          term.write(replay, finish)
+        })
+      }
+    }
   } catch {
     // A terminal the host no longer knows: the tab shows it as stopped.
   }
@@ -389,8 +455,8 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
     disposeInstance(instance)
     return instance
   }
-  replayed = true
-  for (const data of early.splice(0)) write(data)
+  phase = 'live'
+  for (const data of queued.splice(0)) write(data)
 
   ready.set(id, instance)
   // 注册在调用方 .then(mount) 之后：若视图在创建期间已切走从未 mount，则纳入离屏 LRU 池管理。
@@ -433,6 +499,25 @@ function restoreScroll(
   }
 }
 
+function finishMount(
+  instance: Instance,
+  container: HTMLElement,
+  scroll: { atBottom: boolean; viewportY: number } | null,
+): void {
+  if (instance.disposed || !instance.visible || instance.container !== container) return
+  const resized = fitNow(instance)
+  restoreScroll(instance.term, scroll)
+  if (typeof instance.term.refresh === 'function' && instance.term.rows > 0) {
+    instance.term.refresh(0, instance.term.rows - 1)
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      if (instance.disposed || !instance.visible || instance.container !== container) return
+      if (fitNow(instance) || resized) restoreScroll(instance.term, scroll)
+    })
+  }
+}
+
 /**
  * Opens the instance in a container the first time, and moves it there afterwards; with `webgl`,
  * it draws with a pooled WebGL2 context. Preserves scroll position across reparenting
@@ -449,20 +534,17 @@ export function mount(instance: Instance, container: HTMLElement, webgl: boolean
   removeFromHiddenPool(instance.id)
   clearActivity(instance.id)
   if (webgl) {
-    if (instance.webgl) touchWebglPool(instance)
-    else void loadWebgl(instance)
+    if (instance.webgl) {
+      touchWebglPool(instance)
+      finishMount(instance, container, scroll)
+    } else {
+      // Wait for WebGL attachment (one microtask when modules are cached) before the first fit so
+      // we never bounce from DOM cell width to WebGL cell width and still abort cleanly if disposed.
+      void loadWebgl(instance).then(() => finishMount(instance, container, scroll))
+    }
+    return
   }
-  const resized = fitNow(instance)
-  restoreScroll(instance.term, scroll)
-  if (typeof instance.term.refresh === 'function' && instance.term.rows > 0) {
-    instance.term.refresh(0, instance.term.rows - 1)
-  }
-  if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(() => {
-      if (!instance.visible || instance.container !== container) return
-      if (fitNow(instance) || resized) restoreScroll(instance.term, scroll)
-    })
-  }
+  finishMount(instance, container, scroll)
 }
 
 /**
@@ -557,8 +639,10 @@ async function loadWebgl(instance: Instance): Promise<void> {
       (c) => !before.has(c) && c.getContext('webgl2') !== null,
     )
     instance.webgl = { addon, canvas: canvas ?? null }
+    setWebglAvailable(true)
     touchWebglPool(instance)
   } catch (error) {
+    setWebglAvailable(false)
     console.warn('WebGL renderer unavailable; using the DOM renderer', error)
   }
 }
@@ -575,13 +659,14 @@ function releaseWebgl(instance: Instance): void {
 }
 
 /**
- * The side panel glides its pane open and closed, and a terminal inside it that fits on the way
- * would tell its shell a width of a few columns. It fits once the glide ends; a bottom-docked
- * terminal sits in `#content` and keeps fitting freely while the side panel glides.
+ * Opening glides lay out the side panel at its final target width on frame one and animate only
+ * `transform`, so terminals can fit immediately; skip fitting only while gliding closed.
  */
-function isGliding(instance: Instance): boolean {
+function isGlidingClosed(instance: Instance): boolean {
   return (
-    instance.element.closest('.kettu-pane-area[data-glide] > [data-panel]:not(#content)') !== null
+    instance.element.closest(
+      '.kettu-pane-area[data-glide="close"] > [data-panel]:not(#content)',
+    ) !== null
   )
 }
 
@@ -589,7 +674,7 @@ export function fitNow(instance: Instance): boolean {
   if (
     !instance.visible ||
     !instance.element.isConnected ||
-    isGliding(instance) ||
+    isGlidingClosed(instance) ||
     isShellResizing(instance.element)
   ) {
     return false
@@ -612,6 +697,7 @@ export function fitNow(instance: Instance): boolean {
 function disposeInstance(instance: Instance): void {
   if (instance.disposed) return
   instance.disposed = true
+  instance.cancelReplay?.()
   instance.visible = false
   instance.container = null
   instance.shellIntegration?.dispose()

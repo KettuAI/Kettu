@@ -30,8 +30,16 @@ export async function writeKettuSkills(
   keep: ReadonlySet<string>,
 ): Promise<void> {
   const skills = kettuSkills(flags)
-  const name = skillSetName(skills)
   await mkdir(root, { recursive: true })
+  if (skills.length === 0) {
+    for (const entry of await readdir(root)) {
+      if (!keep.has(entry)) {
+        await rm(path.join(root, entry), { recursive: true, force: true })
+      }
+    }
+    return
+  }
+  const name = skillSetName(skills)
   for (const entry of await readdir(root)) {
     if (entry !== name && !keep.has(entry)) {
       await rm(path.join(root, entry), { recursive: true, force: true })

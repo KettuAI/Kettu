@@ -8,6 +8,7 @@ export type HostAddressKind =
   | 'link-local'
   | 'cgnat'
   | 'special'
+  | 'private-hostname'
   | 'public'
   | 'hostname'
   | 'invalid'
@@ -41,6 +42,22 @@ const NUMERIC_OR_HEX_LABEL_RE = /^(?:\d+|0x[0-9a-f]*)$/
 // ASCII control characters and whitespace are never valid in hostnames or IP literals.
 // eslint-disable-next-line no-control-regex -- intentionally rejects control characters in host input
 const CONTROL_OR_SPACE_RE = /[\u0000-\u0020\u007f]/
+// Private, local, and non-delegated intranet DNS suffixes that never name a public internet host.
+const PRIVATE_DNS_SUFFIXES: ReadonlySet<string> = new Set([
+  'local',
+  'internal',
+  'localdomain',
+  'lan',
+  'home',
+  'corp',
+  'intranet',
+  'private',
+  'localnet',
+  'test',
+])
+// Special-use non-public DNS suffixes (RFC 3172, RFC 6761, RFC 7686, RFC 9476).
+// `home.arpa` (RFC 8375) is handled separately as a private residential LAN hostname.
+const SPECIAL_USE_DNS_SUFFIXES: ReadonlySet<string> = new Set(['arpa', 'onion', 'invalid', 'alt'])
 
 function parseIpv4Part(part: string): number | null {
   if (part.length === 0) return null
@@ -209,8 +226,8 @@ function formatIpv6Canonical(groups: readonly number[]): string {
 
 function classifyIpv4Octets(
   octets: readonly [number, number, number, number],
-): Exclude<HostAddressKind, 'hostname' | 'invalid'> {
-  const [a, b] = octets
+): Exclude<HostAddressKind, 'hostname' | 'private-hostname' | 'invalid'> {
+  const [a, b, c] = octets
   if (a === 0) return 'unspecified'
   if (a === 127) return 'loopback'
   if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
@@ -218,6 +235,7 @@ function classifyIpv4Octets(
   }
   if (a === 169 && b === 254) return 'link-local'
   if (a === 100 && b >= 64 && b <= 127) return 'cgnat'
+  if (a === 192 && b === 0 && c === 0) return 'special'
   if (a >= 224) return 'special'
   return 'public'
 }
@@ -331,8 +349,14 @@ function classifyIpv6Groups(
     }
   }
 
-  // Multicast (ff00::/8) and deprecated site-local (fec0::/10).
-  if ((g0 & 0xff00) === 0xff00 || (g0 & 0xffc0) === 0xfec0) {
+  // Multicast (ff00::/8), deprecated site-local (fec0::/10), RFC 8215 local-use NAT64
+  // (64:ff9b:1::/48), and RFC 6666 discard-only (100::/64).
+  if (
+    (g0 & 0xff00) === 0xff00 ||
+    (g0 & 0xffc0) === 0xfec0 ||
+    (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) ||
+    (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0)
+  ) {
     return {
       kind: 'special',
       canonicalIp,
@@ -413,11 +437,45 @@ export function classifyHost(raw: string): ClassifiedHost {
   if (!labels.every((label) => HOST_LABEL_RE.test(label))) return INVALID_HOST
 
   // Any remaining input whose final label is purely numeric or hex is a malformed IPv4 literal.
-  if (NUMERIC_OR_HEX_LABEL_RE.test(labels[labels.length - 1]!)) return INVALID_HOST
+  const lastLabel = labels[labels.length - 1]!
+  if (NUMERIC_OR_HEX_LABEL_RE.test(lastLabel)) return INVALID_HOST
 
   if (host === 'localhost' || host.endsWith('.localhost')) {
     return {
       kind: 'loopback',
+      canonicalIp: null,
+      family: null,
+      hasZone: false,
+      bracketed: false,
+      nonStandardIpv4Embedding: false,
+    }
+  }
+
+  if (host === 'home.arpa' || host.endsWith('.home.arpa')) {
+    return {
+      kind: 'private-hostname',
+      canonicalIp: null,
+      family: null,
+      hasZone: false,
+      bracketed: false,
+      nonStandardIpv4Embedding: false,
+    }
+  }
+
+  if (SPECIAL_USE_DNS_SUFFIXES.has(lastLabel)) {
+    return {
+      kind: 'special',
+      canonicalIp: null,
+      family: null,
+      hasZone: false,
+      bracketed: false,
+      nonStandardIpv4Embedding: false,
+    }
+  }
+
+  if (labels.length === 1 || PRIVATE_DNS_SUFFIXES.has(lastLabel)) {
+    return {
+      kind: 'private-hostname',
       canonicalIp: null,
       family: null,
       hasZone: false,
@@ -448,8 +506,23 @@ export function isLoopbackOrUnspecifiedHost(raw: string): boolean {
 }
 
 /**
- * True when `raw` is a private, loopback, unspecified, link-local, CGNAT, or special-use host.
- * Returns `false` for invalid hosts so malformed page origins are never elevated to local trust.
+ * True when `raw` parses as a public IPv4 or IPv6 literal (excluding loopback, unspecified,
+ * private LAN, link-local, CGNAT, special-use, zone-scoped, and non-standard IPv4-embedded forms).
+ */
+export function isPublicIpAddress(raw: string): boolean {
+  const classified = classifyHost(raw)
+  return (
+    classified.kind === 'public' &&
+    classified.canonicalIp !== null &&
+    !classified.hasZone &&
+    !classified.nonStandardIpv4Embedding
+  )
+}
+
+/**
+ * True when `raw` is a private, loopback, unspecified, link-local, CGNAT, special-use, or
+ * private/unqualified DNS host. Returns `false` for invalid hosts so malformed page origins are
+ * never elevated to local trust.
  */
 export function isPrivateNetworkHost(raw: string): boolean {
   const { kind } = classifyHost(raw)
@@ -459,6 +532,7 @@ export function isPrivateNetworkHost(raw: string): boolean {
     kind === 'private-lan' ||
     kind === 'link-local' ||
     kind === 'cgnat' ||
-    kind === 'special'
+    kind === 'special' ||
+    kind === 'private-hostname'
   )
 }

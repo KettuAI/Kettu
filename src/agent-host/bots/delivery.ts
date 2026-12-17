@@ -305,20 +305,237 @@ export function deliveryActionText(
   }
 }
 
-/** The instructions a work session that changes code gets, ahead of its own task. */
+type RoleSectionMode = 'delivery' | 'excluded' | 'neutral'
+
+interface RoleHeadingFrame {
+  level: number
+  line: string
+  mode: RoleSectionMode
+  emitted: boolean
+}
+
+interface RoleBlockState {
+  kind: 'keep' | 'skip'
+  indent: number
+}
+
+const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/
+const FENCE_OPEN_RE = /^(\s*)(`{3,}|~{3,})/
+const THEMATIC_BREAK_RE = /^\s{0,3}(?:[-*_]\s*){3,}$/
+const LIST_ITEM_RE = /^(?:[-*+]|\d+[.)])\s+/
+const LEADING_MARKERS_RE = /^(?:(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?)(?:[*_]{1,3})?/
+
+const ORCHESTRATION_HEADING_RE =
+  /\b(?:orchestrat\w*|coordinat\w*|triag\w*|routing|route|dispatch\w*|delegat\w*|intake|handoff|hand-off|escalat\w*|channels?|webhooks?|communication|reporting|main\s+(?:chat|session)|persona|identity)\b|统筹|调度|分流|分派|派发|指派|委派|接单|转交|路由|主会话|主聊天|协调|沟通|汇报|渠道|升级|人设|身份/i
+
+const REVIEW_OR_RESULT_VERIFY_HEADING_RE =
+  /\b(?:code\s+review|pr\s+review|pull\s+request\s+review|results?\s+verif\w*)\b|结果验证|代码审查|审查规范/i
+
+const DELIVERY_HEADING_RE =
+  /\b(?:deliver(?:y|ing)?|pull\s+requests?|prs?|merg(?:e|ing)|git|branch(?:es|ing)?|push(?:ing)?|release|shipping|verification|pre[- ]?(?:commit|push|merge|delivery)|checks?|testing|tests?|ci\s*(?:&|and|\/)\s*(?:cd|checks?|delivery|merge))\b|交付|合并|合入|分支|推送|提\s*PR|发版|发布规范|发布流程|代码检查|自检|校验|测试规范|验证命令|验证要求|检查与交付|验证与交付|提交规范|提交与交付|Git\s*(?:规范|流程|策略)/i
+
+const PERSONA_LINE_RE =
+  /^(?:you\s+(?:are|only|act\s+as|serve\s+as)\b|your\s+(?:role|job|responsibility|responsibilities|duty|duties)\s+(?:is|are)\b|as\s+(?:a|an|the|my)\b|act\s+as\b|你(?:是|只|作为|担任|主要负责|专门负责|的职责|的角色|的定位)|作为(?:我的|一个|一名|本)?)/i
+
+const ORCHESTRATION_LINE_RE =
+  /\b(?:start_session|list_targets|list_agents|list_sessions|read_bot_work|open_bot_chat|handoff_to_bot|request_bot_target_access|answer_work_request|escalate_work_request|create_bot|update_bot|delete_bot)\b|\b(?:orchestrat(?:e|es|ing|ion|or)|coordinat(?:e|es|ing|ion|or)|triag(?:e|es|ing)|dispatch(?:es|ed|ing)?|delegat(?:e|es|ed|ing|ion)|routing)\b|\b(?:only\s+(?:coordinate|orchestrate|triage|dispatch|delegate|plan|supervise|manage|route|verify))\b|\b(?:never|do\s+not|don't)\s+(?:directly\s+)?(?:edit|modify|change|write|touch)\s+(?:project\s+)?(?:code|files)(?:\s+(?:directly|yourself|in\s+this\s+chat|from\s+this\s+chat))?\b|\b(?:spawn|launch|start|create|open|assign|send|hand\s*off|pass)\b[^\n]{0,40}\b(?:work(?:er)?\s+sessions?|sub-?sessions?|child\s+sessions?|another\s+bot|other\s+bots?)\b|\b(?:work(?:er)?\s+sessions?|sub-?sessions?)\b[^\n]{0,30}\b(?:to\s+execute|for\s+execution|to\s+handle|in\s+read-?only\s+scope)\b|\b(?:main\s+(?:chat|session|conversation)|sibling\s+chat|new\s+session|incoming\s+(?:message|request|chat|session)|external\s+channel|telegram|feishu|lark|discord|slack|webhook)\b|\b(?:rules|notes|inbox)\/[a-z0-9_.-]+\.md\b|统筹|调度|分流|分派|派发|指派|委派|接单|转交|路由规则|主会话|主聊天|新会话|收到(?:新|任务|消息|请求|需求|工单|问题)|只负责.{0,16}(?:调度|统筹|分流|分派|派发|协调|验收|验证)|(?:交给|发给|分配给|转给|启动|开启|拉起|创建).{0,16}(?:工作会话|子会话|执行会话|会话)|(?:不要|禁止|严禁|勿|切勿|绝不).{0,12}(?:自己|亲自|直接|在主会话).{0,12}(?:改代码|写代码|修改代码|修改文件|执行|动手|查代码)|(?:工作会话|子会话).{0,16}(?:执行|处理|接手)|(?:推送|合并).{0,8}(?:通知|消息|告警|提醒|汇报|总结|报告)|Bot\s*工作目录|维护流程文件|渠道回复|飞书|钉钉|群聊|私聊/i
+
+const DELIVERY_LINE_RE =
+  /\b(?:open|create|submit|raise|file|draft|make|send|push|merge|target)\b[^\n]{0,40}\b(?:pull\s+requests?|prs?)\b|\bpull\s+requests?\b[^\n]{0,40}\b(?:into|to|against|targeting|base|branch|merge|ci|draft|open|create)\b|\bpr\b[^\n]{0,30}\b(?:into|to|against|targeting|base|branch|merge|ci|checks?|draft)\b|\b(?:squash[- ]?merge|fast[- ]?forward|auto[- ]?merge|direct[- ]?push|force[- ]?push|cherry[- ]?pick|report_delivery|delivery\s+rule)\b|\b(?:push|merge|rebase|commit|land|ship|deliver)\b[^\n]{0,40}\b(?:branch|branches|main|master|dev|develop|staging|release|origin|remote|worktree|changes?|commits?|pr|pull\s+request)\b|\b(?:do\s+not|don't|never|stop\s+before|hold\s+before|wait\s+(?:for|until))\b[^\n]{0,40}\b(?:push(?!\s+back\b)|pushing|merge|merging|ci|checks?|pr|pull\s+request|(?:to|into|against|touch(?:ing)?)\s+(?:main|master|dev))\b|\b(?:leave|keep)\b[^\n]{0,30}\b(?:committed|changes?)\b[^\n]{0,30}\bworktree\b|\b(?:target(?:ing)?|--base|base\s+branch|default\s+branch)\b[^\n]{0,30}(?:dev|main|master|develop|staging|release|[`'"][\w./-]+[`'"])|\b(?:wait\s+for|after|once|until|require)\b[^\n]{0,25}\b(?:ci|checks?|github\s+actions?)\b[^\n]{0,25}\b(?:pass|passes|passing|green|succeed|complete|merge)\b|\b(?:before\s+(?:delivering|pushing|merging|committing|opening\s+a\s+pr|submitting)|pre[- ]?(?:commit|push|merge|delivery))\b|\b(?:run|pass|execute)\b[^\n]{0,35}\b(?:pnpm|npm|yarn|bun|cargo|pytest|vitest|jest|go\s+test|mvn|gradle|gradlew|make|xcodebuild|swift\s+test|typecheck|type[- ]?check|lint(?:er)?|eslint|prettier|format(?::check)?|build|unit\s+tests?|tests?|checks?)\b|`(?:pnpm|npm|yarn|bun|cargo|pytest|vitest|jest|go\s+test|mvn|\.?\/?gradlew|make|xcodebuild|swift\s+test|gh\s+pr|git\s+)[^`]+`|\b(?:gh\s+pr|git\s+(?:push|merge|commit|rebase))\b|(?:提|提交|发起|创建|开|打开|合并|合入|推送).{0,12}(?:PR|Pull\s*Request|拉取请求)|(?:PR|Pull\s*Request|拉取请求).{0,16}(?:到|进|目标|合并|合入|分支|等待|CI)|(?:提交|推送|合入|合并).{0,12}(?:到|进|至).{0,12}(?:分支|dev|main|master|develop|staging|release)|交付|合入|合并|推送|直推|合进|(?:保留|留在).{0,12}(?:worktree|工作树|本地分支)|(?:目标分支|基线分支|基准分支|合入分支|默认分支|分支策略)|(?:禁止|严禁|不要|勿).{0,12}(?:直推|直接推送|直接合并|推送到|合并到|修改\s*main)|(?:等待|等|须|必须).{0,12}(?:CI|检查|测试|维护者|用户|人工).{0,12}(?:通过|绿|确认|批准|合并|合入)|(?:交付前|提交前|合并前|推送前|提\s*PR\s*前|修改(?:代码)?后|改动后).{0,24}(?:运行|跑|执行|通过|检查|测试|单测|构建|编译|lint|typecheck|验证)|(?:运行|跑通|执行|通过).{0,20}(?:单测|单元测试|集成测试|类型检查|代码检查|格式检查|构建|编译|typecheck|lint|vitest|pytest|jest|build|format)/i
+
+function indentWidth(line: string): number {
+  let width = 0
+  for (const ch of line) {
+    if (ch === ' ') width += 1
+    else if (ch === '\t') width += 2
+    else break
+  }
+  return width
+}
+
+function classifyHeading(text: string): RoleSectionMode | null {
+  const isOrch = ORCHESTRATION_HEADING_RE.test(text)
+  const isDelivery =
+    !REVIEW_OR_RESULT_VERIFY_HEADING_RE.test(text) && DELIVERY_HEADING_RE.test(text)
+  if (isDelivery && !isOrch) return 'delivery'
+  if (isOrch && !isDelivery) return 'excluded'
+  if (isDelivery && isOrch) return 'neutral'
+  return null
+}
+
+function isOrchestrationOrPersonaLine(trimmed: string): boolean {
+  const content = trimmed.replace(LEADING_MARKERS_RE, '')
+  return ORCHESTRATION_LINE_RE.test(content) || PERSONA_LINE_RE.test(content)
+}
+
+/**
+ * Extracts only code-verification and git/PR delivery rules from a Bot's `ROLE.md` so worktree
+ * worker sessions never inherit the main Bot's persona, triage, routing, or dispatch directives.
+ */
+export function extractWorkDeliveryRules(roleMarkdown: string): string {
+  const normalized = roleMarkdown.replace(/\r\n?/g, '\n').trim()
+  if (!normalized) return ''
+
+  const lines = normalized.split('\n')
+  const stack: RoleHeadingFrame[] = []
+  const out: string[] = []
+  let pendingBlank = false
+  let blockState: RoleBlockState | null = null
+  let fence: { char: '`' | '~'; len: number; keep: boolean; lines: string[] } | null = null
+
+  const flushHeadings = (): void => {
+    const toEmit = stack.filter((frame) => frame.mode === 'delivery' && !frame.emitted)
+    if (toEmit.length === 0) return
+    if (out.length > 0) out.push('')
+    for (const frame of toEmit) {
+      out.push(frame.line)
+      frame.emitted = true
+    }
+    pendingBlank = false
+  }
+
+  const pushKeptLine = (rawLine: string): void => {
+    flushHeadings()
+    if (pendingBlank && out.length > 0 && out[out.length - 1] !== '') {
+      out.push('')
+    }
+    pendingBlank = false
+    out.push(rawLine.trimEnd())
+  }
+
+  for (const rawLine of lines) {
+    if (fence !== null) {
+      const trimmed = rawLine.trim()
+      const closeMatch = /^(`{3,}|~{3,})$/.exec(trimmed)
+      const closes =
+        closeMatch !== null &&
+        closeMatch[1]![0] === fence.char &&
+        closeMatch[1]!.length >= fence.len
+      if (fence.keep) fence.lines.push(rawLine.trimEnd())
+      if (closes) {
+        if (
+          fence.keep &&
+          !fence.lines.slice(1, -1).some((body) => ORCHESTRATION_LINE_RE.test(body))
+        ) {
+          flushHeadings()
+          if (pendingBlank && out.length > 0 && out[out.length - 1] !== '') {
+            out.push('')
+          }
+          pendingBlank = false
+          out.push(...fence.lines)
+        }
+        fence = null
+      }
+      continue
+    }
+
+    const fenceMatch = FENCE_OPEN_RE.exec(rawLine)
+    if (fenceMatch) {
+      const indent = indentWidth(fenceMatch[1]!)
+      const activeBlock: RoleBlockState | null =
+        blockState !== null && indent > blockState.indent ? blockState : null
+      blockState = activeBlock
+      const currentMode: RoleSectionMode = stack.at(-1)?.mode ?? 'neutral'
+      const keep =
+        currentMode !== 'excluded' &&
+        activeBlock?.kind !== 'skip' &&
+        (currentMode === 'delivery' || activeBlock?.kind === 'keep')
+      fence = {
+        char: fenceMatch[2]![0] as '`' | '~',
+        len: fenceMatch[2]!.length,
+        keep,
+        lines: keep ? [rawLine.trimEnd()] : [],
+      }
+      continue
+    }
+
+    const trimmed = rawLine.trim()
+    if (!trimmed) {
+      if (out.length > 0) pendingBlank = true
+      continue
+    }
+
+    const headingMatch = HEADING_RE.exec(rawLine)
+    if (headingMatch) {
+      blockState = null
+      const level = headingMatch[1]!.length
+      const text = headingMatch[2]!.trim()
+      while (stack.length > 0 && stack[stack.length - 1]!.level >= level) {
+        stack.pop()
+      }
+      const parentMode: RoleSectionMode = stack.at(-1)?.mode ?? 'neutral'
+      const mode = classifyHeading(text) ?? parentMode
+      stack.push({ level, line: rawLine.trimEnd(), mode, emitted: false })
+      pendingBlank = false
+      continue
+    }
+
+    if (THEMATIC_BREAK_RE.test(rawLine)) continue
+
+    const indent = indentWidth(rawLine)
+    if (blockState !== null) {
+      if (indent > blockState.indent) {
+        if (blockState.kind === 'skip') continue
+        if (isOrchestrationOrPersonaLine(trimmed)) {
+          if (LIST_ITEM_RE.test(trimmed)) blockState = { kind: 'skip', indent }
+          continue
+        }
+        pushKeptLine(rawLine)
+        continue
+      }
+      blockState = null
+    }
+
+    const currentMode: RoleSectionMode = stack.at(-1)?.mode ?? 'neutral'
+    if (currentMode === 'excluded') continue
+
+    const isList = LIST_ITEM_RE.test(trimmed)
+    if (isOrchestrationOrPersonaLine(trimmed)) {
+      if (isList) blockState = { kind: 'skip', indent }
+      continue
+    }
+
+    if (currentMode === 'delivery') {
+      pushKeptLine(rawLine)
+      if (isList) blockState = { kind: 'keep', indent }
+      continue
+    }
+
+    const content = trimmed.replace(LEADING_MARKERS_RE, '')
+    if (DELIVERY_LINE_RE.test(content)) {
+      pushKeptLine(rawLine)
+      if (isList) blockState = { kind: 'keep', indent }
+    }
+  }
+
+  return out.join('\n').trim()
+}
+
+/**
+ * The worker instructions a Bot worktree session gets ahead of its assigned task: executor
+ * boundaries, read-only no-change handling, and conditional code-change check/delivery steps.
+ * Coordinator/triage directives from `ROLE.md` are never inherited here.
+ */
 export function deliveryContext(params: {
   botName: string
   botHandle: string
   branch: string | null
   role: string
 }): string {
+  const deliveryRules = extractWorkDeliveryRules(params.role)
   return [
     '<kettu-bot-work>',
-    `You are doing work for Kettu Bot "${params.botName}" (@${params.botHandle}). This session changes code in its own git worktree${params.branch ? ` on branch ${params.branch}` : ''}; keep every change there and commit it.`,
-    'Before delivering, run the checks the role file names. When it names none, run the type check, the tests related to your change and the build that this project has. When a check fails, do not deliver: keep fixing, or say where you are stuck.',
-    `When the checks pass, call ${REPORT_DELIVERY} once with a one-line summary of what was done, the checks you ran with their results, how long they took, the role file's delivery rule for this project in one line (null when it says nothing about delivering this project), and the steps that rule asks for (push, pr, ci, merge) in order. Its answer tells you what to do next.`,
-    'When the role file says nothing about delivering this project, leave the change committed in the worktree, do not push it and stop: the user chooses. Pushing, opening pull requests and merging use the user’s own git and gh, within your level; Kettu removes the worktree after the merge.',
-    params.role ? `\n## Role instructions (ROLE.md)\n${params.role}` : '',
+    `You are an execution work session running a task dispatched by Kettu Bot "${params.botName}" (@${params.botHandle}) in an isolated git worktree${params.branch ? ` on branch ${params.branch}` : ''}.`,
+    "Execute the assigned task directly in this workspace, following the task prompt, the project's own rules, and your granted permissions. Do not act as the Bot's main coordinator, do not triage or re-dispatch this task to another session, and do not start sub-sessions unless the assigned task explicitly asks you to.",
+    `If the assigned task is read-only, investigative, or requires no code changes, do not edit files, do not commit, and do not call ${REPORT_DELIVERY}; return your findings directly and Kettu will remove the unchanged worktree.`,
+    deliveryRules
+      ? 'Only if the assigned task changes code or files: keep every change in this worktree and commit it. Before delivering, run the checks named in the task or the delivery rules below (when none are named, run the type check, the tests related to your change, and the build that this project has). When a check fails, do not deliver: keep fixing, or say where you are stuck.'
+      : 'Only if the assigned task changes code or files: keep every change in this worktree and commit it. Before delivering, run the checks named in the task (when none are named, run the type check, the tests related to your change, and the build that this project has). When a check fails, do not deliver: keep fixing, or say where you are stuck.',
+    `Once the checks pass for a code change, call ${REPORT_DELIVERY} once with a one-line summary of what was done, the checks you ran with their results, how long they took, the delivery rule for this project in one line (null when none applies), and the steps that rule asks for (push, pr, ci, merge) in order. Its answer tells you what to do next.`,
+    'When no delivery rule applies to this project, leave the change committed in the worktree, do not push it, and stop: the user chooses. Pushing, opening pull requests, and merging use the user’s own git and gh, within your level; Kettu removes the worktree after the merge.',
+    deliveryRules
+      ? `\n## Delivery & check rules (apply only when changing code)\n${deliveryRules}`
+      : '',
     '</kettu-bot-work>',
   ]
     .filter(Boolean)

@@ -2088,7 +2088,8 @@ span[data-slot='spinner'] {
 .block-picture[data-paper] .block-picture-stage {
   padding: 4px 18px 18px;
 }
-/* Isolate Mermaid's temporary measurement container from the document flow and layout tree. */
+/* Isolate Mermaid's temporary measurement container from the document flow and layout tree, and
+   reset inherited host typography to match standalone `<img src="data:image/svg+xml,...">` state. */
 body > div[id^='dkettu-mermaid-'] {
   position: fixed;
   top: -100000px;
@@ -2099,6 +2100,12 @@ body > div[id^='dkettu-mermaid-'] {
   visibility: hidden;
   pointer-events: none;
   contain: strict;
+  font-feature-settings: normal;
+  font-variation-settings: normal;
+  font-weight: normal;
+  letter-spacing: normal;
+  line-height: normal;
+  text-rendering: auto;
 }
 /* Streamdown's code block inside the frame: only its highlighted body, with the line numbers in
    an 18 px column 14 px from the edge. */

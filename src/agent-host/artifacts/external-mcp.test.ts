@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
+import { KETTU_BUILTIN_GROUPS } from '@shared/kettu-builtin'
 import { MemoryTools, type MemoryToolsDeps } from '../memory/tools'
 import { ArtifactTools, type ArtifactToolsDeps } from './tools'
 import {
@@ -626,5 +627,50 @@ describe('ArtifactTools 与 MemoryTools 外部模式边界校验', () => {
     })
     expect(projectRes.isError).toBeFalsy()
     expect(saveMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('对外 MCP 工具列表与 initialize instructions 同步遵循内置 MCP 能力组与单工具裁剪 (#6109)', async () => {
+    const disabledGroups = KETTU_BUILTIN_GROUPS.filter((g) => g !== 'browser')
+    const service = await createService({
+      builtinFilter: () => ({ disabledGroups, disabledTools: ['browser_navigate'] }),
+      disabledBuiltinSkills: () => ['kettu-browser'],
+    })
+    const token = 'kettu_mcp_filter_test_token_01234567890123'
+    const res = await service.configureExternal(
+      { enabled: true, httpEnabled: true, port: 0 },
+      token,
+    )
+    expect(res.error).toBeNull()
+
+    const client = new Client({ name: 'ext-filter-test', version: '1.0.0' })
+    const transport = new StreamableHTTPClientTransport(new URL(service.externalHttpUrl!), {
+      requestInit: {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Kettu-Project': '/repo',
+        },
+      },
+    })
+    await client.connect(transport)
+    try {
+      const { tools } = await client.listTools()
+      const names = new Set(tools.map((tool) => tool.name))
+      expect(names.has('browser_snapshot')).toBe(true)
+      expect(names.has('browser_navigate')).toBe(false)
+      expect(names.has('terminal_run')).toBe(false)
+      expect(names.has('start_session')).toBe(false)
+      expect(names.has('create_artifact')).toBe(false)
+      expect(names.has('read_kettu_guide')).toBe(false)
+
+      const instructions = client.getInstructions() ?? ''
+      expect(instructions).toContain('browser')
+      expect(instructions).not.toContain('terminals')
+      expect(instructions).not.toContain('artifacts')
+      expect(instructions).not.toContain('project memory')
+      expect(instructions).not.toContain('start_session')
+      expect(instructions).not.toContain('read_kettu_guide')
+    } finally {
+      await client.close().catch(() => {})
+    }
   })
 })

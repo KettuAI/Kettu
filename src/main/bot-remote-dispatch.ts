@@ -197,6 +197,25 @@ export function remoteHostSupportsSessionScope(host: HostStatus | undefined): bo
   )
 }
 
+function remoteDispatchResult(created: SessionSummary): {
+  sessionId: string
+  branch: string | null
+  worktree?: boolean
+} {
+  const wt = created.worktree
+  const worktree =
+    wt !== undefined
+      ? wt.path !== '' && wt.state !== 'gone' && wt.state !== 'removed'
+      : 'origin' in created
+        ? false
+        : undefined
+  return {
+    sessionId: created.id,
+    branch: created.branch,
+    ...(worktree !== undefined ? { worktree } : {}),
+  }
+}
+
 /**
  * Dispatches a Bot work session to an online remote host, forwarding `scope`, `bot`, and `title`.
  * Refuses the dispatch (fail-closed) if the Bot requires permission scope enforcement and the
@@ -283,7 +302,7 @@ export async function dispatchRemoteBotSession(params: {
       'sessions.create',
       createPayload,
     )) as SessionSummary
-    return { ok: true, data: { sessionId: created.id, branch: created.branch } }
+    return { ok: true, data: remoteDispatchResult(created) }
   } catch (error) {
     if (
       call.from &&
@@ -299,7 +318,7 @@ export async function dispatchRemoteBotSession(params: {
           'sessions.create',
           retryPayload,
         )) as SessionSummary
-        return { ok: true, data: { sessionId: created.id, branch: created.branch } }
+        return { ok: true, data: remoteDispatchResult(created) }
       } catch (retryError) {
         return botRemoteErrorAnswer(retryError)
       }

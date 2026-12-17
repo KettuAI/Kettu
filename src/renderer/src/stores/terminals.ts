@@ -14,6 +14,10 @@ import {
   terminals,
   terminalsAt,
 } from '@renderer/lib/host'
+import {
+  estimatePanelTerminalSize,
+  type TerminalSize,
+} from '@renderer/features/terminal/terminal-size'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import {
@@ -504,8 +508,7 @@ export interface CreateTerminalOptions extends Partial<TerminalCommand> {
   folder?: string
 }
 
-type Size = { cols: number; rows: number }
-const SIZE: Size = { cols: 100, rows: 24 }
+type Size = TerminalSize
 
 /**
  * Starts a terminal in a project's folder for a session's panel, or New session's, and shows it,
@@ -514,7 +517,7 @@ const SIZE: Size = { cols: 100, rows: 24 }
 export async function createTerminal(
   projectPath: string,
   panel: string,
-  size: Size = SIZE,
+  size?: Size,
   options?: CreateTerminalOptions,
 ): Promise<TerminalInfo | null> {
   showOnArrival.add(panel)
@@ -527,19 +530,20 @@ export async function createTerminal(
 async function startTerminal(
   projectPath: string,
   panel: string,
-  size: Size = SIZE,
-  options?: CreateTerminalOptions,
+  size?: Size,
+  options?: CreateTerminalOptions & { split?: boolean },
 ): Promise<TerminalInfo | null> {
   beginCreate(panel)
   setError([panel], null)
   const sessionId = panelSession(panel)
   try {
+    const initialSize = size ?? (await estimatePanelTerminalSize(panel, { split: options?.split }))
     const info = await terminals('terminals.create', {
       projectPath,
       ...(options?.folder ? { folder: options.folder } : {}),
       ...(sessionId ? { sessionId } : {}),
-      cols: size.cols,
-      rows: size.rows,
+      cols: initialSize.cols,
+      rows: initialSize.rows,
       ...(options?.text !== undefined
         ? { command: { text: options.text, run: options.run ?? false } }
         : {}),
@@ -633,7 +637,8 @@ export async function toggleSplit(projectPath: string, panel: string): Promise<v
     useTerminalsStore.setState((s) => unsplit(s, panel))
     return
   }
-  const info = await startTerminal(projectPath, panel)
+  const hasExisting = Boolean(useTerminalsStore.getState().active[panel])
+  const info = await startTerminal(projectPath, panel, undefined, { split: hasExisting })
   if (!info) return
   useTerminalsStore.setState((s) => {
     const left = s.active[panel]

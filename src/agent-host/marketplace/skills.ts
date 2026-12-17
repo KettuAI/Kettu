@@ -55,7 +55,12 @@ import type { SessionOptions } from '../connection'
 import { HostError } from '../errors'
 import type { Env } from '../find-command'
 import { BUILTIN_SKILL_GROUP } from '@shared/kettu-builtin'
-import { allKettuSkills, isSkillDisabledByGroup, type GuideFlags } from '../guide/guide'
+import {
+  allKettuSkills,
+  isSkillDisabledByGroup,
+  kettuSkills,
+  type GuideFlags,
+} from '../guide/guide'
 import { kettuSkillDirs, kettuSkillRoot, writeKettuSkills } from '../guide/skill-files'
 import { t } from '../i18n'
 import { JsonFile, type LogFn } from '../storage'
@@ -1162,7 +1167,7 @@ export class MarketSkillsService {
   /** Kettu's own skill roots, for an agent that reaches Kettu's server. */
   private kettuRoots(): string[] {
     const flags = this.deps.ownSkills?.()
-    if (!flags) return []
+    if (!flags || kettuSkills(flags).length === 0) return []
     const root = kettuSkillRoot(this.kettuRoot, flags)
     this.handedOwn.add(path.basename(root))
     return [root]
@@ -1170,8 +1175,10 @@ export class MarketSkillsService {
 
   /** The folder of each of Kettu's own skills, for a plugin to link. */
   private kettuDirs(flags: GuideFlags): [string, string][] {
+    const dirs = [...kettuSkillDirs(this.kettuRoot, flags)]
+    if (dirs.length === 0) return []
     this.handedOwn.add(path.basename(kettuSkillRoot(this.kettuRoot, flags)))
-    return [...kettuSkillDirs(this.kettuRoot, flags)]
+    return dirs
   }
 
   /** Whether the agent loads skill folders itself, Kettu's own skills among them. */

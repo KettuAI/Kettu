@@ -2857,6 +2857,70 @@ describe("the thread database's token counts", () => {
       currency: 'USD',
       source: 'estimated',
     })
+
+    // 8. 历史 OpenCode 持久化零占位（amount: 0）允许回退到单轮估算，无定价时剥离为 null；非 OpenCode 实报零值与 OpenCode 正数实报均保留。
+    const openCodeHead = { agentId: 'opencode' as const, acpSessionId: 'ses-oc' }
+    const zeroCostSession: StoredSession = {
+      ...tokensOnly,
+      usage: { ...tokensOnly.usage!, cost: { amount: 0, currency: 'USD' } },
+    }
+    db.write('s-oc-zero-estimated', {
+      head: openCodeHead,
+      session: zeroCostSession,
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: makeTurnEnd('e0', 12.34) },
+      ],
+    })
+    db.write('s-oc-zero-unpriced', {
+      head: openCodeHead,
+      session: zeroCostSession,
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: makeTurnEnd('e0', null) },
+      ],
+    })
+    db.write('s-oc-positive', {
+      head: openCodeHead,
+      session: {
+        ...tokensOnly,
+        usage: { ...tokensOnly.usage!, cost: { amount: 0.66, currency: 'USD' } },
+      },
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: makeTurnEnd('e0', 1.5) },
+      ],
+    })
+    db.write('s-claude-zero', {
+      head,
+      session: zeroCostSession,
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: makeTurnEnd('e0', 1.5) },
+      ],
+    })
+    const zeroResult = db.usages([
+      's-oc-zero-estimated',
+      's-oc-zero-unpriced',
+      's-oc-positive',
+      's-claude-zero',
+    ])
+    expect(zeroResult['s-oc-zero-estimated']?.cost).toEqual({
+      amount: 12.34,
+      currency: 'USD',
+      source: 'estimated',
+    })
+    expect(zeroResult['s-oc-zero-unpriced']?.cost).toBeNull()
+    expect(zeroResult['s-oc-positive']?.cost).toEqual({
+      amount: 0.66,
+      currency: 'USD',
+      source: 'reported',
+    })
+    expect(zeroResult['s-claude-zero']?.cost).toEqual({
+      amount: 0,
+      currency: 'USD',
+      source: 'reported',
+    })
     db.close()
   })
 

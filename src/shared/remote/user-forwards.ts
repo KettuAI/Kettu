@@ -83,7 +83,7 @@ function classifyForwardDestination(value: string): ForwardDestinationCheck {
   if (classified.kind === 'loopback' || classified.kind === 'private-lan') {
     return { status: 'allowed', host: classified.canonicalIp ?? value }
   }
-  if (classified.kind === 'hostname') {
+  if (classified.kind === 'hostname' || classified.kind === 'private-hostname') {
     return { status: 'allowed', host: value }
   }
   return { status: 'forbidden' }

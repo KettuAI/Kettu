@@ -567,9 +567,10 @@ describe('releasing live sessions on account switch (#2832)', () => {
     })
     await window.open(session.id)
 
-    // Without afterSignIn, refreshing an unchanged same-tier Antigravity account is a no-op.
+    // Without afterSignIn, refreshing an unchanged same-tier Antigravity account may probe a
+    // temporary hidden session for fresh models/plan without closing or interrupting the live session.
     await window.request('agents.refreshAccount', { agentId: 'antigravity', force: true })
-    expect(primary.closedSessions).toEqual([])
+    expect(primary.closedSessions.map((c) => c.sessionId)).not.toContain(session.acpSessionId)
     expect(window.thread(session.id).session.status).toBe('ready')
 
     // After terminal sign-in finishes (bootstrap sends afterSignIn: true), release idle sessions.
@@ -580,7 +581,7 @@ describe('releasing live sessions on account switch (#2832)', () => {
       afterSignIn: true,
     })
     await window.until(() => window.thread(session.id).session.status === 'closed')
-    expect(primary.closedSessions.map((c) => c.sessionId)).toEqual([session.acpSessionId])
+    expect(primary.closedSessions.map((c) => c.sessionId)).toContain(session.acpSessionId)
   })
 
   it('defers release of a busy turn (including agy waitingBackground) until truly idle, then resumes fresh', async () => {

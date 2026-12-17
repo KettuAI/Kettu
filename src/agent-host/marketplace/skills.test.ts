@@ -12,7 +12,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { KETTU_BUILTIN_GROUPS } from '@shared/kettu-builtin'
 import { githubSkillUpdateUrl, type MarketSkill } from '@shared/marketplace'
+import type { GuideFlags } from '../guide/guide'
 import { tarball } from '../testing/tarball'
 import { MarketSkillsService, isIgnoredSkillEntry, skillsCatalogFile } from './skills'
 
@@ -619,5 +621,76 @@ describe('MarketSkillsService GitHub ref, subfolder, and HEAD updates (#6000, #6
         'https://api.github.com/repos/example/kit/commits/HEAD',
       ])
     }
+  })
+})
+
+describe('内置 kettu-* Skills 随能力组与单关裁剪的落盘与 Agent 注入 (#6109)', () => {
+  function makeBuiltinService(getFlags: () => GuideFlags): MarketSkillsService {
+    const log = () => {}
+    return new MarketSkillsService({
+      userDataPath,
+      file: skillsCatalogFile(userDataPath, log),
+      log,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      home: root,
+      settings: () => [],
+      agents: () => ['codex', 'claude-code', 'opencode', 'pi'],
+      configFolder: () => null,
+      codexSkills: () => Promise.resolve(null),
+      kettu: () => Promise.reject(new Error('not used')),
+      ownSkills: getFlags,
+      kettuOn: () => true,
+    })
+  }
+
+  it('仅保留 genui 组时，Codex/Pi/Claude/OpenCode 仅拿到 kettu-genui 且不含已关能力引用', async () => {
+    const flags: GuideFlags = {
+      computer: false,
+      market: false,
+      suggest: false,
+      memory: false,
+      passwords: false,
+      disabledGroups: KETTU_BUILTIN_GROUPS.filter((g) => g !== 'genui'),
+    }
+    const service = makeBuiltinService(() => flags)
+    await service.sync()
+
+    const codexOpts = await service.sessionOptions('codex', true)
+    expect(codexOpts.skillRoots).toHaveLength(1)
+    const entries = await readdir(codexOpts.skillRoots![0]!)
+    expect(entries).toEqual(['kettu-genui'])
+    const genuiMd = await readFile(
+      path.join(codexOpts.skillRoots![0]!, 'kettu-genui', 'SKILL.md'),
+      'utf8',
+    )
+    expect(genuiMd).not.toContain('create_artifact')
+    expect(genuiMd).not.toContain('request_decision')
+
+    const claudeOpts = await service.sessionOptions('claude-code', true)
+    expect(claudeOpts.localPlugins).toHaveLength(1)
+    const claudeLinks = await readdir(path.join(claudeOpts.localPlugins![0]!, 'skills'))
+    expect(claudeLinks).toEqual(['kettu-genui'])
+
+    const ocEnv = service.launchEnv('opencode', {})
+    expect(ocEnv.OPENCODE_CONFIG_CONTENT).toBeDefined()
+    expect(JSON.parse(ocEnv.OPENCODE_CONFIG_CONTENT!).skills).toEqual(codexOpts.skillRoots)
+  })
+
+  it('全部内置 Skills 关闭时，sync 正常完成不抛 ENOENT，且所有目录型 Agent 不注入空技能目录', async () => {
+    const flags: GuideFlags = {
+      computer: false,
+      market: false,
+      suggest: false,
+      memory: false,
+      passwords: false,
+      disabledGroups: [...KETTU_BUILTIN_GROUPS],
+    }
+    const service = makeBuiltinService(() => flags)
+    await expect(service.sync()).resolves.toBeUndefined()
+
+    expect(await service.sessionOptions('codex', true)).toEqual({ skillRoots: [] })
+    expect(await service.sessionOptions('pi', true)).toEqual({ skillRoots: [] })
+    expect(await service.sessionOptions('claude-code', true)).toEqual({})
+    expect(service.launchEnv('opencode', {})).toEqual({})
   })
 })

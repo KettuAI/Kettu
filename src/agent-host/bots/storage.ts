@@ -1352,7 +1352,7 @@ function parseRequest(raw: unknown): BotRequest | null {
       : {}),
     ...(typeof o.role === 'string' && o.role.length > 0 ? { role: o.role } : {}),
     ...(isBotWorkVisibility(o.visibility) ? { visibility: o.visibility } : {}),
-    worktree: o.worktree === true,
+    worktree: o.worktree === true && o.inPlace !== true,
     ...(Array.isArray(o.repositories) &&
     o.repositories.length > 0 &&
     o.repositories.every((item) => typeof item === 'string' && item.trim() !== '')

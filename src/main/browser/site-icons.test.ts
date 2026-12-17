@@ -1,5 +1,8 @@
+import type dns from 'node:dns'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import type { ClientRequestConstructorOptions, Session } from 'electron'
@@ -7,12 +10,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
 import {
   createNetIconFetch,
+  createPublicIconLookup,
   linkIconUrl,
   linkIconUrls,
   MAX_ICON_BYTES,
   MAX_ICON_REDIRECTS,
   pickFavicon,
   SiteIcons,
+  type IconDnsLookup,
   type IconFetch,
   type NetIconRequest,
   type NetIconResponse,
@@ -24,12 +29,49 @@ const TINY_PNG = Buffer.from(
 )
 
 const tempDirs: string[] = []
+const activeServers: http.Server[] = []
 
 afterEach(async () => {
+  for (const server of activeServers.splice(0)) {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
   for (const dir of tempDirs.splice(0)) {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+async function startLocalServer(
+  handler: (req: http.IncomingMessage, res: http.ServerResponse) => void,
+): Promise<{ port: number; requests: string[] }> {
+  const requests: string[] = []
+  const server = http.createServer((req, res) => {
+    requests.push(req.url ?? '')
+    handler(req, res)
+  })
+  activeServers.push(server)
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const { port } = server.address() as AddressInfo
+  return { port, requests }
+}
+
+function staticLookup(
+  table: Record<string, dns.LookupAddress[] | NodeJS.ErrnoException>,
+): IconDnsLookup {
+  return (hostname, _options, callback) => {
+    const entry = table[hostname.toLowerCase()]
+    if (!entry) {
+      const err = new Error(`ENOTFOUND ${hostname}`) as NodeJS.ErrnoException
+      err.code = 'ENOTFOUND'
+      callback(err, [])
+      return
+    }
+    if (entry instanceof Error) {
+      callback(entry, [])
+      return
+    }
+    callback(null, entry)
+  }
+}
 
 function pngResponse(): Response {
   return new Response(TINY_PNG, {
@@ -119,16 +161,70 @@ describe('SiteIcons SSRF redirect guard', () => {
       'http://100.100.100.200/latest/meta-data',
       'http://[fd00::1]/icon.png',
       'http://[fe80::1]/icon.png',
+      'http://router.local/favicon.ico',
+      'http://ROUTER.LOCAL./favicon.ico',
+      'http://router\u3002local/favicon.ico',
+      'http://metadata.google.internal/computeMetadata/v1/',
+      'http://host.docker.internal:8080/icon.png',
+      'http://localhost.localdomain/icon.png',
+      'http://router.home.arpa/favicon.ico',
+      'http://1.0.0.127.in-addr.arpa/icon.png',
+      'http://1.0.0.0.ip6.arpa/icon.png',
+      'http://router.lan/favicon.ico',
+      'http://nas.home/favicon.ico',
+      'http://git.corp/favicon.ico',
+      'http://wiki.intranet/favicon.ico',
+      'http://api.private/favicon.ico',
+      'http://box.localnet/favicon.ico',
+      'http://app.test/favicon.ico',
+      'http://intranet/favicon.ico',
+      'http://wpad/wpad.dat',
+      'http://service.onion/favicon.ico',
+      'http://foo.invalid/favicon.ico',
+      'http://bar.alt/favicon.ico',
     ]
 
     for (const candidate of blocked) {
       expect(pickFavicon([candidate], 'https://public.example/'), candidate).toBeNull()
     }
 
-    // Local pages may still pick icons on private/local hosts.
+    // Skips blocked private DNS candidates and picks a later public favicon when available.
+    expect(
+      pickFavicon(
+        ['http://router.local/favicon.ico', 'https://public.example/favicon.png'],
+        'https://public.example/page',
+      ),
+    ).toBe('https://public.example/favicon.png')
+
+    // Local and private-LAN pages may still pick icons on private/local hosts.
     expect(pickFavicon(['http://127.0.0.1:3000/favicon.ico'], 'http://localhost:3000/')).toBe(
       'http://127.0.0.1:3000/favicon.ico',
     )
+    expect(pickFavicon(['http://router.local/favicon.ico'], 'http://router.local/admin')).toBe(
+      'http://router.local/favicon.ico',
+    )
+    expect(pickFavicon(['http://app.test/favicon.ico'], 'http://app.test/')).toBe(
+      'http://app.test/favicon.ico',
+    )
+    expect(pickFavicon(['http://intranet/favicon.ico'], 'http://intranet/dashboard')).toBe(
+      'http://intranet/favicon.ico',
+    )
+
+    // Special-use non-LAN origins must never be elevated to local trust.
+    for (const untrustedOrigin of [
+      'http://service.onion/',
+      'http://foo.invalid/',
+      'http://224.0.0.1/',
+    ]) {
+      expect(
+        pickFavicon(['http://127.0.0.1/icon.png'], untrustedOrigin),
+        untrustedOrigin,
+      ).toBeNull()
+      expect(
+        pickFavicon(['http://router.local/favicon.ico'], untrustedOrigin),
+        untrustedOrigin,
+      ).toBeNull()
+    }
   })
 
   it('loads direct public favicons and follows public-to-public redirect chains including relative Location', async () => {
@@ -180,6 +276,16 @@ describe('SiteIcons SSRF redirect guard', () => {
       'http://[fd00::1]/secret.png',
       'http://[fe80::1]/secret.png',
       '//127.0.0.1:41234/scheme-relative.png',
+      'http://router.local/favicon.ico',
+      'http://metadata.google.internal/computeMetadata/v1/',
+      'http://host.docker.internal/icon.png',
+      'http://router.home.arpa/favicon.ico',
+      'http://router.lan/favicon.ico',
+      'http://app.test/favicon.ico',
+      'http://intranet/favicon.ico',
+      '//router.local/scheme-relative.png',
+      '//intranet/scheme-relative.png',
+      'http://service.onion/icon.png',
     ]
 
     for (const target of ssrfTargets) {
@@ -417,38 +523,244 @@ class FakeNetRequest extends EventEmitter implements NetIconRequest {
 }
 
 const FAKE_SESSION = {} as Session
+const PROXIED_SESSION = {
+  resolveProxy: async () => 'PROXY 127.0.0.1:7890',
+} as unknown as Session
+const PUBLIC_DNS = staticLookup({
+  'www.google.com': [{ address: '142.250.190.4', family: 4 }],
+  't0.gstatic.com': [{ address: '142.250.190.14', family: 4 }],
+  'public.example': [{ address: '93.184.216.34', family: 4 }],
+  'cdn.public.example': [{ address: '93.184.216.35', family: 4 }],
+})
 
-describe('createNetIconFetch Electron net.request transport', () => {
-  it('follows Google favicon 301 redirects synchronously via net.request and loads link icons', async () => {
+describe('createPublicIconLookup DNS and rebinding guard', () => {
+  it('accepts public IPv4 and IPv6 answers and rejects private, loopback, special, and mixed records', async () => {
+    const resolve = vi.fn<IconDnsLookup>(
+      staticLookup({
+        'public.example': [
+          { address: '93.184.216.34', family: 4 },
+          { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+        ],
+        'loopback.public.example': [{ address: '127.0.0.1', family: 4 }],
+        'lan.public.example': [{ address: '192.168.1.1', family: 4 }],
+        'meta.public.example': [{ address: '169.254.169.254', family: 4 }],
+        'cgnat.public.example': [{ address: '100.100.100.200', family: 4 }],
+        'v6-loopback.public.example': [{ address: '::1', family: 6 }],
+        'v6-mapped.public.example': [{ address: '::ffff:127.0.0.1', family: 6 }],
+        'v6-ula.public.example': [{ address: 'fd00::1', family: 6 }],
+        'v6-linklocal.public.example': [{ address: 'fe80::1', family: 6 }],
+        'mixed.public.example': [
+          { address: '93.184.216.34', family: 4 },
+          { address: '127.0.0.1', family: 4 },
+        ],
+        'empty.public.example': [],
+      }),
+    )
+    const lookup = createPublicIconLookup(resolve)
+
+    const runLookup = (hostname: string, all = false) =>
+      new Promise<{ err: NodeJS.ErrnoException | null; res: unknown; family?: number }>((done) => {
+        lookup(hostname, { all }, (err, address, family) => done({ err, res: address, family }))
+      })
+
+    const single = await runLookup('public.example', false)
+    expect(single.err).toBeNull()
+    expect(single.res).toBe('93.184.216.34')
+    expect(single.family).toBe(4)
+
+    const all = await runLookup('public.example', true)
+    expect(all.err).toBeNull()
+    expect(all.res).toEqual([
+      { address: '93.184.216.34', family: 4 },
+      { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+    ])
+
+    // Private DNS suffixes are rejected before touching the underlying resolver.
+    const callsBeforePrivateSuffix = resolve.mock.calls.length
+    for (const privateName of [
+      'router.local',
+      'metadata.google.internal',
+      'intranet',
+      'app.test',
+    ]) {
+      const blocked = await runLookup(privateName)
+      expect(blocked.err?.code, privateName).toBe('EACCES')
+    }
+    expect(resolve.mock.calls.length).toBe(callsBeforePrivateSuffix)
+
+    for (const badHost of [
+      'loopback.public.example',
+      'lan.public.example',
+      'meta.public.example',
+      'cgnat.public.example',
+      'v6-loopback.public.example',
+      'v6-mapped.public.example',
+      'v6-ula.public.example',
+      'v6-linklocal.public.example',
+      'mixed.public.example',
+    ]) {
+      const blocked = await runLookup(badHost)
+      expect(blocked.err?.code, badHost).toBe('EACCES')
+    }
+
+    const empty = await runLookup('empty.public.example')
+    expect(empty.err?.code).toBe('ENOTFOUND')
+  })
+})
+
+describe('createNetIconFetch SSRF, private DNS, and transport guards', () => {
+  it('blocks private DNS hostnames like router.local from public pages without dispatching any request or lookup', async () => {
+    const netRequests = vi.fn<NetIconFetchDepsRequest>()
+    const lookup = vi.fn<IconDnsLookup>(PUBLIC_DNS)
+    const directRequest = vi.fn(async () => pngResponse())
+
+    const netFetch = createNetIconFetch({
+      session: FAKE_SESSION,
+      request: netRequests,
+      lookup,
+      directRequest,
+    })
+
+    const { siteIcons } = await openSiteIcons(netFetch)
+    await siteIcons.favicons('https://public.example/page', ['http://router.local/favicon.ico'])
+
+    expect(netRequests).not.toHaveBeenCalled()
+    expect(directRequest).not.toHaveBeenCalled()
+    expect(lookup).not.toHaveBeenCalled()
+    expect((await siteIcons.all())['https://public.example']).toBeUndefined()
+
+    // Calling createNetIconFetch directly also fails closed before any network or DNS work.
+    for (const privateUrl of [
+      'http://router.local/favicon.ico',
+      'http://metadata.google.internal/computeMetadata/v1/',
+      'http://intranet/favicon.ico',
+      'http://app.test/favicon.ico',
+      'http://127.0.0.1/favicon.ico',
+    ]) {
+      await expect(netFetch(privateUrl, {})).rejects.toThrow(/blocked/i)
+    }
+    expect(netRequests).not.toHaveBeenCalled()
+    expect(directRequest).not.toHaveBeenCalled()
+    expect(lookup).not.toHaveBeenCalled()
+    await siteIcons.clear()
+  })
+
+  it('prevents direct public favicon requests and redirects from reaching a real loopback server when DNS resolves to 127.0.0.1', async () => {
+    const local = await startLocalServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end(TINY_PNG)
+    })
+
+    const netRequests = vi.fn<NetIconFetchDepsRequest>()
+    const lookup = vi.fn<IconDnsLookup>(
+      staticLookup({
+        'rebind.public.example': [{ address: '127.0.0.1', family: 4 }],
+      }),
+    )
+
+    const netFetch = createNetIconFetch({
+      session: FAKE_SESSION,
+      request: netRequests,
+      lookup,
+    })
+
+    const { siteIcons } = await openSiteIcons(netFetch)
+    await siteIcons.favicons('https://public.example/page', [
+      `http://rebind.public.example:${local.port}/favicon.ico`,
+    ])
+
+    expect(lookup).toHaveBeenCalledTimes(1)
+    expect(netRequests).not.toHaveBeenCalled()
+    expect(local.requests).toEqual([])
+    expect((await siteIcons.all())['https://public.example']).toBeNull()
+    await siteIcons.clear()
+  })
+
+  it('pins direct public lookups per hop so DNS rebinding on a redirect hop cannot reach loopback', async () => {
+    const local = await startLocalServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end(TINY_PNG)
+    })
+
+    let lookupCount = 0
+    const rebindingLookup: IconDnsLookup = (_hostname, _options, callback) => {
+      lookupCount += 1
+      if (lookupCount === 1) {
+        callback(null, [{ address: '93.184.216.34', family: 4 }])
+      } else {
+        callback(null, [{ address: '127.0.0.1', family: 4 }])
+      }
+    }
+
+    const dialedIps: string[] = []
+    const netFetch = createNetIconFetch({
+      session: FAKE_SESSION,
+      request: () => {
+        throw new Error('Electron net.request must not be called for direct public icon loads')
+      },
+      lookup: rebindingLookup,
+      directRequest: async (url, { lookup }) => {
+        const resolved = await new Promise<string>((resolve, reject) => {
+          lookup(url.hostname, {}, (err, address) => {
+            if (err) reject(err)
+            else resolve(typeof address === 'string' ? address : address[0]!.address)
+          })
+        })
+        dialedIps.push(resolved)
+        if (url.pathname === '/step1') {
+          return redirectResponse(`http://rebind.public.example:${local.port}/step2`, 302)
+        }
+        return pngResponse()
+      },
+    })
+
+    const { siteIcons } = await openSiteIcons(netFetch)
+    await siteIcons.favicons('https://public.example/page', [
+      `http://rebind.public.example:${local.port}/step1`,
+    ])
+
+    expect(lookupCount).toBe(2)
+    expect(dialedIps).toEqual(['93.184.216.34'])
+    expect(local.requests).toEqual([])
+    expect((await siteIcons.all())['https://public.example']).toBeNull()
+    await siteIcons.clear()
+  })
+
+  it('follows Google favicon 301 redirects via proxied net.request by re-validating every hop', async () => {
     const calls: ClientRequestConstructorOptions[] = []
     const requests: FakeNetRequest[] = []
     let proxyReadyCalls = 0
     const netFetch = createNetIconFetch({
-      session: FAKE_SESSION,
+      session: PROXIED_SESSION,
+      lookup: PUBLIC_DNS,
       beforeRequest: async () => {
         proxyReadyCalls += 1
       },
       request: (options) => {
         calls.push(options)
-        const req = new FakeNetRequest([
-          {
-            kind: 'redirect',
-            statusCode: 301,
-            redirectUrl:
-              'https://t0.gstatic.com/faviconV2?client=SOCIAL&url=http://example.com&size=64',
-            responseHeaders: {
-              location: [
-                'https://t0.gstatic.com/faviconV2?client=SOCIAL&url=http://example.com&size=64',
-              ],
-            },
-          },
-          {
-            kind: 'response',
-            statusCode: 200,
-            headers: { 'content-type': 'image/png' },
-            chunks: [TINY_PNG],
-          },
-        ])
+        const req =
+          calls.length === 1
+            ? new FakeNetRequest([
+                {
+                  kind: 'redirect',
+                  statusCode: 301,
+                  redirectUrl:
+                    'https://t0.gstatic.com/faviconV2?client=SOCIAL&url=http://example.com&size=64',
+                  responseHeaders: {
+                    location: [
+                      'https://t0.gstatic.com/faviconV2?client=SOCIAL&url=http://example.com&size=64',
+                    ],
+                  },
+                },
+              ])
+            : new FakeNetRequest([
+                {
+                  kind: 'response',
+                  statusCode: 200,
+                  headers: { 'content-type': 'image/png' },
+                  chunks: [TINY_PNG],
+                },
+              ])
         requests.push(req)
         return req
       },
@@ -457,18 +769,28 @@ describe('createNetIconFetch Electron net.request transport', () => {
     const { siteIcons, events } = await openSiteIcons(netFetch)
     await siteIcons.link('https://example.com/docs')
 
-    expect(proxyReadyCalls).toBe(1)
-    expect(calls).toHaveLength(1)
+    expect(proxyReadyCalls).toBe(2)
+    expect(calls).toHaveLength(2)
     expect(calls[0]).toMatchObject({
       method: 'GET',
       url: 'https://www.google.com/s2/favicons?domain=example.com&sz=64',
-      session: FAKE_SESSION,
+      session: PROXIED_SESSION,
       credentials: 'omit',
       cache: 'force-cache',
       redirect: 'manual',
     })
-    expect(requests[0]!.followCount).toBe(1)
-    expect(requests[0]!.aborted).toBe(false)
+    expect(calls[1]).toMatchObject({
+      method: 'GET',
+      url: 'https://t0.gstatic.com/faviconV2?client=SOCIAL&url=http://example.com&size=64',
+      session: PROXIED_SESSION,
+      credentials: 'omit',
+      cache: 'force-cache',
+      redirect: 'manual',
+    })
+    // Public proxied requests never call followRedirect() blindly; each hop is validated anew.
+    expect(requests[0]!.followCount).toBe(0)
+    expect(requests[0]!.aborted).toBe(true)
+    expect(requests[1]!.aborted).toBe(false)
     expect(events).toEqual([
       {
         kind: 'link',
@@ -479,29 +801,40 @@ describe('createNetIconFetch Electron net.request transport', () => {
     await siteIcons.clear()
   })
 
-  it('follows multi-hop public 302/301 redirect chains synchronously', async () => {
+  it('follows multi-hop public 302/301 redirect chains under a proxy and allows proxy-only public DNS', async () => {
+    const calls: string[] = []
     const requests: FakeNetRequest[] = []
     const netFetch = createNetIconFetch({
-      session: FAKE_SESSION,
-      request: () => {
-        const req = new FakeNetRequest([
-          {
-            kind: 'redirect',
-            statusCode: 302,
-            redirectUrl: 'https://public.example/assets/favicon.png',
-          },
-          {
-            kind: 'redirect',
-            statusCode: 301,
-            redirectUrl: 'https://cdn.public.example/icons/site.png',
-          },
-          {
-            kind: 'response',
-            statusCode: 200,
-            headers: { 'content-type': 'image/png' },
-            chunks: [TINY_PNG],
-          },
-        ])
+      session: PROXIED_SESSION,
+      // Simulate an airgapped corporate host where local DNS returns ENOTFOUND for public domains.
+      lookup: staticLookup({}),
+      request: (options) => {
+        calls.push(options.url ?? '')
+        const req =
+          calls.length === 1
+            ? new FakeNetRequest([
+                {
+                  kind: 'redirect',
+                  statusCode: 302,
+                  redirectUrl: 'https://public.example/assets/favicon.png',
+                },
+              ])
+            : calls.length === 2
+              ? new FakeNetRequest([
+                  {
+                    kind: 'redirect',
+                    statusCode: 301,
+                    redirectUrl: 'https://cdn.public.example/icons/site.png',
+                  },
+                ])
+              : new FakeNetRequest([
+                  {
+                    kind: 'response',
+                    statusCode: 200,
+                    headers: { 'content-type': 'image/png' },
+                    chunks: [TINY_PNG],
+                  },
+                ])
         requests.push(req)
         return req
       },
@@ -511,16 +844,79 @@ describe('createNetIconFetch Electron net.request transport', () => {
     await siteIcons.favicons('https://public.example/page', ['https://public.example/icon'])
 
     expect((await siteIcons.all())['https://public.example']).toMatch(/^data:image\/png;base64,/)
-    expect(requests).toHaveLength(1)
-    expect(requests[0]!.followCount).toBe(2)
-    expect(requests[0]!.aborted).toBe(false)
+    expect(calls).toEqual([
+      'https://public.example/icon',
+      'https://public.example/assets/favicon.png',
+      'https://cdn.public.example/icons/site.png',
+    ])
+    expect(requests.every((req) => req.followCount === 0)).toBe(true)
     await siteIcons.clear()
   })
 
-  it('synchronously aborts SSRF redirect targets without calling followRedirect()', async () => {
+  it('blocks proxied public requests and redirect hops whose hostname resolves locally to a private IP', async () => {
+    const calls: string[] = []
+    const lookup = staticLookup({
+      'public.example': [{ address: '93.184.216.34', family: 4 }],
+      '127-0-0-1.nip.io': [{ address: '127.0.0.1', family: 4 }],
+      'internal-split.example.com': [{ address: '10.0.0.15', family: 4 }],
+    })
+
+    // Direct initial request to a public-looking hostname resolving to 127.0.0.1 is blocked pre-dispatch.
+    const directBlockedFetch = createNetIconFetch({
+      session: PROXIED_SESSION,
+      lookup,
+      request: (options) => {
+        calls.push(options.url ?? '')
+        return new FakeNetRequest([
+          {
+            kind: 'response',
+            statusCode: 200,
+            headers: { 'content-type': 'image/png' },
+            chunks: [TINY_PNG],
+          },
+        ])
+      },
+    })
+    const blockedIcons = await openSiteIcons(directBlockedFetch)
+    await blockedIcons.siteIcons.favicons('https://public.example/', [
+      'https://127-0-0-1.nip.io/favicon.ico',
+    ])
+    expect(calls).toEqual([])
+    expect((await blockedIcons.siteIcons.all())['https://public.example']).toBeNull()
+    await blockedIcons.siteIcons.clear()
+
+    // Redirect hop from public.example to internal-split.example.com is blocked before hop 2 dispatches.
+    const hopCalls: string[] = []
+    const redirectBlockedFetch = createNetIconFetch({
+      session: PROXIED_SESSION,
+      lookup,
+      request: (options) => {
+        hopCalls.push(options.url ?? '')
+        return new FakeNetRequest([
+          {
+            kind: 'redirect',
+            statusCode: 302,
+            redirectUrl: 'https://internal-split.example.com/secret.png',
+          },
+        ])
+      },
+    })
+    const redirectIcons = await openSiteIcons(redirectBlockedFetch)
+    await redirectIcons.siteIcons.favicons('https://public.example/', [
+      'https://public.example/icon',
+    ])
+    expect(hopCalls).toEqual(['https://public.example/icon'])
+    expect((await redirectIcons.siteIcons.all())['https://public.example']).toBeNull()
+    await redirectIcons.siteIcons.clear()
+  })
+
+  it('aborts SSRF redirect targets without calling followRedirect() or dispatching a second hop', async () => {
     const ssrfTargets = [
       'http://127.0.0.1:41234/secret.png',
       'http://localhost:41234/secret.png',
+      'http://router.local/favicon.ico',
+      'http://metadata.google.internal/computeMetadata/v1/',
+      'http://intranet/secret.png',
       'http://169.254.169.254/latest/meta-data/',
       'http://100.100.100.200/latest/meta-data/',
       'http://10.0.0.1/internal.png',
@@ -531,11 +927,12 @@ describe('createNetIconFetch Electron net.request transport', () => {
     ]
 
     for (const target of ssrfTargets) {
-      let createdReq!: FakeNetRequest
+      const createdReqs: FakeNetRequest[] = []
       const netFetch = createNetIconFetch({
-        session: FAKE_SESSION,
+        session: PROXIED_SESSION,
+        lookup: PUBLIC_DNS,
         request: () => {
-          createdReq = new FakeNetRequest([
+          const req = new FakeNetRequest([
             { kind: 'redirect', statusCode: 302, redirectUrl: target },
             {
               kind: 'response',
@@ -544,64 +941,122 @@ describe('createNetIconFetch Electron net.request transport', () => {
               chunks: [TINY_PNG],
             },
           ])
-          return createdReq
+          createdReqs.push(req)
+          return req
         },
       })
 
       const { siteIcons } = await openSiteIcons(netFetch)
       await siteIcons.favicons('https://public.example/', ['https://public.example/icon'])
 
-      expect(createdReq.followCount, `must never follow ${target}`).toBe(0)
-      expect(createdReq.aborted, `must abort ${target}`).toBe(true)
+      expect(createdReqs, `must not dispatch hop for ${target}`).toHaveLength(1)
+      expect(createdReqs[0]!.followCount, `must never follow ${target}`).toBe(0)
+      expect(createdReqs[0]!.aborted, `must abort ${target}`).toBe(true)
       expect((await siteIcons.all())['https://public.example'], target).toBeNull()
       await siteIcons.clear()
     }
   })
 
-  it('blocks redirect loops and bounds total hops to MAX_ICON_REDIRECTS synchronously', async () => {
-    let loopReq!: FakeNetRequest
+  it('blocks redirect loops and bounds total hops to MAX_ICON_REDIRECTS', async () => {
+    const loopCalls: string[] = []
     const loopFetch = createNetIconFetch({
-      session: FAKE_SESSION,
-      request: () => {
-        loopReq = new FakeNetRequest([
-          { kind: 'redirect', statusCode: 302, redirectUrl: 'https://public.example/hop-b' },
-          { kind: 'redirect', statusCode: 302, redirectUrl: 'https://public.example/icon' },
+      session: PROXIED_SESSION,
+      lookup: PUBLIC_DNS,
+      request: (options) => {
+        loopCalls.push(options.url ?? '')
+        return new FakeNetRequest([
+          {
+            kind: 'redirect',
+            statusCode: 302,
+            redirectUrl:
+              loopCalls.length === 1
+                ? 'https://public.example/hop-b'
+                : 'https://public.example/icon',
+          },
         ])
-        return loopReq
       },
     })
     const loopIcons = await openSiteIcons(loopFetch)
     await loopIcons.siteIcons.favicons('https://public.example/', ['https://public.example/icon'])
-    expect(loopReq.followCount).toBe(1)
-    expect(loopReq.aborted).toBe(true)
+    expect(loopCalls).toEqual(['https://public.example/icon', 'https://public.example/hop-b'])
     expect((await loopIcons.siteIcons.all())['https://public.example']).toBeNull()
     await loopIcons.siteIcons.clear()
 
-    let excessReq!: FakeNetRequest
-    const excessSteps: FakeNetStep[] = Array.from({ length: MAX_ICON_REDIRECTS + 1 }, (_, i) => ({
-      kind: 'redirect',
-      statusCode: 302,
-      redirectUrl: `https://public.example/hop-${i + 1}`,
-    }))
+    let excessCalls = 0
     const excessFetch = createNetIconFetch({
-      session: FAKE_SESSION,
+      session: PROXIED_SESSION,
+      lookup: PUBLIC_DNS,
       request: () => {
-        excessReq = new FakeNetRequest(excessSteps)
-        return excessReq
+        excessCalls += 1
+        return new FakeNetRequest([
+          {
+            kind: 'redirect',
+            statusCode: 302,
+            redirectUrl: `https://public.example/hop-${excessCalls}`,
+          },
+        ])
       },
     })
     const excessIcons = await openSiteIcons(excessFetch)
     await excessIcons.siteIcons.favicons('https://public.example/', ['https://public.example/icon'])
-    expect(excessReq.followCount).toBe(MAX_ICON_REDIRECTS)
-    expect(excessReq.aborted).toBe(true)
+    expect(excessCalls).toBe(MAX_ICON_REDIRECTS + 1)
     expect((await excessIcons.siteIcons.all())['https://public.example']).toBeNull()
     await excessIcons.siteIcons.clear()
   })
 
-  it('fails closed when onRedirect is omitted, aborts oversized/cancelled bodies, and handles null-body statuses', async () => {
+  it('allows local and private-LAN pages to load icons via Electron net.request while still blocking non-HTTP redirects', async () => {
+    let localReq!: FakeNetRequest
+    const localFetch = createNetIconFetch({
+      session: FAKE_SESSION,
+      request: () => {
+        localReq = new FakeNetRequest([
+          { kind: 'redirect', statusCode: 302, redirectUrl: 'http://router.local/static/logo.png' },
+          {
+            kind: 'response',
+            statusCode: 200,
+            headers: { 'content-type': 'image/png' },
+            chunks: [TINY_PNG],
+          },
+        ])
+        return localReq
+      },
+    })
+    const localIcons = await openSiteIcons(localFetch)
+    await localIcons.siteIcons.favicons('http://router.local/admin', [
+      'http://router.local/favicon.ico',
+    ])
+    expect(localReq.followCount).toBe(1)
+    expect(localReq.aborted).toBe(false)
+    expect((await localIcons.siteIcons.all())['http://router.local']).toMatch(
+      /^data:image\/png;base64,/,
+    )
+    await localIcons.siteIcons.clear()
+
+    let badSchemeReq!: FakeNetRequest
+    const badSchemeFetch = createNetIconFetch({
+      session: FAKE_SESSION,
+      request: () => {
+        badSchemeReq = new FakeNetRequest([
+          { kind: 'redirect', statusCode: 302, redirectUrl: 'file:///etc/passwd' },
+        ])
+        return badSchemeReq
+      },
+    })
+    const badSchemeIcons = await openSiteIcons(badSchemeFetch)
+    await badSchemeIcons.siteIcons.favicons('http://router.local/admin', [
+      'http://router.local/favicon.ico',
+    ])
+    expect(badSchemeReq.followCount).toBe(0)
+    expect(badSchemeReq.aborted).toBe(true)
+    expect((await badSchemeIcons.siteIcons.all())['http://router.local']).toBeNull()
+    await badSchemeIcons.siteIcons.clear()
+  })
+
+  it('fails closed when redirect is not manual, aborts oversized/cancelled bodies, and handles null-body statuses', async () => {
     let noGateReq!: FakeNetRequest
     const noGateFetch = createNetIconFetch({
-      session: FAKE_SESSION,
+      session: PROXIED_SESSION,
+      lookup: PUBLIC_DNS,
       request: () => {
         noGateReq = new FakeNetRequest([
           { kind: 'redirect', statusCode: 301, redirectUrl: 'https://cdn.public.example/a.png' },
@@ -616,7 +1071,8 @@ describe('createNetIconFetch Electron net.request transport', () => {
     // Oversized icon body cancels the stream and aborts the underlying net.request immediately.
     let hugeReq!: FakeNetRequest
     const hugeFetch = createNetIconFetch({
-      session: FAKE_SESSION,
+      session: PROXIED_SESSION,
+      lookup: PUBLIC_DNS,
       request: () => {
         hugeReq = new FakeNetRequest([
           {
@@ -638,7 +1094,8 @@ describe('createNetIconFetch Electron net.request transport', () => {
 
     // Null-body statuses like 204 / 304 do not throw in Response construction.
     const noContentFetch = createNetIconFetch({
-      session: FAKE_SESSION,
+      session: PROXIED_SESSION,
+      lookup: PUBLIC_DNS,
       request: () =>
         new FakeNetRequest([{ kind: 'response', statusCode: 204, headers: {}, chunks: [] }]),
     })
@@ -656,7 +1113,8 @@ describe('createNetIconFetch Electron net.request transport', () => {
       started = resolve
     })
     const slowFetch = createNetIconFetch({
-      session: FAKE_SESSION,
+      session: PROXIED_SESSION,
+      lookup: PUBLIC_DNS,
       request: () => {
         slowReq = new FakeNetRequest([
           {
@@ -681,3 +1139,5 @@ describe('createNetIconFetch Electron net.request transport', () => {
     expect(slowReq.aborted).toBe(true)
   })
 })
+
+type NetIconFetchDepsRequest = (options: ClientRequestConstructorOptions) => NetIconRequest

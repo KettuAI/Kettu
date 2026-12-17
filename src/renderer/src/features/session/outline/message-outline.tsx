@@ -1,6 +1,8 @@
 import { prefersReducedMotion } from '@renderer/stores/settings'
+import { createOutlineHoverFollow } from '@shared/outline-hover-follow'
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -58,10 +60,6 @@ import { useRailBox } from './use-rail-box'
 const LIST_AFTER_MS = 150
 // How long the list stays once the pointer has left both it and the rail.
 const LIST_CLOSE_MS = 220
-// Exponential smoothing time constant while following along the rail; matches GlideHighlight's
-// 200ms ease-out-quart so the highlight moves monotonically with the pointer.
-const FOLLOW_TAU_MS = 42
-const FOLLOW_EPSILON = 0.5
 // Keep the hover list on the rail's right edge and shift vertically rather than flipping alignment.
 const LIST_COLLISION = { side: 'none', align: 'shift', fallbackAxisSide: 'none' } as const
 // How long the rail stays open after the pointer leaves, so leaving it by a pixel does not fold it.
@@ -113,28 +111,10 @@ function dashLength(
   return reading ? Math.max(length, readingLength) : length
 }
 
-/** Where the list opens: anchored to the rail, shifted by `offset` and scrolled to `scroll`. */
+/** Where the list opens: anchored to the rail and shifted vertically by `offset`. */
 interface ListPlace {
   anchor: HTMLElement
   offset: number
-  scroll: number
-}
-
-interface FollowState {
-  anchorOffset: number
-  baseTop: number
-  currentTop: number
-  targetTop: number
-  currentScroll: number
-  targetScroll: number
-  frame: number | null
-  lastTime: number | null
-}
-
-function applyFollow(view: HTMLDivElement, baseTop: number, top: number, scroll: number): void {
-  const dy = top - baseTop
-  view.style.translate = Math.abs(dy) < 0.05 ? '' : `0 ${dy}px`
-  view.scrollTop = scroll
 }
 
 interface VirtualAnchor {
@@ -257,38 +237,23 @@ export const MessageOutline = memo(function MessageOutline({
   const foldTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   // The list beside the rail. Its place stays after it closes, so it fades out where it was.
   const [listOpen, setListOpen] = useState(false)
-  const listOpenRef = useRef(false)
   const [place, setPlace] = useState<ListPlace | null>(null)
-  const list = useRef<HTMLDivElement | null>(null)
-  const followRef = useRef<FollowState | null>(null)
+  const [follow] = useState(() =>
+    createOutlineHoverFollow<HTMLDivElement>({
+      requestFrame: (cb) => requestAnimationFrame(cb),
+      cancelFrame: (id) => cancelAnimationFrame(id),
+      prefersReducedMotion,
+    }),
+  )
+  const setListRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      follow.attach(node)
+    },
+    [follow],
+  )
   const onRail = useRef(false)
   const listTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-
-  const stopFollow = (): void => {
-    const state = followRef.current
-    if (state && state.frame !== null) {
-      cancelAnimationFrame(state.frame)
-      state.frame = null
-      state.lastTime = null
-    }
-  }
-
-  const settleFollow = (): void => {
-    const state = followRef.current
-    const view = list.current
-    if (!state) return
-    if (state.frame !== null) {
-      cancelAnimationFrame(state.frame)
-      state.frame = null
-      state.lastTime = null
-    }
-    if (view) {
-      state.currentTop = state.targetTop
-      state.currentScroll = state.targetScroll
-      applyFollow(view, state.baseTop, state.targetTop, state.targetScroll)
-    }
-  }
 
   if (trackedSessionId !== sessionId) {
     setTrackedSessionId(sessionId)
@@ -304,10 +269,8 @@ export const MessageOutline = memo(function MessageOutline({
   useEffect(
     () => () => {
       for (const timer of [foldTimer, listTimer, closeTimer]) clearTimeout(timer.current)
-      stopFollow()
-      followRef.current = null
+      follow.reset()
       anchorRef.current = null
-      listOpenRef.current = false
       pointed.current = null
       onRail.current = false
       onList.current = false
@@ -315,20 +278,13 @@ export const MessageOutline = memo(function MessageOutline({
       menuFetch.current = null
       menuSeq.current++
     },
-    [sessionId],
+    [sessionId, follow],
   )
 
   useLayoutEffect(() => {
-    const view = list.current
-    if (!listOpen || !place || !view) return
-    const state = followRef.current
-    if (state) {
-      applyFollow(view, state.baseTop, state.currentTop, state.currentScroll)
-    } else {
-      view.style.translate = ''
-      view.scrollTop = place.scroll
-    }
-  }, [listOpen, place])
+    if (!listOpen || !place) return
+    follow.sync()
+  }, [follow, listOpen, place])
 
   const point = (index: number | null): void => {
     pointed.current = index
@@ -345,9 +301,8 @@ export const MessageOutline = memo(function MessageOutline({
   const closeList = (): void => {
     if (menuOpen.current) return
     clearTimeout(closeTimer.current)
-    stopFollow()
+    follow.close()
     onList.current = false
-    listOpenRef.current = false
     setListOpen(false)
     if (!onRail.current) fold()
   }
@@ -362,7 +317,7 @@ export const MessageOutline = memo(function MessageOutline({
     event.stopPropagation()
     clearTimeout(closeTimer.current)
     clearTimeout(foldTimer.current)
-    settleFollow()
+    follow.settle()
     point(index)
     menuOpen.current = true
     const seq = ++menuSeq.current
@@ -532,9 +487,7 @@ export const MessageOutline = memo(function MessageOutline({
   }
   useEffect(() => {
     if (!visible) {
-      stopFollow()
-      followRef.current = null
-      listOpenRef.current = false
+      follow.reset()
       anchorRef.current = null
       onRail.current = false
       onList.current = false
@@ -544,7 +497,7 @@ export const MessageOutline = memo(function MessageOutline({
       menuFetch.current = null
       menuSeq.current++
     }
-  }, [visible, cardOpen])
+  }, [visible, cardOpen, follow])
 
   const dashes = dashCount(rows.length, height)
   // While a find or the filter is open its current match stands for where the reader is.
@@ -609,118 +562,35 @@ export const MessageOutline = memo(function MessageOutline({
       currentTop: null,
     })
     const offset = aligned.top - railTop
-    stopFollow()
-    followRef.current = {
-      anchorOffset: offset,
-      baseTop: aligned.top,
-      currentTop: aligned.top,
-      targetTop: aligned.top,
-      currentScroll: aligned.scroll,
-      targetScroll: aligned.scroll,
-      frame: null,
-      lastTime: null,
-    }
-    setPlace({ anchor: railEl, offset, scroll: aligned.scroll })
-    listOpenRef.current = true
+    follow.open(offset, aligned)
+    setPlace({ anchor: railEl, offset })
     setListOpen(true)
     refresh()
   }
 
   // Keeps the pointed row level with the pointer's dash while moving along the rail.
   const followTo = (index: number, around: number): void => {
-    if (!listOpenRef.current || !onRail.current || menuOpen.current || cardOpen) return
+    if (!follow.isOpen() || !onRail.current || menuOpen.current || cardOpen) return
     const railEl = rail.current
-    const view = list.current
-    const state = followRef.current
-    if (!railEl || !view || !state || rows.length === 0) return
-
-    // Pick up any manual wheel scrolling performed while the pointer was inside the list.
-    if (state.frame === null) {
-      state.currentScroll = view.scrollTop
-    }
+    if (!railEl || rows.length === 0) return
 
     const railTop = railEl.getBoundingClientRect().top
-    const baseTop = railTop + state.anchorOffset
-    if (baseTop !== state.baseTop) {
-      const shift = baseTop - state.baseTop
-      state.baseTop = baseTop
-      state.currentTop += shift
-      state.targetTop += shift
-    }
-
     const total = 2 * LIST_PAD + rows.length * LIST_ROW
     const listHeight = Math.min(total, maxList)
     const bounds = resolveBounds(railTop, listHeight)
     const targetY = railTop + messageOffset(index, rows.length, dashes, around)
-    const aligned = alignOutlineList({
-      index,
-      rowCount: rows.length,
-      maxList,
-      targetY,
-      boundTop: bounds.top,
-      boundBottom: bounds.bottom,
-      currentTop: state.targetTop,
-    })
 
-    state.targetTop = aligned.top
-    state.targetScroll = aligned.scroll
-
-    if (
-      prefersReducedMotion() ||
-      (Math.abs(state.targetTop - state.currentTop) < FOLLOW_EPSILON &&
-        Math.abs(state.targetScroll - state.currentScroll) < FOLLOW_EPSILON)
-    ) {
-      stopFollow()
-      state.currentTop = state.targetTop
-      state.currentScroll = state.targetScroll
-      applyFollow(view, state.baseTop, state.currentTop, state.currentScroll)
-      return
-    }
-
-    if (state.frame !== null) return
-    let done = false
-    const step = (now: number): void => {
-      const live = followRef.current
-      const el = list.current
-      if (!live || !el || !listOpenRef.current) {
-        if (live) {
-          live.frame = null
-          live.lastTime = null
-        }
-        done = true
-        return
-      }
-      let alpha: number
-      if (live.lastTime === null) {
-        if (now === 0) {
-          alpha = 1
-        } else {
-          live.lastTime = now
-          alpha = 1 - Math.exp(-16 / FOLLOW_TAU_MS)
-        }
-      } else {
-        const dt = Math.min(64, Math.max(1, now - live.lastTime))
-        live.lastTime = now
-        alpha = 1 - Math.exp(-dt / FOLLOW_TAU_MS)
-      }
-      live.currentTop += (live.targetTop - live.currentTop) * alpha
-      live.currentScroll += (live.targetScroll - live.currentScroll) * alpha
-      const doneTop = Math.abs(live.targetTop - live.currentTop) < FOLLOW_EPSILON
-      const doneScroll = Math.abs(live.targetScroll - live.currentScroll) < FOLLOW_EPSILON
-      if (doneTop && doneScroll) {
-        live.currentTop = live.targetTop
-        live.currentScroll = live.targetScroll
-        live.frame = null
-        live.lastTime = null
-        done = true
-        applyFollow(el, live.baseTop, live.currentTop, live.currentScroll)
-        return
-      }
-      applyFollow(el, live.baseTop, live.currentTop, live.currentScroll)
-      live.frame = requestAnimationFrame(step)
-    }
-    const frameId = requestAnimationFrame(step)
-    if (!done && followRef.current === state) state.frame = frameId
+    follow.follow(railTop, (currentTop) =>
+      alignOutlineList({
+        index,
+        rowCount: rows.length,
+        maxList,
+        targetY,
+        boundTop: bounds.top,
+        boundBottom: bounds.bottom,
+        currentTop,
+      }),
+    )
   }
 
   const openListRef = useRef<(index: number, around: number) => void>(() => {})
@@ -749,7 +619,7 @@ export const MessageOutline = memo(function MessageOutline({
     setAnchor(around)
     const next = messageAt(below(event.clientY), rows.length, dashes, around)
     point(next)
-    if (listOpenRef.current) {
+    if (follow.isOpen()) {
       followTo(next, around)
     } else {
       clearTimeout(listTimer.current)
@@ -771,7 +641,7 @@ export const MessageOutline = memo(function MessageOutline({
   const onPointerLeave = (): void => {
     onRail.current = false
     if (menuOpen.current) return
-    if (!listOpenRef.current) return fold()
+    if (!follow.isOpen()) return fold()
     leaveList()
   }
 
@@ -845,7 +715,7 @@ export const MessageOutline = memo(function MessageOutline({
           }}
         >
           <HoverCardContent
-            ref={list}
+            ref={setListRef}
             anchor={place?.anchor}
             side="right"
             align="start"
@@ -858,7 +728,7 @@ export const MessageOutline = memo(function MessageOutline({
             onPointerEnter={() => {
               onList.current = true
               clearTimeout(closeTimer.current)
-              settleFollow()
+              follow.settle()
             }}
             onPointerLeave={() => {
               onList.current = false
