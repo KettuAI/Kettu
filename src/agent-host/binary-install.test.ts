@@ -7,6 +7,8 @@ import { PI } from './agents/pi'
 import {
   installMethodOf,
   installPlans,
+  isAppManagedBinaryPath,
+  packageGlobalInstallOf,
   routeFolder,
   selfUpdatePlan,
   updatePlan,
@@ -573,5 +575,135 @@ describe('CODEX HTTP versionCheck (#6423)', () => {
     expect(parseCodexReleaseVersion('{"tag_name":"v0.179.0"}')).toBe('0.179.0')
     expect(parseCodexReleaseVersion('{"tag_name":"invalid"}')).toBeNull()
     expect(parseCodexReleaseVersion('not-json')).toBeNull()
+  })
+})
+
+describe('CODEX Windows install plans, hoisted packages, and app-managed bundles (#6413)', () => {
+  it('prefers the official PowerShell installer before npm on Windows', async () => {
+    const pwsh = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+    const plans = await installPlans(
+      CODEX.installs!,
+      planContext({ platform: 'win32', agentId: 'codex', executables: [pwsh] }),
+    )
+
+    expect(plans.map((plan) => plan.id)).toEqual(['script', 'npm'])
+    expect(plans[0]).toMatchObject({
+      id: 'script',
+      label: 'irm https://chatgpt.com/codex/install.ps1 | iex',
+      command: 'irm https://chatgpt.com/codex/install.ps1 | iex',
+      available: true,
+      tool: pwsh,
+    })
+    expect(plans[0]?.run?.args.at(-1)).toContain('https://chatgpt.com/codex/install.ps1')
+    expect(plans[1]).toMatchObject({
+      id: 'npm',
+      command: "npm install -g '@openai/codex'",
+      available: true,
+    })
+  })
+
+  it('recognizes Windows standalone realpaths and nested or hoisted npm/pnpm/yarn/bun platform packages', () => {
+    const installs = CODEX.installs!
+    const winCtx = { platform: 'win32' as const, home: 'C:\\Users\\alice' }
+
+    expect(
+      installMethodOf(
+        installs,
+        'C:\\Users\\alice\\.codex\\packages\\standalone\\releases\\0.178.0-x86_64-pc-windows-msvc\\bin\\codex.exe',
+        winCtx,
+      ),
+    ).toBe('script')
+
+    const nestedNpm =
+      'C:\\Users\\alice\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe'
+    expect(installMethodOf(installs, nestedNpm, winCtx)).toBe('npm')
+    expect(packageGlobalInstallOf(installs, nestedNpm, 'win32')).toEqual({
+      manager: 'npm',
+      dir: 'C:\\Users\\alice\\AppData\\Roaming\\npm',
+    })
+
+    const hoistedNpm =
+      'C:\\Users\\alice\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe'
+    expect(installMethodOf(installs, hoistedNpm, winCtx)).toBe('npm')
+    expect(packageGlobalInstallOf(installs, hoistedNpm, 'win32')).toEqual({
+      manager: 'npm',
+      dir: 'C:\\Users\\alice\\AppData\\Roaming\\npm',
+    })
+
+    const pnpmWin =
+      'C:\\Users\\alice\\AppData\\Local\\pnpm\\global\\5\\.pnpm\\@openai+codex@0.178.0-win32-x64\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe'
+    expect(installMethodOf(installs, pnpmWin, winCtx)).toBe('pnpm')
+    expect(packageGlobalInstallOf(installs, pnpmWin, 'win32')).toEqual({
+      manager: 'pnpm',
+      dir: 'C:\\Users\\alice\\AppData\\Local\\pnpm\\global',
+    })
+
+    const bunWin =
+      'C:\\Users\\alice\\.bun\\install\\global\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe'
+    expect(installMethodOf(installs, bunWin, winCtx)).toBe('bun')
+
+    const yarnWin =
+      'C:\\Users\\alice\\AppData\\Local\\Yarn\\Data\\global\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe'
+    expect(installMethodOf(installs, yarnWin, winCtx)).toBe('yarn')
+
+    expect(
+      installMethodOf(
+        installs,
+        'C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1212.5370.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe',
+        winCtx,
+      ),
+    ).toBeNull()
+  })
+
+  it('distinguishes app-managed store/bundle binaries from standalone CLI paths', () => {
+    expect(
+      isAppManagedBinaryPath(
+        'C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1212.5370.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe',
+        'win32',
+      ),
+    ).toBe(true)
+    expect(
+      isAppManagedBinaryPath(
+        '\\\\?\\C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1212.5370.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe',
+        'win32',
+      ),
+    ).toBe(true)
+    expect(
+      isAppManagedBinaryPath(
+        'D:\\WindowsApps\\OpenAI.Codex_26.1212.5370.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe',
+        'win32',
+      ),
+    ).toBe(true)
+    expect(
+      isAppManagedBinaryPath(
+        'C:\\Users\\alice\\AppData\\Local\\Microsoft\\WindowsApps\\codex.exe',
+        'win32',
+      ),
+    ).toBe(true)
+    expect(
+      isAppManagedBinaryPath(
+        'C:\\Users\\alice\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe',
+        'win32',
+      ),
+    ).toBe(false)
+    expect(
+      isAppManagedBinaryPath(
+        'C:\\Users\\alice\\AppData\\Local\\Microsoft\\WinGet\\Packages\\OpenAI.Codex\\codex.exe',
+        'win32',
+      ),
+    ).toBe(false)
+    expect(isAppManagedBinaryPath('D:\\tools\\codex.exe', 'win32')).toBe(false)
+
+    expect(
+      isAppManagedBinaryPath('/Applications/Codex.app/Contents/Resources/codex', 'darwin'),
+    ).toBe(true)
+    expect(
+      isAppManagedBinaryPath(
+        '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
+        'darwin',
+      ),
+    ).toBe(true)
+    expect(isAppManagedBinaryPath('/Users/alice/.local/bin/codex', 'darwin')).toBe(false)
+    expect(isAppManagedBinaryPath('/opt/custom/bin/codex', 'linux')).toBe(false)
   })
 })

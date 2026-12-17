@@ -1328,8 +1328,9 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
         if (await isDesktopApp(ctx.binaryOverride, ctx)) {
           return chosenDesktopApp(def, ctx.binaryOverride)
         }
+        const isWindowsShimOverride = needsShell(ctx.binaryOverride, ctx.platform)
         const resolvedOverride =
-          isScriptOverride && def.cli
+          (isScriptOverride || isWindowsShimOverride) && def.cli
             ? await def.cli.resolve(
                 ctx.binaryOverride,
                 ctx.platform,
@@ -1338,11 +1339,34 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
                 ctx.env,
               )
             : null
+        if (!resolvedOverride && def.cli) {
+          if (isWindowsShimOverride && def.cli.requiresNativeWindowsBinary) {
+            const installed: InstalledCli = {
+              path: ctx.binaryOverride,
+              version: null,
+              variable: null,
+              problem: { kind: 'unsupported', reason: 'windows-shim' },
+            }
+            const problem = cliProblem(def, def.cli, installed)!
+            return { state: 'not-installed', ...problem, cli: installed }
+          }
+          if (isScriptOverride && ctx.platform === 'win32') {
+            return chosenUnusable(def, ctx.binaryOverride)
+          }
+        }
+        const targetPath = resolvedOverride?.path ?? ctx.binaryOverride
+        if (
+          targetPath !== ctx.binaryOverride &&
+          !resolvedOverride?.runner &&
+          (await isDesktopApp(targetPath, ctx))
+        ) {
+          return chosenDesktopApp(def, targetPath)
+        }
         const overrideRunner = resolvedOverride?.runner
         const overrideRunnerArgs = resolvedOverride?.runnerArgs ?? []
-        const command = overrideRunner ?? ctx.binaryOverride
+        const command = overrideRunner ?? targetPath
         const args = [
-          ...(overrideRunner ? [...overrideRunnerArgs, ctx.binaryOverride] : []),
+          ...(overrideRunner ? [...overrideRunnerArgs, targetPath] : []),
           ...launch.args,
         ]
         const runEnv = resolvedOverride ? { ...env, ...resolvedOverride.env } : env
@@ -1355,13 +1379,10 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
         if (ctx.probeCli) {
           const probeEnv = resolvedOverride ? { ...ctx.env, ...resolvedOverride.env } : ctx.env
           const asked = overrideRunner
-            ? await ctx.probeCli(overrideRunner, probeEnv, [
-                ...overrideRunnerArgs,
-                ctx.binaryOverride,
-              ])
-            : await ctx.probeCli(ctx.binaryOverride, probeEnv)
+            ? await ctx.probeCli(overrideRunner, probeEnv, [...overrideRunnerArgs, targetPath])
+            : await ctx.probeCli(targetPath, probeEnv)
           const version = 'version' in asked ? asked.version : null
-          cli = { path: ctx.binaryOverride, version, variable: null, problem: null }
+          cli = { path: targetPath, version, variable: null, problem: null }
         }
         const detected =
           launch.perSession && ctx.sessionRouterPath
