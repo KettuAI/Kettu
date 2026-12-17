@@ -8,6 +8,7 @@ import type {
   WorkflowPlanPrefs,
   WorkflowProblem,
 } from '@shared/workflow'
+import { LocalizedError } from '../localized-error'
 import { askSmallModel, type ModelPick } from '../outline-titles'
 import type { SessionProviderLaunchSpec } from '../providers/adapters'
 import type { HiddenRuntime } from '../reports'
@@ -15,7 +16,10 @@ import { parseWorkflow } from './format'
 
 const SUMMARY_CHARS = 320
 const HISTORY_TURNS = 6
-const PLAN_TIMEOUT_MS = 60_000
+/** Max idle wait without model output/reasoning activity before aborting a planning pass. */
+export const PLAN_IDLE_TIMEOUT_MS = 90_000
+/** Hard ceiling shared across initial generation and optional validation repair. */
+export const PLAN_TOTAL_TIMEOUT_MS = 300_000
 
 const FORMAT_V2_GUIDE = `Write a valid Kettu workflow YAML file using \`format: 2\`.
 
@@ -58,7 +62,12 @@ export interface PlanWorkflowRequest extends PlanWorkflowInput {
   dir: string
   model: ModelPick
   log(message: string): void
+  /** Max wait without agent output/reasoning activity per pass; defaults to `PLAN_IDLE_TIMEOUT_MS`. */
   timeoutMs?: number
+  /** Total ceiling across initial + repair passes; defaults to `PLAN_TOTAL_TIMEOUT_MS`. */
+  maxTimeoutMs?: number
+  /** Optional abort signal to cancel an in-flight planning request. */
+  signal?: AbortSignal
   providerLaunch?: SessionProviderLaunchSpec
 }
 
@@ -189,24 +198,48 @@ export async function writePlannedWorkflow(
   runtime: HiddenRuntime,
   request: PlanWorkflowRequest,
 ): Promise<PlannedWorkflowOutput> {
-  const timeoutMs = request.timeoutMs ?? PLAN_TIMEOUT_MS
+  const idleTimeoutMs = request.timeoutMs ?? PLAN_IDLE_TIMEOUT_MS
+  const totalTimeoutMs = Math.max(idleTimeoutMs, request.maxTimeoutMs ?? PLAN_TOTAL_TIMEOUT_MS)
+  const totalSeconds = Math.max(1, Math.round(totalTimeoutMs / 1000))
+  const deadline = Date.now() + totalTimeoutMs
   const ask = async (prompt: string): Promise<string> => {
-    const messages = await askSmallModel(runtime, {
-      dir: request.dir,
-      model: request.model,
-      prompt,
-      name: 'the workflow plan',
-      log: request.log,
-      timeoutMs,
-      ...(request.providerLaunch ? { providerLaunch: request.providerLaunch } : {}),
-    })
-    const joined = messages.join('\n')
-    return joined.includes('```') ? joined : (messages.findLast((m) => m.trim() !== '') ?? '')
+    const remainingMs = deadline - Date.now()
+    if (remainingMs <= 0) {
+      throw new LocalizedError({ key: 'light.timedOut', params: { seconds: totalSeconds } })
+    }
+    try {
+      const messages = await askSmallModel(runtime, {
+        dir: request.dir,
+        model: request.model,
+        prompt,
+        name: 'the workflow plan',
+        log: request.log,
+        timeoutMs: Math.min(idleTimeoutMs, remainingMs),
+        maxTimeoutMs: remainingMs,
+        ...(request.signal ? { signal: request.signal } : {}),
+        ...(request.providerLaunch ? { providerLaunch: request.providerLaunch } : {}),
+      })
+      const joined = messages.join('\n')
+      return joined.includes('```') ? joined : (messages.findLast((m) => m.trim() !== '') ?? '')
+    } catch (error) {
+      if (error instanceof LocalizedError && error.key === 'light.timedOut') {
+        throw new LocalizedError(
+          { key: 'light.timedOut', params: { seconds: totalSeconds } },
+          { cause: error },
+        )
+      }
+      throw error
+    }
   }
 
   const firstReply = await ask(planWorkflowPrompt(request))
   const first = parsePlannedWorkflow(firstReply)
   if (first.workflow && first.problems.length === 0) return first
+
+  if (request.signal?.aborted) {
+    throw new LocalizedError({ key: 'light.cancelled' })
+  }
+  if (deadline - Date.now() <= 0) return first
 
   const repairReply = await ask(repairWorkflowPrompt(request, first.yaml, first.problems))
   const repaired = parsePlannedWorkflow(repairReply)

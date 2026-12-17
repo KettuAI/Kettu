@@ -613,6 +613,7 @@ const api: KettuApi = {
   editors: {
     list: () => invoke('editors:list'),
     open: (editorId, path) => invoke('editors:open', editorId, path),
+    openDefault: (path) => invoke('editors:open-default', path),
     choose: (path) => invoke('editors:choose', path),
   },
   media: {
@@ -680,6 +681,8 @@ const api: KettuApi = {
     clearConsoleErrors: (id) => invoke('browser:clear-console-errors', id),
     freeze: (id) => invoke('browser:freeze', id),
     thaw: (id) => invoke('browser:thaw', id),
+    freezeDevTools: (id) => invoke('browser:freeze-devtools', id),
+    thawDevTools: (id) => invoke('browser:thaw-devtools', id),
     capture: (id) => invoke('browser:capture', id),
     takeOver: (id) => invoke('browser:take-over', id),
     handBack: (id) => invoke('browser:hand-back', id),

@@ -45,6 +45,7 @@ import {
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
 } from '@shared/bots'
+import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
 import type { BotDeliveryAction } from '@shared/bot-delivery'
 import {
   botEmptyPromptStashScopeKey,
@@ -1827,14 +1828,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   },
 }))
 
-/** Returns Bots sorted by priority: needs_you > running > idle > paused, then name. */
+/** Returns Bots sorted by priority: needs_you > running > idle > paused, then recency. */
 export function sortedBots(byId: Record<string, BotView>): BotView[] {
-  const rank = { needs_you: 0, running: 1, idle: 2, paused: 3 } as const
-  return Object.values(byId).sort((a, b) => {
-    const r = rank[a.status] - rank[b.status]
-    if (r !== 0) return r
-    return (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt)
-  })
+  return sortBotsByPriority(Object.values(byId))
 }
 
 /**

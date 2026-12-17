@@ -36,7 +36,7 @@ export function WorkflowComposerCap({
 }) {
   const { t } = useTranslation(['session', 'common'])
   const workflows = useHostWorkflows(hostId)
-  const aiDraft = useWorkflowChoice((s) => s.aiDraft)
+  const aiDraft = useWorkflowChoice((s) => s.aiPlans[projectPath]?.draft ?? null)
   const libraryEntry =
     selection.kind === 'library'
       ? (workflows.entries.find((e) => e.id === selection.workflowId) ?? null)

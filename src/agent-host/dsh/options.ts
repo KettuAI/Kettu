@@ -193,6 +193,8 @@ export interface Choices {
   /** A model choice's value. */
   model: string
   effort: string | null
+  /** Configured effort levels for a custom provider model (`[]` when none are tunable). */
+  customEfforts?: readonly string[]
   preset: string
   plan: boolean
 }
@@ -204,13 +206,17 @@ export const MODE_KEYS = {
   'danger-full-access': 'fullAccess',
 } as const
 
-function levelName(level: string, model: ModelChoice): string {
+function levelName(level: string, model?: ModelChoice): string {
   const named = NAMED_LEVELS.find((known) => known === level)
-  return named ? t(`dsh.effort.${named}`) : (model.effortNames?.[level] ?? level)
+  return named ? t(`dsh.effort.${named}`) : (model?.effortNames?.[level] ?? level)
 }
 
 export function configOptions(choices: Choices, models: readonly ModelChoice[]): ConfigOption[] {
-  const model = models.find((choice) => choice.value === choices.model)
+  const model =
+    choices.customEfforts === undefined
+      ? models.find((choice) => choice.value === choices.model)
+      : undefined
+  const efforts = choices.customEfforts ?? model?.efforts ?? []
   const grouped = new Set(models.map((choice) => choice.group)).size > 1
   const options: ConfigOption[] = [
     {
@@ -240,14 +246,14 @@ export function configOptions(choices: Choices, models: readonly ModelChoice[]):
       idleOnly: true,
     },
   ]
-  if (model && model.efforts.length > 0 && choices.effort !== null) {
+  if (efforts.length > 0 && choices.effort !== null) {
     options.push({
       id: CONFIG.effort,
       name: t('dsh.effort.name'),
       category: 'thought_level',
       type: 'select',
       value: choices.effort,
-      choices: model.efforts.map((effort) => ({ value: effort, name: levelName(effort, model) })),
+      choices: efforts.map((effort) => ({ value: effort, name: levelName(effort, model) })),
       idleOnly: true,
     })
   }

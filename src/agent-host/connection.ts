@@ -314,6 +314,32 @@ export class RewindPointMissingError extends AgentRequestError {
   }
 }
 
+/**
+ * Upstream refused `session/fork` because this conversation has invoked subagents.
+ */
+export class ForkSubagentUnsupportedError extends AgentRequestError {
+  constructor(message: string, code: number | null = null, data?: unknown) {
+    super('agent_error', message, code, data)
+    this.name = 'ForkSubagentUnsupportedError'
+  }
+}
+
+/**
+ * The agent cannot rewind this conversation due to an upstream session-level limitation
+ * (for example, an Antigravity conversation that has invoked subagents cannot be forked).
+ */
+export class RewindUnsupportedError extends AgentRequestError {
+  constructor(
+    message: string,
+    readonly reason: 'subagent' = 'subagent',
+    code: number | null = null,
+    data?: unknown,
+  ) {
+    super('agent_error', message, code, data)
+    this.name = 'RewindUnsupportedError'
+  }
+}
+
 /** Optional per-question model, reasoning effort, and fast-mode overrides for side chat. */
 export interface SideQuestionOverrides {
   /** Optional model override (unset follows the session's model or target agent default). */
@@ -749,6 +775,14 @@ export interface ProjectHooksGate {
  * A connection to one running agent. Session ids here are the agent's own; each session's updates
  * reach the target registered for it.
  */
+export interface CollectOptions {
+  /**
+   * Called whenever the agent emits incremental output, reasoning, or non-user item progress
+   * during the collected turn so callers can distinguish active generation from a stalled turn.
+   */
+  onActivity?: () => void
+}
+
 export interface AgentConnection {
   /** Settles once the connection has closed, from either side. */
   readonly closed: Promise<void>
@@ -835,6 +869,12 @@ export interface AgentConnection {
    * may not take it. Asked without opening the session.
    */
   canRewind?(sessionId: string, cwd: string): Promise<boolean>
+  /**
+   * Whether the session can be rewound past its first prompt via native fork (for example, an
+   * Antigravity conversation that has invoked subagents cannot be forked, while resetting the
+   * first prompt still works). Asked without opening the session.
+   */
+  canForkRewind?(sessionId: string, cwd: string): Promise<boolean>
   /** `rewindSession` cuts only a session that is open. */
   readonly rewindsOpen?: boolean
   /**
@@ -897,7 +937,11 @@ export interface AgentConnection {
    * or prompt blocks, and returns the text of each agent message of the turn, in order. Its other
    * updates are dropped.
    */
-  collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]>
+  collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]>
   /**
    * Like `collect`, while also returning token usage, model, and timing metrics when the adapter
    * observes them during the turn.
@@ -905,6 +949,7 @@ export interface AgentConnection {
   collectWithUsage?(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn>
   /**
    * Sends a message into the running turn. An agent with no turn running answers

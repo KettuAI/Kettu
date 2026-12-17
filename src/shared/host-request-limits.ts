@@ -394,7 +394,9 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'workflows.read': HOST_MS,
   'workflows.add': AGENT_MS,
   'workflows.save': HOST_MS,
-  'workflows.plan': AGENT_MS,
+  // Initial generation plus optional validation repair can stream up to 5 minutes on large graphs.
+  'workflows.plan': 6 * 60_000,
+  'workflows.cancelPlan': HOST_MS,
   'workflows.update': AGENT_MS,
   'workflows.approve': HOST_MS,
   'workflows.remove': HOST_MS,

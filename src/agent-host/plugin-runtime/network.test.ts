@@ -11,6 +11,7 @@ import { domainCovers } from '@shared/plugins'
 import type { ProxySettings } from '@shared/settings'
 import type { Env } from '../find-command'
 import { setLocale } from '../i18n'
+import { createPublicFetch, McpEndpointError } from '../marketplace/mcp-fetch'
 import { PluginsService } from '../plugins/service'
 import { emptyPluginsFile } from '../plugins/store'
 import { applyProxy } from '../shell-env'
@@ -173,6 +174,8 @@ describe('network.fetch', () => {
       'network:host.docker.internal',
       'network:box.localdomain',
       'network:*.home.arpa',
+      'network:service.test',
+      'network:*.service.test',
     ]
     for (const url of [
       'https://app.localhost/',
@@ -181,6 +184,8 @@ describe('network.fetch', () => {
       'https://host.docker.internal/',
       'https://box.localdomain/',
       'https://router.home.arpa/',
+      'https://service.test/',
+      'https://api.service.test/',
     ]) {
       await expect(run(url, undefined, perms), url).rejects.toThrow(
         'is on this computer or a private network',
@@ -530,6 +535,24 @@ describe('the addresses a plugin may connect to', () => {
       'router.home.arpa',
       '1.0.0.127.in-addr.arpa',
       '1.0.0.0.ip6.arpa',
+      'resolver.arpa',
+      'test',
+      'service.test',
+      'SERVICE.TEST.',
+      'sub.service.test',
+      'router.lan',
+      'nas.home',
+      'git.corp',
+      'wiki.intranet',
+      'api.private',
+      'box.localnet',
+      'intranet',
+      'service.onion',
+      'api.proxy-only.invalid',
+      'bar.alt',
+      '127.1',
+      '2606:4700:4700::1111%en0',
+      '::ffff:0:127.0.0.1',
     ]) {
       expect(isPublicHost(host), host).toBe(false)
     }
@@ -539,11 +562,25 @@ describe('the addresses a plugin may connect to', () => {
       'localhost.example.com',
       'local.example.com',
       'internal.example.com',
-      'api.proxy-only.invalid',
+      'test.example.com',
+      'api.proxy-only.example',
       '8.8.8.8',
     ]) {
       expect(isPublicHost(host), host).toBe(true)
     }
+  })
+
+  it('rejects reserved .test hosts in publicLookup before invoking DNS resolution', async () => {
+    const resolve = vi.fn((_hostname, _options, callback) =>
+      callback(null, [{ address: '198.18.0.12', family: 4 }]),
+    )
+    const lookup = publicLookup(resolve)
+    const error = await new Promise<NodeJS.ErrnoException | null>((resolvePromise) => {
+      lookup('service.test', { all: true }, (failure) => resolvePromise(failure))
+    })
+    expect(error?.code).toBe('EACCES')
+    expect(error?.message).toContain('this computer or a private network')
+    expect(resolve).not.toHaveBeenCalled()
   })
 })
 
@@ -698,7 +735,7 @@ describe('network.fetch through a proxy', () => {
   }
 
   it('reaches an allowed domain through the proxy without requiring local DNS resolution', async () => {
-    const host = 'api.proxy-only.invalid'
+    const host = 'api.proxy-only.example'
     const upstream = await startHttpsUpstream(host, (_seen, res) => {
       res.writeHead(200, { 'content-type': 'application/json', 'x-via': 'upstream' })
       res.end('{"ok":true}')
@@ -741,7 +778,7 @@ describe('network.fetch through a proxy', () => {
   })
 
   it('sends proxy credentials only to the proxy and supports lowercase proxy env vars', async () => {
-    const host = 'api.proxy-only.invalid'
+    const host = 'api.proxy-only.example'
     const upstream = await startHttpsUpstream(host, (_seen, res) => {
       res.writeHead(200, { 'content-type': 'text/plain' })
       res.end('authed')
@@ -764,8 +801,8 @@ describe('network.fetch through a proxy', () => {
   })
 
   it('honors NO_PROXY by falling back to the direct path with the private-IP DNS guard', async () => {
-    const proxiedHost = 'api.proxy-only.invalid'
-    const bypassedHost = 'bypass.example.invalid'
+    const proxiedHost = 'api.proxy-only.example'
+    const bypassedHost = 'bypass.proxy-only.example'
     const bypassedSubdomain = 'sub.direct.example.org'
     const upstream = await startHttpsUpstream(proxiedHost, (_seen, res) => {
       res.writeHead(200)
@@ -822,6 +859,9 @@ describe('network.fetch through a proxy', () => {
       'network:printer.local',
       'network:*.google.internal',
       'network:*.home.arpa',
+      'network:service.test',
+      'network:router.lan',
+      'network:service.invalid',
     ]
 
     for (const url of [
@@ -836,6 +876,9 @@ describe('network.fetch through a proxy', () => {
       'https://printer.local/',
       'https://metadata.google.internal/',
       'https://router.home.arpa/',
+      'https://service.test/private',
+      'https://router.lan/',
+      'https://service.invalid/',
     ]) {
       await expect(
         call.run({ pluginId: 'p0123456789ab', permissions }, [url]),
@@ -855,6 +898,10 @@ describe('network.fetch through a proxy', () => {
       'https://app.localhost/',
       'https://printer.local/',
       'https://metadata.google.internal/',
+      'https://service.test/private',
+      'https://service.test./private',
+      'https://router.lan/',
+      'https://service.invalid/',
     ]) {
       await expect(
         transport({
@@ -872,8 +919,8 @@ describe('network.fetch through a proxy', () => {
   })
 
   it('never follows redirects automatically and re-checks any redirect target on follow-up calls', async () => {
-    const host = 'api.proxy-only.invalid'
-    const bypassedHost = 'bypass.example.invalid'
+    const host = 'api.proxy-only.example'
+    const bypassedHost = 'bypass.proxy-only.example'
     let nextLocation = 'https://evil.example.net/secret'
     const upstream = await startHttpsUpstream(host, (_seen, res) => {
       res.writeHead(302, { location: nextLocation })
@@ -927,7 +974,7 @@ describe('network.fetch through a proxy', () => {
   })
 
   it('applies dynamic Settings › Advanced proxy updates to subsequent calls', async () => {
-    const host = 'api.proxy-only.invalid'
+    const host = 'api.proxy-only.example'
     const creds = selfSignedCert(host)
     const upstreamFirst = await startHttpsUpstream(
       host,
@@ -985,7 +1032,7 @@ describe('network.fetch through a proxy', () => {
   })
 
   it('still enforces response size, encoding, and abort limits through a proxy', async () => {
-    const host = 'api.proxy-only.invalid'
+    const host = 'api.proxy-only.example'
     const upstream = await startHttpsUpstream(host, (seen, res) => {
       if (seen.url === '/large') {
         res.writeHead(200)
@@ -1025,7 +1072,7 @@ describe('network.fetch through a proxy', () => {
   })
 
   it('falls back to the OS system proxy when env vars are empty and switches cleanly when turned off', async () => {
-    const host = 'api.telegram.invalid'
+    const host = 'api.telegram.example'
     const upstream = await startHttpsUpstream(host, (_seen, res) => {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end('{"ok":true,"result":{"username":"demo_bot"}}')
@@ -1059,7 +1106,7 @@ describe('network.fetch through a proxy', () => {
   })
 
   it('supports ALL_PROXY and bare host:port proxy env vars without a scheme', async () => {
-    const host = 'api.telegram.invalid'
+    const host = 'api.telegram.example'
     const upstream = await startHttpsUpstream(host, (_seen, res) => {
       res.writeHead(200)
       res.end('via-all-proxy')
@@ -1080,7 +1127,7 @@ describe('network.fetch through a proxy', () => {
   })
 
   it('formats timeouts and proxy failures into actionable, credential-free hints', async () => {
-    const host = 'api.telegram.invalid'
+    const host = 'api.telegram.example'
     const stallingProxy = await startConnectProxy({ stall: true })
     const proxiedTransport = createHttpsTransport({
       env: () => ({ HTTPS_PROXY: `http://alice:topsecret@127.0.0.1:${stallingProxy.port}` }),
@@ -1250,5 +1297,79 @@ describe('network.fetch through a proxy', () => {
     } finally {
       await rm(root, { recursive: true, force: true })
     }
+  })
+
+  it('rejects reserved .test hosts across plugin and MCP public proxy fetches while allowing explicit network.custom (#6599)', async () => {
+    const host = 'service.test'
+    const upstream = await startHttpsUpstream(host, (_seen, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end('private-test-service')
+    })
+    const proxy = await startConnectProxy({ forwardPort: upstream.port })
+
+    const httpsT = createHttpsTransport({
+      env: () => ({ HTTPS_PROXY: proxy.url }),
+      platform: 'linux',
+      ca: upstream.cert,
+    })
+    const binaryT = createBinaryHttpsTransport({
+      env: () => ({ HTTPS_PROXY: proxy.url }),
+      platform: 'linux',
+      ca: upstream.cert,
+    })
+    const pluginCall = networkFetch(httpsT, {
+      customOrigins: (id) => (id === 'p-custom' ? [`https://${host}`] : []),
+      customTransport: createCustomHttpTransport({
+        env: () => ({ HTTPS_PROXY: proxy.url }),
+        platform: 'linux',
+        ca: upstream.cert,
+      }),
+    })
+
+    // Exact network:service.test permission must still be rejected before tunneling.
+    await expect(
+      pluginCall.run({ pluginId: 'p0123456789ab', permissions: [`network:${host}`] }, [
+        `https://${host}/private`,
+      ]),
+    ).rejects.toThrow(/this computer or a private network/)
+
+    // Direct public HTTPS and binary transports must reject .test before touching the proxy.
+    await expect(
+      httpsT({
+        url: new URL(`https://${host}/private`),
+        method: 'GET',
+        headers: {},
+        body: null,
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).rejects.toThrow(/this computer or a private network/)
+    await expect(
+      binaryT({
+        url: new URL(`https://${host}/private`),
+        headers: {},
+        maxBytes: 1024,
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).rejects.toThrow(/this computer or a private network/)
+
+    // Default non-local MCP public fetch must reject .test before opening a proxy tunnel.
+    const publicFetch = createPublicFetch({
+      env: () => ({ HTTPS_PROXY: proxy.url }),
+      platform: 'linux',
+    })
+    await expect(publicFetch(`https://${host}/mcp`)).rejects.toThrow(McpEndpointError)
+    await expect(publicFetch(`https://${host}/mcp`)).rejects.toThrow(/public HTTPS/i)
+
+    expect(proxy.tunnels).toEqual([])
+    expect(upstream.seen).toHaveLength(0)
+
+    // Explicitly configured network.custom origin still reaches the internal .test service.
+    const customAnswer = await pluginCall.run(
+      { pluginId: 'p-custom', permissions: ['network.custom'] },
+      [`https://${host}/private`],
+    )
+    expect(customAnswer).toMatchObject({ status: 200, body: 'private-test-service' })
+    expect(proxy.tunnels).toEqual([`${host}:443`])
+    expect(upstream.seen).toHaveLength(1)
   })
 })

@@ -52,11 +52,12 @@ export function useEditable(sessionId: string, entryId: string): boolean {
   )
   const archived = useSessionsStore((s) => sessionArchived(s.byId, sessionId))
   const editable = useThreadsStore((s) => {
-    const state = s.replicas[sessionId]?.state
+    const replica = s.replicas[sessionId]
+    const state = replica?.state
     if (!state) return false
     const place = placeOf(state)
     const at = place.at.get(entryId)
-    return at !== undefined && canEditAt(state, at, place.switchAt)
+    return at !== undefined && canEditAt(state, at, place.switchAt, replica.older !== null)
   })
   return !!view?.ok && capable && !archived && editable
 }

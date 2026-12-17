@@ -25,6 +25,11 @@ const TARGETS: Partial<Record<Platform, { package: string; triple: string }[]>> 
   ],
 }
 
+/** Optional platform-specific npm packages that ship Codex's native binary. */
+export const CODEX_PLATFORM_PACKAGES: readonly string[] = Object.values(TARGETS).flatMap((list) =>
+  (list ?? []).map((target) => target.package),
+)
+
 /** An installed adapter, and how to look at its files. */
 export interface AdapterLookup {
   /** The installed version's directory, which holds its `node_modules`. */
@@ -38,20 +43,32 @@ export interface AdapterLookup {
   realpath?(file: string): Promise<string>
 }
 
-/** Node.js's lookup of a package from `from`: each `node_modules` up to `top`, or to the root. */
-async function findPackage(
+/**
+ * Node.js's lookup of a platform package's native binary from `from`: walks each ancestor
+ * `node_modules` up to `top` (or root) and keeps searching if a stale nested package lacks the
+ * executable while a hoisted copy higher up has it.
+ */
+async function findPackageBinary(
   p: path.PlatformPath,
   name: string,
+  triple: string,
+  binaryName: string,
   from: string,
   top: string | null,
   exists: (file: string) => Promise<boolean>,
+  caseInsensitive: boolean,
 ): Promise<string | null> {
+  const normTop = top && caseInsensitive ? top.toLowerCase() : top
   for (let dir = from; ; dir = p.dirname(dir)) {
     if (p.basename(dir) !== 'node_modules') {
       const candidate = p.join(dir, 'node_modules', name)
-      if (await exists(p.join(candidate, 'package.json'))) return candidate
+      if (await exists(p.join(candidate, 'package.json'))) {
+        const binary = p.join(candidate, 'vendor', triple, 'bin', binaryName)
+        if (await exists(binary)) return binary
+      }
     }
-    if (dir === top || p.dirname(dir) === dir) return null
+    const cur = caseInsensitive ? dir.toLowerCase() : dir
+    if (cur === normTop || p.dirname(dir) === dir) return null
   }
 }
 
@@ -64,11 +81,22 @@ export async function codexBinary(
 ): Promise<string | null> {
   const p = platform === 'win32' ? path.win32 : path.posix
   const name = platform === 'win32' ? 'codex.exe' : 'codex'
+  const caseInsensitive = platform === 'win32'
   for (const target of TARGETS[platform] ?? []) {
+    const fromPkg = await findPackageBinary(
+      p,
+      target.package,
+      target.triple,
+      name,
+      codex,
+      top,
+      isFile,
+      caseInsensitive,
+    )
+    if (fromPkg) return fromPkg
     // Without the platform's package, codex.js looks in its own package's vendor folder.
-    const vendor = (await findPackage(p, target.package, codex, top, isFile)) ?? codex
-    const binary = p.join(vendor, 'vendor', target.triple, 'bin', name)
-    if (await isFile(binary)) return binary
+    const fallback = p.join(codex, 'vendor', target.triple, 'bin', name)
+    if (await isFile(fallback)) return fallback
   }
   return null
 }

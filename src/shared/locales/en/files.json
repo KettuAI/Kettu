@@ -151,7 +151,15 @@
     "stripLabel": "Open files",
     "noneOpen": "No open files",
     "closeOthers": "Close others",
-    "closeRight": "Close to the right"
+    "closeRight": "Close to the right",
+    "closeBlockedOne": "Couldn't close {{name}}",
+    "closeBlocked_one": "Couldn't close {{count}} tab",
+    "closeBlocked_other": "Couldn't close {{count}} tabs",
+    "closeBlockedItem": "{{name}}: {{reason}}",
+    "closeBlockedMore": "{{count}} more",
+    "closeConflictReason": "changed on disk",
+    "closeSaveFailed": "Couldn't save changes.",
+    "closeSaveFailedReason": "couldn't save"
   },
   "note": {
     "title": "Add note for selection",

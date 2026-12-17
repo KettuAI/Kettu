@@ -146,7 +146,14 @@
     "stripLabel": "已打开的文件",
     "noneOpen": "暂无打开的文件",
     "closeOthers": "关闭其他",
-    "closeRight": "关闭右侧"
+    "closeRight": "关闭右侧",
+    "closeBlockedOne": "无法关闭 {{name}}",
+    "closeBlocked_other": "无法关闭 {{count}} 个标签页",
+    "closeBlockedItem": "{{name}}：{{reason}}",
+    "closeBlockedMore": "另有 {{count}} 个",
+    "closeConflictReason": "磁盘上已被改动",
+    "closeSaveFailed": "无法保存更改。",
+    "closeSaveFailedReason": "无法保存"
   },
   "note": {
     "title": "为选区写备注",

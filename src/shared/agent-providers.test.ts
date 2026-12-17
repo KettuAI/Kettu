@@ -8,6 +8,7 @@ import {
   hasUsableEffortLevels,
   isProviderConversionEnabled,
   isProviderKeyQuota,
+  providerEffortOptionId,
   providerModelEffortLevels,
   resolveAgentDefaultProviderView,
   resolveBotActiveProvider,
@@ -641,6 +642,159 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
         { value: 'max', name: 'Thinking: max' },
       ],
     })
+  })
+
+  it('resolves configured and default reasoning levels for DeepSeek Harness custom provider models', () => {
+    expect(providerEffortOptionId('deepseek')).toBe('effort')
+
+    expect(
+      providerModelEffortLevels('deepseek', {
+        id: 'deepseek-v4.1-flash',
+        reasoning: true,
+        reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+      }),
+    ).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+
+    expect(
+      providerModelEffortLevels('deepseek', {
+        id: 'deepseek-v4.1-flash',
+        reasoning: true,
+        reasoningLevels: ['none', 'low', 'high', 'max'],
+      }),
+    ).toEqual(['off', 'low', 'high', 'max'])
+
+    expect(
+      providerModelEffortLevels('deepseek', {
+        id: 'deepseek-reasoner',
+        reasoning: true,
+      }),
+    ).toEqual(['low', 'medium', 'high', 'max'])
+
+    expect(
+      providerModelEffortLevels('deepseek', {
+        id: 'off-only-model',
+        reasoning: true,
+        reasoningLevels: ['none'],
+      }),
+    ).toEqual([])
+
+    expect(
+      providerModelEffortLevels('deepseek', {
+        id: 'deepseek-chat',
+        reasoning: false,
+        reasoningLevels: ['low', 'high'],
+      }),
+    ).toEqual([])
+
+    expect(
+      providerModelEffortLevels('deepseek', {
+        id: 'deepseek-chat',
+      }),
+    ).toEqual([])
+
+    expect(providerModelEffortLevels('deepseek', null)).toEqual([])
+
+    const optionWithOff = buildProviderEffortOption('deepseek', {
+      id: 'deepseek-v4.1-flash',
+      reasoning: true,
+      reasoningLevels: ['none', 'low', 'high', 'max'],
+    })
+    expect(optionWithOff).toEqual({
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'low',
+      choices: [
+        { value: 'off', name: 'Off' },
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+        { value: 'max', name: 'Max' },
+      ],
+    })
+
+    const optionWithPicked = buildProviderEffortOption(
+      'deepseek',
+      {
+        id: 'deepseek-v4.1-flash',
+        reasoning: true,
+        reasoningLevels: ['none', 'low', 'high', 'max'],
+      },
+      'off',
+    )
+    expect(optionWithPicked?.value).toBe('off')
+
+    // DeepSeek custom provider resolution must not inherit colliding official cached levels.
+    const collidingProvider = {
+      models: [
+        {
+          id: 'deepseek-flash',
+          name: 'Custom Flash Plain',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'custom' as const,
+        },
+        {
+          id: 'deepseek-v4-pro',
+          name: 'Custom Pro Reasoning',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'custom' as const,
+          reasoning: true,
+        },
+      ],
+    }
+    const officialCached: Record<string, ConfigOption> = {
+      'deepseek-flash': {
+        id: 'effort',
+        name: 'Reasoning',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [
+          { value: 'off', name: 'Off' },
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+          { value: 'max', name: 'Max' },
+        ],
+      },
+      'deepseek-v4-pro': {
+        id: 'effort',
+        name: 'Reasoning',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [
+          { value: 'off', name: 'Off' },
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+          { value: 'max', name: 'Max' },
+        ],
+      },
+    }
+    expect(
+      resolveProviderEffortOption({
+        harnessId: 'deepseek',
+        providerView: { providerId: 'p-custom', protocol: 'chat', model: 'deepseek-flash' },
+        providerRecord: collidingProvider,
+        knownLevels: officialCached,
+        fallbackOption: undefined,
+        pickedValue: 'high',
+      }),
+    ).toBeUndefined()
+    const customReasoning = resolveProviderEffortOption({
+      harnessId: 'deepseek',
+      providerView: { providerId: 'p-custom', protocol: 'chat', model: 'deepseek-v4-pro' },
+      providerRecord: collidingProvider,
+      knownLevels: officialCached,
+      fallbackOption: undefined,
+      pickedValue: 'high',
+    })
+    expect(customReasoning?.id).toBe('effort')
+    expect(customReasoning?.value).toBe('high')
+    expect(customReasoning?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'max'])
   })
 })
 

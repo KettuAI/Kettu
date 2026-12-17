@@ -42,6 +42,7 @@ import {
   type AgentConnection,
   type AgentInit,
   type CollectedTurn,
+  type CollectOptions,
   type ForkPoint,
   type ListedSession,
   type McpServer,
@@ -50,7 +51,9 @@ import {
   type PermissionAnswer,
   type PromptBlock,
   type PromptResult,
+  ForkSubagentUnsupportedError,
   RewindPointMissingError,
+  RewindUnsupportedError,
   type RewindPoint,
   type RewoundSession,
   type SessionOptions,
@@ -102,6 +105,7 @@ import {
   AGY_FORK_MIN_VERSION,
   acpDeclaresForkAtMessage,
   isAgyForkInvalidPointError,
+  isAgyForkSubagentUnsupportedError,
   isAgyForkUnsupportedError,
 } from '../agy-fork'
 import {
@@ -110,6 +114,7 @@ import {
   isAgyInlineMediaBudgetError,
   rewriteAgyMediaBudgetNotice,
 } from '../agy-media-budget'
+import { agyStore, agyStoreFile } from '../agy-subagents'
 import { addModels } from '../agy-steering'
 import {
   AGY_APP_DATA_DIR_FLAG,
@@ -126,6 +131,7 @@ import {
   normalizeCursorConfig,
   type CursorBooleanSelectEncoding,
 } from '../cursor-config'
+import { runWithCursorWorkspaceTrust } from '../cursor-trust'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
 import {
   describeHiddenDeniedTool,
@@ -133,8 +139,10 @@ import {
   resolveHiddenPermission,
 } from '../hidden-permission'
 import {
+  CODEBUDDY_NO_PERSIST_FLAG,
   DELETE_AGAIN_MS,
   hiddenRemoval,
+  offersSessionFlag,
   promptsHidden,
   sessionMeta,
   type Removal,
@@ -509,9 +517,11 @@ export class AcpV2Connection implements AgentConnection {
   private version: string | null = null
   private canCloseSession = false
   private fullAccess = false
+  private codebuddyNoPersist = false
   private agyAppDataDirRouting = false
   readonly offersFullAccess?: () => boolean
   /** Mounted only on Antigravity connections: rewinds via native per-turn `session/fork`. */
+  readonly canForkRewind?: (sessionId: string, cwd: string) => Promise<boolean>
   readonly rewindSession?: (
     sessionId: string,
     cwd: string,
@@ -536,6 +546,10 @@ export class AcpV2Connection implements AgentConnection {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'omp'
   }
 
+  private get codebuddy(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'codebuddy'
+  }
+
   private constructor(
     private readonly transport: { stream: Stream; close(): void },
     private readonly hooks: AcpHooks,
@@ -543,6 +557,7 @@ export class AcpV2Connection implements AgentConnection {
   ) {
     if (this.agy) {
       this.offersFullAccess = () => this.fullAccess
+      this.canForkRewind = (sessionId) => this.canAgyForkRewind(sessionId)
       this.rewindSession = (sessionId, cwd, point) => this.rewindAgySession(sessionId, cwd, point)
       const platform = hooks.platform ?? (process.platform as Platform)
       const directCli = agyDirectCli(hooks.spec)
@@ -1281,6 +1296,25 @@ export class AcpV2Connection implements AgentConnection {
     }
   }
 
+  private withCursorWorkspaceTrust<T>(
+    cwd: string,
+    options: SessionOptions,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    return runWithCursorWorkspaceTrust(
+      {
+        isCursor: this.cursor,
+        cwd,
+        hidden: options.hidden,
+        env: this.hooks.env,
+        home: this.hooks.home,
+        platform: this.hooks.platform,
+        log: (level, message) => this.hooks.log(level, message),
+      },
+      run,
+    )
+  }
+
   private async toAsyncError(error: unknown, sinceMs: number): Promise<AgentRequestError> {
     return this.verifyAgyAuthError(this.toError(error), sinceMs)
   }
@@ -1453,8 +1487,15 @@ export class AcpV2Connection implements AgentConnection {
     this.version = result.version
     this.canCloseSession = result.capabilities.closeSession
     this.fullAccess = this.agy && offersFullAccess(result.version, init._meta)
+    this.codebuddyNoPersist =
+      this.codebuddy && offersSessionFlag(init._meta, CODEBUDDY_NO_PERSIST_FLAG)
     this.agyAppDataDirRouting = this.agy && offersSessionArg(init._meta, AGY_APP_DATA_DIR_FLAG)
-    this.removal = hiddenRemoval(this.hooks.agentId, result.capabilities, result.version)
+    this.removal = hiddenRemoval(
+      this.hooks.agentId,
+      result.capabilities,
+      result.version,
+      init._meta,
+    )
     return result
   }
 
@@ -1472,6 +1513,49 @@ export class AcpV2Connection implements AgentConnection {
           minVersion: AGY_FORK_MIN_VERSION,
         })
     return new AgentRequestError('agent_error', message)
+  }
+
+  private agyForkSubagentUnsupportedError(error: unknown): ForkSubagentUnsupportedError {
+    const agent = this.hooks.name ?? t('agent.theAgent')
+    const candidate = error as { code?: unknown; data?: unknown } | null | undefined
+    const code = typeof candidate?.code === 'number' ? candidate.code : null
+    return new ForkSubagentUnsupportedError(
+      t('session.cannotForkAgySubagent', { agent }),
+      code,
+      candidate?.data,
+    )
+  }
+
+  private agyRewindSubagentUnsupportedError(error: unknown): RewindUnsupportedError {
+    const agent = this.hooks.name ?? t('agent.theAgent')
+    const candidate = error as { code?: unknown; data?: unknown } | null | undefined
+    const code = typeof candidate?.code === 'number' ? candidate.code : null
+    return new RewindUnsupportedError(
+      t('rewind.agySubagentUnsupported', { agent }),
+      'subagent',
+      code,
+      candidate?.data,
+    )
+  }
+
+  private async canAgyForkRewind(sessionId: string): Promise<boolean> {
+    for (const parentId of this.subagentParents.values()) {
+      if (parentId === sessionId) return false
+    }
+    const dir =
+      this.agyAppDataDirs.get(sessionId) ??
+      (this.hooks.agyAppDataDir
+        ? await this.hooks.agyAppDataDir(sessionId).catch(() => null)
+        : null)
+    const store =
+      this.hooks.agyStore ??
+      agyStore(agyStoreFile(this.hooks.home, dir ?? DEFAULT_AGY_APP_DATA_DIR))
+    try {
+      const rows = await store([sessionId])
+      return rows.length === 0
+    } catch {
+      return true
+    }
   }
 
   /** 解析并缓存 Antigravity 会话所属的 `--app-data-dir`，必要时附带到路由器 `_meta`。 */
@@ -1652,23 +1736,29 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
-    const meta = sessionMeta(this.hooks.agentId, options)
+    const baseMeta = sessionMeta(this.hooks.agentId, options)
+    const meta =
+      this.codebuddyNoPersist && options.hidden !== undefined
+        ? { ...baseMeta, [SESSION_FLAG_META]: true }
+        : baseMeta
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
-    const response = await this.call(() =>
-      this.connection.agent.request(methods.agent.session.new, {
-        cwd,
-        ...this.extraDirectories(options),
-        ...(servers.length > 0 ? { mcpServers: servers } : {}),
-        ...(this.supportsSystemPrompt && options.systemPromptAppend
-          ? {
-              systemPrompt: {
-                mode: 'append' as const,
-                content: [{ type: 'text' as const, text: options.systemPromptAppend }],
-              },
-            }
-          : {}),
-        ...(meta ? { _meta: meta } : {}),
-      }),
+    const response = await this.withCursorWorkspaceTrust(cwd, options, () =>
+      this.call(() =>
+        this.connection.agent.request(methods.agent.session.new, {
+          cwd,
+          ...this.extraDirectories(options),
+          ...(servers.length > 0 ? { mcpServers: servers } : {}),
+          ...(this.supportsSystemPrompt && options.systemPromptAppend
+            ? {
+                systemPrompt: {
+                  mode: 'append' as const,
+                  content: [{ type: 'text' as const, text: options.systemPromptAppend }],
+                },
+              }
+            : {}),
+          ...(meta ? { _meta: meta } : {}),
+        }),
+      ),
     )
     if (options.hidden) {
       this.hiddenCwds.set(response.sessionId, cwd)
@@ -1709,15 +1799,17 @@ export class AcpV2Connection implements AgentConnection {
     run.replay = { expected: true, sawComplete: false }
     let response
     try {
-      response = await this.call(() =>
-        this.connection.agent.request(methods.agent.session.resume, {
-          sessionId,
-          cwd,
-          ...this.extraDirectories(options),
-          ...(servers.length > 0 ? { mcpServers: servers } : {}),
-          replayFrom: { type: 'start' },
-          ...(meta ? { _meta: meta } : {}),
-        }),
+      response = await this.withCursorWorkspaceTrust(cwd, options, () =>
+        this.call(() =>
+          this.connection.agent.request(methods.agent.session.resume, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            ...(servers.length > 0 ? { mcpServers: servers } : {}),
+            replayFrom: { type: 'start' },
+            ...(meta ? { _meta: meta } : {}),
+          }),
+        ),
       )
     } finally {
       const replay = run.replay
@@ -1746,14 +1838,16 @@ export class AcpV2Connection implements AgentConnection {
     const hasMeta = Object.keys(meta).length > 0
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
     this.clearChildrenOf(sessionId)
-    const response = await this.call(() =>
-      this.connection.agent.request(methods.agent.session.resume, {
-        sessionId,
-        cwd,
-        ...this.extraDirectories(options),
-        ...(servers.length > 0 ? { mcpServers: servers } : {}),
-        ...(hasMeta ? { _meta: meta } : {}),
-      }),
+    const response = await this.withCursorWorkspaceTrust(cwd, options, () =>
+      this.call(() =>
+        this.connection.agent.request(methods.agent.session.resume, {
+          sessionId,
+          cwd,
+          ...this.extraDirectories(options),
+          ...(servers.length > 0 ? { mcpServers: servers } : {}),
+          ...(hasMeta ? { _meta: meta } : {}),
+        }),
+      ),
     )
     this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
     const previousModel = this.agy
@@ -1800,22 +1894,24 @@ export class AcpV2Connection implements AgentConnection {
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...(forkMeta ?? {}), [SESSION_FLAG_META]: true } : forkMeta
-      return this.call(() =>
-        this.connection.agent.request(methods.agent.session.fork, {
-          sessionId,
-          cwd,
-          ...this.extraDirectories(options),
-          ...(servers.length > 0 ? { mcpServers: servers } : {}),
-          ...(this.supportsSystemPrompt && options.systemPromptAppend && !options.hidden
-            ? {
-                systemPrompt: {
-                  mode: 'append' as const,
-                  content: [{ type: 'text' as const, text: options.systemPromptAppend }],
-                },
-              }
-            : {}),
-          ...(sent ? { _meta: sent } : {}),
-        }),
+      return this.withCursorWorkspaceTrust(cwd, options, () =>
+        this.call(() =>
+          this.connection.agent.request(methods.agent.session.fork, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            ...(servers.length > 0 ? { mcpServers: servers } : {}),
+            ...(this.supportsSystemPrompt && options.systemPromptAppend && !options.hidden
+              ? {
+                  systemPrompt: {
+                    mode: 'append' as const,
+                    content: [{ type: 'text' as const, text: options.systemPromptAppend }],
+                  },
+                }
+              : {}),
+            ...(sent ? { _meta: sent } : {}),
+          }),
+        ),
       )
     }
     const full = this.agy && this.fullAccess && options.fullAccess === true && !options.hidden
@@ -1823,6 +1919,14 @@ export class AcpV2Connection implements AgentConnection {
     try {
       response = await open(full)
     } catch (error) {
+      if (this.agy && isAgyForkSubagentUnsupportedError(error)) {
+        if (options.hidden) {
+          throw new SideQuestionUnsupported(
+            'Antigravity does not support forking conversations that have invoked subagents',
+          )
+        }
+        throw this.agyForkSubagentUnsupportedError(error)
+      }
       if (this.agy && isAgyForkUnsupportedError(error)) {
         throw this.agyForkUnsupportedError()
       }
@@ -1835,6 +1939,14 @@ export class AcpV2Connection implements AgentConnection {
       try {
         response = await open(false)
       } catch (retryError) {
+        if (this.agy && isAgyForkSubagentUnsupportedError(retryError)) {
+          if (options.hidden) {
+            throw new SideQuestionUnsupported(
+              'Antigravity does not support forking conversations that have invoked subagents',
+            )
+          }
+          throw this.agyForkSubagentUnsupportedError(retryError)
+        }
         if (this.agy && isAgyForkUnsupportedError(retryError)) {
           throw this.agyForkUnsupportedError()
         }
@@ -1895,6 +2007,12 @@ export class AcpV2Connection implements AgentConnection {
     try {
       forked = await this.forkSession(sessionId, cwd, {}, target)
     } catch (error) {
+      if (
+        error instanceof ForkSubagentUnsupportedError ||
+        isAgyForkSubagentUnsupportedError(error)
+      ) {
+        throw this.agyRewindSubagentUnsupportedError(error)
+      }
       if (isAgyForkInvalidPointError(error)) {
         throw new RewindPointMissingError(t('rewind.noPoint'))
       }
@@ -2175,13 +2293,18 @@ export class AcpV2Connection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
-    return (await this.collectWithUsage(sessionId, prompt)).texts
+  async collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt, options)).texts
   }
 
   async collectWithUsage(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn> {
     const startedAt = performance.now()
     const order: string[] = []
@@ -2191,6 +2314,13 @@ export class AcpV2Connection implements AgentConnection {
     this.acpMetrics.forget(sessionId)
     const collector: V2HiddenCollector = {
       onUpdate: (update) => {
+        if (
+          SessionUpdate.isAgentMessageChunk(update) ||
+          SessionUpdate.isAgentThoughtChunk(update) ||
+          SessionUpdate.isAgentMessage(update)
+        ) {
+          options?.onActivity?.()
+        }
         if (SessionUpdate.isAgentMessageChunk(update) && ContentBlock.isText(update.content)) {
           if (!byId.has(update.messageId)) {
             order.push(update.messageId)

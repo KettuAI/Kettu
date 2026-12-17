@@ -1,6 +1,7 @@
 import { parseJsonVersion } from '../agent-updates'
 import type { AgentDefinition } from '../catalog'
 import { CONFIG_VARIABLES } from '@shared/settings'
+import { CODEX_PLATFORM_PACKAGES } from '../codex-binary'
 import { CODEX_CLI } from '../installed-cli'
 import { normalizeVersion } from '../versions'
 
@@ -36,11 +37,15 @@ export const CODEX: AgentDefinition = {
   // The routes https://developers.openai.com/codex/cli lists, checked on 2026-10-31.
   installs: {
     script: 'https://chatgpt.com/codex/install.sh',
+    scriptWin: 'https://chatgpt.com/codex/install.ps1',
     scriptShell: 'sh',
     scriptBin: ['.local', 'bin'],
     scriptHome: ['.codex', 'packages', 'standalone'],
     scriptHomeWin: ['AppData', 'Local', 'Programs', 'OpenAI', 'Codex', 'bin'],
-    scriptExtraHomes: [['.local', 'bin']],
+    scriptExtraHomes: [
+      ['.codex', 'packages', 'standalone'],
+      ['.local', 'bin'],
+    ],
     selfUpdate: ['update'],
     // The release channel the official install.sh reads, with npm registry JSON fallback when npm is absent.
     versionCheck: {
@@ -49,6 +54,7 @@ export const CODEX: AgentDefinition = {
     },
     brewCask: 'codex',
     npm: '@openai/codex',
+    npmPlatformPackages: CODEX_PLATFORM_PACKAGES,
     order: ['script', 'brew', 'npm'],
   },
   reportsAccount: true,

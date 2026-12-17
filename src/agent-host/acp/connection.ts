@@ -48,6 +48,7 @@ import {
   type AgentInit,
   type AuthMethodInfo,
   type CollectedTurn,
+  type CollectOptions,
   type ConnectionHooks,
   type ForkPoint,
   type ListedSession,
@@ -56,7 +57,9 @@ import {
   type OpenedSession,
   type PermissionAnswer,
   type PromptBlock,
+  ForkSubagentUnsupportedError,
   RewindPointMissingError,
+  RewindUnsupportedError,
   type RewindPoint,
   type RewoundSession,
   SideQuestionUnsupported,
@@ -260,6 +263,7 @@ import {
   AGY_FORK_MIN_VERSION,
   acpDeclaresForkAtMessage,
   isAgyForkInvalidPointError,
+  isAgyForkSubagentUnsupportedError,
   isAgyForkUnsupportedError,
 } from './agy-fork'
 import { AgyMetrics, agyStepReader, type AgyStepReader } from './agy-metrics'
@@ -316,6 +320,7 @@ import {
   normalizeCursorConfig,
   type CursorBooleanSelectEncoding,
 } from './cursor-config'
+import { runWithCursorWorkspaceTrust } from './cursor-trust'
 import {
   SESSION_MODELS_META,
   mergeHermesModelConfig,
@@ -331,8 +336,10 @@ import {
   resolveHiddenPermission,
 } from './hidden-permission'
 import {
+  CODEBUDDY_NO_PERSIST_FLAG,
   DELETE_AGAIN_MS,
   hiddenRemoval,
+  offersSessionFlag,
   promptsHidden,
   sessionMeta,
   type Removal,
@@ -958,6 +965,8 @@ export class AcpConnection implements AgentConnection {
   private readonly agyBuildModes = new Map<string, string>()
   /** agy offers full access, once `initialize` has answered. */
   private fullAccess = false
+  /** CodeBuddy's session router advertised `--no-session-persistence` for hidden option probes. */
+  private codebuddyNoPersist = false
 
   /** Exposed only for Antigravity connections, where full access depends on the router flag. */
   readonly offersFullAccess?: () => boolean
@@ -1103,6 +1112,8 @@ export class AcpConnection implements AgentConnection {
     taskId: string,
     options?: { maxBytes?: number; beforeOffset?: number },
   ) => Promise<import('@shared/agent-host').TaskLogResult>
+  /** Mounted only on Antigravity connections: checks whether native fork rewind is available. */
+  readonly canForkRewind?: (sessionId: string, cwd: string) => Promise<boolean>
   /** Mounted only on Antigravity connections: rewinds via native per-turn `session/fork`. */
   readonly rewindSession?: (
     sessionId: string,
@@ -1610,6 +1621,7 @@ export class AcpConnection implements AgentConnection {
         })
       this.offersFullAccess = () => this.fullAccess
       this.readLiveLimits = (existingLimits) => this.readAgyLiveLimits(existingLimits)
+      this.canForkRewind = (sessionId) => this.canAgyForkRewind(sessionId)
       this.rewindSession = (sessionId, cwd, point) => this.rewindAgySession(sessionId, cwd, point)
       this.readContext = async (sessionId) => {
         const win = this.agyWindows.get(sessionId)
@@ -2729,11 +2741,22 @@ export class AcpConnection implements AgentConnection {
     meta?: Record<string, unknown> | null,
   ): ConfigOption[] {
     const mapped = mapConfig(options, modes)
-    if (meta && !mapped.some((option) => option.category === 'model')) {
-      const modelOption = sessionModelStateConfigOption(
-        readHermesSessionModelState(meta[SESSION_MODELS_META]),
-      )
-      if (modelOption) mapped.push(modelOption)
+    if (meta) {
+      const modelIndex = mapped.findIndex((option) => option.category === 'model')
+      const existingModel = modelIndex >= 0 ? mapped[modelIndex] : undefined
+      const missingModelChoices =
+        !existingModel ||
+        existingModel.type !== 'select' ||
+        (existingModel.choices?.length ?? 0) === 0
+      if (missingModelChoices) {
+        const modelOption = sessionModelStateConfigOption(
+          readHermesSessionModelState(meta[SESSION_MODELS_META]),
+        )
+        if (modelOption) {
+          if (modelIndex >= 0) mapped[modelIndex] = modelOption
+          else mapped.push(modelOption)
+        }
+      }
     }
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
@@ -2747,6 +2770,25 @@ export class AcpConnection implements AgentConnection {
     } catch (error) {
       throw await this.toAsyncError(error, startedAt)
     }
+  }
+
+  private withCursorWorkspaceTrust<T>(
+    cwd: string,
+    options: SessionOptions,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    return runWithCursorWorkspaceTrust(
+      {
+        isCursor: this.cursor,
+        cwd,
+        hidden: options.hidden,
+        env: this.hooks.env,
+        home: this.hooks.home,
+        platform: this.hooks.platform,
+        log: (level, message) => this.hooks.log(level, message),
+      },
+      run,
+    )
   }
 
   private async toAsyncError(error: unknown, sinceMs: number): Promise<AgentRequestError> {
@@ -2930,11 +2972,18 @@ export class AcpConnection implements AgentConnection {
       this.agy && versionAtLeast(result.version, ANTIGRAVITY_ACP_USAGE_VERSION)
     this.canCloseSession = result.capabilities.closeSession
     this.fullAccess = this.agy && offersFullAccess(result.version, init._meta)
+    this.codebuddyNoPersist =
+      this.codebuddy && offersSessionFlag(init._meta, CODEBUDDY_NO_PERSIST_FLAG)
     this.agyAppDataDirRouting = this.agy && offersSessionArg(init._meta, AGY_APP_DATA_DIR_FLAG)
     this.appendsSystemPrompt = this.agy && takesSystemPromptAppend(result.version, caps)
     this.supportsAdditionalDirectories = result.capabilities.additionalDirectories === true
     this.naming = mcpNaming(init.agentInfo)
-    this.removal = hiddenRemoval(this.hooks.agentId, result.capabilities, result.version)
+    this.removal = hiddenRemoval(
+      this.hooks.agentId,
+      result.capabilities,
+      result.version,
+      init._meta,
+    )
     this.subagents?.stop()
     this.subagents =
       this.agy && followsSubagents(result.version)
@@ -3261,19 +3310,22 @@ export class AcpConnection implements AgentConnection {
     )
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
-      return this.call(() =>
-        this.connection.agent.request(methods.agent.session.new, {
-          cwd,
-          ...this.extraDirectories(options),
-          mcpServers: mcpServers(options.mcpServers),
-          ...(sent ? { _meta: sent } : {}),
-        }),
+      return this.withCursorWorkspaceTrust(cwd, options, () =>
+        this.call(() =>
+          this.connection.agent.request(methods.agent.session.new, {
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: mcpServers(options.mcpServers),
+            ...(sent ? { _meta: sent } : {}),
+          }),
+        ),
       )
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
+    const noPersist = this.codebuddyNoPersist && options.hidden !== undefined
     let response: Awaited<ReturnType<typeof open>>
     try {
-      response = await open(full)
+      response = await open(full || noPersist)
     } catch (error) {
       if (!full) throw error
       // Opened without the flag, the session enters full access by a restart as its mode is set.
@@ -3293,7 +3345,9 @@ export class AcpConnection implements AgentConnection {
       this.agyMetrics?.onNewSession(response.sessionId)
     }
     const hasNativeModelOption = (response.configOptions ?? []).some(
-      (option) => option.category === 'model',
+      (option) =>
+        option.category === 'model' &&
+        (option.type !== 'select' || (option.options?.length ?? 0) > 0),
     )
     const ensuredConfig = await this.ensureAgyModelForSession(
       response.sessionId,
@@ -3346,14 +3400,16 @@ export class AcpConnection implements AgentConnection {
       this.agySuppressedMessages.delete(sessionId)
     }
     const sendLoad = () =>
-      this.call(() =>
-        this.connection.agent.request(methods.agent.session.load, {
-          sessionId,
-          cwd,
-          ...this.extraDirectories(options),
-          mcpServers: mcpServers(options.mcpServers),
-          ...(meta ? { _meta: meta } : {}),
-        }),
+      this.withCursorWorkspaceTrust(cwd, options, () =>
+        this.call(() =>
+          this.connection.agent.request(methods.agent.session.load, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: mcpServers(options.mcpServers),
+            ...(meta ? { _meta: meta } : {}),
+          }),
+        ),
       )
     let response: Awaited<ReturnType<typeof sendLoad>>
     let modelFallback: SessionSetup['modelFallback']
@@ -3468,14 +3524,16 @@ export class AcpConnection implements AgentConnection {
     )
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
-      return this.call(() =>
-        this.connection.agent.request(methods.agent.session.resume, {
-          sessionId,
-          cwd,
-          ...this.extraDirectories(options),
-          mcpServers: mcpServers(options.mcpServers),
-          ...(sent ? { _meta: sent } : {}),
-        }),
+      return this.withCursorWorkspaceTrust(cwd, options, () =>
+        this.call(() =>
+          this.connection.agent.request(methods.agent.session.resume, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: mcpServers(options.mcpServers),
+            ...(sent ? { _meta: sent } : {}),
+          }),
+        ),
       )
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
@@ -3624,6 +3682,50 @@ export class AcpConnection implements AgentConnection {
     return new AgentRequestError('agent_error', message)
   }
 
+  private agyForkSubagentUnsupportedError(error: unknown): ForkSubagentUnsupportedError {
+    const agent = this.hooks.name ?? t('agent.theAgent')
+    const candidate = error as { code?: unknown; data?: unknown } | null | undefined
+    const code = typeof candidate?.code === 'number' ? candidate.code : null
+    return new ForkSubagentUnsupportedError(
+      t('session.cannotForkAgySubagent', { agent }),
+      code,
+      candidate?.data,
+    )
+  }
+
+  private agyRewindSubagentUnsupportedError(error: unknown): RewindUnsupportedError {
+    const agent = this.hooks.name ?? t('agent.theAgent')
+    const candidate = error as { code?: unknown; data?: unknown } | null | undefined
+    const code = typeof candidate?.code === 'number' ? candidate.code : null
+    return new RewindUnsupportedError(
+      t('rewind.agySubagentUnsupported', { agent }),
+      'subagent',
+      code,
+      candidate?.data,
+    )
+  }
+
+  private async canAgyForkRewind(sessionId: string): Promise<boolean> {
+    if (this.subagents) {
+      return !(await this.subagents.hasStoredChildren(sessionId))
+    }
+    for (const parentId of this.subagentParents.values()) {
+      if (parentId === sessionId) return false
+    }
+    const store =
+      this.hooks.agyStore ??
+      agyStore(agyStoreFile(this.hooks.home), (parentId) => {
+        const dir = this.agyAppDataDirOf(parentId)
+        return dir ? agyStoreFile(this.hooks.home, dir) : undefined
+      })
+    try {
+      const rows = await store([sessionId])
+      return rows.length === 0
+    } catch {
+      return true
+    }
+  }
+
   /**
    * `session/fork`, from ACP's unstable schema: a new session that starts from this one, up to
    * `point` for an agent with `forkAtMessage`.
@@ -3656,14 +3758,16 @@ export class AcpConnection implements AgentConnection {
     const forkMeta = point ? { ...meta, ...forkPointMeta(point) } : meta
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...(forkMeta ?? {}), [SESSION_FLAG_META]: true } : forkMeta
-      return this.call(() =>
-        this.connection.agent.request(methods.agent.session.fork, {
-          sessionId,
-          cwd,
-          ...this.extraDirectories(options),
-          mcpServers: mcpServers(options.mcpServers),
-          ...(sent ? { _meta: sent } : {}),
-        }),
+      return this.withCursorWorkspaceTrust(cwd, options, () =>
+        this.call(() =>
+          this.connection.agent.request(methods.agent.session.fork, {
+            sessionId,
+            cwd,
+            ...this.extraDirectories(options),
+            mcpServers: mcpServers(options.mcpServers),
+            ...(sent ? { _meta: sent } : {}),
+          }),
+        ),
       )
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
@@ -3671,6 +3775,14 @@ export class AcpConnection implements AgentConnection {
     try {
       response = await open(full)
     } catch (error) {
+      if (this.agy && isAgyForkSubagentUnsupportedError(error)) {
+        if (options.hidden) {
+          throw new SideQuestionUnsupported(
+            'Antigravity does not support forking conversations that have invoked subagents',
+          )
+        }
+        throw this.agyForkSubagentUnsupportedError(error)
+      }
       if (this.agy && isAgyForkUnsupportedError(error)) {
         throw this.agyForkUnsupportedError()
       }
@@ -3684,6 +3796,14 @@ export class AcpConnection implements AgentConnection {
       try {
         response = await open(false)
       } catch (retryError) {
+        if (this.agy && isAgyForkSubagentUnsupportedError(retryError)) {
+          if (options.hidden) {
+            throw new SideQuestionUnsupported(
+              'Antigravity does not support forking conversations that have invoked subagents',
+            )
+          }
+          throw this.agyForkSubagentUnsupportedError(retryError)
+        }
         if (this.agy && isAgyForkUnsupportedError(retryError)) {
           throw this.agyForkUnsupportedError()
         }
@@ -3767,6 +3887,12 @@ export class AcpConnection implements AgentConnection {
     try {
       forked = await this.forkSession(sessionId, cwd, {}, target)
     } catch (error) {
+      if (
+        error instanceof ForkSubagentUnsupportedError ||
+        isAgyForkSubagentUnsupportedError(error)
+      ) {
+        throw this.agyRewindSubagentUnsupportedError(error)
+      }
       if (isAgyForkInvalidPointError(error)) {
         throw new RewindPointMissingError(t('rewind.noPoint'))
       }
@@ -4579,19 +4705,31 @@ export class AcpConnection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
-    return (await this.collectWithUsage(sessionId, prompt)).texts
+  async collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt, options)).texts
   }
 
   async collectWithUsage(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn> {
     const startedAt = performance.now()
     const messages: { id: string | null; text: string }[] = []
     this.pending.delete(sessionId)
     const collector: HiddenCollector = {
       onUpdate: (update) => {
+        if (
+          update.sessionUpdate === 'agent_message_chunk' ||
+          update.sessionUpdate === 'agent_thought_chunk' ||
+          update.sessionUpdate === 'plan'
+        ) {
+          options?.onActivity?.()
+        }
         if (update.sessionUpdate !== 'agent_message_chunk' || update.content.type !== 'text') return
         const id = update.messageId ?? null
         const last = messages.at(-1)

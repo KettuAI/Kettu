@@ -2892,6 +2892,8 @@ export interface HostContract {
   'workflows.save': { params: WorkflowSaveParams; result: WorkflowSaveResult }
   // Generates or refines a format: 2 workflow YAML in place for Stage 1 planning.
   'workflows.plan': { params: WorkflowPlanParams; result: WorkflowPlanResult }
+  // Cancels an in-flight `workflows.plan` request identified by its client-provided `planId`.
+  'workflows.cancelPlan': { params: { planId: string }; result: { cancelled: boolean } }
   // Reads a GitHub workflow again; a changed file waits for approval again.
   'workflows.update': {
     params: { workflowId: string }
@@ -4843,6 +4845,7 @@ export const HOST_METHODS = [
   'workflows.add',
   'workflows.save',
   'workflows.plan',
+  'workflows.cancelPlan',
   'workflows.update',
   'workflows.approve',
   'workflows.remove',

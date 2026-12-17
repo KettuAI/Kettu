@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import { PortRequestError } from '@shared/port-rpc'
+import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
 import type { BotChannelView, BotRequest, BotView } from '@shared/bots'
 import {
   agentInboxHost,
@@ -1773,6 +1774,16 @@ describe('synced Bots sharing botId across hosts', () => {
       expect(state.homes[remoteKeyB]).toBe(HOST_B)
       expect(botsOn(state.byId, state.homes, null).map((b) => b.name)).toEqual(['Local Dev'])
       expect(botsOn(state.byId, state.homes, HOST_B).map((b) => b.name)).toEqual(['Remote Dev'])
+      expect(
+        sortedBotsForHost({ byId: state.byId, homes: state.homes, hostId: HOST_B }).map(
+          (b) => b.name,
+        ),
+      ).toEqual(['Remote Dev'])
+      expect(
+        sortedBotsForHost({ byId: state.byId, homes: state.homes, hostId: null }).map(
+          (b) => b.name,
+        ),
+      ).toEqual(['Local Dev'])
       expect(requestsOfBot(state.requestsById, sharedId).map((r) => r.id)).toEqual(['req-local-1'])
       expect(requestsOfBot(state.requestsById, remoteKeyB).map((r) => r.id)).toEqual([
         'req-remote-1',

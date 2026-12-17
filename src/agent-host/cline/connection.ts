@@ -14,6 +14,7 @@ import {
   RewindPointMissingError,
   type AgentConnection,
   type AgentInit,
+  type CollectOptions,
   type ConnectionHooks,
   type ListedSession,
   type McpServer,
@@ -256,7 +257,7 @@ export class ClineConnection implements AgentConnection {
   private readonly targets = new Map<string, SessionTarget>()
   private readonly pending = new Map<string, Deferred[]>()
   private readonly unregistered = new Set<string>()
-  private readonly collectors = new Map<string, string[]>()
+  private readonly collectors = new Map<string, { texts: string[]; onActivity?: () => void }>()
   private pendingCount = 0
   /** The client a sign-in runs for, which opens the page Cline hands over. */
   private signIn: SignInClient | null = null
@@ -677,9 +678,13 @@ export class ClineConnection implements AgentConnection {
     return { stopReason: stopReason(result.finishReason), tokens: null, models: [] }
   }
 
-  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+  async collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
     const texts: string[] = []
-    this.collectors.set(sessionId, texts)
+    this.collectors.set(sessionId, { texts, onActivity: options?.onActivity })
     try {
       await this.prompt(
         sessionId,
@@ -748,10 +753,13 @@ export class ClineConnection implements AgentConnection {
       this.hooks.ignored(sessionId, event.type)
       return
     }
-    const collected = this.collectors.get(sessionId)
-    if (collected) {
+    const collector = this.collectors.get(sessionId)
+    if (collector) {
+      if (event.type === 'content_start' || event.type === 'content_end') {
+        collector.onActivity?.()
+      }
       if (event.type === 'content_end' && event.contentType === 'text' && event.text) {
-        collected.push(event.text)
+        collector.texts.push(event.text)
       }
       return
     }

@@ -18,6 +18,9 @@ export const CODEBUDDY: AgentDefinition = {
     // times out after 120 s, and opening a second session mid-turn disrupts the running prompt.
     // Run each session in its own process via the session router (staying in the home directory).
     perSession: true,
+    // Hidden option-probe sessions pass this flag through the session router so CodeBuddy skips
+    // writing empty session transcripts on disk during `session/new`.
+    sessionFlag: '--no-session-persistence',
   },
   install: {
     hint: 'detect.hint.node',

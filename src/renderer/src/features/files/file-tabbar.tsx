@@ -27,8 +27,9 @@ import {
   asksBeforeClose,
   autoSaveFile,
   closeFileTab,
-  closeFileTabs,
+  closeFileTabsBatch,
   useFilesStore,
+  type BatchCloseBlockedTab,
 } from '@renderer/stores/files'
 import { useFileReviews } from '@renderer/stores/file-reviews'
 import {
@@ -74,6 +75,10 @@ interface FileTabBarProps {
   onSelectTab?: () => void
 }
 
+function tabFilePath(tab: FileDocTab): string {
+  return tab.filePath ?? (tab.id.includes('\0') ? tab.id.slice(tab.id.indexOf('\0') + 1) : tab.id)
+}
+
 /**
  * The Files workspace's own tab strip (34 px): open files, reorderable by drag, draggable straight
  * into any visible session composer to attach `@file`, with the right file-rail toggle at the end.
@@ -94,9 +99,6 @@ export function FileTabBar({
   const openFiles = useFilesStore((s) => s.open[projectPath])
   const reviews = useFileReviews(panel)
   const hover = useAnchoredFileHover()
-
-  const tabFilePath = (tab: FileDocTab) =>
-    tab.filePath ?? (tab.id.includes('\0') ? tab.id.slice(tab.id.indexOf('\0') + 1) : tab.id)
 
   const reviewCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -146,25 +148,54 @@ export function FileTabBar({
 
   const closeBatch = useCallback(
     (targets: readonly FileDocTab[]) => {
-      const openByPath = new Map(
-        (useFilesStore.getState().open[projectPath] ?? []).map((f) => [f.path, f]),
-      )
-      const immediate: string[] = []
-      const pendingSave: FileDocTab[] = []
-      for (const tab of targets) {
-        const open = openByPath.get(tab.id)
-        if (open?.dirty && open.changedOnDisk) continue
-        if ((open?.dirty || open?.saving) && !open.agent) pendingSave.push(tab)
-        else immediate.push(tab.id)
-      }
-      if (immediate.length > 0) closeFileTabs(panel, projectPath, immediate)
-      for (const tab of pendingSave) {
-        void autoSaveFile(projectPath, tab.id).then((saved) => {
-          if (saved) closeFileTab(panel, projectPath, tab.id)
+      if (targets.length === 0) return
+      const namesByPath = new Map(targets.map((tab) => [tab.id, nameOf(tabFilePath(tab))]))
+      void closeFileTabsBatch(
+        panel,
+        projectPath,
+        targets.map((tab) => tab.id),
+      ).then((result) => {
+        if (result.focused) onSelectTab?.()
+        if (result.blocked.length === 0) return
+        const labelOf = (path: string) =>
+          namesByPath.get(path) ??
+          nameOf(path.includes('\0') ? path.slice(path.indexOf('\0') + 1) : path)
+        const reasonOf = (item: BatchCloseBlockedTab): string =>
+          item.reason === 'conflict'
+            ? t('files:tabs.closeConflictReason')
+            : (item.error ?? t('files:tabs.closeSaveFailedReason'))
+        if (result.blocked.length === 1) {
+          const item = result.blocked[0]!
+          const description =
+            item.reason === 'conflict'
+              ? t('files:preview.changedOnDisk')
+              : item.error
+                ? t('files:preview.saveFailed', { message: item.error })
+                : t('files:tabs.closeSaveFailed')
+          toast(t('files:tabs.closeBlockedOne', { name: labelOf(item.path) }), undefined, {
+            tone: 'warning',
+            description,
+          })
+          return
+        }
+        const shown = result.blocked.slice(0, 2).map((item) =>
+          t('files:tabs.closeBlockedItem', {
+            name: labelOf(item.path),
+            reason: reasonOf(item),
+          }),
+        )
+        if (result.blocked.length > shown.length) {
+          shown.push(
+            t('files:tabs.closeBlockedMore', { count: result.blocked.length - shown.length }),
+          )
+        }
+        toast(t('files:tabs.closeBlocked', { count: result.blocked.length }), undefined, {
+          tone: 'warning',
+          description: shown.join(' · '),
         })
-      }
+      })
     },
-    [panel, projectPath],
+    [onSelectTab, panel, projectPath, t],
   )
 
   const mention = useCallback(

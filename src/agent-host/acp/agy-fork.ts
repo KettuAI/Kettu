@@ -4,6 +4,7 @@
 // 3. 识别旧版 CLI 或上游拒绝 `session/fork` 的方法不存在错误以便优雅降级提示。
 
 import { compareVersions } from '../versions'
+import { formatRpcErrorMessage } from './rpc-error'
 
 /** Antigravity CLI 引入标准 ACP `session/fork` 支持的最低版本。 */
 export const AGY_FORK_MIN_VERSION = '1.5.23'
@@ -19,6 +20,9 @@ export const INVALID_PARAMS_CODE = -32602
 
 const UNSUPPORTED_FORK_TEXT =
   /\bmethod not found\b|\bsession\/fork\b.*(?:not supported|unsupported|unknown|not implemented)/i
+
+const SUBAGENT_FORK_UNSUPPORTED_TEXT =
+  /\bfork(?:ing)?\b[^.\n]*\b(?:not supported|unsupported|cannot|disallowed)\b[^.\n]*\bsub-?agents?\b|\bsub-?agents?\b[^.\n]*\bfork(?:ing)?\b[^.\n]*\b(?:not supported|unsupported|cannot|disallowed)\b/i
 
 const INVALID_FORK_POINT_TEXT = /\bfork point\b|\bfork step\b|\bmessage(?:Id)?\b.*\bnot found\b/i
 
@@ -85,9 +89,29 @@ export function acpDeclaresForkAtMessage(
   return false
 }
 
+function forkErrorText(error: unknown): string {
+  if (!error || typeof error !== 'object') return ''
+  const candidate = error as { message?: unknown; data?: unknown }
+  const message = typeof candidate.message === 'string' ? candidate.message : ''
+  if (candidate.data !== undefined) {
+    return formatRpcErrorMessage({ message, data: candidate.data })
+  }
+  return message
+}
+
+/**
+ * Whether `session/fork` failed because upstream Antigravity does not support forking
+ * conversations that have invoked subagents.
+ */
+export function isAgyForkSubagentUnsupportedError(error: unknown): boolean {
+  const text = forkErrorText(error)
+  return text !== '' && SUBAGENT_FORK_UNSUPPORTED_TEXT.test(text)
+}
+
 /** 判断 `session/fork` 失败是否源于上游 CLI 尚未实现该方法（用于降级提示）。 */
 export function isAgyForkUnsupportedError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
+  if (isAgyForkSubagentUnsupportedError(error)) return false
   const candidate = error as { rpcCode?: unknown; code?: unknown; message?: unknown }
   if (candidate.rpcCode === METHOD_NOT_FOUND_CODE || candidate.code === METHOD_NOT_FOUND_CODE) {
     return true
@@ -98,6 +122,7 @@ export function isAgyForkUnsupportedError(error: unknown): boolean {
 /** Whether `session/fork` failed because agy rejected the fork point messageId (-32602). */
 export function isAgyForkInvalidPointError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
+  if (isAgyForkSubagentUnsupportedError(error)) return false
   const candidate = error as { rpcCode?: unknown; code?: unknown; message?: unknown }
   if (candidate.rpcCode === INVALID_PARAMS_CODE || candidate.code === INVALID_PARAMS_CODE) {
     return true

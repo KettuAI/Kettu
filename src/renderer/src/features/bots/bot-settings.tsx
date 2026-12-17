@@ -1575,7 +1575,7 @@ function CallersSection({
                   <SetButton
                     onClick={() => {
                       closeBotManage()
-                      openMarketplace({ tab: 'plugins' })
+                      openMarketplace({ tab: 'plugins', hostId: home })
                     }}
                   >
                     {t('manage.browsePlugins')}

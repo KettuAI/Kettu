@@ -9,6 +9,7 @@ import type {
   AgentConnection,
   AgentInit,
   CollectedTurn,
+  CollectOptions,
   ForkPoint,
   ListedSession,
   OpenedSession,
@@ -52,6 +53,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   readAuthStatus?: Optional<'readAuthStatus'>
   copySession?: Optional<'copySession'>
   canRewind?: Optional<'canRewind'>
+  canForkRewind?: Optional<'canForkRewind'>
   rewindSession?: Optional<'rewindSession'>
   stageRewind?: Optional<'stageRewind'>
   unstageRewind?: Optional<'unstageRewind'>
@@ -101,6 +103,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     // What a session asks goes to the connection that runs it.
     if (held.copySession) this.copySession = (id, ...a) => this.of(id).copySession!(id, ...a)
     if (held.canRewind) this.canRewind = (id, ...a) => this.of(id).canRewind!(id, ...a)
+    if (held.canForkRewind) this.canForkRewind = (id, ...a) => this.of(id).canForkRewind!(id, ...a)
     if (held.rewindSession) this.rewindSession = (id, ...a) => this.of(id).rewindSession!(id, ...a)
     if (held.stageRewind) this.stageRewind = (id, ...a) => this.of(id).stageRewind!(id, ...a)
     if (held.unstageRewind) this.unstageRewind = (id, ...a) => this.of(id).unstageRewind!(id, ...a)
@@ -405,18 +408,23 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return this.of(sessionId).prompt(sessionId, prompt, heard, options)
   }
 
-  collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
-    return this.of(sessionId).collect(sessionId, prompt)
+  collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
+    return this.of(sessionId).collect(sessionId, prompt, options)
   }
 
   collectWithUsage(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn> {
     const connection = this.of(sessionId)
-    if (connection.collectWithUsage) return connection.collectWithUsage(sessionId, prompt)
+    if (connection.collectWithUsage) return connection.collectWithUsage(sessionId, prompt, options)
     const startedAt = performance.now()
-    return connection.collect(sessionId, prompt).then((texts) => ({
+    return connection.collect(sessionId, prompt, options).then((texts) => ({
       texts,
       tokens: null,
       model: null,

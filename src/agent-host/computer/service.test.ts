@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ErrorCode, McpError, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import {
@@ -15,14 +16,24 @@ import { COMPUTER_APP_WAIT_MS } from '@shared/computer-use'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import type { HostBridgeCall } from '@shared/host-dispatch'
 import type { ComputerUseView } from '@shared/thread'
-import type { DriverCallOptions } from './driver'
+import {
+  ComputerDriver,
+  ComputerDriverCrashError,
+  isDriverCrashError,
+  type DriverCallOptions,
+  type DriverClientLike,
+  type DriverConnection,
+  type DriverTransportLike,
+} from './driver'
 import { ComputerToolsRouter } from './remote-router'
 import {
+  APP_ACT_CRASH_LIMIT,
   ComputerUse,
   FRAME_CALL_MS,
   PAUSE_CHECK_MS,
   PAUSE_POLL_MS,
   PAUSE_SETTLE_MS,
+  isMacOs14,
   remoteComputerSessionKey,
   type ComputerUseDeps,
   type DriverLike,
@@ -110,7 +121,7 @@ interface Harness {
   notes: string[]
 }
 
-function harness(): Harness {
+function harness(overrides?: Partial<Pick<ComputerUseDeps, 'platform' | 'osRelease'>>): Harness {
   const driver = new FakeDriver()
   const h: Omit<Harness, 'service'> = {
     driver,
@@ -128,7 +139,8 @@ function harness(): Harness {
     notes: [],
   }
   const deps: ComputerUseDeps = {
-    platform: 'darwin',
+    platform: overrides?.platform ?? 'darwin',
+    ...(overrides?.osRelease !== undefined ? { osRelease: overrides.osRelease } : {}),
     driver,
     self: { pids: [13], ids: ['sh.kettu.app'] },
     settings: () => h.settings,
@@ -1358,5 +1370,506 @@ describe('strict computerUse.enabled enforcement (#6145)', () => {
     }
     expect(localH.driver.calls).toHaveLength(0)
     expect(bridge).not.toHaveBeenCalled()
+  })
+})
+
+class FakeDriverStderr extends EventEmitter {
+  pushText(text: string): void {
+    this.emit('data', Buffer.from(text))
+  }
+}
+
+interface FakeDriverConnectionHandle {
+  readonly index: number
+  readonly pid: number
+  readonly stderr: FakeDriverStderr
+  readonly client: DriverClientLike
+  readonly transport: DriverTransportLike
+  emitClose: () => void
+}
+
+function makeFakeDriverConnection(
+  index: number,
+  config: {
+    connectHandler?: (handle: FakeDriverConnectionHandle) => Promise<void>
+    callHandler?: (
+      name: string,
+      args: Record<string, unknown>,
+      handle: FakeDriverConnectionHandle,
+    ) => Promise<CallToolResult>
+  } = {},
+): FakeDriverConnectionHandle {
+  const pid = 2000 + index
+  let exposedPid: number | null = null
+  const stderr = new FakeDriverStderr()
+  let closed = false
+  const pendingRejects = new Set<(error: Error) => void>()
+
+  const transport: DriverTransportLike = {
+    get pid() {
+      return exposedPid
+    },
+    stderr,
+    async start() {
+      exposedPid = pid
+    },
+    async close() {
+      exposedPid = null
+      if (!closed) {
+        closed = true
+        transport.onclose?.()
+      }
+    },
+  }
+
+  const client: DriverClientLike = {
+    async connect(t) {
+      const prevOnClose = t.onclose
+      t.onclose = () => {
+        prevOnClose?.()
+        const error = new McpError(ErrorCode.ConnectionClosed, 'Connection closed')
+        for (const reject of [...pendingRejects]) reject(error)
+        pendingRejects.clear()
+        client.onclose?.()
+      }
+      await t.start?.()
+      if (config.connectHandler) {
+        await config.connectHandler(handle)
+      }
+    },
+    async callTool(params) {
+      if (config.callHandler) {
+        return new Promise<CallToolResult>((resolve, reject) => {
+          const onReject = (error: Error) => {
+            pendingRejects.delete(onReject)
+            reject(error)
+          }
+          pendingRejects.add(onReject)
+          config.callHandler!(params.name, params.arguments, handle).then(
+            (result) => {
+              pendingRejects.delete(onReject)
+              resolve(result)
+            },
+            (error: unknown) => {
+              pendingRejects.delete(onReject)
+              reject(error)
+            },
+          )
+        })
+      }
+      return { content: [{ type: 'text', text: `${params.name} ok #${index}` }] }
+    },
+    async close() {
+      await transport.close()
+    },
+  }
+
+  const handle: FakeDriverConnectionHandle = {
+    index,
+    pid,
+    stderr,
+    client,
+    transport,
+    emitClose: () => {
+      if (!closed) {
+        closed = true
+        transport.onclose?.()
+      }
+    },
+  }
+  return handle
+}
+
+describe('cua-driver crash resilience (#6121)', () => {
+  const TEXTEDIT = [{ id: 'com.apple.textedit', name: 'TextEdit' }]
+  const NOTES = [{ id: 'com.apple.notes', name: 'Notes' }]
+
+  it('detects macOS 14 (Darwin 23.x) accurately', () => {
+    expect(isMacOs14('darwin', '23.6.0')).toBe(true)
+    expect(isMacOs14('darwin', '23.0.0')).toBe(true)
+    expect(isMacOs14('darwin', '24.1.0')).toBe(false)
+    expect(isMacOs14('darwin', '22.6.0')).toBe(false)
+    expect(isMacOs14('win32', '23.6.0')).toBe(false)
+    expect(isMacOs14('linux', '23.6.0')).toBe(false)
+  })
+
+  it('opens a cooldown circuit breaker in ComputerDriver after repeated crashes even with read-only polls interleaved', async () => {
+    vi.useFakeTimers()
+    let spawns = 0
+    const killed: number[] = []
+    const driver = new ComputerDriver({
+      path: '/fake/cua-driver',
+      log: () => {},
+      crashLimit: 3,
+      crashWindowMs: 60_000,
+      crashCooldownMs: 30_000,
+      killPid: async (pid) => {
+        killed.push(pid)
+      },
+      createConnection: async (): Promise<DriverConnection> => {
+        spawns += 1
+        const handle = makeFakeDriverConnection(spawns, {
+          callHandler: async (name, _args, current) => {
+            if (name === 'list_apps' || name === 'list_windows') {
+              return { content: [{ type: 'text', text: `${name} ok` }] }
+            }
+            current.stderr.pushText('fatal: segmentation fault')
+            current.emitClose()
+            return new Promise<CallToolResult>(() => {})
+          },
+        })
+        return { client: handle.client, transport: handle.transport }
+      },
+    })
+
+    // Crash 1 on click while a background list_windows succeeds before it.
+    await expect(driver.call('list_apps', {})).resolves.toMatchObject({
+      content: [{ text: 'list_apps ok' }],
+    })
+    const err1 = await driver.call('click', {}).catch((e: unknown) => e)
+    expect(isDriverCrashError(err1)).toBe(true)
+    expect(err1).toMatchObject({
+      crashCount: 1,
+      circuitOpen: false,
+      blockedByCircuit: false,
+      tool: 'click',
+      detail: 'fatal: segmentation fault',
+    })
+
+    // Interleaved read-only poll respawns and succeeds, but must NOT wipe the sliding crash window.
+    await expect(driver.call('list_windows', {})).resolves.toMatchObject({
+      content: [{ text: 'list_windows ok' }],
+    })
+    const err2 = await driver.call('press_key', {}).catch((e: unknown) => e)
+    expect(err2).toBeInstanceOf(ComputerDriverCrashError)
+    expect(err2).toMatchObject({ crashCount: 2, circuitOpen: false, blockedByCircuit: false })
+
+    // Crash 3 opens the circuit breaker.
+    const err3 = await driver.call('type_text', {}).catch((e: unknown) => e)
+    expect(err3).toBeInstanceOf(ComputerDriverCrashError)
+    expect(err3).toMatchObject({ crashCount: 3, circuitOpen: true, blockedByCircuit: false })
+    expect(spawns).toBe(3)
+
+    // Subsequent calls during cooldown are refused immediately WITHOUT spawning another process.
+    const blocked = await driver.call('list_windows', {}).catch((e: unknown) => e)
+    expect(blocked).toBeInstanceOf(ComputerDriverCrashError)
+    expect(blocked).toMatchObject({ crashCount: 3, circuitOpen: true, blockedByCircuit: true })
+    expect((blocked as ComputerDriverCrashError).retryAfterMs).toBeGreaterThan(0)
+    expect(spawns).toBe(3)
+
+    // Once cooldown expires, a fresh process can start again.
+    await vi.advanceTimersByTimeAsync(30_000)
+    await expect(driver.call('list_apps', {})).resolves.toMatchObject({
+      content: [{ text: 'list_apps ok' }],
+    })
+    expect(spawns).toBe(4)
+
+    await driver.stop()
+    expect(killed).toEqual([])
+  })
+
+  it('deduplicates concurrent failures from one driver crash and never counts intentional stop() or MCP timeouts as crashes', async () => {
+    let spawns = 0
+    let activeHandle: FakeDriverConnectionHandle | null = null
+    let mode: 'hang-then-crash' | 'hang-then-stop' | 'timeout' | 'epipe' = 'hang-then-crash'
+    const driver = new ComputerDriver({
+      path: '/fake/cua-driver',
+      log: () => {},
+      crashLimit: 2,
+      crashWindowMs: 60_000,
+      crashCooldownMs: 30_000,
+      killPid: async () => {},
+      createConnection: async (): Promise<DriverConnection> => {
+        spawns += 1
+        const handle = makeFakeDriverConnection(spawns, {
+          callHandler: async (_name, _args, current) => {
+            activeHandle = current
+            if (mode === 'timeout') {
+              throw new McpError(ErrorCode.RequestTimeout, 'Request timed out')
+            }
+            if (mode === 'epipe') {
+              const err = new Error('write EPIPE') as NodeJS.ErrnoException
+              err.code = 'EPIPE'
+              throw err
+            }
+            return new Promise<CallToolResult>(() => {})
+          },
+        })
+        return { client: handle.client, transport: handle.transport }
+      },
+    })
+
+    // Two concurrent calls on the same crashed session count as ONE crash (not two).
+    const p1 = driver.call('click', {})
+    const p2 = driver.call('list_windows', {})
+    await vi.waitFor(() => expect(activeHandle).not.toBeNull())
+    activeHandle!.emitClose()
+    const [r1, r2] = await Promise.all([p1.catch((e: unknown) => e), p2.catch((e: unknown) => e)])
+    expect(r1).toMatchObject({ crashCount: 1, circuitOpen: false, blockedByCircuit: false })
+    expect(r2).toMatchObject({ crashCount: 1, circuitOpen: false, blockedByCircuit: false })
+
+    // MCP -32001 timeout resets the driver but must NOT count as a crash.
+    mode = 'timeout'
+    const timedOut = await driver.call('click', {}).catch((e: unknown) => e)
+    expect(isDriverCrashError(timedOut)).toBe(false)
+    expect((timedOut as McpError).code).toBe(ErrorCode.RequestTimeout)
+
+    // EPIPE before onclose counts once (bringing total to 2 and opening the breaker).
+    mode = 'epipe'
+    const epipe = await driver.call('type_text', {}).catch((e: unknown) => e)
+    expect(epipe).toBeInstanceOf(ComputerDriverCrashError)
+    expect(epipe).toMatchObject({ crashCount: 2, circuitOpen: true, blockedByCircuit: false })
+
+    // Explicit stop() clears crash state, and stopping an in-flight call is NOT classified as a crash.
+    await driver.stop()
+    activeHandle = null
+    mode = 'hang-then-stop'
+    const stoppedCall = driver.call('click', {})
+    await vi.waitFor(() => expect(activeHandle).not.toBeNull())
+    await driver.stop()
+    const stopErr = await stoppedCall.catch((e: unknown) => e)
+    expect(isDriverCrashError(stopErr)).toBe(false)
+  })
+
+  it('classifies startup crashes during connect() as ComputerDriverCrashError', async () => {
+    let spawns = 0
+    const driver = new ComputerDriver({
+      path: '/fake/cua-driver',
+      log: () => {},
+      crashLimit: 2,
+      killPid: async () => {},
+      createConnection: async (): Promise<DriverConnection> => {
+        spawns += 1
+        const handle = makeFakeDriverConnection(spawns, {
+          connectHandler: async (current) => {
+            current.emitClose()
+            throw new McpError(ErrorCode.ConnectionClosed, 'Connection closed')
+          },
+        })
+        return { client: handle.client, transport: handle.transport }
+      },
+    })
+
+    const err1 = await driver.call('list_apps', {}).catch((e: unknown) => e)
+    expect(err1).toBeInstanceOf(ComputerDriverCrashError)
+    expect(err1).toMatchObject({ crashCount: 1, circuitOpen: false, blockedByCircuit: false })
+
+    const err2 = await driver.call('list_apps', {}).catch((e: unknown) => e)
+    expect(err2).toBeInstanceOf(ComputerDriverCrashError)
+    expect(err2).toMatchObject({ crashCount: 2, circuitOpen: true, blockedByCircuit: false })
+
+    const blocked = await driver.call('list_apps', {}).catch((e: unknown) => e)
+    expect(blocked).toMatchObject({ crashCount: 2, circuitOpen: true, blockedByCircuit: true })
+    expect(spawns).toBe(2)
+    await driver.stop()
+  })
+
+  it('clears stale snapshots on driver crash, pauses acting on an app after repeated crashes, and includes macOS 14 guidance', async () => {
+    const h = harness({ platform: 'darwin', osRelease: '23.6.0' })
+    h.settings.allowedApps = [...TEXTEDIT, ...NOTES]
+
+    // Read window first to populate apps cache + snapshot token.
+    const read = await h.service.call('a', 'computer_get_window_state', READ)
+    expect(read.isError).toBeUndefined()
+
+    // Crash 1 during computer_click: clears stale snapshots and reports macOS 14 + screen fallback guidance.
+    h.driver.override = (tool) => {
+      if (tool === 'click' || tool === 'press_key') {
+        return Promise.reject(
+          new ComputerDriverCrashError('Cua Driver crashed during click', {
+            tool,
+            crashCount: 1,
+            circuitOpen: false,
+            blockedByCircuit: false,
+          }),
+        )
+      }
+      return null
+    }
+
+    const crash1 = await h.service.call('a', 'computer_click', {
+      ...READ,
+      element_token: 's00000010:1',
+    })
+    expect(crash1.isError).toBe(true)
+    expect(code(crash1)).toBe('failed')
+    const msg1 = String((crash1.structuredContent as { message?: string }).message ?? '')
+    expect(msg1).toMatch(/crashed unexpectedly/i)
+    expect(msg1).toMatch(/macOS 14/i)
+    expect(msg1).toContain('computer_screen_snapshot')
+    expect(msg1).toContain('computer_screen_act')
+
+    // Stale element token from before the crash is now rejected before reaching the driver.
+    const callsBeforeStale = h.driver.calls.length
+    const stale = await h.service.call('a', 'computer_click', {
+      ...READ,
+      element_token: 's00000010:1',
+    })
+    expect(code(stale)).toBe('invalid')
+    expect(h.driver.calls.slice(callsBeforeStale).map((c) => c.tool)).toEqual(['list_apps'])
+
+    // Crash 2 on TextEdit reaches APP_ACT_CRASH_LIMIT (2).
+    expect(APP_ACT_CRASH_LIMIT).toBe(2)
+    const crash2 = await h.service.call('a', 'computer_press_key', { ...READ, key: 'return' })
+    expect(crash2.isError).toBe(true)
+    expect(code(crash2)).toBe('failed')
+    expect(String((crash2.structuredContent as { message?: string }).message ?? '')).toMatch(
+      /paused for the rest of this turn/i,
+    )
+
+    // Attempts 3, 4, 5 on TextEdit are refused BEFORE invoking the driver (no crash loop).
+    const actedBefore = h.driver.acted().length
+    for (let i = 0; i < 3; i++) {
+      const blocked = await h.service.call('a', 'computer_click', { ...READ, x: 10, y: 10 })
+      expect(blocked.isError).toBe(true)
+      expect(code(blocked)).toBe('failed')
+      expect(String((blocked.structuredContent as { message?: string }).message ?? '')).toMatch(
+        /paused for the rest of this turn/i,
+      )
+    }
+    expect(h.driver.acted()).toHaveLength(actedBefore)
+
+    // Read-only calls on TextEdit and acting calls on another app (Notes) still work.
+    h.driver.override = null
+    expect((await h.service.call('a', 'computer_get_window_state', READ)).isError).toBeUndefined()
+    expect(
+      (await h.service.call('a', 'computer_click', { pid: 12, window_id: 2, x: 5, y: 5 })).isError,
+    ).toBeUndefined()
+
+    // Next turn resets the per-app crash guard so TextEdit can be used again.
+    h.service.turnEnded('a')
+    expect(
+      (await h.service.call('a', 'computer_click', { ...READ, x: 10, y: 10 })).isError,
+    ).toBeUndefined()
+  })
+
+  it('omits macOS 14 note outside Darwin 23.x and avoids exact-window bring_to_front only on macOS 14', async () => {
+    const mac14 = harness({ platform: 'darwin', osRelease: '23.6.0' })
+    mac14.settings.allowedApps = TEXTEDIT
+    await mac14.service.call('a', 'computer_get_window_state', READ)
+    await mac14.service.show('a')
+    expect(mac14.driver.calls.at(-1)).toMatchObject({
+      tool: 'bring_to_front',
+      args: { pid: 10 },
+    })
+
+    const mac15 = harness({ platform: 'darwin', osRelease: '24.2.0' })
+    mac15.settings.allowedApps = TEXTEDIT
+    await mac15.service.call('a', 'computer_get_window_state', READ)
+    await mac15.service.show('a')
+    expect(mac15.driver.calls.at(-1)).toMatchObject({
+      tool: 'bring_to_front',
+      args: { pid: 10, window_id: 1 },
+    })
+
+    mac15.driver.override = (tool) =>
+      tool === 'click'
+        ? Promise.reject(new McpError(ErrorCode.ConnectionClosed, 'Connection closed'))
+        : null
+    const crash = await mac15.service.call('a', 'computer_click', { ...READ, x: 5, y: 5 })
+    const msg = String((crash.structuredContent as { message?: string }).message ?? '')
+    expect(msg).toMatch(/crashed unexpectedly/i)
+    expect(msg).not.toMatch(/macOS 14/i)
+  })
+
+  it('degrades frame() cleanly on driver crash, respects stop() mid-call, and guards blockedByCircuit without blaming the app', async () => {
+    const h = harness({ platform: 'darwin', osRelease: '23.6.0' })
+    h.settings.allowedApps = TEXTEDIT
+    await h.service.call('a', 'computer_get_window_state', READ)
+
+    // When the global driver breaker is open, frame() returns null cleanly instead of throwing.
+    const circuitErr = new ComputerDriverCrashError('Cua Driver is paused after 3 recent crashes', {
+      tool: 'click',
+      crashCount: 3,
+      circuitOpen: true,
+      blockedByCircuit: true,
+      retryAfterMs: 25_000,
+    })
+    h.driver.override = () => Promise.reject(circuitErr)
+    await expect(h.service.frame()).resolves.toBeNull()
+
+    // Circuit-blocked calls return cooldown guidance without consuming the per-app crash budget.
+    h.driver.override = (tool) => (tool === 'click' ? Promise.reject(circuitErr) : null)
+    const blocked1 = await h.service.call('a', 'computer_click', { ...READ, x: 5, y: 5 })
+    const blocked2 = await h.service.call('a', 'computer_click', { ...READ, x: 5, y: 5 })
+    expect(String((blocked1.structuredContent as { message?: string }).message ?? '')).toMatch(
+      /temporarily paused for 25s/i,
+    )
+    expect(String((blocked2.structuredContent as { message?: string }).message ?? '')).toMatch(
+      /temporarily paused for 25s/i,
+    )
+    h.driver.override = null
+    expect(
+      (await h.service.call('a', 'computer_click', { ...READ, x: 5, y: 5 })).isError,
+    ).toBeUndefined()
+
+    // Pressing stop() while a driver call is in flight returns 'stopped' instead of a crash error.
+    let rejectInFlight!: (error: Error) => void
+    h.driver.override = (tool) => {
+      if (tool !== 'click') return null
+      return new Promise<CallToolResult>((_resolve, reject) => {
+        rejectInFlight = reject
+      })
+    }
+    const pending = h.service.call('a', 'computer_click', { ...READ, x: 5, y: 5 })
+    await vi.waitFor(() => expect(rejectInFlight).toBeTypeOf('function'))
+    h.service.stop('a')
+    rejectInFlight(new McpError(ErrorCode.ConnectionClosed, 'Connection closed'))
+    expect(code(await pending)).toBe('stopped')
+  })
+
+  it('enforces per-app acting crash pauses on callRemote and resets them on remote release', async () => {
+    const h = harness({ platform: 'darwin', osRelease: '23.6.0' })
+    h.settings.allowRemoteAgentAutomation = true
+    h.settings.allowedApps = TEXTEDIT
+    const caller: RemoteComputerCaller = {
+      sourceHostName: 'Office Mac',
+      sourceSessionId: 'remote-crash-1',
+      agentId: 'codex',
+      agentName: 'Codex',
+      sessionTitle: 'Remote crash test',
+    }
+    h.driver.override = (tool) =>
+      tool === 'click'
+        ? Promise.reject(new McpError(ErrorCode.ConnectionClosed, 'Connection closed'))
+        : null
+
+    const first = await h.service.callRemote('dev-1', caller, 'computer_click', {
+      ...READ,
+      x: 5,
+      y: 5,
+    })
+    expect(first.isError).toBe(true)
+    expect(first.structuredContent?.code).toBe('failed')
+    expect(String(first.structuredContent?.message ?? '')).toMatch(/macOS 14/i)
+
+    const second = await h.service.callRemote('dev-1', caller, 'computer_click', {
+      ...READ,
+      x: 5,
+      y: 5,
+    })
+    expect(second.isError).toBe(true)
+    expect(String(second.structuredContent?.message ?? '')).toMatch(
+      /paused for the rest of this turn/i,
+    )
+
+    const actedBefore = h.driver.acted().length
+    const third = await h.service.callRemote('dev-1', caller, 'computer_click', {
+      ...READ,
+      x: 5,
+      y: 5,
+    })
+    expect(third.isError).toBe(true)
+    expect(h.driver.acted()).toHaveLength(actedBefore)
+
+    // Releasing the remote session clears the per-app crash guard.
+    h.service.controlRemote('dev-1', caller.sourceSessionId, 'release')
+    h.driver.override = null
+    const recovered = await h.service.callRemote('dev-1', caller, 'computer_click', {
+      ...READ,
+      x: 5,
+      y: 5,
+    })
+    expect(recovered.isError).toBeUndefined()
   })
 })
