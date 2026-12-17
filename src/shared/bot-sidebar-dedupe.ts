@@ -5,6 +5,23 @@ import type { SyncedRemoteBotBackup } from './config-sync'
 
 const BOT_HOST_PREFIX = 'kettu-host:'
 
+const BOT_STATUS_PRIORITY = { needs_you: 0, running: 1, idle: 2, paused: 3 } as const
+
+/** Extracts the embedded remote host ID from a renderer-scoped Bot ID, or null for bare local IDs. */
+function hostOfScopedBotId(scopedId: string): string | null {
+  if (!scopedId.startsWith(BOT_HOST_PREFIX)) return null
+  const sep = scopedId.indexOf(':', BOT_HOST_PREFIX.length)
+  if (sep <= BOT_HOST_PREFIX.length || sep + 1 >= scopedId.length) return null
+  return scopedId.slice(BOT_HOST_PREFIX.length, sep)
+}
+
+function resolveBotHome(
+  botId: string,
+  homes: Readonly<Record<string, string | null>>,
+): string | null {
+  return Object.hasOwn(homes, botId) ? (homes[botId] ?? null) : hostOfScopedBotId(botId)
+}
+
 /** Strips any `kettu-host:<hostId>:` scope prefix from a Bot key. */
 export function rawBotIdFromKey(scopedId: string): string {
   let cur = scopedId
@@ -91,7 +108,7 @@ export function visibleBotsForHost(input: VisibleHostBotsInput): BotView[] {
   const peersByRawId = new Map<string, Array<{ bot: BotView; home: string | null }>>()
   for (const bot of allBots) {
     const rawId = rawBotIdFromKey(bot.id)
-    const home = homes[bot.id] ?? null
+    const home = resolveBotHome(bot.id, homes)
     const list = peersByRawId.get(rawId)
     if (list) list.push({ bot, home })
     else peersByRawId.set(rawId, [{ bot, home }])
@@ -101,7 +118,7 @@ export function visibleBotsForHost(input: VisibleHostBotsInput): BotView[] {
   const seenRawIds = new Set<string>()
 
   for (const bot of allBots) {
-    const home = homes[bot.id] ?? null
+    const home = resolveBotHome(bot.id, homes)
     if (home !== hostId) continue
     const rawId = rawBotIdFromKey(bot.id)
     const peers = peersByRawId.get(rawId) ?? []
@@ -150,4 +167,21 @@ export function visibleBotsForHost(input: VisibleHostBotsInput): BotView[] {
   }
 
   return hostBots
+}
+
+/** Returns Bots sorted by priority (`needs_you` > `running` > `idle` > `paused`), then recency. */
+export function sortBotsByPriority(bots: readonly BotView[]): BotView[] {
+  return [...bots].sort((a, b) => {
+    const r = BOT_STATUS_PRIORITY[a.status] - BOT_STATUS_PRIORITY[b.status]
+    if (r !== 0) return r
+    return (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt)
+  })
+}
+
+/**
+ * Returns the deduplicated Bots living on `hostId`, sorted by status priority then recency.
+ * Used by host-scoped Settings > Bots and other host-filtered Bot pickers.
+ */
+export function sortedBotsForHost(input: VisibleHostBotsInput): BotView[] {
+  return sortBotsByPriority(visibleBotsForHost(input))
 }
