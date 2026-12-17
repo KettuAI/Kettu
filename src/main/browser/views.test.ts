@@ -46,8 +46,17 @@ class FakeWebContents extends EventEmitter {
   title = ''
   destroyed = false
   focused = false
+  backgroundThrottling = true
   devToolsTarget: FakeWebContents | null = null
   devToolsOpen = false
+  captureHandler:
+    ((rect?: Electron.Rectangle) => Promise<{ isEmpty(): boolean; toDataURL(): string }>) | null =
+    null
+  invalidateCount = 0
+  frameSubCount = 0
+  frameEndCount = 0
+  frameCallback: (() => void) | null = null
+  executeJavaScriptHandler: ((script: string) => Promise<unknown>) | null = null
   windowOpenHandler:
     ((details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse) | null = null
 
@@ -103,7 +112,35 @@ class FakeWebContents extends EventEmitter {
     this.focused = true
   }
 
-  setBackgroundThrottling(): void {}
+  setBackgroundThrottling(allowed: boolean): void {
+    this.backgroundThrottling = allowed
+  }
+
+  async capturePage(
+    rect?: Electron.Rectangle,
+  ): Promise<{ isEmpty(): boolean; toDataURL(): string }> {
+    if (this.captureHandler) return this.captureHandler(rect)
+    return { isEmpty: () => true, toDataURL: () => '' }
+  }
+
+  invalidate(): void {
+    this.invalidateCount += 1
+  }
+
+  beginFrameSubscription(_onlyDirty: boolean, cb: () => void): void {
+    this.frameSubCount += 1
+    this.frameCallback = cb
+  }
+
+  endFrameSubscription(): void {
+    this.frameEndCount += 1
+    this.frameCallback = null
+  }
+
+  async executeJavaScript(script: string): Promise<unknown> {
+    if (this.executeJavaScriptHandler) return this.executeJavaScriptHandler(script)
+    return true
+  }
 
   setWindowOpenHandler(
     handler: (details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse,
@@ -702,5 +739,168 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     } as Electron.HandlerDetails)
     expect(userPopup.action).toBe('allow')
     expect(originRequests).toHaveLength(1)
+  })
+
+  it('keeps docked DevTools visible when only the page freezes and freezes DevTools with a still independently (#6316)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views } = await setup(win)
+    const sessionId = 'sess-devtools-freeze'
+    const pageBounds: BrowserBounds = { x: 400, y: 80, width: 700, height: 420, radius: 10 }
+    const dtBounds: BrowserBounds = { x: 400, y: 500, width: 700, height: 280, radius: 10 }
+
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, pageBounds)
+    views.newTab(sessionId)
+    views.navigate(sessionId, 'https://app.example.com')
+    expect(views.setDevTools(sessionId, 'docked')).toBe('docked')
+    views.setDevToolsBounds(sessionId, dtBounds)
+
+    const pageView = createdViews[0]!
+    const dtView = createdViews[1]!
+    const pageStill = 'data:image/png;base64,PAGE_STILL'
+    const dtStill = 'data:image/png;base64,DEVTOOLS_STILL'
+    pageView.webContents.captureHandler = async () => ({
+      isEmpty: () => false,
+      toDataURL: () => pageStill,
+    })
+    dtView.webContents.captureHandler = async () => ({
+      isEmpty: () => false,
+      toDataURL: () => dtStill,
+    })
+
+    expect(pageView.visible).toBe(true)
+    expect(dtView.visible).toBe(true)
+    const dtVisBeforePageFreeze = dtView.visibilityChanges.length
+
+    // 1. An overlay covering only the top page freezes the page without hiding or touching DevTools.
+    expect(await views.freeze(sessionId)).toBe(pageStill)
+    expect(pageView.visible).toBe(false)
+    expect(pageView.webContents.backgroundThrottling).toBe(false)
+    expect(dtView.visible).toBe(true)
+    expect(dtView.visibilityChanges.slice(dtVisBeforePageFreeze)).toEqual([])
+    expect(dtView.webContents.backgroundThrottling).toBe(true)
+
+    // Thawing the page restores the page view without toggling DevTools.
+    await views.thaw(sessionId)
+    expect(pageView.visible).toBe(true)
+    expect(pageView.webContents.backgroundThrottling).toBe(true)
+    expect(dtView.visible).toBe(true)
+    expect(dtView.visibilityChanges.slice(dtVisBeforePageFreeze)).toEqual([])
+
+    // 2. An overlay covering only the docked DevTools slot captures and hides only DevTools.
+    const pageVisBeforeDtFreeze = pageView.visibilityChanges.length
+    expect(await views.freezeDevTools(sessionId)).toEqual({ still: dtStill })
+    expect(dtView.visible).toBe(false)
+    expect(dtView.webContents.backgroundThrottling).toBe(false)
+    expect(pageView.visible).toBe(true)
+    expect(pageView.visibilityChanges.slice(pageVisBeforeDtFreeze)).toEqual([])
+
+    // Updating DevTools bounds while frozen preserves the hidden state.
+    views.setDevToolsBounds(sessionId, { ...dtBounds, height: 300 })
+    expect(dtView.bounds.height).toBe(300)
+    expect(dtView.visible).toBe(false)
+
+    // Thawing DevTools warms up its surface, restores visibility, and leaves the page untouched.
+    await views.thawDevTools(sessionId)
+    expect(dtView.visible).toBe(true)
+    expect(dtView.webContents.backgroundThrottling).toBe(true)
+    expect(dtView.webContents.frameSubCount).toBeGreaterThan(0)
+    expect(dtView.webContents.frameEndCount).toBe(dtView.webContents.frameSubCount)
+    expect(pageView.visible).toBe(true)
+    expect(pageView.visibilityChanges.slice(pageVisBeforeDtFreeze)).toEqual([])
+
+    // 3. An overlay covering both freezes both independently and lets either thaw first.
+    const [frozenPage, frozenDt] = await Promise.all([
+      views.freeze(sessionId),
+      views.freezeDevTools(sessionId),
+    ])
+    expect(frozenPage).toBe(pageStill)
+    expect(frozenDt).toEqual({ still: dtStill })
+    expect(pageView.visible).toBe(false)
+    expect(dtView.visible).toBe(false)
+
+    await views.thawDevTools(sessionId)
+    expect(pageView.visible).toBe(false)
+    expect(dtView.visible).toBe(true)
+
+    await views.thaw(sessionId)
+    expect(pageView.visible).toBe(true)
+    expect(dtView.visible).toBe(true)
+  })
+
+  it('handles empty captures, thaw-interrupted re-freeze, stale captures, and detach/unmount cleanup for docked DevTools (#6316)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views } = await setup(win)
+    const sessionId = 'sess-devtools-freeze-edges'
+    const pageBounds: BrowserBounds = { x: 400, y: 80, width: 700, height: 420, radius: 10 }
+    const dtBounds: BrowserBounds = { x: 400, y: 500, width: 700, height: 280, radius: 10 }
+
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, pageBounds)
+    views.newTab(sessionId)
+    views.navigate(sessionId, 'https://app.example.com')
+    expect(views.setDevTools(sessionId, 'docked')).toBe('docked')
+    views.setDevToolsBounds(sessionId, dtBounds)
+
+    const dtView = createdViews[1]!
+
+    // 1. Empty capture (e.g. DevTools still booting) still hides the native view so overlays stay
+    // clickable and returns `{ still: null }` so the renderer knows to thaw on overlay close.
+    dtView.webContents.captureHandler = async () => ({ isEmpty: () => true, toDataURL: () => '' })
+    expect(await views.freezeDevTools(sessionId)).toEqual({ still: null })
+    expect(dtView.visible).toBe(false)
+    await views.thawDevTools(sessionId)
+    expect(dtView.visible).toBe(true)
+
+    // 2. Re-freezing while a thaw warmup is still pending cancels the thaw and reuses the still.
+    const dtStill = 'data:image/png;base64,CACHED_DT'
+    let releaseWarmup: () => void = () => {}
+    dtView.webContents.captureHandler = async (rect) => {
+      if (rect) {
+        return new Promise((resolve) => {
+          releaseWarmup = () => resolve({ isEmpty: () => false, toDataURL: () => '' })
+        })
+      }
+      return { isEmpty: () => false, toDataURL: () => dtStill }
+    }
+    expect(await views.freezeDevTools(sessionId)).toEqual({ still: dtStill })
+    expect(dtView.visible).toBe(false)
+    const pendingThaw = views.thawDevTools(sessionId)
+    const reFrozen = await views.freezeDevTools(sessionId)
+    expect(reFrozen).toEqual({ still: dtStill })
+    releaseWarmup()
+    await pendingThaw
+    expect(dtView.visible).toBe(false)
+
+    // 3. Detaching DevTools clears frozen state so the standalone window is visible, and redocking
+    // restores docked visibility cleanly.
+    expect(views.setDevTools(sessionId, 'detached')).toBe('detached')
+    expect(dtView.visible).toBe(true)
+    expect(await views.freezeDevTools(sessionId)).toBeNull()
+    expect(views.setDevTools(sessionId, 'docked')).toBe('docked')
+    expect(dtView.visible).toBe(true)
+
+    // 4. Stale async capture superseded by thawDevTools never hides DevTools retroactively.
+    let resolveCapture: (val: { isEmpty(): boolean; toDataURL(): string }) => void = () => {}
+    dtView.webContents.captureHandler = async () =>
+      new Promise((resolve) => {
+        resolveCapture = resolve
+      })
+    const staleFreeze = views.freezeDevTools(sessionId)
+    await views.thawDevTools(sessionId)
+    resolveCapture({ isEmpty: () => false, toDataURL: () => dtStill })
+    expect(await staleFreeze).toBeNull()
+    expect(dtView.visible).toBe(true)
+
+    // 5. Clearing dock bounds while frozen resets frozen state so remounting the dock shows cleanly.
+    dtView.webContents.captureHandler = async () => ({
+      isEmpty: () => false,
+      toDataURL: () => dtStill,
+    })
+    expect(await views.freezeDevTools(sessionId)).toEqual({ still: dtStill })
+    expect(dtView.visible).toBe(false)
+    views.setDevToolsBounds(sessionId, null)
+    views.setDevToolsBounds(sessionId, dtBounds)
+    expect(dtView.visible).toBe(true)
   })
 })

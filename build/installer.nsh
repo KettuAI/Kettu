@@ -338,6 +338,454 @@
         Pop $R1
         Exch $R0
     FunctionEnd
+
+    ; Extracts the file basename after the last backslash or slash from a Windows path.
+    ; Stack input: fullPath. Stack output: fileName.
+    Function kettuGetFileName
+      Exch $R0 ; input path
+      Push $R1 ; offset from end
+      Push $R2 ; path length
+      Push $R3 ; current char
+
+      StrLen $R2 $R0
+      StrCpy $R1 0
+      ${DoWhile} $R1 < $R2
+        IntOp $R1 $R1 + 1
+        StrCpy $R3 $R0 1 -$R1
+        ${if} $R3 == "\"
+        ${orIf} $R3 == "/"
+          IntOp $R1 $R1 - 1
+          ${if} $R1 > 0
+            StrCpy $R0 $R0 "" -$R1
+          ${else}
+            StrCpy $R0 ""
+          ${endIf}
+          Goto done
+        ${endIf}
+      ${Loop}
+
+      done:
+        Pop $R3
+        Pop $R2
+        Pop $R1
+        Exch $R0
+    FunctionEnd
+
+    ; Resolves the executable basename for a Windows PID using QueryFullProcessImageNameW with
+    ; CreateToolhelp32Snapshot fallback for elevated or protected processes.
+    ; Stack input: pid. Stack output: executable basename or "".
+    Function kettuGetProcessExeByPid
+      Exch $R0 ; pid
+      Push $R1 ; result executable basename
+      Push $R2 ; process / snapshot handle
+      Push $R3 ; buffer length / PROCESSENTRY32W pointer
+      Push $R4 ; Win32 call status
+      Push $0  ; entry pid
+      Push $1  ; entry exe name / full path
+
+      StrCpy $R1 ""
+      ${if} $R0 <= 0
+        Goto done
+      ${endIf}
+
+      ; PROCESS_QUERY_LIMITED_INFORMATION (0x1000) works across WoW64 and most integrity boundaries.
+      System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i R0) p.R2'
+      ${if} $R2 != "error"
+      ${andIf} $R2 <> 0
+        StrCpy $R3 512
+        StrCpy $1 ""
+        System::Call 'kernel32::QueryFullProcessImageNameW(p R2, i 0, w .r1, *i R3 R3) i.R4'
+        System::Call 'kernel32::CloseHandle(p R2)'
+        ${if} $R4 != "error"
+        ${andIf} $R4 <> 0
+        ${andIf} $1 != ""
+          Push $1
+          Call kettuGetFileName
+          Pop $R1
+          Goto done
+        ${endIf}
+      ${endIf}
+
+      ; Fallback for protected/anti-cheat processes where OpenProcess returns ACCESS_DENIED.
+      System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0) p.R2'
+      ${if} $R2 != "error"
+      ${andIf} $R2 <> -1
+      ${andIf} $R2 <> 0
+        System::Alloc 1024
+        Pop $R3
+        ${if} $R3 <> 0
+          ; sizeof(PROCESSENTRY32W) on 32-bit Unicode NSIS is 9*4 + 260*2 = 556 bytes.
+          System::Call '*$R3(i 556)'
+          System::Call 'kernel32::Process32FirstW(p R2, p R3) i.R4'
+          ${DoWhile} $R4 <> 0
+            System::Call '*$R3(i, i, i.r0, i, i, i, i, i, i, &w260.r1)'
+            ${if} $0 = $R0
+              StrCpy $R1 $1
+              ${Break}
+            ${endIf}
+            System::Call 'kernel32::Process32NextW(p R2, p R3) i.R4'
+          ${Loop}
+          System::Free $R3
+        ${endIf}
+        System::Call 'kernel32::CloseHandle(p R2)'
+      ${endIf}
+
+      done:
+        StrCpy $R0 $R1
+        Pop $1
+        Pop $0
+        Pop $R4
+        Pop $R3
+        Pop $R2
+        Pop $R1
+        Exch $R0
+    FunctionEnd
+
+    ; Tests whether a file is currently locked against rename/delete by another process without
+    ; mutating the filesystem, using CreateFileW(DELETE, share=0).
+    ; Stack input: filePath. Stack output: "1" if locked (sharing/lock violation), "0" otherwise.
+    Function kettuCheckFileLocked
+      Exch $R0 ; file path
+      Push $0  ; handle
+      Push $1  ; GetLastError
+      Push $2  ; result
+
+      StrCpy $2 "0"
+      ; DELETE (0x10000), dwShareMode=0 (exclusive), OPEN_EXISTING (3), FILE_ATTRIBUTE_NORMAL (0x80)
+      System::Call 'kernel32::CreateFileW(w R0, i 0x10000, i 0, p 0, i 3, i 0x80, p 0) p.r0 ?e'
+      Pop $1
+      ${if} $0 == "error"
+        ; Ignore probe failure.
+      ${elseif} $0 = -1
+      ${orIf} $0 = 0
+        ${if} $1 = 32 ; ERROR_SHARING_VIOLATION
+        ${orIf} $1 = 33 ; ERROR_LOCK_VIOLATION
+          StrCpy $2 "1"
+        ${endIf}
+      ${else}
+        System::Call 'kernel32::CloseHandle(p r0)'
+      ${endIf}
+
+      StrCpy $R0 $2
+      Pop $2
+      Pop $1
+      Pop $0
+      Exch $R0
+    FunctionEnd
+
+    ; Recursively searches $R9$R0 for the first file locked against rename/delete.
+    ; Stack input: targetRoot ($R9), relativeSubpath ($R0). Stack output: locked file path or "".
+    Function kettuFindLockedFileRec
+      Exch $R0 ; relative subpath ("" at root)
+      Exch 1
+      Exch $R9 ; target root directory
+      Push $R1 ; FindFirst handle
+      Push $R2 ; current entry name
+      Push $R3 ; search pattern / result
+      Push $R4 ; probe result
+
+      StrCpy $R3 "$R9$R0\*.*"
+      FindFirst $R1 $R2 $R3
+
+      loop:
+        StrCmp $R2 "" break
+        StrCmp $R2 "." continue
+        StrCmp $R2 ".." continue
+        ${if} $R0 == ""
+        ${andIf} $R2 == "._ku"
+          Goto continue
+        ${endIf}
+
+        IfFileExists "$R9$R0\$R2\*.*" isDir isNotDir
+
+        isDir:
+          Push "$R9"
+          Push "$R0\$R2"
+          Call kettuFindLockedFileRec
+          Pop $R3
+          ${if} $R3 != ""
+            Goto done
+          ${endIf}
+          Goto continue
+
+        isNotDir:
+          ${if} "$R0\$R2" == "\${UNINSTALL_FILENAME}"
+            Goto continue
+          ${endIf}
+          Push "$R9$R0\$R2"
+          Call kettuCheckFileLocked
+          Pop $R4
+          ${if} $R4 == "1"
+            StrCpy $R3 "$R9$R0\$R2"
+            Goto done
+          ${endIf}
+
+        continue:
+          FindNext $R1 $R2
+          Goto loop
+
+      break:
+        StrCpy $R3 ""
+
+      done:
+        FindClose $R1
+        StrCpy $R0 $R3
+        Pop $R4
+        Pop $R3
+        Pop $R2
+        Pop $R1
+        Pop $R9
+        Exch $R0
+    FunctionEnd
+
+    ; Finds a locked file inside an installation directory, checking Kettu.exe and app.asar first.
+    ; Stack input: installDir. Stack output: locked file path or "".
+    Function kettuFindLockedFile
+      Exch $R0 ; installDir
+      Push $R1 ; probe result
+      Push $R2 ; locked file path
+
+      StrCpy $R2 ""
+      ${if} $R0 == ""
+        Goto done
+      ${endIf}
+
+      ${if} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
+        Push "$R0\${APP_EXECUTABLE_FILENAME}"
+        Call kettuCheckFileLocked
+        Pop $R1
+        ${if} $R1 == "1"
+          StrCpy $R2 "$R0\${APP_EXECUTABLE_FILENAME}"
+          Goto done
+        ${endIf}
+      ${endIf}
+
+      ${if} ${FileExists} "$R0\resources\app.asar"
+        Push "$R0\resources\app.asar"
+        Call kettuCheckFileLocked
+        Pop $R1
+        ${if} $R1 == "1"
+          StrCpy $R2 "$R0\resources\app.asar"
+          Goto done
+        ${endIf}
+      ${endIf}
+
+      Push "$R0"
+      Push ""
+      Call kettuFindLockedFileRec
+      Pop $R2
+
+      done:
+        StrCpy $R0 $R2
+        Pop $R2
+        Pop $R1
+        Exch $R0
+    FunctionEnd
+
+    ; Queries Windows Restart Manager (rstrtmgr.dll) for processes holding handles to a file.
+    ; Stack input: filePath. Stack output: formatted process list or "".
+    Function kettuQueryLockingProcesses
+      Exch $R0 ; filePath
+      Push $R1 ; sessionKey / rgAffectedApps buffer pointer
+      Push $R2 ; dwSessionHandle
+      Push $R3 ; Win32 return code
+      Push $R4 ; nProcInfoNeeded / filePath buffer
+      Push $R5 ; nProcInfo
+      Push $R6 ; rebootReasons / loop index
+      Push $R7 ; current installer PID
+      Push $R8 ; formatted output string
+      Push $R9 ; count of listed processes
+      Push $0  ; temp pointer / byte offset
+      Push $1  ; entry PID
+      Push $2  ; entry strAppName
+      Push $3  ; entry strServiceShortName
+      Push $4  ; entry executable basename
+      Push $5  ; entry formatted label
+
+      StrCpy $R8 ""
+      StrCpy $R9 0
+      StrCpy $R2 0
+      StrCpy $R1 0
+
+      ${if} $R0 == ""
+        Goto done
+      ${endIf}
+
+      ; Start a Restart Manager session (session key buffer: 64 WCHARs = 128 bytes).
+      System::Alloc 128
+      Pop $R1
+      ${if} $R1 = 0
+        Goto done
+      ${endIf}
+      System::Call 'rstrtmgr::RmStartSession(*i .R2, i 0, p R1) i.R3'
+      System::Free $R1
+      StrCpy $R1 0
+      ${if} $R3 == "error"
+      ${orIf} $R3 <> 0
+        Goto done
+      ${endIf}
+
+      ; Register the single target file path via a 1-element LPCWSTR array.
+      System::Call '*(&w1024 R0) p.R4'
+      ${if} $R4 == "error"
+      ${orIf} $R4 = 0
+        Goto endSession
+      ${endIf}
+      System::Call '*(p R4) p.r0'
+      ${if} $0 == "error"
+      ${orIf} $0 = 0
+        System::Free $R4
+        Goto endSession
+      ${endIf}
+      System::Call 'rstrtmgr::RmRegisterResources(i R2, i 1, p r0, i 0, p 0, i 0, p 0) i.R3'
+      System::Free $0
+      System::Free $R4
+      ${if} $R3 == "error"
+      ${orIf} $R3 <> 0
+        Goto endSession
+      ${endIf}
+
+      ; Each RM_PROCESS_INFO is 668 bytes on both x86 and x64.
+      StrCpy $R4 0
+      StrCpy $R5 16
+      StrCpy $R6 0
+      System::Alloc 10688 ; 16 * 668
+      Pop $R1
+      ${if} $R1 = 0
+        Goto endSession
+      ${endIf}
+      System::Call 'rstrtmgr::RmGetList(i R2, *i .R4, *i R5 R5, p R1, *i .R6) i.R3'
+
+      ; Retry once with larger buffer on ERROR_MORE_DATA (234).
+      ${if} $R3 = 234
+      ${andIf} $R4 > 0
+      ${andIf} $R4 <= 128
+        System::Free $R1
+        IntOp $R5 $R4 + 4
+        IntOp $0 $R5 * 668
+        System::Alloc $0
+        Pop $R1
+        ${if} $R1 = 0
+          Goto endSession
+        ${endIf}
+        System::Call 'rstrtmgr::RmGetList(i R2, *i .R4, *i R5 R5, p R1, *i .R6) i.R3'
+      ${endIf}
+
+      ${if} $R3 == "error"
+      ${orIf} $R3 <> 0
+      ${orIf} $R5 <= 0
+        Goto freeList
+      ${endIf}
+
+      System::Call 'kernel32::GetCurrentProcessId() i.R7'
+
+      StrCpy $R6 0
+      ${DoWhile} $R6 < $R5
+        IntOp $0 $R6 * 668
+        System::Int64Op $R1 + $0
+        Pop $0
+        ; RM_PROCESS_INFO: dwProcessId (+0), FILETIME (+4,+8), strAppName[256] (+12), strServiceShortName[64] (+524)
+        System::Call '*$0(i.r1, i, i, &w256.r2, &w64.r3)'
+
+        ${if} $1 > 0
+        ${andIf} $1 <> $R7
+          Push $1
+          Call kettuGetProcessExeByPid
+          Pop $4
+
+          ${if} $4 != ""
+          ${andIf} $2 != ""
+          ${andIf} $2 != $4
+          ${andIf} "$2.exe" != "$4"
+            StrCpy $5 "$2 ($4, PID $1)"
+          ${elseif} $4 != ""
+            StrCpy $5 "$4 (PID $1)"
+          ${elseif} $2 != ""
+            StrCpy $5 "$2 (PID $1)"
+          ${elseif} $3 != ""
+            StrCpy $5 "$3 (PID $1)"
+          ${else}
+            StrCpy $5 "PID $1"
+          ${endIf}
+
+          ${if} $R9 < 5
+            ${if} $R8 == ""
+              StrCpy $R8 "$5"
+            ${else}
+              StrCpy $R8 "$R8, $5"
+            ${endIf}
+          ${endIf}
+          IntOp $R9 $R9 + 1
+        ${endIf}
+
+        IntOp $R6 $R6 + 1
+      ${Loop}
+
+      ${if} $R9 > 5
+        IntOp $0 $R9 - 5
+        StrCpy $R8 "$R8 (+$0)"
+      ${endIf}
+
+      freeList:
+        ${if} $R1 <> 0
+          System::Free $R1
+        ${endIf}
+
+      endSession:
+        System::Call 'rstrtmgr::RmEndSession(i R2)'
+
+      done:
+        StrCpy $R0 $R8
+        Pop $5
+        Pop $4
+        Pop $3
+        Pop $2
+        Pop $1
+        Pop $0
+        Pop $R9
+        Pop $R8
+        Pop $R7
+        Pop $R6
+        Pop $R5
+        Pop $R4
+        Pop $R3
+        Pop $R2
+        Pop $R1
+        Exch $R0
+    FunctionEnd
+
+    ; Formats a localized locked-file prompt using active $LANGUAGE LCID without triggering
+    ; makensis -WX missing-language LangString warnings across all bundled MUI language tables.
+    ; Stack input: filePath ($R0), processList ($R1). Stack output: localized dialog text.
+    Function kettuFormatLockedFileMessage
+      Exch $R1 ; processList (may be "")
+      Exch 1
+      Exch $R0 ; filePath
+      Push $R2 ; formatted message
+
+      ${if} $R1 != ""
+        ${if} $LANGUAGE == 2052
+          StrCpy $R2 "无法更新 ${PRODUCT_NAME}，以下文件正被其他进程占用：$\r$\n$\r$\n文件：$R0$\r$\n进程：$R1$\r$\n$\r$\n请关闭该进程后点击“重试”继续，或点击“取消”退出。"
+        ${elseif} $LANGUAGE == 1028
+          StrCpy $R2 "無法更新 ${PRODUCT_NAME}，以下檔案正被其他處理程序佔用：$\r$\n$\r$\n檔案：$R0$\r$\n處理程序：$R1$\r$\n$\r$\n請關閉該處理程序後按「重試」繼續，或按「取消」結束。"
+        ${else}
+          StrCpy $R2 "Cannot update ${PRODUCT_NAME} because the following file is in use by another process:$\r$\n$\r$\nFile: $R0$\r$\nProcess: $R1$\r$\n$\r$\nClose this process and click Retry to continue, or click Cancel to abort."
+        ${endIf}
+      ${else}
+        ${if} $LANGUAGE == 2052
+          StrCpy $R2 "无法更新 ${PRODUCT_NAME}，以下文件正被其他进程占用：$\r$\n$\r$\n文件：$R0$\r$\n$\r$\n请关闭正在使用该文件的程序或安全软件后点击“重试”继续，或点击“取消”退出。"
+        ${elseif} $LANGUAGE == 1028
+          StrCpy $R2 "無法更新 ${PRODUCT_NAME}，以下檔案正被其他處理程序佔用：$\r$\n$\r$\n檔案：$R0$\r$\n$\r$\n請關閉正在使用該檔案的程式或安全軟體後按「重試」繼續，或按「取消」結束。"
+        ${else}
+          StrCpy $R2 "Cannot update ${PRODUCT_NAME} because the following file is locked by another process:$\r$\n$\r$\nFile: $R0$\r$\n$\r$\nClose any program or security software using this file and click Retry to continue, or click Cancel to abort."
+        ${endIf}
+      ${endIf}
+
+      StrCpy $R1 $R2
+      Pop $R2
+      Pop $R0
+      Exch $R1
+    FunctionEnd
   !else
     ; Same-volume atomic file staging for non-C-drive uninstalls during --updated.
     ; Upstream un.atomicRMDir moves files into $PLUGINSDIR\old-install (usually on C: %TEMP%),
@@ -545,94 +993,182 @@
     ; same-volume staging inside <oldDir>\._ku, then re-run the legacy uninstaller without
     ; --updated. Kettu does not define DELETE_APP_DATA_ON_UNINSTALL, so omitting --updated
     ; preserves AppData while skipping the broken cross-drive Rename.
+    ; For both same-drive and cross-drive failures, inspect locked files and query Windows Restart
+    ; Manager so users see which third-party process holds Kettu.exe / app.asar and can retry.
     Push $R1
     Push $R2
     Push $R3
     Push $R4
     Push $R5
+    Push $R6
+    Push $R7
+    Push $R8
 
-    !insertmacro readReg $R1 "${ROOT_KEY}" "${INSTALL_REGISTRY_KEY}" InstallLocation
-    !insertmacro readReg $R2 "${ROOT_KEY}" "${UNINSTALL_REGISTRY_KEY}" UninstallString
-    ${if} $R2 == ""
-      !ifdef UNINSTALL_REGISTRY_KEY_2
-        !insertmacro readReg $R2 "${ROOT_KEY}" "${UNINSTALL_REGISTRY_KEY_2}" UninstallString
-      !endif
-    ${endIf}
-    !insertmacro GetInQuotes $R3 "$R2"
-    ${if} $R1 == ""
-    ${andIf} $R3 != ""
-      Push $R3
-      Call GetFileParent
-      Pop $R1
-    ${endIf}
+    kettuUninstallRetry_${ROOT_KEY}:
+      StrCpy $R6 ""
+      StrCpy $R7 ""
 
-    ${if} $R1 != ""
-    ${andIf} ${FileExists} "$R1\*.*"
-      StrCpy $R4 "$R1" 2
-      StrCpy $R5 "$PLUGINSDIR" 2
-      StrCpy $0 "$R4" 1 1
+      !insertmacro readReg $R1 "${ROOT_KEY}" "${INSTALL_REGISTRY_KEY}" InstallLocation
+      !insertmacro readReg $R2 "${ROOT_KEY}" "${UNINSTALL_REGISTRY_KEY}" UninstallString
+      ${if} $R2 == ""
+        !ifdef UNINSTALL_REGISTRY_KEY_2
+          !insertmacro readReg $R2 "${ROOT_KEY}" "${UNINSTALL_REGISTRY_KEY_2}" UninstallString
+        !endif
+      ${endIf}
+      !insertmacro GetInQuotes $R3 "$R2"
+      ${if} $R1 == ""
+      ${andIf} $R3 != ""
+        Push $R3
+        Call GetFileParent
+        Pop $R1
+      ${endIf}
+      ${if} $R1 == ""
+        StrCpy $R1 "$INSTDIR"
+      ${endIf}
 
-      ${if} $0 != ":"
-      ${orIf} $R4 != $R5
-        ${if} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
-          RMDir /r "$R1\._ku"
-        ${endIf}
+      ${if} $R1 != ""
+      ${andIf} ${FileExists} "$R1\*.*"
+        StrCpy $R4 "$R1" 2
+        StrCpy $R5 "$PLUGINSDIR" 2
+        StrCpy $0 "$R4" 1 1
 
-        ClearErrors
-        CreateDirectory "$R1\._ku"
-        ${ifNot} ${Errors}
-          Push "$R1"
-          Push ""
-          Call kettuAtomicRMDir
-          Pop $R4
+        ${if} $0 != ":"
+        ${orIf} $R4 != $R5
+          ${if} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
+            RMDir /r "$R1\._ku"
+          ${endIf}
 
-          ${if} $R4 == 0
-            ${if} $installMode == "CurrentUser"
-            ${orIf} "${ROOT_KEY}" == "HKEY_CURRENT_USER"
-              StrCpy $0 "/currentuser"
-            ${else}
-              StrCpy $0 "/allusers"
-            ${endIf}
+          ClearErrors
+          CreateDirectory "$R1\._ku"
+          ${ifNot} ${Errors}
+            Push "$R1"
+            Push ""
+            Call kettuAtomicRMDir
+            Pop $R4
 
-            ${if} $isTryToKeepShortcuts == "true"
-              !insertmacro readReg $R5 "${ROOT_KEY}" "${INSTALL_REGISTRY_KEY}" KeepShortcuts
-              ${if} $R5 == "true"
-              ${andIf} ${FileExists} "$appExe"
-                StrCpy $0 "$0 --keep-shortcuts"
+            ${if} $R4 == 0
+              ${if} $installMode == "CurrentUser"
+              ${orIf} "${ROOT_KEY}" == "HKEY_CURRENT_USER"
+                StrCpy $0 "/currentuser"
+              ${else}
+                StrCpy $0 "/allusers"
               ${endIf}
-            ${endIf}
 
-            ${if} ${isDeleteAppData}
-              StrCpy $0 "$0 --delete-app-data"
-            ${endIf}
+              ${if} $isTryToKeepShortcuts == "true"
+                !insertmacro readReg $R5 "${ROOT_KEY}" "${INSTALL_REGISTRY_KEY}" KeepShortcuts
+                ${if} $R5 == "true"
+                ${andIf} ${FileExists} "$appExe"
+                  StrCpy $0 "$0 --keep-shortcuts"
+                ${endIf}
+              ${endIf}
 
-            ClearErrors
-            ExecWait '"$PLUGINSDIR\old-uninstaller.exe" /S /KEEP_APP_DATA $0 _?=$R1' $R0
-            ${if} ${Errors}
-            ${andIf} $R3 != ""
+              ${if} ${isDeleteAppData}
+                StrCpy $0 "$0 --delete-app-data"
+              ${endIf}
+
               ClearErrors
-              ExecWait '"$R3" /S /KEEP_APP_DATA $0 _?=$R1' $R0
-            ${endIf}
+              ExecWait '"$PLUGINSDIR\old-uninstaller.exe" /S /KEEP_APP_DATA $0 _?=$R1' $R0
+              ${if} ${Errors}
+              ${andIf} $R3 != ""
+                ClearErrors
+                ExecWait '"$R3" /S /KEEP_APP_DATA $0 _?=$R1' $R0
+              ${endIf}
 
-            ${if} $R0 != 0
+              ${if} $R0 != 0
+                Push "$R1"
+                Push ""
+                Call kettuRestoreFiles
+                Pop $R4
+                RMDir "$R1\._ku"
+              ${endIf}
+            ${else}
+              StrCpy $R6 "$R4"
+              DetailPrint "File is busy, aborting: $R4"
               Push "$R1"
               Push ""
               Call kettuRestoreFiles
               Pop $R4
               RMDir "$R1\._ku"
             ${endIf}
-          ${else}
-            DetailPrint "File is busy, aborting: $R4"
+          ${endIf}
+        ${endIf}
+
+        ${if} $R0 != 0
+          ${if} $R6 == ""
             Push "$R1"
-            Push ""
-            Call kettuRestoreFiles
+            Call kettuFindLockedFile
+            Pop $R6
+          ${endIf}
+
+          ${if} $R6 != ""
+            Push "$R6"
+            Call kettuQueryLockingProcesses
+            Pop $R7
+          ${else}
+            ${if} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
+              Push "$R1\${APP_EXECUTABLE_FILENAME}"
+              Call kettuQueryLockingProcesses
+              Pop $R7
+              ${if} $R7 != ""
+                StrCpy $R6 "$R1\${APP_EXECUTABLE_FILENAME}"
+              ${endIf}
+            ${endIf}
+            ${if} $R7 == ""
+            ${andIf} ${FileExists} "$R1\resources\app.asar"
+              Push "$R1\resources\app.asar"
+              Call kettuQueryLockingProcesses
+              Pop $R7
+              ${if} $R7 != ""
+                StrCpy $R6 "$R1\resources\app.asar"
+              ${endIf}
+            ${endIf}
+          ${endIf}
+
+          ${if} $R6 != ""
+            DetailPrint "Uninstall blocked by locked file: $R6 ($R7)"
+            Push "$R6"
+            Push "$R7"
+            Call kettuFormatLockedFileMessage
+            Pop $R8
+            MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$R8" IDRETRY kettuDoRetry_${ROOT_KEY}
+            DetailPrint `Uninstall cancelled by user due to locked file: $R6.`
+            Pop $R8
+            Pop $R7
+            Pop $R6
+            Pop $R5
             Pop $R4
-            RMDir "$R1\._ku"
+            Pop $R3
+            Pop $R2
+            Pop $R1
+            SetErrorLevel 2
+            Quit
+
+            kettuDoRetry_${ROOT_KEY}:
+              ClearErrors
+              Push "${ROOT_KEY}"
+              Call uninstallOldVersion
+              ${if} ${Errors}
+                DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
+                Pop $R8
+                Pop $R7
+                Pop $R6
+                Pop $R5
+                Pop $R4
+                Pop $R3
+                Pop $R2
+                Pop $R1
+                Return
+              ${endIf}
+              ${if} $R0 != 0
+                Goto kettuUninstallRetry_${ROOT_KEY}
+              ${endIf}
           ${endIf}
         ${endIf}
       ${endIf}
-    ${endIf}
 
+    Pop $R8
+    Pop $R7
+    Pop $R6
     Pop $R5
     Pop $R4
     Pop $R3

@@ -1208,4 +1208,114 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       expect.objectContaining({ id: 'fallback-model', reasoning: true }),
     ])
   })
+
+  it('populates DeepSeek Harness reasoningEfforts and effortLevels per model metadata', () => {
+    const provider = makeProvider({
+      id: 'ds-relay',
+      name: 'DS Relay',
+      endpoints: { chat: 'https://relay.example.com/v1' },
+      models: [
+        {
+          id: 'reasoning-explicit',
+          name: 'Reasoning Explicit',
+          contextWindow: 128_000,
+          reasoning: true,
+          reasoningLevels: ['none', 'low', 'high', 'xhigh', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'reasoning-default',
+          name: 'Reasoning Default',
+          contextWindow: 128_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'reasoning-off-only',
+          name: 'Reasoning Off Only',
+          contextWindow: 64_000,
+          reasoning: true,
+          reasoningLevels: ['none'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'plain-chat',
+          name: 'Plain Chat',
+          contextWindow: 64_000,
+          reasoning: false,
+          reasoningLevels: ['low', 'high'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    const explicitSpec = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider,
+      binding: { providerId: 'ds-relay', mainModel: 'reasoning-explicit' },
+      protocol: 'chat',
+      model: 'reasoning-explicit',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-ds-relay',
+    })
+    expect(explicitSpec.effortLevels).toEqual(['off', 'low', 'high', 'xhigh', 'max'])
+    expect(explicitSpec.dshProvider?.models).toEqual([
+      {
+        id: 'reasoning-explicit',
+        name: 'Reasoning Explicit',
+        contextWindow: 128_000,
+        input: ['text', 'image'],
+        reasoningEfforts: ['off', 'low', 'high', 'xhigh', 'max'],
+      },
+      {
+        id: 'reasoning-default',
+        name: 'Reasoning Default',
+        contextWindow: 128_000,
+        input: ['text', 'image'],
+        reasoningEfforts: ['low', 'medium', 'high', 'max'],
+      },
+      {
+        id: 'reasoning-off-only',
+        name: 'Reasoning Off Only',
+        contextWindow: 64_000,
+        input: ['text', 'image'],
+      },
+      {
+        id: 'plain-chat',
+        name: 'Plain Chat',
+        contextWindow: 64_000,
+        input: ['text', 'image'],
+      },
+    ])
+
+    const defaultSpec = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider,
+      binding: { providerId: 'ds-relay', mainModel: 'reasoning-default' },
+      protocol: 'chat',
+      model: 'reasoning-default',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-ds-relay',
+    })
+    expect(defaultSpec.effortLevels).toEqual(['low', 'medium', 'high', 'max'])
+
+    const disabledSpec = buildSessionProviderLaunch({
+      harnessId: 'deepseek',
+      provider,
+      binding: { providerId: 'ds-relay', mainModel: 'plain-chat' },
+      protocol: 'chat',
+      model: 'plain-chat',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-ds-relay',
+    })
+    expect(disabledSpec.effortLevels).toEqual([])
+  })
 })

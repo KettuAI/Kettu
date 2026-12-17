@@ -89,6 +89,12 @@ export interface BinaryInstalls {
   /** The npm package, installed globally. */
   npm?: string
   /**
+   * Optional platform-specific companion npm packages (such as `@openai/codex-win32-x64`) whose
+   * native binaries may be hoisted beside the meta-package in `node_modules` or inside pnpm's
+   * `.pnpm` store, so install-method detection still recognizes them as installs of `npm`.
+   */
+  npmPlatformPackages?: readonly string[]
+  /**
    * The npm package does not ship a runnable native executable on Windows (for example, it only
    * writes a `.cmd` shim for a JS script), so Windows omits npm from offered install and update
    * plans while still keeping `npm` to recognize and uninstall legacy global installs.
@@ -487,7 +493,7 @@ export function installMethodOf(
     const base = ctx.platform === 'win32' ? folder.toLowerCase().replaceAll('\\', '/') : folder
     return file.startsWith(base.endsWith('/') ? base : `${base}/`)
   }
-  const global = installs.npm ? globalInstallOf(realPath, installs.npm, ctx.platform) : null
+  const global = packageGlobalInstallOf(installs, realPath, ctx.platform)
   // A package manager's global store (pnpm/yarn/bun, or Unix npm `<prefix>/lib/node_modules`)
   // always beats script folders, including a pnpm global store nested under ~/.local/bin.
   // Non-global node_modules trees (and Windows app-managed homes like ~/.pi/agent/install) yield
@@ -569,6 +575,47 @@ export function globalInstallOf(
   const pnpm = /^(.*\/global)\/(?:5|v\d+)(?:\/|$)/.exec(above)
   if (pnpm?.[1]) return { manager: 'pnpm', dir: original(pnpm[1].length) }
   return { manager: 'npm', dir: windows ? npmPrefixOf(file, npmPackage, platform) : null }
+}
+
+/**
+ * The global package-manager install `file` belongs to, checking `installs.npm` first and then
+ * any companion `npmPlatformPackages` (such as hoisted `@openai/codex-win32-x64`).
+ */
+export function packageGlobalInstallOf(
+  installs: Pick<BinaryInstalls, 'npm' | 'npmPlatformPackages'>,
+  file: string,
+  platform: Platform,
+): GlobalInstall | null {
+  if (!installs.npm) return null
+  const direct = globalInstallOf(file, installs.npm, platform)
+  if (direct) return direct
+  for (const pkg of installs.npmPlatformPackages ?? []) {
+    const match = globalInstallOf(file, pkg, platform)
+    if (match) return match
+  }
+  return null
+}
+
+/**
+ * Whether `file` lives inside a desktop app or store package (such as Windows Microsoft Store /
+ * MSIX `WindowsApps` or a macOS `.app/Contents/` bundle) whose binaries are updated by the
+ * enclosing app rather than by a standalone CLI self-update command.
+ */
+export function isAppManagedBinaryPath(file: string, platform: Platform): boolean {
+  if (platform === 'win32') {
+    const normalized = file
+      .toLowerCase()
+      .replaceAll('\\', '/')
+      .replace(/^\/\/\?\//, '')
+    return (
+      /^[a-z]:\/(?:program files(?: \(x86\))?\/)?windowsapps\//.test(normalized) ||
+      normalized.includes('/appdata/local/microsoft/windowsapps/')
+    )
+  }
+  if (platform === 'darwin') {
+    return /\.app\/contents\//i.test(file)
+  }
+  return false
 }
 
 /**

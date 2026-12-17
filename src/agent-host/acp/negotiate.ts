@@ -11,6 +11,7 @@ import {
   type AgentConnection,
   type AgentInit,
   type CollectedTurn,
+  type CollectOptions,
   type ForkPoint,
   type ListedSession,
   type OpenedSession,
@@ -241,6 +242,7 @@ export class DualAcpConnection implements AgentConnection {
     taskId: string,
     options?: { maxBytes?: number; beforeOffset?: number },
   ) => Promise<import('@shared/agent-host').TaskLogResult>
+  canForkRewind?: (sessionId: string, cwd: string) => Promise<boolean>
   rewindSession?: (
     sessionId: string,
     cwd: string,
@@ -306,6 +308,8 @@ export class DualAcpConnection implements AgentConnection {
         }
         return d.taskLog(sessionId, taskId, options)
       }
+      this.canForkRewind = (sessionId, cwd) =>
+        this.requireDelegate().canForkRewind?.(sessionId, cwd) ?? Promise.resolve(true)
       this.rewindSession = (sessionId, cwd, point, title) => {
         const d = this.requireDelegate()
         if (!d.rewindSession) {
@@ -362,6 +366,9 @@ export class DualAcpConnection implements AgentConnection {
       : undefined
     this.taskLog = delegate.taskLog
       ? (sessionId, taskId, options) => delegate.taskLog!(sessionId, taskId, options)
+      : undefined
+    this.canForkRewind = delegate.canForkRewind
+      ? (sessionId, cwd) => delegate.canForkRewind!(sessionId, cwd)
       : undefined
     this.rewindSession = delegate.rewindSession
       ? (sessionId, cwd, point, title) => delegate.rewindSession!(sessionId, cwd, point, title)
@@ -692,18 +699,23 @@ export class DualAcpConnection implements AgentConnection {
     return this.requireDelegate().prompt(sessionId, prompt, sent, options)
   }
 
-  collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
-    return this.requireDelegate().collect(sessionId, prompt)
+  collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
+    return this.requireDelegate().collect(sessionId, prompt, options)
   }
 
   collectWithUsage(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn> {
     const delegate = this.requireDelegate()
-    if (delegate.collectWithUsage) return delegate.collectWithUsage(sessionId, prompt)
+    if (delegate.collectWithUsage) return delegate.collectWithUsage(sessionId, prompt, options)
     const startedAt = performance.now()
-    return delegate.collect(sessionId, prompt).then((texts) => ({
+    return delegate.collect(sessionId, prompt, options).then((texts) => ({
       texts,
       tokens: null,
       model: null,

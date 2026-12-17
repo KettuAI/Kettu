@@ -22,6 +22,12 @@ export const DRIVER_FORCE_CLOSE_MS = 1_000
 export const DRIVER_KILL_MS = 5_000
 /** Consecutive MCP `-32001` timeouts on a session before tearing it down to respawn fresh. */
 export const DRIVER_TIMEOUT_RESET_THRESHOLD = 1
+/** Sliding window used to detect repeated unexpected `cua-driver` crashes. */
+export const DRIVER_CRASH_WINDOW_MS = 60_000
+/** Unexpected driver crashes within `DRIVER_CRASH_WINDOW_MS` that open the crash breaker. */
+export const DRIVER_CRASH_LIMIT = 3
+/** Cooldown while the crash breaker is open so retries cannot trigger repeated crash loops. */
+export const DRIVER_CRASH_COOLDOWN_MS = 30_000
 /** JSON-RPC / MCP SDK error code for a timed-out request. */
 export const MCP_REQUEST_TIMEOUT_CODE = -32001
 /** JSON-RPC / MCP SDK error code for a closed transport connection. */
@@ -103,6 +109,46 @@ export function isMcpConnectionError(error: unknown): boolean {
   return false
 }
 
+export interface DriverCrashDetails {
+  readonly tool?: string
+  readonly crashCount: number
+  readonly circuitOpen: boolean
+  /** True when the call was refused before spawning because the crash breaker was already open. */
+  readonly blockedByCircuit: boolean
+  readonly retryAfterMs?: number
+  readonly detail?: string
+  readonly cause?: unknown
+}
+
+/**
+ * Raised when `cua-driver` exits unexpectedly mid-call (such as a native `SIGSEGV`) or when
+ * repeated crashes have temporarily opened the crash-loop circuit breaker.
+ */
+export class ComputerDriverCrashError extends Error {
+  readonly code = 'driver_crashed' as const
+  readonly tool?: string
+  readonly crashCount: number
+  readonly circuitOpen: boolean
+  readonly blockedByCircuit: boolean
+  readonly retryAfterMs?: number
+  readonly detail?: string
+
+  constructor(message: string, details: DriverCrashDetails) {
+    super(message, details.cause !== undefined ? { cause: details.cause } : undefined)
+    this.name = 'ComputerDriverCrashError'
+    this.tool = details.tool
+    this.crashCount = details.crashCount
+    this.circuitOpen = details.circuitOpen
+    this.blockedByCircuit = details.blockedByCircuit
+    this.retryAfterMs = details.retryAfterMs
+    this.detail = details.detail
+  }
+}
+
+export function isDriverCrashError(error: unknown): error is ComputerDriverCrashError {
+  return error instanceof ComputerDriverCrashError
+}
+
 export interface DriverCallOptions {
   /** Overrides `DRIVER_CALL_MS` for this call. */
   timeoutMs?: number
@@ -155,10 +201,19 @@ export interface ComputerDriverDeps {
   connectTimeoutMs?: number
   closeTimeoutMs?: number
   timeoutResetThreshold?: number
+  crashWindowMs?: number
+  crashLimit?: number
+  crashCooldownMs?: number
   /** Test seam for creating the MCP client and transport. */
   createConnection?: () => Promise<DriverConnection>
   /** Test seam for force-terminating a wedged child PID. */
   killPid?: (pid: number) => Promise<void>
+}
+
+interface CrashState {
+  crashCount: number
+  circuitOpen: boolean
+  retryAfterMs?: number
 }
 
 interface DriverSession {
@@ -168,8 +223,11 @@ interface DriverSession {
   pid: number | null
   ready: Promise<DriverClientLike>
   tail: string
+  exitDetail: string
   closing: Promise<void> | null
   closed: boolean
+  unexpectedExit: boolean
+  crashRecorded: boolean
   forceKilled: boolean
   consecutiveTimeouts: number
 }
@@ -236,6 +294,10 @@ export class ComputerDriver {
   private nextSessionId = 1
   /** Incremented by explicit `stop()` so callers waiting on teardown abort instead of respawning. */
   private stopEpoch = 0
+  /** Timestamps of unexpected driver exits within the active sliding crash window. */
+  private crashTimestamps: number[] = []
+  /** Epoch timestamp until which respawns are paused after hitting the crash-loop limit. */
+  private crashCooldownUntil = 0
 
   constructor(private readonly deps: ComputerDriverDeps) {}
 
@@ -249,9 +311,10 @@ export class ComputerDriver {
     this.clearIdle()
     const timeoutMs = options?.timeoutMs ?? this.deps.callTimeoutMs ?? DRIVER_CALL_MS
     const resetOnTimeout = options?.resetOnTimeout ?? true
+    const callEpoch = this.stopEpoch
     let session: DriverSession | null = null
     try {
-      const acquired = await this.acquire()
+      const acquired = await this.acquire(tool)
       session = acquired.session
       const result = (await acquired.client.callTool({ name: tool, arguments: args }, undefined, {
         timeout: timeoutMs,
@@ -260,7 +323,20 @@ export class ComputerDriver {
       return result
     } catch (error) {
       if (session) {
-        await this.handleCallFailure(session, tool, timeoutMs, resetOnTimeout, error)
+        const intentionalStop = this.stopEpoch !== callEpoch || session.closing !== null
+        await this.handleCallFailure(
+          session,
+          tool,
+          timeoutMs,
+          resetOnTimeout,
+          intentionalStop,
+          error,
+        )
+        if (!intentionalStop && (session.unexpectedExit || isMcpConnectionError(error))) {
+          session.unexpectedExit = true
+          const crash = this.recordCrash(session)
+          throw this.buildCrashError(tool, crash, session.exitDetail, error, false)
+        }
       }
       throw error
     } finally {
@@ -273,17 +349,25 @@ export class ComputerDriver {
   async stop(): Promise<void> {
     this.stopEpoch++
     this.clearIdle()
+    this.crashTimestamps = []
+    this.crashCooldownUntil = 0
     const session = this.session
     this.session = null
     if (session) await this.teardownSession(session, 'stopped', false)
     if (this.retiring) await this.retiring.catch(() => {})
   }
 
-  private async acquire(): Promise<{ session: DriverSession; client: DriverClientLike }> {
+  private async acquire(
+    tool: string,
+  ): Promise<{ session: DriverSession; client: DriverClientLike }> {
     const epoch = this.stopEpoch
     while (this.retiring) {
       await this.retiring.catch(() => {})
       if (this.stopEpoch !== epoch) throw new Error('Cua Driver was stopped')
+    }
+    const openCircuit = this.openCircuitState()
+    if (openCircuit) {
+      throw this.buildCrashError(tool, openCircuit, '', undefined, true)
     }
     const session = this.session ?? this.startSession()
     const client = await session.ready
@@ -301,8 +385,11 @@ export class ComputerDriver {
       pid: null,
       ready: null as unknown as Promise<DriverClientLike>,
       tail: '',
+      exitDetail: '',
       closing: null,
       closed: false,
+      unexpectedExit: false,
+      crashRecorded: false,
       forceKilled: false,
       consecutiveTimeouts: 0,
     }
@@ -327,6 +414,7 @@ export class ComputerDriver {
   }
 
   private async openSession(session: DriverSession): Promise<DriverClientLike> {
+    const startEpoch = this.stopEpoch
     let connection: DriverConnection
     try {
       connection = await this.createConnection()
@@ -357,8 +445,20 @@ export class ComputerDriver {
       const unexpected = this.session === session && !session.closing
       if (this.session === session) this.session = null
       if (unexpected) {
-        const detail = session.tail.trim().slice(-500)
-        this.deps.log('warn', detail ? `Cua Driver exited: ${detail}` : 'Cua Driver exited')
+        session.unexpectedExit = true
+        session.exitDetail = session.tail.trim().slice(-500)
+        const crash = this.recordCrash(session)
+        const limit = this.crashLimit()
+        const pauseNote =
+          crash.circuitOpen && crash.retryAfterMs !== undefined
+            ? `; pausing respawns for ${Math.ceil(crash.retryAfterMs / 1_000)}s`
+            : ''
+        this.deps.log(
+          'warn',
+          session.exitDetail
+            ? `Cua Driver exited unexpectedly (${crash.crashCount}/${limit}${pauseNote}): ${session.exitDetail}`
+            : `Cua Driver exited unexpectedly (${crash.crashCount}/${limit}${pauseNote})`,
+        )
       }
     }
 
@@ -387,8 +487,19 @@ export class ComputerDriver {
       await client.connect(transport, { timeout: connectTimeoutMs })
     } catch (error) {
       if (typeof transport.pid === 'number') session.pid = transport.pid
+      const intentionalStop = this.stopEpoch !== startEpoch || session.closing !== null
+      const crashed = !intentionalStop && (session.unexpectedExit || isMcpConnectionError(error))
+      let crash: CrashState | null = null
+      if (crashed) {
+        session.unexpectedExit = true
+        if (!session.exitDetail) session.exitDetail = session.tail.trim().slice(-500)
+        crash = this.recordCrash(session)
+      }
       if (this.session === session) this.session = null
-      await this.teardownSession(session, 'startup failed', isMcpTimeoutError(error))
+      await this.teardownSession(session, 'startup failed', isMcpTimeoutError(error) || crashed)
+      if (crash) {
+        throw this.buildCrashError(undefined, crash, session.exitDetail, error, false)
+      }
       throw error
     }
 
@@ -407,6 +518,7 @@ export class ComputerDriver {
     tool: string,
     timeoutMs: number,
     resetOnTimeout: boolean,
+    intentionalStop: boolean,
     error: unknown,
   ): Promise<void> {
     if (this.session !== session || session.closing || session.closed) return
@@ -433,13 +545,87 @@ export class ComputerDriver {
       return
     }
 
-    if (isMcpConnectionError(error)) {
+    if (!intentionalStop && isMcpConnectionError(error)) {
+      session.unexpectedExit = true
+      if (!session.exitDetail) session.exitDetail = session.tail.trim().slice(-500)
+      const crash = this.recordCrash(session)
+      const limit = this.crashLimit()
+      const pauseNote =
+        crash.circuitOpen && crash.retryAfterMs !== undefined
+          ? `; pausing respawns for ${Math.ceil(crash.retryAfterMs / 1_000)}s`
+          : '; resetting driver'
       this.deps.log(
         'warn',
-        `Cua Driver connection failed on ${tool}: ${errorMessage(error)}; resetting driver`,
+        `Cua Driver connection failed on ${tool} (${crash.crashCount}/${limit}): ${errorMessage(error)}${pauseNote}`,
       )
       await this.teardownSession(session, `connection error on ${tool}`, true)
     }
+  }
+
+  private crashLimit(): number {
+    return Math.max(1, this.deps.crashLimit ?? DRIVER_CRASH_LIMIT)
+  }
+
+  private pruneCrashes(now: number): void {
+    const windowMs = Math.max(1, this.deps.crashWindowMs ?? DRIVER_CRASH_WINDOW_MS)
+    this.crashTimestamps = this.crashTimestamps.filter((ts) => now - ts < windowMs)
+    if (this.crashCooldownUntil > 0 && now >= this.crashCooldownUntil) {
+      this.crashCooldownUntil = 0
+    }
+  }
+
+  private openCircuitState(): CrashState | null {
+    const now = Date.now()
+    this.pruneCrashes(now)
+    if (this.crashCooldownUntil <= now) return null
+    return {
+      crashCount: this.crashTimestamps.length,
+      circuitOpen: true,
+      retryAfterMs: Math.max(1, this.crashCooldownUntil - now),
+    }
+  }
+
+  private recordCrash(session: DriverSession): CrashState {
+    const now = Date.now()
+    this.pruneCrashes(now)
+    if (!session.crashRecorded) {
+      session.crashRecorded = true
+      this.crashTimestamps.push(now)
+      if (this.crashTimestamps.length >= this.crashLimit()) {
+        const cooldownMs = Math.max(1, this.deps.crashCooldownMs ?? DRIVER_CRASH_COOLDOWN_MS)
+        this.crashCooldownUntil = Math.max(this.crashCooldownUntil, now + cooldownMs)
+      }
+    }
+    const circuitOpen = this.crashCooldownUntil > now
+    return {
+      crashCount: this.crashTimestamps.length,
+      circuitOpen,
+      ...(circuitOpen ? { retryAfterMs: Math.max(1, this.crashCooldownUntil - now) } : {}),
+    }
+  }
+
+  private buildCrashError(
+    tool: string | undefined,
+    crash: CrashState,
+    detail: string,
+    cause: unknown,
+    blockedByCircuit: boolean,
+  ): ComputerDriverCrashError {
+    const suffix = detail ? `: ${detail}` : ''
+    const message = blockedByCircuit
+      ? `Cua Driver is paused after ${crash.crashCount} recent crashes`
+      : tool
+        ? `Cua Driver crashed during ${tool}${suffix}`
+        : `Cua Driver crashed unexpectedly${suffix}`
+    return new ComputerDriverCrashError(message, {
+      ...(tool ? { tool } : {}),
+      crashCount: crash.crashCount,
+      circuitOpen: crash.circuitOpen,
+      blockedByCircuit,
+      ...(crash.retryAfterMs !== undefined ? { retryAfterMs: crash.retryAfterMs } : {}),
+      ...(detail ? { detail } : {}),
+      ...(cause !== undefined ? { cause } : {}),
+    })
   }
 
   private async forceKillSession(session: DriverSession, pid: number | null): Promise<void> {

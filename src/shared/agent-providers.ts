@@ -572,6 +572,16 @@ const OPENCODE_EFFORT_LEVELS: readonly string[] = [
   'max',
 ]
 const OPENCODE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
+const DEEPSEEK_EFFORT_LEVELS: readonly string[] = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+const DEEPSEEK_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
 
 function capitalizeEffort(level: string): string {
   return level.charAt(0).toUpperCase() + level.slice(1)
@@ -587,6 +597,8 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
     case 'pi':
       return 'thought_level'
     case 'opencode':
+      return 'effort'
+    case 'deepseek':
       return 'effort'
     default:
       return null
@@ -648,6 +660,18 @@ export function providerModelEffortLevels(
       if (model?.reasoning === true) return [...OPENCODE_DEFAULT_EFFORT_LEVELS]
       return []
     }
+    case 'deepseek': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, DEEPSEEK_EFFORT_LEVELS, {
+          none: 'off',
+        })
+        // dsh-llm-pi-ai rejects reasoningEfforts dicts with no level beyond "off".
+        if (levels.some((level) => level !== 'off')) return levels
+        if (levels.length > 0) return []
+      }
+      if (model?.reasoning === true) return [...DEEPSEEK_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
     default:
       return []
   }
@@ -701,7 +725,11 @@ export function buildProviderEffortOption(
   const levels = providerModelEffortLevels(harnessId, model)
   if (levels.length === 0) return null
   const carried = currentValue ? carriedEffort(levels, currentValue) : null
-  const value = carried ?? (levels.includes('medium') ? 'medium' : levels[0]!)
+  const value =
+    carried ??
+    (levels.includes('medium')
+      ? 'medium'
+      : (levels.find((level) => !NON_TUNABLE_EFFORT_VALUES.has(level)) ?? levels[0]!))
   return {
     id: optionId,
     name: harnessId === 'codex' ? 'Reasoning effort' : harnessId === 'pi' ? 'Thinking' : 'Effort',
@@ -749,7 +777,7 @@ export function resolveProviderEffortOption({
       ? String(fallbackOption.value)
       : undefined
   const effectivePicked = pickedValue ?? fallbackValue
-  if (!modelMeta?.reasoningLevels?.length) {
+  if (harnessId !== 'deepseek' && !modelMeta?.reasoningLevels?.length) {
     const known = knownLevels?.[providerView.model]
     if (hasUsableEffortChoices(known)) {
       const levels = known.choices.map((c) => c.value)

@@ -268,6 +268,8 @@ export class ArtifactProjectFiles {
   private readonly officeEnabling = new Map<string, EnablingSync>()
   /** Document image folders reserved by saves currently in flight. */
   private readonly reservedImages = new Map<string, string>()
+  /** Monotonic per-artifact counter incremented by stop() to cancel pre-stop sync writes. */
+  private readonly stopGeneration = new Map<string, number>()
 
   constructor(private readonly deps: ProjectFilesDeps) {
     this.file = new JsonFile<ProjectFilesData>({
@@ -353,6 +355,7 @@ export class ArtifactProjectFiles {
     ask?: boolean
     replace?: boolean
   }): Promise<string> {
+    const gen = this.generationOf(input.id)
     await this.ready
     const link = this.data.office?.[input.id]
     if (!link) throw new HostError('invalid_params', 'The artifact was not opened from a file')
@@ -367,7 +370,12 @@ export class ArtifactProjectFiles {
         await this.writeOffice(input.id, found, input.replace === true)
         const now = this.data.office?.[input.id] ?? link
         writtenPath = now.path
-        const next: OfficeLink = { ...now, sync: input.sync ?? now.sync, ask: input.ask ?? now.ask }
+        const stopped = this.generationOf(input.id) !== gen
+        const next: OfficeLink = {
+          ...now,
+          sync: stopped ? false : (input.sync ?? now.sync),
+          ask: input.ask ?? now.ask,
+        }
         if (next.sync) delete next.stopped
         if (next.sync !== now.sync || next.ask !== now.ask || next.stopped !== now.stopped) {
           await this.setOffice(input.id, next)
@@ -384,8 +392,8 @@ export class ArtifactProjectFiles {
     } finally {
       if (enabling) pending = this.endEnabling(this.officeEnabling, input.id)
     }
-    if (syncedAfter) {
-      await this.catchUpOffice(input.id, writtenPath, found.version.version, pending)
+    if (syncedAfter && this.generationOf(input.id) === gen) {
+      await this.catchUpOffice(input.id, writtenPath, found.version.version, pending, gen)
     }
     return writtenPath
   }
@@ -405,6 +413,7 @@ export class ArtifactProjectFiles {
     const problem = projectFileProblem(input.file)
     if (problem) throw new HostError('invalid_params', `path ${problem}`)
     const file = normalizeProjectFile(input.file)
+    const gen = this.generationOf(input.id)
     await this.ready
     const found = await this.document(input.id, input.version)
     if (input.sync) this.beginEnabling(this.docEnabling, input.id, found.version.version)
@@ -417,7 +426,7 @@ export class ArtifactProjectFiles {
           knownImagesDir,
           allowExistingImages: input.replace,
         })
-        if (input.sync) {
+        if (input.sync && this.generationOf(input.id) === gen) {
           await this.keep(input.id, file, imagesDir)
           const cursor = this.cursorFor(this.docCursor, input.id, file)
           cursor.synced = Math.max(cursor.synced, found.version.version)
@@ -430,8 +439,8 @@ export class ArtifactProjectFiles {
     } finally {
       if (input.sync) pending = this.endEnabling(this.docEnabling, input.id)
     }
-    if (input.sync) {
-      await this.catchUpDocument(input.id, file, found.version.version, pending)
+    if (input.sync && this.generationOf(input.id) === gen) {
+      await this.catchUpDocument(input.id, file, found.version.version, pending, gen)
     }
     return file
   }
@@ -441,6 +450,7 @@ export class ArtifactProjectFiles {
    * there, and keeps it in sync. Returns the path written; null for one in a scratch folder.
    */
   async saveNew(id: string, folder = DOCUMENTS_FOLDER): Promise<string | null> {
+    const gen = this.generationOf(id)
     await this.ready
     const latest = await this.deps.read(id)
     if (this.deps.scratch(latest.artifact.project)) return null
@@ -455,10 +465,12 @@ export class ArtifactProjectFiles {
         try {
           await this.queue(id, async () => {
             const imagesDir = await this.writeVersion(found, file, false)
-            await this.keep(id, file, imagesDir)
-            const cursor = this.cursorFor(this.docCursor, id, file)
-            cursor.synced = Math.max(cursor.synced, found.version.version)
-            cursor.notified = Math.max(cursor.notified, found.version.version)
+            if (this.generationOf(id) === gen) {
+              await this.keep(id, file, imagesDir)
+              const cursor = this.cursorFor(this.docCursor, id, file)
+              cursor.synced = Math.max(cursor.synced, found.version.version)
+              cursor.notified = Math.max(cursor.notified, found.version.version)
+            }
           })
         } catch (error) {
           if (error instanceof HostError && error.code === 'conflict') continue
@@ -473,23 +485,28 @@ export class ArtifactProjectFiles {
     if (savedFile === null) {
       throw new HostError('conflict', `No free name for ${first} in the project`)
     }
-    await this.catchUpDocument(id, savedFile, found.version.version, pending)
+    if (this.generationOf(id) === gen) {
+      await this.catchUpDocument(id, savedFile, found.version.version, pending, gen)
+    }
     return savedFile
   }
 
   /** Stops writing the artifact's file; the file stays in the project, and an Office one linked. */
   async stop(id: string): Promise<void> {
+    this.stopGeneration.set(id, this.generationOf(id) + 1)
     await this.ready
-    this.docCursor.delete(id)
-    this.officeCursor.delete(id)
-    await this.keep(id, null)
-    const link = this.data.office?.[id]
-    if (link?.sync) await this.setOffice(id, { ...link, sync: false })
-    else if (link?.stopped) {
-      const next = { ...link }
-      delete next.stopped
-      await this.setOffice(id, next)
-    }
+    await this.queue(id, async () => {
+      this.docCursor.delete(id)
+      this.officeCursor.delete(id)
+      await this.keep(id, null)
+      const link = this.data.office?.[id]
+      if (link?.sync) await this.setOffice(id, { ...link, sync: false })
+      else if (link?.stopped) {
+        const next = { ...link }
+        delete next.stopped
+        await this.setOffice(id, next)
+      }
+    })
   }
 
   /**
@@ -498,19 +515,21 @@ export class ArtifactProjectFiles {
    * versions are ignored so synced files advance monotonically.
    */
   versioned(id: string, version: number): Promise<void> {
+    const gen = this.generationOf(id)
     const docPending = this.docEnabling.get(id)
     if (docPending && version > docPending.maxVersion) docPending.maxVersion = version
     const officePending = this.officeEnabling.get(id)
     if (officePending && version > officePending.maxVersion) officePending.maxVersion = version
     return this.ready.then(async () => {
+      if (this.generationOf(id) !== gen) return
       const tasks: Promise<void>[] = []
       const link = this.data.office?.[id]
       if (link?.sync) {
-        tasks.push(this.syncOfficeVersion(id, link.path, version))
+        tasks.push(this.syncOfficeVersion(id, link.path, version, gen))
       }
       const kept = this.data.synced[id]
       if (kept) {
-        tasks.push(this.syncDocumentVersion(id, kept.path, version))
+        tasks.push(this.syncDocumentVersion(id, kept.path, version, gen))
       }
       if (tasks.length === 1) return tasks[0]
       if (tasks.length > 1) await Promise.all(tasks)
@@ -523,6 +542,10 @@ export class ArtifactProjectFiles {
       await Promise.allSettled([...this.writing.values()])
     }
     await this.file.flush()
+  }
+
+  private generationOf(id: string): number {
+    return this.stopGeneration.get(id) ?? 0
   }
 
   private beginEnabling(map: Map<string, EnablingSync>, id: string, version: number): void {
@@ -552,62 +575,96 @@ export class ArtifactProjectFiles {
     return fresh
   }
 
-  private syncDocumentVersion(id: string, targetPath: string, version: number): Promise<void> {
+  private syncDocumentVersion(
+    id: string,
+    targetPath: string,
+    version: number,
+    gen: number,
+  ): Promise<void> {
+    if (this.generationOf(id) !== gen) return Promise.resolve()
     const cursor = this.cursorFor(this.docCursor, id, targetPath)
     if (version <= cursor.synced || version < cursor.notified) return Promise.resolve()
     cursor.notified = Math.max(cursor.notified, version)
     return this.queue(id, async () => {
-      const kept = this.data.synced[id]
-      // Stopped, or saved elsewhere, while the write waited.
-      if (!kept || kept.path !== targetPath) return
-      const current = this.cursorFor(this.docCursor, id, targetPath)
-      if (version <= current.synced || version < current.notified) return
-      const found = await this.deps.read(id, version)
-      if (found.type?.name !== 'document') return
-      const imagesDir = await this.writeVersion(found, kept.path, true, {
-        knownImagesDir: kept.imagesDir,
-        allowExistingImages: false,
-        shouldWrite: () => this.data.synced[id]?.path === targetPath,
-      })
-      if (this.data.synced[id]?.path === targetPath) {
-        current.synced = Math.max(current.synced, found.version.version)
-        if (imagesDir && this.data.synced[id]?.imagesDir !== imagesDir) {
-          await this.keep(id, targetPath, imagesDir)
+      try {
+        if (this.generationOf(id) !== gen) return
+        const kept = this.data.synced[id]
+        // Stopped, or saved elsewhere, while the write waited.
+        if (!kept || kept.path !== targetPath) return
+        const current = this.cursorFor(this.docCursor, id, targetPath)
+        if (version <= current.synced || version < current.notified) return
+        const found = await this.deps.read(id, version)
+        if (this.generationOf(id) !== gen) return
+        if (found.type?.name !== 'document') return
+        const imagesDir = await this.writeVersion(found, kept.path, true, {
+          knownImagesDir: kept.imagesDir,
+          allowExistingImages: false,
+          shouldWrite: () =>
+            this.generationOf(id) === gen && this.data.synced[id]?.path === targetPath,
+        })
+        if (this.generationOf(id) === gen && this.data.synced[id]?.path === targetPath) {
+          current.synced = Math.max(current.synced, found.version.version)
+          if (imagesDir && this.data.synced[id]?.imagesDir !== imagesDir) {
+            await this.keep(id, targetPath, imagesDir)
+          }
         }
+      } catch (error: unknown) {
+        this.deps.log(
+          'warn',
+          `Could not write ${id} v${version} to ${targetPath}: ${(error as Error).message}`,
+        )
       }
-    }).catch((error: unknown) => {
-      this.deps.log(
-        'warn',
-        `Could not write ${id} v${version} to ${targetPath}: ${(error as Error).message}`,
-      )
     })
   }
 
-  private syncOfficeVersion(id: string, targetPath: string, version: number): Promise<void> {
+  private syncOfficeVersion(
+    id: string,
+    targetPath: string,
+    version: number,
+    gen: number,
+  ): Promise<void> {
+    if (this.generationOf(id) !== gen) return Promise.resolve()
     const cursor = this.cursorFor(this.officeCursor, id, targetPath)
     if (version <= cursor.synced || version < cursor.notified) return Promise.resolve()
     cursor.notified = Math.max(cursor.notified, version)
     return this.queue(id, async () => {
-      const now = this.data.office?.[id]
-      if (!now?.sync || now.path !== targetPath) return
-      const current = this.cursorFor(this.officeCursor, id, targetPath)
-      if (version <= current.synced || version < current.notified) return
-      const found = await this.deps.read(id, version)
-      const wrote = await this.writeOffice(id, found, false, true)
-      if (wrote && this.data.office?.[id]?.path === targetPath) {
-        current.synced = Math.max(current.synced, found.version.version)
-      }
-    }).catch(async (error: unknown) => {
-      this.deps.log(
-        'warn',
-        `Could not write ${id} v${version} to ${targetPath}: ${(error as Error).message}`,
-      )
-      // Changed outside Kettu: syncing stops, so the next save asks instead of replacing it.
-      const now = this.data.office?.[id]
-      if (error instanceof HostError && error.code === 'conflict' && now?.sync) {
-        await this.setOffice(id, { ...now, sync: false, stopped: 'changed' })
-        this.officeCursor.delete(id)
-        this.deps.syncStopped?.(id, now.path)
+      try {
+        if (this.generationOf(id) !== gen) return
+        const now = this.data.office?.[id]
+        if (!now?.sync || now.path !== targetPath) return
+        const current = this.cursorFor(this.officeCursor, id, targetPath)
+        if (version <= current.synced || version < current.notified) return
+        const found = await this.deps.read(id, version)
+        if (this.generationOf(id) !== gen) return
+        const wrote = await this.writeOffice(
+          id,
+          found,
+          false,
+          () =>
+            this.generationOf(id) === gen &&
+            this.data.office?.[id]?.sync === true &&
+            this.data.office?.[id]?.path === targetPath,
+        )
+        if (wrote && this.generationOf(id) === gen && this.data.office?.[id]?.path === targetPath) {
+          current.synced = Math.max(current.synced, found.version.version)
+        }
+      } catch (error: unknown) {
+        this.deps.log(
+          'warn',
+          `Could not write ${id} v${version} to ${targetPath}: ${(error as Error).message}`,
+        )
+        // Changed outside Kettu: syncing stops, so the next save asks instead of replacing it.
+        const now = this.data.office?.[id]
+        if (
+          error instanceof HostError &&
+          error.code === 'conflict' &&
+          now?.sync &&
+          this.generationOf(id) === gen
+        ) {
+          await this.setOffice(id, { ...now, sync: false, stopped: 'changed' })
+          this.officeCursor.delete(id)
+          this.deps.syncStopped?.(id, now.path)
+        }
       }
     })
   }
@@ -617,9 +674,11 @@ export class ArtifactProjectFiles {
     file: string,
     writtenVersion: number,
     notifiedDuringSave: number,
+    gen: number,
   ): Promise<void> {
-    if (this.data.synced[id]?.path !== file) return
+    if (this.generationOf(id) !== gen || this.data.synced[id]?.path !== file) return
     const latest = await this.deps.read(id).catch(() => null)
+    if (this.generationOf(id) !== gen || this.data.synced[id]?.path !== file) return
     const cursor = this.cursorFor(this.docCursor, id, file)
     const target = Math.max(
       latest?.version.version ?? 0,
@@ -628,7 +687,7 @@ export class ArtifactProjectFiles {
       cursor.notified,
     )
     if (target <= writtenVersion) return
-    await this.syncDocumentVersion(id, file, target)
+    await this.syncDocumentVersion(id, file, target, gen)
   }
 
   private async catchUpOffice(
@@ -636,10 +695,13 @@ export class ArtifactProjectFiles {
     file: string,
     writtenVersion: number,
     notifiedDuringSave: number,
+    gen: number,
   ): Promise<void> {
     const link = this.data.office?.[id]
-    if (!link?.sync || link.path !== file) return
+    if (this.generationOf(id) !== gen || !link?.sync || link.path !== file) return
     const latest = await this.deps.read(id).catch(() => null)
+    const now = this.data.office?.[id]
+    if (this.generationOf(id) !== gen || !now?.sync || now.path !== file) return
     const cursor = this.cursorFor(this.officeCursor, id, file)
     const target = Math.max(
       latest?.version.version ?? 0,
@@ -648,7 +710,7 @@ export class ArtifactProjectFiles {
       cursor.notified,
     )
     if (target <= writtenVersion) return
-    await this.syncOfficeVersion(id, file, target)
+    await this.syncOfficeVersion(id, file, target, gen)
   }
 
   private async document(id: string, version?: number): Promise<FoundVersion> {
@@ -791,11 +853,11 @@ export class ArtifactProjectFiles {
     id: string,
     found: FoundVersion,
     replace: boolean,
-    auto = false,
+    shouldWrite?: () => boolean,
   ): Promise<boolean> {
     const link = this.data.office?.[id]
     if (!link) throw new HostError('invalid_params', 'The artifact was not opened from a file')
-    if (auto && !link.sync) return false
+    if (shouldWrite && !shouldWrite()) return false
     if (found.type?.name !== OFFICE_TYPES[link.format]) {
       throw new HostError(
         'invalid_params',
@@ -806,18 +868,17 @@ export class ArtifactProjectFiles {
     const expectedStamp = !replace ? link.stamp : undefined
     if (expectedStamp) {
       const now = await this.deps.stamp(project, link.path)
+      if (shouldWrite && !shouldWrite()) return false
       if (!sameStamp(expectedStamp, now)) {
         throw new HostError('conflict', `${link.path} changed outside Kettu since it was opened`)
       }
     }
     let bytes = await this.deps.office(found, link.format)
-    if (auto) {
-      const current = this.data.office?.[id]
-      if (!current?.sync || current.path !== link.path) return false
-    }
+    if (shouldWrite && !shouldWrite()) return false
     if (link.format === 'csv') bytes = csvAs(bytes, link.csv ?? { bom: false, crlf: false })
     if (expectedStamp) {
       const now = await this.deps.stamp(project, link.path)
+      if (shouldWrite && !shouldWrite()) return false
       if (!sameStamp(expectedStamp, now)) {
         throw new HostError('conflict', `${link.path} changed outside Kettu since it was opened`)
       }

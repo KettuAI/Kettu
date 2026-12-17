@@ -135,8 +135,8 @@ import {
 import type { FileAccessAskInfo, FileAccessSettleInfo } from './file-access/service'
 import { CONTEXT_REFRESH_MS, type ContextEstimates } from '@shared/context'
 import {
-  canEditAt,
   hasAgentOutput,
+  isEditablePrompt,
   lastSwitchAt,
   promptLine,
   promptOccurrence,
@@ -473,6 +473,8 @@ import { workflowToolStructured } from './workflow/tools'
 import {
   hasModelOption,
   isValueOf,
+  mergeStartValues,
+  preValidateStartValues,
   readCachedCommandsEntry,
   resolveModelChoiceValue,
   resolveStartOption,
@@ -480,6 +482,7 @@ import {
   startOrder,
   stripKettuToolSkills,
   updateCachedCommandsEntry,
+  wantedStartOptions,
   withFreshModels,
   type AgentOptionsStore,
   type CachedAgentCommands,
@@ -530,8 +533,10 @@ import {
 } from './config-notice'
 import {
   AgentRequestError,
+  ForkSubagentUnsupportedError,
   promptBlocks,
   RewindPointMissingError,
+  RewindUnsupportedError,
   skillNotice,
   SideQuestionUnsupported,
   type AgentConnection,
@@ -10099,10 +10104,7 @@ export class SessionManager {
         : rawRemembered
       const built = this.buildBotStartOptions(
         params.agentId,
-        {
-          ...remembered,
-          ...extraOptions,
-        },
+        mergeStartValues(this.knownOptionsOf(params.agentId), remembered, extraOptions),
         { model: resolvedWorkModel, effort: params.effort ?? null },
       )
       if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories
@@ -11339,6 +11341,8 @@ export class SessionManager {
       'remoteStartedBy',
       'queue',
       'rewound',
+      'noRewind',
+      'noForkRewind',
       'carried',
       'pinnedAt',
       'pinScope',
@@ -11447,6 +11451,8 @@ export class SessionManager {
       'remoteStartedBy',
       'queue',
       'rewound',
+      'noRewind',
+      'noForkRewind',
       'carried',
       'pinnedAt',
       'pinScope',
@@ -14349,6 +14355,7 @@ export class SessionManager {
       ...(pendingInterSession.length > 0 ? { pendingInterSession } : {}),
       ...(record.rewound ? { rewound: { turns: record.rewound.turns } } : {}),
       ...(record.noRewind ? { noRewind: true } : {}),
+      ...(record.noForkRewind ? { noForkRewind: true } : {}),
       ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
       ...(record.origin === 'subagent'
         ? {}
@@ -16899,6 +16906,13 @@ export class SessionManager {
         { op: 'entry.add', entry: { kind: 'subagent', id: entryId, sessionId: child.id } },
       ])
     }
+    if (
+      harnessOf(parent.record.agentId) === 'antigravity' &&
+      parent.record.origin !== 'subagent' &&
+      parent.record.acpSessionId !== ''
+    ) {
+      this.markNoForkRewind(parent)
+    }
 
     const info = child.thread.session.subagent ?? {
       description: null,
@@ -17933,21 +17947,25 @@ export class SessionManager {
       // sessions carry only their explicit options so stale remembered model_config values (such
       // as a removed Codex speed tier) never leak in and block auto-start.
       if (params.scope || params.bot) {
+        const knownOptions = this.knownOptionsOf(params.agentId)
         const rawRemembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
         const remembered = record.provider
           ? this.withoutRememberedModels(params.agentId, rawRemembered)
           : rawRemembered
-        const base = {
-          ...remembered,
-          ...options,
-        }
+        const base = mergeStartValues(knownOptions, remembered, options)
         if (params.bot) {
           const explicitModel =
             typeof options.model === 'string' && options.model ? options.model : null
+          const rawExplicitEffort =
+            options.thought_level ??
+            options.effort ??
+            options.reasoning_effort ??
+            knownOptions
+              .filter((option) => option.category === 'thought_level')
+              .map((option) => options[option.id])
+              .find((value) => typeof value === 'string' && value.length > 0)
           const explicitEffort =
-            typeof options.thought_level === 'string' && options.thought_level
-              ? options.thought_level
-              : null
+            typeof rawExplicitEffort === 'string' && rawExplicitEffort ? rawExplicitEffort : null
           const built = this.buildBotStartOptions(params.agentId, base, {
             model: explicitModel,
             effort: explicitEffort,
@@ -17965,10 +17983,11 @@ export class SessionManager {
           if (modeOptId) live.startValues[modeOptId] = rawRequestedMode
         }
       } else if (params.startedBy !== undefined || params.remoteStartedBy !== undefined) {
-        live.startValues = {
-          ...this.startModeOf(params.agentId),
-          ...options,
-        }
+        live.startValues = mergeStartValues(
+          this.knownOptionsOf(params.agentId),
+          this.startModeOf(params.agentId),
+          options,
+        )
         const harness = harnessOf(params.agentId)
         if (live.startedMode && !isRanked(harness)) {
           const ceiling =
@@ -17985,6 +18004,7 @@ export class SessionManager {
           }
         }
       } else {
+        const knownOptions = this.knownOptionsOf(params.agentId)
         const rawRemembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
         // 使用第三方模型服务商时跳过记忆中的官方模型，避免启动后被历史官方模型覆写。
         const remembered = record.provider
@@ -17999,14 +18019,17 @@ export class SessionManager {
         const preparedOptions = record.provider
           ? this.withoutRememberedModels(params.agentId, rawPreparedOptions)
           : rawPreparedOptions
-        live.startValues = {
-          ...remembered,
-          ...startMode,
-          ...inherited,
-          ...preparedOptions,
-          ...options,
-        }
+        live.startValues = mergeStartValues(
+          knownOptions,
+          remembered,
+          startMode,
+          inherited,
+          preparedOptions,
+          options,
+        )
         const modeIds = this.modeOptionIdsOf(params.agentId)
+        const hasAnyModeKey = (layer: Readonly<Record<string, string | boolean>>): boolean =>
+          Object.keys(layer).some((k) => modeIds.has(k) || k === 'mode')
         const rememberedModes = new Set<string>()
         const inheritedModes = new Set<string>()
         const skipRemember = new Set<string>()
@@ -18015,29 +18038,33 @@ export class SessionManager {
             skipRemember.add(modelId)
           }
         }
+        const startHasMode = hasAnyModeKey(startMode)
+        const inheritedHasMode = hasAnyModeKey(inherited)
+        const preparedHasMode = hasAnyModeKey(preparedOptions)
+        const optionsHasMode = hasAnyModeKey(options)
         for (const id of Object.keys(remembered)) {
           if (
             modeIds.has(id) &&
-            !(id in startMode) &&
-            !(id in inherited) &&
-            !(id in preparedOptions) &&
-            !(id in options)
+            !startHasMode &&
+            !inheritedHasMode &&
+            !preparedHasMode &&
+            !optionsHasMode
           ) {
             rememberedModes.add(id)
             skipRemember.add(id)
           }
         }
         for (const id of Object.keys(startMode)) {
-          if (!(id in inherited) && !(id in preparedOptions) && !(id in options)) {
+          if (!inheritedHasMode && !preparedHasMode && !optionsHasMode) {
             skipRemember.add(id)
           }
         }
         for (const id of Object.keys(inherited)) {
-          if (!(id in preparedOptions) && !(id in options)) {
+          if (!preparedHasMode && !optionsHasMode) {
             inheritedModes.add(id)
             skipRemember.add(id)
           } else if (
-            !(id in options) ||
+            !optionsHasMode ||
             (params.preparedId !== undefined && options[id] === inherited[id])
           ) {
             skipRemember.add(id)
@@ -18203,9 +18230,10 @@ export class SessionManager {
     this.deps.task?.current?.sessionCreated(live.id, params.task)
     if (worktree && params.prepare) this.prepareWorktree(projectPath, worktree)
     try {
-      live.startValues = {
-        ...this.scopedStartValues(params.agentId, resolvedProvider.options),
-      }
+      live.startValues = mergeStartValues(
+        this.knownOptionsOf(params.agentId),
+        this.scopedStartValues(params.agentId, resolvedProvider.options),
+      )
       if (record.provider) {
         live.skipRememberKeys = this.modelOptionIdsOf(params.agentId)
       }
@@ -18383,7 +18411,10 @@ export class SessionManager {
     // to go from its first moment.
     this.deps.routine?.current?.sessionCreated(live.id, params.routine)
     try {
-      live.startValues = resolvedProvider.options
+      live.startValues = mergeStartValues(
+        this.knownOptionsOf(params.agentId),
+        resolvedProvider.options,
+      )
       if (record.provider) {
         live.skipRememberKeys = this.modelOptionIdsOf(params.agentId)
       }
@@ -19254,18 +19285,7 @@ export class SessionManager {
         this.refreshRelease(live)
       } else if (Object.keys(changedOptions).length > 0 && !live.connection?.isClosed) {
         const finalConfig = live.thread.session.config
-        const wanted = Object.entries(changedOptions).flatMap(([id, value]): ConfigOption[] => {
-          const resolved = resolveStartOption(finalConfig, id, value)
-          if (resolved) return [{ ...resolved.option, value: resolved.value }]
-          const fallback =
-            ownConfig.find(
-              (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
-            ) ??
-            cachedConfig.find(
-              (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
-            )
-          return fallback ? [{ ...fallback, value }] : []
-        })
+        const wanted = wantedStartOptions(changedOptions, finalConfig, [ownConfig, cachedConfig])
         const notice = lostValuesNotice(lostValues(wanted, finalConfig), {
           subject: 'start',
           held: true,
@@ -19321,6 +19341,32 @@ export class SessionManager {
   private async openNew(live: Live): Promise<void> {
     const gone = (): boolean => live.closing || this.live.get(live.id) !== live
     const aborted = (): boolean => live.startSignal?.aborted === true
+    if (this.isNonInteractiveStart(live.record) && live.first !== null && !live.record.provider) {
+      const cachedOptions = this.deps.options?.get(live.record.agentId) ?? null
+      if (cachedOptions && !this.isDegradedAgyConfig(live.record.agentId, cachedOptions.config)) {
+        const stale =
+          (await this.deps.agents
+            .hasStaleConfigOptions?.(live.record.agentId, live.record.projectPath)
+            .catch(() => true)) === true
+        if (gone()) throw removedWhileStarting()
+        if (aborted()) throw routineStartCancelled()
+        if (!stale) {
+          const invalidStart = preValidateStartValues(
+            live.record.agentId,
+            this.deps.agents.name(live.record.agentId),
+            live.startValues,
+            cachedOptions,
+          )
+          if (invalidStart !== null) {
+            this.deps.diagnostics.log(
+              'warn',
+              `Pre-start rejected non-interactive ${live.record.origin} session ${live.id} before launching ${live.record.agentId}: ${invalidStart}`,
+            )
+            throw invalidParams(invalidStart)
+          }
+        }
+      }
+    }
     let runtime: AgentRuntime
     try {
       await this.deps.agentProviders?.ensureAddedAgentConfig?.(live.record.agentId)
@@ -19564,6 +19610,7 @@ export class SessionManager {
     })
     live.agyPoisonedProcess = poisonedAgyNew
     this.save(live)
+    live.startValues = mergeStartValues(setup.config, live.startValues)
     const config = await this.applyStartOptions(live, runtime.connection, live.startValues, {
       remember:
         live.record.startedBy === undefined &&
@@ -19655,19 +19702,9 @@ export class SessionManager {
     const providerModelIds = live.record.provider
       ? this.modelOptionIdsOf(agentId, [...finalConfig, ...own, ...cached])
       : null
-    const wanted = Object.entries(live.startValues).flatMap(([id, value]): ConfigOption[] => {
-      if (providerModelIds?.has(id) && value === live.record.provider?.model) return []
-      const resolved = resolveStartOption(finalConfig, id, value)
-      if (resolved) return [{ ...resolved.option, value: resolved.value }]
-      const fallback =
-        own.find(
-          (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
-        ) ??
-        cached.find(
-          (o) => o.id === id && o.category !== 'thought_level' && o.category !== 'model_config',
-        )
-      return fallback ? [{ ...fallback, value }] : []
-    })
+    const wanted = wantedStartOptions(live.startValues, finalConfig, [own, cached], (id, value) =>
+      Boolean(providerModelIds?.has(id) && value === live.record.provider?.model),
+    )
     const missing = lostValues(wanted, finalConfig)
     const notice = lostValuesNotice(missing, {
       subject: 'start',
@@ -21186,6 +21223,7 @@ export class SessionManager {
               live.connectionAgentId = null
               live.failure = null
               live.record.acpSessionId = ''
+              delete live.record.noForkRewind
               this.clearPromptPrefix(live.record)
               if (
                 live.partial ||
@@ -21198,6 +21236,7 @@ export class SessionManager {
               this.update(live, {
                 acpSessionId: '',
                 provider: live.record.provider ? { ...live.record.provider } : null,
+                ...(live.thread.session.noForkRewind ? { noForkRewind: false } : {}),
                 status: 'closed',
                 error: null,
               })
@@ -21802,6 +21841,13 @@ export class SessionManager {
     return mode === undefined || optionId === null ? {} : { [optionId]: mode }
   }
 
+  /** Cached config and per-model level options known for `agentId`. */
+  private knownOptionsOf(agentId: AgentId): ConfigOption[] {
+    const cached = this.deps.options?.get(agentId)
+    if (!cached) return []
+    return [...cached.config, ...Object.values(cached.levels)]
+  }
+
   /** Known permission mode option ids for `agentId`, including cached and synthetic mode ids. */
   private modeOptionIdsOf(agentId: AgentId, config?: readonly ConfigOption[]): Set<string> {
     const ids = new Set<string>([SYNTHETIC_MODE_ID])
@@ -21886,14 +21932,14 @@ export class SessionManager {
     explicitCategories: Set<ConfigOption['category']>
     explicitKeys: Set<string>
   } {
-    const values: Record<string, string | boolean> = { ...base }
-    const explicitCategories = new Set<ConfigOption['category']>()
-    const explicitKeys = new Set<string>()
     const cached = this.deps.options?.get(agentId)
     const knownOptions: ConfigOption[] = [
       ...(cached?.config ?? []),
       ...Object.values(cached?.levels ?? {}),
     ]
+    const values: Record<string, string | boolean> = mergeStartValues(knownOptions, base)
+    const explicitCategories = new Set<ConfigOption['category']>()
+    const explicitKeys = new Set<string>()
 
     if (overrides.model) {
       explicitCategories.add('model')
@@ -27057,6 +27103,7 @@ export class SessionManager {
       live.failure = null
       delete record.carried
       delete record.noRewind
+      delete record.noForkRewind
       delete record.cancelledLimit
       this.clearContinueTimer(live.id)
       this.continueRetries.delete(live.id)
@@ -27224,6 +27271,8 @@ export class SessionManager {
         cacheDrop: null,
         suggestion: null,
         extensionUi: null,
+        ...(live.thread.session.noRewind ? { noRewind: false } : {}),
+        ...(live.thread.session.noForkRewind ? { noForkRewind: false } : {}),
         // The side chat stays; the new agent answers it its own way.
         ...(live.thread.session.sideChat
           ? { sideChat: { ...live.thread.session.sideChat, route: this.sideRouteOf(agentId) } }
@@ -29902,6 +29951,14 @@ export class SessionManager {
           forkAttach.providerLaunch?.bridgeLease?.release()
           this.deps.mcp?.detached(forkId)
           if (own) void this.discardWorktree(sourceRecordSnapshot.projectPath, own)
+          if (
+            isAgy &&
+            error instanceof ForkSubagentUnsupportedError &&
+            this.isLiveCurrent(sessionId, source) &&
+            source.record.acpSessionId === sourceRecordSnapshot.acpSessionId
+          ) {
+            this.markNoForkRewind(source)
+          }
           if (isAgy && cut?.point && isAgyForkInvalidPointError(error)) {
             // agy 1.5.28+ rejects unknown or out-of-range messageIds with JSON-RPC -32602;
             // fall back to carried-context fork so historical messages remain forkable.
@@ -29958,6 +30015,7 @@ export class SessionManager {
         delete record.remoteStartedBy
         delete record.queue
         delete record.rewound
+        delete record.noForkRewind
         delete record.carried
         delete record.pinnedAt
         delete record.pinScope
@@ -30239,6 +30297,8 @@ export class SessionManager {
       'remoteStartedBy',
       'queue',
       'rewound',
+      'noRewind',
+      'noForkRewind',
       'carried',
       'pinnedAt',
       'pinScope',
@@ -30348,6 +30408,8 @@ export class SessionManager {
       'remoteStartedBy',
       'queue',
       'rewound',
+      'noRewind',
+      'noForkRewind',
       'carried',
       'pinnedAt',
       'pinScope',
@@ -34051,11 +34113,24 @@ export class SessionManager {
         throw new HostError('restricted', t('rewind.unsupported', { agent }))
       }
       if (live.record.noRewind) throw new HostError('restricted', t('rewind.olderThread'))
+      const isAgy = harnessOf(live.record.agentId) === 'antigravity'
       const editable = (): boolean => {
         const at = live!.thread.order.indexOf(entryId)
-        return at >= 0 && canEditAt(live!.thread, at)
+        return at >= 0 && isEditablePrompt(live!.thread, at)
       }
       if (!editable()) throw new HostError('restricted', t('rewind.notEligible'))
+      const guardAgySubagentFork = async (): Promise<void> => {
+        if (!isAgy) return
+        const idx = live!.thread.order.indexOf(entryId)
+        if (idx < 0) return
+        const anchor = rewindForkAnchor(live!.thread, live!.record, idx)
+        if (anchor.isFirst) return
+        const sessionStart = rewindSessionStart(live!.thread, live!.record, idx)
+        if (!(await this.isAgyForkRewindBlocked(live!, sessionStart))) return
+        this.markNoForkRewind(live!)
+        throw new HostError('restricted', t('rewind.agySubagentUnsupported', { agent }))
+      }
+      await guardAgySubagentFork()
       this.limitRelayChain.delete(sessionId)
       await this.stopForRewind(live)
       if (!this.isLiveCurrent(sessionId, live) || this.isArchived(live.record)) {
@@ -34064,6 +34139,7 @@ export class SessionManager {
       const { status } = live.thread.session
       if (status === 'starting' || status === 'auth_required') throw busyError(status)
       if (!editable()) throw new HostError('restricted', t('rewind.notEligible'))
+      await guardAgySubagentFork()
       const entry = live.thread.byId[entryId] as Extract<ThreadEntry, { kind: 'user' }>
       const at = live.thread.order.indexOf(entryId)
       const anchor = rewindForkAnchor(live.thread, live.record, at)
@@ -34542,6 +34618,24 @@ export class SessionManager {
             !hasAgentOutput(asideEntries)
           ) {
             cut = { sessionId: from }
+          } else if (error instanceof RewindUnsupportedError) {
+            if (
+              error.reason === 'subagent' &&
+              this.isLiveCurrent(live.id, live) &&
+              live.record === record &&
+              record.acpSessionId === from
+            ) {
+              this.markNoForkRewind(live)
+            }
+            if (live.record === record && record.rewound === rewound) {
+              await this.restoreFailedRewind(live, record, rewound)
+            }
+            const mapped = agentError(error)
+            throw new HostError(
+              mapped.code,
+              t('rewind.failedMissing', { reason: mapped.message }),
+              mapped.data,
+            )
           } else if (error instanceof RewindPointMissingError) {
             // 底层历史确已缺失目标回退点：清除坏回退挂起态并恢复原对话，给出可操作兜底提示。
             if (live.record === record && record.rewound === rewound) {
@@ -34586,6 +34680,7 @@ export class SessionManager {
         delete record.systemPromptSentTo
         delete record.memorySentTo
         delete record.suggestRoute
+        delete record.noForkRewind
         this.clearPromptPrefix(record)
       } else {
         if (record.systemPromptSentTo === from) record.systemPromptSentTo = cut.sessionId
@@ -34610,6 +34705,9 @@ export class SessionManager {
       if (patches.length > 0) this.emit(live, patches)
       this.update(live, {
         acpSessionId: cut.sessionId || null,
+        ...(cut.sessionId === '' && live.thread.session.noForkRewind
+          ? { noForkRewind: false }
+          : {}),
         ...(live.thread.session.status === 'ready' ? { status: 'closed' } : {}),
       })
     }
@@ -34825,29 +34923,70 @@ export class SessionManager {
     }
   }
 
+  private markNoForkRewind(live: Live): void {
+    if (live.record.noForkRewind) return
+    live.record.noForkRewind = true
+    this.persist(live)
+    this.update(live, { noForkRewind: true })
+  }
+
+  private async isAgyForkRewindBlocked(live: Live, sessionStart: number): Promise<boolean> {
+    const id = live.record.acpSessionId
+    if (id === '') return false
+    if (live.record.noForkRewind) return true
+    for (let i = sessionStart; i < live.thread.order.length; i++) {
+      if (live.thread.byId[live.thread.order[i]!]?.kind === 'subagent') return true
+    }
+    if (live.setAside?.some(({ entry }) => entry.kind === 'subagent')) return true
+    const connection = live.connection ?? this.deps.agents.runtime(live.record.agentId)?.connection
+    if (connection?.canForkRewind) {
+      const can = await this.cwdOf(live)
+        .then((cwd) => connection.canForkRewind!(id, cwd))
+        .catch(() => true)
+      if (!can) return true
+    }
+    return false
+  }
+
   /** An agent that cannot cut every session it has says which, as for an older Codex thread. */
   private checkRewind(live: Live, connection: AgentConnection): void {
     const { record } = live
     const id = record.acpSessionId
-    if (!connection.canRewind || record.noRewind || id === '' || record.origin === 'subagent') {
-      return
+    if (id === '' || record.origin === 'subagent') return
+    if (connection.canRewind && !record.noRewind) {
+      void this.cwdOf(live)
+        .then((cwd) => connection.canRewind!(id, cwd))
+        .then(
+          (can) => {
+            if (can || record.acpSessionId !== id || this.live.get(live.id) !== live) return
+            record.noRewind = true
+            this.persist(live)
+            this.update(live, { noRewind: true })
+          },
+          (error: unknown) => {
+            this.deps.diagnostics.log(
+              'warn',
+              `Could not ask whether session ${live.id} can be cut: ${(error as Error).message}`,
+            )
+          },
+        )
     }
-    void this.cwdOf(live)
-      .then((cwd) => connection.canRewind!(id, cwd))
-      .then(
-        (can) => {
-          if (can || record.acpSessionId !== id || this.live.get(live.id) !== live) return
-          record.noRewind = true
-          this.persist(live)
-          this.update(live, { noRewind: true })
-        },
-        (error: unknown) => {
-          this.deps.diagnostics.log(
-            'warn',
-            `Could not ask whether session ${live.id} can be cut: ${(error as Error).message}`,
-          )
-        },
-      )
+    if (connection.canForkRewind && !record.noForkRewind) {
+      void this.cwdOf(live)
+        .then((cwd) => connection.canForkRewind!(id, cwd))
+        .then(
+          (can) => {
+            if (can || record.acpSessionId !== id || this.live.get(live.id) !== live) return
+            this.markNoForkRewind(live)
+          },
+          (error: unknown) => {
+            this.deps.diagnostics.log(
+              'warn',
+              `Could not ask whether session ${live.id} can fork-rewind: ${(error as Error).message}`,
+            )
+          },
+        )
+    }
   }
 
   /** 输出单次会话取消的端到端阶段耗时打点（cancel 下发、prompt 退出与 endTurn 收敛耗时）。 */
@@ -43027,6 +43166,7 @@ export class SessionManager {
     record.worktree = fresh
     record.branch = fresh.branch
     record.acpSessionId = ''
+    delete record.noForkRewind
     live.scope = newTurnScope()
     this.clearPromptPrefix(record)
     delete record.systemPromptSentTo
@@ -43057,7 +43197,10 @@ export class SessionManager {
       record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
     }
 
-    this.update(live, { acpSessionId: null })
+    this.update(live, {
+      acpSessionId: null,
+      ...(live.thread.session.noForkRewind ? { noForkRewind: false } : {}),
+    })
     this.save(live)
     this.touch(live.id)
     this.deps.diagnostics.log(
@@ -46165,18 +46308,11 @@ export function forkSlice(
   return { entries, point: { messageId, text: entry.markdown, occurrence } }
 }
 
-/**
- * Resolves the native fork-based rewind anchor before the user prompt at index `at`:
- * - When `at` is the first user turn in the current underlying agent session (including after
- *   an agent switch or carried-context takeover), returns `{ isFirst: true, previousForkPoint: null }`.
- * - Otherwise locates the latest completed agent reply in the immediately preceding turn within
- *   the current underlying session and builds its `ForkPoint` via `forkSlice`.
- */
-export function rewindForkAnchor(
+function rewindSessionStart(
   thread: Pick<ThreadState, 'order' | 'byId'>,
   record: Pick<SessionRecord, 'carry' | 'carried' | 'rewound'>,
   at: number,
-): { isFirst: boolean; previousForkPoint: ForkPoint | null } {
+): number {
   let sessionStart = lastSwitchAt(thread) + 1
   for (let i = at - 1; i >= sessionStart; i--) {
     if (isForkCarriedNotice(thread.byId[thread.order[i]!])) {
@@ -46193,6 +46329,22 @@ export function rewindForkAnchor(
       }
     }
   }
+  return sessionStart
+}
+
+/**
+ * Resolves the native fork-based rewind anchor before the user prompt at index `at`:
+ * - When `at` is the first user turn in the current underlying agent session (including after
+ *   an agent switch or carried-context takeover), returns `{ isFirst: true, previousForkPoint: null }`.
+ * - Otherwise locates the latest completed agent reply in the immediately preceding turn within
+ *   the current underlying session and builds its `ForkPoint` via `forkSlice`.
+ */
+export function rewindForkAnchor(
+  thread: Pick<ThreadState, 'order' | 'byId'>,
+  record: Pick<SessionRecord, 'carry' | 'carried' | 'rewound'>,
+  at: number,
+): { isFirst: boolean; previousForkPoint: ForkPoint | null } {
+  const sessionStart = rewindSessionStart(thread, record, at)
   let prevUserAt = -1
   for (let i = at - 1; i >= sessionStart; i--) {
     const item = thread.byId[thread.order[i]!]

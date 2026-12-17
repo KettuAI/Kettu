@@ -11,6 +11,10 @@ import type { UpdateStatus } from '@shared/updates'
 import type { AppStateStore } from './app-state'
 import { readUpdateHandoff } from './update-handoff'
 import type { WindowsInstallOptions, WindowsInstallResult } from './windows-installer'
+import type {
+  DetectWindowsLockedFilesOptions,
+  WindowsLockedFilesCheckResult,
+} from './windows-locked-files'
 
 class FakeCancellationToken extends EventEmitter {
   cancelled = false
@@ -255,6 +259,9 @@ interface HarnessOptions {
   devices?: { id: string; name: string }[]
   canUpdateDevice?: (deviceId: string) => boolean
   runWindowsInstaller?: (options: WindowsInstallOptions) => Promise<WindowsInstallResult>
+  checkWindowsLockedFiles?: (
+    options: DetectWindowsLockedFilesOptions,
+  ) => Promise<WindowsLockedFilesCheckResult>
   confirmQuitWhileRunning?: boolean
   waitableSessions?: () => Promise<number | null>
   busyTerminals?: () => Promise<number | null>
@@ -318,6 +325,7 @@ function createHarness(options: HarnessOptions = {}) {
       refs.quit!.cancelPendingUpdate(requestId, code),
     flushRemoteEvents,
     runWindowsInstaller: options.runWindowsInstaller,
+    checkWindowsLockedFiles: options.checkWindowsLockedFiles,
     userDataDir: options.userDataDir,
     now: options.now,
     changed: (status) => {
@@ -989,6 +997,164 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     expect(h.onExitCommitted).not.toHaveBeenCalled()
     expect(h.shutDown).not.toHaveBeenCalled()
     expect(mockState.quit).not.toHaveBeenCalled()
+  })
+
+  it('aborts remote Windows update with localized process details when an external process locks Kettu.exe', async () => {
+    const runWindowsInstaller = vi.fn()
+    const checkWindowsLockedFiles = vi.fn(async (): Promise<WindowsLockedFilesCheckResult> => ({
+      checkedFiles: ['C:\\Program Files\\Kettu\\Kettu.exe'],
+      locks: [
+        {
+          file: 'C:\\Program Files\\Kettu\\Kettu.exe',
+          pid: 27028,
+          processName: 'DeltaForceClient-Win64-Shipping.exe',
+          appName: 'DeltaForce',
+          serviceName: null,
+          executablePath: 'D:\\Games\\DeltaForceClient-Win64-Shipping.exe',
+        },
+      ],
+    }))
+    const h = createHarness({
+      platform: 'win32',
+      confirmQuitWhileRunning: false,
+      runWindowsInstaller,
+      checkWindowsLockedFiles,
+    })
+    await makeUpdateReady(h.updater)
+    mockState.autoUpdater!.installerPath = 'C:\\Temp\\Kettu-0.1.29-x64-setup.exe'
+    mockState.autoUpdater!.installDirectory = 'C:\\Program Files\\Kettu'
+
+    await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+    await flushMicrotasks()
+
+    const failed = h.updater.getStatus()
+    expect(failed.phase).toBe('failed')
+    expect(failed.state.kind).toBe('ready')
+    expect(failed.outcome).toMatchObject({
+      kind: 'failed',
+      code: 'install_failed',
+      by: 'host',
+    })
+    expect(failed.outcome?.message).toContain('Kettu.exe')
+    expect(failed.outcome?.message).toContain('DeltaForceClient-Win64-Shipping.exe')
+    expect(failed.outcome?.message).toContain('PID 27028')
+    // Remote-initiated restarts must never block on a local modal dialog on the host.
+    expect(mockState.showMessageBox).not.toHaveBeenCalled()
+    expect(runWindowsInstaller).not.toHaveBeenCalled()
+    expect(h.onExitCommitted).not.toHaveBeenCalled()
+    expect(h.shutDown).not.toHaveBeenCalled()
+    expect(mockState.quit).not.toHaveBeenCalled()
+  })
+
+  it('prompts local Windows users with locked file details and proceeds after Retry once the lock clears', async () => {
+    let attempts = 0
+    const checkWindowsLockedFiles = vi.fn(async (): Promise<WindowsLockedFilesCheckResult> => {
+      attempts += 1
+      if (attempts === 1) {
+        return {
+          checkedFiles: ['C:\\Program Files\\Kettu\\Kettu.exe'],
+          locks: [
+            {
+              file: 'C:\\Program Files\\Kettu\\Kettu.exe',
+              pid: 27028,
+              processName: 'DeltaForceClient-Win64-Shipping.exe',
+              appName: null,
+              serviceName: null,
+              executablePath: 'D:\\Games\\DeltaForceClient-Win64-Shipping.exe',
+            },
+          ],
+        }
+      }
+      return { checkedFiles: ['C:\\Program Files\\Kettu\\Kettu.exe'], locks: [] }
+    })
+    const runWindowsInstaller = vi.fn(async (): Promise<WindowsInstallResult> => ({
+      kind: 'launched',
+      elevated: false,
+      pid: 8888,
+    }))
+    mockState.showMessageBox.mockResolvedValueOnce({ response: 0 })
+
+    const h = createHarness({
+      platform: 'win32',
+      confirmQuitWhileRunning: false,
+      runWindowsInstaller,
+      checkWindowsLockedFiles,
+    })
+    await makeUpdateReady(h.updater)
+    mockState.autoUpdater!.installerPath = 'C:\\Temp\\Kettu-0.1.29-x64-setup.exe'
+    mockState.autoUpdater!.installDirectory = 'C:\\Program Files\\Kettu'
+
+    h.updater.restart()
+    await flushMicrotasks()
+
+    expect(checkWindowsLockedFiles).toHaveBeenCalledTimes(2)
+    expect(mockState.showMessageBox).toHaveBeenCalledTimes(1)
+    const dialogOpts = mockState.showMessageBox.mock.calls[0]![0] as {
+      message?: string
+      detail?: string
+    }
+    expect(dialogOpts.message).toContain('Kettu.exe')
+    expect(dialogOpts.message).toContain('DeltaForceClient-Win64-Shipping.exe (PID 27028)')
+    expect(dialogOpts.detail).toContain('C:\\Program Files\\Kettu\\Kettu.exe')
+    expect(runWindowsInstaller).toHaveBeenCalledTimes(1)
+    expect(h.shutDown).toHaveBeenCalledTimes(1)
+    expect(mockState.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it('aborts local Windows update cleanly when user cancels the locked-file dialog and fails open on probe errors', async () => {
+    const checkWindowsLockedFiles = vi
+      .fn<(options: DetectWindowsLockedFilesOptions) => Promise<WindowsLockedFilesCheckResult>>()
+      .mockResolvedValueOnce({
+        checkedFiles: ['C:\\Program Files\\Kettu\\resources\\app.asar'],
+        locks: [
+          {
+            file: 'C:\\Program Files\\Kettu\\resources\\app.asar',
+            pid: 9012,
+            processName: 'scanner.exe',
+            appName: null,
+            serviceName: null,
+            executablePath: null,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        checkedFiles: ['C:\\Program Files\\Kettu\\resources\\app.asar'],
+        locks: [],
+        probeError: 'PowerShell restricted',
+      })
+    const runWindowsInstaller = vi.fn(async (): Promise<WindowsInstallResult> => ({
+      kind: 'launched',
+      elevated: false,
+    }))
+    mockState.showMessageBox.mockResolvedValueOnce({ response: 1 })
+
+    const h = createHarness({
+      platform: 'win32',
+      confirmQuitWhileRunning: false,
+      runWindowsInstaller,
+      checkWindowsLockedFiles,
+    })
+    await makeUpdateReady(h.updater)
+    mockState.autoUpdater!.installerPath = 'C:\\Temp\\Kettu-0.1.29-x64-setup.exe'
+    mockState.autoUpdater!.installDirectory = 'C:\\Program Files\\Kettu'
+
+    // 1. Cancel on locked-file dialog aborts cleanly without quitting.
+    h.updater.restart()
+    await flushMicrotasks()
+
+    expect(mockState.showMessageBox).toHaveBeenCalledTimes(1)
+    expect(runWindowsInstaller).not.toHaveBeenCalled()
+    expect(h.updater.getStatus().phase).toBe('failed')
+    expect(h.updater.getStatus().outcome?.message).toContain('resources\\app.asar')
+    expect(h.updater.getStatus().outcome?.message).toContain('scanner.exe (PID 9012)')
+    expect(mockState.quit).not.toHaveBeenCalled()
+
+    // 2. Retry when the lock probe itself fails -> fail open and launch installer.
+    h.updater.restart()
+    await flushMicrotasks()
+
+    expect(runWindowsInstaller).toHaveBeenCalledTimes(1)
+    expect(mockState.quit).toHaveBeenCalledTimes(1)
   })
 
   it('synchronously reflects consumed confirmation on updates.confirm and updates.cancel without returning stale awaiting_confirmation (#4008)', async () => {

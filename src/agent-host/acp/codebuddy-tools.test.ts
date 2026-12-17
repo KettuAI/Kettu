@@ -14,6 +14,12 @@ import type { MapperContext, MapperEffect, MapperOutput } from '../session-updat
 import { newTurnScope } from '../session-updates'
 import { AcpConnection, inProcessTransport } from './connection'
 import { fromCodebuddy, parseCodebuddyContextBreakdown } from './codebuddy-tools'
+import {
+  CODEBUDDY_NO_PERSIST_FLAG,
+  hiddenRemoval,
+  removesHiddenSessions,
+  removesHiddenSessionsForVersion,
+} from './hidden-sessions'
 import { mapSessionUpdate } from './mapper'
 
 function makeThread(id: string, agentId: AgentId, projectPath: string) {
@@ -536,5 +542,185 @@ describe('CodeBuddy 2.188+ ACP tool call shaping', () => {
         1_000,
       ),
     ).toBeNull()
+  })
+})
+
+describe('CodeBuddy unprompted model probing and hidden removal (#6241)', () => {
+  it('enables close-unprompted removal only when closeSession and --no-session-persistence are advertised', () => {
+    expect(removesHiddenSessions('codebuddy')).toBe(false)
+    expect(removesHiddenSessionsForVersion('codebuddy', '2.191.1')).toBe(false)
+
+    const advertisedMeta = { 'sh.kettu/session-flag': CODEBUDDY_NO_PERSIST_FLAG }
+    expect(
+      hiddenRemoval(
+        'codebuddy',
+        { closeSession: true, deleteSession: false },
+        null,
+        advertisedMeta,
+      ),
+    ).toBe('close-unprompted')
+    expect(
+      hiddenRemoval(
+        'codebuddy~work',
+        { closeSession: true, deleteSession: false },
+        '2.191.1',
+        advertisedMeta,
+      ),
+    ).toBe('close-unprompted')
+
+    // Without the router-verified --no-session-persistence flag or closeSession, refuse hidden probes.
+    expect(
+      hiddenRemoval('codebuddy', { closeSession: true, deleteSession: false }, null),
+    ).toBeNull()
+    expect(
+      hiddenRemoval('codebuddy', { closeSession: true, deleteSession: false }, null, {
+        'sh.kettu/session-flag': '--other-flag',
+      }),
+    ).toBeNull()
+    expect(
+      hiddenRemoval(
+        'codebuddy',
+        { closeSession: false, deleteSession: false },
+        null,
+        advertisedMeta,
+      ),
+    ).toBeNull()
+  })
+
+  it('sends sh.kettu/session-flag on hidden probes, keeps normal sessions persistent, and falls back to response.models when model options are empty', async () => {
+    const newSessionMetas: Array<Record<string, unknown> | undefined> = []
+    const closedSessions: string[] = []
+    let seq = 0
+
+    const app = agent({ name: 'codebuddy-2191' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        // Mirrors CodeBuddy v2.191.1 behind session-router: omits agentInfo while advertising close + flag.
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { close: {} },
+        },
+        authMethods: [{ id: 'external', name: 'Login with Google/Github' }],
+        _meta: { 'sh.kettu/session-flag': CODEBUDDY_NO_PERSIST_FLAG },
+      }))
+      .onRequest(methods.agent.session.new, (ctx) => {
+        newSessionMetas.push(ctx.params._meta as Record<string, unknown> | undefined)
+        const id = `cb-probe-${++seq}`
+        if (seq === 1) {
+          return {
+            sessionId: id,
+            configOptions: [
+              {
+                type: 'select' as const,
+                id: 'mode',
+                name: 'Permission Mode',
+                category: 'mode' as const,
+                currentValue: 'default',
+                options: [{ value: 'default', name: 'Always Ask' }],
+              },
+              {
+                type: 'select' as const,
+                id: 'model',
+                name: 'Model',
+                category: 'model' as const,
+                currentValue: 'default-model',
+                options: [
+                  { value: 'default-model', name: 'Auto' },
+                  { value: 'fast-model', name: 'Fast' },
+                ],
+              },
+            ],
+          }
+        }
+        // Second call simulates a response where configOptions has an empty model list while
+        // response.models carries the selectable models.
+        return {
+          sessionId: id,
+          configOptions: [
+            {
+              type: 'select' as const,
+              id: 'model',
+              name: 'Model',
+              category: 'model' as const,
+              currentValue: '',
+              options: [],
+            },
+          ],
+          models: {
+            currentModelId: 'balanced-model',
+            availableModels: [
+              { modelId: 'balanced-model', name: 'Balanced' },
+              { modelId: 'deep-model', name: 'Deep' },
+            ],
+          },
+        }
+      })
+      .onRequest(methods.agent.session.close, (ctx) => {
+        closedSessions.push(ctx.params.sessionId)
+        return {}
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'codebuddy',
+      name: 'Codebuddy Code',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      const init = await connection.initialize('0.1.80')
+      expect(init.version).toBeNull()
+      expect(connection.unpromptedSessions).toBe(true)
+      expect(connection.hiddenSessions).toBe(false)
+
+      const hidden = await connection.newSession('/tmp/reports', { hidden: 'options' })
+      expect(newSessionMetas[0]).toEqual({ 'sh.kettu/session-flag': true })
+      expect(hidden.config.find((o) => o.category === 'model')?.choices).toEqual([
+        { value: 'default-model', name: 'Auto' },
+        { value: 'fast-model', name: 'Fast' },
+      ])
+      await expect(
+        connection.prompt(hidden.sessionId, [{ type: 'text', text: 'must fail' }]),
+      ).rejects.toThrow(/never prompted/i)
+      await connection.removeHidden(hidden.sessionId, () => {})
+      expect(closedSessions).toEqual([hidden.sessionId])
+
+      const regular = await connection.newSession('/repo')
+      expect(newSessionMetas[1]).toBeUndefined()
+      expect(regular.config.find((o) => o.category === 'model')?.choices).toEqual([
+        { value: 'balanced-model', name: 'Balanced' },
+        { value: 'deep-model', name: 'Deep' },
+      ])
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('keeps unpromptedSessions disabled when session-router does not advertise --no-session-persistence', async () => {
+    const app = agent({ name: 'codebuddy-legacy' }).onRequest(methods.agent.initialize, () => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        loadSession: true,
+        sessionCapabilities: { close: {} },
+      },
+      authMethods: [],
+    }))
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'codebuddy',
+      name: 'Codebuddy Code',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      await connection.initialize('0.1.80')
+      expect(connection.unpromptedSessions).toBe(false)
+      expect(connection.hiddenSessions).toBe(false)
+    } finally {
+      connection.close()
+    }
   })
 })

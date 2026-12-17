@@ -553,6 +553,11 @@ export function isBrowserDevToolsMode(value: unknown): value is BrowserDevToolsM
   return value === 'closed' || value === 'docked' || value === 'detached'
 }
 
+/** Snapshot returned when main freezes a docked DevTools view behind a renderer overlay. */
+export interface BrowserDevToolsFreezeResult {
+  still: string | null
+}
+
 /** Options passed to Electron's in-page find on a browser tab. */
 export interface BrowserFindOptions {
   forward?: boolean

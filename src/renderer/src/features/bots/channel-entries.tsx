@@ -55,7 +55,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { RadioGroup, RadioGroupItem } from '@renderer/components/ui/radio-group'
 import { toast } from '@renderer/components/ui/toast'
-import { openPlugin } from '@renderer/features/marketplace/plugin-hooks'
+import { openPluginPage as openMarketplacePluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import {
   CONFIRM,
@@ -85,7 +85,7 @@ import {
   SettingsField,
 } from '@renderer/features/settings/settings-dialog'
 import { countdown, mediumAgo, monthDay } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
@@ -112,9 +112,9 @@ function warn(error: unknown): void {
   toast(errorMessage(error), undefined, { tone: 'warning' })
 }
 
-function openPluginPage(pluginId: string): void {
+function openPluginPage(pluginId: string, hostId: string | null): void {
   closeBotManage()
-  openPlugin(pluginId, 'plugins')
+  openMarketplacePluginPage(pluginId, { tab: 'plugins', hostId })
 }
 
 function useWords() {
@@ -241,6 +241,7 @@ export function ChannelEntryRows({
   onOpen: (channelKey: string) => void
 }) {
   const { t, title, shown } = useWords()
+  const home = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
   const channels = useBotChannels(bot.id)
   const bindChannel = useBotsStore((s) => s.bindChannel)
   const bind = (channel: BotChannelView, binding: BotChannelBindingPatch) =>
@@ -360,7 +361,7 @@ export function ChannelEntryRows({
               name={name}
               line={t('channel.needsUpdate')}
             >
-              <SetButton onClick={() => openPluginPage(channel.pluginId)}>
+              <SetButton onClick={() => openPluginPage(channel.pluginId, home)}>
                 {t('channel.update')}
               </SetButton>
             </LeadRow>
@@ -374,7 +375,7 @@ export function ChannelEntryRows({
               name={name}
               line={t('manage.channelState.setup')}
             >
-              <SetButton onClick={() => openPluginPage(channel.pluginId)}>
+              <SetButton onClick={() => openPluginPage(channel.pluginId, home)}>
                 {t('manage.channelSetup')}
               </SetButton>
             </LeadRow>
@@ -451,13 +452,14 @@ function ChannelPicker({
   onOpen: (channelKey: string) => void
 }) {
   const { t, title, noun, shown } = useWords()
+  const home = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
   const bindChannel = useBotsStore((s) => s.bindChannel)
   const [open, setOpen] = useState(false)
 
   const pick = (channel: BotChannelView) => {
     setOpen(false)
     const mode = channelModeOf(channel)
-    if (mode === 'legacy') return openPluginPage(channel.pluginId)
+    if (mode === 'legacy') return openPluginPage(channel.pluginId, home)
     if (mode === 'connections') return onOpen(channel.channelKey)
     if (!bot.channels?.[channel.channelKey]?.enabled) {
       void bindChannel(bot.id, channel.channelKey, { enabled: true }).catch(warn)
@@ -572,7 +574,7 @@ function ChannelPicker({
               () => {
                 setOpen(false)
                 closeBotManage()
-                openMarketplace({ tab: 'plugins' })
+                openMarketplace({ tab: 'plugins', hostId: home })
               },
             )}
             <p className="kbc-pop__note">
@@ -602,6 +604,7 @@ export function ChannelEntryPage({
   onBack: () => void
 }) {
   const { t, title, noun, help, shown, field: fieldTitle } = useWords()
+  const home = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
   const channel = useBotChannels(bot.id).find((item) => item.channelKey === channelKey)
   const bindChannel = useBotsStore((s) => s.bindChannel)
   const testChannel = useBotsStore((s) => s.testChannel)
@@ -774,7 +777,7 @@ export function ChannelEntryPage({
                 }
                 action={
                   mode === 'legacy' ? (
-                    <SetButton onClick={() => openPluginPage(channel.pluginId)}>
+                    <SetButton onClick={() => openPluginPage(channel.pluginId, home)}>
                       {t('channel.update')}
                     </SetButton>
                   ) : undefined

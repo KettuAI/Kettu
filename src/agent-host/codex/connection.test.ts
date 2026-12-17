@@ -3196,6 +3196,51 @@ describe('hidden sessions', () => {
     })
     expect(await collected).toEqual(['A title'])
   })
+
+  it('reports model output and reasoning activity during collect while ignoring echoed user items (#6605)', async () => {
+    const { server, connection } = await connect()
+    const hidden = await connection.newSession('/project', { hidden: 'titles' })
+    const onActivity = vi.fn()
+    const collected = connection.collect(hidden.sessionId, 'Refine workflow', { onActivity })
+    await until(() => server.sent('turn/start').length === 1)
+    const at = { threadId: hidden.sessionId, turnId: 'turn-1' }
+    // Echoed userMessage must not count as model output activity.
+    server.notify('item/started', {
+      ...at,
+      item: { type: 'userMessage', id: 'u1', content: [] },
+    })
+    server.notify('item/completed', {
+      ...at,
+      item: { type: 'userMessage', id: 'u1', content: [] },
+    })
+    expect(onActivity).not.toHaveBeenCalled()
+
+    server.notify('item/reasoning/summaryTextDelta', {
+      ...at,
+      itemId: 'r1',
+      summaryIndex: 0,
+      delta: 'Planning steps',
+    })
+    server.notify('item/started', {
+      ...at,
+      item: { type: 'agentMessage', id: 'm1', text: '', phase: null },
+    })
+    server.notify('item/agentMessage/delta', {
+      ...at,
+      itemId: 'm1',
+      delta: 'format: 2\n',
+    })
+    server.notify('item/completed', {
+      ...at,
+      item: { type: 'agentMessage', id: 'm1', text: 'format: 2\n', phase: null },
+    })
+    server.notify('turn/completed', {
+      threadId: hidden.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    expect(await collected).toEqual(['format: 2\n'])
+    expect(onActivity).toHaveBeenCalledTimes(4)
+  })
 })
 
 describe('side questions', () => {

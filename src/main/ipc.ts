@@ -1310,6 +1310,7 @@ export function registerIpcHandlers({
   const editors = new Editors({ file: join(app.getPath('userData'), 'editors.json') })
   handle('editors:list', 0, () => editors.list())
   handle('editors:open', 2, (_, editorId, target) => editors.open(editorId, target))
+  handle('editors:open-default', 1, ({ window }, target) => editors.openDefault(window, target))
   handle('editors:choose', 1, ({ window }, target) => editors.choose(window, target))
 
   handle('media:copy-image', 1, (_, source) => copyImage(source, mediaGrants, hostMedia))
@@ -2016,6 +2017,8 @@ export function registerIpcHandlers({
   )
   handle('browser:freeze', 1, (_, id) => browserViews.freeze(sessionId(id)))
   handle('browser:thaw', 1, (_, id) => browserViews.thaw(sessionId(id)))
+  handle('browser:freeze-devtools', 1, (_, id) => browserViews.freezeDevTools(sessionId(id)))
+  handle('browser:thaw-devtools', 1, (_, id) => browserViews.thawDevTools(sessionId(id)))
   handle('browser:capture', 1, (_, id) => browserViews.capture(sessionId(id)))
   handle('browser:take-over', 1, (_, id) =>
     browserViews.controlRequest(sessionId(id), { type: 'take-over' }),

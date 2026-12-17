@@ -1,11 +1,12 @@
 // Inline controls for Settings > Agents > Bots.
 
-import { useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Add01Icon, PlugSocketIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
-import { sortedBots, useBotsStore } from '@renderer/stores/bots'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { closeSettings, openBot, openBotEditor, openMarketplace } from '@renderer/stores/view'
 import { ControlError, SetButton, SetInput, SettingSwitch } from './controls'
@@ -27,24 +28,24 @@ function parseConcurrent(text: string): number | null {
     : null
 }
 
-/** Entry row inside Settings > Agents > Bots so users can create, open, or extend Bots even when none exist yet. */
+/** Entry row inside Settings > Bots so users can create, open, or extend Bots on the selected host. */
 export function BotManageRow({ text }: { text: ReactNode }) {
   const { t } = useTranslation('bots')
   const { hostId } = useHostScope()
   const byId = useBotsStore((s) => s.byId)
-  const bots = hostId === null ? sortedBots(byId) : []
+  const homes = useBotsStore((s) => s.homes)
 
-  if (hostId !== null) {
-    return (
-      <div className="k-bots-manage">
-        <BlockLine text={text}>
-          <span className="k-muted">{t('thisComputer')}</span>
-        </BlockLine>
-      </div>
-    )
-  }
+  useEffect(() => {
+    if (hostId === null) return
+    const state = useBotsStore.getState()
+    if (hostId in state.syncedAt) return
+    void state.load(hostId)
+  }, [hostId])
 
-  const quickBots = bots.slice(0, 3)
+  const quickBots = useMemo(
+    () => sortedBotsForHost({ byId, homes, hostId }).slice(0, 3),
+    [byId, homes, hostId],
+  )
 
   return (
     <div className="k-bots-manage">
@@ -54,7 +55,7 @@ export function BotManageRow({ text }: { text: ReactNode }) {
           icon={<Icon icon={PlugSocketIcon} size={14} />}
           onClick={() => {
             closeSettings()
-            openMarketplace({ tab: 'plugins' })
+            openMarketplace({ tab: 'plugins', hostId })
           }}
         >
           {t('channels.managePlugins')}
@@ -64,7 +65,7 @@ export function BotManageRow({ text }: { text: ReactNode }) {
           icon={<Icon icon={Add01Icon} size={14} />}
           onClick={() => {
             closeSettings()
-            openBotEditor(null)
+            openBotEditor(null, { hostId })
           }}
         >
           {t('newBot')}

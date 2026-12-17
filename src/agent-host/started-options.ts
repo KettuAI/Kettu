@@ -4,9 +4,15 @@
 import type { AgentOptions } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
+import type { RemoteAgentCatalogEntry } from '@shared/host-dispatch'
 import { modelHasNoSpeeds } from '@shared/speed-option'
 import type { AgentId, ConfigOption } from '@shared/thread'
-import { fallbackClaudeEffortOption, isKnownUnsupportedClaudeModel } from './claude/config'
+import {
+  fallbackClaudeEffortOption,
+  isKnownUnsupportedClaudeModel,
+  OPTION_IDS as CLAUDE_OPTION_IDS,
+} from './claude/config'
+import { EFFORT_ID as CODEX_EFFORT_ID } from './codex/config'
 import { modelOption } from './workflow/host-agents'
 
 /** A model an agent offers; `efforts` is null when Kettu has not yet seen the ones it offers. */
@@ -71,6 +77,27 @@ function choicesOf(option: ConfigOption | undefined): string[] | null {
 
 function genericLevel(options: AgentOptions | null): ConfigOption | undefined {
   return options?.config.find((o) => o.category === 'thought_level' && o.type === 'select')
+}
+
+/** Extracts the underlying `thought_level` option id from cached options, if any. */
+export function offeredEffortOptionId(options: AgentOptions | null): string | null {
+  if (!options) return null
+  return (
+    options.config.find((o) => o.category === 'thought_level')?.id ??
+    Object.values(options.levels).find((o) => o.category === 'thought_level')?.id ??
+    null
+  )
+}
+
+/** Resolves the option id to send for `effort` to a remote catalog entry. */
+export function remoteEffortOptionId(
+  agent: Pick<RemoteAgentCatalogEntry, 'id' | 'effortOptionId'>,
+): string {
+  if (agent.effortOptionId) return agent.effortOptionId
+  const harness = harnessOf(agent.id)
+  if (harness === 'claude-code') return CLAUDE_OPTION_IDS.effort
+  if (harness === 'codex') return CODEX_EFFORT_ID
+  return 'thought_level'
 }
 
 function speedOptionOf(
@@ -371,4 +398,120 @@ export function pickedValues(
     }
   }
   return { values }
+}
+
+/**
+ * Validates explicit remote `start_session` model, effort, and service_tier picks against the
+ * remote host's catalog entry before calling `sessions.create`, preventing cold-starting a remote
+ * SDK on an invalid option value.
+ */
+export function remotePickedValues(
+  agent: Pick<
+    RemoteAgentCatalogEntry,
+    | 'id'
+    | 'name'
+    | 'models'
+    | 'efforts'
+    | 'effortOptionId'
+    | 'serviceTiers'
+    | 'serviceTierOptionId'
+    | 'serviceTierOptionType'
+  >,
+  pick: StartPick,
+  hostName: string,
+): { options: Record<string, string | boolean> } | { error: string } {
+  const options: Record<string, string | boolean> = {}
+  let chosenModel: { id: string; name: string; efforts: string[] | null } | undefined
+
+  if (pick.model !== undefined) {
+    if (agent.models !== null) {
+      if (agent.models.length === 0) {
+        return {
+          error: `${agent.name} on "${hostName}" offers no choice of model here. Leave model out.`,
+        }
+      }
+      chosenModel = agent.models.find((model) => model.id === pick.model)
+      if (!chosenModel) {
+        const choices = agent.models.map((model) => model.id)
+        return {
+          error: `${agent.name} on "${hostName}" has no model ${pick.model}. ${named(choices, 'models', agent.id)}`,
+        }
+      }
+    }
+    options.model = pick.model
+  }
+
+  if (pick.effort !== undefined) {
+    if (chosenModel !== undefined) {
+      if (chosenModel.efforts !== null) {
+        if (chosenModel.efforts.length === 0) {
+          return {
+            error: `${agent.name}'s model ${chosenModel.id} on "${hostName}" offers no choice of effort. Leave effort out.`,
+          }
+        }
+        if (!chosenModel.efforts.includes(pick.effort)) {
+          return {
+            error: `${agent.name}'s model ${chosenModel.id} on "${hostName}" has no effort ${pick.effort}. ${named(chosenModel.efforts, 'efforts', agent.id)}`,
+          }
+        }
+      }
+    } else if (agent.efforts !== null) {
+      if (agent.efforts.length === 0) {
+        return {
+          error: `${agent.name} on "${hostName}" offers no choice of effort. Leave effort out.`,
+        }
+      }
+      if (!agent.efforts.includes(pick.effort)) {
+        return {
+          error: `${agent.name} on "${hostName}" has no effort ${pick.effort}. ${named(agent.efforts, 'efforts', agent.id)}`,
+        }
+      }
+    } else if (
+      agent.models !== null &&
+      agent.models.length > 0 &&
+      agent.models.every((model) => model.efforts !== null)
+    ) {
+      const union: string[] = []
+      const seen = new Set<string>()
+      for (const model of agent.models) {
+        for (const effort of model.efforts!) {
+          if (seen.has(effort)) continue
+          seen.add(effort)
+          union.push(effort)
+        }
+      }
+      if (union.length === 0) {
+        return {
+          error: `${agent.name} on "${hostName}" offers no choice of effort. Leave effort out.`,
+        }
+      }
+      if (!seen.has(pick.effort)) {
+        return {
+          error: `${agent.name} on "${hostName}" has no effort ${pick.effort}. ${named(union, 'efforts', agent.id)}`,
+        }
+      }
+    }
+    options[remoteEffortOptionId(agent)] = pick.effort
+  }
+
+  if (pick.serviceTier !== undefined) {
+    if (agent.serviceTiers && agent.serviceTiers.length > 0) {
+      const matched = matchServiceTier(agent.serviceTiers, pick.serviceTier)
+      if (!matched) {
+        const labels = agent.serviceTiers.map((tier) =>
+          tier.name !== tier.id ? `${tier.id} (${tier.name})` : tier.id,
+        )
+        return {
+          error: `${agent.name} on "${hostName}" has no service_tier ${pick.serviceTier}. Its service_tiers: ${labels.join(', ')}.`,
+        }
+      }
+      const optId = agent.serviceTierOptionId ?? 'service_tier'
+      options[optId] =
+        agent.serviceTierOptionType === 'boolean' ? matched.id !== 'standard' : matched.id
+    } else {
+      options.service_tier = pick.serviceTier
+    }
+  }
+
+  return { options }
 }

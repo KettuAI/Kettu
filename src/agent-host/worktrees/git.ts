@@ -3,7 +3,17 @@
 // changes the user was not shown, or changes the repository's config.
 
 import { createHash, randomBytes } from 'node:crypto'
-import { access, constants, lstat, mkdir, readFile, realpath, stat, unlink } from 'node:fs/promises'
+import {
+  access,
+  constants,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  stat,
+  unlink,
+} from 'node:fs/promises'
 import path from 'node:path'
 import type {
   WorktreeKeptRepository,
@@ -168,11 +178,10 @@ export async function verifyWorktreeDotGit(
   return { ok: true, gitDir }
 }
 
-/** 判断 `.git` 文件内的 `gitdir:` 指针是否指向 Git linked worktree（排除 submodule）。 */
+/** True when a `.git` file's `gitdir:` pointer targets a linked worktree rather than a submodule. */
 function isWorktreeGitdirPointer(pointer: string): boolean {
-  const normalized = pointer.replace(/\\/g, '/')
-  if (/(?:^|\/)modules\//i.test(normalized)) return false
-  return /(?:^|\/)worktrees\/[^/]+(?:\/|$)/i.test(normalized)
+  const normalized = pointer.replace(/\\/g, '/').replace(/\/+$/, '')
+  return /(?:^|\/)worktrees\/[^/]+$/i.test(normalized)
 }
 
 function gitError(label: string, result: ExecResult): HostError {
@@ -467,10 +476,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           reason: 'The .git pointer refers to a missing or broken Git worktree.',
         }
       }
-      if (
-        /not a git repository:\s*.*worktrees[\\/]/i.test(rev.stderr) &&
-        !/modules[\\/]/i.test(rev.stderr)
-      ) {
+      if (/not a git repository:\s*.*worktrees[\\/][^\\/\r\n]+[\\/]?$/im.test(rev.stderr)) {
         return {
           kind: 'invalid',
           reason: 'The Git worktree metadata is missing or broken.',
@@ -925,9 +931,22 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           try {
             const info = baseByKey.get(pathKey(entry.repo, platform))!
             await mkdir(p.dirname(entry.path), { recursive: true })
+            const noRecurse = hasNestedChild(entry.path, layout.repositories)
+              ? ['-c', 'submodule.recurse=false']
+              : []
             const result = await git(
               entry.repo,
-              [...longPaths, 'worktree', 'add', '-b', chosenBranch, '--', entry.path, info.baseOid],
+              [
+                ...longPaths,
+                ...noRecurse,
+                'worktree',
+                'add',
+                '-b',
+                chosenBranch,
+                '--',
+                entry.path,
+                info.baseOid,
+              ],
               WORKTREE_ADD_TIMEOUT_MS,
             )
             if (!ok(result)) throw gitError('git worktree add', result)
@@ -1169,7 +1188,36 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return null
   }
 
-  async function countEntries(worktree: string): Promise<number> {
+  function hasNestedChild(entryPath: string, allEntries: readonly { path: string }[]): boolean {
+    return allEntries.some(
+      (other) => other.path !== entryPath && isInside(other.path, entryPath, platform),
+    )
+  }
+
+  function nestedChildRelPaths(
+    parentPath: string,
+    allEntries: readonly { path: string }[],
+  ): Set<string> {
+    const paths = new Set<string>()
+    for (const other of allEntries) {
+      if (!isInside(other.path, parentPath, platform)) continue
+      const rel = p.relative(parentPath, other.path).replace(/\\/g, '/').replace(/\/+$/, '')
+      if (rel !== '') paths.add(platform === 'win32' ? rel.toLowerCase() : rel)
+    }
+    return paths
+  }
+
+  async function isGitlinkInRepo(parentRepoPath: string, childPath: string): Promise<boolean> {
+    const rel = p.relative(parentRepoPath, childPath).replace(/\\/g, '/').replace(/\/+$/, '')
+    if (rel === '' || rel.startsWith('..') || p.isAbsolute(rel)) return false
+    const result = await git(parentRepoPath, ['ls-files', '--stage', '--', rel])
+    return ok(result) && result.stdout.startsWith('160000 ')
+  }
+
+  async function countEntries(
+    worktree: string,
+    managedChildPaths?: ReadonlySet<string>,
+  ): Promise<number> {
     const result = await git(worktree, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
     if (!ok(result)) throw gitError('git status', result)
     const fields = result.stdout.split('\0')
@@ -1177,9 +1225,22 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     for (let i = 0; i < fields.length; i++) {
       const field = fields[i]!
       if (field === '') continue
+      const isRenameOrCopy = field[0] === 'R' || field[0] === 'C'
+      // Skip unstaged-only submodule dirtiness for child worktrees tracked independently in this
+      // task folder; staged gitlink updates (`field[0] !== ' '`) are still counted.
+      if (
+        managedChildPaths &&
+        managedChildPaths.size > 0 &&
+        field[0] === ' ' &&
+        field[1] === 'M' &&
+        field.length > 3
+      ) {
+        const rel = field.slice(3).replace(/\\/g, '/').replace(/\/+$/, '')
+        if (managedChildPaths.has(platform === 'win32' ? rel.toLowerCase() : rel)) continue
+      }
       count++
       // A rename or copy is followed by the path it came from.
-      if (field[0] === 'R' || field[0] === 'C') i++
+      if (isRenameOrCopy) i++
     }
     return count
   }
@@ -1232,6 +1293,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     baseRefName: string,
     baseOid: string,
     containerRoot?: string,
+    managedChildPaths?: ReadonlySet<string>,
   ): Promise<WorktreeInspection> {
     const folderThere = await isDirectory(worktreePath)
     const listed = folderThere ? await listWorktrees(repoPath) : []
@@ -1242,7 +1304,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       folderThere && !there && (await isSafeLeftoverDir(repoPath, worktreePath, containerRoot))
     const existsOnDisk = there || leftoverThere
     const head = await branchHead(repoPath, branch)
-    const uncommitted = there ? await countEntries(worktreePath) : 0
+    const uncommitted = there ? await countEntries(worktreePath, managedChildPaths) : 0
     if (head === null) {
       return {
         exists: existsOnDisk,
@@ -1280,6 +1342,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       record.repositories,
       TASK_FOLDER_CONCURRENCY,
       async (entry) => {
+        const managedChildren = nestedChildRelPaths(entry.path, record.repositories!)
         const state = await inspectOne(
           entry.repo,
           entry.path,
@@ -1287,6 +1350,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           entry.base,
           entry.baseOid,
           record.path,
+          managedChildren.size > 0 ? managedChildren : undefined,
         )
         return {
           repo: entry.repo,
@@ -1476,6 +1540,15 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         allBranchesDeleted = false
         continue
       }
+      if (kept.some((item) => isInside(item.path, entry.path, platform))) {
+        kept.push({
+          repo: entry.repo,
+          path: entry.path,
+          reason: t('worktree.keptNested', { repo: folderName(entry.repo, platform) }),
+        })
+        allBranchesDeleted = false
+        continue
+      }
 
       if (repoState?.exists) {
         const listed = await listWorktrees(entry.repo)
@@ -1489,6 +1562,18 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           })
         } else {
           throw new HostError('conflict', t('worktree.notOfProject'))
+        }
+        const enclosingParent = ordered.find(
+          (other) => other !== entry && isInside(entry.path, other.path, platform),
+        )
+        if (
+          enclosingParent &&
+          (await isDirectory(enclosingParent.path)) &&
+          (await isGitlinkInRepo(enclosingParent.path, entry.path))
+        ) {
+          // Restore git's empty submodule mountpoint so removing or keeping the enclosing
+          // superproject does not see a deleted submodule (`D <submod>`).
+          await mkdir(entry.path, { recursive: true })
         }
       } else {
         await prune(entry.repo)
@@ -1553,11 +1638,20 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       throw invalidParams(t('worktree.outsideRoot'))
     }
 
-    // If a plain-folder symlink occupies `targetPath`, remove the symlink first; refuse real paths.
+    // If a plain-folder symlink occupies `targetPath`, remove the symlink first; allow an existing
+    // empty directory (such as a superproject's unpopulated submodule mountpoint), and refuse real
+    // files or non-empty directories.
+    let hadEmptyDir = false
     try {
       const info = await lstat(targetPath)
       if (info.isSymbolicLink()) {
         await unlink(targetPath)
+      } else if (info.isDirectory()) {
+        const entries = await readdir(targetPath)
+        if (entries.length > 0) {
+          throw new HostError('conflict', t('worktree.targetExists', { path: targetPath }))
+        }
+        hadEmptyDir = true
       } else {
         throw new HostError('conflict', t('worktree.targetExists', { path: targetPath }))
       }
@@ -1578,6 +1672,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           retryDelaysMs: removeRetryDelaysMs,
         }).catch(() => {})
       }
+      if (hadEmptyDir) await mkdir(targetPath, { recursive: true }).catch(() => {})
       await prune(repo).catch(() => {})
       throw gitError('git worktree add', result)
     }
@@ -1595,6 +1690,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           retryDelaysMs: removeRetryDelaysMs,
         }).catch(() => {})
       }
+      if (hadEmptyDir) await mkdir(targetPath, { recursive: true }).catch(() => {})
       await git(repo, ['branch', '-D', '--', branch]).catch(() => {})
       throw new HostError('git_error', verified.reason)
     }
@@ -1669,9 +1765,12 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         const state = await prepareTargetForRecreate(entry.repo, entry.path, record.path)
         if (state === 'intact') return
         await mkdir(p.dirname(entry.path), { recursive: true })
+        const noRecurse = hasNestedChild(entry.path, record.repositories!)
+          ? ['-c', 'submodule.recurse=false']
+          : []
         const result = await git(
           entry.repo,
-          [...longPaths, 'worktree', 'add', '--', entry.path, record.branch],
+          [...longPaths, ...noRecurse, 'worktree', 'add', '--', entry.path, record.branch],
           WORKTREE_ADD_TIMEOUT_MS,
         )
         if (!ok(result)) throw gitError('git worktree add', result)

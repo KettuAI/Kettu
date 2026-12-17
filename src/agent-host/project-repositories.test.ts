@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -19,6 +20,30 @@ import { parseProjectsFile, type JsonFile, type ProjectsFile } from './storage'
 import { tempFolder } from './testing/temp'
 
 const PLATFORM: Platform = process.platform === 'win32' ? 'win32' : 'darwin'
+const GIT_ENV = {
+  GIT_AUTHOR_NAME: 'test',
+  GIT_AUTHOR_EMAIL: 'test@example.com',
+  GIT_COMMITTER_NAME: 'test',
+  GIT_COMMITTER_EMAIL: 'test@example.com',
+  GIT_CONFIG_NOSYSTEM: '1',
+}
+
+function runGit(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, {
+    cwd,
+    env: { ...process.env, ...GIT_ENV },
+    encoding: 'utf8',
+  })
+}
+
+async function initCommittedRepo(dir: string, file = 'init.txt'): Promise<string> {
+  await mkdir(dir, { recursive: true })
+  runGit(dir, 'init', '-q', '-b', 'main')
+  await writeFile(path.join(dir, file), `init ${path.basename(dir)}\n`)
+  runGit(dir, 'add', file)
+  runGit(dir, 'commit', '-q', '-m', 'init')
+  return realpath(dir)
+}
 
 function memoryFile(initial: ProjectsFile = { version: 1, projects: [] }): {
   file: JsonFile<ProjectsFile>
@@ -118,6 +143,83 @@ describe('discoverRepositories', () => {
     const result = await discoverRepositories(base, { platform: PLATFORM, limit: 3 })
     expect(result.repositories).toEqual(['r1', 'r2', 'r3'])
     expect(result.truncated).toBe(true)
+  })
+
+  it('discovers git submodules while skipping linked worktrees and broken submodule pointers (#6393)', async () => {
+    const exec = createExec(() => ({ ...process.env, ...GIT_ENV })).exec
+    const base = await realpath(await tempFolder('kettu-discover-submodules-'))
+    const originA = await initCommittedRepo(path.join(base, 'origin-a'), 'a.txt')
+    const originB = await initCommittedRepo(path.join(base, 'origin-b'), 'b.txt')
+    const superRepo = await initCommittedRepo(path.join(base, 'super'), 'root.txt')
+
+    runGit(superRepo, '-c', 'protocol.file.allow=always', 'submodule', 'add', originA, 'sub-a')
+    runGit(
+      superRepo,
+      '-c',
+      'protocol.file.allow=always',
+      'submodule',
+      'add',
+      originB,
+      'packages/sub-b',
+    )
+    runGit(superRepo, 'commit', '-q', '-m', 'add submodules')
+
+    // Uninitialized submodule mountpoint (empty directory without .git) stays a plain folder.
+    await mkdir(path.join(superRepo, 'uninitialized-sub'), { recursive: true })
+    // Linked worktree of the superproject placed inside it must be skipped.
+    runGit(superRepo, 'worktree', 'add', '-b', 'wt/super-local', path.join(superRepo, 'super-wt'))
+    // Linked worktree of a submodule placed inside the superproject must also be skipped.
+    runGit(
+      path.join(superRepo, 'sub-a'),
+      'worktree',
+      'add',
+      '-b',
+      'wt/sub-local',
+      path.join(superRepo, 'sub-a-wt'),
+    )
+    // External linked worktree, broken submodule pointer, and intermediate modules dir pointer must be skipped.
+    await makeGitFileRepo(path.join(superRepo, 'external-wt'))
+    await mkdir(path.join(superRepo, 'broken-sub'), { recursive: true })
+    await writeFile(
+      path.join(superRepo, 'broken-sub', '.git'),
+      'gitdir: ../.git/modules/does-not-exist\n',
+    )
+    await mkdir(path.join(superRepo, 'intermediate-dir-sub'), { recursive: true })
+    await writeFile(
+      path.join(superRepo, 'intermediate-dir-sub', '.git'),
+      'gitdir: ../.git/modules/packages\n',
+    )
+
+    const result = await discoverRepositories(superRepo, { platform: PLATFORM, exec })
+    expect(result.inRepository).toBe(true)
+    expect(result.repositories).toEqual(['packages/sub-b', 'sub-a'])
+    expect(result.plainFolders).toContain(path.join(superRepo, 'packages'))
+    expect(result.plainFolders).toContain(path.join(superRepo, 'uninitialized-sub'))
+    expect(result.plainFolders).not.toContain(path.join(superRepo, 'sub-a'))
+
+    // Ignoring one submodule leaves the other discovered.
+    const filtered = await discoverRepositories(superRepo, {
+      platform: PLATFORM,
+      exec,
+      ignore: ['packages/sub-b'],
+    })
+    expect(filtered.repositories).toEqual(['sub-a'])
+
+    // Opening a subdirectory inside the superproject resolves modules from the enclosing repo.
+    const subDirResult = await discoverRepositories(path.join(superRepo, 'packages'), {
+      platform: PLATFORM,
+      exec,
+    })
+    expect(subDirResult.inRepository).toBe(true)
+    expect(subDirResult.repositories).toEqual(['sub-b'])
+
+    // Opening a linked worktree of the superproject with initialized submodules discovers them too.
+    const superWorktree = path.join(base, 'super-external-wt')
+    runGit(superRepo, 'worktree', 'add', '-b', 'wt/with-subs', superWorktree)
+    runGit(superWorktree, '-c', 'protocol.file.allow=always', 'submodule', 'update', '--init')
+    const wtResult = await discoverRepositories(superWorktree, { platform: PLATFORM, exec })
+    expect(wtResult.inRepository).toBe(true)
+    expect(wtResult.repositories).toEqual(['packages/sub-b', 'sub-a'])
   })
 })
 
@@ -445,6 +547,69 @@ describe('deepDiscoverRepositories (#3434)', () => {
     expect(result.repositories).toEqual([])
     expect(result.scannedDirs).toBeLessThan(90)
   })
+
+  it('discovers deep git submodules while skipping nested submodules inside discovered ones and linked worktrees (#6393)', async () => {
+    const exec = createExec(() => ({ ...process.env, ...GIT_ENV })).exec
+    const base = await realpath(await tempFolder('kettu-deep-submodules-'))
+    const originInner = await initCommittedRepo(path.join(base, 'origin-inner'), 'inner.txt')
+    const originOuter = await initCommittedRepo(path.join(base, 'origin-outer'), 'outer.txt')
+    runGit(
+      originOuter,
+      '-c',
+      'protocol.file.allow=always',
+      'submodule',
+      'add',
+      originInner,
+      'inner-sub',
+    )
+    runGit(originOuter, 'commit', '-q', '-m', 'add inner submodule')
+
+    const originDeep = await initCommittedRepo(path.join(base, 'origin-deep'), 'deep.txt')
+    const superRepo = await initCommittedRepo(path.join(base, 'super'), 'root.txt')
+    runGit(
+      superRepo,
+      '-c',
+      'protocol.file.allow=always',
+      'submodule',
+      'add',
+      originOuter,
+      'sub-outer',
+    )
+    runGit(
+      superRepo,
+      '-c',
+      'protocol.file.allow=always',
+      'submodule',
+      'add',
+      originDeep,
+      'groups/tier1/sub-deep',
+    )
+    runGit(
+      superRepo,
+      '-c',
+      'protocol.file.allow=always',
+      'submodule',
+      'update',
+      '--init',
+      '--recursive',
+    )
+    runGit(superRepo, 'commit', '-q', '-m', 'add submodules')
+
+    // Linked worktree of a deep submodule inside the project must still be skipped.
+    runGit(
+      path.join(superRepo, 'groups', 'tier1', 'sub-deep'),
+      'worktree',
+      'add',
+      '-b',
+      'wt/deep-local',
+      path.join(superRepo, 'groups', 'tier1', 'sub-deep-wt'),
+    )
+
+    const result = await deepDiscoverRepositories(superRepo, { platform: PLATFORM, exec })
+    expect(result.inRepository).toBe(true)
+    expect(result.cancelled).toBe(false)
+    expect(result.repositories).toEqual(['groups/tier1/sub-deep', 'sub-outer'])
+  })
 })
 
 describe('Projects deep scan, manual repository selection, persistence and boundaries (#3434)', () => {
@@ -635,6 +800,65 @@ describe('Projects deep scan, manual repository selection, persistence and bound
     expect(result.cancelled).toBe(true)
     expect(result.added).toEqual([])
     expect(store.current().projects[0]?.rememberedRepositories).toBeUndefined()
+    projects.dispose()
+  })
+
+  it('registers discovered git submodules on Projects, authorizes matchOpen/terminalPaths, and avoids duplicate remembered entries (#6393)', async () => {
+    const exec = createExec(() => ({ ...process.env, ...GIT_ENV })).exec
+    const base = await realpath(await tempFolder('kettu-projects-submodules-'))
+    const originA = await initCommittedRepo(path.join(base, 'origin-a'), 'a.txt')
+    const originB = await initCommittedRepo(path.join(base, 'origin-b'), 'b.txt')
+    const superRepo = await initCommittedRepo(path.join(base, 'super'), 'root.txt')
+    runGit(superRepo, '-c', 'protocol.file.allow=always', 'submodule', 'add', originA, 'sub-a')
+    runGit(
+      superRepo,
+      '-c',
+      'protocol.file.allow=always',
+      'submodule',
+      'add',
+      originB,
+      'packages/sub-b',
+    )
+    runGit(superRepo, 'commit', '-q', '-m', 'add submodules')
+
+    const subA = path.join(superRepo, 'sub-a')
+    const subASrc = path.join(subA, 'src')
+    const subB = path.join(superRepo, 'packages', 'sub-b')
+    const localWt = path.join(superRepo, 'local-wt')
+    await mkdir(subASrc, { recursive: true })
+    runGit(superRepo, 'worktree', 'add', '-b', 'wt/local', localWt)
+
+    const store = memoryFile()
+    const projects = new Projects({
+      file: store.file,
+      platform: PLATFORM,
+      exec,
+      watchFolder: () => ({ close() {} }),
+    })
+    await projects.load()
+    const created = await projects.add(superRepo)
+
+    expect(created.repositories).toEqual([
+      { path: superRepo, name: 'super', source: 'root', git: true },
+      { path: subB, name: 'sub-b', source: 'discovered', git: true },
+      { path: subA, name: 'sub-a', source: 'discovered', git: true },
+    ])
+    expect((await projects.matchOpen(subA)).path).toBe(superRepo)
+    expect((await projects.matchOpen(subB)).path).toBe(superRepo)
+    await expect(projects.matchOpen(subASrc)).rejects.toMatchObject({ code: 'not_found' })
+    await expect(projects.matchOpen(localWt)).rejects.toMatchObject({ code: 'not_found' })
+
+    const terminalAllowed = projects.terminalPaths()
+    expect(terminalAllowed).toContain(superRepo)
+    expect(terminalAllowed).toContain(subA)
+    expect(terminalAllowed).toContain(subB)
+    expect(terminalAllowed).not.toContain(localWt)
+
+    // Re-selecting a shallow-discovered submodule reports alreadyPresent and does not duplicate rememberedRepositories.
+    const manual = await projects.addRepository(projects.matchPrimary(superRepo), subA)
+    expect(manual.alreadyPresent).toBe(true)
+    expect(store.current().projects[0]?.rememberedRepositories).toBeUndefined()
+
     projects.dispose()
   })
 })

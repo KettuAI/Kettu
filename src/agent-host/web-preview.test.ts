@@ -22,6 +22,7 @@ describe('web preview private-network privacy boundary', () => {
     'http://intranet/docs',
     'http://mybox.internal',
     'http://mybox.home.arpa',
+    'http://service.test',
     'https://example.com:8443/custom-port',
   ]
 

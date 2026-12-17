@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { access, constants, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { app, autoUpdater as squirrel, shell } from 'electron'
+import { app, autoUpdater as squirrel, BrowserWindow, dialog, shell } from 'electron'
 import type { AppUpdater, CancellationToken, ProgressInfo, UpdateFileInfo } from 'electron-updater'
 import { parse as parseYaml } from 'yaml'
 import type { Platform } from '@shared/platform'
@@ -94,6 +94,13 @@ import {
   type WindowsInstallOptions,
   type WindowsInstallResult,
 } from './windows-installer'
+import {
+  detectWindowsLockedFiles,
+  formatLockedFilesSummary,
+  formatLockingProcessLabel,
+  type DetectWindowsLockedFilesOptions,
+  type WindowsLockedFilesCheckResult,
+} from './windows-locked-files'
 
 const log = createLogger('updater')
 
@@ -351,6 +358,10 @@ export interface UpdaterDeps {
   flushRemoteEvents?(): Promise<void>
   /** Test seam for Windows NSIS installer execution and UAC confirmation handling. */
   runWindowsInstaller?: (options: WindowsInstallOptions) => Promise<WindowsInstallResult>
+  /** Test seam for pre-update Windows locked-file detection via Restart Manager. */
+  checkWindowsLockedFiles?: (
+    options: DetectWindowsLockedFilesOptions,
+  ) => Promise<WindowsLockedFilesCheckResult>
   /** Proxy-aware fetch used to load release notes from signed update manifests or GitHub API. */
   fetchReleaseNotes?: (url: string, init: RequestInit) => Promise<Response>
   /** Path to the persisted per-version release notes cache file; defaults to userData. */
@@ -888,10 +899,58 @@ export class Updater {
       const nsis = updater as (AppUpdater & NsisUpdaterInternals) | null
       const installerPath = nsis?.installerPath ?? nsis?.downloadedUpdateHelper?.file ?? null
       if (installerPath) {
+        const version = this.targetVersion()
+        const targetDir = nsis?.installDirectory || dirname(process.execPath)
+        const checkLockedFiles = this.deps.checkWindowsLockedFiles ?? detectWindowsLockedFiles
+        for (;;) {
+          const lockCheck = await checkLockedFiles({
+            installDir: targetDir,
+            execPath: process.execPath,
+            excludePids: this.ownProcessIds(),
+          })
+          if (this.shuttingDown) return 'proceed'
+          if (lockCheck.probeError) {
+            log.debug('Windows locked-file pre-check skipped', {
+              version,
+              reason: lockCheck.probeError,
+            })
+          }
+          if (lockCheck.locks.length === 0) break
+          const { summary, detail } = formatLockedFilesSummary(lockCheck.locks, targetDir, {
+            listSeparator: t('quit.listSeparator'),
+            single: (params) => t('updater.windowsLockedFilesSingle', params),
+            multiple: (params) => t('updater.windowsLockedFilesMultiple', params),
+            item: (params) => t('updater.windowsLockedFilesItem', params),
+            more: (params) => t('updater.windowsLockedFilesMore', params),
+            detail: (params) => t('updater.windowsLockedFilesDetail', params),
+          })
+          log.warn('Windows update blocked by external file locks', {
+            version,
+            locks: lockCheck.locks.map((lock) => ({
+              file: lock.file,
+              process: formatLockingProcessLabel(lock),
+            })),
+          })
+          if (info.initiator.kind === 'local') {
+            const action = await this.showWindowsLockedFilesDialog(summary, detail)
+            if (this.shuttingDown) return 'proceed'
+            if (action === 'retry') continue
+          }
+          this.restartingPhase = false
+          this.outcome = {
+            kind: 'failed',
+            code: 'install_failed',
+            message: summary,
+            requestId: info.requestId ?? this.activeRequestId,
+            by: 'host',
+            at: Date.now(),
+          }
+          this.publish()
+          return 'aborted'
+        }
         const isAdminRightsRequired =
           nsis?.downloadedUpdateHelper?.downloadedFileInfo?.isAdminRightsRequired === true
         const runner = this.deps.runWindowsInstaller ?? runWindowsInstaller
-        const version = this.targetVersion()
         const result = await runner({
           installerPath,
           isSilent: true,
@@ -962,6 +1021,41 @@ export class Updater {
     this.publish()
     await this.deps.flushRemoteEvents?.()
     return 'proceed'
+  }
+
+  private ownProcessIds(): number[] {
+    const pids = new Set<number>([process.pid])
+    if (typeof app.getAppMetrics === 'function') {
+      for (const metric of app.getAppMetrics()) {
+        if (Number.isInteger(metric.pid) && metric.pid > 0) {
+          pids.add(metric.pid)
+        }
+      }
+    }
+    return [...pids]
+  }
+
+  private async showWindowsLockedFilesDialog(
+    summary: string,
+    detail: string,
+  ): Promise<'retry' | 'cancel'> {
+    const parent =
+      BrowserWindow.getFocusedWindow() ??
+      BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.isVisible())
+    const options = {
+      type: 'warning' as const,
+      title: t('updater.windowsLockedFilesTitle'),
+      message: summary,
+      detail,
+      buttons: [t('updater.windowsLockedFilesRetry'), t('updater.windowsLockedFilesCancel')],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    }
+    const { response } = parent
+      ? await dialog.showMessageBox(parent, options)
+      : await dialog.showMessageBox(options)
+    return response === 0 ? 'retry' : 'cancel'
   }
 
   /** Restart now, from the update dialog, which already showed the work it stops. */

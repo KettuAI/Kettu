@@ -1208,6 +1208,9 @@ function workflowSave(value: unknown): HostParams<'workflows.save'> {
 
 function workflowPlan(value: unknown, platform: Platform): HostParams<'workflows.plan'> {
   const o = fields(value)
+  const rawPlanId = optionalString(o, 'planId', 128)
+  const planId = rawPlanId?.trim()
+  if (rawPlanId !== undefined && !planId) throw invalidParams('planId must not be empty')
   const prompt = string(o, 'prompt', TASK_TEXT_CHARS).trim()
   if (!prompt) throw invalidParams('prompt must not be empty')
   const currentYaml = optionalString(o, 'currentYaml', WORKFLOW_FILE_BYTES)
@@ -1235,6 +1238,7 @@ function workflowPlan(value: unknown, platform: Platform): HostParams<'workflows
     }
   }
   return {
+    ...(planId === undefined ? {} : { planId }),
     prompt,
     ...(currentYaml === undefined ? {} : { currentYaml }),
     ...(history === undefined ? {} : { history }),
@@ -5698,6 +5702,11 @@ export function createValidators(platform: Platform): Validators {
     'workflows.add': workflowAddSource,
     'workflows.save': workflowSave,
     'workflows.plan': (params) => workflowPlan(params, platform),
+    'workflows.cancelPlan': (params) => {
+      const planId = string(fields(params), 'planId', 128).trim()
+      if (!planId) throw invalidParams('planId must not be empty')
+      return { planId }
+    },
     'workflows.update': (params) => ({ workflowId: workflowId(fields(params)) }),
     'workflows.approve': (params) => {
       const o = fields(params)

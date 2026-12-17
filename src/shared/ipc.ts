@@ -14,6 +14,7 @@ import type {
   BrowserBounds,
   BrowserConsoleError,
   BrowserConsoleErrorsEvent,
+  BrowserDevToolsFreezeResult,
   BrowserDevToolsMode,
   BrowserElementAnnotatedEvent,
   BrowserFindOptions,
@@ -527,6 +528,8 @@ export interface IpcInvokeContract {
   'editors:list': { args: []; result: EditorList }
   // `editorId`: one `editors:list` gave; `path`: an existing file or folder, absolute.
   'editors:open': { args: [editorId: string, path: string]; result: void }
+  // Opens `path` in the best available editor, or the macOS default app for files when unset.
+  'editors:open-default': { args: [path: string]; result: void }
   // Asks for an app and opens `path` in it; null when the dialog was cancelled.
   'editors:choose': { args: [path: string]; result: EditorApp | null }
   // A media URL main still grants, never a path; copy and save also take the bytes the thread
@@ -937,6 +940,12 @@ export interface IpcInvokeContract {
   'browser:freeze': { args: [sessionId: string]; result: string | null }
   'browser:capture': { args: [sessionId: string]; result: Uint8Array | null }
   'browser:thaw': { args: [sessionId: string]; result: void }
+  // The docked DevTools view as it looks now, for the dock to show while an overlay covers it.
+  'browser:freeze-devtools': {
+    args: [sessionId: string]
+    result: BrowserDevToolsFreezeResult | null
+  }
+  'browser:thaw-devtools': { args: [sessionId: string]; result: void }
   /** Take over: the page is the user's, and the agent's calls wait, until Hand back. */
   'browser:take-over': { args: [sessionId: string]; result: void }
   /** Hand back: the agent goes on with the page. */
@@ -1774,6 +1783,8 @@ export interface KettuApi {
     list(): Promise<EditorList>
     /** Opens a file or folder, by its absolute path, in a listed editor, the last one from then. */
     open(editorId: string, path: string): Promise<void>
+    /** Opens a file or folder in the best available editor (macOS default app first for files when unset). */
+    openDefault(path: string): Promise<void>
     /** Asks for an app and opens the path in it, which `list` offers from then; null if cancelled. */
     choose(path: string): Promise<EditorApp | null>
   }
@@ -1916,6 +1927,9 @@ export interface KettuApi {
     /** A still of the page for the pane to show, after which main hides the view. */
     freeze(sessionId: string): Promise<string | null>
     thaw(sessionId: string): Promise<void>
+    /** A still of the docked DevTools view, after which main hides the native view. */
+    freezeDevTools(sessionId: string): Promise<BrowserDevToolsFreezeResult | null>
+    thawDevTools(sessionId: string): Promise<void>
     /** The page as PNG bytes, for attaching to a message; null when there is none to capture. */
     capture(sessionId: string): Promise<Uint8Array | null>
     /** Take over: the page is the user's until Hand back; the agent's calls wait meanwhile. */

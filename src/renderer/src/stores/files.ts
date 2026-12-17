@@ -38,6 +38,7 @@ import {
   openSingleTab,
   paneProjectPath,
   panelOf,
+  selectFileTab,
   shownDoc,
   shownFileTab,
   shownPanel,
@@ -150,6 +151,21 @@ export interface PendingClose {
   path: string
 }
 
+/** A file tab that `closeFileTabsBatch` could not close cleanly. */
+export interface BatchCloseBlockedTab {
+  path: string
+  reason: 'conflict' | 'save-failed'
+  error: string | null
+}
+
+/** Outcome of closing a batch of file tabs in a panel. */
+export interface BatchCloseResult {
+  closed: string[]
+  blocked: BatchCloseBlockedTab[]
+  focused: string | null
+  prompted: string | null
+}
+
 interface FilesStore {
   byProject: Record<string, ProjectFiles>
   /** By project, the files its sessions' file tabs show, with what was read of each. */
@@ -160,6 +176,8 @@ interface FilesStore {
   svgSource: boolean
   /** The tab that asks first because it has unsaved edits. */
   pending: PendingClose | null
+  /** Additional dirty tabs queued behind `pending` during a batch close. */
+  pendingQueue: PendingClose[]
   /** By `diffKey`, what the diff tabs of a project's sessions have read. */
   diffs: Record<string, DiffView>
   /** By `agentFolderKey`, the folder a session's agent keeps its own files in, null for none. */
@@ -181,6 +199,7 @@ export const useFilesStore = create<FilesStore>()(() => ({
   markdownSource: false,
   svgSource: false,
   pending: null,
+  pendingQueue: [],
   diffs: {},
   agentFolders: {},
   clipboard: null,
@@ -880,15 +899,155 @@ export function closeFileDoc(panel: string, projectPath: string, tab: DocTab): v
   release(panel, projectPath, tab)
 }
 
+function hasFileTabInPanel(panel: string, path: string): boolean {
+  return (
+    useViewStore
+      .getState()
+      .sideDocs[panel]?.some((tab) => tab.kind === 'file' && tab.id === path) ?? false
+  )
+}
+
+function samePendingClose(a: PendingClose, b: PendingClose): boolean {
+  return a.projectPath === b.projectPath && a.panel === b.panel && a.path === b.path
+}
+
+function canPromptClose(item: PendingClose): boolean {
+  return (
+    hasFileTabInPanel(item.panel, item.path) &&
+    Boolean(findFile(item.projectPath, item.path)?.dirty) &&
+    !heldElsewhere(item.projectPath, `file:${item.path}`, item.panel)
+  )
+}
+
+function closeOneFileTab(panel: string, projectPath: string, path: string): boolean {
+  const closed = closeFileTabInView(panel, `file:${path}`)
+  if (!closed) return false
+  release(panel, projectPath, closed)
+  return true
+}
+
 /** Closes an open file tab inside the panel's unified Files workspace. */
 export function closeFileTab(panel: string, projectPath: string, path: string): void {
-  const closed = closeFileTabInView(panel, `file:${path}`)
-  if (closed) release(panel, projectPath, closed)
+  closeOneFileTab(panel, projectPath, path)
 }
 
 /** Closes several file tabs inside the panel's unified Files workspace. */
 export function closeFileTabs(panel: string, projectPath: string, paths: readonly string[]): void {
   for (const path of paths) closeFileTab(panel, projectPath, path)
+}
+
+/**
+ * Closes a batch of file tabs in `panel` (e.g. Close Others / Close to the Right): closes clean
+ * and elsewhere-held tabs immediately, auto-saves non-conflicted dirty tabs before closing them,
+ * and focuses + queues confirmation for any conflicted or save-failed tabs that remain dirty.
+ */
+export async function closeFileTabsBatch(
+  panel: string,
+  projectPath: string,
+  paths: readonly string[],
+): Promise<BatchCloseResult> {
+  const uniquePaths = [...new Set(paths)]
+  if (uniquePaths.length === 0) {
+    return { closed: [], blocked: [], focused: null, prompted: null }
+  }
+
+  const immediate: string[] = []
+  const pendingSave: string[] = []
+  const conflicted: string[] = []
+
+  for (const path of uniquePaths) {
+    if (!hasFileTabInPanel(panel, path)) continue
+    const open = findFile(projectPath, path)
+    if (!open || open.agent || (!open.dirty && !open.saving)) {
+      immediate.push(path)
+      continue
+    }
+    if (open.dirty && open.changedOnDisk && !open.saving) {
+      if (heldElsewhere(projectPath, `file:${path}`, panel)) immediate.push(path)
+      else conflicted.push(path)
+      continue
+    }
+    pendingSave.push(path)
+  }
+
+  const closed: string[] = []
+  for (const path of immediate) {
+    if (closeOneFileTab(panel, projectPath, path)) closed.push(path)
+  }
+
+  const blockedByPath = new Map<string, BatchCloseBlockedTab>()
+
+  if (pendingSave.length > 0) {
+    await Promise.all(
+      pendingSave.map(async (path) => {
+        const saved = await autoSaveFile(projectPath, path)
+        if (!hasFileTabInPanel(panel, path)) return
+        if (saved) {
+          if (closeOneFileTab(panel, projectPath, path)) closed.push(path)
+          return
+        }
+        const latest = findFile(projectPath, path)
+        if (!latest?.dirty || heldElsewhere(projectPath, `file:${path}`, panel)) {
+          if (closeOneFileTab(panel, projectPath, path)) closed.push(path)
+          return
+        }
+        blockedByPath.set(path, {
+          path,
+          reason: latest.changedOnDisk ? 'conflict' : 'save-failed',
+          error: latest.saveError,
+        })
+      }),
+    )
+  }
+
+  for (const path of conflicted) {
+    if (!hasFileTabInPanel(panel, path)) continue
+    const latest = findFile(projectPath, path)
+    if (!latest?.dirty) continue
+    if (heldElsewhere(projectPath, `file:${path}`, panel)) {
+      if (closeOneFileTab(panel, projectPath, path)) closed.push(path)
+      continue
+    }
+    blockedByPath.set(path, {
+      path,
+      reason: latest.changedOnDisk ? 'conflict' : 'save-failed',
+      error: latest.saveError,
+    })
+  }
+
+  const blocked: BatchCloseBlockedTab[] = []
+  for (const path of uniquePaths) {
+    const item = blockedByPath.get(path)
+    if (item) blocked.push(item)
+  }
+
+  if (blocked.length === 0) {
+    return { closed, blocked, focused: null, prompted: null }
+  }
+
+  const entries: PendingClose[] = blocked.map((item) => ({
+    projectPath,
+    panel,
+    path: item.path,
+  }))
+  const current = useFilesStore.getState()
+  if (current.pending) {
+    const existing = [current.pending, ...current.pendingQueue]
+    const additions = entries.filter(
+      (entry) => !existing.some((other) => samePendingClose(other, entry)),
+    )
+    if (additions.length > 0) {
+      pendingGen += 1
+      useFilesStore.setState({ pendingQueue: [...current.pendingQueue, ...additions] })
+    }
+    return { closed, blocked, focused: null, prompted: null }
+  }
+
+  const [first, ...rest] = entries
+  pendingGen += 1
+  useFilesStore.setState({ pending: first!, pendingQueue: rest })
+  selectFileTab(panel, `file:${first!.path}`)
+  return { closed, blocked, focused: first!.path, prompted: first!.path }
 }
 
 /**
@@ -1033,9 +1192,18 @@ export function followMoves(projectPath: string, moves: readonly { from: string;
       return { ...file, path, content: file.content && { ...file.content, path } }
     }),
   )
-  const pending = useFilesStore.getState().pending
-  if (pending?.projectPath === projectPath) {
-    useFilesStore.setState({ pending: { ...pending, path: moved(pending.path) } })
+  const { pending, pendingQueue } = useFilesStore.getState()
+  const nextPending =
+    pending?.projectPath === projectPath ? { ...pending, path: moved(pending.path) } : pending
+  const nextQueue = pendingQueue.map((item) =>
+    item.projectPath === projectPath ? { ...item, path: moved(item.path) } : item,
+  )
+  const queueChanged = nextQueue.some((item, index) => item.path !== pendingQueue[index]!.path)
+  if (nextPending !== pending || queueChanged) {
+    useFilesStore.setState({
+      pending: nextPending,
+      ...(queueChanged && { pendingQueue: nextQueue }),
+    })
   }
 }
 
@@ -1068,7 +1236,21 @@ export function closeRemoved(projectPath: string, paths: readonly string[]): voi
     projectPath,
     files.filter((file) => file.agent || !gone(file.path)),
   )
+  const { pending, pendingQueue } = useFilesStore.getState()
+  const removePending = pending?.projectPath === projectPath && gone(pending.path)
+  const nextQueue = removePending
+    ? []
+    : pendingQueue.filter((item) => item.projectPath !== projectPath || !gone(item.path))
+  if (removePending || nextQueue.length !== pendingQueue.length) {
+    pendingGen += 1
+    useFilesStore.setState({
+      ...(removePending && { pending: null }),
+      pendingQueue: nextQueue,
+    })
+  }
 }
+
+let pendingGen = 0
 
 /**
  * Whether closing the panel's tab of the file asks first: it has unsaved edits that no other
@@ -1077,7 +1259,8 @@ export function closeRemoved(projectPath: string, paths: readonly string[]): voi
 export function asksBeforeClose(panel: string, projectPath: string, path: string): boolean {
   if (!findFile(projectPath, path)?.dirty) return false
   if (heldElsewhere(projectPath, `file:${path}`, panel)) return false
-  useFilesStore.setState({ pending: { projectPath, panel, path } })
+  pendingGen += 1
+  useFilesStore.setState({ pending: { projectPath, panel, path }, pendingQueue: [] })
   return true
 }
 
@@ -1085,10 +1268,29 @@ export function asksBeforeClose(panel: string, projectPath: string, path: string
 export async function answerPending(
   answer: 'cancel' | 'discard' | 'save',
 ): Promise<PendingClose | null> {
-  const change = useFilesStore.getState().pending
-  useFilesStore.setState({ pending: null })
+  const { pending: change, pendingQueue } = useFilesStore.getState()
+  const gen = ++pendingGen
+  useFilesStore.setState({ pending: null, pendingQueue: [] })
   if (!change || answer === 'cancel') return null
-  if (answer === 'save' && !(await saveFile(change.projectPath, change.path))) return null
+  if (answer === 'save' && !(await saveFile(change.projectPath, change.path))) {
+    if (pendingGen === gen && hasFileTabInPanel(change.panel, change.path)) {
+      selectFileTab(change.panel, `file:${change.path}`)
+    }
+    return null
+  }
+  if (pendingGen === gen && pendingQueue.length > 0) {
+    const nextIndex = pendingQueue.findIndex(
+      (item) => !samePendingClose(item, change) && canPromptClose(item),
+    )
+    if (nextIndex >= 0) {
+      const next = pendingQueue[nextIndex]!
+      useFilesStore.setState({
+        pending: next,
+        pendingQueue: pendingQueue.slice(nextIndex + 1),
+      })
+      selectFileTab(next.panel, `file:${next.path}`)
+    }
+  }
   return change
 }
 

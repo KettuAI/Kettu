@@ -5,6 +5,7 @@ import type { Locale } from '@shared/locale'
 import type { ProgramOptions, ProgramRun } from './adapter-install'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE } from './agents/claude-code'
+import { CODEX } from './agents/codex'
 import { ZCODE } from './agents/zcode'
 import { detectAgent, type DetectContext } from './catalog'
 import { currentLocale, setLocale } from './i18n'
@@ -21,6 +22,7 @@ import {
   parseClaudeCodeVersion,
   parseClaudeInitLine,
   parseClaudeInitVersion,
+  shimTarget,
   type CliFiles,
 } from './installed-cli'
 import { TextRing } from './ring'
@@ -841,5 +843,170 @@ describe('Claude Code custom launcher version detection (#6311)', () => {
       strategy: 'claude-code',
     })
     expect(probed).toEqual({ version: '2.1.348', customLauncher: true })
+  })
+})
+
+describe('CODEX Windows npm shim, hoisted/stale platform packages, and standalone fallback (#6413)', () => {
+  const npmRoot = 'C:\\Users\\alice\\AppData\\Roaming\\npm'
+  const codexCmd = `${npmRoot}\\codex.cmd`
+  const codexPkgRoot = `${npmRoot}\\node_modules\\@openai\\codex`
+  const codexJs = `${codexPkgRoot}\\bin\\codex.js`
+  const nestedPkg = `${codexPkgRoot}\\node_modules\\@openai\\codex-win32-x64`
+  const nestedExe = `${nestedPkg}\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe`
+  const hoistedPkg = `${npmRoot}\\node_modules\\@openai\\codex-win32-x64`
+  const hoistedExe = `${hoistedPkg}\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe`
+  const codexShim = [
+    '@ECHO off',
+    'GOTO start',
+    ':find_dp0',
+    'SET dp0=%~dp0',
+    'EXIT /b',
+    ':start',
+    'SETLOCAL',
+    'CALL :find_dp0',
+    '"node.exe"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+  ].join('\r\n')
+
+  it('parses %~dp0 shims with or without separator and forward slashes', () => {
+    expect(shimTarget('"%~dp0node_modules\\@openai\\codex\\bin\\codex.js" %*', codexCmd)).toBe(
+      codexJs,
+    )
+    expect(shimTarget('"%DP0%/node_modules/@openai/codex/bin/codex.js" %*', codexCmd)).toBe(codexJs)
+    expect(shimTarget('"%dp0%"', codexCmd)).toBeNull()
+  })
+
+  it('resolves npm codex.cmd to nested or hoisted codex.exe and bypasses stale nested package.json', async () => {
+    const { files, isExecutable } = winFs({
+      [codexCmd]: '"node.exe" "%~dp0node_modules\\@openai\\codex\\bin\\codex.js" %*',
+      [codexJs]: '// codex.js',
+      // Stale nested optional package left without codex.exe after a broken update; hoisted copy has it.
+      [`${nestedPkg}\\package.json`]: '{"name":"@openai/codex-win32-x64"}',
+      [`${hoistedPkg}\\package.json`]: '{"name":"@openai/codex-win32-x64"}',
+      [hoistedExe]: 'MZ',
+    })
+
+    const found = await findInstalledCli(CODEX_CLI, {
+      platform: 'win32',
+      env: { PATH: npmRoot, PATHEXT: '.COM;.EXE;.BAT;.CMD', USERPROFILE: 'C:\\Users\\alice' },
+      isExecutable,
+      isDesktopApp: async () => false,
+      files,
+      probe: async () => ({ version: '0.178.0' }),
+    })
+
+    expect(found).toEqual({
+      installed: { path: hoistedExe, version: '0.178.0', variable: null, problem: null },
+      env: { CODEX_MANAGED_BY_NPM: '1', CODEX_MANAGED_PACKAGE_ROOT: codexPkgRoot },
+    })
+  })
+
+  it('skips a broken npm codex.cmd when standalone codex.exe exists in .codex\\packages\\standalone', async () => {
+    const standaloneExe = 'C:\\Users\\alice\\.codex\\packages\\standalone\\current\\bin\\codex.exe'
+    const { files, isExecutable } = winFs({
+      [codexCmd]: codexShim,
+      [codexJs]: '// codex.js (missing @openai/codex-win32-x64)',
+      [standaloneExe]: 'MZ',
+    })
+
+    const found = await findInstalledCli(CODEX_CLI, {
+      platform: 'win32',
+      env: {
+        PATH: npmRoot,
+        PATHEXT: '.COM;.EXE;.BAT;.CMD',
+        USERPROFILE: 'C:\\Users\\alice',
+      },
+      isExecutable,
+      isDesktopApp: async () => false,
+      files,
+      probe: async () => ({ version: '0.178.0' }),
+    })
+
+    expect(found?.installed).toEqual({
+      path: standaloneExe,
+      version: '0.178.0',
+      variable: null,
+      problem: null,
+    })
+  })
+
+  it('includes the PowerShell installer command in bilingual windows-shim guidance for broken npm codex.cmd', async () => {
+    const entries = {
+      [codexCmd]: codexShim,
+      [codexJs]: '// codex.js (missing codex.exe)',
+    }
+
+    const en = await withLocale('en', () =>
+      detectAgent(
+        CODEX,
+        winDetectContext(entries, { probeCli: async () => ({ version: '0.178.0' }) }),
+      ),
+    )
+    expect(en.state).toBe('not-installed')
+    if (en.state !== 'available') {
+      expect(en.cli?.problem).toEqual({ kind: 'unsupported', reason: 'windows-shim' })
+      expect(en.detail).toContain('`irm https://chatgpt.com/codex/install.ps1 | iex`')
+      expect(en.detail).toContain('`codex.exe`')
+    }
+
+    const zh = await withLocale('zh-CN', () =>
+      detectAgent(
+        CODEX,
+        winDetectContext(entries, { probeCli: async () => ({ version: '0.178.0' }) }),
+      ),
+    )
+    expect(zh.state).toBe('not-installed')
+    if (zh.state !== 'available') {
+      expect(zh.cli?.problem).toEqual({ kind: 'unsupported', reason: 'windows-shim' })
+      expect(zh.detail).toContain('`irm https://chatgpt.com/codex/install.ps1 | iex`')
+      expect(zh.detail).toContain('`codex.exe`')
+    }
+  })
+
+  it('unwraps binaryOverride codex.cmd / codex.js to native codex.exe and rejects broken codex.cmd overrides', async () => {
+    const workingEntries = {
+      [codexCmd]: codexShim,
+      [codexJs]: '// codex.js',
+      [`${nestedPkg}\\package.json`]: '{"name":"@openai/codex-win32-x64"}',
+      [nestedExe]: 'MZ',
+    }
+    for (const override of [codexCmd, codexJs]) {
+      const detected = await detectAgent(
+        CODEX,
+        winDetectContext(workingEntries, {
+          env: { PATH: '', PATHEXT: '.COM;.EXE;.BAT;.CMD', USERPROFILE: 'C:\\Users\\alice' },
+          binaryOverride: override,
+          probeCli: async () => ({ version: '0.178.0' }),
+        }),
+      )
+      expect(detected.state).toBe('available')
+      if (detected.state === 'available') {
+        expect(detected.spec?.command).toBe(nestedExe)
+        expect(detected.spec?.shell).toBe(false)
+        expect(detected.spec?.env).toMatchObject({
+          CODEX_MANAGED_BY_NPM: '1',
+          CODEX_MANAGED_PACKAGE_ROOT: codexPkgRoot,
+        })
+        expect(detected.cli?.path).toBe(nestedExe)
+      }
+    }
+
+    const brokenOverride = await withLocale('en', () =>
+      detectAgent(
+        CODEX,
+        winDetectContext(
+          { [codexCmd]: codexShim, [codexJs]: '// missing native binary' },
+          {
+            env: { PATH: '', PATHEXT: '.COM;.EXE;.BAT;.CMD', USERPROFILE: 'C:\\Users\\alice' },
+            binaryOverride: codexCmd,
+            probeCli: async () => ({ version: '0.178.0' }),
+          },
+        ),
+      ),
+    )
+    expect(brokenOverride.state).toBe('not-installed')
+    if (brokenOverride.state !== 'available') {
+      expect(brokenOverride.cli?.problem).toEqual({ kind: 'unsupported', reason: 'windows-shim' })
+      expect(brokenOverride.detail).toContain('`irm https://chatgpt.com/codex/install.ps1 | iex`')
+    }
   })
 })

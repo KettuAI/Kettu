@@ -1,10 +1,12 @@
 // Cursor's plan usage, as the Cursor CLI's own client reads it from its Dashboard service (CLI
-// 2026.10.22): with the access token the CLI keeps, in the macOS keychain by default, else in its
-// auth.json. The keychain item is read in memory for the requests and dropped.
+// 2026.10.22+): with the access token the CLI keeps in the macOS keychain, Windows DPAPI
+// (`auth.dpapi`) or Credential Manager, else in its auth.json. The stored credential is read in
+// memory for the requests and dropped.
 
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import path from 'node:path'
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
+import { stripAnsi } from '../exit-reason'
 import { t } from '../i18n'
 import { number, object, percentLimit, time, type VendorUsage } from './common'
 import {
@@ -23,6 +25,13 @@ export const CURSOR_ORIGINS = [ORIGIN] as const
 /** The keychain item the CLI keeps its access token in: `<app>-access-token` for `<app>-user`. */
 const KEYCHAIN = { service: 'cursor-access-token', account: 'cursor-user' }
 
+/** The Windows Credential Manager item the CLI uses when `CURSOR_CLI_WINDOWS_CREDENTIAL_MANAGER=1`. */
+const WINDOWS_CREDENTIAL = { resource: 'cursor-credentials', user: 'cursor-user' }
+
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
+const WINDOWS_STORE_TIMEOUT_MS = 15_000
+const WINDOWS_STORE_MAX_BYTES = 64 * 1024
+
 /** How long a refused keychain prompt is not shown again. */
 export const KEYCHAIN_BACKOFF_MS = 10 * 60_000
 
@@ -31,9 +40,22 @@ export type KeychainAnswer = { secret: string } | { missing: true } | { refused:
 
 export type KeychainRead = (service: string, account: string) => Promise<KeychainAnswer>
 
+/** Unprotects a Windows DPAPI CurrentUser base64 blob into UTF-8 text. */
+export type WindowsDpapiUnprotect = (base64Blob: string) => Promise<string>
+
+/** A Windows Credential Manager read's outcome: the secret or no matching item. */
+export type WindowsCredentialAnswer = { secret: string } | { missing: true }
+
+export type WindowsCredentialRead = (
+  resource: string,
+  user: string,
+) => Promise<WindowsCredentialAnswer>
+
 /** Where and how a Cursor read finds the sign-in, beyond what every stored sign-in read gets. */
 export interface CursorPlace extends SignInPlace {
   keychain?: KeychainRead
+  dpapiUnprotect?: WindowsDpapiUnprotect
+  windowsCredential?: WindowsCredentialRead
 }
 
 /** The keychain refused this read, or did within the backoff. */
@@ -70,21 +92,231 @@ const systemKeychain: KeychainRead = (service, account) =>
     )
   })
 
-/** The CLI's auth.json, where it keeps the token when it does not use the keychain. */
-function authFile(place: SignInPlace): string {
+// Both scripts use only single quotes so Windows argv quoting cannot alter them, and exchange
+// secrets exclusively over stdin/stdout as ASCII base64 to avoid console codepage corruption.
+const DPAPI_UNPROTECT_SCRIPT = [
+  "$ErrorActionPreference='Stop'",
+  "$ProgressPreference='SilentlyContinue'",
+  'Add-Type -AssemblyName System.Security',
+  '$raw=[Console]::In.ReadToEnd().Trim()',
+  '$blob=[Convert]::FromBase64String($raw)',
+  '$plain=[System.Security.Cryptography.ProtectedData]::Unprotect($blob,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
+  "[Console]::Out.Write('OK:'+[Convert]::ToBase64String($plain))",
+].join(';')
+
+const WINDOWS_CREDENTIAL_READ_SCRIPT = [
+  "$ErrorActionPreference='Stop'",
+  "$ProgressPreference='SilentlyContinue'",
+  '$null=[Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime]',
+  '$req=[Console]::In.ReadToEnd()|ConvertFrom-Json',
+  '$vault=New-Object Windows.Security.Credentials.PasswordVault',
+  "try{$cred=$vault.Retrieve($req.resource,$req.user);$cred.RetrievePassword();[Console]::Out.Write('OK:'+[Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($cred.Password)))}catch{$ex=$_.Exception;$missing=$false;while($null -ne $ex){if($ex.HResult -eq -2147023728){$missing=$true;break};$ex=$ex.InnerException};if($missing){[Console]::Out.Write('MISSING')}else{throw}}",
+].join(';')
+
+function systemPowerShell(place: SignInPlace): string {
+  const root = variable(place, 'SystemRoot') ?? variable(place, 'windir') ?? 'C:\\Windows'
+  return path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+}
+
+function asciiJson(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[^\u0020-\u007e]/g,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  )
+}
+
+function runWindowsPowerShell(executable: string, script: string, input: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const finish = (outcome: { ok: true; stdout: string } | { ok: false }) => {
+      if (settled) return
+      settled = true
+      if (timer !== null) clearTimeout(timer)
+      if (outcome.ok) resolve(outcome.stdout)
+      else reject(new UsageReadError(t('usageRead.storedUnreadable')))
+    }
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+    } catch {
+      finish({ ok: false })
+      return
+    }
+    const chunks: Buffer[] = []
+    let stdoutBytes = 0
+    const stop = () => {
+      try {
+        child.kill()
+      } catch {
+        // Already exited.
+      }
+      child.stdin?.destroy()
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+      child.unref()
+    }
+    timer = setTimeout(() => {
+      stop()
+      finish({ ok: false })
+    }, WINDOWS_STORE_TIMEOUT_MS)
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdoutBytes += chunk.length
+      if (stdoutBytes > WINDOWS_STORE_MAX_BYTES) {
+        stop()
+        finish({ ok: false })
+        return
+      }
+      chunks.push(chunk)
+    })
+    // Drain stderr without retaining or quoting it so the child never blocks on a full pipe.
+    child.stderr?.resume()
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(input, 'utf8')
+    child.once('error', () => finish({ ok: false }))
+    child.once('close', (code, signal) => {
+      if (code === 0 && signal === null) {
+        finish({ ok: true, stdout: Buffer.concat(chunks).toString('utf8') })
+      } else {
+        finish({ ok: false })
+      }
+    })
+  })
+}
+
+/** Extracts the base64 DPAPI blob from Cursor's `auth.dpapi` JSON envelope. */
+export function parseDpapiEnvelope(text: string): string {
+  const record = object(parseSignIn(text.replace(/^\uFEFF/, '')))
+  if (!record || record.version !== 1 || typeof record.dpapi !== 'string') {
+    throw new UsageReadError(t('usageRead.storedUnreadable'))
+  }
+  const blob = record.dpapi.trim()
+  if (!blob || blob.length % 4 !== 0 || !BASE64_RE.test(blob)) {
+    throw new UsageReadError(t('usageRead.storedUnreadable'))
+  }
+  return blob
+}
+
+/** Decodes the ASCII-prefixed base64 payload emitted by the Windows PowerShell secret helpers. */
+export function decodePowerShellSecretResponse(
+  stdout: string,
+  options?: { allowMissing?: boolean },
+): WindowsCredentialAnswer {
+  const trimmed = stdout.replace(/^\uFEFF/, '').trim()
+  if (options?.allowMissing && trimmed === 'MISSING') return { missing: true }
+  if (!trimmed.startsWith('OK:')) {
+    throw new UsageReadError(t('usageRead.storedUnreadable'))
+  }
+  const payload = trimmed.slice(3)
+  if (payload !== '' && (payload.length % 4 !== 0 || !BASE64_RE.test(payload))) {
+    throw new UsageReadError(t('usageRead.storedUnreadable'))
+  }
+  return { secret: Buffer.from(payload, 'base64').toString('utf8') }
+}
+
+async function systemWindowsDpapiUnprotect(
+  place: SignInPlace,
+  base64Blob: string,
+): Promise<string> {
+  const stdout = await runWindowsPowerShell(
+    systemPowerShell(place),
+    DPAPI_UNPROTECT_SCRIPT,
+    base64Blob,
+  )
+  const answer = decodePowerShellSecretResponse(stdout)
+  if ('missing' in answer) throw new UsageReadError(t('usageRead.storedUnreadable'))
+  return answer.secret
+}
+
+async function systemWindowsCredentialRead(
+  place: SignInPlace,
+  resource: string,
+  user: string,
+): Promise<WindowsCredentialAnswer> {
+  const stdout = await runWindowsPowerShell(
+    systemPowerShell(place),
+    WINDOWS_CREDENTIAL_READ_SCRIPT,
+    asciiJson({ resource, user }),
+  )
+  return decodePowerShellSecretResponse(stdout, { allowMissing: true })
+}
+
+/** The folder where the CLI stores `auth.json` (and `auth.dpapi` on Windows). */
+function authFolder(place: SignInPlace): string {
   if (place.platform === 'win32') {
     const roaming = variable(place, 'APPDATA') ?? path.join(place.home, 'AppData', 'Roaming')
-    return path.join(roaming, 'Cursor', 'auth.json')
+    return path.join(roaming, 'Cursor')
   }
-  if (place.platform === 'darwin') return path.join(place.home, '.cursor', 'auth.json')
+  if (place.platform === 'darwin') return path.join(place.home, '.cursor')
   const config = variable(place, 'XDG_CONFIG_HOME') ?? path.join(place.home, '.config')
-  return path.join(config, 'cursor', 'auth.json')
+  return path.join(config, 'cursor')
+}
+
+/** The CLI's auth.json, where it keeps the token or an OS secret-store marker. */
+function authFile(place: SignInPlace): string {
+  return path.join(authFolder(place), 'auth.json')
+}
+
+/** The CLI's Windows DPAPI-protected credential file beside `auth.json`. */
+function dpapiFile(place: SignInPlace): string {
+  return path.join(authFolder(place), 'auth.dpapi')
+}
+
+function tokenFromRecord(record: Record<string, unknown> | null): string | null {
+  if (!record || record.signedOut === true) return null
+  const token = record.accessToken
+  return typeof token === 'string' && token.trim() ? token.trim() : null
+}
+
+function extractSecretAccessToken(plaintext: string): string | null {
+  const trimmed = plaintext.replace(/^\uFEFF/, '').trim()
+  if (!trimmed) return null
+  const record = object(parseSignIn(trimmed))
+  if (!record) throw new UsageReadError(t('usageRead.storedUnreadable'))
+  return tokenFromRecord(record)
+}
+
+async function readWindowsDpapiToken(
+  place: CursorPlace,
+): Promise<{ found: false } | { found: true; token: string | null }> {
+  const raw = await readSignInFile(dpapiFile(place))
+  if (raw === null) return { found: false }
+  const blob = parseDpapiEnvelope(raw)
+  let plaintext: string
+  try {
+    const unprotect =
+      place.dpapiUnprotect ?? ((data: string) => systemWindowsDpapiUnprotect(place, data))
+    plaintext = await unprotect(blob)
+  } catch (error) {
+    if (error instanceof UsageReadError) throw error
+    throw new UsageReadError(t('usageRead.storedUnreadable'))
+  }
+  return { found: true, token: extractSecretAccessToken(plaintext) }
+}
+
+async function readWindowsCredentialToken(place: CursorPlace): Promise<string | null> {
+  let answer: WindowsCredentialAnswer
+  try {
+    const reader =
+      place.windowsCredential ??
+      ((resource: string, user: string) => systemWindowsCredentialRead(place, resource, user))
+    answer = await reader(WINDOWS_CREDENTIAL.resource, WINDOWS_CREDENTIAL.user)
+  } catch (error) {
+    if (error instanceof UsageReadError) throw error
+    throw new UsageReadError(t('usageRead.storedUnreadable'))
+  }
+  if ('missing' in answer) return null
+  return extractSecretAccessToken(answer.secret)
 }
 
 /** The access token the CLI keeps; null when it keeps none. */
 async function accessToken(place: CursorPlace): Promise<string | null> {
   const store = variable(place, 'AGENT_CLI_CREDENTIAL_STORE')
-  if (place.platform === 'darwin' && store !== 'file' && store !== 'memory') {
+  const useOsStore = store !== 'file' && store !== 'memory'
+  if (place.platform === 'darwin' && useOsStore) {
     if (refusedAt !== null && place.now - refusedAt < KEYCHAIN_BACKOFF_MS) {
       throw new KeychainRefused(`${VENDOR}'s sign-in in the keychain was not allowed`)
     }
@@ -97,9 +329,25 @@ async function accessToken(place: CursorPlace): Promise<string | null> {
     if ('secret' in answer) return answer.secret
   }
   const text = await readSignInFile(authFile(place))
-  if (text === null) return null
-  const token = object(parseSignIn(text))?.accessToken
-  return typeof token === 'string' && token.trim() ? token.trim() : null
+  const auth = text === null ? null : object(parseSignIn(text.replace(/^\uFEFF/, '')))
+  if (auth?.signedOut === true) return null
+  const fileToken = tokenFromRecord(auth)
+  if (fileToken) return fileToken
+  if (place.platform === 'win32' && useOsStore) {
+    if (variable(place, 'CURSOR_CLI_WINDOWS_CREDENTIAL_MANAGER') === '1') {
+      return await readWindowsCredentialToken(place)
+    }
+    const dpapi = await readWindowsDpapiToken(place)
+    if (dpapi.found) return dpapi.token
+    if (auth?.storedIn === 'os-secret-store') {
+      try {
+        return await readWindowsCredentialToken(place)
+      } catch {
+        return null
+      }
+    }
+  }
+  return null
 }
 
 function dashboard(method: string, token: string, place: SignInPlace): Promise<unknown> {
@@ -192,30 +440,58 @@ export interface CursorSignIn {
   account: AgentAccount | null
 }
 
+function parseAboutJson(stdout: string): Record<string, unknown> | null {
+  const clean = stripAnsi(stdout.replace(/^\uFEFF/, '')).trim()
+  if (!clean) return null
+  try {
+    return object(JSON.parse(clean))
+  } catch {
+    // Windows CLI shims can emit warning lines before the JSON payload.
+    const end = clean.lastIndexOf('}')
+    if (end === -1) return null
+    let pos = clean.indexOf('{')
+    while (pos !== -1 && pos < end) {
+      try {
+        const parsed = object(JSON.parse(clean.slice(pos, end + 1)))
+        if (parsed && 'userEmail' in parsed) return parsed
+      } catch {
+        // Try the next opening brace if an earlier warning line contained one.
+      }
+      pos = clean.indexOf('{', pos + 1)
+    }
+    return null
+  }
+}
+
 /**
  * The sign-in from `about --format json`, which names the account and its plan. Signed out, it
  * errors when the CLI keeps its sign-in in the keychain and names no account when it keeps it in
- * a file. Null when neither can be read.
+ * a file or Windows OS secret store. Null when neither can be read.
  */
 export function parseCursorAbout(run: {
   code: number | null
   stdout: string
   stderr: string
 }): CursorSignIn | null {
+  if (run.code === 0) {
+    const body = parseAboutJson(run.stdout)
+    if (body && 'userEmail' in body) {
+      const email =
+        typeof body.userEmail === 'string' && body.userEmail.trim() ? body.userEmail.trim() : null
+      const tier =
+        typeof body.subscriptionTier === 'string' && body.subscriptionTier.trim()
+          ? body.subscriptionTier.trim()
+          : ''
+      if (email) return { state: 'authenticated', account: { kind: 'account', label: tier, email } }
+      if (tier) {
+        return { state: 'authenticated', account: { kind: 'account', label: tier, email: null } }
+      }
+      if (body.userEmail === null) return { state: 'unauthenticated', account: null }
+      return null
+    }
+  }
   if (/Authentication required|Not logged in/i.test(`${run.stdout}\n${run.stderr}`)) {
     return { state: 'unauthenticated', account: null }
   }
-  if (run.code !== 0) return null
-  let body: Record<string, unknown> | null
-  try {
-    body = object(JSON.parse(run.stdout))
-  } catch {
-    return null
-  }
-  if (!body || !('userEmail' in body)) return null
-  if (body.userEmail === null) return { state: 'unauthenticated', account: null }
-  const email = typeof body.userEmail === 'string' && body.userEmail ? body.userEmail : null
-  if (!email) return null
-  const tier = typeof body.subscriptionTier === 'string' ? body.subscriptionTier : ''
-  return { state: 'authenticated', account: { kind: 'account', label: tier, email } }
+  return null
 }

@@ -8,6 +8,7 @@ import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { ChildProcess } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { parseDocument } from 'yaml'
 import type { AgentAccount } from '@shared/agent-host'
 import { applyPatches, threadEntries, threadFromSnapshot, type ThreadState } from '@shared/thread'
 import { DEEPSEEK } from '../agents/deepseek'
@@ -23,7 +24,9 @@ import {
   serverName,
   turnError,
 } from './connection'
+import { configOptions } from './options'
 import type { QuestionRequest } from './protocol'
+import { mergeRoutes } from './routes'
 
 const ASK: QuestionRequest = {
   requestId: 'q1',
@@ -669,6 +672,324 @@ describe('dsh static model provider temporary --patch', () => {
     expect(attemptedPatch).toBeTruthy()
     await expect(access(path.dirname(attemptedPatch))).rejects.toThrow()
 
+    connection.close()
+  })
+
+  it('compiles reasoningEfforts dict (off: null) and agent-default-model reasoningEffort into valid YAML', () => {
+    const { yaml } = providerPatch(
+      {
+        providerKey: 'kettu_reasoning',
+        displayName: 'Reasoning Gateway',
+        api: 'openai-completions',
+        baseUrl: 'https://proxy.example.com/v1',
+        model: 'deepseek-r1',
+        authKind: 'bearer',
+        apiKey: 'sk-secret',
+        models: [
+          {
+            id: 'deepseek-r1',
+            name: 'DeepSeek R1',
+            input: ['text', 'image'],
+            reasoningEfforts: ['none', 'low', 'high', 'xhigh', 'max'],
+          },
+          {
+            id: 'off-only',
+            name: 'Off Only',
+            input: ['text'],
+            reasoningEfforts: ['off'],
+          },
+          {
+            id: 'plain-chat',
+            name: 'Plain Chat',
+            input: ['text'],
+          },
+        ],
+      },
+      'max',
+    )
+
+    const doc = parseDocument(yaml)
+    expect(doc.errors).toEqual([])
+    const parsed = doc.toJS() as Array<{ id: string; config: Record<string, unknown> }>
+    expect(parsed).toHaveLength(2)
+    const providerRow = (
+      parsed[0]!.config.providers as Record<string, { models: Record<string, unknown>[] }>
+    ).kettu_reasoning!
+    expect(providerRow.models[0]!.reasoningEfforts).toEqual({
+      off: null,
+      low: 'low',
+      high: 'high',
+      xhigh: 'xhigh',
+      max: 'max',
+    })
+    expect(providerRow.models[1]!.reasoningEfforts).toBeUndefined()
+    expect(providerRow.models[2]!.reasoningEfforts).toBeUndefined()
+    expect(parsed[1]!.config).toEqual({
+      provider: 'kettu_reasoning',
+      model: 'deepseek-r1',
+      reasoningEffort: 'max',
+    })
+
+    // mergeRoutes reads the generated YAML cleanly.
+    const routes = mergeRoutes([yaml])
+    expect(routes.groups[0]?.models[0]?.efforts).toEqual(['off', 'low', 'high', 'xhigh', 'max'])
+    expect(routes.selection).toEqual({
+      provider: 'kettu_reasoning',
+      model: 'deepseek-r1',
+      effort: 'max',
+    })
+
+    // Unsupported effort or non-reasoning active model omits agent-default-model.reasoningEffort.
+    const unsupported = providerPatch(
+      {
+        providerKey: 'kettu_reasoning',
+        displayName: 'Reasoning Gateway',
+        api: 'openai-completions',
+        baseUrl: 'https://proxy.example.com/v1',
+        model: 'deepseek-r1',
+        authKind: 'bearer',
+        apiKey: 'sk-secret',
+        models: [
+          {
+            id: 'deepseek-r1',
+            name: 'DeepSeek R1',
+            input: ['text'],
+            reasoningEfforts: ['low', 'high'],
+          },
+        ],
+      },
+      'max',
+    )
+    expect(unsupported.yaml).not.toContain('reasoningEffort:')
+  })
+
+  it('exposes, passes, and switches reasoningEffort across turns for custom provider sessions', async () => {
+    const procs: ReturnType<typeof fakeDsh>[] = []
+    const patchContents: string[] = []
+    const patchPaths: string[] = []
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { DSH_HOME: '/nonexistent-dsh-home' },
+      spawn: (request) => {
+        const idx = request.args.indexOf('--patch')
+        if (idx >= 0) patchPaths.push(request.args[idx + 1] ?? '')
+        const p = fakeDsh()
+        procs.push(p)
+        return p.child
+      },
+      hooks: {
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      },
+    })
+
+    const launch = {
+      env: {},
+      effortLevels: ['off', 'low', 'high', 'max'],
+      dshProvider: {
+        providerKey: 'kettu_custom_reasoning',
+        displayName: 'Custom Reasoning',
+        api: 'openai-completions' as const,
+        baseUrl: 'https://proxy.example.com/v1',
+        model: 'deepseek-r1',
+        authKind: 'bearer' as const,
+        apiKey: 'sk-secret',
+        models: [
+          {
+            id: 'deepseek-r1',
+            name: 'DeepSeek R1',
+            input: ['text', 'image'] as ('text' | 'image')[],
+            reasoningEfforts: ['off', 'low', 'high', 'max'],
+          },
+        ],
+      },
+    }
+
+    const opened = await connection.newSession('/repo', { providerLaunch: launch })
+    const initialEffort = opened.config.find((o) => o.category === 'thought_level')
+    expect(initialEffort).toMatchObject({
+      id: 'effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'low',
+      idleOnly: true,
+    })
+    expect(initialEffort?.choices?.map((c) => c.value)).toEqual(['off', 'low', 'high', 'max'])
+
+    // Pre-start selection updates the active effort without spawning early.
+    const beforeStart = await connection.setConfigOption(opened.sessionId, 'effort', 'max')
+    expect(beforeStart.find((o) => o.id === 'effort')?.value).toBe('max')
+    expect(procs).toHaveLength(0)
+
+    // Reject unsupported effort choices.
+    await expect(connection.setConfigOption(opened.sessionId, 'effort', 'xhigh')).rejects.toThrow()
+
+    // First turn writes reasoningEfforts + reasoningEffort: "max" in --patch and initialize.
+    const turn1 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'first turn' }])
+    await vi.waitFor(() => expect(procs).toHaveLength(1))
+    await vi.waitFor(() =>
+      expect(procs[0]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+    )
+    patchContents.push(await readFile(patchPaths[0]!, 'utf8'))
+    expect(patchContents[0]).toContain('reasoningEfforts:')
+    expect(patchContents[0]).toContain('off: null')
+    expect(patchContents[0]).toContain('max: "max"')
+    expect(patchContents[0]).toContain('reasoningEffort: "max"')
+    expect(procs[0]!.received.find((m) => m.method === 'initialize')?.params).toEqual({
+      cwd: '/repo',
+      approvalRequests: true,
+      provider: 'kettu_custom_reasoning',
+      model: 'deepseek-r1',
+      reasoningEffort: 'max',
+      capabilities: { userQuestions: true },
+    })
+
+    // Mid-turn effort changes are rejected.
+    await expect(connection.setConfigOption(opened.sessionId, 'effort', 'low')).rejects.toThrow()
+
+    procs[0]!.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    })
+    await turn1
+
+    // Selecting the unchanged effort does not restart the running process.
+    const unchanged = await connection.setConfigOption(opened.sessionId, 'effort', 'max')
+    expect(unchanged.find((o) => o.id === 'effort')?.value).toBe('max')
+    expect(procs).toHaveLength(1)
+
+    // Switching effort between turns stops the old process and removes its temp patch dir.
+    const switched = await connection.setConfigOption(opened.sessionId, 'effort', 'off')
+    expect(switched.find((o) => o.id === 'effort')?.value).toBe('off')
+    await expect(access(path.dirname(patchPaths[0]!))).rejects.toThrow()
+
+    // Next turn spawns a fresh process with updated reasoningEffort and resumes the session.
+    const turn2 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'second turn' }])
+    await vi.waitFor(() => expect(procs).toHaveLength(2))
+    await vi.waitFor(() =>
+      expect(procs[1]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+    )
+    patchContents.push(await readFile(patchPaths[1]!, 'utf8'))
+    expect(patchContents[1]).toContain('reasoningEffort: "off"')
+    expect(procs[1]!.received.find((m) => m.method === 'initialize')?.params).toEqual({
+      cwd: '/repo',
+      approvalRequests: true,
+      provider: 'kettu_custom_reasoning',
+      model: 'deepseek-r1',
+      reasoningEffort: 'off',
+      capabilities: { userQuestions: true },
+    })
+    expect(procs[1]!.received.find((m) => m.method === 'session/resume')?.params).toEqual({
+      sessionId: opened.sessionId,
+    })
+
+    procs[1]!.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    })
+    await turn2
+
+    // Resuming with a narrowed effort list carries effort down to the nearest supported tier.
+    await connection.setConfigOption(opened.sessionId, 'effort', 'max')
+    const resumed = await connection.resumeSession(opened.sessionId, '/repo', {
+      providerLaunch: {
+        ...launch,
+        effortLevels: ['low', 'high'],
+        dshProvider: {
+          ...launch.dshProvider,
+          models: [
+            {
+              id: 'deepseek-r1',
+              name: 'DeepSeek R1',
+              input: ['text', 'image'],
+              reasoningEfforts: ['low', 'high'],
+            },
+          ],
+        },
+      },
+    })
+    expect(resumed.config.find((o) => o.id === 'effort')?.value).toBe('high')
+    expect(resumed.config.find((o) => o.id === 'effort')?.choices?.map((c) => c.value)).toEqual([
+      'low',
+      'high',
+    ])
+
+    // Non-reasoning custom provider model whose id collides with a built-in model hides effort.
+    const colliding = await connection.newSession('/repo', {
+      providerLaunch: {
+        env: {},
+        effortLevels: [],
+        dshProvider: {
+          providerKey: 'kettu_plain',
+          displayName: 'Plain',
+          api: 'openai-completions',
+          baseUrl: 'https://proxy.example.com/v1',
+          model: 'deepseek-flash',
+          authKind: 'bearer',
+          apiKey: 'sk-plain',
+          models: [{ id: 'deepseek-flash', name: 'Plain Flash', input: ['text'] }],
+        },
+      },
+    })
+    expect(colliding.config.some((o) => o.category === 'thought_level')).toBe(false)
+    await expect(
+      connection.setConfigOption(colliding.sessionId, 'effort', 'high'),
+    ).rejects.toThrow()
+
+    // Direct configOptions test with customEfforts overrides built-in model lookup.
+    const builtInModels = [
+      {
+        value: 'deepseek-flash',
+        provider: null,
+        model: 'deepseek-flash',
+        name: 'DeepSeek V4.1 Flash',
+        group: 'DeepSeek',
+        efforts: ['off', 'low', 'high', 'max'],
+        effort: 'high',
+      },
+    ]
+    expect(
+      configOptions(
+        {
+          model: 'deepseek-flash',
+          effort: null,
+          customEfforts: [],
+          preset: 'workspace-write',
+          plan: false,
+        },
+        builtInModels,
+      ).some((o) => o.category === 'thought_level'),
+    ).toBe(false)
+    expect(
+      configOptions(
+        {
+          model: 'custom/model',
+          effort: 'xhigh',
+          customEfforts: ['low', 'xhigh', 'max'],
+          preset: 'workspace-write',
+          plan: false,
+        },
+        builtInModels,
+      ).find((o) => o.category === 'thought_level'),
+    ).toMatchObject({
+      id: 'effort',
+      value: 'xhigh',
+      idleOnly: true,
+      choices: [{ value: 'low' }, { value: 'xhigh' }, { value: 'max' }],
+    })
+
+    await connection.closeSession(opened.sessionId)
+    await connection.closeSession(colliding.sessionId)
     connection.close()
   })
 })

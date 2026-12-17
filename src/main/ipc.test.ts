@@ -377,6 +377,7 @@ describe('mayUse', () => {
     for (const channel of [
       'settings:update',
       'shell:open-file',
+      'editors:open-default',
       'terminal-host:connect',
       'host-sessions:connect',
       'hosts:status',
@@ -592,6 +593,8 @@ describe('browser find and DevTools IPC validation', () => {
     windows.set(contents, dtWindow)
     expect(mayUse(eventFrom(contents), 'settings:get')).toBe(false)
     expect(mayUse(eventFrom(contents), 'browser:set-devtools')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'browser:freeze-devtools')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'browser:thaw-devtools')).toBe(false)
     expect(mayUse(eventFrom(contents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:quit-shortcut')).toBe(false)
   })

@@ -26,6 +26,7 @@ import {
   type AgentConnection,
   type AgentInit,
   type CollectedTurn,
+  type CollectOptions,
   type ConnectionHooks,
   type ForkPoint,
   type LatestTurnReply,
@@ -167,6 +168,8 @@ interface Session {
   requests: Map<string, AbortController>
   /** The replies of a turn Kettu collects instead of showing. */
   collected: string[] | null
+  /** Activity callback for an in-flight `collect` turn. */
+  collectActivity: (() => void) | null
   /** The model of the request that runs, which its tokens are counted for. */
   stepModel: string | null
   /** A subagent's tokens since its loop started. */
@@ -1057,6 +1060,7 @@ export class OpenCodeConnection implements AgentConnection {
       listed: false,
       requests: new Map(),
       collected: null,
+      collectActivity: null,
       stepModel: null,
       spent: null,
       ahead: null,
@@ -1765,18 +1769,24 @@ export class OpenCodeConnection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
-    return (await this.collectWithUsage(sessionId, prompt)).texts
+  async collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
+    return (await this.collectWithUsage(sessionId, prompt, options)).texts
   }
 
   async collectWithUsage(
     sessionId: string,
     prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
   ): Promise<CollectedTurn> {
     const session = this.require(sessionId)
     const startedAt = performance.now()
     const texts: string[] = []
     session.collected = texts
+    session.collectActivity = options?.onActivity ?? null
     let result: PromptResult
     try {
       result = await this.prompt(
@@ -1785,6 +1795,7 @@ export class OpenCodeConnection implements AgentConnection {
       )
     } finally {
       session.collected = null
+      session.collectActivity = null
     }
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
     const model =
@@ -2210,6 +2221,16 @@ export class OpenCodeConnection implements AgentConnection {
 
   private map(session: Session, event: ServerEvent): void {
     if (session.collected) {
+      if (
+        event.type === 'session.text.started' ||
+        event.type === 'session.text.delta' ||
+        event.type === 'session.text.ended' ||
+        event.type === 'session.reasoning.started' ||
+        event.type === 'session.reasoning.delta' ||
+        event.type === 'session.reasoning.ended'
+      ) {
+        session.collectActivity?.()
+      }
       if (event.type === 'session.text.ended') {
         const { text } = (event.data ?? {}) as EventData['session.text.ended']
         if (text) session.collected.push(text)

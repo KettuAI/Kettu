@@ -322,7 +322,15 @@
     "releaseNotesInvalid": "从 GitHub 返回的更新说明格式无效。",
     "releaseNotesTooLarge": "更新说明内容过大，无法读取。",
     "releaseNotesTimeout": "连接 GitHub 读取更新说明超时。",
-    "releaseNotesFailed": "无法读取更新说明：{{reason}}"
+    "releaseNotesFailed": "无法读取更新说明：{{reason}}",
+    "windowsLockedFilesTitle": "无法安装更新",
+    "windowsLockedFilesSingle": "无法更新 Kettu，文件 {{file}} 正被 {{process}} 占用。请关闭该进程后重试。",
+    "windowsLockedFilesMultiple": "无法更新 Kettu，以下应用文件正被其他进程占用：{{items}}。请关闭这些进程后重试。",
+    "windowsLockedFilesItem": "{{file}}（{{process}}）",
+    "windowsLockedFilesMore": "……另有 {{count}} 项",
+    "windowsLockedFilesDetail": "被占用的文件：\n{{lines}}\n\n请关闭上述进程后点击“重试”继续。",
+    "windowsLockedFilesRetry": "重试",
+    "windowsLockedFilesCancel": "取消"
   },
   "marketKeys": {
     "valueEmpty": "“{{name}}”的值是空的；要删除请清除这一项",

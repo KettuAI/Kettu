@@ -72,6 +72,8 @@ export interface RemoteAgentCatalogEntry {
   modes?: { id: string; name: string; description: string }[]
   models: { id: string; name: string; efforts: string[] | null }[] | null
   efforts: string[] | null
+  /** Underlying config option id for `thought_level` (e.g. `effort` or `reasoning_effort`). */
+  effortOptionId?: string
   /** Optional speed tiers offered by this agent (e.g. Codex fast-mode or proxy service_tier). */
   serviceTiers?: { id: string; name: string; description?: string }[] | null
   /** Underlying config option id for `serviceTiers` (`service_tier` or `fast-mode`). */
