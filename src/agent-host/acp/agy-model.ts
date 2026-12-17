@@ -74,6 +74,55 @@ export function agyModelOptionOf(config: readonly ConfigOption[]): ConfigOption 
   )
 }
 
+/** 提取 Antigravity 配置快照中去重后的有效模型下拉选项列表。 */
+export function validAgyModelChoices(
+  config: readonly ConfigOption[],
+): NonNullable<ConfigOption['choices']> {
+  const option = agyModelOptionOf(config)
+  if (!option || option.type !== 'select' || !option.choices?.length) return []
+  const seen = new Set<string>()
+  const valid: NonNullable<ConfigOption['choices']> = []
+  for (const choice of option.choices) {
+    if (!isValidAgyModelId(choice.value)) continue
+    const key = choice.value.trim().toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    valid.push(choice)
+  }
+  return valid
+}
+
+/**
+ * 判断新返回的 Antigravity 模型列表是否疑似上游间歇性退化子集：
+ * 已有 2 个及以上有效模型的缓存目录时，若新配置骤减为 1 个且该模型本就在既有目录中
+ * （例如上游偶发仅返回 Gemini 4 Hydrogen），则视为可疑退化，避免覆盖完整模型目录。
+ */
+export function isSuspiciousAgyModelShrink(
+  cachedConfig: readonly ConfigOption[],
+  incomingConfig: readonly ConfigOption[],
+): boolean {
+  const cached = validAgyModelChoices(cachedConfig)
+  if (cached.length < 2) return false
+  const incoming = validAgyModelChoices(incomingConfig)
+  if (incoming.length !== 1) return false
+  const single = incoming[0]!
+  const singleValue = single.value.trim().toLowerCase()
+  const singleModelId = single.modelId?.trim().toLowerCase() ?? null
+  const singleName = single.name.trim().toLowerCase()
+  return cached.some((choice) => {
+    const choiceValue = choice.value.trim().toLowerCase()
+    const choiceModelId = choice.modelId?.trim().toLowerCase() ?? null
+    const choiceName = choice.name.trim().toLowerCase()
+    return (
+      choiceValue === singleValue ||
+      (singleModelId !== null && choiceValue === singleModelId) ||
+      (choiceModelId !== null && choiceModelId === singleValue) ||
+      (choiceModelId !== null && singleModelId !== null && choiceModelId === singleModelId) ||
+      (singleName !== '' && choiceName === singleName)
+    )
+  })
+}
+
 /** 判断 `optionId` 是否指向当前 Antigravity 会话的模型配置项。 */
 export function isAgyModelOptionId(optionId: string, config?: readonly ConfigOption[]): boolean {
   if (optionId === 'model') return true
