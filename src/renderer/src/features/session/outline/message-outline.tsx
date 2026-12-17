@@ -16,6 +16,7 @@ import {
 } from 'react'
 import { Copy01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import { onAppEvent } from '@renderer/app/events'
 import {
   DropdownMenu,
@@ -27,6 +28,7 @@ import { HoverCard, HoverCardContent } from '@renderer/components/ui/hover-card'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { usePaneFocused } from '@renderer/features/split/pane-context'
 import { askFindMatch, useFindStore } from '@renderer/stores/find'
+import { useThreadsStore } from '@renderer/stores/threads'
 import type { ThreadJumps } from '../thread'
 import { BackgroundDots, TurnDots } from '../turn-dots'
 import {
@@ -172,6 +174,12 @@ export const MessageOutline = memo(function MessageOutline({
   const { jumpTo, waiting } = useJumpToMessage(sessionId, viewport, content, jumps)
   const focused = usePaneFocused()
 
+  const historyGap = useThreadsStore(
+    useShallow((s) => {
+      const gap = s.replicas[sessionId]?.gap
+      return gap ? { from: gap.from, before: gap.before } : null
+    }),
+  )
   const [tracker] = useState(() => new ReadingTracker())
   useEffect(() => {
     const view = viewport.current
@@ -181,8 +189,11 @@ export const MessageOutline = memo(function MessageOutline({
     return () => tracker.detach()
   }, [tracker, viewport, content])
   useEffect(() => {
-    tracker.setMessages(rows.map((row) => row.entryId))
+    tracker.setMessages(rows)
   }, [tracker, rows])
+  useEffect(() => {
+    tracker.setGap(historyGap)
+  }, [tracker, historyGap])
   const reading = useSyncExternalStore(tracker.subscribe, tracker.get)
   const readingIndex = Math.max(
     0,

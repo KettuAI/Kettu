@@ -676,6 +676,35 @@ describe('summarizeAgentPlanLimits', () => {
     expect(extraUsageSummary.primaryReached).toBe(false)
   })
 
+  it('prefers genuinely blocking reached windows over extraUsage-covered windows in holdingLimit (#6812)', () => {
+    const fiveHourBlocked: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: NOW + 2 * HOUR,
+      state: 'reached',
+      observedAt: NOW,
+    }
+    const weeklyExtraUsage: PlanLimit = {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 100,
+      resetsAt: NOW + 5 * DAY,
+      state: 'reached',
+      extraUsage: true,
+      observedAt: NOW,
+    }
+
+    expect(holdingLimit([fiveHourBlocked, weeklyExtraUsage], undefined, NOW)).toEqual({
+      limit: fiveHourBlocked,
+      reached: true,
+    })
+    expect(holdingLimit([weeklyExtraUsage], undefined, NOW)).toEqual({
+      limit: weeklyExtraUsage,
+      reached: true,
+    })
+  })
+
   it('keeps both timed windows in poolWindows when one window expired under keepExpired', () => {
     const limits: PlanLimit[] = [
       makeLimit({

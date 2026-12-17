@@ -110,6 +110,7 @@ export interface TrayHostAgent {
   harnessId: HarnessId
   account: AgentAccount | null
   limits: PlanLimit[]
+  officialDisabled?: boolean
 }
 
 /** One connected host's agents, as main passes them to the menu bar panel. */

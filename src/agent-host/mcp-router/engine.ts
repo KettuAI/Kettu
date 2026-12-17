@@ -9,15 +9,20 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import type { Answers } from './answers'
 import {
+  DEFAULT_CACHE_SCOPE,
+  DEFAULT_TTL_MS,
   earlierVersion,
   errorResponse,
   INTERNAL_ERROR,
   INVALID_PARAMS,
+  isCacheableMethod,
   isListMethod,
   isNotification,
   isRecord,
   isRequest,
   isResponse,
+  isValidCacheScope,
+  isValidTtlMs,
   LEGACY_VERSION,
   LIST_CHANGED,
   META_CAPABILITIES,
@@ -35,6 +40,7 @@ import {
   SERVER_UNAVAILABLE,
   sharedMethod,
   stripModernMeta,
+  UNSUPPORTED_PROTOCOL_VERSION,
   type Era,
   type Id,
   type Message,
@@ -160,6 +166,58 @@ function withToolListChanged(capabilities: unknown): Record<string, unknown> {
   return { ...capabilities, tools: { ...capabilities.tools, listChanged: true } }
 }
 
+function serverInfoOf(
+  era: Era | null,
+  init: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  if (!init) return null
+  const info = era === 'modern' ? metaOf(init)[META_SERVER] : init.serverInfo
+  return isRecord(info) ? info : null
+}
+
+/**
+ * Normalizes a result payload for a modern 2026-07-28 client: ensures `resultType`, attaches
+ * required `CacheableResult` fields (`ttlMs`, `cacheScope`) on complete cacheable results, and
+ * fills `io.modelcontextprotocol/serverInfo` when known.
+ */
+export function modernResult(
+  method: string,
+  result: Record<string, unknown>,
+  options: {
+    serverInfo?: Record<string, unknown> | null
+    /** Force conservative cache hints when Kettu filtered or synthesized the payload. */
+    forcePrivateNoCache?: boolean
+  } = {},
+): Record<string, unknown> {
+  const resultType = typeof result.resultType === 'string' ? result.resultType : 'complete'
+  const out: Record<string, unknown> = { ...result, resultType }
+  if (resultType === 'complete' && isCacheableMethod(method)) {
+    out.ttlMs =
+      !options.forcePrivateNoCache && isValidTtlMs(result.ttlMs) ? result.ttlMs : DEFAULT_TTL_MS
+    out.cacheScope =
+      !options.forcePrivateNoCache && isValidCacheScope(result.cacheScope)
+        ? result.cacheScope
+        : DEFAULT_CACHE_SCOPE
+  }
+  const existingMeta = metaOf(result)
+  if (isRecord(options.serverInfo) && existingMeta[META_SERVER] === undefined) {
+    out._meta = { [META_SERVER]: options.serverInfo, ...existingMeta }
+  }
+  return out
+}
+
+/** Strips 2026-07-28-only result envelope fields when answering a legacy client. */
+export function legacyResult(result: Record<string, unknown>): Record<string, unknown> {
+  if (!('resultType' in result) && !('ttlMs' in result) && !('cacheScope' in result)) {
+    return result
+  }
+  const out = { ...result }
+  delete out.resultType
+  delete out.ttlMs
+  delete out.cacheScope
+  return out
+}
+
 /** What an old client's `initialize` is answered with, from what the server opened with. */
 export function legacyInit(
   era: Era,
@@ -172,7 +230,7 @@ export function legacyInit(
     const version = typeof init.protocolVersion === 'string' ? init.protocolVersion : asked
     return {
       ...init,
-      protocolVersion: earlierVersion(asked, version),
+      protocolVersion: earlierVersion(earlierVersion(asked, version), LEGACY_VERSION),
       capabilities: withToolListChanged(init.capabilities),
     }
   }
@@ -215,17 +273,27 @@ function isMethodNotFoundError(error: Response['error'] | undefined, reason?: st
 
 /** What a new client's `server/discover` is answered with. */
 export function modernDiscover(era: Era, init: Record<string, unknown>): Record<string, unknown> {
+  const capabilities = withToolListChanged(init.capabilities)
   if (era === 'modern') {
-    const capabilities = withToolListChanged(init.capabilities)
-    return capabilities === init.capabilities ? init : { ...init, capabilities }
+    return modernResult(
+      'server/discover',
+      {
+        ...init,
+        supportedVersions: [MODERN_VERSION],
+        capabilities,
+      },
+      { serverInfo: serverInfoOf(era, init) },
+    )
   }
-  return {
-    resultType: 'complete',
-    supportedVersions: [MODERN_VERSION],
-    capabilities: withToolListChanged(init.capabilities),
-    ...(typeof init.instructions === 'string' ? { instructions: init.instructions } : {}),
-    ...(isRecord(init.serverInfo) ? { _meta: { [META_SERVER]: init.serverInfo } } : {}),
-  }
+  return modernResult(
+    'server/discover',
+    {
+      supportedVersions: [MODERN_VERSION],
+      capabilities,
+      ...(typeof init.instructions === 'string' ? { instructions: init.instructions } : {}),
+    },
+    { serverInfo: serverInfoOf(era, init), forcePrivateNoCache: true },
+  )
 }
 
 export class Instance {
@@ -377,7 +445,10 @@ export class Instance {
     const shared = this.sharing === 'folder' || this.sharing === 'all'
     const client = shared || !link ? this.options.client : (link.client() ?? this.options.client)
     const capabilities = shared || !link ? {} : link.capabilities()
-    const version = !shared && link?.era === 'legacy' ? link.askedVersion() : LEGACY_VERSION
+    const version =
+      !shared && link?.era === 'legacy'
+        ? earlierVersion(link.askedVersion(), LEGACY_VERSION)
+        : LEGACY_VERSION
     const active = (): boolean => this.upstream === upstream
     const askLegacy = (): { id: Id; promise: Promise<Response> } => {
       // Clear any modern version previously placed on an HTTP transport before `initialize`.
@@ -669,28 +740,21 @@ export class Instance {
       )
     }
     const shown = result && forwarded.method === 'tools/list' ? link.filterTools(result) : result
+    const shaped = shown
+      ? link.era === 'modern'
+        ? modernResult(forwarded.method, shown, {
+            serverInfo: serverInfoOf(this.era, this.init),
+            forcePrivateNoCache: this.era !== 'modern' || shown !== result,
+          })
+        : this.era === 'modern'
+          ? legacyResult(shown)
+          : shown
+      : undefined
     link.reply({
       ...response,
-      ...(shown ? { result: shown } : {}),
+      ...(shaped ? { result: shaped } : {}),
       id: forwarded.id,
-      ...this.modernResult(link, shown),
     })
-  }
-
-  /** A result of the old protocol as a new agent reads one: complete, naming the server. */
-  private modernResult(
-    link: Link,
-    result: Record<string, unknown> | undefined,
-  ): { result: Record<string, unknown> } | null {
-    if (!result || link.era !== 'modern' || this.era === 'modern') return null
-    const server = this.init?.serverInfo
-    return {
-      result: {
-        resultType: 'complete',
-        ...result,
-        _meta: { ...(isRecord(server) ? { [META_SERVER]: server } : {}), ...metaOf(result) },
-      },
-    }
   }
 
   /**
@@ -1019,6 +1083,17 @@ export class Link {
       return
     }
     if (isRequest(message)) {
+      const requestedVersion = metaOf(message.params)[META_VERSION]
+      if (typeof requestedVersion === 'string' && requestedVersion !== MODERN_VERSION) {
+        this.deliver(
+          errorResponse(message.id, UNSUPPORTED_PROTOCOL_VERSION, 'Unsupported protocol version', {
+            supported: [MODERN_VERSION, LEGACY_VERSION],
+            requested: requestedVersion,
+          }),
+          message.id,
+        )
+        return
+      }
       this.era ??= requestEra(message) ?? 'legacy'
       if (this.era === 'modern') this.modern = { ...this.modern, ...metaOf(message.params) }
       this.open.add(message.id)
@@ -1062,9 +1137,11 @@ export class Link {
         return this.reply(resultResponse(request.id, modernDiscover(known.era, known.init)))
       }
       case 'ping':
-        return this.reply(resultResponse(request.id, {}))
+        return this.reply(resultResponse(request.id, this.shapeResult(request.method, {})))
       case 'logging/setLevel':
-        if (shared || !instance.running) return this.reply(resultResponse(request.id, {}))
+        if (shared || !instance.running) {
+          return this.reply(resultResponse(request.id, this.shapeResult(request.method, {})))
+        }
         break
     }
     if (request.method.startsWith('subscriptions/')) {
@@ -1090,7 +1167,14 @@ export class Link {
     }
     if (this.policy.serverOff()) {
       const empty = EMPTY_LISTS[request.method]
-      if (empty) return this.reply(resultResponse(request.id, empty))
+      if (empty) {
+        return this.reply(
+          resultResponse(
+            request.id,
+            this.shapeResult(request.method, empty, instance.kept(), true),
+          ),
+        )
+      }
     }
     if (shared && !sharedMethod(request.method)) {
       return this.reply(
@@ -1102,13 +1186,32 @@ export class Link {
       )
     }
     if (isListMethod(request.method) && request.params?.cursor === undefined && !instance.running) {
-      const kept = instance.options.lazy ? instance.kept()?.lists[request.method] : undefined
-      if (isRecord(kept)) {
-        const shown = request.method === 'tools/list' ? this.filterTools(kept) : kept
-        return this.reply(resultResponse(request.id, shown))
+      const kept = instance.options.lazy ? instance.kept() : null
+      const cached = kept?.lists[request.method]
+      if (isRecord(cached)) {
+        const shown = request.method === 'tools/list' ? this.filterTools(cached) : cached
+        return this.reply(
+          resultResponse(request.id, this.shapeResult(request.method, shown, kept, true)),
+        )
       }
     }
     await instance.forward(this, request)
+  }
+
+  /** Adapts a locally produced or cached result to this link's negotiated protocol era. */
+  private shapeResult(
+    method: string,
+    result: Record<string, unknown>,
+    source: { era: Era; init: Record<string, unknown> } | null = this.instance.kept(),
+    forcePrivateNoCache = false,
+  ): Record<string, unknown> {
+    if (this.era === 'modern') {
+      return modernResult(method, result, {
+        serverInfo: serverInfoOf(source?.era ?? null, source?.init ?? null),
+        forcePrivateNoCache,
+      })
+    }
+    return source?.era === 'modern' ? legacyResult(result) : result
   }
 
   /**

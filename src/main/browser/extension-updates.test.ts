@@ -69,6 +69,7 @@ function makeHarness(options?: {
     rolloutSeed: '0'.repeat(32),
     versionActiveMinutes: null,
     dismissedBetaPromptVersion: null,
+    betaPromptSnooze: null,
   }
   const emitted: BrowserExtensionUpdateStatus[] = []
   const revealed: string[] = []

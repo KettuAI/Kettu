@@ -296,6 +296,7 @@ class MuxStreamImpl implements MuxStream {
   private _sendCredit: number
   private _receiveWindow: number
   private _localEnded = false
+  private localEndSent = false
   private _remoteEnded = false
   private _closed = false
   private closeError: PortError | undefined
@@ -442,8 +443,23 @@ class MuxStreamImpl implements MuxStream {
     const task = async (): Promise<void> => {
       if (this._closed || this._localEnded) return
       this._localEnded = true
-      await this.mux.transport.sendJson({ type: 'stream.end', stream: this.id } satisfies StreamEnd)
-      if (this._remoteEnded) this.finalize(undefined)
+      try {
+        await this.mux.transport.sendJson({
+          type: 'stream.end',
+          stream: this.id,
+        } satisfies StreamEnd)
+      } catch (error) {
+        this.finalize({
+          code: 'unavailable',
+          message:
+            error instanceof Error && error.message
+              ? error.message
+              : `Failed to send stream.end for stream ${this.id}`,
+        })
+        throw error
+      }
+      this.localEndSent = true
+      if (!this._closed && this._remoteEnded) this.finalize(undefined, true)
     }
     const next = this.writeQueue.then(task, task)
     this.writeQueue = next.catch(() => {})
@@ -451,7 +467,11 @@ class MuxStreamImpl implements MuxStream {
   }
 
   async cancel(error?: PortError): Promise<void> {
-    if (this._closed) return
+    if (this._closed) {
+      this.pendingIncoming.length = 0
+      this.dataListeners.clear()
+      return
+    }
     this.finalize(error)
     const msg: StreamCancel = {
       type: 'stream.cancel',
@@ -462,6 +482,20 @@ class MuxStreamImpl implements MuxStream {
   }
 
   onData(listener: (chunk: Uint8Array) => void): () => void {
+    if (this._closed) {
+      if (this.pendingIncoming.length === 0) return () => {}
+      const queued = this.pendingIncoming.splice(0)
+      this.dataListeners.add(listener)
+      try {
+        for (const chunk of queued) {
+          if (!this.dataListeners.has(listener)) break
+          listener(chunk)
+        }
+      } finally {
+        this.dataListeners.delete(listener)
+      }
+      return () => {}
+    }
     this.dataListeners.add(listener)
     if (this.pendingIncoming.length > 0) {
       const queued = this.pendingIncoming.splice(0)
@@ -575,7 +609,7 @@ class MuxStreamImpl implements MuxStream {
     this._remoteEnded = true
     for (const listener of [...this.endListeners]) listener()
     this.endListeners.clear()
-    if (this._localEnded) this.finalize(undefined)
+    if (this.localEndSent) this.finalize(undefined, true)
   }
 
   /** 内部方法：因远端 `stream.cancel` 或底层通道关闭而彻底终结该流。 */
@@ -615,11 +649,13 @@ class MuxStreamImpl implements MuxStream {
     })
   }
 
-  private finalize(error: PortError | undefined): void {
+  private finalize(error: PortError | undefined, preservePending = false): void {
     if (this._closed) return
     this._closed = true
     this.closeError = error
-    this.pendingIncoming.length = 0
+    if (!preservePending || error !== undefined) {
+      this.pendingIncoming.length = 0
+    }
     const rejectError = new PortRequestError(
       error ?? { code: 'unavailable', message: `Stream ${this.id} closed` },
     )
@@ -746,6 +782,7 @@ export class StreamMux {
         this.notifyActiveCount()
       }
       const onAbort = (): void => {
+        if (!this.pendingOpens.has(streamId)) return
         cleanup()
         void this.transport
           .sendJson({ type: 'stream.cancel', stream: streamId } satisfies StreamCancel)
@@ -753,6 +790,7 @@ export class StreamMux {
         reject(abortError(options.signal?.reason))
       }
       const timer = setTimeout(() => {
+        if (!this.pendingOpens.has(streamId)) return
         cleanup()
         void this.transport
           .sendJson({
@@ -778,10 +816,14 @@ export class StreamMux {
       })
       this.notifyActiveCount()
     })
+    // Prevent unhandled rejections if opened rejects before sendJson settles or throws.
+    opened.catch(() => {})
 
     try {
       await this.transport.sendJson(openMsg)
     } catch (error) {
+      const sendError =
+        error instanceof Error ? error : new Error('Failed to send lane.open message')
       const pending = this.pendingOpens.get(streamId)
       if (pending) {
         clearTimeout(pending.timer)
@@ -789,7 +831,16 @@ export class StreamMux {
         this.pendingOpens.delete(streamId)
         this.notifyActiveCount()
       }
-      throw error instanceof Error ? error : new Error('Failed to send lane.open message')
+      const orphan = this.streams.get(streamId)
+      if (orphan) {
+        void orphan
+          .cancel({
+            code: 'unavailable',
+            message: sendError.message || 'Failed to send lane.open message',
+          })
+          .catch(() => {})
+      }
+      throw sendError
     }
 
     return opened

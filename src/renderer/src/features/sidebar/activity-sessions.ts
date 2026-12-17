@@ -1,6 +1,11 @@
 import type { TFunction } from 'i18next'
 import { collectWorkflowStepSessions, hasWorkflowSessionWaiting } from '@shared/activity-workflow'
-import { isActivelyRunning, type Project, type SessionSummary } from '@shared/agent-host'
+import {
+  isActivelyRunning,
+  isWaitingBackground,
+  type Project,
+  type SessionSummary,
+} from '@shared/agent-host'
 import {
   botChatOfSession,
   botChats,
@@ -109,6 +114,16 @@ function hasRunningSubagent(node: SessionNode): boolean {
     return true
   }
   return node.children.some((child) => !child.summary.archivedAt && hasRunningSubagent(child))
+}
+
+function hasWaitingBackground(node: SessionNode): boolean {
+  if (node.summary.archivedAt == null && isWaitingBackground(node.summary)) return true
+  if (node.subagents.some((agent) => agent.archivedAt == null && isWaitingBackground(agent))) {
+    return true
+  }
+  return node.children.some(
+    (child) => child.summary.archivedAt == null && hasWaitingBackground(child),
+  )
 }
 
 function activeUpdatedAt(node: SessionNode): number {
@@ -425,7 +440,10 @@ export function classifyActivityNode(
       if (childInterrupted) {
         return { bucket: 'interrupted', status: { ...status, waiting: 0, interrupted: true } }
       }
-      if (status.background !== null || hasRunningSubagent(node)) {
+      const childWaitingBackground = node.children.some(
+        (child) => child.summary.archivedAt == null && hasWaitingBackground(child),
+      )
+      if (status.background !== null || hasRunningSubagent(node) || childWaitingBackground) {
         return { bucket: 'background', status: { ...status, waiting: 0 } }
       }
       return null
@@ -441,7 +459,7 @@ export function classifyActivityNode(
     if (status.interrupted || hasInterrupted(node)) {
       return { bucket: 'interrupted', status: { ...status, waiting: 0 } }
     }
-    if (status.background !== null || hasRunningSubagent(node)) {
+    if (status.background !== null || hasRunningSubagent(node) || hasWaitingBackground(node)) {
       return { bucket: 'background', status: { ...status, waiting: 0 } }
     }
     return null
@@ -456,7 +474,7 @@ export function classifyActivityNode(
   if (status.interrupted || hasInterrupted(node)) {
     return { bucket: 'interrupted', status }
   }
-  if (status.background !== null || hasRunningSubagent(node)) {
+  if (status.background !== null || hasRunningSubagent(node) || hasWaitingBackground(node)) {
     return { bucket: 'background', status }
   }
   if (isCompletedNode(node, activeIds)) {

@@ -21,6 +21,7 @@ const QUIET_PHASES = new Set([
   'approval',
   'question',
   'waiting_background',
+  'waiting_model',
 ])
 
 /** The time since `since` in whole seconds, ticking on its own so nothing around it re-renders. */
@@ -87,6 +88,7 @@ export const TurnStatus = memo(function TurnStatus({
   const { phase, count } = useThreadsStore(
     useShallow((s) => replicaTurnPhase(s.replicas[sessionId])),
   )
+  const modelWait = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.modelWait ?? null)
   const writing = useThreadsStore((s) => replicaWritingId(s.replicas[sessionId]) !== null)
   const asked = useThreadsStore((s) => askedStep(s.replicas[sessionId]?.state))
   // The session's page on this computer: the user holds it, or a call of the agent's acts on it.
@@ -132,6 +134,25 @@ export const TurnStatus = memo(function TurnStatus({
   // without a user-hold prompt taking precedence), step aside so only AIAnswer renders Writing.
   if (!waiting && (writing || phase === 'writing')) return null
   const separator = <i aria-hidden>·</i>
+  const showsModelWait =
+    phase === 'waiting_model' &&
+    modelWait !== null &&
+    asked === null &&
+    page === null &&
+    !appHeld &&
+    holding === null &&
+    !appUsed &&
+    device.state !== 'using'
+  const modelWaitLabel = showsModelWait
+    ? modelWait.attempt !== undefined
+      ? modelWait.maxAttempts !== undefined
+        ? t('thread.modelWait.retryingOf', {
+            attempt: modelWait.attempt,
+            max: modelWait.maxAttempts,
+          })
+        : t('thread.modelWait.retrying', { attempt: modelWait.attempt })
+      : t('thread.phase.waiting_model')
+    : null
   const text = asked
     ? t(`control:status.asks.${asked}`)
     : page === 'you'
@@ -146,8 +167,9 @@ export const TurnStatus = memo(function TurnStatus({
               ? t('control:status.using.app', { target: app })
               : device.state === 'using'
                 ? t('control:status.using.app', { target: device.name })
-                : t(`thread.phase.${phase}`, { count })
-  return (
+                : (modelWaitLabel ?? t(`thread.phase.${phase}`, { count }))
+  const modelWaitError = showsModelWait && modelWait.error ? modelWait.error : null
+  const statusLine = (
     <div role="status" className="ks-status" data-after-sent={afterSent ? '' : undefined}>
       {waiting ? <span aria-hidden className="ks-status__attn" /> : <TurnDots phase={phase} />}
       {/* Only the phase is announced; the clock and the count change too often to read out. */}
@@ -172,7 +194,7 @@ export const TurnStatus = memo(function TurnStatus({
           asked ??
           page ??
           (appHeld ? 'app-held' : holding !== null ? 'held' : appUsed ? 'app' : device.state) ??
-          phase
+          (showsModelWait ? `waiting_model:${modelWait.attempt ?? 0}` : phase)
         }
         className={cn(
           'ks-status__label min-w-0 animate-in truncate animation-duration-(--duration-base) fade-in slide-in-from-bottom-1',
@@ -183,6 +205,26 @@ export const TurnStatus = memo(function TurnStatus({
         {text}
         {!waiting && <StatusGlint text={text} />}
       </span>
+      {showsModelWait && (
+        <>
+          {separator}
+          <span aria-live="off" className="shrink-0 tabular">
+            {t('thread.modelWait.waitedPrefix')}
+            <TurnClock since={modelWait.since} />
+          </span>
+        </>
+      )}
+    </div>
+  )
+  if (!modelWaitError) return statusLine
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      {statusLine}
+      <div className="min-w-0 pl-5">
+        <span className="block truncate font-mono text-meta text-tertiary" title={modelWaitError}>
+          {t('thread.modelWait.lastError', { error: modelWaitError })}
+        </span>
+      </div>
     </div>
   )
 })

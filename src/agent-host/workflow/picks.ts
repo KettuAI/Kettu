@@ -131,7 +131,10 @@ export interface PickFacts {
 export function reachedLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
   return (
     limits.find(
-      (limit) => limit.state === 'reached' && (limit.resetsAt === null || limit.resetsAt > now),
+      (limit) =>
+        limit.state === 'reached' &&
+        !limit.extraUsage &&
+        (limit.resetsAt === null || limit.resetsAt > now),
     ) ?? null
   )
 }

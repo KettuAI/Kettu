@@ -4,9 +4,12 @@ import type { Platform } from '@shared/platform'
 import {
   classifyReplyProjectRef,
   insideProjectRoot,
+  lookupReplyPathCheck,
   parseReplyFileRef,
   safeDecodePercent,
+  shouldVerifyReplyLink,
   type ParsedReplyFileRef,
+  type ReplyPathCheck,
   type ReplyProjectIndex,
 } from '@shared/reply-file-link'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -153,6 +156,7 @@ export function classifyProjectRef(
   folderReads: Readonly<Record<string, FolderRead>> | undefined,
   link: boolean,
   platform?: Platform,
+  pathChecks?: Readonly<Record<string, ReplyPathCheck>>,
 ): 'file' | 'folder' | null {
   return (
     classifyReplyProjectRef(
@@ -162,6 +166,7 @@ export function classifyProjectRef(
       link,
       true,
       platform,
+      pathChecks,
     )?.kind ?? null
   )
 }
@@ -223,6 +228,7 @@ export function useFileRef(
         link,
         allowUnindexed,
         candidate.platform,
+        s.linkChecks[candidate.root],
       )
       if (result !== null) return `${i}\0${result.kind}\0${result.path}`
     }
@@ -250,18 +256,39 @@ export function useFileRef(
   }, [unindexedInlineRoots])
 
   // When a local Markdown link is not in the cached index yet (for example a file just generated
-  // during a turn while the Files pane is closed), trigger one bounded refresh so it upgrades.
-  const unresolvedKey =
-    matched === null && link
-      ? candidates.map((candidate) => `${candidate.root}\x01${candidate.ref.path}`).join('\0')
-      : ''
-  useEffect(() => {
-    if (!unresolvedKey) return
-    for (const entry of unresolvedKey.split('\0')) {
-      const sep = entry.indexOf('\x01')
-      if (sep > 0) ensureLinkChecked(entry.slice(0, sep), entry.slice(sep + 1))
+  // during a turn while the Files pane is closed or before `files.list` refreshes), verify its
+  // existence on demand within project boundaries so real targets upgrade without false positives.
+  const pendingLinkChecks = useFilesStore((s): string => {
+    if (matched !== null || !link || candidates.length === 0) return ''
+    let out = ''
+    for (const candidate of candidates) {
+      if (!shouldVerifyReplyLink(candidate.ref)) continue
+      if (
+        lookupReplyPathCheck(s.linkChecks[candidate.root], candidate.ref.path, candidate.platform)
+      ) {
+        continue
+      }
+      const entry = `${candidate.root}\x01${candidate.ref.path}\x01${candidate.platform ?? ''}`
+      out = out ? `${out}\0${entry}` : entry
     }
-  }, [unresolvedKey])
+    return out
+  })
+  useEffect(() => {
+    if (!pendingLinkChecks) return
+    for (const entry of pendingLinkChecks.split('\0')) {
+      const firstSep = entry.indexOf('\x01')
+      const secondSep = entry.indexOf('\x01', firstSep + 1)
+      if (firstSep <= 0 || secondSep <= firstSep + 1) continue
+      const root = entry.slice(0, firstSep)
+      const path = entry.slice(firstSep + 1, secondSep)
+      const rawPlatform = entry.slice(secondSep + 1)
+      const platform =
+        rawPlatform === 'darwin' || rawPlatform === 'win32' || rawPlatform === 'linux'
+          ? rawPlatform
+          : undefined
+      ensureLinkChecked(root, path, platform)
+    }
+  }, [pendingLinkChecks])
 
   if (!projectPath || matched === null) return null
   const firstSep = matched.indexOf('\0')

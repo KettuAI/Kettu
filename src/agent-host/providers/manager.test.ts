@@ -1413,4 +1413,140 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     ])
     manager.dispose()
   })
+
+  it('resolveBoundProviderForModelSync matches preferred and fallback bindings for bare models (#6703)', async () => {
+    const root = await makeTempDir()
+    const key = randomBytes(32)
+    const providerA = makeProvider({
+      id: 'prov-a',
+      name: 'Provider A',
+      endpoints: { responses: 'https://a.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-6.1-terra',
+          name: 'GPT-6.1 Terra',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+        {
+          id: 'gpt-6.3-astra',
+          name: 'GPT-6.3 Astra',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const providerB = makeProvider({
+      id: 'prov-b',
+      name: 'Provider B',
+      endpoints: { responses: 'https://b.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-6.3-astra',
+          name: 'GPT-6.3 Astra',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+        {
+          id: 'gpt-6.4-nova',
+          name: 'GPT-6.4 Nova',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+    const providerEmpty = makeProvider({
+      id: 'prov-empty',
+      name: 'Provider Empty',
+      endpoints: { responses: 'https://empty.example.com/v1' },
+      models: [],
+    })
+    const byId = new Map<string, ModelProvider>([
+      [providerA.id, providerA],
+      [providerB.id, providerB],
+      [providerEmpty.id, providerEmpty],
+    ])
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      codex: {
+        bindings: [
+          { providerId: 'prov-a', mainModel: 'gpt-6.1-terra' },
+          { providerId: 'prov-b', mainModel: 'gpt-6.4-nova' },
+          { providerId: 'prov-empty' },
+        ],
+      },
+    }
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' ? 'codex' : null),
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [...byId.values()],
+        getProvider: async (id) => byId.get(id) ?? null,
+        getProviderSync: (id) => byId.get(id) ?? null,
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-test',
+        importProvider: async () => providerA,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    // Prefers preferredProviderId when multiple bindings list the requested bare model.
+    expect(manager.resolveBoundProviderForModelSync('codex', 'gpt-6.3-astra', 'prov-b')).toEqual({
+      providerId: 'prov-b',
+      model: 'gpt-6.3-astra',
+    })
+    expect(manager.resolveBoundProviderForModelSync('codex', 'gpt-6.3-astra', 'prov-a')).toEqual({
+      providerId: 'prov-a',
+      model: 'gpt-6.3-astra',
+    })
+
+    // Falls back to another bound provider when preferredProviderId does not list the model.
+    expect(manager.resolveBoundProviderForModelSync('codex', 'gpt-6.4-nova', 'prov-a')).toEqual({
+      providerId: 'prov-b',
+      model: 'gpt-6.4-nova',
+    })
+
+    // Strips managedProviderKey prefix when matching.
+    expect(
+      manager.resolveBoundProviderForModelSync('codex', 'kettu_prov-b/gpt-6.4-nova', 'prov-a'),
+    ).toEqual({
+      providerId: 'prov-b',
+      model: 'gpt-6.4-nova',
+    })
+
+    // Returns null for unlisted models.
+    expect(manager.resolveBoundProviderForModelSync('codex', 'gpt-unknown', 'prov-a')).toBeNull()
+
+    // Empty-catalog bound providers allow bare passthrough; non-empty catalogs and unbound ids do not.
+    expect(manager.canPassThroughBareModelSync('codex', 'prov-empty')).toBe(true)
+    expect(manager.canPassThroughBareModelSync('codex', 'prov-a')).toBe(false)
+    expect(manager.canPassThroughBareModelSync('codex', 'unbound')).toBe(false)
+    manager.dispose()
+  })
 })

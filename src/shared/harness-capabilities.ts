@@ -385,9 +385,11 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   glm: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   hermes: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   kimchi: acpProfile(LIMITS_NOT_YET_SUPPORTED),
+  kiro: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   nova: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   omp: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   stakpak: acpProfile(LIMITS_NOT_YET_SUPPORTED),
+  trae: acpProfile(LIMITS_NOT_YET_SUPPORTED),
 }
 
 /** Looks up the static capability map for a default or added agent via its underlying harness. */

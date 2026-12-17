@@ -220,12 +220,26 @@ export function PagesCard({
 
   // A frame's picture beside its row while the pointer rests on it.
   const [hover, setHover] = useState<{ id: string; el: HTMLElement } | null>(null)
+  const treeRef = useRef<HTMLDivElement>(null)
   const hoverTimer = useRef(0)
   useEffect(() => () => clearTimeout(hoverTimer.current), [])
   const hovered = hover ? doc.pages.find((p) => p.id === hover.id) : undefined
 
   const rowOf = (target: EventTarget | null): HTMLElement | null =>
     target instanceof Element ? target.closest<HTMLElement>('[role="treeitem"][data-id]') : null
+  const focusTreeItem = (preventScroll = false): boolean => {
+    const items = Array.from(
+      treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [],
+    ).filter(
+      (el) =>
+        !el.closest('.ui-tvc__fold:not([data-open])') &&
+        el.getAttribute('aria-disabled') !== 'true',
+    )
+    const target = items.find((el) => el.tabIndex === 0) ?? items[0]
+    if (!target) return false
+    target.focus({ preventScroll })
+    return true
+  }
 
   return (
     <>
@@ -255,10 +269,18 @@ export function PagesCard({
             className="k-pages__find"
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return
+              if (event.key === 'ArrowDown' && focusTreeItem()) {
+                event.preventDefault()
+                return
+              }
               if (event.key === 'Escape') {
                 event.stopPropagation()
                 setSearching(false)
                 setQuery('')
+                requestAnimationFrame(() => {
+                  focusTreeItem(true)
+                })
               }
             }}
           />
@@ -279,6 +301,7 @@ export function PagesCard({
           />
         </div>
         <div
+          ref={treeRef}
           className="k-pages__tree"
           onDoubleClick={(event) => {
             const id = rowOf(event.target)?.dataset.id

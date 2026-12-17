@@ -8,7 +8,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   PLUGIN_REMOTE_INBOX_MAX_BYTES,
   type PluginRemoteCall,
@@ -18,6 +18,9 @@ import {
   type PluginRemoteInboxStatus,
   type PluginRemotePortSummary,
 } from '@shared/plugin-remote'
+import type { Tier2MessageChannel } from '@shared/plugin-stream-bus'
+import { PortRequestError } from '@shared/port-rpc'
+import { deviceId } from '@shared/remote/device'
 import { generateKeyPair } from '@shared/remote/noise'
 import { DEFAULT_REMOTE_INBOX_SETTINGS, type RemoteInboxSettings } from '@shared/settings'
 import { ActivityLog } from './activity'
@@ -27,8 +30,16 @@ import { DeviceStore } from './devices'
 import { HostStore } from './hosts'
 import { HostInboxService } from './inbox'
 import { PairingCodes } from './pairing'
-import { PluginRemoteBridge, type PluginRemoteInboundMessage } from './plugin-remote'
-import { attachPluginStreamBus, createPluginStreamBus } from './plugin-stream-bus'
+import {
+  PluginRemoteBridge,
+  type PluginRemoteInboundMessage,
+  type PluginRemoteKnownHostRecord,
+} from './plugin-remote'
+import {
+  attachPluginStreamBus,
+  createPluginStreamBus,
+  type PluginStreamBus,
+} from './plugin-stream-bus'
 import { RemoteServer } from './server'
 import { memoryPorts, memoryTransports } from './testing/memory'
 import { UserForwardsService } from './user-forwards'
@@ -97,6 +108,13 @@ async function setupRemotePair(options?: {
   confirmInbox?: () => Promise<boolean>
   checkDiskFreeBytes?: (dirPath: string) => Promise<number>
   inboxSendTimeoutMs?: number
+  streamSendCloseWaitMs?: number
+  deviceKind?: string
+  deviceName?: string
+  devicePlatform?: string
+  deviceAccount?: string | null
+  hostKnownHosts?: () => readonly PluginRemoteKnownHostRecord[]
+  hostExternalPermissions?: import('./plugin-stream-bus').PluginPermissionChecker
 }) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-plugin-remote-'))
   const logs: string[] = []
@@ -113,13 +131,15 @@ async function setupRemotePair(options?: {
     HostStore.load(clientDir, log),
   ])
   const hostKey = await generateKeyPair()
+  const hostId = await deviceId(hostKey.publicKey)
   const deviceKey = await generateKeyPair()
   const pairedDevice = (await devices.add({
     publicKey: base64(deviceKey.publicKey),
-    name: 'DevMac',
-    kind: 'desktop',
-    platform: 'macOS',
+    name: options?.deviceName ?? 'DevMac',
+    kind: options?.deviceKind ?? 'desktop',
+    platform: options?.devicePlatform ?? 'macOS',
     model: 'MacBook Pro',
+    ...(options?.deviceAccount !== undefined ? { account: options.deviceAccount } : {}),
   }))!
 
   const pairing = new PairingCodes({
@@ -195,6 +215,11 @@ async function setupRemotePair(options?: {
     openDataStream: () => {
       throw new Error('Host side does not open outbound streams in this test')
     },
+    ...(options?.hostExternalPermissions
+      ? { externalPermissions: options.hostExternalPermissions }
+      : {}),
+    getOwnHostIdentity: () => ({ hostId, keyPair: hostKey }),
+    ...(options?.hostKnownHosts ? { listKnownHosts: options.hostKnownHosts } : {}),
     onRemoteMessage: (msg) => hostMessages.push(msg),
     log,
   })
@@ -240,6 +265,9 @@ async function setupRemotePair(options?: {
     ...(options?.inboxSendTimeoutMs !== undefined
       ? { inboxSendTimeoutMs: options.inboxSendTimeoutMs }
       : {}),
+    ...(options?.streamSendCloseWaitMs !== undefined
+      ? { streamSendCloseWaitMs: options.streamSendCloseWaitMs }
+      : {}),
     log,
   })
   const clientBus = createPluginStreamBus({
@@ -280,11 +308,15 @@ async function setupRemotePair(options?: {
 
   return {
     dir,
+    logs,
     knownHost,
     pairedDevice,
     hostInboxDir,
     hostBridge,
+    hostBus,
     clientBridge,
+    clientBus,
+    client,
     hostMessages,
     forwardsChangedCount,
     setAllowForwards: (next: boolean) => {
@@ -293,6 +325,231 @@ async function setupRemotePair(options?: {
     setHostInboxSettings: (patch: Partial<RemoteInboxSettings>) => {
       hostInboxSettings = { ...hostInboxSettings, ...patch }
     },
+  }
+}
+
+/** Builds two bidirectionally paired computers, each with separate host & device X25519 keys. */
+async function setupBidirectionalPair(options?: {
+  extraHostsOnB?: Array<{ name: string; platform?: 'darwin' | 'linux' | 'win32'; account?: string }>
+  sameNameOnBoth?: boolean
+}) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-plugin-remote-bidir-'))
+  const logs: string[] = []
+  const log = (level: string, message: string) => logs.push(`${level}: ${message}`)
+
+  const dirA = path.join(dir, 'peer-a')
+  const dirB = path.join(dir, 'peer-b')
+
+  const [devicesA, activityA, hostsA, devicesB, activityB, hostsB] = await Promise.all([
+    DeviceStore.load(dirA, log),
+    ActivityLog.load(dirA, log),
+    HostStore.load(dirA, log),
+    DeviceStore.load(dirB, log),
+    ActivityLog.load(dirB, log),
+    HostStore.load(dirB, log),
+  ])
+
+  const [hostKeyA, deviceKeyA, hostKeyB, deviceKeyB] = await Promise.all([
+    generateKeyPair(),
+    generateKeyPair(),
+    generateKeyPair(),
+    generateKeyPair(),
+  ])
+  const [hostIdA, deviceIdA, hostIdB, deviceIdB] = await Promise.all([
+    deviceId(hostKeyA.publicKey),
+    deviceId(deviceKeyA.publicKey),
+    deviceId(hostKeyB.publicKey),
+    deviceId(deviceKeyB.publicKey),
+  ])
+
+  // Distinct names/aliases can differ between device and host records in real pairings.
+  const deviceAOnB = (await devicesB.add({
+    publicKey: base64(deviceKeyA.publicKey),
+    name: options?.sameNameOnBoth ? 'MacBook Pro' : 'Renamed MacBook Device',
+    kind: 'desktop',
+    platform: 'macOS 27.2.1',
+    model: 'MacBook Pro',
+    account: 'acc_same',
+  }))!
+  const deviceBOnA = (await devicesA.add({
+    publicKey: base64(deviceKeyB.publicKey),
+    name: 'Mac mini Device',
+    kind: 'desktop',
+    platform: 'macOS 27.2.1',
+    model: 'Mac mini',
+    account: 'acc_same',
+  }))!
+
+  const knownHostBOnA = (await hostsA.add({
+    publicKey: base64(hostKeyB.publicKey),
+    name: 'Mac mini',
+    platform: 'darwin',
+    version: '1.0.0-test',
+    addresses: [{ host: '127.0.0.1', port: 47822 }],
+    deviceName: 'MacBook',
+    account: 'acc_same',
+  }))!
+  const knownHostAOnB = (await hostsB.add({
+    publicKey: base64(hostKeyA.publicKey),
+    name: options?.sameNameOnBoth ? 'MacBook Pro' : 'MacBook Host',
+    platform: 'darwin',
+    version: '1.0.0-test',
+    addresses: [{ host: '127.0.0.1', port: 47821 }],
+    deviceName: 'Mac mini',
+    account: 'acc_same',
+  }))!
+
+  for (const extra of options?.extraHostsOnB ?? []) {
+    const extraKey = await generateKeyPair()
+    await hostsB.add({
+      publicKey: base64(extraKey.publicKey),
+      name: extra.name,
+      platform: extra.platform ?? 'darwin',
+      version: '1.0.0-test',
+      addresses: [{ host: '127.0.0.1', port: 47829 }],
+      deviceName: 'Mac mini',
+      ...(extra.account !== undefined ? { account: extra.account } : { account: 'acc_same' }),
+    })
+  }
+
+  const routerA = new DataLaneRouter()
+  const routerB = new DataLaneRouter()
+  const serverA = new RemoteServer({
+    staticKey: hostKeyA,
+    devices: devicesA,
+    activity: activityA,
+    pairing: new PairingCodes({
+      hostKey: hostKeyA.publicKey,
+      addresses: () => [{ host: '127.0.0.1', port: 47821 }],
+      send: () => {},
+    }),
+    host: { name: 'MacBook Host', platform: 'darwin', version: '1.0.0-test' },
+    uploads: path.join(dirA, 'uploads'),
+    openAgentPort: async () => memoryPorts()[0],
+    dataLaneRouter: routerA,
+    changed: () => {},
+    log,
+  })
+  const serverB = new RemoteServer({
+    staticKey: hostKeyB,
+    devices: devicesB,
+    activity: activityB,
+    pairing: new PairingCodes({
+      hostKey: hostKeyB.publicKey,
+      addresses: () => [{ host: '127.0.0.1', port: 47822 }],
+      send: () => {},
+    }),
+    host: { name: 'Mac mini', platform: 'darwin', version: '1.0.0-test' },
+    uploads: path.join(dirB, 'uploads'),
+    openAgentPort: async () => memoryPorts()[0],
+    dataLaneRouter: routerB,
+    changed: () => {},
+    log,
+  })
+
+  const clientA = new HostClient({
+    key: deviceKeyA,
+    hosts: hostsA,
+    client: { kind: 'desktop', version: '1.0.0-test', platform: 'macOS 27.2.1' },
+    name: () => 'MacBook',
+    account: () => 'acc_same',
+    changed: () => {},
+    pairing: () => {},
+    log,
+    networkCheckMs: null,
+    connect: async () => {
+      const [deviceSide, hostSide] = memoryTransports()
+      serverB.accept(hostSide, 'direct')
+      return deviceSide
+    },
+  })
+  const clientB = new HostClient({
+    key: deviceKeyB,
+    hosts: hostsB,
+    client: { kind: 'desktop', version: '1.0.0-test', platform: 'macOS 27.2.1' },
+    name: () => 'Mac mini',
+    account: () => 'acc_same',
+    changed: () => {},
+    pairing: () => {},
+    log,
+    networkCheckMs: null,
+    connect: async () => {
+      const [deviceSide, hostSide] = memoryTransports()
+      serverA.accept(hostSide, 'direct')
+      return deviceSide
+    },
+  })
+
+  const messagesA: PluginRemoteInboundMessage[] = []
+  const messagesB: PluginRemoteInboundMessage[] = []
+
+  const bridgeA = new PluginRemoteBridge({
+    openDataStream: (targetHostId, target, meta, opts) =>
+      clientA.openDataStream(targetHostId, target, meta, opts),
+    getOwnHostIdentity: () => ({ hostId: hostIdA, keyPair: hostKeyA }),
+    getOwnDeviceId: () => deviceIdA,
+    listKnownHosts: () => clientA.list(),
+    onRemoteMessage: (msg) => messagesA.push(msg),
+    log,
+  })
+  const busA = attachPluginStreamBus(routerA, {
+    openDataStream: (targetHostId, target, meta, opts) =>
+      clientA.openDataStream(targetHostId, target, meta, opts),
+    permissions: bridgeA.permissions,
+    listPairedHosts: () => clientA.list(),
+    socketDir: path.join(dir, 's-a'),
+    log,
+  })
+  bridgeA.attachBus(busA)
+
+  const bridgeB = new PluginRemoteBridge({
+    openDataStream: (targetHostId, target, meta, opts) =>
+      clientB.openDataStream(targetHostId, target, meta, opts),
+    getOwnHostIdentity: () => ({ hostId: hostIdB, keyPair: hostKeyB }),
+    getOwnDeviceId: () => deviceIdB,
+    listKnownHosts: () => clientB.list(),
+    onRemoteMessage: (msg) => messagesB.push(msg),
+    log,
+  })
+  const busB = attachPluginStreamBus(routerB, {
+    openDataStream: (targetHostId, target, meta, opts) =>
+      clientB.openDataStream(targetHostId, target, meta, opts),
+    permissions: bridgeB.permissions,
+    listPairedHosts: () => clientB.list(),
+    socketDir: path.join(dir, 's-b'),
+    log,
+  })
+  bridgeB.attachBus(busB)
+
+  cleanups.push(async () => {
+    bridgeA.dispose()
+    bridgeB.dispose()
+    await busA.dispose()
+    await busB.dispose()
+    await clientA.stop()
+    await clientB.stop()
+    await serverA.stop('stopping')
+    await serverB.stop('stopping')
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  return {
+    hostIdA,
+    deviceIdA,
+    hostIdB,
+    deviceIdB,
+    deviceAOnB,
+    deviceBOnA,
+    knownHostAOnB,
+    knownHostBOnA,
+    bridgeA,
+    bridgeB,
+    busA,
+    busB,
+    messagesA,
+    messagesB,
+    hostsB,
+    logs,
   }
 }
 
@@ -631,5 +888,393 @@ describe('PluginRemoteBridge 端到端桥接与隔离', () => {
         payload: { text: 'hello from alpha', seq: 42 },
       },
     ])
+  })
+
+  it('resolves remote.message.fromHostId to the receiver host id so replies via stream.send complete', async () => {
+    const env = await setupBidirectionalPair({
+      sameNameOnBoth: true,
+      // Add a second host with the exact same name/platform/account on B to prove
+      // cryptographic sender proof disambiguates without guessing by name.
+      extraHostsOnB: [{ name: 'MacBook Pro', platform: 'darwin', account: 'acc_same' }],
+    })
+    expect(env.hostIdA).not.toBe(env.deviceIdA)
+    expect(env.hostIdB).not.toBe(env.deviceIdB)
+
+    const perms = { 'remote-hand': ['remote.hosts', 'remote.stream'] }
+    env.bridgeA.updatePermissions(perms)
+    env.bridgeB.updatePermissions(perms)
+
+    // 1. Peer A sends to Peer B using B's host id.
+    const pingAns = await env.bridgeA.handleCall('remote-hand', {
+      kind: 'stream.send',
+      hostId: env.hostIdB,
+      channel: 'hand.ping',
+      payload: { seq: 1 },
+    })
+    expect(pingAns).toEqual({ ok: true, result: null })
+
+    // Peer B must receive A's host id (matching remote.hosts.list on B), NOT A's paired device id.
+    expect(env.messagesB).toEqual([
+      {
+        pluginId: 'remote-hand',
+        fromHostId: env.hostIdA,
+        channel: 'hand.ping',
+        payload: { seq: 1 },
+      },
+    ])
+    expect(env.messagesB[0]!.fromHostId).not.toBe(env.deviceAOnB.id)
+
+    const hostsSeenOnB = await env.bridgeB.handleCall('remote-hand', { kind: 'hosts.list' })
+    expect(hostsSeenOnB.ok).toBe(true)
+    const listedIdsOnB = (
+      hostsSeenOnB as { ok: true; result: PluginRemoteHostSummary[] }
+    ).result.map((h) => h.id)
+    expect(listedIdsOnB).toContain(env.messagesB[0]!.fromHostId)
+
+    // 2. Peer B answers directly using `event.fromHostId` -> reaches Peer A and resolves B's host id.
+    const pongAns = await env.bridgeB.handleCall('remote-hand', {
+      kind: 'stream.send',
+      hostId: env.messagesB[0]!.fromHostId,
+      channel: 'hand.pong',
+      payload: { replyTo: 1 },
+    })
+    expect(pongAns).toEqual({ ok: true, result: null })
+    expect(env.messagesA).toEqual([
+      {
+        pluginId: 'remote-hand',
+        fromHostId: env.hostIdB,
+        channel: 'hand.pong',
+        payload: { replyTo: 1 },
+      },
+    ])
+    expect(env.messagesA[0]!.fromHostId).not.toBe(env.deviceBOnA.id)
+  })
+
+  it('rejects spoofed senderHostId claims and applies safe fallback for legacy or unregistered senders', async () => {
+    const victimKey = await generateKeyPair()
+    const victimHostId = await deviceId(victimKey.publicKey)
+    const otherKey = await generateKeyPair()
+    const otherHostId = await deviceId(otherKey.publicKey)
+
+    let knownHostsOnReceiver: PluginRemoteKnownHostRecord[] = [
+      {
+        id: victimHostId,
+        publicKey: base64(victimKey.publicKey),
+        name: 'DevMac',
+        platform: 'darwin',
+        account: null,
+      },
+    ]
+
+    const env = await setupRemotePair({
+      deviceKind: 'desktop',
+      deviceName: 'DevMac',
+      devicePlatform: 'macOS 27.2.1',
+      deviceAccount: null,
+      hostKnownHosts: () => knownHostsOnReceiver,
+    })
+    env.clientBridge.updatePermissions({ 'p-id': ['remote.stream'] })
+    env.hostBridge.updatePermissions({ 'p-id': ['remote.stream'] })
+
+    // 1. Spoofed senderHostId with invalid proof MUST NOT resolve to victimHostId (falls back to device.id).
+    const forgedChannel = await env.clientBus.openMessageChannel(
+      'p-id',
+      env.knownHost.id,
+      'spoof',
+      {
+        meta: {
+          senderHostId: victimHostId,
+          senderHostProof: Buffer.alloc(32, 0xaa).toString('base64'),
+        },
+      },
+    )
+    await forgedChannel.send({ attempt: 'forged-proof' })
+    await forgedChannel.end()
+    await forgedChannel.done
+    expect(env.hostMessages.at(-1)?.fromHostId).toBe(env.pairedDevice.id)
+
+    // 2. Spoofed senderHostId omitting proof MUST NOT resolve to victimHostId.
+    const noProofChannel = await env.clientBus.openMessageChannel(
+      'p-id',
+      env.knownHost.id,
+      'spoof',
+      {
+        meta: { senderHostId: victimHostId },
+      },
+    )
+    await noProofChannel.send({ attempt: 'missing-proof' })
+    await noProofChannel.end()
+    await noProofChannel.done
+    expect(env.hostMessages.at(-1)?.fromHostId).toBe(env.pairedDevice.id)
+
+    // 3. Legacy sender (no senderHostId/proof in meta) with a unique matching desktop host resolves host id.
+    const legacyAns = await env.clientBridge.handleCall('p-id', {
+      kind: 'stream.send',
+      hostId: env.knownHost.id,
+      channel: 'legacy.ok',
+      payload: { legacy: true },
+    })
+    expect(legacyAns).toEqual({ ok: true, result: null })
+    expect(env.hostMessages.at(-1)?.fromHostId).toBe(victimHostId)
+
+    // 4. Ambiguous legacy match (two hosts with same name) must fall back safely to paired device id.
+    knownHostsOnReceiver = [
+      ...knownHostsOnReceiver,
+      {
+        id: otherHostId,
+        publicKey: base64(otherKey.publicKey),
+        name: 'DevMac',
+        platform: 'darwin',
+        account: null,
+      },
+    ]
+    const ambiguousAns = await env.clientBridge.handleCall('p-id', {
+      kind: 'stream.send',
+      hostId: env.knownHost.id,
+      channel: 'legacy.ambiguous',
+      payload: { ambiguous: true },
+    })
+    expect(ambiguousAns).toEqual({ ok: true, result: null })
+    expect(env.hostMessages.at(-1)?.fromHostId).toBe(env.pairedDevice.id)
+
+    // 5. Removed or other_account hosts must not be matched.
+    knownHostsOnReceiver = [
+      {
+        id: victimHostId,
+        publicKey: base64(victimKey.publicKey),
+        name: 'DevMac',
+        platform: 'darwin',
+        account: null,
+        removed: true,
+      },
+      {
+        id: otherHostId,
+        publicKey: base64(otherKey.publicKey),
+        name: 'DevMac',
+        platform: 'darwin',
+        account: 'acc_other',
+        connection: { state: 'stopped', reason: 'other_account' },
+      },
+    ]
+    const excludedAns = await env.clientBridge.handleCall('p-id', {
+      kind: 'stream.send',
+      hostId: env.knownHost.id,
+      channel: 'legacy.excluded',
+      payload: { excluded: true },
+    })
+    expect(excludedAns).toEqual({ ok: true, result: null })
+    expect(env.hostMessages.at(-1)?.fromHostId).toBe(env.pairedDevice.id)
+
+    // 6. Mobile clients (`kind: 'ios'`) never match a host entry by name.
+    const iosEnv = await setupRemotePair({
+      deviceKind: 'ios',
+      deviceName: 'DevMac',
+      devicePlatform: 'iOS 26.1',
+      hostKnownHosts: () => [
+        {
+          id: victimHostId,
+          publicKey: base64(victimKey.publicKey),
+          name: 'DevMac',
+          platform: 'darwin',
+          account: null,
+        },
+      ],
+    })
+    iosEnv.clientBridge.updatePermissions({ 'p-id': ['remote.stream'] })
+    iosEnv.hostBridge.updatePermissions({ 'p-id': ['remote.stream'] })
+    const iosAns = await iosEnv.clientBridge.handleCall('p-id', {
+      kind: 'stream.send',
+      hostId: iosEnv.knownHost.id,
+      channel: 'mobile.msg',
+      payload: { fromPhone: true },
+    })
+    expect(iosAns).toEqual({ ok: true, result: null })
+    expect(iosEnv.hostMessages.at(-1)?.fromHostId).toBe(iosEnv.pairedDevice.id)
+  })
+
+  it('propagates receiver rejection and cancellation errors on remote.stream.send instead of resolving null', async () => {
+    const env = await setupRemotePair({ streamSendCloseWaitMs: 60 })
+    env.clientBridge.updatePermissions({
+      'p-disabled': ['remote.stream'],
+      'p-no-perm': ['remote.stream'],
+      'p-no-handler': ['remote.stream'],
+      'p-cancel-err': ['remote.stream'],
+      'p-cancel-plain': ['remote.stream'],
+      'p-stall': ['remote.stream'],
+    })
+
+    // 1. Receiver has plugin disabled -> forbidden
+    env.hostBridge.updatePermissions({
+      'p-no-perm': ['remote.hosts'],
+    })
+    const disabledAns = await env.clientBridge.handleCall('p-disabled', {
+      kind: 'stream.send',
+      hostId: env.knownHost.id,
+      channel: 'sync',
+      payload: { step: 'disabled' },
+    })
+    expect(disabledAns).toMatchObject({ ok: false, code: 'forbidden' })
+
+    // 2. Receiver plugin lacks `remote.stream` -> forbidden
+    const noPermAns = await env.clientBridge.handleCall('p-no-perm', {
+      kind: 'stream.send',
+      hostId: env.knownHost.id,
+      channel: 'sync',
+      payload: { step: 'no-perm' },
+    })
+    expect(noPermAns).toMatchObject({ ok: false, code: 'forbidden' })
+
+    // 3. Receiver plugin enabled with `remote.stream` but no handler registered -> not_found
+    const noHandlerEnv = await setupRemotePair({
+      hostExternalPermissions: {
+        isEnabled: (id) => id === 'p-no-handler',
+        hasPermission: (id, perm) => id === 'p-no-handler' && perm === 'remote.stream',
+      },
+    })
+    noHandlerEnv.clientBridge.updatePermissions({ 'p-no-handler': ['remote.stream'] })
+    const noHandlerAns = await noHandlerEnv.clientBridge.handleCall('p-no-handler', {
+      kind: 'stream.send',
+      hostId: noHandlerEnv.knownHost.id,
+      channel: 'unregistered',
+      payload: { step: 'no-handler' },
+    })
+    expect(noHandlerAns).toMatchObject({ ok: false, code: 'not_found' })
+
+    // 4. Receiver accepts stream and then cancels with a PortError (`forbidden`) -> MUST propagate error!
+    env.hostBridge.updatePermissions({
+      'p-cancel-err': ['remote.stream'],
+      'p-cancel-plain': ['remote.stream'],
+      'p-stall': ['remote.stream'],
+    })
+    const unsubCancelErr = env.hostBus.registerMessageHandler(
+      'p-cancel-err',
+      'reject-after-accept',
+      (req) => {
+        const ch = req.accept()
+        ch.onMessage(() => {
+          void ch.cancel({ code: 'forbidden', message: 'Receiver rejected message after accept' })
+        })
+      },
+    )
+    const cancelErrAns = await env.clientBridge.handleCall('p-cancel-err', {
+      kind: 'stream.send',
+      hostId: env.knownHost.id,
+      channel: 'reject-after-accept',
+      payload: { step: 'cancel-err' },
+    })
+    unsubCancelErr()
+    expect(cancelErrAns).toMatchObject({
+      ok: false,
+      code: 'forbidden',
+      message: 'Receiver rejected message after accept',
+    })
+
+    // 5. Receiver accepts stream and cancels without a PortError -> unavailable (not null).
+    const unsubCancelPlain = env.hostBus.registerMessageHandler(
+      'p-cancel-plain',
+      'abort-after-accept',
+      (req) => {
+        const ch = req.accept()
+        ch.onMessage(() => {
+          void ch.cancel()
+        })
+      },
+    )
+    const cancelPlainAns = await env.clientBridge.handleCall('p-cancel-plain', {
+      kind: 'stream.send',
+      hostId: env.knownHost.id,
+      channel: 'abort-after-accept',
+      payload: { step: 'cancel-plain' },
+    })
+    unsubCancelPlain()
+    expect(cancelPlainAns).toMatchObject({ ok: false, code: 'unavailable' })
+
+    // 6. Close-wait timeout protection: peer accepts and never calls `end()` -> resolves after timeout and cancels.
+    const unsubStall = env.hostBus.registerMessageHandler('p-stall', 'hang-end', (req) => {
+      const ch = req.accept()
+      ch.onMessage(() => {
+        // Intentionally never call ch.end() to exercise close-wait timeout cleanup.
+      })
+    })
+    const stallAns = await env.clientBridge.handleCall('p-stall', {
+      kind: 'stream.send',
+      hostId: env.knownHost.id,
+      channel: 'hang-end',
+      payload: { step: 'stall' },
+    })
+    unsubStall()
+    expect(stallAns).toEqual({ ok: true, result: null })
+    expect(env.client.dataLane(env.knownHost.id)?.activeStreams ?? 0).toBe(0)
+  })
+
+  it('propagates channel.done rejection directly and cleans up open channel without unhandled rejections', async () => {
+    const cancelSpy = vi.fn(async () => {})
+    let rejectDone!: (error: unknown) => void
+    const donePromise = new Promise<void>((_resolve, reject) => {
+      rejectDone = reject
+    })
+
+    const fakeChannel: Tier2MessageChannel = {
+      streamId: 1,
+      pluginId: 'p-done-reject',
+      channel: 'sync',
+      closed: false,
+      done: donePromise,
+      send: async () => {},
+      end: async () => {
+        queueMicrotask(() => {
+          rejectDone(
+            new PortRequestError({
+              code: 'not_found',
+              message: 'No active listener registered for plugin p-done-reject on channel sync',
+            }),
+          )
+        })
+      },
+      cancel: cancelSpy,
+      onMessage: () => () => {},
+      onEnd: () => () => {},
+      onClose: () => () => {},
+    }
+
+    const fakeBus = {
+      openMessageChannel: vi.fn(async () => fakeChannel),
+      registerMessageHandler: vi.fn(() => () => {}),
+      listPairedHosts: vi.fn(() => []),
+    } as unknown as PluginStreamBus
+
+    const bridge = new PluginRemoteBridge({
+      openDataStream: () => {
+        throw new Error('unused')
+      },
+      streamSendCloseWaitMs: 5_000,
+    })
+    bridge.attachBus(fakeBus)
+    bridge.updatePermissions({ 'p-done-reject': ['remote.stream'] })
+
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const answer = await bridge.handleCall('p-done-reject', {
+        kind: 'stream.send',
+        hostId: '0123456789abcdef0123456789abcdef',
+        channel: 'sync',
+        payload: { ping: 1 },
+      })
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(answer).toEqual({
+        ok: false,
+        code: 'not_found',
+        message: 'No active listener registered for plugin p-done-reject on channel sync',
+      })
+      expect(cancelSpy).toHaveBeenCalledTimes(1)
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+      bridge.dispose()
+    }
   })
 })

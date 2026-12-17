@@ -1,11 +1,14 @@
 import { create } from 'zustand'
 import type { FleetHarnessBatchEntry } from '@shared/fleet-harness-updates'
+import { createUpdateListRegistry } from '@shared/open-updates'
 import type { AgentId } from '@shared/thread'
 import {
   compareReleaseVersions,
   isBetaVotingOpen,
   normalizeReleaseVersion,
   shouldDismissUpdatedNoticeOnReleaseNotesClose,
+  transitionReleaseNotesOpen,
+  transitionUpdateDialogOpen,
   type BetaVerificationSnapshot,
   type BetaVoteRequest,
   type ReleaseHighlightLang,
@@ -33,7 +36,7 @@ export interface ReleaseNotesTarget {
   /** Previous version shown as a span (`0.1.34 → 0.1.35`) when applicable. */
   fromVersion?: string | null
   context: ReleaseNotesContext
-  /** Renders an explicit backdrop layer when opened above Settings or another dialog. */
+  /** Renders an explicit backdrop layer when opened above Settings. */
   overDialog?: boolean
 }
 
@@ -93,19 +96,35 @@ export const useUpdatesStore = create<UpdatesStore>()(() => ({
   listAsked: 0,
 }))
 
-/** Shows the update card's list of every update, where the card has one. */
-export function askUpdateList(): void {
+const updateListRegistry = createUpdateListRegistry()
+
+/**
+ * Registers a mounted sidebar update card's details/list Popover opener so `open-updates` can
+ * detect whether a list card is currently mounted and open it directly.
+ */
+export function registerUpdateListSurface(open: () => void): () => void {
+  return updateListRegistry.register(open)
+}
+
+/** Whether at least one sidebar update card with a list Popover is currently mounted. */
+export function hasMountedUpdateListSurface(): boolean {
+  return updateListRegistry.hasMounted()
+}
+
+/** Shows the update card's list of every update, where the card has one. Returns true if handled. */
+export function askUpdateList(): boolean {
   useUpdatesStore.setState((s) => ({ listAsked: s.listAsked + 1 }))
+  return updateListRegistry.openAll()
 }
 
 /** Shows what the downloaded update brings, with Restart now and Later. */
 export function openUpdateDialog(open = true): void {
-  useUpdatesStore.setState({ dialogOpen: open })
+  useUpdatesStore.setState((s) => transitionUpdateDialogOpen(s, open))
 }
 
 /** Opens the in-app release notes modal for a specific version without launching a browser. */
 export function openReleaseNotes(target: ReleaseNotesTarget): void {
-  useUpdatesStore.setState({ releaseNotesTarget: target })
+  useUpdatesStore.setState(transitionReleaseNotesOpen(target))
 }
 
 /** Marks the current version's post-update sidebar notice as read so it stays hidden. */
@@ -324,6 +343,14 @@ export async function submitBetaVote(input: BetaVoteRequest): Promise<BetaVerifi
 
 export async function dismissBetaPrompt(): Promise<void> {
   const beta = await window.kettu.updates.dismissBetaPrompt()
+  useUpdatesStore.setState({ beta })
+  if (isBetaVotingOpen(beta.status) && beta.status?.myVote === null) {
+    setSettingsDot(true)
+  }
+}
+
+export async function snoozeBetaPrompt(): Promise<void> {
+  const beta = await window.kettu.updates.snoozeBetaPrompt()
   useUpdatesStore.setState({ beta })
   if (isBetaVotingOpen(beta.status) && beta.status?.myVote === null) {
     setSettingsDot(true)

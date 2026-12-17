@@ -8,8 +8,9 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { PortError } from '@shared/port-rpc'
 import { generateKeyPair } from '@shared/remote/noise'
-import type { MuxStream } from '@shared/remote/stream-mux'
+import { StreamMux, type MuxStream } from '@shared/remote/stream-mux'
 import { MAX_USER_FORWARDS_PER_DEVICE } from '@shared/remote/user-forwards'
 import { ActivityLog } from './activity'
 import { HostClient } from './client'
@@ -763,5 +764,227 @@ describe('allowLanForwards loopback alias, DNS, and post-connect remoteAddress g
 
     await loopbackAlias.cancel()
     await vi.waitFor(() => expect(mockEnv.service.activeCount()).toBe(0))
+  })
+})
+
+describe('discoverRemoteLoopbackPorts and bridgeStreamAndSocket edge-case resilience', () => {
+  it('returns parsed loopback ports even when peer response and EOF arrive before client stream.end settles', async () => {
+    let releaseClientEnd!: () => void
+    const peer: { initiator?: StreamMux; responder?: StreamMux } = {}
+
+    const initiator = new StreamMux({
+      role: 'initiator',
+      transport: {
+        sendJson: async (message) => {
+          if (message.type === 'stream.end') {
+            await new Promise<void>((resolve) => {
+              releaseClientEnd = resolve
+            })
+          }
+          queueMicrotask(() => peer.responder?.handleJson(structuredClone(message)))
+        },
+        sendBytes: async (stream, data) => {
+          const copy = data.slice()
+          queueMicrotask(() => peer.responder?.handleBytes(stream, copy))
+        },
+      },
+    })
+
+    const responder = new StreamMux({
+      role: 'responder',
+      transport: {
+        sendJson: async (message) => {
+          queueMicrotask(() => peer.initiator?.handleJson(structuredClone(message)))
+        },
+        sendBytes: async (stream, data) => {
+          const copy = data.slice()
+          queueMicrotask(() => peer.initiator?.handleBytes(stream, copy))
+        },
+      },
+      onIncoming: (req) => {
+        const s = req.accept()
+        void (async () => {
+          await s.write(
+            new TextEncoder().encode(
+              JSON.stringify([{ host: '127.0.0.1', port: 5173, process: 'vite' }]),
+            ),
+          )
+          await s.end()
+          // Release client end only after server payload + stream.end have been queued.
+          await vi.waitFor(() => expect(releaseClientEnd).toBeTypeOf('function'))
+          releaseClientEnd()
+        })()
+      },
+    })
+    peer.initiator = initiator
+    peer.responder = responder
+
+    const ports = await discoverRemoteLoopbackPorts(
+      (_hostId, target, meta, opts) =>
+        initiator.openStream(target, {
+          ...(meta !== undefined ? { meta } : {}),
+          ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+          ...(opts?.signal !== undefined ? { signal: opts.signal } : {}),
+        }),
+      'host-1',
+    )
+
+    expect(ports).toEqual([{ host: '127.0.0.1', port: 5173, process: 'vite' }])
+    expect(initiator.activeCount).toBe(0)
+    await vi.waitFor(() => expect(responder.activeCount).toBe(0))
+  })
+
+  it('honors timeoutMs and AbortSignal during discoverRemoteLoopbackPorts read against a silent peer', async () => {
+    const peer: { initiator?: StreamMux; responder?: StreamMux } = {}
+    const initiator = new StreamMux({
+      role: 'initiator',
+      transport: {
+        sendJson: async (msg) => {
+          queueMicrotask(() => peer.responder?.handleJson(structuredClone(msg)))
+        },
+        sendBytes: async (stream, data) => {
+          const copy = data.slice()
+          queueMicrotask(() => peer.responder?.handleBytes(stream, copy))
+        },
+      },
+    })
+    const responder = new StreamMux({
+      role: 'responder',
+      transport: {
+        sendJson: async (msg) => {
+          queueMicrotask(() => peer.initiator?.handleJson(structuredClone(msg)))
+        },
+        sendBytes: async (stream, data) => {
+          const copy = data.slice()
+          queueMicrotask(() => peer.initiator?.handleBytes(stream, copy))
+        },
+      },
+      onIncoming: (req) => {
+        // Accept stream and intentionally stay silent without writing or ending.
+        req.accept()
+      },
+    })
+    peer.initiator = initiator
+    peer.responder = responder
+
+    const openFn = (
+      _hostId: string,
+      target: Parameters<StreamMux['openStream']>[0],
+      meta?: Record<string, unknown>,
+      opts?: { timeoutMs?: number; signal?: AbortSignal },
+    ) =>
+      initiator.openStream(target, {
+        ...(meta !== undefined ? { meta } : {}),
+        ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+        ...(opts?.signal !== undefined ? { signal: opts.signal } : {}),
+      })
+
+    await expect(
+      discoverRemoteLoopbackPorts(openFn, 'host-1', { timeoutMs: 40 }),
+    ).rejects.toMatchObject({ code: 'timeout' })
+    expect(initiator.activeCount).toBe(0)
+    await vi.waitFor(() => expect(responder.activeCount).toBe(0))
+
+    const ac = new AbortController()
+    const pending = discoverRemoteLoopbackPorts(openFn, 'host-1', {
+      timeoutMs: 5_000,
+      signal: ac.signal,
+    })
+    await vi.waitFor(() => expect(initiator.activeCount).toBe(1))
+    ac.abort(new Error('user cancelled port scan'))
+    await expect(pending).rejects.toThrow('user cancelled port scan')
+    expect(initiator.activeCount).toBe(0)
+    await vi.waitFor(() => expect(responder.activeCount).toBe(0))
+  })
+
+  it('cancels the mux stream and frees the forward slot when stream.write or stream.end fails', async () => {
+    for (const mode of ['write', 'end'] as const) {
+      const mockSocket = createMockSocket('127.0.0.1')
+      const service = new UserForwardsService({
+        allowUserForwards: () => true,
+        connect: () => mockSocket.socket,
+      })
+
+      let closed = false
+      let cancelled = false
+      const closeListeners = new Set<(error?: PortError) => void>()
+      const fakeStream: MuxStream = {
+        id: 1,
+        target: { kind: 'core', service: 'forward' },
+        sendCredit: 65_536,
+        receiveWindow: 65_536,
+        localEnded: false,
+        remoteEnded: false,
+        get closed() {
+          return closed
+        },
+        done: Promise.resolve(),
+        write: async () => {
+          if (mode === 'write') throw new Error('transport write failed')
+        },
+        end: async () => {
+          if (mode === 'end') throw new Error('transport end failed')
+        },
+        cancel: async () => {
+          cancelled = true
+          if (!closed) {
+            closed = true
+            for (const fn of closeListeners) fn({ code: 'unavailable', message: 'cancelled' })
+          }
+        },
+        onData: () => () => {},
+        onEnd: () => () => {},
+        onClose: (fn) => {
+          closeListeners.add(fn)
+          return () => closeListeners.delete(fn)
+        },
+        consume: () => {},
+        grantCredit: () => {},
+      }
+
+      const router = new DataLaneRouter()
+      service.register(router)
+
+      let accepted = false
+      router.dispatch({
+        streamId: 1,
+        device: {
+          id: 'dev-1',
+          publicKey: 'pk',
+          name: 'Laptop',
+          kind: 'desktop',
+          platform: 'macOS',
+          model: 'MacBook',
+          addedAt: Date.now(),
+          lastConnectedAt: null,
+          account: null,
+        },
+        via: 'direct',
+        target: { kind: 'core', service: 'forward' },
+        initWindow: 65_536,
+        meta: { host: '127.0.0.1', port: 3000 },
+        accept: () => {
+          accepted = true
+          return fakeStream
+        },
+        reject: () => {
+          throw new Error('unexpected reject')
+        },
+      })
+
+      await vi.waitFor(() => expect(accepted).toBe(true))
+      expect(service.activeCount('dev-1')).toBe(1)
+
+      if (mode === 'write') {
+        mockSocket.socket.emit('data', Buffer.from('hello'))
+      } else {
+        mockSocket.socket.emit('end')
+      }
+
+      await vi.waitFor(() => expect(cancelled).toBe(true))
+      expect(mockSocket.destroyedRef.value).toBe(true)
+      expect(service.activeCount('dev-1')).toBe(0)
+      service.closeAll()
+    }
   })
 })

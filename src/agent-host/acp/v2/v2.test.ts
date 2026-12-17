@@ -2492,4 +2492,201 @@ describe('DualAcpConnection protocol negotiation', () => {
       conn.close()
     }
   })
+
+  it('enables unprompted option probing for Devin over ACP v2 when session.delete is advertised (#6684)', async () => {
+    const deletedSessions: string[] = []
+    const closedSessions: string[] = []
+    let seq = 0
+
+    const app = v2Agent({ name: 'affogato-v2' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'affogato', title: 'Devin Agent', version: '3000.17.21' },
+        capabilities: {
+          session: { delete: {} },
+        },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({
+        sessionId: `devin-v2-${++seq}`,
+        configOptions: [
+          {
+            configId: 'model',
+            name: 'Model',
+            category: 'model' as const,
+            type: 'select' as const,
+            currentValue: 'swe-2-1-max',
+            options: [
+              { value: 'swe-2-1-max', name: 'SWE-2.1 Max' },
+              { value: 'gpt-6-3-astra-medium', name: 'GPT-6.3 Astra' },
+            ],
+          },
+        ],
+      }))
+      .onRequest(v2Methods.agent.session.delete, (ctx) => {
+        deletedSessions.push(ctx.params.sessionId)
+        return {}
+      })
+      .onRequest(v2Methods.agent.session.close, (ctx) => {
+        closedSessions.push(ctx.params.sessionId)
+        return {}
+      })
+
+    const conn = AcpV2Connection.connect(inProcessTransport(app), {
+      agentId: 'devin',
+      name: 'Devin',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      await conn.initialize('0.1.82')
+      expect(conn.unpromptedSessions).toBe(true)
+      expect(conn.hiddenSessions).toBe(false)
+
+      const hidden = await conn.newSession('/tmp/reports', { hidden: 'options' })
+      expect(hidden.config.find((o) => o.category === 'model')?.choices).toEqual([
+        { value: 'swe-2-1-max', name: 'SWE-2.1 Max' },
+        { value: 'gpt-6-3-astra-medium', name: 'GPT-6.3 Astra' },
+      ])
+      await conn.removeHidden(hidden.sessionId, () => {})
+      expect(deletedSessions).toEqual([hidden.sessionId])
+      expect(closedSessions).toEqual([])
+    } finally {
+      conn.close()
+    }
+  })
+
+  it('syncs CodeBuddy initial model once before prompt and context_window over ACP v2 (#6629)', async () => {
+    const events: string[] = []
+    const runtimeModels = new Map<string, string>()
+    let seq = 0
+
+    const modelConfig = (value: string, cw = '300000') => [
+      {
+        configId: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        currentValue: value,
+        options: [
+          { value: 'hy4std', name: 'Hy4' },
+          { value: 'glm-5.3-flash', name: 'GLM-5.3 Flash' },
+        ],
+      },
+      {
+        configId: 'context_window',
+        name: 'Context',
+        category: 'context_window',
+        type: 'select' as const,
+        currentValue: cw,
+        options: [
+          { value: '300000', name: '300K' },
+          { value: '1000000', name: '1M' },
+        ],
+      },
+    ]
+
+    const app = v2Agent({ name: 'codebuddy-v2-hy4' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'CodeBuddy', version: '2.191.3' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => {
+        const sessionId = `cb-v2-hy4-${++seq}`
+        runtimeModels.delete(sessionId)
+        return { sessionId, configOptions: modelConfig('hy4std') }
+      })
+      .onRequest(v2Methods.agent.session.resume, (ctx) => {
+        runtimeModels.delete(ctx.params.sessionId)
+        return { configOptions: modelConfig('hy4std') }
+      })
+      .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+        events.push(
+          `set:${ctx.params.sessionId}:${ctx.params.configId}=${String(ctx.params.value)}`,
+        )
+        if (ctx.params.configId === 'model') {
+          runtimeModels.set(ctx.params.sessionId, String(ctx.params.value))
+        }
+        return {
+          configOptions: modelConfig(
+            runtimeModels.get(ctx.params.sessionId) ?? 'hy4std',
+            ctx.params.configId === 'context_window' ? String(ctx.params.value) : '300000',
+          ),
+        }
+      })
+      .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+        const sid = ctx.params.sessionId
+        const resolved = runtimeModels.get(sid) ?? 'hy4flash-free'
+        events.push(`prompt:${sid}:${resolved}`)
+        queueMicrotask(() => {
+          void (async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: sid,
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+          })()
+        })
+        return { messageId: `u-cb-${events.length}` }
+      })
+
+    const conn = AcpV2Connection.connect(inProcessTransport(app), {
+      agentId: 'codebuddy',
+      name: 'Codebuddy Code',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      await conn.initialize('0.1.82')
+
+      // New session: syncs once before first prompt, does not repeat on second prompt.
+      const created = await conn.newSession('/repo')
+      await conn.prompt(created.sessionId, [{ type: 'text', text: 'first' }])
+      await conn.prompt(created.sessionId, [{ type: 'text', text: 'second' }])
+      expect(events).toEqual([
+        `set:${created.sessionId}:model=hy4std`,
+        `prompt:${created.sessionId}:hy4std`,
+        `prompt:${created.sessionId}:hy4std`,
+      ])
+
+      // Resumed session: re-syncs once before next prompt.
+      events.length = 0
+      await conn.resumeSession(created.sessionId, '/repo')
+      await conn.prompt(created.sessionId, [{ type: 'text', text: 'resumed' }])
+      expect(events).toEqual([
+        `set:${created.sessionId}:model=hy4std`,
+        `prompt:${created.sessionId}:hy4std`,
+      ])
+
+      // Model-dependent option before first prompt pins model first, then avoids duplicate on prompt.
+      events.length = 0
+      const withWindow = await conn.newSession('/repo')
+      await conn.setConfigOption(withWindow.sessionId, 'context_window', '1000000')
+      await conn.prompt(withWindow.sessionId, [{ type: 'text', text: 'after window' }])
+      expect(events).toEqual([
+        `set:${withWindow.sessionId}:model=hy4std`,
+        `set:${withWindow.sessionId}:context_window=1000000`,
+        `prompt:${withWindow.sessionId}:hy4std`,
+      ])
+
+      // Explicit model switch before first prompt skips any extra initial model sync.
+      events.length = 0
+      const switched = await conn.newSession('/repo')
+      await conn.setConfigOption(switched.sessionId, 'model', 'glm-5.3-flash')
+      await conn.prompt(switched.sessionId, [{ type: 'text', text: 'switched' }])
+      expect(events).toEqual([
+        `set:${switched.sessionId}:model=glm-5.3-flash`,
+        `prompt:${switched.sessionId}:glm-5.3-flash`,
+      ])
+    } finally {
+      conn.close()
+    }
+  })
 })

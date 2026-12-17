@@ -194,6 +194,8 @@ export interface AgentHostDeps {
   onBattery?(): boolean | null
   /** Local sessions' current desktop browser tabs, synced right after init at every start. */
   browserTabs?(): Record<string, SessionBrowserTab[]>
+  /** Local sessions with explicit external browser bindings, synced right after init at start. */
+  browserBoundSessions?(): string[]
   /** Makes a Marketplace API call of the host's with the account's access token. */
   market?: (call: MarketCall) => Promise<MarketCallAnswer>
   /** Resolves the OS system proxy PAC string for an http(s) URL via Electron's proxy stack. */
@@ -621,6 +623,9 @@ export class AgentHost {
           ...(onBattery === null ? [] : [{ type: 'host:battery' as const, onBattery }]),
           ...(deps.browserTabs
             ? [{ type: 'host:browser-tabs-sync' as const, sessions: deps.browserTabs() }]
+            : []),
+          ...(deps.browserBoundSessions
+            ? [{ type: 'host:browser-bound' as const, sessionIds: deps.browserBoundSessions() }]
             : []),
           ...[...this.windowPaces.entries()].map(([windowId, paceMs]) => ({
             type: 'host:window-pace' as const,
@@ -1166,6 +1171,12 @@ export class AgentHost {
   /** `host:browser-tabs-sync`: replaces every session's browser tabs reported by main. */
   syncBrowserTabs(sessions: Record<string, SessionBrowserTab[]>): void {
     this.host.post({ type: 'host:browser-tabs-sync', sessions })
+  }
+
+  /** `host:browser-bound`: records explicit local browser target bindings in agent-host. */
+  browserBound(sessionIds: string[]): void {
+    if (sessionIds.length === 0) return
+    this.host.post({ type: 'host:browser-bound', sessionIds })
   }
 
   /** `host:browser-origin-ask`: the session's thread shows the page's new origin, waiting. */

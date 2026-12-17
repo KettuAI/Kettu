@@ -38,6 +38,17 @@ export interface ReplyFolderRead {
   folders?: readonly string[]
 }
 
+export type ReplyPathCheck =
+  | { status: 'checking' }
+  | {
+      status: 'exists'
+      kind: 'file' | 'folder'
+      /** Exact project-relative path on disk (preserving disk casing/Unicode normalization). */
+      path: string
+    }
+  | { status: 'missing' }
+  | { status: 'failed' }
+
 export interface ClassifiedReplyFileRef {
   kind: 'file' | 'folder'
   /** Exact relative path (preserving disk Unicode normalization when matched in the index). */
@@ -451,13 +462,59 @@ function isInsideIgnoredFolder(
   return false
 }
 
-function isBareDomainPath(path: string): boolean {
+export function isBareDomainPath(path: string): boolean {
   const first = path.split('/', 1)[0] ?? ''
   return BARE_DOMAIN_HOST.test(first)
 }
 
 /**
- * Classifies a parsed reply reference against the project's file/folder index.
+ * Whether an unindexed Markdown link target is eligible for on-demand host verification within the
+ * project root. Bare web domains (such as `example.com` or `docs.example.com/guide`) are excluded
+ * unless written explicitly as `./...` or an in-project absolute path.
+ */
+export function shouldVerifyReplyLink(
+  ref: Pick<ParsedReplyFileRef, 'path' | 'absolute' | 'explicitRelative'>,
+): boolean {
+  if (!ref.path) return false
+  if (ref.absolute || ref.explicitRelative) return true
+  return !isBareDomainPath(ref.path)
+}
+
+function lookupPathCheck(
+  pathChecks: Readonly<Record<string, ReplyPathCheck>> | undefined,
+  target: string,
+  caseInsensitive: boolean,
+): ReplyPathCheck | undefined {
+  if (!pathChecks) return undefined
+  const direct = pathChecks[target]
+  if (direct) return direct
+  if (hasNonAscii(target)) {
+    const nfc = target.normalize('NFC')
+    if (nfc !== target) {
+      const normalized = pathChecks[nfc]
+      if (normalized) return normalized
+    }
+  }
+  if (!caseInsensitive) return undefined
+  const foldedTarget = foldCaseKey(target)
+  for (const [key, entry] of Object.entries(pathChecks)) {
+    if (foldCaseKey(key) === foldedTarget) return entry
+  }
+  return undefined
+}
+
+/** Looks up an on-demand disk verification entry for `target` respecting platform case rules. */
+export function lookupReplyPathCheck(
+  pathChecks: Readonly<Record<string, ReplyPathCheck>> | undefined,
+  target: string,
+  platform?: Platform,
+): ReplyPathCheck | undefined {
+  return lookupPathCheck(pathChecks, target, isCaseInsensitivePlatform(platform))
+}
+
+/**
+ * Classifies a parsed reply reference against the project's file/folder index and any on-demand
+ * path verification results.
  * Returns `{ kind, path }` (preserving disk Unicode normalization when matched) or `null`.
  * `allowUnindexed` lets primary-root explicit `./` links and truncated-index links resolve before
  * an index entry is seen; secondary multi-root workspaces pass `false` so unindexed relative links
@@ -473,27 +530,38 @@ export function classifyReplyProjectRef(
   link: boolean,
   allowUnindexed = true,
   platform?: Platform,
+  pathChecks?: Readonly<Record<string, ReplyPathCheck>>,
 ): ClassifiedReplyFileRef | null {
   const caseInsensitive = isCaseInsensitivePlatform(platform)
+  const checked = lookupPathCheck(pathChecks, ref.path, caseInsensitive)
+  const checkedFile = checked?.status === 'exists' && checked.kind === 'file' ? checked.path : null
+  const checkedFolder =
+    checked?.status === 'exists' && checked.kind === 'folder' ? checked.path : null
+  const checkedMissing = checked?.status === 'missing'
+
   const matchKnownFile = (): string | null =>
     lookupSet(files?.known, files?.normalizedKnown, ref.path, caseInsensitive) ??
     lookupList(files?.ignored, files?.normalizedIgnored, ref.path, caseInsensitive) ??
-    lookupReadFolderEntry(folderReads, ref.path, 'file', caseInsensitive)
+    lookupReadFolderEntry(folderReads, ref.path, 'file', caseInsensitive) ??
+    checkedFile
 
   const matchKnownFolder = (): string | null =>
     lookupSet(files?.knownFolders, files?.normalizedFolders, ref.path, caseInsensitive) ??
-    lookupReadFolderEntry(folderReads, ref.path, 'folder', caseInsensitive)
+    lookupReadFolderEntry(folderReads, ref.path, 'folder', caseInsensitive) ??
+    checkedFolder
 
   const insideIgnored = isInsideIgnoredFolder(files?.ignoredFolders, ref.path, caseInsensitive)
   const canAssumeUnindexed =
     link &&
     allowUnindexed &&
+    !checkedMissing &&
     (ref.explicitRelative || (files?.truncated === true && !isBareDomainPath(ref.path)))
 
   // Line-targeted references can only point to files.
   if (ref.line !== null) {
     const knownFile = matchKnownFile()
     if (knownFile !== null) return { kind: 'file', path: knownFile }
+    if (checkedFolder !== null || checkedMissing) return null
     if (!link) return ref.absolute ? { kind: 'file', path: ref.path } : null
     if (insideIgnored || ref.absolute || canAssumeUnindexed) {
       return { kind: 'file', path: ref.path }
@@ -506,7 +574,7 @@ export function classifyReplyProjectRef(
   if (!link) {
     const knownFile = matchKnownFile()
     if (knownFile !== null) return { kind: 'file', path: knownFile }
-    if (matchKnownFolder() !== null) return null
+    if (matchKnownFolder() !== null || checkedMissing) return null
     if (ref.absolute) return { kind: 'file', path: ref.path }
     if (insideIgnored && HAS_EXTENSION.test(ref.path)) {
       return { kind: 'file', path: ref.path }
@@ -523,11 +591,13 @@ export function classifyReplyProjectRef(
   if (knownFolder !== null) return { kind: 'folder', path: knownFolder }
 
   if (ref.trailingSlash) {
+    if (checkedFile !== null || checkedMissing) return null
     return ref.absolute || insideIgnored || canAssumeUnindexed
       ? { kind: 'folder', path: ref.path }
       : null
   }
 
+  if (checkedMissing) return null
   if (insideIgnored || ref.absolute || canAssumeUnindexed) {
     return { kind: 'file', path: ref.path }
   }

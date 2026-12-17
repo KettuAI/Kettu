@@ -856,4 +856,28 @@ describe('Transferable 零拷贝辅助与大线程/Blob 回传', () => {
       events.indexOf('writer:rebuildSearchIndex'),
     )
   })
+
+  it('serves pageWindow through the high-priority reader queue with bounded older/newer cursors', async () => {
+    const store = new ThreadStore({
+      file: tempFile(),
+      createWorker: inThreadWorker,
+      log: () => {},
+    })
+    stores.push(store)
+    expect(await store.ready).toBe('created')
+
+    const ids = Array.from({ length: 200 }, (_, i) => `u${i}`)
+    await store.write('s-win', change(...ids))
+
+    const win = await store.pageWindow('s-win', 150, { from: 0, alignTurn: true })
+    expect(win).not.toBeNull()
+    expect(win!.entries[0]!.id).toBe('u0')
+    expect(win!.older).toBeNull()
+    expect(win!.newer).toBe(win!.entries.length)
+
+    const byId = await store.pageWindow('s-win', 150, { entryId: 'u80', alignTurn: true })
+    expect(byId).not.toBeNull()
+    expect(byId!.entries[0]!.id).toBe('u80')
+    expect(byId!.older).toBe(80)
+  })
 })

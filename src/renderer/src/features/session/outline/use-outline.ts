@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { firstLine, outlineText } from '@shared/outline'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -41,6 +42,12 @@ export function useOutline(sessionId: string): {
 } {
   const order = useThreadsStore((s) => s.replicas[sessionId]?.state?.order)
   const older = useThreadsStore((s) => s.replicas[sessionId]?.older ?? null)
+  const gap = useThreadsStore(
+    useShallow((s) => {
+      const g = s.replicas[sessionId]?.gap
+      return g ? { from: g.from, before: g.before } : null
+    }),
+  )
   const hasState = order !== undefined
   // A user message stays one, so the kinds are read when the order changes, not on every patch.
   const userIds = useMemo(() => {
@@ -79,7 +86,12 @@ export function useOutline(sessionId: string): {
   const hasRemoved =
     hasState &&
     listed !== null &&
-    listed.some((entry) => (older === null || entry.pos >= older) && !userIdSet.has(entry.entryId))
+    listed.some(
+      (entry) =>
+        (older === null || entry.pos >= older) &&
+        !(gap !== null && entry.pos >= gap.from && entry.pos < gap.before) &&
+        !userIdSet.has(entry.entryId),
+    )
   const needsRefresh = hasUnlisted || hasRemoved
   useEffect(() => {
     if (needsRefresh) refresh()

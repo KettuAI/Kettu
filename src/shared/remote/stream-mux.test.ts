@@ -902,4 +902,338 @@ describe('StreamMux 单流信用流控与多路复用', () => {
     expect(initiator.activeCount).toBe(0)
     expect(responder.activeCount).toBe(0)
   })
+
+  it('preserves pendingIncoming bytes across graceful bidirectional close until first onData drains them', async () => {
+    let releaseClientEnd!: () => void
+    let clientEndBlocked = false
+    const peer: { initiator?: StreamMux; responder?: StreamMux } = {}
+
+    const initiator = new StreamMux({
+      role: 'initiator',
+      transport: {
+        sendJson: async (message) => {
+          if (message.type === 'stream.end') {
+            clientEndBlocked = true
+            await new Promise<void>((resolve) => {
+              releaseClientEnd = resolve
+            })
+          }
+          queueMicrotask(() => peer.responder?.handleJson(structuredClone(message)))
+        },
+        sendBytes: async (stream, data) => {
+          const copy = data.slice()
+          queueMicrotask(() => peer.responder?.handleBytes(stream, copy))
+        },
+      },
+    })
+
+    let serverDone!: Promise<void>
+    const responder = new StreamMux({
+      role: 'responder',
+      transport: {
+        sendJson: async (message) => {
+          queueMicrotask(() => peer.initiator?.handleJson(structuredClone(message)))
+        },
+        sendBytes: async (stream, data) => {
+          const copy = data.slice()
+          queueMicrotask(() => peer.initiator?.handleBytes(stream, copy))
+        },
+      },
+      onIncoming: (req) => {
+        const s = req.accept()
+        serverDone = (async () => {
+          await s.write(new TextEncoder().encode('[{"host":"127.0.0.1",'))
+          await s.write(new TextEncoder().encode('"port":3000}]'))
+          await s.end()
+        })()
+      },
+    })
+    peer.initiator = initiator
+    peer.responder = responder
+
+    const clientStream = await initiator.openStream({ kind: 'core', service: 'ports' })
+    // Start local half-close before attaching onData, while delaying the outbound stream.end send.
+    const endPromise = clientStream.end()
+    await vi.waitFor(() => expect(clientEndBlocked).toBe(true))
+    // Wait for server response frames + remote stream.end to arrive while local end() is pending.
+    await serverDone
+    await vi.waitFor(() => expect(clientStream.remoteEnded).toBe(true))
+
+    releaseClientEnd()
+    await endPromise
+    await clientStream.done
+    expect(clientStream.closed).toBe(true)
+    expect(initiator.activeCount).toBe(0)
+    await vi.waitFor(() => expect(responder.activeCount).toBe(0))
+
+    // Attaching listeners after graceful close must still deliver all buffered incoming chunks.
+    const received: Uint8Array[] = []
+    let sawEnd = false
+    let closeError: unknown = 'not-called'
+    clientStream.onData((chunk) => received.push(chunk))
+    clientStream.onEnd(() => {
+      sawEnd = true
+    })
+    clientStream.onClose((err) => {
+      closeError = err
+    })
+
+    expect(new TextDecoder().decode(concatBytes(received))).toBe(
+      '[{"host":"127.0.0.1","port":3000}]',
+    )
+    expect(sawEnd).toBe(true)
+    expect(closeError).toBeUndefined()
+
+    // Subsequent onData listeners must not re-receive already drained chunks.
+    const secondReceived: Uint8Array[] = []
+    clientStream.onData((chunk) => secondReceived.push(chunk))
+    expect(secondReceived).toEqual([])
+  })
+
+  it('discards pendingIncoming on cancel (even without error) and stops post-close flush if cancelled mid-drain', async () => {
+    const serverStreams: MuxStream[] = []
+    const { initiator, responder } = createLinkedMuxes({
+      responderOnIncoming: (req) => {
+        serverStreams.push(req.accept())
+      },
+    })
+
+    // 1. Cancel without error must discard unread buffered chunks.
+    const s1 = await initiator.openStream({ kind: 'core', service: 'ports' })
+    await serverStreams[0]!.write(new TextEncoder().encode('discard-me'))
+    await vi.waitFor(() => expect(s1.closed).toBe(false))
+    await new Promise((r) => setTimeout(r, 10))
+    await s1.cancel()
+
+    const gotAfterCancel: Uint8Array[] = []
+    s1.onData((chunk) => gotAfterCancel.push(chunk))
+    expect(gotAfterCancel).toEqual([])
+
+    // 2. Cancelling during post-close flush stops remaining buffered chunks.
+    const s2 = await initiator.openStream({ kind: 'core', service: 'ports' })
+    await serverStreams[1]!.write(new TextEncoder().encode('chunk-1'))
+    await serverStreams[1]!.write(new TextEncoder().encode('chunk-2'))
+    await serverStreams[1]!.end()
+    await s2.end()
+    await s2.done
+
+    const gotBeforeStop: string[] = []
+    s2.onData((chunk) => {
+      gotBeforeStop.push(new TextDecoder().decode(chunk))
+      void s2.cancel({ code: 'invalid_params', message: 'Too large' })
+    })
+    expect(gotBeforeStop).toEqual(['chunk-1'])
+    expect(initiator.activeCount).toBe(0)
+    await vi.waitFor(() => expect(responder.activeCount).toBe(0))
+  })
+
+  it('prevents unhandled rejections and orphan stream leaks during openStream sendJson races', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      // 1. Abort fires while sendJson(lane.open) is pending, then sendJson rejects.
+      let rejectSend1!: (err: Error) => void
+      const mux1 = new StreamMux({
+        role: 'initiator',
+        transport: {
+          sendJson: (msg) => {
+            if (msg.type === 'lane.open') {
+              return new Promise<void>((_resolve, reject) => {
+                rejectSend1 = reject
+              })
+            }
+            return Promise.resolve()
+          },
+          sendBytes: async () => {},
+        },
+      })
+      const ac1 = new AbortController()
+      const open1 = mux1.openStream({ kind: 'core', service: 'ports' }, { signal: ac1.signal })
+      ac1.abort(new Error('caller aborted'))
+      await new Promise((r) => setTimeout(r, 10))
+      rejectSend1(new Error('transport write failed'))
+      await expect(open1).rejects.toThrow('transport write failed')
+      await new Promise((r) => setTimeout(r, 10))
+      expect(mux1.activeCount).toBe(0)
+
+      // 2. StreamMux.close() runs while sendJson(lane.open) is pending, then sendJson rejects.
+      let rejectSend2!: (err: Error) => void
+      const mux2 = new StreamMux({
+        role: 'initiator',
+        transport: {
+          sendJson: (msg) => {
+            if (msg.type === 'lane.open') {
+              return new Promise<void>((_resolve, reject) => {
+                rejectSend2 = reject
+              })
+            }
+            return Promise.resolve()
+          },
+          sendBytes: async () => {},
+        },
+      })
+      const open2 = mux2.openStream({ kind: 'core', service: 'ports' })
+      mux2.close({ code: 'unavailable', message: 'lane closed' })
+      await new Promise((r) => setTimeout(r, 10))
+      rejectSend2(new Error('socket closed'))
+      await expect(open2).rejects.toThrow('socket closed')
+      await new Promise((r) => setTimeout(r, 10))
+      expect(mux2.activeCount).toBe(0)
+
+      // 3. lane.ack { ok: false } arrives before sendJson(lane.open) resolves asynchronously.
+      let resolveSend3!: () => void
+      const mux3 = new StreamMux({
+        role: 'initiator',
+        transport: {
+          sendJson: (msg) => {
+            if (msg.type === 'lane.open') {
+              return new Promise<void>((resolve) => {
+                resolveSend3 = resolve
+              })
+            }
+            return Promise.resolve()
+          },
+          sendBytes: async () => {},
+        },
+      })
+      const open3 = mux3.openStream({ kind: 'core', service: 'ports' })
+      mux3.handleJson({
+        type: 'lane.ack',
+        stream: 1,
+        ok: false,
+        error: { code: 'forbidden', message: 'denied' },
+      })
+      await new Promise((r) => setTimeout(r, 10))
+      resolveSend3()
+      await expect(open3).rejects.toMatchObject({ code: 'forbidden' })
+      expect(mux3.activeCount).toBe(0)
+
+      // 4. lane.ack { ok: true } arrives before sendJson(lane.open) rejects: orphan stream must be cancelled.
+      let rejectSend4!: (err: Error) => void
+      const sent4: DataLaneControlMessage[] = []
+      const mux4 = new StreamMux({
+        role: 'initiator',
+        transport: {
+          sendJson: (msg) => {
+            sent4.push(msg)
+            if (msg.type === 'lane.open') {
+              return new Promise<void>((_resolve, reject) => {
+                rejectSend4 = reject
+              })
+            }
+            return Promise.resolve()
+          },
+          sendBytes: async () => {},
+        },
+      })
+      const open4 = mux4.openStream({ kind: 'core', service: 'ports' })
+      mux4.handleJson({
+        type: 'lane.ack',
+        stream: 1,
+        ok: true,
+        initWindow: DEFAULT_STREAM_WINDOW_BYTES,
+      })
+      const orphanRef = mux4.getStream(1)
+      expect(orphanRef).toBeDefined()
+      rejectSend4(new Error('late sendJson failure'))
+      await expect(open4).rejects.toThrow('late sendJson failure')
+      expect(orphanRef!.closed).toBe(true)
+      expect(mux4.getStream(1)).toBeUndefined()
+      expect(mux4.activeCount).toBe(0)
+      expect(sent4.some((m) => m.type === 'stream.cancel' && m.stream === 1)).toBe(true)
+
+      await new Promise((r) => setTimeout(r, 10))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('finalizes stream and releases slot when MuxStream.end() sendJson fails', async () => {
+    // 1. sendJson(stream.end) fails without closing the mux.
+    let failEnd = false
+    const mux = new StreamMux({
+      role: 'initiator',
+      transport: {
+        sendJson: async (msg) => {
+          if (msg.type === 'lane.open') {
+            queueMicrotask(() =>
+              mux.handleJson({
+                type: 'lane.ack',
+                stream: msg.stream,
+                ok: true,
+                initWindow: DEFAULT_STREAM_WINDOW_BYTES,
+              }),
+            )
+            return
+          }
+          if (msg.type === 'stream.end' && failEnd) {
+            throw new Error('channel send failed')
+          }
+        },
+        sendBytes: async () => {},
+      },
+    })
+
+    const s1 = await mux.openStream({ kind: 'core', service: 'forward' })
+    let s1CloseErr: unknown = null
+    s1.onClose((err) => {
+      s1CloseErr = err
+    })
+    failEnd = true
+    await expect(s1.end()).rejects.toThrow('channel send failed')
+    expect(s1.closed).toBe(true)
+    expect(s1CloseErr).toMatchObject({ code: 'unavailable', message: 'channel send failed' })
+    await s1.done
+    expect(mux.getStream(s1.id)).toBeUndefined()
+    expect(mux.activeCount).toBe(0)
+    await expect(s1.end()).resolves.toBeUndefined()
+
+    // 2. Remote stream.end arrives while local sendJson(stream.end) is pending, then local sendJson fails.
+    let rejectEnd2!: (err: Error) => void
+    const mux2 = new StreamMux({
+      role: 'initiator',
+      transport: {
+        sendJson: (msg) => {
+          if (msg.type === 'lane.open') {
+            queueMicrotask(() =>
+              mux2.handleJson({
+                type: 'lane.ack',
+                stream: msg.stream,
+                ok: true,
+                initWindow: DEFAULT_STREAM_WINDOW_BYTES,
+              }),
+            )
+            return Promise.resolve()
+          }
+          if (msg.type === 'stream.end') {
+            return new Promise<void>((_resolve, reject) => {
+              rejectEnd2 = reject
+            })
+          }
+          return Promise.resolve()
+        },
+        sendBytes: async () => {},
+      },
+    })
+
+    const s2 = await mux2.openStream({ kind: 'core', service: 'forward' })
+    let s2CloseErr: unknown = 'not-called'
+    s2.onClose((err) => {
+      s2CloseErr = err
+    })
+    const end2 = s2.end()
+    await vi.waitFor(() => expect(rejectEnd2).toBeTypeOf('function'))
+    mux2.handleJson({ type: 'stream.end', stream: s2.id })
+    expect(s2.remoteEnded).toBe(true)
+    expect(s2.closed).toBe(false)
+    rejectEnd2(new Error('delayed end failure'))
+    await expect(end2).rejects.toThrow('delayed end failure')
+    expect(s2.closed).toBe(true)
+    expect(s2CloseErr).toMatchObject({ code: 'unavailable', message: 'delayed end failure' })
+    expect(mux2.activeCount).toBe(0)
+  })
 })

@@ -4357,6 +4357,23 @@ export function createValidators(platform: Platform): Validators {
         ...(o.from === undefined ? {} : { from: position(o, 'from') }),
       }
     },
+    'sessions.pageWindow': (params) => {
+      const o = fields(params)
+      const before = position(o, 'before')
+      const from = o.from === undefined ? undefined : position(o, 'from')
+      const entryId = o.entryId === undefined ? undefined : string(o, 'entryId', ACP_ID_CHARS)
+      if (from === undefined && entryId === undefined) {
+        throw invalidParams('from or entryId is required')
+      }
+      const alignTurn = optionalFlag(o, 'alignTurn')
+      return {
+        sessionId: sessionId(o),
+        before,
+        ...(from === undefined ? {} : { from }),
+        ...(entryId === undefined ? {} : { entryId }),
+        ...(alignTurn === undefined ? {} : { alignTurn }),
+      }
+    },
     'sessions.entry': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
@@ -5692,6 +5709,11 @@ export function createValidators(platform: Platform): Validators {
     'plugins.templates': none,
     'plugins.logs': installedPlugin,
     'plugins.clearLogs': installedPlugin,
+    'plugins.pendingProjectAdds': none,
+    'plugins.answerProjectAdd': (params) => {
+      const o = fields(params)
+      return { requestId: string(o, 'requestId', ID_CHARS), allow: flag(o, 'allow') }
+    },
     'commands.list': none,
     'roles.list': none,
     'roles.listEditable': none,
@@ -6280,6 +6302,13 @@ export function createValidators(platform: Platform): Validators {
     'files.watch': project,
     'files.unwatch': project,
     'files.listFolder': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: relativePath(o, 'path', platform),
+      }
+    },
+    'files.stat': (params) => {
       const o = fields(params)
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
@@ -6955,8 +6984,21 @@ export function createValidators(platform: Platform): Validators {
         }
         registerProject = o.registerProject
       }
+      let unregisterProject: boolean | undefined
+      if (o.unregisterProject !== undefined) {
+        if (typeof o.unregisterProject !== 'boolean') {
+          throw invalidParams('unregisterProject must be a boolean')
+        }
+        unregisterProject = o.unregisterProject
+      }
+      if (registerProject === true && unregisterProject === true) {
+        throw invalidParams('registerProject and unregisterProject cannot both be true')
+      }
       if (registerProject === true && decision !== 'allow_permanent') {
         throw invalidParams('registerProject requires decision allow_permanent')
+      }
+      if (unregisterProject === true && decision !== 'allow_permanent') {
+        throw invalidParams('unregisterProject requires decision allow_permanent')
       }
       if (
         decision !== 'decline' &&
@@ -6973,6 +7015,7 @@ export function createValidators(platform: Platform): Validators {
         ...(projectPaths === undefined ? {} : { projectPaths }),
         ...(o.level === undefined ? {} : { level: grantLevel(o.level) }),
         ...(registerProject === undefined ? {} : { registerProject }),
+        ...(unregisterProject === undefined ? {} : { unregisterProject }),
       }
     },
     'sessions.undoMemory': (params) => {
@@ -7131,6 +7174,7 @@ export function createValidators(platform: Platform): Validators {
       return { project: absolutePath(o, 'project', platform), id: memoryId(o) }
     },
     'memory.setEnabled': (params) => ({ enabled: flag(fields(params), 'enabled') }),
+    'memory.setBotEnabled': (params) => ({ enabled: flag(fields(params), 'enabled') }),
     'memory.setProviders': (params) => memoryProviders(params),
     'memory.backendStatus': (params) => ({ backendId: memoryBackendId(fields(params)) }),
     'memory.importScan': none,

@@ -237,7 +237,8 @@
     "escalate_work_request": "上报工作请求",
     "handoff_to_bot": "转交给 Bot",
     "open_bot_chat": "打开 Bot 对话",
-    "register_project": "将文件夹添加为项目"
+    "register_project": "将文件夹添加为项目",
+    "unregister_project": "从侧边栏移除项目"
   },
   "agyTool": {
     "invoke_subagent": "启动子智能体",
@@ -1500,6 +1501,7 @@
       "worktreeHint": "需求在自己的工作树和分支上进行。",
       "worktreeNote": "需求在自己的工作树里进行，从 <base>{{base}}</base> 切出新分支，发出时由 Kettu 起名。",
       "textOnly": "需求只能是文字：去掉附件后再发出。",
+      "attachmentsDisabled": "工作流启动仅支持纯文本，暂不支持添加图片或文件附件。",
       "stepAgents": "请选择一个已启用的智能体来执行工作流步骤。",
       "previewFoot": "Auto 的步骤由智能体按需求复杂度与余量自动选模型",
       "previewFootAuto": "Auto 的步骤由智能体按需求复杂度与余量自动选模型",
@@ -1739,6 +1741,8 @@
     "label": "对话",
     "loadOlder": "加载更早的消息",
     "olderFailed": "无法加载更早的消息",
+    "loadMore": "加载更多消息",
+    "gapFailed": "无法加载更多消息",
     "tokens_other": "{{tokens}} token",
     "phase": {
       "thinking": "正在思考",
@@ -1752,7 +1756,14 @@
       "approval": "等待你的授权",
       "question": "等待你的回答",
       "waiting_background": "等待后台任务",
+      "waiting_model": "等待模型响应",
       "working": "处理中"
+    },
+    "modelWait": {
+      "retrying": "等待模型响应 · 第 {{attempt}} 次重试",
+      "retryingOf": "等待模型响应 · 第 {{attempt}}/{{max}} 次重试",
+      "waitedPrefix": "已等待 ",
+      "lastError": "最近错误：{{error}}"
     },
     "resume": "继续",
     "continuePrompt": "继续",
@@ -1818,7 +1829,8 @@
       "filterCount": "{{matched}}/{{total}}",
       "noMatch": "没有消息包含“{{query}}”",
       "running": "运行中",
-      "loading": "加载中"
+      "loading": "加载中",
+      "jumpFailed": "无法跳转到该消息"
     },
     "jump": {
       "label": "跳到最新",

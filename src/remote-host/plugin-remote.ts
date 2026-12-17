@@ -3,7 +3,7 @@
 // - 处理来自主进程转发的 `remote.hosts.list`、`remote.forward.*`、`remote.inbox.*`、`remote.stream.send` 调用；
 // - 管理持有 `remote.stream` 权限插件的 Tier 2 入站消息通配路由，按 `pluginId` 严格隔离并上报至主进程。
 
-import { randomUUID } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -16,13 +16,17 @@ import {
   type PluginRemoteInboxStatus,
   type PluginRemotePortSummary,
 } from '@shared/plugin-remote'
-import { PortRequestError } from '@shared/port-rpc'
+import { PortRequestError, type PortError } from '@shared/port-rpc'
 import { isValidPluginId, type LaneTarget } from '@shared/remote/data-lane'
+import { DEVICE_ID, type PairedDevice } from '@shared/remote/device'
 import { sanitizeInboxFilename, type InboxRecentItem } from '@shared/remote/inbox'
+import type { KeyPair } from '@shared/remote/noise'
+import { currentPrimitives } from '@shared/remote/primitives'
 import type { ActiveUserForwardTunnel } from '@shared/remote/user-forwards'
 import type { RemoteInboxSettings } from '@shared/settings'
 import type { LogFn } from '../agent-host/storage'
 import type { OpenDataStreamOptions } from './data-lane'
+import { publicKeyBytes } from './devices'
 import { computeBytesSha256, InboxTransferError, sendBytesToInbox } from './inbox'
 import { PluginForwardsManager } from './plugin-forwards'
 import type { PluginPermissionChecker, PluginStreamBus } from './plugin-stream-bus'
@@ -35,6 +39,30 @@ const DEFAULT_PLUGIN_INBOX_SEND_TIMEOUT_MS = 120_000
 const MAX_HOST_ID_CHARS = 128
 const PLUGIN_REMOTE_INBOX_MAX_BASE64_CHARS = Math.ceil(PLUGIN_REMOTE_INBOX_MAX_BYTES / 3) * 4
 const CANONICAL_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
+const SENDER_HOST_PROOF_DOMAIN = 'kettu-plugin-remote-sender:v1'
+const SENDER_HOST_PROOF_BYTES = 32
+const MAX_PROOF_CACHE_ENTRIES = 128
+const textEncoder = new TextEncoder()
+
+export interface PluginRemoteOwnHostIdentity {
+  /** This computer's host ID (`deviceId(keyPair.publicKey)`). */
+  hostId: string
+  /** This computer's host X25519 static keypair (`remote/identity.json`). */
+  keyPair: KeyPair
+}
+
+export interface PluginRemoteKnownHostRecord {
+  id: string
+  publicKey: string
+  name: string
+  systemName?: string
+  displayName?: string
+  platform: string
+  aliases?: readonly string[]
+  account?: string | null
+  removed?: boolean
+  connection?: { state: string; reason?: string }
+}
 
 export interface PluginRemoteInboundMessage {
   pluginId: string
@@ -52,6 +80,12 @@ export interface PluginRemoteBridgeDeps {
   ) => Promise<import('@shared/remote/stream-mux').MuxStream>
   /** 可选覆盖外部权限检查器（测试直接注入时优先使用，否则读同步过来的动态权限表）。 */
   externalPermissions?: PluginPermissionChecker
+  /** Returns this computer's active host static identity (`remote/identity.json`), if serving. */
+  getOwnHostIdentity?: () => PluginRemoteOwnHostIdentity | null
+  /** Returns this computer's client device ID (`remote/device-key.json`), if connecting out. */
+  getOwnDeviceId?: () => string | null
+  /** Returns known paired hosts (`remote/hosts.json`) for resolving peer host IDs. */
+  listKnownHosts?: () => readonly PluginRemoteKnownHostRecord[]
   /** 实时读取本机收件箱配置与最近接收记录（用于 `remote.inbox.status`）。 */
   getInboxSnapshot?: () => {
     resolvedDir: string
@@ -68,6 +102,8 @@ export interface PluginRemoteBridgeDeps {
   onRemoteMessage?: (message: PluginRemoteInboundMessage) => void
   /** Optional override for per-transfer timeout on plugin `inbox.send` (defaults to 120 s). */
   inboxSendTimeoutMs?: number
+  /** Optional override for `stream.send` close-wait timeout (defaults to 10 s). */
+  streamSendCloseWaitMs?: number
   log?: LogFn
 }
 
@@ -125,11 +161,49 @@ function toAnswerError(error: unknown): PluginRemoteAnswer {
   }
 }
 
+function decodeProofBytes(value: unknown): Buffer | null {
+  if (typeof value !== 'string') return null
+  const bytes = Buffer.from(value, 'base64')
+  if (bytes.length !== SENDER_HOST_PROOF_BYTES || bytes.toString('base64') !== value) return null
+  return bytes
+}
+
+async function computeSenderHostProofBytes(params: {
+  ownKeyPair: KeyPair
+  peerPublicKeyBytes: Uint8Array
+  senderDeviceId: string
+  senderHostId: string
+  receiverHostId: string
+}): Promise<Buffer> {
+  const primitives = currentPrimitives()
+  const shared = await primitives.dh(params.ownKeyPair.privateKey, params.peerPublicKeyBytes)
+  const transcript = textEncoder.encode(
+    `${SENDER_HOST_PROOF_DOMAIN}\0${params.senderDeviceId}\0${params.senderHostId}\0${params.receiverHostId}`,
+  )
+  const mac = await primitives.hmacSha256(shared, transcript)
+  return Buffer.from(mac.buffer, mac.byteOffset, mac.byteLength)
+}
+
+function devicePlatformMatchesHost(devicePlatform: string, hostPlatform: string): boolean {
+  const dp = devicePlatform.trim().toLowerCase()
+  const hp = hostPlatform.trim().toLowerCase()
+  if (!dp || !hp) return false
+  if (dp === hp) return true
+  if (hp === 'darwin') {
+    return dp.startsWith('macos') || dp.startsWith('darwin') || dp.startsWith('mac os')
+  }
+  if (hp === 'win32') return dp.startsWith('windows') || dp.startsWith('win32')
+  if (hp === 'linux') return dp.startsWith('linux')
+  return false
+}
+
 export class PluginRemoteBridge {
   private readonly permissionsMap = new Map<string, Set<string>>()
   private readonly titlesMap = new Map<string, string>()
   private readonly tier2Unsubs = new Map<string, () => void>()
   private readonly activeInboxTransfers = new Map<string, Set<AbortController>>()
+  private readonly senderProofCache = new Map<string, string>()
+  private readonly receiverProofCache = new Map<string, Buffer>()
   private bus: PluginStreamBus | null = null
   readonly forwards: PluginForwardsManager
 
@@ -284,6 +358,8 @@ export class PluginRemoteBridge {
   dispose(): void {
     for (const unsub of this.tier2Unsubs.values()) unsub()
     this.tier2Unsubs.clear()
+    this.senderProofCache.clear()
+    this.receiverProofCache.clear()
     this.abortAllInboxTransfers('Remote host stopping')
     this.forwards.closeAll('Remote host stopping')
   }
@@ -397,22 +473,102 @@ export class PluginRemoteBridge {
               message: 'Plugin stream bus is unavailable',
             })
           }
-          const channel = await this.bus.openMessageChannel(pluginId, call.hostId, call.channel)
+          const senderMeta = await this.buildSenderHostMeta(call.hostId)
+          const channel = await this.bus.openMessageChannel(
+            pluginId,
+            call.hostId,
+            call.channel,
+            senderMeta ? { meta: senderMeta } : undefined,
+          )
+          // Attach a noop rejection handler immediately so an early `channel.done` rejection
+          // cannot escape as an unhandled rejection if `send()` or `end()` throws first.
+          void channel.done.catch(() => {})
+          let remoteEnded = false
+          let closed = false
+          let closeError: PortError | undefined
+          let onChannelClosed: (() => void) | null = null
+          const unsubEnd = channel.onEnd(() => {
+            remoteEnded = true
+          })
+          const unsubClose = channel.onClose((err) => {
+            closed = true
+            closeError = err
+            onChannelClosed?.()
+          })
           try {
             await channel.send(call.payload)
             await channel.end()
-            // 等待对端确认完成或超时保护，避免发送端过早忽略底层写失败。
-            await new Promise<void>((resolve) => {
-              const timer = setTimeout(resolve, STREAM_SEND_CLOSE_WAIT_MS)
-              timer.unref?.()
-              void channel.done.finally(() => {
-                clearTimeout(timer)
-                resolve()
+            if (closeError) {
+              throw new PortRequestError(closeError)
+            }
+            if (closed && !remoteEnded) {
+              throw new PortRequestError({
+                code: 'unavailable',
+                message: 'Remote stream was cancelled before completion',
               })
+            }
+            const closeWaitMs = this.deps.streamSendCloseWaitMs ?? STREAM_SEND_CLOSE_WAIT_MS
+            // 等待对端确认完成或超时保护，同时透传对端拒绝/取消与 `channel.done` 异常，避免静默吞错。
+            await new Promise<void>((resolve, reject) => {
+              let settled = false
+              const finishOk = (): void => {
+                if (settled) return
+                settled = true
+                clearTimeout(timer)
+                onChannelClosed = null
+                resolve()
+              }
+              const finishError = (error: unknown): void => {
+                if (settled) return
+                settled = true
+                clearTimeout(timer)
+                onChannelClosed = null
+                reject(error)
+              }
+              onChannelClosed = () => {
+                if (closeError) {
+                  finishError(new PortRequestError(closeError))
+                } else if (!remoteEnded) {
+                  finishError(
+                    new PortRequestError({
+                      code: 'unavailable',
+                      message: 'Remote stream was cancelled before completion',
+                    }),
+                  )
+                }
+              }
+              const timer = setTimeout(() => {
+                finishOk()
+                if (!channel.closed) void channel.cancel().catch(() => {})
+              }, closeWaitMs)
+              timer.unref?.()
+              channel.done.then(
+                () => {
+                  if (closeError) {
+                    finishError(new PortRequestError(closeError))
+                  } else if (closed && !remoteEnded) {
+                    finishError(
+                      new PortRequestError({
+                        code: 'unavailable',
+                        message: 'Remote stream was cancelled before completion',
+                      }),
+                    )
+                  } else {
+                    finishOk()
+                  }
+                },
+                (error: unknown) => {
+                  finishError(error)
+                },
+              )
             })
           } catch (error) {
             if (!channel.closed) void channel.cancel().catch(() => {})
             throw error
+          } finally {
+            onChannelClosed = null
+            unsubEnd()
+            unsubClose()
           }
           return { ok: true, result: null }
         }
@@ -572,14 +728,172 @@ export class PluginRemoteBridge {
     }
   }
 
+  private activeKnownHosts(): PluginRemoteKnownHostRecord[] {
+    const raw = this.deps.listKnownHosts?.() ?? []
+    return raw.filter(
+      (host) =>
+        host.removed !== true &&
+        !(host.connection?.state === 'stopped' && host.connection.reason === 'other_account'),
+    )
+  }
+
+  private async buildSenderHostMeta(
+    targetHostId: string,
+  ): Promise<Record<string, unknown> | undefined> {
+    const ownHost = this.deps.getOwnHostIdentity?.()
+    const ownDeviceId = this.deps.getOwnDeviceId?.()
+    if (
+      !ownHost ||
+      !ownDeviceId ||
+      !DEVICE_ID.test(ownHost.hostId) ||
+      !DEVICE_ID.test(ownDeviceId)
+    ) {
+      return undefined
+    }
+    const normalizedTarget = targetHostId.trim()
+    const targetHost = this.activeKnownHosts().find((host) => host.id === normalizedTarget)
+    if (!targetHost) return undefined
+    const peerPublicKeyBytes = publicKeyBytes(targetHost.publicKey)
+    if (!peerPublicKeyBytes) return undefined
+
+    const cacheKey = `${ownHost.hostId}\0${ownDeviceId}\0${targetHost.id}\0${targetHost.publicKey}`
+    let proof = this.senderProofCache.get(cacheKey)
+    if (!proof) {
+      try {
+        const bytes = await computeSenderHostProofBytes({
+          ownKeyPair: ownHost.keyPair,
+          peerPublicKeyBytes,
+          senderDeviceId: ownDeviceId,
+          senderHostId: ownHost.hostId,
+          receiverHostId: targetHost.id,
+        })
+        proof = bytes.toString('base64')
+        if (this.senderProofCache.size >= MAX_PROOF_CACHE_ENTRIES) {
+          this.senderProofCache.clear()
+        }
+        this.senderProofCache.set(cacheKey, proof)
+      } catch (error) {
+        this.deps.log?.(
+          'warn',
+          `Failed to compute plugin remote sender proof for host ${targetHost.id}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+        return undefined
+      }
+    }
+    return {
+      senderHostId: ownHost.hostId,
+      senderHostProof: proof,
+    }
+  }
+
+  private async resolveSenderHostId(
+    device: PairedDevice,
+    meta?: Record<string, unknown>,
+  ): Promise<string> {
+    const hosts = this.activeKnownHosts()
+    if (hosts.length === 0) return device.id
+
+    // 1. Direct cryptographic match when device key equals host key.
+    const direct = hosts.find(
+      (host) => host.id === device.id || (host.publicKey && host.publicKey === device.publicKey),
+    )
+    if (direct) return direct.id
+
+    // 2. Cryptographically verified sender host claim attached in `lane.open.meta`.
+    const hasClaim = meta !== undefined && ('senderHostId' in meta || 'senderHostProof' in meta)
+    if (hasClaim) {
+      const claimedHostId = typeof meta.senderHostId === 'string' ? meta.senderHostId : null
+      const proofBytes = decodeProofBytes(meta.senderHostProof)
+      const candidate =
+        claimedHostId && DEVICE_ID.test(claimedHostId)
+          ? hosts.find((host) => host.id === claimedHostId)
+          : undefined
+      if (!candidate) {
+        return device.id
+      }
+      const ownHost = this.deps.getOwnHostIdentity?.()
+      const peerPublicKeyBytes = publicKeyBytes(candidate.publicKey)
+      if (!proofBytes || !ownHost || !DEVICE_ID.test(ownHost.hostId) || !peerPublicKeyBytes) {
+        this.deps.log?.(
+          'warn',
+          `Rejected unverified senderHostId ${candidate.id} from device ${device.id}`,
+        )
+        return device.id
+      }
+      try {
+        const cacheKey = `${ownHost.hostId}\0${device.id}\0${candidate.id}\0${candidate.publicKey}`
+        let expected = this.receiverProofCache.get(cacheKey)
+        if (!expected) {
+          expected = await computeSenderHostProofBytes({
+            ownKeyPair: ownHost.keyPair,
+            peerPublicKeyBytes,
+            senderDeviceId: device.id,
+            senderHostId: candidate.id,
+            receiverHostId: ownHost.hostId,
+          })
+          if (this.receiverProofCache.size >= MAX_PROOF_CACHE_ENTRIES) {
+            this.receiverProofCache.clear()
+          }
+          this.receiverProofCache.set(cacheKey, expected)
+        }
+        if (timingSafeEqual(proofBytes, expected)) {
+          return candidate.id
+        }
+      } catch (error) {
+        this.deps.log?.(
+          'warn',
+          `Failed verifying senderHostId ${candidate.id} from device ${device.id}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+        return device.id
+      }
+      this.deps.log?.(
+        'warn',
+        `Rejected mismatched senderHostProof for host ${candidate.id} from device ${device.id}`,
+      )
+      return device.id
+    }
+
+    // 3. Legacy fallback for older computer senders that omit `senderHostProof`:
+    // only match when exactly one active host matches platform, account, and device name.
+    if (device.kind === 'desktop' || device.kind === 'daemon') {
+      const normalizedName = device.name.trim().toLowerCase()
+      if (normalizedName.length > 0) {
+        const matches = hosts.filter((host) => {
+          if (!devicePlatformMatchesHost(device.platform, host.platform)) return false
+          if (
+            device.account !== null &&
+            host.account !== undefined &&
+            host.account !== null &&
+            device.account !== host.account
+          ) {
+            return false
+          }
+          const names = [host.name, host.systemName, host.displayName, ...(host.aliases ?? [])]
+          return names.some(
+            (candidate) =>
+              typeof candidate === 'string' && candidate.trim().toLowerCase() === normalizedName,
+          )
+        })
+        if (matches.length === 1) return matches[0]!.id
+      }
+    }
+
+    return device.id
+  }
+
   private mountTier2Handler(pluginId: string): void {
     if (!this.bus) return
-    const unsub = this.bus.registerMessageHandler(pluginId, '*', (request) => {
+    const unsub = this.bus.registerMessageHandler(pluginId, '*', async (request) => {
+      const fromHostId = await this.resolveSenderHostId(request.device, request.meta)
       const channel = request.accept()
       channel.onMessage((payload) => {
         this.deps.onRemoteMessage?.({
           pluginId,
-          fromHostId: request.device.id,
+          fromHostId,
           channel: request.channel,
           payload,
         })

@@ -553,6 +553,17 @@ export class PluginsService {
     return this.data?.plugins[id]?.contents.title ?? null
   }
 
+  /** Display metadata for an installed, enabled plugin; null when missing or disabled. */
+  infoOf(id: string, locale = 'en'): { name: string; title: string; icon: string | null } | null {
+    const record = this.data?.plugins[id]
+    if (!record || !record.enabled) return null
+    return {
+      name: record.contents.name,
+      title: pluginText(record.contents.titles, record.contents.title, locale),
+      icon: record.contents.icon,
+    }
+  }
+
   /** Whether a plugin is installed and on; its workflows cannot start a task while it is off. */
   on(id: string): boolean {
     return this.data?.plugins[id]?.enabled === true

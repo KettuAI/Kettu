@@ -8,13 +8,16 @@ import type {
   RunningWork,
   SessionUsageItem,
 } from '@shared/agent-host'
+import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { BotHostTarget } from '@shared/bots'
+import type { ModelProvider } from '@shared/providers'
 import type { HostBridgeTarget } from '@shared/host-dispatch'
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from '@shared/started-sessions'
 import type { ConfigOption, SessionUsage, ThreadEntry } from '@shared/thread'
 import type { Caller } from './artifacts/tools'
 import { historyPage, threadTurns, type RenderedTurn } from './carried-context'
 import { HostError, invalidParams } from './errors'
+import { mergeProviderToolOptions } from './providers/tool-options'
 import { SessionDispatcher } from './session-dispatcher'
 import {
   canStop,
@@ -25,6 +28,7 @@ import {
   sessionToolsForRole,
   sliceReply,
   startLimit,
+  type BotDispatchBridgeResult,
   type SessionToolsDeps,
   type ToolDelivery,
   type ToolMode,
@@ -1799,12 +1803,30 @@ describe('start_session role', () => {
   })
 })
 
-function reading(opts: { lastReply?: string | null; history?: RenderedTurn[] } = {}) {
+function reading(
+  opts: {
+    lastReply?: string | null
+    history?: RenderedTurn[]
+    usages?: Record<string, SessionUsage | null> | SessionToolsDeps['usages']
+  } = {},
+) {
   const sessions = [
-    { ...session('starter', null), status: 'ready' as const },
+    { ...session('starter', null), acpSessionId: 'acp-starter', status: 'ready' as const },
     { ...session('started', 'starter'), title: 'Review', status: 'ready' as const },
     { ...session('other', null), status: 'ready' as const },
   ]
+  const usagesSpy =
+    opts.usages === undefined
+      ? undefined
+      : vi.fn<NonNullable<SessionToolsDeps['usages']>>(
+          typeof opts.usages === 'function'
+            ? opts.usages
+            : async (ids) =>
+                ids.map((sessionId) => ({
+                  sessionId,
+                  usage: (opts.usages as Record<string, SessionUsage | null>)[sessionId] ?? null,
+                })),
+        )
   const deps = {
     info: (id: string) => sessions.find((item) => item.id === id) ?? null,
     list: () => sessions,
@@ -1815,9 +1837,10 @@ function reading(opts: { lastReply?: string | null; history?: RenderedTurn[] } =
     }),
     mode: async () => null,
     choices: async () => ({ model: null, effort: null }),
+    ...(usagesSpy ? { usages: usagesSpy } : {}),
     agentLabel: () => 'Codex',
   } as unknown as SessionToolsDeps
-  return { tools: new SessionTools(deps), deps }
+  return { tools: new SessionTools(deps), deps, usagesSpy }
 }
 
 describe('get_session', () => {
@@ -1940,6 +1963,123 @@ describe('get_session', () => {
       { id: 'started', reply_limit: '100' },
     ]) {
       expect((await t.call(caller, 'get_session', bad)).isError).toBe(true)
+    }
+  })
+
+  it('returns current context_usage when querying self by omission, own id, or own acpSessionId (#6517)', async () => {
+    const getSchema = SESSION_TOOLS.find((tool) => tool.name === 'get_session')!.outputSchema!
+    const validate = new AjvJsonSchemaValidator().getValidator(getSchema as Record<string, unknown>)
+
+    const { tools: t, usagesSpy } = reading({
+      lastReply: 'Ready for the next batch.',
+      usages: {
+        starter: { used: 48_000, size: 200_000, cost: null, tokens: null },
+        started: { used: 10_000, size: 200_000, cost: null, tokens: null },
+      },
+    })
+
+    for (const input of [{}, { id: 'starter' }, { id: 'acp-starter' }, { host: 'local' }]) {
+      const out = await t.call(caller, 'get_session', input)
+      expect(out.isError).toBeUndefined()
+      expect(validate(out.structuredContent).valid).toBe(true)
+      expect(out.structuredContent).toMatchObject({
+        id: 'starter',
+        is_you: true,
+        context_usage: { used: 48_000, size: 200_000, percent: 24 },
+      })
+      expect(text(out)).toContain('context: 24% (48k/200k tokens)')
+    }
+    expect(usagesSpy).toHaveBeenCalledTimes(4)
+    expect(usagesSpy).toHaveBeenCalledWith(['starter'])
+
+    // Querying another local session omits context_usage and skips the usage lookup.
+    usagesSpy!.mockClear()
+    const other = await t.call(caller, 'get_session', { id: 'started' })
+    expect(other.isError).toBeUndefined()
+    expect(validate(other.structuredContent).valid).toBe(true)
+    const otherData = other.structuredContent as Record<string, unknown>
+    expect(otherData.is_you).toBe(false)
+    expect('context_usage' in otherData).toBe(false)
+    expect(text(other)).not.toContain('context:')
+    expect(usagesSpy).not.toHaveBeenCalled()
+
+    // External MCP callers do not own a live session, so querying starter is not a self-query.
+    const extCaller: Caller = {
+      sessionId: 'ext-1',
+      project: '/repo',
+      external: { starterId: 'ext-1', label: 'External MCP', transport: 'http' },
+    }
+    const ext = await t.call(extCaller, 'get_session', { id: 'starter' })
+    expect(ext.isError).toBeUndefined()
+    expect(validate(ext.structuredContent).valid).toBe(true)
+    const extData = ext.structuredContent as Record<string, unknown>
+    expect(extData.is_you).toBe(false)
+    expect('context_usage' in extData).toBe(false)
+    expect(text(ext)).not.toContain('context:')
+    expect(usagesSpy).not.toHaveBeenCalled()
+  })
+
+  it('handles missing window size, zero usage with known window, and unknown/pending/failing usage for self (#6517)', async () => {
+    const getSchema = SESSION_TOOLS.find((tool) => tool.name === 'get_session')!.outputSchema!
+    const validate = new AjvJsonSchemaValidator().getValidator(getSchema as Record<string, unknown>)
+
+    // Used tokens reported without context window size.
+    const noSize = reading({
+      usages: { starter: { used: 12_400, size: 0, cost: null, tokens: null } },
+    })
+    const noSizeOut = await noSize.tools.call(caller, 'get_session', {})
+    expect(noSizeOut.isError).toBeUndefined()
+    expect(validate(noSizeOut.structuredContent).valid).toBe(true)
+    expect(noSizeOut.structuredContent).toMatchObject({
+      is_you: true,
+      context_usage: { used: 12_400, size: null, percent: null },
+    })
+    expect(text(noSizeOut)).toContain('context: 12k tokens')
+
+    // Zero used tokens with a confirmed non-pending context window size.
+    const zeroUsed = reading({
+      usages: { starter: { used: 0, size: 200_000, cost: null, tokens: null } },
+    })
+    const zeroOut = await zeroUsed.tools.call(caller, 'get_session', {})
+    expect(zeroOut.isError).toBeUndefined()
+    expect(validate(zeroOut.structuredContent).valid).toBe(true)
+    expect(zeroOut.structuredContent).toMatchObject({
+      is_you: true,
+      context_usage: { used: 0, size: 200_000, percent: 0 },
+    })
+    expect(text(zeroOut)).toContain('context: 0% (0/200k tokens)')
+
+    // Unreported, pending post-compaction, cost-only (0/0), NaN, missing dep, and rejected lookup all return explicit null / unknown.
+    const unknownCases: Array<
+      Record<string, SessionUsage | null> | SessionToolsDeps['usages'] | undefined
+    > = [
+      { starter: null },
+      { starter: { used: 0, size: 200_000, cost: null, tokens: null, pending: true } },
+      {
+        starter: {
+          used: 0,
+          size: 0,
+          cost: { amount: 0.05, currency: 'USD', source: 'estimated' },
+          tokens: null,
+        },
+      },
+      { starter: { used: Number.NaN, size: 200_000, cost: null, tokens: null } },
+      undefined,
+      async () => {
+        throw new Error('db unavailable')
+      },
+    ]
+
+    for (const usages of unknownCases) {
+      const fx = reading({ ...(usages !== undefined ? { usages } : {}) })
+      const out = await fx.tools.call(caller, 'get_session', {})
+      expect(out.isError).toBeUndefined()
+      expect(validate(out.structuredContent).valid).toBe(true)
+      const data = out.structuredContent as Record<string, unknown>
+      expect(data.is_you).toBe(true)
+      expect('context_usage' in data).toBe(true)
+      expect(data.context_usage).toBeNull()
+      expect(text(out)).toContain('context: unknown')
     }
   })
 })
@@ -4005,6 +4145,7 @@ describe('SESSION_TOOLS outputSchema validation', () => {
       }),
       started: () => [],
       usages: async (): Promise<SessionUsageItem[]> => [
+        { sessionId: 'starter', usage: { used: 32_000, size: 200_000, cost: null, tokens: null } },
         { sessionId: 'idle-1', usage: { used: 1000, size: 10000, cost: null, tokens: null } },
       ],
       limits: () => DEFAULT_STARTED_LIMITS,
@@ -4098,6 +4239,7 @@ describe('SESSION_TOOLS outputSchema validation', () => {
             : (idleChildren.find((c) => c.id === id) ?? null),
       started: () => [...idleChildren, archivedExtraChild],
       usages: async (): Promise<SessionUsageItem[]> => [
+        { sessionId: 'starter', usage: { used: 32_000, size: 200_000, cost: null, tokens: null } },
         { sessionId: 'idle-1', usage: { used: 1000, size: 10000, cost: null, tokens: null } },
       ],
       unarchive: async () => {},
@@ -8909,5 +9051,470 @@ describe('cross-host pre-start option validation and start-failure storm guard (
       reason: 'start_failure_cooldown',
     })
     expect(localStart).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('custom provider readiness and model discovery for Bot and session tools (#6793)', () => {
+  const customProvider: ModelProvider = {
+    id: 'prov-minimax',
+    name: 'MiniMax Gateway',
+    icon: 'custom',
+    kind: 'custom',
+    presetId: null,
+    followPresetUpdates: false,
+    isLocal: false,
+    endpoints: { chat: 'https://gateway.example.com/v1' },
+    authKind: 'bearer',
+    headers: {},
+    key: { set: true, last4: '9999' },
+    currency: null,
+    balanceSpec: null,
+    balance: null,
+    budget: null,
+    models: [
+      {
+        id: 'MiniMax-M4',
+        name: 'MiniMax-M4',
+        contextWindow: 200_000,
+        price: null,
+        enabled: true,
+        source: 'custom',
+      },
+      {
+        id: 'Other-Disabled',
+        name: 'Other-Disabled',
+        contextWindow: 128_000,
+        price: null,
+        enabled: false,
+        source: 'custom',
+      },
+    ],
+    status: { state: 'connected', checkedAt: 1, latencyMs: 10, error: null },
+    createdAt: 1,
+    updatedAt: 1,
+  }
+
+  function makePiStatus(overrides: Partial<AgentStatus> = {}): AgentStatus {
+    return {
+      id: 'pi',
+      name: 'Pi',
+      harnessId: 'pi',
+      harnessName: 'Pi',
+      state: 'available',
+      signIn: 'required',
+      officialDisabled: true,
+      hasUsableProvider: true,
+      kettuServer: { runs: true, active: true },
+      capabilities: { mcpHttp: true },
+      ...overrides,
+    } as AgentStatus
+  }
+
+  it('reports Pi as ready with MiniMax-M4 and dispatches from Bot when official source is disabled and custom provider is bound', async () => {
+    const encodedModel = encodeProviderModelChoice(customProvider.id, 'MiniMax-M4')
+    const piStatus = makePiStatus()
+    const readOptions = vi.fn(async () => {})
+    const optionsStale = vi.fn(async () => false)
+    const botDispatch = vi.fn(
+      async (
+        params: Parameters<NonNullable<SessionToolsDeps['botDispatch']>>[0],
+      ): Promise<BotDispatchBridgeResult> => ({
+        requestId: 'req-pi-1',
+        sessionId: 'work-pi-1',
+        status: 'running',
+        targetHostName: 'This computer',
+        projectName: 'app',
+        projectPath: params.projectPath,
+        branch: 'kettu/work-pi',
+        worktree: true,
+        error: null,
+      }),
+    )
+    const botCaller: Caller = { sessionId: 'bot-main-1', project: '/bot-workspace' }
+    const botSession: ToolSession = {
+      ...session('bot-main-1', null),
+      agentId: 'claude-code',
+      origin: 'bot_main',
+      botId: 'bot-1',
+      projectPath: '/bot-workspace',
+    }
+    const dispatcher = new SessionDispatcher({
+      userDataPath: '/tmp/kettu-test-6793',
+      platform: 'win32',
+      hostId: () => 'win-host',
+      hostName: () => 'Win Desktop',
+      projects: () => [{ path: 'C:\\repo\\app', name: 'app' } as never],
+      agents: () => [piStatus],
+      localWorkingSessions: () => 0,
+      sessionTitle: () => 'Bot Main',
+      recordDelegation: async () => ({ entryId: 'e1' }),
+      deliverRemoteReport: async () => {},
+      createLocalSession: async () => {
+        throw new Error('unexpected')
+      },
+      log: () => {},
+    })
+    const tools = new SessionTools({
+      agents: () => [piStatus],
+      agentOptions: (agentId) =>
+        mergeProviderToolOptions({
+          agentId,
+          cached: null,
+          config:
+            agentId === 'pi'
+              ? { bindings: [{ providerId: customProvider.id }], officialDisabled: true }
+              : { bindings: [] },
+          providers: [customProvider],
+          officialSignedOut: true,
+        }),
+      hasRawOptions: () => false,
+      optionsStale,
+      readOptions,
+      info: (id) => (id === 'bot-main-1' ? botSession : null),
+      list: () => [botSession],
+      lastReply: async () => null,
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: async () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => 'unused',
+      carried: () => ({}),
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: () => 'Bot Main',
+      agentName: () => 'Claude Code',
+      agentLabel: (id) => (id === 'pi' ? 'Pi' : id),
+      roles: async () => [],
+      role: async () => null,
+      history: async () => ({ turns: [], hasMore: false, total: 0 }),
+      mode: async () => ({ id: 'default', name: 'Default' }),
+      starterRank: () => 2,
+      startMode: () => undefined,
+      dispatcher,
+      botIdOfSession: (id) => (id === 'bot-main-1' ? 'bot-1' : null),
+      botTargets: async () => [
+        {
+          hostId: null,
+          name: 'Win Desktop',
+          platform: 'win32',
+          online: true,
+          self: true,
+          projects: [{ path: 'C:\\repo\\app', name: 'app' }],
+          agents: [{ id: 'pi', name: 'Pi', ready: true, mcp: true }],
+          load: { cpuPct: null, memPct: null, workingSessions: 0 },
+        } satisfies BotHostTarget,
+      ],
+      botDispatch,
+    })
+
+    // 1. Dispatcher listTargets reports Pi as ready on the local host.
+    const targets = await dispatcher.listTargets()
+    expect(targets[0]!.agents).toEqual([
+      expect.objectContaining({ id: 'pi', ready: true, status: 'ready' }),
+    ])
+
+    // 2. Bot list_agents sees Pi as ready with MiniMax-M4 and does not probe official native options.
+    const listed = await tools.call(botCaller, 'list_agents', {})
+    expect(listed.isError).toBeUndefined()
+    expect(readOptions).not.toHaveBeenCalled()
+    expect(optionsStale).not.toHaveBeenCalled()
+    expect(listed.structuredContent).toMatchObject({
+      agents: [
+        {
+          id: 'pi',
+          status: 'ready',
+          models: [
+            {
+              id: encodedModel,
+              name: 'MiniMax Gateway · MiniMax-M4',
+              efforts: ['off', 'minimal', 'low', 'medium', 'high'],
+            },
+          ],
+        },
+      ],
+    })
+
+    // 3. Bot start_session dispatches to Pi with MiniMax-M4 through botDispatch (preserving Bot checks).
+    const started = await tools.call(botCaller, 'start_session', {
+      project: 'app',
+      agent: 'pi',
+      model: encodedModel,
+      effort: 'high',
+      prompt: 'Run check with MiniMax-M4',
+    })
+    expect(started.isError).toBeUndefined()
+    expect(botDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botId: 'bot-1',
+        hostId: null,
+        projectPath: 'C:\\repo\\app',
+        agentId: 'pi',
+        model: encodedModel,
+        effort: 'high',
+      }),
+    )
+
+    // 4. Bot permission refusals from botDispatch are preserved untouched.
+    botDispatch.mockResolvedValueOnce({
+      requestId: '',
+      sessionId: null,
+      status: 'failed',
+      targetHostName: 'Win Desktop',
+      projectName: 'app',
+      projectPath: 'C:\\repo\\app',
+      branch: null,
+      worktree: false,
+      error: 'Project authorization denied by user.',
+    })
+    const denied = await tools.call(botCaller, 'start_session', {
+      project: 'app',
+      agent: 'pi',
+      model: encodedModel,
+      prompt: 'Unauthorized action',
+    })
+    expect(denied.isError).toBe(true)
+    expect(text(denied)).toContain('Project authorization denied by user.')
+  })
+
+  it('keeps Pi as needs_sign_in with no models when official source is disabled and no usable custom provider is bound', async () => {
+    const piUnbound = makePiStatus({ hasUsableProvider: false })
+    const readOptions = vi.fn(async () => {})
+    const dispatcher = new SessionDispatcher({
+      userDataPath: '/tmp/kettu-test-6793-unbound',
+      platform: 'win32',
+      hostId: () => 'win-host',
+      hostName: () => 'Win Desktop',
+      projects: () => [],
+      agents: () => [piUnbound],
+      localWorkingSessions: () => 0,
+      sessionTitle: () => 'Main',
+      recordDelegation: async () => ({ entryId: 'e1' }),
+      deliverRemoteReport: async () => {},
+      createLocalSession: async () => {
+        throw new Error('unexpected')
+      },
+      log: () => {},
+    })
+    const tools = new SessionTools({
+      agents: () => [piUnbound],
+      agentOptions: (agentId) =>
+        mergeProviderToolOptions({
+          agentId,
+          cached: null,
+          config: { bindings: [], officialDisabled: true },
+          providers: [],
+          officialSignedOut: true,
+        }),
+      readOptions,
+      info: () => session('starter', null),
+      list: () => [session('starter', null)],
+      lastReply: async () => null,
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: async () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => 'unused',
+      carried: () => ({}),
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: () => 'Main',
+      agentName: () => 'Claude Code',
+      agentLabel: () => 'Pi',
+      roles: async () => [],
+      role: async () => null,
+      history: async () => ({ turns: [], hasMore: false, total: 0 }),
+      mode: async () => ({ id: 'default', name: 'Default' }),
+      starterRank: () => 2,
+      startMode: () => undefined,
+      dispatcher,
+    })
+
+    const targets = await dispatcher.listTargets()
+    expect(targets[0]!.agents).toEqual([
+      expect.objectContaining({ id: 'pi', ready: false, status: 'needs_sign_in' }),
+    ])
+
+    const listed = await tools.call(caller, 'list_agents', {})
+    expect(listed.isError).toBeUndefined()
+    expect(readOptions).not.toHaveBeenCalled()
+    expect(listed.structuredContent).toMatchObject({
+      agents: [
+        {
+          id: 'pi',
+          status: 'needs_sign_in',
+          models: null,
+          efforts: null,
+        },
+      ],
+    })
+  })
+
+  it('starts a regular sub-session on Pi with either encoded or bare MiniMax-M4 without probing native options', async () => {
+    const encodedModel = encodeProviderModelChoice(customProvider.id, 'MiniMax-M4')
+    const piStatus = makePiStatus()
+    const readOptions = vi.fn(async () => {})
+    const start = vi.fn(async () => 'child-pi-1')
+    const startedSession: ToolSession = {
+      ...session('child-pi-1', 'starter'),
+      agentId: 'pi',
+    }
+    const tools = new SessionTools({
+      agents: () => [piStatus],
+      agentOptions: (agentId) =>
+        mergeProviderToolOptions({
+          agentId,
+          cached: null,
+          config: { bindings: [{ providerId: customProvider.id }], officialDisabled: true },
+          providers: [customProvider],
+          officialSignedOut: true,
+        }),
+      hasRawOptions: () => false,
+      readOptions,
+      info: (id) => (id === 'child-pi-1' ? startedSession : session('starter', null)),
+      list: () => [session('starter', null), startedSession],
+      lastReply: async () => null,
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: async () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start,
+      carried: () => ({}),
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: () => 'Starter',
+      agentName: () => 'Pi',
+      agentLabel: () => 'Pi',
+      roles: async () => [],
+      role: async () => null,
+      history: async () => ({ turns: [], hasMore: false, total: 0 }),
+      mode: async () => null,
+      starterRank: () => 2,
+      startMode: () => undefined,
+    })
+
+    const out = await tools.call(caller, 'start_session', {
+      agent: 'pi',
+      model: 'MiniMax-M4',
+      effort: 'high',
+      prompt: 'Check with MiniMax-M4',
+    })
+    expect(out.isError).toBeUndefined()
+    expect(readOptions).not.toHaveBeenCalled()
+    expect(start).toHaveBeenCalledWith(
+      'starter',
+      expect.objectContaining({
+        agentId: 'pi',
+        options: { model: encodedModel, thought_level: 'high' },
+      }),
+    )
+  })
+
+  it('surfaces live modelWait retry progress in get_session text and structured payload (#6811)', async () => {
+    const now = 1_700_000_600_000
+    const waitingSession = {
+      ...session('child-agy', 'starter'),
+      agentId: 'antigravity' as const,
+      status: 'running' as const,
+      title: 'Long run',
+      updatedAt: now - 305_000,
+      modelWait: {
+        since: now - 305_000,
+        attempt: 2,
+        error: 'request failed: stream idle timeout (5m0s): context deadline exceeded',
+      },
+    }
+    const tools = new SessionTools({
+      agents: () => [],
+      agentOptions: () => null,
+      readOptions: async () => {},
+      info: (id) => (id === 'child-agy' ? waitingSession : session('starter', null)),
+      list: () => [session('starter', null), waitingSession],
+      lastReply: async () => null,
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: async () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => waitingSession.id,
+      carried: () => ({}),
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [waitingSession],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: () => 'Starter',
+      agentName: () => 'Google Antigravity',
+      agentLabel: () => 'Google Antigravity',
+      roles: async () => [],
+      role: async () => null,
+      history: async () => ({ turns: [], hasMore: false, total: 0 }),
+      mode: async () => null,
+      starterRank: () => 2,
+      startMode: () => undefined,
+      now: () => now,
+    })
+
+    const out = await tools.call(caller, 'get_session', { id: 'child-agy' })
+    expect(out.isError).toBeUndefined()
+    const text = (out.content[0] as { type: 'text'; text: string }).text
+    expect(text).toContain(
+      'waiting for model response (idle 5m 5s, retry 2: request failed: stream idle timeout (5m0s): context deadline exceeded)',
+    )
+    expect(out.structuredContent).toMatchObject({
+      status: 'running',
+      model_wait: {
+        idle_ms: 305_000,
+        attempt: 2,
+        error: 'request failed: stream idle timeout (5m0s): context deadline exceeded',
+      },
+    })
   })
 })

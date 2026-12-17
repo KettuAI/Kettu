@@ -557,6 +557,8 @@
     "error": "错误",
     "interrupted": "因重启中断",
     "running": "运行中",
+    "waitingModel": "等待模型响应",
+    "retryingModel": "等待模型响应 · 第 {{attempt}} 次重试",
     "starting": "正在启动",
     "background": "后台还在跑：{{work}}",
     "backgroundUnnamed": "后台还有任务在运行",

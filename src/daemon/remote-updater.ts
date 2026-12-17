@@ -833,12 +833,25 @@ export class DaemonUpdater implements AdminUpdates {
     action: UpdateConfirmationAction,
     initiator: UpdateInitiator,
   ): UpdateStatus {
+    if (this.stopped) return this.getStatus()
     const confirmation = this.status.confirmation
     if (!confirmation || confirmation.requestId !== requestId) {
+      log.warn(
+        `Ignoring stale daemon update confirmation (requestId=${requestId}, action=${action}, active=${confirmation?.requestId ?? 'none'})`,
+      )
+      return this.getStatus()
+    }
+    if (!confirmation.choices.includes(action)) {
+      log.warn(
+        `Ignoring disallowed daemon update confirmation action=${action} (requestId=${requestId}, allowed=${confirmation.choices.join(',')})`,
+      )
       return this.getStatus()
     }
     const verified = this.verified
     if (!verified || !verified.staged) {
+      log.warn(
+        `Cannot apply daemon update confirmation (requestId=${requestId}, action=${action}): verified staged package is no longer available`,
+      )
       return this.fail(
         'install_failed',
         'Verified release package is no longer available',
@@ -846,6 +859,11 @@ export class DaemonUpdater implements AdminUpdates {
         'system',
       )
     }
+
+    const actor = initiator.deviceId ?? initiator.kind
+    log.info(
+      `Applying daemon update confirmation (version=${verified.version}, requestId=${requestId}, action=${action}, initiator=${actor})`,
+    )
 
     if (action === 'cancel') {
       this.downloadToken++
@@ -1261,6 +1279,9 @@ export class DaemonUpdater implements AdminUpdates {
     const busy = summarizeBusy(work)
     if (hasBusyWork(busy)) {
       const choices = updateConfirmationChoices(busy)
+      log.info(
+        `Daemon update to ${verified.version} awaiting confirmation (requestId=${requestId}, initiator=${initiator.deviceId ?? initiator.kind}, sessions=${busy.sessions}, terminals=${busy.terminals}, background=${busy.backgroundTerminals ?? 0})`,
+      )
       this.setStatus({
         ...this.status,
         state: { kind: 'ready', version: verified.version },

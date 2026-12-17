@@ -3,7 +3,7 @@
 // update controls, group-level batch triggers, permanent Check for updates, and inline command
 // disclosure for legacy daemons that cannot self-update remotely.
 
-import { useContext, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { ComputerTerminal01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -12,7 +12,7 @@ import {
   FLEET_UPDATE_ROW,
   type FleetHarnessItem,
 } from '@shared/fleet-harness-updates'
-import { FLEET_RESTART_INCOMPLETE_ERROR, type FleetNodeSnapshot } from '@shared/fleet-updates'
+import { canAnswerUpdateConfirmation, type FleetNodeSnapshot } from '@shared/fleet-updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommandLine } from '@renderer/components/command-line'
 import {
@@ -55,11 +55,12 @@ import {
   syncRemoteHostUpdates,
   updateFleetNode,
   useFleetCombinedView,
+  useFleetSummary,
   useFleetUpdatesStore,
 } from '@renderer/stores/fleet-updates'
 import { useIsLocalBetaBuild } from '@renderer/stores/updates'
 import { BetaChannelPill } from './beta-verification-well'
-import { deriveFleetViewModel, type FleetTaskItem } from './fleet-view-model'
+import { deriveFleetViewModel, fleetErrorCause, type FleetTaskItem } from './fleet-view-model'
 import {
   forgetFleetHarnessUpdate,
   requestFleetHarnessUpdates,
@@ -93,7 +94,9 @@ function nodeVersionTransition(node: FleetNodeSnapshot): string {
 }
 
 function nodeTone(node: FleetNodeSnapshot): 'bad' | 'warn' | 'new' | null {
-  if (node.phase === 'failed') return 'bad'
+  if (node.phase === 'failed' || (node.phase === 'awaiting_confirmation' && Boolean(node.error))) {
+    return 'bad'
+  }
   if (
     node.phase === 'awaiting_confirmation' ||
     node.phase === 'awaiting_host' ||
@@ -125,6 +128,7 @@ function nodeSubtext(node: FleetNodeSnapshot, t: TFunction<'updates'>): string {
     case 'waiting_idle':
       return t('fleet.nodeWaitingIdle')
     case 'awaiting_confirmation':
+      if (node.error) return fleetErrorCause(node.error, t)
       return node.unsavedFiles > 0
         ? t('fleet.taskUnsavedSub')
         : node.backgroundTerminals > 0
@@ -154,11 +158,7 @@ function nodeSubtext(node: FleetNodeSnapshot, t: TFunction<'updates'>): string {
         ? t('fleet.nodeUpdatedFrom', { from: node.updatedFrom, to: node.currentVersion })
         : t('fleet.nodeUpdated', { version: node.currentVersion })
     case 'failed':
-      if (node.error === 'update_foreground') return t('fleet.failedCauseForeground')
-      if (node.error === FLEET_RESTART_INCOMPLETE_ERROR) {
-        return t('fleet.failedCauseRestartIncomplete')
-      }
-      return node.error || t('fleet.failedCauseGeneric')
+      return fleetErrorCause(node.error, t)
     case 'unknown':
       return t('fleet.nodeUnknown')
     case 'skipped':
@@ -539,16 +539,28 @@ export function FleetUpdateCard() {
                           ) : (
                             <TurnDots phase="working" className="size-3" />
                           ))}
-                        {node.phase === 'awaiting_confirmation' && (
-                          <SetButton
-                            variant="secondary"
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => setDialog({ kind: 'confirm', node })}
-                          >
-                            {t('fleet.resolve')}
-                          </SetButton>
-                        )}
+                        {node.phase === 'awaiting_confirmation' &&
+                          (canAnswerUpdateConfirmation(node.confirmation, fleet.selfDeviceId) ? (
+                            <SetButton
+                              variant="secondary"
+                              size="sm"
+                              loading={busy}
+                              onClick={() => setDialog({ kind: 'confirm', node })}
+                            >
+                              {t('fleet.resolve')}
+                            </SetButton>
+                          ) : (
+                            node.id && (
+                              <SetButton
+                                variant="secondary"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => void syncRemoteHostUpdates(node.id!)}
+                              >
+                                {t('fleet.checkStatus')}
+                              </SetButton>
+                            )
+                          ))}
                         {node.phase === 'awaiting_host' && node.id && (
                           <SetButton
                             variant="secondary"
@@ -803,10 +815,29 @@ export function FleetTaskDialog({
   onClose: () => void
 }) {
   const { t } = useTranslation(['updates', 'common'])
+  const { t: tUpdates } = useTranslation('updates')
+  const summary = useFleetSummary()
   const [shown, setShown] = useState<ActiveFleetDialog | null>(null)
   if (dialog && dialog !== shown) setShown(dialog)
 
   const open = dialog !== null
+  const confirmHostId = shown?.kind === 'confirm' ? shown.node.id : null
+  const liveConfirmNode =
+    confirmHostId !== null
+      ? (summary.nodes.find((entry) => entry.id === confirmHostId) ?? null)
+      : null
+
+  useEffect(() => {
+    if (
+      open &&
+      shown?.kind === 'confirm' &&
+      liveConfirmNode &&
+      liveConfirmNode.phase !== 'awaiting_confirmation'
+    ) {
+      onClose()
+    }
+  }, [open, shown?.kind, liveConfirmNode, onClose])
+
   if (!shown) return null
 
   if (shown.kind === 'manual-command') {
@@ -861,13 +892,15 @@ export function FleetTaskDialog({
   }
 
   // Confirmation detail dialog (unsaved files, background processes, or busy sessions/terminals)
-  const { node } = shown
+  const node = liveConfirmNode ?? shown.node
   const conf = node.confirmation
   const host = node.isSelf ? t('fleet.thisComputer') : node.name
   const hasUnsaved = node.unsavedFiles > 0
   const hasBackground = node.backgroundTerminals > 0
   const hasTerminals = node.busyTerminals > 0 || node.terminalDetails.length > 0
-  const busy = Boolean(node.id && pendingActions[node.id])
+  const pendingAction = node.id ? pendingActions[node.id] : undefined
+  const busy = Boolean(pendingAction)
+  const confirmError = node.error ? fleetErrorCause(node.error, tUpdates) : null
   const remainingTerminals = Math.max(0, node.busyTerminals - node.terminalDetails.length)
 
   const title = hasUnsaved
@@ -886,15 +919,15 @@ export function FleetTaskDialog({
         ? t('fleet.dialogBusyTerminalsBody')
         : t('fleet.dialogBusyBody')
 
-  const handleConfirm = (action: 'now' | 'whenIdle') => {
+  const handleConfirm = async (action: 'now' | 'whenIdle'): Promise<void> => {
     if (!node.id || !conf) return
-    void confirmFleetNode(node.id, conf.requestId, action)
-    onClose()
+    const settled = await confirmFleetNode(node.id, conf.requestId, action)
+    if (settled) onClose()
   }
 
-  const handleSkip = () => {
+  const handleSkip = async (): Promise<void> => {
     if (!node.id) return
-    void skipFleetNode(node.id)
+    await skipFleetNode(node.id)
     onClose()
   }
 
@@ -954,15 +987,30 @@ export function FleetTaskDialog({
           </ul>
         )}
 
+        {confirmError && (
+          <p role="alert" className="mt-3 text-caption text-danger">
+            {confirmError}
+          </p>
+        )}
+
         <AlertDialogFooter className="mt-4.5">
           <AlertDialogCancel disabled={busy}>{t('common:actions.cancel')}</AlertDialogCancel>
           {node.id && (
-            <SetButton variant="secondary" size="md" disabled={busy} onClick={handleSkip}>
+            <SetButton
+              variant="secondary"
+              size="md"
+              loading={pendingAction === 'confirm:cancel'}
+              disabled={busy && pendingAction !== 'confirm:cancel'}
+              onClick={() => void handleSkip()}
+            >
               {t('fleet.skipHost')}
             </SetButton>
           )}
           {!hasUnsaved && conf?.choices.includes('whenIdle') && (
-            <AlertDialogAction disabled={busy} onClick={() => handleConfirm('whenIdle')}>
+            <AlertDialogAction disabled={busy} onClick={() => void handleConfirm('whenIdle')}>
+              {pendingAction === 'confirm:whenIdle' && (
+                <TurnDots phase="working" className="size-3" />
+              )}
               {t('fleet.restartWhenIdle')}
             </AlertDialogAction>
           )}
@@ -970,8 +1018,9 @@ export function FleetTaskDialog({
             <AlertDialogAction
               variant={hasUnsaved || hasBackground ? 'destructive' : 'default'}
               disabled={busy}
-              onClick={() => handleConfirm('now')}
+              onClick={() => void handleConfirm('now')}
             >
+              {pendingAction === 'confirm:now' && <TurnDots phase="working" className="size-3" />}
               {hasUnsaved
                 ? t('fleet.restartWithoutSaving')
                 : hasBackground

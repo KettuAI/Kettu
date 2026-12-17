@@ -1,4 +1,12 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import {
   Archive01Icon,
   ArrowDown01Icon,
@@ -17,7 +25,6 @@ import { useShallow } from 'zustand/react/shallow'
 import type {
   ArchivedSessionItem,
   ArchivedSessionsPage,
-  HostParams,
   Project,
   SessionSummary,
 } from '@shared/agent-host'
@@ -61,6 +68,10 @@ import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import {
   archivedHostKey,
+  buildLazyArchivedPageKey,
+  buildLazyArchivedPageParams,
+  canPaginateLazyArchived,
+  createLazyArchivedPagination,
   hydrateSessionSummary,
   refreshArchivedStats,
   useArchivedStatsStore,
@@ -119,20 +130,6 @@ const ARCHIVED_PROJECT_MAX_PAGES = 10
 /** Debounce delay before issuing a server-side search query on capable hosts. */
 const ARCHIVED_QUERY_DEBOUNCE_MS = 150
 
-interface LazyArchivedState {
-  hostId: string | null
-  pageKey: string
-  items: ArchivedSessionItem[]
-  nextCursor: string | null
-  total: number
-  totalArchived: number
-  projectFacets: ArchivedSessionsPage['projectFacets']
-  agentFacets: ArchivedSessionsPage['agentFacets']
-  loaded: boolean
-  loadingMore: boolean
-  error: string | null
-}
-
 async function loadArchivedProjectItems(
   hostId: string | null,
   projectPath: string,
@@ -161,22 +158,6 @@ async function loadArchivedProjectItems(
     return cancelled() ? null : collected
   } catch {
     return null
-  }
-}
-
-function emptyLazyState(hostId: string | null): LazyArchivedState {
-  return {
-    hostId,
-    pageKey: '',
-    items: [],
-    nextCursor: null,
-    total: 0,
-    totalArchived: 0,
-    projectFacets: [],
-    agentFacets: [],
-    loaded: false,
-    loadingMore: false,
-    error: null,
   }
 }
 
@@ -247,8 +228,8 @@ export function ArchivedSection() {
   const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(() => new Set())
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
   const [busyRestore, setBusyRestore] = useState(false)
-  const [reloadNonce, setReloadNonce] = useState(0)
-  const [lazyState, setLazyState] = useState<LazyArchivedState>(() => emptyLazyState(hostId))
+  const [lazyPagination] = useState(() => createLazyArchivedPagination(hostId))
+  const lazyState = useSyncExternalStore(lazyPagination.subscribe, lazyPagination.getState)
   const [loadedProjectItems, setLoadedProjectItems] = useState<
     ReadonlyMap<string, ArchivedSessionItem[]>
   >(() => new Map())
@@ -309,7 +290,6 @@ export function ArchivedSection() {
   } | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const loadMoreRef = useRef<HTMLDivElement>(null)
-  const requestSeqRef = useRef(0)
 
   const noProjectLabel = t('sidebar:project.noProject')
 
@@ -324,7 +304,6 @@ export function ArchivedSection() {
     setCollapsed(new Set())
     setExpandedProjects(new Set())
     setSelected(new Set())
-    setLazyState(emptyLazyState(hostId))
     setLoadedProjectItems(new Map())
   }
 
@@ -338,133 +317,67 @@ export function ArchivedSection() {
     return () => clearTimeout(timer)
   }, [trimmedQuery, supportsLazy])
 
-  const pageKey = `${hostKey}\0${projectFilter ?? ''}\0${agentFilter ?? ''}\0${effectiveQuery}\0${statsVersion}\0${reloadNonce}`
-
-  const buildPageParams = useCallback(
-    (cursor?: string): HostParams<'sessions.listArchived'> => ({
-      limit: ARCHIVED_PAGE_SIZE,
-      ...(cursor ? { cursor } : {}),
-      ...(projectFilter === NO_PROJECT_KEY
-        ? { projectPath: null }
-        : projectFilter !== null
-          ? { projectPath: projectFilter }
-          : {}),
-      ...(agentFilter !== null ? { agentId: agentFilter } : {}),
-      ...(effectiveQuery ? { query: effectiveQuery } : {}),
-    }),
+  const pageKey = buildLazyArchivedPageKey(
+    hostId,
+    projectFilter,
+    agentFilter,
+    effectiveQuery,
+    statsVersion,
+  )
+  const pageParams = useMemo(
+    () =>
+      buildLazyArchivedPageParams(
+        projectFilter,
+        agentFilter,
+        effectiveQuery,
+        NO_PROJECT_KEY,
+        ARCHIVED_PAGE_SIZE,
+      ),
     [projectFilter, agentFilter, effectiveQuery],
   )
 
-  const loadingPage = supportsLazy && !away && lazyState.pageKey !== pageKey
+  const sameHostLazy = lazyState.hostId === hostId
+  const loadingPage =
+    supportsLazy &&
+    !away &&
+    (!sameHostLazy || lazyState.loadingPage || lazyState.settledPageKey !== pageKey)
+  const loadingMore = supportsLazy && sameHostLazy && lazyState.loadingMore
+  const retryingPage = supportsLazy && sameHostLazy && lazyState.retryingPage
+  const canPaginate = supportsLazy && !away && canPaginateLazyArchived(lazyState, hostId, pageKey)
+  const loadError =
+    supportsLazy && sameHostLazy && lazyState.errorPageKey === pageKey ? lazyState.error : null
 
   // Fetch page 1 whenever host, filters, debounced query, or archived stats change on capable hosts.
   useEffect(() => {
-    if (!supportsLazy || away) return
-    const seq = ++requestSeqRef.current
-    let cancelled = false
-    void hostAt(hostId, 'sessions.listArchived', buildPageParams()).then(
-      (page) => {
-        if (cancelled || requestSeqRef.current !== seq) return
-        setLazyState({
-          hostId,
-          pageKey,
-          items: page.items,
-          nextCursor: page.nextCursor,
-          total: page.total,
-          totalArchived: page.totalArchived,
-          projectFacets: page.projectFacets,
-          agentFacets: page.agentFacets,
-          loaded: true,
-          loadingMore: false,
-          error: null,
-        })
-      },
-      (error: unknown) => {
-        if (cancelled || requestSeqRef.current !== seq) return
-        setLazyState((prev) => ({
-          ...(prev.hostId === hostId ? prev : emptyLazyState(hostId)),
-          pageKey,
-          loadingMore: false,
-          error: errorMessage(error),
-        }))
-      },
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [supportsLazy, away, hostId, pageKey, buildPageParams])
-
-  const loadMore = useCallback(() => {
-    if (
-      !supportsLazy ||
-      away ||
-      lazyState.hostId !== hostId ||
-      lazyState.nextCursor === null ||
-      loadingPage ||
-      lazyState.loadingMore
-    ) {
+    if (!supportsLazy || away) {
+      lazyPagination.pause(hostId)
       return
     }
-    const seq = requestSeqRef.current
-    const cursor = lazyState.nextCursor
-    setLazyState((prev) => ({ ...prev, loadingMore: true, error: null }))
-    void hostAt(hostId, 'sessions.listArchived', buildPageParams(cursor)).then(
-      (page) => {
-        if (requestSeqRef.current !== seq) return
-        setLazyState((prev) => {
-          if (prev.hostId !== hostId) return prev
-          const seen = new Set(prev.items.map((item) => item.summary.id))
-          const appended = page.items.filter((item) => !seen.has(item.summary.id))
-          return {
-            ...prev,
-            items: appended.length > 0 ? [...prev.items, ...appended] : prev.items,
-            nextCursor: page.nextCursor,
-            total: page.total,
-            totalArchived: page.totalArchived,
-            projectFacets: page.projectFacets,
-            agentFacets: page.agentFacets,
-            loaded: true,
-            loadingMore: false,
-            error: null,
-          }
-        })
-      },
-      (error: unknown) => {
-        if (requestSeqRef.current !== seq) return
-        setLazyState((prev) => ({
-          ...prev,
-          loadingMore: false,
-          error: errorMessage(error),
-        }))
-      },
-    )
-  }, [
-    supportsLazy,
-    away,
-    hostId,
-    lazyState.hostId,
-    lazyState.nextCursor,
-    loadingPage,
-    lazyState.loadingMore,
-    buildPageParams,
-  ])
+    lazyPagination.loadPage({ hostId, pageKey, params: pageParams })
+    return () => {
+      lazyPagination.cancel()
+    }
+  }, [supportsLazy, away, hostId, pageKey, pageParams, lazyPagination])
+
+  const loadMore = useCallback(() => {
+    if (!supportsLazy || away) return
+    lazyPagination.loadMore()
+  }, [supportsLazy, away, lazyPagination])
+
+  const retryLazy = useCallback(() => {
+    if (!supportsLazy || away) return
+    lazyPagination.retry()
+  }, [supportsLazy, away, lazyPagination])
 
   // Trigger next page load as the bottom sentinel approaches the settings viewport.
   useEffect(() => {
     const element = loadMoreRef.current
-    if (
-      !element ||
-      !supportsLazy ||
-      away ||
-      lazyState.nextCursor === null ||
-      loadingPage ||
-      lazyState.loadingMore
-    ) {
+    if (!element || !canPaginate || loadingPage || loadingMore || loadError !== null) {
       return
     }
     const root = element.closest('.kettu-settings__page')
     return observeNearView(element, root, loadMore)
-  }, [supportsLazy, away, lazyState.nextCursor, loadingPage, lazyState.loadingMore, loadMore])
+  }, [canPaginate, loadingPage, loadingMore, loadError, loadMore])
 
   // Refresh expanded archived project cards whenever archived stats change on this host.
   useEffect(() => {
@@ -485,32 +398,25 @@ export function ArchivedSection() {
     }
   }, [supportsLazy, away, hostId, statsVersion, expandedProjects])
 
-  const pruneLazyIds = useCallback((removedIds: readonly string[]) => {
-    if (removedIds.length === 0) return
-    const drop = new Set(removedIds)
-    setLazyState((prev) => {
-      const nextItems = prev.items.filter((item) => !drop.has(item.summary.id))
-      const removedCount = prev.items.length - nextItems.length
-      if (removedCount === 0) return prev
-      return {
-        ...prev,
-        items: nextItems,
-        total: Math.max(0, prev.total - removedCount),
-        totalArchived: Math.max(0, prev.totalArchived - removedCount),
-      }
-    })
-    setLoadedProjectItems((prev) => {
-      if (prev.size === 0) return prev
-      let changed = false
-      const next = new Map<string, ArchivedSessionItem[]>()
-      for (const [path, items] of prev) {
-        const kept = items.filter((item) => !drop.has(item.summary.id))
-        if (kept.length !== items.length) changed = true
-        next.set(path, kept)
-      }
-      return changed ? next : prev
-    })
-  }, [])
+  const pruneLazyIds = useCallback(
+    (removedIds: readonly string[]) => {
+      if (removedIds.length === 0) return
+      lazyPagination.pruneIds(removedIds)
+      const drop = new Set(removedIds)
+      setLoadedProjectItems((prev) => {
+        if (prev.size === 0) return prev
+        let changed = false
+        const next = new Map<string, ArchivedSessionItem[]>()
+        for (const [path, items] of prev) {
+          const kept = items.filter((item) => !drop.has(item.summary.id))
+          if (kept.length !== items.length) changed = true
+          next.set(path, kept)
+        }
+        return changed ? next : prev
+      })
+    },
+    [lazyPagination],
+  )
 
   const openArchivedEntry = useCallback(
     (summary: SessionSummary, hasSubSessions: boolean) => {
@@ -842,9 +748,10 @@ export function ArchivedSection() {
     }
   }
 
+  const hostItemsCount = sameHostLazy ? lazyState.items.length : 0
+  const hostLoaded = sameHostLazy && lazyState.loaded
   const initialLoading =
-    supportsLazy && !away && !lazyState.loaded && loadingPage && lazyState.items.length === 0
-  const loadError = supportsLazy ? lazyState.error : null
+    supportsLazy && !away && loadingPage && hostItemsCount === 0 && (!hostLoaded || retryingPage)
   const showSessionsSection = supportsLazy
     ? totalArchivedCount > 0 || hasFilters || initialLoading || loadError !== null
     : entries.length > 0
@@ -1001,7 +908,7 @@ export function ArchivedSection() {
             <div className="k-ar-empty">
               <ControlError error={loadError} wrap />
               <div className="k-ar-empty__actions">
-                <SetButton size="sm" onClick={() => setReloadNonce((n) => n + 1)}>
+                <SetButton size="sm" onClick={retryLazy}>
                   {t('common:actions.retry')}
                 </SetButton>
               </div>
@@ -1119,14 +1026,14 @@ export function ArchivedSection() {
               </div>
 
               {supportsLazy &&
-                (lazyState.nextCursor !== null || lazyState.loadingMore || loadError !== null) && (
+                (canPaginate || loadingMore || retryingPage || loadError !== null) && (
                   <div ref={loadMoreRef} className="k-ar-conv-hint">
-                    {lazyState.loadingMore ? (
+                    {loadingMore || retryingPage ? (
                       <LoadingDots />
                     ) : loadError !== null ? (
                       <>
                         <ControlError error={loadError} />
-                        <SetButton size="sm" onClick={loadMore}>
+                        <SetButton size="sm" onClick={retryLazy}>
                           {t('common:actions.retry')}
                         </SetButton>
                       </>

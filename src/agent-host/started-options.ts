@@ -2,6 +2,7 @@
 // from the option cache, and the start values a pick becomes once checked against it.
 
 import type { AgentOptions } from '@shared/agent-host'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import type { RemoteAgentCatalogEntry } from '@shared/host-dispatch'
@@ -310,16 +311,24 @@ export function pickedValues(
   const values = { ...carried }
   const model = modelOption(options)
   if (pick.model !== undefined) {
-    const choices = model?.choices?.map((choice) => choice.value) ?? []
+    const choiceList = model?.choices ?? []
+    const choices = choiceList.map((choice) => choice.value)
     if (!model || choices.length === 0) {
       return { error: `${agent.name} offers no choice of model here. Leave model out.` }
     }
-    if (!choices.includes(pick.model)) {
+    let resolvedModel: string | null = choices.includes(pick.model) ? pick.model : null
+    if (resolvedModel === null) {
+      const bareMatches = choiceList.filter(
+        (choice) => decodeProviderModelChoice(choice.value)?.modelId === pick.model,
+      )
+      if (bareMatches.length === 1) resolvedModel = bareMatches[0]!.value
+    }
+    if (resolvedModel === null) {
       return {
         error: `${agent.name} has no model ${pick.model}. ${named(choices, 'models', agent.id)}`,
       }
     }
-    values[model.id] = pick.model
+    values[model.id] = resolvedModel
   }
   const chosen = model ? (values[model.id] ?? model.value) : null
   const modelValue = typeof chosen === 'string' ? chosen : null
@@ -424,6 +433,7 @@ export function remotePickedValues(
   let chosenModel: { id: string; name: string; efforts: string[] | null } | undefined
 
   if (pick.model !== undefined) {
+    let resolvedModel = pick.model
     if (agent.models !== null) {
       if (agent.models.length === 0) {
         return {
@@ -432,13 +442,20 @@ export function remotePickedValues(
       }
       chosenModel = agent.models.find((model) => model.id === pick.model)
       if (!chosenModel) {
+        const bareMatches = agent.models.filter(
+          (model) => decodeProviderModelChoice(model.id)?.modelId === pick.model,
+        )
+        if (bareMatches.length === 1) chosenModel = bareMatches[0]
+      }
+      if (!chosenModel) {
         const choices = agent.models.map((model) => model.id)
         return {
           error: `${agent.name} on "${hostName}" has no model ${pick.model}. ${named(choices, 'models', agent.id)}`,
         }
       }
+      resolvedModel = chosenModel.id
     }
-    options.model = pick.model
+    options.model = resolvedModel
   }
 
   if (pick.effort !== undefined) {

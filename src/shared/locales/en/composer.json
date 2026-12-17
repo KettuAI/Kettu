@@ -378,6 +378,7 @@
     "announceAdded": "{{name}} attached",
     "announceRemoved": "{{name}} removed",
     "add": "Add files, photos or a folder",
+    "addTextOnly": "Add to prompt",
     "addFiles": "Add files or photos…",
     "uploadFromThisComputer": "Upload from this computer…",
     "addFilesFromHost": "Select files from {{host}}…",
@@ -713,6 +714,13 @@
     "empty": "No agents available to delegate to",
     "noMatch": "No matching agents",
     "loadFailed": "Couldn’t load available agents",
+    "unavailable": {
+      "nestedSession": "A child session cannot delegate tasks to another agent",
+      "notUserSession": "Only a user session can delegate tasks to another agent",
+      "archived": "Restore this session before delegating tasks",
+      "projectArchived": "Restore this project before delegating tasks",
+      "generic": "Delegation isn’t available in this session"
+    },
     "current": "Current",
     "statusSignIn": "Needs sign-in",
     "statusInstalling": "Installing…",

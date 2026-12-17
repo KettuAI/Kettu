@@ -21,7 +21,7 @@ import {
   type Extension,
 } from '@codemirror/state'
 import { EditorView, keymap, placeholder as placeholderText } from '@codemirror/view'
-import { composerBoxHeightValue, useComposerHeight } from '@renderer/stores/composer-height'
+import { composerBoxHeightStyle, useComposerHeight } from '@renderer/stores/composer-height'
 import { cjkWordKeymap, cjkWordMouseSelection } from './cjk-words'
 import { ARTIFACT_DRAG_TYPE } from './artifact-attachments'
 import { chipHooks, chips, keepLinkAsTextSpec, type ChipHooks } from './editor-chips'
@@ -143,9 +143,11 @@ const theme = EditorView.theme({
   },
   '.cm-content': {
     padding: 'var(--box-padding)',
-    // Fills a fixed box, so a press anywhere in it lands in the text.
-    minHeight: 'var(--box-min-height)',
-    alignSelf: 'stretch',
+    // Fill a fixed box via `--box-content-min-height: 100%` while preserving `.cm-scroller`'s
+    // `align-items: flex-start` so `.cm-content` grows to full document height on long scrolls.
+    // `align-self: stretch` clamps `.cm-content` to the scroller height, causing CodeMirror's
+    // IntersectionObserver to treat scrolled content as off-screen and stop updating the viewport.
+    minHeight: 'var(--box-content-min-height, var(--box-min-height))',
     fontSize: 'var(--thread-prose-size, 14px)',
     caretColor: 'var(--control-on)',
     // Otherwise the content grows to its longest line, and the placeholder's 100% would be its
@@ -552,7 +554,7 @@ export function ComposerEditor({
           '--box-min-height': size.minHeight,
           '--box-line-height': size.lineHeight,
           // Capped for a window shorter than when it was dragged.
-          ...(fixed === null ? {} : { '--box-height': composerBoxHeightValue(fixed) }),
+          ...composerBoxHeightStyle(fixed),
         } as CSSProperties
       }
     />

@@ -18,22 +18,34 @@ const MAX_IDLE_BYTES_DESKTOP = 96 * 1024 * 1024
 const MAX_IDLE_BYTES_WEB = 32 * 1024 * 1024
 
 interface Held {
+  hash: string
   url: Promise<string>
+  objectUrl: string | null
   users: number
   bytes: number
   timer: ReturnType<typeof setTimeout> | null
+  dropped: boolean
+}
+
+export interface StoredImageLease {
+  url: Promise<string>
+  release: () => void
 }
 
 const held = new Map<string, Held>()
-const idleOrder = new Set<string>()
+const idleOrder = new Set<Held>()
 let idleBytes = 0
 
-function dropHeld(hash: string, entry: Held): void {
+function dropHeld(entry: Held): void {
   if (entry.timer) clearTimeout(entry.timer)
   entry.timer = null
-  if (idleOrder.delete(hash)) idleBytes -= entry.bytes
-  if (held.get(hash) === entry) held.delete(hash)
-  entry.url.then(URL.revokeObjectURL, () => {})
+  if (idleOrder.delete(entry)) idleBytes -= entry.bytes
+  if (held.get(entry.hash) === entry) held.delete(entry.hash)
+  if (entry.dropped) return
+  entry.dropped = true
+  const objectUrl = entry.objectUrl
+  entry.objectUrl = null
+  if (objectUrl) URL.revokeObjectURL(objectUrl)
 }
 
 function trimIdle(): void {
@@ -41,57 +53,77 @@ function trimIdle(): void {
   const maxBytes = isWebClient() ? MAX_IDLE_BYTES_WEB : MAX_IDLE_BYTES_DESKTOP
   while (idleOrder.size > maxEntries || idleBytes > maxBytes) {
     const oldest = idleOrder.values().next().value
-    if (oldest === undefined) break
-    const entry = held.get(oldest)
-    if (!entry) {
-      idleOrder.delete(oldest)
-      continue
-    }
-    dropHeld(oldest, entry)
+    if (!oldest) break
+    dropHeld(oldest)
   }
 }
 
-function acquire(sessionId: string, hash: string): Promise<string> {
+export function acquireStoredImage(sessionId: string, hash: string): StoredImageLease {
   let entry = held.get(hash)
   if (!entry) {
-    const added: Held = { url: Promise.resolve(''), users: 0, bytes: 0, timer: null }
+    const added: Held = {
+      hash,
+      url: Promise.resolve(''),
+      objectUrl: null,
+      users: 0,
+      bytes: 0,
+      timer: null,
+      dropped: false,
+    }
     const url = host('sessions.blob', { sessionId, hash }).then(({ mimeType, bytes }) => {
+      if (added.dropped || held.get(hash) !== added) return ''
       const blob = new Blob([bytes], { type: mimeType })
       added.bytes = blob.size
-      if (idleOrder.has(hash)) {
-        idleBytes += blob.size
+      if (idleOrder.has(added)) {
+        idleBytes += added.bytes
         trimIdle()
       }
-      return URL.createObjectURL(blob)
+      if (added.dropped || held.get(hash) !== added) return ''
+      const objectUrl = URL.createObjectURL(blob)
+      added.objectUrl = objectUrl
+      return objectUrl
     })
     added.url = url
     // A read that failed is asked again the next time.
     url.catch(() => {
-      if (held.get(hash) === added) {
-        if (idleOrder.delete(hash)) idleBytes -= added.bytes
-        held.delete(hash)
-      }
+      dropHeld(added)
     })
     held.set(hash, added)
     entry = added
   }
   if (entry.timer) clearTimeout(entry.timer)
   entry.timer = null
-  if (idleOrder.delete(hash)) idleBytes -= entry.bytes
+  if (idleOrder.delete(entry)) idleBytes -= entry.bytes
   entry.users++
-  return entry.url
+  const heldEntry = entry
+  let released = false
+  return {
+    url: heldEntry.url,
+    release: () => {
+      if (released) return
+      released = true
+      releaseEntry(heldEntry)
+    },
+  }
 }
 
-function release(hash: string): void {
-  const entry = held.get(hash)
-  if (!entry || --entry.users > 0) return
-  if (!idleOrder.has(hash)) {
-    idleOrder.add(hash)
+function releaseEntry(entry: Held): void {
+  entry.users = Math.max(0, entry.users - 1)
+  if (entry.dropped || entry.users > 0 || held.get(entry.hash) !== entry) return
+  if (!idleOrder.has(entry)) {
+    idleOrder.add(entry)
     idleBytes += entry.bytes
   }
+  if (entry.timer) clearTimeout(entry.timer)
   const keepMs = isWebClient() ? KEEP_MS_WEB : KEEP_MS_DESKTOP
-  entry.timer = setTimeout(() => dropHeld(hash, entry), keepMs)
+  entry.timer = setTimeout(() => dropHeld(entry), keepMs)
   trimIdle()
+}
+
+export function resetStoredImageCacheForTest(): void {
+  for (const entry of [...held.values()]) dropHeld(entry)
+  for (const entry of [...idleOrder]) dropHeld(entry)
+  idleBytes = 0
 }
 
 export type StoredImage =
@@ -108,19 +140,20 @@ export function useStoredImage(
   attempt = 0,
 ): StoredImage {
   const [shown, setShown] = useState<{ key: string; image: StoredImage } | null>(null)
-  const key = `${hash}:${attempt}`
+  const key = `${sessionId}:${hash}:${attempt}`
   useEffect(() => {
     if (!hash || !near) return
     let current = true
-    acquire(sessionId, hash).then(
+    const lease = acquireStoredImage(sessionId, hash)
+    lease.url.then(
       (url) => current && setShown({ key, image: { state: 'ready', url } }),
       (error: unknown) =>
         current && setShown({ key, image: { state: 'failed', message: errorMessage(error) } }),
     )
     return () => {
       current = false
-      release(hash)
+      lease.release()
     }
   }, [sessionId, hash, near, key])
-  return shown?.key === key ? shown.image : { state: 'loading' }
+  return hash && near && shown?.key === key ? shown.image : { state: 'loading' }
 }

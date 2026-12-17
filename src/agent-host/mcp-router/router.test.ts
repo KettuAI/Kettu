@@ -20,7 +20,14 @@ import type { Platform } from '@shared/platform'
 import { ArtifactService, type ArtifactServiceDeps } from '../artifacts/service'
 import { createPublicFetch } from '../marketplace/mcp-fetch'
 import { publicLookup } from '../plugin-runtime/network'
-import { Answers } from './answers'
+import { Answers, specDigest } from './answers'
+import {
+  LEGACY_VERSION,
+  META_SERVER,
+  META_VERSION,
+  MODERN_VERSION,
+  UNSUPPORTED_PROTOCOL_VERSION,
+} from './jsonrpc'
 import { ToolChanges } from './tool-changes'
 import {
   BRIDGE_UPGRADE,
@@ -154,6 +161,7 @@ async function setup(
   tokens: { token?: string; renewed?: string } = {},
   given: readonly MarketServer[] = servers,
   tools?: ToolChanges,
+  answers: Answers = new Answers(null),
 ) {
   const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-'))
   closers.push(() => rm(dir, { recursive: true, force: true }))
@@ -179,7 +187,7 @@ async function setup(
       args: [script],
       env: { PATH: process.env.PATH ?? '', ECHO_KEY: 'k-secret' },
     }),
-    answers: new Answers(null),
+    answers,
     ...(tools ? { tools } : {}),
     appVersion: '0.0.0',
     home: dir,
@@ -1032,5 +1040,214 @@ describe('remoteFetch SSRF, redirect, and secret-header isolation (#6382)', () =
     expect(res.status).toBe(200)
     expect(seen).toEqual([{ url: FIGMA_LOCAL_MCP_URL, redirect: 'manual' }])
     await expect(fetcher('http://127.0.0.1:9999/mcp')).rejects.toThrow(/changed origin/i)
+  })
+})
+
+describe('2026-07-28 HTTP proxy and bridge conformance (#6820)', () => {
+  const modernMeta = {
+    [META_VERSION]: MODERN_VERSION,
+    'io.modelcontextprotocol/clientCapabilities': {},
+    'io.modelcontextprotocol/clientInfo': { name: 'qoder', version: '1.1.114' },
+  }
+
+  async function postMcp(url: string, token: string, body: Record<string, unknown>) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'MCP-Protocol-Version': MODERN_VERSION,
+      },
+      body: JSON.stringify(body),
+    })
+    return { status: res.status, json: (await res.json()) as Record<string, unknown> }
+  }
+
+  it('serves 2026-07-28-conformant server/discover and tools/list over Streamable HTTP for live, cached and session-off states', async () => {
+    const { access, router } = await setup([echo])
+    const url = `${access.origin}${serverPath(echo.id)}`
+
+    const discover = await postMcp(url, access.token, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'server/discover',
+      params: { _meta: modernMeta },
+    })
+    expect(discover.status).toBe(200)
+    expect(discover.json).toMatchObject({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        resultType: 'complete',
+        supportedVersions: [MODERN_VERSION],
+        ttlMs: 0,
+        cacheScope: 'private',
+        _meta: { [META_SERVER]: { name: 'echo', version: '1.0.0' } },
+      },
+    })
+
+    const liveList = await postMcp(url, access.token, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+      params: { _meta: modernMeta },
+    })
+    expect(liveList.status).toBe(200)
+    expect(liveList.json).toMatchObject({
+      jsonrpc: '2.0',
+      id: 2,
+      result: {
+        resultType: 'complete',
+        ttlMs: 0,
+        cacheScope: 'private',
+        tools: [
+          { name: 'where', inputSchema: { type: 'object' } },
+          { name: 'erase', inputSchema: { type: 'object' } },
+        ],
+        _meta: { [META_SERVER]: { name: 'echo', version: '1.0.0' } },
+      },
+    })
+
+    router.setSessionOff('s1', echo.id, true)
+    const offList = await postMcp(url, access.token, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/list',
+      params: { _meta: modernMeta },
+    })
+    expect(offList.status).toBe(200)
+    expect(offList.json).toMatchObject({
+      result: {
+        resultType: 'complete',
+        ttlMs: 0,
+        cacheScope: 'private',
+        tools: [],
+      },
+    })
+
+    const unsupported = await postMcp(url, access.token, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'server/discover',
+      params: { _meta: { [META_VERSION]: '2027-01-01' } },
+    })
+    expect(unsupported.status).toBe(400)
+    expect(unsupported.json).toEqual({
+      jsonrpc: '2.0',
+      id: 4,
+      error: {
+        code: UNSUPPORTED_PROTOCOL_VERSION,
+        message: 'Unsupported protocol version',
+        data: { supported: [MODERN_VERSION, LEGACY_VERSION], requested: '2027-01-01' },
+      },
+    })
+  })
+
+  it('serves 2026-07-28-conformant tools/list from a pre-populated legacy lazy cache over Streamable HTTP', async () => {
+    const answers = new Answers(null)
+    const digest = specDigest(echo.spec)
+    answers.opened(echo.id, digest, 'legacy', {
+      protocolVersion: LEGACY_VERSION,
+      capabilities: { tools: {} },
+      serverInfo: { name: 'echo', version: '1.0.0' },
+    })
+    answers.listed(echo.id, digest, 'tools/list', {
+      tools: [{ name: 'cached_tool', inputSchema: { type: 'object' } }],
+    })
+    const { access } = await setup([echo], {}, [echo], undefined, answers)
+    const url = `${access.origin}${serverPath(echo.id)}`
+
+    const discover = await postMcp(url, access.token, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'server/discover',
+      params: { _meta: modernMeta },
+    })
+    expect(discover.status).toBe(200)
+    expect(discover.json).toMatchObject({
+      result: {
+        resultType: 'complete',
+        supportedVersions: [MODERN_VERSION],
+        ttlMs: 0,
+        cacheScope: 'private',
+      },
+    })
+
+    const cachedList = await postMcp(url, access.token, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+      params: { _meta: modernMeta },
+    })
+    expect(cachedList.status).toBe(200)
+    expect(cachedList.json).toMatchObject({
+      result: {
+        resultType: 'complete',
+        ttlMs: 0,
+        cacheScope: 'private',
+        tools: [{ name: 'cached_tool', inputSchema: { type: 'object' } }],
+        _meta: { [META_SERVER]: { name: 'echo', version: '1.0.0' } },
+      },
+    })
+  })
+
+  it('caps upgradeEmpty initialize to LEGACY_VERSION and answers modern requests with 2026-07-28 fields', async () => {
+    const { router } = await setup([echo])
+    const service = new ArtifactService({
+      log: () => {},
+      plan: {},
+      sessions: {},
+      router,
+      terminal: { key: () => 'empty-key-0123456789', caller: () => null },
+    } as unknown as ArtifactServiceDeps)
+    await service.start()
+    closers.push(() => service.stop())
+    const origin = new URL(service.url!).origin
+
+    const legacyBridge = bridge(origin, 'echo', {
+      Authorization: 'Bearer empty-key-0123456789',
+      'Kettu-Agent': 'claude-code',
+    })
+    expect(await legacyBridge.head).toMatch(/^HTTP\/1\.1 101 /)
+    legacyBridge.send({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { ...INIT, protocolVersion: MODERN_VERSION },
+    })
+    expect((await legacyBridge.answer(1)).result).toMatchObject({
+      protocolVersion: LEGACY_VERSION,
+    })
+
+    const modernBridge = bridge(origin, 'echo', {
+      Authorization: 'Bearer empty-key-0123456789',
+      'Kettu-Agent': 'qoder',
+    })
+    expect(await modernBridge.head).toMatch(/^HTTP\/1\.1 101 /)
+    modernBridge.send({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'server/discover',
+      params: { _meta: modernMeta },
+    })
+    expect((await modernBridge.answer(1)).result).toMatchObject({
+      resultType: 'complete',
+      supportedVersions: [MODERN_VERSION],
+      ttlMs: 0,
+      cacheScope: 'private',
+    })
+    modernBridge.send({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+      params: { _meta: modernMeta },
+    })
+    expect((await modernBridge.answer(2)).result).toMatchObject({
+      resultType: 'complete',
+      ttlMs: 0,
+      cacheScope: 'private',
+      tools: [],
+    })
   })
 })

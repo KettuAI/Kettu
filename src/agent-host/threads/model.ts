@@ -331,6 +331,17 @@ export interface ThreadPage {
   digested?: true
 }
 
+export interface PageWindowOptions {
+  from?: number
+  entryId?: string
+  alignTurn?: boolean
+}
+
+export interface ThreadPageWindow extends ThreadPage {
+  /** The cursor for the next unloaded entry below the request's `before` bound, or null when reached. */
+  newer: number | null
+}
+
 export interface StoredEntry {
   head: ThreadHead
   entry: ThreadEntry

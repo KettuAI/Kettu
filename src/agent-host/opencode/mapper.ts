@@ -31,6 +31,7 @@ import {
   messageEntryId,
   repeatsFirstMessage,
   titleWithoutAhead,
+  sanitizeModelRetryError,
   toLf,
   toolEffects,
   toolEntryId,
@@ -451,6 +452,13 @@ export class SessionMapper {
           severity: 'warning',
           title: t('opencode.notice.retry', { attempt: attempt ?? 1 }),
           ...(error?.message ? { description: error.message } : {}),
+        })
+        const cleaned = error?.message ? sanitizeModelRetryError(error.message) : ''
+        out.effects.push({
+          kind: 'modelRetry',
+          attempt: attempt ?? 1,
+          ...(cleaned ? { error: cleaned } : {}),
+          observedAt: ctx.now,
         })
         break
       }

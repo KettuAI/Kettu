@@ -18,8 +18,14 @@ import {
 } from '@shared/new-session-draft'
 import { PLUGIN_ID } from '@shared/plugins'
 import { PLUGIN_VIEW_ID, type PluginViewParams } from '@shared/plugin-views'
-import { readProjectSortMode, type ProjectSortMode } from '@shared/project-sort'
+import {
+  isProjectSortMode,
+  readProjectSortMode,
+  reconcileProjectSortPreference,
+  type ProjectSortMode,
+} from '@shared/project-sort'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { shouldAutoExpandPinnedGroup } from '@shared/sidebar-pins'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts/model'
 import {
@@ -71,7 +77,9 @@ import { readJson, writeRaw } from '@renderer/lib/storage'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
 import { useSettingsStore } from '@renderer/stores/settings-store'
+import { guardNavigation, guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
 import { settingsPlace, type SettingsPart, type SettingsSection } from '@shared/settings-catalog'
+import type { UnsavedGuardScope } from '@shared/unsaved-guard'
 
 /** Pre-filled New Bot draft opened from "Edit first" on a create_bot proposal card. */
 export interface BotPrefillDraft {
@@ -528,6 +536,8 @@ interface Persisted {
   sidebarCollapsed: boolean
   collapsedProjects: Record<string, true>
   projectSort?: ProjectSortMode
+  /** Whether `projectSort` has been reconciled with `settings.json` (`appearance.projectSort`). */
+  projectSortSynced?: boolean
   hostFilter?: string | null
   hostOrder?: string[]
   botOrder?: Record<string, string[]>
@@ -878,8 +888,68 @@ function remembered<T>(panels: Record<string, T>): Record<string, T> {
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined
 let lastSavedViewJson = ''
+let projectSortSynced = saved.projectSortSynced === true
+let projectSortChangedLocally = false
+const initialSavedProjectSort = isProjectSortMode(saved.projectSort) ? saved.projectSort : undefined
+
+function serializePersistedView(state: ViewStore): string {
+  const persisted: Persisted = {
+    projectPath: state.projectPath,
+    lastSessionId: state.main.kind === 'session' ? state.main.sessionId : null,
+    sidebarCollapsed: state.sidebarCollapsed,
+    collapsedProjects: state.collapsedProjects,
+    projectSort: state.projectSort,
+    ...(projectSortSynced ? { projectSortSynced: true } : {}),
+    hostFilter: state.hostFilter,
+    hostOrder: state.hostOrder,
+    botOrder: state.botOrder,
+    botDensity: state.botDensity,
+    expandedBots: state.expandedBots,
+    // Limit persisted expanded parents so 500+ parent sessions do not bloat localStorage.
+    expandedParents: remembered(state.expandedParents),
+    showFinishedSubagents: state.showFinishedSubagents,
+    sidePanes: remembered(state.sidePane),
+    sideLast: remembered(state.sideLast),
+    sideTabs: remembered(state.sideTabs),
+    sideOrder: remembered(state.sideOrder),
+    sideDocs: remembered(state.sideDocs),
+    sideDoc: remembered(state.sideDoc),
+    sideFile: remembered(state.sideFile),
+    terminalPlacement: state.terminalPlacement,
+    bottomTerminals: remembered(state.bottomTerminalOpen),
+    boardPlacement: state.boardPlacement,
+    newSessionBoardMode: state.newSessionBoardMode,
+    boardLastOpen: state.boardLastOpen,
+    floatingBoardOpen: remembered(state.floatingBoardOpen),
+    layout: saveLayout(state.layout),
+    artifactsDisplay: state.artifactsView,
+  }
+  return JSON.stringify(persisted)
+}
+
+/** Flushes any pending debounced view persistence to localStorage immediately. */
+export function flushPersistedView(): void {
+  if (saveTimer !== undefined) {
+    clearTimeout(saveTimer)
+    saveTimer = undefined
+  }
+  const text = serializePersistedView(useViewStore.getState())
+  if (text === lastSavedViewJson) return
+  if (writeRaw(KEY, text)) lastSavedViewJson = text
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', flushPersistedView)
+  window.addEventListener('beforeunload', flushPersistedView)
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushPersistedView()
+  })
+}
+
 useViewStore.subscribe((state, previous) => {
-  // 仅当真正需要持久化的字段发生变化时才调度 300ms 序列化，避免悬停/面板瞬时状态反复触发 JSON.stringify。
+  // Schedule a 300ms debounced serialization only when a persisted field changed.
   if (
     state.projectPath === previous.projectPath &&
     state.main === previous.main &&
@@ -913,38 +983,8 @@ useViewStore.subscribe((state, previous) => {
   }
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
-    const persisted: Persisted = {
-      projectPath: state.projectPath,
-      lastSessionId: state.main.kind === 'session' ? state.main.sessionId : null,
-      sidebarCollapsed: state.sidebarCollapsed,
-      collapsedProjects: state.collapsedProjects,
-      projectSort: state.projectSort,
-      hostFilter: state.hostFilter,
-      hostOrder: state.hostOrder,
-      botOrder: state.botOrder,
-      botDensity: state.botDensity,
-      expandedBots: state.expandedBots,
-      // 限制持久化展开的父会话数量，防止 500+ 父会话下 localStorage 体积持续膨胀。
-      expandedParents: remembered(state.expandedParents),
-      showFinishedSubagents: state.showFinishedSubagents,
-      sidePanes: remembered(state.sidePane),
-      sideLast: remembered(state.sideLast),
-      sideTabs: remembered(state.sideTabs),
-      sideOrder: remembered(state.sideOrder),
-      sideDocs: remembered(state.sideDocs),
-      sideDoc: remembered(state.sideDoc),
-      sideFile: remembered(state.sideFile),
-      terminalPlacement: state.terminalPlacement,
-      bottomTerminals: remembered(state.bottomTerminalOpen),
-      boardPlacement: state.boardPlacement,
-      newSessionBoardMode: state.newSessionBoardMode,
-      boardLastOpen: state.boardLastOpen,
-      floatingBoardOpen: remembered(state.floatingBoardOpen),
-      layout: saveLayout(state.layout),
-      artifactsDisplay: state.artifactsView,
-    }
-    // 跳过非持久化 UI 状态变化产生的重复 localStorage 写入。
-    const text = JSON.stringify(persisted)
+    saveTimer = undefined
+    const text = serializePersistedView(useViewStore.getState())
     if (text === lastSavedViewJson) return
     if (writeRaw(KEY, text)) lastSavedViewJson = text
   }, 300)
@@ -1565,55 +1605,77 @@ export function registerOpenSessionHydrator(hydrator: OpenSessionHydrator): void
   openSessionHydrator = hydrator
 }
 
+function guardViewChange(
+  proceed: () => void,
+  options?: { leavesSettings?: boolean; leavesMain?: boolean },
+): boolean {
+  const s = useViewStore.getState()
+  const scopes: UnsavedGuardScope[] = []
+  if ((options?.leavesSettings ?? true) && s.settings.open) scopes.push('settings')
+  if (options?.leavesMain ?? true) scopes.push('main')
+  if (scopes.length === 0) {
+    proceed()
+    return true
+  }
+  return guardNavigation(scopes, proceed)
+}
+
 export function openSession(
   sessionId: string,
   projectPath: string,
   options?: { created?: boolean },
 ): void {
-  openSessionHydrator?.(sessionId, projectPath)
   const before = useViewStore.getState()
-  if (
-    before.sidebarDrawer ||
-    before.main.kind !== 'session' ||
-    before.main.sessionId !== sessionId
-  ) {
-    armStopGuard()
-  }
-  useViewStore.setState((s) => {
-    const layoutChanges = withLayout(
-      s,
-      showViewInLayout(s.layout, { kind: 'session', sessionId, projectPath }),
-      true,
-    )
-    const nextLayout = layoutChanges.layout ?? s.layout
-    const nextFocusedPanel = panelOf(
-      focusedPane(nextLayout).view,
-      layoutChanges.projectPath ?? s.projectPath,
-    )
-    const autoBoard = options?.created
-      ? withNewSessionBoardDefault(
+  const leavesMain = before.main.kind !== 'session' || before.main.sessionId !== sessionId
+  guardViewChange(
+    () => {
+      openSessionHydrator?.(sessionId, projectPath)
+      const current = useViewStore.getState()
+      if (
+        current.sidebarDrawer ||
+        current.main.kind !== 'session' ||
+        current.main.sessionId !== sessionId
+      ) {
+        armStopGuard()
+      }
+      useViewStore.setState((s) => {
+        const layoutChanges = withLayout(
           s,
-          sessionId,
-          {
-            sidePane: s.sidePane,
-            sideTabs: s.sideTabs,
-            floatingBoardOpen: s.floatingBoardOpen,
-            floatingBoardAutoHidden: s.floatingBoardAutoHidden,
-            sidePaneMaximized: s.sidePaneMaximized,
-            focusedPanel: nextFocusedPanel,
-          },
-          undefined,
+          showViewInLayout(s.layout, { kind: 'session', sessionId, projectPath }),
+          true,
         )
-      : {}
-    const openedFocusedSidePane =
-      nextFocusedPanel === sessionId && autoBoard.sidePane?.[sessionId] !== undefined
-    return {
-      ...layoutChanges,
-      ...autoBoard,
-      ...(openedFocusedSidePane ? { retainedSidePanel: null } : {}),
-      settings: { ...s.settings, open: false },
-    }
-  })
+        const nextLayout = layoutChanges.layout ?? s.layout
+        const nextFocusedPanel = panelOf(
+          focusedPane(nextLayout).view,
+          layoutChanges.projectPath ?? s.projectPath,
+        )
+        const autoBoard = options?.created
+          ? withNewSessionBoardDefault(
+              s,
+              sessionId,
+              {
+                sidePane: s.sidePane,
+                sideTabs: s.sideTabs,
+                floatingBoardOpen: s.floatingBoardOpen,
+                floatingBoardAutoHidden: s.floatingBoardAutoHidden,
+                sidePaneMaximized: s.sidePaneMaximized,
+                focusedPanel: nextFocusedPanel,
+              },
+              undefined,
+            )
+          : {}
+        const openedFocusedSidePane =
+          nextFocusedPanel === sessionId && autoBoard.sidePane?.[sessionId] !== undefined
+        return {
+          ...layoutChanges,
+          ...autoBoard,
+          ...(openedFocusedSidePane ? { retainedSidePanel: null } : {}),
+          settings: { ...s.settings, open: false },
+        }
+      })
+    },
+    { leavesMain },
+  )
 }
 
 /**
@@ -2123,44 +2185,56 @@ function resolveRestorableArtifactsView(view: ArtifactsSectionView): ArtifactsSe
 
 /** 打开概览页：从其他页面切回时保留滚动与筛选状态；原地再点则重置临时筛选并回顶。 */
 export function openOverview(): void {
-  let restoreScroll = false
-  useViewStore.setState((s) => {
-    if (s.main.kind === 'overview' && !s.settings.open) {
-      return {
-        sidebarResetSeq: { ...s.sidebarResetSeq, overview: s.sidebarResetSeq.overview + 1 },
-      }
-    }
-    if (s.main.kind === 'overview') {
-      return { settings: { ...s.settings, open: false } }
-    }
-    restoreScroll = true
-    return {
-      main: { kind: 'overview' },
-      settings: { ...s.settings, open: false },
-    }
-  })
-  if (restoreScroll) returned.add(viewKey({ kind: 'overview' }))
+  const before = useViewStore.getState()
+  guardViewChange(
+    () => {
+      let restoreScroll = false
+      useViewStore.setState((s) => {
+        if (s.main.kind === 'overview' && !s.settings.open) {
+          return {
+            sidebarResetSeq: { ...s.sidebarResetSeq, overview: s.sidebarResetSeq.overview + 1 },
+          }
+        }
+        if (s.main.kind === 'overview') {
+          return { settings: { ...s.settings, open: false } }
+        }
+        restoreScroll = true
+        return {
+          main: { kind: 'overview' },
+          settings: { ...s.settings, open: false },
+        }
+      })
+      if (restoreScroll) returned.add(viewKey({ kind: 'overview' }))
+    },
+    { leavesMain: before.main.kind !== 'overview' },
+  )
 }
 
 /** 打开用量页：从其他页面切回时保留筛选、分解卡片与滚动位置；原地再点则滚回顶部。 */
 export function openUsage(): void {
-  let restoreScroll = false
-  useViewStore.setState((s) => {
-    if (s.main.kind === 'usage' && !s.settings.open) {
-      return {
-        sidebarResetSeq: { ...s.sidebarResetSeq, usage: s.sidebarResetSeq.usage + 1 },
-      }
-    }
-    if (s.main.kind === 'usage') {
-      return { settings: { ...s.settings, open: false } }
-    }
-    restoreScroll = true
-    return {
-      main: { kind: 'usage' },
-      settings: { ...s.settings, open: false },
-    }
-  })
-  if (restoreScroll) returned.add(viewKey({ kind: 'usage' }))
+  const before = useViewStore.getState()
+  guardViewChange(
+    () => {
+      let restoreScroll = false
+      useViewStore.setState((s) => {
+        if (s.main.kind === 'usage' && !s.settings.open) {
+          return {
+            sidebarResetSeq: { ...s.sidebarResetSeq, usage: s.sidebarResetSeq.usage + 1 },
+          }
+        }
+        if (s.main.kind === 'usage') {
+          return { settings: { ...s.settings, open: false } }
+        }
+        restoreScroll = true
+        return {
+          main: { kind: 'usage' },
+          settings: { ...s.settings, open: false },
+        }
+      })
+      if (restoreScroll) returned.add(viewKey({ kind: 'usage' }))
+    },
+    { leavesMain: before.main.kind !== 'usage' },
+  )
 }
 
 /**
@@ -2172,50 +2246,52 @@ export function openUsage(): void {
  *   - 若已在例程板块内再次点击入口，在详情/新建页时返回列表页，已在列表页时滚回顶部。
  */
 export function openRoutines(options?: { toList?: boolean; restoreScroll?: boolean }): void {
-  const toList = options?.toList === true
-  const wantScrollRestore = options?.restoreScroll === true
-  let scrollRestoreView: RoutinesSectionView | null = null
+  guardViewChange(() => {
+    const toList = options?.toList === true
+    const wantScrollRestore = options?.restoreScroll === true
+    let scrollRestoreView: RoutinesSectionView | null = null
 
-  useViewStore.setState((s) => {
-    if (toList) {
-      const home: RoutinesSectionView = { kind: 'routines' }
-      if (wantScrollRestore) scrollRestoreView = home
-      return {
-        main: home,
-        lastRoutinesView: home,
-        settings: { ...s.settings, open: false },
-      }
-    }
-
-    const inRoutines = s.main.kind === 'routines' || s.main.kind === 'routine'
-    if (inRoutines && !s.settings.open) {
-      if (s.main.kind === 'routines') {
+    useViewStore.setState((s) => {
+      if (toList) {
+        const home: RoutinesSectionView = { kind: 'routines' }
+        if (wantScrollRestore) scrollRestoreView = home
         return {
-          lastRoutinesView: s.main,
-          sidebarResetSeq: { ...s.sidebarResetSeq, routines: s.sidebarResetSeq.routines + 1 },
+          main: home,
+          lastRoutinesView: home,
+          settings: { ...s.settings, open: false },
         }
       }
-      const home: RoutinesSectionView = { kind: 'routines' }
-      return { main: home, lastRoutinesView: home }
-    }
 
-    if (inRoutines) {
+      const inRoutines = s.main.kind === 'routines' || s.main.kind === 'routine'
+      if (inRoutines && !s.settings.open) {
+        if (s.main.kind === 'routines') {
+          return {
+            lastRoutinesView: s.main,
+            sidebarResetSeq: { ...s.sidebarResetSeq, routines: s.sidebarResetSeq.routines + 1 },
+          }
+        }
+        const home: RoutinesSectionView = { kind: 'routines' }
+        return { main: home, lastRoutinesView: home }
+      }
+
+      if (inRoutines) {
+        return {
+          lastRoutinesView: s.main as RoutinesSectionView,
+          settings: { ...s.settings, open: false },
+        }
+      }
+
+      const target: RoutinesSectionView = s.lastRoutinesView ?? { kind: 'routines' }
+      if (s.lastRoutinesView !== null) scrollRestoreView = target
       return {
-        lastRoutinesView: s.main as RoutinesSectionView,
+        main: target,
+        lastRoutinesView: target,
         settings: { ...s.settings, open: false },
       }
-    }
+    })
 
-    const target: RoutinesSectionView = s.lastRoutinesView ?? { kind: 'routines' }
-    if (s.lastRoutinesView !== null) scrollRestoreView = target
-    return {
-      main: target,
-      lastRoutinesView: target,
-      settings: { ...s.settings, open: false },
-    }
+    if (scrollRestoreView) returned.add(viewKey(scrollRestoreView))
   })
-
-  if (scrollRestoreView) returned.add(viewKey(scrollRestoreView))
 }
 
 /**
@@ -2236,29 +2312,124 @@ export function openRoutine(
     botId?: string
   } = {},
 ): void {
-  const open = () =>
-    useViewStore.setState((s) => {
-      const next: RoutinesSectionView = {
-        kind: 'routine',
-        routineId,
-        ...(example ? { example } : {}),
-        ...(duplicate ? { duplicate } : {}),
-        ...(botId ? { botId } : {}),
-      }
-      return {
-        main: next,
-        lastRoutinesView: next,
-        settings: { ...s.settings, open: false },
-      }
-    })
-  if (replace) inPlace(open)
-  else open()
+  guardViewChange(() => {
+    const open = () =>
+      useViewStore.setState((s) => {
+        const next: RoutinesSectionView = {
+          kind: 'routine',
+          routineId,
+          ...(example ? { example } : {}),
+          ...(duplicate ? { duplicate } : {}),
+          ...(botId ? { botId } : {}),
+        }
+        return {
+          main: next,
+          lastRoutinesView: next,
+          settings: { ...s.settings, open: false },
+        }
+      })
+    if (replace) inPlace(open)
+    else open()
+  })
 }
 
 /** Sets how the sidebar orders each host's non-pinned projects and No project group. */
 export function setProjectSort(projectSort: ProjectSortMode): void {
-  useViewStore.setState({ projectSort })
+  const next = readProjectSortMode(projectSort)
+  projectSortSynced = true
+  projectSortChangedLocally = true
+  useViewStore.setState({ projectSort: next })
+  flushPersistedView()
+  if (typeof window !== 'undefined' && typeof window.kettu?.settings?.update === 'function') {
+    const settingsState = useSettingsStore.getState()
+    if (!settingsState.loaded || settingsState.settings.appearance.projectSort !== next) {
+      void settingsState.update({ appearance: { projectSort: next } }).catch(() => {})
+    }
+  }
 }
+
+/**
+ * Reconciles initial `settings.json` `appearance.projectSort` with cached `view:v1` state.
+ * Returns the mode to migrate to `settings.json` once for upgrades from pre-settings builds,
+ * or `null` when no settings write is needed.
+ */
+export function reconcileProjectSortWithSettings(
+  settingsSort: ProjectSortMode,
+): ProjectSortMode | null {
+  if (projectSortChangedLocally) {
+    const localMode = useViewStore.getState().projectSort
+    projectSortSynced = true
+    flushPersistedView()
+    return localMode !== settingsSort ? localMode : null
+  }
+  const decision = reconcileProjectSortPreference({
+    settingsSort: readProjectSortMode(settingsSort),
+    viewSort: initialSavedProjectSort,
+    viewSynced: projectSortSynced,
+  })
+  projectSortSynced = true
+  if (useViewStore.getState().projectSort !== decision.mode) {
+    useViewStore.setState({ projectSort: decision.mode })
+  }
+  flushPersistedView()
+  return decision.migrateToSettings ? decision.mode : null
+}
+
+/** Applies a `settings:changed` update for `appearance.projectSort` into the view store. */
+export function applyProjectSortFromSettings(settingsSort: ProjectSortMode): void {
+  const next = readProjectSortMode(settingsSort)
+  projectSortSynced = true
+  if (useViewStore.getState().projectSort !== next) {
+    useViewStore.setState({ projectSort: next })
+  }
+}
+
+/** Expands the top-level Pinned group if it is currently collapsed. */
+export function expandPinnedGroup(): void {
+  useViewStore.setState((s) => {
+    if (!s.collapsedProjects[PINNED_GROUP]) return s
+    const collapsedProjects = { ...s.collapsedProjects }
+    delete collapsedProjects[PINNED_GROUP]
+    return { collapsedProjects }
+  })
+}
+
+function syncLoadedSettings(settingsSort: ProjectSortMode): void {
+  const migrated = reconcileProjectSortWithSettings(settingsSort)
+  if (
+    migrated !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.kettu?.settings?.update === 'function'
+  ) {
+    void useSettingsStore
+      .getState()
+      .update({ appearance: { projectSort: migrated } })
+      .catch(() => {})
+  }
+}
+
+if (useSettingsStore.getState().loaded) {
+  syncLoadedSettings(useSettingsStore.getState().settings.appearance.projectSort)
+}
+
+useSettingsStore.subscribe((state, previous) => {
+  if (!previous.loaded && state.loaded) {
+    syncLoadedSettings(state.settings.appearance.projectSort)
+    return
+  }
+  if (!previous.loaded) return
+  if (
+    shouldAutoExpandPinnedGroup(
+      previous.settings.appearance.sidebarPins,
+      state.settings.appearance.sidebarPins,
+    )
+  ) {
+    expandPinnedGroup()
+  }
+  if (state.settings.appearance.projectSort !== previous.settings.appearance.projectSort) {
+    applyProjectSortFromSettings(state.settings.appearance.projectSort)
+  }
+})
 
 /** 设置侧边栏 Bot 列表的缩放密度档位。 */
 export function setBotDensity(botDensity: BotSidebarDensity): void {
@@ -2310,15 +2481,22 @@ export function toggleBotExpanded(botId: string): void {
 
 /** Opens the workbench view for a specific Bot. */
 export function openBot(botId: string, { replace = false }: { replace?: boolean } = {}): void {
-  // A Bot opens on its chat, never on the settings it was left on.
-  const open = () =>
-    useViewStore.setState((s) => ({
-      main: { kind: 'bot', botId },
-      botManage: null,
-      settings: { ...s.settings, open: false },
-    }))
-  if (replace) inPlace(open)
-  else open()
+  const before = useViewStore.getState()
+  const leavesMain = before.main.kind !== 'bot' || before.main.botId !== botId
+  guardViewChange(
+    () => {
+      // A Bot opens on its chat, never on the settings it was left on.
+      const open = () =>
+        useViewStore.setState((s) => ({
+          main: { kind: 'bot', botId },
+          botManage: null,
+          settings: { ...s.settings, open: false },
+        }))
+      if (replace) inPlace(open)
+      else open()
+    },
+    { leavesMain },
+  )
 }
 
 /** 记录当前展示的 Bot 页面所用面板键；botId 与 panel 均未变化时跳过写入，避免无谓订阅重渲。 */
@@ -2346,9 +2524,16 @@ export function normalizeBotManagePage(page?: BotManagePage): BotManageTab {
 
 /** 打开指定 Bot 的配置中心并定位到对应标签（默认落入「角色与大脑」）。 */
 export function openBotManage(botId: string, page: BotManagePage = 'brain'): void {
-  const { main, settings } = useViewStore.getState()
-  if (main.kind !== 'bot' || main.botId !== botId || settings.open) openBot(botId)
-  useViewStore.setState({ botManage: { botId, page: normalizeBotManagePage(page) } })
+  const before = useViewStore.getState()
+  const leavesMain = before.main.kind !== 'bot' || before.main.botId !== botId
+  guardViewChange(
+    () => {
+      const { main, settings } = useViewStore.getState()
+      if (main.kind !== 'bot' || main.botId !== botId || settings.open) openBot(botId)
+      useViewStore.setState({ botManage: { botId, page: normalizeBotManagePage(page) } })
+    },
+    { leavesMain },
+  )
 }
 
 export function closeBotManage(): void {
@@ -2374,19 +2559,21 @@ export function openBotEditor(
     openBotManage(botId)
     return
   }
-  const open = () =>
-    useViewStore.setState((s) => ({
-      main: {
-        kind: 'bot-edit',
-        botId,
-        ...(example ? { example } : {}),
-        ...(prefill ? { prefill } : {}),
-        ...(botId === null && hostId !== null ? { hostId } : {}),
-      },
-      settings: { ...s.settings, open: false },
-    }))
-  if (replace) inPlace(open)
-  else open()
+  guardViewChange(() => {
+    const open = () =>
+      useViewStore.setState((s) => ({
+        main: {
+          kind: 'bot-edit',
+          botId,
+          ...(example ? { example } : {}),
+          ...(prefill ? { prefill } : {}),
+          ...(botId === null && hostId !== null ? { hostId } : {}),
+        },
+        settings: { ...s.settings, open: false },
+      }))
+    if (replace) inPlace(open)
+    else open()
+  })
 }
 
 /**
@@ -2408,79 +2595,89 @@ export function openMarketplace(options?: {
   /** 跳转到 Installed 时轻柔高亮顶部的更新条。 */
   focusUpdates?: boolean
 }): void {
-  const hasExplicitTarget =
-    options !== undefined &&
-    (options.item !== undefined ||
-      options.tab !== undefined ||
-      options.subtab !== undefined ||
-      options.hostId !== undefined ||
-      options.from !== undefined ||
-      options.focusUpdates === true)
+  const before = useViewStore.getState()
+  guardViewChange(
+    () => {
+      const hasExplicitTarget =
+        options !== undefined &&
+        (options.item !== undefined ||
+          options.tab !== undefined ||
+          options.subtab !== undefined ||
+          options.hostId !== undefined ||
+          options.from !== undefined ||
+          options.focusUpdates === true)
 
-  let scrollRestoreView: MarketplaceView | null = null
+      let scrollRestoreView: MarketplaceView | null = null
 
-  useViewStore.setState((s) => {
-    if (!hasExplicitTarget) {
-      // 当前已经在市场页且未被设置浮层遮挡时，再次点击市场入口回到市场首页。
-      if (s.main.kind === 'marketplace' && !s.settings.open) {
-        const alreadyHome =
-          !s.main.item && (!s.main.tab || s.main.tab === 'all') && !s.main.subtab && !s.main.from
-        if (alreadyHome) {
-          return s.lastMarketplaceView === s.main ? s : { lastMarketplaceView: s.main }
+      useViewStore.setState((s) => {
+        if (!hasExplicitTarget) {
+          // 当前已经在市场页且未被设置浮层遮挡时，再次点击市场入口回到市场首页。
+          if (s.main.kind === 'marketplace' && !s.settings.open) {
+            const alreadyHome =
+              !s.main.item &&
+              (!s.main.tab || s.main.tab === 'all') &&
+              !s.main.subtab &&
+              !s.main.from
+            if (alreadyHome) {
+              return s.lastMarketplaceView === s.main ? s : { lastMarketplaceView: s.main }
+            }
+            const home = marketplaceView(undefined, undefined, undefined, undefined)
+            return { main: home, lastMarketplaceView: home }
+          }
+
+          // 从设置浮层切回底层市场页，或从其他会话/页面切回上次停留的市场位置。
+          const target =
+            s.main.kind === 'marketplace'
+              ? s.main
+              : (s.lastMarketplaceView ??
+                marketplaceView(undefined, undefined, undefined, undefined))
+          if (s.main.kind !== 'marketplace' && s.lastMarketplaceView !== null) {
+            scrollRestoreView = target
+          }
+          return {
+            main: target,
+            lastMarketplaceView: target,
+            settings: { ...s.settings, open: false },
+          }
         }
-        const home = marketplaceView(undefined, undefined, undefined, undefined)
-        return { main: home, lastMarketplaceView: home }
-      }
 
-      // 从设置浮层切回底层市场页，或从其他会话/页面切回上次停留的市场位置。
-      const target =
-        s.main.kind === 'marketplace'
-          ? s.main
-          : (s.lastMarketplaceView ?? marketplaceView(undefined, undefined, undefined, undefined))
-      if (s.main.kind !== 'marketplace' && s.lastMarketplaceView !== null) {
-        scrollRestoreView = target
-      }
-      return {
-        main: target,
-        lastMarketplaceView: target,
-        settings: { ...s.settings, open: false },
-      }
-    }
+        const { item, tab, subtab, hostId, from, restoreScroll, focusUpdates } = options
+        const keptHost =
+          hostId !== undefined
+            ? hostId
+            : item && s.main.kind === 'marketplace'
+              ? s.main.hostId
+              : undefined
+        // 在 Installed 某个二级子页签下点进详情页时，自动继承当前子页签，便于返回原分类。
+        const keptSubtab =
+          subtab !== undefined
+            ? subtab
+            : item &&
+                s.main.kind === 'marketplace' &&
+                (tab ?? s.main.tab) === 'installed' &&
+                s.main.tab === 'installed'
+              ? s.main.subtab
+              : undefined
+        const next: MarketplaceView = {
+          ...marketplaceView(item, tab, keptHost, keptSubtab),
+          ...(item && from ? { from } : {}),
+        }
+        if (restoreScroll) scrollRestoreView = next
+        return {
+          main: next,
+          lastMarketplaceView: next,
+          settings: { ...s.settings, open: false },
+          ...(focusUpdates ? { marketplaceUpdatesPulse: s.marketplaceUpdatesPulse + 1 } : {}),
+        }
+      })
 
-    const { item, tab, subtab, hostId, from, restoreScroll, focusUpdates } = options
-    const keptHost =
-      hostId !== undefined
-        ? hostId
-        : item && s.main.kind === 'marketplace'
-          ? s.main.hostId
-          : undefined
-    // 在 Installed 某个二级子页签下点进详情页时，自动继承当前子页签，便于返回原分类。
-    const keptSubtab =
-      subtab !== undefined
-        ? subtab
-        : item &&
-            s.main.kind === 'marketplace' &&
-            (tab ?? s.main.tab) === 'installed' &&
-            s.main.tab === 'installed'
-          ? s.main.subtab
-          : undefined
-    const next: MarketplaceView = {
-      ...marketplaceView(item, tab, keptHost, keptSubtab),
-      ...(item && from ? { from } : {}),
-    }
-    if (restoreScroll) scrollRestoreView = next
-    return {
-      main: next,
-      lastMarketplaceView: next,
-      settings: { ...s.settings, open: false },
-      ...(focusUpdates ? { marketplaceUpdatesPulse: s.marketplaceUpdatesPulse + 1 } : {}),
-    }
-  })
-
-  // 在历史订阅执行完后登记恢复标记，让目录页与详情页能够恢复离开前的滚动位置并跳过入场动画。
-  if (scrollRestoreView) {
-    returned.add(viewKey(scrollRestoreView))
-  }
+      // 在历史订阅执行完后登记恢复标记，让目录页与详情页能够恢复离开前的滚动位置并跳过入场动画。
+      if (scrollRestoreView) {
+        returned.add(viewKey(scrollRestoreView))
+      }
+    },
+    { leavesMain: before.main.kind !== 'marketplace' },
+  )
 }
 
 /** Shows another tab of the Marketplace's directory in place, as the same step of the history. */
@@ -2558,32 +2755,42 @@ function marketplaceView(
 
 /** A task's page, on its flowchart by default unless `flow: false` asks for its timeline. */
 export function openTask(taskId: string, { flow = true }: { flow?: boolean } = {}): void {
-  useViewStore.setState((s) => ({
-    main: flow ? { kind: 'task', taskId, flow: true } : { kind: 'task', taskId },
-    settings: { ...s.settings, open: false },
-  }))
+  const before = useViewStore.getState()
+  guardViewChange(
+    () => {
+      useViewStore.setState((s) => ({
+        main: flow ? { kind: 'task', taskId, flow: true } : { kind: 'task', taskId },
+        settings: { ...s.settings, open: false },
+      }))
+    },
+    { leavesMain: before.main.kind !== 'task' || before.main.taskId !== taskId },
+  )
 }
 
 /** Opens the dual-mode workflow editor (`workflowId === null` creates a new workflow). */
 export function openWorkflowEditor(workflowId: string | null, hostId?: string | null): void {
-  useViewStore.setState((s) => ({
-    main:
-      hostId !== undefined
-        ? { kind: 'workflow-editor', workflowId, hostId }
-        : { kind: 'workflow-editor', workflowId },
-    settings: { ...s.settings, open: false },
-  }))
+  guardViewChange(() => {
+    useViewStore.setState((s) => ({
+      main:
+        hostId !== undefined
+          ? { kind: 'workflow-editor', workflowId, hostId }
+          : { kind: 'workflow-editor', workflowId },
+      settings: { ...s.settings, open: false },
+    }))
+  })
 }
 
 /** Opens the built-in Remote Desktop viewer targeting `hostId` (`null` on web client). */
 export function openRemoteDesktop(hostId: string | null, hostName?: string): void {
-  useViewStore.setState((s) => ({
-    main:
-      hostName !== undefined
-        ? { kind: 'remote-desktop', hostId, hostName }
-        : { kind: 'remote-desktop', hostId },
-    settings: { ...s.settings, open: false },
-  }))
+  guardViewChange(() => {
+    useViewStore.setState((s) => ({
+      main:
+        hostName !== undefined
+          ? { kind: 'remote-desktop', hostId, hostName }
+          : { kind: 'remote-desktop', hostId },
+      settings: { ...s.settings, open: false },
+    }))
+  })
 }
 
 /**
@@ -2619,22 +2826,31 @@ export function closeRemoteDesktop(hostId: string | null, canShow: CanShow): voi
  */
 export function openRemoteDesktopHub(options?: { forceList?: boolean }): void {
   const before = useViewStore.getState()
-  const forceList = options?.forceList === true
-  const inViewer = before.main.kind === 'remote-desktop' && !before.settings.open
-  const inHub = before.main.kind === 'remote-desktop-hub' && !before.settings.open
+  guardViewChange(
+    () => {
+      const current = useViewStore.getState()
+      const forceList = options?.forceList === true
+      const inViewer = current.main.kind === 'remote-desktop' && !current.settings.open
+      const inHub = current.main.kind === 'remote-desktop-hub' && !current.settings.open
 
-  if (!forceList && !inViewer && !inHub) {
-    const active = getReenterableRemoteDesktopSession()
-    if (active) {
-      openRemoteDesktop(active.hostId, active.hostName || undefined)
-      return
-    }
-  }
+      if (!forceList && !inViewer && !inHub) {
+        const active = getReenterableRemoteDesktopSession()
+        if (active) {
+          openRemoteDesktop(active.hostId, active.hostName || undefined)
+          return
+        }
+      }
 
-  useViewStore.setState((s) => ({
-    main: { kind: 'remote-desktop-hub' },
-    settings: { ...s.settings, open: false },
-  }))
+      useViewStore.setState((s) => ({
+        main: { kind: 'remote-desktop-hub' },
+        settings: { ...s.settings, open: false },
+      }))
+    },
+    {
+      leavesMain:
+        before.main.kind !== 'remote-desktop-hub' && before.main.kind !== 'remote-desktop',
+    },
+  )
 }
 
 /** Switches the task's page between its timeline and its flowchart, as the same step. */
@@ -2660,42 +2876,48 @@ export function taskPanel(taskId: string): string {
  *   - 若已在产出品板块内再次点击入口，清空全部筛选并回到列表页顶部。
  */
 export function openArtifacts(options?: { reset?: boolean }): void {
-  const forceReset = options?.reset === true
   const before = useViewStore.getState()
-  const resetInPlace = !forceReset && isArtifactsSection(before.main) && !before.settings.open
+  guardViewChange(
+    () => {
+      const forceReset = options?.reset === true
+      const current = useViewStore.getState()
+      const resetInPlace = !forceReset && isArtifactsSection(current.main) && !current.settings.open
 
-  if (forceReset || resetInPlace) {
-    resetArtifactsListState()
-    const home: ArtifactsSectionView = { kind: 'artifacts' }
-    useViewStore.setState((s) => ({
-      main: home,
-      lastArtifactsView: home,
-      settings: { ...s.settings, open: false },
-      sidebarResetSeq: { ...s.sidebarResetSeq, artifacts: s.sidebarResetSeq.artifacts + 1 },
-    }))
-    return
-  }
-
-  let scrollRestoreView: ArtifactsSectionView | null = null
-  useViewStore.setState((s) => {
-    if (isArtifactsSection(s.main)) {
-      return {
-        lastArtifactsView: s.main,
-        settings: { ...s.settings, open: false },
+      if (forceReset || resetInPlace) {
+        resetArtifactsListState()
+        const home: ArtifactsSectionView = { kind: 'artifacts' }
+        useViewStore.setState((s) => ({
+          main: home,
+          lastArtifactsView: home,
+          settings: { ...s.settings, open: false },
+          sidebarResetSeq: { ...s.sidebarResetSeq, artifacts: s.sidebarResetSeq.artifacts + 1 },
+        }))
+        return
       }
-    }
-    const target: ArtifactsSectionView = s.lastArtifactsView
-      ? resolveRestorableArtifactsView(s.lastArtifactsView)
-      : { kind: 'artifacts' }
-    if (s.lastArtifactsView !== null) scrollRestoreView = target
-    return {
-      main: target,
-      lastArtifactsView: target,
-      settings: { ...s.settings, open: false },
-    }
-  })
 
-  if (scrollRestoreView) returned.add(viewKey(scrollRestoreView))
+      let scrollRestoreView: ArtifactsSectionView | null = null
+      useViewStore.setState((s) => {
+        if (isArtifactsSection(s.main)) {
+          return {
+            lastArtifactsView: s.main,
+            settings: { ...s.settings, open: false },
+          }
+        }
+        const target: ArtifactsSectionView = s.lastArtifactsView
+          ? resolveRestorableArtifactsView(s.lastArtifactsView)
+          : { kind: 'artifacts' }
+        if (s.lastArtifactsView !== null) scrollRestoreView = target
+        return {
+          main: target,
+          lastArtifactsView: target,
+          settings: { ...s.settings, open: false },
+        }
+      })
+
+      if (scrollRestoreView) returned.add(viewKey(scrollRestoreView))
+    },
+    { leavesMain: !isArtifactsSection(before.main) },
+  )
 }
 
 /** The Artifacts page's Recently deleted view; Back returns to the list. */
@@ -2724,31 +2946,37 @@ export function openArtifact(
   id: string,
   { history = false, page, slide }: { history?: boolean; page?: string; slide?: number } = {},
 ): void {
-  useViewStore.setState((s) => {
-    const sideArtifactPage = { ...s.sideArtifactPage }
-    if (page)
-      sideArtifactPage[MAIN_ARTIFACT_PANEL] = { artifactId: id, pageId: page, seq: ++pageRequests }
-    else if (slide)
-      sideArtifactPage[MAIN_ARTIFACT_PANEL] = {
-        artifactId: id,
-        pageId: '',
-        slide,
-        seq: ++pageRequests,
+  guardViewChange(() => {
+    useViewStore.setState((s) => {
+      const sideArtifactPage = { ...s.sideArtifactPage }
+      if (page)
+        sideArtifactPage[MAIN_ARTIFACT_PANEL] = {
+          artifactId: id,
+          pageId: page,
+          seq: ++pageRequests,
+        }
+      else if (slide)
+        sideArtifactPage[MAIN_ARTIFACT_PANEL] = {
+          artifactId: id,
+          pageId: '',
+          slide,
+          seq: ++pageRequests,
+        }
+      else delete sideArtifactPage[MAIN_ARTIFACT_PANEL]
+      const back = s.main.kind === 'artifact' ? s.main.back : s.main
+      const next: MainView = {
+        kind: 'artifact',
+        id,
+        back,
+        ...(history && { history }),
       }
-    else delete sideArtifactPage[MAIN_ARTIFACT_PANEL]
-    const back = s.main.kind === 'artifact' ? s.main.back : s.main
-    const next: MainView = {
-      kind: 'artifact',
-      id,
-      back,
-      ...(history && { history }),
-    }
-    return {
-      main: next,
-      ...(isArtifactsSection(next) ? { lastArtifactsView: next } : {}),
-      settings: { ...s.settings, open: false },
-      sideArtifactPage,
-    }
+      return {
+        main: next,
+        ...(isArtifactsSection(next) ? { lastArtifactsView: next } : {}),
+        settings: { ...s.settings, open: false },
+        sideArtifactPage,
+      }
+    })
   })
 }
 
@@ -2829,20 +3057,22 @@ export function openNewSession(
   noProject = false,
   hostId?: string | null,
 ): void {
-  let targetPaneId: string | null = null
-  useViewStore.setState((s) => {
-    const nextLayout = showViewInLayout(
-      s.layout,
-      newSessionView(s, projectPath, agentId, noProject, hostId),
-    )
-    targetPaneId = focusedPane(nextLayout).id
-    return {
-      ...withLayout(s, nextLayout, true),
-      settings: { ...s.settings, open: false },
-    }
+  guardViewChange(() => {
+    let targetPaneId: string | null = null
+    useViewStore.setState((s) => {
+      const nextLayout = showViewInLayout(
+        s.layout,
+        newSessionView(s, projectPath, agentId, noProject, hostId),
+      )
+      targetPaneId = focusedPane(nextLayout).id
+      return {
+        ...withLayout(s, nextLayout, true),
+        settings: { ...s.settings, open: false },
+      }
+    })
+    // 显式进入新建会话页时，解绑该 pane 上正在启动的会话（转为后台完成），避免被 PendingSessionView 卡住。
+    detachPendingPane(targetPaneId)
   })
-  // 显式进入新建会话页时，解绑该 pane 上正在启动的会话（转为后台完成），避免被 PendingSessionView 卡住。
-  detachPendingPane(targetPaneId)
 }
 
 /** New session for a sub-session of `parent`, in its project, with the agent the menu chose. */
@@ -2850,23 +3080,25 @@ export function openNewSubSession(
   parent: { id: string; projectPath: string },
   agentId: AgentId,
 ): void {
-  const view: PaneView = {
-    kind: 'new',
-    agentId,
-    projectPath: parent.projectPath,
-    noProject: false,
-    parentId: parent.id,
-  }
-  let targetPaneId: string | null = null
-  useViewStore.setState((s) => {
-    const nextLayout = showViewInLayout(s.layout, view)
-    targetPaneId = focusedPane(nextLayout).id
-    return {
-      ...withLayout(s, nextLayout, true),
-      settings: { ...s.settings, open: false },
+  guardViewChange(() => {
+    const view: PaneView = {
+      kind: 'new',
+      agentId,
+      projectPath: parent.projectPath,
+      noProject: false,
+      parentId: parent.id,
     }
+    let targetPaneId: string | null = null
+    useViewStore.setState((s) => {
+      const nextLayout = showViewInLayout(s.layout, view)
+      targetPaneId = focusedPane(nextLayout).id
+      return {
+        ...withLayout(s, nextLayout, true),
+        settings: { ...s.settings, open: false },
+      }
+    })
+    detachPendingPane(targetPaneId)
   })
-  detachPendingPane(targetPaneId)
 }
 
 /** Puts New session in the main area as `openNewSession` does, leaving Settings as it is. */
@@ -2988,23 +3220,54 @@ export function openSettings(section: SettingsPart | null = null): void {
   // A phone shows one screen at a time, so Settings opens at its list of sections there.
   const list = isPhoneWindow()
   const place = section ? settingsPlace(section, null) : null
-  useViewStore.setState((s) => ({
-    settings: place
-      ? { open: true, ...place }
-      : list
-        ? { open: true, section: null, item: null }
-        : { ...s.settings, open: true },
-  }))
+  const current = useViewStore.getState().settings
+  const next = place
+    ? { open: true, ...place }
+    : list
+      ? { open: true, section: null, item: null }
+      : { ...current, open: true }
+  const apply = (): void => {
+    useViewStore.setState((s) => ({
+      settings: place
+        ? { open: true, ...place }
+        : list
+          ? { open: true, section: null, item: null }
+          : { ...s.settings, open: true },
+    }))
+  }
+  if (current.open && (current.section !== next.section || current.item !== next.item)) {
+    guardSettingsNavigation(apply)
+  } else {
+    apply()
+  }
 }
 
 /** Opens a section at one of its items' own pages, or at the list with null. */
 export function openSettingsItem(section: SettingsPart, item: string | null): void {
-  useViewStore.setState({ settings: { open: true, ...settingsPlace(section, item) } })
+  const place = settingsPlace(section, item)
+  const current = useViewStore.getState().settings
+  const apply = (): void => {
+    useViewStore.setState({ settings: { open: true, ...place } })
+  }
+  if (current.open && (current.section !== place.section || current.item !== place.item)) {
+    guardSettingsNavigation(apply)
+  } else {
+    apply()
+  }
 }
 
 /** Opens a section, or one of its items' pages, at a row, which flashes as a search result does. */
 export function openSettingsRow(section: SettingsPart, item: string | null, row: string): void {
-  useViewStore.setState({ settings: { open: true, ...settingsPlace(section, item), row } })
+  const place = settingsPlace(section, item)
+  const current = useViewStore.getState().settings
+  const apply = (): void => {
+    useViewStore.setState({ settings: { open: true, ...place, row } })
+  }
+  if (current.open && (current.section !== place.section || current.item !== place.item)) {
+    guardSettingsNavigation(apply)
+  } else {
+    apply()
+  }
 }
 
 /** Opens Agents at one agent's page, or at the list with null. */
@@ -3025,13 +3288,20 @@ export function openProviderSettings(providerId: string | null): void {
 /** What Esc does in Settings: from an item's page to its list, else out of Settings. */
 export function settingsBack(): void {
   const { settings } = useViewStore.getState()
-  if (settings.item) openSettingsItem(settings.section ?? 'agents', null)
-  else if (settings.section && isPhoneWindow()) openSettings()
-  else closeSettings()
+  if (!settings.open) return
+  guardSettingsNavigation(() => {
+    const current = useViewStore.getState().settings
+    if (current.item) openSettingsItem(current.section ?? 'agents', null)
+    else if (current.section && isPhoneWindow()) openSettings()
+    else closeSettings()
+  })
 }
 
 export function closeSettings(): void {
-  useViewStore.setState((s) => ({ settings: { ...s.settings, open: false } }))
+  if (!useViewStore.getState().settings.open) return
+  guardSettingsNavigation(() => {
+    useViewStore.setState((s) => ({ settings: { ...s.settings, open: false } }))
+  })
 }
 
 /** Shows a group's every row, or its first few again. */
@@ -3078,11 +3348,15 @@ export function openSearch(init?: {
   query?: string
   includeArchived?: boolean
 }): void {
-  useViewStore.setState((s) => ({
-    searchOpen: true,
-    searchInit: init ?? null,
-    settings: { ...s.settings, open: false },
-  }))
+  const apply = (): void => {
+    useViewStore.setState((s) => ({
+      searchOpen: true,
+      searchInit: init ?? null,
+      settings: { ...s.settings, open: false },
+    }))
+  }
+  if (useViewStore.getState().settings.open) guardSettingsNavigation(apply)
+  else apply()
 }
 
 /** Closes Search when open, and otherwise opens it unless another layer is open. */
@@ -3803,8 +4077,10 @@ export function artifactPageShown(panel: string, seq: number): void {
 
 /** The session, with the artifact beside its thread. */
 export function openSessionWithArtifact(sessionId: string, projectPath: string, id: string): void {
-  openSession(sessionId, projectPath)
-  openArtifactTab(sessionId, id)
+  guardViewChange(() => {
+    openSession(sessionId, projectPath)
+    openArtifactTab(sessionId, id)
+  })
 }
 
 function isPhoneViewport(): boolean {
@@ -4504,10 +4780,39 @@ function stepped(
   }
 }
 
+function historyMoveScopes(s: ViewStore, changes: Partial<ViewStore>): UnsavedGuardScope[] {
+  const scopes: UnsavedGuardScope[] = []
+  if (
+    s.settings.open &&
+    changes.settings &&
+    (!changes.settings.open ||
+      changes.settings.section !== s.settings.section ||
+      changes.settings.item !== s.settings.item)
+  ) {
+    scopes.push('settings')
+  }
+  if (changes.main && viewKey(changes.main) !== viewKey(s.main)) {
+    scopes.push('main')
+  }
+  return scopes
+}
+
 function move(direction: Direction, canShow: CanShow): void {
   const s = useViewStore.getState()
-  const result = stepped(s, direction, canShow, Date.now())
-  if (result) showAgain(s, result.changes, result.shown !== null)
+  const preview = stepped(s, direction, canShow, Date.now())
+  if (!preview) return
+  if (preview.shown === null) {
+    showAgain(s, preview.changes, false)
+    return
+  }
+  const scopes = historyMoveScopes(s, preview.changes)
+  const apply = (): void => {
+    const current = useViewStore.getState()
+    const next = stepped(current, direction, canShow, Date.now())
+    if (next) showAgain(current, next.changes, next.shown !== null)
+  }
+  if (scopes.length > 0) guardNavigation(scopes, apply)
+  else apply()
 }
 
 /** Applies the changes of Back or Forward; with `shown`, what they show counts as returned to. */
@@ -4539,20 +4844,35 @@ export function goForward(canShow: CanShow): void {
  * no longer in the list or can no longer show.
  */
 export function goTo(direction: Direction, target: Step, canShow: CanShow): boolean {
-  const before = useViewStore.getState()
-  if (!before.history[direction].includes(target) || !stepShows(target, canShow)) return false
-  let s = before
-  let changes: Partial<ViewStore> = {}
-  let leftAt = Date.now()
-  for (;;) {
-    const result = stepped(s, direction, canShow, leftAt)
-    if (!result) break
-    s = { ...s, ...result.changes }
-    changes = { ...changes, ...result.changes }
-    if (result.shown === target) break
-    if (result.shown) leftAt = result.shown.at
+  const compute = (before: ViewStore): Partial<ViewStore> | null => {
+    if (!before.history[direction].includes(target) || !stepShows(target, canShow)) return null
+    let s = before
+    let changes: Partial<ViewStore> = {}
+    let leftAt = Date.now()
+    for (;;) {
+      const result = stepped(s, direction, canShow, leftAt)
+      if (!result) break
+      s = { ...s, ...result.changes }
+      changes = { ...changes, ...result.changes }
+      if (result.shown === target) break
+      if (result.shown) leftAt = result.shown.at
+    }
+    return changes
   }
-  showAgain(before, changes, true)
+  const before = useViewStore.getState()
+  const preview = compute(before)
+  if (!preview) return false
+  const scopes = historyMoveScopes(before, preview)
+  const apply = (): void => {
+    const current = useViewStore.getState()
+    const changes = compute(current)
+    if (changes) showAgain(current, changes, true)
+  }
+  if (scopes.length > 0) {
+    guardNavigation(scopes, apply)
+    return true
+  }
+  apply()
   return true
 }
 

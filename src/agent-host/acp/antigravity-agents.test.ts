@@ -8,7 +8,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
-import { antigravityTokenFile, antigravityUsageProbeHome } from '../antigravity-token'
+import {
+  AGY_LEGACY_UNIFIED_SESSION_FILENAME,
+  AGY_UNIFIED_SESSION_FILENAME,
+  antigravityTokenFile,
+  antigravityUnifiedTokenFile,
+  antigravityUsageProbeHome,
+} from '../antigravity-token'
 import type { ProgramOptions, ProgramRun } from '../adapter-install'
 import type { LaunchSpec } from '../catalog'
 import type { AgentConnection } from '../connection'
@@ -258,6 +264,135 @@ describe('an added Google Antigravity agent', () => {
     expect(after.signIn).toBe('required')
     expect(after.account).toBeNull()
     expect(after.isolation?.tokenPresent).toBe(false)
+  })
+
+  it('recognizes isolated ownHome signed in with antigravity-oauth-token-unified only, reads Enterprise usage via probe home, and cleans up on logout (#6795)', async () => {
+    const dir = await tempFolder('kettu-agy-unified-enterprise-')
+    const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const folder = path.join(dir, 'agents', 'antigravity~work')
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const unifiedTokenFile = antigravityUnifiedTokenFile(folder, platform)
+    const unifiedSessionFile = path.join(
+      folder,
+      '.gemini',
+      'antigravity-cli',
+      AGY_UNIFIED_SESSION_FILENAME,
+    )
+    const legacyUnifiedSessionFile = path.join(
+      folder,
+      '.gemini',
+      AGY_LEGACY_UNIFIED_SESSION_FILENAME,
+    )
+    const settingsFile = path.join(folder, '.gemini', 'antigravity-cli', 'settings.json')
+    const onboardingFile = path.join(
+      folder,
+      '.gemini',
+      'antigravity-cli',
+      'cache',
+      'onboarding.json',
+    )
+    const unifiedTokenJson = JSON.stringify({
+      token: {
+        access_token: 'ya29.ge-access',
+        refresh_token: '1//ge-refresh',
+        token_type: 'Bearer',
+        expiry: '2099-01-01T00:00:00Z',
+      },
+      auth_method: 'gcp',
+      unified: true,
+      id_token_email: 'user@org.edu',
+      project_id: 'my-ge-project',
+      region: 'us',
+      user_tier: 'gcp-ge-standard-tier',
+      tier_display_name: 'Gemini Enterprise Standard',
+      license_type: 1,
+    })
+    const settingsJson = JSON.stringify({ gcp: { project: 'my-ge-project', location: 'us' } })
+    const onboardingJson = JSON.stringify({ enterpriseOnboardingComplete: true })
+
+    await mkdir(path.dirname(onboardingFile), { recursive: true })
+    await writeFile(unifiedTokenFile, unifiedTokenJson, 'utf8')
+    await writeFile(unifiedSessionFile, 'unified-session', 'utf8')
+    await writeFile(legacyUnifiedSessionFile, 'legacy-unified-session', 'utf8')
+    await writeFile(settingsFile, settingsJson, 'utf8')
+    await writeFile(onboardingFile, onboardingJson, 'utf8')
+
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  window: '5h',
+                  remaining_fraction: 0.9,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const probeHome = antigravityUsageProbeHome(folder, platform)
+    const runProgram = vi.fn(async (opts: ProgramOptions): Promise<ProgramRun> => {
+      const homeKey = platform === 'win32' ? 'USERPROFILE' : 'HOME'
+      expect(opts.env[homeKey]).toBe(probeHome)
+      expect(opts.env[FILE_TOKEN]).toBe('1')
+      expect(await readFile(antigravityUnifiedTokenFile(probeHome, platform), 'utf8')).toBe(
+        unifiedTokenJson,
+      )
+      expect(
+        await readFile(path.join(probeHome, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8'),
+      ).toBe(settingsJson)
+      expect(
+        await readFile(
+          path.join(probeHome, '.gemini', 'antigravity-cli', 'cache', 'onboarding.json'),
+          'utf8',
+        ),
+      ).toBe(onboardingJson)
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+
+    const { agents, launches } = await manager(program, folder, {
+      version: '1.5.32',
+      runProgram,
+    })
+    await agents.detectAll()
+
+    const before = agents.status('antigravity~work')
+    expect(before.signIn).toBe('signed-in')
+    expect(before.account).toEqual({
+      kind: 'account',
+      label: 'Gemini Enterprise Standard',
+      email: 'user@org.edu',
+    })
+    expect(before.canLogout).toBe(true)
+    expect(before.isolation?.mode).toBe('file')
+    expect(before.isolation?.tokenPresent).toBe(true)
+
+    await agents.refreshLimits('antigravity~work', { force: true, probePlan: false })
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(agents.status('antigravity~work').limits[0]?.usedPercent).toBe(10)
+
+    await agents.logout('antigravity~work')
+    expect(launches).toHaveLength(0)
+    await expect(readFile(unifiedTokenFile, 'utf8')).rejects.toThrow()
+    await expect(readFile(unifiedSessionFile, 'utf8')).rejects.toThrow()
+    await expect(readFile(legacyUnifiedSessionFile, 'utf8')).rejects.toThrow()
+
+    const after = agents.status('antigravity~work')
+    expect(after.signIn).toBe('required')
+    expect(after.account).toBeNull()
+    expect(after.isolation?.tokenPresent).toBe(false)
+    await agents.stopAll()
   })
 
   it('未初始化前按已探测 agy CLI 版本预置 forkSession 与历史消息点降级标记，旧版本自动降级关闭', async () => {

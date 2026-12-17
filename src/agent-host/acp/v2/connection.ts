@@ -72,6 +72,7 @@ import type { AgentTransport } from '../../driver'
 import { getEnv } from '../../find-command'
 import { t } from '../../i18n'
 import { normalizeLocalPath } from '../../paths'
+import type { ProcessId } from '../../process-tree'
 import { base64Size, fileBaseName } from '../../replayed-content'
 import {
   addEntry,
@@ -115,6 +116,7 @@ import {
   rewriteAgyMediaBudgetNotice,
 } from '../agy-media-budget'
 import { agyStore, agyStoreFile } from '../agy-subagents'
+import { AgyStreamRetryWatcher, type ModelRetryEffect } from '../agy-stream-retry'
 import { addModels } from '../agy-steering'
 import {
   AGY_APP_DATA_DIR_FLAG,
@@ -125,6 +127,11 @@ import {
   resolveAgyAppDataDir,
   SESSION_ARGS_META,
 } from '../agy-store'
+import {
+  codebuddyModelSelection,
+  isCodebuddyModelDependentOption,
+  type CodebuddyInitialModel,
+} from '../codebuddy-tools'
 import {
   CURSOR_PARAMETERIZED_MODEL_PICKER_META,
   encodeCursorConfigValue,
@@ -512,6 +519,16 @@ export class AcpV2Connection implements AgentConnection {
   private readonly agyConfigs = new Map<string, ConfigOption[]>()
   /** Antigravity sessions whose backing `agy acp` subprocess reported an empty/poisoned model table. */
   private readonly agyPoisonedSessions = new Set<string>()
+  /** Per-session subprocess identity injected by session-router (`sh.kettu/session-process`). */
+  private readonly sessionProcesses = new Map<string, ProcessId>()
+  /** Watches active agy prompts' acp-server logs for upstream stream timeout/retry events. */
+  private agyStreamRetry: AgyStreamRetryWatcher | null = null
+  /** CodeBuddy sessions whose reported initial model has not yet been sent back explicitly. */
+  private readonly codebuddyUnsyncedModels = new Map<string, CodebuddyInitialModel>()
+  /** CodeBuddy sessions whose runtime model has already been explicitly synced in this attachment. */
+  private readonly codebuddySyncedModels = new Set<string>()
+  /** Deduplicates concurrent pre-prompt or pre-option CodeBuddy initial model sync requests. */
+  private readonly codebuddySyncInFlight = new Map<string, Promise<ConfigOption[] | null>>()
   private readonly openAsks = new OpenAsks()
   private ompElicitationSeq = 0
   private version: string | null = null
@@ -573,6 +590,15 @@ export class AcpV2Connection implements AgentConnection {
                 ...(hooks.home ? { home: hooks.home } : {}),
               })
             : null
+      this.agyStreamRetry = new AgyStreamRetryWatcher({
+        home: () => this.agyHomeDir(),
+        platform,
+        processOf: (sessionId) => this.sessionProcessRoot(sessionId),
+        appDataDirOf: (sessionId) => this.agyAppDataDirs.get(this.rootOf(sessionId)),
+        hasConcurrentSession: (sessionId, pid) => this.hasConcurrentAgySession(sessionId, pid),
+        emit: (sessionId, effect) => this.deliverModelRetry(sessionId, effect),
+        pollMs: hooks.agyStreamRetryPollMs,
+      })
     }
     const app = client({ name: 'Kettu' })
       .onNotification(methods.client.session.update, (ctx) => {
@@ -735,7 +761,10 @@ export class AcpV2Connection implements AgentConnection {
     this.acpMetrics = new AcpMetrics({
       target: (id) => this.targets.get(id),
     })
-    void this.connection.closed.then(() => this.rejectAllActivePrompts())
+    void this.connection.closed.then(() => {
+      this.agyStreamRetry?.stop()
+      this.rejectAllActivePrompts()
+    })
   }
 
   static connect(
@@ -798,6 +827,14 @@ export class AcpV2Connection implements AgentConnection {
     target: SessionTarget,
     run: SessionRunState,
   ) {
+    if (
+      this.codebuddy &&
+      SessionUpdate.isConfigOptionUpdate(update) &&
+      !this.codebuddySyncedModels.has(sessionId)
+    ) {
+      const selection = codebuddyModelSelection(this.mapConfig(update.configOptions))
+      if (selection) this.codebuddyUnsyncedModels.set(sessionId, selection)
+    }
     if ((this.cursor || this.agy) && SessionUpdate.isConfigOptionUpdate(update)) {
       const merged = mergeConfig(
         target.context().thread.session.config,
@@ -1002,12 +1039,19 @@ export class AcpV2Connection implements AgentConnection {
           SessionUpdate.isAgentThoughtChunk(update)
         ) {
           this.acpMetrics.onOutput(sessionId)
+          this.agyStreamRetry?.onActivity(sessionId)
         } else if (SessionUpdate.isToolCallUpdate(update)) {
           const done =
             update.status === 'completed' ||
             update.status === 'failed' ||
             update.status === 'cancelled'
           this.acpMetrics.onToolState(sessionId, update.toolCallId, done)
+          this.agyStreamRetry?.onActivity(sessionId)
+        } else if (
+          SessionUpdate.isCompactionUpdate(update) ||
+          SessionUpdate.isCompactionSummaryChunk(update)
+        ) {
+          this.agyStreamRetry?.onActivity(sessionId)
         }
       }
       return
@@ -1246,6 +1290,11 @@ export class AcpV2Connection implements AgentConnection {
     this.pending.delete(sessionId)
     this.cancelTraces.delete(sessionId)
     this.acpMetrics.forget(sessionId)
+    this.agyStreamRetry?.forget(sessionId)
+    this.sessionProcesses.delete(sessionId)
+    this.codebuddyUnsyncedModels.delete(sessionId)
+    this.codebuddySyncedModels.delete(sessionId)
+    this.codebuddySyncInFlight.delete(sessionId)
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_SESSIONS) {
       this.unregistered.delete(this.unregistered.values().next().value!)
@@ -1281,6 +1330,11 @@ export class AcpV2Connection implements AgentConnection {
     this.cursorBooleanSelects.clear()
     this.agyConfigs.clear()
     this.agyPoisonedSessions.clear()
+    this.sessionProcesses.clear()
+    this.agyStreamRetry?.stop()
+    this.codebuddyUnsyncedModels.clear()
+    this.codebuddySyncedModels.clear()
+    this.codebuddySyncInFlight.clear()
     this.acpMetrics.stop()
     this.terminals.clearAll()
     this.connection.close()
@@ -1319,6 +1373,58 @@ export class AcpV2Connection implements AgentConnection {
     return this.verifyAgyAuthError(this.toError(error), sinceMs)
   }
 
+  private recordSessionProcess(sessionId: string, meta: unknown): void {
+    if (typeof meta !== 'object' || meta === null) return
+    const raw = (meta as Record<string, unknown>)['sh.kettu/session-process']
+    if (typeof raw !== 'object' || raw === null) return
+    const { pid, startedAt } = raw as { pid?: unknown; startedAt?: unknown }
+    if (
+      typeof pid === 'number' &&
+      Number.isInteger(pid) &&
+      pid > 0 &&
+      typeof startedAt === 'number' &&
+      Number.isFinite(startedAt) &&
+      startedAt > 0
+    ) {
+      this.sessionProcesses.set(sessionId, { pid, startedAt })
+    }
+  }
+
+  private sessionProcessRoot(sessionId: string): ProcessId | undefined {
+    return (
+      this.sessionProcesses.get(sessionId) ??
+      this.sessionProcesses.get(this.rootOf(sessionId)) ??
+      this.hooks.process
+    )
+  }
+
+  private agyHomeDir(): string | null {
+    const platform = this.hooks.platform ?? (process.platform as Platform)
+    return (
+      this.hooks.home ??
+      (this.hooks.env
+        ? (getEnv(this.hooks.env, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform) ?? null)
+        : null)
+    )
+  }
+
+  private hasConcurrentAgySession(sessionId: string, pid: number): boolean {
+    for (const [otherId, otherRun] of this.runs) {
+      if (otherId === sessionId) continue
+      if (otherRun.activePrompt || otherRun.state === 'running') {
+        if (this.sessionProcessRoot(otherId)?.pid === pid) return true
+      }
+    }
+    return false
+  }
+
+  private deliverModelRetry(sessionId: string, effect: ModelRetryEffect): void {
+    if (this.isClosed) return
+    const target = this.targets.get(sessionId)
+    if (!target || target.context().replaying) return
+    target.apply({ patches: [], effects: [effect] })
+  }
+
   private async verifyAgyAuthError(
     mapped: AgentRequestError,
     sinceMs: number,
@@ -1339,6 +1445,7 @@ export class AcpV2Connection implements AgentConnection {
       (this.hooks.env !== undefined && getEnv(this.hooks.env, AGY_FILE_TOKEN_ENV, platform) === '1')
     const pids: number[] = []
     if (this.hooks.process?.pid) pids.push(this.hooks.process.pid)
+    for (const proc of this.sessionProcesses.values()) pids.push(proc.pid)
     const transient = await detectAgyRecentAcpTransientNetworkError({
       home,
       platform,
@@ -1709,6 +1816,93 @@ export class AcpV2Connection implements AgentConnection {
     )
   }
 
+  private noteCodebuddyUnsyncedModel(
+    sessionId: string,
+    config: readonly ConfigOption[],
+    options: SessionOptions,
+  ): void {
+    if (!this.codebuddy) return
+    if (options.hidden === 'options' || options.hidden === 'limits') {
+      this.codebuddyUnsyncedModels.delete(sessionId)
+      this.codebuddySyncedModels.add(sessionId)
+      return
+    }
+    this.codebuddySyncedModels.delete(sessionId)
+    const selection = codebuddyModelSelection(config)
+    if (selection) this.codebuddyUnsyncedModels.set(sessionId, selection)
+    else this.codebuddyUnsyncedModels.delete(sessionId)
+  }
+
+  private markCodebuddyModelSynced(sessionId: string): void {
+    this.codebuddySyncedModels.add(sessionId)
+    this.codebuddyUnsyncedModels.delete(sessionId)
+  }
+
+  private async syncCodebuddyModel(sessionId: string): Promise<ConfigOption[] | null> {
+    if (!this.codebuddy || this.isClosed) return null
+    const existing = this.codebuddySyncInFlight.get(sessionId)
+    if (existing) return existing
+    const pending = this.codebuddyUnsyncedModels.get(sessionId)
+    if (!pending) return null
+    const run = (async (): Promise<ConfigOption[] | null> => {
+      try {
+        const response = await this.call(() =>
+          this.connection.agent.request(methods.agent.session.setConfigOption, {
+            sessionId,
+            configId: pending.optionId,
+            type: 'id' as const,
+            value: pending.value,
+          }),
+        )
+        this.markCodebuddyModelSynced(sessionId)
+        return this.mapConfig(response.configOptions)
+      } catch (error) {
+        if (this.isClosed) return null
+        if (error instanceof AgentRequestError && error.code === -32601) {
+          this.markCodebuddyModelSynced(sessionId)
+        }
+        this.hooks.log(
+          'warn',
+          `CodeBuddy session ${sessionId} failed to sync initial model ${pending.value}: ${(error as Error).message}`,
+        )
+        return null
+      }
+    })().finally(() => {
+      if (this.codebuddySyncInFlight.get(sessionId) === run) {
+        this.codebuddySyncInFlight.delete(sessionId)
+      }
+    })
+    this.codebuddySyncInFlight.set(sessionId, run)
+    return run
+  }
+
+  private async ensureCodebuddyModelBeforePrompt(
+    sessionId: string,
+    isAborted?: () => boolean,
+  ): Promise<void> {
+    if (!this.codebuddy) return
+    const updated = await this.syncCodebuddyModel(sessionId)
+    if (
+      !updated ||
+      updated.length === 0 ||
+      isAborted?.() ||
+      this.isClosed ||
+      !this.runs.has(sessionId)
+    ) {
+      return
+    }
+    const target = this.targets.get(sessionId)
+    if (!target) return
+    const current = target.context().thread.session.config
+    const merged = mergeConfig(current, updated)
+    if (JSON.stringify(current) !== JSON.stringify(merged)) {
+      target.apply({
+        patches: [{ op: 'session.update', changes: { config: merged } }],
+        effects: [],
+      })
+    }
+  }
+
   private extraDirectories(
     options: SessionOptions,
   ): { additionalDirectories: string[] } | Record<string, never> {
@@ -1760,6 +1954,7 @@ export class AcpV2Connection implements AgentConnection {
         }),
       ),
     )
+    this.recordSessionProcess(response.sessionId, response._meta)
     if (options.hidden) {
       this.hiddenCwds.set(response.sessionId, cwd)
       if (!this.hiddenSessions) this.unprompted.add(response.sessionId)
@@ -1776,6 +1971,7 @@ export class AcpV2Connection implements AgentConnection {
       },
     )
     if (!options.hidden) this.rememberAgyMode(response.sessionId, config)
+    this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
     return {
       sessionId: response.sessionId,
       config,
@@ -1818,6 +2014,7 @@ export class AcpV2Connection implements AgentConnection {
         this.hooks.log('warn', `ACP v2 replay for ${sessionId} ended without replay_complete`)
       }
     }
+    this.recordSessionProcess(sessionId, response._meta)
     this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
     const config = await this.ensureAgyModelForSession(
       sessionId,
@@ -1825,6 +2022,7 @@ export class AcpV2Connection implements AgentConnection {
       { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
     )
     if (!options.hidden) this.rememberAgyMode(sessionId, config)
+    this.noteCodebuddyUnsyncedModel(sessionId, config, options)
     return { config }
   }
 
@@ -1849,6 +2047,7 @@ export class AcpV2Connection implements AgentConnection {
         }),
       ),
     )
+    this.recordSessionProcess(sessionId, response._meta)
     this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
     const previousModel = this.agy
       ? agyModelOptionOf(this.knownAgyConfig(sessionId))?.value
@@ -1862,6 +2061,7 @@ export class AcpV2Connection implements AgentConnection {
       },
     )
     if (!options.hidden) this.rememberAgyMode(sessionId, config)
+    this.noteCodebuddyUnsyncedModel(sessionId, config, options)
     return { config }
   }
 
@@ -1953,6 +2153,7 @@ export class AcpV2Connection implements AgentConnection {
         throw retryError
       }
     }
+    this.recordSessionProcess(response.sessionId, response._meta)
     if (options.hidden) this.hiddenCwds.set(response.sessionId, cwd)
     if (this.agy) {
       if (options.hidden) {
@@ -1985,6 +2186,7 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     if (!options.hidden) this.rememberAgyMode(response.sessionId, config)
+    this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
     return {
       sessionId: response.sessionId,
       config,
@@ -2069,6 +2271,8 @@ export class AcpV2Connection implements AgentConnection {
     this.pending.delete(sessionId)
     this.hiddenCwds.delete(sessionId)
     this.acpMetrics.forget(sessionId)
+    this.agyStreamRetry?.forget(sessionId)
+    this.sessionProcesses.delete(sessionId)
     this.unprompted.delete(sessionId)
     this.agyHidden.delete(sessionId)
     this.agyDirtyHidden.delete(sessionId)
@@ -2076,6 +2280,9 @@ export class AcpV2Connection implements AgentConnection {
     this.agyModes.delete(sessionId)
     this.agyConfigs.delete(sessionId)
     this.agyPoisonedSessions.delete(sessionId)
+    this.codebuddyUnsyncedModels.delete(sessionId)
+    this.codebuddySyncedModels.delete(sessionId)
+    this.codebuddySyncInFlight.delete(sessionId)
     this.terminals.clearSession(sessionId)
     this.clearChildrenOf(sessionId)
     this.gooseCalls.delete(sessionId)
@@ -2193,12 +2400,14 @@ export class AcpV2Connection implements AgentConnection {
       this.agyDirtyHidden.add(sessionId)
     }
     const run = this.runOf(sessionId)
-    if (this.agy) {
+    if (this.agy || (this.codebuddy && this.codebuddyUnsyncedModels.has(sessionId))) {
       const { pending, settled } = this.beginPendingPrompt(run)
       try {
-        const prep = this.ensureAgyModelBeforePrompt(sessionId, () => pending.settled).then(
-          () => 'ready' as const,
-        )
+        const prep = (
+          this.agy
+            ? this.ensureAgyModelBeforePrompt(sessionId, () => pending.settled)
+            : this.ensureCodebuddyModelBeforePrompt(sessionId, () => pending.settled)
+        ).then(() => 'ready' as const)
         // Avoid unhandled rejections if cancellation settles before an in-flight fallback fails.
         prep.catch(() => {})
         const outcome = await Promise.race([prep, settled])
@@ -2220,6 +2429,7 @@ export class AcpV2Connection implements AgentConnection {
     this.cancelTraces.delete(sessionId)
     this.gooseCalls.delete(sessionId)
     this.acpMetrics.onPromptStart(sessionId)
+    this.agyStreamRetry?.onPromptStart(sessionId)
 
     // If an agent-initiated foreground turn is already active, join it cleanly.
     if (run.agentTurnActive) {
@@ -2273,6 +2483,7 @@ export class AcpV2Connection implements AgentConnection {
       }
     } catch (error) {
       if (run.activePrompt === active) run.activePrompt = null
+      this.agyStreamRetry?.onPromptEnd(sessionId)
       if (this.agy && isAgyPoisonedModelError(error)) {
         this.agyPoisonedSessions.add(sessionId)
       }
@@ -2290,6 +2501,8 @@ export class AcpV2Connection implements AgentConnection {
       }
       this.logCancelTiming(sessionId, { stopReason: null, failed: true })
       throw resolved
+    } finally {
+      this.agyStreamRetry?.onPromptEnd(sessionId)
     }
   }
 
@@ -2545,6 +2758,23 @@ export class AcpV2Connection implements AgentConnection {
         t('antigravity.model.invalid', { model: String(value) }),
       )
     }
+    const knownConfig = this.targets.get(sessionId)?.context().thread.session.config ?? []
+    const isCodebuddyModelSwitch =
+      this.codebuddy &&
+      typeof value === 'string' &&
+      (optionId === 'model' ||
+        this.codebuddyUnsyncedModels.get(sessionId)?.optionId === optionId ||
+        knownConfig.some((option) => option.id === optionId && option.category === 'model'))
+    if (isCodebuddyModelSwitch) {
+      const syncing = this.codebuddySyncInFlight.get(sessionId)
+      if (syncing) await syncing.catch(() => {})
+    } else if (
+      this.codebuddy &&
+      this.codebuddyUnsyncedModels.has(sessionId) &&
+      isCodebuddyModelDependentOption(optionId, knownConfig)
+    ) {
+      await this.syncCodebuddyModel(sessionId)
+    }
     const wireValue = this.cursor
       ? encodeCursorConfigValue(optionId, value, this.cursorBooleanSelects)
       : value
@@ -2563,6 +2793,9 @@ export class AcpV2Connection implements AgentConnection {
         this.agyPoisonedSessions.add(sessionId)
       }
       throw error
+    }
+    if (isCodebuddyModelSwitch) {
+      this.markCodebuddyModelSynced(sessionId)
     }
     let mapped = this.mapConfig(response.configOptions)
     if (this.agy) {

@@ -334,6 +334,198 @@ describe('agy-swarm 只读观测与降级引擎', () => {
       // Direct DM prompt from Kettu overrides disk WAITING while the prompt is in flight.
       expect(byName.get('dm_target')?.state).toBe('working')
     })
+
+    it('treats wake_mode="working" as actively working even when wait_since equals latestBoardSeq, while preserving wake_mode="mentions" waiting (#6671)', async () => {
+      const coordId = 'coord-wake-mode-6671'
+      const activeConv = 'worker-active-6671'
+      const sleepingConv = 'worker-sleeping-6671'
+      const idleRuntimeConv = 'worker-replayed-6671'
+      const dir = await setupSwarmDir(coordId)
+
+      await writeFile(
+        path.join(dir, 'swarm.json'),
+        JSON.stringify({ version: 1, swarm_id: coordId, created_at: '2026-12-17T04:00:00Z' }),
+      )
+      await writeFile(
+        path.join(dir, 'members.json'),
+        JSON.stringify({
+          title: 'Wake Mode Classification',
+          members: {
+            coordinator: {
+              conversation_id: coordId,
+              role: 'coordinator',
+              desired_state: 'RUNNING',
+              phase: 'RUNNING',
+              wake_mode: 'mentions',
+              wait_since: 36,
+              last_read_seq: 36,
+              killed: false,
+            },
+            'worker-a': {
+              conversation_id: activeConv,
+              role: 'worker',
+              desired_state: 'RUNNING',
+              phase: 'RUNNING',
+              wake_mode: 'working',
+              wait_since: 36,
+              last_read_seq: 36,
+              last_nudged_seq: 36,
+              killed: false,
+            },
+            'worker-b': {
+              conversation_id: sleepingConv,
+              role: 'worker',
+              desired_state: 'RUNNING',
+              phase: 'RUNNING',
+              wake_mode: 'mentions',
+              wait_since: 36,
+              last_read_seq: 36,
+              last_nudged_seq: 36,
+              killed: false,
+            },
+            'worker-c': {
+              conversation_id: idleRuntimeConv,
+              role: 'worker',
+              desired_state: 'RUNNING',
+              phase: 'RUNNING',
+              wake_mode: 'working',
+              wait_since: 36,
+              last_read_seq: 36,
+              killed: false,
+            },
+          },
+        }),
+      )
+      await writeFile(
+        path.join(dir, 'board.jsonl'),
+        [
+          JSON.stringify({
+            seq: 35,
+            agent: 'coordinator',
+            text: '@worker-a implement the fix',
+            time: '2026-12-17T04:01:00Z',
+            kind: 'brief',
+          }),
+          JSON.stringify({
+            seq: 36,
+            agent: 'coordinator',
+            text: '@worker-b standby for review',
+            time: '2026-12-17T04:01:01Z',
+            kind: 'brief',
+          }),
+        ].join('\n'),
+      )
+
+      const withRuntime = await readAgySwarmFromDisk(coordId, {
+        home: tempHome,
+        memberRuntimeState: (conv) => {
+          if (conv === coordId) return { running: false }
+          if (conv === activeConv) return { running: true }
+          // Sleeping worker simulates stale SQLite CASCADE_RUN_STATUS_RUNNING.
+          if (conv === sleepingConv) return { running: true }
+          // Replayed/stopped runtime stays waiting in the UI snapshot despite stale disk wake_mode.
+          if (conv === idleRuntimeConv) return { running: false }
+          return null
+        },
+      })
+
+      expect(withRuntime).not.toBeNull()
+      const byNameWithRuntime = new Map(withRuntime!.members.map((m) => [m.name, m]))
+      expect(byNameWithRuntime.get('worker-a')?.state).toBe('working')
+      expect(byNameWithRuntime.get('worker-b')?.state).toBe('waiting')
+      expect(byNameWithRuntime.get('worker-c')?.state).toBe('waiting')
+
+      // Without runtime state, disk wake_mode="working" still resolves as working while
+      // wake_mode="mentions" at latestBoardSeq remains waiting.
+      const diskOnly = await readAgySwarmFromDisk(coordId, { home: tempHome })
+      expect(diskOnly).not.toBeNull()
+      const byNameDiskOnly = new Map(diskOnly!.members.map((m) => [m.name, m]))
+      expect(byNameDiskOnly.get('worker-a')?.state).toBe('working')
+      expect(byNameDiskOnly.get('worker-b')?.state).toBe('waiting')
+      expect(byNameDiskOnly.get('worker-c')?.state).toBe('working')
+    })
+
+    it('tracks disk member states independently of runtime feedback and fires onMemberDiskWake on waiting->working transition (#6671)', async () => {
+      const coordId = 'coord-disk-wake-6671'
+      const workerConv = 'worker-disk-wake-6671'
+      const dir = await setupSwarmDir(coordId)
+
+      await writeFile(
+        path.join(dir, 'swarm.json'),
+        JSON.stringify({ version: 1, swarm_id: coordId, created_at: '2026-12-17T04:10:00Z' }),
+      )
+      await writeFile(
+        path.join(dir, 'board.jsonl'),
+        JSON.stringify({
+          seq: 10,
+          agent: 'coordinator',
+          text: '@builder run checks',
+          time: '2026-12-17T04:10:01Z',
+          kind: 'brief',
+        }),
+      )
+      await writeFile(
+        path.join(dir, 'members.json'),
+        JSON.stringify({
+          title: 'Disk Wake',
+          members: {
+            coordinator: { conversation_id: coordId, role: 'coordinator', phase: 'RUNNING' },
+            builder: {
+              conversation_id: workerConv,
+              role: 'worker',
+              phase: 'RUNNING',
+              wake_mode: 'mentions',
+              wait_since: 10,
+              killed: false,
+            },
+          },
+        }),
+      )
+
+      const woken: string[][] = []
+      const engine = new AgySwarm({
+        home: tempHome,
+        debounceMs: 20,
+        pollMs: 5_000,
+        memberRuntimeState: () => ({ running: false }),
+        onSnapshot: () => {},
+        onMemberDiskWake: (_coord, ids) => woken.push([...ids]),
+      })
+
+      try {
+        await engine.refresh(coordId)
+        expect(engine.diskMemberStateOf(coordId, workerConv, 'builder')).toBe('waiting')
+        expect(woken).toEqual([])
+
+        // Worker wakes on disk while subagent runtime still reports running: false.
+        await writeFile(
+          path.join(dir, 'members.json'),
+          JSON.stringify({
+            title: 'Disk Wake',
+            members: {
+              coordinator: { conversation_id: coordId, role: 'coordinator', phase: 'RUNNING' },
+              builder: {
+                conversation_id: workerConv,
+                role: 'worker',
+                phase: 'RUNNING',
+                wake_mode: 'working',
+                wait_since: 10,
+                killed: false,
+              },
+            },
+          }),
+        )
+        await engine.refresh(coordId)
+        expect(engine.diskMemberStateOf(coordId, workerConv, 'builder')).toBe('working')
+        expect(woken).toEqual([[workerConv]])
+
+        // Repeated refresh while still working does not re-fire onMemberDiskWake.
+        await engine.refresh(coordId)
+        expect(woken).toEqual([[workerConv]])
+      } finally {
+        engine.stop()
+      }
+    })
   })
 
   describe('board.jsonl naive timestamp UTC normalization', () => {

@@ -135,7 +135,7 @@ Secrets never accept a `default`, live exclusively in the host key store (max 8,
 
 A plugin script may only invoke APIs covered by permissions declared in `extensions["sh.kettu"].permissions` and approved by the user at install or update time.
 
-### Complete Permission Table (16 Permissions)
+### Complete Permission Table (17 Permissions)
 
 | Permission                          | Risk    | Grants                                                                                                                                                                                                             |
 | ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -156,6 +156,7 @@ A plugin script may only invoke APIs covered by permissions declared in `extensi
 | `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                           |
 | `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (checked at runtime on the host)                                                                                                        |
 | `usage.read`                        | normal  | `usage.limits.list` (cached per-account subscription quota snapshots using opaque non-PII keys; triggers no provider requests)                                                                                     |
+| `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu sidebar project; blocks unsafe paths and never adds without explicit confirmation)                                           |
 
 ### Update Approval Gate
 
@@ -174,26 +175,26 @@ Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the d
 
 ### Runtime Limits
 
-| Resource / Limit                      | Value                                                                                                                                                  |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| QuickJS runtime memory                | 64 MiB per plugin                                                                                                                                      |
-| QuickJS call stack                    | 256 KiB per plugin                                                                                                                                     |
-| Script bundle size                    | 8 MiB                                                                                                                                                  |
-| Single sync turn / callback deadline  | 2,000 ms (`500 ms` for `session.beforeSend` & `session.permissionRequested`)                                                                           |
-| Overall async call answer timeout     | 30,000 ms (`60,000 ms` default for `network.download`, `120,000 ms` for `remote.inbox.send`)                                                           |
-| JSON value crossing bridge            | 1 MiB (`3 MiB` for `sync.*` hooks carrying 2 MiB ciphertext Base64)                                                                                    |
-| Pending timers & in-flight host calls | 256 each per plugin                                                                                                                                    |
-| Console log line length               | 8 KiB (truncated)                                                                                                                                      |
-| Crash circuit breaker                 | 3 deadline/memory crashes within 60 seconds disables the script; re-enabling (`plugins.setEnabled`) or reloading (`plugins.reload`) resets the breaker |
-| Plugin storage (`storage.*`)          | 256 KiB total JSON, 1,000 keys, 128 chars/key                                                                                                          |
-| Status line (`status.set`)            | 120 characters, single line                                                                                                                            |
-| Random bytes (`random.bytes`)         | 1..256 bytes per call (returned as lowercase hex)                                                                                                      |
-| Crypto & Base64 primitives            | 1 MiB raw byte ceiling per call                                                                                                                        |
-| `network.fetch`                       | 256 KiB request body & 256 KiB UTF-8 response body; 1 s..60 s timeout (default 20 s)                                                                   |
-| `network.download`                    | 10 MiB per file; max 10 files / 64 MiB held per plugin; 5 min TTL, single-use handle                                                                   |
-| `network.ws.*`                        | Max 4 open WebSockets per plugin                                                                                                                       |
-| `sessions.start`                      | Max 3 concurrently working sessions and max 10 starts per rolling 24 hours per plugin                                                                  |
-| `remote.stream.send`                  | 256 KiB JSON payload per message                                                                                                                       |
+| Resource / Limit                      | Value                                                                                                                                                                                                         |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| QuickJS runtime memory                | 64 MiB per plugin                                                                                                                                                                                             |
+| QuickJS call stack                    | 256 KiB per plugin                                                                                                                                                                                            |
+| Script bundle size                    | 8 MiB                                                                                                                                                                                                         |
+| Single sync turn / callback deadline  | 2,000 ms (`500 ms` for `session.beforeSend` & `session.permissionRequested`)                                                                                                                                  |
+| Overall async call answer timeout     | 30,000 ms (`60,000 ms` default for `network.download`, `100,000 ms` for `projects.add` with a 90 s user confirmation card, `115,000 ms` for `view.action`/`action.run`, `120,000 ms` for `remote.inbox.send`) |
+| JSON value crossing bridge            | 1 MiB (`3 MiB` for `sync.*` hooks carrying 2 MiB ciphertext Base64)                                                                                                                                           |
+| Pending timers & in-flight host calls | 256 each per plugin                                                                                                                                                                                           |
+| Console log line length               | 8 KiB (truncated)                                                                                                                                                                                             |
+| Crash circuit breaker                 | 3 deadline/memory crashes within 60 seconds disables the script; re-enabling (`plugins.setEnabled`) or reloading (`plugins.reload`) resets the breaker                                                        |
+| Plugin storage (`storage.*`)          | 256 KiB total JSON, 1,000 keys, 128 chars/key                                                                                                                                                                 |
+| Status line (`status.set`)            | 120 characters, single line                                                                                                                                                                                   |
+| Random bytes (`random.bytes`)         | 1..256 bytes per call (returned as lowercase hex)                                                                                                                                                             |
+| Crypto & Base64 primitives            | 1 MiB raw byte ceiling per call                                                                                                                                                                               |
+| `network.fetch`                       | 256 KiB request body & 256 KiB UTF-8 response body; 1 s..60 s timeout (default 20 s)                                                                                                                          |
+| `network.download`                    | 10 MiB per file; max 10 files / 64 MiB held per plugin; 5 min TTL, single-use handle                                                                                                                          |
+| `network.ws.*`                        | Max 4 open WebSockets per plugin                                                                                                                                                                              |
+| `sessions.start`                      | Max 3 concurrently working sessions and max 10 starts per rolling 24 hours per plugin                                                                                                                         |
+| `remote.stream.send`                  | 256 KiB JSON payload per message                                                                                                                                                                              |
 
 ### Lifecycle and Lazy Activation
 

@@ -82,11 +82,16 @@ export interface BetaVerificationSnapshot {
   version: string
   activeMinutes: number
   dismissedPrompt: boolean
+  /** Active-minute target set when the user snoozed the first confirmation prompt, or null. */
+  snoozedUntilMinutes?: number | null
   signedIn: boolean
   cloudEnabled: boolean
   status: BetaVerificationStatus | null
   error?: string
 }
+
+/** Default active-minute delay applied when the user chooses to be reminded later on a beta build. */
+export const DEFAULT_BETA_PROMPT_SNOOZE_MINUTES = 30
 
 /** Maximum reason length accepted when reporting an issue on a beta build. */
 export const BETA_VOTE_REASON_MAX = 2_000
@@ -164,7 +169,8 @@ export function isBetaPromptEligible(snapshot: BetaVerificationSnapshot | null):
   const status = snapshot.status
   if (!isBetaVotingOpen(status)) return false
   if (status!.myVote !== null) return false
-  return snapshot.activeMinutes >= status!.minActiveMinutes
+  const requiredMinutes = Math.max(status!.minActiveMinutes, snapshot.snoozedUntilMinutes ?? 0)
+  return snapshot.activeMinutes >= requiredMinutes
 }
 
 /** Formats a summary's approval rate as an integer percentage (0-100), handling 0..1 or 0..100 inputs. */
@@ -570,6 +576,31 @@ export function shouldDismissUpdatedNoticeOnReleaseNotesClose(
   const currentVersion =
     normalizeReleaseVersion(status.current) ?? status.current.replace(/^v/i, '')
   return targetVersion === currentVersion
+}
+
+export interface UpdateModalsState<TTarget = { version: string; context: ReleaseNotesContext }> {
+  dialogOpen: boolean
+  releaseNotesTarget: TTarget | null
+}
+
+/**
+ * Transitions the update prompt open state without allowing the release notes modal to stay open
+ * alongside it.
+ */
+export function transitionUpdateDialogOpen<TTarget>(
+  current: UpdateModalsState<TTarget>,
+  open: boolean,
+): UpdateModalsState<TTarget> {
+  return open
+    ? { dialogOpen: true, releaseNotesTarget: null }
+    : { dialogOpen: false, releaseNotesTarget: current.releaseNotesTarget }
+}
+
+/**
+ * Transitions modal state when opening release notes so it never stacks above the update prompt.
+ */
+export function transitionReleaseNotesOpen<TTarget>(target: TTarget): UpdateModalsState<TTarget> {
+  return { dialogOpen: false, releaseNotesTarget: target }
 }
 
 /**

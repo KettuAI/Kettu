@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useSyncExternalStore } from 'react'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { prefersReducedMotion } from '@renderer/stores/settings'
-import { loadThrough, useThreadsStore, type Replica } from '@renderer/stores/threads'
+import { loadForJump, useThreadsStore, type Replica } from '@renderer/stores/threads'
 import { openSession, shownLayoutSessions, useViewStore } from '@renderer/stores/view'
 
 /** A sub-agent's block to bring into view; the block takes it once it renders. */
@@ -86,12 +86,12 @@ function readyReplica(sessionId: string): Promise<Replica | null> {
   })
 }
 
-/** Loads the parent's older pages when the block lies before the loaded ones. */
+/** Loads a bounded window around the block when it lies before the loaded pages. */
 async function loadEntry(parentId: string, entryId: string): Promise<void> {
   const replica = await readyReplica(parentId)
-  if (!replica?.state || replica.state.byId[entryId] || replica.older === null) return
-  // Nothing tells which page holds it, so the thread loads back to its start, as a jump there does.
-  await loadThrough(parentId, 0)
+  if (!replica?.state || replica.state.byId[entryId]) return
+  if (replica.older === null && replica.gap === null) return
+  await loadForJump(parentId, { pos: null, entryId })
 }
 
 // A scroll that sends no scrollend, as one already in place, counts as ended after this.

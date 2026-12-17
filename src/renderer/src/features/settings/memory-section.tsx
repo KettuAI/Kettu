@@ -25,6 +25,7 @@ import {
 import {
   AddButton,
   AddProjectButton,
+  BotMemorySwitch,
   DegradedLayerCard,
   EmptyAllProjects,
   EmptyLayer,
@@ -148,6 +149,7 @@ export function useMemorySection(): SectionDef {
     itemPage: (item: string) => <MemoryEntryPage item={item} />,
   }
   const switchRow = { id: 'enabled', setting: 'memory.enabled' as const }
+  const botSwitchRow = { id: 'bot-enabled', setting: 'memory.botEnabled' as const }
 
   const hasExternalConfigured =
     providers.defaultBackend !== BUILTIN_MEMORY_BACKEND_ID || overrideCount > 0
@@ -192,6 +194,7 @@ export function useMemorySection(): SectionDef {
       ...base,
       rows: [
         { ...switchRow, searchOnly: true, render: () => null },
+        { ...botSwitchRow, searchOnly: true, render: () => null },
         { id: 'providers', setting: 'memory.defaultBackend', searchOnly: true, render: () => null },
         ...providerSearchRows(false),
       ],
@@ -256,16 +259,40 @@ export function useMemorySection(): SectionDef {
       ) : undefined,
   })
 
+  const botEnabled = read.botEnabled ?? read.enabled
+  const supportsIndependentBotMemory = read.botEnabled !== undefined
+  const anyMemoryEnabled = read.enabled || botEnabled
+
   const rows: RowDef[] = [
     {
       ...switchRow,
-      description: t(read.enabled ? 'memory.switch.on' : 'memory.switch.off'),
+      description: t(
+        read.enabled
+          ? 'memory.switch.on'
+          : botEnabled
+            ? 'memory.switch.offBotOn'
+            : 'memory.switch.off',
+      ),
       group: stateGroup,
       render: () => <MemorySwitch enabled={read.enabled} />,
     },
+    supportsIndependentBotMemory
+      ? {
+          ...botSwitchRow,
+          description: t(
+            botEnabled
+              ? read.enabled
+                ? 'memory.botSwitch.on'
+                : 'memory.botSwitch.onIndependent'
+              : 'memory.botSwitch.off',
+          ),
+          group: stateGroup,
+          render: () => <BotMemorySwitch enabled={botEnabled} />,
+        }
+      : { ...botSwitchRow, searchOnly: true, render: () => null },
   ]
 
-  if (read.enabled) {
+  if (anyMemoryEnabled) {
     if (showProviderControls) {
       rows.push({
         id: 'providers',

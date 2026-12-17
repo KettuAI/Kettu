@@ -119,3 +119,101 @@ export function resolveRemoteFileAttachmentPath(
 ): RemoteHostPathResult {
   return resolveRemoteHostAttachmentPath(filePath, targetHostId)
 }
+
+const ATTACHMENT_ADD_ACTION_IDS: ReadonlySet<string> = new Set([
+  'files',
+  'remote-files',
+  'folder',
+  'screenshot',
+])
+
+/**
+ * Reports whether a composer `+` menu row creates a draft attachment (files, photos, folders, or
+ * browser screenshots) rather than inserting text or a text-serialized reference.
+ */
+export function isAttachmentAddAction(id: string): boolean {
+  return ATTACHMENT_ADD_ACTION_IDS.has(id)
+}
+
+/**
+ * Removes attachment-creating rows (and any sections that become empty) from the composer `+` menu
+ * when the current launch mode accepts text only.
+ */
+export function filterAddSectionsForAttachmentPolicy<
+  TRow extends { id: string },
+  TSection extends { rows: readonly TRow[] },
+>(sections: readonly TSection[], attachmentsDisabled: boolean): TSection[] {
+  if (!attachmentsDisabled) return [...sections]
+  const filtered: TSection[] = []
+  for (const section of sections) {
+    const rows = section.rows.filter((row) => !isAttachmentAddAction(row.id))
+    if (rows.length > 0) {
+      filtered.push({ ...section, rows })
+    }
+  }
+  return filtered
+}
+
+export interface ComposerPastePolicyInput {
+  /** True when the active composer mode accepts text only and disallows file/image attachments. */
+  attachmentsDisabled: boolean
+  /** True when the desktop clipboard bridge accepted files copied from the OS file manager. */
+  hasDiskFiles?: boolean
+  /** True when clipboardData.files carries more than one file (e.g. multiple copied images). */
+  hasMultipleFiles?: boolean
+  /** True when clipboardData.files carries at least one non-image file (e.g. PDF, DOCX, folder). */
+  hasNonImageFiles?: boolean
+  /** True when pastedImages extracted image files to attach (excludes spreadsheet image+table). */
+  hasPastedImages?: boolean
+  /** True when clipboard carries Kettu's structured inline quote payload. */
+  hasClipboardQuotes?: boolean
+  /** True when plain text exceeds the long-paste attachment threshold. */
+  hasLongText?: boolean
+}
+
+export type ComposerPasteAction =
+  | 'attach-disk-files'
+  | 'attach-images'
+  | 'insert-quotes'
+  | 'attach-long-text'
+  | 'reject-attachments'
+  | 'allow-text'
+
+/**
+ * Decides how a composer paste event is handled. In text-only mode, file and image pastes are
+ * rejected instead of creating draft attachments, while long plain text and spreadsheet text
+ * fall through as normal text paste.
+ */
+export function resolveComposerPasteAction({
+  attachmentsDisabled,
+  hasDiskFiles = false,
+  hasMultipleFiles = false,
+  hasNonImageFiles = false,
+  hasPastedImages = false,
+  hasClipboardQuotes = false,
+  hasLongText = false,
+}: ComposerPastePolicyInput): ComposerPasteAction {
+  if (attachmentsDisabled) {
+    if (hasDiskFiles || hasMultipleFiles || hasNonImageFiles || hasPastedImages) {
+      return 'reject-attachments'
+    }
+    if (hasClipboardQuotes) return 'insert-quotes'
+    return 'allow-text'
+  }
+  if (hasDiskFiles) return 'attach-disk-files'
+  if (hasPastedImages) return 'attach-images'
+  if (hasClipboardQuotes) return 'insert-quotes'
+  if (hasLongText) return 'attach-long-text'
+  return 'allow-text'
+}
+
+/**
+ * Returns the attachment keys hidden from the tray because inline chips represent them, or
+ * undefined in text-only mode so any carried-over draft attachments stay visible and removable.
+ */
+export function resolveVisibleAttachmentHiddenKeys(
+  hidden: ReadonlySet<string> | undefined,
+  attachmentsDisabled: boolean,
+): ReadonlySet<string> | undefined {
+  return attachmentsDisabled ? undefined : hidden
+}

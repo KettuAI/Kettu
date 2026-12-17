@@ -37,5 +37,13 @@
     "failed": "{{label}} didn’t work",
     "invalid": "{{label}} got an answer Kettu can’t use",
     "request_failed": "{{label}} didn’t run"
+  },
+  "projectAdd": {
+    "confirm": "Add as project",
+    "folder": "Folder",
+    "name": "Project name",
+    "expiresIn": "Expires in {{time}}",
+    "queue": "{{current}} of {{total}}",
+    "failed": "Couldn’t add project: {{error}}"
   }
 }

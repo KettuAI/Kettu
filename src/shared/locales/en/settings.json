@@ -4239,7 +4239,15 @@
       "name": "Use memory",
       "on": "Every agent is handed memory when its session starts and can add to it. In Kettu’s sessions, each harness’s own memory is turned off.",
       "off": "Off: each agent goes back to its own memory, as its harness keeps it.",
+      "offBotOn": "Off: regular sessions go back to each harness’s own memory. Bot memory stays on below.",
       "keywords": "memory on off auto memory"
+    },
+    "botSwitch": {
+      "name": "Bot memory",
+      "on": "Bots receive their own memory layer across chats and CLIs, and can read and update it.",
+      "onIndependent": "On independently: Bot chats and work sessions keep their own memory layer and tools (scoped to layer bot), while regular sessions keep native CLI memory.",
+      "off": "Off: Bots do not receive or update their own memory layer.",
+      "keywords": "bot memory independent layer on off"
     },
     "providers": {
       "keywords": "memory backend provider storage routing plugin builtin markdown",
@@ -5856,9 +5864,11 @@
       "copySubtitle": "Prefilled from plugin “{{plugin}}”. Saving creates an editable custom copy.",
       "titleLabel": "Name",
       "titlePlaceholder": "e.g. Code Reviewer",
+      "titleRequired": "Enter a role name.",
       "slugLabel": "Slug",
       "slugPlaceholder": "e.g. code-reviewer",
       "slugHint": "File: marketplace/roles/{{file}}",
+      "slugRequired": "Enter a role slug.",
       "slugInvalid": "Use 1–64 lowercase letters, digits, dots, underscores, or hyphens (no “..”).",
       "slugExists": "A custom role with this slug already exists.",
       "descriptionLabel": "Short description",
@@ -5877,6 +5887,7 @@
       "needsHint": "Comma-separated identifiers; verified before starting or switching to this role.",
       "instructionsLabel": "Role instructions",
       "instructionsPlaceholder": "Describe the persona, review criteria, workflow, and output style…",
+      "instructionsRequired": "Enter role instructions.",
       "byteCount": "{{used}} / {{limit}} KiB",
       "tooLarge": "Role file exceeds the 32 KiB size limit.",
       "previewTitle": "Markdown frontmatter preview",

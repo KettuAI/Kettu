@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { UpdateChannel, UpdateStatus } from '@shared/updates'
 import type { SettingsSection } from '../main/settings-schema'
 import { DaemonUpdater } from './remote-updater'
@@ -289,5 +289,107 @@ describe('DaemonUpdater channel switching and staged artifact cleanup (#6411)', 
     updater.settingsChanged(new Set<SettingsSection>(['updates']))
     expect(changes).toHaveLength(0)
     expect(requests).toHaveLength(0)
+  })
+})
+
+describe('DaemonUpdater Linux systemd cgroup background-process confirmation (#6719)', () => {
+  it('enters awaiting_confirmation with now/cancel choices, rejects disallowed actions, and launches install on confirm(now)', async () => {
+    const bundleDir = await makeInstalledBundle('0.1.77')
+    const tmpDir = await makeTempDir('kettu-daemon-updater-cgroup-tmp-')
+    const key = keyPair()
+    const pkgName = daemonPackageFile('linux', 'x64')
+    const pkgBytes = Buffer.from('verified-linux-daemon-0.1.80-payload')
+    const pkgSha = createHash('sha256').update(pkgBytes).digest('hex')
+    const checksums = `${pkgSha}  ${pkgName}\n`
+    const targetVersion = '0.1.80'
+    const runInstall = vi.fn(async () => ({}))
+    const changes: UpdateStatus[] = []
+    const initiator = { kind: 'remote' as const, deviceId: 'dev-mac-1', deviceName: 'Mac' }
+
+    const { fetch } = releasesFetch({
+      [BASE]: {
+        latest: targetVersion,
+        files: {
+          ...signedFiles(
+            targetVersion,
+            {
+              'install.sh': '#!/bin/sh\nexit 0\n',
+              'kettu-daemon-sha256sums.txt': checksums,
+            },
+            key.privateKey,
+          ),
+          [`${targetVersion}/${pkgName}`]: pkgBytes,
+        },
+      },
+    })
+
+    const updater = new DaemonUpdater({
+      version: '0.1.77',
+      bundleDir,
+      service: true,
+      platform: 'linux',
+      arch: 'x64',
+      env: { [RELEASES_ENV]: BASE },
+      tmpDir,
+      keys: [key.raw],
+      releaseOptions: () => ({ cloudEnabled: true, source: 'auto', channel: 'stable' }),
+      fetch,
+      busyWork: async () => ({
+        sessions: [],
+        terminals: [
+          { id: 'cgroup:101', projectPath: '', title: 'ssh-agent', pid: 101, background: true },
+          { id: 'cgroup:202', projectPath: '', title: 'java', pid: 202, background: true },
+        ],
+        systemdCgroupKill: true,
+      }),
+      runInstall,
+      installFlushMs: 0,
+      onChanged: (status) => changes.push(status),
+    })
+    activeUpdaters.push(updater)
+
+    updater.startRemoteDownload(initiator)
+    await waitFor(() => updater.getStatus().phase === 'awaiting_confirmation')
+
+    const awaiting = updater.getStatus()
+    expect(awaiting.confirmation).toMatchObject({
+      version: targetVersion,
+      initiator,
+      choices: ['now', 'cancel'],
+      busy: {
+        sessions: 0,
+        terminals: 2,
+        backgroundTerminals: 2,
+        systemdCgroupKill: true,
+      },
+    })
+    const requestId = awaiting.confirmation!.requestId
+
+    // Stale requestId and disallowed whenIdle must not clear awaiting_confirmation or launch install.
+    const staleRes = updater.confirm('stale-req', 'now', initiator)
+    expect(staleRes.phase).toBe('awaiting_confirmation')
+    expect(staleRes.confirmation?.requestId).toBe(requestId)
+
+    const disallowedRes = updater.confirm(requestId, 'whenIdle', initiator)
+    expect(disallowedRes.phase).toBe('awaiting_confirmation')
+    expect(disallowedRes.confirmation?.requestId).toBe(requestId)
+    expect(runInstall).not.toHaveBeenCalled()
+
+    // Confirming 'now' synchronously enters restarting, clears confirmation, and invokes runInstall.
+    const confirmed = updater.confirm(requestId, 'now', initiator)
+    expect(confirmed.phase).toBe('restarting')
+    expect(confirmed.confirmation).toBeNull()
+    expect(confirmed.requestId).toBe(requestId)
+    expect(changes.at(-1)?.phase).toBe('restarting')
+
+    await waitFor(() => runInstall.mock.calls.length === 1)
+    expect(runInstall).toHaveBeenCalledWith(
+      '#!/bin/sh\nexit 0\n',
+      ['--version', targetVersion],
+      expect.objectContaining({
+        KETTU_CHECKSUMS: checksums,
+        KETTU_PACKAGE_FILE: expect.stringContaining(pkgName),
+      }),
+    )
   })
 })

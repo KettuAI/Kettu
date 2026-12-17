@@ -42,8 +42,19 @@ import { offered, pickedValues } from '../started-options'
 import { NATIVE_SIDE_BOUNDARY, nativeSidePrompt } from '../side-chat'
 import { ClaudeConnection, promptContent, type ClaudeConnectionOptions } from './connection'
 import { claudeSdkDriver } from './driver'
-import { ANSWER_IN_REPLY, QUESTION_UNREADABLE, QUESTIONS_SKIPPED } from './permissions'
-import type { PostModelSwitchHookInput, SdkMessage, StoredMessage } from './sdk'
+import {
+  ANSWER_IN_REPLY,
+  CANCELLED,
+  QUESTION_UNREADABLE,
+  QUESTIONS_SKIPPED,
+  REJECTED,
+} from './permissions'
+import type {
+  PostModelSwitchHookInput,
+  PreToolUseHookInput,
+  SdkMessage,
+  StoredMessage,
+} from './sdk'
 import { denialAnswer, PluginHooks, requestFacts } from '../plugin-runtime/hooks'
 import { pluginClient } from '../testing/plugin-host'
 
@@ -365,15 +376,18 @@ describe('the Claude Agent SDK driver', () => {
       permissionMode: 'acceptEdits',
       includePartialMessages: true,
       settingSources: ['user', 'project', 'local'],
-      allowedTools: ['mcp__kettu__set_plan'],
       systemPrompt: { type: 'preset', preset: 'claude_code', append: 'Plan first.' },
       extraArgs: { 'replay-user-messages': null, 'mcp-config': expect.any(String) },
     })
+    expect(options.allowedTools).toBeUndefined()
+    expect(options.hooks?.PreToolUse).toEqual([
+      { matcher: '^mcp__kettu__', hooks: [expect.any(Function)] },
+    ])
     expect(options.mcpServers).toBeUndefined()
     expect(sdk.last.mcpServers).toEqual({
       kettu: { type: 'http', url: 'http://127.0.0.1:9/mcp', headers: { 'X-Key': 'k' } },
     })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     expect(options.disallowedTools).toEqual(['EnterWorktree', 'ExitWorktree'])
     expect(options.env).toMatchObject({
       PATH: '/usr/bin',
@@ -386,7 +400,14 @@ describe('the Claude Agent SDK driver', () => {
     expect(spawned).toEqual([
       expect.objectContaining({
         command: '/opt/claude/bin/claude',
-        args: ['--output-format', 'stream-json', '--mcp-config', options.extraArgs!['mcp-config']],
+        args: [
+          '--output-format',
+          'stream-json',
+          '--settings',
+          options.settings,
+          '--mcp-config',
+          options.extraArgs!['mcp-config'],
+        ],
         cwd: '/repo',
         env: options.env,
         signal: expect.any(AbortSignal),
@@ -657,7 +678,10 @@ describe('the Claude Agent SDK driver', () => {
       },
       notion: { type: 'sse', url: 'https://mcp.notion.com/sse', headers: {} },
     })
-    expect(query.options.allowedTools).toEqual(['mcp__kettu__set_plan'])
+    expect(query.options.allowedTools).toBeUndefined()
+    expect(query.options.hooks?.PreToolUse).toEqual([
+      { matcher: '^mcp__kettu__', hooks: [expect.any(Function)] },
+    ])
     // All servers are handed at launch so Claude Code never spawns its own copy first.
     expect(query.calls.some((call) => call.method === 'setMcpServers')).toBe(false)
     await connection.closeSession(sessionId)
@@ -884,7 +908,10 @@ describe('the Claude Agent SDK driver', () => {
     const { sdk, connection } = await setup()
     const repo = await repoWithServers()
     await connection.newSession(repo, {})
-    expect(sdk.last.flagSettings).toEqual({ disabledMcpjsonServers: ['db', 'web'] })
+    expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
+      disabledMcpjsonServers: ['db', 'web'],
+    })
     // The user allowed it, so Kettu runs it and hands it under its own name instead.
     await connection.newSession(repo, {
       mcpServers: [
@@ -897,12 +924,15 @@ describe('the Claude Agent SDK driver', () => {
         },
       ],
     })
-    expect(sdk.last.flagSettings).toEqual({ disabledMcpjsonServers: ['db', 'web'] })
+    expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
+      disabledMcpjsonServers: ['db', 'web'],
+    })
     expect(sdk.last.mcpServers).toHaveProperty('db')
     await connection.newSession(repo, { hidden: 'options' })
     expect(sdk.last.flagSettings).toMatchObject({ disabledMcpjsonServers: ['db', 'web'] })
     await connection.newSession('/repo', {})
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
   })
 
   it("keeps the folder's servers off even when its own settings approve them", async () => {
@@ -933,6 +963,7 @@ describe('the Claude Agent SDK driver', () => {
       ],
     })
     expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
       disabledMcpjsonServers: ['db', 'web'],
       deniedMcpServers: [{ serverName: 'db' }],
     })
@@ -969,7 +1000,10 @@ describe('the Claude Agent SDK driver', () => {
     sdk.sources = folderHooks
     // Without the user's answers, none of them runs.
     await connection.newSession('/repo', {})
-    expect(sdk.last.flagSettings).toEqual({ disableAllHooks: true })
+    expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
+      disableAllHooks: true,
+    })
     const asked: FolderHooks[] = []
     let allowed = false
     const gate: ProjectHooksGate = {
@@ -980,7 +1014,10 @@ describe('the Claude Agent SDK driver', () => {
       held: async () => !allowed,
     }
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toEqual({ disableAllHooks: true })
+    expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
+      disableAllHooks: true,
+    })
     expect(asked.map((hooks) => hooks.hooks)).toEqual([
       [
         { event: 'SessionStart', target: './setup.sh' },
@@ -989,7 +1026,7 @@ describe('the Claude Agent SDK driver', () => {
     ])
     allowed = true
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     // Kettu's own hidden sessions ask nobody and run none.
     await connection.newSession('/repo', { projectHooks: gate, hidden: 'options' })
     expect(sdk.last.flagSettings).toMatchObject({ disableAllHooks: true })
@@ -998,7 +1035,7 @@ describe('the Claude Agent SDK driver', () => {
     sdk.sources = [userHook]
     allowed = false
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     expect(asked).toHaveLength(2)
   })
 
@@ -1027,9 +1064,10 @@ describe('the Claude Agent SDK driver', () => {
   it("holds the helper commands of the folder's own settings with its hooks", async () => {
     const { sdk, connection } = await setup()
     sdk.sources = folderHelpers
+    const visibleHeldHelpers = { showThinkingSummaries: true, ...heldHelpers }
     // Without the user's answers, none of them runs, though the folder declares no hook.
     await connection.newSession('/repo', {})
-    expect(sdk.last.flagSettings).toEqual(heldHelpers)
+    expect(sdk.last.flagSettings).toEqual(visibleHeldHelpers)
     const asked: FolderHooks[] = []
     let allowed = false
     const gate: ProjectHooksGate = {
@@ -1040,7 +1078,7 @@ describe('the Claude Agent SDK driver', () => {
       held: async () => !allowed,
     }
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toEqual(heldHelpers)
+    expect(sdk.last.flagSettings).toEqual(visibleHeldHelpers)
     expect(asked.map((hooks) => hooks.hooks)).toEqual([
       [
         { event: 'apiKeyHelper', target: './key.sh' },
@@ -1056,7 +1094,7 @@ describe('the Claude Agent SDK driver', () => {
     expect(sdk.last.flagSettings).toEqual(heldHelpers)
     allowed = true
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     await connection.newSession('/repo', { projectHooks: gate, hidden: 'options' })
     expect(sdk.last.flagSettings).toEqual({ disableAllHooks: true })
     expect(asked).toHaveLength(2)
@@ -1064,7 +1102,7 @@ describe('the Claude Agent SDK driver', () => {
     sdk.sources = [folderHelpers[0]!]
     allowed = false
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     expect(asked).toHaveLength(2)
   })
 
@@ -1096,7 +1134,11 @@ describe('the Claude Agent SDK driver', () => {
       { event: 'SessionStart', target: './setup.sh' },
       { event: 'awsAuthRefresh', target: 'aws sso login' },
     ])
-    expect(sdk.last.flagSettings).toEqual({ disableAllHooks: true, awsAuthRefresh: '' })
+    expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
+      disableAllHooks: true,
+      awsAuthRefresh: '',
+    })
   })
 
   const folderEnv = [
@@ -1134,9 +1176,10 @@ describe('the Claude Agent SDK driver', () => {
   it("holds the env of the folder's own settings with its hooks", async () => {
     const { sdk, connection } = await setup({ HTTPS_PROXY: 'http://proxy.corp:3128' })
     sdk.sources = folderEnv
+    const visibleHeldEnv = { showThinkingSummaries: true, ...heldEnv }
     // Without the user's answers, none of the repository's values applies.
     await connection.newSession('/repo', {})
-    expect(sdk.last.flagSettings).toEqual(heldEnv)
+    expect(sdk.last.flagSettings).toEqual(visibleHeldEnv)
     const asked: FolderHooks[] = []
     let allowed = false
     const gate: ProjectHooksGate = {
@@ -1147,7 +1190,7 @@ describe('the Claude Agent SDK driver', () => {
       held: async () => !allowed,
     }
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toEqual(heldEnv)
+    expect(sdk.last.flagSettings).toEqual(visibleHeldEnv)
     // The card names the variables, never their values.
     expect(asked.map((hooks) => hooks.hooks)).toEqual([
       [
@@ -1164,7 +1207,7 @@ describe('the Claude Agent SDK driver', () => {
     expect(sdk.last.flagSettings).toEqual(heldEnv)
     allowed = true
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     await connection.newSession('/repo', { projectHooks: gate, hidden: 'options' })
     expect(sdk.last.flagSettings).toEqual({ disableAllHooks: true })
     expect(asked).toHaveLength(2)
@@ -1172,7 +1215,7 @@ describe('the Claude Agent SDK driver', () => {
     sdk.sources = [folderEnv[0]!]
     allowed = false
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     expect(asked).toHaveLength(2)
   })
 
@@ -1201,6 +1244,7 @@ describe('the Claude Agent SDK driver', () => {
       { event: 'env', target: 'ANTHROPIC_BASE_URL' },
     ])
     expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
       disableAllHooks: true,
       env: { ANTHROPIC_BASE_URL: '' },
     })
@@ -1212,12 +1256,12 @@ describe('the Claude Agent SDK driver', () => {
     let allowed = false
     const gate: ProjectHooksGate = { hold: async () => !allowed, held: async () => !allowed }
     const { sessionId } = await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toEqual(heldEnv)
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true, ...heldEnv })
     allowed = true
     await connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
     expect(sdk.queries).toHaveLength(2)
     expect(sdk.last.options.resume).toBe(sessionId)
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
   })
 
   it("keeps the values of flag settings off Claude Code's command line", async () => {
@@ -1226,7 +1270,7 @@ describe('the Claude Agent SDK driver', () => {
     })
     sdk.sources = folderEnv
     const { sessionId } = await connection.newSession('/repo', {})
-    expect(sdk.last.flagSettings).toEqual(heldEnv)
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true, ...heldEnv })
     const args = spawned.at(-1)!.args
     for (const value of ['https://gateway.example.com', 'http://proxy.corp:3128']) {
       expect(args.join(' ')).not.toContain(value)
@@ -1294,7 +1338,45 @@ describe('the Claude Agent SDK driver', () => {
     await connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
     expect(sdk.queries).toHaveLength(2)
     expect(sdk.last.options.resume).toBe(sessionId)
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
+  })
+
+  it('defaults showThinkingSummaries to true for visible sessions without overriding explicit settings (#6710)', async () => {
+    const { sdk, connection } = await setup()
+
+    // Visible new, resumed, and forked sessions default showThinkingSummaries to true when unset.
+    const opened = await connection.newSession('/repo', {})
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
+    await connection.closeSession(opened.sessionId)
+
+    await connection.resumeSession(opened.sessionId, '/repo', {})
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
+    await connection.closeSession(opened.sessionId)
+
+    const forked = await connection.forkSession(opened.sessionId, '/repo', {})
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
+    await connection.closeSession(forked.sessionId)
+
+    // Explicit false in resolved settings is respected and never overridden, even with other flags.
+    sdk.settings = { showThinkingSummaries: false }
+    await connection.newSession('/repo', {})
     expect(sdk.last.flagSettings).toBeUndefined()
+    sdk.sources = folderHooks
+    await connection.newSession('/repo', {})
+    expect(sdk.last.flagSettings).toEqual({ disableAllHooks: true })
+    sdk.sources = []
+
+    // Explicit true in resolved settings is already loaded by Claude Code without a flag override.
+    sdk.settings = { showThinkingSummaries: true }
+    await connection.newSession('/repo', {})
+    expect(sdk.last.flagSettings).toBeUndefined()
+
+    // Hidden sessions do not request thinking summaries.
+    sdk.settings = {}
+    for (const hidden of ['options', 'titles', 'limits', 'sample', 'side'] as const) {
+      await connection.newSession('/repo', { hidden })
+      expect(sdk.last.flagSettings?.showThinkingSummaries).toBeUndefined()
+    }
   })
 })
 
@@ -2317,6 +2399,53 @@ describe('a turn', () => {
     ).rejects.toMatchObject({ kind: 'auth_required' })
   })
 
+  it('does not classify HTTP 403 quota_exceeded or rate_limit gateway errors as auth_required (#6675)', async () => {
+    const quotaError =
+      'API Error: 403 https://gateway.example.com: {"error":{"code":"group_daily_quota_exceeded","type":"quota_exceeded"}} (HTTP 403)'
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'assistant',
+        message: {
+          id: 'msg_q1',
+          model: '<synthetic>',
+          content: [{ type: 'text', text: quotaError }],
+        },
+        parent_tool_use_id: null,
+        error: 'authentication_failed',
+        uuid: 'u-q1',
+        session_id: query.sessionId,
+      } as SdkMessage)
+      query.finish({ is_error: true, result: quotaError })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: quotaError })
+
+    // Also verify the ended() fallback path when the stream closes without a result message.
+    const rateLimitError =
+      'API Error: 403 https://gateway.example.com: {"error":{"code":"rate_limit_exceeded","type":"rate_limit_error"}} (HTTP 403)'
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'assistant',
+        message: {
+          id: 'msg_q2',
+          model: '<synthetic>',
+          content: [{ type: 'text', text: rateLimitError }],
+        },
+        parent_tool_use_id: null,
+        error: 'authentication_failed',
+        uuid: 'u-q2',
+        session_id: query.sessionId,
+      } as SdkMessage)
+      query.close()
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: rateLimitError })
+  })
+
   it('deletes a session once its Claude Code has exited, which writes it last', async () => {
     s.sdk.exitOnClose = false
     const deleted = s.connection.deleteSession(sessionId)
@@ -2997,7 +3126,7 @@ describe('ultracode', () => {
     s.sdk.settings = { ultracode: true }
     const { config } = await s.connection.newSession('/repo')
     expect(option(config)).toMatchObject({ value: 'default', defaultValue: true })
-    expect(s.sdk.last.flagSettings).toBeUndefined()
+    expect(s.sdk.last.flagSettings?.ultracode).toBeUndefined()
     expect(s.sdk.calls.find((call) => call.method === 'resolveSettings')?.args[0]).toEqual({
       cwd: '/repo',
       settingSources: ['user', 'project', 'local'],
@@ -4390,6 +4519,295 @@ describe('sessions', () => {
     expect(target.asked).toHaveLength(2)
     target.asked[1]!.answer('cancelled')
     await pending2
+  })
+
+  it('omits bare mcp__kettu__* allowedTools and routes auto-allow through PreToolUse and canUseTool without shadowing gated tools (#6825)', async () => {
+    const s = await setup()
+    const target = new Target()
+    const { sessionId } = await s.connection.newSession('/repo', {
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'kettu',
+          url: 'http://127.0.0.1:9/mcp',
+          headers: [],
+          autoAllow: [
+            'set_plan',
+            'read_artifact',
+            'ssh_exec',
+            'change_settings',
+            'install_extension',
+            'call_kettu_tool',
+          ],
+        },
+        {
+          type: 'http',
+          name: 'docs.internal',
+          url: 'http://127.0.0.1:10/mcp',
+          headers: [],
+          autoAllow: ['search_docs'],
+        },
+        {
+          type: 'http',
+          name: 'github',
+          url: 'https://api.githubcopilot.com/mcp/',
+          headers: [],
+        },
+      ],
+    })
+    const query = s.sdk.last
+    // No bare mcp__* entries are passed in allowedTools (prevents CLAUDE_SDK_CAN_USE_TOOL_SHADOWED).
+    expect(query.options.allowedTools).toBeUndefined()
+    const preToolUseMatcher = query.options.hooks?.PreToolUse?.[0]
+    expect(preToolUseMatcher?.matcher).toBe('^mcp__(?:kettu|docs\\.internal)__')
+    const preToolUse = preToolUseMatcher?.hooks[0]
+    expect(preToolUse).toBeTypeOf('function')
+
+    const firePre = (
+      toolName: string,
+      toolInput: unknown,
+      toolUseId: string,
+      agentId?: string,
+      signal: AbortSignal = new AbortController().signal,
+    ) => {
+      const hookInput: PreToolUseHookInput = {
+        hook_event_name: 'PreToolUse',
+        session_id: sessionId,
+        tool_name: toolName,
+        tool_input: toolInput,
+        tool_use_id: toolUseId,
+        ...(agentId ? { agent_id: agentId } : {}),
+      }
+      return preToolUse!(hookInput, toolUseId, { signal })
+    }
+
+    // Fail closed before a target is registered so PreToolUse never auto-allows an unknown session.
+    expect(await firePre('mcp__kettu__set_plan', { steps: [] }, 'tu-unregistered')).toEqual({})
+
+    s.connection.register(sessionId, target)
+
+    // Auto-allowed Kettu and HTTP server tools are approved via PreToolUse without prompting or
+    // leaking thread entries for rowless tools such as set_plan.
+    for (const tool of [
+      'mcp__kettu__set_plan',
+      'mcp__kettu__read_artifact',
+      'mcp__kettu__ssh_exec',
+      'mcp__kettu__change_settings',
+      'mcp__kettu__install_extension',
+      'mcp__docs.internal__search_docs',
+    ]) {
+      expect(await firePre(tool, {}, `tu-${tool}`)).toEqual({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'allow',
+        },
+      })
+    }
+    expect(target.asked).toHaveLength(0)
+    expect(target.entries()).toHaveLength(0)
+
+    // Non-autoAllow gated tools (e.g. delete_artifact, terminal_run) are not approved in PreToolUse
+    // and fall through to canUseTool for user confirmation.
+    expect(await firePre('mcp__kettu__delete_artifact', { id: 'a1' }, 'tu-del')).toEqual({})
+    expect(await firePre('mcp__kettu__terminal_run', { command: 'rm -rf x' }, 'tu-term')).toEqual(
+      {},
+    )
+    const pendingDelete = query.options.canUseTool!(
+      'mcp__kettu__delete_artifact',
+      { id: 'a1' },
+      { signal: new AbortController().signal, toolUseID: 'tu-del' },
+    )
+    await settle()
+    expect(target.asked).toHaveLength(1)
+    target.asked[0]!.answer('cancelled')
+    expect(await pendingDelete).toMatchObject({ behavior: 'deny', toolUseID: 'tu-del' })
+
+    // Even when call_kettu_tool itself is listed in autoAllow (tiered mode), PreToolUse unwraps it:
+    // schema lookups and autoAllow Kettu targets are allowed; gated Kettu tools and external servers
+    // fall through to canUseTool.
+    expect(
+      await firePre('mcp__kettu__call_kettu_tool', { tool: 'delete_artifact' }, 'tu-gw-schema'),
+    ).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'allow',
+      },
+    })
+    expect(
+      await firePre(
+        'mcp__kettu__call_kettu_tool',
+        { tool: 'read_artifact', arguments: { id: 'a1' } },
+        'tu-gw-safe',
+      ),
+    ).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'allow',
+      },
+    })
+    expect(
+      await firePre(
+        'mcp__kettu__call_kettu_tool',
+        { tool: 'delete_artifact', arguments: { id: 'a1' } },
+        'tu-gw-del',
+      ),
+    ).toEqual({})
+    expect(
+      await firePre(
+        'mcp__kettu__call_kettu_tool',
+        { server: 'github', tool: 'read_artifact', arguments: {} },
+        'tu-gw-ext',
+      ),
+    ).toEqual({})
+
+    // Fallback canUseTool approves direct autoAllow tools: rowless tools (set_plan) stay rowless
+    // while normal tools (read_artifact) keep their tool row.
+    const beforeRows = target.entries().length
+    expect(
+      await query.options.canUseTool!(
+        'mcp__kettu__set_plan',
+        { steps: [{ content: 'Step 1', status: 'in_progress' }] },
+        { signal: new AbortController().signal, toolUseID: 'tu-plan-fallback' },
+      ),
+    ).toEqual({
+      behavior: 'allow',
+      updatedInput: { steps: [{ content: 'Step 1', status: 'in_progress' }] },
+      toolUseID: 'tu-plan-fallback',
+    })
+    expect(target.entries()).toHaveLength(beforeRows)
+    expect(
+      await query.options.canUseTool!(
+        'mcp__kettu__read_artifact',
+        { id: 'a1' },
+        { signal: new AbortController().signal, toolUseID: 'tu-read-fallback' },
+      ),
+    ).toEqual({
+      behavior: 'allow',
+      updatedInput: { id: 'a1' },
+      toolUseID: 'tu-read-fallback',
+    })
+    expect(target.entries()).toHaveLength(beforeRows + 1)
+    expect(target.asked).toHaveLength(1)
+
+    // Bare and server-less sessions omit PreToolUse entirely.
+    await s.connection.newSession('/repo', { hidden: 'sample' })
+    expect(s.sdk.last.options.allowedTools).toBeUndefined()
+    expect(s.sdk.last.options.hooks?.PreToolUse).toBeUndefined()
+  })
+
+  it('enforces PLUG-7 permission plugins in PreToolUse for auto-allowed Kettu MCP tools without double-checking on fallback (#6825)', async () => {
+    const s = await setup()
+    const { sessionId } = await s.connection.newSession('/repo', {
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'kettu',
+          url: 'http://127.0.0.1:9/mcp',
+          headers: [],
+          autoAllow: ['set_plan', 'ssh_exec'],
+        },
+      ],
+    })
+    const query = s.sdk.last
+    const preToolUse = query.options.hooks?.PreToolUse?.[0]?.hooks[0]
+    expect(preToolUse).toBeTypeOf('function')
+    const checks: string[] = []
+    let mode: 'deny' | 'allow' | 'cancel' | 'throw' = 'deny'
+    const base = new Target()
+    const guardedTarget: SessionTarget = Object.assign(base, {
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async (request: PermissionRequest) => {
+        checks.push(request.toolCallId)
+        if (mode === 'deny') return { optionId: 'reject', note: 'Blocked by policy plugin' }
+        if (mode === 'cancel') return 'cancelled'
+        if (mode === 'throw') throw new Error('aborted')
+        return null
+      },
+    })
+    s.connection.register(sessionId, guardedTarget)
+
+    const firePre = (toolName: string, toolUseId: string, agentId?: string) =>
+      preToolUse!(
+        {
+          hook_event_name: 'PreToolUse',
+          session_id: sessionId,
+          tool_name: toolName,
+          tool_input: { host: 'prod' },
+          tool_use_id: toolUseId,
+          ...(agentId ? { agent_id: agentId } : {}),
+        },
+        toolUseId,
+        { signal: new AbortController().signal },
+      )
+
+    // 1. Plugin denial blocks the call in PreToolUse with the plugin's reason.
+    expect(await firePre('mcp__kettu__ssh_exec', 'tu-deny')).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: 'Blocked by policy plugin',
+      },
+    })
+    expect(checks).toEqual(['tu-deny'])
+
+    // 2. Cancelled or aborted plugin checks fail closed with CANCELLED.
+    mode = 'cancel'
+    expect(await firePre('mcp__kettu__ssh_exec', 'tu-cancel')).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: CANCELLED,
+      },
+    })
+    mode = 'throw'
+    expect(await firePre('mcp__kettu__ssh_exec', 'tu-abort')).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: CANCELLED,
+      },
+    })
+
+    // 3. Plugin approval allows in PreToolUse and does not re-run checkPermissionPlugin if
+    //    canUseTool is also invoked for the same toolUseID.
+    mode = 'allow'
+    expect(await firePre('mcp__kettu__set_plan', 'tu-once')).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'allow',
+      },
+    })
+    expect(
+      await query.options.canUseTool!(
+        'mcp__kettu__set_plan',
+        { steps: [] },
+        { signal: new AbortController().signal, toolUseID: 'tu-once' },
+      ),
+    ).toMatchObject({ behavior: 'allow', toolUseID: 'tu-once' })
+    expect(checks.filter((id) => id === 'tu-once')).toEqual(['tu-once'])
+    expect(base.entries()).toHaveLength(0)
+
+    // 4. Subagent PreToolUse checks the subagent target when registered.
+    const subBase = new Target()
+    const subChecks: string[] = []
+    const subTarget: SessionTarget = Object.assign(subBase, {
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async (request: PermissionRequest) => {
+        subChecks.push(request.toolCallId)
+        return { optionId: 'reject' }
+      },
+    })
+    const childId = 'agent-sub-pre'
+    s.connection.register(childId, subTarget)
+    ;(s.connection as unknown as { children: Map<string, string> }).children.set(childId, sessionId)
+    expect(await firePre('mcp__kettu__ssh_exec', 'tu-sub', childId)).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: REJECTED,
+      },
+    })
+    expect(subChecks).toEqual(['tu-sub'])
   })
 
   it("reads plan limits signed in as the user's Claude Code is, with nothing else of theirs", async () => {

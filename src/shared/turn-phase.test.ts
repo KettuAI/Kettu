@@ -106,6 +106,113 @@ describe('turnPhase while waiting on background work', () => {
   })
 })
 
+describe('turnPhase while waiting on model response or retry (#6811)', () => {
+  const userMsg: ThreadEntry = {
+    kind: 'user',
+    id: 'u:1',
+    content: [{ type: 'text', text: 'Continue task' }],
+  }
+  const streamingReply: ThreadEntry = {
+    kind: 'agent',
+    id: 'a:1',
+    markdown: 'Checking...',
+    attachments: [],
+    streaming: true,
+  }
+  const streamingThought: ThreadEntry = {
+    kind: 'thought',
+    id: 'th:1',
+    markdown: 'Thinking...',
+    streaming: true,
+  }
+  const runningTool: ThreadEntry = {
+    kind: 'tool',
+    id: 't:1',
+    title: 'Run tests',
+    toolKind: 'execute',
+    status: 'in_progress',
+    content: [],
+    locations: [],
+    permission: null,
+    permissionResult: null,
+  }
+  const runningOtherTool: ThreadEntry = {
+    kind: 'tool',
+    id: 't:other',
+    title: 'MCP call',
+    toolKind: 'other',
+    status: 'in_progress',
+    content: [],
+    locations: [],
+    permission: null,
+    permissionResult: null,
+  }
+  const completedTool: ThreadEntry = {
+    ...runningTool,
+    id: 't:done',
+    status: 'completed',
+  }
+
+  it('surfaces waiting_model during silent wait or retry and yields writingEntryId', () => {
+    const silent = thread([userMsg], { modelWait: { since: 1_000 } })
+    expect(turnPhase(silent)).toEqual({ phase: 'waiting_model', count: 1 })
+
+    const retrying = thread([completedTool], {
+      modelWait: { since: 1_000, attempt: 3, error: 'stream idle timeout (5m0s)' },
+    })
+    expect(turnPhase(retrying)).toEqual({ phase: 'waiting_model', count: 3 })
+
+    // Mid-stream stall leaves agent/thought streaming=true while modelWait takes precedence.
+    const midStreamReply = thread([streamingReply], { modelWait: { since: 1_000, attempt: 1 } })
+    expect(turnPhase(midStreamReply)).toEqual({ phase: 'waiting_model', count: 1 })
+    expect(writingEntryId(midStreamReply)).toBeNull()
+
+    const midStreamThought = thread([streamingThought], { modelWait: { since: 1_000 } })
+    expect(turnPhase(midStreamThought)).toEqual({ phase: 'waiting_model', count: 1 })
+
+    // Summary helpers still treat waiting_model as an actively running turn (not background-idle).
+    const s = summary('s-1', {
+      status: 'running',
+      phase: 'waiting_model',
+      modelWait: { since: 1_000 },
+    })
+    expect(isActivelyRunning(s)).toBe(true)
+    expect(isWaitingBackground(s)).toBe(false)
+  })
+
+  it('still prioritizes active tools, approvals, background wait, compaction, and blocking cards over modelWait', () => {
+    const modelWait = { since: 1_000, attempt: 2, error: 'timeout' }
+    expect(turnPhase(thread([runningTool], { modelWait }))).toEqual({ phase: 'execute', count: 1 })
+    expect(turnPhase(thread([runningOtherTool], { modelWait }))).toEqual({
+      phase: 'working',
+      count: 1,
+    })
+    expect(turnPhase(thread([userMsg], { waitingBackground: true, modelWait }))).toEqual({
+      phase: 'waiting_background',
+      count: 1,
+    })
+    expect(
+      turnPhase(
+        thread([userMsg], {
+          status: 'awaiting_permission',
+          modelWait,
+        }),
+      ),
+    ).toEqual({ phase: 'approval', count: 1 })
+    expect(
+      turnPhase(
+        thread([{ kind: 'compaction', id: 'c:1', status: 'in_progress', summary: '' }], {
+          modelWait,
+        }),
+      ),
+    ).toEqual({ phase: 'compacting', count: 1 })
+    expect(turnPhase(thread([userMsg], { status: 'ready', modelWait }))).toEqual({
+      phase: 'working',
+      count: 1,
+    })
+  })
+})
+
 function summary(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
     id,

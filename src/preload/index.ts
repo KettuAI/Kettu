@@ -775,6 +775,7 @@ const api: KettuApi = {
     betaStatus: (revalidate) => invoke('update:beta-status', revalidate),
     betaVote: (input) => invoke('update:beta-vote', input),
     dismissBetaPrompt: () => invoke('update:dismiss-beta-prompt'),
+    snoozeBetaPrompt: () => invoke('update:snooze-beta-prompt'),
     onChanged: onUpdateChanged,
     onBetaChanged,
   },

@@ -47,6 +47,55 @@ export interface ResolvedStepTitle extends FormattedStepTitle {
   titleLocked: boolean
 }
 
+const WORKFLOW_STEP_SYSTEM_PROMPT_RE =
+  /^(?:You are doing one (?:remote )?step (?:of a task that Kettu runs through|on host )|The (?:remote )?step "[^"]+" starts again \(round \d+\))/i
+
+export interface WorkflowStepFallbackTitleInput {
+  taskTitle?: string | null
+  workflowName?: string | null
+  workflowShortName?: string | null
+  stepName?: string | null
+  stepPrefix?: string | null
+  stepId?: string | null
+}
+
+function stripLeadingStepNumber(prefix: string): string {
+  return prefix.replace(/^\d+\s+/, '').trim()
+}
+
+/**
+ * Returns true when `title` looks like Kettu's internal English workflow step system prompt
+ * (including 60-character slices produced by `fallbackTitle`), which must never be exposed as a
+ * visible step session title.
+ */
+export function isWorkflowStepSystemPromptTitle(title: string | null | undefined): boolean {
+  const trimmed = title?.trim() ?? ''
+  return trimmed !== '' && WORKFLOW_STEP_SYSTEM_PROMPT_RE.test(trimmed)
+}
+
+/**
+ * Builds a human-readable fallback title for a workflow step session (task/workflow and step name
+ * separated by a middle dot) when no AI-generated or user-renamed title is available, never using
+ * raw system prompt text.
+ */
+export function workflowStepFallbackTitle(
+  input: WorkflowStepFallbackTitleInput | null | undefined,
+): string | null {
+  if (!input) return null
+  const scope =
+    input.taskTitle?.trim() || input.workflowName?.trim() || input.workflowShortName?.trim() || ''
+  const prefix = input.stepPrefix?.trim() || ''
+  const step =
+    input.stepName?.trim() ||
+    (prefix ? stripLeadingStepNumber(prefix) || prefix : '') ||
+    input.stepId?.trim() ||
+    ''
+  if (scope && step) {
+    return scope === step ? step : `${scope} · ${step}`
+  }
+  return step || scope || null
+}
+
 function stripLeadingPrefixBracket(raw: string): string {
   return raw.replace(/^\[[^\]]+\]\s*/, '').trim()
 }
@@ -54,15 +103,22 @@ function stripLeadingPrefixBracket(raw: string): string {
 function isLegacyCompositeTitle(
   rawTitle: string,
   taskTitle: string | null | undefined,
-  stepName: string | null | undefined,
+  stepNames: readonly (string | null | undefined)[],
   prefix: string,
 ): boolean {
   const trimmed = rawTitle.trim()
   if (!trimmed) return true
-  if (trimmed === prefix) return true
-  if (stepName && trimmed === stepName.trim()) return true
-  if (taskTitle && stepName && trimmed === `${taskTitle.trim()} · ${stepName.trim()}`) return true
-  if (stepName && trimmed.endsWith(` · ${stepName.trim()}`)) return true
+  if (isWorkflowStepSystemPromptTitle(trimmed)) return true
+  if (prefix && trimmed === prefix) return true
+  const trimmedTask = taskTitle?.trim() ?? ''
+  if (trimmedTask && trimmed === trimmedTask) return true
+  for (const candidate of stepNames) {
+    const step = candidate?.trim() ?? ''
+    if (!step) continue
+    if (trimmed === step) return true
+    if (trimmedTask && trimmed === `${trimmedTask} · ${step}`) return true
+    if (trimmed.endsWith(` · ${step}`)) return true
+  }
   return false
 }
 
@@ -81,7 +137,12 @@ export function extractEditableStepSuffix(summary: Pick<SessionSummary, 'title' 
   const prefix = ref.stepPrefix?.trim() ?? ''
   if (
     !ref.titleLocked &&
-    isLegacyCompositeTitle(stripped, ref.taskTitle, prefix.replace(/^\d+\s+/, ''), prefix)
+    isLegacyCompositeTitle(
+      stripped,
+      ref.taskTitle,
+      [ref.stepName, prefix ? stripLeadingStepNumber(prefix) : null, ref.stepId],
+      prefix,
+    )
   ) {
     return ''
   }
@@ -105,7 +166,7 @@ export function resolveStepTitleParts(input: ResolveStepTitleInput): ResolvedSte
     task && stepId ? task.steps.findIndex((candidate) => candidate.id === stepId) : -1
   const fallbackIndex =
     ref?.stepIndex ?? (stepIndexFromTask >= 0 ? stepIndexFromTask + 1 : undefined)
-  const rawStepName = step?.name?.trim() || stepId
+  const rawStepName = step?.name?.trim() || ref?.stepName?.trim() || stepId
   const computedFallbackPrefix =
     fallbackIndex !== undefined && fallbackIndex >= 1 && rawStepName
       ? `${String(fallbackIndex).padStart(2, '0')} ${rawStepName}`
@@ -120,7 +181,7 @@ export function resolveStepTitleParts(input: ResolveStepTitleInput): ResolvedSte
   const roundNum = input.roundNumber ?? round?.n ?? ref?.round ?? null
   const normalizedRound = roundNum !== null && roundNum > 1 ? roundNum : null
 
-  // 3. Scope label (workflow short name / task title) — shown ONLY in flat surfaces
+  // 3. Scope label (workflow short name / task title) -- shown ONLY in flat surfaces
   const scopeLabel =
     density === 'flat'
       ? (view?.workflow ? workflowShortName(view.workflow, locale) : null) ||
@@ -134,9 +195,9 @@ export function resolveStepTitleParts(input: ResolveStepTitleInput): ResolvedSte
         null
       : null
 
-  // 4. Step mode & lifecycle for localized fallback status (`Waiting for input…` vs `Working…`).
+  // 4. Step mode & lifecycle for localized fallback status (`Waiting for input...` vs `Working...`).
   // Terminal or unstarted steps without a dynamic title fall back to the step name (when distinct
-  // from the prefix) or an empty suffix so completed steps never claim "Working…".
+  // from the prefix) or an empty suffix so completed steps never claim "Working...".
   const wfStep = view?.workflow?.steps.find((candidate) => candidate.id === stepId)
   const mode: StepMode = ref?.stepMode ?? step?.mode ?? (wfStep ? stepModeOf(wfStep) : 'auto')
   const isTerminal = step?.state === 'done' || round?.state === 'done' || round?.state === 'stopped'
@@ -146,8 +207,9 @@ export function resolveStepTitleParts(input: ResolveStepTitleInput): ResolvedSte
     (round?.state === 'person' ||
       (mode === 'input' &&
         (step?.state === 'needs_you' || step?.state === 'running' || step?.state === undefined)))
+  const displayStepName = step?.name?.trim() || ref?.stepName?.trim() || ''
   const distinctStepName =
-    step?.name?.trim() && !prefix.endsWith(step.name.trim()) ? step.name.trim() : ''
+    displayStepName && !prefix.endsWith(displayStepName) ? displayStepName : ''
   const fallbackStatus = isWaitingInput
     ? waitingInputLabel
     : isTerminal || isInactive
@@ -163,14 +225,13 @@ export function resolveStepTitleParts(input: ResolveStepTitleInput): ResolvedSte
     ''
   const rawSummaryTitle = summary?.title?.trim() ?? ''
   const strippedSummaryTitle = stripLeadingPrefixBracket(rawSummaryTitle)
-  const inferredStepName = step?.name ?? wfStep?.name ?? prefix.replace(/^\d+\s+/, '')
   const summaryDynamic =
     strippedSummaryTitle &&
     (titleLocked ||
       !isLegacyCompositeTitle(
         strippedSummaryTitle,
         ref?.taskTitle ?? task?.title ?? view?.title,
-        inferredStepName,
+        [step?.name, wfStep?.name, ref?.stepName, stripLeadingStepNumber(prefix), stepId],
         prefix,
       ))
       ? strippedSummaryTitle

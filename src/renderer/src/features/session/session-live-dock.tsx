@@ -28,6 +28,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { activeBrowserControl } from '@shared/browser'
 import { stopShortcutText } from '@shared/computer-use'
 import type { ControlAgent, ControlAsk } from '@shared/control'
+import { isAgentPasswordWaiting } from '@shared/terminal-host'
 import type { AgentId, ComputerUseView } from '@shared/thread'
 import { useControlAgent } from '@renderer/components/control/use-control-agent'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -928,7 +929,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
         (terminal) =>
           !terminal.stale &&
           (terminal.owner?.sessionId ?? terminal.sessionId) === sessionId &&
-          (terminal.control.kind !== 'idle' || terminal.waiting === 'password'),
+          (terminal.control.kind !== 'idle' || isAgentPasswordWaiting(terminal)),
       )
       return orderTerminals(active, s.order[sessionId])
     }),
@@ -973,6 +974,8 @@ export const SessionLiveDock = memo(function SessionLiveDock({
         name: terminal.name ?? (terminal.title || terminal.shell),
         control: terminal.control,
         waiting: terminal.waiting,
+        waitingSource: terminal.waitingSource,
+        owner: terminal.owner,
       })),
     [rawTerminals],
   )

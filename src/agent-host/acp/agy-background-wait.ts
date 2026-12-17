@@ -87,8 +87,10 @@ interface SessionState {
   toolAfterUsage: boolean
   /** Whether a `usage_update` was just seen with no subsequent text/thought chunk yet. */
   usageJustArrived: boolean
-  /** Whether any activity (chunk, tool, or steer) happened since prompt start or last wait. */
+  /** Whether any activity (chunk, tool, or `/compact` steer) happened since prompt start or last wait. */
   hadStepActivity: boolean
+  /** Whether a steered `/compact` is awaiting its chunkless `usage_update` completion signal. */
+  compactPending: boolean
   /** Tool call ids emitted during the current model step. */
   stepToolIds: Set<string>
   /** Tool call ids in the current step still pending or in progress. */
@@ -250,6 +252,7 @@ export class AgyBackgroundWait {
       toolAfterUsage: false,
       usageJustArrived: false,
       hadStepActivity: false,
+      compactPending: false,
       stepToolIds: new Set(),
       activeStepToolIds: new Set(),
       priorToolIds: new Set(),
@@ -273,17 +276,21 @@ export class AgyBackgroundWait {
   }
 
   /** Resets active-step state once a follow-up prompt is steered into the open turn. */
-  onSteered(sessionId: string, beforeGeneration?: number): void {
+  onSteered(sessionId: string, beforeGeneration?: number, options?: { compact?: boolean }): void {
     const state = this.states.get(sessionId)
     if (!state) return
+    const compact = options?.compact === true
     const unchanged = beforeGeneration === undefined || state.generation === beforeGeneration
     if (unchanged) {
       this.clearTimers(state)
       state.generation++
       state.sawOutput = false
       state.usageJustArrived = false
-      state.hadStepActivity = true
+      state.hadStepActivity = compact
+      state.compactPending = compact
       this.retireStepTools(state)
+    } else if (compact) {
+      state.compactPending = true
     }
     if (state.waiting) {
       state.waiting = false
@@ -342,6 +349,7 @@ export class AgyBackgroundWait {
         state.sawOutput = true
         state.usageJustArrived = false
         state.hadStepActivity = true
+        state.compactPending = false
         if (this.tailReader && state.pendingCards === 0) {
           this.scheduleFallback(sessionId, state)
         }
@@ -363,6 +371,7 @@ export class AgyBackgroundWait {
         state.priorToolIds.delete(update.toolCallId)
         state.sawTool = true
         state.hadStepActivity = true
+        state.compactPending = false
         if (state.usageJustArrived && !state.sawOutput) state.toolAfterUsage = true
         return
       }
@@ -424,7 +433,9 @@ export class AgyBackgroundWait {
         // next step rather than the retired tool step.
         const hadTool = state.sawTool && !state.toolAfterUsage
         const hadOutput = state.sawOutput
+        const wasCompact = state.compactPending
         state.sawOutput = false
+        state.compactPending = false
         this.retireStepTools(state)
         state.usageJustArrived = true
         if (hadTool || state.pendingCards > 0 || state.waiting) {
@@ -434,7 +445,18 @@ export class AgyBackgroundWait {
           }
           return
         }
-        const requireTranscript = repeatedAfterActivity && !hasBg && !hadOutput
+        // A usage_update without streamed output (for example, pre-step token reporting after
+        // reconnect or before an upstream error) must corroborate a fresh tool-less
+        // PLANNER_RESPONSE in transcript.jsonl instead of entering waiting on usage alone, except
+        // for steered `/compact` or a silent wait after prior step activity with active background.
+        const requireTranscript = !hadOutput && !wasCompact && (!state.hadStepActivity || !hasBg)
+        if (requireTranscript && !this.tailReader) {
+          if (state.timer) {
+            clearTimeout(state.timer)
+            state.timer = null
+          }
+          return
+        }
         this.scheduleSettle(sessionId, state, requireTranscript)
         return
       }
@@ -495,13 +517,13 @@ export class AgyBackgroundWait {
 
   private refreshBaseline(sessionId: string, state: SessionState): void {
     if (!this.tailReader) return
-    const generation = state.generation
-    state.baseline = this.tailReader(sessionId)
+    const read = this.tailReader(sessionId)
       .then((tail) => {
-        if (this.states.get(sessionId) !== state || state.generation !== generation) return
+        if (this.states.get(sessionId) !== state || state.baseline !== read) return
         if (tail) state.baselineStep = Math.max(state.baselineStep ?? -1, tail.stepIndex)
       })
       .catch(() => {})
+    state.baseline = read
   }
 
   private scheduleSettle(sessionId: string, state: SessionState, requireTranscript = false): void {
@@ -554,6 +576,7 @@ export class AgyBackgroundWait {
   private enterWaiting(sessionId: string, state: SessionState): void {
     state.waiting = true
     state.hadStepActivity = false
+    state.compactPending = false
     state.usageJustArrived = false
     state.toolAfterUsage = false
     this.onWaitingChange(sessionId, true)

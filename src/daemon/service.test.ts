@@ -4,7 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  inspectSystemdService,
   installService,
+  isServiceInstalled,
+  parseSystemdEnvironment,
+  parseSystemdUnitDir,
+  parseSystemdUnitEnvironment,
+  resolveServiceFile,
   restartService,
   runTool,
   SERVICE_STOP_TIMEOUT_MS,
@@ -583,6 +589,234 @@ describeUnix('Linux systemd service operations', () => {
       ['show-user', 'alice', '-p', 'Linger', '--value'],
       ['enable-linger', 'alice'],
     ])
+  })
+
+  it('installService writes the unit file to the systemd user manager UnitPath when shell XDG_CONFIG_HOME differs', async () => {
+    const home = path.join(root, 'home')
+    const dotfilesCfg = path.join(root, 'dotfiles', 'etc')
+    const expectedUnitDir = path.join(home, '.config', 'systemd', 'user')
+    const expectedUnitFile = path.join(expectedUnitDir, SYSTEMD_UNIT)
+
+    const { deps } = makeDeps(
+      {
+        dir: undefined,
+        home,
+        env: { PATH: '/usr/bin:/bin', XDG_CONFIG_HOME: dotfilesCfg },
+      },
+      ({ command, args }) => {
+        if (command === 'systemctl' && args.includes('UnitPath')) {
+          return {
+            code: 0,
+            stdout:
+              `${expectedUnitDir}.control /run/user/1000/systemd/user.control ` +
+              `/run/user/1000/systemd/transient ${expectedUnitDir} /etc/xdg/systemd/user ` +
+              `/etc/systemd/user /run/user/1000/systemd/user ${home}/.local/share/systemd/user\n`,
+            stderr: '',
+          }
+        }
+        return OK
+      },
+    )
+
+    const installed = await installService(deps, COMMAND, path.join(root, 'data'))
+    expect(installed.file).toBe(expectedUnitFile)
+    expect(await readFile(expectedUnitFile, 'utf8')).toContain('Description=Kettu daemon')
+    await expect(
+      readFile(path.join(dotfilesCfg, 'systemd', 'user', SYSTEMD_UNIT), 'utf8'),
+    ).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('falls back to show-environment for unit directory and resolves custom manager XDG_CONFIG_HOME', async () => {
+    const home = path.join(root, 'home')
+    const mgrCfg = path.join(root, 'mgr-cfg')
+    const dotfilesCfg = path.join(root, 'dotfiles', 'etc')
+    const expectedUnitFile = path.join(mgrCfg, 'systemd', 'user', SYSTEMD_UNIT)
+
+    const { deps } = makeDeps(
+      {
+        dir: undefined,
+        home,
+        env: { PATH: '/usr/bin:/bin', XDG_CONFIG_HOME: dotfilesCfg },
+      },
+      ({ command, args }) => {
+        if (command === 'systemctl' && args.includes('UnitPath')) {
+          return { code: 1, stdout: '', stderr: 'Unknown property\n' }
+        }
+        if (command === 'systemctl' && args.includes('show-environment')) {
+          return { code: 0, stdout: `HOME=${home}\nXDG_CONFIG_HOME=${mgrCfg}\n`, stderr: '' }
+        }
+        return OK
+      },
+    )
+
+    expect(await resolveServiceFile(deps)).toBe(expectedUnitFile)
+    const installed = await installService(deps, COMMAND, path.join(root, 'data'))
+    expect(installed.file).toBe(expectedUnitFile)
+    expect(await isServiceInstalled(deps)).toBe(true)
+    expect(await restartService(deps)).toBe(true)
+    expect(await uninstallService(deps)).toBe(true)
+    expect(await isServiceInstalled(deps)).toBe(false)
+  })
+
+  it('includes the unit file path in the error when systemctl enable fails', async () => {
+    const { deps } = makeDeps({}, ({ command, args }) => {
+      if (command === 'systemctl' && args.includes('enable')) {
+        return {
+          code: 1,
+          stdout: '',
+          stderr: 'Failed to enable unit: Unit kettu.service does not exist\n',
+        }
+      }
+      return OK
+    })
+    const unit = serviceFile(deps)
+    const error = await installService(deps, COMMAND, path.join(root, 'data')).catch(
+      (err: unknown) => err,
+    )
+    expect(error).toBeInstanceOf(ServiceError)
+    expect((error as Error).message).toContain('Unit kettu.service does not exist')
+    expect((error as Error).message).toContain(`(unit file: ${unit})`)
+  })
+
+  it('finds an installed service via FragmentPath when uninstalling or restarting across XDG_CONFIG_HOME changes', async () => {
+    const home = path.join(root, 'home')
+    const dotfilesCfg = path.join(root, 'dotfiles', 'etc')
+    const loadedUnit = path.join(root, 'alt-cfg', 'systemd', 'user', SYSTEMD_UNIT)
+    await mkdir(path.dirname(loadedUnit), { recursive: true })
+    await writeFile(loadedUnit, '[Unit]\nDescription=Kettu daemon\n')
+
+    const { deps } = makeDeps(
+      {
+        dir: undefined,
+        home,
+        env: { PATH: '/usr/bin:/bin', XDG_CONFIG_HOME: dotfilesCfg },
+      },
+      ({ command, args }) => {
+        if (command === 'systemctl' && args.includes('UnitPath')) {
+          return { code: 0, stdout: `${home}/.config/systemd/user /etc/systemd/user\n`, stderr: '' }
+        }
+        if (command === 'systemctl' && args.includes('FragmentPath')) {
+          return { code: 0, stdout: `${loadedUnit}\n`, stderr: '' }
+        }
+        return OK
+      },
+    )
+
+    expect(await isServiceInstalled(deps)).toBe(true)
+    expect(await restartService(deps)).toBe(true)
+    expect(await uninstallService(deps)).toBe(true)
+    await expect(readFile(loadedUnit, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('inspectSystemdService parses manager environment, unit state, and unit Environment', async () => {
+    const home = path.join(root, 'home')
+    const unitFile = path.join(home, '.config', 'systemd', 'user', SYSTEMD_UNIT)
+    await mkdir(path.dirname(unitFile), { recursive: true })
+    await writeFile(unitFile, '[Unit]\n')
+
+    const { deps } = makeDeps(
+      { dir: undefined, home, env: { XDG_CONFIG_HOME: path.join(root, 'dotfiles') } },
+      ({ command, args }) => {
+        if (command === 'systemctl' && args.includes('show-environment')) {
+          return {
+            code: 0,
+            stdout: `HOME=${home}\nXDG_DATA_HOME="${path.join(root, 'my data')}"\n`,
+            stderr: '',
+          }
+        }
+        if (command === 'systemctl' && args.includes('ActiveState')) {
+          return {
+            code: 0,
+            stdout: [
+              'MainPID=2468',
+              'ActiveState=active',
+              'SubState=running',
+              `FragmentPath=${unitFile}`,
+              'Environment=KETTU_DAEMON_SERVICE=1 "KETTU_DAEMON_DATA=/srv/kettu data"',
+              '',
+            ].join('\n'),
+            stderr: '',
+          }
+        }
+        return OK
+      },
+    )
+
+    const inspection = await inspectSystemdService(deps)
+    expect(inspection).toEqual({
+      managerEnv: { HOME: home, XDG_DATA_HOME: path.join(root, 'my data') },
+      installed: true,
+      activeState: 'active',
+      subState: 'running',
+      mainPid: 2468,
+      fragmentPath: unitFile,
+      unitEnv: { KETTU_DAEMON_SERVICE: '1', KETTU_DAEMON_DATA: '/srv/kettu data' },
+    })
+  })
+})
+
+describe('systemd output parsers', () => {
+  it('parseSystemdUnitDir extracts the persistent user config directory and handles spaces and Silverblue paths', () => {
+    expect(
+      parseSystemdUnitDir(
+        '/home/alice/.config/systemd/user.control /run/user/1000/systemd/user.control ' +
+          '/home/alice/.config/systemd/user /etc/xdg/systemd/user /etc/systemd/user ' +
+          '/run/user/1000/systemd/user /home/alice/.local/share/systemd/user',
+        '/run/user/1000',
+      ),
+    ).toBe('/home/alice/.config/systemd/user')
+
+    expect(
+      parseSystemdUnitDir(
+        '/home/alice/my config/systemd/user.control /home/alice/my config/systemd/user /etc/systemd/user',
+        '/run/user/1000',
+      ),
+    ).toBe('/home/alice/my config/systemd/user')
+
+    expect(
+      parseSystemdUnitDir(
+        '/var/home/alice/.config/systemd/user.control /var/home/alice/.config/systemd/user /etc/systemd/user',
+        '/run/user/1000',
+      ),
+    ).toBe('/var/home/alice/.config/systemd/user')
+
+    // Never returns system dirs or user data dirs listed after /etc/systemd/user.
+    expect(
+      parseSystemdUnitDir(
+        '/etc/xdg/systemd/user /etc/systemd/user /run/user/1000/systemd/user /home/alice/.local/share/systemd/user',
+        '/run/user/1000',
+      ),
+    ).toBeNull()
+  })
+
+  it('parseSystemdEnvironment and parseSystemdUnitEnvironment handle plain and quoted values', () => {
+    expect(
+      parseSystemdEnvironment(
+        [
+          'HOME=/home/alice',
+          'XDG_CONFIG_HOME="/home/alice/my \\"cfg\\""',
+          "SINGLE='/tmp/a b'",
+          "ANSI=$'/tmp/line\\t1'",
+          'INVALID-KEY=ignored',
+          'NO_EQUALS',
+        ].join('\n'),
+      ),
+    ).toEqual({
+      HOME: '/home/alice',
+      XDG_CONFIG_HOME: '/home/alice/my "cfg"',
+      SINGLE: '/tmp/a b',
+      ANSI: '/tmp/line\t1',
+    })
+
+    expect(
+      parseSystemdUnitEnvironment(
+        'KETTU_DAEMON_SERVICE=1 "KETTU_DAEMON_DATA=/srv/with space/kettu" XDG_DATA_HOME=\'/opt/data\'',
+      ),
+    ).toEqual({
+      KETTU_DAEMON_SERVICE: '1',
+      KETTU_DAEMON_DATA: '/srv/with space/kettu',
+      XDG_DATA_HOME: '/opt/data',
+    })
   })
 })
 

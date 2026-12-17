@@ -266,8 +266,16 @@ export function selectedLines(range: SelectedLineRange | null): [number, number]
 }
 
 /** `@name#L4-5`, or `@name#L4` for one line: the form agents read as lines of a mentioned file. */
-export function mentionText(path: string, [start, end]: [number, number]): string {
-  return `@${nameOf(path)}#L${start}${end > start ? `-${end}` : ''}`
+export function mentionText(
+  path: string,
+  [start, end]: [number, number],
+  fullPath = false,
+): string {
+  return `@${fullPath ? path : nameOf(path)}#L${start}${end > start ? `-${end}` : ''}`
+}
+
+function isAttachmentsDisabledEditor(view: EditorView): boolean {
+  return Boolean(view.dom.closest('[data-composer]')?.hasAttribute('data-attachments-disabled'))
 }
 
 /** Why lines were not mentioned: no editable composer in the target pane, or its attachments are full. */
@@ -354,11 +362,12 @@ export function mentionPaths(
 ): MentionMiss | null {
   const view = composerOf(target)
   if (!view) return 'no-composer'
+  const textOnly = isAttachmentsDisabledEditor(view)
   const draft = draftOf(target)
   const names: string[] = []
   for (const { path, folder, displayPath } of entries) {
-    if (attachMention(draft, projectPath, path, folder, displayPath) > 0) break
-    const token = displayPath ?? nameOf(path)
+    if (!textOnly && attachMention(draft, projectPath, path, folder, displayPath) > 0) break
+    const token = displayPath ?? (textOnly ? path : nameOf(path))
     names.push(`@${token}${folder ? '/' : ''}`)
   }
   if (names.length > 0) typeMention(view, names.join(' '))
@@ -396,7 +405,8 @@ export function mentionLines(
   if (!target) return 'no-composer'
   const view = composerOf(target)
   if (!view) return 'no-composer'
-  if (attachMention(target.draft, projectPath, path, false) > 0) return 'full'
-  typeMention(view, mentionText(path, lines))
+  const textOnly = isAttachmentsDisabledEditor(view)
+  if (!textOnly && attachMention(target.draft, projectPath, path, false) > 0) return 'full'
+  typeMention(view, mentionText(path, lines, textOnly))
   return null
 }

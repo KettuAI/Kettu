@@ -18,6 +18,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { SessionPullRequest } from '@shared/agent-host'
 import { botDeliveryMerged, botDeliveryPr } from '@shared/bot-delivery'
 import { isPendingBotWorktreeDelivery } from '@shared/home-inbox'
+import { isLimitExhausted } from '@shared/plan-limits'
 import { isActiveRun } from '@shared/routines'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -36,6 +37,10 @@ import { artifactHost, botHost, errorMessage, host, routineHost } from '@rendere
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { accountAgents, tightestAccountOf } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
+import {
+  useAgentProvidersStore,
+  withOfficialDisabledAgents,
+} from '@renderer/stores/agent-providers'
 import { agentsOn, listedAgents, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -187,10 +192,18 @@ export function PanoramaView({
     useShallow((s) => quotaHostIds.map((id) => agentsOn(s, id))),
   )
   const readings = usePlanReadings()
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
 
   const quota = useMemo(() => {
     const accounts = accountAgents(
-      quotaHostIds.map((hostId, idx) => ({ hostId, agents: listedAgents(hostAgentLists[idx]!) })),
+      quotaHostIds.map((hostId, idx) => ({
+        hostId,
+        agents: withOfficialDisabledAgents(
+          listedAgents(hostAgentLists[idx]!),
+          providersByHost,
+          hostId,
+        ),
+      })),
       readings,
     )
     const tightest = tightestAccountOf(
@@ -200,18 +213,24 @@ export function PanoramaView({
     )
     if (!tightest) return null
     const pct = Math.min(100, Math.max(0, Math.round(tightest.limit.usedPercent ?? 0)))
-    const tone: 'ok' | 'warn' | 'bad' =
-      tightest.limit.state === 'reached' || pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : 'ok'
+    const reached = isLimitExhausted(tightest.limit, now)
+    const tone: 'ok' | 'warn' | 'bad' = tightest.limit.extraUsage
+      ? 'warn'
+      : reached || pct >= 90
+        ? 'bad'
+        : pct >= 70
+          ? 'warn'
+          : 'ok'
     const resetShort = tightest.limit.resetsAt ? planResetShort(tightest.limit.resetsAt, now) : null
     return {
       percent: pct,
-      reached: tightest.limit.state === 'reached',
+      reached,
       tone,
       accountName: tightest.account.name,
       windowLabel: limitShort(tightest.limit),
       resetShort,
     }
-  }, [quotaHostIds, hostAgentLists, readings, now, hostFilter])
+  }, [quotaHostIds, hostAgentLists, providersByHost, readings, now, hostFilter])
 
   // Live jobs breakdown & filter.
   const jobCounts = useMemo(() => {

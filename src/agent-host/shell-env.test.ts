@@ -1,12 +1,17 @@
 // Unit tests for shell-env proxy resolution: global proxy, per-agent follow/direct/custom overrides,
 // case-insensitive stripping, Windows single-case writes, and loopback NO_PROXY guarantees (#3108).
 
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import type { AgentProxySettings, ProxySettings } from '@shared/settings'
+import { KIRO } from './agents/kiro'
+import { TRAE } from './agents/trae'
+import { configFolders } from './catalog'
 import type { Env } from './find-command'
 import {
   applyAgentProxy,
+  applyConfigFolder,
   applyProxy,
   ensureLoopbackNoProxy,
   EnvironmentService,
@@ -437,5 +442,56 @@ describe('Windows Git Bash propagation through EnvironmentService (#5867)', () =
     await service.setTerminalShellPath('C:\\Program Files\\Git\\git-bash.exe')
     expect(service.agentEnv().SHELL).toBe('C:\\Program Files\\Git\\bin\\bash.exe')
     expect(service.agentEnv().CHERE_INVOKING).toBe('1')
+  })
+})
+
+describe('EnvironmentService added agents with folder-made variables', () => {
+  it("keeps an added Kiro or TRAE agent's sign-in in its own folder, over the shell's", async () => {
+    const service = createEnvService({
+      platform: 'darwin',
+      baseEnv: {
+        PATH: '/usr/bin',
+        KIRO_HOME: '/shell/kiro',
+        KIRO_TEST_DB_PATH: '/shell/kiro.sqlite3',
+        TRAECLI_HOME: '/shell/trae-cli',
+      },
+    })
+    await service.ready()
+    service.setConfigFolders(
+      configFolders([KIRO, TRAE], {
+        agents: {},
+        addedAgents: [
+          { id: 'kiro~work', name: 'Work', configDir: '/agents/kiro~work', created: true },
+          { id: 'trae~work', name: 'Work', configDir: '/agents/trae~work', created: true },
+        ],
+      }),
+    )
+
+    const kiro = service.agentEnv('kiro~work')
+    expect(kiro.KIRO_HOME).toBe('/agents/kiro~work')
+    expect(kiro.KIRO_TEST_DB_PATH).toBe(path.join('/agents/kiro~work', 'data', 'data.sqlite3'))
+    const trae = service.agentEnv('trae~work')
+    expect(trae.TRAE_HOME).toBe('/agents/trae~work')
+    expect(trae.TRAECLI_HOME).toBe(path.join('/agents/trae~work', 'cli'))
+
+    // The default agents and everything else keep the user's own folders.
+    expect(service.agentEnv('kiro').KIRO_TEST_DB_PATH).toBe('/shell/kiro.sqlite3')
+    expect(service.agentEnv('trae').TRAECLI_HOME).toBe('/shell/trae-cli')
+    expect(service.agentEnv().KIRO_HOME).toBe('/shell/kiro')
+  })
+
+  it('replaces every letter case of a folder-made variable on Windows', () => {
+    const env = applyConfigFolder(
+      { Path: 'C:\\bin', traecli_home: 'C:\\shell\\cli', TRAE_HOME: 'C:\\shell' },
+      {
+        variable: 'TRAE_HOME',
+        path: 'D:\\trae~work',
+        also: { TRAECLI_HOME: 'D:\\trae~work\\cli' },
+      },
+      'win32',
+    )
+    expect(env.TRAE_HOME).toBe('D:\\trae~work')
+    expect(env.TRAECLI_HOME).toBe('D:\\trae~work\\cli')
+    expect(env.traecli_home).toBeUndefined()
   })
 })

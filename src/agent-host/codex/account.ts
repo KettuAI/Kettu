@@ -1,7 +1,8 @@
 // Codex 账号与套餐限额到 Kettu 领域模型的映射，套餐显示名与官方 Codex CLI / ChatGPT 保持同步。
 
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
-import { windowParts } from '@shared/plan-limits'
+import { isNonLimitTurnError, windowParts } from '@shared/plan-limits'
+import { matchesQuotaOrRateLimitErrorData } from '../errors'
 import { t } from '../i18n'
 import { isObject } from '../settings-file'
 import type {
@@ -137,6 +138,10 @@ export interface MappedRateLimits {
   balances: ProviderBalance[]
   /** 快照中是否显式携带了非空的 `credits` 对象，用于区分权威空余额与稀疏推送。 */
   hasCreditsField: boolean
+  /** Snapshot explicitly confirms usable credits (positive balance or unlimited, not depleted/capped). */
+  creditsAvailable?: boolean
+  /** Snapshot explicitly confirms credits cannot cover overage (none, zero, depleted, or spend-capped). */
+  creditsUnavailable?: boolean
   /** 快照是否显式表明计划已被速率限制阻断（如 wham/usage `allowed === false` 或 `limit_reached === true`）。 */
   planBlocked?: boolean
   /** 快照是否来自权威的完整 usage 响应（如 `/backend-api/wham/usage`），缺失消费上限时可清理旧的月限残留。 */
@@ -264,7 +269,7 @@ const INCLUDED_PLAN_WINDOW_KINDS = new Set([
   'days',
 ])
 
-function isIncludedPlanLimit(limit: Pick<PlanLimit, 'window' | 'label'>): boolean {
+export function isIncludedPlanLimit(limit: Pick<PlanLimit, 'window' | 'label'>): boolean {
   const kind = windowParts(limit).kind
   return kind !== null && INCLUDED_PLAN_WINDOW_KINDS.has(kind)
 }
@@ -274,7 +279,7 @@ function isSpendControlLimit(limit: Pick<PlanLimit, 'window' | 'label'>): boolea
   return kind === 'monthly' || kind === 'budget'
 }
 
-function isExhaustedPlanLimit(limit: Pick<PlanLimit, 'state' | 'usedPercent'>): boolean {
+export function isExhaustedPlanLimit(limit: Pick<PlanLimit, 'state' | 'usedPercent'>): boolean {
   return limit.state === 'reached' || (limit.usedPercent !== null && limit.usedPercent >= 100)
 }
 
@@ -302,6 +307,14 @@ function isPlanExplicitlyBlocked(snapshot: RateLimitSnapshot): boolean {
   return snapshot.allowed === false || snapshot.limitReached === true
 }
 
+function isPlanExplicitlyAllowed(snapshot: RateLimitSnapshot): boolean {
+  return (
+    snapshot.allowed === true &&
+    snapshot.limitReached !== true &&
+    !nonEmptyString(snapshot.rateLimitReachedType)
+  )
+}
+
 function isSpendControlReached(snapshot: RateLimitSnapshot): boolean {
   return (
     snapshot.spendControlReached === true ||
@@ -316,6 +329,142 @@ function isCreditsDepleted(snapshot: RateLimitSnapshot): boolean {
     snapshot.rateLimitReachedType === 'workspace_member_credits_depleted' ||
     snapshot.rateLimitReachedType === 'workspace_owner_credits_depleted'
   )
+}
+
+function hasAvailableCredits(snapshot: RateLimitSnapshot): boolean {
+  const credits = snapshot.credits
+  if (
+    !credits ||
+    isCreditsDepleted(snapshot) ||
+    isSpendControlReached(snapshot) ||
+    nonEmptyString(snapshot.rateLimitReachedType) !== null
+  ) {
+    return false
+  }
+  if (credits.unlimited) return true
+  if (!credits.hasCredits) return false
+  const parsed = parseAmountString(credits.balance)
+  // If balance is reported numerically, require > 0; if omitted while hasCredits is true, trust hasCredits.
+  return parsed === null ? true : parsed.value > 0
+}
+
+function isCreditsExplicitlyUnavailable(snapshot: RateLimitSnapshot): boolean {
+  if (isCreditsDepleted(snapshot) || isSpendControlReached(snapshot)) return true
+  const credits = snapshot.credits
+  if (!credits) return false
+  if (credits.unlimited) return false
+  if (!credits.hasCredits) return true
+  const parsed = parseAmountString(credits.balance)
+  return parsed !== null && parsed.value <= 0
+}
+
+/**
+ * Covers exhausted included plan windows with `extraUsage: true` only when official quota data
+ * confirms requests can continue on credits (explicitly allowed or unlimited credits) and neither
+ * credits nor spend controls are depleted. Never suppresses blocks from a balance alone.
+ */
+function shouldCoverIncludedWithCredits(
+  snapshot: RateLimitSnapshot,
+  creditsAvailable: boolean,
+): boolean {
+  if (
+    !creditsAvailable ||
+    isPlanExplicitlyBlocked(snapshot) ||
+    nonEmptyString(snapshot.rateLimitReachedType) !== null
+  ) {
+    return false
+  }
+  return isPlanExplicitlyAllowed(snapshot) || snapshot.credits?.unlimited === true
+}
+
+function applyCreditCoverage(limits: PlanLimit[]): void {
+  for (let i = 0; i < limits.length; i += 1) {
+    const item = limits[i]!
+    if (isIncludedPlanLimit(item) && isExhaustedPlanLimit(item) && !item.extraUsage) {
+      limits[i] = { ...item, state: 'reached', extraUsage: true }
+    }
+  }
+}
+
+const CODEX_LIMIT_ERROR_INFOS = new Set([
+  'usageLimitExceeded',
+  'rateLimitExceeded',
+  'sessionBudgetExceeded',
+  'projectSpendLimitExceeded',
+  'organizationSpendLimitExceeded',
+])
+
+const CODEX_LIMIT_REJECTION_MESSAGE_RE =
+  /\b(?:usage\s+limit(?:\s+(?:reached|exceeded))?|rate\s+limit(?:\s+(?:reached|exceeded))?|quota\s+(?:reached|exceeded|exhausted)|insufficient_quota|exceeded\s+your\s+current\s+quota|out\s+of\s+credits?|credits?\s+(?:depleted|exhausted)|overage\s+limit(?:\s+(?:reached|exceeded))?|weekly\s+limit|5[- ]?hour\s+limit)\b|已达.*限额|限额已用完|积分(?:已用完|不足|耗尽)/i
+
+function collectErrorMeta(
+  value: unknown,
+  out: { infos: unknown[]; statuses: number[]; texts: string[] },
+  depth = 0,
+): void {
+  if (depth > 3 || value === null || value === undefined) return
+  if (typeof value === 'string') {
+    if (value.trim()) out.texts.push(value)
+    return
+  }
+  if (typeof value !== 'object') return
+  const record = value as Record<string, unknown>
+  if ('codexErrorInfo' in record && record.codexErrorInfo !== undefined) {
+    out.infos.push(record.codexErrorInfo)
+  }
+  for (const statusKey of ['status', 'statusCode', 'httpStatusCode'] as const) {
+    const status = record[statusKey]
+    if (typeof status === 'number' && Number.isFinite(status)) out.statuses.push(status)
+  }
+  if (typeof record.message === 'string' && record.message.trim()) {
+    out.texts.push(record.message)
+  }
+  if (record.data !== undefined) {
+    collectErrorMeta(record.data, out, depth + 1)
+  }
+  if (record.error !== undefined && typeof record.error === 'object') {
+    collectErrorMeta(record.error, out, depth + 1)
+  }
+}
+
+function isCodexLimitErrorInfo(info: unknown): boolean {
+  if (typeof info === 'string') return CODEX_LIMIT_ERROR_INFOS.has(info)
+  if (typeof info === 'object' && info !== null && !Array.isArray(info)) {
+    return Object.keys(info as Record<string, unknown>).some((key) =>
+      CODEX_LIMIT_ERROR_INFOS.has(key),
+    )
+  }
+  return false
+}
+
+/**
+ * Recognizes genuine Codex quota, rate-limit, or credit-exhaustion turn rejections so active
+ * extra-usage coverage is revoked immediately when the backend starts rejecting requests again.
+ */
+export function isCodexLimitRejectionError(
+  error: unknown,
+  mapped?: { code?: string; message?: string; data?: unknown },
+): boolean {
+  if (mapped?.code === 'auth_required') return false
+  const meta = { infos: [] as unknown[], statuses: [] as number[], texts: [] as string[] }
+  collectErrorMeta(error, meta)
+  if (mapped) collectErrorMeta(mapped, meta)
+
+  if (meta.infos.some(isCodexLimitErrorInfo)) return true
+
+  const combined = meta.texts.join('\n')
+  if (combined && isNonLimitTurnError(combined)) return false
+
+  if (meta.statuses.some((status) => status === 429 || status === 402)) return true
+  if (matchesQuotaOrRateLimitErrorData(mapped?.data)) return true
+  if (
+    typeof mapped?.data === 'object' &&
+    mapped.data !== null &&
+    matchesQuotaOrRateLimitErrorData((mapped.data as { data?: unknown }).data)
+  ) {
+    return true
+  }
+  return combined !== '' && CODEX_LIMIT_REJECTION_MESSAGE_RE.test(combined)
 }
 
 /** 将企业版 `individualLimit` 合并或追加到限额列表中，避免与同周期月限重复或误报超额上限为套餐耗尽。 */
@@ -478,10 +627,17 @@ export function mapRateLimitsSnapshot(
 
   const mappedCredits = mapCredits(snapshot, pool, limits.length > 0, now)
   if (mappedCredits.limit) pushUnique(mappedCredits.limit)
+  const creditsAvailable = hasAvailableCredits(snapshot)
+  const creditsUnavailable = isCreditsExplicitlyUnavailable(snapshot)
+  if (shouldCoverIncludedWithCredits(snapshot, creditsAvailable)) {
+    applyCreditCoverage(limits)
+  }
   return {
     limits,
     balances: mappedCredits.balance ? [mappedCredits.balance] : [],
     hasCreditsField: snapshot.credits !== undefined && snapshot.credits !== null,
+    ...(creditsAvailable ? { creditsAvailable: true } : {}),
+    ...(creditsUnavailable ? { creditsUnavailable: true } : {}),
     ...(isPlanExplicitlyBlocked(snapshot) ? { planBlocked: true } : {}),
   }
 }
@@ -526,17 +682,53 @@ function mergeLimitList(target: PlanLimit[], incoming: readonly PlanLimit[]): vo
 
 /** 映射完整的 `account/rateLimits/read` 响应（兼容多池分桶与顶层 credits / individualLimit）。 */
 export function mapRateLimitsResponse(
-  response: Pick<GetAccountRateLimitsResponse, 'rateLimits' | 'rateLimitsByLimitId'>,
+  response: Pick<
+    GetAccountRateLimitsResponse,
+    'rateLimits' | 'rateLimitsByLimitId' | 'ordinaryUsageAllowed'
+  >,
   now: number,
   options?: MapRateLimitsOptions,
 ): MappedRateLimits {
   const byId = response.rateLimitsByLimitId
     ? Object.values(response.rateLimitsByLimitId).filter((s) => s !== undefined)
     : []
-  const snapshots = byId.length > 0 ? byId : response.rateLimits ? [response.rateLimits] : []
+  const rawSnapshots = byId.length > 0 ? byId : response.rateLimits ? [response.rateLimits] : []
+  const top = response.rateLimits
+  const topCredits = top?.credits ?? null
+  const snapshots = rawSnapshots.map((snapshot) => {
+    const id = snapshot.limitId ?? DEFAULT_POOL
+    const shouldInheritAllowed =
+      response.ordinaryUsageAllowed === true &&
+      snapshot.allowed === undefined &&
+      (byId.length === 0 || id === DEFAULT_POOL)
+    const hasWindows = snapshot.primary != null || snapshot.secondary != null
+    const shouldInheritCredits =
+      byId.length > 0 && hasWindows && snapshot.credits == null && topCredits !== null
+    const shouldInheritSpendControl =
+      byId.length > 0 && snapshot.spendControlReached == null && top?.spendControlReached != null
+    const shouldInheritReachedType =
+      byId.length > 0 && snapshot.rateLimitReachedType == null && top?.rateLimitReachedType != null
+    if (
+      !shouldInheritAllowed &&
+      !shouldInheritCredits &&
+      !shouldInheritSpendControl &&
+      !shouldInheritReachedType
+    ) {
+      return snapshot
+    }
+    return {
+      ...snapshot,
+      ...(shouldInheritAllowed ? { allowed: true } : {}),
+      ...(shouldInheritCredits ? { credits: topCredits } : {}),
+      ...(shouldInheritSpendControl ? { spendControlReached: top!.spendControlReached } : {}),
+      ...(shouldInheritReachedType ? { rateLimitReachedType: top!.rateLimitReachedType } : {}),
+    }
+  })
   const limits: PlanLimit[] = []
   const balances: ProviderBalance[] = []
   let hasCreditsField = false
+  let creditsAvailable = false
+  let creditsUnavailable = false
   let planBlocked = false
 
   for (const snapshot of snapshots) {
@@ -544,13 +736,16 @@ export function mapRateLimitsResponse(
     mergeLimitList(limits, mapped.limits)
     mergeBalanceList(balances, mapped.balances)
     if (mapped.hasCreditsField) hasCreditsField = true
+    if (mapped.creditsAvailable) creditsAvailable = true
+    if (mapped.creditsUnavailable) creditsUnavailable = true
     if (mapped.planBlocked) planBlocked = true
   }
 
   // 多桶响应中部分后端仅在顶层 `rateLimits` 携带账号级 `individualLimit` 或 `credits`，需补齐避免遗漏。
-  if (byId.length > 0 && response.rateLimits) {
-    const top = response.rateLimits
+  if (byId.length > 0 && top) {
     if (isPlanExplicitlyBlocked(top)) planBlocked = true
+    if (isCreditsExplicitlyUnavailable(top)) creditsUnavailable = true
+    else if (hasAvailableCredits(top)) creditsAvailable = true
     const hasTopPoolIndividual = byId.some((s) => s.individualLimit != null)
     const hasTopPoolCredits = byId.some((s) => s.credits != null)
     const topId = top.limitId ?? DEFAULT_POOL
@@ -566,10 +761,14 @@ export function mapRateLimitsResponse(
     }
   }
 
+  if (creditsUnavailable) creditsAvailable = false
+
   return {
     limits,
     balances,
     hasCreditsField,
+    ...(creditsAvailable ? { creditsAvailable: true } : {}),
+    ...(creditsUnavailable ? { creditsUnavailable: true } : {}),
     ...(planBlocked ? { planBlocked: true } : {}),
   }
 }
@@ -620,19 +819,56 @@ export function pruneStaleCodexSpendLimits(
   })
 }
 
+export interface MergeCodexWhamOptions {
+  /**
+   * Preserve previously confirmed `extraUsage: true` when `wham/usage` reports `planBlocked` for
+   * included windows while usable credits are still available (for backends whose `rate_limit`
+   * flags only reflect included quota rather than credit overage).
+   */
+  preserveExtraUsageWhenCreditsAvailable?: boolean
+}
+
+function withoutExtraUsage(limit: PlanLimit, observedAt?: number): PlanLimit {
+  if (!limit.extraUsage) return limit
+  const next = {
+    ...limit,
+    ...(observedAt !== undefined ? { observedAt: Math.max(limit.observedAt, observedAt) } : {}),
+  }
+  delete next.extraUsage
+  return next
+}
+
 /**
- * 将 `/backend-api/wham/usage` 解析出的企业版限额/余额无损补充到 `account/rateLimits/read` 结果上：
- * - 当 app-server 返回空列表时直接采用 wham 限额；
- * - 当 app-server 已有窗口时保留原有窗口，仅补齐缺失的消费上限、升级缺失单位的 `amount` 或余额；
- * - 绝不将非阻断的超额消费上限注入到仍有余量的 5h/7d 套餐窗口旁，并清理过期的已耗尽月限残留。
+ * Merges `/backend-api/wham/usage` limits, balances, and credit-coverage (`extraUsage`) updates
+ * onto `account/rateLimits/read` results without dropping existing windows or injecting
+ * non-blocking spend caps beside included 5h/7d windows that still have capacity.
  */
 export function mergeCodexWhamSupplement(
   currentLimits: readonly PlanLimit[],
   currentBalances: readonly ProviderBalance[],
   supplement: MappedRateLimits,
+  options?: MergeCodexWhamOptions,
 ): { limits: PlanLimit[]; balances: ProviderBalance[] } {
   let limits: PlanLimit[] = currentLimits.map((item) => ({ ...item }))
   const planBlocked = supplement.planBlocked === true
+  const creditsUnavailable = supplement.creditsUnavailable === true
+  const keepConfirmedExtraUsage =
+    options?.preserveExtraUsageWhenCreditsAvailable === true &&
+    supplement.creditsAvailable === true &&
+    !creditsUnavailable
+  const supplementObservedAt = supplement.limits.reduce(
+    (max, item) => (item.observedAt > max ? item.observedAt : max),
+    0,
+  )
+
+  if (
+    creditsUnavailable ||
+    (supplement.limits.length === 0 && planBlocked && !keepConfirmedExtraUsage)
+  ) {
+    limits = limits.map((item) =>
+      withoutExtraUsage(item, supplementObservedAt > 0 ? supplementObservedAt : undefined),
+    )
+  }
 
   if (supplement.authoritativeSpendControl && !planBlocked) {
     const incomingWindows = new Set(supplement.limits.map((item) => item.window))
@@ -694,6 +930,37 @@ export function mergeCodexWhamSupplement(
                     : existing.state,
               }
             }
+          } else if (isIncludedPlanLimit(incoming)) {
+            if (
+              !isExhaustedPlanLimit(incoming) &&
+              isExhaustedPlanLimit(existing) &&
+              incoming.observedAt >= existing.observedAt
+            ) {
+              limits[exactIdx] = withoutExtraUsage(
+                {
+                  ...existing,
+                  usedPercent: incoming.usedPercent,
+                  resetsAt: incoming.resetsAt ?? existing.resetsAt,
+                  state: incoming.state,
+                  observedAt: incoming.observedAt,
+                },
+                incoming.observedAt,
+              )
+            } else if (incoming.extraUsage === true && isExhaustedPlanLimit(existing)) {
+              limits[exactIdx] = {
+                ...existing,
+                state: 'reached',
+                extraUsage: true,
+                observedAt: Math.max(existing.observedAt, incoming.observedAt),
+              }
+            } else if (
+              existing.extraUsage === true &&
+              !incoming.extraUsage &&
+              planBlocked &&
+              !keepConfirmedExtraUsage
+            ) {
+              limits[exactIdx] = withoutExtraUsage(existing, incoming.observedAt)
+            }
           } else if (
             incoming.amount &&
             (!existing.amount || (!existing.amount.unit && incoming.amount.unit))
@@ -740,7 +1007,7 @@ export function mergeCodexWhamSupplement(
     } else {
       mergeBalanceList(balances, supplement.balances)
     }
-  } else if (supplement.hasCreditsField && currentBalances.length === 0) {
+  } else if (supplement.hasCreditsField && (currentBalances.length === 0 || creditsUnavailable)) {
     balances = []
   }
 

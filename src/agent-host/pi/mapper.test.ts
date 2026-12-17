@@ -430,7 +430,17 @@ describe('other events', () => {
       },
     ])
     expect(thread.session.title).toBe('Refactor auth')
-    expect(effects).toEqual([{ kind: 'title', title: 'Refactor auth' }])
+    expect(effects).toEqual([
+      {
+        kind: 'modelRetry',
+        attempt: 1,
+        maxAttempts: 3,
+        error: '529',
+        nextRetryAt: 3000,
+        observedAt: 1000,
+      },
+      { kind: 'title', title: 'Refactor auth' },
+    ])
   })
 
   it('maps info extension notifications as collapsible step info notices while keeping warning and error top-level (#4559)', () => {

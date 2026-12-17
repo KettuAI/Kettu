@@ -73,6 +73,7 @@ import {
   parseStoredSession,
   turnOf,
   type OutlineRow,
+  type PageWindowOptions,
   type PositionedEntry,
   type StoredBlob,
   type StoredEntry,
@@ -83,6 +84,7 @@ import {
   type StoredThread,
   type ThreadHead,
   type ThreadPage,
+  type ThreadPageWindow,
   type ThreadWrite,
   WINDOW_TURNS,
 } from './model'
@@ -829,6 +831,9 @@ function prepareAll(db: DatabaseSync) {
     ),
     range: sql(
       'SELECT pos, json FROM entries WHERE session_id = ? AND pos >= ? AND pos < ? ORDER BY pos',
+    ),
+    forwardTurns: sql(
+      'SELECT pos, turn FROM entries WHERE session_id = ? AND pos >= ? AND pos < ? ORDER BY pos ASC LIMIT ?',
     ),
     tailTurns: sql('SELECT turn FROM entries WHERE session_id = ? ORDER BY pos DESC'),
     lightBefore: sql(
@@ -1634,9 +1639,10 @@ export class ThreadDb {
   /**
    * The page that ends below `before`, or the latest page when it is null: at least
    * `PAGE_ENTRIES` entries back to the start of their turn, cut at `PAGE_LIMIT`. With `reach`, it
-   * goes back to the start of the turn holding that position instead, uncut. Null when the
-   * session has no stored thread, or a part of it does not parse. Images are references unless
-   * `images` is `inline`, for a client that reads only the bytes.
+   * reaches back toward the start of the turn holding that position, still cut at `PAGE_LIMIT` so
+   * one request never loads an unbounded span of history. Null when the session has no stored
+   * thread, or a part of it does not parse. Images are references unless `images` is `inline`, for
+   * a client that reads only the bytes.
    */
   page(
     sessionId: string,
@@ -1649,8 +1655,10 @@ export class ThreadDb {
       const bound = before ?? END
       if (reach !== null && reach < bound) {
         const turn = sql.turnFrom.get(sessionId, reach)?.turn
-        const start = turn === undefined || turn === null ? reach : Math.min(Number(turn), reach)
-        return this.pageOf(sql, sessionId, start, bound, images, digest)
+        let from = turn === undefined || turn === null ? reach : Math.min(Number(turn), reach)
+        const floor = sql.pageFloor.get(sessionId, bound, PAGE_LIMIT - 1)?.pos
+        if (floor !== undefined && floor !== null && Number(floor) > from) from = Number(floor)
+        return this.pageOf(sql, sessionId, from, bound, images, digest)
       }
       const start = sql.pageStart.get(sessionId, bound, PAGE_ENTRIES)?.start
       if (start === null || start === undefined) {
@@ -1672,6 +1680,104 @@ export class ThreadDb {
       const floor = sql.pageFloor.get(sessionId, bound, PAGE_LIMIT - 1)?.pos
       if (floor !== undefined && floor !== null && Number(floor) > from) from = Number(floor)
       return this.pageOf(sql, sessionId, from, bound, images, digest)
+    }, null)
+  }
+
+  /**
+   * A bounded window of entries starting at or around `options.from` / `options.entryId` and
+   * strictly below `before`, capped at `PAGE_LIMIT` entries. When `alignTurn` is not false, aligns
+   * back to the target entry's turn start while keeping the target inside the window with room
+   * after it. `newer` is the position of the next unloaded entry below `before`, or null when the
+   * window reaches `before`.
+   */
+  pageWindow(
+    sessionId: string,
+    before: number,
+    options: PageWindowOptions,
+    images: ImageMode = 'refs',
+    digest = false,
+  ): ThreadPageWindow | null {
+    return this.guard((sql) => {
+      const emptyWindow = (cursor: number): ThreadPageWindow | null => {
+        const head = this.headOf(sql, sessionId)
+        if (!head) return null
+        const { session, ...rest } = head
+        const older = sql.previous.get(sessionId, cursor) ? cursor : null
+        return {
+          head: rest,
+          session,
+          entries: [],
+          from: cursor,
+          older,
+          newer: null,
+          plan: null,
+          ...(digest ? { digested: true as const } : {}),
+        }
+      }
+
+      let targetPos: number
+      if (options.from !== undefined) {
+        targetPos = options.from
+      } else if (options.entryId !== undefined) {
+        const row = sql.byId.get(sessionId, options.entryId)
+        if (!row) return emptyWindow(before)
+        targetPos = Number(row.pos)
+      } else {
+        return emptyWindow(before)
+      }
+
+      if (targetPos >= before) return emptyWindow(before)
+
+      let start = targetPos
+      if (options.alignTurn !== false) {
+        const turn = sql.turnFrom.get(sessionId, targetPos)?.turn
+        if (turn !== undefined && turn !== null) {
+          start = Math.min(Number(turn), targetPos)
+        }
+        // Keep enough budget inside PAGE_LIMIT for the target entry and PAGE_ENTRIES after it.
+        const maxBeforeTarget = Math.max(1, PAGE_LIMIT - PAGE_ENTRIES)
+        const floor = sql.pageFloor.get(sessionId, targetPos, maxBeforeTarget - 1)?.pos
+        if (floor !== undefined && floor !== null && Number(floor) > start) {
+          start = Number(floor)
+        }
+      }
+
+      const meta = sql.forwardTurns.all(sessionId, start, before, PAGE_LIMIT + 1)
+      if (meta.length === 0) return emptyWindow(start)
+
+      const hasMoreAfterCap = meta.length > PAGE_LIMIT
+      const capped = hasMoreAfterCap ? meta.slice(0, PAGE_LIMIT) : meta
+      let targetIdx = 0
+      if (targetPos > start) {
+        const foundIdx = capped.findIndex((row) => Number(row.pos) >= targetPos)
+        if (foundIdx >= 0) targetIdx = foundIdx
+      }
+
+      let endIdx = Math.min(capped.length, Math.max(PAGE_ENTRIES, targetIdx + PAGE_ENTRIES))
+      const lastTurn = Number(capped[endIdx - 1]!.turn)
+      while (endIdx < capped.length && Number(capped[endIdx]!.turn) === lastTurn) endIdx++
+      // Avoid leaving a tiny trailing gap when the remaining entries before `before` fit easily.
+      if (!hasMoreAfterCap && capped.length - endIdx <= PAGE_ENTRIES) {
+        endIdx = capped.length
+      }
+
+      let endBound: number
+      let newer: number | null
+      if (endIdx < capped.length) {
+        endBound = Number(capped[endIdx]!.pos)
+        newer = endBound
+      } else if (hasMoreAfterCap) {
+        endBound = Number(meta[PAGE_LIMIT]!.pos)
+        newer = endBound
+      } else {
+        endBound = before
+        newer = null
+      }
+
+      const actualFrom = Number(capped[0]!.pos)
+      const page = this.pageOf(sql, sessionId, actualFrom, endBound, images, digest)
+      if (!page) return null
+      return { ...page, newer }
     }, null)
   }
 

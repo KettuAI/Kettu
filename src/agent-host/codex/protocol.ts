@@ -550,6 +550,8 @@ export interface RateLimitSnapshot {
 }
 
 export interface GetAccountRateLimitsResponse {
+  /** Backend permission for ordinary included usage, when supplied by newer app-server versions. */
+  ordinaryUsageAllowed?: boolean | null
   rateLimits: RateLimitSnapshot
   rateLimitsByLimitId: Record<string, RateLimitSnapshot | undefined> | null
 }

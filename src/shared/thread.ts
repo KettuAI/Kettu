@@ -245,6 +245,12 @@ export interface SessionView {
    * background commands, or scheduled timers) while its prompt stays open.
    */
   waitingBackground?: boolean
+  /**
+   * Ephemeral: live model-wait or stream-retry state for the running turn, set when a turn has
+   * gone silent with no executing tools/blocking waits or when the upstream agent/protocol reports
+   * a retryable request/stream timeout. Cleared on new stream output, tool activity, or turn end.
+   */
+  modelWait?: TurnWaitState | null
   /** How fast the model writes, for an agent whose stream times its requests. */
   speed?: OutputSpeed
   /** Latest main-thread request, used for real cache hit rate and usage details. */
@@ -291,6 +297,20 @@ export interface SessionView {
   interrupted?: SessionInterrupted | null
   /** 当前会话关联的 Swarm 协同全量快照；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmSnapshot | null
+}
+
+/** Ephemeral model-wait / stream-retry progress for the currently running turn. */
+export interface TurnWaitState {
+  /** Epoch ms of the last substantive turn activity (prompt dispatch, last chunk, or tool end). */
+  since: number
+  /** 1-based retry attempt count when upstream retry/timeout events are known. */
+  attempt?: number
+  /** Upper bound on retries when reported by the upstream protocol. */
+  maxAttempts?: number
+  /** Concise, sanitized description of the most recent retry or timeout error. */
+  error?: string
+  /** Epoch ms when the next retry is scheduled, when reported by upstream backoff. */
+  nextRetryAt?: number
 }
 
 /** Why an actively running session was interrupted before its turn finished. */
@@ -2329,6 +2349,8 @@ export interface BotTargetAccessEntry {
   requestedFolder?: boolean
   /** True when the card specifically proposes registering an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
+  /** True when the card specifically proposes unregistering one or more local sidebar projects. */
+  unregisterProjectOnly?: true
   /**
    * Present when the requested registered project already has an exact same-path permanent `folder`
    * grant on this host (for example, a paired remote directory later registered as a project),
@@ -3094,6 +3116,17 @@ export interface OlderPage {
 }
 
 /**
+ * A bounded window of entries around a target position or advancing an unloaded history gap.
+ * `older` is the cursor before `entries` (null at the thread's start) and `newer` is the cursor
+ * for the next unloaded entry below the request's `before` bound (null when `entries` reach it).
+ */
+export interface PageWindow {
+  entries: ThreadEntry[]
+  older: number | null
+  newer: number | null
+}
+
+/**
  * What stands for a tool output too long to send in the pages of a device that sent
  * `TOOL_DIGESTS_FEATURE`; `sessions.entry` reads the entry whole. `size` is the left-out text's
  * length in UTF-8 bytes, a diff's old and new text together.
@@ -3174,6 +3207,13 @@ export type DigestedSnapshot = Omit<SessionSnapshot, 'entries'> & {
 export interface DigestedPage {
   entries: DigestedThreadEntry[]
   older: number | null
+}
+
+/** `PageWindow` as a device that sent `TOOL_DIGESTS_FEATURE` gets it. */
+export interface DigestedPageWindow {
+  entries: DigestedThreadEntry[]
+  older: number | null
+  newer: number | null
 }
 
 /** A session's thread, normalized so one entry can change without touching the others. */
@@ -3423,10 +3463,31 @@ export function isLatestLimitContinueNotice(
   return latestErrorNotice(state)?.id === entryId
 }
 
+/** Whether `entry` represents real agent output or work (excluding empty streaming placeholders). */
+function isAgentOutputEntry(entry: ThreadEntry): boolean {
+  switch (entry.kind) {
+    case 'agent':
+      return entry.markdown.trim() !== '' || entry.attachments.length > 0
+    case 'thought':
+      return entry.markdown.trim() !== ''
+    case 'tool':
+    case 'plan':
+    case 'subagent':
+    case 'session_started':
+    case 'artifact':
+    case 'genui':
+      return true
+    default:
+      return false
+  }
+}
+
 /**
- * Whether a failed turn's opening user prompt had already settled on an earlier `turn_end` before
- * this failure (for example, a background wakeup resumed work after `waitingBackground` and then
- * failed). Retrying such a segment should continue in place instead of resending the stale prompt.
+ * Whether a failed turn's opening user prompt had already produced real agent output and settled
+ * on an earlier `turn_end` before this failure (for example, a background wakeup resumed work
+ * after `waitingBackground` and then failed). Retrying such a segment should continue in place
+ * instead of resending the stale prompt, whereas a zero-output `turn_end` must still resend the
+ * original user prompt and attachments.
  */
 export function failedAfterTurnEnd(
   state: Pick<ThreadState, 'order' | 'byId'>,
@@ -3435,8 +3496,15 @@ export function failedAfterTurnEnd(
   const start = state.order.indexOf(turn.prompt.id)
   const end = state.order.indexOf(turn.notice.id)
   if (start < 0 || end <= start) return false
+  let hasOutput = false
   for (let i = start + 1; i < end; i++) {
-    if (state.byId[state.order[i]!]?.kind === 'turn_end') return true
+    const entry = state.byId[state.order[i]!]
+    if (!entry) continue
+    if (entry.kind === 'turn_end') {
+      if (hasOutput) return true
+      continue
+    }
+    if (isAgentOutputEntry(entry)) hasOutput = true
   }
   return false
 }
@@ -3448,13 +3516,82 @@ export function entryMessageId(id: string): string | null {
 
 /** Puts older entries before the thread's own, skipping any it already has. */
 export function prependEntries(state: ThreadState, entries: readonly ThreadEntry[]): ThreadState {
-  const added = entries.filter((entry) => !(entry.id in state.byId))
+  const added: ThreadEntry[] = []
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    if (entry.id in state.byId || seen.has(entry.id)) continue
+    seen.add(entry.id)
+    added.push(entry)
+  }
   if (added.length === 0) return state
   const byId = { ...state.byId }
   for (const entry of added) byId[entry.id] = entry
   return {
     session: state.session,
     order: [...added.map((entry) => entry.id), ...state.order],
+    byId,
+  }
+}
+
+/**
+ * Inserts `entries` immediately before `beforeEntryId`, skipping any already in `state`.
+ * Used to grow a jumped history window forward or the live tail backward into an unloaded gap.
+ */
+export function insertEntriesBefore(
+  state: ThreadState,
+  beforeEntryId: string,
+  entries: readonly ThreadEntry[],
+): ThreadState {
+  const at = state.order.indexOf(beforeEntryId)
+  if (at < 0) return state
+  const added: ThreadEntry[] = []
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    if (entry.id in state.byId || seen.has(entry.id)) continue
+    seen.add(entry.id)
+    added.push(entry)
+  }
+  if (added.length === 0) return state
+  const byId = { ...state.byId }
+  for (const entry of added) byId[entry.id] = entry
+  return {
+    session: state.session,
+    order: [
+      ...state.order.slice(0, at),
+      ...added.map((entry) => entry.id),
+      ...state.order.slice(at),
+    ],
+    byId,
+  }
+}
+
+/**
+ * Replaces everything before `beforeEntryId` with `entries` while keeping the live tail from
+ * `beforeEntryId` onward untouched (deduplicating any overlap with the kept tail).
+ */
+export function replacePrefixBefore(
+  state: ThreadState,
+  beforeEntryId: string,
+  entries: readonly ThreadEntry[],
+): ThreadState {
+  const at = state.order.indexOf(beforeEntryId)
+  if (at < 0) return state
+  const tailOrder = state.order.slice(at)
+  const byId: Record<string, ThreadEntry> = {}
+  for (const id of tailOrder) {
+    const entry = state.byId[id]
+    if (entry) byId[id] = entry
+  }
+  const prefixIds: string[] = []
+  for (const entry of entries) {
+    if (entry.id in byId) continue
+    byId[entry.id] = entry
+    prefixIds.push(entry.id)
+  }
+  if (at === 0 && prefixIds.length === 0) return state
+  return {
+    session: state.session,
+    order: [...prefixIds, ...tailOrder],
     byId,
   }
 }
@@ -4339,6 +4476,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.requestedProjectName === null || typeof value.requestedProjectName === 'string') &&
         (value.requestedFolder === undefined || typeof value.requestedFolder === 'boolean') &&
         (value.registerProjectOnly === undefined || value.registerProjectOnly === true) &&
+        (value.unregisterProjectOnly === undefined || value.unregisterProjectOnly === true) &&
+        !(value.registerProjectOnly === true && value.unregisterProjectOnly === true) &&
         (value.existingFolderGrantLevel === undefined ||
           isBotGrantLevel(value.existingFolderGrantLevel)) &&
         Array.isArray(value.availableProjects) &&

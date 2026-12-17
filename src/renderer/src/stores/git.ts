@@ -33,6 +33,8 @@ import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useProjectsStore } from './projects'
 import {
+  findProjectForRepoPath,
+  isPathWithinRepo,
   isSingleRootRepoProject,
   needsRepositorySummaries,
   normalizeRepoPathKey,
@@ -461,15 +463,32 @@ export function showProjects(paths: readonly string[]): void {
 
 /** Refreshes the shown projects, for window focus; the host coalesces repeated calls. */
 export function refreshShownProject(): void {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
   for (const projectPath of livePaths) {
     void host('git.status', { projectPath })
       .then(receiveGitStatus)
       .catch(() => {})
   }
-  for (const project of useProjectsStore.getState().projects) {
-    if (needsRepositorySummaries(project) && project.path in useGitStore.getState().repositories) {
-      void loadProjectRepositories(project.path, { force: true }).catch(() => {})
+  // Only refresh multi-repo summaries for projects/worktrees currently in view; inactive sidebar
+  // projects stay on demand (hover, open, or turn completion) to avoid background git status storms.
+  const projects = useProjectsStore.getState().projects
+  const loadedSummaries = useGitStore.getState().repositories
+  const shownSummaryKeys = new Set<string>()
+  for (const livePath of livePaths) {
+    const owner = findProjectForRepoPath(projects, livePath)
+    if (owner && needsRepositorySummaries(owner) && owner.path in loadedSummaries) {
+      shownSummaryKeys.add(owner.path)
     }
+    for (const summaryKey of Object.keys(loadedSummaries)) {
+      if (!isPathWithinRepo(livePath, summaryKey)) continue
+      const matched = projects.find((project) => project.path === summaryKey)
+      if (!matched || needsRepositorySummaries(matched)) {
+        shownSummaryKeys.add(summaryKey)
+      }
+    }
+  }
+  for (const summaryKey of shownSummaryKeys) {
+    void loadProjectRepositories(summaryKey, { force: true }).catch(() => {})
   }
   syncReferences(true)
 }

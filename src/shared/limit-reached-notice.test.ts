@@ -239,6 +239,53 @@ describe('resolveLimitReachedNotice', () => {
       }),
     )
     expect(coveredByExtraUsage).toBeNull()
+
+    // Codex weekly exhaustion covered by credits suppresses stale weekly lastTurn, and revoking
+    // extraUsage restores the blocking notice immediately.
+    const weeklyLastTurn: LastTurn = {
+      reason: 'limit',
+      endedAt: NOW - 60_000,
+      limit: {
+        window: 'seven_day',
+        label: 'Weekly',
+        account: 'ChatGPT Pro 200',
+        resetsAt: NOW + 4 * DAY,
+      },
+    }
+    const weeklyCovered = planLimit({
+      window: 'seven_day',
+      label: 'Weekly',
+      resetsAt: NOW + 4 * DAY,
+      extraUsage: true,
+      observedAt: NOW - 5_000,
+    })
+    expect(
+      resolveLimitReachedNotice(
+        baseNoticeInput({
+          agentName: 'Codex',
+          accountLabel: 'ChatGPT Pro 200',
+          limits: [weeklyCovered],
+          lastTurn: weeklyLastTurn,
+        }),
+      ),
+    ).toBeNull()
+
+    const weeklyRevoked = planLimit({
+      window: 'seven_day',
+      label: 'Weekly',
+      resetsAt: NOW + 4 * DAY,
+      observedAt: NOW,
+    })
+    expect(
+      resolveLimitReachedNotice(
+        baseNoticeInput({
+          agentName: 'Codex',
+          accountLabel: 'ChatGPT Pro 200',
+          limits: [weeklyRevoked],
+          lastTurn: weeklyLastTurn,
+        }),
+      )?.window,
+    ).toBe('seven_day')
   })
 
   it('suppresses lastTurn fallback once reset passes or the session switches to an unblocked model', () => {

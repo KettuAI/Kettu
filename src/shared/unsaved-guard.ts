@@ -1,0 +1,257 @@
+// Pure navigation guard controller for editors with unsaved changes.
+
+export type UnsavedGuardScope = 'settings' | 'main'
+
+export type UnsavedPromptAnswer = 'save' | 'discard' | 'cancel'
+
+export interface UnsavedGuardRegistration {
+  id: string
+  scope: UnsavedGuardScope
+  isDirty: () => boolean
+  getName: () => string
+  getValidationError?: () => string | null
+  save: () => Promise<boolean> | boolean
+}
+
+export interface UnsavedGuardPending {
+  guardId: string
+  scope: UnsavedGuardScope
+  name: string
+  validationError: string | null
+  saving: boolean
+}
+
+export interface UnsavedGuardSnapshot {
+  pending: UnsavedGuardPending | null
+  hasDirty: boolean
+}
+
+interface InternalPending extends UnsavedGuardPending {
+  proceed: () => void
+}
+
+export interface UnsavedGuardController {
+  register(entry: UnsavedGuardRegistration): () => void
+  notifyDirtyChange(): void
+  hasDirty(scopes?: UnsavedGuardScope | readonly UnsavedGuardScope[]): boolean
+  getSnapshot(): UnsavedGuardSnapshot
+  subscribe(listener: () => void): () => void
+  runWithoutGuard<T>(fn: () => T): T
+  guard(
+    scopes: UnsavedGuardScope | readonly UnsavedGuardScope[],
+    proceed: () => void,
+    options?: { force?: boolean },
+  ): boolean
+  answer(choice: UnsavedPromptAnswer): Promise<void>
+}
+
+const ALL_SCOPES: readonly UnsavedGuardScope[] = ['settings', 'main']
+
+function normalizeScopes(
+  scopes?: UnsavedGuardScope | readonly UnsavedGuardScope[],
+): readonly UnsavedGuardScope[] {
+  if (!scopes) return ALL_SCOPES
+  return typeof scopes === 'string' ? [scopes] : scopes
+}
+
+function toPublicPending(pending: InternalPending | null): UnsavedGuardPending | null {
+  if (!pending) return null
+  return {
+    guardId: pending.guardId,
+    scope: pending.scope,
+    name: pending.name,
+    validationError: pending.validationError,
+    saving: pending.saving,
+  }
+}
+
+/**
+ * Coordinates unsaved-changes checks across navigation boundaries.
+ * When a guarded navigation targets a scope with a dirty editor, the controller pauses
+ * navigation and exposes a pending prompt snapshot until the user chooses save, discard, or cancel.
+ */
+export function createUnsavedGuardController(): UnsavedGuardController {
+  const entries = new Map<string, UnsavedGuardRegistration>()
+  const listeners = new Set<() => void>()
+  const bypassedGuardIds = new Set<string>()
+  let pending: InternalPending | null = null
+  let bypassDepth = 0
+  let snapshot: UnsavedGuardSnapshot = { pending: null, hasDirty: false }
+
+  const computeHasDirty = (scopes: readonly UnsavedGuardScope[]): boolean => {
+    for (const scope of scopes) {
+      for (const entry of entries.values()) {
+        if (entry.scope === scope && entry.isDirty()) return true
+      }
+    }
+    return false
+  }
+
+  const findDirtyEntry = (
+    scopes: readonly UnsavedGuardScope[],
+  ): UnsavedGuardRegistration | null => {
+    for (const scope of scopes) {
+      for (const entry of entries.values()) {
+        if (entry.scope === scope && !bypassedGuardIds.has(entry.id) && entry.isDirty()) {
+          return entry
+        }
+      }
+    }
+    return null
+  }
+
+  const runBypassingGuard = (guardId: string, fn: () => void): void => {
+    const already = bypassedGuardIds.has(guardId)
+    bypassedGuardIds.add(guardId)
+    try {
+      fn()
+    } finally {
+      if (!already) bypassedGuardIds.delete(guardId)
+    }
+  }
+
+  const emit = (): void => {
+    const nextPending = toPublicPending(pending)
+    const nextHasDirty = computeHasDirty(ALL_SCOPES)
+    const prev = snapshot
+    const samePending =
+      prev.pending === nextPending ||
+      (prev.pending !== null &&
+        nextPending !== null &&
+        prev.pending.guardId === nextPending.guardId &&
+        prev.pending.scope === nextPending.scope &&
+        prev.pending.name === nextPending.name &&
+        prev.pending.validationError === nextPending.validationError &&
+        prev.pending.saving === nextPending.saving)
+    if (samePending && prev.hasDirty === nextHasDirty) return
+    snapshot = { pending: nextPending, hasDirty: nextHasDirty }
+    for (const listener of listeners) listener()
+  }
+
+  const runWithoutGuard = <T>(fn: () => T): T => {
+    bypassDepth += 1
+    try {
+      return fn()
+    } finally {
+      bypassDepth -= 1
+    }
+  }
+
+  return {
+    register(entry) {
+      entries.set(entry.id, entry)
+      emit()
+      return () => {
+        if (entries.get(entry.id) === entry) {
+          entries.delete(entry.id)
+        }
+        if (pending?.guardId === entry.id && !pending.saving) {
+          pending = null
+        }
+        emit()
+      }
+    },
+
+    notifyDirtyChange() {
+      if (pending && !pending.saving) {
+        const entry = entries.get(pending.guardId)
+        if (!entry || !entry.isDirty()) {
+          pending = null
+        } else {
+          pending = {
+            ...pending,
+            name: entry.getName(),
+            validationError: entry.getValidationError?.() ?? null,
+          }
+        }
+      }
+      emit()
+    },
+
+    hasDirty(scopes) {
+      return computeHasDirty(normalizeScopes(scopes))
+    },
+
+    getSnapshot() {
+      return snapshot
+    },
+
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+
+    runWithoutGuard,
+
+    guard(scopes, proceed, options) {
+      if (options?.force || bypassDepth > 0) {
+        runWithoutGuard(proceed)
+        return true
+      }
+      if (pending?.saving) {
+        return false
+      }
+      const dirtyEntry = findDirtyEntry(normalizeScopes(scopes))
+      if (!dirtyEntry) {
+        proceed()
+        return true
+      }
+      pending = {
+        guardId: dirtyEntry.id,
+        scope: dirtyEntry.scope,
+        name: dirtyEntry.getName(),
+        validationError: dirtyEntry.getValidationError?.() ?? null,
+        saving: false,
+        proceed,
+      }
+      emit()
+      return false
+    },
+
+    async answer(choice) {
+      if (!pending || pending.saving) return
+      const current = pending
+      if (choice === 'cancel') {
+        pending = null
+        emit()
+        return
+      }
+      if (choice === 'discard') {
+        pending = null
+        emit()
+        runBypassingGuard(current.guardId, current.proceed)
+        return
+      }
+      const entry = entries.get(current.guardId)
+      if (!entry) {
+        pending = null
+        emit()
+        runBypassingGuard(current.guardId, current.proceed)
+        return
+      }
+      const validationError = entry.getValidationError?.() ?? null
+      if (validationError) {
+        pending = { ...current, name: entry.getName(), validationError }
+        emit()
+        return
+      }
+      pending = { ...current, saving: true }
+      emit()
+      let saved: boolean
+      try {
+        saved = await entry.save()
+      } catch {
+        saved = false
+      }
+      if (pending?.guardId === current.guardId) {
+        pending = null
+      }
+      emit()
+      if (saved) {
+        runBypassingGuard(current.guardId, current.proceed)
+      }
+    },
+  }
+}

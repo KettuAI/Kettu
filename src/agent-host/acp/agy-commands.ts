@@ -9,7 +9,12 @@
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { BackgroundTaskSchedule, BackgroundTaskView } from '@shared/thread'
 import type { ProcessId } from '../process-tree'
-import { extractAgyTaskLogPath } from './agy-task-log'
+import {
+  extractAgyTaskLogPath,
+  extractShortTaskId,
+  parseAgyTaskCompletions,
+  type AgyTaskCompletionMatch,
+} from './agy-task-log'
 import { commandEnding, fromAgy } from './agy-tools'
 
 /** Maximum characters kept for a schedule prompt used as a task title. */
@@ -20,6 +25,10 @@ const SCHEDULE_REGISTER_WINDOW_MS = 2_000
 
 /** Grace window (ms) past `fireAt` before sweeping an unnotified one-shot timer as expired. */
 const TIMER_EXPIRY_GRACE_MS = 1_500
+
+/** Max recent `session_message` buffers and unmatched completions kept in memory per session. */
+const SESSION_MESSAGE_BUFFER_LIMIT = 64
+const SESSION_MESSAGE_CHAR_LIMIT = 4_096
 
 const TASK_ID_IN_TEXT = /task id:\s*([^\s"'`]+)/i
 const TASK_CANCELLED_IN_TEXT = /Task\s+"([^"]+)"\s+(?:cancelled|canceled|killed|stopped)/i
@@ -54,10 +63,40 @@ interface TrackedTask {
   taskId: string | null
   /** 已观测或解析到的本地后台任务日志文件路径（`.system_generated/tasks/task-<N>.log`）。 */
   logPath: string | null
-  /** 已核验绑定的 OS 进程身份（pid + startedAt），用于精确停止与提前退出确认。 */
+  /** Verified OS process identity (pid + startedAt) for precise stop and exit detection. */
   boundProcess: ProcessId | null
+  /** Message id of the `session_message` that settled this task, for streaming chunk refinement. */
+  completionMessageId: string | null
   /** Expiration timer for one-shot `schedule` timers so expired countdowns never linger. */
   expiryTimer: ReturnType<typeof setTimeout> | null
+}
+
+export type SessionMessageTaskUpdate =
+  | {
+      sessionUpdate: 'session_message'
+      messageId: string
+      senderSessionId?: string | null
+      content?: acp.ContentBlock[] | null
+    }
+  | {
+      sessionUpdate: 'session_message_chunk'
+      messageId: string
+      content: acp.ContentBlock
+    }
+
+export interface SessionMessageFollowResult {
+  boardChanged: boolean
+  settled: { toolCallId: string; status: Exclude<BackgroundTaskView['status'], 'running'> }[]
+  unmatchedCompletion: boolean
+}
+
+export interface ActiveBackgroundCommand {
+  toolCallId: string
+  command: string
+  startedAt: number
+  taskId: string | null
+  logPath: string | null
+  boundProcess: ProcessId | null
 }
 
 interface ManageTaskCall {
@@ -285,6 +324,11 @@ function callStatusToTaskStatus(call: acp.ToolCallStatus): BackgroundTaskView['s
 export class AgyCommands {
   private readonly calls = new Map<string, TrackedTask>()
   private readonly manageCalls = new Map<string, ManageTaskCall>()
+  private readonly messageBuffers = new Map<string, string>()
+  private readonly pendingCompletions = new Map<
+    string,
+    { completion: AgyTaskCompletionMatch; at: number; messageId: string }
+  >()
   private readonly onChange: (() => void) | null
   private readonly now: () => number
   private waiting = false
@@ -332,6 +376,7 @@ export class AgyCommands {
           taskId: null,
           logPath: null,
           boundProcess: null,
+          completionMessageId: null,
           expiryTimer: null,
         }
         this.calls.set(update.toolCallId, known)
@@ -367,6 +412,7 @@ export class AgyCommands {
           taskId: null,
           logPath: null,
           boundProcess: null,
+          completionMessageId: null,
           expiryTimer: null,
         }
         this.calls.set(update.toolCallId, known)
@@ -383,28 +429,39 @@ export class AgyCommands {
       }
     }
 
+    let identityUpdated = false
     if (!known.taskId) {
       const extractedTaskId = extractTaskId(update)
-      if (extractedTaskId) known.taskId = extractedTaskId
+      if (extractedTaskId) {
+        known.taskId = extractedTaskId
+        identityUpdated = true
+      }
     }
 
     const status = fromAgy(update).status
     const statusChanged = Boolean(status) && (status !== known.call || created)
-    // 高频流式工具更新且状态未变、logPath 也已提取时，跳过全量 updateTexts 拼接与正则扫描。
+    // Skip full updateTexts/regex scans on high-frequency updates once status and logPath are known.
     let text: string | null = null
     if (!known.logPath) {
       text = updateTexts(update)
       const extractedLogPath = extractAgyTaskLogPath(text)
-      if (extractedLogPath) known.logPath = extractedLogPath
+      if (extractedLogPath) {
+        known.logPath = extractedLogPath
+        identityUpdated = true
+      }
     }
 
     const wasVisible = known.carried || known.shownInWait
-    if (!status) return daemonUpdated && wasVisible
+    const settledFromPending = identityUpdated ? this.applyPendingCompletion(known) : false
+    if (!status) return (daemonUpdated || settledFromPending) && wasVisible
 
-    if (!statusChanged) return daemonUpdated && wasVisible
+    if (!statusChanged) return (daemonUpdated || settledFromPending) && wasVisible
 
     if (known.entryKind === 'schedule') {
-      return this.updateScheduleStatus(known, status, text ?? updateTexts(update), now, wasVisible)
+      return (
+        this.updateScheduleStatus(known, status, text ?? updateTexts(update), now, wasVisible) ||
+        (settledFromPending && wasVisible)
+      )
     }
 
     const ended = status === 'completed' || status === 'failed'
@@ -418,16 +475,85 @@ export class AgyCommands {
       }
     }
     known.call = status
-    if (this.waiting && status === 'in_progress') known.shownInWait = true
+    if (this.waiting && status === 'in_progress' && known.status === 'running') {
+      known.shownInWait = true
+    }
     if (ended) {
       this.clearExpiryTimer(known)
       known.status = callStatusToTaskStatus(status)
       known.endedAt = now
       known.summary = commandEnding(update) ?? known.summary
-    } else {
+    } else if (known.status === 'running') {
       known.status = 'running'
     }
     return known.carried || known.shownInWait || wasVisible
+  }
+
+  /**
+   * Follows `session_message` and `session_message_chunk` notifications from agy so background
+   * commands that report completion via `<SYSTEM_MESSAGE>` (rather than updating their original
+   * `tool_call`) settle immediately with their exact exit status and summary.
+   */
+  followSessionMessage(
+    update: SessionMessageTaskUpdate,
+    now = this.now(),
+  ): SessionMessageFollowResult {
+    const prevScheduled = this.scheduledCount
+    let boardChanged = false
+    const settled: SessionMessageFollowResult['settled'] = []
+    let unmatchedCompletion = false
+
+    if (update.sessionUpdate === 'session_message') {
+      if (update.senderSessionId && this.onSenderEvent(update.senderSessionId, now)) {
+        boardChanged = true
+      }
+      const chunkText = (update.content ?? [])
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('')
+      if (update.content !== undefined || !this.messageBuffers.has(update.messageId)) {
+        this.setMessageBuffer(update.messageId, chunkText)
+      }
+    } else if (update.content.type === 'text' && update.content.text !== '') {
+      const existing = this.messageBuffers.get(update.messageId) ?? ''
+      if (existing.length < SESSION_MESSAGE_CHAR_LIMIT) {
+        this.setMessageBuffer(update.messageId, existing + update.content.text)
+      }
+    }
+
+    const fullText = this.messageBuffers.get(update.messageId) ?? ''
+    const completions = parseAgyTaskCompletions(fullText)
+    for (const item of completions) {
+      const target = this.findByTaskId(item.taskId)
+      if (!target) {
+        this.rememberPendingCompletion(item, now, update.messageId)
+        if (this.hasUnidentifiedRunningCommand()) unmatchedCompletion = true
+        continue
+      }
+      if (target.status === 'running') {
+        const wasVisible = target.carried || target.shownInWait
+        this.finishTask(target, item.status, now, item.summary)
+        target.completionMessageId = update.messageId
+        settled.push({ toolCallId: target.toolCallId, status: item.status })
+        if (wasVisible || target.entryKind === 'schedule') boardChanged = true
+      } else if (
+        target.completionMessageId === update.messageId &&
+        (target.status !== item.status ||
+          (item.summary !== null && target.summary !== item.summary))
+      ) {
+        target.status = item.status
+        if (item.summary !== null) target.summary = item.summary
+        settled.push({ toolCallId: target.toolCallId, status: item.status })
+        if (target.carried || target.shownInWait || target.entryKind === 'schedule') {
+          boardChanged = true
+        }
+      }
+    }
+
+    return {
+      boardChanged: boardChanged || this.scheduledCount !== prevScheduled,
+      settled,
+      unmatchedCompletion,
+    }
   }
 
   /**
@@ -608,10 +734,58 @@ export class AgyCommands {
     }
   }
 
-  /** 缓存经 transcript 兜底定位后的本地日志路径，避免后续轮询重复扫描 transcript。 */
-  setResolvedLogPath(id: string, logPath: string): void {
+  /** Caches a resolved log path and settles immediately if a matching completion arrived earlier. */
+  setResolvedLogPath(id: string, logPath: string): boolean {
     const task = this.calls.get(id)
-    if (task && !task.logPath) task.logPath = logPath
+    if (!task) return false
+    if (!task.logPath) task.logPath = logPath
+    const wasVisible = task.carried || task.shownInWait
+    const settled = this.applyPendingCompletion(task)
+    return settled && (wasVisible || task.entryKind === 'schedule')
+  }
+
+  /** Whether any running background command needs periodic process-tree or transcript reconciliation. */
+  get hasRunningBackgroundCommands(): boolean {
+    for (const task of this.calls.values()) {
+      if (task.entryKind !== 'command' || !this.isActivelyRunning(task)) continue
+      if (task.carried || task.shownInWait || task.taskId !== null || task.logPath !== null) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /** Lists all running background commands (bound or unbound) eligible for liveness reconciliation. */
+  activeBackgroundCommands(): ActiveBackgroundCommand[] {
+    const list: ActiveBackgroundCommand[] = []
+    for (const task of this.calls.values()) {
+      if (task.entryKind !== 'command' || !this.isActivelyRunning(task)) continue
+      if (!task.carried && !task.shownInWait && task.taskId === null && task.logPath === null) {
+        continue
+      }
+      list.push({
+        toolCallId: task.toolCallId,
+        command: task.command,
+        startedAt: task.startedAt,
+        taskId: task.taskId,
+        logPath: task.logPath,
+        boundProcess: task.boundProcess,
+      })
+    }
+    return list
+  }
+
+  /** Marks every still-running task stopped (e.g., when agy reports a server restart). */
+  markAllStopped(summary: string, now = this.now()): boolean {
+    const prevScheduled = this.scheduledCount
+    let changed = false
+    for (const task of this.calls.values()) {
+      if (task.status !== 'running') continue
+      const wasVisible = task.carried || task.shownInWait
+      this.finishTask(task, 'stopped', now, summary)
+      if (wasVisible || task.entryKind === 'schedule') changed = true
+    }
+    return changed || this.scheduledCount !== prevScheduled
   }
 
   /** 为运行中的后台命令绑定经核验的 OS 进程身份（pid + startedAt）。 */
@@ -684,6 +858,8 @@ export class AgyCommands {
     for (const task of this.calls.values()) this.clearExpiryTimer(task)
     this.calls.clear()
     this.manageCalls.clear()
+    this.messageBuffers.clear()
+    this.pendingCompletions.clear()
   }
 
   private isActivelyRunning(task: TrackedTask): boolean {
@@ -849,6 +1025,59 @@ export class AgyCommands {
     }
   }
 
+  private setMessageBuffer(messageId: string, text: string): void {
+    const clipped =
+      text.length > SESSION_MESSAGE_CHAR_LIMIT ? text.slice(0, SESSION_MESSAGE_CHAR_LIMIT) : text
+    this.messageBuffers.delete(messageId)
+    this.messageBuffers.set(messageId, clipped)
+    while (this.messageBuffers.size > SESSION_MESSAGE_BUFFER_LIMIT) {
+      const oldest = this.messageBuffers.keys().next().value
+      if (oldest === undefined) break
+      this.messageBuffers.delete(oldest)
+    }
+  }
+
+  private rememberPendingCompletion(
+    completion: AgyTaskCompletionMatch,
+    at: number,
+    messageId: string,
+  ): void {
+    const key = extractShortTaskId(completion.taskId, null) ?? completion.taskId
+    this.pendingCompletions.delete(key)
+    this.pendingCompletions.set(key, { completion, at, messageId })
+    while (this.pendingCompletions.size > SESSION_MESSAGE_BUFFER_LIMIT) {
+      const oldest = this.pendingCompletions.keys().next().value
+      if (oldest === undefined) break
+      this.pendingCompletions.delete(oldest)
+    }
+  }
+
+  private applyPendingCompletion(task: TrackedTask): boolean {
+    if (task.status !== 'running') return false
+    const key = extractShortTaskId(task.taskId, task.logPath)
+    if (!key) return false
+    const pending = this.pendingCompletions.get(key)
+    if (!pending) return false
+    this.pendingCompletions.delete(key)
+    this.finishTask(task, pending.completion.status, pending.at, pending.completion.summary)
+    task.completionMessageId = pending.messageId
+    return true
+  }
+
+  private hasUnidentifiedRunningCommand(): boolean {
+    for (const task of this.calls.values()) {
+      if (
+        task.entryKind === 'command' &&
+        this.isActivelyRunning(task) &&
+        task.taskId === null &&
+        task.logPath === null
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
   private findByTaskId(taskId: string | null): TrackedTask | null {
     if (!taskId) return null
     const needleShort = shortTaskId(taskId)
@@ -857,6 +1086,8 @@ export class AgyCommands {
       if (task.taskId && (task.taskId === taskId || shortTaskId(task.taskId) === needleShort)) {
         return task
       }
+      const logShort = extractShortTaskId(null, task.logPath)
+      if (logShort && logShort === needleShort) return task
     }
     return null
   }

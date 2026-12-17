@@ -25,6 +25,7 @@ import {
   grantLevelOfWorkflowPermission,
   scopeOfLevel,
 } from '@shared/bot-grants'
+import { resolveToolAgentStatus } from '@shared/host-dispatch'
 import { isReadOnlyModeValue } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
@@ -167,7 +168,9 @@ export async function listRemoteBotTargets(params: {
               .map((a) => ({
                 id: a.id,
                 name: a.name,
-                ready: a.state === 'ready' || a.state === 'available',
+                ready:
+                  (a.state === 'ready' || a.state === 'available') &&
+                  resolveToolAgentStatus(a) === 'ready',
                 mcp: a.kettuServer?.runs !== false && a.capabilities?.mcpHttp !== false,
               }))
           : []

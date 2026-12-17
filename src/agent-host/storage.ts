@@ -968,7 +968,7 @@ export interface ReturnedFile {
   messages: { sessionId: string | null; content: UserContent[]; at: number }[]
 }
 
-/** One recoverable session actively executing or waiting on background work when snapshotted. */
+/** One live session actively executing or waiting on background work when snapshotted. */
 export interface RunningSessionSnapshot {
   sessionId: string
   /** Epoch ms when the turn started, or when it was last recorded active. */
@@ -977,11 +977,16 @@ export interface RunningSessionSnapshot {
   waitingForUser: boolean
   /** True when the session was waiting on background tasks, timers, or subagents. */
   waitingBackground?: boolean
+  /** Session origin when recorded (`user`, `task`, `routine`, `bot_main`, `bot_work`, `subagent`). */
+  origin?: SessionRecord['origin']
+  /** Parent session id for child sessions or native subagents when present. */
+  parentId?: string
 }
 
 /**
- * Persisted live snapshot of actively running user sessions so a subsequent launch can identify
- * turns interrupted by a graceful quit/restart, update relaunch, or unexpected crash.
+ * Persisted live snapshot of all actively running sessions (including workflow steps, routines,
+ * Bot sessions, and child/subagent sessions) so a subsequent launch can reconcile turns
+ * interrupted by a graceful quit/restart, update relaunch, or unexpected crash.
  */
 export interface RunningSessionsFile {
   version: 1
@@ -1396,6 +1401,7 @@ function taskRefOf(value: unknown): { task?: SessionTaskRef } {
     value.stepIndex >= 1
       ? { stepIndex: value.stepIndex }
       : {}),
+    ...(isString(value.stepName) && value.stepName.trim() ? { stepName: value.stepName } : {}),
     ...(isString(value.stepPrefix) && value.stepPrefix.trim()
       ? { stepPrefix: value.stepPrefix }
       : {}),
@@ -1802,6 +1808,17 @@ function parseRemoteStarter(value: unknown): RemoteStarterRef | null {
   }
 }
 
+function isSessionOrigin(value: unknown): value is SessionRecord['origin'] {
+  return (
+    value === 'user' ||
+    value === 'subagent' ||
+    value === 'routine' ||
+    value === 'task' ||
+    value === 'bot_main' ||
+    value === 'bot_work'
+  )
+}
+
 export function parseSessionsFile(data: Record<string, unknown>): SessionsFile | string {
   if (!Array.isArray(data.sessions)) return 'sessions is not a list'
   const sessions: SessionRecord[] = []
@@ -1818,12 +1835,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       !isTime(item.updatedAt) ||
       !isNullable(isTime)(item.lastViewedAt) ||
       !nullableString(item.parentId) ||
-      (item.origin !== 'user' &&
-        item.origin !== 'subagent' &&
-        item.origin !== 'routine' &&
-        item.origin !== 'task' &&
-        item.origin !== 'bot_main' &&
-        item.origin !== 'bot_work') ||
+      !isSessionOrigin(item.origin) ||
       !nullableString(item.description) ||
       !nullableString(item.branch)
     ) {
@@ -2358,17 +2370,26 @@ export function parseRunningSessionsFile(
     }
     const startedAt = isTime(item.startedAt) ? item.startedAt : updatedAt
     const waitingBackground = item.waitingBackground === true ? true : undefined
+    const origin = isSessionOrigin(item.origin) ? item.origin : undefined
+    const parentId =
+      isString(item.parentId) && item.parentId !== '' && item.parentId.length <= 256
+        ? item.parentId
+        : undefined
     const existing = byId.get(item.sessionId)
     if (existing) {
       if (item.waitingForUser) existing.waitingForUser = true
       if (waitingBackground) existing.waitingBackground = true
       if (startedAt > existing.startedAt) existing.startedAt = startedAt
+      if (origin && !existing.origin) existing.origin = origin
+      if (parentId && !existing.parentId) existing.parentId = parentId
     } else if (byId.size < RUNNING_SESSIONS_MAX) {
       byId.set(item.sessionId, {
         sessionId: item.sessionId,
         startedAt,
         waitingForUser: item.waitingForUser,
         ...(waitingBackground ? { waitingBackground: true } : {}),
+        ...(origin ? { origin } : {}),
+        ...(parentId ? { parentId } : {}),
       })
     }
   }

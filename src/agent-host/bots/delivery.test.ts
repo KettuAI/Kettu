@@ -1,11 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { botDeliveryMerged, botDeliveryWaits, type BotDelivery } from '@shared/bot-delivery'
 import {
+  botDeliveryHasSteps,
+  botDeliveryMerged,
+  botDeliveryStuck,
+  botDeliveryWaits,
+  isBotDeliveryPendingDecision,
+  type BotDelivery,
+} from '@shared/bot-delivery'
+import {
+  deliveryAfterAction,
   deliveryCleaned,
   deliveryContext,
   deliveryFromReport,
   deliveryMerged,
   deliveryNextText,
+  deliveryStopped,
   extractWorkDeliveryRules,
   type BotDeliveryReport,
 } from './delivery'
@@ -255,5 +264,143 @@ describe('Bot worktree context ROLE.md isolation (#6363)', () => {
       '\n',
     )
     expect(extractWorkDeliveryRules(role)).toBe('')
+  })
+})
+
+describe('report_delivery misfilled rule fallback (#6822)', () => {
+  it('keeps manual merge action available and stops instructing auto-delivery when rule is filled but steps are empty', () => {
+    const misfilledReport: BotDeliveryReport = {
+      summary: 'Fixed retry timeout',
+      checks: [
+        { name: 'Type check', ok: true },
+        { name: 'Tests', ok: true, count: 12 },
+      ],
+      checksMs: 2400,
+      rule: 'Run tests and build before delivery',
+      steps: [],
+    }
+    const delivery = deliveryFromReport(
+      undefined,
+      misfilledReport,
+      { base: 'main', added: 24, removed: 4, files: 2, uncommitted: 0 },
+      1000,
+    )
+
+    expect(botDeliveryHasSteps(delivery)).toBe(false)
+    expect(botDeliveryWaits(delivery)).toBe(true)
+    expect(botDeliveryStuck(delivery)).toBeNull()
+    expect(isBotDeliveryPendingDecision(delivery)).toBe(true)
+
+    // Must NOT tell the worker "Now deliver as the rule says"; guide it to stop and let the user choose.
+    const nextText = deliveryNextText(delivery)
+    expect(nextText).not.toMatch(/Now deliver as the rule says/i)
+    expect(nextText).toMatch(/No automated git delivery steps/i)
+    expect(nextText).toMatch(/leave the change committed in its worktree/i)
+    expect(nextText).toMatch(/delivery card/i)
+
+    // End-of-turn stop handling keeps it cleanly awaiting user choice without marking a step stuck.
+    const afterTurn = deliveryStopped(delivery, 2000)
+    expect(botDeliveryWaits(afterTurn)).toBe(true)
+    expect(botDeliveryStuck(afterTurn)).toBeNull()
+
+    // User picking manual merge populates merge steps and exits waiting state.
+    const afterMerge = deliveryAfterAction(afterTurn, 'merge')
+    expect(afterMerge.choice).toBe('merge')
+    expect(botDeliveryHasSteps(afterMerge)).toBe(true)
+    expect(botDeliveryWaits(afterMerge)).toBe(false)
+    expect(afterMerge.steps).toEqual([
+      { kind: 'push', state: 'todo' },
+      { kind: 'merge', state: 'todo', into: 'main' },
+      { kind: 'cleanup', state: 'todo' },
+    ])
+  })
+
+  it('switches to active rule delivery when a worker follows up with real git steps', () => {
+    const first = deliveryFromReport(
+      undefined,
+      {
+        summary: 'Added cache guard',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 800,
+        rule: 'Open a PR into dev',
+        steps: [],
+      },
+      { base: 'dev', added: 15, removed: 2, files: 1, uncommitted: 0 },
+      1000,
+    )
+    expect(botDeliveryWaits(first)).toBe(true)
+
+    const second = deliveryFromReport(
+      first,
+      {
+        summary: 'Added cache guard',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 800,
+        rule: 'Open a PR into dev',
+        steps: [
+          { kind: 'push', state: 'running' },
+          { kind: 'pr', state: 'todo' },
+        ],
+      },
+      { base: 'dev', added: 15, removed: 2, files: 1, uncommitted: 0 },
+      1500,
+    )
+    expect(botDeliveryHasSteps(second)).toBe(true)
+    expect(botDeliveryWaits(second)).toBe(false)
+    expect(deliveryNextText(second)).toContain('Now deliver as the rule says')
+  })
+
+  it('does not wait when a misfilled-rule delivery has empty worktree, is discarded, or is merged', () => {
+    const emptyDelivery = deliveryFromReport(
+      undefined,
+      {
+        summary: 'No-op check',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 300,
+        rule: 'Run tests before delivery',
+        steps: [],
+      },
+      { base: 'main', added: 0, removed: 0, files: 0, uncommitted: 0 },
+      1000,
+    )
+    expect(emptyDelivery.empty).toBe(true)
+    expect(botDeliveryWaits(emptyDelivery)).toBe(false)
+    expect(isBotDeliveryPendingDecision(emptyDelivery)).toBe(false)
+
+    const cleanupOnly: BotDelivery = {
+      summary: 'Cleanup-only legacy state',
+      checks: [],
+      checksMs: null,
+      rule: 'Run tests before delivery',
+      steps: [{ kind: 'cleanup', state: 'todo' }],
+      base: 'main',
+      added: 4,
+      removed: 1,
+      files: 1,
+      reportedAt: 1000,
+    }
+    expect(botDeliveryHasSteps(cleanupOnly)).toBe(false)
+    expect(botDeliveryWaits(cleanupOnly)).toBe(true)
+    expect(isBotDeliveryPendingDecision(cleanupOnly)).toBe(true)
+
+    const discarded = deliveryAfterAction(cleanupOnly, 'discard')
+    expect(botDeliveryWaits(discarded)).toBe(false)
+    expect(isBotDeliveryPendingDecision(discarded)).toBe(false)
+
+    const merged = deliveryMerged(cleanupOnly)
+    expect(botDeliveryWaits(merged)).toBe(false)
+    expect(isBotDeliveryPendingDecision(merged)).toBe(false)
+  })
+
+  it('instructs workers in <kettu-bot-work> to pass null for rule when rules only cover checks or manual merge', () => {
+    const ctx = deliveryContext({
+      botName: 'Dev',
+      botHandle: 'dev',
+      branch: 'kettu/fix-6822',
+      role: '## Verification\n- Run `pnpm test` and `pnpm build` before delivery.',
+    })
+    expect(ctx).toContain('git delivery workflow rule')
+    expect(ctx).toMatch(/pass null when rules only cover tests, builds, or reviews/i)
+    expect(ctx).toMatch(/manual user merge/i)
   })
 })

@@ -146,6 +146,11 @@ export interface ConnectionHooks {
   account(account: AgentAccount): void
   /** The account's balances read alongside its plan limits (such as Codex credits). */
   balances?(balances: ProviderBalance[]): void
+  /**
+   * Reports Codex credit availability from rate-limit reads or rolling updates.
+   * Omitted on sparse updates that carry no credit metadata.
+   */
+  codexCredits?(state: 'available' | 'unavailable', observedAt: number): void
   /** The providers an agent that signs in to each one itself lists models from (Pi). */
   modelProviders?(providers: ModelProvider[]): void
   /**
@@ -205,6 +210,8 @@ export interface AgentInit {
     deleteSession: boolean
     /** Syncs session archive/unarchive state with the upstream agent (e.g. Codex `thread/archive`). */
     archiveSession?: boolean
+    /** Syncs session title changes with the upstream agent (e.g. Codex `thread/name/set`). */
+    renameSession?: boolean
     forkSession: boolean
     /** A fork up to a message, which only some adapters take, outside ACP. */
     forkAtMessage: boolean
@@ -858,6 +865,8 @@ export interface AgentConnection {
   archiveSession?(sessionId: string): Promise<void>
   /** Restores an archived session upstream when `capabilities.archiveSession` is true. */
   unarchiveSession?(sessionId: string): Promise<void>
+  /** Syncs a session's display title upstream when `capabilities.renameSession` is true. */
+  renameSession?(sessionId: string, title: string): Promise<void>
   listSessions(
     cwd: string | null,
     cursor: string | null,
@@ -1054,7 +1063,8 @@ export interface AgentConnection {
   /**
    * Reads refreshed account plan limits in-process over an already-running session connection
    * (e.g. `agy acp` 1.5.31+ `/usage`) without spawning a second CLI subprocess.
-   * Returns `null` when unavailable or unsupported.
+   * Returns `[]` when `/usage` succeeds without a quota section, or `null` when unavailable,
+   * transiently unreadable, or unsupported.
    */
   readLiveLimits?(existingLimits?: readonly PlanLimit[]): Promise<PlanLimit[] | null>
   /** A request of the agent's own protocol outside any session, for what only its harness has. */

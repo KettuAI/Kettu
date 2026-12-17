@@ -118,6 +118,12 @@ export function mcpConfigPaths(
         add(p.join(base, '.zcode', 'cli', 'config.json'))
         break
       }
+      case 'kiro':
+        add(p.join(under('.kiro', 'KIRO_HOME'), 'settings', 'mcp.json'))
+        break
+      case 'trae':
+        add(p.join(under('.trae', 'TRAE_HOME'), 'traecli.toml'), 'codex')
+        break
     }
   }
 
@@ -164,6 +170,8 @@ const PROJECT_FILES: [string, McpConfigFile['layout'], string?][] = [
   ['.vscode/mcp.json', 'vscode', 'VS Code'],
   ['.factory/mcp.json', 'standard'],
   ['.qoder/settings.json', 'standard'],
+  ['.kiro/settings/mcp.json', 'standard'],
+  ['.trae/traecli.toml', 'codex'],
   ['mcp.json', 'standard'],
   ['.zed/settings.json', 'zed', 'Zed'],
 ]
@@ -245,6 +253,8 @@ export function harnessProjectMcpPaths(
       return ['kilo.json', 'kilo.jsonc', 'opencode.json', 'opencode.jsonc'].map((file) =>
         own(file, 'opencode'),
       )
+    case 'kiro':
+      return [own('.kiro/settings/mcp.json', 'standard')]
     default:
       return []
   }

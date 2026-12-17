@@ -10,6 +10,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import type { HostAgentList } from '@renderer/lib/plan-readings'
 import { agentsOn, listedAgents, useAgentsStore } from './agents'
+import { useAgentProvidersStore, withOfficialDisabledAgents } from './agent-providers'
 import { hostScope, LOCAL_SCOPE, type HostScope } from './host-scope'
 import {
   isAway,
@@ -115,15 +116,28 @@ export function useMarketplaceScope(hostId: string | null | undefined): HostScop
  */
 export function shownHostAgents(): HostAgentList[] {
   const state = useAgentsStore.getState()
-  return windowHosts().map((hostId) => ({ hostId, agents: listedAgents(agentsOn(state, hostId)) }))
+  const providersByHost = useAgentProvidersStore.getState().byHost
+  return windowHosts().map((hostId) => ({
+    hostId,
+    agents: withOfficialDisabledAgents(
+      listedAgents(agentsOn(state, hostId)),
+      providersByHost,
+      hostId,
+    ),
+  }))
 }
 
 export function useShownHostAgents(): HostAgentList[] {
   const ids = useWindowHosts()
   const lists = useAgentsStore(useShallow((s) => ids.map((id) => agentsOn(s, id))))
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
   return useMemo(
-    () => ids.map((hostId, index) => ({ hostId, agents: listedAgents(lists[index]!) })),
-    [ids, lists],
+    () =>
+      ids.map((hostId, index) => ({
+        hostId,
+        agents: withOfficialDisabledAgents(listedAgents(lists[index]!), providersByHost, hostId),
+      })),
+    [ids, lists, providersByHost],
   )
 }
 

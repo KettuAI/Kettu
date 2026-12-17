@@ -52,6 +52,8 @@ export type HarnessId =
   | 'fast-agent'
   | 'minion'
   | 'zcode'
+  | 'kiro'
+  | 'trae'
   | 'fake-agent'
 
 export const HARNESS_IDS: readonly HarnessId[] = [
@@ -104,6 +106,8 @@ export const HARNESS_IDS: readonly HarnessId[] = [
   'fast-agent',
   'minion',
   'zcode',
+  'kiro',
+  'trae',
   'fake-agent',
 ]
 
@@ -144,6 +148,8 @@ export const MULTI_AGENT_HARNESSES: readonly HarnessId[] = [
   'codebuddy',
   'antigravity',
   'zcode',
+  'kiro',
+  'trae',
 ]
 
 /**
@@ -250,6 +256,7 @@ export const FULL_ACCESS_MODES: readonly string[] = [
   ANTIGRAVITY_FULL_ACCESS,
   'yolo',
   'full-access',
+  'bypass_permissions',
 ]
 
 export function isFullAccessMode(value: string | undefined): boolean {

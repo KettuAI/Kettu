@@ -589,6 +589,7 @@ export interface IpcInvokeContract {
   'update:beta-status': { args: [revalidate?: boolean]; result: BetaVerificationSnapshot }
   'update:beta-vote': { args: [input: BetaVoteRequest]; result: BetaVerificationSnapshot }
   'update:dismiss-beta-prompt': { args: []; result: BetaVerificationSnapshot }
+  'update:snooze-beta-prompt': { args: []; result: BetaVerificationSnapshot }
   'agent-host:restart': { args: []; result: void }
   'terminal-host:restart': { args: []; result: void }
   'terminal-host:running': { args: []; result: boolean }
@@ -1864,6 +1865,7 @@ export interface KettuApi {
     betaStatus(revalidate?: boolean): Promise<BetaVerificationSnapshot>
     betaVote(input: BetaVoteRequest): Promise<BetaVerificationSnapshot>
     dismissBetaPrompt(): Promise<BetaVerificationSnapshot>
+    snoozeBetaPrompt(): Promise<BetaVerificationSnapshot>
     onChanged(listener: (status: UpdateStatus) => void): () => void
     onBetaChanged(listener: (snapshot: BetaVerificationSnapshot) => void): () => void
   }

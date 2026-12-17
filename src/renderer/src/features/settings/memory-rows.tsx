@@ -112,6 +112,44 @@ export function MemorySwitch({ enabled }: { enabled: boolean }) {
   )
 }
 
+/** Independent switch for Bot memory (`layer: "bot"`), even when global/project memory is off. */
+export function BotMemorySwitch({ enabled }: { enabled: boolean }) {
+  const { t } = useTranslation('settings')
+  const { request } = useHostScope()
+  const [wanted, setWanted] = useState<boolean | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [seen, setSeen] = useState(enabled)
+  if (seen !== enabled) {
+    setSeen(enabled)
+    setWanted(null)
+  }
+  const change = async (next: boolean): Promise<void> => {
+    setWanted(next)
+    setBusy(true)
+    setError(null)
+    try {
+      await request('memory.setBotEnabled', { enabled: next })
+    } catch (failure) {
+      setWanted(null)
+      setError(memoryErrorText(failure))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={t('memory.botSwitch.name')}
+        checked={wanted ?? enabled}
+        disabled={busy}
+        onChange={(next) => void change(next)}
+      />
+    </>
+  )
+}
+
 const INHERIT_VALUE = '__inherit__'
 
 const LAYER_ICON = {

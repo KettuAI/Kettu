@@ -138,7 +138,10 @@ function activeModelLimit(limits: PlanLimit[], now: number): PlanLimit | null {
   const resets = (l: PlanLimit): number => l.resetsAt ?? Infinity
   const reached = active
     .filter((l) => l.state === 'reached')
-    .sort((a, b) => resets(b) - resets(a))[0]
+    .sort(
+      (a, b) =>
+        Number(Boolean(a.extraUsage)) - Number(Boolean(b.extraUsage)) || resets(b) - resets(a),
+    )[0]
   if (reached) return reached
   return (
     [...active].sort(

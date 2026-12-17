@@ -8,6 +8,11 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import {
+  computeGenUiBarChartLayout,
+  computeGenUiLineChartLayout,
+  GENUI_CHART_DEFAULT_HEIGHT,
+} from '@shared/genui-chart'
+import {
   evalGenUiCondition,
   evalGenUiExpr,
   interpolateGenUiText,
@@ -885,12 +890,11 @@ function ChartView({ node, ctx }: { node: GenUiChartNode; ctx: GenUiRenderContex
     }
   }
 
-  const height = node.height ?? 180
-  const maxVal = Math.max(1, ...node.data.map((d) => Math.abs(d.value)))
-  const total = node.data.reduce((sum, d) => sum + Math.max(0, d.value), 0)
+  const height = node.height ?? GENUI_CHART_DEFAULT_HEIGHT
   const activePoint = node.data.find((d) => d.label === selectedLabel)
 
   if (node.chartType === 'donut') {
+    const total = node.data.reduce((sum, d) => sum + Math.max(0, d.value), 0)
     const size = Math.min(height, 168)
     const r = size * 0.36
     const cx = size / 2
@@ -990,53 +994,56 @@ function ChartView({ node, ctx }: { node: GenUiChartNode; ctx: GenUiRenderContex
     )
   }
 
-  const width = 520
-  const padTop = 22
-  const padBottom = 26
-  const padX = 18
-  const plotH = Math.max(60, height - padTop - padBottom)
-  const plotW = width - padX * 2
-  const count = Math.max(1, node.data.length)
-  const slot = plotW / count
+  const values = node.data.map((d) => d.value)
 
   if (node.chartType === 'line') {
-    const pts = node.data.map((d, idx) => {
-      const x = padX + (count === 1 ? plotW / 2 : (idx / (count - 1)) * plotW)
-      const y = padTop + plotH - (Math.max(0, d.value) / maxVal) * plotH
-      return { x, y, d, idx }
-    })
-    const polyline = pts.map((p) => `${p.x},${p.y}`).join(' ')
-    const area =
-      pts.length > 1
-        ? `M ${pts[0]!.x},${padTop + plotH} L ${pts.map((p) => `${p.x},${p.y}`).join(' L ')} L ${pts[pts.length - 1]!.x},${padTop + plotH} Z`
-        : ''
+    const layout = computeGenUiLineChartLayout(values, { height })
     return (
       <div className="ks-genui-chart">
-        <svg viewBox={`0 0 ${width} ${height}`} className="ks-genui-chart__svg" style={{ height }}>
+        <svg
+          viewBox={`0 0 ${layout.width} ${layout.height}`}
+          className="ks-genui-chart__svg"
+          style={{ height: layout.height }}
+        >
+          {layout.areaPath && (
+            <path d={layout.areaPath} fill="color-mix(in srgb, var(--focus) 12%, transparent)" />
+          )}
           <line
-            x1={padX}
-            y1={padTop + plotH}
-            x2={width - padX}
-            y2={padTop + plotH}
-            stroke="var(--border-subtle)"
+            x1={layout.plotLeft}
+            y1={layout.zeroY}
+            x2={layout.plotRight}
+            y2={layout.zeroY}
+            stroke={layout.scale.hasNegative ? 'var(--border-strong)' : 'var(--border-subtle)'}
             strokeWidth={1}
           />
-          {area && <path d={area} fill="color-mix(in srgb, var(--focus) 12%, transparent)" />}
+          {layout.scale.hasNegative && (
+            <text
+              x={layout.plotLeft - 6}
+              y={layout.zeroY}
+              textAnchor="end"
+              dominantBaseline="central"
+              fill="var(--text-tertiary)"
+              fontSize="10"
+            >
+              0
+            </text>
+          )}
           <polyline
             fill="none"
             stroke="var(--focus)"
             strokeWidth={2}
             strokeLinejoin="round"
             strokeLinecap="round"
-            points={polyline}
+            points={layout.polylinePoints}
           />
-          {pts.map(({ x, y, d, idx }) => {
+          {node.data.map((d, idx) => {
+            const pt = layout.points[idx]!
             const isSelected = selectedLabel === d.label
             return (
               <Fragment key={`${d.label}-${idx}`}>
                 <circle
-                  cx={x}
-                  cy={y}
+                  cx={pt.x}
+                  cy={pt.y}
                   r={isSelected ? 5.5 : 4}
                   fill={toneColor(d.tone, 0)}
                   stroke="var(--bg-surface)"
@@ -1045,8 +1052,8 @@ function ChartView({ node, ctx }: { node: GenUiChartNode; ctx: GenUiRenderContex
                   onClick={() => pick(d.label)}
                 />
                 <text
-                  x={x}
-                  y={y - 9}
+                  x={pt.x}
+                  y={pt.valueLabelY}
                   textAnchor="middle"
                   fill="var(--text-secondary)"
                   fontSize="10.5"
@@ -1055,8 +1062,8 @@ function ChartView({ node, ctx }: { node: GenUiChartNode; ctx: GenUiRenderContex
                   {node.unit ?? ''}
                 </text>
                 <text
-                  x={x}
-                  y={height - 8}
+                  x={pt.x}
+                  y={layout.categoryLabelY}
                   textAnchor="middle"
                   fill={isSelected ? 'var(--primary-foreground)' : 'var(--text-tertiary)'}
                   fontSize="10.5"
@@ -1074,22 +1081,36 @@ function ChartView({ node, ctx }: { node: GenUiChartNode; ctx: GenUiRenderContex
   }
 
   // Bar chart
-  const barW = Math.min(44, Math.max(14, slot * 0.54))
+  const layout = computeGenUiBarChartLayout(values, { height })
   return (
     <div className="ks-genui-chart">
-      <svg viewBox={`0 0 ${width} ${height}`} className="ks-genui-chart__svg" style={{ height }}>
+      <svg
+        viewBox={`0 0 ${layout.width} ${layout.height}`}
+        className="ks-genui-chart__svg"
+        style={{ height: layout.height }}
+      >
         <line
-          x1={padX}
-          y1={padTop + plotH}
-          x2={width - padX}
-          y2={padTop + plotH}
-          stroke="var(--border-subtle)"
+          x1={layout.plotLeft}
+          y1={layout.zeroY}
+          x2={layout.plotRight}
+          y2={layout.zeroY}
+          stroke={layout.scale.hasNegative ? 'var(--border-strong)' : 'var(--border-subtle)'}
           strokeWidth={1}
         />
+        {layout.scale.hasNegative && (
+          <text
+            x={layout.plotLeft - 6}
+            y={layout.zeroY}
+            textAnchor="end"
+            dominantBaseline="central"
+            fill="var(--text-tertiary)"
+            fontSize="10"
+          >
+            0
+          </text>
+        )}
         {node.data.map((d, idx) => {
-          const h = Math.max(2, (Math.max(0, d.value) / maxVal) * plotH)
-          const x = padX + idx * slot + (slot - barW) / 2
-          const y = padTop + plotH - h
+          const bar = layout.bars[idx]!
           const isSelected = selectedLabel === d.label
           return (
             <g
@@ -1097,18 +1118,14 @@ function ChartView({ node, ctx }: { node: GenUiChartNode; ctx: GenUiRenderContex
               className="ks-genui-chart__bar"
               onClick={() => pick(d.label)}
             >
-              <rect
-                x={x}
-                y={y}
-                width={barW}
-                height={h}
-                rx={5}
+              <path
+                d={bar.path}
                 fill={toneColor(d.tone, idx)}
                 opacity={selectedLabel && !isSelected ? 0.42 : 1}
               />
               <text
-                x={x + barW / 2}
-                y={y - 6}
+                x={bar.centerX}
+                y={bar.valueLabelY}
                 textAnchor="middle"
                 fill="var(--text-secondary)"
                 fontSize="10.5"
@@ -1117,8 +1134,8 @@ function ChartView({ node, ctx }: { node: GenUiChartNode; ctx: GenUiRenderContex
                 {node.unit ?? ''}
               </text>
               <text
-                x={x + barW / 2}
-                y={height - 8}
+                x={bar.centerX}
+                y={layout.categoryLabelY}
                 textAnchor="middle"
                 fill={isSelected ? 'var(--primary-foreground)' : 'var(--text-tertiary)'}
                 fontSize="10.5"
