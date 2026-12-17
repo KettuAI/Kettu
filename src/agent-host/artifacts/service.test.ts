@@ -1422,10 +1422,12 @@ describe('MCP tool exposure by session role', () => {
   it('crops SESSION_TOOLS and BOT_TOOLS cleanly for normal, bot_main, and derived child sessions', async () => {
     const infoById: Record<
       string,
-      { origin: 'user' | 'bot_main' | 'bot_work'; startedBy: string | null }
+      { origin: 'user' | 'bot_main' | 'bot_work'; startedBy: string | null; worktreePath?: string }
     > = {
       'user-top': { origin: 'user', startedBy: null },
       'bot-main': { origin: 'bot_main', startedBy: null },
+      'bot-work-wt': { origin: 'bot_work', startedBy: null, worktreePath: '/tmp/wt-1' },
+      'bot-work-inplace': { origin: 'bot_work', startedBy: null },
       'derived-child': { origin: 'user', startedBy: 'user-top' },
     }
     const deps = {
@@ -1455,6 +1457,7 @@ describe('MCP tool exposure by session role', () => {
             startedBy: role.startedBy,
             archived: false,
             origin: role.origin,
+            ...(role.worktreePath ? { worktreePath: role.worktreePath } : {}),
           }
         },
       },
@@ -1521,6 +1524,19 @@ describe('MCP tool exposure by session role', () => {
     expect(botMain.listed).toContain('create_bot')
     expect(botMain.listed).toContain('open_bot_chat')
     expect(botMain.listed).not.toContain('report_delivery')
+
+    // Bot work sessions: report_delivery is exposed only when the session owns an active worktree (#6622).
+    const botWorkWt = await listAndCall('bot-work-wt')
+    expect(botWorkWt.listed).toContain('report_delivery')
+    const botWorkInPlace = await listAndCall('bot-work-inplace')
+    expect(botWorkInPlace.listed).not.toContain('report_delivery')
+    const deniedDelivery = await botWorkInPlace.call('report_delivery')
+    expect(deniedDelivery.result.isError).toBe(true)
+    expect(deniedDelivery.result.structuredContent).toMatchObject({
+      code: 'not_allowed',
+      message:
+        'This work does not change code in a worktree of its own, so it has nothing to deliver.',
+    })
 
     // Derived child session (leaf): self-management session tools only, no Bot tools.
     const child = await listAndCall('derived-child')

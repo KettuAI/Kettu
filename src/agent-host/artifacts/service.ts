@@ -126,6 +126,7 @@ import {
   isExtensionToolName,
   type ExtensionTools,
 } from '../marketplace/extension-tools'
+import { REPORT_DELIVERY } from '../bots/delivery'
 import {
   BOT_ASKING_TOOLS,
   BOT_TOOL_NAMES,
@@ -1494,6 +1495,7 @@ export class ArtifactService {
   private sessionRoleOf(sessionId: string | null): {
     origin: ToolSessionOrigin | null
     isDerived: boolean
+    hasWorktree?: boolean
     routineAllowSubsessions?: boolean
     isBotRoutine?: boolean
   } {
@@ -1504,6 +1506,9 @@ export class ArtifactService {
     return {
       origin: info.origin ?? 'user',
       isDerived: info.startedBy !== null,
+      ...(info.origin === 'bot_work'
+        ? { hasWorktree: typeof info.worktreePath === 'string' && info.worktreePath !== '' }
+        : {}),
       ...(info.origin === 'routine'
         ? {
             routineAllowSubsessions: info.routineAllowSubsessions === true,
@@ -3054,19 +3059,25 @@ export class ArtifactService {
     if (bots && isBotToolName(name)) {
       const role = this.sessionRoleOf(caller.sessionId)
       if (!isBotToolAllowedForRole(name, role)) {
+        const isNoWorktreeDelivery = name === REPORT_DELIVERY && role.origin === 'bot_work'
+        const noWorktreeMessage =
+          'This work does not change code in a worktree of its own, so it has nothing to deliver.'
         return {
           content: [
             {
               type: 'text',
-              text:
-                `Tool "${name}" is not available in this session. Use the unified session tools ` +
-                '(list_targets, start_session, send_message, get_session, read_session_history, ' +
-                'stop_session, archive_session, unarchive_session) or handoff_to_bot instead.',
+              text: isNoWorktreeDelivery
+                ? noWorktreeMessage
+                : `Tool "${name}" is not available in this session. Use the unified session tools ` +
+                  '(list_targets, start_session, send_message, get_session, read_session_history, ' +
+                  'stop_session, archive_session, unarchive_session) or handoff_to_bot instead.',
             },
           ],
           structuredContent: {
             code: 'not_allowed',
-            message: `Tool "${name}" is not available in this session.`,
+            message: isNoWorktreeDelivery
+              ? noWorktreeMessage
+              : `Tool "${name}" is not available in this session.`,
           },
           isError: true,
         }

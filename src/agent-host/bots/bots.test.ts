@@ -12296,3 +12296,376 @@ describe('Bot worktree workContext ROLE.md isolation (#6363)', () => {
     }
   })
 })
+
+describe('Non-Git project Bot work sessions skip worktree delivery (#6622)', () => {
+  it('clears request.worktree, blocks startup-race workContext/reportDelivery, and skips cleanup for local and remote non-Git projects', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-6622-'))
+    const sessions = makeFakeSessionBridge()
+    const botRefs = new Map<string, { botId: string; role: 'work'; requestId: string }>()
+    const worktreeStates = new Map<string, 'active' | 'removed' | 'none'>()
+    const removeCalls: Array<{ sessionId: string; why: string }> = []
+    const remoteCalls: BotRemoteCall[] = []
+    const startupContexts: Record<string, string | null> = {}
+    let seq = 1
+
+    const mgrRef: { current: BotManager | null } = { current: null }
+    sessions.bridge.botRefOf = (sid) => {
+      const ref = botRefs.get(sid)
+      if (!ref) return null
+      return {
+        ...ref,
+        homeHostId: null,
+        botName: 'Ops',
+        botHandle: 'ops',
+        sourceKind: 'main',
+      }
+    }
+    sessions.bridge.worktreeState = (sid) => worktreeStates.get(sid) ?? null
+    sessions.bridge.removeBotWorktree = vi.fn(
+      async (sessionId: string, why: 'merged' | 'discarded') => {
+        removeCalls.push({ sessionId, why })
+        return 'gone' as const
+      },
+    )
+    sessions.bridge.botWorkChange = vi.fn(async (sid) =>
+      worktreeStates.get(sid) === 'active'
+        ? { base: 'dev', added: 4, removed: 1, files: 1, uncommitted: 0 }
+        : null,
+    )
+    sessions.bridge.createWorkSession = vi.fn(async (params) => {
+      const sessionId = `work-${seq++}`
+      botRefs.set(sessionId, {
+        botId: params.bot.botId,
+        role: 'work',
+        requestId: params.bot.requestId ?? '',
+      })
+      const isGit = params.projectPath === '/local/git-repo'
+      worktreeStates.set(sessionId, isGit ? 'active' : 'none')
+      // Simulate SessionManager.startNew() reading workContext before createWorkSession returns.
+      startupContexts[params.title] = await mgrRef.current!.workContext(params.bot.botId, sessionId)
+      if (!isGit) {
+        await expect(
+          mgrRef.current!.reportDelivery(sessionId, {
+            summary: 'Edited plain script',
+            checks: [{ name: 'Check', ok: true }],
+            checksMs: 100,
+            rule: null,
+            steps: [],
+          }),
+        ).rejects.toThrow(/does not change code in a worktree of its own/i)
+      }
+      return {
+        sessionId,
+        branch: isGit ? `kettu/work-${seq}` : null,
+        worktree: isGit,
+      }
+    })
+
+    let remoteSeq = 1
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [
+        { path: '/local/plain-folder', name: 'plain-folder', missing: false, lastOpenedAt: 0 },
+        { path: '/local/git-repo', name: 'git-repo', missing: false, lastOpenedAt: 0 },
+      ],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-linux',
+                name: 'Linux Box',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [
+                  { path: '/remote/plain', name: 'plain' },
+                  { path: '/remote/legacy-plain', name: 'legacy-plain' },
+                ],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ] satisfies BotHostTarget[],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          const sid = `remote-work-${remoteSeq++}`
+          if (call.projectPath === '/remote/plain') {
+            return { ok: true, data: { sessionId: sid, branch: null, worktree: false } }
+          }
+          // Older remote host omitting `worktree` still clears request.worktree via branch: null.
+          return { ok: true, data: { sessionId: sid, branch: null } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    mgrRef.current = mgr
+
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Ops',
+        handle: 'ops',
+        agentId: 'claude-code',
+        grants: [
+          { kind: 'project', hostId: null, path: '/local/plain-folder', level: 'full' },
+          { kind: 'project', hostId: null, path: '/local/git-repo', level: 'full' },
+          { kind: 'project', hostId: 'host-linux', path: '/remote/plain', level: 'full' },
+          { kind: 'project', hostId: 'host-linux', path: '/remote/legacy-plain', level: 'full' },
+        ],
+      })
+
+      // 1. Local non-Git project falls back in place without worktree delivery context or card.
+      const plainWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/plain-folder',
+        title: 'Edit plain file',
+        prompt: 'Update script.sh',
+      })
+      expect(startupContexts['Edit plain file']).toBeNull()
+      expect(plainWork.worktree).toBe(false)
+      expect(plainWork.inPlace).toBe(true)
+      expect(plainWork.branch).toBeNull()
+      expect(await mgr.workContext(bot.id, plainWork.sessionId!)).toBeNull()
+      await expect(
+        mgr.reportDelivery(plainWork.sessionId!, {
+          summary: 'Updated script.sh',
+          checks: [],
+          checksMs: null,
+          rule: null,
+          steps: [],
+        }),
+      ).rejects.toThrow(/does not change code in a worktree of its own/i)
+
+      await mgr.onLocalSessionUpdate({
+        sessionId: plainWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 1_000,
+      })
+      const finishedPlain = (await mgr.workOf(bot.id)).find((r) => r.id === plainWork.id)!
+      expect(finishedPlain.worktree).toBe(false)
+      expect(finishedPlain.inPlace).toBe(true)
+      expect(finishedPlain.delivery).toBeUndefined()
+      expect(removeCalls).toEqual([])
+
+      // 2. Remote non-Git projects (both explicit worktree: false and legacy branch: null) clear worktree.
+      const remotePlain = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/remote/plain',
+        title: 'Remote plain edit',
+        prompt: 'Edit notes',
+      })
+      expect(remotePlain.worktree).toBe(false)
+      expect(remotePlain.inPlace).toBe(true)
+      expect(remotePlain.branch).toBeNull()
+
+      const remoteLegacyPlain = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/remote/legacy-plain',
+        title: 'Remote legacy plain edit',
+        prompt: 'Edit notes',
+      })
+      expect(remoteLegacyPlain.worktree).toBe(false)
+      expect(remoteLegacyPlain.inPlace).toBe(true)
+      expect(remoteLegacyPlain.branch).toBeNull()
+
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-linux',
+        sessionId: remotePlain.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        deliveryAt: 2_000,
+      })
+      expect(remoteCalls.some((c) => c.kind === 'work_delivery')).toBe(false)
+
+      // 3. Normal Git project still creates worktree, gets startup workContext, and records delivery.
+      const gitWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/git-repo',
+        title: 'Fix git repo bug',
+        prompt: 'Fix parser',
+      })
+      expect(startupContexts['Fix git repo bug']).toContain('<kettu-bot-work>')
+      expect(startupContexts['Fix git repo bug']).toContain('report_delivery')
+      expect(gitWork.worktree).toBe(true)
+      expect(gitWork.inPlace).toBeUndefined()
+      expect(gitWork.branch).toMatch(/^kettu\/work-/)
+      await mgr.reportDelivery(gitWork.sessionId!, {
+        summary: 'Fixed parser',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 250,
+        rule: null,
+        steps: [],
+      })
+      const gitAfter = (await mgr.workOf(bot.id)).find((r) => r.id === gitWork.id)!
+      expect(gitAfter.delivery).toMatchObject({ summary: 'Fixed parser', base: 'dev', files: 1 })
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('normalizes legacy persisted non-Git delivery requests, blocks merge/push_pr/discard actions, and never marks them cleaned', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-6622-legacy-'))
+    const sessions = makeFakeSessionBridge()
+    const removeCalls: Array<{ sessionId: string; why: string }> = []
+    sessions.bridge.worktreeState = (sid) =>
+      sid === 'legacy-sess-inplace' || sid === 'legacy-sess-no-wt' ? 'none' : null
+    sessions.bridge.removeBotWorktree = vi.fn(
+      async (sessionId: string, why: 'merged' | 'discarded') => {
+        removeCalls.push({ sessionId, why })
+        return 'gone' as const
+      },
+    )
+
+    const setup = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [
+        { path: '/local/plain-folder', name: 'plain-folder', missing: false, lastOpenedAt: 0 },
+      ],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+    let botId: string
+    try {
+      await setup.load()
+      const bot = await setup.create({
+        name: 'Ops',
+        handle: 'ops',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/local/plain-folder', level: 'full' }],
+      })
+      botId = bot.id
+    } finally {
+      await setup.dispose()
+    }
+
+    const legacyDelivery = {
+      summary: 'Edited plain script',
+      checks: [{ name: 'Check', ok: true }],
+      checksMs: 100,
+      rule: null,
+      steps: [],
+      base: null,
+      added: null,
+      removed: null,
+      files: null,
+      reportedAt: 500,
+    }
+    const baseReq = {
+      botId,
+      title: 'Legacy plain task',
+      prompt: 'Edit plain file',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Local Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/local/plain-folder',
+      projectName: 'plain-folder',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'commands', web: true },
+      level: 'full',
+      worktree: true,
+      branch: null,
+      status: 'delivered',
+      summary: 'Done',
+      error: null,
+      dedupKey: null,
+      createdAt: 400,
+      updatedAt: 500,
+      startedAt: 410,
+      endedAt: 550,
+      archivedAt: null,
+      delivery: legacyDelivery,
+    }
+    await mkdir(path.join(tmp, 'state'), { recursive: true })
+    await writeFile(
+      path.join(tmp, 'state', 'bots-requests.json'),
+      JSON.stringify({
+        version: 1,
+        requests: [
+          { ...baseReq, id: 'req-legacy-inplace', sessionId: 'legacy-sess-inplace', inPlace: true },
+          { ...baseReq, id: 'req-legacy-no-wt', sessionId: 'legacy-sess-no-wt' },
+        ],
+      }),
+      'utf8',
+    )
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [
+        { path: '/local/plain-folder', name: 'plain-folder', missing: false, lastOpenedAt: 0 },
+      ],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: sessions.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await mgr.load()
+      const requests = await mgr.workOf(botId)
+      const inPlaceReq = requests.find((r) => r.id === 'req-legacy-inplace')!
+      const noWtReq = requests.find((r) => r.id === 'req-legacy-no-wt')!
+      // Storage normalizes inPlace: true requests back to worktree: false on load.
+      expect(inPlaceReq.worktree).toBe(false)
+      expect(inPlaceReq.inPlace).toBe(true)
+
+      for (const req of [inPlaceReq, noWtReq]) {
+        for (const action of ['merge', 'push_pr', 'discard'] as const) {
+          await expect(mgr.deliveryAction(req.id, action)).rejects.toThrow(
+            /does not change code in a worktree of its own/i,
+          )
+        }
+      }
+      expect(sessions.sent).toEqual([])
+      expect(removeCalls).toEqual([])
+
+      // A follow-up turn completion on either legacy request must NOT invoke cleanup or set cleanedAt.
+      await mgr.onLocalSessionUpdate({
+        sessionId: 'legacy-sess-inplace',
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 2_000,
+      })
+      await mgr.onLocalSessionUpdate({
+        sessionId: 'legacy-sess-no-wt',
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: 2_000,
+      })
+      const reloaded = await mgr.workOf(botId)
+      expect(
+        reloaded.find((r) => r.id === 'req-legacy-inplace')?.delivery?.cleanedAt,
+      ).toBeUndefined()
+      expect(reloaded.find((r) => r.id === 'req-legacy-no-wt')?.delivery?.cleanedAt).toBeUndefined()
+      expect(removeCalls).toEqual([])
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+})
