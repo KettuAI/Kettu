@@ -72,6 +72,7 @@ import type { AgentTransport } from '../../driver'
 import { getEnv } from '../../find-command'
 import { t } from '../../i18n'
 import { normalizeLocalPath } from '../../paths'
+import type { ProcessId } from '../../process-tree'
 import { base64Size, fileBaseName } from '../../replayed-content'
 import {
   addEntry,
@@ -115,6 +116,7 @@ import {
   rewriteAgyMediaBudgetNotice,
 } from '../agy-media-budget'
 import { agyStore, agyStoreFile } from '../agy-subagents'
+import { AgyStreamRetryWatcher, type ModelRetryEffect } from '../agy-stream-retry'
 import { addModels } from '../agy-steering'
 import {
   AGY_APP_DATA_DIR_FLAG,
@@ -517,6 +519,10 @@ export class AcpV2Connection implements AgentConnection {
   private readonly agyConfigs = new Map<string, ConfigOption[]>()
   /** Antigravity sessions whose backing `agy acp` subprocess reported an empty/poisoned model table. */
   private readonly agyPoisonedSessions = new Set<string>()
+  /** Per-session subprocess identity injected by session-router (`sh.kettu/session-process`). */
+  private readonly sessionProcesses = new Map<string, ProcessId>()
+  /** Watches active agy prompts' acp-server logs for upstream stream timeout/retry events. */
+  private agyStreamRetry: AgyStreamRetryWatcher | null = null
   /** CodeBuddy sessions whose reported initial model has not yet been sent back explicitly. */
   private readonly codebuddyUnsyncedModels = new Map<string, CodebuddyInitialModel>()
   /** CodeBuddy sessions whose runtime model has already been explicitly synced in this attachment. */
@@ -584,6 +590,15 @@ export class AcpV2Connection implements AgentConnection {
                 ...(hooks.home ? { home: hooks.home } : {}),
               })
             : null
+      this.agyStreamRetry = new AgyStreamRetryWatcher({
+        home: () => this.agyHomeDir(),
+        platform,
+        processOf: (sessionId) => this.sessionProcessRoot(sessionId),
+        appDataDirOf: (sessionId) => this.agyAppDataDirs.get(this.rootOf(sessionId)),
+        hasConcurrentSession: (sessionId, pid) => this.hasConcurrentAgySession(sessionId, pid),
+        emit: (sessionId, effect) => this.deliverModelRetry(sessionId, effect),
+        pollMs: hooks.agyStreamRetryPollMs,
+      })
     }
     const app = client({ name: 'Kettu' })
       .onNotification(methods.client.session.update, (ctx) => {
@@ -746,7 +761,10 @@ export class AcpV2Connection implements AgentConnection {
     this.acpMetrics = new AcpMetrics({
       target: (id) => this.targets.get(id),
     })
-    void this.connection.closed.then(() => this.rejectAllActivePrompts())
+    void this.connection.closed.then(() => {
+      this.agyStreamRetry?.stop()
+      this.rejectAllActivePrompts()
+    })
   }
 
   static connect(
@@ -1021,12 +1039,19 @@ export class AcpV2Connection implements AgentConnection {
           SessionUpdate.isAgentThoughtChunk(update)
         ) {
           this.acpMetrics.onOutput(sessionId)
+          this.agyStreamRetry?.onActivity(sessionId)
         } else if (SessionUpdate.isToolCallUpdate(update)) {
           const done =
             update.status === 'completed' ||
             update.status === 'failed' ||
             update.status === 'cancelled'
           this.acpMetrics.onToolState(sessionId, update.toolCallId, done)
+          this.agyStreamRetry?.onActivity(sessionId)
+        } else if (
+          SessionUpdate.isCompactionUpdate(update) ||
+          SessionUpdate.isCompactionSummaryChunk(update)
+        ) {
+          this.agyStreamRetry?.onActivity(sessionId)
         }
       }
       return
@@ -1265,6 +1290,8 @@ export class AcpV2Connection implements AgentConnection {
     this.pending.delete(sessionId)
     this.cancelTraces.delete(sessionId)
     this.acpMetrics.forget(sessionId)
+    this.agyStreamRetry?.forget(sessionId)
+    this.sessionProcesses.delete(sessionId)
     this.codebuddyUnsyncedModels.delete(sessionId)
     this.codebuddySyncedModels.delete(sessionId)
     this.codebuddySyncInFlight.delete(sessionId)
@@ -1303,6 +1330,8 @@ export class AcpV2Connection implements AgentConnection {
     this.cursorBooleanSelects.clear()
     this.agyConfigs.clear()
     this.agyPoisonedSessions.clear()
+    this.sessionProcesses.clear()
+    this.agyStreamRetry?.stop()
     this.codebuddyUnsyncedModels.clear()
     this.codebuddySyncedModels.clear()
     this.codebuddySyncInFlight.clear()
@@ -1344,6 +1373,58 @@ export class AcpV2Connection implements AgentConnection {
     return this.verifyAgyAuthError(this.toError(error), sinceMs)
   }
 
+  private recordSessionProcess(sessionId: string, meta: unknown): void {
+    if (typeof meta !== 'object' || meta === null) return
+    const raw = (meta as Record<string, unknown>)['sh.kettu/session-process']
+    if (typeof raw !== 'object' || raw === null) return
+    const { pid, startedAt } = raw as { pid?: unknown; startedAt?: unknown }
+    if (
+      typeof pid === 'number' &&
+      Number.isInteger(pid) &&
+      pid > 0 &&
+      typeof startedAt === 'number' &&
+      Number.isFinite(startedAt) &&
+      startedAt > 0
+    ) {
+      this.sessionProcesses.set(sessionId, { pid, startedAt })
+    }
+  }
+
+  private sessionProcessRoot(sessionId: string): ProcessId | undefined {
+    return (
+      this.sessionProcesses.get(sessionId) ??
+      this.sessionProcesses.get(this.rootOf(sessionId)) ??
+      this.hooks.process
+    )
+  }
+
+  private agyHomeDir(): string | null {
+    const platform = this.hooks.platform ?? (process.platform as Platform)
+    return (
+      this.hooks.home ??
+      (this.hooks.env
+        ? (getEnv(this.hooks.env, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform) ?? null)
+        : null)
+    )
+  }
+
+  private hasConcurrentAgySession(sessionId: string, pid: number): boolean {
+    for (const [otherId, otherRun] of this.runs) {
+      if (otherId === sessionId) continue
+      if (otherRun.activePrompt || otherRun.state === 'running') {
+        if (this.sessionProcessRoot(otherId)?.pid === pid) return true
+      }
+    }
+    return false
+  }
+
+  private deliverModelRetry(sessionId: string, effect: ModelRetryEffect): void {
+    if (this.isClosed) return
+    const target = this.targets.get(sessionId)
+    if (!target || target.context().replaying) return
+    target.apply({ patches: [], effects: [effect] })
+  }
+
   private async verifyAgyAuthError(
     mapped: AgentRequestError,
     sinceMs: number,
@@ -1364,6 +1445,7 @@ export class AcpV2Connection implements AgentConnection {
       (this.hooks.env !== undefined && getEnv(this.hooks.env, AGY_FILE_TOKEN_ENV, platform) === '1')
     const pids: number[] = []
     if (this.hooks.process?.pid) pids.push(this.hooks.process.pid)
+    for (const proc of this.sessionProcesses.values()) pids.push(proc.pid)
     const transient = await detectAgyRecentAcpTransientNetworkError({
       home,
       platform,
@@ -1872,6 +1954,7 @@ export class AcpV2Connection implements AgentConnection {
         }),
       ),
     )
+    this.recordSessionProcess(response.sessionId, response._meta)
     if (options.hidden) {
       this.hiddenCwds.set(response.sessionId, cwd)
       if (!this.hiddenSessions) this.unprompted.add(response.sessionId)
@@ -1931,6 +2014,7 @@ export class AcpV2Connection implements AgentConnection {
         this.hooks.log('warn', `ACP v2 replay for ${sessionId} ended without replay_complete`)
       }
     }
+    this.recordSessionProcess(sessionId, response._meta)
     this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
     const config = await this.ensureAgyModelForSession(
       sessionId,
@@ -1963,6 +2047,7 @@ export class AcpV2Connection implements AgentConnection {
         }),
       ),
     )
+    this.recordSessionProcess(sessionId, response._meta)
     this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
     const previousModel = this.agy
       ? agyModelOptionOf(this.knownAgyConfig(sessionId))?.value
@@ -2068,6 +2153,7 @@ export class AcpV2Connection implements AgentConnection {
         throw retryError
       }
     }
+    this.recordSessionProcess(response.sessionId, response._meta)
     if (options.hidden) this.hiddenCwds.set(response.sessionId, cwd)
     if (this.agy) {
       if (options.hidden) {
@@ -2185,6 +2271,8 @@ export class AcpV2Connection implements AgentConnection {
     this.pending.delete(sessionId)
     this.hiddenCwds.delete(sessionId)
     this.acpMetrics.forget(sessionId)
+    this.agyStreamRetry?.forget(sessionId)
+    this.sessionProcesses.delete(sessionId)
     this.unprompted.delete(sessionId)
     this.agyHidden.delete(sessionId)
     this.agyDirtyHidden.delete(sessionId)
@@ -2341,6 +2429,7 @@ export class AcpV2Connection implements AgentConnection {
     this.cancelTraces.delete(sessionId)
     this.gooseCalls.delete(sessionId)
     this.acpMetrics.onPromptStart(sessionId)
+    this.agyStreamRetry?.onPromptStart(sessionId)
 
     // If an agent-initiated foreground turn is already active, join it cleanly.
     if (run.agentTurnActive) {
@@ -2394,6 +2483,7 @@ export class AcpV2Connection implements AgentConnection {
       }
     } catch (error) {
       if (run.activePrompt === active) run.activePrompt = null
+      this.agyStreamRetry?.onPromptEnd(sessionId)
       if (this.agy && isAgyPoisonedModelError(error)) {
         this.agyPoisonedSessions.add(sessionId)
       }
@@ -2411,6 +2501,8 @@ export class AcpV2Connection implements AgentConnection {
       }
       this.logCancelTiming(sessionId, { stopReason: null, failed: true })
       throw resolved
+    } finally {
+      this.agyStreamRetry?.onPromptEnd(sessionId)
     }
   }
 

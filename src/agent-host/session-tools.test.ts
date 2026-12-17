@@ -9447,4 +9447,74 @@ describe('custom provider readiness and model discovery for Bot and session tool
       }),
     )
   })
+
+  it('surfaces live modelWait retry progress in get_session text and structured payload (#6811)', async () => {
+    const now = 1_700_000_600_000
+    const waitingSession = {
+      ...session('child-agy', 'starter'),
+      agentId: 'antigravity' as const,
+      status: 'running' as const,
+      title: 'Long run',
+      updatedAt: now - 305_000,
+      modelWait: {
+        since: now - 305_000,
+        attempt: 2,
+        error: 'request failed: stream idle timeout (5m0s): context deadline exceeded',
+      },
+    }
+    const tools = new SessionTools({
+      agents: () => [],
+      agentOptions: () => null,
+      readOptions: async () => {},
+      info: (id) => (id === 'child-agy' ? waitingSession : session('starter', null)),
+      list: () => [session('starter', null), waitingSession],
+      lastReply: async () => null,
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: async () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => waitingSession.id,
+      carried: () => ({}),
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [waitingSession],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: () => 'Starter',
+      agentName: () => 'Google Antigravity',
+      agentLabel: () => 'Google Antigravity',
+      roles: async () => [],
+      role: async () => null,
+      history: async () => ({ turns: [], hasMore: false, total: 0 }),
+      mode: async () => null,
+      starterRank: () => 2,
+      startMode: () => undefined,
+      now: () => now,
+    })
+
+    const out = await tools.call(caller, 'get_session', { id: 'child-agy' })
+    expect(out.isError).toBeUndefined()
+    const text = (out.content[0] as { type: 'text'; text: string }).text
+    expect(text).toContain(
+      'waiting for model response (idle 5m 5s, retry 2: request failed: stream idle timeout (5m0s): context deadline exceeded)',
+    )
+    expect(out.structuredContent).toMatchObject({
+      status: 'running',
+      model_wait: {
+        idle_ms: 305_000,
+        attempt: 2,
+        error: 'request failed: stream idle timeout (5m0s): context deadline exceeded',
+      },
+    })
+  })
 })

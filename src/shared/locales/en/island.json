@@ -103,7 +103,9 @@
     "thinking": "Thinking…",
     "writing": "Writing a reply…",
     "compacting": "Compacting the context",
-    "waitingBackground": "Waiting on background tasks"
+    "waitingBackground": "Waiting on background tasks",
+    "waitingModel": "Waiting for model response",
+    "retryingModel": "Waiting for model · retry {{attempt}}"
   },
   "request": {
     "tool": {

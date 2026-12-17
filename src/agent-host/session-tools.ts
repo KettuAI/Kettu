@@ -10,6 +10,7 @@ import type {
   RunningWork,
   SessionSummary,
   SessionUsageItem,
+  TurnWaitState,
 } from '@shared/agent-host'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { harnessOf, START_MODE_CHARS, type HarnessId } from '@shared/agents'
@@ -129,6 +130,8 @@ export interface ToolSession {
   title: string | null
   agentId: AgentId
   status: SessionStatus
+  /** Live model-wait / stream-retry progress when the running turn is waiting on the model. */
+  modelWait?: TurnWaitState | null
   /** 会话失败或工作树被删除时的具体错误原因。 */
   error?: string | null
   /** 会话关联的工作树及分支已被删除，无法继续在原工作树执行。 */
@@ -2016,6 +2019,30 @@ function sessionLine(
   return `- ${session.id} "${titleOf(session)}" (${details.join(', ')})`
 }
 
+function formatModelWaitDuration(ms: number): string {
+  const secs = Math.max(0, Math.floor(ms / 1_000))
+  const hours = Math.floor(secs / 3_600)
+  const mins = Math.floor((secs % 3_600) / 60)
+  const rem = secs % 60
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
+  if (mins > 0) return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
+  return `${rem}s`
+}
+
+function modelWaitHeaderText(wait: TurnWaitState, now: number): string {
+  const parts: string[] = [`idle ${formatModelWaitDuration(now - wait.since)}`]
+  if (wait.attempt !== undefined) {
+    const label =
+      wait.maxAttempts !== undefined
+        ? `retry ${wait.attempt}/${wait.maxAttempts}`
+        : `retry ${wait.attempt}`
+    parts.push(wait.error ? `${label}: ${wait.error}` : label)
+  } else if (wait.error) {
+    parts.push(wait.error)
+  }
+  return `, waiting for model response (${parts.join(', ')})`
+}
+
 function infoOf(
   session: ToolSession,
   callerId: string,
@@ -2023,13 +2050,27 @@ function infoOf(
   mode?: ToolMode | null,
   choices?: ToolChoices,
   remote?: { hostId: string | null; hostName: string },
+  now = Date.now(),
 ): Record<string, unknown> {
   const isRemote = remote !== undefined && remote.hostId !== null
+  const wait = session.status === 'running' ? (session.modelWait ?? null) : null
   return {
     id: session.id,
     title: titleOf(session),
     agent: session.agentId,
     status: toolStatus(session.status),
+    ...(wait
+      ? {
+          model_wait: {
+            since: iso(wait.since),
+            idle_ms: Math.max(0, now - wait.since),
+            ...(wait.attempt !== undefined ? { attempt: wait.attempt } : {}),
+            ...(wait.maxAttempts !== undefined ? { max_attempts: wait.maxAttempts } : {}),
+            ...(wait.error ? { error: wait.error } : {}),
+            ...(wait.nextRetryAt !== undefined ? { next_retry_at: iso(wait.nextRetryAt) } : {}),
+          },
+        }
+      : {}),
     ...(session.error ? { error: session.error } : {}),
     ...(session.worktreeGone ? { worktree_gone: true } : {}),
     ...(session.worktreePath ? { worktree_path: session.worktreePath } : {}),
@@ -2074,6 +2115,7 @@ function summaryToToolSession(
     title: summary.title,
     agentId: summary.agentId,
     status: summary.status,
+    ...(summary.status === 'running' && summary.modelWait ? { modelWait: summary.modelWait } : {}),
     ...(error ? { error } : {}),
     ...(worktreeGone ? { worktreeGone: true } : {}),
     ...(activeWorktree ? { worktreePath: activeWorktree.cwd ?? activeWorktree.path } : {}),
@@ -3515,9 +3557,14 @@ export class SessionTools {
       session.worktreeGone && !session.error?.toLowerCase().includes('worktree')
         ? ' Worktree and branch were removed.'
         : ''
+    const now = this.now()
+    const waitSuffix =
+      session.status === 'running' && session.modelWait
+        ? modelWaitHeaderText(session.modelWait, now)
+        : ''
     const header =
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
-      `${toolStatus(session.status)}${session.archived ? ', archived' : ''}` +
+      `${toolStatus(session.status)}${waitSuffix}${session.archived ? ', archived' : ''}` +
       `${modeText(current)}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
       `${errorSuffix}${worktreeSuffix}`
     let text = header
@@ -3549,6 +3596,7 @@ export class SessionTools {
         current,
         choices,
         remoteMeta,
+        now,
       ),
       ...(selfContextUsage !== undefined ? { context_usage: selfContextUsage } : {}),
       ...(slice !== null

@@ -245,6 +245,12 @@ export interface SessionView {
    * background commands, or scheduled timers) while its prompt stays open.
    */
   waitingBackground?: boolean
+  /**
+   * Ephemeral: live model-wait or stream-retry state for the running turn, set when a turn has
+   * gone silent with no executing tools/blocking waits or when the upstream agent/protocol reports
+   * a retryable request/stream timeout. Cleared on new stream output, tool activity, or turn end.
+   */
+  modelWait?: TurnWaitState | null
   /** How fast the model writes, for an agent whose stream times its requests. */
   speed?: OutputSpeed
   /** Latest main-thread request, used for real cache hit rate and usage details. */
@@ -291,6 +297,20 @@ export interface SessionView {
   interrupted?: SessionInterrupted | null
   /** 当前会话关联的 Swarm 协同全量快照；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmSnapshot | null
+}
+
+/** Ephemeral model-wait / stream-retry progress for the currently running turn. */
+export interface TurnWaitState {
+  /** Epoch ms of the last substantive turn activity (prompt dispatch, last chunk, or tool end). */
+  since: number
+  /** 1-based retry attempt count when upstream retry/timeout events are known. */
+  attempt?: number
+  /** Upper bound on retries when reported by the upstream protocol. */
+  maxAttempts?: number
+  /** Concise, sanitized description of the most recent retry or timeout error. */
+  error?: string
+  /** Epoch ms when the next retry is scheduled, when reported by upstream backoff. */
+  nextRetryAt?: number
 }
 
 /** Why an actively running session was interrupted before its turn finished. */

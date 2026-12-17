@@ -175,7 +175,7 @@ export type {
 import type { ProjectScript } from './project-scripts'
 import type { ProtocolBridgeStatus } from './protocol-bridge'
 export type { ProjectScript, ProjectScriptIcon } from './project-scripts'
-export type { SessionInterrupted, SessionInterruptedReason } from './thread'
+export type { SessionInterrupted, SessionInterruptedReason, TurnWaitState } from './thread'
 import type {
   AgentOwnPlugins,
   BuiltinSkillsResult,
@@ -406,6 +406,7 @@ import type {
   ThreadEntry,
   ToolEntry,
   ToolKind,
+  TurnWaitState,
   UserContent,
 } from './thread'
 
@@ -1524,6 +1525,9 @@ export interface SessionSummary {
   // What its running turn does now, as the thread's nine dots act it out; null between turns;
   // absent from older hosts
   phase?: TurnPhase['phase'] | null
+  // Live model-wait / stream-retry progress when the running turn waits silently or retries;
+  // null otherwise; absent from older hosts
+  modelWait?: TurnWaitState | null
   // How its last turn ended; null while a turn runs and before any ended; absent from older hosts
   lastTurn?: LastTurn | null
   // Background work currently running for this session (between turns and during active turns);

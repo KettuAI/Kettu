@@ -42238,3 +42238,201 @@ describe('Codex session title sync (#6246)', () => {
     }
   })
 })
+
+describe('model wait and Antigravity stream retry visibility (#6811)', () => {
+  it('surfaces waiting_model after silence, streams Antigravity acp-server retries 1->2->3, and clears automatically on tool/output (#6811)', async () => {
+    const agyHome = await mkdtemp(path.join(tmpdir(), 'kettu-agy-6811-'))
+    const logDir = path.join(agyHome, '.gemini', 'antigravity-cli', 'log')
+    await mkdir(logDir, { recursive: true })
+    const pid = 68110
+    const logFile = path.join(logDir, `acp-server-20261217_194000-${pid}.log`)
+    await writeFile(logFile, '', 'utf8')
+
+    let releasePrompt!: () => void
+    let promptClient!: {
+      notify(method: string, params: unknown): Promise<void>
+    }
+    const app = agent({ name: 'Antigravity ACP Server' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.30' },
+        agentCapabilities: { loadSession: true },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: 'agy-6811',
+        configOptions: [
+          {
+            id: 'model',
+            category: 'model',
+            type: 'select',
+            name: 'Model',
+            currentValue: 'gemini-4-neon',
+            options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+          },
+        ],
+        _meta: { 'sh.kettu/session-process': { pid, startedAt: Date.now() - 10_000 } },
+      }))
+      .onRequest(methods.agent.session.prompt, (ctx) => {
+        promptClient = ctx.client as unknown as {
+          notify(method: string, params: unknown): Promise<void>
+        }
+        return new Promise((resolve) => {
+          releasePrompt = () => resolve({ stopReason: 'end_turn' })
+        })
+      })
+      .onNotification(methods.agent.session.cancel, () => {})
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      home: agyHome,
+      agyStreamRetryPollMs: 25,
+    })
+    try {
+      const init = await connection.initialize('1.0.0')
+      const runtime = { agentId: 'antigravity', init, connection }
+      const { sessions } = manager(
+        {},
+        {
+          timings: { modelWaitMs: 60 },
+          agents: {
+            name: () => 'Google Antigravity',
+            signedIn: () => {},
+            authRequired: () => {},
+            offersFullAccess: () => connection.offersFullAccess?.() === true,
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+          },
+        },
+      )
+      await sessions.load()
+      const opened = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: dir,
+        prompt: [{ type: 'text', text: 'Continue the task' }],
+      })
+      const sessionId = opened.id
+
+      // 1. After silence without tools or output, session transitions to waiting_model with `since`.
+      await vi.waitFor(() => {
+        const s = sessions.summary(sessionId)
+        expect(s.phase).toBe('waiting_model')
+        expect(s.modelWait).toMatchObject({ since: expect.any(Number) })
+        expect(s.modelWait?.attempt).toBeUndefined()
+      })
+      const initialSince = sessions.summary(sessionId).modelWait!.since
+
+      // 2. Antigravity acp-server log records consecutive 5m idle timeout retries 1 -> 2 -> 3.
+      const glogNow = (): string => {
+        const d = new Date()
+        const pad = (n: number, len = 2) => String(n).padStart(len, '0')
+        return `I${pad(d.getMonth() + 1)}${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}000`
+      }
+      await writeFile(
+        logFile,
+        `${glogNow()} 447 machine_generate.go:598] Run: attempt 1 failed (request failed: stream idle timeout (5m0s): context deadline exceeded), retrying in 4s\n`,
+        'utf8',
+      )
+      await vi.waitFor(() => {
+        const s = sessions.summary(sessionId)
+        expect(s.phase).toBe('waiting_model')
+        expect(s.modelWait).toMatchObject({
+          since: initialSince,
+          attempt: 1,
+          error: 'request failed: stream idle timeout (5m0s): context deadline exceeded',
+        })
+      })
+
+      await writeFile(
+        logFile,
+        `${glogNow()} 447 machine_generate.go:598] Run: attempt 1 failed (request failed: stream idle timeout (5m0s): context deadline exceeded), retrying in 4s\n` +
+          `${glogNow()} 447 machine_generate.go:598] Run: attempt 2 failed (request failed: stream idle timeout (5m0s): context deadline exceeded), retrying in 8s\n` +
+          `${glogNow()} 447 machine_generate.go:598] Run: attempt 3 failed (request failed: stream idle timeout (5m0s): context deadline exceeded), retrying in 12s\n`,
+        'utf8',
+      )
+      await vi.waitFor(() => {
+        const s = sessions.summary(sessionId)
+        expect(s.modelWait?.attempt).toBe(3)
+        expect(s.modelWait?.since).toBe(initialSince)
+      })
+
+      // 3. Tool call arrives -> clears modelWait immediately and stays suppressed while tool runs.
+      await promptClient.notify(methods.client.session.update, {
+        sessionId: 'agy-6811',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-1',
+          title: 'Run checks',
+          kind: 'execute',
+          status: 'in_progress',
+        },
+      })
+      await vi.waitFor(() => {
+        const s = sessions.summary(sessionId)
+        expect(s.modelWait).toBeNull()
+        expect(s.phase).toBe('execute')
+      })
+
+      // Wait longer than modelWaitMs while tool is still running: must NOT enter waiting_model.
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(sessions.summary(sessionId).modelWait).toBeNull()
+      expect(sessions.summary(sessionId).phase).toBe('execute')
+
+      // 4. Tool completes -> silence clock re-arms from tool completion, then structured ACP retry arrives.
+      await promptClient.notify(methods.client.session.update, {
+        sessionId: 'agy-6811',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call-1',
+          status: 'completed',
+        },
+      })
+      await promptClient.notify(methods.client.session.update, {
+        sessionId: 'agy-6811',
+        update: {
+          sessionUpdate: 'retry',
+          attempt: 1,
+          maxAttempts: 4,
+          error: 'upstream timeout',
+        },
+      })
+      await vi.waitFor(() => {
+        const s = sessions.summary(sessionId)
+        expect(s.phase).toBe('waiting_model')
+        expect(s.modelWait).toMatchObject({
+          attempt: 1,
+          maxAttempts: 4,
+          error: 'upstream timeout',
+        })
+      })
+
+      // 5. Assistant output arrives -> clears modelWait automatically without ending or duplicating the turn.
+      await promptClient.notify(methods.client.session.update, {
+        sessionId: 'agy-6811',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Done!' },
+        },
+      })
+      await vi.waitFor(() => {
+        const s = sessions.summary(sessionId)
+        expect(s.modelWait).toBeNull()
+        expect(s.phase).toBe('writing')
+      })
+
+      releasePrompt()
+      await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+      expect(sessions.summary(sessionId).modelWait).toBeNull()
+      sessions.shutdown()
+    } finally {
+      connection.close()
+      await rm(agyHome, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+})

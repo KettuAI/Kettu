@@ -13,6 +13,8 @@
     "working": "进行中",
     "waiting": "等待 {{work}}",
     "waitingBackground": "等待后台任务",
+    "waitingModel": "等待模型响应",
+    "retryingModel": "等待模型响应 · 第 {{attempt}} 次重试",
     "interrupted": "已中断",
     "finished": "已完成"
   },
