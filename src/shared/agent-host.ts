@@ -4240,6 +4240,7 @@ export interface HostContract {
   'memory.moveToGlobal': { params: { project: string; id: string }; result: MemoryEntry }
   // Off: no index and no memory tools, and each harness keeps its own memory as it had it.
   'memory.setEnabled': { params: { enabled: boolean }; result: void }
+  'memory.setBotEnabled': { params: { enabled: boolean }; result: void }
   // Updates per-layer memory backend routing (`defaultBackend` + optional `layerOverrides`).
   'memory.setProviders': { params: MemoryProvidersConfig; result: MemoryProvidersConfig }
   // Probes live health, counts, and quota for `'builtin'` or an installed memory backend plugin.
@@ -5060,6 +5061,7 @@ export const HOST_METHODS = [
   'memory.remove',
   'memory.moveToGlobal',
   'memory.setEnabled',
+  'memory.setBotEnabled',
   'memory.setProviders',
   'memory.backendStatus',
   'memory.importScan',

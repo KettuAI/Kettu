@@ -3082,6 +3082,10 @@ describe('memory requests', () => {
     )
     rejects(() => posix['memory.import']({ sources, global: [7] }))
     rejects(() => posix['memory.setEnabled']({ enabled: 'yes' }))
+    expect(posix['memory.setBotEnabled']({ enabled: true })).toEqual({ enabled: true })
+    expect(posix['memory.setBotEnabled']({ enabled: false })).toEqual({ enabled: false })
+    rejects(() => posix['memory.setBotEnabled']({ enabled: 'yes' }))
+    rejects(() => posix['memory.setBotEnabled']({}))
   })
 })
 

@@ -4239,7 +4239,15 @@
       "name": "Use memory",
       "on": "Every agent is handed memory when its session starts and can add to it. In Kettu’s sessions, each harness’s own memory is turned off.",
       "off": "Off: each agent goes back to its own memory, as its harness keeps it.",
+      "offBotOn": "Off: regular sessions go back to each harness’s own memory. Bot memory stays on below.",
       "keywords": "memory on off auto memory"
+    },
+    "botSwitch": {
+      "name": "Bot memory",
+      "on": "Bots receive their own memory layer across chats and CLIs, and can read and update it.",
+      "onIndependent": "On independently: Bot chats and work sessions keep their own memory layer and tools (scoped to layer bot), while regular sessions keep native CLI memory.",
+      "off": "Off: Bots do not receive or update their own memory layer.",
+      "keywords": "bot memory independent layer on off"
     },
     "providers": {
       "keywords": "memory backend provider storage routing plugin builtin markdown",

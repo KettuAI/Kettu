@@ -122,6 +122,8 @@ export interface MemoryBackendStatusResponse {
 /** What Settings › Memory shows first. */
 export interface MemoryOverview {
   enabled: boolean
+  /** Whether Bot memory (`layer: "bot"`) is enabled independently of global/project memory. */
+  botEnabled?: boolean
   global: MemoryEntry[]
   projects: MemoryProject[]
   /** Entries in the agents' own memories, for projects Kettu knows, not imported yet. */

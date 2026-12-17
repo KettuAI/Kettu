@@ -241,7 +241,7 @@ import {
   type MemoryScope,
   type MemorySource,
 } from '@shared/memory'
-import type { MemoryToolAccess } from './memory/index-text'
+import { botOnlyIndexText, type MemoryToolAccess } from './memory/index-text'
 import type {
   BotSshAnswer,
   BotSshAskDraft,
@@ -1186,6 +1186,8 @@ export interface SessionRoles {
 /** Kettu's memory as sessions hand it to their agents and write what their agents propose. */
 export interface SessionMemoryDeps {
   readonly enabled: boolean
+  /** Whether Bot memory (`layer: "bot"`) is enabled independently of `enabled` (defaults to `enabled`). */
+  readonly botEnabled?: boolean
   /** botMemory：会话另在自己的块或 Bot 上下文中看到 Bot 的记忆。 */
   index(
     project: string | null,
@@ -1194,6 +1196,8 @@ export interface SessionMemoryDeps {
   ): Promise<string>
   /** The Bot's own memory index, which its work sessions get ahead of the project's and global. */
   botIndex?(botId: string): Promise<string>
+  /** Tool guidance block for Bot sessions when global/project memory is off and Bot memory is on. */
+  botOnlyIndex?(tools: boolean | MemoryToolAccess): string
   save(
     scope: MemoryScope,
     id: string | null,
@@ -15435,30 +15439,42 @@ export class SessionManager {
     tools: boolean,
   ): Promise<SessionMemory | null> {
     const memory = this.deps.memory
-    if (!memory?.enabled) return null
+    if (!memory) return null
     if (this.deps.mcp?.memoryDisabled?.() === true) return null
+    const globalProjectOn = memory.enabled
+    const isBotSession = record.origin === 'bot_main' || Boolean(record.bot)
+    const botOn = isBotSession && (memory.botEnabled ?? memory.enabled)
+    if (!globalProjectOn && !botOn) return null
     const memoryTools: boolean | MemoryToolAccess = tools
       ? (this.deps.mcp?.memoryTools?.(sessionId) ?? true)
       : false
     const canWriteMemory = typeof memoryTools === 'boolean' ? memoryTools : memoryTools.write
     const project = this.deps.projects.find(record.projectPath)?.path ?? null
     try {
-      const text = await memory.index(
-        project,
-        memoryTools,
-        record.origin === 'bot_main' || Boolean(record.bot),
-      )
+      const text = globalProjectOn
+        ? await memory.index(project, memoryTools, botOn)
+        : memory.botOnlyIndex
+          ? memory.botOnlyIndex(memoryTools)
+          : botOnlyIndexText({ tools: memoryTools })
       // The main chat gets its Bot's memory in its own context block.
-      const bot = record.origin === 'bot_main' ? null : record.bot
+      const bot = botOn && record.origin !== 'bot_main' ? record.bot : null
       if (!bot || !memory.botIndex) return { text }
       const own = await memory.botIndex(bot.botId)
       const name = bot.botName ?? bot.botId
+      const heading = globalProjectOn
+        ? "Bot memory (layer: bot, this Bot's own; on conflict the project's memory wins, then this, then global):"
+        : "Bot memory (layer: bot, this Bot's own):"
       const block = [
         `<kettu-bot-memory bot="${name}">`,
-        `Bot memory (layer: bot, this Bot's own; on conflict the project's memory wins, then this, then global):`,
+        heading,
         own,
         ...(bot.role === 'work' && canWriteMemory
-          ? [botMemoryOnFinish(isExternalBotSource(bot.sourceKind), project !== null)]
+          ? [
+              botMemoryOnFinish(
+                isExternalBotSource(bot.sourceKind),
+                globalProjectOn && project !== null,
+              ),
+            ]
           : []),
         '</kettu-bot-memory>',
       ].join('\n')

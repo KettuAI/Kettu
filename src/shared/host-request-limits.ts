@@ -588,6 +588,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'memory.remove': HOST_MS,
   'memory.moveToGlobal': HOST_MS,
   'memory.setEnabled': HOST_MS,
+  'memory.setBotEnabled': HOST_MS,
   'memory.setProviders': HOST_MS,
   'memory.backendStatus': HOST_MS,
   'memory.importScan': HOST_MS,
