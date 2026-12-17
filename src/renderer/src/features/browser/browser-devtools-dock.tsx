@@ -31,6 +31,7 @@ export function BrowserDevToolsDock({
   tabId,
   pageUrl,
   pageTitle,
+  still,
   bodyRef,
   reportBounds,
   onLayoutChange,
@@ -41,6 +42,7 @@ export function BrowserDevToolsDock({
   tabId: string | null
   pageUrl: string | null
   pageTitle: string | null
+  still?: string
   bodyRef: RefObject<HTMLDivElement | null>
   reportBounds: () => void
   onLayoutChange: () => void
@@ -215,7 +217,9 @@ export function BrowserDevToolsDock({
           })}
         </div>
       )}
-      <div ref={bodyRef} className="kp-devtools__body" />
+      <div ref={bodyRef} className="kp-devtools__body">
+        {still && <img src={still} alt="" aria-hidden className="kp-view__still" />}
+      </div>
     </section>
   )
 }

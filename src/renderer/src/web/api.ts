@@ -1057,6 +1057,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       freeze: async () => null,
       capture: async () => null,
       thaw: async () => {},
+      freezeDevTools: async () => null,
+      thawDevTools: async () => {},
       takeOver: () => unsupported('show the browser'),
       handBack: () => unsupported('show the browser'),
       releaseTakeover: async () => {},

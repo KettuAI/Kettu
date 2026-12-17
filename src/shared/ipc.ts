@@ -14,6 +14,7 @@ import type {
   BrowserBounds,
   BrowserConsoleError,
   BrowserConsoleErrorsEvent,
+  BrowserDevToolsFreezeResult,
   BrowserDevToolsMode,
   BrowserElementAnnotatedEvent,
   BrowserFindOptions,
@@ -939,6 +940,12 @@ export interface IpcInvokeContract {
   'browser:freeze': { args: [sessionId: string]; result: string | null }
   'browser:capture': { args: [sessionId: string]; result: Uint8Array | null }
   'browser:thaw': { args: [sessionId: string]; result: void }
+  // The docked DevTools view as it looks now, for the dock to show while an overlay covers it.
+  'browser:freeze-devtools': {
+    args: [sessionId: string]
+    result: BrowserDevToolsFreezeResult | null
+  }
+  'browser:thaw-devtools': { args: [sessionId: string]; result: void }
   /** Take over: the page is the user's, and the agent's calls wait, until Hand back. */
   'browser:take-over': { args: [sessionId: string]; result: void }
   /** Hand back: the agent goes on with the page. */
@@ -1920,6 +1927,9 @@ export interface KettuApi {
     /** A still of the page for the pane to show, after which main hides the view. */
     freeze(sessionId: string): Promise<string | null>
     thaw(sessionId: string): Promise<void>
+    /** A still of the docked DevTools view, after which main hides the native view. */
+    freezeDevTools(sessionId: string): Promise<BrowserDevToolsFreezeResult | null>
+    thawDevTools(sessionId: string): Promise<void>
     /** The page as PNG bytes, for attaching to a message; null when there is none to capture. */
     capture(sessionId: string): Promise<Uint8Array | null>
     /** Take over: the page is the user's until Hand back; the agent's calls wait meanwhile. */
