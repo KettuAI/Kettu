@@ -858,6 +858,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     editors: {
       list: async () => ({ editors: [], last: null }),
       open: () => unsupported('open files in another app'),
+      openDefault: () => unsupported('open files in another app'),
       choose: () => unsupported('open files in another app'),
     },
     media: {

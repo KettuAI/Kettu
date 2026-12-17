@@ -377,6 +377,7 @@ describe('mayUse', () => {
     for (const channel of [
       'settings:update',
       'shell:open-file',
+      'editors:open-default',
       'terminal-host:connect',
       'host-sessions:connect',
       'hosts:status',
