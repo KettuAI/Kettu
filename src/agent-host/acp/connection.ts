@@ -331,8 +331,10 @@ import {
   resolveHiddenPermission,
 } from './hidden-permission'
 import {
+  CODEBUDDY_NO_PERSIST_FLAG,
   DELETE_AGAIN_MS,
   hiddenRemoval,
+  offersSessionFlag,
   promptsHidden,
   sessionMeta,
   type Removal,
@@ -958,6 +960,8 @@ export class AcpConnection implements AgentConnection {
   private readonly agyBuildModes = new Map<string, string>()
   /** agy offers full access, once `initialize` has answered. */
   private fullAccess = false
+  /** CodeBuddy's session router advertised `--no-session-persistence` for hidden option probes. */
+  private codebuddyNoPersist = false
 
   /** Exposed only for Antigravity connections, where full access depends on the router flag. */
   readonly offersFullAccess?: () => boolean
@@ -2729,11 +2733,22 @@ export class AcpConnection implements AgentConnection {
     meta?: Record<string, unknown> | null,
   ): ConfigOption[] {
     const mapped = mapConfig(options, modes)
-    if (meta && !mapped.some((option) => option.category === 'model')) {
-      const modelOption = sessionModelStateConfigOption(
-        readHermesSessionModelState(meta[SESSION_MODELS_META]),
-      )
-      if (modelOption) mapped.push(modelOption)
+    if (meta) {
+      const modelIndex = mapped.findIndex((option) => option.category === 'model')
+      const existingModel = modelIndex >= 0 ? mapped[modelIndex] : undefined
+      const missingModelChoices =
+        !existingModel ||
+        existingModel.type !== 'select' ||
+        (existingModel.choices?.length ?? 0) === 0
+      if (missingModelChoices) {
+        const modelOption = sessionModelStateConfigOption(
+          readHermesSessionModelState(meta[SESSION_MODELS_META]),
+        )
+        if (modelOption) {
+          if (modelIndex >= 0) mapped[modelIndex] = modelOption
+          else mapped.push(modelOption)
+        }
+      }
     }
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
@@ -2930,11 +2945,18 @@ export class AcpConnection implements AgentConnection {
       this.agy && versionAtLeast(result.version, ANTIGRAVITY_ACP_USAGE_VERSION)
     this.canCloseSession = result.capabilities.closeSession
     this.fullAccess = this.agy && offersFullAccess(result.version, init._meta)
+    this.codebuddyNoPersist =
+      this.codebuddy && offersSessionFlag(init._meta, CODEBUDDY_NO_PERSIST_FLAG)
     this.agyAppDataDirRouting = this.agy && offersSessionArg(init._meta, AGY_APP_DATA_DIR_FLAG)
     this.appendsSystemPrompt = this.agy && takesSystemPromptAppend(result.version, caps)
     this.supportsAdditionalDirectories = result.capabilities.additionalDirectories === true
     this.naming = mcpNaming(init.agentInfo)
-    this.removal = hiddenRemoval(this.hooks.agentId, result.capabilities, result.version)
+    this.removal = hiddenRemoval(
+      this.hooks.agentId,
+      result.capabilities,
+      result.version,
+      init._meta,
+    )
     this.subagents?.stop()
     this.subagents =
       this.agy && followsSubagents(result.version)
@@ -3271,9 +3293,10 @@ export class AcpConnection implements AgentConnection {
       )
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
+    const noPersist = this.codebuddyNoPersist && options.hidden !== undefined
     let response: Awaited<ReturnType<typeof open>>
     try {
-      response = await open(full)
+      response = await open(full || noPersist)
     } catch (error) {
       if (!full) throw error
       // Opened without the flag, the session enters full access by a restart as its mode is set.
@@ -3293,7 +3316,9 @@ export class AcpConnection implements AgentConnection {
       this.agyMetrics?.onNewSession(response.sessionId)
     }
     const hasNativeModelOption = (response.configOptions ?? []).some(
-      (option) => option.category === 'model',
+      (option) =>
+        option.category === 'model' &&
+        (option.type !== 'select' || (option.options?.length ?? 0) > 0),
     )
     const ensuredConfig = await this.ensureAgyModelForSession(
       response.sessionId,

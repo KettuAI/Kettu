@@ -19,6 +19,7 @@ import { setLocale } from './i18n'
 import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE } from './agents/claude-code'
 import { CLINE } from './agents/cline'
+import { CODEBUDDY } from './agents/codebuddy'
 import { CODEX } from './agents/codex'
 import { CURSOR } from './agents/cursor'
 import { DEVIN } from './agents/devin'
@@ -4783,6 +4784,338 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
       expect(agents.status('codex').task?.state).toBe('failed')
     } finally {
       homedirSpy.mockRestore()
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('CodeBuddy model probing and caching (#6241)', () => {
+  it('wires --no-session-persistence through the session router for global and installed CodeBuddy (#6241)', async () => {
+    const dir = await tempFolder('kettu-codebuddy-detect-')
+    const binDir = path.join(dir, 'homebrew', 'bin')
+    await mkdir(binDir, { recursive: true })
+    const binaryFile = path.join(binDir, 'codebuddy')
+    await writeFile(binaryFile, '#!/bin/sh\necho 2.191.1\n', 'utf8')
+    await chmod(binaryFile, 0o755)
+
+    const routerPath = '/kettu/session-router.js'
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const baseCtx: DetectContext = {
+      platform,
+      env: { PATH: binDir },
+      nodeRuntime: { command: process.execPath, env: {} },
+      binaryOverride: null,
+      node: { nodeVersion: '22.19.0', npmPath: '/usr/local/bin/npm', nodePath: process.execPath },
+      adaptersDir: dir,
+      versions: { wanted: '2.189.0', minimum: '2.189.0' },
+      sessionRouterPath: routerPath,
+      isExecutable: async (file) => file === binaryFile,
+      isDesktopApp: async () => false,
+      probeCli: async () => ({ version: '2.191.1' }),
+    }
+
+    const globalDetected = await detectAgent(CODEBUDDY, baseCtx)
+    expect(globalDetected.state).toBe('available')
+    if (globalDetected.state === 'available') {
+      expect(globalDetected.cli?.version).toBe('2.191.1')
+      expect(globalDetected.spec?.args).toEqual([
+        routerPath,
+        '--session-flag=--no-session-persistence',
+        binaryFile,
+        '--acp',
+      ])
+    }
+
+    const installedDetected = await detectAgent(CODEBUDDY, {
+      ...baseCtx,
+      env: { PATH: '' },
+      installed: async () => [
+        {
+          version: '2.191.1',
+          dir: path.join(dir, 'pkg'),
+          entry: path.join(dir, 'pkg', 'cli.js'),
+          installedAt: 1,
+        },
+      ],
+    })
+    expect(installedDetected.state).toBe('available')
+    if (installedDetected.state === 'available') {
+      expect(installedDetected.spec?.args).toEqual([
+        routerPath,
+        '--session-flag=--no-session-persistence',
+        process.execPath,
+        path.join(dir, 'pkg', 'cli.js'),
+        '--acp',
+      ])
+    }
+  })
+
+  it('probes, caches, and refreshes CodeBuddy v2.191.1 ACP models on first read, sign-in, and binary upgrade (#6241)', async () => {
+    const dir = await tempFolder('kettu-codebuddy-probe-')
+    const binDir = path.join(dir, 'bin')
+    await mkdir(binDir, { recursive: true })
+    const binaryFile = path.join(binDir, 'codebuddy')
+    await writeFile(binaryFile, '#!/bin/sh\necho 2.191.1\n', 'utf8')
+    await chmod(binaryFile, 0o755)
+
+    let currentVersion = '2.191.1'
+    let serverChoices = [
+      { value: 'default-model', name: 'Auto' },
+      { value: 'fast-model', name: 'Fast' },
+    ]
+    let currentUser: Record<string, unknown> | null = {
+      userId: 'u-1',
+      userName: 'dev@example.com',
+      userNickname: 'Dev',
+    }
+    let hiddenProbes = 0
+    let removedHidden = 0
+    let savedOptions: AgentOptionsFile = { version: 1, agents: {} }
+    const optionsFile = {
+      file: path.join(dir, 'agent-options.json'),
+      load: async () => savedOptions,
+      save: (next: AgentOptionsFile) => {
+        savedOptions = next
+      },
+      flush: async () => {},
+    } as unknown as JsonFile<AgentOptionsFile>
+    const optionsStore = new AgentOptionsStore({
+      file: optionsFile,
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv: { PATH: binDir, HOME: dir },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({
+        nodeVersion: '22.19.0',
+        npmPath: '/usr/local/bin/npm',
+        nodePath: process.execPath,
+      }),
+    })
+
+    const agents = new AgentManager({
+      catalog: [CODEBUDDY],
+      platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      appVersion: '0.1.80',
+      env,
+      diagnostics: new Diagnostics(),
+      sessionRouterPath: '/kettu/session-router.js',
+      launcher: {
+        launch: () => {
+          const exited = new Promise<ExitInfo>(() => {})
+          return {
+            pid: 4242,
+            startedAt: Date.now(),
+            transport: {
+              stream: new PassThrough() as unknown as never,
+              close: () => {},
+            },
+            exited,
+            hasExited: false,
+            stop: async () => ({ code: 0, signal: null }),
+            kill: async () => {},
+          } as unknown as SpawnedAgent
+        },
+      },
+      drivers: {
+        acp: {
+          kind: 'process',
+          connect: () =>
+            ({
+              closed: new Promise<void>(() => {}),
+              isClosed: false,
+              unpromptedSessions: true,
+              initialize: async (): Promise<AgentInit> => ({
+                protocolVersion: 1,
+                name: null,
+                version: null,
+                capabilities: {
+                  loadSession: true,
+                  listSessions: false,
+                  listAllSessions: false,
+                  resumeSession: false,
+                  closeSession: true,
+                  deleteSession: false,
+                  forkSession: false,
+                  forkAtMessage: false,
+                  ownTitles: null,
+                  logout: false,
+                  authStatus: false,
+                  steering: false,
+                  additionalDirectories: false,
+                  mcpHttp: true,
+                  mcpSse: true,
+                  mcpStdio: true,
+                  prompt: { image: true, audio: false, embeddedContext: true },
+                },
+                authMethods: [
+                  {
+                    id: 'external',
+                    name: 'Login with Google/Github',
+                    type: 'agent',
+                    args: [],
+                    env: {},
+                  },
+                ],
+                raw: {},
+              }),
+              authenticate: async () => {
+                currentUser = {
+                  userId: 'u-2',
+                  userName: 'pro@example.com',
+                  userNickname: 'Pro',
+                }
+              },
+              logout: async () => {},
+              close: () => {},
+              request: async <T>(method: string): Promise<T> => {
+                if (method === '_codebuddy.ai/getUserInfo') {
+                  return (currentUser ? { userInfo: currentUser } : {}) as T
+                }
+                throw new Error(`unexpected ${method}`)
+              },
+              newSession: async (_cwd: string, opts?: SessionOptions) => {
+                if (opts?.hidden === 'options') hiddenProbes++
+                return {
+                  sessionId: `cb-hidden-${hiddenProbes}`,
+                  config: [
+                    {
+                      id: 'mode',
+                      name: 'Permission Mode',
+                      category: 'mode' as const,
+                      type: 'select' as const,
+                      value: 'default',
+                      choices: [{ value: 'default', name: 'Always Ask' }],
+                    },
+                    {
+                      id: 'model',
+                      name: 'Model',
+                      category: 'model' as const,
+                      type: 'select' as const,
+                      value: serverChoices[0]!.value,
+                      choices: [...serverChoices],
+                    },
+                  ],
+                }
+              },
+              closeSession: async () => {},
+              removeHidden: async () => {
+                removedHidden++
+              },
+            }) as unknown as AgentConnection,
+        },
+      },
+      settings: () => makeSettings({ agents: { codebuddy: { enabled: true } } }),
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: dir,
+      isDesktopApp: async () => false,
+      probeCli: async () => ({ version: currentVersion }),
+      timings: { idleMs: 60_000, optionsStaleMs: 6 * 60 * 60_000 },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    agents.hooks = {
+      liveSessions: () => 0,
+      activeSessions: () => 0,
+      busySessions: () => 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: () => {},
+      optionsKnown: (id) => optionsStore.known(id),
+      optionsMeta: (id) => {
+        const entry = optionsStore.get(id)
+        if (!entry) return null
+        return {
+          observedAt: entry.observedAt,
+          configFingerprint: optionsStore.configFingerprint(id),
+          hasModelOption: hasModelOption(entry.config),
+          config: entry.config,
+        }
+      },
+      optionsFingerprintSeen: (id, fp) => optionsStore.setConfigFingerprint(id, fp),
+      optionsSeen: (id, config) => {
+        optionsStore.started(id, config)
+      },
+      configChanged: () => {},
+    }
+
+    try {
+      // 1. Freshly installed/signed-in CodeBuddy probes & caches models on readFirstOptions.
+      await agents.readFirstOptions('codebuddy')
+      expect(agents.status('codebuddy').state).toBe('ready')
+      expect(agents.status('codebuddy').signIn).toBe('signed-in')
+      expect(hiddenProbes).toBe(1)
+      expect(removedHidden).toBe(1)
+      expect(
+        optionsStore
+          .get('codebuddy')
+          ?.config.find((o) => o.category === 'model')
+          ?.choices?.map((c) => c.value),
+      ).toEqual(['default-model', 'fast-model'])
+      expect(optionsStore.configFingerprint('codebuddy')).toContain('runtime:2.191.1|bin:')
+      expect(await agents.hasStaleConfigOptions('codebuddy')).toBe(false)
+
+      // 2. Upgrading the global CodeBuddy binary invalidates the cache and refreshes models.
+      currentVersion = '2.191.2'
+      serverChoices = [...serverChoices, { value: 'kimi-k2.8-preview', name: 'Kimi-K2.8-Preview' }]
+      await writeFile(binaryFile, '#!/bin/sh\necho 2.191.2\n# upgraded\n', 'utf8')
+      await agents.check('codebuddy')
+      expect(await agents.hasStaleConfigOptions('codebuddy')).toBe(true)
+      await agents.readOptions('codebuddy')
+      expect(hiddenProbes).toBe(2)
+      expect(removedHidden).toBe(2)
+      expect(
+        optionsStore
+          .get('codebuddy')
+          ?.config.find((o) => o.category === 'model')
+          ?.choices?.map((c) => c.value),
+      ).toContain('kimi-k2.8-preview')
+      expect(await agents.hasStaleConfigOptions('codebuddy')).toBe(false)
+
+      // 3. Completing authenticate() schedules a fresh model probe automatically.
+      serverChoices = [...serverChoices, { value: 'deep-model', name: 'Deep' }]
+      agents.authRequired('codebuddy')
+      await agents.authenticate('codebuddy', 'external', {
+        device: false,
+        openLink: () => {},
+      })
+      await vi.waitFor(() => {
+        expect(hiddenProbes).toBe(3)
+        expect(
+          optionsStore
+            .get('codebuddy')
+            ?.config.find((o) => o.category === 'model')
+            ?.choices?.map((c) => c.value),
+        ).toContain('deep-model')
+      })
+
+      // 4. Terminal sign-in refreshAccount(..., { afterSignIn: true }) also probes updated models.
+      serverChoices = [...serverChoices, { value: 'primary-model', name: 'Primary' }]
+      await agents.refreshAccount('codebuddy', { force: true, afterSignIn: true })
+      await vi.waitFor(() => {
+        expect(hiddenProbes).toBe(4)
+        expect(
+          optionsStore
+            .get('codebuddy')
+            ?.config.find((o) => o.category === 'model')
+            ?.choices?.map((c) => c.value),
+        ).toContain('primary-model')
+      })
+    } finally {
       await agents.stopAll()
     }
   })

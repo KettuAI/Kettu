@@ -133,8 +133,10 @@ import {
   resolveHiddenPermission,
 } from '../hidden-permission'
 import {
+  CODEBUDDY_NO_PERSIST_FLAG,
   DELETE_AGAIN_MS,
   hiddenRemoval,
+  offersSessionFlag,
   promptsHidden,
   sessionMeta,
   type Removal,
@@ -509,6 +511,7 @@ export class AcpV2Connection implements AgentConnection {
   private version: string | null = null
   private canCloseSession = false
   private fullAccess = false
+  private codebuddyNoPersist = false
   private agyAppDataDirRouting = false
   readonly offersFullAccess?: () => boolean
   /** Mounted only on Antigravity connections: rewinds via native per-turn `session/fork`. */
@@ -534,6 +537,10 @@ export class AcpV2Connection implements AgentConnection {
   /** 判断当前 ACP v2 连接是否属于 OMP（含多账号实例）。 */
   private get omp(): boolean {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'omp'
+  }
+
+  private get codebuddy(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'codebuddy'
   }
 
   private constructor(
@@ -1453,8 +1460,15 @@ export class AcpV2Connection implements AgentConnection {
     this.version = result.version
     this.canCloseSession = result.capabilities.closeSession
     this.fullAccess = this.agy && offersFullAccess(result.version, init._meta)
+    this.codebuddyNoPersist =
+      this.codebuddy && offersSessionFlag(init._meta, CODEBUDDY_NO_PERSIST_FLAG)
     this.agyAppDataDirRouting = this.agy && offersSessionArg(init._meta, AGY_APP_DATA_DIR_FLAG)
-    this.removal = hiddenRemoval(this.hooks.agentId, result.capabilities, result.version)
+    this.removal = hiddenRemoval(
+      this.hooks.agentId,
+      result.capabilities,
+      result.version,
+      init._meta,
+    )
     return result
   }
 
@@ -1652,7 +1666,11 @@ export class AcpV2Connection implements AgentConnection {
   }
 
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
-    const meta = sessionMeta(this.hooks.agentId, options)
+    const baseMeta = sessionMeta(this.hooks.agentId, options)
+    const meta =
+      this.codebuddyNoPersist && options.hidden !== undefined
+        ? { ...baseMeta, [SESSION_FLAG_META]: true }
+        : baseMeta
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
     const response = await this.call(() =>
       this.connection.agent.request(methods.agent.session.new, {
