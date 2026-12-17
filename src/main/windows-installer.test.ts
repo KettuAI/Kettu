@@ -199,4 +199,42 @@ describe('Windows NSIS non-C-drive installer invariants', () => {
     expect(builderPatch).toContain('$INSTDIR\\._app-64.${COMPRESSION_METHOD}')
     expect(builderPatch).toContain('$OUTDIR\\._7z')
   })
+
+  it('detects locked files via CreateFileW and Windows Restart Manager in NSIS uninstall recovery', () => {
+    expect(installerNsh).toContain('Function kettuCheckFileLocked')
+    expect(installerNsh).toContain('kernel32::CreateFileW(')
+    expect(installerNsh).toContain('Function kettuFindLockedFile')
+    expect(installerNsh).toContain('Function kettuFindLockedFileRec')
+    expect(installerNsh).toContain('Function kettuGetProcessExeByPid')
+    expect(installerNsh).toContain('kernel32::QueryFullProcessImageNameW(')
+    expect(installerNsh).toContain('kernel32::CreateToolhelp32Snapshot(')
+    expect(installerNsh).toContain('Function kettuQueryLockingProcesses')
+    expect(installerNsh).toContain('rstrtmgr::RmStartSession(')
+    expect(installerNsh).toContain('rstrtmgr::RmRegisterResources(')
+    expect(installerNsh).toContain('rstrtmgr::RmGetList(')
+    expect(installerNsh).toContain('rstrtmgr::RmEndSession(')
+    // RM_PROCESS_INFO is 668 bytes on both x86 and x64; ERROR_MORE_DATA is 234.
+    expect(installerNsh).toContain('10688 ; 16 * 668')
+    expect(installerNsh).toContain('${if} $R3 = 234')
+    expect(installerNsh).toContain('Function kettuFormatLockedFileMessage')
+    // Runtime $LANGUAGE check avoids makensis -WX missing-language LangString warnings.
+    expect(installerNsh).toContain('${if} $LANGUAGE == 2052')
+    expect(installerNsh).toContain('${elseif} $LANGUAGE == 1028')
+    expect(installerNsh).not.toMatch(/^\s*LangString\s+/m)
+
+    const handleMacro = installerNsh.match(
+      /!macro _kettuHandleUninstallResult ROOT_KEY([\s\S]*?)!macroend/,
+    )
+    expect(handleMacro).not.toBeNull()
+    const body = handleMacro![1]!
+    expect(body).toContain('Call kettuFindLockedFile')
+    expect(body).toContain('Call kettuQueryLockingProcesses')
+    expect(body).toContain('Call kettuFormatLockedFileMessage')
+    // Must not use /SD so silent --updated /S updates still display the locked-file prompt.
+    expect(body).toContain('MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$R8" IDRETRY')
+    expect(body).not.toMatch(/MessageBox MB_RETRYCANCEL[^\n]*\/SD/)
+    // Must call uninstallOldVersion as a forward Function call, never an undefined forward macro.
+    expect(body).toContain('Call uninstallOldVersion')
+    expect(body).not.toContain('!insertmacro uninstallOldVersion')
+  })
 })
