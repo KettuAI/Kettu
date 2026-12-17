@@ -4886,7 +4886,10 @@ export class AcpConnection implements AgentConnection {
           const text = await queryGuest(guestId)
           const now = Date.now()
           const parsed = parseAntigravityAcpUsage(text, now, existingLimits)
-          if (!parsed || parsed.usage.limits.length === 0) return null
+          if (!parsed) return null
+          if (parsed.usage.limits.length === 0) {
+            return parsed.hasQuotaSection ? null : []
+          }
           return parsed.usage.limits
         } catch (error) {
           this.agyUsageGuest = null

@@ -1054,7 +1054,8 @@ export interface AgentConnection {
   /**
    * Reads refreshed account plan limits in-process over an already-running session connection
    * (e.g. `agy acp` 1.5.31+ `/usage`) without spawning a second CLI subprocess.
-   * Returns `null` when unavailable or unsupported.
+   * Returns `[]` when `/usage` succeeds without a quota section, or `null` when unavailable,
+   * transiently unreadable, or unsupported.
    */
   readLiveLimits?(existingLimits?: readonly PlanLimit[]): Promise<PlanLimit[] | null>
   /** A request of the agent's own protocol outside any session, for what only its harness has. */

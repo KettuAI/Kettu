@@ -212,6 +212,39 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
     mock.connection.close()
   })
 
+  it('distinguishes session-only /usage replies (empty array) from unavailable quota or non-usage replies (null)', async () => {
+    const sessionOnly = [
+      '### Session',
+      '- Context: 4,096 / 1,048,576 tokens (0%)',
+      '- Total tokens: 4,096 (input: 4,000, output: 96)',
+    ].join('\n')
+    const unavailableQuota = [
+      '### Session',
+      '- Context: 4,096 / 1,048,576 tokens (0%)',
+      '',
+      '### Quota',
+      '- **Gemini Models**',
+      '  - Weekly Limit Remaining: Quota info unavailable',
+    ].join('\n')
+    const mock = connectMockAgy({
+      version: '1.5.32',
+      usageReplies: [sessionOnly, unavailableQuota, 'Quota is not available.'],
+    })
+    await mock.connection.initialize('1.0.0')
+    const { target } = makeTarget()
+    const main = await mock.connection.newSession('/repo', {})
+    mock.connection.register(main.sessionId, target)
+
+    // Session-only reply without a Quota heading reports an explicit empty quota list.
+    expect(await mock.connection.readLiveLimits!()).toEqual([])
+    // Quota heading with unavailable rows and non-usage text both return null as transient/unreadable.
+    expect(await mock.connection.readLiveLimits!()).toBeNull()
+    expect(await mock.connection.readLiveLimits!()).toBeNull()
+    expect(mock.promptCalls).toHaveLength(3)
+
+    mock.connection.close()
+  })
+
   it('passively updates account limits and session context when the user runs /usage', async () => {
     const mock = connectMockAgy({ version: '1.5.31', usageReplies: [USAGE_MARKDOWN_1] })
     await mock.connection.initialize('1.0.0')
@@ -239,6 +272,9 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     activeTurnRef?: { count: number }
     diagnostics?: Diagnostics
     addedAgents?: HostSettings['addedAgents']
+    signInShown?: string | null
+    authStateMethod?: string
+    timings?: { limitsMs?: number; limitsBackgroundMs?: number }
     readLiveLimits?: (existing?: readonly PlanLimit[]) => Promise<PlanLimit[] | null>
     runProgram?: (opts: ProgramOptions) => Promise<ProgramRun>
   }) {
@@ -246,6 +282,17 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     const program = path.join(root, 'agy')
     await writeFile(program, `#!/bin/sh\necho "${options.version}"\n`, { mode: 0o755 })
     await chmod(program, 0o755)
+    if (options.authStateMethod) {
+      const authStatePath = path.join(
+        root,
+        '.gemini',
+        'antigravity-cli',
+        'cache',
+        'acp-auth-state.json',
+      )
+      await mkdir(path.dirname(authStatePath), { recursive: true })
+      await writeFile(authStatePath, JSON.stringify({ methodId: options.authStateMethod }), 'utf8')
+    }
     const platform = process.platform === 'win32' ? 'win32' : process.platform
     const nodeRuntime = { command: process.execPath, env: {} }
     const settings: HostSettings = {
@@ -303,7 +350,9 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     const driver: ProcessDriver = {
       kind: 'process',
       connect: (_transport, ctx) => {
-        ctx.hooks.signInShown?.('oauth-personal')
+        ctx.hooks.signInShown?.(
+          options.signInShown === undefined ? 'oauth-personal' : options.signInShown,
+        )
         return fakeConnection
       },
     }
@@ -353,7 +402,10 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       },
       probeCli: async () => ({ version: options.version }),
       runProgram: options.runProgram,
-      timings: { limitsMs: 60_000, limitsBackgroundMs: 5 * 60_000 },
+      timings: {
+        limitsMs: options.timings?.limitsMs ?? 60_000,
+        limitsBackgroundMs: options.timings?.limitsBackgroundMs ?? 5 * 60_000,
+      },
       status: () => {},
       processes: () => {},
       authCommands: () => {},
@@ -713,6 +765,335 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     } finally {
       nowSpy.mockRestore()
     }
+  })
+
+  it('does not retry ACP /usage before idle when readLiveLimits returns null while busy, and flushes once on idle (#6661)', async () => {
+    const busyRef = { count: 1 }
+    const activeTurnRef = { count: 1 }
+    const liveRef = { count: 1 }
+    let clock = 1_765_000_000_000
+    const diagnostics = new Diagnostics({ now: () => clock })
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-5h',
+                  window: '5h',
+                  remaining_fraction: 0.65,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const readLiveLimits = vi.fn(async (): Promise<PlanLimit[] | null> => null)
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+
+    const agents = await createAgyManager({
+      version: '1.5.32',
+      busyRef,
+      liveRef,
+      activeTurnRef,
+      diagnostics,
+      timings: { limitsMs: 60_000, limitsBackgroundMs: 20 },
+      readLiveLimits,
+      runProgram,
+    })
+
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      // Background timer + initial busy refresh call readLiveLimits once, get null, and defer
+      // until idle rather than entering a microtask or timer retry loop.
+      agents.startLimitReads()
+      await agents.refreshLimits('antigravity')
+      await new Promise((resolve) => setTimeout(resolve, 75))
+      expect(readLiveLimits).toHaveBeenCalledTimes(1)
+      expect(runProgram).not.toHaveBeenCalled()
+
+      // Subsequent busy activity signals and non-forced refreshes past cooldown must NOT re-call
+      // readLiveLimits before sessions become idle, nor emit duplicate deferral logs.
+      agents.sessionsChanged('antigravity')
+      agents.sessionActivityChanged('antigravity')
+      clock += 2 * 60_000
+      await agents.refreshLimits('antigravity')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(readLiveLimits).toHaveBeenCalledTimes(1)
+      expect(runProgram).not.toHaveBeenCalled()
+      expect(
+        diagnostics.agentEvents('antigravity').filter((e) => e.event === 'limits read deferred'),
+      ).toHaveLength(1)
+
+      // Becoming idle flushes at most once via `agy usage --json`, without looping or re-calling ACP /usage.
+      busyRef.count = 0
+      activeTurnRef.count = 0
+      agents.sessionActivityChanged('antigravity')
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(1))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(runProgram).toHaveBeenCalledTimes(1)
+      expect(readLiveLimits).toHaveBeenCalledTimes(1)
+      expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(35)
+
+      await agents.stopAll()
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('flushes once when a session becomes idle while readLiveLimits is in flight and returns null (#6661)', async () => {
+    const busyRef = { count: 1 }
+    const activeTurnRef = { count: 1 }
+    const liveRef = { count: 1 }
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-5h',
+                  window: '5h',
+                  remaining_fraction: 0.8,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    let finishLiveRead!: (value: PlanLimit[] | null) => void
+    const readLiveLimits = vi.fn(
+      () =>
+        new Promise<PlanLimit[] | null>((resolve) => {
+          finishLiveRead = resolve
+        }),
+    )
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+
+    const agents = await createAgyManager({
+      version: '1.5.32',
+      busyRef,
+      liveRef,
+      activeTurnRef,
+      readLiveLimits,
+      runProgram,
+    })
+    // Wait for any startup refresh triggered by signInShown to reach readLiveLimits.
+    const inFlight = agents.refreshLimits('antigravity')
+    await vi.waitFor(() => expect(readLiveLimits).toHaveBeenCalledTimes(1))
+
+    // Turn finishes while readLiveLimits is still awaiting; then readLiveLimits resolves to null.
+    busyRef.count = 0
+    activeTurnRef.count = 0
+    agents.sessionActivityChanged('antigravity')
+    finishLiveRead(null)
+    await inFlight
+
+    await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(readLiveLimits).toHaveBeenCalledTimes(1)
+    expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(20)
+
+    await agents.stopAll()
+  })
+
+  it('skips background ACP /usage for gateway accounts without a Google plan and avoids deferral loops on empty quota replies (#6661)', async () => {
+    // 1. Gateway account where ACP session answered no Google tier and no auth state exists:
+    // background refresh skips readLiveLimits completely, never defers, and does not run on idle.
+    const busyRef = { count: 1 }
+    const activeTurnRef = { count: 1 }
+    const liveRef = { count: 1 }
+    const gatewayDiagnostics = new Diagnostics()
+    const gatewayLiveRead = vi.fn(async (): Promise<PlanLimit[] | null> => null)
+    const gatewayRunProgram = vi.fn<(_: ProgramOptions) => Promise<ProgramRun>>()
+
+    const gatewayAgents = await createAgyManager({
+      version: '1.5.32',
+      busyRef,
+      liveRef,
+      activeTurnRef,
+      diagnostics: gatewayDiagnostics,
+      signInShown: null,
+      timings: { limitsMs: 60_000, limitsBackgroundMs: 20 },
+      readLiveLimits: gatewayLiveRead,
+      runProgram: gatewayRunProgram,
+    })
+
+    gatewayAgents.startLimitReads()
+    await gatewayAgents.refreshLimits('antigravity')
+    await new Promise((resolve) => setTimeout(resolve, 75))
+    expect(gatewayLiveRead).not.toHaveBeenCalled()
+    expect(gatewayRunProgram).not.toHaveBeenCalled()
+    expect(
+      gatewayDiagnostics
+        .agentEvents('antigravity')
+        .filter((e) => e.event === 'limits read deferred'),
+    ).toHaveLength(0)
+
+    busyRef.count = 0
+    activeTurnRef.count = 0
+    gatewayAgents.sessionActivityChanged('antigravity')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(gatewayLiveRead).not.toHaveBeenCalled()
+    expect(gatewayRunProgram).not.toHaveBeenCalled()
+    await gatewayAgents.stopAll()
+
+    // 2. Gateway account with stale oauth-personal auth state whose ACP /usage replies with an
+    // explicit empty quota list ([]): does not defer or enter a skip-cooldown retry loop, yet
+    // manual forced refresh still works.
+    const staleBusyRef = { count: 1 }
+    const staleActiveTurnRef = { count: 1 }
+    const staleLiveRef = { count: 1 }
+    const staleDiagnostics = new Diagnostics()
+    const staleUsageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-5h',
+                  window: '5h',
+                  remaining_fraction: 0.5,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const staleLiveRead = vi.fn(async (): Promise<PlanLimit[] | null> => [])
+    const staleRunProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(staleUsageJson)
+      return {
+        code: 0,
+        signal: null,
+        timedOut: false,
+        aborted: false,
+        output,
+        stdout: staleUsageJson,
+      }
+    })
+
+    const staleAgents = await createAgyManager({
+      version: '1.5.32',
+      busyRef: staleBusyRef,
+      liveRef: staleLiveRef,
+      activeTurnRef: staleActiveTurnRef,
+      diagnostics: staleDiagnostics,
+      signInShown: null,
+      authStateMethod: 'oauth-personal',
+      readLiveLimits: staleLiveRead,
+      runProgram: staleRunProgram,
+    })
+
+    await staleAgents.refreshLimits('antigravity')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(staleLiveRead).toHaveBeenCalledTimes(1)
+    expect(staleRunProgram).not.toHaveBeenCalled()
+    expect(
+      staleDiagnostics.agentEvents('antigravity').filter((e) => e.event === 'limits read deferred'),
+    ).toHaveLength(0)
+
+    // Repeated background signals, cooldown expiry, and idle transition do not trigger retries.
+    staleAgents.sessionActivityChanged('antigravity')
+    staleBusyRef.count = 0
+    staleActiveTurnRef.count = 0
+    staleAgents.sessionActivityChanged('antigravity')
+    const futureSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60_000)
+    try {
+      await staleAgents.refreshLimits('antigravity')
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(staleLiveRead).toHaveBeenCalledTimes(1)
+      expect(staleRunProgram).not.toHaveBeenCalled()
+    } finally {
+      futureSpy.mockRestore()
+    }
+
+    // Explicit manual refresh still bypasses unsupported/cooldown state and reads live usage.
+    await staleAgents.refreshLimits('antigravity', { force: true, probePlan: false })
+    expect(staleRunProgram).toHaveBeenCalledTimes(1)
+    expect(staleAgents.status('antigravity').limits[0]?.usedPercent).toBe(50)
+    await staleAgents.stopAll()
+  })
+
+  it('preserves manual forced refresh while a busy subscription account is deferred after readLiveLimits returned null (#6661)', async () => {
+    const busyRef = { count: 1 }
+    const activeTurnRef = { count: 1 }
+    const liveRef = { count: 1 }
+    const usageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  id: 'gemini-5h',
+                  window: '5h',
+                  remaining_fraction: 0.72,
+                  reset_time: '2099-01-01T05:00:00Z',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const readLiveLimits = vi.fn(async (): Promise<PlanLimit[] | null> => null)
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(usageJson)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
+    })
+
+    const agents = await createAgyManager({
+      version: '1.5.32',
+      busyRef,
+      liveRef,
+      activeTurnRef,
+      readLiveLimits,
+      runProgram,
+    })
+
+    await agents.refreshLimits('antigravity')
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(readLiveLimits).toHaveBeenCalledTimes(1)
+    expect(runProgram).not.toHaveBeenCalled()
+
+    // Manual refresh still succeeds immediately while busy and deferred.
+    await agents.refreshLimits('antigravity', { force: true, probePlan: false })
+    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(28)
+
+    await agents.stopAll()
   })
 })
 
