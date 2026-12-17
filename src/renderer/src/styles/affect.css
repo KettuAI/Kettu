@@ -6995,6 +6995,9 @@ li[data-row-exit='dust'] > * {
 }
 
 /* A row that opens a page of its own: the whole row is a button laid under its content */
+:is(.kettu-settings, .kettu-sd) .k-item {
+  position: relative;
+}
 :is(.kettu-settings, .kettu-sd) .k-item > .k-hit {
   position: absolute;
   inset: 3px 4px;
