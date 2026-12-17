@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { FleetHarnessBatchEntry } from '@shared/fleet-harness-updates'
+import { createUpdateListRegistry } from '@shared/open-updates'
 import type { AgentId } from '@shared/thread'
 import {
   compareReleaseVersions,
@@ -93,9 +94,25 @@ export const useUpdatesStore = create<UpdatesStore>()(() => ({
   listAsked: 0,
 }))
 
-/** Shows the update card's list of every update, where the card has one. */
-export function askUpdateList(): void {
+const updateListRegistry = createUpdateListRegistry()
+
+/**
+ * Registers a mounted sidebar update card's details/list Popover opener so `open-updates` can
+ * detect whether a list card is currently mounted and open it directly.
+ */
+export function registerUpdateListSurface(open: () => void): () => void {
+  return updateListRegistry.register(open)
+}
+
+/** Whether at least one sidebar update card with a list Popover is currently mounted. */
+export function hasMountedUpdateListSurface(): boolean {
+  return updateListRegistry.hasMounted()
+}
+
+/** Shows the update card's list of every update, where the card has one. Returns true if handled. */
+export function askUpdateList(): boolean {
   useUpdatesStore.setState((s) => ({ listAsked: s.listAsked + 1 }))
+  return updateListRegistry.openAll()
 }
 
 /** Shows what the downloaded update brings, with Restart now and Later. */

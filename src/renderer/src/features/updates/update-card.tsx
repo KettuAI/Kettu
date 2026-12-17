@@ -32,7 +32,12 @@ import {
 } from '@renderer/stores/browser-extension-updates'
 import { dismissFleetTasks, restoreFleetDismissed } from '@renderer/stores/fleet-updates'
 import { prefersReducedMotion } from '@renderer/stores/settings'
-import { dismissUpdatedNotice, setSettingsDot, useUpdatesStore } from '@renderer/stores/updates'
+import {
+  dismissUpdatedNotice,
+  registerUpdateListSurface,
+  setSettingsDot,
+  useUpdatesStore,
+} from '@renderer/stores/updates'
 import { openHarnessSettings } from '@renderer/stores/view'
 import type { HarnessFailure } from './agent-updates'
 import { appUpdateText, type AppUpdateNotice } from './app-updates'
@@ -584,15 +589,9 @@ function SeveralCard({
 }) {
   const { t } = useTranslation('updates')
   const current = useUpdatesStore((s) => s.status?.current)
-  const listAsked = useUpdatesStore((s) => s.listAsked)
   const [open, setOpen] = useState(false)
   const card = useRef<HTMLDivElement>(null)
-  const asked = useRef(listAsked)
-  useEffect(() => {
-    if (listAsked === asked.current) return
-    asked.current = listAsked
-    setOpen(true)
-  }, [listAsked])
+  useEffect(() => registerUpdateListSurface(() => setOpen(true)), [])
   const harnesses = shown.flatMap((item) =>
     item.kind === 'harness' && !item.skipped ? [item.offer.agentId] : [],
   )
@@ -792,6 +791,7 @@ function BatchCard({
   const { t } = useTranslation('updates')
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => registerUpdateListSurface(() => setOpen(true)), [])
   const subject =
     card.items.find((item) => item.state === 'installing') ??
     card.items.find((item) => item.state === 'queued')!
@@ -899,6 +899,11 @@ function InstallingCard({
   const { t } = useTranslation('updates')
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  const hasList = items.length > 0
+  useEffect(() => {
+    if (!hasList) return
+    return registerUpdateListSurface(() => setOpen(true))
+  }, [hasList])
   const { run, percent } = card
   const app = run.kind === 'app' ? appUpdateText(run.notice) : null
   const harness = run.kind === 'harness' ? run.run : null
