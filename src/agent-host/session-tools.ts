@@ -11,6 +11,7 @@ import type {
   SessionSummary,
   SessionUsageItem,
 } from '@shared/agent-host'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { harnessOf, START_MODE_CHARS, type HarnessId } from '@shared/agents'
 import { longer } from '@shared/artifacts'
 import { callerLevelOfRank, grantLevelRank } from '@shared/bot-grants'
@@ -26,12 +27,14 @@ import {
   type BotHostTarget,
   type BotWorkVisibility,
 } from '@shared/bots'
-import type {
-  HostBridgeTarget,
-  RemoteAgentCatalogEntry,
-  RemoteHistoryTurn,
-  RemoteToolMarkReadResult,
-  RemoteToolUnarchiveResult,
+import {
+  resolveToolAgentStatus,
+  type AgentToolProviderReadiness,
+  type HostBridgeTarget,
+  type RemoteAgentCatalogEntry,
+  type RemoteHistoryTurn,
+  type RemoteToolMarkReadResult,
+  type RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
@@ -231,6 +234,12 @@ export interface SessionToolsDeps {
   carried(callerId: string, agentId: AgentId): Record<string, string | boolean>
   /** The agent's cached options, which list its models and their efforts; null before a read. */
   agentOptions(agentId: AgentId): AgentOptions | null
+  /**
+   * Whether the agent's raw native options cache has been populated; defaults to
+   * `agentOptions(agentId) !== null`. Used to avoid skipping official option probes when
+   * custom provider models are already merged into `agentOptions`.
+   */
+  hasRawOptions?(agentId: AgentId): boolean
   /** Whether the agent's cached options are stale due to an external config change. */
   optionsStale?(agentId: AgentId): Promise<boolean>
   /** Reads the agent's options in a hidden session, as New session does for a new agent. */
@@ -477,22 +486,11 @@ const AGENT_STATUSES: ToolAgentStatus[] = [
 ]
 
 /** The agent's status for the tools, or null for one New session never offers: turned off or hidden. */
-export function toolAgentStatus(status: AgentStatus): ToolAgentStatus | null {
-  if (status.registered === false || status.disabled || status.hidden) return null
-  switch (status.state) {
-    case 'not-installed':
-    case 'node-missing':
-    case 'node-outdated':
-      return 'not_installed'
-    case 'installing':
-      return 'installing'
-    case 'failed':
-      return 'failed'
-  }
-  if (status.uninstalled || (status.package && !status.package.installed && !status.cli)) {
-    return 'not_installed'
-  }
-  return status.signIn === 'required' ? 'needs_sign_in' : 'ready'
+export function toolAgentStatus(
+  status: AgentStatus,
+  providerState?: AgentToolProviderReadiness,
+): ToolAgentStatus | null {
+  return resolveToolAgentStatus(status, providerState)
 }
 
 /** The caller, or a session it started. One level only: a started session's own child is out. */
@@ -2939,9 +2937,13 @@ export class SessionTools {
     }
     for (const { status, state } of listed) {
       if (state !== 'ready') continue
+      if (status.officialDisabled === true || status.signIn === 'required') continue
+      const hasCached = this.deps.hasRawOptions
+        ? this.deps.hasRawOptions(status.id)
+        : this.deps.agentOptions(status.id) !== null
       const missing =
         (only !== undefined || status.harnessId === 'cursor' || status.harnessId === 'hermes') &&
-        !this.deps.agentOptions(status.id)
+        !hasCached
       const stale = !missing && ((await this.deps.optionsStale?.(status.id)) ?? false)
       if (missing || stale) {
         await this.deps.readOptions(status.id).catch(() => {})
@@ -3092,8 +3094,14 @@ export class SessionTools {
     carried: Record<string, string | boolean>,
     pick: StartPick,
   ): Promise<Record<string, string | boolean>> {
-    const name = this.deps.agents().find((status) => status.id === agentId)?.name ?? agentId
-    if (!this.deps.agentOptions(agentId) || (await this.deps.optionsStale?.(agentId))) {
+    const agentStatus = this.deps.agents().find((status) => status.id === agentId)
+    const name = agentStatus?.name ?? agentId
+    const skipOfficialProbe =
+      agentStatus?.officialDisabled === true || agentStatus?.signIn === 'required'
+    const hasCached = this.deps.hasRawOptions
+      ? this.deps.hasRawOptions(agentId)
+      : this.deps.agentOptions(agentId) !== null
+    if (!skipOfficialProbe && (!hasCached || (await this.deps.optionsStale?.(agentId)))) {
       try {
         await this.deps.readOptions(agentId)
       } catch (error) {
@@ -3240,9 +3248,15 @@ export class SessionTools {
     { kind: 'ranked'; mode: string } | { kind: 'unranked'; optionId: string; value: string }
   > {
     const harness = harnessOf(agentId)
-    const name = this.deps.agents().find((status) => status.id === agentId)?.name ?? agentId
+    const agentStatus = this.deps.agents().find((status) => status.id === agentId)
+    const name = agentStatus?.name ?? agentId
     if (!this.isRankedTarget(harness)) {
-      if (!this.deps.agentOptions(agentId) || (await this.deps.optionsStale?.(agentId))) {
+      const skipOfficialProbe =
+        agentStatus?.officialDisabled === true || agentStatus?.signIn === 'required'
+      const hasCached = this.deps.hasRawOptions
+        ? this.deps.hasRawOptions(agentId)
+        : this.deps.agentOptions(agentId) !== null
+      if (!skipOfficialProbe && (!hasCached || (await this.deps.optionsStale?.(agentId)))) {
         await this.deps.readOptions(agentId).catch(() => {})
       }
       const unranked = unrankedModesOf(this.deps.agentOptions(agentId))
@@ -4964,11 +4978,14 @@ export class SessionTools {
           let chosenModel: { id: string; name: string; efforts: string[] | null } | undefined
           if (resolvedModel === null && remoteRole.model !== undefined) {
             const wantedModel = remoteRole.model.toLowerCase()
-            chosenModel = targetEntry?.models?.find(
-              (m) =>
+            chosenModel = targetEntry?.models?.find((m) => {
+              const bare = decodeProviderModelChoice(m.id)?.modelId
+              return (
                 m.id === remoteRole.model ||
-                [m.id, m.name].some((v) => v.toLowerCase() === wantedModel),
-            )
+                bare === remoteRole.model ||
+                [m.id, m.name, ...(bare ? [bare] : [])].some((v) => v.toLowerCase() === wantedModel)
+              )
+            })
             if (chosenModel) {
               resolvedModel = chosenModel.id
               roleSet.push(`the model ${chosenModel.name}`)
@@ -5324,18 +5341,27 @@ export class SessionTools {
     const set: string[] = []
     const left: string[] = []
     if (suggests.model === undefined && suggests.effort === undefined) return { pick, set, left }
-    if (!this.deps.agentOptions(agentId) || (await this.deps.optionsStale?.(agentId))) {
+    const agentStatus = this.deps.agents().find((status) => status.id === agentId)
+    const skipOfficialProbe =
+      agentStatus?.officialDisabled === true || agentStatus?.signIn === 'required'
+    const hasCached = this.deps.hasRawOptions
+      ? this.deps.hasRawOptions(agentId)
+      : this.deps.agentOptions(agentId) !== null
+    if (!skipOfficialProbe && (!hasCached || (await this.deps.optionsStale?.(agentId)))) {
       await this.deps.readOptions(agentId).catch(() => {})
     }
     const offer = offered(this.deps.agentOptions(agentId))
     let chosen: OfferedModel | undefined
     if (pick.model === undefined && suggests.model !== undefined) {
       const wanted = suggests.model.toLowerCase()
-      chosen = offer.models?.find(
-        (model) =>
+      chosen = offer.models?.find((model) => {
+        const bare = decodeProviderModelChoice(model.id)?.modelId
+        return (
           model.id === suggests.model ||
-          [model.id, model.name].some((v) => v.toLowerCase() === wanted),
-      )
+          bare === suggests.model ||
+          [model.id, model.name, ...(bare ? [bare] : [])].some((v) => v.toLowerCase() === wanted)
+        )
+      })
       if (chosen) {
         wished.model = chosen.id
         set.push(`the model ${chosen.name}`)

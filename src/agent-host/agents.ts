@@ -647,6 +647,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   envKeyIsSet?(agentId: AgentId, variable: string): boolean
   /** True when the agent's official/native source is disabled so background plan limit polls skip it. */
   isOfficialDisabled?(agentId: AgentId): boolean
+  /** True when the agent has at least one routable bound Model API provider. */
+  hasUsableBoundProvider?(agentId: AgentId): boolean
 }
 
 /** Read-only cached usage/quota snapshot of one configured agent slot (never triggers network I/O). */
@@ -6174,6 +6176,21 @@ export class AgentManager {
     return this.deps.isOfficialDisabled?.(agentId) === true
   }
 
+  private hasUsableBoundProvider(agentId: AgentId): boolean {
+    return this.deps.hasUsableBoundProvider?.(agentId) === true
+  }
+
+  /** Re-emits agent statuses whose bound Model API provider availability changed. */
+  refreshProviderStates(agentId?: AgentId): void {
+    const targets = agentId !== undefined ? [this.slots.get(agentId)] : [...this.slots.values()]
+    for (const slot of targets) {
+      if (!slot) continue
+      if (JSON.stringify(this.status(slot.id)) !== slot.lastStatus) {
+        this.emit(slot)
+      }
+    }
+  }
+
   private clearOfficialLimits(slot: Slot): void {
     slot.limits.clear()
     slot.limitsReadAt = 0
@@ -9446,6 +9463,7 @@ export class AgentManager {
       !this.has(agentId) ||
       this.stopped ||
       this.isDisabled(agentId) ||
+      this.isOfficialDisabled(agentId) ||
       slot.signIn === 'required'
     ) {
       return false
@@ -12590,6 +12608,7 @@ export class AgentManager {
       ...(!officialDisabled && slot.balances.length ? { balances: slot.balances } : {}),
       ...(limitsReason ? { limitsReason } : {}),
       ...(officialDisabled ? { officialDisabled: true } : {}),
+      ...(this.hasUsableBoundProvider(slot.id) ? { hasUsableProvider: true } : {}),
       // An agent in a folder of its own keeps its sign-in and sessions apart from the vendor's apps.
       ...(slot.def.id === 'antigravity' && isolation ? { isolation } : {}),
       ...(slot.def.sharesSignIn &&

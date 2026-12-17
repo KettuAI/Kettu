@@ -203,6 +203,7 @@ import {
   type ModeRank,
 } from '@shared/permission-modes'
 import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
+import { resolveToolAgentStatus } from '@shared/host-dispatch'
 import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { MediaFile, MediaGrant } from '@shared/media'
@@ -6691,7 +6692,9 @@ export class BotManager {
         .map((a) => ({
           id: a.id,
           name: a.name,
-          ready: a.state === 'ready' || a.state === 'available',
+          ready:
+            (a.state === 'ready' || a.state === 'available') &&
+            resolveToolAgentStatus(a) === 'ready',
           mcp: a.kettuServer.runs && a.capabilities.mcpHttp !== false,
         })),
       load: { cpuPct: null, memPct: null, workingSessions: selfWorking },
