@@ -33237,7 +33237,7 @@ export class SessionManager {
       stopReason === 'end_turn' &&
       harnessOf(live.record.agentId) === 'codex' &&
       !live.record.provider &&
-      (turn.hadOutput || (turnTokens !== null && turnTokens.total > 0))
+      (turn.hadOutput || (turnTokens?.total ?? 0) > 0)
     ) {
       this.deps.agents.noteCodexTurnSucceeded?.(live.record.agentId, {
         model: this.modelOptionOf(live.thread.session.config, live.record.model),
