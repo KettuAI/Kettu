@@ -51,6 +51,7 @@ import { MINIMAX } from './agents/minimax'
 import { MINION } from './agents/minion'
 import { MUSE } from './agents/muse'
 import { JUNIE } from './agents/junie'
+import { KIRO } from './agents/kiro'
 import { MISTRAL_VIBE } from './agents/mistral-vibe'
 import { NOVA } from './agents/nova'
 import { OMP } from './agents/omp'
@@ -62,6 +63,7 @@ import { QODER_CN } from './agents/qoder-cn'
 import { QWEN } from './agents/qwen'
 import { SIGIT } from './agents/sigit'
 import { STAKPAK } from './agents/stakpak'
+import { TRAE } from './agents/trae'
 import { VTCODE } from './agents/vtcode'
 import { ZCODE } from './agents/zcode'
 import { listArchiveInstalls, programPath, type InstalledArchive } from './archive-install'
@@ -180,6 +182,11 @@ export interface AgentDefinition {
   folderConfigOff?:
     | Readonly<Record<string, string>>
     | ((dir: string, env: Env, platform: Platform) => Promise<Record<string, string>>)
+  /**
+   * Launch arguments that turn a folder's own config off with `folderConfigOff`, for the program's
+   * versions from `since` on, which take them; an older version starts without them.
+   */
+  folderConfigOffArgs?: { args: readonly string[]; since: string }
   preferred?: PreferredProtocol
   launch: LaunchKind
   requiresNode?: string
@@ -231,6 +238,12 @@ export interface AgentDefinition {
   /** The variable that moves its configuration folder, which gives each agent a folder of its own. */
   configVariable?: string
   /**
+   * Variables besides `configVariable` that an agent with a folder of its own also gets, made from
+   * that folder, so what its harness keeps outside the folder `configVariable` moves, such as its
+   * sign-in, stays in the agent's folder too.
+   */
+  folderVariables?: (folder: string) => Record<string, string>
+  /**
    * Moves its configuration folder with a flag of its launch instead of a variable: an added
    * agent's process gets `flag <agent's folder>/<under>`. Its other commands have no such flag and
    * find the folder under the home folder, so for that agent they run with the home folder moved
@@ -256,6 +269,11 @@ export interface AgentDefinition {
   keySignIn?: { method: string; variable: string }
   /** Its sign-in runs the program itself in a terminal, in place of the declared `replaces`. */
   terminalSignIn?: { replaces: readonly string[] }
+  /**
+   * Sign-ins its program runs in a terminal as `<program> <args>`, which its ACP mode does not
+   * declare, offered first, each with the agent's folder.
+   */
+  terminalLogins?: readonly TerminalLogin[]
   /** 是否支持从本地会话存储直接读取精确上下文分类构成（无需中断当前回合）。 */
   readsContext?: boolean
   /** 是否在上下文弹窗中展示可加载 Skills 与 MCP 工具定义的 token 估算。 */
@@ -290,6 +308,13 @@ export function modelNoteOf(
         .replace(/-\d{8}$/, ''),
     )
   return notes?.find((note) => keys.some((key) => note.match.includes(key))) ?? null
+}
+
+export interface TerminalLogin {
+  id: string
+  name: HostKey
+  description: HostKey
+  args: readonly string[]
 }
 
 export interface MovedAccounts {
@@ -354,6 +379,8 @@ export {
   STAKPAK,
   VTCODE,
   ZCODE,
+  KIRO,
+  TRAE,
 }
 
 /** The catalog; the fake agent exists only when main passes its path. */
@@ -407,6 +434,8 @@ export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
     FAST_AGENT,
     MINION,
     ZCODE,
+    KIRO,
+    TRAE,
   ]
   if (fakeAgentPath) catalog.push(fakeAgent(fakeAgentPath))
   return catalog
@@ -429,14 +458,28 @@ export function configFolders(
   for (const def of catalog) {
     const folder = settings.agents[def.id]?.configDir
     if (def.configVariable && folder)
-      folders[def.id] = { variable: def.configVariable, path: folder }
+      folders[def.id] = configFolderOf(def, def.configVariable, folder)
   }
   for (const agent of settings.addedAgents) {
     const def = catalog.find((candidate) => candidate.id === harnessOf(agent.id))
     if (def?.configVariable)
-      folders[agent.id] = { variable: def.configVariable, path: agent.configDir }
+      folders[agent.id] = configFolderOf(def, def.configVariable, agent.configDir)
   }
   return folders
+}
+
+function configFolderOf(def: AgentDefinition, variable: string, folder: string): ConfigFolder {
+  const also = def.folderVariables?.(folder)
+  return also ? { variable, path: folder, also } : { variable, path: folder }
+}
+
+/**
+ * The variables that give a process the agent's own folder: `configVariable` and the ones made
+ * from the folder, for a command that starts outside the agent's environment, such as a sign-in.
+ */
+export function folderEnvOf(def: AgentDefinition, folder: string): Record<string, string> {
+  if (!def.configVariable) return {}
+  return { [def.configVariable]: folder, ...def.folderVariables?.(folder) }
 }
 
 /** A command line as words, for display and for building terminal sign-in commands. */

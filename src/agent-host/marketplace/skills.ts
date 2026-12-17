@@ -1755,6 +1755,12 @@ export class MarketSkillsService {
           1,
           isManagedTarget,
         )
+      case 'kiro':
+      case 'trae':
+        // Each reads its skills from its own folder, which KIRO_HOME or TRAE_HOME moves.
+        return config
+          ? readSkillFolders(agentId, [path.join(config, 'skills')], 1, isManagedTarget)
+          : []
       default:
         return []
     }

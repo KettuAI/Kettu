@@ -1003,6 +1003,14 @@
       }
     }
   },
+  "trae": {
+    "auth": {
+      "personal": "使用 TRAE 账号登录",
+      "personalDescription": "在终端运行 `traecli login --personal`",
+      "fromApp": "沿用 TRAE App 的登录",
+      "fromAppDescription": "在终端运行 `traecli login --from-app`，使用 TRAE App 当前登录的账号"
+    }
+  },
   "claude": {
     "mode": {
       "default": {

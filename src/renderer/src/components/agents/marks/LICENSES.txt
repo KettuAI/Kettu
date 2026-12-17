@@ -209,7 +209,7 @@ APPENDIX: How to apply the Apache License to your work.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-CodeBuddy, DeepAgents and Nova artwork: MIT.
+CodeBuddy, DeepAgents, Nova and TRAE artwork: MIT.
 
 MIT License
 

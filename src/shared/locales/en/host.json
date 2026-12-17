@@ -1012,6 +1012,14 @@
       }
     }
   },
+  "trae": {
+    "auth": {
+      "personal": "Sign in with a TRAE account",
+      "personalDescription": "Runs `traecli login --personal` in a terminal",
+      "fromApp": "Use the TRAE app's sign-in",
+      "fromAppDescription": "Runs `traecli login --from-app` in a terminal, which takes the account the TRAE app is signed in with"
+    }
+  },
   "claude": {
     "mode": {
       "default": {

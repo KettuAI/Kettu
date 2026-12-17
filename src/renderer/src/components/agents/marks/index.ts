@@ -37,6 +37,7 @@ import * as minimax from './minimax'
 import * as minion from './minion'
 import * as muse from './muse'
 import * as junie from './junie'
+import * as kiro from './kiro'
 import * as mistralVibe from './mistral-vibe'
 import * as nova from './nova'
 import * as omp from './omp'
@@ -47,6 +48,7 @@ import * as qoder from './qoder'
 import * as qwen from './qwen'
 import * as sigit from './sigit'
 import * as stakpak from './stakpak'
+import * as trae from './trae'
 import * as vtcode from './vtcode'
 import * as zcode from './zcode'
 
@@ -111,5 +113,7 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   'fast-agent': fastAgent,
   minion,
   zcode,
+  kiro,
+  trae,
   'fake-agent': fakeAgent,
 }
