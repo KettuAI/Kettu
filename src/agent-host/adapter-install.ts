@@ -216,8 +216,12 @@ export interface ProgramOptions {
   timeoutMs: number
   signal?: AbortSignal
   onOutput?(text: string): void
+  /** Receives each UTF-8 stdout chunk without stderr interleaving. */
+  onStdout?(text: string): void
   /** Written to its stdin, which is closed after it; stdin is closed at once without it. */
   input?: string
+  /** Keep stdin open after writing `input` until the process exits, times out, or aborts. */
+  keepStdinOpen?: boolean
   /** The process tools that stop it; tests pass their own. */
   control?: ProcessControl
 }
@@ -288,7 +292,11 @@ export function runProgram(options: ProgramOptions): Promise<ProgramRun> {
     }
     // A program that exits before reading it all closes the pipe, which is no failure of ours.
     child.stdin.on('error', () => {})
-    child.stdin.end(options.input)
+    if (options.keepStdinOpen) {
+      if (options.input !== undefined) child.stdin.write(options.input)
+    } else {
+      child.stdin.end(options.input)
+    }
     const exited = new Promise<void>((done) => child.once('close', () => done()))
     const take = (text: string): void => {
       output.push(text)
@@ -296,10 +304,12 @@ export function runProgram(options: ProgramOptions): Promise<ProgramRun> {
     }
     child.stdout.setEncoding('utf8').on('data', (text: string) => {
       stdout += text
+      options.onStdout?.(text)
       take(text)
     })
     child.stderr.setEncoding('utf8').on('data', take)
     const stop = (tools: ToolOptions): void => {
+      if (options.keepStdinOpen && !child.stdin.writableEnded) child.stdin.end()
       if (child.pid) stopTree(child.pid, platform, exited, tools, options.control)
     }
     const timer = setTimeout(() => {
