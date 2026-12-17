@@ -352,25 +352,109 @@ describe('sessions.start', () => {
     expect(deps.start).toHaveBeenCalledTimes(PLUGIN_DAILY_START_LIMIT + 3)
   })
 
-  it('prevents concurrent bursts of sessions.start from exceeding the daily cap', async () => {
-    let seq = 0
-    const { run } = api({
-      now: () => 1_700_000_000_000,
+  it('prevents concurrent bursts of sessions.start from exceeding the working cap and releases failed slots', async () => {
+    const now = 1_700_000_000_000
+    const pending: Array<{
+      pluginId: string
+      resolve: (id: string) => void
+      reject: (error: Error) => void
+    }> = []
+    const { calls, deps } = api({
+      now: () => now,
       startedBy: vi.fn(() => []),
+      start: vi.fn(
+        (pluginId: string) =>
+          new Promise<string>((resolve, reject) => {
+            pending.push({ pluginId, resolve, reject })
+          }),
+      ),
+    })
+    const startAs = (pluginId: string) =>
+      calls['sessions.start']!.run({ pluginId, permissions: [] }, [{ prompt: 'burst' }])
+
+    // Fire 4 simultaneous starts before any created session appears in startedBy().
+    const burst = Array.from({ length: PLUGIN_WORKING_LIMIT + 1 }, () => startAs(CONTEXT.pluginId))
+    expect(pending).toHaveLength(PLUGIN_WORKING_LIMIT)
+    await expect(burst[PLUGIN_WORKING_LIMIT]).rejects.toThrow('sessions working')
+
+    // Another plugin keeps its own independent working concurrency cap.
+    const otherPlugin = startAs('pffffffffffff')
+    expect(pending).toHaveLength(PLUGIN_WORKING_LIMIT + 1)
+
+    // Failing one pending start releases its working slot so a replacement call is admitted.
+    pending[0]!.reject(new Error('agent offline'))
+    await expect(burst[0]).rejects.toThrow('agent offline')
+
+    const replacement = startAs(CONTEXT.pluginId)
+    expect(pending).toHaveLength(PLUGIN_WORKING_LIMIT + 2)
+
+    // Still at the working cap of 3 (burst[1], burst[2], replacement) while those remain pending.
+    await expect(startAs(CONTEXT.pluginId)).rejects.toThrow('sessions working')
+
+    pending[1]!.resolve('s1')
+    pending[2]!.resolve('s2')
+    pending[3]!.resolve('other-1')
+    pending[4]!.resolve('s3')
+
+    await expect(burst[1]).resolves.toMatchObject({ id: 's1' })
+    await expect(burst[2]).resolves.toMatchObject({ id: 's2' })
+    await expect(otherPlugin).resolves.toMatchObject({ id: 'other-1' })
+    await expect(replacement).resolves.toMatchObject({ id: 's3' })
+    expect(deps.start).toHaveBeenCalledTimes(PLUGIN_WORKING_LIMIT + 2)
+
+    // Existing working sessions combine with in-flight reservations toward the cap of 3.
+    const existingPending: Array<(id: string) => void> = []
+    const combined = api({
+      now: () => now,
+      startedBy: vi.fn(() =>
+        Array.from({ length: PLUGIN_WORKING_LIMIT - 1 }, (_, index) =>
+          started(`w${index}`, { status: 'running', createdAt: now - 1_000 }),
+        ),
+      ),
+      start: vi.fn(
+        () =>
+          new Promise<string>((resolve) => {
+            existingPending.push(resolve)
+          }),
+      ),
+    })
+    const first = combined.run('sessions.start', { prompt: 'one' })
+    const second = combined.run('sessions.start', { prompt: 'two' })
+    expect(existingPending).toHaveLength(1)
+    await expect(second).rejects.toThrow('sessions working')
+    existingPending[0]!('s-last')
+    await expect(first).resolves.toMatchObject({ id: 's-last' })
+  })
+
+  it('prevents concurrent bursts of sessions.start from exceeding the daily cap', async () => {
+    const now = 1_700_000_000_000
+    let seq = 0
+    const remainingDaily = 2
+    const { run, deps } = api({
+      now: () => now,
+      startedBy: vi.fn(() =>
+        Array.from({ length: PLUGIN_DAILY_START_LIMIT - remainingDaily }, (_, index) =>
+          started(`done${index}`, { status: 'ready', createdAt: now - (index + 1) * 60_000 }),
+        ),
+      ),
       start: vi.fn(async () => {
         await Promise.resolve()
         return `c${++seq}`
       }),
     })
     const results = await Promise.allSettled(
-      Array.from({ length: PLUGIN_DAILY_START_LIMIT + 4 }, () =>
+      Array.from({ length: PLUGIN_WORKING_LIMIT }, () =>
         run('sessions.start', { prompt: 'burst' }),
       ),
     )
     const ok = results.filter((r) => r.status === 'fulfilled')
     const failed = results.filter((r) => r.status === 'rejected')
-    expect(ok).toHaveLength(PLUGIN_DAILY_START_LIMIT)
-    expect(failed).toHaveLength(4)
+    expect(ok).toHaveLength(remainingDaily)
+    expect(failed).toHaveLength(PLUGIN_WORKING_LIMIT - remainingDaily)
+    for (const rejection of failed) {
+      expect((rejection.reason as Error).message).toMatch(/10 sessions.*24 hours/)
+    }
+    expect(deps.start).toHaveBeenCalledTimes(remainingDaily)
   })
 
   it('takes no option it does not know and no blank prompt', async () => {
