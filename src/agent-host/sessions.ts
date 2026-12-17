@@ -135,8 +135,8 @@ import {
 import type { FileAccessAskInfo, FileAccessSettleInfo } from './file-access/service'
 import { CONTEXT_REFRESH_MS, type ContextEstimates } from '@shared/context'
 import {
-  canEditAt,
   hasAgentOutput,
+  isEditablePrompt,
   lastSwitchAt,
   promptLine,
   promptOccurrence,
@@ -533,8 +533,10 @@ import {
 } from './config-notice'
 import {
   AgentRequestError,
+  ForkSubagentUnsupportedError,
   promptBlocks,
   RewindPointMissingError,
+  RewindUnsupportedError,
   skillNotice,
   SideQuestionUnsupported,
   type AgentConnection,
@@ -11339,6 +11341,8 @@ export class SessionManager {
       'remoteStartedBy',
       'queue',
       'rewound',
+      'noRewind',
+      'noForkRewind',
       'carried',
       'pinnedAt',
       'pinScope',
@@ -11447,6 +11451,8 @@ export class SessionManager {
       'remoteStartedBy',
       'queue',
       'rewound',
+      'noRewind',
+      'noForkRewind',
       'carried',
       'pinnedAt',
       'pinScope',
@@ -14349,6 +14355,7 @@ export class SessionManager {
       ...(pendingInterSession.length > 0 ? { pendingInterSession } : {}),
       ...(record.rewound ? { rewound: { turns: record.rewound.turns } } : {}),
       ...(record.noRewind ? { noRewind: true } : {}),
+      ...(record.noForkRewind ? { noForkRewind: true } : {}),
       ...(record.interrupted ? { interrupted: { ...record.interrupted } } : {}),
       ...(record.origin === 'subagent'
         ? {}
@@ -16898,6 +16905,13 @@ export class SessionManager {
       this.emit(parent, [
         { op: 'entry.add', entry: { kind: 'subagent', id: entryId, sessionId: child.id } },
       ])
+    }
+    if (
+      harnessOf(parent.record.agentId) === 'antigravity' &&
+      parent.record.origin !== 'subagent' &&
+      parent.record.acpSessionId !== ''
+    ) {
+      this.markNoForkRewind(parent)
     }
 
     const info = child.thread.session.subagent ?? {
@@ -21209,6 +21223,7 @@ export class SessionManager {
               live.connectionAgentId = null
               live.failure = null
               live.record.acpSessionId = ''
+              delete live.record.noForkRewind
               this.clearPromptPrefix(live.record)
               if (
                 live.partial ||
@@ -21221,6 +21236,7 @@ export class SessionManager {
               this.update(live, {
                 acpSessionId: '',
                 provider: live.record.provider ? { ...live.record.provider } : null,
+                ...(live.thread.session.noForkRewind ? { noForkRewind: false } : {}),
                 status: 'closed',
                 error: null,
               })
@@ -27087,6 +27103,7 @@ export class SessionManager {
       live.failure = null
       delete record.carried
       delete record.noRewind
+      delete record.noForkRewind
       delete record.cancelledLimit
       this.clearContinueTimer(live.id)
       this.continueRetries.delete(live.id)
@@ -27254,6 +27271,8 @@ export class SessionManager {
         cacheDrop: null,
         suggestion: null,
         extensionUi: null,
+        ...(live.thread.session.noRewind ? { noRewind: false } : {}),
+        ...(live.thread.session.noForkRewind ? { noForkRewind: false } : {}),
         // The side chat stays; the new agent answers it its own way.
         ...(live.thread.session.sideChat
           ? { sideChat: { ...live.thread.session.sideChat, route: this.sideRouteOf(agentId) } }
@@ -29932,6 +29951,14 @@ export class SessionManager {
           forkAttach.providerLaunch?.bridgeLease?.release()
           this.deps.mcp?.detached(forkId)
           if (own) void this.discardWorktree(sourceRecordSnapshot.projectPath, own)
+          if (
+            isAgy &&
+            error instanceof ForkSubagentUnsupportedError &&
+            this.isLiveCurrent(sessionId, source) &&
+            source.record.acpSessionId === sourceRecordSnapshot.acpSessionId
+          ) {
+            this.markNoForkRewind(source)
+          }
           if (isAgy && cut?.point && isAgyForkInvalidPointError(error)) {
             // agy 1.5.28+ rejects unknown or out-of-range messageIds with JSON-RPC -32602;
             // fall back to carried-context fork so historical messages remain forkable.
@@ -29988,6 +30015,7 @@ export class SessionManager {
         delete record.remoteStartedBy
         delete record.queue
         delete record.rewound
+        delete record.noForkRewind
         delete record.carried
         delete record.pinnedAt
         delete record.pinScope
@@ -30269,6 +30297,8 @@ export class SessionManager {
       'remoteStartedBy',
       'queue',
       'rewound',
+      'noRewind',
+      'noForkRewind',
       'carried',
       'pinnedAt',
       'pinScope',
@@ -30378,6 +30408,8 @@ export class SessionManager {
       'remoteStartedBy',
       'queue',
       'rewound',
+      'noRewind',
+      'noForkRewind',
       'carried',
       'pinnedAt',
       'pinScope',
@@ -34081,11 +34113,24 @@ export class SessionManager {
         throw new HostError('restricted', t('rewind.unsupported', { agent }))
       }
       if (live.record.noRewind) throw new HostError('restricted', t('rewind.olderThread'))
+      const isAgy = harnessOf(live.record.agentId) === 'antigravity'
       const editable = (): boolean => {
         const at = live!.thread.order.indexOf(entryId)
-        return at >= 0 && canEditAt(live!.thread, at)
+        return at >= 0 && isEditablePrompt(live!.thread, at)
       }
       if (!editable()) throw new HostError('restricted', t('rewind.notEligible'))
+      const guardAgySubagentFork = async (): Promise<void> => {
+        if (!isAgy) return
+        const idx = live!.thread.order.indexOf(entryId)
+        if (idx < 0) return
+        const anchor = rewindForkAnchor(live!.thread, live!.record, idx)
+        if (anchor.isFirst) return
+        const sessionStart = rewindSessionStart(live!.thread, live!.record, idx)
+        if (!(await this.isAgyForkRewindBlocked(live!, sessionStart))) return
+        this.markNoForkRewind(live!)
+        throw new HostError('restricted', t('rewind.agySubagentUnsupported', { agent }))
+      }
+      await guardAgySubagentFork()
       this.limitRelayChain.delete(sessionId)
       await this.stopForRewind(live)
       if (!this.isLiveCurrent(sessionId, live) || this.isArchived(live.record)) {
@@ -34094,6 +34139,7 @@ export class SessionManager {
       const { status } = live.thread.session
       if (status === 'starting' || status === 'auth_required') throw busyError(status)
       if (!editable()) throw new HostError('restricted', t('rewind.notEligible'))
+      await guardAgySubagentFork()
       const entry = live.thread.byId[entryId] as Extract<ThreadEntry, { kind: 'user' }>
       const at = live.thread.order.indexOf(entryId)
       const anchor = rewindForkAnchor(live.thread, live.record, at)
@@ -34572,6 +34618,24 @@ export class SessionManager {
             !hasAgentOutput(asideEntries)
           ) {
             cut = { sessionId: from }
+          } else if (error instanceof RewindUnsupportedError) {
+            if (
+              error.reason === 'subagent' &&
+              this.isLiveCurrent(live.id, live) &&
+              live.record === record &&
+              record.acpSessionId === from
+            ) {
+              this.markNoForkRewind(live)
+            }
+            if (live.record === record && record.rewound === rewound) {
+              await this.restoreFailedRewind(live, record, rewound)
+            }
+            const mapped = agentError(error)
+            throw new HostError(
+              mapped.code,
+              t('rewind.failedMissing', { reason: mapped.message }),
+              mapped.data,
+            )
           } else if (error instanceof RewindPointMissingError) {
             // 底层历史确已缺失目标回退点：清除坏回退挂起态并恢复原对话，给出可操作兜底提示。
             if (live.record === record && record.rewound === rewound) {
@@ -34616,6 +34680,7 @@ export class SessionManager {
         delete record.systemPromptSentTo
         delete record.memorySentTo
         delete record.suggestRoute
+        delete record.noForkRewind
         this.clearPromptPrefix(record)
       } else {
         if (record.systemPromptSentTo === from) record.systemPromptSentTo = cut.sessionId
@@ -34640,6 +34705,9 @@ export class SessionManager {
       if (patches.length > 0) this.emit(live, patches)
       this.update(live, {
         acpSessionId: cut.sessionId || null,
+        ...(cut.sessionId === '' && live.thread.session.noForkRewind
+          ? { noForkRewind: false }
+          : {}),
         ...(live.thread.session.status === 'ready' ? { status: 'closed' } : {}),
       })
     }
@@ -34855,29 +34923,70 @@ export class SessionManager {
     }
   }
 
+  private markNoForkRewind(live: Live): void {
+    if (live.record.noForkRewind) return
+    live.record.noForkRewind = true
+    this.persist(live)
+    this.update(live, { noForkRewind: true })
+  }
+
+  private async isAgyForkRewindBlocked(live: Live, sessionStart: number): Promise<boolean> {
+    const id = live.record.acpSessionId
+    if (id === '') return false
+    if (live.record.noForkRewind) return true
+    for (let i = sessionStart; i < live.thread.order.length; i++) {
+      if (live.thread.byId[live.thread.order[i]!]?.kind === 'subagent') return true
+    }
+    if (live.setAside?.some(({ entry }) => entry.kind === 'subagent')) return true
+    const connection = live.connection ?? this.deps.agents.runtime(live.record.agentId)?.connection
+    if (connection?.canForkRewind) {
+      const can = await this.cwdOf(live)
+        .then((cwd) => connection.canForkRewind!(id, cwd))
+        .catch(() => true)
+      if (!can) return true
+    }
+    return false
+  }
+
   /** An agent that cannot cut every session it has says which, as for an older Codex thread. */
   private checkRewind(live: Live, connection: AgentConnection): void {
     const { record } = live
     const id = record.acpSessionId
-    if (!connection.canRewind || record.noRewind || id === '' || record.origin === 'subagent') {
-      return
+    if (id === '' || record.origin === 'subagent') return
+    if (connection.canRewind && !record.noRewind) {
+      void this.cwdOf(live)
+        .then((cwd) => connection.canRewind!(id, cwd))
+        .then(
+          (can) => {
+            if (can || record.acpSessionId !== id || this.live.get(live.id) !== live) return
+            record.noRewind = true
+            this.persist(live)
+            this.update(live, { noRewind: true })
+          },
+          (error: unknown) => {
+            this.deps.diagnostics.log(
+              'warn',
+              `Could not ask whether session ${live.id} can be cut: ${(error as Error).message}`,
+            )
+          },
+        )
     }
-    void this.cwdOf(live)
-      .then((cwd) => connection.canRewind!(id, cwd))
-      .then(
-        (can) => {
-          if (can || record.acpSessionId !== id || this.live.get(live.id) !== live) return
-          record.noRewind = true
-          this.persist(live)
-          this.update(live, { noRewind: true })
-        },
-        (error: unknown) => {
-          this.deps.diagnostics.log(
-            'warn',
-            `Could not ask whether session ${live.id} can be cut: ${(error as Error).message}`,
-          )
-        },
-      )
+    if (connection.canForkRewind && !record.noForkRewind) {
+      void this.cwdOf(live)
+        .then((cwd) => connection.canForkRewind!(id, cwd))
+        .then(
+          (can) => {
+            if (can || record.acpSessionId !== id || this.live.get(live.id) !== live) return
+            this.markNoForkRewind(live)
+          },
+          (error: unknown) => {
+            this.deps.diagnostics.log(
+              'warn',
+              `Could not ask whether session ${live.id} can fork-rewind: ${(error as Error).message}`,
+            )
+          },
+        )
+    }
   }
 
   /** 输出单次会话取消的端到端阶段耗时打点（cancel 下发、prompt 退出与 endTurn 收敛耗时）。 */
@@ -43057,6 +43166,7 @@ export class SessionManager {
     record.worktree = fresh
     record.branch = fresh.branch
     record.acpSessionId = ''
+    delete record.noForkRewind
     live.scope = newTurnScope()
     this.clearPromptPrefix(record)
     delete record.systemPromptSentTo
@@ -43087,7 +43197,10 @@ export class SessionManager {
       record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
     }
 
-    this.update(live, { acpSessionId: null })
+    this.update(live, {
+      acpSessionId: null,
+      ...(live.thread.session.noForkRewind ? { noForkRewind: false } : {}),
+    })
     this.save(live)
     this.touch(live.id)
     this.deps.diagnostics.log(
@@ -46195,18 +46308,11 @@ export function forkSlice(
   return { entries, point: { messageId, text: entry.markdown, occurrence } }
 }
 
-/**
- * Resolves the native fork-based rewind anchor before the user prompt at index `at`:
- * - When `at` is the first user turn in the current underlying agent session (including after
- *   an agent switch or carried-context takeover), returns `{ isFirst: true, previousForkPoint: null }`.
- * - Otherwise locates the latest completed agent reply in the immediately preceding turn within
- *   the current underlying session and builds its `ForkPoint` via `forkSlice`.
- */
-export function rewindForkAnchor(
+function rewindSessionStart(
   thread: Pick<ThreadState, 'order' | 'byId'>,
   record: Pick<SessionRecord, 'carry' | 'carried' | 'rewound'>,
   at: number,
-): { isFirst: boolean; previousForkPoint: ForkPoint | null } {
+): number {
   let sessionStart = lastSwitchAt(thread) + 1
   for (let i = at - 1; i >= sessionStart; i--) {
     if (isForkCarriedNotice(thread.byId[thread.order[i]!])) {
@@ -46223,6 +46329,22 @@ export function rewindForkAnchor(
       }
     }
   }
+  return sessionStart
+}
+
+/**
+ * Resolves the native fork-based rewind anchor before the user prompt at index `at`:
+ * - When `at` is the first user turn in the current underlying agent session (including after
+ *   an agent switch or carried-context takeover), returns `{ isFirst: true, previousForkPoint: null }`.
+ * - Otherwise locates the latest completed agent reply in the immediately preceding turn within
+ *   the current underlying session and builds its `ForkPoint` via `forkSlice`.
+ */
+export function rewindForkAnchor(
+  thread: Pick<ThreadState, 'order' | 'byId'>,
+  record: Pick<SessionRecord, 'carry' | 'carried' | 'rewound'>,
+  at: number,
+): { isFirst: boolean; previousForkPoint: ForkPoint | null } {
+  const sessionStart = rewindSessionStart(thread, record, at)
   let prevUserAt = -1
   for (let i = at - 1; i >= sessionStart; i--) {
     const item = thread.byId[thread.order[i]!]

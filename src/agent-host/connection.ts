@@ -314,6 +314,32 @@ export class RewindPointMissingError extends AgentRequestError {
   }
 }
 
+/**
+ * Upstream refused `session/fork` because this conversation has invoked subagents.
+ */
+export class ForkSubagentUnsupportedError extends AgentRequestError {
+  constructor(message: string, code: number | null = null, data?: unknown) {
+    super('agent_error', message, code, data)
+    this.name = 'ForkSubagentUnsupportedError'
+  }
+}
+
+/**
+ * The agent cannot rewind this conversation due to an upstream session-level limitation
+ * (for example, an Antigravity conversation that has invoked subagents cannot be forked).
+ */
+export class RewindUnsupportedError extends AgentRequestError {
+  constructor(
+    message: string,
+    readonly reason: 'subagent' = 'subagent',
+    code: number | null = null,
+    data?: unknown,
+  ) {
+    super('agent_error', message, code, data)
+    this.name = 'RewindUnsupportedError'
+  }
+}
+
 /** Optional per-question model, reasoning effort, and fast-mode overrides for side chat. */
 export interface SideQuestionOverrides {
   /** Optional model override (unset follows the session's model or target agent default). */
@@ -835,6 +861,12 @@ export interface AgentConnection {
    * may not take it. Asked without opening the session.
    */
   canRewind?(sessionId: string, cwd: string): Promise<boolean>
+  /**
+   * Whether the session can be rewound past its first prompt via native fork (for example, an
+   * Antigravity conversation that has invoked subagents cannot be forked, while resetting the
+   * first prompt still works). Asked without opening the session.
+   */
+  canForkRewind?(sessionId: string, cwd: string): Promise<boolean>
   /** `rewindSession` cuts only a session that is open. */
   readonly rewindsOpen?: boolean
   /**

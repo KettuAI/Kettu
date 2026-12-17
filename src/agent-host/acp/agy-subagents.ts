@@ -300,6 +300,7 @@ interface StartCall {
   type: string | null
   /** The child it started, once the store showed one. */
   child: string | null
+  failed?: boolean
 }
 
 /** 一次 `swarm(action="add")` 调用展开出的单个 Worker 启动记录。 */
@@ -521,6 +522,8 @@ export class AgySubagents {
     call.role = text(input?.Role) ?? call.role
     call.prompt = text(input?.Prompt) ?? call.prompt
     call.type = text(input?.TypeName) ?? call.type
+    if (update.status === 'failed') call.failed = true
+    else if (update.status === 'completed' || update.status === 'in_progress') call.failed = false
   }
 
   /** 解析 `swarm(action="add" | "model" | "kill")` 工具调用，提前记录成员元数据并同步移除/换模型状态。 */
@@ -622,6 +625,29 @@ export class AgySubagents {
   /** Whether `childId` is known to have been explicitly killed. */
   isKilled(childId: string): boolean {
     return this.known.get(childId)?.killed === true
+  }
+
+  /** Whether `sessionId` has invoked any subagent or swarm worker in memory. */
+  hasInvoked(sessionId: string): boolean {
+    if (this.calls.get(sessionId)?.some((call) => call.child !== null || !call.failed)) {
+      return true
+    }
+    if ((this.swarmCalls.get(sessionId)?.length ?? 0) > 0) return true
+    for (const [childId, known] of this.known) {
+      if (known.parentId === sessionId || this.rootOf(childId) === sessionId) return true
+    }
+    return false
+  }
+
+  /** Whether `sessionId` has any tracked or persisted child subagents in agy's store. */
+  async hasStoredChildren(sessionId: string): Promise<boolean> {
+    if (this.hasInvoked(sessionId)) return true
+    try {
+      const rows = await this.store([sessionId])
+      return rows.length > 0
+    } catch {
+      return false
+    }
   }
 
   /**

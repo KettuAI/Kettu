@@ -1,9 +1,38 @@
 // Edit from here: which sent messages an edit can start from, and what an edit from one takes away.
 
-import type { ThreadEntry, ThreadState, UserContent } from './thread'
+import { harnessOf } from './agents'
+import type { SessionView, ThreadEntry, ThreadState, UserContent } from './thread'
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
 type Thread = Pick<ThreadState, 'order' | 'byId'>
+type SessionThread = Thread & {
+  session?: Pick<SessionView, 'agentId' | 'noForkRewind'>
+}
+
+interface SessionSpan {
+  switchAt: number
+  firstUserAt: number
+  hasSubagent: boolean
+}
+
+const sessionSpans = new WeakMap<readonly string[], SessionSpan>()
+
+function sessionSpanOf(thread: Thread, switchAt: number): SessionSpan {
+  const cached = sessionSpans.get(thread.order)
+  if (cached && cached.switchAt === switchAt) return cached
+  let firstUserAt = -1
+  let hasSubagent = false
+  for (let i = switchAt + 1; i < thread.order.length; i++) {
+    const entry = thread.byId[thread.order[i]!]
+    if (!entry) continue
+    if (firstUserAt < 0 && entry.kind === 'user' && !entry.steered) firstUserAt = i
+    if (entry.kind === 'subagent') hasSubagent = true
+    if (firstUserAt >= 0 && hasSubagent) break
+  }
+  const span: SessionSpan = { switchAt, firstUserAt, hasSubagent }
+  sessionSpans.set(thread.order, span)
+  return span
+}
 
 /**
  * A message the user sent as a turn of its own: not one steered into a running turn, nor one
@@ -27,9 +56,44 @@ export function lastSwitchAt(thread: Thread): number {
   return -1
 }
 
-/** Whether an edit can start from the entry at `at`, with the latest agent switch at `switchAt`. */
-export function canEditAt(thread: Thread, at: number, switchAt = lastSwitchAt(thread)): boolean {
+/** Whether the entry at `at` is an own prompt after the latest agent switch. */
+export function isEditablePrompt(
+  thread: Thread,
+  at: number,
+  switchAt = lastSwitchAt(thread),
+): boolean {
   return at > switchAt && isOwnPrompt(thread.byId[thread.order[at]!])
+}
+
+/**
+ * Whether editing from `at` requires an upstream fork that Antigravity refuses because the
+ * current native conversation has invoked subagents. Editing the first turn still works because
+ * Antigravity resets to a fresh empty session without calling `session/fork`.
+ */
+export function isForkRewindBlockedAt(
+  thread: SessionThread,
+  at: number,
+  switchAt = lastSwitchAt(thread),
+  hasOlder = false,
+): boolean {
+  const session = thread.session
+  if (!session || harnessOf(session.agentId) !== 'antigravity') return false
+  const span = sessionSpanOf(thread, switchAt)
+  if (!session.noForkRewind && !span.hasSubagent) return false
+  const isFirst = (switchAt >= 0 || !hasOlder) && at === span.firstUserAt
+  return !isFirst
+}
+
+/** Whether an edit can start from the entry at `at`, with the latest agent switch at `switchAt`. */
+export function canEditAt(
+  thread: SessionThread,
+  at: number,
+  switchAt = lastSwitchAt(thread),
+  hasOlder = false,
+): boolean {
+  return (
+    isEditablePrompt(thread, at, switchAt) && !isForkRewindBlockedAt(thread, at, switchAt, hasOlder)
+  )
 }
 
 /** The turns an edit from the entry at `at` takes away: every message from it on that opened one. */

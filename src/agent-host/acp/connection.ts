@@ -56,7 +56,9 @@ import {
   type OpenedSession,
   type PermissionAnswer,
   type PromptBlock,
+  ForkSubagentUnsupportedError,
   RewindPointMissingError,
+  RewindUnsupportedError,
   type RewindPoint,
   type RewoundSession,
   SideQuestionUnsupported,
@@ -260,6 +262,7 @@ import {
   AGY_FORK_MIN_VERSION,
   acpDeclaresForkAtMessage,
   isAgyForkInvalidPointError,
+  isAgyForkSubagentUnsupportedError,
   isAgyForkUnsupportedError,
 } from './agy-fork'
 import { AgyMetrics, agyStepReader, type AgyStepReader } from './agy-metrics'
@@ -1107,6 +1110,8 @@ export class AcpConnection implements AgentConnection {
     taskId: string,
     options?: { maxBytes?: number; beforeOffset?: number },
   ) => Promise<import('@shared/agent-host').TaskLogResult>
+  /** Mounted only on Antigravity connections: checks whether native fork rewind is available. */
+  readonly canForkRewind?: (sessionId: string, cwd: string) => Promise<boolean>
   /** Mounted only on Antigravity connections: rewinds via native per-turn `session/fork`. */
   readonly rewindSession?: (
     sessionId: string,
@@ -1614,6 +1619,7 @@ export class AcpConnection implements AgentConnection {
         })
       this.offersFullAccess = () => this.fullAccess
       this.readLiveLimits = (existingLimits) => this.readAgyLiveLimits(existingLimits)
+      this.canForkRewind = (sessionId) => this.canAgyForkRewind(sessionId)
       this.rewindSession = (sessionId, cwd, point) => this.rewindAgySession(sessionId, cwd, point)
       this.readContext = async (sessionId) => {
         const win = this.agyWindows.get(sessionId)
@@ -3649,6 +3655,50 @@ export class AcpConnection implements AgentConnection {
     return new AgentRequestError('agent_error', message)
   }
 
+  private agyForkSubagentUnsupportedError(error: unknown): ForkSubagentUnsupportedError {
+    const agent = this.hooks.name ?? t('agent.theAgent')
+    const candidate = error as { code?: unknown; data?: unknown } | null | undefined
+    const code = typeof candidate?.code === 'number' ? candidate.code : null
+    return new ForkSubagentUnsupportedError(
+      t('session.cannotForkAgySubagent', { agent }),
+      code,
+      candidate?.data,
+    )
+  }
+
+  private agyRewindSubagentUnsupportedError(error: unknown): RewindUnsupportedError {
+    const agent = this.hooks.name ?? t('agent.theAgent')
+    const candidate = error as { code?: unknown; data?: unknown } | null | undefined
+    const code = typeof candidate?.code === 'number' ? candidate.code : null
+    return new RewindUnsupportedError(
+      t('rewind.agySubagentUnsupported', { agent }),
+      'subagent',
+      code,
+      candidate?.data,
+    )
+  }
+
+  private async canAgyForkRewind(sessionId: string): Promise<boolean> {
+    if (this.subagents) {
+      return !(await this.subagents.hasStoredChildren(sessionId))
+    }
+    for (const parentId of this.subagentParents.values()) {
+      if (parentId === sessionId) return false
+    }
+    const store =
+      this.hooks.agyStore ??
+      agyStore(agyStoreFile(this.hooks.home), (parentId) => {
+        const dir = this.agyAppDataDirOf(parentId)
+        return dir ? agyStoreFile(this.hooks.home, dir) : undefined
+      })
+    try {
+      const rows = await store([sessionId])
+      return rows.length === 0
+    } catch {
+      return true
+    }
+  }
+
   /**
    * `session/fork`, from ACP's unstable schema: a new session that starts from this one, up to
    * `point` for an agent with `forkAtMessage`.
@@ -3696,6 +3746,14 @@ export class AcpConnection implements AgentConnection {
     try {
       response = await open(full)
     } catch (error) {
+      if (this.agy && isAgyForkSubagentUnsupportedError(error)) {
+        if (options.hidden) {
+          throw new SideQuestionUnsupported(
+            'Antigravity does not support forking conversations that have invoked subagents',
+          )
+        }
+        throw this.agyForkSubagentUnsupportedError(error)
+      }
       if (this.agy && isAgyForkUnsupportedError(error)) {
         throw this.agyForkUnsupportedError()
       }
@@ -3709,6 +3767,14 @@ export class AcpConnection implements AgentConnection {
       try {
         response = await open(false)
       } catch (retryError) {
+        if (this.agy && isAgyForkSubagentUnsupportedError(retryError)) {
+          if (options.hidden) {
+            throw new SideQuestionUnsupported(
+              'Antigravity does not support forking conversations that have invoked subagents',
+            )
+          }
+          throw this.agyForkSubagentUnsupportedError(retryError)
+        }
         if (this.agy && isAgyForkUnsupportedError(retryError)) {
           throw this.agyForkUnsupportedError()
         }
@@ -3792,6 +3858,12 @@ export class AcpConnection implements AgentConnection {
     try {
       forked = await this.forkSession(sessionId, cwd, {}, target)
     } catch (error) {
+      if (
+        error instanceof ForkSubagentUnsupportedError ||
+        isAgyForkSubagentUnsupportedError(error)
+      ) {
+        throw this.agyRewindSubagentUnsupportedError(error)
+      }
       if (isAgyForkInvalidPointError(error)) {
         throw new RewindPointMissingError(t('rewind.noPoint'))
       }
