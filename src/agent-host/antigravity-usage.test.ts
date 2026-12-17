@@ -532,12 +532,24 @@ describe('parseAntigravityAcpUsage', () => {
     ].join('\n')
 
     const parsed = parseAntigravityAcpUsage(unavailable, now)
+    expect(parsed?.hasQuotaSection).toBe(true)
     expect(parsed?.usage.limits).toHaveLength(1)
     expect(parsed?.usage.limits[0]).toMatchObject({
       window: 'five_hour_gemini_models',
       usedPercent: 20,
       resetsAt: Date.UTC(2026, 11, 15, 14, 0, 0),
     })
+
+    const sessionOnly = [
+      '### Session',
+      '- Context: 4,096 / 1,048,576 tokens (0%)',
+      '- Total tokens: 4,096 (input: 4,000, output: 96)',
+    ].join('\n')
+    const parsedSessionOnly = parseAntigravityAcpUsage(sessionOnly, now)
+    expect(parsedSessionOnly).not.toBeNull()
+    expect(parsedSessionOnly?.hasQuotaSection).toBe(false)
+    expect(parsedSessionOnly?.usage.limits).toEqual([])
+    expect(parsedSessionOnly?.context).toEqual({ used: 4096, size: 1048576 })
 
     expect(parseAntigravityAcpUsage('Here is a normal answer.', now)).toBeNull()
     expect(parseAntigravityAcpResetTime('2026-12-22T16:22:04Z')).toBe(

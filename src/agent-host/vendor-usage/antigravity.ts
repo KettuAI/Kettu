@@ -253,6 +253,8 @@ export interface AntigravityAcpUsageReport {
   usage: VendorUsage
   context: { used: number; size: number } | null
   totalTokens: number | null
+  /** Whether the reply included a `### Quota` section (false for session-only gateway replies). */
+  hasQuotaSection: boolean
 }
 
 const ACP_CONTEXT_RE = /^-\s*Context:\s*([\d,]+)\s*\/\s*([\d,]+)\s*tokens\b/i
@@ -686,7 +688,12 @@ export function parseAntigravityAcpUsage(
 
   if (!sawSessionHeading && !sawQuotaHeading) return null
   if (limits.length === 0 && context === null && totalTokens === null) return null
-  return { usage: { limits, balances: [] }, context, totalTokens }
+  return {
+    usage: { limits, balances: [] },
+    context,
+    totalTokens,
+    hasQuotaSection: sawQuotaHeading,
+  }
 }
 
 /** Extracts the normalized quota group key (e.g. `gemini_models`, `claude_and_gpt_models`) from a window id. */

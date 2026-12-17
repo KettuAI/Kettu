@@ -868,6 +868,11 @@ class Slot {
    * account home were busy, so it should flush automatically once all of them become idle.
    */
   limitsDeferred = false
+  /**
+   * Whether an in-process ACP `/usage` read already returned no usable limits during the current
+   * busy period, keeping ACP `/usage` deferred until sessions become idle.
+   */
+  limitsDeferredAfterAcp = false
   /** Timestamp of the last deferred-limits diagnostic event; 0 when not currently deferred. */
   limitsDeferredLoggedAt = 0
   claudeAuthStatusRun: Promise<void> | null = null
@@ -3779,6 +3784,7 @@ export class AgentManager {
           slot.signIn === 'required' ||
           this.deps.isOfficialDisabled?.(slot.id) === true ||
           throughGateway(slot) ||
+          this.antigravityHasNoPlan(slot) ||
           claudeWithoutSubscription(slot) ||
           codexWithoutChatGptAuth(slot) ||
           slot.limitsUnsupported ||
@@ -5717,11 +5723,20 @@ export class AgentManager {
       signInShown: (method) => {
         slot.answeredSignIn = method
         slot.signInAnswered = true
+        const decided = this.decideSignIn(slot)
+        if (antigravityLimitsRead(decided) === 'read') {
+          if (slot.limitsUnsupported) {
+            slot.limitsUnsupported = false
+            slot.limitsReadAt = 0
+          }
+        } else if (this.antigravityHasNoPlan(slot, decided)) {
+          this.clearAntigravityLimitsDeferred(slot)
+        }
         // No ACP session reports Google Antigravity's limits, so read them once a Google plan
         // sign-in is observed.
         if (
           !this.hasLimits(slot.id) ||
-          antigravityLimitsRead(this.decideSignIn(slot)) !== 'read' ||
+          antigravityLimitsRead(decided) !== 'read' ||
           slot.limits.size > 0
         ) {
           return
@@ -6307,7 +6322,7 @@ export class AgentManager {
       if (!inCooldown && slot.def.id === 'antigravity' && !this.ownHome(slot)) {
         await this.syncAntigravityIdentity(slot)
         if (slot.limitsRun) return slot.limitsRun
-        if (slot.signIn === 'required') {
+        if (slot.signIn === 'required' || this.antigravityHasNoPlan(slot)) {
           this.clearAntigravityLimitsDeferred(slot)
           return
         }
@@ -6338,7 +6353,9 @@ export class AgentManager {
       .finally(() => {
         slot.limitsRun = null
         slot.limitsRunProbesPlan = false
-        if (slot.limitsDeferred) this.scheduleDeferredLimitsFlush(slot)
+        if (slot.limitsDeferred && !this.antigravityUsageBusy(slot)) {
+          this.scheduleDeferredLimitsFlush(slot)
+        }
       })
     return slot.limitsRun
   }
@@ -7187,15 +7204,24 @@ export class AgentManager {
     // default accounts prefer in-process ACP `/usage` on agy 1.5.31+ while busy, or defer.
     if (this.antigravityUsageBusy(slot)) {
       if (antigravityLimitsRead(method) === 'none') return
+      if (!force && this.antigravityHasNoPlan(slot, method)) return
+      let triedAcp = false
       if ((!force || !probePlan) && this.canReadAntigravityOverAcp(slot)) {
+        triedAcp = true
         const liveLimits = await slot.runtime!.connection.readLiveLimits!([...slot.limits.values()])
-        if (liveLimits && liveLimits.length > 0) {
-          this.applyVendorUsage(slot, { limits: liveLimits, balances: [] }, Date.now())
-          return
+        if (liveLimits) {
+          if (liveLimits.length > 0) {
+            this.applyVendorUsage(slot, { limits: liveLimits, balances: [] }, Date.now())
+            return
+          }
+          if (!force) {
+            this.noteAntigravityEmptyLiveLimits(slot)
+            return
+          }
         }
       }
       if (!force) {
-        this.deferAntigravityLimits(slot)
+        this.deferAntigravityLimits(slot, triedAcp)
         return
       }
     }
@@ -7214,6 +7240,7 @@ export class AgentManager {
       const read = antigravityLimitsRead(method)
       if (read === 'none') return
       if (read === 'unknown') {
+        if (!force) return
         throw new HostError('agent_error', t('agent.antigravityNoPlan', { agent: slot.name }))
       }
     }
@@ -7245,14 +7272,20 @@ export class AgentManager {
     // Re-check busy status right before spawning `agy usage --json` (including if a default-account
     // file token became unavailable above and fell back to the shared home).
     if (!force && this.antigravityUsageBusy(slot)) {
+      let triedAcp = false
       if (this.canReadAntigravityOverAcp(slot)) {
+        triedAcp = true
         const liveLimits = await slot.runtime!.connection.readLiveLimits!([...slot.limits.values()])
-        if (liveLimits && liveLimits.length > 0) {
-          this.applyVendorUsage(slot, { limits: liveLimits, balances: [] }, Date.now())
+        if (liveLimits) {
+          if (liveLimits.length > 0) {
+            this.applyVendorUsage(slot, { limits: liveLimits, balances: [] }, Date.now())
+            return
+          }
+          this.noteAntigravityEmptyLiveLimits(slot)
           return
         }
       }
-      this.deferAntigravityLimits(slot)
+      this.deferAntigravityLimits(slot, triedAcp)
       return
     }
     const now = Date.now()
@@ -7515,18 +7548,56 @@ export class AgentManager {
     return versionAtLeast(version, ANTIGRAVITY_ACP_USAGE_VERSION)
   }
 
-  /** Whether reading Antigravity limits right now must be deferred due to busy sessions. */
+  /**
+   * Whether an Antigravity slot is already known to have no Google subscription plan (for example
+   * a gateway, API key, cloud project, or a default account whose ACP session answer named no
+   * tier).
+   */
+  private antigravityHasNoPlan(slot: Slot, method: string | null = slot.signInMethod): boolean {
+    if (slot.def.id !== 'antigravity') return false
+    if (throughGateway(slot)) return true
+    const read = antigravityLimitsRead(method)
+    if (read === 'none') return true
+    if (read === 'read') return false
+    return !this.ownHome(slot) && slot.signInAnswered && slot.signIn !== 'required'
+  }
+
+  /**
+   * Records an in-process ACP `/usage` response that succeeded without a quota section (such as a
+   * third-party gateway) so cooldown applies instead of deferring into a skip-cooldown retry loop.
+   */
+  private noteAntigravityEmptyLiveLimits(slot: Slot): void {
+    slot.limitsReadAt = Date.now()
+    this.clearAntigravityLimitsDeferred(slot)
+    if (
+      slot.signInAnswered &&
+      slot.answeredSignIn === null &&
+      slot.limits.size === 0 &&
+      slot.account?.kind !== 'account'
+    ) {
+      slot.limitsUnsupported = true
+    }
+  }
+
+  /**
+   * Whether reading Antigravity limits right now must stay deferred due to busy sessions:
+   * either ACP `/usage` is unavailable, or an earlier busy-period ACP `/usage` read already
+   * returned no usable limits and deferred until sessions become idle.
+   */
   private shouldDeferAntigravityUsage(slot: Slot): boolean {
-    return this.antigravityUsageBusy(slot) && !this.canReadAntigravityOverAcp(slot)
+    if (!this.antigravityUsageBusy(slot)) return false
+    return !this.canReadAntigravityOverAcp(slot) || slot.limitsDeferredAfterAcp
   }
 
   private clearAntigravityLimitsDeferred(slot: Slot): void {
     slot.limitsDeferred = false
+    slot.limitsDeferredAfterAcp = false
     slot.limitsDeferredLoggedAt = 0
   }
 
-  private deferAntigravityLimits(slot: Slot): void {
+  private deferAntigravityLimits(slot: Slot, afterAcp = false): void {
     slot.agyWasBusy = true
+    if (afterAcp) slot.limitsDeferredAfterAcp = true
     const now = Date.now()
     if (!slot.limitsDeferred) {
       slot.limitsDeferred = true
@@ -7583,6 +7654,7 @@ export class AgentManager {
         const expired = this.hasExpiredLimits(peer, now)
         if (
           throughGateway(peer) ||
+          this.antigravityHasNoPlan(peer) ||
           peer.limitsUnsupported ||
           peer.signIn === 'required' ||
           this.isLimitsInBackoff(peer, now, expired)
@@ -7592,7 +7664,7 @@ export class AgentManager {
         }
         const shortDebounceMs = Math.min(this.timings.limitsMs, EXPIRED_LIMITS_DEBOUNCE_MS)
         const skipCooldown =
-          peer.limitsDeferred ||
+          (peer.limitsDeferred && !this.antigravityUsageBusy(peer)) ||
           (pending.becameIdle &&
             this.canReadAntigravityInBackground(peer) &&
             now - peer.limitsReadAt >= shortDebounceMs)
