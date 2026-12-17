@@ -4,6 +4,7 @@ import {
   isLoopbackHostLike,
   isLoopbackOrUnspecifiedHost,
   isPrivateNetworkHost,
+  isPublicIpAddress,
 } from './network-host'
 
 describe('classifyHost canonical IP and loopback alias classification', () => {
@@ -118,16 +119,73 @@ describe('classifyHost canonical IP and loopback alias classification', () => {
       '1.1.1.1',
       '172.15.255.255',
       '172.32.0.1',
+      '198.18.0.1',
       '2606:4700:4700::1111',
       '::ffff:8.8.8.8',
     ]) {
       expect(classifyHost(pub).kind, pub).toBe('public')
       expect(isPrivateNetworkHost(pub), pub).toBe(false)
+      expect(isPublicIpAddress(pub), pub).toBe(true)
     }
 
-    for (const host of ['example.com', 'nas.local', 'localhost.example.com', 'notlocalhost']) {
+    expect(isPublicIpAddress('2606:4700:4700::1111%en0')).toBe(false)
+
+    for (const specialIp of ['192.0.0.1', '224.0.0.1', '64:ff9b:1::1', '100::1']) {
+      expect(classifyHost(specialIp).kind, specialIp).toBe('special')
+      expect(isPrivateNetworkHost(specialIp), specialIp).toBe(true)
+      expect(isPublicIpAddress(specialIp), specialIp).toBe(false)
+    }
+
+    for (const host of [
+      'example.com',
+      'public.example',
+      'localhost.example.com',
+      'local.example.com',
+      'internal.example.com',
+      'notlocalhost.example.com',
+    ]) {
       expect(classifyHost(host).kind, host).toBe('hostname')
       expect(isPrivateNetworkHost(host), host).toBe(false)
+      expect(isPublicIpAddress(host), host).toBe(false)
+    }
+
+    for (const privateHost of [
+      'nas.local',
+      'router.local',
+      'ROUTER.LOCAL.',
+      'metadata.google.internal',
+      'host.docker.internal',
+      'localhost.localdomain',
+      'router.home.arpa',
+      'router.lan',
+      'nas.home',
+      'git.corp',
+      'wiki.intranet',
+      'api.private',
+      'box.localnet',
+      'app.test',
+      'app.test.',
+      'intranet',
+      'router',
+      'wpad',
+      'notlocalhost',
+    ]) {
+      expect(classifyHost(privateHost).kind, privateHost).toBe('private-hostname')
+      expect(isPrivateNetworkHost(privateHost), privateHost).toBe(true)
+      expect(isPublicIpAddress(privateHost), privateHost).toBe(false)
+    }
+
+    for (const specialHost of [
+      '1.0.0.127.in-addr.arpa',
+      '1.0.0.0.ip6.arpa',
+      'resolver.arpa',
+      'service.onion',
+      'foo.invalid',
+      'bar.alt',
+    ]) {
+      expect(classifyHost(specialHost).kind, specialHost).toBe('special')
+      expect(isPrivateNetworkHost(specialHost), specialHost).toBe(true)
+      expect(isPublicIpAddress(specialHost), specialHost).toBe(false)
     }
   })
 
