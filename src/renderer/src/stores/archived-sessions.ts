@@ -2,12 +2,17 @@
 // on-demand single-session/family summary hydration, and host-aware active session refresh.
 
 import { create } from 'zustand'
-import type {
-  ArchivedSessionsStats,
-  SessionSummary,
-  SessionSummaryResult,
+import {
+  DEFAULT_ARCHIVED_LIST_LIMIT,
+  type ArchivedSessionItem,
+  type ArchivedSessionsPage,
+  type ArchivedSessionsStats,
+  type HostParams,
+  type SessionSummary,
+  type SessionSummaryResult,
 } from '@shared/agent-host'
 import { ARCHIVED_SESSIONS_LAZY_FEATURE } from '@shared/remote/protocol'
+import type { AgentId } from '@shared/thread'
 import { errorMessage, hostAt, learnSessionHosts, sessionHost } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { loadHosts, useHostsStore } from './hosts'
@@ -337,3 +342,343 @@ registerSessionsArchiveBridge({
   notePresent: noteSessionPresent,
   scheduleStatsRefresh: scheduleArchivedStatsRefresh,
 })
+
+export type LazyArchivedErrorKind = 'page' | 'more'
+
+export interface LazyArchivedPageRequest {
+  hostId: string | null
+  pageKey: string
+  params: Omit<HostParams<'sessions.listArchived'>, 'cursor'>
+}
+
+export interface LazyArchivedState {
+  hostId: string | null
+  /**
+   * Key of the query that produced `items`, `nextCursor`, counts, and facets. Preserved across
+   * failed first-page refreshes so preview rows and cursors remain bound to their original query.
+   */
+  dataPageKey: string | null
+  /** Key of the latest first-page request that settled (succeeded or failed). */
+  settledPageKey: string | null
+  loadingPage: boolean
+  retryingPage: boolean
+  items: ArchivedSessionItem[]
+  nextCursor: string | null
+  total: number
+  totalArchived: number
+  projectFacets: ArchivedSessionsPage['projectFacets']
+  agentFacets: ArchivedSessionsPage['agentFacets']
+  loaded: boolean
+  loadingMore: boolean
+  error: string | null
+  errorKind: LazyArchivedErrorKind | null
+  errorPageKey: string | null
+}
+
+export interface LazyArchivedPagination {
+  getState(): LazyArchivedState
+  subscribe(listener: () => void): () => void
+  /** Loads page 1 for `request`, cancelling any in-flight page or pagination request. */
+  loadPage(request: LazyArchivedPageRequest): void
+  /**
+   * Loads the next page for the active query when `state.nextCursor` belongs to it. No-ops while
+   * previewing a previous query or while a first-page load or failure is active.
+   */
+  loadMore(): void
+  /**
+   * Retries the active failure: reloads page 1 without a cursor after a first-page failure, or
+   * resumes cursor pagination after a `loadMore` failure for the current query.
+   */
+  retry(): void
+  /** Cancels any in-flight request without clearing retained preview items. */
+  cancel(): void
+  /** Pauses lazy loading (e.g. host offline or legacy), resetting state if the host changed. */
+  pause(hostId: string | null): void
+  /** Optimistically removes restored or deleted session ids from the current snapshot. */
+  pruneIds(removedIds: readonly string[]): void
+}
+
+export function emptyLazyArchivedState(hostId: string | null): LazyArchivedState {
+  return {
+    hostId,
+    dataPageKey: null,
+    settledPageKey: null,
+    loadingPage: false,
+    retryingPage: false,
+    items: [],
+    nextCursor: null,
+    total: 0,
+    totalArchived: 0,
+    projectFacets: [],
+    agentFacets: [],
+    loaded: false,
+    loadingMore: false,
+    error: null,
+    errorKind: null,
+    errorPageKey: null,
+  }
+}
+
+export function buildLazyArchivedPageKey(
+  hostId: string | null,
+  projectFilter: string | null,
+  agentFilter: AgentId | null,
+  query: string,
+  statsVersion: number,
+): string {
+  return `${archivedHostKey(hostId)}\0${projectFilter ?? ''}\0${agentFilter ?? ''}\0${query}\0${statsVersion}`
+}
+
+export function buildLazyArchivedPageParams(
+  projectFilter: string | null,
+  agentFilter: AgentId | null,
+  query: string,
+  noProjectKey: string,
+  limit = DEFAULT_ARCHIVED_LIST_LIMIT,
+): Omit<HostParams<'sessions.listArchived'>, 'cursor'> {
+  return {
+    limit,
+    ...(projectFilter === noProjectKey
+      ? { projectPath: null }
+      : projectFilter !== null
+        ? { projectPath: projectFilter }
+        : {}),
+    ...(agentFilter !== null ? { agentId: agentFilter } : {}),
+    ...(query ? { query } : {}),
+  }
+}
+
+/**
+ * Whether `state.nextCursor` belongs to `(hostId, pageKey)` and can safely paginate it. False when
+ * previewing a previous query's list or when the current query's first page failed.
+ */
+export function canPaginateLazyArchived(
+  state: LazyArchivedState,
+  hostId: string | null,
+  pageKey: string,
+): boolean {
+  return (
+    state.hostId === hostId &&
+    state.dataPageKey === pageKey &&
+    state.nextCursor !== null &&
+    !(state.errorKind === 'page' && state.errorPageKey === pageKey)
+  )
+}
+
+/** Creates an isolated pagination controller for a Settings > Archived view instance. */
+export function createLazyArchivedPagination(initialHostId: string | null): LazyArchivedPagination {
+  let state = emptyLazyArchivedState(initialHostId)
+  let activeRequest: LazyArchivedPageRequest | null = null
+  let requestSeq = 0
+  const listeners = new Set<() => void>()
+
+  const setState = (next: LazyArchivedState): void => {
+    if (next === state) return
+    state = next
+    for (const listener of listeners) listener()
+  }
+
+  const startPageLoad = (request: LazyArchivedPageRequest, retrying: boolean): void => {
+    activeRequest = request
+    const seq = ++requestSeq
+    const { hostId, pageKey, params } = request
+    const base = state.hostId === hostId ? state : emptyLazyArchivedState(hostId)
+    setState({
+      ...base,
+      loadingPage: true,
+      retryingPage: retrying,
+      loadingMore: false,
+      error: null,
+      errorKind: null,
+      errorPageKey: null,
+    })
+
+    let pending: Promise<ArchivedSessionsPage>
+    try {
+      pending = hostAt(hostId, 'sessions.listArchived', params)
+    } catch (error) {
+      pending = Promise.reject(error)
+    }
+
+    void pending.then(
+      (page) => {
+        if (requestSeq !== seq) return
+        setState({
+          hostId,
+          dataPageKey: pageKey,
+          settledPageKey: pageKey,
+          loadingPage: false,
+          retryingPage: false,
+          items: page.items,
+          nextCursor: page.nextCursor,
+          total: page.total,
+          totalArchived: page.totalArchived,
+          projectFacets: page.projectFacets,
+          agentFacets: page.agentFacets,
+          loaded: true,
+          loadingMore: false,
+          error: null,
+          errorKind: null,
+          errorPageKey: null,
+        })
+      },
+      (error: unknown) => {
+        if (requestSeq !== seq) return
+        const prev = state.hostId === hostId ? state : emptyLazyArchivedState(hostId)
+        setState({
+          ...prev,
+          settledPageKey: pageKey,
+          loadingPage: false,
+          retryingPage: false,
+          loadingMore: false,
+          error: errorMessage(error),
+          errorKind: 'page',
+          errorPageKey: pageKey,
+        })
+      },
+    )
+  }
+
+  const loadMore = (): void => {
+    const request = activeRequest
+    if (
+      !request ||
+      state.loadingPage ||
+      state.loadingMore ||
+      !canPaginateLazyArchived(state, request.hostId, request.pageKey)
+    ) {
+      return
+    }
+    const cursor = state.nextCursor
+    if (cursor === null) return
+    const { hostId, pageKey, params } = request
+    const seq = ++requestSeq
+    setState({
+      ...state,
+      loadingMore: true,
+      error: null,
+      errorKind: null,
+      errorPageKey: null,
+    })
+
+    let pending: Promise<ArchivedSessionsPage>
+    try {
+      pending = hostAt(hostId, 'sessions.listArchived', { ...params, cursor })
+    } catch (error) {
+      pending = Promise.reject(error)
+    }
+
+    void pending.then(
+      (page) => {
+        if (requestSeq !== seq) return
+        if (state.hostId !== hostId || state.dataPageKey !== pageKey) return
+        const seen = new Set(state.items.map((item) => item.summary.id))
+        const appended = page.items.filter((item) => !seen.has(item.summary.id))
+        setState({
+          ...state,
+          items: appended.length > 0 ? [...state.items, ...appended] : state.items,
+          nextCursor: page.nextCursor,
+          total: page.total,
+          totalArchived: page.totalArchived,
+          projectFacets: page.projectFacets,
+          agentFacets: page.agentFacets,
+          loaded: true,
+          loadingMore: false,
+          error: null,
+          errorKind: null,
+          errorPageKey: null,
+        })
+      },
+      (error: unknown) => {
+        if (requestSeq !== seq) return
+        if (state.hostId !== hostId || state.dataPageKey !== pageKey) return
+        setState({
+          ...state,
+          loadingMore: false,
+          error: errorMessage(error),
+          errorKind: 'more',
+          errorPageKey: pageKey,
+        })
+      },
+    )
+  }
+
+  const retry = (): void => {
+    const request = activeRequest
+    if (!request || state.loadingPage || state.loadingMore) return
+    if (
+      state.errorKind === 'more' &&
+      state.errorPageKey === request.pageKey &&
+      canPaginateLazyArchived(state, request.hostId, request.pageKey)
+    ) {
+      loadMore()
+      return
+    }
+    if (
+      state.errorKind === 'page' ||
+      state.hostId !== request.hostId ||
+      state.dataPageKey !== request.pageKey
+    ) {
+      startPageLoad(request, true)
+    }
+  }
+
+  const cancel = (): void => {
+    requestSeq++
+    if (state.loadingPage || state.retryingPage || state.loadingMore) {
+      setState({
+        ...state,
+        loadingPage: false,
+        retryingPage: false,
+        loadingMore: false,
+      })
+    }
+  }
+
+  const pause = (hostId: string | null): void => {
+    requestSeq++
+    activeRequest = null
+    if (state.hostId !== hostId) {
+      setState(emptyLazyArchivedState(hostId))
+      return
+    }
+    if (state.loadingPage || state.retryingPage || state.loadingMore) {
+      setState({
+        ...state,
+        loadingPage: false,
+        retryingPage: false,
+        loadingMore: false,
+      })
+    }
+  }
+
+  const pruneIds = (removedIds: readonly string[]): void => {
+    if (removedIds.length === 0) return
+    const drop = new Set(removedIds)
+    const nextItems = state.items.filter((item) => !drop.has(item.summary.id))
+    const removedCount = state.items.length - nextItems.length
+    if (removedCount === 0) return
+    setState({
+      ...state,
+      items: nextItems,
+      total: Math.max(0, state.total - removedCount),
+      totalArchived: Math.max(0, state.totalArchived - removedCount),
+    })
+  }
+
+  return {
+    getState: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    loadPage: (request) => startPageLoad(request, false),
+    loadMore,
+    retry,
+    cancel,
+    pause,
+    pruneIds,
+  }
+}

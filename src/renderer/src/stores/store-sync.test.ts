@@ -1,6 +1,13 @@
 import { EditorState } from '@codemirror/state'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import type {
+  AgentStatus,
+  ArchivedSessionItem,
+  ArchivedSessionsPage,
+  HostParams,
+  Project,
+  SessionSummary,
+} from '@shared/agent-host'
 import type { FileContent } from '@shared/files'
 import type { FileDiff } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
@@ -4453,6 +4460,532 @@ describe('renderer store async synchronization races', () => {
       }
       expect(activityMod.classifyActivityNode(botWorkWaitingNode)).toMatchObject({
         bucket: 'background',
+      })
+    })
+  })
+
+  describe('lazy archived sessions list pagination and retry (#6663)', () => {
+    function makeArchivedItem(
+      id: string,
+      overrides: Partial<SessionSummary> = {},
+    ): ArchivedSessionItem {
+      return {
+        summary: {
+          id,
+          agentId: 'claude-code',
+          projectPath: '/proj-a',
+          scratch: false,
+          title: `Archived ${id}`,
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 100,
+          updatedAt: 200,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: 300,
+          acpSessionId: null,
+          ...overrides,
+        },
+        parentTitle: null,
+        subSessionCount: 0,
+      }
+    }
+
+    function makeArchivedPage(
+      items: ArchivedSessionItem[],
+      overrides: Partial<ArchivedSessionsPage> = {},
+    ): ArchivedSessionsPage {
+      return {
+        items,
+        nextCursor: null,
+        total: items.length,
+        totalArchived: items.length,
+        projectFacets: [{ projectPath: '/proj-a', count: items.length }],
+        agentFacets: [{ agentId: 'claude-code', count: items.length }],
+        ...overrides,
+      }
+    }
+
+    it('retries first-page search failure without a cursor when previous list had no nextCursor, then replaces preview', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const calls: Array<HostParams<'sessions.listArchived'>> = []
+      const retryDeferred = deferred<ArchivedSessionsPage>()
+
+      const oldItem = makeArchivedItem('old-1', { title: 'alpha old' })
+      const newItem = makeArchivedItem('new-1', { title: 'alpha fresh' })
+
+      hostAtMock.mockImplementation(
+        (_hostId: string | null, method: string, params?: HostParams<'sessions.listArchived'>) => {
+          if (method !== 'sessions.listArchived') return Promise.resolve(undefined)
+          calls.push({ ...(params ?? {}) })
+          if (calls.length === 1) {
+            return Promise.resolve(
+              makeArchivedPage([oldItem], { nextCursor: null, total: 1, totalArchived: 3 }),
+            )
+          }
+          if (calls.length === 2) {
+            return Promise.reject(new Error('search request timed out'))
+          }
+          return retryDeferred.promise
+        },
+      )
+
+      const pagination = archivedMod.createLazyArchivedPagination(null)
+      const initialKey = archivedMod.buildLazyArchivedPageKey(null, null, null, '', 0)
+      const initialParams = archivedMod.buildLazyArchivedPageParams(
+        null,
+        null,
+        '',
+        '__no_project__',
+        50,
+      )
+      pagination.loadPage({ hostId: null, pageKey: initialKey, params: initialParams })
+      await flushMicrotasks()
+
+      expect(pagination.getState()).toMatchObject({
+        dataPageKey: initialKey,
+        settledPageKey: initialKey,
+        items: [oldItem],
+        nextCursor: null,
+        loaded: true,
+        error: null,
+        errorKind: null,
+      })
+
+      // Search for a query that fails on page 1: old list stays as preview, bound to initialKey.
+      const searchKey = archivedMod.buildLazyArchivedPageKey(null, null, null, 'alpha', 0)
+      const searchParams = archivedMod.buildLazyArchivedPageParams(
+        null,
+        null,
+        'alpha',
+        '__no_project__',
+        50,
+      )
+      pagination.loadPage({ hostId: null, pageKey: searchKey, params: searchParams })
+      await flushMicrotasks()
+
+      expect(pagination.getState()).toMatchObject({
+        dataPageKey: initialKey,
+        settledPageKey: searchKey,
+        loadingPage: false,
+        items: [oldItem],
+        nextCursor: null,
+        error: 'search request timed out',
+        errorKind: 'page',
+        errorPageKey: searchKey,
+      })
+      expect(archivedMod.canPaginateLazyArchived(pagination.getState(), null, searchKey)).toBe(
+        false,
+      )
+
+      // loadMore must no-op, while retry must re-issue a cursorless first-page request.
+      pagination.loadMore()
+      expect(calls).toHaveLength(2)
+
+      pagination.retry()
+      expect(calls).toHaveLength(3)
+      expect(calls[2]).toEqual({ limit: 50, query: 'alpha' })
+      expect('cursor' in calls[2]!).toBe(false)
+      expect(pagination.getState()).toMatchObject({
+        loadingPage: true,
+        retryingPage: true,
+        error: null,
+        errorKind: null,
+      })
+
+      // Duplicate retry clicks while in-flight are ignored.
+      pagination.retry()
+      expect(calls).toHaveLength(3)
+
+      // Once retry succeeds, preview items, counts, facets, and cursor are replaced atomically.
+      retryDeferred.resolve(
+        makeArchivedPage([newItem], {
+          nextCursor: 'cursor-search-2',
+          total: 2,
+          totalArchived: 3,
+          projectFacets: [{ projectPath: '/proj-b', count: 2 }],
+          agentFacets: [{ agentId: 'codex', count: 2 }],
+        }),
+      )
+      await flushMicrotasks()
+
+      expect(pagination.getState()).toMatchObject({
+        dataPageKey: searchKey,
+        settledPageKey: searchKey,
+        loadingPage: false,
+        retryingPage: false,
+        items: [newItem],
+        nextCursor: 'cursor-search-2',
+        total: 2,
+        totalArchived: 3,
+        projectFacets: [{ projectPath: '/proj-b', count: 2 }],
+        agentFacets: [{ agentId: 'codex', count: 2 }],
+        error: null,
+        errorKind: null,
+        errorPageKey: null,
+      })
+      expect(archivedMod.canPaginateLazyArchived(pagination.getState(), null, searchKey)).toBe(true)
+    })
+
+    it('keeps old nextCursor bound to old query when filtered first page fails, blocks stale loadMore, and paginates new query after retry', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const calls: Array<HostParams<'sessions.listArchived'>> = []
+
+      const oldItem = makeArchivedItem('old-1', { projectPath: '/proj-a' })
+      const filteredPage1 = makeArchivedItem('filt-1', { projectPath: '/proj-b', agentId: 'codex' })
+      const filteredPage2 = makeArchivedItem('filt-2', { projectPath: '/proj-b', agentId: 'codex' })
+
+      hostAtMock.mockImplementation(
+        (_hostId: string | null, method: string, params?: HostParams<'sessions.listArchived'>) => {
+          if (method !== 'sessions.listArchived') return Promise.resolve(undefined)
+          calls.push({ ...(params ?? {}) })
+          if (calls.length === 1) {
+            return Promise.resolve(
+              makeArchivedPage([oldItem], { nextCursor: 'cursor-old-page-2', total: 4 }),
+            )
+          }
+          if (calls.length === 2) {
+            return Promise.reject(new Error('temporary RPC failure'))
+          }
+          if (calls.length === 3) {
+            return Promise.resolve(
+              makeArchivedPage([filteredPage1], { nextCursor: 'cursor-new-page-2', total: 2 }),
+            )
+          }
+          return Promise.resolve(makeArchivedPage([filteredPage2], { nextCursor: null, total: 2 }))
+        },
+      )
+
+      const pagination = archivedMod.createLazyArchivedPagination(null)
+      const oldKey = archivedMod.buildLazyArchivedPageKey(null, null, null, '', 0)
+      pagination.loadPage({
+        hostId: null,
+        pageKey: oldKey,
+        params: archivedMod.buildLazyArchivedPageParams(null, null, '', '__no_project__', 50),
+      })
+      await flushMicrotasks()
+
+      expect(archivedMod.canPaginateLazyArchived(pagination.getState(), null, oldKey)).toBe(true)
+
+      // Switch filters to project + agent; page 1 fails while old list + cursor-old-page-2 remain previewed.
+      const filterKey = archivedMod.buildLazyArchivedPageKey(null, '/proj-b', 'codex', '', 0)
+      pagination.loadPage({
+        hostId: null,
+        pageKey: filterKey,
+        params: archivedMod.buildLazyArchivedPageParams(
+          '/proj-b',
+          'codex',
+          '',
+          '__no_project__',
+          50,
+        ),
+      })
+      await flushMicrotasks()
+
+      expect(pagination.getState()).toMatchObject({
+        dataPageKey: oldKey,
+        settledPageKey: filterKey,
+        items: [oldItem],
+        nextCursor: 'cursor-old-page-2',
+        error: 'temporary RPC failure',
+        errorKind: 'page',
+        errorPageKey: filterKey,
+      })
+
+      // Old cursor belongs to oldKey and MUST NOT be sent with filterKey's params.
+      expect(archivedMod.canPaginateLazyArchived(pagination.getState(), null, filterKey)).toBe(
+        false,
+      )
+      pagination.loadMore()
+      expect(calls).toHaveLength(2)
+
+      // Retry issues a cursorless page-1 request for the active filter.
+      pagination.retry()
+      await flushMicrotasks()
+
+      expect(calls[2]).toEqual({ limit: 50, projectPath: '/proj-b', agentId: 'codex' })
+      expect('cursor' in calls[2]!).toBe(false)
+      expect(pagination.getState()).toMatchObject({
+        dataPageKey: filterKey,
+        items: [filteredPage1],
+        nextCursor: 'cursor-new-page-2',
+        error: null,
+        errorKind: null,
+      })
+
+      // Now pagination uses the new query's cursor and appends page 2.
+      expect(archivedMod.canPaginateLazyArchived(pagination.getState(), null, filterKey)).toBe(true)
+      pagination.loadMore()
+      await flushMicrotasks()
+
+      expect(calls[3]).toEqual({
+        limit: 50,
+        projectPath: '/proj-b',
+        agentId: 'codex',
+        cursor: 'cursor-new-page-2',
+      })
+      expect(pagination.getState()).toMatchObject({
+        items: [filteredPage1, filteredPage2],
+        nextCursor: null,
+        loadingMore: false,
+        error: null,
+      })
+    })
+
+    it('retries failed loadMore with the current query cursor and deduplicates appended items', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const calls: Array<HostParams<'sessions.listArchived'>> = []
+
+      const item1 = makeArchivedItem('s-1')
+      const item2 = makeArchivedItem('s-2')
+
+      hostAtMock.mockImplementation(
+        (_hostId: string | null, method: string, params?: HostParams<'sessions.listArchived'>) => {
+          if (method !== 'sessions.listArchived') return Promise.resolve(undefined)
+          calls.push({ ...(params ?? {}) })
+          if (calls.length === 1) {
+            return Promise.resolve(makeArchivedPage([item1], { nextCursor: 'cursor-p2', total: 2 }))
+          }
+          if (calls.length === 2) {
+            return Promise.reject(new Error('page 2 failed'))
+          }
+          return Promise.resolve(makeArchivedPage([item1, item2], { nextCursor: null, total: 2 }))
+        },
+      )
+
+      const pagination = archivedMod.createLazyArchivedPagination(null)
+      const key = archivedMod.buildLazyArchivedPageKey(null, '__no_project__', null, '', 0)
+      pagination.loadPage({
+        hostId: null,
+        pageKey: key,
+        params: archivedMod.buildLazyArchivedPageParams(
+          '__no_project__',
+          null,
+          '',
+          '__no_project__',
+          50,
+        ),
+      })
+      await flushMicrotasks()
+
+      pagination.loadMore()
+      await flushMicrotasks()
+
+      expect(calls[1]).toEqual({ limit: 50, projectPath: null, cursor: 'cursor-p2' })
+      expect(pagination.getState()).toMatchObject({
+        dataPageKey: key,
+        items: [item1],
+        nextCursor: 'cursor-p2',
+        loadingMore: false,
+        error: 'page 2 failed',
+        errorKind: 'more',
+        errorPageKey: key,
+      })
+
+      // Retry resumes cursor pagination with cursor-p2 rather than reloading page 1.
+      pagination.retry()
+      await flushMicrotasks()
+
+      expect(calls[2]).toEqual({ limit: 50, projectPath: null, cursor: 'cursor-p2' })
+      expect(pagination.getState()).toMatchObject({
+        items: [item1, item2],
+        nextCursor: null,
+        loadingMore: false,
+        error: null,
+        errorKind: null,
+      })
+    })
+
+    it('reloads page 1 without cursor when reverting to a previously loaded query fails again', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const calls: Array<HostParams<'sessions.listArchived'>> = []
+
+      const itemA = makeArchivedItem('a-1')
+      const itemAFresh = makeArchivedItem('a-2')
+
+      hostAtMock.mockImplementation(
+        (_hostId: string | null, method: string, params?: HostParams<'sessions.listArchived'>) => {
+          if (method !== 'sessions.listArchived') return Promise.resolve(undefined)
+          calls.push({ ...(params ?? {}) })
+          if (calls.length === 1) {
+            return Promise.resolve(makeArchivedPage([itemA], { nextCursor: 'cursor-a1', total: 2 }))
+          }
+          if (calls.length === 2) {
+            return Promise.reject(new Error('query B failed'))
+          }
+          if (calls.length === 3) {
+            return Promise.reject(new Error('query A refresh failed'))
+          }
+          return Promise.resolve(makeArchivedPage([itemAFresh], { nextCursor: null, total: 1 }))
+        },
+      )
+
+      const pagination = archivedMod.createLazyArchivedPagination(null)
+      const keyA = archivedMod.buildLazyArchivedPageKey(null, null, null, '', 0)
+      const paramsA = archivedMod.buildLazyArchivedPageParams(null, null, '', '__no_project__', 50)
+      const keyB = archivedMod.buildLazyArchivedPageKey(null, null, null, 'beta', 0)
+      const paramsB = archivedMod.buildLazyArchivedPageParams(
+        null,
+        null,
+        'beta',
+        '__no_project__',
+        50,
+      )
+
+      pagination.loadPage({ hostId: null, pageKey: keyA, params: paramsA })
+      await flushMicrotasks()
+      pagination.loadPage({ hostId: null, pageKey: keyB, params: paramsB })
+      await flushMicrotasks()
+      // Clear search back to keyA; refresh fails on page 1 even though dataPageKey === keyA.
+      pagination.loadPage({ hostId: null, pageKey: keyA, params: paramsA })
+      await flushMicrotasks()
+
+      expect(pagination.getState()).toMatchObject({
+        dataPageKey: keyA,
+        settledPageKey: keyA,
+        nextCursor: 'cursor-a1',
+        error: 'query A refresh failed',
+        errorKind: 'page',
+        errorPageKey: keyA,
+      })
+      expect(archivedMod.canPaginateLazyArchived(pagination.getState(), null, keyA)).toBe(false)
+      pagination.loadMore()
+      expect(calls).toHaveLength(3)
+
+      pagination.retry()
+      await flushMicrotasks()
+
+      expect(calls[3]).toEqual({ limit: 50 })
+      expect('cursor' in calls[3]!).toBe(false)
+      expect(pagination.getState()).toMatchObject({
+        dataPageKey: keyA,
+        items: [itemAFresh],
+        nextCursor: null,
+        error: null,
+        errorKind: null,
+      })
+    })
+
+    it('recovers from initial load failures, cancels stale loadMore on query change, isolates hosts, and prunes ids', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const staleMore = deferred<ArchivedSessionsPage>()
+      const calls: Array<{ hostId: string | null; params: HostParams<'sessions.listArchived'> }> =
+        []
+
+      const item1 = makeArchivedItem('s-1')
+      const item2 = makeArchivedItem('s-2')
+      const itemQueryB = makeArchivedItem('b-1')
+      const itemHost2 = makeArchivedItem('h2-1')
+
+      hostAtMock.mockImplementation(
+        (hostId: string | null, method: string, params?: HostParams<'sessions.listArchived'>) => {
+          if (method !== 'sessions.listArchived') return Promise.resolve(undefined)
+          calls.push({ hostId, params: { ...(params ?? {}) } })
+          if (calls.length === 1) return Promise.reject(new Error('boot fail 1'))
+          if (calls.length === 2) return Promise.reject(new Error('boot fail 2'))
+          if (calls.length === 3) {
+            return Promise.resolve(
+              makeArchivedPage([item1, item2], {
+                nextCursor: 'cursor-1',
+                total: 3,
+                totalArchived: 4,
+              }),
+            )
+          }
+          if (calls.length === 4) return staleMore.promise
+          if (calls.length === 5) {
+            return Promise.resolve(makeArchivedPage([itemQueryB], { nextCursor: null, total: 1 }))
+          }
+          return Promise.resolve(makeArchivedPage([itemHost2], { nextCursor: null, total: 1 }))
+        },
+      )
+
+      const pagination = archivedMod.createLazyArchivedPagination(null)
+      const keyA = archivedMod.buildLazyArchivedPageKey(null, null, null, '', 0)
+      const paramsA = archivedMod.buildLazyArchivedPageParams(null, null, '', '__no_project__', 50)
+      pagination.loadPage({ hostId: null, pageKey: keyA, params: paramsA })
+      await flushMicrotasks()
+      expect(pagination.getState()).toMatchObject({
+        loaded: false,
+        items: [],
+        error: 'boot fail 1',
+        errorKind: 'page',
+      })
+
+      // First retry fails again, second retry succeeds.
+      pagination.retry()
+      await flushMicrotasks()
+      expect(pagination.getState()).toMatchObject({
+        error: 'boot fail 2',
+        errorKind: 'page',
+        retryingPage: false,
+      })
+
+      pagination.retry()
+      await flushMicrotasks()
+      expect(pagination.getState()).toMatchObject({
+        loaded: true,
+        items: [item1, item2],
+        total: 3,
+        totalArchived: 4,
+        nextCursor: 'cursor-1',
+      })
+
+      // Prune a restored item before starting pagination.
+      pagination.pruneIds(['s-1'])
+      expect(pagination.getState()).toMatchObject({
+        items: [item2],
+        total: 2,
+        totalArchived: 3,
+      })
+
+      // Start loadMore, then switch query before loadMore resolves; stale response must be ignored.
+      pagination.loadMore()
+      const keyB = archivedMod.buildLazyArchivedPageKey(null, null, null, 'only-b', 0)
+      pagination.loadPage({
+        hostId: null,
+        pageKey: keyB,
+        params: archivedMod.buildLazyArchivedPageParams(null, null, 'only-b', '__no_project__', 50),
+      })
+      staleMore.resolve(makeArchivedPage([makeArchivedItem('stale-page-2')], { nextCursor: null }))
+      await flushMicrotasks()
+
+      expect(pagination.getState()).toMatchObject({
+        dataPageKey: keyB,
+        items: [itemQueryB],
+        nextCursor: null,
+      })
+
+      // Switching hosts resets previous host items immediately and loads the target host.
+      const host2Key = archivedMod.buildLazyArchivedPageKey('host-2', null, null, '', 0)
+      pagination.pause('host-2')
+      expect(pagination.getState()).toMatchObject({
+        hostId: 'host-2',
+        items: [],
+        dataPageKey: null,
+        error: null,
+      })
+      pagination.loadPage({
+        hostId: 'host-2',
+        pageKey: host2Key,
+        params: archivedMod.buildLazyArchivedPageParams(null, null, '', '__no_project__', 50),
+      })
+      await flushMicrotasks()
+
+      expect(calls[5]).toEqual({ hostId: 'host-2', params: { limit: 50 } })
+      expect(pagination.getState()).toMatchObject({
+        hostId: 'host-2',
+        dataPageKey: host2Key,
+        items: [itemHost2],
       })
     })
   })
