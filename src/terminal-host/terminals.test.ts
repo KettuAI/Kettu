@@ -2607,3 +2607,82 @@ describe('restart lifecycle races and spawn failure rollback (#6156, #6157)', ()
     manager.dispose()
   })
 })
+
+describe('terminal attach dimensions and pending flush', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('returns the current PTY cols and rows alongside replay across resizes (#6359)', async () => {
+    const { manager, ptys } = host()
+    const { id } = await manager.create('win:1', {
+      projectPath: '/work/app',
+      cols: 62,
+      rows: 28,
+    })
+    ptys[0]!.emit('\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m' + ' '.repeat(61) + '\r \rprompt % ')
+
+    const initial = manager.attach('win:1', id)
+    expect(initial.cols).toBe(62)
+    expect(initial.rows).toBe(28)
+    expect(initial.replay).toContain('prompt % ')
+
+    manager.resize(id, 90, 34)
+    const resized = manager.attach('win:2', id)
+    expect(resized.cols).toBe(90)
+    expect(resized.rows).toBe(34)
+    expect(resized.replay).toBe(initial.replay)
+    manager.dispose()
+  })
+
+  it('flushes pending bytes into replay without duplicating terminal.data to the attaching port (#6359)', async () => {
+    const ptys: FakePty[] = []
+    const delivered: Array<{ id: string; data: string; ports: string[] }> = []
+    const projects = new ProjectRegistry('darwin', async (p) => p)
+    projects.set(['/work/app'])
+    const manager = new TerminalManager({
+      platform: 'darwin',
+      appVersion: '0.0.0',
+      env: { SHELL: '/bin/zsh' },
+      projects,
+      findOnPath: async () => null,
+      loadPty: async () => () => {
+        const pty = new FakePty()
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: (id, data, ports) => delivered.push({ id, data, ports: [...ports] }),
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+    })
+
+    const { id } = await manager.create('win:1', {
+      projectPath: '/work/app',
+      cols: 80,
+      rows: 24,
+    })
+    // Subscribe a second observer port so we can verify it still receives the flushed burst.
+    manager.attach('win:2', id)
+
+    // First chunk flushes immediately; second chunk within batchMs stays in `pending`.
+    ptys[0]!.emit('first-')
+    delivered.length = 0
+    ptys[0]!.emit('second-\x1b[6n')
+
+    const snapshot = manager.attach('win:1', id)
+    expect(snapshot).toEqual({ replay: 'first-second-\x1b[6n', cols: 80, rows: 24 })
+    // `win:1` must not also receive `second-` via `terminal.data`, while `win:2` still does.
+    expect(delivered).toEqual([{ id, data: 'second-\x1b[6n', ports: ['win:2'] }])
+    // Frontends are subscribed, so terminal-host must not synthesize a headless DSR reply.
+    expect(ptys[0]!.written).toEqual([])
+
+    // Subsequent output resumes normal delivery to `win:1`.
+    delivered.length = 0
+    await vi.advanceTimersByTimeAsync(TERMINAL_FLOW.batchMs + 1)
+    ptys[0]!.emit('third')
+    expect(delivered).toEqual([{ id, data: 'third', ports: ['win:1', 'win:2'] }])
+    manager.dispose()
+  })
+})
