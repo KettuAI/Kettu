@@ -4,7 +4,7 @@
 // re-sign-in, relay toggles, and coexisting self-hosted relays all transition cleanly.
 
 import { createPrivateKey, randomBytes, sign } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -633,5 +633,80 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
     })
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(harness.relays.relay(OFFICIAL_NODE).hosts.has(harness.relayId)).toBe(true)
+  })
+
+  it('reports saved official regions in the initial client hosts snapshot and clears them on sign-out without serving', async () => {
+    vi.stubEnv(REGION_KEYS_ENV, `${vectors.regions.key.id}=${vectors.regions.key.publicKey}`)
+    const signed = signedRegionsList([
+      {
+        id: 'off-1',
+        url: OFFICIAL_NODE,
+        group: 'official',
+        name: 'Official 1',
+        country: 'US',
+        state: 'active',
+      },
+    ])
+    mockState.signedList = signed
+    const officialRelayToken = makeRelayToken(['official', 'community'])
+
+    const { harness, initMessage } = await createHarness({
+      deferInit: true,
+      setupRelays: (relays) => {
+        relays.accounts.set(officialRelayToken, 'acct-1')
+        relays.relay(MAIN).features = [HOSTS_FEATURE, REGIONS_FEATURE, RELAY_TOKENS_FEATURE]
+        relays.relay(OFFICIAL_NODE).features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE]
+      },
+      relayInit: {
+        token: 'tok-1',
+        relayToken: officialRelayToken,
+      },
+    })
+
+    // Seed saved relay-regions.json before start, matching subsequent ephemeral discover() runs.
+    const remoteDir = path.join(initMessage.userDataPath, 'remote')
+    mkdirSync(remoteDir, { recursive: true })
+    writeFileSync(
+      path.join(remoteDir, 'relay-regions.json'),
+      JSON.stringify({
+        version: 1,
+        saved: { signed, etag: '"v1"', serial: 1 },
+      }),
+    )
+
+    const clientOnlyInit = { ...initMessage }
+    delete clientOnlyInit.privateKey
+    harness.send({
+      ...clientOnlyInit,
+      device: { privateKey: randomBytes(32).toString('base64'), platform: 'macOS 27.0' },
+    })
+    await harness.waitForReady()
+
+    // Initial remote-host:hosts arrives after regions.update() so saved official regions are present immediately.
+    const firstHosts = harness.messages.find(
+      (msg): msg is Extract<RemoteHostToMain, { type: 'remote-host:hosts' }> =>
+        msg.type === 'remote-host:hosts',
+    )
+    expect(firstHosts?.relayNodes?.official.map((node) => node.id)).toContain('off-1')
+
+    // Clearing the token (sign-out) while not serving immediately emits an empty official list.
+    const hostsCountBefore = harness.messages.filter(
+      (msg) => msg.type === 'remote-host:hosts',
+    ).length
+    harness.send({ type: 'remote-host:token', token: null, relay: null })
+    await expect
+      .poll(
+        () => {
+          const reports = harness.messages.filter(
+            (msg): msg is Extract<RemoteHostToMain, { type: 'remote-host:hosts' }> =>
+              msg.type === 'remote-host:hosts',
+          )
+          return reports.length > hostsCountBefore ? reports[reports.length - 1] : null
+        },
+        { timeout: 5_000 },
+      )
+      .toMatchObject({
+        relayNodes: { official: [] },
+      })
   })
 })

@@ -1759,8 +1759,8 @@ export function startRemoteHost(
     const first = await started
     send({ type: 'remote-host:ready' })
     first?.report()
-    reportHosts?.()
     regions?.update()
+    reportHosts?.()
   }
 
   async function loadRegions(message: Init, main: string): Promise<RemoteRegions | null> {
@@ -2016,7 +2016,10 @@ export function startRemoteHost(
         // Only broadcast relayMoved when cloud pool availability actually toggled, never on routine token refreshes.
         const cloudAvailabilityChanged =
           hadOfficial !== nowOfficial || hadCommunity !== nowCommunity
-        withRunning(() => regions?.update())
+        withRunning(() => {
+          regions?.update()
+          if (Boolean(had) !== Boolean(now)) notifyRelayNodes()
+        })
         withServing((current) => {
           const credential = relayCredential()
           const officialActive = officialPoolActive()

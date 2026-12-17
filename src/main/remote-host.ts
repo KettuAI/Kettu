@@ -76,6 +76,7 @@ import type {
 } from '@shared/remote/own-relay'
 import type { RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
+import { sortOfficialRelayNodes } from '@shared/remote/relay-regions'
 import type { DirectSettings, RemoteInboxSettings } from '@shared/settings'
 import remoteHostPath from '../remote-host/index?modulePath'
 import { locale as currentLocale, t } from './i18n'
@@ -325,6 +326,8 @@ export class RemoteHost {
   private accountOn: string | null = null
   /** Listings of the account's hosts under way, which keep the process running. */
   private discovering = 0
+  /** Client relay measurements under way, which keep the process running. */
+  private measuring = 0
   /** The discovery request the owner is asked about now. */
   private discoveryRequest: DiscoveryRequestEvent | null = null
   /** The account's access token, which the process signs in to the relay and other hosts with. */
@@ -346,6 +349,13 @@ export class RemoteHost {
   private known = false
   private hostList: HostStatus[] | null = null
   private relayNodesState: ClientRelayNodes | undefined = undefined
+  /**
+   * True after a fresh process starts while a retained relay snapshot exists, until that process
+   * reports a measured RTT or an explicit client speed test finishes.
+   */
+  private awaitingRelayProbe = false
+  /** Latest unmeasured snapshot received during `awaitingRelayProbe`, for failed explicit probes. */
+  private unmeasuredRelayNodes: ClientRelayNodes | undefined = undefined
   private readonly hostPorts = new Map<string, MessagePortMain>()
   private readonly askers = new Map<number, PairingListener>()
   private nextCode = 1
@@ -401,9 +411,9 @@ export class RemoteHost {
     return this.ownDeviceId
   }
 
-  /** Whether this computer is pairing with a host now, or listing the account's hosts. */
+  /** Whether this computer is pairing with a host, listing the account's hosts, or measuring relays. */
   get pairingHosts(): boolean {
-    return this.hostPairings.size > 0 || this.discovering > 0
+    return this.hostPairings.size > 0 || this.discovering > 0 || this.measuring > 0
   }
 
   /** The discovery request the owner is asked about now, if any. */
@@ -430,7 +440,7 @@ export class RemoteHost {
     return this.hostList?.filter(folded).length ?? 0
   }
 
-  /** Client-side relay selection snapshot from the running remote host, when reported. */
+  /** Latest client-side relay selection snapshot from the remote host, retained while idle. */
   get relayNodes(): ClientRelayNodes | undefined {
     return this.relayNodesState
   }
@@ -769,9 +779,17 @@ export class RemoteHost {
   /** Tells the process when the desktop client's relay preference changed; each start reads it. */
   relayPreferenceChanged(): void {
     const preference = this.deps.relayPreference?.() ?? 'auto'
-    if (preference === this.relayPreferenceOn) return
-    if (this.host?.post({ type: 'remote-host:relay-preference', preference })) {
-      this.relayPreferenceOn = preference
+    if (this.host) {
+      if (preference === this.relayPreferenceOn) return
+      if (this.host.post({ type: 'remote-host:relay-preference', preference })) {
+        this.relayPreferenceOn = preference
+      }
+      return
+    }
+    this.relayPreferenceOn = preference
+    if (this.relayNodesState && this.relayNodesState.preference !== preference) {
+      this.relayNodesState = { ...this.relayNodesState, preference }
+      this.deps.hostsChanged?.()
     }
   }
 
@@ -779,7 +797,17 @@ export class RemoteHost {
   accountChanged(): void {
     const account = this.deps.account?.() ?? null
     if (account === this.accountOn) return
-    if (this.host?.post({ type: 'remote-host:account', account })) this.accountOn = account
+    this.host?.post({ type: 'remote-host:account', account })
+    this.accountOn = account
+    this.awaitingRelayProbe = false
+    this.unmeasuredRelayNodes = undefined
+    if (this.relayNodesState && (this.relayNodesState.official.length > 0 || !this.host)) {
+      this.relayNodesState =
+        this.host && this.relayNodesState.own.length > 0
+          ? { ...this.relayNodesState, official: [] }
+          : undefined
+      this.deps.hostsChanged?.()
+    }
   }
 
   /** The account this computer is signed in to, as the running process knows it. */
@@ -953,13 +981,36 @@ export class RemoteHost {
     )
   }
 
-  /** Measures latency to every official region and known hosts' own relays for the client. */
+  /**
+   * Measures latency to every official region and known hosts' own relays for the client, starting
+   * the remote host temporarily when it is idle.
+   */
   async measureClientRelays(): Promise<void> {
-    if (!this.host) return
-    await this.request(
-      (requestId) => ({ type: 'remote-host:hosts-measure-relays', requestId }),
-      MEASURE_TIMEOUT_MS,
-    )
+    if (!this.host && !(await this.loadDevice())) return
+    this.measuring++
+    try {
+      if (!this.host) {
+        await this.deps.relayTokenReady?.()
+        await this.reconcile()
+      }
+      if (!this.host) return
+      const answer = await this.request(
+        (requestId) => ({ type: 'remote-host:hosts-measure-relays', requestId }),
+        MEASURE_TIMEOUT_MS,
+      )
+      if (answer?.type === 'remote-host:relay-measured' && this.awaitingRelayProbe) {
+        this.awaitingRelayProbe = false
+        const pending = this.unmeasuredRelayNodes
+        this.unmeasuredRelayNodes = undefined
+        if (pending) {
+          this.relayNodesState = pending
+          this.deps.hostsChanged?.()
+        }
+      }
+    } finally {
+      this.measuring--
+      void this.reconcile()
+    }
   }
 
   /** Passes the same settings on again, so a port that could not be opened is tried again. */
@@ -1520,6 +1571,8 @@ export class RemoteHost {
       onExit: () => {
         if (this.host !== host) return
         this.latest = null
+        this.awaitingRelayProbe = false
+        this.unmeasuredRelayNodes = undefined
         this.lost()
       },
     })
@@ -1532,6 +1585,8 @@ export class RemoteHost {
   private initMessage(): MainToRemoteHost {
     const identity = this.enabled ? this.identity : null
     this.serving = identity !== null
+    this.awaitingRelayProbe = this.relayNodesState !== undefined
+    this.unmeasuredRelayNodes = undefined
     return {
       type: 'remote-host:init',
       userDataPath: this.deps.userDataPath,
@@ -1669,12 +1724,24 @@ export class RemoteHost {
   private async end(reason: RemoteHostStopReason): Promise<void> {
     this.failed = false
     const host = this.host
-    if (!host) return this.deps.changed?.()
+    if (!host) {
+      if (reason === 'stopping') {
+        this.awaitingRelayProbe = false
+        this.unmeasuredRelayNodes = undefined
+        if (this.relayNodesState !== undefined) {
+          this.relayNodesState = undefined
+          this.deps.hostsChanged?.()
+        }
+      }
+      return this.deps.changed?.()
+    }
     this.host = null
     this.latest = null
     this.serving = false
     this.hostList = null
-    this.relayNodesState = undefined
+    this.awaitingRelayProbe = false
+    this.unmeasuredRelayNodes = undefined
+    if (reason === 'stopping') this.relayNodesState = undefined
     this.lost()
     await host.stop(undefined, { type: 'remote-host:shutdown', reason })
   }
@@ -1812,6 +1879,62 @@ export class RemoteHost {
     }
   }
 
+  /**
+   * Stores an incoming client relay-node snapshot, preserving previously measured RTTs across an
+   * ephemeral process restart until the new process completes its probe (or signs out).
+   */
+  private applyRelayNodes(parsed: ClientRelayNodes): void {
+    const signedOut = this.deps.account !== undefined && this.deps.account() === null
+    const normalized =
+      signedOut && parsed.official.length > 0 ? { ...parsed, official: [] } : parsed
+    const hasMeasuredRtt =
+      normalized.official.some((node) => node.rtt !== null) ||
+      normalized.own.some((node) => node.rtt !== null)
+    if (!this.awaitingRelayProbe || normalized.official.length === 0 || hasMeasuredRtt) {
+      this.awaitingRelayProbe = false
+      this.unmeasuredRelayNodes = undefined
+      this.relayNodesState = normalized
+      return
+    }
+    this.unmeasuredRelayNodes = normalized
+    const prev = this.relayNodesState
+    if (!prev) {
+      this.relayNodesState = normalized
+      return
+    }
+    const isMainFallbackOnly =
+      normalized.official.length === 1 &&
+      normalized.official[0]?.id === 'main' &&
+      prev.official.length > 1
+    if (isMainFallbackOnly) {
+      const mainFallback = normalized.official[0]!
+      this.relayNodesState = {
+        preference: normalized.preference,
+        official: prev.official.map((node) => ({
+          ...node,
+          inUse: node.url === mainFallback.url ? mainFallback.inUse : false,
+        })),
+        own: normalized.own,
+      }
+      return
+    }
+    const prevOfficialRtt = new Map(prev.official.map((node) => [node.url, node.rtt]))
+    const prevOwnRtt = new Map(prev.own.map((node) => [node.origin, node.rtt]))
+    this.relayNodesState = {
+      preference: normalized.preference,
+      official: sortOfficialRelayNodes(
+        normalized.official.map((node) => ({
+          ...node,
+          rtt: node.rtt ?? prevOfficialRtt.get(node.url) ?? null,
+        })),
+      ),
+      own: normalized.own.map((node) => ({
+        ...node,
+        rtt: node.rtt ?? prevOwnRtt.get(node.origin) ?? null,
+      })),
+    }
+  }
+
   private receive(
     host: UtilityHost<MainToRemoteHost, RemoteHostToMain>,
     message: RemoteHostToMain,
@@ -1911,7 +2034,7 @@ export class RemoteHost {
         }
         if (message.relayNodes !== undefined) {
           const parsedNodes = parseClientRelayNodes(message.relayNodes)
-          if (parsedNodes) this.relayNodesState = parsedNodes
+          if (parsedNodes) this.applyRelayNodes(parsedNodes)
         }
         this.hostList = hosts as HostStatus[]
         const known = this.hostList.length > 0
