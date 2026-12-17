@@ -493,9 +493,14 @@ describe.skipIf(!system.supported || process.platform !== 'linux')(
       const envOut = path.join(mkdtempSync(path.join(tmpdir(), 'kettu-install-env-')), 'env')
       folders.push(path.dirname(envOut))
       const runtimeDir = path.join(path.dirname(envOut), 'run')
+      const fakeBin = path.join(path.dirname(envOut), 'bin')
       mkdirSync(runtimeDir, { recursive: true })
+      mkdirSync(fakeBin, { recursive: true })
+      // Stub systemctl so hosts with a real systemd binary do not block trying to speak D-Bus
+      // against the dummy Unix socket below.
+      writeFileSync(path.join(fakeBin, 'systemctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
       const busPath = path.join(runtimeDir, 'bus')
-      const server = net.createServer()
+      const server = net.createServer((socket) => socket.destroy())
       await new Promise<void>((resolve, reject) => {
         server.once('error', reject)
         server.listen(busPath, () => {
@@ -514,11 +519,15 @@ describe.skipIf(!system.supported || process.platform !== 'linux')(
         ].join('\n')
         const t = setup(undefined, newKettu)
         const script = installRun('0.2.0', `${t.hash}  ${t.file}\n`, { [RELEASES_ENV]: t.releases })
-        const run = sh(script, [], t.home, { XDG_RUNTIME_DIR: runtimeDir })
+        const run = sh(script, [], t.home, {
+          PATH: `${fakeBin}:/usr/bin:/bin`,
+          XDG_RUNTIME_DIR: runtimeDir,
+        })
         expect(run.status).toBe(0)
         expect(readFileSync(envOut, 'utf8')).toBe(`XDG=${runtimeDir}\nDBUS=unix:path=${busPath}\n`)
 
         const preserved = sh(script, [], t.home, {
+          PATH: `${fakeBin}:/usr/bin:/bin`,
           XDG_RUNTIME_DIR: runtimeDir,
           DBUS_SESSION_BUS_ADDRESS: 'unix:path=/custom/bus',
         })
