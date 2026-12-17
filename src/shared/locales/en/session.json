@@ -1806,6 +1806,8 @@
     "label": "Thread",
     "loadOlder": "Load earlier messages",
     "olderFailed": "Couldn't load earlier messages",
+    "loadMore": "Load more messages",
+    "gapFailed": "Couldn't load more messages",
     "tokens_one": "{{tokens}} token",
     "tokens_other": "{{tokens}} tokens",
     "phase": {
@@ -1892,7 +1894,8 @@
       "filterCount": "{{matched}}/{{total}}",
       "noMatch": "No messages match “{{query}}”",
       "running": "Running",
-      "loading": "Loading"
+      "loading": "Loading",
+      "jumpFailed": "Couldn't jump to message"
     },
     "jump": {
       "label": "Jump to latest",

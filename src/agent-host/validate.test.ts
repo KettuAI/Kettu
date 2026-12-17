@@ -5760,4 +5760,25 @@ describe('static model provider requests', () => {
     rejects(() => del({ slug: '' }))
     rejects(() => del({}))
   })
+
+  it('validates sessions.pageWindow', () => {
+    const win = posix['sessions.pageWindow']
+    expect(win({ sessionId: 'sess-1', before: 80000, from: 0 })).toEqual({
+      sessionId: 'sess-1',
+      before: 80000,
+      from: 0,
+    })
+    expect(
+      win({ sessionId: 'sess-1', before: 80000, entryId: 'e:1', alignTurn: false, extra: 1 }),
+    ).toEqual({
+      sessionId: 'sess-1',
+      before: 80000,
+      entryId: 'e:1',
+      alignTurn: false,
+    })
+    rejects(() => win({ sessionId: 'sess-1', before: 80000 }))
+    rejects(() => win({ sessionId: 'sess-1', before: -1, from: 0 }))
+    rejects(() => win({ sessionId: 'sess-1', before: 100, from: -1 }))
+    rejects(() => win({ sessionId: 'sess-1', before: 100, from: 0, alignTurn: 'yes' }))
+  })
 })

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { isStepInfoNotice, type ThreadEntry } from './thread'
-import { buildItems, findItemForEntry, withoutHidden } from './thread-items'
+import {
+  buildItems,
+  findItemForEntry,
+  gapSplitIndex,
+  replyKeys,
+  withoutHidden,
+} from './thread-items'
 
 describe('isStepInfoNotice', () => {
   it('matches plain agent/extension info notices and excludes warnings, errors, and Kettu notices', () => {
@@ -153,5 +159,34 @@ describe('buildItems info notice grouping (#4559)', () => {
       { type: 'entry', id: 'a1', char: 'a' },
       { type: 'reply', agentIds: ['a1'], toolIds: ['t1'] },
     ])
+  })
+
+  it('splits items at a history gap without merging runs, replies, or hidden anchor entries across it', () => {
+    // Prefix ends with a tool call (t1), followed by a hidden plan (p0) at the tail boundary and another tool (t2).
+    const rawOrder = ['u1', 'a1', 't1', 'p0', 't2', 'a2', 'e2']
+    const rawSig = 'uatntae'
+    const filtered = withoutHidden(rawOrder, rawSig)
+    const gapIndex = gapSplitIndex(rawOrder, rawSig, 'p0')
+    expect(gapIndex).toBe(3)
+
+    const items = buildItems(filtered.order, filtered.signature, false, false, gapIndex)
+    expect(items).toMatchObject([
+      { type: 'entry', id: 'u1', char: 'u' },
+      { type: 'entry', id: 'a1', char: 'a' },
+      { type: 'run', ids: ['t1'], signature: 't' },
+      { type: 'reply', agentIds: ['a1'], toolIds: ['t1'], latest: false },
+      { type: 'history_gap', key: 'history-gap' },
+      { type: 'run', ids: ['t2'], signature: 't' },
+      { type: 'entry', id: 'a2', char: 'a' },
+      { type: 'reply', agentIds: ['a2'], toolIds: ['t2'], latest: true },
+    ])
+
+    const keys = replyKeys(items)
+    const gapPos = items.findIndex((item) => item.type === 'history_gap')
+    expect(keys[gapPos]).toBeNull()
+    expect(keys[gapPos - 1]).toBe('reply:u1')
+    expect(keys[gapPos + 1]).toBe('reply:t2')
+    expect(gapSplitIndex(rawOrder, rawSig, 'u1')).toBeNull()
+    expect(gapSplitIndex(rawOrder, rawSig, 'missing')).toBeNull()
   })
 })

@@ -21,6 +21,7 @@ import type { Snippet, SnippetPick } from '../search/index'
 import type { LogFn } from '../storage'
 import type {
   ImageMode,
+  PageWindowOptions,
   PositionedEntry,
   StoredBlob,
   StoredEntry,
@@ -32,6 +33,7 @@ import type {
   StoredWindow,
   ThreadHead,
   ThreadPage,
+  ThreadPageWindow,
   ThreadWrite,
 } from './model'
 import type { StoredOrigin } from './origins'
@@ -414,7 +416,9 @@ export class ThreadStore {
       return this.send<T>(reader, request)
     }
     const queue =
-      request.op === 'page' || request.op === 'tail' ? this.readerHighQueue : this.readerNormalQueue
+      request.op === 'page' || request.op === 'pageWindow' || request.op === 'tail'
+        ? this.readerHighQueue
+        : this.readerNormalQueue
     return new Promise<T>((resolve, reject) => {
       queue.push({ request, resolve: resolve as (value: unknown) => void, reject })
       this.drainReaderQueue()
@@ -545,6 +549,23 @@ export class ThreadStore {
   ): Promise<ThreadPage | null> {
     return this.read(
       { op: 'page', sessionId, before, from, images, ...(digest ? { digest: true } : {}) },
+      sessionId,
+    )
+  }
+
+  /**
+   * A bounded window of entries starting at or around `options.from` / `options.entryId` and
+   * strictly below `before`. Null when the session has no thread.
+   */
+  pageWindow(
+    sessionId: string,
+    before: number,
+    options: PageWindowOptions,
+    images: ImageMode = 'refs',
+    digest = false,
+  ): Promise<ThreadPageWindow | null> {
+    return this.read(
+      { op: 'pageWindow', sessionId, before, options, images, ...(digest ? { digest: true } : {}) },
       sessionId,
     )
   }

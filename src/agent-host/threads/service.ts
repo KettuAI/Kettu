@@ -199,6 +199,14 @@ function runPlain(
         request.images,
         request.digest,
       )
+    case 'pageWindow':
+      return db.pageWindow(
+        request.sessionId,
+        request.before,
+        request.options,
+        request.images,
+        request.digest,
+      )
     case 'tail':
       return db.tail(request.sessionId, request.from, request.images, request.digest)
     case 'entry':

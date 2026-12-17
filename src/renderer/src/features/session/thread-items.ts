@@ -16,6 +16,7 @@ import { FOLDED_LINES, FOLD_OVER } from './markdown/code-meta'
 export {
   buildItems,
   findItemForEntry,
+  gapSplitIndex,
   lastSent,
   replyKeys,
   stepItems,
@@ -302,6 +303,7 @@ export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undef
     cache.set(cacheKey, { ids: item.ids, height })
     return height
   }
+  if (item.type === 'history_gap') return 52
   if (item.type === 'group' || item.type === 'status') return 24
   if (item.type === 'reply') {
     if (!byId) return FOOTER_PX

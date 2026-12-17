@@ -96,6 +96,7 @@ import { ThreadDb } from './threads/db'
 import { formatHistoryTurn, historyPage } from './carried-context'
 import {
   EMPTY_SESSION,
+  PAGE_LIMIT,
   type PositionedEntry,
   type StoredThread,
   type StoredWindow,
@@ -1743,6 +1744,8 @@ describe('a long thread, of which memory holds the recent turns', () => {
           },
           page: async (id, before, from, images, digest) =>
             db.page(id, before ?? null, from ?? null, images, digest),
+          pageWindow: async (id, before, options, images, digest) =>
+            db.pageWindow(id, before, options, images, digest),
           tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
           entry: async (id, entryId, images) => db.entry(id, entryId, images),
           write: async (id, change) => db.write(id, change),
@@ -1886,6 +1889,56 @@ describe('a long thread, of which memory holds the recent turns', () => {
     expect(live.positions.get('e:2')).toBe(1)
     expect(live.positions.has('e:598')).toBe(false)
     expect(live.positions.size).toBe(596)
+    db.close()
+  })
+
+  it('caps page(..., from) at PAGE_LIMIT and serves bounded pageWindow across stored, live, and windowed threads', async () => {
+    // 200 turns * 4 entries = 800 entries (exceeds PAGE_LIMIT = 500).
+    const { sessions, db, entries, internals } = await stored(200)
+
+    // 1. Stored session: page(before=700, from=0) stays capped at PAGE_LIMIT.
+    const storedCapped = await sessions.page('s1', 700, 0)
+    expect(storedCapped.entries).toHaveLength(PAGE_LIMIT)
+    expect(storedCapped.older).toBe(200)
+
+    // 2. Stored session: pageWindow around pos 0 returns bounded prefix with newer cursor into the gap.
+    const storedWin = await sessions.pageWindow('s1', 700, { from: 0, alignTurn: true })
+    expect(storedWin.entries[0]!.id).toBe('e:1')
+    expect(storedWin.entries.length).toBeLessThanOrEqual(PAGE_LIMIT)
+    expect(storedWin.older).toBeNull()
+    expect(storedWin.newer).toBe(storedWin.entries.length)
+
+    // 3. Windowed live session (leftOut > 0): page and pageWindow read heavy entries before windowFrom from store.
+    const live = await internals.revive('s1')
+    expect(live.windowFrom).toBeGreaterThan(0)
+
+    const liveCapped = await sessions.page('s1', 700, 0)
+    expect(liveCapped.entries).toHaveLength(PAGE_LIMIT)
+    expect(liveCapped.older).toBe(200)
+    // Heavy entries before windowFrom must be intact, never omitted from memory-only partial order.
+    expect(liveCapped.entries.some((e) => e.kind === 'agent')).toBe(true)
+
+    const liveEarlyWin = await sessions.pageWindow('s1', live.windowFrom, {
+      entryId: 'e:4',
+      alignTurn: true,
+    })
+    expect(liveEarlyWin.entries[0]!.id).toBe('e:1')
+    expect(liveEarlyWin.entries.some((e) => e.id === 'e:4')).toBe(true)
+    expect(liveEarlyWin.older).toBeNull()
+    expect(liveEarlyWin.newer).not.toBeNull()
+
+    // 4. Whole in-memory live session (leftOut === 0): page(..., from=0) still caps at PAGE_LIMIT and pageWindow works in memory.
+    await internals.ensureWhole(live)
+    expect(live.windowFrom).toBe(0)
+    const wholeCapped = await sessions.page('s1', 700, 0)
+    expect(wholeCapped.entries).toHaveLength(PAGE_LIMIT)
+    expect(wholeCapped.older).toBe(200)
+
+    const wholeWin = await sessions.pageWindow('s1', 700, { from: 0, alignTurn: true })
+    expect(wholeWin.entries[0]!.id).toBe(entries[0]!.entry.id)
+    expect(wholeWin.entries.length).toBeLessThanOrEqual(PAGE_LIMIT)
+    expect(wholeWin.older).toBeNull()
+    expect(wholeWin.newer).toBe(wholeWin.entries.length)
     db.close()
   })
 })
@@ -30541,6 +30594,8 @@ describe('message & external ID isolation across carried forks, boundaries, and 
           },
           page: async (id, before, from, images, digest) =>
             db.page(id, before ?? null, from ?? null, images, digest),
+          pageWindow: async (id, before, options, images, digest) =>
+            db.pageWindow(id, before, options, images, digest),
           tail: async (id, from, images, digest) => db.tail(id, from, images, digest),
           entry: async (id, entryId, images) => db.entry(id, entryId, images),
           write: async (id, change) => db.write(id, change),

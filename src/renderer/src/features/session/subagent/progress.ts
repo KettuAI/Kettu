@@ -157,7 +157,7 @@ export function useSubagentDigest(childId: string | undefined): SubagentDigest |
     if (state) {
       return digestOf(
         state.order.map((id) => state.byId[id]),
-        replica.older === null,
+        replica.older === null && replica.gap === null,
         state.session.subagent?.canCancel ?? false,
       )
     }
@@ -191,7 +191,7 @@ export function useSubagentDigests(ids: readonly string[]): Record<string, Subag
       if (!digest) {
         digest = digestOf(
           state.order.map((entryId) => state.byId[entryId]),
-          replica.older === null,
+          replica.older === null && replica.gap === null,
           state.session.subagent?.canCancel ?? false,
         )
         digestsOfState.set(state, digest)

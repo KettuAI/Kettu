@@ -377,8 +377,10 @@ import type {
   Attachment,
   ConfigOption,
   DigestedPage,
+  DigestedPageWindow,
   DigestedSnapshot,
   OlderPage,
+  PageWindow,
   PatchBatch,
   PlanItem,
   PromptCache,
@@ -3096,11 +3098,24 @@ export interface HostContract {
     result: SessionSnapshot
     deviceResult: SessionSnapshot | DigestedSnapshot
   }
-  // With `from`, reaching back to the turn holding that position, for a jump in the outline.
+  // With `from`, reaching back toward the turn holding that position (bounded by PAGE_LIMIT).
   'sessions.page': {
     params: { sessionId: string; before: number; from?: number }
     result: OlderPage
     deviceResult: OlderPage | DigestedPage
+  }
+  // A bounded window around `from` or `entryId` strictly below `before`, for outline/search jumps
+  // and on-demand gap loading without pulling the entire intervening history.
+  'sessions.pageWindow': {
+    params: {
+      sessionId: string
+      before: number
+      from?: number
+      entryId?: string
+      alignTurn?: boolean
+    }
+    result: PageWindow
+    deviceResult: PageWindow | DigestedPageWindow
   }
   // One entry whole, as a device whose page held its tool output as a digest opens it.
   'sessions.entry': { params: { sessionId: string; entryId: string }; result: ThreadEntry }
@@ -4649,6 +4664,7 @@ export const HOST_METHODS = [
   'sessions.open',
   'sessions.snapshot',
   'sessions.page',
+  'sessions.pageWindow',
   'sessions.entry',
   'sessions.requests',
   'sessions.outline',

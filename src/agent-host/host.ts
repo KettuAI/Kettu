@@ -10119,6 +10119,26 @@ export class AgentHost {
           await sessions.page(sessionId, before, from, imagesFor(device), wantsDigest),
         )
       },
+      'sessions.pageWindow': async (
+        { sessionId, before, from, entryId, alignTurn },
+        { device },
+      ) => {
+        const wantsDigest = !device || device.toolDigests
+        return digestsFor(
+          device,
+          await sessions.pageWindow(
+            sessionId,
+            before,
+            {
+              ...(from === undefined ? {} : { from }),
+              ...(entryId === undefined ? {} : { entryId }),
+              ...(alignTurn === undefined ? {} : { alignTurn }),
+            },
+            imagesFor(device),
+            wantsDigest,
+          ),
+        )
+      },
       'sessions.entry': ({ sessionId, entryId }, { device }) =>
         sessions.entry(sessionId, entryId, imagesFor(device)),
       'sessions.requests': async ({ sessionId }, { device }) => ({
