@@ -125,6 +125,7 @@ import zenmuxSvg from '@lobehub/icons-static-svg/icons/zenmux.svg?raw'
 import yiSvg from '@lobehub/icons-static-svg/icons/zeroone-color.svg?raw'
 import zhipuUrl from '@lobehub/icons-static-svg/icons/zhipu-color.svg'
 import type { HarnessId } from '@shared/thread'
+import hrouterUrl from '@renderer/assets/providers/hrouter.svg'
 import infistarUrl from '@renderer/assets/providers/infistar.svg'
 import yuyuUrl from '@renderer/assets/providers/yuyu.svg'
 
@@ -183,6 +184,7 @@ const BRAND_ASSETS: Readonly<Record<string, BrandAsset>> = {
   grok: { kind: 'inline', svg: grokSvg },
   groq: { kind: 'inline', svg: groqSvg },
   hailuo: { kind: 'img', src: hailuoUrl },
+  hrouter: { kind: 'img', src: hrouterUrl, tile: true },
   huawei: { kind: 'img', src: huaweiUrl },
   huggingface: { kind: 'img', src: huggingfaceUrl },
   hunyuan: { kind: 'img', src: hunyuanUrl },
@@ -325,6 +327,7 @@ const BRAND_ALIASES: Readonly<Record<string, string>> = {
   'google-gemini': 'gemini',
   'google-vertex': 'vertex',
   hf: 'huggingface',
+  'hrouter-net': 'hrouter',
   huaweicloud: 'huawei',
   'hugging-face': 'huggingface',
   'ibm-granite': 'ibm',

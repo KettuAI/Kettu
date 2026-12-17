@@ -467,10 +467,10 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
   })
 })
 
-describe('bundled 45-provider catalog, single-address detection, and protocol error kinds', () => {
-  it('loads the bundled 45-entry catalog across all five groups including partner and local loopback presets', () => {
+describe('bundled 46-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 46-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
-    expect(manifest.presets.length).toBe(45)
+    expect(manifest.presets.length).toBe(46)
     const yuyu = manifest.presets.find((p) => p.id === 'yuyu')
     expect(yuyu?.category).toBe('partner')
     expect(yuyu?.balance).toEqual({ reader: 'new-api' })
@@ -501,6 +501,18 @@ describe('bundled 45-provider catalog, single-address detection, and protocol er
       { id: 'cn', chat: 'https://infistar.cc/v1' },
       { id: 'global', chat: 'https://infistar.ai/v1' },
     ])
+    const hrouter = manifest.presets.find((p) => p.id === 'hrouter')
+    expect(hrouter?.category).toBe('partner')
+    expect(hrouter?.currency).toBe('CNY')
+    expect(hrouter?.balance).toEqual({ reader: 'sub2api' })
+    expect(hrouter?.keyUrl).toBe('https://www.kettu.sh/go/hrouter/app-provider')
+    expect(hrouter?.dashboardUrl).toBe('https://www.kettu.sh/go/hrouter/app-provider')
+    expect(hrouter?.endpoints).toEqual({
+      anthropic: 'https://hrouter.net',
+      chat: 'https://hrouter.net/v1',
+      responses: 'https://hrouter.net/v1',
+      gemini: 'https://hrouter.net/v1beta',
+    })
     const locals = manifest.presets.filter((p) => p.category === 'local')
     expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])
     for (const preset of manifest.presets) {
