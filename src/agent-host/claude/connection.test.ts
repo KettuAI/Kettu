@@ -2317,6 +2317,53 @@ describe('a turn', () => {
     ).rejects.toMatchObject({ kind: 'auth_required' })
   })
 
+  it('does not classify HTTP 403 quota_exceeded or rate_limit gateway errors as auth_required (#6675)', async () => {
+    const quotaError =
+      'API Error: 403 https://gateway.example.com: {"error":{"code":"group_daily_quota_exceeded","type":"quota_exceeded"}} (HTTP 403)'
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'assistant',
+        message: {
+          id: 'msg_q1',
+          model: '<synthetic>',
+          content: [{ type: 'text', text: quotaError }],
+        },
+        parent_tool_use_id: null,
+        error: 'authentication_failed',
+        uuid: 'u-q1',
+        session_id: query.sessionId,
+      } as SdkMessage)
+      query.finish({ is_error: true, result: quotaError })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: quotaError })
+
+    // Also verify the ended() fallback path when the stream closes without a result message.
+    const rateLimitError =
+      'API Error: 403 https://gateway.example.com: {"error":{"code":"rate_limit_exceeded","type":"rate_limit_error"}} (HTTP 403)'
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'assistant',
+        message: {
+          id: 'msg_q2',
+          model: '<synthetic>',
+          content: [{ type: 'text', text: rateLimitError }],
+        },
+        parent_tool_use_id: null,
+        error: 'authentication_failed',
+        uuid: 'u-q2',
+        session_id: query.sessionId,
+      } as SdkMessage)
+      query.close()
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: rateLimitError })
+  })
+
   it('deletes a session once its Claude Code has exited, which writes it last', async () => {
     s.sdk.exitOnClose = false
     const deleted = s.connection.deleteSession(sessionId)

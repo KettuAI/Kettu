@@ -229,7 +229,7 @@ import { ArtifactService, SERVICE_NAME } from './artifacts/service'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { DECISION_WAIT_MS, DecisionTools, type DecisionRenderedPng } from './decision/tools'
-import { agentInboxFile, AgentInboxStore } from './inbox/store'
+import { agentInboxFile, AgentInboxStore, reconcileOpenAgentInbox } from './inbox/store'
 import { InboxTools, type PostInboxRequest, type PostInboxResult } from './inbox/tools'
 import type { FileAccessCopiedFile, FileAccessMode, FileAccessStatus } from '@shared/file-access'
 import { removeSessionAttachmentCopies } from './file-access/copy'
@@ -4364,6 +4364,17 @@ export class AgentHost {
           void this.artifactService.notifySessionToolsChanged(sessionId)
         },
       },
+      agentInbox: {
+        resolveOpenForTask: (taskId, sessionIds, options) => {
+          this.agentInbox.resolveOpenForTasks([taskId], { ...options, sessionIds })
+        },
+        resolveOpenForSessions: (sessionIds, options) => {
+          this.agentInbox.resolveOpenForSessions(sessionIds, options)
+        },
+        removeForTask: (taskId) => {
+          this.agentInbox.removeForTasks([taskId])
+        },
+      },
       workingLimit: () => this.settings.workflow.maxWorkingSteps,
       defaultStepAgent: () =>
         this.settings.workflow.defaultStepAgent ?? DEFAULT_WORKFLOW_STEP_AGENT,
@@ -4660,23 +4671,6 @@ export class AgentHost {
       host.agentInbox.load(),
     ])
     host.agentProvidersData = loadedAgentProviders
-    // Reconcile persisted open inbox items whose sessions were already archived or deleted.
-    const openInboxSessions = host.agentInbox.openSessionIds()
-    if (openInboxSessions.length > 0) {
-      const missingIds: string[] = []
-      const archivedIds: string[] = []
-      for (const sessionId of openInboxSessions) {
-        if (!host.sessions.has(sessionId)) missingIds.push(sessionId)
-        else if (host.sessions.summary(sessionId).archivedAt !== null) archivedIds.push(sessionId)
-      }
-      if (missingIds.length > 0) host.agentInbox.removeForSessions(missingIds)
-      if (archivedIds.length > 0) {
-        host.agentInbox.resolveOpenForSessions(archivedIds, {
-          label: 'Archived',
-          outcome: 'Session archived',
-        })
-      }
-    }
     // Strip any stale cached Pi permission mode from agent-options.json when the opt-in toggle is off.
     if (!piPermissionModesEnabled(host.settings)) {
       host.agentOptions.dropModeOption('pi')
@@ -4708,6 +4702,14 @@ export class AgentHost {
     // After the sessions, whose step sessions it messages when it resumes. Defer remote IPC until
     // after `host:ready` so slow or unreachable paired hosts can never block host startup.
     await host.tasks.load({ deferRemote: true })
+    // Reconcile persisted open inbox items against loaded sessions and workflow tasks before
+    // `host:ready` so archived/deleted sessions, missing/archived/cancelled/completed tasks, and
+    // superseded auto-generated turn failures cannot stay stuck open across restarts.
+    reconcileOpenAgentInbox(host.agentInbox, {
+      hasSession: (sessionId) => host.sessions.has(sessionId),
+      sessionSummary: (sessionId) => host.sessions.summary(sessionId),
+      tasksById: host.threads ? new Map(host.tasks.list().map((task) => [task.id, task])) : null,
+    })
     await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.workflowSuggestions.sweep()

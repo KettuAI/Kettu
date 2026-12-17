@@ -9,9 +9,15 @@ import type { AgentAccount, AgentStatus } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from './agent-options'
-import { AgentManager } from './agents'
+import { agentError, AgentManager } from './agents'
 import type { ExitInfo, SpawnedAgent } from './agent-process'
-import type { AgentConnection, AgentInit, ConnectionHooks, SessionOptions } from './connection'
+import {
+  AgentRequestError,
+  type AgentConnection,
+  type AgentInit,
+  type ConnectionHooks,
+  type SessionOptions,
+} from './connection'
 import type { Env } from './find-command'
 import { formatCommand } from './quote'
 import { TextRing } from './ring'
@@ -5118,5 +5124,29 @@ describe('CodeBuddy model probing and caching (#6241)', () => {
     } finally {
       await agents.stopAll()
     }
+  })
+})
+
+describe('agentError quota/rate-limit downgrade (#6675)', () => {
+  it('downgrades auth_required errors carrying HTTP 403 quota_exceeded or rate_limit JSON to agent_error', () => {
+    const quota = agentError(
+      new AgentRequestError(
+        'auth_required',
+        'API Error: 403 https://gateway.example: {"error":{"code":"group_daily_quota_exceeded","type":"quota_exceeded"}} (HTTP 403)',
+      ),
+    )
+    expect(quota.code).toBe('agent_error')
+
+    const rateLimitData = agentError(
+      new AgentRequestError('auth_required', 'HTTP 403 Forbidden', undefined, {
+        error: { type: 'rate_limit_error', code: 'rate_limit_exceeded' },
+      }),
+    )
+    expect(rateLimitData.code).toBe('agent_error')
+
+    const genuineAuth = agentError(
+      new AgentRequestError('auth_required', 'Failed to authenticate. API Error: 401'),
+    )
+    expect(genuineAuth.code).toBe('auth_required')
   })
 })

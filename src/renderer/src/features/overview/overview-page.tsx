@@ -91,6 +91,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { refreshOpenCodeLimits } from '@renderer/stores/usage'
 import { openSession, openTask, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
@@ -225,6 +226,7 @@ export default function OverviewPage() {
 
   const sessionsLoaded = useSessionsStore((s) => s.loaded)
   const sessionsById = useSessionsStore((s) => s.byId)
+  const tasksById = useTasksStore((s) => s.summaries)
   const botsById = useBotsStore((s) => s.byId)
   const botRequestsById = useBotsStore((s) => s.requestsById)
 
@@ -390,10 +392,10 @@ export default function OverviewPage() {
 
   const openMessagesRaw = useMemo(
     () =>
-      selectOpenAgentInboxItems(agentInboxById, now).filter((item) =>
+      selectOpenAgentInboxItems(agentInboxById, now, { tasksById, sessionsById }).filter((item) =>
         matchesOverviewHostFilter(agentInboxHosts[item.id] ?? null, effectiveHostFilter),
       ),
-    [agentInboxById, agentInboxHosts, effectiveHostFilter, now],
+    [agentInboxById, agentInboxHosts, effectiveHostFilter, now, tasksById, sessionsById],
   )
 
   const openMessages = useMemo(() => {
