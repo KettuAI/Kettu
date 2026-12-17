@@ -174,7 +174,16 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     )
   })
   const readings = usePlanReadings()
-  const limits = useMemo(() => (agent ? newestLimits(readings, agent) : []), [readings, agent])
+  const agentOfficialDisabled = Boolean(
+    agent &&
+    (agent.officialDisabled === true ||
+      (supportsModelProviders(agent.harnessId) &&
+        hostProviderConfigs[agent.id]?.officialDisabled === true)),
+  )
+  const limits = useMemo(
+    () => (agent && !agentOfficialDisabled ? newestLimits(readings, agent) : []),
+    [readings, agent, agentOfficialDisabled],
+  )
   const now = useNow()
   const [retryingBackup, setRetryingBackup] = useState(false)
 

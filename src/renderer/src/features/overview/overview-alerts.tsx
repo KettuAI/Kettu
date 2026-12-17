@@ -19,6 +19,10 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { accountAgents, tightestAccountOf } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
+import {
+  useAgentProvidersStore,
+  withOfficialDisabledAgents,
+} from '@renderer/stores/agent-providers'
 import { agentsOn, listedAgents, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
@@ -120,10 +124,18 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
 
   // 4. Plan limit window >= 85% across visible hosts.
   const readings = usePlanReadings()
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
 
   const highQuota = useMemo(() => {
     const accounts = accountAgents(
-      hostIds.map((hostId, idx) => ({ hostId, agents: listedAgents(hostAgentLists[idx]!) })),
+      hostIds.map((hostId, idx) => ({
+        hostId,
+        agents: withOfficialDisabledAgents(
+          listedAgents(hostAgentLists[idx]!),
+          providersByHost,
+          hostId,
+        ),
+      })),
       readings,
     )
     const tightest = tightestAccountOf(
@@ -141,7 +153,7 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
       reached: tightest.limit.state === 'reached',
       resetsAt: tightest.limit.resetsAt ?? null,
     }
-  }, [hostIds, hostAgentLists, readings, now, hostFilter])
+  }, [hostIds, hostAgentLists, providersByHost, readings, now, hostFilter])
 
   // 5. Downloaded Kettu update ready to install.
   const readyUpdateVersion = useUpdatesStore((s) =>

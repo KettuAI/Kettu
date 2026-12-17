@@ -117,7 +117,12 @@ export function tightestLimit(limits: readonly PlanLimit[], now: number): PlanLi
 export function limitReaders(agents: readonly AgentStatus[]): AgentId[] {
   return agents
     .filter(
-      (a) => a.registered !== false && !a.disabled && a.state === 'ready' && a.capabilities.reports,
+      (a) =>
+        a.registered !== false &&
+        !a.disabled &&
+        a.officialDisabled !== true &&
+        a.state === 'ready' &&
+        a.capabilities.reports,
     )
     .map((a) => a.id)
 }
@@ -143,8 +148,14 @@ export interface LimitRow {
 export function limitRows(agents: readonly AgentStatus[], now: number): LimitRow[] {
   const rows: LimitRow[] = []
   for (const agent of agents) {
-    // A removed or turned-off agent keeps its last limits, which nothing reads again.
-    if (agent.hidden || agent.disabled || agent.registered === false || agent.limits.length === 0) {
+    // A removed, turned-off, or official-disabled agent keeps no active official limits to show.
+    if (
+      agent.hidden ||
+      agent.disabled ||
+      agent.registered === false ||
+      agent.officialDisabled === true ||
+      agent.limits.length === 0
+    ) {
       continue
     }
     const limit = tightestLimit(agent.limits, now)
@@ -173,7 +184,7 @@ export function reachedLimit(
   model: ConfigOption | undefined,
   now: number,
 ): PlanLimit | null {
-  if (!agent) return null
+  if (!agent || agent.officialDisabled === true) return null
   return (
     limitsForModel(agent.limits, model).find(
       (l) => l.state === 'reached' && !l.extraUsage && (l.resetsAt === null || l.resetsAt > now),

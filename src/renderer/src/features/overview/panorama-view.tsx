@@ -36,6 +36,10 @@ import { artifactHost, botHost, errorMessage, host, routineHost } from '@rendere
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { accountAgents, tightestAccountOf } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
+import {
+  useAgentProvidersStore,
+  withOfficialDisabledAgents,
+} from '@renderer/stores/agent-providers'
 import { agentsOn, listedAgents, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -187,10 +191,18 @@ export function PanoramaView({
     useShallow((s) => quotaHostIds.map((id) => agentsOn(s, id))),
   )
   const readings = usePlanReadings()
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
 
   const quota = useMemo(() => {
     const accounts = accountAgents(
-      quotaHostIds.map((hostId, idx) => ({ hostId, agents: listedAgents(hostAgentLists[idx]!) })),
+      quotaHostIds.map((hostId, idx) => ({
+        hostId,
+        agents: withOfficialDisabledAgents(
+          listedAgents(hostAgentLists[idx]!),
+          providersByHost,
+          hostId,
+        ),
+      })),
       readings,
     )
     const tightest = tightestAccountOf(
@@ -211,7 +223,7 @@ export function PanoramaView({
       windowLabel: limitShort(tightest.limit),
       resetShort,
     }
-  }, [quotaHostIds, hostAgentLists, readings, now, hostFilter])
+  }, [quotaHostIds, hostAgentLists, providersByHost, readings, now, hostFilter])
 
   // Live jobs breakdown & filter.
   const jobCounts = useMemo(() => {

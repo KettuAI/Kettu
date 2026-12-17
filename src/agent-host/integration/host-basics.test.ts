@@ -1,7 +1,7 @@
 // Consolidated host startup, driver selection, sign-in, model refresh, and device delivery integration tests.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { writeFile, rm } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import { startTestHost, type TestHost, TestPort } from '../testing/harness'
@@ -804,6 +804,121 @@ describe('tool-output-append', () => {
         text: '/error --silent --hold 200',
         attachmentIds: [],
       })
+    })
+  })
+
+  describe('agentProviders.setOfficialDisabled limit cleanup (#6702)', () => {
+    it('clears cached official limits in agent.status and state/agents.json on toggle and startup restore', async () => {
+      const dir = await tempFolder('kettu-official-disabled-')
+      const stateDir = path.join(dir, 'state')
+      const agentsJsonPath = path.join(stateDir, 'agents.json')
+      await mkdir(stateDir, { recursive: true })
+      await writeFile(
+        agentsJsonPath,
+        JSON.stringify({
+          version: 1,
+          agents: {
+            codex: {
+              account: { kind: 'account', label: 'ChatGPT Plus', email: 'dev@example.com' },
+              limits: [
+                {
+                  window: 'seven_day',
+                  label: 'Weekly',
+                  usedPercent: 95,
+                  resetsAt: 1_770_600_000_000,
+                  state: 'warning',
+                  observedAt: 1_770_000_000_000,
+                },
+              ],
+            },
+          },
+        }),
+      )
+
+      const host1 = await startTestHost({
+        userDataPath: dir,
+        fakeAs: ['codex'],
+        protocols: { codex: 'codex-app-server' },
+      })
+      hosts.push(host1)
+      const port = host1.connect()
+
+      const beforeList = await port.request('agents.list', undefined)
+      const beforeCodex = beforeList.find((agent) => agent.id === 'codex')
+      expect(beforeCodex?.officialDisabled).toBeUndefined()
+      expect(beforeCodex?.limits).toHaveLength(1)
+
+      port.events.length = 0
+      await port.request('agentProviders.setOfficialDisabled', {
+        agentId: 'codex',
+        disabled: true,
+      })
+
+      await port.until(() =>
+        port.events.some(
+          (event) =>
+            event.type === 'agent.status' &&
+            event.status.id === 'codex' &&
+            event.status.officialDisabled === true &&
+            event.status.limits.length === 0,
+        ),
+      )
+
+      const afterList = await port.request('agents.list', undefined)
+      const afterCodex = afterList.find((agent) => agent.id === 'codex')
+      expect(afterCodex?.officialDisabled).toBe(true)
+      expect(afterCodex?.limits).toEqual([])
+
+      await host1.stop()
+      hosts.pop()
+
+      const savedAfterToggle = JSON.parse(await readFile(agentsJsonPath, 'utf8')) as {
+        agents: { codex?: { limits: unknown[] } }
+      }
+      expect(savedAfterToggle.agents.codex?.limits).toEqual([])
+
+      // Simulate an upgraded host starting with pre-existing stale limits while officialDisabled is true.
+      await writeFile(
+        agentsJsonPath,
+        JSON.stringify({
+          version: 1,
+          agents: {
+            codex: {
+              account: { kind: 'account', label: 'ChatGPT Plus', email: 'dev@example.com' },
+              limits: [
+                {
+                  window: 'seven_day',
+                  label: 'Weekly',
+                  usedPercent: 95,
+                  resetsAt: 1_770_600_000_000,
+                  state: 'warning',
+                  observedAt: 1_770_000_000_000,
+                },
+              ],
+            },
+          },
+        }),
+      )
+
+      const host2 = await startTestHost({
+        userDataPath: dir,
+        fakeAs: ['codex'],
+        protocols: { codex: 'codex-app-server' },
+      })
+      hosts.push(host2)
+      const port2 = host2.connect()
+      const restartedList = await port2.request('agents.list', undefined)
+      const restartedCodex = restartedList.find((agent) => agent.id === 'codex')
+      expect(restartedCodex?.officialDisabled).toBe(true)
+      expect(restartedCodex?.limits).toEqual([])
+
+      await host2.stop()
+      hosts.pop()
+
+      const savedAfterRestart = JSON.parse(await readFile(agentsJsonPath, 'utf8')) as {
+        agents: { codex?: { limits: unknown[] } }
+      }
+      expect(savedAfterRestart.agents.codex?.limits).toEqual([])
     })
   })
 })

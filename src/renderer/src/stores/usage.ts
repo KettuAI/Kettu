@@ -37,6 +37,7 @@ import {
   type UsagePageFreshnessInput,
 } from '@renderer/lib/usage-freshness'
 import { agentsOn, listedAgents, useAgentsStore } from './agents'
+import { useAgentProvidersStore, withOfficialDisabledAgents } from './agent-providers'
 
 export {
   isUsagePageFresh,
@@ -271,9 +272,17 @@ export function planLimitWays(
   isReachable: (hostId: string | null) => boolean = reachable,
 ): Map<string, LimitWay[]> {
   const state = useAgentsStore.getState()
+  const providersByHost = useAgentProvidersStore.getState().byHost
   const hosts = [null, ...otherHosts(useHostsStore.getState()).map((h) => h.id)]
   return limitWays(
-    hosts.map((hostId) => ({ hostId, agents: listedAgents(agentsOn(state, hostId)) })),
+    hosts.map((hostId) => ({
+      hostId,
+      agents: withOfficialDisabledAgents(
+        listedAgents(agentsOn(state, hostId)),
+        providersByHost,
+        hostId,
+      ),
+    })),
     isReachable,
   )
 }
@@ -346,9 +355,14 @@ export function useUsageHostAgents(): HostAgentList[] {
   const others = useHostsStore(useShallow((s) => otherHosts(s).map((h) => h.id)))
   const ids = useMemo(() => (key === ALL_SCOPE_KEY ? [null, ...others] : [key]), [key, others])
   const lists = useAgentsStore(useShallow((s) => ids.map((id) => agentsOn(s, id))))
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
   return useMemo(
-    () => ids.map((hostId, index) => ({ hostId, agents: listedAgents(lists[index]!) })),
-    [ids, lists],
+    () =>
+      ids.map((hostId, index) => ({
+        hostId,
+        agents: withOfficialDisabledAgents(listedAgents(lists[index]!), providersByHost, hostId),
+      })),
+    [ids, lists, providersByHost],
   )
 }
 
