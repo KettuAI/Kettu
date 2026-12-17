@@ -40542,3 +40542,109 @@ describe('startValues normalization and pre-start validation before SDK launch (
     expect(newSession).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('replayed background tool settlement on session reload (#6725)', () => {
+  it('settles replayed in_progress tool calls on finishReplay so reloaded sessions never show ghost running commands', async () => {
+    const repo = path.join(dir, 'repo-replay-settle-6725')
+    await mkdir(repo, { recursive: true })
+    const targets = new Map<string, SessionTarget>()
+    const connection = {
+      isClosed: false,
+      newSession: async () => ({ sessionId: 'acp-replay-1', config: [] }),
+      loadSession: async (acpSessionId: string) => {
+        const target = targets.get(acpSessionId)
+        target?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'user',
+                id: 'u:1',
+                content: [{ type: 'text', text: 'check db' }],
+                at: 1_000,
+              },
+            },
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id: 't:call-12',
+                toolKind: 'execute',
+                title: 'Run run_command',
+                status: 'in_progress',
+                rawInput: 'mysql -e "SELECT label_type FROM items"',
+                content: [],
+                locations: [],
+                permission: null,
+                permissionResult: null,
+              },
+            },
+          ],
+          effects: [],
+        })
+        return { config: [] }
+      },
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      prompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+      cancel: async () => {},
+      setConfigOption: async () => [],
+      register: (id: string, target: SessionTarget) => {
+        targets.set(id, target)
+      },
+      unregister: (id: string) => {
+        targets.delete(id)
+      },
+      reopen: () => {},
+      close: () => {},
+      closed: new Promise<void>(() => {}),
+      listSessions: async () => ({
+        sessions: [{ sessionId: 'acp-replay-1', title: 'DB check', updatedAt: null, cwd: repo }],
+        nextCursor: null,
+      }),
+      stopTask: async () => {},
+      taskOutput: async () => ({ output: '', truncated: false }),
+    }
+    const runtime = {
+      connection,
+      init: {
+        name: 'Antigravity',
+        version: '1.5.30',
+        capabilities: {
+          listSessions: true,
+          loadSession: true,
+          resumeSession: true,
+          closeSession: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [],
+      },
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          ensureReady: async () => runtime,
+          runtime: () => runtime,
+          has: () => true,
+          name: () => 'Google Antigravity',
+          sessionsChanged: () => {},
+          signedIn: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+    const imported = await sessions.importSession({
+      agentId: 'antigravity',
+      acpSessionId: 'acp-replay-1',
+      projectPath: repo,
+    })
+
+    const snapshot = await sessions.open(imported.id)
+    expect(snapshot.session.background).toEqual([])
+    const tool = snapshot.entries.find((entry) => entry.id === 't:call-12')
+    expect(tool).toMatchObject({ kind: 'tool', status: 'cancelled' })
+    sessions.shutdown()
+  })
+})

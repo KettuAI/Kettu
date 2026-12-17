@@ -22,8 +22,11 @@ export const MAX_TASK_LOG_BYTES = 512 * 1024
 /** 看板内联预览读取尾部输出的字节窗口（8 KiB）。 */
 export const AGY_TASK_OUTPUT_BYTES = 8 * 1024
 
-/** `transcript.jsonl` 尾部兜底扫描的最大字节窗口（256 KiB）。 */
-const TRANSCRIPT_TAIL_BYTES = 256 * 1024
+/** Max byte window scanned backwards in `transcript.jsonl` when resolving task logs or exits. */
+const TRANSCRIPT_SEARCH_MAX_BYTES = 16 * 1024 * 1024
+
+/** Fast byte-level pre-filter before decoding and parsing JSONL lines. */
+const TASK_DESC_NEEDLE = Buffer.from('Task Description:', 'utf8')
 
 /** 仅允许合法的会话 ID，防止路径穿越。 */
 const SESSION_ID = /^[A-Za-z0-9._-]+$/
@@ -40,10 +43,14 @@ const TASK_DESC_IN_TEXT = /^Task Description:\s*(.+)$/m
 /** 从 transcript 记录文本中提取 `task id:`。 */
 const TASK_ID_IN_TEXT = /task id:\s*([^\s"'`]+)/i
 
-/** 从 transcript 后台任务完成消息中提取已结束的任务 ID。 */
-const TASK_FINISHED_IN_TEXT = /Task id\s+"([^"]+)"\s+finished with result:/i
+/** Matches terminal background task notification headers emitted by agy. */
+const TASK_TERMINAL_HEADER_RE =
+  /Task id\s+"([^"]+)"\s+(finished with result|was cancel+ed with result|was killed(?:\s+with result)?|was stopped(?:\s+with result)?|was terminated(?:\s+with result)?|failed with (?:result|error)):/gi
 
-/** 从 transcript 完成消息中提取命令退出码或信号终止行。 */
+/** Boundary separating batched `[Message]` entries inside a single `<SYSTEM_MESSAGE>` record. */
+const MESSAGE_BOUNDARY_RE = /\n(?:\[Message\]\s|<\/SYSTEM_MESSAGE>)/
+
+/** Extracts exit code or signal termination summary lines from agy task completion results. */
 const TASK_EXIT_LINE =
   /^(Command exited with code (-?\d+)\.|Command was terminated by signal or canceled\.)$/m
 
@@ -162,6 +169,7 @@ export async function findAgyTaskLogFromTranscript(
     await scanBackwards(
       transcriptPath,
       (lineBuf) => {
+        if (!lineBuf.includes(TASK_DESC_NEEDLE)) return false
         const trimmed = lineBuf.toString('utf8').trim()
         if (!trimmed.startsWith('{')) return false
         let parsed: Record<string, unknown>
@@ -200,7 +208,7 @@ export async function findAgyTaskLogFromTranscript(
         fallbackCandidate ??= safeFile
         return false
       },
-      { limit: TRANSCRIPT_TAIL_BYTES },
+      { limit: TRANSCRIPT_SEARCH_MAX_BYTES },
     )
   } catch {
     return null
@@ -214,8 +222,12 @@ export interface AgyTaskTranscriptCompletion {
   summary: string | null
 }
 
-/** 从日志文件名（如 `.../task-88.log`）或完整 taskId 提取短任务 ID（如 `task-88`）。 */
-function extractShortTaskId(
+export interface AgyTaskCompletionMatch extends AgyTaskTranscriptCompletion {
+  taskId: string
+}
+
+/** Extracts the short task id (e.g. `task-88`) from a full task id or task log path. */
+export function extractShortTaskId(
   taskId: string | null | undefined,
   logPath: string | null | undefined,
 ): string | null {
@@ -233,9 +245,91 @@ function extractShortTaskId(
   return null
 }
 
+function firstSummaryLine(segment: string): string | null {
+  for (const raw of segment.split('\n')) {
+    const line = raw.trim()
+    if (!line) continue
+    if (/^(?:Duration|Log|Task logs are available at):/i.test(line)) continue
+    return line.length > 160 ? `${line.slice(0, 159)}...` : line
+  }
+  return null
+}
+
 /**
- * 倒序扫描同会话 `transcript.jsonl` 尾部，核实指定后台任务是否已被 agy 记录为已结束。
- * 仅在精确匹配 taskId / 短任务 ID 并观测到 `finished with result:` 记录时返回结束态，绝不猜测。
+ * Parses all terminal agy background-task completion, cancellation, or failure notifications
+ * embedded in a system message or transcript entry. Still-running timeout pings never match.
+ */
+export function parseAgyTaskCompletions(text: string): AgyTaskCompletionMatch[] {
+  if (!text || !/Task id\s+"/i.test(text)) return []
+  const normalized = text.replace(/\r\n?/g, '\n')
+  const headers: { taskId: string; verb: string; start: number; bodyStart: number }[] = []
+  TASK_TERMINAL_HEADER_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = TASK_TERMINAL_HEADER_RE.exec(normalized)) !== null) {
+    const taskId = match[1]?.trim()
+    const verb = match[2]?.toLowerCase() ?? ''
+    if (!taskId) continue
+    headers.push({
+      taskId,
+      verb,
+      start: match.index,
+      bodyStart: match.index + match[0].length,
+    })
+  }
+  if (headers.length === 0) return []
+
+  const results: AgyTaskCompletionMatch[] = []
+  for (let i = 0; i < headers.length; i++) {
+    const current = headers[i]!
+    const nextStart = headers[i + 1]?.start ?? normalized.length
+    let segment = normalized.slice(current.bodyStart, nextStart)
+    const boundary = MESSAGE_BOUNDARY_RE.exec(segment)
+    if (boundary) segment = segment.slice(0, boundary.index)
+
+    const exitMatch = TASK_EXIT_LINE.exec(segment)
+    if (
+      current.verb.startsWith('was cancel') ||
+      current.verb.startsWith('was killed') ||
+      current.verb.startsWith('was stopped') ||
+      current.verb.startsWith('was terminated')
+    ) {
+      results.push({
+        taskId: current.taskId,
+        status: 'stopped',
+        summary: exitMatch?.[1] ?? firstSummaryLine(segment),
+      })
+      continue
+    }
+    if (current.verb.startsWith('failed')) {
+      results.push({
+        taskId: current.taskId,
+        status: 'failed',
+        summary: exitMatch?.[1] ?? firstSummaryLine(segment),
+      })
+      continue
+    }
+    if (!exitMatch) {
+      results.push({ taskId: current.taskId, status: 'completed', summary: null })
+      continue
+    }
+    const summary = exitMatch[1]!
+    if (exitMatch[2] === undefined) {
+      results.push({ taskId: current.taskId, status: 'stopped', summary })
+      continue
+    }
+    const code = Number(exitMatch[2])
+    results.push({
+      taskId: current.taskId,
+      status: code === 0 ? 'completed' : 'failed',
+      summary,
+    })
+  }
+  return results
+}
+
+/**
+ * Scans `transcript.jsonl` backwards to confirm whether a background task already finished,
+ * failed, or was canceled. Only matches explicit terminal records for the exact task id.
  */
 export async function findAgyTaskCompletionFromTranscript(
   sessionId: string,
@@ -250,11 +344,13 @@ export async function findAgyTaskCompletionFromTranscript(
   if (!transcriptPath) return null
 
   const normalizedFullId = taskId?.trim() || null
+  const shortIdNeedle = Buffer.from(shortId, 'utf8')
   let found: AgyTaskTranscriptCompletion | null = null
   try {
     await scanBackwards(
       transcriptPath,
       (lineBuf) => {
+        if (!lineBuf.includes(shortIdNeedle)) return false
         const trimmed = lineBuf.toString('utf8').trim()
         if (!trimmed.startsWith('{')) return false
         let parsed: Record<string, unknown>
@@ -265,33 +361,19 @@ export async function findAgyTaskCompletionFromTranscript(
         }
         const content = typeof parsed.content === 'string' ? parsed.content : ''
         if (!content) return false
-        const finishedMatch = TASK_FINISHED_IN_TEXT.exec(content)
-        if (!finishedMatch?.[1]) return false
-        const finishedId = finishedMatch[1].trim()
-        const finishedShort = extractShortTaskId(finishedId, null)
-        const idMatches =
-          (normalizedFullId !== null && finishedId === normalizedFullId) ||
-          finishedShort === shortId
-        if (!idMatches) return false
-
-        const exitMatch = TASK_EXIT_LINE.exec(content)
-        if (!exitMatch) {
-          found = { status: 'completed', summary: null }
+        const completions = parseAgyTaskCompletions(content)
+        for (let i = completions.length - 1; i >= 0; i--) {
+          const item = completions[i]!
+          const itemShort = extractShortTaskId(item.taskId, null)
+          const idMatches =
+            (normalizedFullId !== null && item.taskId === normalizedFullId) || itemShort === shortId
+          if (!idMatches) continue
+          found = { status: item.status, summary: item.summary }
           return true
         }
-        const summary = exitMatch[1]!
-        if (exitMatch[2] === undefined) {
-          found = { status: 'stopped', summary }
-          return true
-        }
-        const code = Number(exitMatch[2])
-        found = {
-          status: code === 0 ? 'completed' : 'failed',
-          summary,
-        }
-        return true
+        return false
       },
-      { limit: TRANSCRIPT_TAIL_BYTES },
+      { limit: TRANSCRIPT_SEARCH_MAX_BYTES },
     )
   } catch {
     return null
