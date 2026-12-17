@@ -275,6 +275,11 @@ export interface SessionView {
   /** The agent said this conversation cannot be cut, as a Codex thread of the older format. */
   noRewind?: boolean
   /**
+   * The agent cannot fork this conversation to rewind past its first prompt (for example, an
+   * Antigravity session that has invoked subagents); only editing the first prompt remains valid.
+   */
+  noForkRewind?: boolean
+  /**
    * Ephemeral: live extension status entries and text widgets for this session (such as Pi
    * `setStatus` and `setWidget`). Absent or null when none are active.
    */

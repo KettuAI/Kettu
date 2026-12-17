@@ -52,6 +52,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   readAuthStatus?: Optional<'readAuthStatus'>
   copySession?: Optional<'copySession'>
   canRewind?: Optional<'canRewind'>
+  canForkRewind?: Optional<'canForkRewind'>
   rewindSession?: Optional<'rewindSession'>
   stageRewind?: Optional<'stageRewind'>
   unstageRewind?: Optional<'unstageRewind'>
@@ -101,6 +102,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     // What a session asks goes to the connection that runs it.
     if (held.copySession) this.copySession = (id, ...a) => this.of(id).copySession!(id, ...a)
     if (held.canRewind) this.canRewind = (id, ...a) => this.of(id).canRewind!(id, ...a)
+    if (held.canForkRewind) this.canForkRewind = (id, ...a) => this.of(id).canForkRewind!(id, ...a)
     if (held.rewindSession) this.rewindSession = (id, ...a) => this.of(id).rewindSession!(id, ...a)
     if (held.stageRewind) this.stageRewind = (id, ...a) => this.of(id).stageRewind!(id, ...a)
     if (held.unstageRewind) this.unstageRewind = (id, ...a) => this.of(id).unstageRewind!(id, ...a)

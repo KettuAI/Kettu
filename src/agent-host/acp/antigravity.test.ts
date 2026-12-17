@@ -25,8 +25,11 @@ import {
 } from '@shared/thread'
 import {
   AgentRequestError,
+  ForkSubagentUnsupportedError,
   optionAnswer,
   RewindPointMissingError,
+  RewindUnsupportedError,
+  SideQuestionUnsupported,
   type ConnectionHooks,
   type PermissionAnswer,
   type PermissionRequest,
@@ -37,6 +40,11 @@ import { setLocale } from '../i18n'
 import { newTurnScope, type MapperEffect } from '../session-updates'
 import { AcpConnection, inProcessTransport, type AcpHooks } from './connection'
 import { isAgyProcessLostError } from './agy-access'
+import {
+  isAgyForkInvalidPointError,
+  isAgyForkSubagentUnsupportedError,
+  isAgyForkUnsupportedError,
+} from './agy-fork'
 import { AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT } from './agy-not-found-retry'
 import { AgyContextEstimator } from './agy-context'
 import type { AgyStore } from './agy-subagents'
@@ -7050,6 +7058,103 @@ describe('Antigravity /swarm 集成（状态同步、死文案剥离与 Worker �
     expect(genericInit.capabilities.rewind).toBeUndefined()
     expect(genericConn.rewindSession).toBeUndefined()
     genericConn.close()
+  })
+
+  it('classifies upstream subagent fork rejection cleanly across fork, hidden side-fork, rewind, and canForkRewind (#6243)', async () => {
+    const rawMsg =
+      'Failed to fork session agy-sub-1: forking is not supported for conversations that have invoked subagents'
+    expect(isAgyForkSubagentUnsupportedError(new RequestError(-32603, rawMsg))).toBe(true)
+    expect(isAgyForkSubagentUnsupportedError(new RequestError(-32602, rawMsg))).toBe(true)
+    expect(
+      isAgyForkSubagentUnsupportedError(
+        new RequestError(-32603, 'Internal error', { details: rawMsg }),
+      ),
+    ).toBe(true)
+    expect(isAgyForkUnsupportedError(new RequestError(-32603, rawMsg))).toBe(false)
+    expect(isAgyForkInvalidPointError(new RequestError(-32602, rawMsg))).toBe(false)
+
+    let forkAttempts = 0
+    const storeChildren = new Map<string, Array<{ id: string; parentId: string }>>()
+    const app = agent({ name: 'agy-subagent-fork-guard' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, close: {}, fork: {} },
+        },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.28' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.fork, () => {
+        forkAttempts++
+        throw new RequestError(-32603, rawMsg)
+      })
+
+    const conn = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      agyAppDataDir: async () => 'antigravity-cli',
+      agyStore: async (parentIds) =>
+        parentIds.flatMap((parentId) =>
+          (storeChildren.get(parentId) ?? []).map((child) => ({
+            ...child,
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            killed: false,
+            agent: 'research',
+            title: 'Child',
+          })),
+        ),
+    })
+    await conn.initialize('1.0.0')
+
+    // canForkRewind reports true before subagents and false once a child exists in agy's store.
+    expect(await conn.canForkRewind!('agy-clean', '/repo')).toBe(true)
+    storeChildren.set('agy-sub-1', [{ id: 'child-1', parentId: 'agy-sub-1' }])
+    expect(await conn.canForkRewind!('agy-sub-1', '/repo')).toBe(false)
+
+    // Normal fork surfaces a localized ForkSubagentUnsupportedError without retrying full-access downgrade.
+    const forkErr = await conn
+      .forkSession('agy-sub-1', '/repo', { fullAccess: true })
+      .catch((error: unknown) => error)
+    expect(forkErr).toBeInstanceOf(ForkSubagentUnsupportedError)
+    expect((forkErr as Error).message).toContain('Google Antigravity')
+    expect((forkErr as Error).message).not.toContain('Failed to fork session')
+    expect(forkAttempts).toBe(1)
+
+    // Hidden side-chat fork converts to SideQuestionUnsupported so side chat falls back to hidden text copy.
+    await expect(conn.forkSession('agy-sub-1', '/repo', { hidden: 'side' })).rejects.toBeInstanceOf(
+      SideQuestionUnsupported,
+    )
+
+    // Rewind past turn 1 maps to RewindUnsupportedError (not RewindPointMissingError), even in zh-CN.
+    setLocale('zh-CN')
+    try {
+      const rewindErr = await conn.rewindSession!(
+        'agy-sub-1',
+        '/repo',
+        {
+          ref: null,
+          text: 'second',
+          occurrence: 1,
+          isFirst: false,
+          previousForkPoint: { messageId: 'step-1', text: 'first reply', occurrence: 1 },
+        },
+        null,
+      ).catch((error: unknown) => error)
+      expect(rewindErr).toBeInstanceOf(RewindUnsupportedError)
+      expect(rewindErr).not.toBeInstanceOf(RewindPointMissingError)
+      expect((rewindErr as RewindUnsupportedError).reason).toBe('subagent')
+      expect((rewindErr as Error).message).toContain('子智能体')
+      expect((rewindErr as Error).message).not.toContain('Failed to fork session')
+    } finally {
+      setLocale('en')
+    }
+
+    conn.close()
   })
 })
 

@@ -22,7 +22,10 @@ import {
 import { describe, expect, it, vi } from 'vitest'
 import {
   AgentRequestError,
+  ForkSubagentUnsupportedError,
   RewindPointMissingError,
+  RewindUnsupportedError,
+  SideQuestionUnsupported,
   type PermissionAnswer,
   type PermissionRequest,
   type SessionTarget,
@@ -909,6 +912,71 @@ describe('ACP v2 connection end-to-end', () => {
         null,
       ),
     ).rejects.toBeInstanceOf(RewindPointMissingError)
+    conn.close()
+  })
+
+  it('guards Antigravity v2 fork, hidden side-fork, rewind, and canForkRewind after subagent invocation (#6243)', async () => {
+    const rawMsg =
+      'Failed to fork session s-sub: forking is not supported for conversations that have invoked subagents'
+    const storeChildren = new Map<string, Array<{ id: string; parentId: string }>>()
+    const app = v2Agent({ name: 'agy-v2-subagent-fork' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', title: 'Google Antigravity', version: '1.5.28' },
+        capabilities: {
+          session: { resume: {}, close: {}, fork: {} },
+        },
+        authMethods: [],
+      }))
+      .onRequest(v2Methods.agent.session.fork, () => {
+        throw new V2RequestError(-32603, rawMsg)
+      })
+
+    const conn = AcpV2Connection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      agyAppDataDir: async () => 'antigravity-cli',
+      agyStore: async (parentIds) =>
+        parentIds.flatMap((parentId) =>
+          (storeChildren.get(parentId) ?? []).map((child) => ({
+            ...child,
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            killed: false,
+            agent: 'research',
+            title: 'Child',
+          })),
+        ),
+    })
+    await conn.initialize('1.0.0')
+
+    expect(await conn.canForkRewind!('s-clean', '/repo')).toBe(true)
+    storeChildren.set('s-sub', [{ id: 'child-1', parentId: 's-sub' }])
+    expect(await conn.canForkRewind!('s-sub', '/repo')).toBe(false)
+
+    await expect(conn.forkSession('s-sub', '/repo', {})).rejects.toBeInstanceOf(
+      ForkSubagentUnsupportedError,
+    )
+    await expect(conn.forkSession('s-sub', '/repo', { hidden: 'side' })).rejects.toBeInstanceOf(
+      SideQuestionUnsupported,
+    )
+    const rewindErr = await conn.rewindSession!(
+      's-sub',
+      '/repo',
+      {
+        ref: null,
+        text: 'second',
+        occurrence: 1,
+        isFirst: false,
+        previousForkPoint: { messageId: 'm-1', text: 'first reply', occurrence: 1 },
+      },
+      null,
+    ).catch((error: unknown) => error)
+    expect(rewindErr).toBeInstanceOf(RewindUnsupportedError)
+    expect((rewindErr as Error).message).not.toContain('Failed to fork session')
     conn.close()
   })
 

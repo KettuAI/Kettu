@@ -650,6 +650,8 @@ export interface SessionRecord {
   memorySentAt?: string
   /** Its agent said the conversation cannot be cut, as for an older Codex thread. */
   noRewind?: true
+  /** Its agent cannot fork this conversation to rewind past its first prompt (e.g. agy subagents). */
+  noForkRewind?: true
   /** Native branch leaf id selected inside the session (Pi), kept across reopen/reconnect. */
   branchLeafId?: string | null
   /** Brought into Kettu via `sessions.import`, so its history comes from the agent on first open. */
@@ -1927,6 +1929,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { memorySentAt: item.memorySentAt }
         : {}),
       ...(item.noRewind === true ? { noRewind: true as const } : {}),
+      ...(item.noForkRewind === true ? { noForkRewind: true as const } : {}),
       ...(item.branchLeafId === null || (isString(item.branchLeafId) && item.branchLeafId !== '')
         ? { branchLeafId: item.branchLeafId }
         : {}),
