@@ -14120,6 +14120,13 @@ describe('sessions.retry error recovery and subagent guard', () => {
       id: 'u:1',
       content: [{ type: 'text', text: 'Earlier settled user message' }],
     }
+    const settledReply: ThreadEntry = {
+      kind: 'agent',
+      id: 'a:1',
+      markdown: 'Started background task.',
+      attachments: [],
+      streaming: false,
+    }
     const settledEnd: ThreadEntry = {
       kind: 'turn_end',
       id: 'te:2',
@@ -14145,6 +14152,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
       session: EMPTY_SESSION,
       entries: [
         { pos: 0, entry: userEntry },
+        { pos: 99, entry: settledReply },
         { pos: 100, entry: settledEnd },
         { pos: 101, entry: wakeupThought },
         { pos: 102, entry: failedNotice },
@@ -14251,6 +14259,275 @@ describe('sessions.retry error recovery and subagent guard', () => {
           kettu: true,
           from: { sessionId: '', title: '', report: false, event: { kind: 'retried' } },
         },
+      },
+    ])
+  })
+
+  it('resends original prompt and clears returned draft when retrying a zero-output turn_end, and preserves returned draft when continuing in place (#6778, #6779)', async () => {
+    const repo = path.join(dir, 'repo-empty-turn-end-retry')
+    await mkdir(repo, { recursive: true })
+
+    const promptCalls: unknown[] = []
+    const returnedClearedEvents: Array<{
+      sessionId: string
+      match?: { text?: string; attachmentIds?: string[] }
+    }> = []
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      resumeSession: async () => ({ config: [] }),
+      prompt: async (_acpId: string, prompt: unknown) => {
+        promptCalls.push(prompt)
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+
+    const emptyTurnUser: ThreadEntry = {
+      kind: 'user',
+      id: 'u:empty',
+      content: [{ type: 'text', text: 'Original user question with context' }],
+    }
+    const emptyTurnEnd: ThreadEntry = {
+      kind: 'turn_end',
+      id: 'te:empty',
+      stopReason: 'end_turn',
+      durationMs: 14_943,
+    }
+    const emptyTurnFailed: ThreadEntry = {
+      kind: 'notice',
+      id: 'n:empty',
+      severity: 'error',
+      title: 'The turn failed',
+      description: 'FAILED_PRECONDITION (code 400)',
+      cause: 'turn_failed',
+    }
+
+    const settledUser: ThreadEntry = {
+      kind: 'user',
+      id: 'u:settled',
+      content: [
+        { type: 'text', text: 'Run background build and monitor' },
+        {
+          type: 'ref',
+          ref: {
+            kind: 'attachment',
+            attachment: {
+              id: 'att-settled-1',
+              type: 'image',
+              name: 'screenshot.png',
+              uri: null,
+              mimeType: 'image/png',
+              size: 128,
+              sent: 'image',
+              thumb: null,
+              blob: null,
+            },
+          },
+        },
+      ],
+    }
+    const settledReply: ThreadEntry = {
+      kind: 'agent',
+      id: 'a:settled',
+      markdown: 'Build started in the background.',
+      attachments: [],
+      streaming: false,
+    }
+    const settledTurnEnd: ThreadEntry = {
+      kind: 'turn_end',
+      id: 'te:settled',
+      stopReason: 'end_turn',
+      durationMs: 5_000,
+    }
+    const wakeupThought: ThreadEntry = {
+      kind: 'thought',
+      id: 'th:settled',
+      markdown: 'Background command finished',
+      streaming: false,
+    }
+    const settledFailed: ThreadEntry = {
+      kind: 'notice',
+      id: 'n:settled',
+      severity: 'error',
+      title: 'The turn failed',
+      description: 'temporary upstream error',
+      cause: 'turn_failed',
+    }
+
+    const storedById = new Map<string, StoredThread>([
+      [
+        'sess-empty-turn-end',
+        {
+          head: { agentId: 'antigravity', acpSessionId: 'acp-empty-1' },
+          session: EMPTY_SESSION,
+          entries: [
+            { pos: 0, entry: emptyTurnUser },
+            { pos: 1, entry: emptyTurnEnd },
+            { pos: 2, entry: emptyTurnFailed },
+          ],
+          setAside: [],
+        },
+      ],
+      [
+        'sess-settled-continue',
+        {
+          head: { agentId: 'antigravity', acpSessionId: 'acp-settled-1' },
+          session: EMPTY_SESSION,
+          entries: [
+            { pos: 0, entry: settledUser },
+            { pos: 1, entry: settledReply },
+            { pos: 2, entry: settledTurnEnd },
+            { pos: 3, entry: wakeupThought },
+            { pos: 4, entry: settledFailed },
+          ],
+          setAside: [],
+        },
+      ],
+    ])
+
+    const threads: Partial<ThreadStore> = {
+      page: async (sessionId) => {
+        const stored = storedById.get(sessionId)
+        if (!stored) return null
+        return {
+          head: stored.head,
+          session: stored.session,
+          entries: stored.entries.map((item) => item.entry),
+          from: 0,
+          older: null,
+          plan: null,
+        }
+      },
+      load: async (sessionId) => storedById.get(sessionId) ?? null,
+      write: async () => undefined,
+      putOrigin: async () => undefined,
+    }
+
+    const seed = manager({}, { threads })
+    const now = Date.now()
+    seed.file.save({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-empty-turn-end',
+          agentId: 'antigravity',
+          acpSessionId: 'acp-empty-1',
+          projectPath: repo,
+          title: 'Zero-output empty turn_end retry',
+          createdAt: now,
+          updatedAt: now,
+          lastViewedAt: now,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        } satisfies SessionRecord,
+        {
+          id: 'sess-settled-continue',
+          agentId: 'antigravity',
+          acpSessionId: 'acp-settled-1',
+          projectPath: repo,
+          title: 'Settled wakeup retry',
+          createdAt: now,
+          updatedAt: now,
+          lastViewedAt: now,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        } satisfies SessionRecord,
+      ],
+    })
+    // Seed unclaimed returned drafts for both sessions so we can assert clear vs preserve.
+    const seededReturned = returnedFile(dir, log)
+    seededReturned.save({
+      version: 1,
+      messages: [
+        {
+          sessionId: 'sess-empty-turn-end',
+          content: emptyTurnUser.content,
+          at: now,
+        },
+        {
+          sessionId: 'sess-settled-continue',
+          content: settledUser.content,
+          at: now,
+        },
+      ],
+    })
+    await Promise.all([seed.file.flush(), seededReturned.flush()])
+
+    const { sessions } = manager(
+      {},
+      {
+        threads,
+        events: {
+          returnedCleared: (sessionId, match) => {
+            returnedClearedEvents.push({ sessionId, match })
+          },
+        },
+        agents: {
+          name: () => 'Google Antigravity',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    // 1. Zero-output empty turn_end -> resends original user prompt AND clears returned draft.
+    await sessions.retry('sess-empty-turn-end')
+    await vi.waitFor(() => {
+      expect(promptCalls).toHaveLength(1)
+    })
+    expect(promptCalls[0]).toEqual([{ type: 'text', text: 'Original user question with context' }])
+    expect(returnedClearedEvents).toEqual([
+      {
+        sessionId: 'sess-empty-turn-end',
+        match: { text: 'Original user question with context', attachmentIds: [] },
+      },
+    ])
+    expect(sessions.takeReturned('sess-empty-turn-end')).toEqual([])
+
+    // 2. Real settled turn_end -> sends RETRY_CONTINUE_PROMPT and MUST NOT clear returned draft.
+    returnedClearedEvents.length = 0
+    await sessions.retry('sess-settled-continue')
+    await vi.waitFor(() => {
+      expect(promptCalls).toHaveLength(2)
+    })
+    expect(promptCalls[1]).toEqual([
+      {
+        type: 'text',
+        text: 'The previous turn failed before finishing. Continue the work from where you left off without repeating completed work.',
+      },
+    ])
+    expect(returnedClearedEvents).toEqual([])
+    expect(sessions.takeReturned('sess-settled-continue')).toEqual([
+      {
+        sessionId: 'sess-settled-continue',
+        content: settledUser.content,
       },
     ])
   })
@@ -34068,6 +34345,65 @@ describe('waitingBackground completion notification and unread state (#5478)', (
     await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
     expect(attentions).toHaveLength(2)
     expect(attentions[1]!.body).toBe('Follow-up summary ready.')
+  })
+
+  it('does not emit an empty turn_end when entering waitingBackground with zero segment output (#6777)', async () => {
+    const repo = path.join(dir, 'repo-bg-wait-zero-output')
+    await mkdir(repo, { recursive: true })
+
+    const hold = makeHoldAgent()
+    let clock = 1_764_400_150_000
+    const { sessions } = manager({}, { agents: hold.agents, now: () => clock })
+    await sessions.load()
+
+    const created = await sessions.create({
+      agentId: 'antigravity',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'Answer my question' }],
+    })
+    await vi.waitFor(() => expect(hold.prompts).toHaveLength(1))
+    const target = hold.targets.get(hold.prompts[0]!.acpSessionId)!
+
+    // Entering waitingBackground with zero output (hadSegmentOutput === false) must not write an
+    // empty `turn_end` marker.
+    clock += 1_000
+    target.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    const whileWaiting = await sessions.snapshot(created.id)
+    expect(whileWaiting.session.waitingBackground).toBe(true)
+    expect(whileWaiting.entries.filter((entry) => entry.kind === 'turn_end')).toEqual([])
+
+    // Once real output arrives after leaving waitingBackground and settles, `turn_end` IS written.
+    clock += 1_000
+    target.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: false }],
+    })
+    target.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-real-1',
+            markdown: 'Real response.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    const afterOutput = await sessions.snapshot(created.id)
+    expect(afterOutput.entries.filter((entry) => entry.kind === 'turn_end')).toHaveLength(1)
+
+    hold.prompts[0]!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    // Resolving after the settled waiting turn_end must not duplicate turn_end.
+    const afterEnd = await sessions.snapshot(created.id)
+    expect(afterEnd.entries.filter((entry) => entry.kind === 'turn_end')).toHaveLength(1)
   })
 
   it('notifies unread and suppresses background-dots stillRunning for ordinary sessions running only a passive daemon preview server (#5796)', async () => {
