@@ -3,7 +3,12 @@ import { create } from 'zustand'
 import { isSummaryBotWorkReadOnly } from '@renderer/stores/bots'
 import { IDLE_CONTROL, type ActiveControl } from '@shared/control'
 import type { PortConnectionState } from '@shared/port-rpc'
-import type { TerminalCommand, TerminalEvent, TerminalInfo } from '@shared/terminal-host'
+import {
+  isAgentPasswordWaiting,
+  type TerminalCommand,
+  type TerminalEvent,
+  type TerminalInfo,
+} from '@shared/terminal-host'
 import { findLocalUrl } from '@shared/terminal-text'
 import { emitAppEvent } from '@renderer/app/events'
 import {
@@ -216,7 +221,9 @@ function upsert(info: TerminalInfo, announceArrival = true): void {
   else if (!known && info.owner && (announceArrival || info.control.kind !== 'idle')) {
     agentTerminalArrived(panel, info.id, info.owner.sessionId)
   }
-  if (info.waiting === 'password' && before?.waiting !== 'password') passwordAsked(panel, info)
+  if (isAgentPasswordWaiting(info) && (!before || !isAgentPasswordWaiting(before))) {
+    passwordAsked(panel, info)
+  }
   replyRunInfo(info.id, info.busy, info.exitCode)
   const signIn = signIns.get(info.id)
   if (signIn) {
@@ -255,8 +262,8 @@ function agentTerminalArrived(panel: string, id: string, sessionId: string): voi
 }
 
 /**
- * A terminal of a session on screen asks for a password: the pane opens on it and the keyboard
- * goes to it, for the user to type it there.
+ * A terminal of a session on screen asks for a password an agent waits on: the pane opens on it
+ * and the keyboard goes to it, for the user to type it there.
  */
 function passwordAsked(panel: string, info: TerminalInfo): void {
   const sessionId = info.owner?.sessionId ?? info.sessionId
@@ -791,7 +798,14 @@ function markStale(test: (id: string) => boolean): void {
       if (t.stale || !test(id)) continue
       byId = {
         ...byId,
-        [id]: { ...t, stale: true, busy: false, waiting: null, control: IDLE_CONTROL },
+        [id]: {
+          ...t,
+          stale: true,
+          busy: false,
+          waiting: null,
+          waitingSource: null,
+          control: IDLE_CONTROL,
+        },
       }
       controls = withControl(controls, id, IDLE_CONTROL)
       ended.push(id)
