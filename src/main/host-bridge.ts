@@ -3,18 +3,19 @@
 
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import { countHostWorkingSessions } from '@shared/bots'
-import type {
-  HostBridgeAnswer,
-  HostBridgeCall,
-  HostBridgeTarget,
-  HostTargetAgent,
-  RemoteAgentCatalog,
-  RemoteHistoryTurn,
-  RemoteSessionInspect,
-  RemoteToolDelivery,
-  RemoteToolMarkReadResult,
-  RemoteToolStopResult,
-  RemoteToolUnarchiveResult,
+import {
+  resolveToolAgentStatus,
+  type HostBridgeAnswer,
+  type HostBridgeCall,
+  type HostBridgeTarget,
+  type HostTargetAgent,
+  type RemoteAgentCatalog,
+  type RemoteHistoryTurn,
+  type RemoteSessionInspect,
+  type RemoteToolDelivery,
+  type RemoteToolMarkReadResult,
+  type RemoteToolStopResult,
+  type RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
@@ -22,21 +23,7 @@ import type { SessionSnapshot } from '@shared/thread'
 
 /** 将 AgentStatus 映射为统一跨机目标视图里的可用状态。 */
 function bridgeAgentStatus(status: AgentStatus): HostTargetAgent['status'] | null {
-  if (status.registered === false || status.disabled || status.hidden) return null
-  switch (status.state) {
-    case 'not-installed':
-    case 'node-missing':
-    case 'node-outdated':
-      return 'not_installed'
-    case 'installing':
-      return 'installing'
-    case 'failed':
-      return 'failed'
-  }
-  if (status.uninstalled || (status.package && !status.package.installed && !status.cli)) {
-    return 'not_installed'
-  }
-  return status.signIn === 'required' ? 'needs_sign_in' : 'ready'
+  return resolveToolAgentStatus(status)
 }
 
 /** 判断远程调用错误是否属于旧版目标机尚未实现的新 RPC 方法。 */

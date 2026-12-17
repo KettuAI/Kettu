@@ -479,8 +479,9 @@ import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
 import { SessionManager, type SessionTimings } from './sessions'
 import { EnvironmentService, type EnvironmentServiceDeps } from './shell-env'
-import type { AgentProvidersConfig } from '@shared/agent-providers'
+import { hasUsableBoundProvider, type AgentProvidersConfig } from '@shared/agent-providers'
 import { ProviderLibrary, type ProviderLibraryService } from './providers'
+import { mergeProviderToolOptions } from './providers/tool-options'
 import {
   ProtocolBridgeInstallError,
   ProtocolBridgeSupervisor,
@@ -1984,6 +1985,7 @@ export class AgentHost {
     this.providers = this.providerLibrary
     this.agentProvidersStore = agentProvidersFile(options.userDataPath, log)
     this.providerLibrary.onChange(() => {
+      this.agents?.refreshProviderStates()
       this.hub.broadcast({ type: 'providers.changed' })
     })
     this.star = new GitHubStar({
@@ -2454,7 +2456,7 @@ export class AgentHost {
       projects: () => this.projects.list(),
       agents: () => this.agents.statuses(),
       localWorkingSessions: () => this.sessions.countWorkingSessions(),
-      agentOptions: (agentId) => this.agentOptions.get(agentId),
+      agentOptions: (agentId) => this.toolAgentOptions(agentId),
       roles: () => this.roles.list(),
       bridge: (call) => this.hostBridgeCall(call),
       onEventsNeeded: (needed) => {
@@ -2711,9 +2713,16 @@ export class AgentHost {
           return this.sessions.startFromTool(callerId, params)
         },
         carried: (callerId, agentId) => this.sessions.carriedOptions(callerId, agentId),
-        agentOptions: (agentId) => this.agentOptions.get(agentId),
-        optionsStale: (agentId) => this.agents.hasStaleConfigOptions(agentId),
-        readOptions: (agentId) => this.agents.readFirstOptions(agentId),
+        agentOptions: (agentId) => this.toolAgentOptions(agentId),
+        hasRawOptions: (agentId) => this.agentOptions.get(agentId) !== null,
+        optionsStale: (agentId) =>
+          this.agentProviders?.isOfficialDisabled(agentId)
+            ? Promise.resolve(false)
+            : this.agents.hasStaleConfigOptions(agentId),
+        readOptions: (agentId) =>
+          this.agentProviders?.isOfficialDisabled(agentId)
+            ? Promise.resolve()
+            : this.agents.readFirstOptions(agentId),
         choices: (sessionId) => this.sessions.toolChoices(sessionId),
         held: (sessionId) => this.sessions.firstHeld(sessionId),
         send: (sessionId, text, from, now) =>
@@ -2933,6 +2942,7 @@ export class AgentHost {
       envKeyIsSet: (agentId, variable) =>
         typeof this.agentEnvKeys[agentId]?.[variable] === 'string',
       isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
+      hasUsableBoundProvider: (agentId) => this.hasUsableBoundProviderFor(agentId),
     })
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
@@ -4722,6 +4732,7 @@ export class AgentHost {
     await host.migrateLegacyApiKeys(remembered).catch((error: unknown) => {
       writeLog('warn', 'providers', `旧版 API Key 迁移失败: ${(error as Error).message}`)
     })
+    host.agents.refreshProviderStates()
     await host.agentProviders.refreshOpenCodeCache(false).catch((error: unknown) => {
       writeLog(
         'warn',
@@ -7906,6 +7917,34 @@ export class AgentHost {
     return ordered
   }
 
+  /** Whether `agentId` currently has at least one routable bound Model API provider. */
+  private hasUsableBoundProviderFor(agentId: AgentId): boolean {
+    if (!this.agentProviders) return false
+    return hasUsableBoundProvider(
+      agentId,
+      this.agentProviders.getConfig(agentId),
+      this.providers.list(),
+    )
+  }
+
+  /**
+   * Returns `AgentOptions` for session tools and `sessions.toolCatalog`, combining cached native
+   * options with routable bound Model API provider models while hiding disabled/signed-out
+   * official sources.
+   */
+  private toolAgentOptions(agentId: AgentId): AgentOptions | null {
+    const cached = this.agentOptions.get(agentId)
+    if (!this.agentProviders) return cached
+    const status = this.agents.has(agentId) ? this.agents.status(agentId) : null
+    return mergeProviderToolOptions({
+      agentId,
+      cached,
+      config: this.agentProviders.getConfig(agentId),
+      providers: this.providers.list(),
+      officialSignedOut: status?.signIn === 'required',
+    })
+  }
+
   /** Runs a host lightweight task with any Kettu model provider configured for `target.agentId`. */
   private runLightWithProvider<T>(
     target: LightTarget,
@@ -10224,6 +10263,7 @@ export class AgentHost {
           })
         for (const { status, state } of listed) {
           if (state !== 'ready') continue
+          if (status.officialDisabled === true || status.signIn === 'required') continue
           const missing =
             (agentId !== undefined ||
               status.harnessId === 'cursor' ||
@@ -10236,7 +10276,7 @@ export class AgentHost {
           }
         }
         const agents = listed.map(({ status, state }) => {
-          const cached = this.agentOptions.get(status.id)
+          const cached = this.toolAgentOptions(status.id)
           const offer = offered(cached)
           const effortOptionId = offeredEffortOptionId(cached)
           const unranked = unrankedModesOf(cached)

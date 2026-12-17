@@ -928,6 +928,8 @@ export interface AgentStatus {
   limitsOff?: boolean
   /** True when the agent's official/native source is disabled in Model Providers settings. */
   officialDisabled?: boolean
+  /** True when the agent has at least one routable bound Model API provider. */
+  hasUsableProvider?: boolean
   /** Its sign-in and session history are shared with the vendor's own apps (Antigravity). */
   sharesSignIn?: boolean
   /** Antigravity account isolation state and fallback CLI commands; absent for other harnesses. */

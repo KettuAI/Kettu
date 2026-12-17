@@ -16,6 +16,7 @@ import { harnessOf, type AgentId } from '@shared/agents'
 import { countHostWorkingSessions, type BotWorkVisibility } from '@shared/bots'
 import {
   ACTIVE_DISPATCH_STATUSES,
+  resolveToolAgentStatus,
   type HostBridgeAnswer,
   type HostBridgeCall,
   type HostBridgeCreateSessionParams,
@@ -127,21 +128,7 @@ function clampLine(text: string, maxChars: number): string {
 }
 
 function localAgentStatus(status: AgentStatus): HostTargetAgent['status'] | null {
-  if (status.registered === false || status.disabled || status.hidden) return null
-  switch (status.state) {
-    case 'not-installed':
-    case 'node-missing':
-    case 'node-outdated':
-      return 'not_installed'
-    case 'installing':
-      return 'installing'
-    case 'failed':
-      return 'failed'
-  }
-  if (status.uninstalled || (status.package && !status.package.installed && !status.cli)) {
-    return 'not_installed'
-  }
-  return status.signIn === 'required' ? 'needs_sign_in' : 'ready'
+  return resolveToolAgentStatus(status)
 }
 
 function basenameOf(filePath: string): string {

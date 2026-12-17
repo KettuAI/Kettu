@@ -1009,4 +1009,59 @@ describe('main host-bridge', () => {
       payload: { sessionId: 'remote-user-1', text: 'Check status', from },
     })
   })
+
+  it('aligns remote Pi readiness with officialDisabled and hasUsableProvider flags (#6793)', async () => {
+    const hosts = [makeHost({ id: 'win-box', name: 'Win Desktop', platform: 'win32' })]
+    const openHostIds = new Set(['win-box'])
+    const callHost = vi.fn(async (_hostId: string, method: string) => {
+      if (method === 'projects.list') return []
+      if (method === 'sessions.list') return []
+      if (method === 'agents.list') {
+        return [
+          {
+            id: 'pi',
+            name: 'Pi',
+            harnessId: 'pi',
+            harnessName: 'Pi',
+            state: 'available',
+            signIn: 'required',
+            officialDisabled: true,
+            hasUsableProvider: true,
+          },
+          {
+            id: 'codex',
+            name: 'Codex',
+            harnessId: 'codex',
+            harnessName: 'Codex',
+            state: 'available',
+            signIn: 'signed-in',
+            officialDisabled: true,
+          },
+        ]
+      }
+      throw new Error('unknown method')
+    })
+
+    const targets = await listBridgeTargets({ hosts, openHostIds, callHost })
+    expect(targets[0]!.agents).toEqual([
+      expect.objectContaining({ id: 'pi', ready: true, status: 'ready' }),
+      expect.objectContaining({ id: 'codex', ready: false, status: 'needs_sign_in' }),
+    ])
+
+    const legacyCatalog = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      call: { kind: 'list_agents', hostId: 'win-box' },
+    })
+    expect(legacyCatalog.ok).toBe(true)
+    if (legacyCatalog.ok) {
+      expect(legacyCatalog.data).toMatchObject({
+        agents: [
+          expect.objectContaining({ id: 'pi', status: 'ready' }),
+          expect.objectContaining({ id: 'codex', status: 'needs_sign_in' }),
+        ],
+      })
+    }
+  })
 })

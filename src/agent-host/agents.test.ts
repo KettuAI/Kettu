@@ -103,6 +103,7 @@ async function createManager(options: {
   detect: (def: AgentDefinition, ctx: DetectContext) => Promise<Detection>
   probeCli?: (program: string) => Promise<CliVersion>
   isOfficialDisabled?: (agentId: AgentId) => boolean
+  hasUsableBoundProvider?: (agentId: AgentId) => boolean
 }) {
   const root = await tempFolder('kettu-agents-remembered-')
   const program = path.join(root, process.platform === 'win32' ? 'agent.cmd' : 'agent')
@@ -146,6 +147,9 @@ async function createManager(options: {
     processes: () => {},
     authCommands: () => {},
     ...(options.isOfficialDisabled ? { isOfficialDisabled: options.isOfficialDisabled } : {}),
+    ...(options.hasUsableBoundProvider
+      ? { hasUsableBoundProvider: options.hasUsableBoundProvider }
+      : {}),
   })
   return { agents, program, emitted, rememberedSnapshots }
 }
@@ -5697,5 +5701,40 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     expect(agents.limitsOf('codex')).toEqual([])
     expect(agents.cachedUsageLimits()).toEqual([])
     expect(rememberedSnapshots.at(-1)?.agents.codex?.limits).toEqual([])
+  })
+
+  it('tracks hasUsableProvider on AgentStatus and refreshes status on provider changes (#6793)', async () => {
+    let officialDisabled = true
+    let usableBound = false
+    const { agents, emitted } = await createManager({
+      catalog: [PI],
+      settings: () => makeSettings(),
+      detect: async () => ({
+        state: 'not-installed',
+        detail: 'missing',
+        reason: { kind: 'not-installed' },
+      }),
+      isOfficialDisabled: (agentId) => agentId === 'pi' && officialDisabled,
+      hasUsableBoundProvider: (agentId) => agentId === 'pi' && usableBound,
+    })
+
+    expect(agents.status('pi').officialDisabled).toBe(true)
+    expect(agents.status('pi').hasUsableProvider).toBeUndefined()
+    expect(await agents.hasStaleConfigOptions('pi')).toBe(false)
+
+    emitted.length = 0
+    usableBound = true
+    agents.refreshProviderStates()
+    expect(agents.status('pi').hasUsableProvider).toBe(true)
+    expect(emitted.at(-1)?.hasUsableProvider).toBe(true)
+
+    emitted.length = 0
+    usableBound = false
+    agents.refreshProviderStates('pi')
+    expect(agents.status('pi').hasUsableProvider).toBeUndefined()
+    expect(emitted.at(-1)?.hasUsableProvider).toBeUndefined()
+    officialDisabled = false
+    agents.officialDisabledChanged('pi', false)
+    expect(agents.status('pi').officialDisabled).toBeUndefined()
   })
 })
