@@ -9,7 +9,11 @@ import {
   parseBrowserPairingLink,
   type PairingPayload,
 } from '@shared/remote/pairing'
-import type { RedeemShortPairingResult } from '@shared/remote/short-pairing'
+import {
+  redeemShortPairingCode,
+  type RedeemShortPairingResult,
+  type ShortPairingFetch,
+} from '@shared/remote/short-pairing'
 import type { DiscoveryPairProgress, HostedDiscoveredHost } from './hosted/discovery'
 
 /** Active one-click discovery pairing controller handed back to the pairing page. */
@@ -65,6 +69,53 @@ export interface PairingControllerOptions {
   onChange(state: PairingStateSnapshot): void
   location?: PairingLocationLike | null
   target?: PairingFragmentTarget | null
+}
+
+export interface LinkPairingCopyKeys {
+  readonly toggle: 'pair.linkToggleHosted' | 'pair.linkToggle'
+  readonly label: 'pair.linkLabelHosted' | 'pair.linkLabel'
+  readonly placeholder: 'pair.linkPlaceholderHosted' | 'pair.linkPlaceholder'
+  readonly invalid: 'pair.notLinkHosted' | 'pair.notLink'
+}
+
+/**
+ * Selects the `web` locale keys for manual pairing. Only hosted web builds redeem 8-character
+ * short codes through the Kettu account service; self-hosted web builds stay isolated from cloud
+ * lookups and prompt only for a full pairing link.
+ */
+export function linkPairingCopyKeys(hosted: boolean): LinkPairingCopyKeys {
+  return hosted
+    ? {
+        toggle: 'pair.linkToggleHosted',
+        label: 'pair.linkLabelHosted',
+        placeholder: 'pair.linkPlaceholderHosted',
+        invalid: 'pair.notLinkHosted',
+      }
+    : {
+        toggle: 'pair.linkToggle',
+        label: 'pair.linkLabel',
+        placeholder: 'pair.linkPlaceholder',
+        invalid: 'pair.notLink',
+      }
+}
+
+/**
+ * Returns a short-code redeemer for hosted builds (`accountBase` non-empty), or undefined for
+ * self-hosted builds so 8-character short codes fail validation locally without cloud requests.
+ */
+export function shortCodeRedeemerFor(
+  accountBase: string | null | undefined,
+  fetch?: ShortPairingFetch,
+): ((code: string, signal: AbortSignal) => Promise<RedeemShortPairingResult>) | undefined {
+  const base = accountBase?.trim()
+  if (!base) return undefined
+  return (code, signal) =>
+    redeemShortPairingCode({
+      base,
+      code,
+      signal,
+      ...(fetch ? { fetch } : {}),
+    })
 }
 
 /** Parses the pairing payload from `/pair#<payload>` on `loc`, or null when absent or invalid. */
