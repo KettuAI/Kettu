@@ -65,7 +65,10 @@ export interface TerminalContract {
   /** Hands the project's New session terminals to the session it created. */
   'terminals.assign': { params: { projectPath: string; sessionId: string }; result: void }
   'terminals.list': { params: { projectPath?: string }; result: TerminalInfo[] }
-  'terminals.attach': { params: { id: string }; result: { replay: string } }
+  'terminals.attach': {
+    params: { id: string }
+    result: { replay: string; cols?: number; rows?: number }
+  }
   /** 取消当前端口对单个终端输出流的订阅，并同步释放对应流控水位。 */
   'terminals.detach': { params: { id: string }; result: void }
   'terminals.input': { params: { id: string; data: string }; result: void }
@@ -154,6 +157,9 @@ export interface TerminalsApi {
   /** Whether the host runs, asked without starting it: one that does not holds no terminals. */
   running(): Promise<boolean>
 }
+
+/** Fallback grid size when a terminal starts without a measured viewport. */
+export const DEFAULT_TERMINAL_SIZE = { cols: 100, rows: 24 } as const
 
 /** Flow control constants, from VS Code's pty host (MIT). */
 export const TERMINAL_FLOW = {

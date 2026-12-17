@@ -1128,6 +1128,57 @@ describe('session-level updates', () => {
       },
     ])
     expect(emptyOnly.thread.session.usage?.cost).toBeNull()
+
+    // OpenCode ACP 上报的 $0 属于无定价/订阅零占位，应忽略并清除历史零占位；正数费用与非 OpenCode 实报零费用正常保留。
+    const openCodeZero = run(
+      [
+        {
+          sessionUpdate: 'usage_update',
+          used: 1500,
+          size: 200_000,
+          cost: { amount: 0, currency: 'USD' },
+        },
+      ],
+      {
+        session: {
+          agentId: 'opencode',
+          usage: { used: 1000, size: 200_000, cost: { amount: 0, currency: 'USD' }, tokens: null },
+        },
+      },
+    )
+    expect(openCodeZero.thread.session.usage?.cost).toBeNull()
+
+    const openCodePositive = run(
+      [
+        {
+          sessionUpdate: 'usage_update',
+          used: 1500,
+          size: 200_000,
+          cost: { amount: 0.18, currency: 'USD' },
+        },
+        {
+          sessionUpdate: 'usage_update',
+          used: 1600,
+          size: 200_000,
+          cost: { amount: 0, currency: 'USD' },
+        },
+      ],
+      { session: { agentId: 'opencode' } },
+    )
+    expect(openCodePositive.thread.session.usage?.cost).toEqual({ amount: 0.18, currency: 'USD' })
+
+    const explicitZero = run(
+      [
+        {
+          sessionUpdate: 'usage_update',
+          used: 1500,
+          size: 200_000,
+          cost: { amount: 0, currency: 'USD' },
+        },
+      ],
+      { session: { agentId: 'claude-code' } },
+    )
+    expect(explicitZero.thread.session.usage?.cost).toEqual({ amount: 0, currency: 'USD' })
   })
 
   it('lists each command name once, the first the agent sent', () => {

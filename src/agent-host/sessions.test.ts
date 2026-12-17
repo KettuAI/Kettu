@@ -8410,6 +8410,250 @@ describe('SessionManager.usages', () => {
     expect(sessionTurnUsage).toHaveBeenCalledWith('s-unpriced')
   })
 
+  it('区分 OpenCode 零占位与非 OpenCode 显式零费用，并在 partial live 会话中按全量持久化时间线对齐估算费用 (#6138)', async () => {
+    const storedRecords: SessionRecord[] = [
+      {
+        id: 's-oc-stored-zero',
+        agentId: 'opencode',
+        projectPath: '/repo',
+        acpSessionId: 'ses-oc-stored',
+        title: 'Stored OpenCode zero placeholder',
+        createdAt: 10,
+        updatedAt: 20,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'subagent',
+        description: null,
+        branch: null,
+      },
+      {
+        id: 's-oc-stored-unpriced',
+        agentId: 'opencode',
+        projectPath: '/repo',
+        acpSessionId: 'ses-oc-unpriced',
+        title: 'Stored OpenCode unpriced zero placeholder',
+        createdAt: 11,
+        updatedAt: 21,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'subagent',
+        description: null,
+        branch: null,
+      },
+    ]
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: storedRecords })
+    await store.flush()
+
+    const bigTokens = {
+      total: 300_000_000,
+      input: 260_000_000,
+      output: 40_000_000,
+      thought: null,
+      cacheRead: null,
+      cacheWrite: null,
+    }
+    const zeroUsage = {
+      used: 50_000,
+      size: 200_000,
+      cost: { amount: 0, currency: 'USD' },
+      tokens: bigTokens,
+    }
+    const threadsUsagesSpy = vi.fn(async (ids: readonly string[]) =>
+      Object.fromEntries(
+        ids.map((id) => {
+          if (id === 's-oc-stored-zero' || id === 's-oc-stored-unpriced') return [id, zeroUsage]
+          // Simulated full-timeline persisted estimate for a partial live thread.
+          return [
+            id,
+            {
+              ...zeroUsage,
+              cost: { amount: 42.5, currency: 'USD' as const, source: 'estimated' as const },
+            },
+          ]
+        }),
+      ),
+    )
+    const sessionTurnUsage = vi.fn(
+      async (sessionId: string): Promise<Record<string, TurnUsage>> => {
+        if (sessionId === 's-oc-stored-zero') {
+          return {
+            'e:1': {
+              models: [
+                {
+                  model: 'claude-sonnet-4-6',
+                  input: 260_000_000,
+                  output: 40_000_000,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  costUsd: 18.75,
+                },
+              ],
+              costUsd: 18.75,
+            },
+          }
+        }
+        return {}
+      },
+    )
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Agent',
+          signedIn: () => {},
+          ensureReady: async () => ({
+            init: { capabilities: {} },
+            connection: {
+              newSession: async () => ({ sessionId: `acp-${Math.random()}`, config: [] }),
+              prompt: () => new Promise(() => {}),
+              register: () => {},
+              unregister: () => {},
+              isClosed: false,
+            },
+          }),
+        },
+        threads: {
+          usages: threadsUsagesSpy,
+          write: async () => undefined,
+        },
+        usage: {
+          record: () => {},
+          syncAgents: async () => {},
+          sessionTurnUsage,
+        },
+      },
+    )
+    await sessions.load()
+
+    const liveOpenCode = await sessions.create({ agentId: 'opencode', projectPath: '/repo' })
+    const liveOpenCodePartial = await sessions.create({ agentId: 'opencode', projectPath: '/repo' })
+    const liveClaudeZero = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
+
+    const liveMap = (
+      sessions as unknown as {
+        live: Map<
+          string,
+          {
+            partial: boolean
+            thread: {
+              order: string[]
+              byId: Record<string, unknown>
+              session: { usage: unknown }
+            }
+          }
+        >
+      }
+    ).live
+
+    const ocLive = liveMap.get(liveOpenCode.id)!
+    ocLive.thread.session.usage = { ...zeroUsage }
+    ocLive.thread.order.push('e:1')
+    ocLive.thread.byId['e:1'] = {
+      kind: 'turn_end',
+      id: 'e:1',
+      stopReason: 'end_turn',
+      durationMs: 1_000,
+      usage: {
+        models: [
+          {
+            model: 'claude-sonnet-4-6',
+            input: 260_000_000,
+            output: 40_000_000,
+            cacheRead: 0,
+            cacheWrite: 0,
+            costUsd: 24.5,
+          },
+        ],
+        costUsd: 24.5,
+      },
+    }
+
+    const ocPartial = liveMap.get(liveOpenCodePartial.id)!
+    ocPartial.partial = true
+    ocPartial.thread.session.usage = { ...zeroUsage }
+    // Only the tail turn is loaded in memory ($2.50), while full persisted history is $42.50.
+    ocPartial.thread.order.push('e:99')
+    ocPartial.thread.byId['e:99'] = {
+      kind: 'turn_end',
+      id: 'e:99',
+      stopReason: 'end_turn',
+      durationMs: 1_000,
+      usage: {
+        models: [
+          {
+            model: 'claude-sonnet-4-6',
+            input: 1_000_000,
+            output: 100_000,
+            cacheRead: 0,
+            cacheWrite: 0,
+            costUsd: 2.5,
+          },
+        ],
+        costUsd: 2.5,
+      },
+    }
+
+    const claudeLive = liveMap.get(liveClaudeZero.id)!
+    claudeLive.thread.session.usage = { ...zeroUsage }
+    claudeLive.thread.order.push('e:1')
+    claudeLive.thread.byId['e:1'] = {
+      kind: 'turn_end',
+      id: 'e:1',
+      stopReason: 'end_turn',
+      durationMs: 800,
+      usage: {
+        models: [
+          {
+            model: 'claude-sonnet-4-6',
+            input: 5_000,
+            output: 1_000,
+            cacheRead: 0,
+            cacheWrite: 0,
+            costUsd: 1.2,
+          },
+        ],
+        costUsd: 1.2,
+      },
+    }
+
+    const result = await sessions.usages([
+      liveOpenCode.id,
+      liveOpenCodePartial.id,
+      liveClaudeZero.id,
+      's-oc-stored-zero',
+      's-oc-stored-unpriced',
+    ])
+
+    expect(result[0]?.usage?.cost).toEqual({
+      amount: 24.5,
+      currency: 'USD',
+      source: 'estimated',
+    })
+    expect(result[1]?.usage?.cost).toEqual({
+      amount: 42.5,
+      currency: 'USD',
+      source: 'estimated',
+    })
+    expect(result[2]?.usage?.cost).toEqual({
+      amount: 0,
+      currency: 'USD',
+      source: 'reported',
+    })
+    expect(result[3]?.usage?.cost).toEqual({
+      amount: 18.75,
+      currency: 'USD',
+      source: 'estimated',
+    })
+    expect(result[4]?.usage?.cost).toBeNull()
+    expect(threadsUsagesSpy).toHaveBeenCalledWith([
+      liveOpenCodePartial.id,
+      's-oc-stored-zero',
+      's-oc-stored-unpriced',
+    ])
+  })
+
   it('passes enforcePermissions only for routine and workflow step sessions, never ordinary user sessions', async () => {
     const seenOptions: { label: string; options: SessionOptions | undefined }[] = []
     let nextId = 0
@@ -39880,5 +40124,133 @@ describe('SessionManager.removeProject lifecycle cleanup (#6476)', () => {
     expect(removedThreadIds).not.toContain(liveTask.id)
     expect(removedThreadIds).not.toContain(histRoutine.id)
     expect(removedThreadIds).not.toContain(histTask.id)
+  })
+})
+
+describe('内置 MCP 关闭 memory 能力组与单工具裁剪对会话注入的联动 (#6109)', () => {
+  it('关闭 memory 组时跳过 <kettu-memory>，单关写记忆工具时透传精细权限', async () => {
+    const repo = path.join(dir, 'repo-mem-disable')
+    await mkdir(repo, { recursive: true })
+
+    const seenAttach: SessionOptions[] = []
+    const indexCalls: Array<boolean | Record<string, boolean>> = []
+    let counter = 0
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      systemPromptAppend: true,
+      newSession: vi.fn(async (_cwd: string, options: SessionOptions) => {
+        seenAttach.push(options)
+        return { sessionId: `acp-mem-${++counter}`, config: [] }
+      }),
+      register: vi.fn(),
+      unregister: vi.fn(),
+      reopen: vi.fn(),
+      rootOf: (id: string) => id,
+      prompt: vi.fn(async () => ({ stopReason: 'end_turn' as const })),
+      cancel: vi.fn(async () => {}),
+      close: vi.fn(),
+    } as unknown as AgentConnection
+
+    const runtime = {
+      agentId: 'antigravity' as const,
+      connection,
+      init: {
+        name: 'Google Antigravity',
+        version: '1.5.26',
+        capabilities: {
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: false,
+          loadSession: false,
+          resumeSession: false,
+          listSessions: false,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: {},
+      },
+      kettu: true,
+    } as unknown as AgentRuntime
+
+    let memoryDisabled = true
+    const partialAccess = {
+      read: true,
+      list: true,
+      write: false,
+      update: false,
+      forget: false,
+    }
+
+    const { sessions } = manager(
+      { find: () => ({ path: repo, name: 'Demo', addedAt: 0, lastOpenedAt: 0 }) },
+      {
+        agents: {
+          ensureReady: async () => runtime,
+          start: async () => runtime,
+          runtime: () => runtime,
+          name: () => 'Google Antigravity',
+          signedIn: () => {},
+          status: () => ({ capabilities: runtime.init.capabilities }),
+        },
+        mcp: {
+          servers: () => [
+            {
+              type: 'http',
+              name: 'kettu',
+              url: 'http://127.0.0.1:1/mcp',
+              headers: [],
+            },
+          ],
+          library: () => [],
+          detached: () => {},
+          turnEnded: () => {},
+          guide: () => 'GUIDE-ONLY-GENUI',
+          memoryDisabled: () => memoryDisabled,
+          memoryTools: () => (memoryDisabled ? null : partialAccess),
+        },
+        memory: {
+          enabled: true,
+          index: async (_project, tools) => {
+            indexCalls.push(tools as boolean | Record<string, boolean>)
+            return '<kettu-memory>readonly-index</kettu-memory>'
+          },
+          save: async () => {
+            throw new Error('unused')
+          },
+          remove: async () => {
+            throw new Error('unused')
+          },
+          undo: async () => 'gone',
+        },
+      },
+    )
+
+    await sessions.load()
+
+    // 1. memory 组被内置 MCP 关闭时：完全跳过 <kettu-memory> 注入
+    await sessions.create({ agentId: 'antigravity', projectPath: repo }, 'port-1')
+    expect(seenAttach).toHaveLength(1)
+    expect(seenAttach[0]!.memory).toBeUndefined()
+    expect(seenAttach[0]!.systemPromptAppend).toContain('<kettu-guide>')
+    expect(seenAttach[0]!.systemPromptAppend).not.toContain('<kettu-memory>')
+    expect(indexCalls).toHaveLength(0)
+
+    // 2. memory 组开启但写工具单关时：透传精细 MemoryToolAccess 给 memory.index
+    memoryDisabled = false
+    await sessions.create({ agentId: 'antigravity', projectPath: repo }, 'port-1')
+    expect(seenAttach).toHaveLength(2)
+    expect(seenAttach[1]!.memory?.text).toBe('<kettu-memory>readonly-index</kettu-memory>')
+    expect(seenAttach[1]!.systemPromptAppend).toContain(
+      '<kettu-memory>readonly-index</kettu-memory>',
+    )
+    expect(indexCalls).toEqual([partialAccess])
   })
 })

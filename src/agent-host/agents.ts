@@ -82,7 +82,11 @@ import {
   ANTIGRAVITY_PLAN_SIGN_INS,
   ANTIGRAVITY_USAGE_VERSION,
   antigravityAuthStateFile,
+  antigravityLimitsExpectMultipleModels,
   antigravityLimitsRead,
+  antigravityQuotaGroupsChanged,
+  antigravityQuotaGroupsShrank,
+  antigravityQuotaSignature,
   antigravitySignIn,
   antigravitySignInMethod,
 } from './vendor-usage/antigravity'
@@ -95,7 +99,12 @@ import {
   inspectGeminiSavedAuth,
   isGeminiOAuthPromptStderr,
 } from './acp/gemini-auth'
-import { hasEmptyAgyModelTable, isAgyPoisonedModelError } from './acp/agy-model'
+import {
+  hasEmptyAgyModelTable,
+  isAgyPoisonedModelError,
+  isSuspiciousAgyModelShrink,
+  validAgyModelChoices,
+} from './acp/agy-model'
 import {
   antigravityAuthFailureKind,
   antigravityLimitsErrorAction,
@@ -351,6 +360,7 @@ import {
   CliVersions,
   shimTarget as cmdShimTarget,
   type CliProbe,
+  type CliProbeOptions,
   type CliVersion,
 } from './installed-cli'
 import {
@@ -533,6 +543,7 @@ export interface AgentSessionHooks {
     observedAt: number
     configFingerprint: string | null
     hasModelOption?: boolean
+    config?: readonly ConfigOption[]
   } | null
   /** Persists the external config fingerprint reflected in `agentId`'s cached options. */
   optionsFingerprintSeen?(agentId: AgentId, fingerprint: string): void
@@ -543,6 +554,7 @@ export interface AgentSessionHooks {
     folder: string,
     modelLevels?: Record<string, ConfigOption | null>,
     modelSpeeds?: Record<string, ConfigOption | null>,
+    options?: { allowAgyShrink?: boolean },
   ): void
   /** Drops un-adopted prepared draft sessions for `agentId` before restarting an idle runtime. */
   dropPrepared?(agentId: AgentId): Promise<void>
@@ -875,6 +887,12 @@ class Slot {
   optionsRefreshPending = false
   /** Deferred options refresh while an Antigravity home has active turns or subagents. */
   agyOptionsRefreshPending = false
+  /** Allows the next deferred Antigravity options refresh to shrink cached models (e.g. downgrade). */
+  agyOptionsAllowShrink = false
+  /** True while `readInHiddenSession` is probing Antigravity options/plan so `readPlan` does not schedule a duplicate refresh. */
+  agyProbingOptions = false
+  /** Last Antigravity quota signature for which a background stale-catalog re-probe was attempted. */
+  agyStaleCatalogProbedSignature: string | null = null
   firstOptionsRun: Promise<void> | null = null
   /** Last OpenCode user-config fingerprint reflected in cached options, or null before baseline. */
   openCodeOptionsFingerprint: string | null = null
@@ -1694,7 +1712,8 @@ export class AgentManager {
         manifestRule: this.rule(h),
         isExecutable,
         ...(this.deps.isDesktopApp ? { isDesktopApp: this.deps.isDesktopApp } : {}),
-        probeCli: (program, cliEnv, words) => this.askVersion(program, cliEnv, words),
+        probeCli: (program, cliEnv, words, options) =>
+          this.askVersion(program, cliEnv, words, options),
       })
       const adapter = detection.state === 'available' ? detection.adapter : null
       const running = adapter?.current ?? adapter?.fallback
@@ -1791,6 +1810,7 @@ export class AgentManager {
     env: Env,
   ): Promise<{ method: ProgramMethod | null; global: GlobalInstall | null }> {
     const none = { method: null, global: null }
+    if (detection.cliCustomLauncher) return none
     const { platform } = this.deps
     const installs = { ...h.def.installs }
     installs.npm ??= this.programPackage(h) ?? undefined
@@ -1837,10 +1857,15 @@ export class AgentManager {
   }
 
   /** A program's `--version` answer: the test's probe, or the cache the CLIs are asked through. */
-  private askVersion(program: string, env: Env, words?: readonly string[]): Promise<CliVersion> {
+  private askVersion(
+    program: string,
+    env: Env,
+    words?: readonly string[],
+    options?: CliProbeOptions,
+  ): Promise<CliVersion> {
     return this.deps.probeCli
-      ? this.deps.probeCli(program, env, words)
-      : this.cliVersions.probe(program, env, words)
+      ? this.deps.probeCli(program, env, words, options)
+      : this.cliVersions.probe(program, env, words, options)
   }
 
   /**
@@ -4610,6 +4635,8 @@ export class AgentManager {
 
   /** The update the user's program takes, the way it was installed; null when that is unknown. */
   private async cliUpdatePlan(h: Harness): Promise<UpdatePlan | null> {
+    // Custom launchers/wrappers must never be offered the harness's own self-update command.
+    if (h.detection?.cliCustomLauncher) return null
     const mine = this.userProgram(h)
     if (!mine) return null
     const installs = { ...h.def.installs }
@@ -5755,7 +5782,7 @@ export class AgentManager {
       void this.hooks.accountChanged(slot.id)
     }
     if (wasRequired && slot.signIn === 'signed-in') this.hooks.signedIn(slot.id)
-    if (modelsMayHaveChanged) {
+    if (modelsMayHaveChanged && !(slot.def.id === 'antigravity' && slot.agyProbingOptions)) {
       this.scheduleOptionsRefresh(slot)
     }
     if (slot.def.id === 'claude-code' && account.kind === 'account') {
@@ -7164,17 +7191,36 @@ export class AgentManager {
     if (afterSync.accountSwitched) {
       await this.releaseAfterAntigravitySwitch(slot)
     }
+    const beforeLimits = [...slot.limits.values()]
     // 拿到最新配额后先立即推送给前端，避免被后续的套餐探测或空闲进程重启阻塞展示。
-    this.applyVendorUsage(slot, usage, now)
+    this.applyVendorUsage(slot, usage, now, { skipOptionsRefresh: true })
+    const afterLimits = [...slot.limits.values()]
+    const quotaChanged = antigravityQuotaGroupsChanged(beforeLimits, afterLimits)
+    const quotaShrank = antigravityQuotaGroupsShrank(beforeLimits, afterLimits)
+    const catalogStale = force
+      ? this.isAntigravityCatalogStaleForLimits(slot)
+      : this.shouldAutoReprobeStaleAntigravityCatalog(slot)
     const shouldProbePlan =
       afterSync.accountSwitched ||
       (slot.agyPlanNeedsRefresh && !slot.account?.label) ||
-      (probePlan && !signInProbed)
+      (probePlan && !signInProbed) ||
+      quotaChanged ||
+      catalogStale
     if (shouldProbePlan) {
+      if (catalogStale) {
+        slot.agyStaleCatalogProbedSignature = antigravityQuotaSignature(afterLimits)
+      }
       const epochBeforeProbe = slot.agyStateEpoch
-      await this.probeAntigravityPlan(slot, {
+      const probed = await this.probeAntigravityPlan(slot, {
         restartIdle: probePlan && !afterSync.accountSwitched,
+        allowShrink: afterSync.accountSwitched || quotaShrank,
+        limitsSnapshot: afterLimits,
+        limitsAuthoritative: true,
       })
+      if (!probed && slot.runtime?.init.capabilities.authStatus && (quotaChanged || catalogStale)) {
+        if (afterSync.accountSwitched || quotaShrank) slot.agyOptionsAllowShrink = true
+        this.scheduleOptionsRefresh(slot)
+      }
       // 若同邮箱套餐升级导致 setAccount 清空了旧配额，立即把刚才读出的新配额还原回去。
       if (
         usage.limits.length > 0 &&
@@ -7182,7 +7228,7 @@ export class AgentManager {
         !throughGateway(slot) &&
         (slot.agyStateEpoch !== epochBeforeProbe || slot.limits.size === 0)
       ) {
-        this.applyVendorUsage(slot, usage, now)
+        this.applyVendorUsage(slot, usage, now, { skipOptionsRefresh: true })
       }
     }
   }
@@ -7197,7 +7243,9 @@ export class AgentManager {
     const log = (message: string): void =>
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
     try {
-      if (await this.readInHiddenSession(slot, runtime, log, undefined)) {
+      if (
+        await this.readInHiddenSession(slot, runtime, log, undefined, { retryDegradedAgy: true })
+      ) {
         this.signedIn(slot.id)
         await this.syncAntigravityIdentity(slot)
       }
@@ -7498,13 +7546,44 @@ export class AgentManager {
   }
 
   /**
+   * Returns true when Antigravity's cached model catalog has at most one model (e.g. a pre-upgrade
+   * or degraded Hydrogen-only snapshot) while its observed quota groups already prove multi-model access.
+   */
+  private isAntigravityCatalogStaleForLimits(slot: Slot): boolean {
+    if (slot.def.id !== 'antigravity') return false
+    const cachedConfig = this.hooks.optionsMeta?.(slot.id)?.config
+    if (!cachedConfig) return false
+    const limits = [...slot.limits.values()]
+    return (
+      antigravityLimitsExpectMultipleModels(limits) &&
+      validAgyModelChoices(cachedConfig).length <= 1
+    )
+  }
+
+  /**
+   * Returns true when an automatic (non-forced) refresh should re-probe a stale Antigravity model
+   * catalog, throttled to once per observed quota signature to avoid retry loops on persistent flakes.
+   */
+  private shouldAutoReprobeStaleAntigravityCatalog(slot: Slot): boolean {
+    if (!this.isAntigravityCatalogStaleForLimits(slot)) return false
+    const signature = antigravityQuotaSignature([...slot.limits.values()])
+    return slot.agyStaleCatalogProbedSignature !== signature
+  }
+
+  /**
    * Opens a short-lived hidden ACP session to refresh Google Antigravity's plan tier (`label` /
-   * `tier`) and sync the email observed in `agy`'s log. Never interrupts live sessions and never
+   * `tier`), available model catalog, and observed email. Never interrupts live sessions (restarts
+   * only an idle runtime with zero live sessions, and defers while active turns run) and never
    * throws so callers keep any email and limits already read.
    */
   private async probeAntigravityPlan(
     slot: Slot,
-    options?: { restartIdle?: boolean },
+    options?: {
+      restartIdle?: boolean
+      allowShrink?: boolean
+      limitsSnapshot?: readonly PlanLimit[]
+      limitsAuthoritative?: boolean
+    },
   ): Promise<boolean> {
     if (slot.def.id !== 'antigravity' || this.isDisabled(slot.id)) return false
     if (slot.runtime?.init.capabilities.authStatus) return false
@@ -7512,16 +7591,25 @@ export class AgentManager {
     if (!slot.runtime && (slot.h.detection?.state !== 'available' || !slot.h.detection.spec)) {
       return false
     }
-    if (this.hooks.liveSessions(slot.id) > 0 || this.antigravityBusy(slot)) return false
     const ownHome = this.ownHome(slot)
     if (ownHome && !slot.agyTokenPresent) return false
     if (antigravityLimitsRead(slot.signInMethod) === 'none') return false
+    if (this.antigravityBusy(slot)) {
+      slot.agyOptionsRefreshPending = true
+      if (options?.allowShrink) slot.agyOptionsAllowShrink = true
+      return false
+    }
     if (slot.runtime && !slot.runtime.connection.unpromptedSessions) return false
-    if (options?.restartIdle && slot.runtime) {
+    const wasRunning = Boolean(slot.runtime)
+    if (options?.restartIdle && slot.runtime && this.hooks.liveSessions(slot.id) === 0) {
       // A long-lived idle `agy acp` process keeps pre-upgrade tier metadata cached; restart it
-      // while idle so the hidden probe reads the current tier without disturbing live sessions.
+      // only when no live sessions are attached so existing sessions are never interrupted.
       await this.stopProcess(slot)
-      if (this.hooks.liveSessions(slot.id) > 0 || this.antigravityBusy(slot)) return false
+      if (this.antigravityBusy(slot)) {
+        slot.agyOptionsRefreshPending = true
+        if (options?.allowShrink) slot.agyOptionsAllowShrink = true
+        return false
+      }
     }
     slot.agyPlanNeedsRefresh = false
     const log = (message: string): void =>
@@ -7532,7 +7620,12 @@ export class AgentManager {
     try {
       const runtime = await this.ensureReady(slot.id)
       if (!runtime.connection.unpromptedSessions) return false
-      const read = await this.readInHiddenSession(slot, runtime, log, undefined)
+      const read = await this.readInHiddenSession(slot, runtime, log, undefined, {
+        allowAgyShrink: options?.allowShrink === true,
+        retryDegradedAgy: true,
+        limitsSnapshot: options?.limitsSnapshot,
+        limitsAuthoritative: options?.limitsAuthoritative === true,
+      })
       if (read === null) return false
       await this.syncAntigravityIdentity(slot)
       return true
@@ -7553,6 +7646,15 @@ export class AgentManager {
       }
       log(`could not refresh its plan tier: ${agentError(error).message}`)
       return false
+    } finally {
+      if (
+        !wasRunning &&
+        slot.runtime &&
+        this.hooks.liveSessions(slot.id) === 0 &&
+        !slot.idleTimer
+      ) {
+        this.sessionsChanged(slot.id)
+      }
     }
   }
 
@@ -7631,6 +7733,7 @@ export class AgentManager {
           slot.answeredSignIn = null
           slot.signInAnswered = false
           slot.agyPlanNeedsRefresh = true
+          slot.agyStaleCatalogProbedSignature = null
           method = this.decideSignIn(slot)
           changed = true
         } else if (slot.account) {
@@ -7687,6 +7790,7 @@ export class AgentManager {
               slot.answeredSignIn = null
               slot.signInAnswered = false
               slot.agyPlanNeedsRefresh = true
+              slot.agyStaleCatalogProbedSignature = null
               method = this.decideSignIn(slot)
               changed = true
             } else if (slot.account?.kind === 'account') {
@@ -8101,6 +8205,8 @@ export class AgentManager {
     slot.grokIdentityCache = null
     slot.limits.clear()
     this.clearAntigravityLimitsDeferred(slot)
+    slot.agyOptionsAllowShrink = false
+    slot.agyStaleCatalogProbedSignature = null
     slot.balances = []
     slot.resets = null
     slot.resetsError = null
@@ -8110,8 +8216,15 @@ export class AgentManager {
     }
   }
 
-  private applyVendorUsage(slot: Slot, usage: VendorUsage, now: number): void {
+  private applyVendorUsage(
+    slot: Slot,
+    usage: VendorUsage,
+    now: number,
+    options?: { skipOptionsRefresh?: boolean },
+  ): void {
     const wasRequired = slot.signIn === 'required'
+    const beforeAccount = slot.account
+    const beforeLimits = [...slot.limits.values()]
     // Keep previously valid balances when a read returns empty limits and empty balances.
     if (usage.balances.length > 0 || usage.limits.length > 0) {
       slot.balances = usage.balances
@@ -8148,6 +8261,32 @@ export class AgentManager {
     )
     this.emit(slot)
     if (wasRequired) this.hooks.signedIn(slot.id)
+    if (!options?.skipOptionsRefresh) {
+      const modelsChangedByAccount = accountModelsMayHaveChanged(slot, beforeAccount, slot.account)
+      if (slot.def.id === 'antigravity') {
+        const afterLimits = [...slot.limits.values()]
+        const quotaChanged = antigravityQuotaGroupsChanged(beforeLimits, afterLimits)
+        const quotaShrank = antigravityQuotaGroupsShrank(beforeLimits, afterLimits)
+        const catalogStale = this.shouldAutoReprobeStaleAntigravityCatalog(slot)
+        if (modelsChangedByAccount || quotaChanged || catalogStale) {
+          if (catalogStale) {
+            slot.agyStaleCatalogProbedSignature = antigravityQuotaSignature(afterLimits)
+          }
+          if (quotaShrank) slot.agyOptionsAllowShrink = true
+          if (slot.runtime || slot.starting) {
+            this.scheduleOptionsRefresh(slot)
+          } else if (quotaChanged || catalogStale) {
+            void this.probeAntigravityPlan(slot, {
+              allowShrink: quotaShrank,
+              limitsSnapshot: afterLimits,
+              limitsAuthoritative: true,
+            })
+          }
+        }
+      } else if (modelsChangedByAccount) {
+        this.scheduleOptionsRefresh(slot)
+      }
+    }
   }
 
   /**
@@ -8380,7 +8519,9 @@ export class AgentManager {
         }
         return null
       }
-      const config = await this.readInHiddenSession(slot, runtime, log, folder)
+      const config = await this.readInHiddenSession(slot, runtime, log, folder, {
+        retryDegradedAgy: slot.def.id === 'antigravity',
+      })
       if (slot.def.id === 'opencode' && config && config.length > 0) {
         this.recordOpenCodeOptionsObserved(slot, folder, openCodeCheck)
       } else if (slot.def.id === 'codex' && config && config.length > 0) {
@@ -8389,7 +8530,14 @@ export class AgentManager {
         this.recordClaudeOptionsObserved(slot, folder, claudeCheck)
       } else if (this.usesGenericOptionsFreshness(slot)) {
         if (config && config.length > 0) {
-          await this.recordGenericOptionsObserved(slot, genericCheck, hasModelOption(config))
+          const healthyModels =
+            hasModelOption(config) &&
+            !(
+              slot.def.id === 'antigravity' &&
+              antigravityLimitsExpectMultipleModels([...slot.limits.values()]) &&
+              validAgyModelChoices(config).length <= 1
+            )
+          await this.recordGenericOptionsObserved(slot, genericCheck, healthyModels)
         } else if (genericCheck?.stale) {
           slot.genericOptionsProbedAt = Date.now()
           slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
@@ -8551,7 +8699,9 @@ export class AgentManager {
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
     let read: ConfigOption[] | null
     try {
-      read = await this.readInHiddenSession(slot, runtime, log, undefined)
+      read = await this.readInHiddenSession(slot, runtime, log, undefined, {
+        retryDegradedAgy: slot.def.id === 'antigravity',
+      })
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
         this.authRequired(agentId)
@@ -8584,7 +8734,14 @@ export class AgentManager {
       this.recordClaudeOptionsObserved(slot, undefined, claudeCheck)
     } else if (this.usesGenericOptionsFreshness(slot)) {
       if (read.length > 0) {
-        await this.recordGenericOptionsObserved(slot, genericCheck, hasModelOption(read))
+        const healthyModels =
+          hasModelOption(read) &&
+          !(
+            slot.def.id === 'antigravity' &&
+            antigravityLimitsExpectMultipleModels([...slot.limits.values()]) &&
+            validAgyModelChoices(read).length <= 1
+          )
+        await this.recordGenericOptionsObserved(slot, genericCheck, healthyModels)
       } else if (genericCheck?.stale) {
         slot.genericOptionsProbedAt = Date.now()
         slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
@@ -8601,65 +8758,181 @@ export class AgentManager {
     runtime: AgentRuntime,
     log: (message: string) => void,
     folder: string | undefined,
+    options?: {
+      allowAgyShrink?: boolean
+      retryDegradedAgy?: boolean
+      limitsSnapshot?: readonly PlanLimit[]
+      limitsAuthoritative?: boolean
+    },
   ): Promise<ConfigOption[] | null> {
     const agentId = slot.id
+    const isAgy = slot.def.id === 'antigravity'
     const remove = (sessionId: string): Promise<void> =>
       runtime.connection.removeHidden(sessionId, (message) =>
         log(`could not remove the session its options were read in: ${message}`),
       )
     const dir = folder ?? this.deps.reportsDir
     if (!folder) await mkdir(dir, { recursive: true })
-    const opening = runtime.connection.newSession(dir, { hidden: 'options' })
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const setup = await Promise.race([
-      opening,
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), this.timings.optionsMs)
-      }),
-    ]).finally(() => {
-      if (timer) clearTimeout(timer)
-    })
-    if (!setup) {
-      log(`gave no options within ${this.timings.optionsMs / 1000} s`)
-      // A late answer still opened a session, which goes like any other.
-      void opening.then(
-        (late) => remove(late.sessionId),
-        () => {},
-      )
-      return null
-    }
-    const degradedAgyConfig =
-      slot.def.id === 'antigravity' &&
-      (hasEmptyAgyModelTable(setup.config, { requireModelOption: true }) ||
-        runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
+
+    const limitsBefore = options?.limitsSnapshot ?? [...slot.limits.values()]
+    const limitsAuthoritative = options?.limitsAuthoritative === true
+    const cachedConfig = isAgy ? (this.hooks.optionsMeta?.(agentId)?.config ?? []) : []
+    const beforePlan =
+      isAgy && slot.account?.kind === 'account'
+        ? { label: slot.account.label, tier: slot.account.tier ?? null }
+        : null
+    const beforeEmail =
+      isAgy && slot.account?.kind === 'account'
+        ? (slot.account.email ?? slot.agyEmail)
+        : slot.agyEmail
+    const epochBefore = slot.agyStateEpoch
+    const maxAttempts =
+      isAgy && options?.retryDegradedAgy === true && runtime.init.capabilities.closeSession ? 2 : 1
+
+    if (isAgy) slot.agyProbingOptions = true
     try {
-      if (degradedAgyConfig) {
-        log('hidden session returned an empty or missing model table; keeping cached options')
-      } else {
-        slot.agyOptionsRefreshPending = false
-        if (setup.config.length > 0) {
-          this.hooks.optionsSeen(agentId, setup.config, dir, setup.modelLevels, setup.modelSpeeds)
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const opening = runtime.connection.newSession(dir, { hidden: 'options' })
+        let timer: ReturnType<typeof setTimeout> | null = null
+        const setup = await Promise.race([
+          opening,
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), this.timings.optionsMs)
+          }),
+        ]).finally(() => {
+          if (timer) clearTimeout(timer)
+        })
+        if (!setup) {
+          log(`gave no options within ${this.timings.optionsMs / 1000} s`)
+          // A late answer still opened a session, which goes like any other.
+          void opening.then(
+            (late) => remove(late.sessionId),
+            () => {},
+          )
+          return null
         }
+
+        const emptyAgyConfig =
+          isAgy &&
+          (hasEmptyAgyModelTable(setup.config, { requireModelOption: true }) ||
+            runtime.connection.isAgySessionPoisoned?.(setup.sessionId) === true)
+        const afterPlan =
+          isAgy && slot.account?.kind === 'account'
+            ? { label: slot.account.label, tier: slot.account.tier ?? null }
+            : null
+        const planTierChanged =
+          isAgy &&
+          beforePlan !== null &&
+          afterPlan !== null &&
+          beforePlan.label !== '' &&
+          afterPlan.label !== '' &&
+          (beforePlan.label !== afterPlan.label || beforePlan.tier !== afterPlan.tier)
+        const effectiveLimits =
+          slot.limits.size > 0
+            ? [...slot.limits.values()]
+            : limitsAuthoritative || !planTierChanged
+              ? limitsBefore
+              : []
+        const limitsExpectMultiple =
+          isAgy &&
+          (limitsAuthoritative || !planTierChanged) &&
+          antigravityLimitsExpectMultipleModels(effectiveLimits)
+        const allowShrink =
+          isAgy &&
+          (options?.allowAgyShrink === true ||
+            slot.agyOptionsAllowShrink ||
+            (planTierChanged && !limitsExpectMultiple))
+        const contradictsLimits =
+          isAgy &&
+          !emptyAgyConfig &&
+          limitsExpectMultiple &&
+          validAgyModelChoices(setup.config).length <= 1
+        const suspiciousShrink =
+          isAgy &&
+          !emptyAgyConfig &&
+          !allowShrink &&
+          isSuspiciousAgyModelShrink(cachedConfig, setup.config)
+        const willRetry =
+          (emptyAgyConfig || contradictsLimits || suspiciousShrink) &&
+          attempt + 1 < maxAttempts &&
+          !this.stopped &&
+          !runtime.connection.isClosed &&
+          !this.antigravityBusy(slot)
+
+        try {
+          if (willRetry) {
+            log(
+              emptyAgyConfig
+                ? 'hidden session returned an empty or missing model table; retrying once'
+                : 'hidden session returned a degraded single-model list; retrying once',
+            )
+          } else if (emptyAgyConfig) {
+            log('hidden session returned an empty or missing model table; keeping cached options')
+          } else if (suspiciousShrink) {
+            log('hidden session returned a degraded single-model subset; keeping cached options')
+          } else {
+            slot.agyOptionsRefreshPending = false
+            slot.agyOptionsAllowShrink = false
+            if (isAgy && !contradictsLimits) {
+              slot.agyStaleCatalogProbedSignature = null
+            }
+            if (setup.config.length > 0) {
+              this.hooks.optionsSeen(
+                agentId,
+                setup.config,
+                dir,
+                setup.modelLevels,
+                setup.modelSpeeds,
+                allowShrink ? { allowAgyShrink: true } : undefined,
+              )
+            }
+          }
+          if (!willRetry) this.signedIn(agentId)
+        } finally {
+          const removing = remove(setup.sessionId)
+          slot.optionsRemoval = removing
+          try {
+            await removing
+          } finally {
+            slot.optionsRemoval = null
+          }
+        }
+
+        if (willRetry) continue
+
+        if (isAgy && slot.agyStateEpoch !== epochBefore && slot.signIn !== 'required') {
+          await this.syncAntigravityIdentity(slot)
+          if (
+            slot.limits.size === 0 &&
+            !slot.limitsRun &&
+            limitsBefore.length > 0 &&
+            beforeEmail !== null &&
+            slot.agyEmail === beforeEmail &&
+            !throughGateway(slot)
+          ) {
+            slot.limits = new Map(limitsBefore.map((item) => [item.window, item]))
+            this.emit(slot)
+          }
+        }
+
+        if (emptyAgyConfig) {
+          if (!runtime.init.capabilities.closeSession) {
+            await this.recycleUnhealthy(agentId, 'empty model table on hidden session/new').catch(
+              () => {},
+            )
+          }
+          return []
+        }
+        if (suspiciousShrink) {
+          slot.agyOptionsRefreshPending = false
+          return []
+        }
+        return setup.config
       }
-      this.signedIn(agentId)
+      return null
     } finally {
-      const removing = remove(setup.sessionId)
-      slot.optionsRemoval = removing
-      try {
-        await removing
-      } finally {
-        slot.optionsRemoval = null
-      }
+      if (isAgy) slot.agyProbingOptions = false
     }
-    if (degradedAgyConfig) {
-      if (!runtime.init.capabilities.closeSession) {
-        await this.recycleUnhealthy(agentId, 'empty model table on hidden session/new').catch(
-          () => {},
-        )
-      }
-      return []
-    }
-    return setup.config
   }
 
   private usesGenericOptionsFreshness(slot: Slot): boolean {
@@ -8738,7 +9011,12 @@ export class AgentManager {
           : binaryMtimeMs > 0 && meta.observedAt > 0 && binaryMtimeMs > meta.observedAt)
     const ageStale = meta.observedAt > 0 && now - meta.observedAt >= this.timings.optionsStaleMs
     const missingModel = meta.hasModelOption === false
-    if (!versionChanged && !ageStale && !missingModel) {
+    const agyCatalogContradictsLimits =
+      slot.def.id === 'antigravity' &&
+      meta.config !== undefined &&
+      antigravityLimitsExpectMultipleModels([...slot.limits.values()]) &&
+      validAgyModelChoices(meta.config).length <= 1
+    if (!versionChanged && !ageStale && !missingModel && !agyCatalogContradictsLimits) {
       if (
         fingerprint !== null &&
         slot.genericOptionsFingerprint === null &&
@@ -9885,7 +10163,7 @@ export class AgentManager {
         let planProbed = false
         if (sync.accountSwitched || (slot.agyPlanNeedsRefresh && !slot.account?.label)) {
           await this.releaseAfterAntigravitySwitch(slot)
-          await this.probeAntigravityPlan(slot)
+          await this.probeAntigravityPlan(slot, { allowShrink: sync.accountSwitched })
           planProbed = true
         }
         if (force && wasRequired && slot.signIn === 'required') {
@@ -9919,15 +10197,18 @@ export class AgentManager {
             )
           })
           // If `/usage` failed before `readAntigravityLimits` could probe the plan tier, still
-          // refresh the plan badge on an explicit forced account refresh when idle, unless the
-          // failure was a transient network error where probing would hit the same outage window.
+          // refresh the plan badge and model catalog on an explicit forced account refresh, unless
+          // the failure was a transient network error where probing would hit the same outage window.
           if (
             limitsFailed &&
             !limitsTransientNetworkFailure &&
             shouldProbe &&
             slot.signIn !== 'required'
           ) {
-            await this.probeAntigravityPlan(slot, { restartIdle: true })
+            await this.probeAntigravityPlan(slot, {
+              restartIdle: true,
+              allowShrink: afterSignIn || sync.accountSwitched,
+            })
           }
         } else if (
           (force || afterSignIn) &&
@@ -9935,7 +10216,18 @@ export class AgentManager {
           slot.signIn !== 'required' &&
           antigravityLimitsRead(slot.signInMethod) !== 'none'
         ) {
-          await this.probeAntigravityPlan(slot, { restartIdle: true })
+          await this.probeAntigravityPlan(slot, {
+            restartIdle: true,
+            allowShrink: afterSignIn || sync.accountSwitched,
+          })
+        }
+        if (
+          (force || afterSignIn) &&
+          slot.runtime?.init.capabilities.authStatus &&
+          slot.signIn !== 'required' &&
+          this.isAntigravityCatalogStaleForLimits(slot)
+        ) {
+          this.scheduleOptionsRefresh(slot)
         }
         return
       }
@@ -10681,6 +10973,8 @@ export class AgentManager {
       slot.agyTokenPresent = false
       slot.agyEmail = null
       slot.agyPlanNeedsRefresh = false
+      slot.agyOptionsAllowShrink = false
+      slot.agyStaleCatalogProbedSignature = null
       slot.signInFile = null
       slot.answeredSignIn = null
       slot.signInAnswered = false
@@ -10714,6 +11008,8 @@ export class AgentManager {
       slot.agyUsesFileStorage = false
       slot.agyEmail = null
       slot.agyPlanNeedsRefresh = false
+      slot.agyOptionsAllowShrink = false
+      slot.agyStaleCatalogProbedSignature = null
       slot.agyClearedIdentityKey = await this.captureAgyIdentityKey(slot)
     }
     this.emit(slot)
@@ -10834,7 +11130,7 @@ export class AgentManager {
     this.resetAntigravityAccountCache(slot, 'signed-in')
     await this.syncAntigravityIdentity(slot)
     if (!slot.account?.label || !slot.account?.email) {
-      await this.probeAntigravityPlan(slot)
+      await this.probeAntigravityPlan(slot, { allowShrink: true })
     }
     this.emit(slot)
     this.hooks.signedIn(agentId)
@@ -10861,6 +11157,8 @@ export class AgentManager {
     slot.answeredSignIn = null
     slot.signInAnswered = false
     slot.agyPlanNeedsRefresh = true
+    slot.agyOptionsAllowShrink = false
+    slot.agyStaleCatalogProbedSignature = null
     slot.limits.clear()
     slot.limitsReadAt = 0
     this.clearAntigravityLimitsDeferred(slot)
@@ -11025,6 +11323,29 @@ export class AgentManager {
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot, { wasRequired })
     if (slot.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(slot)
     if (slot.def.id === 'codex') await this.syncCodexConfiguredAccount(slot)
+  }
+
+  /**
+   * 内置或托管 Skills 变更后刷新 OpenCode 进程环境变量：空闲时立即回收以重新加载
+   * `OPENCODE_CONFIG_CONTENT` 中的最新技能目录，有活跃会话时延后至空闲回收。
+   */
+  async openCodeSkillsChanged(): Promise<void> {
+    for (const slot of this.slots.values()) {
+      if (slot.def.id !== 'opencode' || !slot.runtime) continue
+      const activeCount = (this.hooks.activeSessions ?? this.hooks.liveSessions)(slot.id)
+      if (activeCount === 0) {
+        if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
+          await this.hooks.dropPrepared(slot.id)
+        }
+        if (this.hooks.liveSessions(slot.id) === 0) {
+          await this.stopProcess(slot)
+        } else {
+          slot.openCodeRestartPending = true
+        }
+      } else {
+        slot.openCodeRestartPending = true
+      }
+    }
   }
 
   private glmCredentialsPath(slot: Slot): string {
@@ -12264,7 +12585,14 @@ export class AgentManager {
       return
     }
     const mine = this.userProgram(h)
-    const key = [version, h.cliMethod, h.cliGlobal?.dir, mine?.path, h.cliChannel].join('\0')
+    const key = [
+      version,
+      h.cliMethod,
+      h.cliGlobal?.dir,
+      mine?.path,
+      h.cliChannel,
+      h.detection?.cliCustomLauncher ? '1' : '0',
+    ].join('\0')
     if (this.cliCommandKeys.get(h) === key) return
     this.cliCommandKeys.set(h, key)
     const plan = await this.cliUpdatePlan(h).catch(() => null)

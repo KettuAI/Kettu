@@ -128,4 +128,67 @@ describe('AgentOptionsStore degraded Antigravity config guard (#6524)', () => {
     store.started('codex', [MODE_OPTION], '/repo')
     expect(store.get('codex')?.config).toEqual([MODE_OPTION])
   })
+
+  it('preserves multi-model Antigravity catalogs against transient single-model Hydrogen fallback in started() and opened() while allowing explicit shrink (#6339)', async () => {
+    const root = await tempFolder('kettu-agent-options-shrink-')
+    let changedCalls = 0
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {
+        changedCalls++
+      },
+    })
+
+    const fullModels: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gemini-4-neon',
+      choices: [
+        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+        { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+        { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+      ],
+    }
+    const hydrogenOnly: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gemini-4-hydrogen',
+      choices: [{ value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }],
+    }
+
+    store.started('antigravity', [MODE_OPTION, fullModels, AGY_EFFORT_OPTION], '/repo')
+    store.pin('antigravity', 'claude-opus-5-5', true)
+    const callsAfterSeed = changedCalls
+
+    // 1. Transient Hydrogen-only started() or opened() must NOT overwrite the full catalog.
+    expect(store.started('antigravity', [MODE_OPTION, hydrogenOnly], '/repo')).toEqual([])
+    store.opened('antigravity', [MODE_OPTION, hydrogenOnly])
+    store.opened('antigravity', [MODE_OPTION])
+    expect(changedCalls).toBe(callsAfterSeed)
+    expect(store.get('antigravity')?.config.find((o) => o.category === 'model')?.choices).toEqual(
+      fullModels.choices,
+    )
+    expect(store.get('antigravity')?.pinned).toEqual(['claude-opus-5-5'])
+
+    // 2. Explicit allowAgyShrink (account switch or confirmed plan downgrade) updates cleanly.
+    store.started('antigravity', [MODE_OPTION, hydrogenOnly], '/repo', undefined, undefined, {
+      allowAgyShrink: true,
+    })
+    expect(changedCalls).toBe(callsAfterSeed + 1)
+    expect(store.get('antigravity')?.config.find((o) => o.category === 'model')?.choices).toEqual(
+      hydrogenOnly.choices,
+    )
+
+    // 3. Subsequent upgrade from Hydrogen-only back to full catalog replaces immediately.
+    store.started('antigravity', [MODE_OPTION, fullModels, AGY_EFFORT_OPTION], '/repo')
+    expect(changedCalls).toBe(callsAfterSeed + 2)
+    expect(store.get('antigravity')?.config.find((o) => o.category === 'model')?.choices).toEqual(
+      fullModels.choices,
+    )
+  })
 })

@@ -171,8 +171,9 @@ export function isBotToolName(name: string): boolean {
 export function botToolsForRole(params: {
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | null
   isDerived: boolean
+  hasWorktree?: boolean
 }): Tool[] {
-  const { origin, isDerived } = params
+  const { origin, isDerived, hasWorktree } = params
   if (origin === null) {
     // Without a session, as on the Marketplace's tool list: the public tools.
     return BOT_TOOLS.filter(
@@ -183,7 +184,11 @@ export function botToolsForRole(params: {
     return BOT_TOOLS.filter((tool) => BOT_MAIN_BOT_TOOLS.has(tool.name))
   }
   if (origin === 'bot_work') {
-    return BOT_TOOLS.filter((tool) => BOT_WORK_BOT_TOOLS.has(tool.name))
+    return BOT_TOOLS.filter(
+      (tool) =>
+        BOT_WORK_BOT_TOOLS.has(tool.name) &&
+        (tool.name !== REPORT_DELIVERY || hasWorktree !== false),
+    )
   }
   if (isDerived || origin === 'subagent' || origin === 'routine' || origin === 'task') {
     return []
@@ -197,6 +202,7 @@ export function isBotToolAllowedForRole(
   params: {
     origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | null
     isDerived: boolean
+    hasWorktree?: boolean
   },
 ): boolean {
   if (!NAMES.has(name)) return false

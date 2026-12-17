@@ -237,6 +237,7 @@ import {
   type MemoryScope,
   type MemorySource,
 } from '@shared/memory'
+import type { MemoryToolAccess } from './memory/index-text'
 import type {
   BotSshAnswer,
   BotSshAskDraft,
@@ -505,6 +506,7 @@ import {
   hasEmptyAgyModelTable,
   isAgyModelOptionId,
   isAgyPoisonedModelError,
+  isSuspiciousAgyModelShrink,
   isValidAgyModelId,
   pickFallbackAgyModel,
 } from './acp/agy-model'
@@ -852,7 +854,9 @@ import {
 import { turnPhase } from '@shared/turn-phase'
 import {
   estimateSessionCostFromTurns,
+  hasReportedSessionCost,
   hasValidSessionCost,
+  isPlaceholderSessionCost,
   isSubscriptionAccount,
   resolveSessionUsageCost,
   type TurnCostSample,
@@ -1118,7 +1122,12 @@ export interface SessionMcp {
     suggests: ServiceSuggestMode,
     plan?: boolean,
     record?: SessionRecord,
+    sessionId?: string,
   ): string
+  /** 判断内置 MCP 的 `memory` 能力组是否已整体禁用（禁用时同步跳过 `<kettu-memory>` 注入）。 */
+  memoryDisabled?(): boolean
+  /** 返回指定会话当前有效启用的记忆 MCP 工具集合；全部关闭时返回 null。 */
+  memoryTools?(sessionId: string): MemoryToolAccess | null
 }
 
 /** Kettu's own slash commands, as sessions use them. */
@@ -1169,7 +1178,11 @@ export interface SessionRoles {
 export interface SessionMemoryDeps {
   readonly enabled: boolean
   /** botMemory：会话另在自己的块或 Bot 上下文中看到 Bot 的记忆。 */
-  index(project: string | null, tools: boolean, botMemory?: boolean): Promise<string>
+  index(
+    project: string | null,
+    tools: boolean | MemoryToolAccess,
+    botMemory?: boolean,
+  ): Promise<string>
   /** The Bot's own memory index, which its work sessions get ahead of the project's and global. */
   botIndex?(botId: string): Promise<string>
   save(
@@ -2486,6 +2499,10 @@ function cloneWorktreeRecord(worktree: WorktreeRecord): WorktreeRecord {
   }
 }
 
+function hasActiveWorktree(worktree: WorktreeRecord | undefined): boolean {
+  return Boolean(worktree && worktree.path !== '' && worktree.removed === undefined)
+}
+
 async function isFolder(value: string): Promise<boolean> {
   if (value === '') return false
   try {
@@ -3405,20 +3422,33 @@ export class SessionManager {
           observedAt: entry.observedAt,
           configFingerprint: deps.options?.configFingerprint(agentId) ?? null,
           hasModelOption: hasModelOption(entry.config),
+          config: entry.config,
         }
       },
       optionsFingerprintSeen: (agentId, fingerprint) => {
         deps.options?.setConfigFingerprint(agentId, fingerprint)
       },
-      optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds) => {
+      optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds, options) => {
         if (this.isDegradedAgyConfig(agentId, config, { requireModelOption: true })) return
+        if (
+          harnessOf(agentId) === 'antigravity' &&
+          !options?.allowAgyShrink &&
+          deps.options &&
+          isSuspiciousAgyModelShrink(deps.options.get(agentId)?.config ?? [], config)
+        ) {
+          return
+        }
         deps.options?.started(
           agentId,
           config,
           pathKey(folder, deps.platform),
           modelLevels,
           modelSpeeds,
+          options,
         )
+        if (harnessOf(agentId) === 'antigravity' && hasModelOption(config)) {
+          this.clearModelsRefreshed(agentId)
+        }
         this.propagateFreshModels(agentId, folder, config, null)
       },
       dropPrepared: (agentId) => this.dropPreparedFor(agentId),
@@ -9986,7 +10016,7 @@ export class SessionManager {
     bot: BotSessionRef
     /** Authoritative origin attribution for the work session's opening prompt. */
     from?: FromSession
-  }): Promise<{ sessionId: string; branch: string | null }> {
+  }): Promise<{ sessionId: string; branch: string | null; worktree: boolean }> {
     const { agents, projects, scratch } = this.deps
     if (!agents.has(params.agentId)) {
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
@@ -10102,7 +10132,11 @@ export class SessionManager {
       }
       throw error
     }
-    return { sessionId: live.id, branch: live.record.branch }
+    return {
+      sessionId: live.id,
+      branch: live.record.branch,
+      worktree: hasActiveWorktree(live.record.worktree),
+    }
   }
 
   /** Appends an @Bot handoff event row inside a regular user session or Bot main chat. */
@@ -10394,6 +10428,18 @@ export class SessionManager {
   }
 
   /**
+   * Whether a local session currently owns an active Git worktree ('active'), previously owned
+   * one that was removed ('removed'), ran in place without a worktree ('none'), or does not exist.
+   */
+  worktreeState(sessionId: string): 'active' | 'removed' | 'none' | null {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record) return null
+    const worktree = record.worktree
+    if (!worktree || worktree.path === '') return 'none'
+    return worktree.removed === undefined ? 'active' : 'removed'
+  }
+
+  /**
    * The change a Bot work session made in its worktree: the branch it merges into, without the
    * remote's name, and the lines and files it changes against it; null without a worktree.
    */
@@ -10464,7 +10510,7 @@ export class SessionManager {
     if (!this.isRemoteBotWork(sessionId)) {
       throw new HostError('forbidden', 'Only Bot work from another computer reports here.')
     }
-    if (!record.worktree || record.worktree.path === '' || record.worktree.removed !== undefined) {
+    if (!hasActiveWorktree(record.worktree)) {
       throw new HostError(
         'conflict',
         'This work does not change code in a worktree of its own, so it has nothing to deliver.',
@@ -14626,6 +14672,7 @@ export class SessionManager {
     const workspace = sessionWorkspace(record, this.deps.platform)
     const workspacePrompt = this.workspacePromptFor(record, runtime, workspace)
     const botContext = frozen ? frozen.botContext : await this.botMainContextFor(sessionId, record)
+    const library = await this.libraryServers(sessionId, record, runtime, own, project.servers)
     const suggestMode = this.suggestModeFor(record, runtime, freshPrefix)
     const planTool = this.usesPlanTool(record, runtime)
     const agySuggestRoute = this.pinnedAgySuggestRoute(record, runtime, freshPrefix)
@@ -14634,7 +14681,8 @@ export class SessionManager {
         ? frozen.systemPromptAppend
         : kettuAhead(
             reached
-              ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record) ?? null)
+              ? (this.deps.mcp?.guide(record.agentId, suggestMode, planTool, record, sessionId) ??
+                  null)
               : null,
             memory?.text ?? null,
             role,
@@ -14737,10 +14785,7 @@ export class SessionManager {
       ? this.enforcedPermissionModeOf(liveForPerms, record)
       : undefined
     return {
-      mcpServers: [
-        ...own,
-        ...(await this.libraryServers(sessionId, record, runtime, own, project.servers)),
-      ],
+      mcpServers: [...own, ...library],
       ...skills,
       ...(project.trusted ? { projectTrusted: true } : {}),
       ...(project.declared.length > 0 ? { projectServers: project.declared } : {}),
@@ -15166,11 +15211,16 @@ export class SessionManager {
   ): Promise<SessionMemory | null> {
     const memory = this.deps.memory
     if (!memory?.enabled) return null
+    if (this.deps.mcp?.memoryDisabled?.() === true) return null
+    const memoryTools: boolean | MemoryToolAccess = tools
+      ? (this.deps.mcp?.memoryTools?.(sessionId) ?? true)
+      : false
+    const canWriteMemory = typeof memoryTools === 'boolean' ? memoryTools : memoryTools.write
     const project = this.deps.projects.find(record.projectPath)?.path ?? null
     try {
       const text = await memory.index(
         project,
-        tools,
+        memoryTools,
         record.origin === 'bot_main' || Boolean(record.bot),
       )
       // The main chat gets its Bot's memory in its own context block.
@@ -15182,7 +15232,7 @@ export class SessionManager {
         `<kettu-bot-memory bot="${name}">`,
         `Bot memory (layer: bot, this Bot's own; on conflict the project's memory wins, then this, then global):`,
         own,
-        ...(bot.role === 'work'
+        ...(bot.role === 'work' && canWriteMemory
           ? [botMemoryOnFinish(isExternalBotSource(bot.sourceKind), project !== null)]
           : []),
         '</kettu-bot-memory>',
@@ -15991,13 +16041,21 @@ export class SessionManager {
     record: SessionRecord,
   ): Promise<string | null> {
     const botId = record.bot?.botId
+    if (!botId) return null
+    if (record.origin === 'bot_work' && !hasActiveWorktree(record.worktree)) {
+      return null
+    }
     const read =
       record.origin === 'bot_main'
         ? this.deps.botMainContext
         : record.origin === 'bot_work'
           ? this.deps.botWorkContext
           : undefined
-    if (!botId || !read) return null
+    if (!read) {
+      return record.origin === 'bot_work' && record.bot?.homeHostId && record.botContext
+        ? record.botContext
+        : null
+    }
     try {
       const text = await read(botId, sessionId)
       if (text && text.trim()) return text
@@ -17724,7 +17782,9 @@ export class SessionManager {
       parentId: params.parentId ?? null,
       origin: params.bot ? 'bot_work' : 'user',
       ...(params.bot ? { bot: params.bot } : {}),
-      ...(params.bot && params.botContext ? { botContext: params.botContext } : {}),
+      ...(params.bot && params.botContext && hasActiveWorktree(worktree)
+        ? { botContext: params.botContext }
+        : {}),
       description: null,
       branch: worktree?.branch ?? null,
       ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
@@ -23294,8 +23354,17 @@ export class SessionManager {
     for (const id of sessionIds) {
       if (seen.has(id)) continue
       seen.add(id)
-      if (this.live.has(id)) {
+      const live = this.live.get(id)
+      if (live) {
         unique.push(id)
+        // A partial live thread only keeps its tail window in memory; read full-timeline stored
+        // turn_end estimates when no confirmed reported cost exists so tokens and cost stay aligned.
+        if (
+          live.partial &&
+          !hasReportedSessionCost(live.thread.session.usage?.cost, live.record.agentId)
+        ) {
+          storedIds.push(id)
+        }
       } else if (this.records.has(id)) {
         unique.push(id)
         storedIds.push(id)
@@ -23308,30 +23377,49 @@ export class SessionManager {
       unique.map(async (sessionId) => {
         const live = this.live.get(sessionId)
         if (live) {
+          const agentId = live.record.agentId
           const raw = live.thread.session.usage
-          if (raw && hasValidSessionCost(raw.cost) && raw.cost.source !== 'estimated') {
-            return { sessionId, usage: resolveSessionUsageCost(raw, null) }
+          if (raw && hasReportedSessionCost(raw.cost, agentId)) {
+            return { sessionId, usage: resolveSessionUsageCost(raw, null, { agentId }) }
           }
-          const samples: TurnCostSample[] = []
-          let hasLegacyTurnEnd = false
-          for (const entryId of live.thread.order) {
-            const entry = live.thread.byId[entryId]
-            if (entry?.kind !== 'turn_end') continue
-            if (entry.usage) samples.push(entry.usage)
-            else hasLegacyTurnEnd = true
+          let estimated: SessionUsageCost | null = null
+          if (live.partial) {
+            const storedCost = stored[sessionId]?.cost
+            if (
+              storedCost &&
+              hasValidSessionCost(storedCost) &&
+              storedCost.source === 'estimated'
+            ) {
+              estimated = storedCost
+            }
           }
-          let estimated = estimateSessionCostFromTurns(samples)
-          if (!estimated && hasLegacyTurnEnd && turnUsageReader) {
-            const byTurn = await turnUsageReader(sessionId).catch(
-              () => ({}) as Record<string, TurnUsage>,
-            )
-            estimated = estimateSessionCostFromTurns(Object.values(byTurn))
+          if (!estimated) {
+            const samples: TurnCostSample[] = []
+            let hasLegacyTurnEnd = false
+            for (const entryId of live.thread.order) {
+              const entry = live.thread.byId[entryId]
+              if (entry?.kind !== 'turn_end') continue
+              if (entry.usage) samples.push(entry.usage)
+              else hasLegacyTurnEnd = true
+            }
+            estimated = estimateSessionCostFromTurns(samples)
+            if (!estimated && (hasLegacyTurnEnd || live.partial) && turnUsageReader) {
+              const byTurn = await turnUsageReader(sessionId).catch(
+                () => ({}) as Record<string, TurnUsage>,
+              )
+              estimated = estimateSessionCostFromTurns(Object.values(byTurn))
+            }
           }
-          return { sessionId, usage: resolveSessionUsageCost(raw, estimated) }
+          return { sessionId, usage: resolveSessionUsageCost(raw, estimated, { agentId }) }
         }
+        const agentId = this.records.get(sessionId)?.agentId ?? null
         const storedUsage = stored[sessionId] ?? null
-        if (storedUsage && hasValidSessionCost(storedUsage.cost)) {
-          return { sessionId, usage: resolveSessionUsageCost(storedUsage, null) }
+        if (
+          storedUsage &&
+          hasValidSessionCost(storedUsage.cost) &&
+          !isPlaceholderSessionCost(storedUsage.cost, agentId)
+        ) {
+          return { sessionId, usage: resolveSessionUsageCost(storedUsage, null, { agentId }) }
         }
         let estimated: SessionUsageCost | null = null
         if (turnUsageReader) {
@@ -23340,7 +23428,7 @@ export class SessionManager {
           )
           estimated = estimateSessionCostFromTurns(Object.values(byTurn))
         }
-        return { sessionId, usage: resolveSessionUsageCost(storedUsage, estimated) }
+        return { sessionId, usage: resolveSessionUsageCost(storedUsage, estimated, { agentId }) }
       }),
     )
   }
@@ -27378,6 +27466,7 @@ export class SessionManager {
           this.suggestModeFor(record, runtime),
           this.usesPlanTool(record, runtime),
           record,
+          live.id,
         ) ?? '')
     const memory = (await this.memoryFor(live.id, record, tools))?.text ?? null
     const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null
@@ -39093,9 +39182,10 @@ export class SessionManager {
     }
   }
 
-  /** Catalog refresh scope key: agent-wide for Codex, per-(agent, folder) for other harnesses. */
+  /** Catalog refresh scope key: agent-wide for Codex and Antigravity, per-(agent, folder) otherwise. */
   private modelCatalogScopeKey(agentId: AgentId, folder: string): string {
-    return harnessOf(agentId) === 'codex'
+    const harness = harnessOf(agentId)
+    return harness === 'codex' || harness === 'antigravity'
       ? agentId
       : `${agentId}\0${pathKey(folder, this.deps.platform)}`
   }
@@ -39116,7 +39206,8 @@ export class SessionManager {
     if (refreshed && refreshed.config.length > 0) return refreshed.config
     const entry = this.deps.options?.get(record.agentId)
     if (!entry || entry.provisional || entry.config.length === 0) return null
-    if (harnessOf(record.agentId) === 'codex') return entry.config
+    const harness = harnessOf(record.agentId)
+    if (harness === 'codex' || harness === 'antigravity') return entry.config
     const folders = entry.defaults ? Object.keys(entry.defaults) : []
     if (
       folders.length === 0 ||

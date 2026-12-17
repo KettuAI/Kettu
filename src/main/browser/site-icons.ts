@@ -2,11 +2,15 @@
 // opens it, and keeps the icon its page names; a link to a site never opened takes its icon from
 // Google's favicon service. Both load through the browser's own partition, without cookies.
 
+import dns from 'node:dns'
+import http from 'node:http'
+import https from 'node:https'
+import type { LookupFunction } from 'node:net'
 import { join } from 'node:path'
 import type { ClientRequestConstructorOptions, Session } from 'electron'
 import { parse } from 'tldts'
 import type { SiteIconEvent, SiteIconMap } from '@shared/ipc'
-import { classifyHost, isPrivateNetworkHost } from '@shared/network-host'
+import { classifyHost, isPublicIpAddress, normalizeHostName } from '@shared/network-host'
 import { JsonFileWriter, readJsonFile } from '../json-file'
 import { createLogger, describeError } from '../log'
 import { readBody } from '../read-body'
@@ -46,9 +50,29 @@ export interface IconFetchInit extends RequestInit {
    * before following each 3xx hop. Returns `true` to follow the hop or `false` to cancel it.
    */
   onRedirect?: (redirectUrl: string) => boolean
+  /**
+   * True when the requesting page itself lives on this computer or a private/local network,
+   * so private favicon targets and private DNS resolutions remain permitted. Defaults to `false`.
+   */
+  allowPrivate?: boolean
 }
 
 export type IconFetch = (url: string, init: IconFetchInit) => Promise<Response>
+
+export type IconDnsLookup = (
+  hostname: string,
+  options: dns.LookupOptions & { all: true },
+  callback: (error: NodeJS.ErrnoException | null, addresses: dns.LookupAddress[]) => void,
+) => void
+
+export type DirectIconRequest = (
+  url: URL,
+  options: {
+    lookup: LookupFunction
+    signal?: AbortSignal
+    redirect?: RequestInit['redirect']
+  },
+) => Promise<Response>
 
 /** Minimal subset of Electron's `IncomingMessage` consumed by `createNetIconFetch`. */
 export interface NetIconResponse {
@@ -84,12 +108,31 @@ export interface NetIconFetchDeps {
   request(options: ClientRequestConstructorOptions): NetIconRequest
   session: Session
   beforeRequest?: () => Promise<void>
+  /**
+   * DNS lookup used for public-address verification and direct pinned-IP connections
+   * (`dns.lookup` by default).
+   */
+  lookup?: IconDnsLookup
+  /**
+   * Direct pinned-IP HTTP(S) transport for non-proxied public icon fetches
+   * (uses `node:http` / `node:https` pinned via `createPublicIconLookup` by default).
+   */
+  directRequest?: DirectIconRequest
 }
 
 class RedirectBlockedError extends Error {
   constructor() {
     super('Redirect blocked by icon SSRF guard')
     this.name = 'RedirectBlockedError'
+  }
+}
+
+class IconTargetBlockedError extends Error {
+  readonly code = 'EACCES'
+
+  constructor(target: string) {
+    super(`Icon target blocked by private-network guard: ${target}`)
+    this.name = 'IconTargetBlockedError'
   }
 }
 
@@ -100,7 +143,7 @@ function abortError(signal?: AbortSignal | null): Error {
   return new DOMException('Aborted', 'AbortError')
 }
 
-function toHeaders(raw: Record<string, string | string[]>): Headers {
+function toHeaders(raw: Record<string, string | string[] | undefined>): Headers {
   const headers = new Headers()
   for (const [key, value] of Object.entries(raw)) {
     if (Array.isArray(value)) {
@@ -123,192 +166,622 @@ function toHeaders(raw: Record<string, string | string[]>): Headers {
 }
 
 /**
- * Adapts Electron's `net.request` (with `redirect: 'manual'`) into an `IconFetch`.
- * Unlike `session.fetch(..., { redirect: 'manual' })`—which rejects every 3xx hop in Electron—
- * `net.request` emits `'redirect'` so we synchronously validate each target via `init.onRedirect`
- * before calling `request.followRedirect()`, failing closed and aborting on any rejected hop.
+ * Resolves a public icon hostname once and verifies that every returned IP address is public.
+ * Passing this `LookupFunction` to `node:http`/`node:https` pins the TCP socket directly to the
+ * validated public IP(s), closing DNS-rebinding TOCTOU windows.
  */
-export function createNetIconFetch(deps: NetIconFetchDeps): IconFetch {
-  return async (url, init) => {
-    const signal = init.signal ?? undefined
-    if (signal?.aborted) throw abortError(signal)
-    if (deps.beforeRequest) await deps.beforeRequest()
-    if (signal?.aborted) throw abortError(signal)
-
-    return new Promise<Response>((resolve, reject) => {
-      let settled = false
-      let blocked = false
-      let streamController: ReadableStreamDefaultController<Uint8Array> | null = null
-      let streamClosed = false
-      let req: NetIconRequest | null = null
-
-      const detachAbort = (): void => {
-        signal?.removeEventListener('abort', onAbort)
+export function createPublicIconLookup(resolve: IconDnsLookup = dns.lookup): LookupFunction {
+  return (hostname, options, callback) => {
+    const normalized = normalizeHostName(hostname)
+    const classifiedHost = classifyHost(normalized)
+    if (
+      classifiedHost.hasZone ||
+      classifiedHost.nonStandardIpv4Embedding ||
+      (classifiedHost.kind !== 'public' && classifiedHost.kind !== 'hostname')
+    ) {
+      callback(new IconTargetBlockedError(hostname), '', 0)
+      return
+    }
+    resolve(normalized, { ...options, all: true }, (error, addresses) => {
+      if (error) {
+        callback(error, '', 0)
+        return
       }
+      if (!Array.isArray(addresses) || addresses.length === 0) {
+        const notFound = new Error(
+          `Host resolved to no addresses: ${hostname}`,
+        ) as NodeJS.ErrnoException
+        notFound.code = 'ENOTFOUND'
+        callback(notFound, '', 0)
+        return
+      }
+      const verified: dns.LookupAddress[] = []
+      for (const entry of addresses) {
+        const classified = classifyHost(entry.address)
+        if (
+          classified.kind !== 'public' ||
+          classified.canonicalIp === null ||
+          classified.family === null ||
+          classified.hasZone ||
+          classified.nonStandardIpv4Embedding
+        ) {
+          callback(new IconTargetBlockedError(hostname), '', 0)
+          return
+        }
+        verified.push({ address: classified.canonicalIp, family: classified.family })
+      }
+      if (options.all) {
+        callback(null, verified)
+        return
+      }
+      const first = verified[0]!
+      callback(null, first.address, first.family)
+    })
+  }
+}
 
-      const finishReject = (error: unknown): void => {
-        if (settled) return
+function hasLeadingProxyDirective(pacResult: string | null | undefined): boolean {
+  if (!pacResult) return false
+  for (const part of pacResult.split(';')) {
+    const token = part.trim()
+    if (!token) continue
+    const directive = token.split(/\s+/, 1)[0]!.toUpperCase()
+    if (directive === 'DIRECT') return false
+    if (
+      directive === 'PROXY' ||
+      directive === 'HTTP' ||
+      directive === 'HTTPS' ||
+      directive === 'SOCKS' ||
+      directive === 'SOCKS4' ||
+      directive === 'SOCKS5'
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+async function isSessionProxied(session: Session, url: string): Promise<boolean> {
+  const resolveProxy = (session as Partial<Pick<Session, 'resolveProxy'>>).resolveProxy
+  if (typeof resolveProxy !== 'function') return false
+  try {
+    const result = await resolveProxy.call(session, url)
+    return hasLeadingProxyDirective(result)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Under an explicit proxy, still reject any syntactically public hostname that resolves locally
+ * to a loopback, private LAN, link-local, CGNAT, or special-use IP (e.g. `127.0.0.1.nip.io` or
+ * split-horizon intranet names). Unresolved local names (`ENOTFOUND`) remain allowed so airgapped
+ * corporate proxies can resolve public hostnames remotely.
+ */
+async function rejectLocallyPrivateDns(
+  rawHostname: string,
+  resolve: IconDnsLookup,
+  signal?: AbortSignal,
+): Promise<void> {
+  const classified = classifyHost(rawHostname)
+  if (classified.canonicalIp !== null) {
+    if (classified.kind !== 'public' || classified.hasZone || classified.nonStandardIpv4Embedding) {
+      throw new IconTargetBlockedError(rawHostname)
+    }
+    return
+  }
+  if (classified.kind !== 'hostname') {
+    throw new IconTargetBlockedError(rawHostname)
+  }
+  const hostname = normalizeHostName(rawHostname)
+  await new Promise<void>((promiseResolve, promiseReject) => {
+    if (signal?.aborted) {
+      promiseReject(abortError(signal))
+      return
+    }
+    let settled = false
+    const finish = (error?: unknown): void => {
+      if (settled) return
+      settled = true
+      signal?.removeEventListener('abort', onAbort)
+      if (error !== undefined) promiseReject(error)
+      else promiseResolve()
+    }
+    const onAbort = (): void => {
+      finish(abortError(signal))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    resolve(hostname, { all: true }, (error, addresses) => {
+      if (error || !Array.isArray(addresses)) {
+        finish()
+        return
+      }
+      for (const entry of addresses) {
+        if (!isPublicIpAddress(entry.address)) {
+          finish(new IconTargetBlockedError(hostname))
+          return
+        }
+      }
+      finish()
+    })
+  })
+}
+
+function defaultDirectIconRequest(
+  url: URL,
+  options: { lookup: LookupFunction; signal?: AbortSignal; redirect?: RequestInit['redirect'] },
+): Promise<Response> {
+  const { lookup, signal, redirect } = options
+  if (signal?.aborted) return Promise.reject(abortError(signal))
+
+  const isHttps = url.protocol === 'https:'
+  if (!isHttps && url.protocol !== 'http:') {
+    return Promise.reject(new IconTargetBlockedError(url.href))
+  }
+
+  const classified = classifyHost(url.hostname)
+  if (
+    classified.hasZone ||
+    classified.nonStandardIpv4Embedding ||
+    (classified.kind !== 'public' && classified.kind !== 'hostname')
+  ) {
+    return Promise.reject(new IconTargetBlockedError(url.href))
+  }
+
+  const isIpLiteral = classified.canonicalIp !== null && classified.family !== null
+  const host = isIpLiteral ? classified.canonicalIp! : normalizeHostName(url.hostname)
+  const path = `${url.pathname}${url.search}`
+
+  return new Promise<Response>((resolve, reject) => {
+    let settled = false
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null
+    let streamClosed = false
+    let req: http.ClientRequest | null = null
+    let activeRes: http.IncomingMessage | null = null
+
+    const detachAbort = (): void => {
+      signal?.removeEventListener('abort', onAbort)
+    }
+
+    const finishReject = (error: unknown): void => {
+      if (settled) return
+      settled = true
+      streamClosed = true
+      detachAbort()
+      reject(error)
+    }
+
+    const closeStreamWithError = (error: unknown): void => {
+      if (streamClosed) return
+      streamClosed = true
+      detachAbort()
+      try {
+        streamController?.error(error)
+      } catch {
+        // Stream may already be errored or cancelled.
+      }
+    }
+
+    const onAbort = (): void => {
+      const err = abortError(signal)
+      if (!settled) {
+        finishReject(err)
+      } else {
+        closeStreamWithError(err)
+      }
+      activeRes?.destroy()
+      req?.destroy(err)
+    }
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    const headers: http.OutgoingHttpHeaders = {
+      'user-agent': 'Kettu',
+      accept: 'image/avif,image/webp,image/png,image/svg+xml,image/x-icon,image/*,*/*;q=0.5',
+      'accept-encoding': 'identity',
+    }
+
+    const requestOptions: https.RequestOptions = {
+      protocol: url.protocol,
+      hostname: host,
+      ...(url.port !== '' ? { port: url.port } : {}),
+      path,
+      method: 'GET',
+      agent: false,
+      headers,
+      ...(isIpLiteral ? { family: classified.family! } : { lookup }),
+      ...(isHttps && !isIpLiteral ? { servername: host } : {}),
+    }
+
+    const handleResponse = (res: http.IncomingMessage): void => {
+      if (settled) {
+        res.destroy()
+        return
+      }
+      activeRes = res
+      const status = res.statusCode ?? 0
+      if (!Number.isInteger(status) || status < 200 || status > 599) {
+        finishReject(new Error(`Invalid HTTP status code: ${String(status)}`))
+        res.on('error', () => {})
+        res.destroy()
+        req?.destroy()
+        return
+      }
+      const responseHeaders = toHeaders(res.headers)
+      if (REDIRECT_STATUSES.has(status)) {
+        if (redirect !== 'manual') {
+          finishReject(new RedirectBlockedError())
+        } else {
+          settled = true
+          streamClosed = true
+          detachAbort()
+          resolve(new Response(null, { status, headers: responseHeaders }))
+        }
+        res.on('error', () => {})
+        res.destroy()
+        req?.destroy()
+        return
+      }
+      if (NULL_BODY_STATUSES.has(status)) {
         settled = true
         streamClosed = true
         detachAbort()
-        reject(error)
-      }
-
-      const closeStreamWithError = (error: unknown): void => {
-        if (streamClosed) return
-        streamClosed = true
-        detachAbort()
-        try {
-          streamController?.error(error)
-        } catch {
-          // Stream may already be errored or cancelled.
-        }
-      }
-
-      const onAbort = (): void => {
-        const err = abortError(signal)
-        req?.abort()
-        if (!settled) {
-          finishReject(err)
-        } else {
-          closeStreamWithError(err)
-        }
-      }
-
-      if (signal) {
-        signal.addEventListener('abort', onAbort, { once: true })
-      }
-
-      try {
-        req = deps.request({
-          method: 'GET',
-          url,
-          session: deps.session,
-          credentials: init.credentials ?? 'omit',
-          cache: init.cache ?? 'force-cache',
-          redirect: 'manual',
-        })
-      } catch (error) {
-        finishReject(error)
+        res.on('error', () => {})
+        res.destroy()
+        req?.destroy()
+        resolve(new Response(null, { status, headers: responseHeaders }))
         return
       }
+      const contentEncoding = responseHeaders.get('content-encoding')?.trim().toLowerCase()
+      if (contentEncoding && contentEncoding !== 'identity') {
+        finishReject(new Error(`Unsupported icon content-encoding: ${contentEncoding}`))
+        res.on('error', () => {})
+        res.destroy()
+        req?.destroy()
+        return
+      }
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller
+          res.on('end', () => {
+            if (streamClosed) return
+            streamClosed = true
+            detachAbort()
+            try {
+              controller.close()
+            } catch {
+              // Already closed or cancelled.
+            }
+          })
+          res.on('error', (error) => {
+            closeStreamWithError(error)
+          })
+          res.on('aborted', () => {
+            closeStreamWithError(abortError(signal))
+          })
+          res.on('close', () => {
+            if (!streamClosed) {
+              closeStreamWithError(
+                signal?.aborted
+                  ? abortError(signal)
+                  : new Error('Response closed before completing'),
+              )
+            }
+          })
+          res.on('data', (chunk: Buffer) => {
+            if (streamClosed) return
+            try {
+              controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength))
+            } catch {
+              // Stream cancelled or closed concurrently.
+            }
+          })
+        },
+        cancel() {
+          if (streamClosed) return
+          streamClosed = true
+          detachAbort()
+          res.destroy()
+          req?.destroy()
+        },
+      })
+      settled = true
+      resolve(new Response(body, { status, headers: responseHeaders }))
+    }
 
-      const activeReq = req
+    try {
+      req = isHttps
+        ? https.request(requestOptions, handleResponse)
+        : http.request(requestOptions, handleResponse)
+    } catch (error) {
+      finishReject(error)
+      return
+    }
 
-      activeReq.on('redirect', (_statusCode, _method, redirectUrl) => {
-        if (settled || signal?.aborted) {
+    req.on('error', (error) => {
+      if (!settled) {
+        finishReject(error)
+      } else if (!streamClosed) {
+        closeStreamWithError(error)
+      }
+    })
+
+    req.on('close', () => {
+      if (!settled) {
+        finishReject(
+          signal?.aborted
+            ? abortError(signal)
+            : new Error('Request closed before receiving response'),
+        )
+      }
+    })
+
+    req.end()
+  })
+}
+
+function requestViaElectronNet(
+  deps: NetIconFetchDeps,
+  url: string,
+  init: IconFetchInit,
+  allowPrivate: boolean,
+  signal?: AbortSignal,
+): Promise<Response> {
+  return new Promise<Response>((resolve, reject) => {
+    let settled = false
+    let blocked = false
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null
+    let streamClosed = false
+    let req: NetIconRequest | null = null
+
+    const detachAbort = (): void => {
+      signal?.removeEventListener('abort', onAbort)
+    }
+
+    const finishReject = (error: unknown): void => {
+      if (settled) return
+      settled = true
+      streamClosed = true
+      detachAbort()
+      reject(error)
+    }
+
+    const closeStreamWithError = (error: unknown): void => {
+      if (streamClosed) return
+      streamClosed = true
+      detachAbort()
+      try {
+        streamController?.error(error)
+      } catch {
+        // Stream may already be errored or cancelled.
+      }
+    }
+
+    const onAbort = (): void => {
+      const err = abortError(signal)
+      req?.abort()
+      if (!settled) {
+        finishReject(err)
+      } else {
+        closeStreamWithError(err)
+      }
+    }
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    try {
+      req = deps.request({
+        method: 'GET',
+        url,
+        session: deps.session,
+        credentials: init.credentials ?? 'omit',
+        cache: init.cache ?? 'force-cache',
+        redirect: 'manual',
+      })
+    } catch (error) {
+      finishReject(error)
+      return
+    }
+
+    const activeReq = req
+
+    activeReq.on('redirect', (statusCode, _method, redirectUrl, responseHeaders) => {
+      if (settled || signal?.aborted) {
+        activeReq.abort()
+        return
+      }
+      if (!allowPrivate) {
+        // Never follow public redirects synchronously inside Electron `net.request`: return the
+        // 3xx hop so `SiteIcons.fetchIcon` validates the target host and re-runs proxy + DNS/IP
+        // pinning guards on every hop. Fail closed unless the caller opted into `redirect: 'manual'`.
+        if (
+          init.redirect === 'manual' &&
+          REDIRECT_STATUSES.has(statusCode) &&
+          typeof redirectUrl === 'string' &&
+          redirectUrl.length > 0 &&
+          !HEADER_CONTROL_RE.test(redirectUrl)
+        ) {
+          const headers = toHeaders(responseHeaders ?? {})
+          try {
+            headers.set('location', redirectUrl)
+          } catch {
+            blocked = true
+            activeReq.abort()
+            finishReject(new RedirectBlockedError())
+            return
+          }
+          settled = true
+          streamClosed = true
+          detachAbort()
           activeReq.abort()
-          return
-        }
-        // Fail closed: follow only when the synchronous SSRF guard explicitly allows this hop.
-        let allowed = false
-        try {
-          allowed = typeof init.onRedirect === 'function' && init.onRedirect(redirectUrl) === true
-        } catch {
-          // Keep allowed = false if the redirect guard throws.
-        }
-        if (allowed) {
-          activeReq.followRedirect()
+          resolve(new Response(null, { status: statusCode, headers }))
           return
         }
         blocked = true
         activeReq.abort()
         finishReject(new RedirectBlockedError())
-      })
+        return
+      }
+      // Fail closed: follow local redirects only when the synchronous guard explicitly allows them.
+      let allowed = false
+      try {
+        allowed = typeof init.onRedirect === 'function' && init.onRedirect(redirectUrl) === true
+      } catch {
+        // Keep allowed = false if the redirect guard throws.
+      }
+      if (allowed) {
+        activeReq.followRedirect()
+        return
+      }
+      blocked = true
+      activeReq.abort()
+      finishReject(new RedirectBlockedError())
+    })
 
-      activeReq.on('response', (res) => {
-        if (settled) return
-        const status = res.statusCode
-        if (!Number.isInteger(status) || status < 200 || status > 599) {
-          activeReq.abort()
-          finishReject(new Error(`Invalid HTTP status code: ${String(status)}`))
-          return
-        }
-        const headers = toHeaders(res.headers)
-        if (NULL_BODY_STATUSES.has(status)) {
-          settled = true
-          streamClosed = true
-          detachAbort()
-          res.on('error', () => {})
-          resolve(new Response(null, { status, headers }))
-          return
-        }
-        const body = new ReadableStream<Uint8Array>({
-          start(controller) {
-            streamController = controller
-            // Attach 'end' before 'data' as required by Electron's IncomingMessage contract.
-            res.on('end', () => {
-              if (streamClosed) return
-              streamClosed = true
-              detachAbort()
-              try {
-                controller.close()
-              } catch {
-                // Already closed or cancelled.
-              }
-            })
-            res.on('error', (error) => {
-              closeStreamWithError(error)
-            })
-            res.on('aborted', () => {
-              closeStreamWithError(abortError(signal))
-            })
-            res.on('data', (chunk) => {
-              if (streamClosed) return
-              try {
-                controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength))
-              } catch {
-                // Stream cancelled or closed concurrently.
-              }
-            })
-          },
-          cancel() {
+    activeReq.on('response', (res) => {
+      if (settled) return
+      const status = res.statusCode
+      if (!Number.isInteger(status) || status < 200 || status > 599) {
+        activeReq.abort()
+        finishReject(new Error(`Invalid HTTP status code: ${String(status)}`))
+        return
+      }
+      const headers = toHeaders(res.headers)
+      if (NULL_BODY_STATUSES.has(status)) {
+        settled = true
+        streamClosed = true
+        detachAbort()
+        res.on('error', () => {})
+        resolve(new Response(null, { status, headers }))
+        return
+      }
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller
+          // Attach 'end' before 'data' as required by Electron's IncomingMessage contract.
+          res.on('end', () => {
             if (streamClosed) return
             streamClosed = true
             detachAbort()
-            activeReq.abort()
-          },
-        })
-        settled = true
-        resolve(new Response(body, { status, headers }))
+            try {
+              controller.close()
+            } catch {
+              // Already closed or cancelled.
+            }
+          })
+          res.on('error', (error) => {
+            closeStreamWithError(error)
+          })
+          res.on('aborted', () => {
+            closeStreamWithError(abortError(signal))
+          })
+          res.on('data', (chunk) => {
+            if (streamClosed) return
+            try {
+              controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength))
+            } catch {
+              // Stream cancelled or closed concurrently.
+            }
+          })
+        },
+        cancel() {
+          if (streamClosed) return
+          streamClosed = true
+          detachAbort()
+          activeReq.abort()
+        },
       })
+      settled = true
+      resolve(new Response(body, { status, headers }))
+    })
 
-      // Keep an 'error' listener attached for the request's full lifetime so post-abort errors
-      // from Chromium's SimpleURLLoader never become unhandled EventEmitter exceptions.
-      activeReq.on('error', (error) => {
-        if (!settled) {
-          finishReject(blocked ? new RedirectBlockedError() : error)
-        } else if (!streamClosed) {
-          closeStreamWithError(error)
-        }
-      })
-
-      activeReq.on('abort', () => {
-        if (!settled) {
-          finishReject(blocked ? new RedirectBlockedError() : abortError(signal))
-        }
-      })
-
-      activeReq.on('close', () => {
-        if (!settled) {
-          finishReject(
-            blocked
-              ? new RedirectBlockedError()
-              : signal?.aborted
-                ? abortError(signal)
-                : new Error('Request closed before receiving response'),
-          )
-        } else if (!streamClosed) {
-          closeStreamWithError(abortError(signal))
-        }
-      })
-
-      try {
-        activeReq.end()
-      } catch (error) {
-        finishReject(error)
+    // Keep an 'error' listener attached for the request's full lifetime so post-abort errors
+    // from Chromium's SimpleURLLoader never become unhandled EventEmitter exceptions.
+    activeReq.on('error', (error) => {
+      if (!settled) {
+        finishReject(blocked ? new RedirectBlockedError() : error)
+      } else if (!streamClosed) {
+        closeStreamWithError(error)
       }
     })
+
+    activeReq.on('abort', () => {
+      if (!settled) {
+        finishReject(blocked ? new RedirectBlockedError() : abortError(signal))
+      }
+    })
+
+    activeReq.on('close', () => {
+      if (!settled) {
+        finishReject(
+          blocked
+            ? new RedirectBlockedError()
+            : signal?.aborted
+              ? abortError(signal)
+              : new Error('Request closed before receiving response'),
+        )
+      } else if (!streamClosed) {
+        closeStreamWithError(abortError(signal))
+      }
+    })
+
+    try {
+      activeReq.end()
+    } catch (error) {
+      finishReject(error)
+    }
+  })
+}
+
+/**
+ * Adapts icon loading into an SSRF-hardened `IconFetch`:
+ * - Public-page direct fetches pin DNS resolution through `createPublicIconLookup` on `node:http`
+ *   / `node:https`, blocking private/internal DNS suffixes, private IP answers, and DNS rebinding.
+ * - Public-page proxied fetches enforce the private-hostname policy plus a pre-dispatch local DNS
+ *   check before delegating to Electron `net.request`, returning 3xx hops manually so every
+ *   redirect target re-runs proxy and DNS guards.
+ * - Local/private-page fetches (`allowPrivate: true`) use Electron `net.request` on the browser
+ *   session with synchronous `init.onRedirect` validation.
+ */
+export function createNetIconFetch(deps: NetIconFetchDeps): IconFetch {
+  const resolveDns = deps.lookup ?? dns.lookup
+  const publicLookup = createPublicIconLookup(resolveDns)
+  const directFetch = deps.directRequest ?? defaultDirectIconRequest
+
+  return async (url, init) => {
+    const signal = init.signal ?? undefined
+    if (signal?.aborted) throw abortError(signal)
+
+    const allowPrivate = init.allowPrivate === true
+    const parsedUrl = URL.parse(url)
+    if (
+      parsedUrl === null ||
+      (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') ||
+      (!allowPrivate && !isPublicIconTarget(parsedUrl))
+    ) {
+      throw new IconTargetBlockedError(url)
+    }
+
+    if (deps.beforeRequest) await deps.beforeRequest()
+    if (signal?.aborted) throw abortError(signal)
+
+    if (!allowPrivate) {
+      const proxied = await isSessionProxied(deps.session, parsedUrl.href)
+      if (signal?.aborted) throw abortError(signal)
+
+      if (!proxied) {
+        return directFetch(parsedUrl, { lookup: publicLookup, signal, redirect: init.redirect })
+      }
+
+      await rejectLocallyPrivateDns(parsedUrl.hostname, resolveDns, signal)
+      if (signal?.aborted) throw abortError(signal)
+    }
+
+    return requestViaElectronNet(deps, parsedUrl.href, init, allowPrivate, signal)
   }
 }
 
@@ -339,15 +812,28 @@ export interface SiteIconsDeps {
   changed(event: SiteIconEvent): void
 }
 
-/** Whether a URL's host is this computer or on a private network, by its name or address. */
-function isPrivateHost(url: URL): boolean {
-  return isPrivateNetworkHost(url.hostname)
+/**
+ * Whether a page's origin is on this computer or a private/local network.
+ * Special-use non-LAN origins (such as `.onion`, `.invalid`, or multicast IPs) and invalid hosts
+ * return `false` so they are never elevated to local trust.
+ */
+function isPrivatePageOrigin(url: URL): boolean {
+  const { kind } = classifyHost(url.hostname)
+  return (
+    kind === 'loopback' ||
+    kind === 'unspecified' ||
+    kind === 'private-lan' ||
+    kind === 'link-local' ||
+    kind === 'cgnat' ||
+    kind === 'private-hostname'
+  )
 }
 
 /** Whether a favicon or redirect target URL is allowed for a non-local page (fail-closed). */
 function isPublicIconTarget(url: URL): boolean {
-  const { kind } = classifyHost(url.hostname)
-  return kind === 'public' || kind === 'hostname'
+  const classified = classifyHost(url.hostname)
+  if (classified.hasZone || classified.nonStandardIpv4Embedding) return false
+  return classified.kind === 'public' || classified.kind === 'hostname'
 }
 
 /** Resolves and validates a 3xx redirect `Location` header against the SSRF boundary. */
@@ -371,7 +857,7 @@ function resolveRedirectUrl(
  */
 export function pickFavicon(favicons: readonly unknown[], pageUrl: string): string | null {
   const page = URL.parse(pageUrl)
-  const local = page !== null && isPrivateHost(page)
+  const local = page !== null && isPrivatePageOrigin(page)
   for (const favicon of favicons) {
     if (typeof favicon !== 'string') continue
     const url = URL.parse(favicon)
@@ -667,7 +1153,7 @@ export class SiteIcons {
     const current = { source, controller: new AbortController() }
     loading.current = current
     const originUrl = URL.parse(origin)
-    const allowPrivate = originUrl !== null && isPrivateHost(originUrl)
+    const allowPrivate = originUrl !== null && isPrivatePageOrigin(originUrl)
     const icon = await this.fetchIcon(source, current.controller.signal, allowPrivate)
     if (loading.current !== current) return
     loading.current = null
@@ -753,15 +1239,19 @@ export class SiteIcons {
       let response: Response | null = null
       for (;;) {
         if (requestSignal.aborted) return null
-        // Validate every 3xx hop against the SSRF guard—synchronously via `onRedirect` for
-        // Electron `net.request`, or across manual 3xx `Response` hops for standard Fetch.
+        // Validate every 3xx hop against the SSRF guard: across manual 3xx `Response` hops for
+        // public pages (re-running proxy and DNS/IP-pinning guards on each hop), or synchronously
+        // via `onRedirect` for local/private pages on Electron `net.request`.
         const hop = await this.deps.fetch(currentUrl, {
           // A page names any address as its icon; cookies would make that a signed-in request.
           credentials: 'omit',
           cache: 'force-cache',
           redirect: 'manual',
           signal: requestSignal,
-          onRedirect: (redirectUrl) => allowRedirect(redirectUrl) !== null,
+          allowPrivate,
+          ...(allowPrivate
+            ? { onRedirect: (redirectUrl) => allowRedirect(redirectUrl) !== null }
+            : {}),
         })
         if (!REDIRECT_STATUSES.has(hop.status)) {
           response = hop
@@ -781,7 +1271,12 @@ export class SiteIcons {
       const bytes = await readBody(response, MAX_ICON_BYTES)
       return bytes ? iconOf(type, bytes) : null
     } catch (error) {
-      if (!signal.aborted && !redirectBlocked && !(error instanceof RedirectBlockedError)) {
+      if (
+        !signal.aborted &&
+        !redirectBlocked &&
+        !(error instanceof RedirectBlockedError) &&
+        !(error instanceof IconTargetBlockedError)
+      ) {
         log.info(`Could not load a site's icon: ${describeError(error)}`)
       }
       return null

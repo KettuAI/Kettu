@@ -109,6 +109,7 @@ import {
 } from './permissions'
 import { findClaudeTranscript } from '../prompt-cache'
 import { readSettings } from '../settings-file'
+import { applyEntrypoint } from './entrypoint'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { buildOfficialClaudeIsolationEnv } from '../providers/adapters'
 import { folderHooks, heldEnv, heldHelpers } from './project-hooks'
@@ -1505,6 +1506,7 @@ export class ClaudeConnection implements AgentConnection {
       deleteEnv(env as Env, CLI_VARIABLE, cliPlatform)
       env[CLI_VARIABLE] = cli
     }
+    applyEntrypoint(env as Env, cliPlatform)
     // Written last, so nothing that could still fail leaves them behind.
     const launchFiles: string[] = []
     let settingsFile: string | null = null

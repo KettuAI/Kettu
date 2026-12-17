@@ -6,6 +6,7 @@ import {
   type CallToolResult,
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js'
+import { KETTU_BUILTIN_GROUPS, type BuiltinMcpFilter } from '@shared/kettu-builtin'
 import { GUIDE_TOOL } from '../guide/guide'
 import { answerOf, DeviceBrowserCalls } from '../device-browser'
 import { isThreadEntry } from '@shared/thread'
@@ -339,10 +340,16 @@ describe('what an agent reads before it searches its tools', () => {
   // Claude Code and Codex put a server's prompt into their own instructions.
   it("is Kettu's guide and the plan paragraph in the server's prompt", async () => {
     const service = await everythingOn()
-    const [server] = service.servers('s1', '/repo')
-    const prompt = server?.type === 'http' ? server.prompt : undefined
-    expect(prompt).toBe(service.guidePrompt(true))
-    expect(prompt?.endsWith(`\n\n${PLAN_PROMPT}`)).toBe(true)
+    const [folderServer] = service.servers('s1', '/repo', 'all', false, true, true)
+    const folderPrompt = folderServer?.type === 'http' ? folderServer.prompt : undefined
+    expect(folderPrompt).toBe(service.guidePrompt(true, 'all', false, true, 's1'))
+    expect(folderPrompt?.endsWith(`\n\n${PLAN_PROMPT}`)).toBe(true)
+
+    const [guideServer] = service.servers('s2', '/repo', 'all', false, true, false)
+    const guideServerPrompt = guideServer?.type === 'http' ? guideServer.prompt : undefined
+    expect(guideServerPrompt).toBe(service.guidePrompt(false, 'all', false, true, 's2'))
+    expect(guideServerPrompt).toContain(GUIDE_TOOL)
+    expect(guideServerPrompt).not.toContain('kettu-* skills')
   })
 
   // set_plan 的描述不再携带规则，所以每种列法、每种引导写法都必须带上它们。
@@ -1415,10 +1422,12 @@ describe('MCP tool exposure by session role', () => {
   it('crops SESSION_TOOLS and BOT_TOOLS cleanly for normal, bot_main, and derived child sessions', async () => {
     const infoById: Record<
       string,
-      { origin: 'user' | 'bot_main' | 'bot_work'; startedBy: string | null }
+      { origin: 'user' | 'bot_main' | 'bot_work'; startedBy: string | null; worktreePath?: string }
     > = {
       'user-top': { origin: 'user', startedBy: null },
       'bot-main': { origin: 'bot_main', startedBy: null },
+      'bot-work-wt': { origin: 'bot_work', startedBy: null, worktreePath: '/tmp/wt-1' },
+      'bot-work-inplace': { origin: 'bot_work', startedBy: null },
       'derived-child': { origin: 'user', startedBy: 'user-top' },
     }
     const deps = {
@@ -1448,6 +1457,7 @@ describe('MCP tool exposure by session role', () => {
             startedBy: role.startedBy,
             archived: false,
             origin: role.origin,
+            ...(role.worktreePath ? { worktreePath: role.worktreePath } : {}),
           }
         },
       },
@@ -1514,6 +1524,19 @@ describe('MCP tool exposure by session role', () => {
     expect(botMain.listed).toContain('create_bot')
     expect(botMain.listed).toContain('open_bot_chat')
     expect(botMain.listed).not.toContain('report_delivery')
+
+    // Bot work sessions: report_delivery is exposed only when the session owns an active worktree (#6622).
+    const botWorkWt = await listAndCall('bot-work-wt')
+    expect(botWorkWt.listed).toContain('report_delivery')
+    const botWorkInPlace = await listAndCall('bot-work-inplace')
+    expect(botWorkInPlace.listed).not.toContain('report_delivery')
+    const deniedDelivery = await botWorkInPlace.call('report_delivery')
+    expect(deniedDelivery.result.isError).toBe(true)
+    expect(deniedDelivery.result.structuredContent).toMatchObject({
+      code: 'not_allowed',
+      message:
+        'This work does not change code in a worktree of its own, so it has nothing to deliver.',
+    })
 
     // Derived child session (leaf): self-management session tools only, no Bot tools.
     const child = await listAndCall('derived-child')
@@ -3691,5 +3714,299 @@ describe('Gemini FunctionDeclaration inputSchema projection (#6548)', () => {
       .properties as Record<string, Record<string, unknown>>
     expect(claudeStartProps.project.type).toEqual(['string', 'null'])
     expect(claudeStartProps.project.nullable).toBeUndefined()
+  })
+})
+
+describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)', () => {
+  it('仅保留 genui 与 plan 时，各链路提示词、MCP instructions、工具清单与跨主题引用均不泄露已关闭能力', async () => {
+    const onlyUiAndPlan: BuiltinMcpFilter = {
+      disabledGroups: KETTU_BUILTIN_GROUPS.filter((group) => group !== 'genui' && group !== 'plan'),
+    }
+    const deps = {
+      log: () => {},
+      plan: {},
+      suggest: { note: () => true },
+      sessions: { info: () => ({ id: 's1', origin: 'user', startedBy: null }) },
+      memory: { service: { enabled: true } },
+      market: { on: true },
+      extensions: {},
+      computer: { call: () => Promise.reject(new Error('not in this test')) },
+      workflow: { library: { suggest: true }, isStep: () => false },
+      genui: {},
+      decision: {},
+      inbox: {},
+      settings: {},
+      routines: {},
+      mcp: {},
+      bots: {},
+      fileAccess: {},
+      skills: { of: (id: string) => (id === 'agy-1' ? [] : null) },
+      builtinFilter: () => onlyUiAndPlan,
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    // 1. memory 能力组关闭时，同步汇报禁用并清空可用记忆工具
+    expect(service.isMemoryGroupDisabled()).toBe(true)
+    expect(service.memoryAccessFor('codex-1')).toBeNull()
+    expect(service.memoryAccessFor('agy-1')).toBeNull()
+
+    // 2. Codex (skills=true, tiered)：server.prompt、initialize instructions 与 tools/list 均只含 genui/plan
+    const [codexServer] = service.servers('codex-1', '/repo', 'tiered', false, true, true)
+    expect(codexServer?.type).toBe('http')
+    if (codexServer?.type !== 'http') throw new Error('Expected HTTP server')
+    expect(codexServer.prompt).toContain('kettu-genui')
+    expect(codexServer.prompt).toContain(PLAN_PROMPT)
+    for (const leaked of [
+      'kettu-terminals',
+      'kettu-browser',
+      'kettu-artifacts',
+      'kettu-sessions',
+      'kettu-devices',
+      'kettu-workflows',
+      'kettu-bots',
+      'browser_navigate',
+      'call_kettu_tool',
+      'your memory',
+    ]) {
+      expect(codexServer.prompt).not.toContain(leaked)
+    }
+
+    const codexHeaders = {
+      ...Object.fromEntries(codexServer.headers.map((h) => [h.name, h.value])),
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    }
+    const codexInit = (await (
+      await fetch(codexServer.url, {
+        method: 'POST',
+        headers: codexHeaders,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: INITIALIZE }),
+      })
+    ).json()) as { result: { instructions?: string } }
+    const codexInstr = codexInit.result.instructions ?? ''
+    for (const leaked of [
+      'a web page',
+      'a device',
+      'a terminal',
+      'an artifact comment',
+      'another session',
+      'password',
+      'call_kettu_tool',
+      'Memory:',
+      'Terminals:',
+    ]) {
+      expect(codexInstr).not.toContain(leaked)
+    }
+
+    const codexList = (await (
+      await fetch(codexServer.url, {
+        method: 'POST',
+        headers: codexHeaders,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      })
+    ).json()) as { result: { tools: Tool[] } }
+    const codexNames = codexList.result.tools.map((t) => t.name)
+    expect(codexNames).toContain('render_ui')
+    expect(codexNames).toContain('set_plan')
+    expect(codexNames).not.toContain(GATEWAY_TOOL)
+    expect(codexNames).not.toContain('terminal_run')
+    expect(codexNames).not.toContain('remember')
+    expect(codexNames).not.toContain('browser_navigate')
+
+    // 3. Antigravity (skills=false, core)：guidePrompt 不再提及 memory；genui 指南不再提及 create_artifact / request_decision
+    const [agyServer] = service.servers('agy-1', '/repo', 'core', 'marker', false, false)
+    expect(agyServer?.type).toBe('http')
+    if (agyServer?.type !== 'http') throw new Error('Expected HTTP server')
+    const agyGuide = service.guidePrompt(false, 'core', 'marker', false, 'agy-1')
+    expect(agyGuide).toContain('(genui)')
+    expect(agyGuide).toContain('such as one a topic names')
+    expect(agyGuide).not.toContain('or your memory')
+    expect(agyGuide).not.toContain('terminals')
+    expect(agyGuide).not.toContain('browser_navigate')
+
+    const agyHeaders = {
+      ...Object.fromEntries(agyServer.headers.map((h) => [h.name, h.value])),
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    }
+    const agyInit = (await (
+      await fetch(agyServer.url, {
+        method: 'POST',
+        headers: agyHeaders,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: INITIALIZE }),
+      })
+    ).json()) as { result: { instructions?: string } }
+    const agyInstr = agyInit.result.instructions ?? ''
+    expect(agyInstr).toContain('In-session GenUI:')
+    expect(agyInstr).toContain('Topic genui.')
+    for (const leaked of [
+      'a web page',
+      'a device',
+      'a terminal',
+      'an artifact comment',
+      'another session',
+      'password',
+      'Memory:',
+      'Terminals:',
+      'Browser:',
+      'Artifacts:',
+      'Sessions:',
+    ]) {
+      expect(agyInstr).not.toContain(leaked)
+    }
+
+    const genuiGuideRes = (await (
+      await fetch(agyServer.url, {
+        method: 'POST',
+        headers: agyHeaders,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: GUIDE_TOOL, arguments: { topic: 'genui' } },
+        }),
+      })
+    ).json()) as { result: CallToolResult }
+    const genuiText = texts(genuiGuideRes.result)
+    expect(genuiText).toContain('render_ui')
+    expect(genuiText).not.toContain('create_artifact')
+    expect(genuiText).not.toContain('request_decision')
+
+    const termGuideRes = (await (
+      await fetch(agyServer.url, {
+        method: 'POST',
+        headers: agyHeaders,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: GUIDE_TOOL, arguments: { topic: 'terminals' } },
+        }),
+      })
+    ).json()) as { result: CallToolResult }
+    expect(termGuideRes.result.isError).toBe(true)
+    expect(texts(termGuideRes.result)).toBe('topic must be one of genui.')
+  })
+
+  it('全部内置能力组关闭时，清空 read_kettu_guide 与空网关 call_kettu_tool，且引导段不残留多余工具声明', async () => {
+    const allOff: BuiltinMcpFilter = { disabledGroups: [...KETTU_BUILTIN_GROUPS] }
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: { info: () => ({ id: 'child-1', origin: 'user', startedBy: 'parent-1' }) },
+      memory: { service: { enabled: true } },
+      builtinFilter: () => allOff,
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const [server] = service.servers('child-1', '/repo', 'core', false, true, false)
+    expect(server?.type).toBe('http')
+    if (server?.type !== 'http') throw new Error('Expected HTTP server')
+    expect(server.autoAllow).not.toContain(GUIDE_TOOL)
+    expect(server.prompt).not.toContain('kettu MCP server')
+    expect(server.prompt).not.toContain(GUIDE_TOOL)
+    expect(server.prompt).not.toContain(GATEWAY_TOOL)
+    expect(server.prompt).not.toContain('list_skills')
+    expect(server.prompt).not.toContain(PLAN_PROMPT)
+
+    const headers = {
+      ...Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    }
+    const listed = (await (
+      await fetch(server.url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      })
+    ).json()) as { result: { tools: Tool[] } }
+    expect(listed.result.tools).toEqual([])
+
+    const init = (await (
+      await fetch(server.url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize', params: INITIALIZE }),
+      })
+    ).json()) as { result: { instructions?: string } }
+    const instr = init.result.instructions ?? ''
+    expect(instr).not.toContain('Session scope:')
+    expect(instr).not.toContain(GUIDE_TOOL)
+    expect(instr).not.toContain('request_file_access')
+    expect(instr).not.toContain('a terminal')
+
+    const callGuideRes = (await (
+      await fetch(server.url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: GUIDE_TOOL, arguments: { topic: 'terminals' } },
+        }),
+      })
+    ).json()) as { result: CallToolResult }
+    expect(callGuideRes.result.isError).toBe(true)
+    expect(texts(callGuideRes.result)).toBe('No Kettu guide topics are currently enabled.')
+  })
+
+  it('单独关闭内置 Skill 或单工具时，同步裁剪 read_kettu_guide 主题、跨主题指引与 memoryAccessFor', async () => {
+    const disabledTools = ['terminal_run', 'remember', 'update_memory', 'forget_memory']
+    const disabledBuiltinSkills = ['kettu-terminals', 'kettu-artifacts']
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: {},
+      memory: { service: { enabled: true } },
+      builtinFilter: () => ({ disabledTools }),
+      disabledBuiltinSkills: () => disabledBuiltinSkills,
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    // 1. 单独关闭 kettu-terminals / kettu-artifacts 后，非目录 Agent 的 read_kettu_guide 与引导段同步隐藏对应主题
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    const guide = tools.find((tool) => tool.name === GUIDE_TOOL)!
+    const enumTopics = (guide.inputSchema.properties as { topic: { enum: string[] } }).topic.enum
+    expect(enumTopics).not.toContain('terminals')
+    expect(enumTopics).not.toContain('artifacts')
+    expect(enumTopics).not.toContain('files')
+    expect(enumTopics).not.toContain('canvas')
+    expect(enumTopics).not.toContain('runtime')
+    expect(enumTopics).toContain('browser')
+
+    const nonSkillGuide = service.guidePrompt(false, 'all', false, true)
+    expect(nonSkillGuide).not.toContain('terminals')
+    expect(nonSkillGuide).not.toContain('(artifacts)')
+
+    // 2. terminal_run 单关后，browser 指南不再引导到 Kettu 终端，MCP instructions 不再提及 terminal_run 或已关主题
+    const browserGuide = await rpc<CallToolResult>(service, 'tools/call', {
+      name: GUIDE_TOOL,
+      arguments: { topic: 'browser' },
+    })
+    expect(texts(browserGuide)).not.toContain('terminal the user sees')
+    expect(texts(browserGuide)).not.toContain('topic `terminals`')
+
+    const init = await rpc<{ instructions?: string }>(service, 'initialize', INITIALIZE)
+    expect(init.instructions).not.toContain('terminal_run')
+    expect(init.instructions).not.toContain('Topic terminals.')
+    expect(init.instructions).not.toContain('Topic artifacts;')
+
+    // 3. 记忆仅关闭写工具时仍保留只读工具集，不误判为整组关闭
+    expect(service.isMemoryGroupDisabled()).toBe(false)
+    expect(service.memoryAccessFor()).toEqual({
+      read: true,
+      list: true,
+      write: false,
+      update: false,
+      forget: false,
+    })
   })
 })

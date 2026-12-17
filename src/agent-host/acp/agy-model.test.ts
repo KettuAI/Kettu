@@ -6,9 +6,11 @@ import {
   hasEmptyAgyModelTable,
   isAgyModelOptionId,
   isAgyPoisonedModelError,
+  isSuspiciousAgyModelShrink,
   isValidAgyModelId,
   pickFallbackAgyModel,
   sanitizeAgyModelChoices,
+  validAgyModelChoices,
   withAgyModelValue,
 } from './agy-model'
 
@@ -221,5 +223,70 @@ describe('agy-model', () => {
         },
       ]),
     ).toBe(false)
+  })
+
+  it('extracts deduplicated valid choices and flags transient single-model subset shrinks (#6339)', () => {
+    const fullCatalog: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-4-neon',
+        choices: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+          { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+          { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+          { value: 'MODEL_PLACEHOLDER_M999', name: 'Placeholder' },
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon Duplicate' },
+        ],
+      },
+    ]
+    const degradedHydrogenOnly: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-4-hydrogen',
+        choices: [{ value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }],
+      },
+    ]
+    const smallerMultiModel: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-4-neon',
+        choices: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+        ],
+      },
+    ]
+    const unrelatedSingleModel: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-5-preview',
+        choices: [{ value: 'gemini-5-preview', name: 'Gemini 5 Preview' }],
+      },
+    ]
+
+    expect(validAgyModelChoices(fullCatalog).map((c) => c.value)).toEqual([
+      'gemini-4-neon',
+      'gemini-4-carbon',
+      'gemini-4-hydrogen',
+      'claude-opus-5-5',
+    ])
+    expect(isSuspiciousAgyModelShrink(fullCatalog, degradedHydrogenOnly)).toBe(true)
+    expect(isSuspiciousAgyModelShrink(degradedHydrogenOnly, degradedHydrogenOnly)).toBe(false)
+    expect(isSuspiciousAgyModelShrink(degradedHydrogenOnly, fullCatalog)).toBe(false)
+    expect(isSuspiciousAgyModelShrink(fullCatalog, smallerMultiModel)).toBe(false)
+    expect(isSuspiciousAgyModelShrink(fullCatalog, unrelatedSingleModel)).toBe(false)
   })
 })

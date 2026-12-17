@@ -13,6 +13,7 @@ import {
   type BotView,
 } from '@shared/bots'
 import { CONTROL_WAIT_MS } from '@shared/control'
+import { REPORT_DELIVERY } from './delivery'
 import {
   BOT_TOOLS,
   botToolsForRole,
@@ -2089,5 +2090,35 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     })
     expect(resultText(crossRes)).toContain('model -> default')
     expect(resultText(crossRes)).toContain('effort -> default')
+  })
+
+  it('exposes report_delivery only to bot_work sessions that actually hold a worktree (#6622)', () => {
+    const withWorktree = botToolsForRole({
+      origin: 'bot_work',
+      isDerived: false,
+      hasWorktree: true,
+    }).map((tool) => tool.name)
+    const withoutWorktree = botToolsForRole({
+      origin: 'bot_work',
+      isDerived: false,
+      hasWorktree: false,
+    }).map((tool) => tool.name)
+
+    expect(withWorktree).toContain(REPORT_DELIVERY)
+    expect(withoutWorktree).not.toContain(REPORT_DELIVERY)
+    expect(
+      isBotToolAllowedForRole(REPORT_DELIVERY, {
+        origin: 'bot_work',
+        isDerived: false,
+        hasWorktree: true,
+      }),
+    ).toBe(true)
+    expect(
+      isBotToolAllowedForRole(REPORT_DELIVERY, {
+        origin: 'bot_work',
+        isDerived: false,
+        hasWorktree: false,
+      }),
+    ).toBe(false)
   })
 })

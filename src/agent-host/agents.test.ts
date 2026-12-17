@@ -40,7 +40,7 @@ import { preferredProtocol } from './drivers'
 import { hostSettings, mergeSettings, withAgentBinary } from '../main/settings-schema'
 import { BUNDLED } from './harness-versions'
 import { Diagnostics } from './diagnostics'
-import type { CliVersion } from './installed-cli'
+import { CliVersions, type CliVersion } from './installed-cli'
 import { EnvironmentService } from './shell-env'
 import type { AgentsFile, JsonFile } from './storage'
 import { tempFolder } from './testing/temp'
@@ -4166,6 +4166,239 @@ describe('Hosted CLI binaryPath switch without restarting running sessions (#651
       expect(preferredProtocol(CLINE, detectedManaged.spec?.version ?? null, null, null)).toBe(
         'cline-sdk',
       )
+    }
+  })
+})
+
+describe('Claude Code custom launcher detection and update guard (#6311)', () => {
+  it('recognizes real runtime version for a custom launcher and never suggests <launcher> install or update', async () => {
+    if (process.platform === 'win32') return
+    const rawRoot = await tempFolder('kettu-claude-custom-launcher-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    const binDir = path.join(home, '.local', 'bin')
+    const launcherPath = path.join(binDir, 'custom-launcher')
+    await mkdir(binDir, { recursive: true })
+    await writeFile(launcherPath, '#!/bin/sh\necho 1.9.0\n', 'utf8')
+    await chmod(launcherPath, 0o755)
+
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const platform = process.platform === 'darwin' ? 'darwin' : 'linux'
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let realClaudeVersion = '2.1.348'
+    const ranUpdates: Array<{ program: string; args: readonly string[] }> = []
+
+    const cliVersions = new CliVersions({
+      platform,
+      isDesktopApp: async () => false,
+      run: async (options) => {
+        const output = new TextRing(4096)
+        if (options.args[0] === '--version') {
+          const stdout = '1.9.0\n'
+          output.push(stdout)
+          return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout }
+        }
+        const stdout = `${JSON.stringify({
+          type: 'control_response',
+          response: {
+            subtype: 'success',
+            request_id: 'kettu-version-probe',
+            response: { claude_code_version: realClaudeVersion },
+          },
+        })}\n`
+        output.push(stdout)
+        options.onStdout?.(stdout)
+        return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout }
+      },
+    })
+
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.19.0',
+          npmPath: '/usr/local/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () =>
+        makeSettings({
+          agents: { 'claude-code': { enabled: true, binaryPath: launcherPath } },
+        }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      cliVersions,
+      isDesktopApp: async () => false,
+      fetchLatest: async () => ({ adapterVersion: '0.3.314', cliVersion: null }),
+      fetchProgramLatest: async () => '2.1.349',
+      runProgram: async (run) => {
+        ranUpdates.push({ program: run.program, args: run.args })
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(4096),
+          stdout: '',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      const readyStatus = agents.status('claude-code')
+      expect(readyStatus.state).toBe('available')
+      expect(readyStatus.cli?.installed).toEqual({
+        path: launcherPath,
+        version: '2.1.348',
+        variable: null,
+        problem: null,
+      })
+      expect(readyStatus.cli?.method).toBeNull()
+      expect(readyStatus.cli?.update).toBeNull()
+
+      // Even when a newer remote Claude Code version is found, never suggest `<launcher> install`.
+      await agents.checkUpdates()
+      const afterCheck = agents.status('claude-code')
+      expect(afterCheck.cli?.update).toBeNull()
+      await expect(agents.updateCli('claude-code')).rejects.toThrow()
+      expect(ranUpdates).toEqual([])
+
+      // When the underlying Claude Code behind the launcher is actually outdated (< 2.1.50),
+      // block it as too-old using the real runtime version and still never offer `<launcher> install`.
+      realClaudeVersion = '2.1.40'
+      await agents.check('claude-code')
+      const outdatedStatus = agents.status('claude-code')
+      expect(outdatedStatus.state).toBe('not-installed')
+      expect(outdatedStatus.reason).toEqual({
+        kind: 'too-old',
+        minimum: '2.1.50',
+        installed: '2.1.40',
+      })
+      expect(outdatedStatus.cli?.installed).toEqual({
+        path: launcherPath,
+        version: '2.1.40',
+        variable: null,
+        problem: { kind: 'too-old', minimum: '2.1.50' },
+      })
+      expect(outdatedStatus.cli?.update).toBeNull()
+      await expect(agents.updateCli('claude-code')).rejects.toThrow()
+      expect(ranUpdates).toEqual([])
+    } finally {
+      homedirSpy.mockRestore()
+      await agents.stopAll()
+    }
+  })
+
+  it('keeps too-old blocking and self-update command for an official Claude Code binary at a custom path', async () => {
+    if (process.platform === 'win32') return
+    const rawRoot = await tempFolder('kettu-claude-official-custom-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    const customBin = path.join(root, 'opt', 'claude')
+    await mkdir(path.dirname(customBin), { recursive: true })
+    await mkdir(home, { recursive: true })
+    await writeFile(customBin, '#!/bin/sh\necho "2.1.40 (Claude Code)"\n', 'utf8')
+    await chmod(customBin, 0o755)
+
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const platform = process.platform === 'darwin' ? 'darwin' : 'linux'
+    const nodeRuntime = { command: process.execPath, env: {} }
+
+    const cliVersions = new CliVersions({
+      platform,
+      isDesktopApp: async () => false,
+      run: async () => {
+        const stdout = '2.1.40 (Claude Code)\n'
+        const output = new TextRing(4096)
+        output.push(stdout)
+        return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout }
+      },
+    })
+
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.19.0',
+          npmPath: '/usr/local/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () =>
+        makeSettings({
+          agents: { 'claude-code': { enabled: true, binaryPath: customBin } },
+        }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      cliVersions,
+      isDesktopApp: async () => false,
+      fetchLatest: async () => ({ adapterVersion: '0.3.314', cliVersion: null }),
+      fetchProgramLatest: async () => '2.1.349',
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      const status = agents.status('claude-code')
+      expect(status.state).toBe('not-installed')
+      expect(status.reason).toEqual({
+        kind: 'too-old',
+        minimum: '2.1.50',
+        installed: '2.1.40',
+      })
+      await vi.waitFor(() => {
+        expect(agents.status('claude-code').cli?.update).toEqual({
+          version: '2.1.50',
+          command: `${customBin} update`,
+        })
+      })
+    } finally {
+      homedirSpy.mockRestore()
+      await agents.stopAll()
     }
   })
 })

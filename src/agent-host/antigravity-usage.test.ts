@@ -18,7 +18,15 @@ import {
   readAntigravityUsage,
   withForcedFileTokenEnv,
 } from './antigravity-usage'
-import { parseAntigravityAcpResetTime, parseAntigravityAcpUsage } from './vendor-usage/antigravity'
+import {
+  antigravityLimitsExpectMultipleModels,
+  antigravityQuotaGroupKey,
+  antigravityQuotaGroupsChanged,
+  antigravityQuotaGroupsShrank,
+  antigravityQuotaSignature,
+  parseAntigravityAcpResetTime,
+  parseAntigravityAcpUsage,
+} from './vendor-usage/antigravity'
 import { AgentRequestError } from './connection'
 import { TextRing } from './ring'
 import { tempFolder } from './testing/temp'
@@ -680,5 +688,85 @@ describe('parseAntigravityAcpUsage', () => {
       timeZone: 'Asia/Shanghai',
     })
     expect(afterExpiryParsed?.usage.limits[0]?.resetsAt).toBe(Date.UTC(2026, 11, 16, 15, 55, 0))
+  })
+})
+
+describe('Antigravity quota group catalog change detection (#6339)', () => {
+  const freeGemini = [
+    {
+      window: 'five_hour_gemini_models',
+      label: '5-hour · Gemini Models',
+      usedPercent: 10,
+      resetsAt: null,
+      state: 'ok' as const,
+      observedAt: 1000,
+      models: ['Gemini 4 Hydrogen'],
+    },
+  ]
+  const upgradedMultiGroup = [
+    {
+      window: 'five_hour_gemini_models',
+      label: '5-hour · Gemini Models',
+      usedPercent: 5,
+      resetsAt: null,
+      state: 'ok' as const,
+      observedAt: 2000,
+      models: ['Gemini 4 Neon', 'Gemini 4 Carbon', 'Gemini 4 Hydrogen'],
+    },
+    {
+      window: 'five_hour_claude_and_gpt_models',
+      label: '5-hour · Claude and GPT models',
+      usedPercent: 0,
+      resetsAt: null,
+      state: 'ok' as const,
+      observedAt: 2000,
+      models: ['Claude Opus 5.5', 'Claude Sonnet 5.5'],
+    },
+  ]
+  const acpMultiGroupWithoutModels = [
+    {
+      window: 'five_hour_gemini_models',
+      label: '5-hour · Gemini Models',
+      usedPercent: 12,
+      resetsAt: null,
+      state: 'ok' as const,
+      observedAt: 3000,
+    },
+    {
+      window: 'seven_day_claude_and_gpt_models',
+      label: 'Weekly · Claude and GPT models',
+      usedPercent: 0,
+      resetsAt: null,
+      state: 'ok' as const,
+      observedAt: 3000,
+    },
+  ]
+
+  it('extracts normalized group keys and detects quota group upgrades, downgrades, and multi-model expectations', () => {
+    expect(antigravityQuotaGroupKey('five_hour_gemini_models')).toBe('gemini_models')
+    expect(antigravityQuotaGroupKey('seven_day_claude_and_gpt_models')).toBe(
+      'claude_and_gpt_models',
+    )
+
+    expect(antigravityQuotaGroupsChanged([], upgradedMultiGroup)).toBe(false)
+    expect(antigravityQuotaGroupsChanged(freeGemini, freeGemini)).toBe(false)
+    expect(antigravityQuotaGroupsChanged(freeGemini, upgradedMultiGroup)).toBe(true)
+    expect(antigravityQuotaGroupsChanged(upgradedMultiGroup, acpMultiGroupWithoutModels)).toBe(
+      false,
+    )
+    expect(
+      antigravityQuotaGroupsChanged(freeGemini, [
+        { ...freeGemini[0]!, models: ['Gemini 4 Neon', 'Gemini 4 Hydrogen'] },
+      ]),
+    ).toBe(true)
+
+    expect(antigravityQuotaGroupsShrank(freeGemini, upgradedMultiGroup)).toBe(false)
+    expect(antigravityQuotaGroupsShrank(upgradedMultiGroup, freeGemini)).toBe(true)
+    expect(antigravityLimitsExpectMultipleModels(freeGemini)).toBe(false)
+    expect(antigravityLimitsExpectMultipleModels(upgradedMultiGroup)).toBe(true)
+    expect(antigravityLimitsExpectMultipleModels(acpMultiGroupWithoutModels)).toBe(true)
+    expect(antigravityQuotaSignature(freeGemini)).not.toBe(
+      antigravityQuotaSignature(upgradedMultiGroup),
+    )
   })
 })

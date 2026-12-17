@@ -503,16 +503,22 @@ export class TerminalManager {
     }
   }
 
-  /** The output so far, and from now on the terminal's data events, for `port`. */
-  attach(port: string, id: string): { replay: string } {
+  /** The output so far, current PTY size, and subsequent data events, for `port`. */
+  attach(port: string, id: string): { replay: string; cols: number; rows: number } {
     const terminal = this.get(id)
     terminal.lastUsedAt = this.now()
-    this.flush(terminal)
+    // Exclude `port` while flushing pending bytes into `replay` so a port already subscribed at
+    // `create()` does not receive the same chunk both as `terminal.data` and in `replay`.
+    this.flush(terminal, port)
     if (!this.options.isPortOpen || this.options.isPortOpen(port)) {
       terminal.ports.add(port)
       if (this.isDevice(port)) terminal.devices.reset(port)
     }
-    return { replay: terminal.replay.snapshot() }
+    return {
+      replay: terminal.replay.snapshot(),
+      cols: terminal.cols,
+      rows: terminal.rows,
+    }
   }
 
   /** 取消指定端口对单个终端的订阅并释放流控水位，供前端离屏 xterm 回收时调用。 */
@@ -1615,7 +1621,7 @@ export class TerminalManager {
     }
   }
 
-  private flush(terminal: Terminal): void {
+  private flush(terminal: Terminal, excludePort?: string): void {
     if (terminal.batchTimer) clearTimeout(terminal.batchTimer)
     terminal.batchTimer = null
     const data = terminal.pending
@@ -1649,7 +1655,10 @@ export class TerminalManager {
     if (terminal.ports.size > 0) {
       const windows: string[] = []
       const devices: string[] = []
-      for (const port of terminal.ports) (this.isDevice(port) ? devices : windows).push(port)
+      for (const port of terminal.ports) {
+        if (port === excludePort) continue
+        ;(this.isDevice(port) ? devices : windows).push(port)
+      }
       const receiving = [...windows, ...terminal.devices.sent(devices, data.length)]
       if (receiving.length > 0) this.options.sink.data(terminal.info.id, data, receiving)
       this.applyFlow(terminal, terminal.flow.sent(windows, data.length))
