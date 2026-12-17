@@ -817,11 +817,10 @@ async function start(): Promise<void> {
   const hostRef: { current: AgentHost | null } = { current: null }
   const hostSessionsRef: { current: HostSessions | null } = { current: null }
   let remoteBrowserRef: RemoteBrowser | null = null
+  const browserSessionHostOf = (sessionId: string): string | null =>
+    remoteBrowserRef?.hostOf(sessionId) ?? hostSessionsRef.current?.hostOfSession(sessionId) ?? null
   const browserTabsReporter = new BrowserTabsReporter({
-    hostOf: (sessionId) =>
-      remoteBrowserRef?.hostOf(sessionId) ??
-      hostSessionsRef.current?.hostOfSession(sessionId) ??
-      null,
+    hostOf: browserSessionHostOf,
     reportLocal: (sessionId, tabs) => hostRef.current?.browserTabs(sessionId, tabs),
     syncLocal: (sessions) => hostRef.current?.syncBrowserTabs(sessions),
     reportRemote: (hostId, sessionId, tabs) =>
@@ -1440,6 +1439,10 @@ async function start(): Promise<void> {
     onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
     onBattery: () => (process.platform === 'win32' ? powerMonitor.isOnBatteryPower() : null),
     browserTabs: () => browserTabsReporter.takeLocalSnapshot(),
+    browserBoundSessions: () =>
+      externalBrowser
+        .boundSessionIds()
+        .filter((id) => !isDraftBrowserSession(id) && browserSessionHostOf(id) === null),
     onMarketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
     openBrowser: (url) => shell.openExternal(url),
     installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
@@ -3308,6 +3311,11 @@ async function start(): Promise<void> {
     genUiFrames,
     browserViews,
     externalBrowser,
+    onLocalBrowserBound: (sessionId) => {
+      if (!isDraftBrowserSession(sessionId) && browserSessionHostOf(sessionId) === null) {
+        hostRef.current?.browserBound([sessionId])
+      }
+    },
     browserExtensionUpdater,
     siteIcons,
     mediaGrants,

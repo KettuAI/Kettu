@@ -328,6 +328,8 @@ export type MainToHost =
   | { type: 'host:browser-tabs'; sessionId: string; tabs: SessionBrowserTab[] }
   // Replaces every session's browser tabs reported by main (on host start/restart or window close).
   | { type: 'host:browser-tabs-sync'; sessions: Record<string, SessionBrowserTab[]> }
+  // Local sessions whose browser target was explicitly bound in main (engine, profile, shared tab, or draft transfer).
+  | { type: 'host:browser-bound'; sessionIds: string[] }
   // The floating label's buttons and the stop shortcut, for the session holding the computer.
   | { type: 'host:computer-control'; sessionId: string; action: ComputerControlAction }
   // Where the window the holding session uses is now; answered by host:computer-frame.
