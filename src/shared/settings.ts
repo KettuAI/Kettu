@@ -752,6 +752,8 @@ export const CONFIG_VARIABLES: Partial<Record<HarnessId, string>> = {
   deepseek: 'DSH_HOME',
   codebuddy: 'CODEBUDDY_CONFIG_DIR',
   zcode: 'ZCODE_DATA_BASE_DIR',
+  kiro: 'KIRO_HOME',
+  trae: 'TRAE_HOME',
 }
 
 /** The six classic selectable desktop app icons, in picker order. */

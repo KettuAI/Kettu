@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { ACP_FOLDERS_DRIVER } from './acp/driver'
 import { inspectGeminiSavedAuth } from './acp/gemini-auth'
 import { GEMINI } from './agents/gemini'
+import { KIRO } from './agents/kiro'
 import type { HostedContext } from './driver'
 import type { Env } from './find-command'
 import { geminiFolderHold, qwenFolderHold } from './folder-holds'
@@ -349,6 +350,58 @@ describe('ACP_FOLDERS_DRIVER with geminiFolderHold', () => {
       expect(spawned[2]!.env.GEMINI_CLI_HOME).toBe(trustedProviderHome)
       expect(spawned[2]!.env.GEMINI_CLI_TRUSTED_FOLDERS_PATH).toBe(userTrustPath)
       expect(spawned[2]!.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBeUndefined()
+    } finally {
+      connection.close()
+    }
+  })
+})
+
+describe('ACP_FOLDERS_DRIVER with folderConfigOffArgs', () => {
+  it('starts only the held process with the arguments that turn the folder config off', async () => {
+    const spawned: { args: readonly string[] }[] = []
+    const context = {
+      def: KIRO,
+      hooks: { traffic: () => {}, log: () => {}, event: () => {} },
+      spec: { command: 'kiro-cli', args: ['acp'], display: { command: 'kiro-cli', args: ['acp'] } },
+      env: { HOME: '/home/user' },
+      platform: 'linux',
+      folderConfigOffArgs: ['--agent-engine=v3', '--workspace-trust=untrusted'],
+      spawn: (opts: { args: readonly string[] }) => {
+        spawned.push({ args: opts.args })
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        let buf = ''
+        stdin.on('data', (chunk) => {
+          buf += chunk.toString('utf8')
+          for (let nl = buf.indexOf('\n'); nl !== -1; nl = buf.indexOf('\n')) {
+            const line = buf.slice(0, nl).trim()
+            buf = buf.slice(nl + 1)
+            if (!line) continue
+            const msg = JSON.parse(line) as { id?: number | string; method?: string }
+            if (msg.id === undefined) continue
+            const result =
+              msg.method === 'initialize'
+                ? {
+                    protocolVersion: 1,
+                    agentInfo: { name: 'kiro', version: '3.11.0' },
+                    agentCapabilities: {},
+                    authMethods: [],
+                  }
+                : msg.method === 'session/new'
+                  ? { sessionId: `s-${spawned.length}` }
+                  : null
+            if (result) stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result })}\n`)
+          }
+        })
+        return { stdin, stdout, pid: 2000 + spawned.length }
+      },
+    } as unknown as HostedContext
+
+    const connection = ACP_FOLDERS_DRIVER.connect(context)
+    try {
+      expect(spawned[0]!.args).toEqual(['acp', '--agent-engine=v3', '--workspace-trust=untrusted'])
+      await connection.newSession('/trusted', { mcpServers: [], projectTrusted: true })
+      expect(spawned.at(-1)!.args).toEqual(['acp'])
     } finally {
       connection.close()
     }

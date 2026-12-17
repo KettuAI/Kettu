@@ -61,6 +61,7 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
   restoreConfig,
   connect: (context) => {
     const off = context.folderConfigOff ?? {}
+    const offArgs = context.folderConfigOffArgs ?? []
     const platform: Platform = context.platform ?? (process.platform as Platform)
     const start = (env: Env, cwd?: string, signal?: AbortSignal, extraArgs?: readonly string[]) => {
       const startedAt = Date.now()
@@ -83,10 +84,14 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
       )
     }
     return new FolderConnections({
-      make: (held) => start(held ? mergeEnv(context.env, off, platform) : context.env),
+      make: (held) =>
+        held
+          ? start(mergeEnv(context.env, off, platform), undefined, undefined, offArgs)
+          : start(context.env),
       makeForProvider: (held, providerEnv, cwd, signal, providerArgs) => {
         const base = held ? mergeEnv(context.env, off, platform) : context.env
-        return start(mergeEnv(base, providerEnv, platform), cwd, signal, providerArgs)
+        const args = held ? [...offArgs, ...(providerArgs ?? [])] : providerArgs
+        return start(mergeEnv(base, providerEnv, platform), cwd, signal, args)
       },
     })
   },

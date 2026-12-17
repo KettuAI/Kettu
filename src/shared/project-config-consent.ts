@@ -113,6 +113,7 @@ const KNOWN_HARNESSES: ReadonlySet<string> = new Set<HarnessId>([
   'antigravity',
   'codebuddy',
   'hermes',
+  'kiro',
 ])
 
 /**

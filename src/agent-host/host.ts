@@ -659,6 +659,7 @@ const FOLDER_HELD_HARNESSES: ReadonlySet<HarnessId> = new Set([
   'opencode',
   'kilo',
   'qwen',
+  'kiro',
 ])
 
 export interface HostOptions {
@@ -3226,9 +3227,9 @@ export class AgentHost {
           harnessDigests: servers
             .filter((server) => server.files.some((file) => relative.has(file)))
             .map((server) => server.digest),
-          // OpenCode and Kilo Code have no way to turn one of a folder's servers off that Kettu
-          // checked.
-          turnsOff: harness !== 'opencode' && harness !== 'kilo',
+          // OpenCode, Kilo Code and Kiro CLI have no way to turn one of a folder's servers off
+          // that Kettu checked.
+          turnsOff: harness !== 'opencode' && harness !== 'kilo' && harness !== 'kiro',
         }
       },
       trustGeminiFolder: async (agentId, cwd) => {

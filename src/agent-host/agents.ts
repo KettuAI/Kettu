@@ -290,6 +290,7 @@ import {
   detectAgent,
   displayCommand,
   EXTENSIONS_FOLDER,
+  folderEnvOf,
   programRange,
   type AgentDefinition,
   type AgentProtocol,
@@ -2470,6 +2471,7 @@ export class AgentManager {
     this.emit(slot)
     diagnostics.event(agentId, 'start', formatCommand(spec.display, this.deps.platform))
     const folderConfigOff = await this.folderConfigOff(slot, env)
+    const folderConfigOffArgs = this.folderConfigOffArgs(slot, spec)
     const openCodeStartEnv = mergedStartEnv
     const openCodeStartSnapshot =
       slot.def.id === 'opencode'
@@ -2496,7 +2498,13 @@ export class AgentManager {
             chosen: this.chosenFolder(slot),
           })
         : null
-    const { launched, connection } = this.connect(slot, spec, env, folderConfigOff)
+    const { launched, connection } = this.connect(
+      slot,
+      spec,
+      env,
+      folderConfigOff,
+      folderConfigOffArgs,
+    )
     void launched.exited.then((info) => this.onExit(slot, launched, connection, info))
 
     const abort = new AbortController()
@@ -2839,11 +2847,23 @@ export class AgentManager {
     return off(dir, env, this.deps.platform)
   }
 
+  /**
+   * The launch arguments that turn the folder's own config off, unless the program is known to be
+   * older than the version that takes them, which would refuse to start with them.
+   */
+  private folderConfigOffArgs(slot: Slot, spec: LaunchSpec): string[] | null {
+    const off = slot.def.folderConfigOffArgs
+    if (!off) return null
+    const version = spec.version ?? slot.h.detection?.cli?.version ?? slot.h.binaryVersion
+    return version && !versionAtLeast(version, off.since) ? null : [...off.args]
+  }
+
   private connect(
     slot: Slot,
     spec: LaunchSpec,
     env: Env,
     folderConfigOff: Record<string, string> | null = null,
+    folderConfigOffArgs: string[] | null = null,
   ): { launched: AgentRun; connection: AgentConnection } {
     const driver = this.driver(slot)
     const home = this.ownHome(slot)
@@ -2894,6 +2914,7 @@ export class AgentManager {
         clineHostPath: this.deps.clineHostPath ?? null,
         ...(this.deps.claudeSettingsDir ? { claudeSettingsDir: this.deps.claudeSettingsDir } : {}),
         ...(folderConfigOff ? { folderConfigOff } : {}),
+        ...(folderConfigOffArgs ? { folderConfigOffArgs } : {}),
         piPermissionModes: () => piPermissionModesEnabled(this.deps.settings()),
       })
     } catch (error) {
@@ -12345,8 +12366,9 @@ export class AgentManager {
     const active = this.running(slot) ? slot.launchConfig : null
     // The sign-in runs in a terminal without the folder, so its command carries the one in use.
     const signInFolder = (active ?? config)?.chosen
-    const folderEnv: Record<string, string> =
-      signInFolder && slot.def.configVariable ? { [slot.def.configVariable]: signInFolder } : {}
+    const folderEnv: Record<string, string> = signInFolder
+      ? folderEnvOf(slot.def, signInFolder)
+      : {}
     const folderArgs = this.folderArgs(slot)
     if (folderArgs.length > 0) Object.assign(folderEnv, slot.def.addedEnv)
     // An added agent that signs in only with its key offers none of the agent's own methods.
@@ -12415,6 +12437,31 @@ export class AgentManager {
       authMethods.splice(0, authMethods.length, ...(terminal ? [terminal] : []), ...kept)
     }
     const terminalShell = this.terminalShellKind()
+    if (
+      slot.def.terminalLogins &&
+      this.has(agentId) &&
+      !signsInWithKeyOnly(agentId) &&
+      h.detection?.state === 'available'
+    ) {
+      const logins: AgentAuthMethod[] = slot.def.terminalLogins
+        .filter((login) => !authMethods.some((item) => item.id === login.id))
+        .map((login) => ({
+          id: login.id,
+          name: t(login.name),
+          description: t(login.description),
+          type: 'terminal',
+          command: formatCommand(
+            {
+              command: display.command,
+              args: [...login.args],
+              env: { ...display.env, ...folderEnv },
+            },
+            platform,
+            terminalShell,
+          ),
+        }))
+      authMethods.unshift(...logins)
+    }
     if (
       slot.def.id === 'claude-code' &&
       this.has(agentId) &&
