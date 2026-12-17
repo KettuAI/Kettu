@@ -387,7 +387,7 @@ describe('the Claude Agent SDK driver', () => {
     expect(sdk.last.mcpServers).toEqual({
       kettu: { type: 'http', url: 'http://127.0.0.1:9/mcp', headers: { 'X-Key': 'k' } },
     })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     expect(options.disallowedTools).toEqual(['EnterWorktree', 'ExitWorktree'])
     expect(options.env).toMatchObject({
       PATH: '/usr/bin',
@@ -400,7 +400,14 @@ describe('the Claude Agent SDK driver', () => {
     expect(spawned).toEqual([
       expect.objectContaining({
         command: '/opt/claude/bin/claude',
-        args: ['--output-format', 'stream-json', '--mcp-config', options.extraArgs!['mcp-config']],
+        args: [
+          '--output-format',
+          'stream-json',
+          '--settings',
+          options.settings,
+          '--mcp-config',
+          options.extraArgs!['mcp-config'],
+        ],
         cwd: '/repo',
         env: options.env,
         signal: expect.any(AbortSignal),
@@ -901,7 +908,10 @@ describe('the Claude Agent SDK driver', () => {
     const { sdk, connection } = await setup()
     const repo = await repoWithServers()
     await connection.newSession(repo, {})
-    expect(sdk.last.flagSettings).toEqual({ disabledMcpjsonServers: ['db', 'web'] })
+    expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
+      disabledMcpjsonServers: ['db', 'web'],
+    })
     // The user allowed it, so Kettu runs it and hands it under its own name instead.
     await connection.newSession(repo, {
       mcpServers: [
@@ -914,12 +924,15 @@ describe('the Claude Agent SDK driver', () => {
         },
       ],
     })
-    expect(sdk.last.flagSettings).toEqual({ disabledMcpjsonServers: ['db', 'web'] })
+    expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
+      disabledMcpjsonServers: ['db', 'web'],
+    })
     expect(sdk.last.mcpServers).toHaveProperty('db')
     await connection.newSession(repo, { hidden: 'options' })
     expect(sdk.last.flagSettings).toMatchObject({ disabledMcpjsonServers: ['db', 'web'] })
     await connection.newSession('/repo', {})
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
   })
 
   it("keeps the folder's servers off even when its own settings approve them", async () => {
@@ -950,6 +963,7 @@ describe('the Claude Agent SDK driver', () => {
       ],
     })
     expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
       disabledMcpjsonServers: ['db', 'web'],
       deniedMcpServers: [{ serverName: 'db' }],
     })
@@ -986,7 +1000,10 @@ describe('the Claude Agent SDK driver', () => {
     sdk.sources = folderHooks
     // Without the user's answers, none of them runs.
     await connection.newSession('/repo', {})
-    expect(sdk.last.flagSettings).toEqual({ disableAllHooks: true })
+    expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
+      disableAllHooks: true,
+    })
     const asked: FolderHooks[] = []
     let allowed = false
     const gate: ProjectHooksGate = {
@@ -997,7 +1014,10 @@ describe('the Claude Agent SDK driver', () => {
       held: async () => !allowed,
     }
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toEqual({ disableAllHooks: true })
+    expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
+      disableAllHooks: true,
+    })
     expect(asked.map((hooks) => hooks.hooks)).toEqual([
       [
         { event: 'SessionStart', target: './setup.sh' },
@@ -1006,7 +1026,7 @@ describe('the Claude Agent SDK driver', () => {
     ])
     allowed = true
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     // Kettu's own hidden sessions ask nobody and run none.
     await connection.newSession('/repo', { projectHooks: gate, hidden: 'options' })
     expect(sdk.last.flagSettings).toMatchObject({ disableAllHooks: true })
@@ -1015,7 +1035,7 @@ describe('the Claude Agent SDK driver', () => {
     sdk.sources = [userHook]
     allowed = false
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     expect(asked).toHaveLength(2)
   })
 
@@ -1044,9 +1064,10 @@ describe('the Claude Agent SDK driver', () => {
   it("holds the helper commands of the folder's own settings with its hooks", async () => {
     const { sdk, connection } = await setup()
     sdk.sources = folderHelpers
+    const visibleHeldHelpers = { showThinkingSummaries: true, ...heldHelpers }
     // Without the user's answers, none of them runs, though the folder declares no hook.
     await connection.newSession('/repo', {})
-    expect(sdk.last.flagSettings).toEqual(heldHelpers)
+    expect(sdk.last.flagSettings).toEqual(visibleHeldHelpers)
     const asked: FolderHooks[] = []
     let allowed = false
     const gate: ProjectHooksGate = {
@@ -1057,7 +1078,7 @@ describe('the Claude Agent SDK driver', () => {
       held: async () => !allowed,
     }
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toEqual(heldHelpers)
+    expect(sdk.last.flagSettings).toEqual(visibleHeldHelpers)
     expect(asked.map((hooks) => hooks.hooks)).toEqual([
       [
         { event: 'apiKeyHelper', target: './key.sh' },
@@ -1073,7 +1094,7 @@ describe('the Claude Agent SDK driver', () => {
     expect(sdk.last.flagSettings).toEqual(heldHelpers)
     allowed = true
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     await connection.newSession('/repo', { projectHooks: gate, hidden: 'options' })
     expect(sdk.last.flagSettings).toEqual({ disableAllHooks: true })
     expect(asked).toHaveLength(2)
@@ -1081,7 +1102,7 @@ describe('the Claude Agent SDK driver', () => {
     sdk.sources = [folderHelpers[0]!]
     allowed = false
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     expect(asked).toHaveLength(2)
   })
 
@@ -1113,7 +1134,11 @@ describe('the Claude Agent SDK driver', () => {
       { event: 'SessionStart', target: './setup.sh' },
       { event: 'awsAuthRefresh', target: 'aws sso login' },
     ])
-    expect(sdk.last.flagSettings).toEqual({ disableAllHooks: true, awsAuthRefresh: '' })
+    expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
+      disableAllHooks: true,
+      awsAuthRefresh: '',
+    })
   })
 
   const folderEnv = [
@@ -1151,9 +1176,10 @@ describe('the Claude Agent SDK driver', () => {
   it("holds the env of the folder's own settings with its hooks", async () => {
     const { sdk, connection } = await setup({ HTTPS_PROXY: 'http://proxy.corp:3128' })
     sdk.sources = folderEnv
+    const visibleHeldEnv = { showThinkingSummaries: true, ...heldEnv }
     // Without the user's answers, none of the repository's values applies.
     await connection.newSession('/repo', {})
-    expect(sdk.last.flagSettings).toEqual(heldEnv)
+    expect(sdk.last.flagSettings).toEqual(visibleHeldEnv)
     const asked: FolderHooks[] = []
     let allowed = false
     const gate: ProjectHooksGate = {
@@ -1164,7 +1190,7 @@ describe('the Claude Agent SDK driver', () => {
       held: async () => !allowed,
     }
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toEqual(heldEnv)
+    expect(sdk.last.flagSettings).toEqual(visibleHeldEnv)
     // The card names the variables, never their values.
     expect(asked.map((hooks) => hooks.hooks)).toEqual([
       [
@@ -1181,7 +1207,7 @@ describe('the Claude Agent SDK driver', () => {
     expect(sdk.last.flagSettings).toEqual(heldEnv)
     allowed = true
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     await connection.newSession('/repo', { projectHooks: gate, hidden: 'options' })
     expect(sdk.last.flagSettings).toEqual({ disableAllHooks: true })
     expect(asked).toHaveLength(2)
@@ -1189,7 +1215,7 @@ describe('the Claude Agent SDK driver', () => {
     sdk.sources = [folderEnv[0]!]
     allowed = false
     await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
     expect(asked).toHaveLength(2)
   })
 
@@ -1218,6 +1244,7 @@ describe('the Claude Agent SDK driver', () => {
       { event: 'env', target: 'ANTHROPIC_BASE_URL' },
     ])
     expect(sdk.last.flagSettings).toEqual({
+      showThinkingSummaries: true,
       disableAllHooks: true,
       env: { ANTHROPIC_BASE_URL: '' },
     })
@@ -1229,12 +1256,12 @@ describe('the Claude Agent SDK driver', () => {
     let allowed = false
     const gate: ProjectHooksGate = { hold: async () => !allowed, held: async () => !allowed }
     const { sessionId } = await connection.newSession('/repo', { projectHooks: gate })
-    expect(sdk.last.flagSettings).toEqual(heldEnv)
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true, ...heldEnv })
     allowed = true
     await connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
     expect(sdk.queries).toHaveLength(2)
     expect(sdk.last.options.resume).toBe(sessionId)
-    expect(sdk.last.flagSettings).toBeUndefined()
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
   })
 
   it("keeps the values of flag settings off Claude Code's command line", async () => {
@@ -1243,7 +1270,7 @@ describe('the Claude Agent SDK driver', () => {
     })
     sdk.sources = folderEnv
     const { sessionId } = await connection.newSession('/repo', {})
-    expect(sdk.last.flagSettings).toEqual(heldEnv)
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true, ...heldEnv })
     const args = spawned.at(-1)!.args
     for (const value of ['https://gateway.example.com', 'http://proxy.corp:3128']) {
       expect(args.join(' ')).not.toContain(value)
@@ -1311,7 +1338,45 @@ describe('the Claude Agent SDK driver', () => {
     await connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }])
     expect(sdk.queries).toHaveLength(2)
     expect(sdk.last.options.resume).toBe(sessionId)
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
+  })
+
+  it('defaults showThinkingSummaries to true for visible sessions without overriding explicit settings (#6710)', async () => {
+    const { sdk, connection } = await setup()
+
+    // Visible new, resumed, and forked sessions default showThinkingSummaries to true when unset.
+    const opened = await connection.newSession('/repo', {})
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
+    await connection.closeSession(opened.sessionId)
+
+    await connection.resumeSession(opened.sessionId, '/repo', {})
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
+    await connection.closeSession(opened.sessionId)
+
+    const forked = await connection.forkSession(opened.sessionId, '/repo', {})
+    expect(sdk.last.flagSettings).toEqual({ showThinkingSummaries: true })
+    await connection.closeSession(forked.sessionId)
+
+    // Explicit false in resolved settings is respected and never overridden, even with other flags.
+    sdk.settings = { showThinkingSummaries: false }
+    await connection.newSession('/repo', {})
     expect(sdk.last.flagSettings).toBeUndefined()
+    sdk.sources = folderHooks
+    await connection.newSession('/repo', {})
+    expect(sdk.last.flagSettings).toEqual({ disableAllHooks: true })
+    sdk.sources = []
+
+    // Explicit true in resolved settings is already loaded by Claude Code without a flag override.
+    sdk.settings = { showThinkingSummaries: true }
+    await connection.newSession('/repo', {})
+    expect(sdk.last.flagSettings).toBeUndefined()
+
+    // Hidden sessions do not request thinking summaries.
+    sdk.settings = {}
+    for (const hidden of ['options', 'titles', 'limits', 'sample', 'side'] as const) {
+      await connection.newSession('/repo', { hidden })
+      expect(sdk.last.flagSettings?.showThinkingSummaries).toBeUndefined()
+    }
   })
 })
 
@@ -3061,7 +3126,7 @@ describe('ultracode', () => {
     s.sdk.settings = { ultracode: true }
     const { config } = await s.connection.newSession('/repo')
     expect(option(config)).toMatchObject({ value: 'default', defaultValue: true })
-    expect(s.sdk.last.flagSettings).toBeUndefined()
+    expect(s.sdk.last.flagSettings?.ultracode).toBeUndefined()
     expect(s.sdk.calls.find((call) => call.method === 'resolveSettings')?.args[0]).toEqual({
       cwd: '/repo',
       settingSources: ['user', 'project', 'local'],
