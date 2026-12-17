@@ -19,7 +19,6 @@ export function useBotSettingsRows(): RowDef[] {
       setting: 'agents.bots-manage',
       group,
       layout: 'block',
-      here: true,
       render: (text) => <BotManageRow text={text} />,
     },
     {

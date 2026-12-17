@@ -5382,6 +5382,33 @@ describe('notifications.botWork setting (#5503)', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('scopes bots settings and autoArchiveFinishedBotWork to the remote host (#6429)', () => {
+    const patch = {
+      bots: { maxConcurrent: 4, allowAgentHandoff: false },
+      general: { autoArchiveFinishedBotWork: true },
+    }
+    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
+
+    const remote = mergeSettings(DEFAULT_SETTINGS, patch)
+    const part = hostSettingsPart(remote)
+    expect(part.bots).toEqual({ maxConcurrent: 4, allowAgentHandoff: false })
+    expect(part.general.autoArchiveFinishedBotWork).toBe(true)
+
+    const merged = withHostSettings(DEFAULT_SETTINGS, part)
+    expect(merged.bots).toEqual({ maxConcurrent: 4, allowAgentHandoff: false })
+    expect(merged.general.autoArchiveFinishedBotWork).toBe(true)
+
+    // Older hosts omitting part.bots or autoArchiveFinishedBotWork fall back to defaults instead of leaking local settings.
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.bots
+    delete olderPart.general.autoArchiveFinishedBotWork
+    const fromOlder = withHostSettings(remote, olderPart)
+    expect(fromOlder.bots).toEqual(DEFAULT_SETTINGS.bots)
+    expect(fromOlder.general.autoArchiveFinishedBotWork).toBe(
+      DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
+    )
+  })
 })
 
 describe('mergeSettings structural sharing and changedSections detection', () => {
