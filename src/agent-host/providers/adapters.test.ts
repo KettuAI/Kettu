@@ -20,6 +20,7 @@ import {
   clearTerminalProviderConfig,
   inspectClaudeNativeEndpoint,
   mergeOpenCodeConfigContent,
+  PI_PROVIDERS_ENV,
   scanDiscoveredProvidersWithSecrets,
   terminalConfigPath,
   writeTerminalProviderConfig,
@@ -1207,6 +1208,211 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     expect(written.providers['kettu_empty-relay'].models).toEqual([
       expect.objectContaining({ id: 'fallback-model', reasoning: true }),
     ])
+  })
+
+  it('respects declared maxOutputTokens in Pi session registration and terminal models.json', async () => {
+    const provider = makeProvider({
+      id: 'pi-output-limits',
+      name: 'Pi Output Limits',
+      models: [
+        {
+          id: 'small-output',
+          name: 'Small Output',
+          contextWindow: 128_000,
+          maxOutputTokens: 2_048,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'capped-by-app',
+          name: 'Capped By App',
+          contextWindow: 128_000,
+          maxOutputTokens: 65_536,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'capped-by-context',
+          name: 'Capped By Context',
+          contextWindow: 8_192,
+          maxOutputTokens: 16_384,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'declared-above-quarter',
+          name: 'Declared Above Quarter',
+          contextWindow: 64_000,
+          maxOutputTokens: 24_000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'missing-limit',
+          name: 'Missing Limit',
+          contextWindow: 64_000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'null-limit',
+          name: 'Null Limit',
+          contextWindow: 128_000,
+          maxOutputTokens: null,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'invalid-zero',
+          name: 'Invalid Zero',
+          contextWindow: 64_000,
+          maxOutputTokens: 0,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'invalid-negative',
+          name: 'Invalid Negative',
+          contextWindow: 64_000,
+          maxOutputTokens: -1_024,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'invalid-float',
+          name: 'Invalid Float',
+          contextWindow: 64_000,
+          maxOutputTokens: 2_048.5,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'invalid-nan',
+          name: 'Invalid NaN',
+          contextWindow: 64_000,
+          maxOutputTokens: Number.NaN,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'tiny-context-fallback',
+          name: 'Tiny Context Fallback',
+          contextWindow: 2_048,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    const expectedLimits: Record<string, { contextWindow: number; maxTokens: number }> = {
+      'small-output': { contextWindow: 128_000, maxTokens: 2_048 },
+      'capped-by-app': { contextWindow: 128_000, maxTokens: 32_000 },
+      'capped-by-context': { contextWindow: 8_192, maxTokens: 8_192 },
+      'declared-above-quarter': { contextWindow: 64_000, maxTokens: 24_000 },
+      'missing-limit': { contextWindow: 64_000, maxTokens: 16_000 },
+      'null-limit': { contextWindow: 128_000, maxTokens: 32_000 },
+      'invalid-zero': { contextWindow: 64_000, maxTokens: 16_000 },
+      'invalid-negative': { contextWindow: 64_000, maxTokens: 16_000 },
+      'invalid-float': { contextWindow: 64_000, maxTokens: 16_000 },
+      'invalid-nan': { contextWindow: 64_000, maxTokens: 16_000 },
+      'tiny-context-fallback': { contextWindow: 2_048, maxTokens: 2_048 },
+    }
+
+    const assertModelLimits = (
+      models: readonly { id: string; contextWindow: number; maxTokens: number }[],
+    ): void => {
+      for (const [id, expected] of Object.entries(expectedLimits)) {
+        const entry = models.find((m) => m.id === id)
+        expect(entry, `model ${id}`).toMatchObject(expected)
+      }
+    }
+
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: 'pi-output-limits', mainModel: 'small-output' },
+      protocol: 'chat',
+      model: 'small-output',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-pi-limits',
+    })
+    assertModelLimits(spec.piProvider?.models ?? [])
+    const envPayload = JSON.parse(spec.env[PI_PROVIDERS_ENV]) as {
+      models: { id: string; contextWindow: number; maxTokens: number }[]
+    }[]
+    assertModelLimits(envPayload[0]?.models ?? [])
+
+    const root = await makeTempDir()
+    const backups = makeBackups(root)
+    const { file } = await writeTerminalProviderConfig({
+      agentId: 'pi',
+      harnessId: 'pi',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      provider,
+      binding: { providerId: 'pi-output-limits', mainModel: 'small-output' },
+      protocol: 'chat',
+      baseUrl: 'https://relay.example.com/v1',
+      token: 'sk-pi-limits',
+      backups,
+    })
+    const written = JSON.parse(await readFile(file, 'utf8'))
+    assertModelLimits(written.providers['kettu_pi-output-limits'].models)
+
+    // Binding contextWindow override also caps declared maxOutputTokens on the selected model.
+    const overrideBinding = {
+      providerId: 'pi-output-limits',
+      mainModel: 'capped-by-app',
+      contextWindow: 4_096,
+    }
+    const overrideSpec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: overrideBinding,
+      protocol: 'chat',
+      model: 'capped-by-app',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-pi-limits',
+    })
+    expect(overrideSpec.piProvider?.models.find((m) => m.id === 'capped-by-app')).toMatchObject({
+      contextWindow: 4_096,
+      maxTokens: 4_096,
+    })
+
+    const { file: overrideFile } = await writeTerminalProviderConfig({
+      agentId: 'pi',
+      harnessId: 'pi',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      provider,
+      binding: overrideBinding,
+      protocol: 'chat',
+      baseUrl: 'https://relay.example.com/v1',
+      token: 'sk-pi-limits',
+      backups,
+    })
+    const writtenOverride = JSON.parse(await readFile(overrideFile, 'utf8'))
+    expect(
+      writtenOverride.providers['kettu_pi-output-limits'].models.find(
+        (m: { id: string }) => m.id === 'capped-by-app',
+      ),
+    ).toMatchObject({
+      contextWindow: 4_096,
+      maxTokens: 4_096,
+    })
   })
 
   it('populates DeepSeek Harness reasoningEfforts and effortLevels per model metadata', () => {
