@@ -54,6 +54,51 @@ case $HOME in
   *) fail 'HOME is not an absolute path' ;;
 esac
 
+read_systemd_user_env() {
+  command -v systemctl > /dev/null 2>&1 || return 1
+  if env_out=$(systemctl --user show-environment < /dev/null 2> /dev/null); then
+    printf '%s\n' "$env_out"
+    return 0
+  fi
+  user_name=${USER:-${LOGNAME:-}}
+  if [ -z "$user_name" ]; then
+    user_name=$(id -un 2> /dev/null || true)
+  fi
+  case $user_name in
+    '' | . | .. | -* | *' '* | *'	'* | */* | *\\* | *@*) return 1 ;;
+  esac
+  systemctl --machine="$user_name@.host" --user show-environment < /dev/null 2> /dev/null
+}
+
+systemd_env_value() {
+  raw=$(printf '%s\n' "$1" | awk -v key="$2" 'index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }')
+  case $raw in
+    \"*\")
+      raw=${raw#\"}
+      raw=${raw%\"}
+      ;;
+    \'*\')
+      raw=${raw#\'}
+      raw=${raw%\'}
+      ;;
+  esac
+  printf '%s' "$raw"
+}
+
+if [ "$(uname -s)" = Linux ]; then
+  if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    uid=$(id -u 2> /dev/null || true)
+    if [ -n "$uid" ] && [ -d "/run/user/$uid" ]; then
+      XDG_RUNTIME_DIR="/run/user/$uid"
+      export XDG_RUNTIME_DIR
+    fi
+  fi
+  if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "${XDG_RUNTIME_DIR%/}/bus" ]; then
+    DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR%/}/bus"
+    export DBUS_SESSION_BUS_ADDRESS
+  fi
+fi
+
 # Where the install script puts them.
 share=${XDG_DATA_HOME:-}
 case $share in
@@ -67,7 +112,13 @@ kettu=''
 if [ -L "$link" ]; then
   target=$(readlink "$link")
   case $target in
+    */../* | */.. | */./* | */.) foreign "$link" ;;
     "$versions"/*/bin/kettu) kettu=$target ;;
+    /*/kettu/versions/[0-9]*.[0-9]*.[0-9]*/bin/kettu)
+      kettu=$target
+      versions=${target%/bin/kettu}
+      versions=${versions%/*}
+      ;;
     *) foreign "$link" ;;
   esac
   [ -x "$kettu" ] || fail "$link links to $kettu, which is missing; nothing was removed"
@@ -77,19 +128,10 @@ elif other=$(command -v kettu 2> /dev/null) && [ -n "$other" ]; then
   foreign "$other"
 fi
 
+running_data=''
 if [ -n "$kettu" ]; then
-  if [ "$(uname -s)" = Linux ]; then
-    if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-      uid=$(id -u 2>/dev/null || true)
-      if [ -n "$uid" ] && [ -d "/run/user/$uid" ]; then
-        XDG_RUNTIME_DIR="/run/user/$uid"
-        export XDG_RUNTIME_DIR
-      fi
-    fi
-    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "${XDG_RUNTIME_DIR%/}/bus" ]; then
-      DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR%/}/bus"
-      export DBUS_SESSION_BUS_ADDRESS
-    fi
+  if [ "$data" = 1 ]; then
+    running_data=$("$kettu" status 2> /dev/null | awk '/^Data folder:[[:space:]]+/ { sub(/^Data folder:[[:space:]]+/, ""); print; exit }' || true)
   fi
   # 卸载前尽力登出账号以归还设备额度；离线或未登录时不阻断卸载流程。
   "$kettu" logout > /dev/null 2>&1 || true
@@ -113,9 +155,13 @@ if [ "$data" = 1 ]; then
       *) folder=$PWD/$override ;;
     esac
     logs=$folder/logs
+    remove "$folder"
+    remove "$logs"
   elif [ "$(uname -s)" = Darwin ]; then
     folder="$HOME/Library/Application Support/Kettu Daemon"
     logs="$HOME/Library/Logs/Kettu Daemon"
+    remove "$folder"
+    remove "$logs"
   else
     xdg=$(trimmed "${XDG_DATA_HOME:-}")
     case $xdg in
@@ -129,9 +175,37 @@ if [ "$data" = 1 ]; then
     esac
     folder=$xdg/kettu
     logs=$state/kettu/logs
+    remove "$folder"
+    remove "$logs"
+    if [ -n "$running_data" ] && [ "$running_data" != "$folder" ]; then
+      case $running_data in
+        /*/kettu) remove "$running_data" ;;
+      esac
+    fi
+    if mgr_env=$(read_systemd_user_env); then
+      mgr_home=$(systemd_env_value "$mgr_env" HOME)
+      if [ -z "$mgr_home" ] || [ "$mgr_home" = "$HOME" ]; then
+        mgr_xdg=$(systemd_env_value "$mgr_env" XDG_DATA_HOME)
+        case $mgr_xdg in
+          /*) ;;
+          *) mgr_xdg=$HOME/.local/share ;;
+        esac
+        mgr_state=$(systemd_env_value "$mgr_env" XDG_STATE_HOME)
+        case $mgr_state in
+          /*) ;;
+          *) mgr_state=$HOME/.local/state ;;
+        esac
+        mgr_folder=$mgr_xdg/kettu
+        mgr_logs=$mgr_state/kettu/logs
+        if [ "$mgr_folder" != "$folder" ] && [ "$mgr_folder" != "$running_data" ]; then
+          remove "$mgr_folder"
+        fi
+        if [ "$mgr_logs" != "$logs" ]; then
+          remove "$mgr_logs"
+        fi
+      fi
+    fi
   fi
-  remove "$folder"
-  remove "$logs"
 fi
 
 printf '%s done\n' "$mark"
