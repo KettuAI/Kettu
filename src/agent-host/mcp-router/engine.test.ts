@@ -2,14 +2,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import { Answers } from './answers'
-import { Instance, Link, type Sharing } from './engine'
+import { Instance, Link, type LinkPolicy, type Sharing } from './engine'
 import {
   LEGACY_VERSION,
   META_CAPABILITIES,
   META_CLIENT,
   META_LOG_LEVEL,
+  META_SERVER,
   META_VERSION,
   MODERN_VERSION,
+  UNSUPPORTED_PROTOCOL_VERSION,
   type Message,
   type Request,
 } from './jsonrpc'
@@ -133,9 +135,9 @@ function setup(options: {
     ended: () => {},
   })
   instances.push(instance)
-  const link = () => {
+  const link = (policy?: LinkPolicy) => {
     const client = new FakeClient()
-    return { client, link: new Link(instance, client, () => {}) }
+    return { client, link: new Link(instance, client, () => {}, policy) }
   }
   return { instance, opened, answers, link }
 }
@@ -1032,5 +1034,448 @@ describe('subscriptions capability gating and error deduplication (#5552)', () =
     expect(opened[0]!.requests('subscriptions/listen')).toHaveLength(1)
     expect(client.answer('sub2')).toMatchObject({ error: { code: -32601 } })
     expect(logs).toHaveLength(1)
+  })
+})
+
+describe('2026-07-28 payload conformance and version negotiation (#6820)', () => {
+  const modernMeta = {
+    [META_VERSION]: MODERN_VERSION,
+    [META_CAPABILITIES]: {},
+    [META_CLIENT]: { name: 'qoder', version: '1.1.114' },
+  }
+
+  it('adds resultType, ttlMs and cacheScope on live cacheable responses from a legacy upstream', async () => {
+    const { link } = setup({
+      handler: legacyServer((message, server) => {
+        if (!('id' in message) || !('method' in message)) return false
+        const reply = (result: Record<string, unknown>) =>
+          server.emit({ jsonrpc: '2.0', id: message.id, result })
+        switch (message.method) {
+          case 'prompts/list':
+            reply({ prompts: [{ name: 'review' }] })
+            return true
+          case 'resources/list':
+            reply({ resources: [{ uri: 'file:///a.txt', name: 'a.txt' }] })
+            return true
+          case 'resources/templates/list':
+            reply({ resourceTemplates: [{ uriTemplate: 'file:///{name}', name: 'file' }] })
+            return true
+          case 'resources/read':
+            reply({ contents: [{ uri: 'file:///a.txt', text: 'hello' }] })
+            return true
+          default:
+            return false
+        }
+      }),
+    })
+    const { client } = link()
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'd',
+      method: 'server/discover',
+      params: { _meta: modernMeta },
+    })
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 't',
+      method: 'tools/list',
+      params: { _meta: modernMeta },
+    })
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'p',
+      method: 'prompts/list',
+      params: { _meta: modernMeta },
+    })
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'r',
+      method: 'resources/list',
+      params: { _meta: modernMeta },
+    })
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'rt',
+      method: 'resources/templates/list',
+      params: { _meta: modernMeta },
+    })
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'rr',
+      method: 'resources/read',
+      params: { uri: 'file:///a.txt', _meta: modernMeta },
+    })
+    client.deliver(call('c', 'live', { _meta: modernMeta }))
+    await settle()
+
+    for (const id of ['d', 't', 'p', 'r', 'rt', 'rr']) {
+      const answer = client.answer(id)
+      expect(answer).toMatchObject({
+        result: {
+          resultType: 'complete',
+          ttlMs: 0,
+          cacheScope: 'private',
+          _meta: { [META_SERVER]: { name: 'fake', version: '1' } },
+        },
+      })
+    }
+    expect(client.answer('d')).toMatchObject({
+      result: { supportedVersions: [MODERN_VERSION] },
+    })
+    expect(client.answer('t')).toMatchObject({
+      result: { tools: [{ name: 'live', inputSchema: { type: 'object' } }] },
+    })
+    // Non-cacheable methods receive resultType without spurious ttlMs / cacheScope.
+    const called = client.answer('c')
+    expect(called).toMatchObject({
+      result: {
+        resultType: 'complete',
+        content: [{ type: 'text', text: 'called live' }],
+        _meta: { [META_SERVER]: { name: 'fake', version: '1' } },
+      },
+    })
+    const callResult = called && 'result' in called ? called.result : undefined
+    expect(callResult).not.toHaveProperty('ttlMs')
+    expect(callResult).not.toHaveProperty('cacheScope')
+  })
+
+  it('shapes cached lazy legacy lists, serverOff empty lists and ping for modern 2026-07-28 clients', async () => {
+    const answers = new Answers(null)
+    answers.opened('srv', SPEC, 'legacy', {
+      protocolVersion: '2025-11-25',
+      capabilities: { tools: {} },
+      serverInfo: { name: 'cached-srv', version: '2.0' },
+    })
+    answers.listed('srv', SPEC, 'tools/list', {
+      tools: [
+        { name: 'kept', inputSchema: { type: 'object' } },
+        { name: 'hidden', inputSchema: { type: 'object' } },
+      ],
+    })
+    let off = false
+    const { opened, link } = setup({ handler: legacyServer(), answers })
+    const { client } = link({
+      toolOff: (name) => name === 'hidden',
+      serverOff: () => off,
+    })
+
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'd',
+      method: 'server/discover',
+      params: { _meta: modernMeta },
+    })
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 't1',
+      method: 'tools/list',
+      params: { _meta: modernMeta },
+    })
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'ping',
+      method: 'ping',
+      params: { _meta: modernMeta },
+    })
+    await settle()
+
+    expect(opened).toHaveLength(0)
+    expect(client.answer('d')).toMatchObject({
+      result: {
+        resultType: 'complete',
+        supportedVersions: [MODERN_VERSION],
+        ttlMs: 0,
+        cacheScope: 'private',
+        _meta: { [META_SERVER]: { name: 'cached-srv', version: '2.0' } },
+      },
+    })
+    expect(client.answer('t1')).toMatchObject({
+      result: {
+        resultType: 'complete',
+        ttlMs: 0,
+        cacheScope: 'private',
+        tools: [{ name: 'kept', inputSchema: { type: 'object' } }],
+        _meta: { [META_SERVER]: { name: 'cached-srv', version: '2.0' } },
+      },
+    })
+    expect(client.answer('ping')).toMatchObject({
+      result: {
+        resultType: 'complete',
+        _meta: { [META_SERVER]: { name: 'cached-srv', version: '2.0' } },
+      },
+    })
+
+    off = true
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 't2',
+      method: 'tools/list',
+      params: { _meta: modernMeta },
+    })
+    await settle()
+    expect(client.answer('t2')).toMatchObject({
+      result: {
+        resultType: 'complete',
+        ttlMs: 0,
+        cacheScope: 'private',
+        tools: [],
+        _meta: { [META_SERVER]: { name: 'cached-srv', version: '2.0' } },
+      },
+    })
+  })
+
+  it('normalizes incomplete modern upstreams, preserves valid cache hints when unfiltered, and leaves input_required untouched', async () => {
+    let mode: 'valid' | 'incomplete' | 'invalid' = 'valid'
+    const { link } = setup({
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        const reply = (result: Record<string, unknown>) =>
+          server.emit({ jsonrpc: '2.0', id: message.id, result })
+        if (message.method === 'server/discover') {
+          return reply({
+            resultType: 'complete',
+            supportedVersions: ['2027-01-01', MODERN_VERSION],
+            capabilities: { tools: {} },
+            ttlMs: 60_000,
+            cacheScope: 'public',
+            _meta: { [META_SERVER]: { name: 'modern-srv', version: '3.0' } },
+          })
+        }
+        if (message.method === 'tools/list') {
+          if (mode === 'valid') {
+            return reply({
+              resultType: 'complete',
+              ttlMs: 30_000,
+              cacheScope: 'public',
+              tools: [
+                { name: 'a', inputSchema: { type: 'object' } },
+                { name: 'b', inputSchema: { type: 'object' } },
+              ],
+            })
+          }
+          if (mode === 'incomplete') {
+            return reply({
+              tools: [{ name: 'a', inputSchema: { type: 'object' } }],
+            })
+          }
+          return reply({
+            resultType: 'complete',
+            ttlMs: -5,
+            cacheScope: 'shared',
+            tools: [{ name: 'a', inputSchema: { type: 'object' } }],
+          })
+        }
+        if (message.method === 'resources/read') {
+          return reply({
+            resultType: 'input_required',
+            inputRequests: {
+              auth: { method: 'elicitation/create', params: { message: 'token?' } },
+            },
+            requestState: 's1',
+          })
+        }
+      },
+    })
+
+    let hideB = false
+    const { client } = link({
+      toolOff: (name) => hideB && name === 'b',
+      serverOff: () => false,
+    })
+
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'd',
+      method: 'server/discover',
+      params: { _meta: modernMeta },
+    })
+    await settle()
+    // Caps advertised versions to what the proxy actually implements while keeping valid cache hints.
+    expect(client.answer('d')).toMatchObject({
+      result: {
+        resultType: 'complete',
+        supportedVersions: [MODERN_VERSION],
+        ttlMs: 60_000,
+        cacheScope: 'public',
+      },
+    })
+
+    // Unfiltered modern list preserves valid upstream ttlMs and cacheScope.
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 't-valid',
+      method: 'tools/list',
+      params: { _meta: modernMeta },
+    })
+    await settle()
+    expect(client.answer('t-valid')).toMatchObject({
+      result: { resultType: 'complete', ttlMs: 30_000, cacheScope: 'public' },
+    })
+
+    // Filtered modern list forces conservative private no-cache hints.
+    hideB = true
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 't-filtered',
+      method: 'tools/list',
+      params: { _meta: modernMeta },
+    })
+    await settle()
+    expect(client.answer('t-filtered')).toMatchObject({
+      result: {
+        resultType: 'complete',
+        ttlMs: 0,
+        cacheScope: 'private',
+        tools: [{ name: 'a', inputSchema: { type: 'object' } }],
+      },
+    })
+
+    // Incomplete and invalid upstream cacheable payloads are normalized to valid defaults.
+    hideB = false
+    mode = 'incomplete'
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 't-incomplete',
+      method: 'tools/list',
+      params: { _meta: modernMeta },
+    })
+    await settle()
+    expect(client.answer('t-incomplete')).toMatchObject({
+      result: { resultType: 'complete', ttlMs: 0, cacheScope: 'private' },
+    })
+
+    mode = 'invalid'
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 't-invalid',
+      method: 'tools/list',
+      params: { _meta: modernMeta },
+    })
+    await settle()
+    expect(client.answer('t-invalid')).toMatchObject({
+      result: { resultType: 'complete', ttlMs: 0, cacheScope: 'private' },
+    })
+
+    // InputRequiredResult on a cacheable method does NOT receive ttlMs / cacheScope.
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'rr',
+      method: 'resources/read',
+      params: { uri: 'file:///secret', _meta: modernMeta },
+    })
+    await settle()
+    const readRes = client.answer('rr')
+    expect(readRes).toMatchObject({
+      result: { resultType: 'input_required', requestState: 's1' },
+    })
+    const readResult = readRes && 'result' in readRes ? readRes.result : undefined
+    expect(readResult).not.toHaveProperty('ttlMs')
+    expect(readResult).not.toHaveProperty('cacheScope')
+  })
+
+  it('caps legacy initialize at LEGACY_VERSION and strips modern fields from modern caches for legacy clients', async () => {
+    const { opened, link } = setup({
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        if (message.method === 'initialize') {
+          // Echoes requested protocolVersion, like many simple MCP servers do.
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              protocolVersion: message.params?.protocolVersion,
+              capabilities: { tools: {} },
+              serverInfo: { name: 'echo-ver', version: '1' },
+            },
+          })
+        }
+      },
+    })
+    const { client } = link()
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: MODERN_VERSION,
+        capabilities: {},
+        clientInfo: { name: 'agent', version: '1' },
+      },
+    })
+    await settle()
+    expect(opened[0]!.requests('initialize')[0]!.params).toMatchObject({
+      protocolVersion: LEGACY_VERSION,
+    })
+    expect(client.answer(1)).toMatchObject({
+      result: { protocolVersion: LEGACY_VERSION },
+    })
+
+    // Legacy client reading cached tools from a modern server does not receive 2026-07-28 fields.
+    const modernAnswers = new Answers(null)
+    modernAnswers.opened('srv', SPEC, 'modern', {
+      resultType: 'complete',
+      supportedVersions: [MODERN_VERSION],
+      capabilities: { tools: {} },
+      ttlMs: 60_000,
+      cacheScope: 'public',
+      _meta: { [META_SERVER]: { name: 'modern-cached', version: '1' } },
+    })
+    modernAnswers.listed('srv', SPEC, 'tools/list', {
+      resultType: 'complete',
+      ttlMs: 60_000,
+      cacheScope: 'public',
+      tools: [{ name: 't1', inputSchema: { type: 'object' } }],
+    })
+    const legacySetup = setup({ handler: legacyServer(), answers: modernAnswers })
+    const legacyLink = legacySetup.link()
+    legacyLink.client.deliver(initialize(1))
+    legacyLink.client.deliver({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+    await settle()
+    const listAns = legacyLink.client.answer(2)
+    expect(listAns).toMatchObject({
+      result: { tools: [{ name: 't1', inputSchema: { type: 'object' } }] },
+    })
+    const listResult = listAns && 'result' in listAns ? listAns.result : undefined
+    expect(listResult).not.toHaveProperty('resultType')
+    expect(listResult).not.toHaveProperty('ttlMs')
+    expect(listResult).not.toHaveProperty('cacheScope')
+  })
+
+  it('rejects unsupported modern protocol versions with -32022 without locking the link era', async () => {
+    const { link } = setup({ handler: legacyServer() })
+    const { client } = link()
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'bad',
+      method: 'server/discover',
+      params: { _meta: { [META_VERSION]: '2027-01-01' } },
+    })
+    await settle()
+    expect(client.answer('bad')).toEqual({
+      jsonrpc: '2.0',
+      id: 'bad',
+      error: {
+        code: UNSUPPORTED_PROTOCOL_VERSION,
+        message: 'Unsupported protocol version',
+        data: { supported: [MODERN_VERSION, LEGACY_VERSION], requested: '2027-01-01' },
+      },
+    })
+
+    // Client can downgrade to 2026-07-28 on the same link.
+    client.deliver({
+      jsonrpc: '2.0',
+      id: 'ok',
+      method: 'server/discover',
+      params: { _meta: modernMeta },
+    })
+    await settle()
+    expect(client.answer('ok')).toMatchObject({
+      result: {
+        resultType: 'complete',
+        supportedVersions: [MODERN_VERSION],
+        ttlMs: 0,
+        cacheScope: 'private',
+      },
+    })
   })
 })

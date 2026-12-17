@@ -46,6 +46,20 @@ export const INTERNAL_ERROR = -32603
  * range.
  */
 export const SERVER_UNAVAILABLE = -32000
+/** MCP 2026-07-28 `UnsupportedProtocolVersionError` code. */
+export const UNSUPPORTED_PROTOCOL_VERSION = -32022
+
+export const DEFAULT_TTL_MS = 0
+export const DEFAULT_CACHE_SCOPE = 'private' as const
+export type CacheScope = 'public' | 'private'
+
+export function isValidTtlMs(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+export function isValidCacheScope(value: unknown): value is CacheScope {
+  return value === 'public' || value === 'private'
+}
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -87,8 +101,17 @@ export function isResponse(message: Message): message is Response {
   return !('method' in message)
 }
 
-export function errorResponse(id: Id | null, code: number, message: string): Response {
-  return { jsonrpc: '2.0', id, error: { code, message } }
+export function errorResponse(
+  id: Id | null,
+  code: number,
+  message: string,
+  data?: unknown,
+): Response {
+  return {
+    jsonrpc: '2.0',
+    id,
+    error: { code, message, ...(data !== undefined ? { data } : {}) },
+  }
 }
 
 export function resultResponse(id: Id, result: Record<string, unknown>): Response {
@@ -123,9 +146,10 @@ export function stripModernMeta(
   return Object.keys(rest).length > 0 ? rest : undefined
 }
 
-/** The era a client's request speaks: `initialize` opens the old one, `_meta` names the new. */
+/** The era a client's request speaks: `initialize` opens the old one, `server/discover` or `_meta` names the new. */
 export function requestEra(request: Request): Era | null {
   if (request.method === 'initialize') return 'legacy'
+  if (request.method === 'server/discover') return 'modern'
   return typeof metaOf(request.params)[META_VERSION] === 'string' ? 'modern' : null
 }
 
@@ -153,6 +177,13 @@ export type ListMethod = (typeof LIST_METHODS)[number]
 
 export function isListMethod(method: string): method is ListMethod {
   return (LIST_METHODS as readonly string[]).includes(method)
+}
+
+/** Methods whose complete 2026-07-28 results implement `CacheableResult` (`ttlMs`, `cacheScope`). */
+export const CACHEABLE_METHODS = ['server/discover', ...LIST_METHODS, 'resources/read'] as const
+
+export function isCacheableMethod(method: string): boolean {
+  return (CACHEABLE_METHODS as readonly string[]).includes(method)
 }
 
 /** What a list_changed notification makes stale. */
