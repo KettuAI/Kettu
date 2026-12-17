@@ -168,6 +168,13 @@ export function settingsTargets(
 
 const MAX_SNAPSHOT_BYTES = 1024 * 1024
 
+// On macOS, libuv starts fs.watch's FSEvents stream asynchronously on a background thread
+// (especially right after closing an earlier watcher), so directory or file creations immediately
+// after watch() can miss their initial event. Reconcile newly attached watchers shortly after
+// startup to attach created subdirectories and catch missed tracked-file edits without firing on
+// unchanged files.
+const DARWIN_ATTACH_RECONCILE_DELAYS_MS = [50, 150] as const
+
 interface AttachedWatcher {
   watcher: FSWatcher
   dev: number
@@ -250,6 +257,8 @@ export function watchSettings(
   const active = new Map<number, AttachedWatcher>()
   const loggedErrors = new Set<number>()
   let timer: ReturnType<typeof setTimeout> | null = null
+  const startupTimers: Array<ReturnType<typeof setTimeout> | null> =
+    DARWIN_ATTACH_RECONCILE_DELAYS_MS.map(() => null)
   let closed = false
 
   const closeTarget = (index: number): void => {
@@ -259,22 +268,46 @@ export function watchSettings(
     current.watcher.close()
   }
 
+  const checkSnapshot = (): void => {
+    if (closed) return
+    syncWatchers()
+    const next = snapshotAll()
+    const dirty = next.some((value, index) => value !== lastSnapshot[index])
+    if (!dirty) return
+    lastSnapshot = next
+    changed()
+  }
+
   const scheduleCheck = (): void => {
     if (closed) return
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => {
       timer = null
-      if (closed) return
-      syncWatchers()
-      const next = snapshotAll()
-      const dirty = next.some((value, index) => value !== lastSnapshot[index])
-      if (!dirty) return
-      lastSnapshot = next
-      changed()
+      checkSnapshot()
     }, delayMs)
   }
 
-  const attachTarget = (index: number, target: WatchTarget): void => {
+  const scheduleDarwinReconcile = (): void => {
+    if (closed || platform !== 'darwin') return
+    DARWIN_ATTACH_RECONCILE_DELAYS_MS.forEach((reconcileDelayMs, slot) => {
+      const prev = startupTimers[slot]
+      if (prev) clearTimeout(prev)
+      const handle = setTimeout(() => {
+        startupTimers[slot] = null
+        if (closed) return
+        syncWatchers()
+        if (timer) return
+        const next = snapshotAll()
+        if (next.some((value, index) => value !== lastSnapshot[index])) {
+          scheduleCheck()
+        }
+      }, reconcileDelayMs)
+      handle.unref?.()
+      startupTimers[slot] = handle
+    })
+  }
+
+  const attachTarget = (index: number, target: WatchTarget): boolean => {
     let info: Stats
     try {
       info = statSync(target.dir)
@@ -283,21 +316,21 @@ export function watchSettings(
       if (code === 'ENOENT' || code === 'ENOTDIR') {
         closeTarget(index)
         loggedErrors.delete(index)
-        return
+        return false
       }
       if (!loggedErrors.has(index)) {
         loggedErrors.add(index)
         log(`Could not watch ${target.dir}: ${(error as Error).message}`)
       }
-      return
+      return false
     }
     if (!info.isDirectory()) {
       closeTarget(index)
-      return
+      return false
     }
     const existing = active.get(index)
     if (existing) {
-      if (info.ino === 0 || (existing.dev === info.dev && existing.ino === info.ino)) return
+      if (info.ino === 0 || (existing.dev === info.dev && existing.ino === info.ino)) return false
       closeTarget(index)
     }
     try {
@@ -315,20 +348,24 @@ export function watchSettings(
       })
       loggedErrors.delete(index)
       active.set(index, { watcher, dev: info.dev, ino: info.ino })
+      return true
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       if (code !== 'ENOENT' && code !== 'ENOTDIR' && !loggedErrors.has(index)) {
         loggedErrors.add(index)
         log(`Could not watch ${target.dir}: ${(error as Error).message}`)
       }
+      return false
     }
   }
 
   const syncWatchers = (): void => {
     if (closed) return
+    let attached = false
     for (let i = 0; i < targets.length; i++) {
-      attachTarget(i, targets[i]!)
+      if (attachTarget(i, targets[i]!)) attached = true
     }
+    if (attached) scheduleDarwinReconcile()
   }
 
   syncWatchers()
@@ -336,6 +373,13 @@ export function watchSettings(
   return () => {
     closed = true
     if (timer) clearTimeout(timer)
+    for (let i = 0; i < startupTimers.length; i++) {
+      const handle = startupTimers[i]
+      if (handle) {
+        clearTimeout(handle)
+        startupTimers[i] = null
+      }
+    }
     for (const index of [...active.keys()]) closeTarget(index)
   }
 }
