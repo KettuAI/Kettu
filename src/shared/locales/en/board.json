@@ -277,6 +277,8 @@
     "createPrUnpublishedHint": "Unpublished branch: submitting will push it first",
     "openPr": "PR #{{number}}",
     "diff": "Diff",
+    "history": "History",
+    "historyHint": "View this repository's commit history",
     "diffCount_one": "Diff · {{count}}",
     "diffCount_other": "Diff · {{count}}",
     "viewLog": "Log",
