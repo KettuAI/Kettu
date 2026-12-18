@@ -1,28 +1,34 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { InformationCircleIcon } from '@hugeicons/core-free-icons'
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { ArrowUpRight01Icon, InformationCircleIcon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { RunningWork } from '@shared/ipc'
-import { compareReleaseVersions, restartWaitsFor, type ReleaseNotesRange } from '@shared/updates'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@renderer/components/ui/alert-dialog'
-import { Button } from '@renderer/components/ui/button'
-import { errorMessage } from '@renderer/lib/host'
 import {
   activeReleaseLocale,
-  DEFAULT_EXPANDED_RELEASE_COUNT,
-  defaultExpandedVersions,
   parseFallbackHighlights,
   parseReleaseNotes,
-} from '@renderer/lib/release-notes-parser'
-import { cn } from '@renderer/lib/utils'
+  type ParsedReleaseNotes,
+} from '@shared/release-notes-parser'
+import {
+  compareReleaseVersions,
+  releaseUrl,
+  restartWaitsFor,
+  type ReleaseHighlightLang,
+  type ReleaseHighlightTheme,
+  type ReleaseNotes,
+  type ReleaseNotesRange,
+} from '@shared/updates'
+import { Button as AffectButton } from '@renderer/components/affect/button'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
+import { BrandIcon } from '@renderer/components/brand'
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from '@renderer/components/ui/alert-dialog'
+import { useDark } from '@renderer/hooks/use-dark'
+import { errorMessage } from '@renderer/lib/host'
 import {
   getCachedReleaseNotesRange,
   openUpdateDialog,
@@ -32,11 +38,15 @@ import {
   useUpdatesStore,
 } from '@renderer/stores/updates'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { ReleaseNotesContent, ReleaseNotesSkeleton } from './release-notes-content'
 import {
-  FallbackHighlightsCard,
-  ReleaseRangeTimeline,
-  type ReleaseVersionEntry,
-} from './release-notes-timeline'
+  buildEyebrow,
+  releaseNotesViewFromItems,
+  useCompactDialogHeight,
+  useHighlightImage,
+  useScrollFades,
+  type ReleaseNotesView,
+} from './release-notes-view'
 import { RunningWorkList } from './running-work'
 
 // 弹窗打开期间持续轮询运行中的会话与终端状态。
@@ -154,20 +164,30 @@ function warnOnFailure(call: Promise<void>, what: string): void {
   call.catch((error: unknown) => console.warn(`Could not ${what}: ${errorMessage(error)}`))
 }
 
+interface ParsedReleaseEntry {
+  release: ReleaseNotes
+  parsed: ParsedReleaseNotes
+}
+
 export interface UpdateDialogViewProps {
   open: boolean
   version: string | null
-  /** 当前运行版本，用于展示「当前版本 → 目标版本」升级区间。 */
+  /** 当前运行版本，用于眉题里的「从哪个版本更新」。 */
   currentVersion?: string | null
-  /** 跨版本区间聚合结果；存在时优先以倒序分层视图展示。 */
+  /** 跨版本区间聚合结果；存在时按版本分页展示，与「更新内容」弹窗同一套分段样式。 */
   range?: ReleaseNotesRange | null
   /** 区间聚合日志是否处于加载中（且超过防闪烁阈值）。 */
   rangeLoading?: boolean
   highlights: string[]
+  /** 多版本时选中的版本；为空或不在区间内时展示最新版本。 */
+  selectedVersion?: string | null
+  highlightImageUrl?: string | null
+  compactHeight?: boolean
   work: RunningWork | null
   waiting: boolean
   now: number
   defaultButton: RefObject<HTMLButtonElement | null>
+  onSelectVersion?: (version: string) => void
   onOpenChange: (open: boolean) => void
   onRestartNow: () => void
   onRestartWhenIdle: () => void
@@ -175,11 +195,11 @@ export interface UpdateDialogViewProps {
 }
 
 /**
- * 更新就绪确认弹窗展示层：
- * - 顶部固定标题与「当前版本 → 目标版本」区间胶囊，底部固定操作栏；
- * - 中部可滚动区展示跨版本倒序分层摘要（默认展开最新 1~2 版，其余折叠，每版带 GitHub 详情外链），
- *   离线或未返回时以单版 `highlights` 分层卡片兜底；
- * - 完整保留活跃会话/终端/Linux systemd cgroup 后台进程提示及「立即重启 / 完成后重启」流程。
+ * 更新就绪确认弹窗展示层，外框、页头、版本切换、分段内容与页脚都和「更新内容」弹窗一致：
+ * - 中部可滚动区展示「本次重点 / 新功能 / 改进 / 修复」分段，多版本时用分段控件切换版本，
+ *   离线或未返回时以单版 `highlights` 推断分类兜底；
+ * - 内容区下方固定展示重启会停止的会话与终端（含 Linux systemd cgroup 提示），不会被长日志挤出视野；
+ * - 页脚左侧链到 GitHub 发布页，右侧保留「稍后 / 立即重启 / 完成后重启」流程。
  */
 export function UpdateDialogView({
   open,
@@ -188,10 +208,14 @@ export function UpdateDialogView({
   range = null,
   rangeLoading = false,
   highlights,
+  selectedVersion = null,
+  highlightImageUrl = null,
+  compactHeight = false,
   work,
   waiting,
   now,
   defaultButton,
+  onSelectVersion,
   onOpenChange,
   onRestartNow,
   onRestartWhenIdle,
@@ -199,6 +223,7 @@ export function UpdateDialogView({
 }: UpdateDialogViewProps) {
   const { t, i18n } = useTranslation('updates')
   const locale = activeReleaseLocale(i18n.language)
+  const english = locale === 'en'
   const sessions = work?.sessions ?? []
   const terminals = work?.terminals ?? []
   const hasBackgroundTerminals = terminals.some((terminal) => terminal.background)
@@ -216,7 +241,7 @@ export function UpdateDialogView({
     return compareReleaseVersions(fromKey, normalizedVersion) < 0 ? fromKey : null
   }, [currentVersion, normalizedVersion])
 
-  const entries: ReleaseVersionEntry[] = useMemo(() => {
+  const entries: ParsedReleaseEntry[] = useMemo(() => {
     if (!range || range.releases.length === 0) return []
     return range.releases.map((release) => ({
       release,
@@ -224,36 +249,45 @@ export function UpdateDialogView({
     }))
   }, [range, locale])
 
-  const fallbackItems = useMemo(
-    () => (entries.length === 0 ? parseFallbackHighlights(highlights, locale) : []),
-    [entries.length, highlights, locale],
-  )
+  const activeEntry =
+    entries.find((entry) => entry.release.version === selectedVersion) ?? entries[0] ?? null
 
-  const [toggledVersions, setToggledVersions] = useState<Readonly<Record<string, boolean>>>({})
-  const expandedVersions = useMemo(() => {
-    const defaults = defaultExpandedVersions(
-      entries.map((entry) => entry.release.version),
-      DEFAULT_EXPANDED_RELEASE_COUNT,
-    )
-    const result = new Set(defaults)
-    for (const [ver, isOpen] of Object.entries(toggledVersions)) {
-      if (isOpen) result.add(ver)
-      else result.delete(ver)
+  const fallbackNotes: ReleaseNotesView | null = useMemo(() => {
+    if (entries.length > 0) return null
+    const items = parseFallbackHighlights(highlights, locale)
+    return items.length > 0 ? releaseNotesViewFromItems(items) : null
+  }, [entries.length, highlights, locale])
+
+  const shownNotes = activeEntry?.parsed ?? fallbackNotes
+  const shownVersion = activeEntry?.release.version ?? normalizedVersion
+  const shownImageUrl = compactHeight ? null : highlightImageUrl
+  const hasNotesBlock = (shownNotes !== null && shownVersion !== null) || rangeLoading
+  const primaryHtmlUrl =
+    activeEntry?.release.htmlUrl ?? (normalizedVersion ? releaseUrl(normalizedVersion) : null)
+
+  const eyebrow = buildEyebrow({
+    t,
+    context: 'pending',
+    canRestart: true,
+    normalizedFrom,
+    releaseCount: entries.length,
+    dateLabel: null,
+  })
+
+  const fadeWatch = useMemo(
+    () => [shownNotes, shownImageUrl, rangeLoading] as const,
+    [shownNotes, shownImageUrl, rangeLoading],
+  )
+  const { bodyRef, fades, updateFades } = useScrollFades(open, fadeWatch)
+
+  const handleVersionChange = (next: string) => {
+    onSelectVersion?.(next)
+    const el = bodyRef.current
+    if (el) {
+      el.scrollTop = 0
+      requestAnimationFrame(updateFades)
     }
-    return result
-  }, [entries, toggledVersions])
-
-  const handleToggleVersion = useCallback(
-    (targetVersion: string) => {
-      setToggledVersions((prev) => ({
-        ...prev,
-        [targetVersion]: !expandedVersions.has(targetVersion),
-      }))
-    },
-    [expandedVersions],
-  )
-
-  const hasNotesBlock = entries.length > 0 || fallbackItems.length > 0 || rangeLoading
+  }
 
   const note = waiting
     ? t('dialog.waiting')
@@ -263,139 +297,169 @@ export function UpdateDialogView({
         ? `${t('dialog.stops')}${cgroupWarning}`
         : t('dialog.note')
 
+  const close = () => onOpenChange(false)
+  let footerActions: ReactNode
+  if (waiting) {
+    footerActions = (
+      <>
+        <AffectButton variant="ghost" size="md" onClick={onStopWaiting}>
+          {t('dialog.stopWaiting')}
+        </AffectButton>
+        <AffectButton variant="secondary" size="md" onClick={onRestartNow}>
+          {t('dialog.restart')}
+        </AffectButton>
+        <AffectButton ref={defaultButton} variant="primary" size="md" onClick={close}>
+          {t('dialog.keepWaiting')}
+        </AffectButton>
+      </>
+    )
+  } else if (waitable) {
+    footerActions = (
+      <>
+        <AffectButton variant="ghost" size="md" onClick={close}>
+          {t('dialog.later')}
+        </AffectButton>
+        <AffectButton variant="secondary" size="md" onClick={onRestartNow}>
+          {t('dialog.restart')}
+        </AffectButton>
+        <AffectButton ref={defaultButton} variant="primary" size="md" onClick={onRestartWhenIdle}>
+          {t('dialog.restartWhenIdle')}
+        </AffectButton>
+      </>
+    )
+  } else {
+    footerActions = (
+      <>
+        <AffectButton variant="secondary" size="md" onClick={close}>
+          {t('dialog.later')}
+        </AffectButton>
+        <AffectButton ref={defaultButton} variant="primary" size="md" onClick={onRestartNow}>
+          {t('dialog.restart')}
+        </AffectButton>
+      </>
+    )
+  }
+
   return (
     <AlertDialog surface="update" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent
         initialFocus={defaultButton}
-        className="flex max-h-[min(82svh,640px)] flex-col gap-0 overflow-hidden px-0 pt-5 pb-4.5 data-[size=default]:sm:max-w-[520px]"
+        data-slot="update-dialog"
+        className="rn-dlg rn-dlg--update"
       >
-        <AlertDialogHeader className="shrink-0 px-5.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <AlertDialogTitle>{t('dialog.title', { version: version ?? '' })}</AlertDialogTitle>
-            {normalizedFrom && normalizedVersion && (
-              <span
-                data-slot="update-dialog-version-range"
-                className="inline-flex h-5 items-center gap-1 rounded-md bg-subtle px-2 font-mono text-[11px] leading-none font-medium text-tertiary shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)]"
-              >
-                <span>v{normalizedFrom} →</span>
-                <strong className="font-semibold text-(--shell-ink)">v{normalizedVersion}</strong>
-                {entries.length > 1 && (
-                  <>
-                    <span aria-hidden="true" className="text-(--shell-faint)">
-                      ·
-                    </span>
-                    <span className="font-sans text-[11px] font-normal text-tertiary">
-                      {t('dialog.versionCount', { count: entries.length })}
-                    </span>
-                  </>
-                )}
-              </span>
-            )}
+        <header data-slot="update-dialog-header" className="rn-head">
+          <BrandIcon size={40} className="rn-icon" />
+          <div className="rn-titles">
+            <p data-slot="update-dialog-eyebrow" className="rn-eyebrow">
+              {eyebrow}
+            </p>
+            <AlertDialogTitle className="rn-title">
+              {t('dialog.title', { version: version ?? '' })}
+            </AlertDialogTitle>
           </div>
-        </AlertDialogHeader>
-        <div
-          data-slot="update-dialog-body"
-          className={cn(
-            hasNotesBlock || busy ? 'mt-3.5' : 'mt-3',
-            'min-h-0 flex-1 overflow-y-auto px-5.5',
-          )}
-        >
-          {entries.length > 0 && normalizedVersion ? (
-            <ReleaseRangeTimeline
-              entries={entries}
-              locale={locale}
-              expandedVersions={expandedVersions}
-              onToggleVersion={handleToggleVersion}
-              variant="compact"
-              partial={range?.partial}
-              truncated={range?.truncated}
-              fromVersion={range?.fromVersion ?? normalizedFrom}
-              toVersion={normalizedVersion}
+        </header>
+
+        {entries.length > 1 && activeEntry && (
+          <div data-slot="update-dialog-version-tabs" className="rn-seg">
+            <SegmentedControl<string>
+              variant="tray"
+              size="sm"
+              aria-label={t('releaseNotes.versionTabsLabel')}
+              value={activeEntry.release.version}
+              onChange={handleVersionChange}
+              options={entries.map((entry) => ({
+                value: entry.release.version,
+                label: entry.release.version,
+              }))}
             />
-          ) : fallbackItems.length > 0 && normalizedVersion ? (
-            <FallbackHighlightsCard
-              version={normalizedVersion}
-              items={fallbackItems}
-              locale={locale}
-            />
-          ) : rangeLoading ? (
+          </div>
+        )}
+
+        {hasNotesBlock && (
+          <div
+            data-slot="update-dialog-body-shell"
+            data-fade-top={fades.top ? 'true' : 'false'}
+            data-fade-bottom={fades.bottom ? 'true' : 'false'}
+            className="rn-body"
+          >
             <div
-              data-slot="update-dialog-notes-skeleton"
-              aria-busy="true"
-              className="flex flex-col gap-2 rounded-[11px] bg-subtle px-3 py-2.5 motion-safe:animate-pulse"
+              ref={bodyRef}
+              data-slot="update-dialog-body"
+              onScroll={updateFades}
+              className="rn-scroll"
             >
-              <div className="h-3 w-24 rounded-md bg-hover" />
-              <div className="h-2.75 w-[90%] rounded-md bg-hover" />
-              <div className="h-2.75 w-[74%] rounded-md bg-hover" />
+              {shownNotes && shownVersion ? (
+                <ReleaseNotesContent
+                  key={shownVersion}
+                  notes={shownNotes}
+                  version={shownVersion}
+                  english={english}
+                  highlightImageUrl={activeEntry ? shownImageUrl : null}
+                  onImageLoad={updateFades}
+                />
+              ) : (
+                <ReleaseNotesSkeleton english={english} compactHeight />
+              )}
             </div>
-          ) : null}
+          </div>
+        )}
+
+        <div data-slot="update-dialog-restart" className="rn-restart">
           {busy && (
             <>
-              <p className={cn(hasNotesBlock ? 'mt-4' : 'mt-0.5', 'text-control text-secondary')}>
+              <p className="rn-restart__h">
                 {waiting || waitable ? t('dialog.working') : t('dialog.running')}
               </p>
-              <RunningWorkList sessions={sessions} terminals={terminals} now={now} />
+              <RunningWorkList
+                sessions={sessions}
+                terminals={terminals}
+                now={now}
+                className="rn-restart__list mt-1"
+              />
             </>
           )}
-          <AlertDialogDescription
-            className={cn(
-              (hasNotesBlock || busy) && 'mt-3',
-              'flex gap-2 rounded-[10px] bg-(--shell-chip) px-3 py-2.5 text-hint leading-normal text-secondary',
-            )}
-          >
-            <Glyph
-              icon={InformationCircleIcon}
-              size={14}
-              className="mt-0.5 shrink-0 text-tertiary"
-            />
-            {note}
+          <AlertDialogDescription className="rn-restart__note">
+            <Glyph icon={InformationCircleIcon} size={14} className="rn-restart__icon" />
+            <span>{note}</span>
           </AlertDialogDescription>
         </div>
-        <AlertDialogFooter className="mt-4.5 shrink-0 items-center px-5.5">
-          {waiting ? (
-            <>
-              <Button variant="ghost" size="dialog" onClick={onStopWaiting}>
-                {t('dialog.stopWaiting')}
-              </Button>
-              <Button variant="outline" size="dialog" onClick={onRestartNow}>
-                {t('dialog.restart')}
-              </Button>
-              <AlertDialogCancel ref={defaultButton} variant="default">
-                {t('dialog.keepWaiting')}
-              </AlertDialogCancel>
-            </>
-          ) : waitable ? (
-            <>
-              <AlertDialogCancel variant="ghost">{t('dialog.later')}</AlertDialogCancel>
-              <Button variant="outline" size="dialog" onClick={onRestartNow}>
-                {t('dialog.restart')}
-              </Button>
-              <AlertDialogAction ref={defaultButton} onClick={onRestartWhenIdle}>
-                {t('dialog.restartWhenIdle')}
-              </AlertDialogAction>
-            </>
+
+        <footer data-slot="update-dialog-footer" className="rn-foot">
+          {primaryHtmlUrl ? (
+            <a
+              href={primaryHtmlUrl}
+              target="_blank"
+              rel="noreferrer"
+              title={t('releaseNotes.openExternalHint')}
+              data-slot="update-dialog-github-link"
+              className="rn-link"
+            >
+              <span>{t('releaseNotes.fullNotesOnGitHub')}</span>
+              <HugeiconsIcon icon={ArrowUpRight01Icon} size={13} strokeWidth={1.8} />
+            </a>
           ) : (
-            <>
-              <AlertDialogCancel variant="outline">{t('dialog.later')}</AlertDialogCancel>
-              <AlertDialogAction ref={defaultButton} onClick={onRestartNow}>
-                {t('dialog.restart')}
-              </AlertDialogAction>
-            </>
+            <span />
           )}
-        </AlertDialogFooter>
+          <span className="rn-foot__act">{footerActions}</span>
+        </footer>
       </AlertDialogContent>
     </AlertDialog>
   )
 }
 
 /**
- * A downloaded update, before the restart into it: its version range, concise layered release
- * notes across intermediate versions, the work a restart would stop, and Restart now or Later.
+ * A downloaded update, before the restart into it: the release notes of every version it brings,
+ * in the same sections as the release notes dialog, the work a restart would stop, and Restart now
+ * or Later.
  * With sessions working it offers to restart once they finish instead, and while that waits it can
  * stop waiting. Restart on the update card opens it; it never opens itself.
  */
 export function UpdateDialog() {
   const { i18n } = useTranslation('updates')
+  const dark = useDark()
+  const locale = activeReleaseLocale(i18n.language)
+  const highlightLang: ReleaseHighlightLang = locale === 'zh-CN' ? 'zh' : 'en'
+  const highlightTheme: ReleaseHighlightTheme = dark ? 'dark' : 'light'
   const defaultButton = useRef<HTMLButtonElement>(null)
   const open = useUpdatesStore((s) => s.dialogOpen)
   const current = useUpdatesStore((s) => s.status?.current ?? null)
@@ -409,6 +473,24 @@ export function UpdateDialog() {
     shown,
     ready?.version ?? null,
     current,
+  )
+  const compactHeight = useCompactDialogHeight(shown)
+  const [selectedVersion, setSelectedVersion] = useState<string | null>(null)
+  const activeRelease =
+    range?.releases.find((release) => release.version === selectedVersion) ??
+    range?.releases[0] ??
+    null
+  const activeHasHighlight = useMemo(
+    () =>
+      activeRelease ? parseReleaseNotes(activeRelease.body, locale).highlight !== null : false,
+    [activeRelease, locale],
+  )
+  const highlightImageUrl = useHighlightImage(
+    activeRelease?.version ?? null,
+    shown && activeHasHighlight && !compactHeight,
+    highlightLang,
+    highlightTheme,
+    0,
   )
   const notes = ready?.notes
   const highlights =
@@ -438,6 +520,10 @@ export function UpdateDialog() {
       range={range}
       rangeLoading={rangeLoading}
       highlights={highlights}
+      selectedVersion={activeRelease?.version ?? null}
+      highlightImageUrl={highlightImageUrl}
+      compactHeight={compactHeight}
+      onSelectVersion={setSelectedVersion}
       work={work}
       waiting={waiting}
       now={now}
