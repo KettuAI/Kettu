@@ -25,6 +25,7 @@ import { originLabel } from '@shared/browser'
 import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-updates'
 import { isActionableManualSkipReason } from '@shared/fleet-updates'
 import { isHarnessInstalled } from '@shared/harness-install-state'
+import { matchesHarnessQuery, sortHarnessesByName } from '@shared/harness-list'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
@@ -108,6 +109,7 @@ import {
   HarnessesFooter,
   HarnessGroupActions,
   HarnessListItemById,
+  HarnessMissingSearch,
   HarnessPage,
 } from './harness-section'
 import { ArchivedSection } from './archived-section'
@@ -1243,8 +1245,19 @@ export function useAgentsSection(): SectionDef {
 }
 
 export function useHarnessesSection(): SectionDef {
-  const { t } = useTranslation('settings')
-  const { useAgentsStore } = useHostScope()
+  const { t, i18n } = useTranslation('settings')
+  const locale = i18n.resolvedLanguage ?? i18n.language
+  const { hostId, useAgentsStore } = useHostScope()
+  const onHarnessesSection = useViewStore(
+    (s) => s.settings.open && s.settings.section === 'harnesses',
+  )
+  const resetKey = onHarnessesSection ? `harnesses@${hostId ?? ''}` : null
+  const [missingQuery, setMissingQuery] = useState('')
+  const [prevResetKey, setPrevResetKey] = useState(resetKey)
+  if (prevResetKey !== resetKey) {
+    setPrevResetKey(resetKey)
+    if (missingQuery !== '') setMissingQuery('')
+  }
   const harnessMetaKey = useAgentsStore((s) =>
     harnessStatuses(s.order, s.byId)
       .map(
@@ -1269,8 +1282,20 @@ export function useHarnessesSection(): SectionDef {
           }
         })
       : []
-    const installed = items.filter((h) => h.installed)
-    const missing = items.filter((h) => !h.installed)
+    const installed = sortHarnessesByName(
+      items.filter((h) => h.installed),
+      locale,
+    )
+    const missing = sortHarnessesByName(
+      items.filter((h) => !h.installed),
+      locale,
+    )
+    const trimmedQuery = missingQuery.trim()
+    const filteringMissing = trimmedQuery.length > 0
+    const matchedMissing = filteringMissing
+      ? missing.filter((h) => matchesHarnessQuery(h, trimmedQuery))
+      : missing
+    const matchedMissingIds = new Set(matchedMissing.map((h) => h.harnessId))
     const groups = {
       installed: {
         id: 'installed',
@@ -1278,7 +1303,12 @@ export function useHarnessesSection(): SectionDef {
         count: installed.length,
         actions: <HarnessGroupActions />,
       },
-      missing: { id: 'missing', label: t('harnesses.groups.notInstalled'), count: missing.length },
+      missing: {
+        id: 'missing',
+        label: t('harnesses.groups.notInstalled'),
+        count: filteringMissing ? `${matchedMissing.length} / ${missing.length}` : missing.length,
+        actions: <HarnessMissingSearch value={missingQuery} onChange={setMissingQuery} />,
+      },
     }
     const row = (item: (typeof items)[number], grp: GroupDef): RowDef => ({
       id: item.harnessId,
@@ -1289,6 +1319,22 @@ export function useHarnessesSection(): SectionDef {
       render: () => <HarnessListItemById harnessId={item.harnessId} />,
       open: () => openHarnessSettings(item.harnessId),
     })
+    // Filtered-out harnesses stay in section.rows as searchOnly so global Settings search still finds them.
+    const missingRows: RowDef[] = missing.map((h) =>
+      matchedMissingIds.has(h.harnessId)
+        ? row(h, groups.missing)
+        : { ...row(h, groups.missing), searchOnly: true, render: () => null },
+    )
+    if (missing.length > 0 && matchedMissing.length === 0) {
+      missingRows.push({
+        id: 'missing-no-matches',
+        setting: 'harnesses.installed',
+        unsearched: true,
+        group: groups.missing,
+        layout: 'custom',
+        render: () => <p className="ui-ss-empty">{t('harnesses.noMatches')}</p>,
+      })
+    }
     const updates = items.filter((h) => h.hasUpdate)
     return {
       id: 'harnesses',
@@ -1297,7 +1343,7 @@ export function useHarnessesSection(): SectionDef {
       icon: PackageIcon,
       rows: [
         ...installed.map((h) => row(h, groups.installed)),
-        ...missing.map((h) => row(h, groups.missing)),
+        ...missingRows,
         {
           id: 'environment',
           setting: 'harnesses.environment',
@@ -1313,7 +1359,7 @@ export function useHarnessesSection(): SectionDef {
           ? t('agents.update.mark', { names: updates.map((h) => h.harnessName).join(', ') })
           : undefined,
     }
-  }, [harnessMetaKey, environment, t])
+  }, [harnessMetaKey, environment, locale, missingQuery, t])
 }
 
 export function useTerminalSection(): SectionDef {

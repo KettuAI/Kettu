@@ -1,4 +1,11 @@
-import { useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from 'react'
+import {
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+} from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
   Alert02Icon,
@@ -301,6 +308,10 @@ export function SetInput({ className, ...props }: ComponentProps<'input'>) {
   return <input className={cn('ui-sg-input k-input', className)} {...props} />
 }
 
+function isComposingInput(event: Event): boolean {
+  return 'isComposing' in event && Boolean((event as InputEvent).isComposing)
+}
+
 /** A search field as the settings screens draw one; Esc clears it, then leaves it. */
 export function FindField({
   value,
@@ -310,6 +321,7 @@ export function FindField({
   inputRef,
   className,
   autoFocus,
+  deferComposing = false,
 }: {
   value: string
   onChange: (value: string) => void
@@ -319,33 +331,77 @@ export function FindField({
   inputRef?: RefObject<HTMLInputElement | null>
   className?: string
   autoFocus?: boolean
+  /** Keeps IME preedit local to the input until compositionend so callers filter only committed text. */
+  deferComposing?: boolean
 }) {
+  const fallbackRef = useRef<HTMLInputElement>(null)
+  const ref = inputRef ?? fallbackRef
+  const composingRef = useRef(false)
+  const [draft, setDraft] = useState(value)
+  const [prevValue, setPrevValue] = useState(value)
+  if (prevValue !== value) {
+    setPrevValue(value)
+    setDraft(value)
+  }
+  const shown = deferComposing ? draft : value
+
   return (
     <label className={cn('ui-sm-search k-find', className)}>
       <Icon icon={Search01Icon} size={14} />
       <input
-        ref={inputRef}
-        value={value}
+        ref={ref}
+        type="text"
+        value={shown}
         autoFocus={autoFocus}
         autoComplete="off"
         spellCheck={false}
         placeholder={label}
         aria-label={label}
-        onChange={(e) => onChange(e.target.value)}
+        onCompositionStart={() => {
+          composingRef.current = true
+        }}
+        onCompositionEnd={(event) => {
+          composingRef.current = false
+          if (!deferComposing) return
+          const next = event.currentTarget.value
+          setDraft(next)
+          onChange(next)
+        }}
+        onChange={(event) => {
+          const next = event.target.value
+          if (deferComposing) {
+            setDraft(next)
+            if (composingRef.current || isComposingInput(event.nativeEvent)) return
+          }
+          onChange(next)
+        }}
         onKeyDown={(event) => {
-          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+          if (
+            event.key !== 'Escape' ||
+            event.nativeEvent.isComposing ||
+            composingRef.current ||
+            event.keyCode === 229
+          ) {
+            return
+          }
           event.stopPropagation()
-          if (value) onChange('')
-          else event.currentTarget.blur()
+          if (shown) {
+            if (deferComposing) setDraft('')
+            onChange('')
+          } else {
+            event.currentTarget.blur()
+          }
         }}
       />
-      {value && (
+      {shown && (
         <button
           type="button"
           aria-label={clearLabel}
           onClick={() => {
+            composingRef.current = false
+            if (deferComposing) setDraft('')
             onChange('')
-            inputRef?.current?.focus()
+            ref.current?.focus()
           }}
         >
           <Icon icon={Cancel01Icon} size={10} />

@@ -4036,6 +4036,8 @@
       "installed": "已安装",
       "notInstalled": "未安装"
     },
+    "searchPlaceholder": "搜索 Harness",
+    "noMatches": "没有匹配的 Harness",
     "keywords": "安装 更新 程序 可执行文件 cli node npm",
     "methods": {
       "archive": "下载",
