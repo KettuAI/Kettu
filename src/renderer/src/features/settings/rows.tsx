@@ -135,7 +135,7 @@ export function Group({
   children,
 }: {
   label?: string
-  count?: number
+  count?: number | string
   actions?: ReactNode
   note?: ReactNode
   children: ReactNode

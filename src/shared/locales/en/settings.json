@@ -4088,6 +4088,8 @@
       "installed": "Installed",
       "notInstalled": "Not installed"
     },
+    "searchPlaceholder": "Search harnesses",
+    "noMatches": "No matching harnesses",
     "keywords": "install update program binary cli node npm",
     "methods": {
       "archive": "Download",

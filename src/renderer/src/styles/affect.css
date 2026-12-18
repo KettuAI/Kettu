@@ -8727,6 +8727,45 @@ li[data-row-exit='dust'] > * {
 :is(.kettu-settings, .kettu-sd) .k-find.ui-sm-search {
   width: 100%;
 }
+:is(.kettu-settings, .kettu-sd) .k-find--compact.ui-sm-search {
+  flex: none;
+  width: 220px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 6px 0 9px;
+  border-radius: var(--radius);
+}
+:is(.kettu-settings, .kettu-sd) .k-find--compact.ui-sm-search > input {
+  font-size: var(--ui-size);
+}
+:is(.kettu-settings, .kettu-sd) .k-find--compact.ui-sm-search > button {
+  cursor: pointer;
+}
+:is(.kettu-settings, .kettu-sd) .k-find--compact.ui-sm-search > button:hover {
+  background: var(--chip-hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-head-actions:has(> .k-find--compact) {
+  max-width: 100%;
+}
+@media (pointer: coarse) {
+  :is(.kettu-settings, .kettu-sd) .k-find--compact.ui-sm-search {
+    height: 34px;
+  }
+}
+@container ui-as-main (max-width: 600px) {
+  :is(.kettu-settings, .kettu-sd) .k-head-actions:has(> .k-find--compact) {
+    flex: 0 1 220px;
+    min-width: 0;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-find--compact.ui-sm-search {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+}
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-find.ui-sm-search {
+  transition: none;
+}
 .kettu-sd .kettu-sd__scroll {
   display: flex;
   min-height: 0;
