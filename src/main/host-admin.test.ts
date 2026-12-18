@@ -1673,5 +1673,106 @@ describe('host-admin-remote', () => {
       expect(ok).toEqual({ result: undefined })
       expect(setAgentEnv).toHaveBeenCalledWith('glm', 'API_KEY', 'secret')
     })
+
+    it('refreshes stale awaiting_confirmation before answering updates.* RPCs from another device (#6830)', async () => {
+      const settings = await SettingsStore.load(dir)
+      let status: import('@shared/updates').UpdateStatus = {
+        current: '0.1.80',
+        mode: 'install',
+        readOnly: false,
+        dismissed: null,
+        updatedFrom: null,
+        restartWhenIdle: null,
+        phase: 'awaiting_confirmation',
+        requestId: 'req-a-1',
+        initiator: { kind: 'remote', deviceId: CALLER_ID, deviceName: 'Device A' },
+        confirmation: {
+          requestId: 'req-a-1',
+          version: '0.1.83',
+          initiator: { kind: 'remote', deviceId: CALLER_ID, deviceName: 'Device A' },
+          busy: { sessions: 1, waitableSessions: 1, terminals: 0, unsavedFiles: 0 },
+          choices: ['whenIdle', 'now', 'cancel'],
+          requestedAt: 1_700_000_000_000,
+        },
+        state: { kind: 'ready', version: '0.1.83' },
+      }
+      let idle = false
+      const startRemoteDownload = vi.fn((initiator) => {
+        status = { ...status, phase: 'accepted', initiator, confirmation: null }
+        return status
+      })
+      const refreshConfirmation = vi.fn(async () => {
+        if (idle && status.phase === 'awaiting_confirmation') {
+          status = {
+            ...status,
+            phase: 'ready',
+            requestId: null,
+            initiator: null,
+            confirmation: null,
+          }
+        }
+        return status
+      })
+      const { admin } = createAdmin(
+        settings,
+        {},
+        {
+          updates: {
+            getStatus: () => status,
+            refreshConfirmation,
+            check: async () => status,
+            download: async () => {},
+            startRemoteDownload,
+            cancel: () => status,
+            restart: () => status,
+            confirm: () => status,
+            dismiss: () => {},
+          },
+        },
+      )
+
+      // While host is still busy, Device B gets forbidden on confirm and cancel.
+      const stillForbiddenConfirm = await admin.answer(OTHER_ID, 'updates.confirm', {
+        requestId: 'req-a-1',
+        action: 'now',
+      })
+      expect(stillForbiddenConfirm).toMatchObject({ error: { code: 'forbidden' } })
+      const stillForbiddenCancel = await admin.answer(OTHER_ID, 'updates.cancel', undefined)
+      expect(stillForbiddenCancel).toMatchObject({ error: { code: 'forbidden' } })
+      expect(refreshConfirmation).toHaveBeenCalledTimes(2)
+
+      // Once sessions end, updates.confirm returns conflict (stale) instead of forbidden,
+      // updates.status returns ready, and updates.download proceeds for Device B.
+      idle = true
+      const staleConfirm = await admin.answer(OTHER_ID, 'updates.confirm', {
+        requestId: 'req-a-1',
+        action: 'now',
+      })
+      expect(staleConfirm).toMatchObject({ error: { code: 'conflict' } })
+      expect(status.phase).toBe('ready')
+
+      // Reset to stale awaiting_confirmation to verify updates.download refreshes and proceeds.
+      status = {
+        ...status,
+        phase: 'awaiting_confirmation',
+        requestId: 'req-a-2',
+        initiator: { kind: 'remote', deviceId: CALLER_ID, deviceName: 'Device A' },
+        confirmation: {
+          requestId: 'req-a-2',
+          version: '0.1.83',
+          initiator: { kind: 'remote', deviceId: CALLER_ID, deviceName: 'Device A' },
+          busy: { sessions: 1, waitableSessions: 1, terminals: 0, unsavedFiles: 0 },
+          choices: ['whenIdle', 'now', 'cancel'],
+          requestedAt: 1_700_000_000_000,
+        },
+      }
+      const downloaded = await admin.answer(OTHER_ID, 'updates.download', undefined)
+      expect(downloaded).toMatchObject({
+        result: { phase: 'accepted', initiator: { kind: 'remote', deviceId: OTHER_ID } },
+      })
+      expect(startRemoteDownload).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'remote', deviceId: OTHER_ID }),
+      )
+    })
   })
 })
