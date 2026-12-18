@@ -17,6 +17,8 @@ export type ProtectedSurfaceScope = 'plain' | 'thread' | 'settings' | 'device'
 export const PROTECTED_ROOT_CLASS = 'kettu-protected-root'
 export const PROTECTED_TOP_LAYER_CLASS = 'kettu-protected-top-layer'
 export const PROTECTED_SLOT_FRAME_CLASS = 'kettu-protected-slot-frame'
+// Marks an elevated surface's frame while it renders in its flow slot instead of the Top Layer.
+export const PROTECTED_DOCKED_ATTR = 'data-docked'
 
 // Only color mode and non-theme accessibility/layout flags cross into protected surfaces.
 export const PROTECTED_MIRRORED_ATTRS = [
@@ -369,6 +371,11 @@ export const PROTECTED_SURFACE_BASE_CSS = `
   box-sizing: border-box;
   pointer-events: auto;
   will-change: transform;
+}
+
+.${PROTECTED_SLOT_FRAME_CLASS}[${PROTECTED_DOCKED_ATTR}] {
+  position: relative;
+  will-change: auto;
 }
 
 .${PROTECTED_SLOT_FRAME_CLASS} .k-notice {
