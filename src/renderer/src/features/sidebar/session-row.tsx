@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from 'react'
 import {
@@ -15,7 +16,7 @@ import {
   PinIcon,
   PinOffIcon,
 } from '@hugeicons/core-free-icons'
-import { AnimatePresence, motion, useIsPresent } from 'motion/react'
+import { AnimatePresence, motion, useIsPresent, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { botSessionTitle } from '@shared/bots'
@@ -65,7 +66,11 @@ import {
   type SessionNode,
 } from '@renderer/stores/sessions'
 import { useSessionDragSource } from '@renderer/features/split/session-drag-model'
-import { useSidebarRowSortState } from '@renderer/features/split/sidebar-reorder'
+import {
+  SIDEBAR_SORT_LAYOUT_TRANSITION,
+  SIDEBAR_SORT_LAYOUT_TRANSITION_INSTANT,
+  useSidebarRowSortState,
+} from '@renderer/features/split/sidebar-reorder'
 import { allPanes, paneWithSession } from '@renderer/features/split/layout'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -151,6 +156,7 @@ export const SessionRow = memo(function SessionRow({
   depth = 0,
   asBot = false,
   sortGroupKey,
+  pastLimit = false,
 }: {
   node: SessionNode
   /** Prevents this duplicate row (e.g. Needs you) from claiming the list's single Tab stop. */
@@ -177,6 +183,8 @@ export const SessionRow = memo(function SessionRow({
   asBot?: boolean
   /** Sortable sidebar group key when this top-level row can be reordered by dragging. */
   sortGroupKey?: string
+  /** True when rendered past a collapsed group's 5-row limit (excluded from drag shifts). */
+  pastLimit?: boolean
 }) {
   const { t } = useTranslation('sidebar')
   const { summary, children } = node
@@ -319,7 +327,8 @@ export const SessionRow = memo(function SessionRow({
     },
     [dragRef],
   )
-  const sortState = useSidebarRowSortState(reorderGroup, summary.id)
+  const sortState = useSidebarRowSortState(reorderGroup, summary.id, drag.draggableId)
+  const reduceMotion = useReducedMotionConfig()
   if (sortState.dragging && cardOpen) setCardOpen(false)
   if (sortState.dragging && !cardOpen && cardMounted) setCardMounted(false)
 
@@ -1043,6 +1052,10 @@ export const SessionRow = memo(function SessionRow({
       : t('row.pin')
   const isPresent = useIsPresent()
   const returning = isReturning(summary.id)
+  const layoutActive =
+    Boolean(reorderGroup) &&
+    (sortState.groupSorting || sortState.groupSettling) &&
+    !sortState.settlingSelf
   const deferPaint =
     !branch &&
     !expanded &&
@@ -1057,7 +1070,9 @@ export const SessionRow = memo(function SessionRow({
     !deleting &&
     !rename.renaming &&
     !sortState.dragging &&
-    sortState.drop === null &&
+    !sortState.slotHidden &&
+    !sortState.groupSorting &&
+    !sortState.groupSettling &&
     !dragActive &&
     !current &&
     !tabStop &&
@@ -1079,9 +1094,23 @@ export const SessionRow = memo(function SessionRow({
       )}
       data-sort-row-id={reorderGroup ? summary.id : undefined}
       data-sort-section={reorderGroup && projectPinned ? 'project-pinned' : undefined}
-      data-indent={reorderGroup && indent ? '' : undefined}
-      data-dragging={sortState.dragging ? '' : undefined}
-      data-drop={sortState.drop ?? undefined}
+      data-sort-past-limit={reorderGroup && pastLimit ? '' : undefined}
+      data-sort-active={sortState.groupSorting ? '' : undefined}
+      data-sort-slot={sortState.slotHidden ? '' : undefined}
+      data-shift={sortState.shift !== 0 ? (sortState.shift < 0 ? 'up' : 'down') : undefined}
+      style={
+        sortState.shift !== 0
+          ? ({ '--kettu-sort-shift': `${sortState.shift}px` } as CSSProperties)
+          : undefined
+      }
+      layout={layoutActive ? 'position' : false}
+      transition={
+        layoutActive
+          ? reduceMotion
+            ? SIDEBAR_SORT_LAYOUT_TRANSITION_INSTANT
+            : SIDEBAR_SORT_LAYOUT_TRANSITION
+          : undefined
+      }
       variants={variants}
       initial={returning ? 'hidden' : false}
       animate="shown"

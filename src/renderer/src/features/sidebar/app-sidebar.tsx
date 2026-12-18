@@ -2317,12 +2317,13 @@ const ProjectGroup = memo(function ProjectGroup({
         <ul ref={listRef} className="ui-as-chat-folder__chats">
           <RenameScope value={key}>
             <AnimatePresence initial={false}>
-              {limited.rows.map((row) => (
+              {limited.rows.map((row, index) => (
                 <GroupRow
                   key={row.id}
                   row={row}
                   indent
                   sortGroupKey={canSort && rows.length > 1 ? key : undefined}
+                  pastLimit={limited.hidden > 0 && index >= ROWS_SHOWN}
                 />
               ))}
             </AnimatePresence>
@@ -2356,15 +2357,23 @@ const GroupRow = memo(function GroupRow({
   indent,
   showHost,
   sortGroupKey,
+  pastLimit,
 }: {
   row: SidebarRow
   indent?: boolean
   showHost?: boolean
   sortGroupKey?: string
+  pastLimit?: boolean
 }) {
   if (row.kind === 'session') {
     return (
-      <SessionRow node={row.node} indent={indent} showHost={showHost} sortGroupKey={sortGroupKey} />
+      <SessionRow
+        node={row.node}
+        indent={indent}
+        showHost={showHost}
+        sortGroupKey={sortGroupKey}
+        pastLimit={pastLimit}
+      />
     )
   }
   if (row.kind === 'bot-work') {
@@ -2377,6 +2386,7 @@ const GroupRow = memo(function GroupRow({
       indent={indent}
       showHost={showHost}
       sortGroupKey={sortGroupKey}
+      pastLimit={pastLimit}
     />
   )
 })

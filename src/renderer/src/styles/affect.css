@@ -15086,56 +15086,70 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-sort-row {
   position: relative;
 }
-.kettu-sort-row[data-dragging] {
-  opacity: 0.4;
+.kettu-sort-row[data-sort-active] {
+  transition: translate 250ms cubic-bezier(0.25, 1, 0.5, 1);
+  will-change: translate;
 }
-.kettu-sort-row[data-dragging] .ui-as-chat-row__tools {
-  opacity: 0 !important;
+.kettu-sort-row[data-shift] {
+  translate: 0 var(--kettu-sort-shift, 0px);
+}
+.kettu-sort-row[data-sort-slot] > * {
+  visibility: hidden;
   pointer-events: none;
 }
-.kettu-sort-row[data-drop]::after {
-  content: '';
-  position: absolute;
-  right: 6px;
-  z-index: 10;
-  height: 2px;
-  border-radius: calc(var(--radius) / 6);
-  background: var(--shell-accent);
+[data-sort-slot]:not(.kettu-sort-row) > .ui-as-chat-row {
+  visibility: hidden;
   pointer-events: none;
 }
-.kettu-sort-row[data-drop]::before {
-  content: '';
-  position: absolute;
-  z-index: 11;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--shell-accent);
+.kettu-sort-lifted {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 40;
+  height: var(--sidebar-row-height);
+  border-radius: var(--radius-code);
+  background: var(--bg-surface);
+  box-shadow: var(--elevation-float);
+  color: var(--fill-ink);
   pointer-events: none;
+  user-select: none;
+  will-change: transform;
+  --agent-dot-ring: var(--bg-surface);
 }
-.kettu-sort-row[data-drop][data-indent]::after {
-  left: 28px;
+.kettu-sort-lifted[data-settling='slot'] {
+  transition: transform 250ms ease;
 }
-.kettu-sort-row[data-drop][data-indent]::before {
-  left: 24px;
+.kettu-sort-lifted[data-settling='fade'] {
+  opacity: 0;
+  transition:
+    transform 250ms ease,
+    opacity 180ms ease;
 }
-.kettu-sort-row[data-drop]:not([data-indent])::after {
-  left: 8px;
+.ui-as.kettu-sort-lifted > .ui-as-side__item.kettu-sort-lifted__row {
+  height: var(--sidebar-row-height);
+  padding-right: 6px;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--fill-ink);
+  transition: none;
 }
-.kettu-sort-row[data-drop]:not([data-indent])::before {
-  left: 4px;
+.kettu-sort-lifted .kettu-row-body {
+  mask-image: none !important;
 }
-.kettu-sort-row[data-drop='before']::after {
-  top: -1px;
+.kettu-sort-lifted .kettu-row-end {
+  opacity: 1 !important;
 }
-.kettu-sort-row[data-drop='before']::before {
-  top: -3px;
+.kettu-sort-lifted .kettu-row-end[data-empty] {
+  display: none;
 }
-.kettu-sort-row[data-drop='after']::after {
-  bottom: -1px;
+@media (prefers-reduced-motion: reduce) {
+  .kettu-sort-row[data-sort-active],
+  .kettu-sort-lifted {
+    transition: none !important;
+  }
 }
-.kettu-sort-row[data-drop='after']::before {
-  bottom: -3px;
+:root[data-reduce-motion='always'] :is(.kettu-sort-row[data-sort-active], .kettu-sort-lifted) {
+  transition: none !important;
 }
 body[data-sidebar-sorting] .ui-as-chat-row > .ui-as-chat-row__tools,
 body[data-sidebar-sorting] .ui-as-chat-folder-row > .ui-as-chat-row__tools {
@@ -15145,6 +15159,15 @@ body[data-sidebar-sorting] .ui-as-chat-folder-row > .ui-as-chat-row__tools {
 body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body,
 body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-row__sub) {
   mask-image: none !important;
+}
+body[data-sidebar-sorting] .kettu-glide-fill {
+  opacity: 0 !important;
+}
+body[data-sidebar-sorting]
+  .ui-as.ui-as
+  .ui-as-side__item:hover:not([aria-current='page']):not([data-multi-selected]) {
+  background: transparent;
+  color: var(--sidebar-item-fg);
 }
 
 /* 侧栏可选单层项目分组（方案 A：无彩色竖条的克制层级，折叠态聚合透出运行/待审批圆点）。 */
