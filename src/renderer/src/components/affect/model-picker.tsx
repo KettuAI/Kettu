@@ -22,6 +22,7 @@ import {
   planTriggerWidthMorph,
   shouldRecordTriggerWidth,
 } from "@shared/model-picker-morph";
+import { computeFlyoutVerticalLayout } from "@shared/model-picker-flyout";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
 import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
@@ -1443,11 +1444,13 @@ export function ModelPicker({
   const flyTimer = useRef(0);
   const [flyTop, setFlyTop] = useState(0);
   const [flyNudge, setFlyNudge] = useState(0);
+  const [flyRoom, setFlyRoom] = useState<number | null>(null);
   const openFly = (focus: boolean) => {
     window.clearTimeout(flyTimer.current);
     if (!flyOpen) {
       setFlyActive(0);
       setFlyPointing(true);
+      setFlyRoom(null);
     }
     setFlyOpen(true);
     if (focus) requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
@@ -1456,6 +1459,7 @@ export function ModelPicker({
     window.clearTimeout(flyTimer.current);
     setFlyOpen(false);
     setFlyPointing(false);
+    setFlyRoom(null);
     flyFillShownRef.current = false;
     setQuery("");
     if (focusRow) moreBtnRef.current?.focus({ preventScroll: true });
@@ -1472,26 +1476,83 @@ export function ModelPicker({
     }, 220);
   };
   useEffect(() => () => window.clearTimeout(flyTimer.current), []);
-  // Beside the menu on the side with room, level with the More models row and never lower than the menu
+  // Beside the menu on the side with room, aligned with the More models row, allowed to rise above
+  // a compact menu, clamped within the viewport/clipping container, and capped via --ui-mdpc-fly-room
   useLayoutEffect(() => {
     if (!flyOpen) return;
+    const position = () => {
+      const pop = popRef.current;
+      const card = cardRef.current;
+      const row = moreRef.current;
+      const fly = flyRef.current;
+      if (!pop || !card || !row || !fly) return;
+      const box = pop.getBoundingClientRect();
+      const { left: start, right: end, top: ceiling, bottom: floor } = shownBounds(rootRef.current);
+      const width = fly.offsetWidth;
+      const placed = flySideFor(box.left, box.right, start, end, width);
+      const nextNudge =
+        placed === "right"
+          ? Math.min(0, end - 12 - (box.right + 6 + width))
+          : Math.max(0, start + 12 - (box.left - 6 - width));
+
+      const flyList = flyListRef.current;
+      const prevListScrollTop = flyList?.scrollTop ?? 0;
+      const prevRoom = fly.style.getPropertyValue("--ui-mdpc-fly-room");
+      if (prevRoom) fly.style.removeProperty("--ui-mdpc-fly-room");
+      const naturalFlyHeight = fly.offsetHeight;
+      const naturalListHeight = flyList?.offsetHeight ?? 0;
+      if (prevRoom) {
+        fly.style.setProperty("--ui-mdpc-fly-room", prevRoom);
+        if (flyList && flyList.scrollTop !== prevListScrollTop) {
+          flyList.scrollTop = prevListScrollTop;
+        }
+      }
+
+      const vertical = computeFlyoutVerticalLayout({
+        cardOffsetTop: card.offsetTop,
+        rowOffsetTop: row.offsetTop,
+        cardScrollTop: card.scrollTop,
+        popHeight: pop.offsetHeight,
+        popTop: box.top,
+        naturalFlyHeight,
+        naturalListHeight,
+        ceiling,
+        floor,
+      });
+
+      setFlySide((prev) => (prev === placed ? prev : placed));
+      setFlyNudge((prev) => (prev === nextNudge ? prev : nextNudge));
+      setFlyRoom((prev) => (prev === vertical.listRoom ? prev : vertical.listRoom));
+      setFlyTop((prev) => (prev === vertical.top ? prev : vertical.top));
+    };
+
+    let rafId = 0;
+    const schedulePosition = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        position();
+      });
+    };
+    const onPopTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === popRef.current && event.propertyName === "transform") {
+        position();
+      }
+    };
+
+    position();
+    const card = cardRef.current;
     const pop = popRef.current;
-    const row = moreRef.current;
-    const fly = flyRef.current;
-    if (!pop || !row || !fly) return;
-    const box = pop.getBoundingClientRect();
-    const { left: start, right: end } = shownBounds(rootRef.current);
-    const width = fly.offsetWidth;
-    const placed = flySideFor(box.left, box.right, start, end, width);
-    setFlySide(placed);
-    // With too little room on either side the card slides over the menu's edge to stay whole
-    setFlyNudge(
-      placed === "right"
-        ? Math.min(0, end - 12 - (box.right + 6 + width))
-        : Math.max(0, start + 12 - (box.left - 6 - width)),
-    );
-    setFlyTop(Math.max(0, Math.min(row.offsetTop - 4, pop.offsetHeight - fly.offsetHeight)));
-  }, [flyOpen, query, promoted]);
+    card?.addEventListener("scroll", position, { passive: true });
+    window.addEventListener("resize", schedulePosition);
+    pop?.addEventListener("transitionend", onPopTransitionEnd);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      card?.removeEventListener("scroll", position);
+      window.removeEventListener("resize", schedulePosition);
+      pop?.removeEventListener("transitionend", onPopTransitionEnd);
+    };
+  }, [flyOpen, query, promoted, shownMore.length, moreNote, cardKey, room, lift, shift, placedSide, anchorPos]);
   const onFlyKey = (e: KeyboardEvent) => {
     const n = shownMore.length;
     if (e.key === "Escape") {
@@ -2215,7 +2276,13 @@ export function ModelPicker({
             className="ui-mdpc__fly"
             data-overlay-layer=""
             data-side={flySide}
-            style={{ top: flyTop, translate: flyNudge ? `${flyNudge}px 0` : undefined }}
+            style={
+              {
+                top: flyTop,
+                translate: flyNudge ? `${flyNudge}px 0` : undefined,
+                ...(flyRoom !== null ? { "--ui-mdpc-fly-room": `${flyRoom}px` } : {}),
+              } as CSSProperties
+            }
             role="dialog"
             aria-label={labels.moreModels}
             onPointerEnter={() => window.clearTimeout(flyTimer.current)}
@@ -2576,7 +2643,7 @@ const css = /* css */ `
 /* More models: a second card beside the menu */
 .ui-mdpc__fly { position: absolute; z-index: 1; left: calc(100% + 6px); width: 260px; padding: 4px; border-radius: 10px; background: var(--ui-mdpc-card); box-shadow: var(--ui-mdpc-shadow-pop); animation: ui-mdpc-fly-in 200ms var(--ui-mdpc-ease) both; }
 .ui-mdpc__fly[data-side="left"] { left: auto; right: calc(100% + 6px); animation-name: ui-mdpc-fly-in-left; }
-.ui-mdpc__fly-list { display: grid; max-height: 240px; margin-top: 4px; overflow-y: auto; overscroll-behavior: contain; }
+.ui-mdpc__fly-list { display: grid; max-height: min(240px, var(--ui-mdpc-fly-room, 240px)); margin-top: 4px; overflow-y: auto; overscroll-behavior: contain; }
 .ui-mdpc__fly-row { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 8px; border-radius: 6px; font-weight: 500; color: var(--ui-mdpc-strong); cursor: pointer; }
 .ui-mdpc__fly-row[data-active] { background: var(--ui-mdpc-fill); }
 .ui-mdpc__fly-row .ui-mdpc__title-name { flex: 1; }
