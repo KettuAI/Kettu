@@ -24,8 +24,20 @@ export const IMAGE_BYTES = 3.75 * 1024 * 1024
 /** The most bytes the host takes for one attachment it is handed. */
 export const ATTACHMENT_BYTES = 20 * 1024 * 1024
 
-/** Thumbnails are this many pixels on their longer side, the composer's widest picture. */
+/** Thumbnails are displayed up to this many CSS pixels on their longer side. */
 export const THUMB_SIDE = 224
+
+/**
+ * Thumbnails are generated at 2× display size (448 px on their longer side) so high-DPI screens
+ * keep small UI text sharp while CSS layout stays bounded by `THUMB_SIDE`.
+ */
+export const THUMB_PIXEL_SIDE = THUMB_SIDE * 2
+
+/** Primary WebP quality used when generating image attachment thumbnails. */
+export const THUMB_WEBP_QUALITY = 0.9
+
+/** Fallback WebP quality when the primary thumbnail exceeds `THUMB_CHARS`. */
+export const THUMB_WEBP_FALLBACK_QUALITY = 0.82
 
 /** A thumbnail's data URL is never longer than this. */
 export const THUMB_CHARS = 256 * 1024
