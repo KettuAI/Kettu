@@ -1287,6 +1287,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('appearance', 'sidebarAutoFollow', (file) => file.appearance.sidebarAutoFollow),
   },
+  'appearance.sidebar-activity-time': {
+    section: 'appearance',
+    row: 'sidebar-activity-time',
+    group: 'appearance.groups.sidebar',
+    name: 'appearance.sidebarActivityTime.name',
+    description: 'appearance.sidebarActivityTime.description',
+    keywords: 'appearance.sidebarActivityTime.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'sidebarActivityTime', (file) => file.appearance.sidebarActivityTime),
+  },
   'appearance.close-side-panel-with-last-tab': {
     section: 'appearance',
     row: 'close-side-panel-with-last-tab',

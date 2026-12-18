@@ -22,6 +22,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import { botSessionTitle } from '@shared/bots'
 import { subagentRunning } from '@shared/session-groups'
 import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
+import { shouldShowSessionRowTime } from '@shared/sidebar-activity-time'
 import { resolveParentRowExpansion } from '@shared/sidebar-collapsed'
 import {
   INDENT_PAD,
@@ -43,7 +44,9 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SwarmSidebarMemberRows } from '@renderer/features/swarm/swarm-sidebar-rows'
 import { useSwarmSidebarMembers } from '@renderer/features/swarm/use-swarm-sidebar-members'
+import { compactAgo } from '@renderer/lib/format'
 import { isMac, isMod } from '@renderer/lib/platform'
+import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { awayHosts, isAway, sidebarHosts, useOtherHost } from '@renderer/stores/hosts'
 import { sessionDirectoryTag } from '@renderer/stores/project-repos'
@@ -123,6 +126,17 @@ function pointAnchor(x: number, y: number, size = 0): VirtualAnchor {
 const BADGE_WORKTREE = 1
 const BADGE_PR = 2
 const BADGE_SUBAGENT = 4
+
+// Isolated leaf component so the shared 30 s clock tick never re-renders the whole session row.
+const SessionRowTime = memo(function SessionRowTime({ updatedAt }: { updatedAt: number }) {
+  useTranslation('common')
+  const now = useNow()
+  return (
+    <span data-session-row-time="" className="kettu-row-time">
+      {compactAgo(updatedAt, now)}
+    </span>
+  )
+})
 
 export const SessionRow = memo(function SessionRow({
   node,
@@ -566,13 +580,22 @@ export const SessionRow = memo(function SessionRow({
           children.some((child) => child.summary.archivedAt == null && ids.has(child.summary.id)))),
     false,
   )
+  const showSidebarActivityTime = useSettingsStore((s) => s.settings.appearance.sidebarActivityTime)
+  const hasIndicator = !away && hasSessionIndicator(status, expiring)
+  const showActivityTime = shouldShowSessionRowTime({
+    enabled: showSidebarActivityTime,
+    away,
+    hasIndicator,
+    updatedAt: summary.updatedAt,
+  })
   const hasEndContent =
     hasDraft ||
     Boolean(botBadgeLabel) ||
     Boolean(dirTag) ||
     Boolean(remoteHostPill) ||
     showProjectPinMark ||
-    (!away && hasSessionIndicator(status, expiring))
+    hasIndicator ||
+    showActivityTime
 
   // Mod-click and Shift-click pick rows for a menu that acts on all of them; a plain click opens
   // the session and lets go of the picked ones.
@@ -783,7 +806,7 @@ export const SessionRow = memo(function SessionRow({
             <Glyph icon={PinIcon} size={11.5} />
           </span>
         )}
-        {!away && (
+        {hasIndicator ? (
           <SessionIndicator
             status={status}
             expiring={expiring}
@@ -796,7 +819,9 @@ export const SessionRow = memo(function SessionRow({
             }
             collapseEmpty
           />
-        )}
+        ) : showActivityTime ? (
+          <SessionRowTime updatedAt={summary.updatedAt} />
+        ) : null}
       </RowEnd>
     </RowBody>
   )

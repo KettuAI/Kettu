@@ -1096,7 +1096,13 @@
   }
   /* 悬停普通行出现工具按钮时，行尾远端主机轻胶囊与低调 Bot 徽标直接隐去，避免被 50px 渐变遮罩截出残缺左半截。 */
   .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
-    :is(.kettu-host-pill, .kettu-bot-tag, .kettu-draft-tag, .kettu-project-pin-mark) {
+    :is(
+      .kettu-host-pill,
+      .kettu-bot-tag,
+      .kettu-draft-tag,
+      .kettu-project-pin-mark,
+      .kettu-row-time
+    ) {
     opacity: 0;
     transition: none;
   }
@@ -1110,6 +1116,15 @@
 }
 .kettu-project-pin-mark {
   color: var(--faint);
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-row-time {
+  flex-shrink: 0;
+  font-size: var(--text-caption);
+  line-height: 1.2;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   transition: opacity var(--duration-fast) ease;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1130,6 +1145,7 @@
   .kettu-projects-sort,
   .kettu-host-label__state,
   .kettu-project-pin-mark,
+  .kettu-row-time,
   .kettu-side-label__arrow,
   .kettu-pg-head,
   .kettu-pg-head__arrow,
@@ -1157,6 +1173,7 @@
     .kettu-projects-sort,
     .kettu-host-label__state,
     .kettu-project-pin-mark,
+    .kettu-row-time,
     .kettu-side-label__arrow,
     .kettu-pg-head,
     .kettu-pg-head__arrow,

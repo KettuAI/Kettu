@@ -1367,6 +1367,21 @@ export function SidebarAutoFollow({ label }: { label: string }) {
   )
 }
 
+export function SidebarActivityTime({ label }: { label: string }) {
+  const checked = useSettings().appearance.sidebarActivityTime
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { sidebarActivityTime: v } })}
+      />
+    </>
+  )
+}
+
 export function CloseSidePanelWithLastTab({ label }: { label: string }) {
   const checked = useSettings().appearance.closeSidePanelWithLastTab
   const [apply, error] = useApply()

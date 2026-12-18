@@ -314,6 +314,7 @@ export interface SettingsFile {
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
     sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
+    sidebarActivityTime: boolean // show compact last-activity time on idle session rows
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     sidebarPins: SidebarPinsMode // where pinned items appear in the all-computers sidebar
     projectSort: ProjectSortMode // how each host orders its non-pinned projects in the sidebar
@@ -1127,6 +1128,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     alwaysOnTop: false,
     sidebarHover: true,
     sidebarAutoFollow: true,
+    sidebarActivityTime: true,
     closeSidePanelWithLastTab: false,
     sidebarPins: 'byHost',
     projectSort: 'manual',
