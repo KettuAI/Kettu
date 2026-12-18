@@ -276,21 +276,63 @@ export function scoreSearchCandidate(candidate: SearchScoreCandidate, query: str
   return score
 }
 
+const TRAILING_ELLIPSIS_RE = /(?:\.{2,}|…+)\s*$/
+const COMPLETE_SENTENCE_END_RE = /(?:[.!?](?=\s|$)|[。！？])/g
+const DANGLING_TAIL_PUNCT_RE = /[\s,;:\-–—/|([{（【「『“"‘'、，；：]+$/
+const DANGLING_EN_CONNECTOR_RE =
+  /(?:^|\s)(?:and|or|but|nor|yet|so|with|without|for|to|of|in|on|at|by|from|as|plus|the|a|an|that|which)$/i
+const DANGLING_ZH_CONNECTOR_RE = /(?:和|与|或|及|以及|并|并且|但|但是|的)$/
+
 /**
- * Keeps Discover row/card descriptions crisp without cutting mid-sentence or adding ellipses:
- * short descriptions stay verbatim; multi-paragraph agent trigger prompts (such as SKILL.md
- * frontmatter) keep their complete opening sentence (full text stays on the item's detail page).
+ * Removes upstream trailing ellipses (`...` / `…`): when a complete sentence precedes the cut,
+ * falls back to the end of the last complete sentence; otherwise strips the ellipsis plus any
+ * dangling trailing punctuation or connector words.
+ */
+function stripTrailingEllipsis(text: string): string {
+  if (!TRAILING_ELLIPSIS_RE.test(text)) return text
+  const withoutEllipsis = text.replace(TRAILING_ELLIPSIS_RE, '').trimEnd()
+  if (!withoutEllipsis) return ''
+
+  let lastSentenceEnd: number | null = null
+  for (const match of withoutEllipsis.matchAll(COMPLETE_SENTENCE_END_RE)) {
+    lastSentenceEnd = (match.index ?? 0) + match[0].length
+  }
+  if (lastSentenceEnd !== null) {
+    const complete = withoutEllipsis.slice(0, lastSentenceEnd).trim()
+    if (complete.length > 0) return complete
+  }
+
+  let trimmed = withoutEllipsis
+  for (let i = 0; i < 8; i++) {
+    const next = trimmed
+      .replace(DANGLING_TAIL_PUNCT_RE, '')
+      .replace(DANGLING_EN_CONNECTOR_RE, '')
+      .replace(DANGLING_ZH_CONNECTOR_RE, '')
+      .replace(DANGLING_TAIL_PUNCT_RE, '')
+      .trimEnd()
+    if (next === trimmed || !next) break
+    trimmed = next
+  }
+  return trimmed || withoutEllipsis
+}
+
+/**
+ * Keeps Discover row/card descriptions crisp without cutting mid-sentence or showing ellipses:
+ * strips upstream trailing ellipses first, keeps short descriptions verbatim, and condenses
+ * multi-paragraph agent trigger prompts (such as SKILL.md frontmatter) to their opening sentence
+ * (full text stays on the item's detail page).
  */
 export function summarizeListDescription(text: string | null | undefined): string | null {
-  const cleaned = (text ?? '').replace(/\s+/g, ' ').trim()
+  const normalized = (text ?? '').replace(/\s+/g, ' ').trim()
+  if (!normalized) return null
+  const cleaned = stripTrailingEllipsis(normalized)
   if (!cleaned) return null
   if (cleaned.length <= 160) return cleaned
 
-  // Find a complete sentence terminator (. ! ? 。) followed by whitespace or end-of-string.
+  // Find a complete sentence terminator (. ! ? 。！？) followed by whitespace or end-of-string.
   // Skip dot-separated product names like "ASP.NET" or ".pdf" by requiring whitespace after ASCII punctuation.
-  const re = /(?:[.!?](?=\s|$)|。)/g
   let best: number | null = null
-  for (const match of cleaned.matchAll(re)) {
+  for (const match of cleaned.matchAll(COMPLETE_SENTENCE_END_RE)) {
     const end = (match.index ?? 0) + match[0].length
     if (end >= 32 && end <= 260) {
       best = end

@@ -1918,13 +1918,14 @@ export function DiscoverSearchView({
             const entries = buckets.remainingByKind[groupKind]
             if (entries.length === 0) return null
             const totalForKind = buckets.counts[groupKind]
-            const showAllBtn = entries.length > SEARCH_GROUP_PREVIEW
+            const showAllBtn =
+              entries.length > SEARCH_GROUP_PREVIEW || entries.length < totalForKind
             const preview = entries.slice(0, SEARCH_GROUP_PREVIEW)
             return (
               <section key={groupKind} className="mx-dsec">
                 <div className="mx-sechead">
                   <h2>{kindTitle(groupKind)}</h2>
-                  <span className="mx-sechead__n">{entries.length}</span>
+                  <span className="mx-sechead__n">{totalForKind}</span>
                   {groupKind === 'mcp' && buckets.hasUnreviewedRegistryMcp && (
                     <span className="mx-sechead__sub">{t('search.registryNote')}</span>
                   )}

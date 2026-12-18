@@ -162,4 +162,32 @@ describe('summarizeListDescription', () => {
       'Build, review, refactor, or architect ASP.NET Core web applications using current official guidance.',
     )
   })
+
+  it('backtracks to the last complete sentence when upstream text ends with an ellipsis', () => {
+    expect(
+      summarizeListDescription('Draft three screens for review. Then check them at small...'),
+    ).toBe('Draft three screens for review.')
+    expect(summarizeListDescription('完整的第一句话。第二句被截断了…… ')).toBe('完整的第一句话。')
+  })
+
+  it('strips trailing ellipses and dangling connectors when no complete sentence precedes them', () => {
+    expect(
+      summarizeListDescription(
+        'Write the behavior down as a spec for your review, turn it into failing tests, then build until they pass without...',
+      ),
+    ).toBe(
+      'Write the behavior down as a spec for your review, turn it into failing tests, then build until they pass',
+    )
+    expect(
+      summarizeListDescription(
+        'Bidirectional GitHub Bot channel for Kettu Bots supporting both Kettu Cloud Connector (@kettu-bots real-time push) and...',
+      ),
+    ).toBe(
+      'Bidirectional GitHub Bot channel for Kettu Bots supporting both Kettu Cloud Connector (@kettu-bots real-time push)',
+    )
+    expect(summarizeListDescription('Monitors pull requests, issues, or… ')).toBe(
+      'Monitors pull requests, issues',
+    )
+    expect(summarizeListDescription('自动整理工单、代码评审和…')).toBe('自动整理工单、代码评审')
+  })
 })
