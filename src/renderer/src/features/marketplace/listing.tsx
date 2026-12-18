@@ -16,6 +16,7 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { cleanItemCopy } from '@shared/marketplace-item'
 import { specInputs, specRuns, type MarketServer, type McpSpec } from '@shared/marketplace'
 import { backTo } from '@renderer/app/history'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -37,16 +38,24 @@ import { CommunityListingPage, CommunityPreviewPage } from './community'
 import { AgentsDialog, KeysDialog, UninstallDialog } from './dialogs'
 import { useConnectFlow, useConnectionText, useInstalling, useMatchedServer } from './hooks'
 import { McpInstallDialog } from './install-dialogs'
-import { backLabelForTab, mcpNeedsFromSpec, mcpRunsSummary } from './item-page-model'
+import { DiscoverEntryItem } from './discover-views'
+import {
+  backLabelForTab,
+  mcpExamplePrompts,
+  mcpNeedsFromSpec,
+  mcpRunsSummary,
+  mcpSignInFactText,
+} from './item-page-model'
 import {
   BeforeYouInstallBox,
   ItemFactsStrip,
   ItemHero,
   ItemHostsSection,
   PublisherBox,
+  SingleColumnMoreSection,
+  TryAskingSection,
   WorksWithValue,
 } from './item-page-parts'
-import { McpDiscoverCard } from './market-card'
 import { runBatchHostInstall, useMarketplaceScopeInfo, useMultiHostMcpStatus } from './multi-host'
 import { MultiHostInstallAction } from './multi-host-ui'
 import { requestQuickAgents } from './quick-agents'
@@ -201,9 +210,15 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   }
 
   const isInstalled = Boolean(server && !installing?.fresh)
+  const mcpCrumb = t('sections.mcp')
+  const openMcpCrumb = () =>
+    openMarketplace({
+      tab: tab === 'installed' ? 'installed' : 'mcp',
+      ...(tab === 'installed' ? { subtab: 'mcp' as const } : {}),
+    })
   if (isInstalled && server && !showMultiHost) {
     return (
-      <ListingFrame back={back} label={backLabel} rise>
+      <ListingFrame back={back} label={backLabel} crumb={mcpCrumb} onCrumb={openMcpCrumb} rise>
         <McpInstalledPage server={server} listing={listing} back={back} />
       </ListingFrame>
     )
@@ -215,7 +230,11 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   const publisherName = publisherOf(listing) ?? t('listing.registry')
   const facts = [
     { label: t('listing.facts.worksWith'), value: <WorksWithValue /> },
-    { label: t('redesign.item.runs'), value: mcpRunsSummary(listing.spec, t) },
+    { label: t('redesign.item.runs'), value: mcpRunsSummary(listing.spec, t, publisherName) },
+    {
+      label: t('itemPage.facts.signIn'),
+      value: mcpSignInFactText(listing.spec, listing.title, t),
+    },
     ...(listing.version
       ? [
           {
@@ -228,6 +247,14 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
       ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
       : []),
   ]
+  const prompts = mcpExamplePrompts(listing.id, listing.title, t)
+  const aboutText = cleanItemCopy(listing.description)
+  const sectionLabel = related.sectionId
+    ? t(`sections.${related.sectionId as 'development'}`).toLowerCase()
+    : null
+  const moreHeading = sectionLabel
+    ? t('itemPage.moreFor', { category: sectionLabel })
+    : t('itemPage.moreLikeThis')
 
   const installOnHost = (targetHostId: string | null) => {
     if (!entry) return
@@ -266,7 +293,7 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   ]
 
   return (
-    <ListingFrame back={back} label={backLabel} rise>
+    <ListingFrame back={back} label={backLabel} crumb={mcpCrumb} onCrumb={openMcpCrumb} rise>
       <ItemHero
         tile={<ItemTile subject={serverSubject(listing)} size="big" />}
         name={listing.title}
@@ -341,15 +368,44 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
 
       <div className="mx-cols">
         <div className="mx-main">
-          {listing.description && (
-            <>
+          <TryAskingSection prompts={prompts} />
+
+          {aboutText && (
+            <section>
               <h2>{t('redesign.item.about')}</h2>
-              <p className="mx-prose">{listing.description}</p>
-            </>
+              <div className="mx-prose">
+                {aboutText.split(/\n{2,}/).map((paragraph, idx) => (
+                  <p key={idx}>{paragraph}</p>
+                ))}
+              </div>
+            </section>
           )}
-          <div style={{ marginTop: listing.description ? 24 : 0 }}>
-            <Runs spec={listing.spec} serverId={null} service={listing.title} />
-          </div>
+
+          {listing.source === 'manual' && (
+            <section>
+              <Runs spec={listing.spec} serverId={null} service={listing.title} />
+            </section>
+          )}
+
+          {related.items.length > 0 && (
+            <SingleColumnMoreSection heading={moreHeading}>
+              {related.items.map((item, idx) => (
+                <DiscoverEntryItem
+                  key={item.id}
+                  entry={{
+                    kind: 'mcp',
+                    key: `mcp:${item.id}`,
+                    title: item.title,
+                    subject: serverSubject(item),
+                    server: item,
+                  }}
+                  tab={tab}
+                  variant="row"
+                  first={idx === 0}
+                />
+              ))}
+            </SingleColumnMoreSection>
+          )}
         </div>
 
         <aside className="mx-side">
@@ -357,25 +413,19 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
           <PublisherBox
             name={publisherName}
             verified={listing.official}
-            subtitle={listing.source === 'registry' ? listing.id : null}
+            avatar={<ItemTile subject={serverSubject(listing)} />}
+            subtitle={
+              listing.official
+                ? t('itemPage.verifiedPublisher')
+                : listing.source === 'registry'
+                  ? listing.id
+                  : null
+            }
             website={listing.website}
             repository={listing.repository}
           />
         </aside>
       </div>
-
-      {related.items.length > 0 && (
-        <section className="mx-sec">
-          <div className="mx-sec__head">
-            <h2>{t('redesign.item.oftenInstalled')}</h2>
-          </div>
-          <div className="mx-grid">
-            {related.items.map((item) => (
-              <McpDiscoverCard key={item.id} server={item} tab={tab} />
-            ))}
-          </div>
-        </section>
-      )}
 
       {entry && needsDialog && (
         <McpInstallDialog

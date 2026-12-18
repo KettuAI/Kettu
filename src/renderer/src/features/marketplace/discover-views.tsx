@@ -810,7 +810,7 @@ function CommunityThemeDiscoverItem({
     setBatchBusy(true)
     void runBatchHostInstall(name, targetHosts, hostIds, (targetScope) =>
       installMarketplaceThemeOnHost(targetScope.hostId, item.id, {
-        use: targetScope.hostId === null,
+        use: false,
       })
         .then((res) => res.status === 'installed')
         .catch(() => false),
@@ -841,7 +841,7 @@ function CommunityThemeDiscoverItem({
             busy={batchBusy || action.busy !== null}
             allowInstallAllOnline={!action.cloudOff}
             onInstallHost={(targetHostId) =>
-              void action.installOnHost(targetHostId, { use: targetHostId === null })
+              void action.installOnHost(targetHostId, { use: false })
             }
             onInstallAllOnline={handleMultiInstallAll}
           />
@@ -880,7 +880,7 @@ function CommunityThemeDiscoverItem({
             state={action.busy === 'install' ? 'busy' : 'install'}
             label={action.busy === 'install' ? t('row.installing') : t('row.install')}
             ariaLabel={t('row.action', { action: t('row.install'), name })}
-            onClick={() => void action.install({ use: scope.hostId === null })}
+            onClick={() => void action.install({ use: false })}
           />
         )
       }
@@ -1469,7 +1469,7 @@ function NativePluginDiscoverItem({
   )
 }
 
-function DiscoverEntryItem({
+export function DiscoverEntryItem({
   entry,
   tab,
   variant,
