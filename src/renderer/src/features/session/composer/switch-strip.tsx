@@ -1,7 +1,9 @@
 import { ArrowDataTransferHorizontalIcon, UserStar01Icon } from '@hugeicons/core-free-icons'
 import { motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
+import type { ModelProvider } from '@shared/providers'
+import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import type { PendingSwitch } from '@renderer/stores/agent-switch'
 import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
@@ -9,14 +11,43 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { fadeExit } from '@renderer/lib/motion'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { type SelectOption } from './levels'
-import { shownChoice, splitChoiceName } from './model-list'
+import { modelLists, resolveProviderModelName, shownChoice, splitChoiceName } from './model-list'
 import { isSelect } from './options'
+
+function shownOption(option: SelectOption | undefined): string | null {
+  if (!option) return null
+  const value = option.pending?.value ?? String(option.value)
+  const choice = shownChoice(option.choices, value)
+  return choice ? splitChoiceName(choice)[1] : value
+}
 
 function shown(config: readonly ConfigOption[], category: ConfigOption['category']): string | null {
   const option = config.find((o): o is SelectOption => o.category === category && isSelect(o))
-  if (!option) return null
-  const choice = shownChoice(option.choices, String(option.value))
-  return choice ? splitChoiceName(choice)[1] : String(option.value)
+  return shownOption(option)
+}
+
+function shownProviderModel(
+  provider: SessionProviderView,
+  providers: readonly ModelProvider[],
+  config: readonly ConfigOption[],
+): string | null {
+  const record = providers.find((p) => p.id === provider.providerId)
+  const providerName = record?.name?.trim() || provider.providerId
+  const rawModelId = provider.model.trim()
+  if (!rawModelId) return providerName || null
+  const modelEntry = record?.models.find((m) => m.id === rawModelId)
+  const modelOption = config.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
+  const officialChoices = modelOption?.choices.filter(
+    (c) => !c.value.startsWith('kettu_') && decodeProviderModelChoice(c.value) === null,
+  )
+  const officialModels =
+    officialChoices && officialChoices.length > 0
+      ? modelLists(officialChoices, undefined).all
+      : undefined
+  const displayName = resolveProviderModelName(rawModelId, modelEntry?.name, officialModels)
+  return [displayName, providerName, displayName !== rawModelId ? rawModelId : null]
+    .filter(Boolean)
+    .join(' · ')
 }
 
 /**
@@ -28,6 +59,9 @@ export function SwitchStrip({
   agentName,
   config,
   pending,
+  provider = null,
+  providers = [],
+  effortOption,
   currentRoleTitle,
   onSummarize,
   onUndo,
@@ -37,6 +71,12 @@ export function SwitchStrip({
   /** The options it will start with, as the menu shows them. */
   config: readonly ConfigOption[]
   pending: PendingSwitch
+  /** Active third-party model provider staged for the next turn, matching the model menu. */
+  provider?: SessionProviderView | null
+  /** Host model providers used to resolve the staged provider and model display names. */
+  providers?: readonly ModelProvider[]
+  /** Resolved effort option for the staged agent/provider (null when unsupported). */
+  effortOption?: SelectOption | null
   /** Active role title on the session before this switch, if any. */
   currentRoleTitle?: string | null
   onSummarize: (on: boolean) => void
@@ -46,8 +86,11 @@ export function SwitchStrip({
   const { t } = useTranslation('composer')
   const agentChanged = pending.agentId !== currentAgentId
   const roleChanged = pending.role !== undefined
-  const model = shown(config, 'model')
-  const effort = shown(config, 'thought_level')
+  const model = provider ? shownProviderModel(provider, providers, config) : shown(config, 'model')
+  const effort =
+    effortOption !== undefined
+      ? shownOption(effortOption ?? undefined)
+      : shown(config, 'thought_level')
   const mode = shown(config, 'mode')
   const settings = [model, effort, mode].filter(Boolean).join(' · ')
   const exitedRole = pending.prevRoleTitle ?? currentRoleTitle ?? ''
