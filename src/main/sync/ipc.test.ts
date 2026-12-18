@@ -243,11 +243,6 @@ class MemoryLocalAdapter implements LocalSyncAdapter {
   ])
   mcpServers = new Map<string, MarketServer>()
   workflows = new Map<string, LocalWorkflowInput>()
-  readonly conflictBothWrites: Array<{
-    domain: 'commands-roles' | 'workflows'
-    itemId: string
-    remoteDeviceLabel: string
-  }> = []
 
   async readLocalInput(): Promise<LocalSyncInput> {
     return {
@@ -298,19 +293,6 @@ class MemoryLocalAdapter implements LocalSyncAdapter {
         content: item.content,
       })
     }
-  }
-
-  async writeConflictBothCopy(params: {
-    domain: 'commands-roles' | 'workflows'
-    itemId: string
-    remoteValue: unknown
-    remoteDeviceLabel: string
-  }): Promise<void> {
-    this.conflictBothWrites.push({
-      domain: params.domain,
-      itemId: params.itemId,
-      remoteDeviceLabel: params.remoteDeviceLabel,
-    })
   }
 }
 
@@ -746,7 +728,10 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       strategy: 'both',
     })
     expect(afterBoth.conflicts.some((c) => c.id === conflictId)).toBe(false)
-    expect(adapterB.conflictBothWrites).toHaveLength(1)
+    expect(adapterB.commandsRoles.get('ship')?.content).toBe('1. Local updated on B')
+    expect(adapterB.commandsRoles.get('ship-conflict-dev-a')?.content).toBe(
+      '1. Remote updated on A',
+    )
 
     // 验证本地快照回滚
     const snapshotId = afterBoth.snapshots[0]!.id
@@ -2169,6 +2154,126 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       }
       expect(diskAfterRetry.enabled).toBe(false)
     } finally {
+      serviceB.stop()
+    }
+  })
+
+  it('routes workflow "both" conflict copies through ExecutableApprovalGate over IPC (#7110)', async () => {
+    const backend = new FakeCloudVaultBackend()
+    const dirA = await makeTempDir()
+    const dirB = await makeTempDir()
+    const adapterA = new MemoryLocalAdapter()
+    const adapterB = new MemoryLocalAdapter()
+
+    adapterA.workflows.set('wf-approve', {
+      id: 'wf-approve',
+      name: 'wf-approve',
+      content: 'steps:\n  - base-approve\n',
+    })
+    adapterA.workflows.set('wf-reject', {
+      id: 'wf-reject',
+      name: 'wf-reject',
+      content: 'steps:\n  - base-reject\n',
+    })
+
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'dev-a',
+      getDeviceName: () => 'Device A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterA,
+      createBackend: () => backend,
+    })
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'dev-b',
+      getDeviceName: () => 'Device B',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterB,
+      createBackend: () => backend,
+    })
+
+    try {
+      await serviceA.start()
+      await serviceB.start()
+      const { recovery } = await serviceA.enableFresh()
+      await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
+      await serviceB.setRequireExecutableGate(true)
+
+      // Mutate both workflows concurrently on A and B.
+      adapterA.workflows.set('wf-approve', {
+        id: 'wf-approve',
+        name: 'wf-approve',
+        content: 'steps:\n  - remote-approve\n',
+      })
+      adapterA.workflows.set('wf-reject', {
+        id: 'wf-reject',
+        name: 'wf-reject',
+        content: 'steps:\n  - remote-reject\n',
+      })
+      await serviceA.syncNow()
+
+      adapterB.workflows.set('wf-approve', {
+        id: 'wf-approve',
+        name: 'wf-approve',
+        content: 'steps:\n  - local-approve\n',
+      })
+      adapterB.workflows.set('wf-reject', {
+        id: 'wf-reject',
+        name: 'wf-reject',
+        content: 'steps:\n  - local-reject\n',
+      })
+      const conflictState = await serviceB.syncNow()
+      const approveConflict = conflictState.conflicts.find((c) => c.itemId === 'wf-approve')!
+      const rejectConflict = conflictState.conflicts.find((c) => c.itemId === 'wf-reject')!
+      expect(approveConflict).toBeDefined()
+      expect(rejectConflict).toBeDefined()
+
+      const ipcB = buildHarness(serviceB)
+
+      // Keep both on wf-approve: remote copy stays pending until explicitly approved.
+      const afterBothApprove = await ipcB.invoke<ConfigSyncState>('config-sync:resolve-conflict', {
+        id: approveConflict.id,
+        strategy: 'both',
+      })
+      expect(afterBothApprove.conflicts.some((c) => c.id === approveConflict.id)).toBe(false)
+      expect(adapterB.workflows.get('wf-approve')?.content).toBe('steps:\n  - local-approve\n')
+      expect(adapterB.workflows.has('wf-approve-conflict-dev-a')).toBe(false)
+      expect(afterBothApprove.pendingApprovals).toHaveLength(1)
+      expect(afterBothApprove.pendingApprovals[0]?.itemId).toBe('wf-approve-conflict-dev-a')
+
+      const approvedState = await ipcB.invoke<ConfigSyncState>('config-sync:resolve-gate-items', {
+        approveIds: [afterBothApprove.pendingApprovals[0]!.id],
+        rejectIds: [],
+      })
+      expect(approvedState.pendingApprovals).toHaveLength(0)
+      expect(adapterB.workflows.get('wf-approve-conflict-dev-a')?.content).toBe(
+        'steps:\n  - remote-approve\n',
+      )
+
+      // Keep both on wf-reject: rejecting removes the pending copy without writing it.
+      const afterBothReject = await ipcB.invoke<ConfigSyncState>('config-sync:resolve-conflict', {
+        id: rejectConflict.id,
+        strategy: 'both',
+      })
+      expect(adapterB.workflows.has('wf-reject-conflict-dev-a')).toBe(false)
+      expect(afterBothReject.pendingApprovals).toHaveLength(1)
+      expect(afterBothReject.pendingApprovals[0]?.itemId).toBe('wf-reject-conflict-dev-a')
+
+      const rejectedState = await ipcB.invoke<ConfigSyncState>('config-sync:resolve-gate-items', {
+        approveIds: [],
+        rejectIds: [afterBothReject.pendingApprovals[0]!.id],
+      })
+      expect(rejectedState.pendingApprovals).toHaveLength(0)
+      expect(adapterB.workflows.has('wf-reject-conflict-dev-a')).toBe(false)
+    } finally {
+      serviceA.stop()
       serviceB.stop()
     }
   })

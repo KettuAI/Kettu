@@ -67,14 +67,18 @@ import {
   type LocalBotOwnerIdentity,
   type LocalSyncInput,
   type PortableBotPersonaItem,
+  type PortableCommandRoleItem,
   type PortableRoutineItem,
   type PortableThemeItem,
+  type PortableWorkflowItem,
   type SyncProviderOptions,
 } from './provider'
 
 const STATE_FILE_VERSION = 1
 const STATE_FILE_MODE = 0o600
 const DEFAULT_MAX_CONFLICT_RETRIES = 3
+const SAFE_CONFLICT_STEM_RE = /^[a-zA-Z0-9._-]+$/
+const MAX_CONFLICT_STEM_LEN = 120
 
 /** 应用到本机的增量变更批次（经脱敏、合并与可执行门禁过滤）。 */
 export interface SyncApplyBatch {
@@ -140,6 +144,8 @@ interface StagedExecutableEntry {
   itemId: string
   value: unknown
   record: CollectionItemRecord
+  /** True when the staged item is a local conflict copy that should be uploaded once approved. */
+  pendingUpload?: boolean
 }
 
 interface PersistedSettingsGroupState {
@@ -241,6 +247,72 @@ export interface SyncRunResult {
 
 function itemKey(domain: ConfigSyncDomain, itemId: string): string {
   return `${domain}\0${itemId}`
+}
+
+function sanitizeConflictStem(value: string): string {
+  const cleaned = value
+    .replace(/[^a-zA-Z0-9._-]/g, '-')
+    .replace(/\.{2,}/g, '-')
+    .replace(/^\.+/, '')
+  return cleaned.length > 0 && SAFE_CONFLICT_STEM_RE.test(cleaned)
+    ? cleaned.slice(0, MAX_CONFLICT_STEM_LEN)
+    : 'item'
+}
+
+function makeDistinctConflictStem(base: string, suffix: string, logicalStem: string): string {
+  const maxBaseLen = Math.max(1, MAX_CONFLICT_STEM_LEN - suffix.length - 1)
+  let candidate = `${base.slice(0, maxBaseLen)}-${suffix}`
+  let attempt = 2
+  while (candidate.toLowerCase() === logicalStem.toLowerCase()) {
+    const tag = `-${attempt}-${suffix}`
+    candidate = `${base.slice(0, Math.max(1, MAX_CONFLICT_STEM_LEN - tag.length))}${tag}`
+    attempt += 1
+  }
+  return candidate
+}
+
+function buildConflictBothCopy(
+  domain: 'commands-roles' | 'workflows',
+  itemId: string,
+  remoteValue: unknown,
+  remoteDeviceLabel: string,
+): { itemId: string; value: PortableCommandRoleItem | PortableWorkflowItem } | null {
+  const logicalItemId = decodeSyncItemId(itemId) ?? itemId
+  const suffix = sanitizeConflictStem(`conflict-${remoteDeviceLabel || 'remote'}`).slice(0, 32)
+  if (domain === 'commands-roles') {
+    const item = remoteValue as Partial<PortableCommandRoleItem> | null
+    if (!item || typeof item.content !== 'string') return null
+    const kind: 'command' | 'role' =
+      item.kind === 'role' || (!item.kind && logicalItemId.startsWith('role:')) ? 'role' : 'command'
+    const logicalStem = logicalItemId.replace(/^(?:command|role):/, '')
+    const base = sanitizeConflictStem(item.name || logicalStem)
+    const copyStem = makeDistinctConflictStem(base, suffix, logicalStem)
+    return {
+      itemId: `${kind}:${copyStem}`,
+      value: {
+        id: copyStem,
+        kind,
+        name: copyStem,
+        content: item.content,
+      },
+    }
+  }
+  const wf = remoteValue as Partial<PortableWorkflowItem> | null
+  if (!wf || typeof wf.content !== 'string') return null
+  const base = sanitizeConflictStem(wf.id || wf.name || logicalItemId)
+  const copyStem = makeDistinctConflictStem(base, suffix, logicalItemId)
+  return {
+    itemId: copyStem,
+    value: {
+      id: copyStem,
+      name: copyStem,
+      description: typeof wf.description === 'string' ? wf.description : '',
+      format: typeof wf.format === 'number' && Number.isFinite(wf.format) ? wf.format : 1,
+      content: wf.content,
+      ...(wf.source ? { source: structuredClone(wf.source) } : {}),
+      ...(wf.defaultStepAgent ? { defaultStepAgent: structuredClone(wf.defaultStepAgent) } : {}),
+    },
+  }
 }
 
 interface LocalBotOwnerScope {
@@ -1088,14 +1160,20 @@ export class ConfigSyncManager {
         for (const staged of stagedList) {
           const key = itemKey(staged.domain, staged.itemId)
           const prev = this.state.items[key]
+          if (staged.pendingUpload) {
+            this.state.lamport = Math.max(this.state.lamport, staged.record.lamport)
+          }
           this.state.items[key] = {
             etag: prev?.etag ?? null,
             revision: prev?.revision ?? 0,
             ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
+            ...(staged.pendingUpload ? { pendingUpload: true } : {}),
             gated: false,
             record: {
               ...structuredClone(staged.record),
-              baseChecksum: staged.record.checksum,
+              baseChecksum: staged.pendingUpload
+                ? (prev?.record.baseChecksum ?? null)
+                : staged.record.checksum,
             },
           }
           delete this.state.stagedExecutables[staged.approvalId]
@@ -1116,7 +1194,7 @@ export class ConfigSyncManager {
       const rejected = await this.gate.reject(ids)
       for (const item of rejected) {
         const staged = this.state.stagedExecutables[item.id]
-        if (staged) {
+        if (staged && !staged.pendingUpload) {
           const key = itemKey(staged.domain, staged.itemId)
           const existing = this.state.items[key]
           if (existing) existing.gated = true
@@ -1143,10 +1221,10 @@ export class ConfigSyncManager {
     return this.state.conflicts.filter((c) => !c.resolved).map((c) => this.publicConflictCopy(c))
   }
 
-  /** 解决一条并发冲突（选择保留本地、采纳远端或写入自定义合并值），并自动刷新本地状态。 */
+  /** 解决一条并发冲突（选择保留本地、采纳远端、两份都保留或写入自定义合并值），并自动刷新本地状态。 */
   async resolveConflict(
     conflictId: string,
-    choice: 'local' | 'remote' | 'custom',
+    choice: 'local' | 'remote' | 'both' | 'custom',
     customValue?: unknown,
   ): Promise<SyncConflictCopy> {
     return this.runSerialized(async () => {
@@ -1159,10 +1237,11 @@ export class ConfigSyncManager {
         if (loaded) this.hydrateEncryptedSecretState(loaded.masterKey)
       }
 
+      const effectiveChoice = choice === 'both' ? 'local' : choice
       const chosenValue =
-        choice === 'local'
+        effectiveChoice === 'local'
           ? conflict.localValue
-          : choice === 'remote'
+          : effectiveChoice === 'remote'
             ? conflict.remoteValue
             : customValue
 
@@ -1171,6 +1250,7 @@ export class ConfigSyncManager {
         const key = itemKey(conflict.domain, conflict.itemId)
         const now = this.now()
         const nextLamport = this.state.lamport + 1
+        let finalLamport = nextLamport
         const stillConflicted = this.state.conflicts.some(
           (c) =>
             c.id !== conflict.id &&
@@ -1178,11 +1258,44 @@ export class ConfigSyncManager {
             c.domain === conflict.domain &&
             c.itemId === conflict.itemId,
         )
+        const pendingStaged: Record<string, StagedExecutableEntry> = {}
+        let needsPreApplyBackup = false
+        let copyKey: string | null = null
+        let nextCopyItemState: PersistedItemState | null = null
+
+        let conflictCopy: {
+          itemId: string
+          value: PortableCommandRoleItem | PortableWorkflowItem
+        } | null = null
+        if (
+          choice === 'both' &&
+          (conflict.domain === 'workflows' || conflict.domain === 'commands-roles') &&
+          conflict.remoteValue !== null &&
+          conflict.remoteValue !== undefined
+        ) {
+          const sanitizedRemoteCopy = this.sanitizeIncomingItem(
+            conflict.domain,
+            conflict.remoteValue,
+            conflict.remoteDeviceId || 'remote',
+          )
+          if (sanitizedRemoteCopy === null || sanitizedRemoteCopy === undefined) {
+            throw new Error(
+              `Remote conflict value failed validation for ${conflict.domain}/${conflict.itemId}`,
+            )
+          }
+          conflictCopy = buildConflictBothCopy(
+            conflict.domain,
+            conflict.itemId,
+            sanitizedRemoteCopy,
+            conflict.remoteDeviceId || 'remote',
+          )
+        }
+
         let nextItemState: PersistedItemState
         if (chosenValue === null || chosenValue === undefined) {
           const prev = this.state.items[key]
           const remoteOwnedSingleHost =
-            choice === 'local' &&
+            effectiveChoice === 'local' &&
             conflict.domain === 'optional' &&
             isRemoteOwnedSingleHostBot(conflict.remoteValue, this.localBotOwner())
           if (remoteOwnedSingleHost && conflict.remoteValue) {
@@ -1206,7 +1319,7 @@ export class ConfigSyncManager {
               }),
             }
           } else {
-            const needsUpload = choice !== 'remote' && Boolean(prev?.etag)
+            const needsUpload = effectiveChoice !== 'remote' && Boolean(prev?.etag)
             const remoteBaseChecksum =
               conflict.remoteChecksum && conflict.remoteChecksum !== 'deleted'
                 ? conflict.remoteChecksum
@@ -1224,14 +1337,14 @@ export class ConfigSyncManager {
                 lamport: nextLamport,
                 deletedAt: now,
                 deviceId: this.options.deviceId,
-                baseChecksum: choice === 'remote' ? null : remoteBaseChecksum,
+                baseChecksum: effectiveChoice === 'remote' ? null : remoteBaseChecksum,
               }),
             }
           }
         } else {
           const prev = this.state.items[key]
           let effectiveValue: unknown = chosenValue
-          if (choice === 'remote') {
+          if (effectiveChoice === 'remote') {
             const sanitizedRemote = this.sanitizeIncomingItem(
               conflict.domain,
               chosenValue,
@@ -1253,17 +1366,17 @@ export class ConfigSyncManager {
             updatedAt: now,
             deviceId: this.options.deviceId,
             baseChecksum:
-              choice === 'remote' ? chosenChecksum : (prev?.record.baseChecksum ?? null),
+              effectiveChoice === 'remote' ? chosenChecksum : (prev?.record.baseChecksum ?? null),
           })
           const gateAllowed =
-            choice === 'remote'
+            effectiveChoice === 'remote'
               ? await this.evaluateIncomingExecutableGate({
                   domain: conflict.domain,
                   itemId: conflict.itemId,
                   value: effectiveValue,
                   sourceDeviceId: conflict.remoteDeviceId || null,
                   record: nextRecord,
-                  state: this.state,
+                  state: { stagedExecutables: pendingStaged },
                 })
               : true
           if (!gateAllowed) {
@@ -1276,17 +1389,8 @@ export class ConfigSyncManager {
               record: prev?.record ?? nextRecord,
             }
           } else {
-            if (choice === 'remote' && conflict.domain !== 'secrets') {
-              const rawBefore = await this.options.adapter.readLocalInput()
-              const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
-              await this.backupStore.createBackup({
-                reason: 'pre-sync-apply',
-                domains: [conflict.domain],
-                optionalDomains: { ...this.optionalDomains },
-                itemCount: 1,
-                state: this.sanitizeBackupState(snapshotBefore),
-                now,
-              })
+            if (effectiveChoice === 'remote' && conflict.domain !== 'secrets') {
+              needsPreApplyBackup = true
             }
             batch.upserts.push({
               domain: conflict.domain,
@@ -1298,18 +1402,81 @@ export class ConfigSyncManager {
               revision: prev?.revision ?? 0,
               ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
               ...(stillConflicted ? { conflictHold: true } : {}),
-              ...(choice !== 'remote' ? { pendingUpload: true } : {}),
+              ...(effectiveChoice !== 'remote' ? { pendingUpload: true } : {}),
               gated: false,
               record: nextRecord,
             }
           }
         }
+
+        if (
+          conflictCopy &&
+          (conflict.domain === 'workflows' || conflict.domain === 'commands-roles')
+        ) {
+          const targetCopyKey = itemKey(conflict.domain, conflictCopy.itemId)
+          const prevCopy = this.state.items[targetCopyKey]
+          const copyLamport = nextLamport + 1
+          const copyRecord = createActiveRecord({
+            domain: conflict.domain,
+            itemId: conflictCopy.itemId,
+            value: conflictCopy.value,
+            lamport: copyLamport,
+            updatedAt: now,
+            deviceId: this.options.deviceId,
+            baseChecksum: prevCopy?.record.baseChecksum ?? null,
+          })
+          const copyGateAllowed = await this.evaluateIncomingExecutableGate({
+            domain: conflict.domain,
+            itemId: conflictCopy.itemId,
+            value: conflictCopy.value,
+            sourceDeviceId: conflict.remoteDeviceId || null,
+            record: copyRecord,
+            state: { stagedExecutables: pendingStaged },
+            pendingUpload: true,
+          })
+          if (copyGateAllowed) {
+            needsPreApplyBackup = true
+            batch.upserts.push({
+              domain: conflict.domain,
+              itemId: conflictCopy.itemId,
+              value: structuredClone(conflictCopy.value),
+            })
+            copyKey = targetCopyKey
+            nextCopyItemState = {
+              etag: prevCopy?.etag ?? null,
+              revision: prevCopy?.revision ?? 0,
+              ...(prevCopy?.remoteItemId ? { remoteItemId: prevCopy.remoteItemId } : {}),
+              pendingUpload: true,
+              gated: false,
+              record: copyRecord,
+            }
+            finalLamport = copyLamport
+          }
+        }
+
+        if (needsPreApplyBackup && conflict.domain !== 'secrets') {
+          const rawBefore = await this.options.adapter.readLocalInput()
+          const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
+          await this.backupStore.createBackup({
+            reason: 'pre-sync-apply',
+            domains: [conflict.domain],
+            optionalDomains: { ...this.optionalDomains },
+            itemCount: batch.upserts.length,
+            state: this.sanitizeBackupState(snapshotBefore),
+            now,
+          })
+        }
+
         const applyResult =
           batch.upserts.length > 0 || batch.deletes.length > 0
             ? await this.options.adapter.applyRemoteChanges(batch)
             : undefined
-        this.state.lamport = nextLamport
+        this.state.lamport = finalLamport
         this.state.items[key] = nextItemState
+        if (copyKey && nextCopyItemState) {
+          this.state.items[copyKey] = nextCopyItemState
+        }
+        Object.assign(this.state.stagedExecutables, pendingStaged)
         this.recordApplyOutcomes(batch.upserts, applyResult)
       }
 
@@ -2644,7 +2811,8 @@ export class ConfigSyncManager {
     value: unknown
     sourceDeviceId: string | null
     record: CollectionItemRecord
-    state: PersistedSyncState
+    state: Pick<PersistedSyncState, 'stagedExecutables'>
+    pendingUpload?: boolean
   }): Promise<boolean> {
     if (!this.requireExecutableGate || params.sourceDeviceId === this.options.deviceId) {
       return true
@@ -2665,6 +2833,7 @@ export class ConfigSyncManager {
         itemId: params.itemId,
         value: structuredClone(params.value),
         record: structuredClone(params.record),
+        ...(params.pendingUpload ? { pendingUpload: true } : {}),
       }
     }
     return false
