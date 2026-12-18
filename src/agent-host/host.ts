@@ -9301,11 +9301,12 @@ export class AgentHost {
       this.load.stop()
       this.usage.stop()
       this.artifacts.stop()
-      this.execRunner.killAll()
+      const stopExec = this.execRunner.killAll()
       this.mcpDiscovery.stop()
       this.fileWatches.stop()
       for (const unsubscribe of this.gitUnsubscribe) unsubscribe()
       await Promise.all([
+        stopExec.catch(() => {}),
         this.agents.stopAll(),
         this.protocolBridge.stop(),
         // Before the trees close, so the reaps of what its servers left are waited for.
