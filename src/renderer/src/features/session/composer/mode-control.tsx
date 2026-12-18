@@ -20,6 +20,7 @@ export type ModeControlProps = Pick<
   | 'approval'
   | 'approvalModes'
   | 'approvalWidth'
+  | 'approvalMinWidth'
   | 'approvalHead'
   | 'approvalFoot'
   | 'onApprovalChange'
@@ -63,16 +64,12 @@ export function useModeControl(
   const approvalModes: ComposerMode[] = option.choices.map((choice, index) => {
     const look = modeLook(choice.value)
     const disabled = isDisabled?.(choice.value) === true
-    const description =
-      pending && choice.value === pending.value && pendingHint
-        ? choice.description
-          ? `${pendingHint} · ${choice.description}`
-          : pendingHint
-        : (choice.description ?? '')
+    const note = pending && choice.value === pending.value && pendingHint ? pendingHint : undefined
     return {
       id: choice.value,
       label: choice.name,
-      description,
+      ...(choice.description ? { tooltip: choice.description } : {}),
+      ...(note ? { note } : {}),
       icon: <Glyph icon={MODE_GLYPH[look]} />,
       ...(look === 'full' ? { tone: 'alert' as const } : {}),
       ...(disabled ? { disabled: true } : index < 9 ? { shortcut: String(index + 1) } : {}),
@@ -102,7 +99,8 @@ export function useModeControl(
   return {
     approval: value,
     approvalModes,
-    approvalWidth: 392,
+    approvalWidth: 'auto',
+    approvalMinWidth: 240,
     approvalHead: (
       <>
         <span className="kettu-mode-title">{t('controls.permissionMode')}</span>

@@ -18,6 +18,7 @@ import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
 import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
 import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
+import { placeMenuSideTooltip, type MenuSideTooltipPlacement } from "@shared/menu-side-tooltip";
 import { eventTargetsContainer } from "../../lib/affect-popover";
 
 /*
@@ -49,7 +50,7 @@ type Menu = "add" | "approval" | "model" | "folder" | "apps";
 export type ApprovalMode = "ask" | "auto" | "full";
 
 /** A permission mode of your own, for the approval menu */
-export type ComposerMode = { id: string; label: string; description: string; icon: ReactNode; tone?: "alert"; shortcut?: string; disabled?: boolean };
+export type ComposerMode = { id: string; label: string; description?: string; tooltip?: string; note?: string; icon: ReactNode; tone?: "alert"; shortcut?: string; disabled?: boolean };
 
 /** Effort, switches and more models in the model menu, the way a coding agent offers them */
 export type ComposerModelMenu = {
@@ -117,8 +118,10 @@ export type ChatComposerProps = {
   approvalHead?: ReactNode;
   /** Optional footer note at the bottom of the approval menu */
   approvalFoot?: ReactNode;
-  /** Width of the approval menu – default 468, room for long descriptions */
-  approvalWidth?: number;
+  /** Width of the approval menu – default 468, or "auto" to fit content */
+  approvalWidth?: number | "auto";
+  /** Minimum width of the approval menu when sizing to content */
+  approvalMinWidth?: number;
   /** Your own plus menu */
   addSections?: ComposerAddSection[];
   /** Your own model control in place of the built-in model button */
@@ -236,6 +239,7 @@ export function ChatComposer({
   approvalHead,
   approvalFoot,
   approvalWidth = 468,
+  approvalMinWidth,
   addSections: ownAdd,
   modelSlot,
   extra,
@@ -758,8 +762,9 @@ export function ChatComposer({
             )
           }
           width={approvalWidth}
+          minWidth={approvalMinWidth}
           align="start"
-          sections={[{ rows: approvalModes.map((m) => ({ id: m.id, label: m.label, description: m.description, icon: m.icon, tone: m.tone, shortcut: m.shortcut, disabled: m.disabled, checked: m.id === approval })), foot: approvalFoot }]}
+          sections={[{ rows: approvalModes.map((m) => ({ id: m.id, label: m.label, description: m.description, tooltip: m.tooltip, note: m.note, icon: m.icon, tone: m.tone, shortcut: m.shortcut, disabled: m.disabled, checked: m.id === approval })), foot: approvalFoot }]}
           anchor={approvalButton}
           container={body}
           onPick={(id) => pickApproval(id)}
@@ -904,7 +909,7 @@ function clippingFrame(from: HTMLElement) {
 
 /* ---------- Menus: open upward, or downward when there is no room above ---------- */
 
-type MenuRow = { id: string; label: string; description?: string; icon?: ReactNode; tone?: "alert"; checked?: boolean; shortcut?: string; toggle?: boolean; disabled?: boolean };
+type MenuRow = { id: string; label: string; description?: string; tooltip?: string; note?: string; icon?: ReactNode; tone?: "alert"; checked?: boolean; shortcut?: string; toggle?: boolean; disabled?: boolean };
 type MenuSection = { title?: string; rows: MenuRow[]; block?: ReactNode; foot?: ReactNode };
 
 function PopMenu({
@@ -917,6 +922,7 @@ function PopMenu({
   container,
   align = "end",
   width = 260,
+  minWidth,
   wide = false,
   inline = false,
   divided = false,
@@ -937,7 +943,9 @@ function PopMenu({
   container: RefObject<HTMLElement | null>;
   /** Which edge of the button the menu lines up with */
   align?: "start" | "end";
-  width?: number;
+  width?: number | "auto";
+  /** Minimum width when `width` is `"auto"` */
+  minWidth?: number;
   /** As wide as the composer, above it */
   wide?: boolean;
   /** Descriptions next to the names instead of under them */
@@ -950,12 +958,15 @@ function PopMenu({
   const id = useId();
   const menuRef = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
   const rows = useRef<(HTMLDivElement | null)[]>([]);
   const protectedContainer = useProtectedContainer();
   const ownerModalId = useHostModalLayerId();
   const useTopLayer = protectedContainer === null;
   const [layerId] = useState(() => nextTopLayerId("composer-menu"));
   const flat = sections.flatMap((section) => section.rows);
+  const hasTooltips = flat.some((row) => Boolean(row.tooltip?.trim()));
+  const contentKey = width === "auto" ? flat.map((row) => `${row.id}\0${row.label}\0${row.note ?? ""}`).join("\n") : "";
   const [active, setActive] = useState(0);
   const checkedIndex = role === "listbox" ? flat.findIndex((row) => row.checked) : -1;
   const [seenChecked, setSeenChecked] = useState(checkedIndex);
@@ -963,11 +974,28 @@ function PopMenu({
     setSeenChecked(checkedIndex);
     if (open && checkedIndex >= 0) setActive(checkedIndex);
   }
-  const [place, setPlace] = useState({ top: 0, left: 0, width, up: true, fromTop: 0, fromLeft: 0, fromRadius: 0 });
+  const [place, setPlace] = useState({
+    top: 0,
+    left: 0,
+    width: typeof width === "number" ? width : (minWidth ?? 240),
+    up: true,
+    fromTop: 0,
+    fromLeft: 0,
+    fromRadius: 0,
+  });
   const [fill, setFill] = useState({ y: 0, h: 0, glide: false });
   // The fill only shows while the pointer is over a row (or the keyboard moves through the list)
   const [shown, setShown] = useState(false);
   const wasShown = useRef(false);
+  const [tipText, setTipText] = useState("");
+  const [tipScroll, setTipScroll] = useState(0);
+  const [tipPlace, setTipPlace] = useState<MenuSideTooltipPlacement>({
+    side: "right",
+    maxWidth: 280,
+    top: 0,
+    left: 0,
+    right: null,
+  });
 
   // The menu opens in two steps: first the closed shape moves to the button, then it morphs open.
   // In one step the very first opening had no start shape and just appeared.
@@ -1016,10 +1044,19 @@ function PopMenu({
     // Top-layer popovers render in unscaled viewport pixels, so their effective scale is 1.
     const scale = useTopLayer ? 1 : box.width / (container.current.offsetWidth || box.width) || 1;
     // Never wider than the visible frame
-    const layoutWidth = Math.min(
-      wide ? (useTopLayer ? box.width : container.current.offsetWidth) : width,
-      (frame.right - frame.left) / scale - 16,
-    );
+    const maxFrameWidth = Math.max(0, (frame.right - frame.left) / scale - 16);
+    let layoutWidth: number;
+    if (wide) {
+      layoutWidth = Math.min(useTopLayer ? box.width : container.current.offsetWidth, maxFrameWidth);
+    } else if (width === "auto") {
+      panel.current.style.width = "max-content";
+      panel.current.style.minWidth = minWidth ? `${minWidth}px` : "";
+      const measured = Math.ceil(panel.current.getBoundingClientRect().width / scale);
+      panel.current.style.minWidth = "";
+      layoutWidth = Math.min(Math.max(minWidth ?? 0, measured), maxFrameWidth);
+    } else {
+      layoutWidth = Math.min(width, maxFrameWidth);
+    }
     panel.current.style.width = `${layoutWidth}px`;
     panel.current.style.maxHeight = "";
     const menuWidth = layoutWidth * scale;
@@ -1066,6 +1103,87 @@ function PopMenu({
     setPlacing(false);
     setVisible(true);
   }, [place]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Re-measure auto-sized menu width if row labels/notes change while already open (e.g. pending switch tag)
+  useLayoutEffect(() => {
+    if (!open || !visible || parked || width !== "auto" || wide) return;
+    if (!anchor.current || !container.current || !panel.current) return;
+    const button = anchor.current.getBoundingClientRect();
+    const box = container.current.getBoundingClientRect();
+    const frame = clippingFrame(container.current);
+    const scale = useTopLayer ? 1 : box.width / (container.current.offsetWidth || box.width) || 1;
+    const maxFrameWidth = Math.max(0, (frame.right - frame.left) / scale - 16);
+    panel.current.style.width = "max-content";
+    panel.current.style.minWidth = minWidth ? `${minWidth}px` : "";
+    const measured = Math.ceil(panel.current.getBoundingClientRect().width / scale);
+    panel.current.style.minWidth = "";
+    const layoutWidth = Math.min(Math.max(minWidth ?? 0, measured), maxFrameWidth);
+    panel.current.style.width = `${layoutWidth}px`;
+    const menuWidth = layoutWidth * scale;
+    const inset = 8 * scale;
+    const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));
+    const left = clamp(align === "start" ? button.left : button.right - menuWidth, frame.left + inset, frame.right - inset - menuWidth);
+    const nextLeft = useTopLayer ? left : (left - box.left) / scale;
+    setPlace((prev) => (prev.width === layoutWidth && prev.left === nextLeft ? prev : { ...prev, width: layoutWidth, left: nextLeft }));
+  }, [contentKey, minWidth]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const activeTooltip = visible && shown ? flat[active]?.tooltip?.trim() || null : null;
+  if (activeTooltip && activeTooltip !== tipText) {
+    setTipText(activeTooltip);
+  }
+
+  // Place the side tooltip beside the active row, preferring right and flipping left when room is short
+  useLayoutEffect(() => {
+    if (!hasTooltips || !activeTooltip || !visible) return;
+    const menuEl = menuRef.current;
+    const panelEl = panel.current;
+    const rowEl = rows.current[active];
+    const tipEl = tipRef.current;
+    const containerEl = container.current;
+    if (!menuEl || !panelEl || !rowEl || !tipEl || !containerEl) return;
+    const box = containerEl.getBoundingClientRect();
+    const scale = useTopLayer ? 1 : box.width / (containerEl.offsetWidth || box.width) || 1;
+    const rawFrame = clippingFrame(containerEl);
+    const rawMenu = menuEl.getBoundingClientRect();
+    const menuRect = {
+      left: rawMenu.left / scale,
+      top: rawMenu.top / scale,
+      right: rawMenu.right / scale,
+      bottom: rawMenu.bottom / scale,
+    };
+    const frame = {
+      left: rawFrame.left / scale,
+      top: rawFrame.top / scale,
+      right: rawFrame.right / scale,
+      bottom: rawFrame.bottom / scale,
+    };
+    const rowTop = rowEl.offsetTop - panelEl.scrollTop;
+    const rowHeight = rowEl.offsetHeight;
+    const initial = placeMenuSideTooltip({
+      menu: menuRect,
+      row: { top: rowTop, height: rowHeight },
+      frame,
+      tooltipHeight: 0,
+    });
+    tipEl.style.maxWidth = `${initial.maxWidth}px`;
+    const tipRect = tipEl.getBoundingClientRect();
+    const next = placeMenuSideTooltip({
+      menu: menuRect,
+      row: { top: rowTop, height: rowHeight },
+      frame,
+      tooltipHeight: tipRect.height / scale,
+      tooltipWidth: tipRect.width / scale,
+    });
+    setTipPlace((prev) =>
+      prev.side === next.side &&
+      prev.maxWidth === next.maxWidth &&
+      prev.top === next.top &&
+      prev.left === next.left &&
+      prev.right === next.right
+        ? prev
+        : next,
+    );
+  }, [hasTooltips, active, activeTooltip, visible, place, tipScroll, useTopLayer]);
 
   useEffect(() => {
     if (visible) {
@@ -1183,7 +1301,10 @@ function PopMenu({
         aria-activedescendant={`${id}-${active}`}
         onKeyDown={onKeyDown}
         onPointerLeave={() => setShown(false)}
-        onScroll={checkMore}
+        onScroll={() => {
+          checkMore();
+          if (hasTooltips) setTipScroll((n) => n + 1);
+        }}
         data-more={more || undefined}
       >
         <span
@@ -1214,6 +1335,7 @@ function PopMenu({
                   aria-selected={role === "listbox" ? !!row.checked : undefined}
                   aria-checked={role === "menu" && row.checked !== undefined ? row.checked : undefined}
                   aria-disabled={row.disabled || undefined}
+                  aria-describedby={activeTooltip && i === active ? `${id}-tip` : undefined}
                   data-checked={(!row.toggle && row.checked) || undefined}
                   data-toggle={row.toggle || undefined}
                   data-tone={row.tone}
@@ -1228,9 +1350,20 @@ function PopMenu({
                     {row.icon}
                   </span>
                   <span className="ui-ccc__option-text">
-                    <span className="ui-ccc__option-name" title={row.label} dir="auto">
-                      {row.label}
-                    </span>
+                    {row.note ? (
+                      <span className="ui-ccc__option-row">
+                        <span className="ui-ccc__option-name" title={row.tooltip ? undefined : row.label} dir="auto">
+                          {row.label}
+                        </span>
+                        <span className="ui-ccc__option-note" dir="auto">
+                          {row.note}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="ui-ccc__option-name" title={row.tooltip ? undefined : row.label} dir="auto">
+                        {row.label}
+                      </span>
+                    )}
                     {row.description && (
                       <span className="ui-ccc__option-desc" dir="auto">
                         {row.description}
@@ -1252,6 +1385,25 @@ function PopMenu({
           </div>
         ))}
       </div>
+      {hasTooltips && (
+        <div
+          ref={tipRef}
+          id={`${id}-tip`}
+          role="tooltip"
+          className="ui-ccc__menu-tip"
+          aria-hidden={!activeTooltip}
+          data-side={tipPlace.side}
+          data-shown={activeTooltip ? "" : undefined}
+          style={{
+            top: tipPlace.top,
+            left: tipPlace.left !== null ? tipPlace.left : undefined,
+            right: tipPlace.right !== null ? tipPlace.right : undefined,
+            maxWidth: tipPlace.maxWidth,
+          }}
+        >
+          {tipText}
+        </div>
+      )}
     </div>
   );
 }
@@ -1954,10 +2106,34 @@ const css = /* css */ `
 .ui-ccc__option { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
 .ui-ccc__option-logo { display: grid; place-items: center; flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--ui-ccc-icon); }
 .ui-ccc__option-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.ui-ccc__option-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 /* Names in the body text: 13px regular in the ink gray – the picked one in medium and full black */
 .ui-ccc__option-name { overflow: hidden; text-align: start; font-size: 13px; font-weight: 400; line-height: 20px; white-space: nowrap; text-overflow: ellipsis; color: var(--ui-ccc-ink); }
+.ui-ccc__option-note { flex: none; font-size: 11px; line-height: 16px; white-space: nowrap; color: var(--ui-ccc-faint); }
 .ui-ccc__option[aria-selected="true"] .ui-ccc__option-name { color: var(--ui-ccc-strong); }
 .ui-ccc__option-desc { text-align: start; font-size: 12px; line-height: 16px; color: var(--ui-ccc-hint); }
+.ui-ccc__menu-tip {
+  position: absolute;
+  top: 0;
+  z-index: 1;
+  width: max-content;
+  max-width: 280px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--ui-ccc-strong);
+  color: var(--ui-ccc-card);
+  font-size: 12px;
+  line-height: 17px;
+  text-align: start;
+  white-space: normal;
+  word-wrap: break-word;
+  pointer-events: none;
+  opacity: 0;
+  translate: -4px 0;
+  transition: opacity 140ms ease-out, translate 160ms var(--ui-ccc-ease);
+}
+.ui-ccc__menu-tip[data-side="left"] { translate: 4px 0; }
+.ui-ccc__menu-tip[data-shown] { opacity: 1; translate: 0 0; }
 .ui-ccc__model-detail { flex: none; font-weight: 400; color: var(--ui-ccc-muted); }
 .ui-ccc__option[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 .ui-ccc__switch { position: relative; flex: none; width: 26px; height: 16px; margin-top: 2px; border-radius: 5px; background: var(--ui-ccc-fill); box-shadow: inset 0 0 0 0.5px var(--ui-ccc-line); transition: background-color 220ms ease; }
