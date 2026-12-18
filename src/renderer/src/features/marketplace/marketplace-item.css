@@ -220,7 +220,7 @@
 }
 
 .k-mkt-listing .mx-fact {
-  flex: 1 1 116px;
+  flex: 1 1 auto;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -858,7 +858,7 @@
   padding: 0 8px 4px;
   font-size: 11px;
   font-weight: 500;
-  color: var(--thread-muted);
+  color: var(--text-tertiary);
 }
 
 .mx-tprev__side-item {
@@ -872,8 +872,8 @@
 }
 
 .mx-tprev__side-item[data-active] {
-  background: var(--bg-active, var(--bg-hover));
-  color: var(--fill-ink);
+  background: var(--bg-selected, var(--bg-hover));
+  color: var(--text-primary);
   font-weight: 500;
 }
 
@@ -889,10 +889,10 @@
   align-self: flex-end;
   padding: 7px 11px;
   border-radius: 12px;
-  background: var(--bg-user-bubble, var(--bg-subtle));
+  background: var(--message-user-bg, var(--bg-subtle));
   font-size: 12px;
   line-height: 17px;
-  color: var(--fill-ink);
+  color: var(--message-user-fg, var(--text-primary));
 }
 
 .mx-tprev__text {
@@ -907,7 +907,7 @@
   background: var(--bg-code-inline, var(--bg-subtle));
   font-family: var(--font-mono);
   font-size: 11.5px;
-  color: var(--code-inline, var(--fill-ink));
+  color: var(--code-inline, var(--text-primary));
 }
 
 .mx-tprev__code {
@@ -921,11 +921,11 @@
 }
 
 .mx-tprev__code .tok-kw {
-  color: var(--code-keyword, var(--primary-foreground));
+  color: var(--syntax-keyword, var(--link, var(--text-primary)));
 }
 
 .mx-tprev__code .tok-cmt {
-  color: var(--code-comment, var(--thread-muted));
+  color: var(--syntax-comment, var(--text-tertiary));
 }
 
 .mx-tprev__composer {
@@ -936,10 +936,10 @@
   height: 34px;
   padding: 0 6px 0 12px;
   border-radius: 10px;
-  background: var(--bg-raised, var(--card));
+  background: var(--composer-bg, var(--bg-raised, var(--bg-surface)));
   box-shadow: inset 0 0 0 1px var(--border-subtle);
   font-size: 12px;
-  color: var(--thread-muted);
+  color: var(--text-placeholder, var(--text-tertiary));
 }
 
 .mx-tprev__send {

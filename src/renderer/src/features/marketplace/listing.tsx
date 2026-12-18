@@ -16,6 +16,7 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { formatCatalogPublisher } from '@shared/marketplace-discover'
 import { cleanItemCopy } from '@shared/marketplace-item'
 import { specInputs, specRuns, type MarketServer, type McpSpec } from '@shared/marketplace'
 import { backTo } from '@renderer/app/history'
@@ -87,9 +88,9 @@ import { WorkflowListing } from './workflow-listing'
 import { serverSubject } from './tile-art'
 import { ItemTile } from './tiles'
 
-/** Who publishes it: the catalog's maker, the user for a server added by hand, else unknown. */
+/** Who publishes it: the catalog's maker (formatted cleanly), the user for a manual server, else null. */
 function publisherOf(listing: Listing): string | null {
-  if (listing.publisher) return listing.publisher
+  if (listing.publisher) return formatCatalogPublisher(listing.publisher)
   return listing.source === 'manual' ? i18n.t('marketplace:listing.addedByYou') : null
 }
 
@@ -244,7 +245,15 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
         ]
       : []),
     ...(!Number.isNaN(updated)
-      ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+      ? [
+          {
+            label: t('listing.facts.updated'),
+            value: (() => {
+              const label = mediumAgo(updated)
+              return label ? label.charAt(0).toUpperCase() + label.slice(1) : label
+            })(),
+          },
+        ]
       : []),
   ]
   const prompts = mcpExamplePrompts(listing.id, listing.title, t)

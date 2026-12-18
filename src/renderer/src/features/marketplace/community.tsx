@@ -651,6 +651,10 @@ function ListedOther({
         ? installsLabel(listing.installs)
         : null
   const updated = Date.parse(listing.updatedAt)
+  const formatUpdated = (ts: number) => {
+    const label = mediumAgo(ts)
+    return label ? label.charAt(0).toUpperCase() + label.slice(1) : label
+  }
 
   const ofAdds = (label: string) =>
     listing.adds?.find((group) => group.label === label)?.items ?? []
@@ -777,7 +781,7 @@ function ListedOther({
         value: <span className="mx-mono">{listing.version}</span>,
       })
       if (!Number.isNaN(updated)) {
-        items.push({ label: t('listing.facts.updated'), value: mediumAgo(updated) })
+        items.push({ label: t('listing.facts.updated'), value: formatUpdated(updated) })
       }
       return items
     }
@@ -810,7 +814,7 @@ function ListedOther({
           value: <span className="mx-mono">{listing.version}</span>,
         },
         ...(!Number.isNaN(updated)
-          ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+          ? [{ label: t('listing.facts.updated'), value: formatUpdated(updated) }]
           : []),
       ]
     }
@@ -825,7 +829,7 @@ function ListedOther({
           value: <span className="mx-mono">{listing.version}</span>,
         },
         ...(!Number.isNaN(updated)
-          ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+          ? [{ label: t('listing.facts.updated'), value: formatUpdated(updated) }]
           : []),
       ]
     }
@@ -837,7 +841,7 @@ function ListedOther({
           value: <span className="mx-mono">{listing.version}</span>,
         },
         ...(!Number.isNaN(updated)
-          ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+          ? [{ label: t('listing.facts.updated'), value: formatUpdated(updated) }]
           : []),
       ]
     }
@@ -861,7 +865,7 @@ function ListedOther({
         value: <span className="mx-mono">{listing.version}</span>,
       },
       ...(!Number.isNaN(updated)
-        ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+        ? [{ label: t('listing.facts.updated'), value: formatUpdated(updated) }]
         : []),
     ]
   })()

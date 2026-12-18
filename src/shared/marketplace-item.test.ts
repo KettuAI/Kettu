@@ -5,6 +5,7 @@ import {
   curatedMcpPromptKey,
   describeAgentSelection,
   extractHelpLink,
+  firstCompleteSentence,
   formatCountdown,
   formatServiceInputLabel,
   isAgentCardPicked,
@@ -12,7 +13,7 @@ import {
   toggleAgentCardChoice,
 } from './marketplace-item'
 
-describe('cleanItemCopy', () => {
+describe('cleanItemCopy and firstCompleteSentence', () => {
   it('strips trailing ellipses paragraph-by-paragraph without collapsing breaks', () => {
     expect(
       cleanItemCopy('First paragraph stays intact.\n\nSecond paragraph ends cleanly without...'),
@@ -23,6 +24,19 @@ describe('cleanItemCopy', () => {
     expect(cleanItemCopy('')).toBeNull()
     expect(cleanItemCopy('   \n  ')).toBeNull()
     expect(cleanItemCopy(null)).toBeNull()
+  })
+
+  it('extracts a complete first sentence across wrapped lines without cutting mid-phrase', () => {
+    expect(
+      firstCompleteSentence(
+        'Turn every example in the approved spec into a test, in the project’s test style and\nconventions. Run the suite and check they fail.',
+      ),
+    ).toBe(
+      'Turn every example in the approved spec into a test, in the project’s test style and conventions.',
+    )
+    expect(firstCompleteSentence('先写行为规格并等待确认。\n然后生成失败的测试。')).toBe(
+      '先写行为规格并等待确认。',
+    )
   })
 })
 
@@ -40,6 +54,12 @@ describe('formatServiceInputLabel', () => {
     expect(formatServiceInputLabel('Linear', { name: 'X-API-Key', secret: true })).toBe(
       'Linear API key',
     )
+    expect(formatServiceInputLabel('ClickHouse', { name: 'CLICKHOUSE_HOST', secret: false })).toBe(
+      'ClickHouse host',
+    )
+    expect(
+      formatServiceInputLabel('ClickHouse', { name: 'CLICKHOUSE_PASSWORD', secret: true }),
+    ).toBe('ClickHouse password')
   })
 
   it('respects explicit titles while avoiding duplicate service prefixes', () => {

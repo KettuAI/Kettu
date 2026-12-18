@@ -48,6 +48,24 @@ export function cleanItemCopy(text: string | null | undefined): string | null {
   return paragraphs.length > 0 ? paragraphs.join('\n\n') : null
 }
 
+const FIRST_SENTENCE_END_RE = /(?:[.!?](?=\s|$)|[。！？])/g
+
+/**
+ * Extracts the first complete sentence from a multi-line prompt or summary (such as a workflow
+ * step prompt), normalizing line breaks first so wrapped YAML lines never cut mid-phrase.
+ */
+export function firstCompleteSentence(text: string | null | undefined): string | null {
+  const normalized = (text ?? '').replace(/\s+/g, ' ').trim()
+  if (!normalized) return null
+  const cleaned = stripTrailingEllipsis(normalized)
+  if (!cleaned) return null
+  for (const match of cleaned.matchAll(FIRST_SENTENCE_END_RE)) {
+    const end = (match.index ?? 0) + match[0].length
+    if (end >= 12) return cleaned.slice(0, end).trim()
+  }
+  return cleaned
+}
+
 /** Strips scheme and trailing slash from a URL for compact inline display (e.g. github.com/login/device). */
 export function stripUrlScheme(url: string): string {
   return url
@@ -88,7 +106,12 @@ function formatInputPhrase(words: string[]): string {
 
 function stripLeadingServiceWords(words: string[], serviceTitle: string): string[] {
   const serviceWords = normalizeWords(serviceTitle).map((w) => w.toLowerCase())
-  if (serviceWords.length === 0) return words
+  if (serviceWords.length === 0 || words.length === 0) return words
+  // Handle env prefixes that collapse a multi-word / camelCase service name into one token
+  // (e.g. `ClickHouse` -> `CLICKHOUSE_HOST`).
+  if (serviceWords.length > 1 && words[0]!.toLowerCase() === serviceWords.join('')) {
+    return words.slice(1)
+  }
   let matched = 0
   while (
     matched < serviceWords.length &&

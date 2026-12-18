@@ -26,6 +26,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { specInputs, type CatalogServer, type MarketServer } from '@shared/marketplace'
+import { formatCatalogPublisher } from '@shared/marketplace-discover'
 import {
   cleanItemCopy,
   extractHelpLink,
@@ -146,7 +147,11 @@ function CopyCodeButton({ text, label }: { text: string; label: string }) {
 
 function SheetHeader({ server, onClose }: { server: CatalogServer; onClose: () => void }) {
   const { t } = useTranslation(['marketplace', 'common'])
-  const subtitle = [server.publisher || null, t('kind.mcp'), server.version || null]
+  const subtitle = [
+    server.publisher ? formatCatalogPublisher(server.publisher) : null,
+    t('kind.mcp'),
+    server.version || null,
+  ]
     .filter(Boolean)
     .join(' · ')
   return (
@@ -620,7 +625,7 @@ function McpInstallBody({
           const label = formatServiceInputLabel(server.title, input)
           const errorText = fieldErrors[input.name] ?? null
           const isShown = Boolean(revealed[input.name])
-          const helpLink = extractHelpLink(input.description, server.website)
+          const helpLink = extractHelpLink(input.description, input.secret ? server.website : null)
           const cleanedDesc = cleanItemCopy(
             input.description?.replace(/https:\/\/[^\s<>)"'`]+/gi, '').trim(),
           )

@@ -136,8 +136,9 @@ export function ThemeListingPage({
       ? 'dark'
       : 'light'
     : supportedModes[0]!
-  const [selectedMode, setSelectedMode] = useState<ThemeMode>(defaultMode)
-  const activeMode: ThemeMode = supportedModes.includes(selectedMode) ? selectedMode : defaultMode
+  const [pickedMode, setPickedMode] = useState<ThemeMode | null>(null)
+  const activeMode: ThemeMode =
+    pickedMode && supportedModes.includes(pickedMode) ? pickedMode : defaultMode
   const [showPhoto, setShowPhoto] = useState(false)
 
   const parts: MarketThemePart[] = useMemo(() => {
@@ -181,7 +182,14 @@ export function ThemeListingPage({
   )
 
   const swatches = useMemo(() => {
-    const keys = ['bg-app', 'bg-sidebar', 'fill-ink', 'control-on', 'success', 'warning'] as const
+    const keys = [
+      'bg-app',
+      'bg-sidebar',
+      'text-primary',
+      'control-on',
+      'success',
+      'warning',
+    ] as const
     return keys.map((k) => resolvedColors[k]).filter((color): color is string => Boolean(color))
   }, [resolvedColors])
 
@@ -561,7 +569,7 @@ export function ThemeListingPage({
                           className="mx-tprev-mode__btn"
                           disabled={!supported}
                           aria-pressed={activeMode === mode}
-                          onClick={() => setSelectedMode(mode)}
+                          onClick={() => setPickedMode(mode)}
                         >
                           <Icon icon={mode === 'light' ? Sun03Icon : Moon02Icon} size={13} />
                           <span>{t(`settings:appearance.colorMode.${mode}`)}</span>

@@ -17,8 +17,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { summarizeListDescription } from '@shared/marketplace-discover'
-import { cleanItemCopy, stripUrlScheme } from '@shared/marketplace-item'
+import { cleanItemCopy, firstCompleteSentence, stripUrlScheme } from '@shared/marketplace-item'
 import { stepName, type Workflow } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -384,11 +383,10 @@ export function WorkflowStepsStrip({ workflow }: { workflow: Workflow }) {
           {groups.map((group, idx) => {
             const waits = group.some(waitsForYou)
             const title = group.map((step) => stepName(workflow, step.id, locale)).join(' + ')
-            const rawSummary = group
-              .map((step) => step.prompt.trim().split('\n')[0] ?? '')
+            const summary = group
+              .map((step) => firstCompleteSentence(step.prompt) ?? '')
               .filter(Boolean)
-              .join(' · ')
-            const summary = summarizeListDescription(rawSummary)
+              .join(' ')
             const isLast = idx === groups.length - 1 && groups.length > 2
             return (
               <div key={group.map((s) => s.id).join('+')} style={{ display: 'contents' }}>

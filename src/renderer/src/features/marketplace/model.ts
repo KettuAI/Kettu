@@ -302,10 +302,12 @@ export function relatedServers(id: string, catalog: MarketCatalog | null, limit 
   const all = catalogServers(catalog).filter((item) => item.id !== id)
   const self = catalogServers(catalog).find((item) => item.id === id)
   const sections = (catalog?.sections ?? []).filter((s) => s.items.some((item) => item.id === id))
-  const sectionId = sections.find((s) => s.id !== 'featured')?.id ?? null
+  const categorySections = sections.filter((s) => s.id !== 'featured')
+  const sectionId = categorySections[0]?.id ?? null
   const same = self ? all.filter((item) => item.publisher === self.publisher) : []
   if (same.length >= 2) return { byPublisher: true, sectionId, items: same.slice(0, limit) }
-  const near = sections.flatMap((s) => s.items).filter((item) => item.id !== id)
+  const preferred = categorySections.length > 0 ? categorySections : sections
+  const near = preferred.flatMap((s) => s.items).filter((item) => item.id !== id)
   const items = [...new Map((near.length ? near : all).map((item) => [item.id, item])).values()]
   return { byPublisher: false, sectionId, items: items.slice(0, limit) }
 }
