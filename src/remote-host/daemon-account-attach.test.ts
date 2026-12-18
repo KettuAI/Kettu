@@ -6,6 +6,7 @@ import type { DaemonDelegationMode } from '@shared/account-api'
 import type { DelegateDaemonAnswer } from '@shared/host-control'
 import type { AccountAttachResult } from '@shared/remote/host-admin'
 import type { HostPairingState } from '@shared/remote/hosts'
+import type { KeepaliveTimings } from '@shared/remote/keepalive'
 import { generateKeyPair } from '@shared/remote/noise'
 import { parsePairingLink } from '@shared/remote/pairing'
 import {
@@ -56,6 +57,7 @@ async function createDaemonHarness(options: {
   ) => Promise<DelegateDaemonAnswer>
   clientAccount?: string | null
   prePair?: boolean
+  keepalive?: KeepaliveTimings
 }) {
   const hostDir = tempDir()
   const clientDir = tempDir()
@@ -114,6 +116,7 @@ async function createDaemonHarness(options: {
       return { error: { code: 'unknown_method', message: method } }
     },
     changed: () => {},
+    keepalive: options.keepalive,
     log,
   })
   cleanups.push(() => server.stop('stopping'))
@@ -181,6 +184,7 @@ async function createDaemonHarness(options: {
       },
     },
     timeoutMs: 5000,
+    keepalive: options.keepalive,
     networkCheckMs: null,
     log,
   })
@@ -331,5 +335,92 @@ describe('daemon 账号自动挂载与设备额度校验', () => {
     h2.client.start()
     await expect.poll(() => h2.delegatedCalls.length, POLL).toBe(1)
     expect(h2.client.list()[0]?.connection.state).toBe('online')
+  })
+
+  it('retries silent daemon backfill with exponential backoff after transient failures', async () => {
+    let attempts = 0
+    let markFirstStarted!: () => void
+    const firstStarted = new Promise<void>((resolve) => {
+      markFirstStarted = resolve
+    })
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let markThirdStarted!: () => void
+    const thirdStarted = new Promise<void>((resolve) => {
+      markThirdStarted = resolve
+    })
+    let releaseThird!: () => void
+    const thirdGate = new Promise<void>((resolve) => {
+      releaseThird = resolve
+    })
+
+    const h = await createDaemonHarness({
+      prePair: true,
+      keepalive: { quietMs: 10_000_000, answerMs: 10_000_000 },
+      delegateAnswer: async () => {
+        attempts++
+        if (attempts === 1) {
+          markFirstStarted()
+          await firstGate
+          return { ok: false, reason: 'network' }
+        }
+        if (attempts === 2) return { ok: false, reason: 'failed' }
+        markThirdStarted()
+        await thirdGate
+        return {
+          ok: true,
+          familyId: 'fam_daemon_retry',
+          account: {
+            id: 'acc_alice',
+            email: 'alice@example.com',
+            name: 'Alice',
+            avatarUrl: null,
+          },
+          subscription: 'active',
+          refreshToken: 'rt_delegated_retry',
+        }
+      },
+    })
+
+    try {
+      h.client.start()
+      await firstStarted
+      expect(h.delegatedCalls).toHaveLength(1)
+      expect(h.hosts.list()[0]?.account).toBeNull()
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      releaseFirst()
+      await vi.advanceTimersByTimeAsync(0)
+
+      // First retry waits 30_000 ms (DAEMON_BACKFILL_RETRY_MS[0]).
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(h.delegatedCalls).toHaveLength(1)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(h.delegatedCalls).toHaveLength(2)
+      expect(h.hosts.list()[0]?.account).toBeNull()
+
+      // Second retry waits 120_000 ms (DAEMON_BACKFILL_RETRY_MS[1]).
+      await vi.advanceTimersByTimeAsync(119_999)
+      expect(h.delegatedCalls).toHaveLength(2)
+
+      await vi.advanceTimersByTimeAsync(1)
+      await thirdStarted
+      expect(h.delegatedCalls).toHaveLength(3)
+
+      // Restore real timers before account.attach RPC completes over memoryTransports.
+      vi.useRealTimers()
+      releaseThird()
+
+      await expect.poll(() => h.hosts.list()[0]?.account, POLL).toBe('acc_alice')
+      expect(h.attachedCalls).toHaveLength(1)
+      expect(h.hosts.list()[0]?.clientId).toBe('fam_daemon_retry')
+    } finally {
+      releaseFirst()
+      releaseThird()
+      vi.useRealTimers()
+    }
   })
 })

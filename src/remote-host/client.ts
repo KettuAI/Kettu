@@ -1942,12 +1942,14 @@ class HostLink {
         }
       }
     }, wait)
+    this.daemonAttachTimer.unref?.()
   }
 
   /** 对存量已配对的未登录 daemon 静默执行 existing 模式补登，失败按退避重试且不断连。 */
   private async backfillDaemon(session: HostSession, welcome: Welcome): Promise<void> {
     if (this.closed || this.daemonAttaching || this.session !== session || !session.open) return
     this.daemonAttaching = true
+    let shouldReschedule = false
     try {
       const outcome = await this.client.attachDaemonWith(
         (method, params, timeoutMs) => this.call(method, params, timeoutMs),
@@ -1996,9 +1998,10 @@ class HostLink {
         ]!
       this.daemonAttachFailures++
       this.daemonAttachNextAt = (this.client.options.now ?? Date.now)() + delay
-      this.scheduleDaemonAttach(session, welcome)
+      shouldReschedule = true
     } finally {
       this.daemonAttaching = false
+      if (shouldReschedule) this.scheduleDaemonAttach(session, welcome)
     }
   }
 

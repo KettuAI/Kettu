@@ -976,4 +976,157 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
       await expect(poisonedVault.configFileFor(id)).rejects.toThrow(/untrusted SSH config/i)
     }
   })
+
+  it('recovers SshSecretsStore write queue after transient encryption and atomic write failures', async () => {
+    let failEncrypt = true
+    const flakyCipher: IdentityCipher = {
+      available: async () => true,
+      encrypt: async (plain) => {
+        if (failEncrypt) {
+          failEncrypt = false
+          throw new Error('keychain locked')
+        }
+        return Buffer.from(`ENC:${plain}`, 'utf8')
+      },
+      decrypt: async (buf) => {
+        const text = buf.toString('utf8')
+        if (!text.startsWith('ENC:')) throw new Error('bad cipher')
+        return { result: text.slice(4), shouldReEncrypt: false }
+      },
+      plainText: () => false,
+    }
+
+    const secretsFile = sshSecretsFile(dir)
+    let pushCount = 0
+    const secrets = await SshSecretsStore.load({
+      file: secretsFile,
+      cipher: flakyCipher,
+      changed: () => {
+        pushCount++
+      },
+      log: createLogger('ssh-secrets-queue'),
+    })
+
+    // 1. Transient encryption failure rejects and rolls back without poisoning subsequent writes.
+    await expect(secrets.set('cred-1', { password: 'secret-1' })).rejects.toThrow(/keychain locked/)
+    expect(pushCount).toBe(0)
+    expect(secrets.has('cred-1')).toBe(false)
+
+    await secrets.set('cred-2', { password: 'secret-2' })
+    expect(pushCount).toBe(1)
+    expect(secrets.has('cred-1')).toBe(false)
+    expect(secrets.get('cred-2')).toEqual({ password: 'secret-2' })
+
+    // 2. Transient writeFileAtomic failure (blocked .tmp path) rejects without poisoning future writes.
+    const tmpBlocker = `${secretsFile}.tmp`
+    await mkdir(tmpBlocker)
+    await expect(secrets.set('cred-3', { password: 'secret-3' })).rejects.toThrow()
+    expect(pushCount).toBe(1)
+    expect(secrets.has('cred-3')).toBe(false)
+
+    await rm(tmpBlocker, { recursive: true, force: true })
+    await secrets.set('cred-3', { password: 'secret-3' })
+    expect(pushCount).toBe(2)
+
+    // 3. Reloading from disk reflects all committed secrets and none from failed writes.
+    const reloaded = await SshSecretsStore.load({
+      file: secretsFile,
+      cipher: flakyCipher,
+      changed: () => {},
+      log: createLogger('ssh-secrets-queue-reload'),
+    })
+    expect(reloaded.has('cred-1')).toBe(false)
+    expect(reloaded.get('cred-2')).toEqual({ password: 'secret-2' })
+    expect(reloaded.get('cred-3')).toEqual({ password: 'secret-3' })
+  })
+
+  it('recovers SshVault write queue after transient write failures and preserves secrets when credential deletion fails to persist', async () => {
+    const secretsFile = sshSecretsFile(dir)
+    const vaultFile = sshVaultFile(dir)
+    const secrets = await SshSecretsStore.load({
+      file: secretsFile,
+      cipher: fakeCipher(),
+      changed: () => {},
+      log: createLogger('ssh-secrets-vault-queue'),
+    })
+
+    let vaultChanges = 0
+    const vault = await SshVault.load({
+      file: vaultFile,
+      secrets,
+      changed: () => {
+        vaultChanges++
+      },
+      log: createLogger('ssh-vault-queue'),
+    })
+
+    const tmpBlocker = `${vaultFile}.tmp`
+    await mkdir(tmpBlocker)
+    await expect(
+      vault.upsertServer({
+        alias: 'prod-retry',
+        host: '10.0.1.50',
+        username: 'deploy',
+        tier: 'standard',
+      }),
+    ).rejects.toThrow()
+    expect(vaultChanges).toBe(0)
+    expect(vault.snapshot().servers).toHaveLength(0)
+
+    await rm(tmpBlocker, { recursive: true, force: true })
+    const savedServer = await vault.upsertServer({
+      alias: 'prod-retry',
+      host: '10.0.1.50',
+      username: 'deploy',
+      tier: 'standard',
+    })
+    expect(vaultChanges).toBe(1)
+    expect(savedServer.alias).toBe('prod-retry')
+
+    // Create a credential bound to the server, then fail vault persistence during deleteCredential.
+    const cred = await vault.upsertCredential({
+      name: 'ops-pass',
+      authType: 'managed_password',
+      password: 'top-secret-password',
+    })
+    await vault.upsertServer({
+      id: savedServer.id,
+      alias: savedServer.alias,
+      host: savedServer.host,
+      port: savedServer.port,
+      username: savedServer.username,
+      tier: savedServer.tier,
+      credentialId: cred.id,
+    })
+    const changesBeforeDelete = vaultChanges
+
+    await mkdir(tmpBlocker)
+    await expect(vault.deleteCredential(cred.id)).rejects.toThrow()
+    expect(vaultChanges).toBe(changesBeforeDelete)
+    // Underlying secret and vault binding must remain intact when vault persistence fails.
+    expect(secrets.get(cred.id)).toEqual({ password: 'top-secret-password' })
+    expect(vault.snapshot().credentials.some((c) => c.id === cred.id)).toBe(true)
+    expect(vault.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId).toBe(
+      cred.id,
+    )
+
+    // Retrying after disk recovery persists the deletion, notifies listeners, and deletes the secret.
+    await rm(tmpBlocker, { recursive: true, force: true })
+    await vault.deleteCredential(cred.id)
+    expect(vaultChanges).toBe(changesBeforeDelete + 1)
+    expect(secrets.has(cred.id)).toBe(false)
+    expect(vault.snapshot().credentials.some((c) => c.id === cred.id)).toBe(false)
+    expect(
+      vault.snapshot().servers.find((s) => s.id === savedServer.id)?.credentialId,
+    ).toBeUndefined()
+
+    const reloaded = await SshVault.load({
+      file: vaultFile,
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-queue-reload'),
+    })
+    expect(reloaded.snapshot().servers.map((s) => s.alias)).toEqual(['prod-retry'])
+    expect(reloaded.snapshot().credentials).toHaveLength(0)
+  })
 })

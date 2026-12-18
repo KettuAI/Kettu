@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -70,8 +70,25 @@ const sIdx = args.indexOf('-S')
 const oIdx = args.indexOf('-O')
 if (sIdx >= 0 && oIdx >= 0 && args[oIdx + 1] === 'exit') {
   const sock = args[sIdx + 1]
-  try { fs.unlinkSync(sock) } catch {}
-  process.exit(0)
+  const startedFile = process.env.FAKE_SSH_EXIT_STARTED
+  const gateFile = process.env.FAKE_SSH_EXIT_GATE
+  const finish = () => {
+    try { fs.unlinkSync(sock) } catch {}
+    process.exit(0)
+  }
+  if (startedFile) {
+    try { fs.writeFileSync(startedFile, sock + '\n') } catch {}
+  }
+  if (gateFile && !fs.existsSync(gateFile)) {
+    const poll = setInterval(() => {
+      if (fs.existsSync(gateFile)) {
+        clearInterval(poll)
+        finish()
+      }
+    }, 10)
+    return
+  }
+  finish()
 }
 
 // Simulate creating the ControlMaster socket when ControlMaster=auto is passed.
@@ -191,7 +208,11 @@ describe('SystemSshTransport and SSH problem classification', () => {
     await rm(dir, { recursive: true, force: true })
   })
 
-  function fakeProgram(mode: string, pubkey = FAKE_PUBKEY_B64): SshProgram {
+  function fakeProgram(
+    mode: string,
+    pubkey = FAKE_PUBKEY_B64,
+    extraEnv: Record<string, string> = {},
+  ): SshProgram {
     return {
       command: process.execPath,
       args: [scriptPath],
@@ -200,6 +221,7 @@ describe('SystemSshTransport and SSH problem classification', () => {
         FAKE_SSH_LOG: logFile,
         FAKE_SSH_MODE: mode,
         FAKE_SSH_PUBKEY: pubkey,
+        ...extraEnv,
       },
     }
   }
@@ -1306,6 +1328,120 @@ describe('SystemSshTransport and SSH problem classification', () => {
     } finally {
       missingTransport.disconnectAll()
       await missingTransport.flushTeardowns()
+    }
+  })
+
+  it('assigns unique ControlMaster socket paths across rapid reconnects and cleans fallback temp dirs', async () => {
+    const userKh = path.join(dir, 'user_kh')
+    const server = makeServer()
+    const secrets: SshSecretsPush = { byId: {}, plainText: false }
+    const exitStartedFile = path.join(dir, 'exit-started')
+    const exitGateFile = path.join(dir, 'exit-gate')
+
+    const transport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: path.join(dir, 'ctl-rapid'),
+      program: fakeProgram('ok', FAKE_PUBKEY_B64, {
+        FAKE_SSH_EXIT_STARTED: exitStartedFile,
+        FAKE_SSH_EXIT_GATE: exitGateFile,
+      }),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'darwin',
+    })
+
+    try {
+      await transport.exec({
+        sessionId: 'sess-rapid',
+        server,
+        allServers: [server],
+        credentials: [],
+        secrets,
+        command: 'echo first',
+      })
+      const sock1 = transport.controlPathFor('sess-rapid', server.id)
+      expect(sock1).toBeTruthy()
+      expect(Buffer.byteLength(sock1!, 'utf8')).toBeLessThanOrEqual(84)
+      await expect(access(sock1!)).resolves.toBeUndefined()
+
+      // Disconnect starts an async `-O exit` for sock1 that stays blocked on exitGateFile.
+      expect(transport.disconnectSession('sess-rapid')).toBe(1)
+      await expect
+        .poll(async () => {
+          try {
+            return (await readFile(exitStartedFile, 'utf8')).trim()
+          } catch {
+            return ''
+          }
+        })
+        .toBe(sock1)
+
+      // Reconnecting the same (sessionId, serverId) while old exit is in flight gets a distinct socket.
+      await transport.exec({
+        sessionId: 'sess-rapid',
+        server,
+        allServers: [server],
+        credentials: [],
+        secrets,
+        command: 'echo second',
+      })
+      const sock2 = transport.controlPathFor('sess-rapid', server.id)
+      expect(sock2).toBeTruthy()
+      expect(sock2).not.toBe(sock1)
+      expect(Buffer.byteLength(sock2!, 'utf8')).toBeLessThanOrEqual(84)
+      await expect(access(sock2!)).resolves.toBeUndefined()
+
+      // Releasing the old `-O exit` removes sock1 without killing or removing sock2.
+      await writeFile(exitGateFile, 'go\n')
+      await transport.flushTeardowns()
+      await expect(access(sock1!)).rejects.toThrow()
+      await expect(access(sock2!)).resolves.toBeUndefined()
+      expect(transport.controlPathFor('sess-rapid', server.id)).toBe(sock2)
+
+      const calls = await readLoggedCalls()
+      const exitCalls = calls.filter((argv) => argv.includes('-O') && argv.includes('exit'))
+      expect(exitCalls).toHaveLength(1)
+      expect(exitCalls[0]).toContain(sock1)
+      expect(exitCalls[0]).not.toContain(sock2)
+    } finally {
+      await writeFile(exitGateFile, 'go\n').catch(() => {})
+      transport.disconnectAll()
+      await transport.flushTeardowns()
+    }
+
+    // Oversized controlDir falls back to a short /tmp/ks-* directory that is removed on teardown.
+    const longControlDir = path.join(dir, 'a'.repeat(85))
+    const fallbackTransport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: longControlDir,
+      program: fakeProgram('ok'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'linux',
+    })
+    try {
+      await fallbackTransport.exec({
+        sessionId: 'sess-fallback',
+        server,
+        allServers: [server],
+        credentials: [],
+        secrets,
+        command: 'echo fallback',
+      })
+      const fallbackSock = fallbackTransport.controlPathFor('sess-fallback', server.id)
+      expect(fallbackSock).toBeTruthy()
+      expect(Buffer.byteLength(fallbackSock!, 'utf8')).toBeLessThanOrEqual(84)
+      const fallbackDir = path.dirname(fallbackSock!)
+      expect(path.basename(fallbackDir)).toMatch(/^ks-/)
+      await expect(access(fallbackSock!)).resolves.toBeUndefined()
+
+      fallbackTransport.disconnectSession('sess-fallback')
+      await fallbackTransport.flushTeardowns()
+      await expect(access(fallbackSock!)).rejects.toThrow()
+      await expect(access(fallbackDir)).rejects.toThrow()
+    } finally {
+      fallbackTransport.disconnectAll()
+      await fallbackTransport.flushTeardowns()
     }
   })
 })
