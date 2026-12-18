@@ -23,6 +23,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
 import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-updates'
+import { isActionableManualSkipReason } from '@shared/fleet-updates'
 import { isHarnessInstalled } from '@shared/harness-install-state'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
@@ -1597,7 +1598,7 @@ export function useUpdatesSection(): SectionDef {
     ? fleet.combined.totalAttention +
       fleet.harnesses.counts.manual +
       fleet.summary.skippedNodes.filter(
-        (n) => (n.skipReason === 'old_daemon' || n.skipReason === 'link_only') && n.targetVersion,
+        (n) => isActionableManualSkipReason(n.skipReason) && n.targetVersion,
       ).length
     : 0
   const availableCount = !isWeb

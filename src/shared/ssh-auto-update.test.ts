@@ -151,4 +151,18 @@ describe('evaluateSshAutoUpdate channel isolation (#6490)', () => {
       targetVersion: '0.1.78',
     })
   })
+
+  it('skips SSH fallback auto-updates when hostInfo explicitly reports an unavailable reason (#6971)', () => {
+    for (const reason of ['container', 'foreground', 'development', 'package_manager'] as const) {
+      expect(
+        evaluateSshAutoUpdate(
+          makeInput({
+            desktopChannel: 'stable',
+            hostInfo: makeHostInfo({ updates: false, updatesUnavailableReason: reason }),
+            remoteStatus: null,
+          }),
+        ),
+      ).toEqual({ action: 'skip', reason: 'unsupported_remote' })
+    }
+  })
 })

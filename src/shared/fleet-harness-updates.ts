@@ -8,6 +8,7 @@ import type { Platform } from './platform'
 import { harnessOf, isDefaultAgent, type AgentId, type HarnessId } from './thread'
 import {
   fleetClientProgressWeight,
+  isActionableManualSkipReason,
   isTrackedFleetClientNode,
   type FleetNodeSnapshot,
   type FleetOverallPhase,
@@ -341,8 +342,7 @@ export function deriveFleetCardGroups(
     if (node.inPrimaryList) return true
     if (node.phase === 'unknown') return true
     if (
-      (node.skipReason === 'old_daemon' ||
-        node.skipReason === 'link_only' ||
+      (isActionableManualSkipReason(node.skipReason) ||
         node.skipReason === 'development' ||
         node.skipReason === 'package_manager') &&
       Boolean(node.targetVersion)
@@ -834,9 +834,7 @@ export function deriveFleetCombinedView(
   },
 ): FleetCombinedView {
   const manualRemoteClients = clients.skippedNodes.filter(
-    (node) =>
-      (node.skipReason === 'old_daemon' || node.skipReason === 'link_only') &&
-      Boolean(node.targetVersion),
+    (node) => isActionableManualSkipReason(node.skipReason) && Boolean(node.targetVersion),
   )
   const hasRemoteClients =
     clients.primaryNodes.some((node) => !node.isSelf) ||
@@ -950,10 +948,7 @@ export function deriveFleetCombinedView(
     }
   }
   for (const node of clients.skippedNodes) {
-    if (
-      (node.skipReason === 'old_daemon' || node.skipReason === 'link_only') &&
-      node.targetVersion
-    ) {
+    if (isActionableManualSkipReason(node.skipReason) && node.targetVersion) {
       activeDismissSet.add(fleetClientDismissId(node.id, node.targetVersion))
     }
   }
