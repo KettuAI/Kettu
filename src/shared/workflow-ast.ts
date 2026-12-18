@@ -226,6 +226,18 @@ function parseDoc(raw: string): { doc: Document.Parsed | null; error: string | n
   return { doc, error: null }
 }
 
+/**
+ * Normalizes a workflow YAML string through the lossless AST serializer (preserving comments,
+ * key order, and locales) so reverting a visual/inspector edit back to the loaded values clears
+ * dirty state even when the loaded file used alternate YAML formatting or CRLF line endings.
+ */
+export function canonicalizeWorkflowYaml(raw: string): string {
+  const normalized = raw.replace(/\r\n?/g, '\n')
+  const { doc } = parseDoc(normalized)
+  if (!doc) return normalized
+  return doc.toString(STRINGIFY_OPTS).replace(/\r\n?/g, '\n')
+}
+
 function pairOf(map: YAMLMap, key: string): Pair | undefined {
   return map.items.find((item) => isScalar(item.key) && String(item.key.value) === key)
 }

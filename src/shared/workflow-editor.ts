@@ -2,7 +2,8 @@
 // (preventing cross-host project leakage and Windows/POSIX path validation failures), and
 // validation of `workflows.plan` responses before applying in-place rewrites.
 
-import type { WorkflowPlanResult } from './workflow'
+import type { WorkflowPlanResult, WorkflowProblem } from './workflow'
+import { canonicalizeWorkflowYaml, type WorkflowAstInspection } from './workflow-ast'
 
 const HOST_PATH_PREFIX = 'kettu-host:'
 const HOST_PATH_QUALIFIED = /^kettu-host:([0-9a-f]{32}):([\s\S]+)$/
@@ -125,4 +126,35 @@ export function resolveWorkflowAiRewrite(
     yaml,
     summary: typeof result.summary === 'string' ? result.summary.trim() : '',
   }
+}
+
+/**
+ * Normalizes a workflow YAML draft via the lossless AST serializer (with LF fallback on syntax
+ * errors) so reverting visual or YAML edits back to the loaded values clears dirty state.
+ */
+export function normalizeWorkflowDraftYaml(text: string): string {
+  return canonicalizeWorkflowYaml(text)
+}
+
+/** Whether a workflow YAML draft differs from its loaded/saved baseline after line-ending normalization. */
+export function isWorkflowDraftDirty(currentYaml: string, baselineYaml: string): boolean {
+  return normalizeWorkflowDraftYaml(currentYaml) !== normalizeWorkflowDraftYaml(baselineYaml)
+}
+
+/**
+ * Resolves the blocking YAML validation reason shown in the shared unsaved-changes prompt
+ * (disabling Save while keeping all three buttons visible).
+ */
+export function resolveWorkflowValidationError(
+  inspection: Pick<WorkflowAstInspection, 'syntaxError' | 'view'>,
+  serverProblems: readonly WorkflowProblem[] = [],
+): string | null {
+  const syntaxError = inspection.syntaxError?.trim()
+  if (syntaxError) return syntaxError
+  const firstProblem = inspection.view?.problems[0] ?? serverProblems[0] ?? null
+  if (!firstProblem) return null
+  const at = firstProblem.at.trim()
+  const message = firstProblem.message.trim()
+  if (!message) return null
+  return at && at !== 'yaml' ? `${at}: ${message}` : message
 }
