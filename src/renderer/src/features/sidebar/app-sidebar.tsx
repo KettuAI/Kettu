@@ -13,13 +13,14 @@ import {
   ArrowRight01Icon,
   ArrowUpDownIcon,
   FolderAddIcon,
-  FolderMinusIcon,
   Gps01Icon,
   Layers01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   RoboticIcon,
   Settings02Icon,
+  UnfoldLessIcon,
+  UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -45,6 +46,13 @@ import {
   mergePinnedSessionOrder,
   reorderSectionRowIds,
 } from '@shared/session-pin'
+import {
+  collectSidebarCollapsibleScope,
+  hasAnyCollapsedSidebarGroup,
+  hasAnyOpenSidebarGroup,
+  setSidebarGroupsCollapsed,
+  toggleSidebarGroupCollapse,
+} from '@shared/sidebar-collapsed'
 import { countDraftedRows, draftedIdsKeyForRows, prioritizeDraftRows } from '@shared/sidebar-drafts'
 import { resetSidebarScrollForHostFilter } from '@shared/sidebar-glide'
 import { resolveSidebarPinsPlacement } from '@shared/sidebar-pins'
@@ -431,6 +439,7 @@ export function SidebarList() {
                 <SingleHostProjects
                   hostId={hosts[0]}
                   projects={visibleProjects}
+                  allProjects={projects}
                   nameHints={nameHints}
                   shownBotIds={shownBotIds}
                   onEdit={editProject}
@@ -502,6 +511,7 @@ export function SidebarList() {
             <SingleHostProjects
               hostId={null}
               projects={visibleProjects}
+              allProjects={projects}
               nameHints={nameHints}
               shownBotIds={shownBotIds}
               onEdit={editProject}
@@ -573,6 +583,119 @@ function useHasNoProjectSessions(hostId: string | null): boolean {
 function moveHost(hosts: readonly (string | null)[], from: number, to: number): void {
   const order = reorderHostOrder(useViewStore.getState().hostOrder, hosts, from, to)
   useViewStore.setState({ hostOrder: order })
+}
+
+/** Hover-revealed toggle in the Projects header that collapses or expands all visible groups. */
+function ToggleAllGroupsButton({ anyOpen, onToggle }: { anyOpen: boolean; onToggle: () => void }) {
+  const { t } = useTranslation('sidebar')
+  const label = anyOpen ? t('nav.collapseAllGroups') : t('nav.expandAllGroups')
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        delay={400}
+        render={
+          <button
+            type="button"
+            data-toggle-all-groups=""
+            aria-label={label}
+            onClick={onToggle}
+            className="ui-as-chat-row__tool kettu-projects-toggle-all"
+          />
+        }
+      >
+        <Glyph icon={anyOpen ? UnfoldLessIcon : UnfoldMoreIcon} size={14} />
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+/**
+ * Resolves every visible collapsible group key in a host scope (projects, custom project groups,
+ * optional Pinned section/folders, and No project, excluding Bots) along with live open/collapsed
+ * summary flags.
+ */
+function useHostCollapsibleScope({
+  hostId,
+  own,
+  allProjects,
+  groups,
+  scratch,
+  noProjPinned,
+  includePinnedHeader,
+  includePinnedFolders,
+}: {
+  hostId: string | null
+  own: readonly Project[]
+  allProjects: readonly Project[]
+  groups: readonly ProjectGroup[]
+  scratch: boolean
+  noProjPinned: boolean
+  includePinnedHeader: boolean
+  includePinnedFolders: boolean
+}) {
+  const pinnedRows = useSessionsStore((s) =>
+    includePinnedHeader
+      ? pinnedSummaries(s.byId).some(
+          (summary) =>
+            summary.archivedAt == null &&
+            isGloballyPinned(summary) &&
+            hostOfSession(summary) === hostId &&
+            !isSessionInArchivedProject(summary, allProjects),
+        )
+      : false,
+  )
+  const pinnedTaskRows = useTasksStore((s) =>
+    includePinnedHeader
+      ? pinnedTasks(s.summaries).some((task) => {
+          if (hostOfPath(task.projectPath) !== hostId) return false
+          const owner = findProjectForPath(allProjects, task.projectPath)
+          return !(owner && isProjectArchived(owner))
+        })
+      : false,
+  )
+  const scope = useMemo(() => {
+    const groupIds = new Set(groups.map((group) => group.id))
+    const customGroupKeys = groups.map((group) => projectGroupCollapseKey(hostId, group.id))
+    const scopedProjects = includePinnedFolders
+      ? own
+      : own.filter((project) => project.pinnedAt == null)
+    const hasPinnedFolders =
+      includePinnedFolders &&
+      (own.some((project) => project.pinnedAt != null) || (scratch && noProjPinned))
+    const hasPinnedSection =
+      includePinnedHeader && (hasPinnedFolders || pinnedRows || pinnedTaskRows)
+    const nestedProjectKeys = new Set<string>()
+    for (const project of scopedProjects) {
+      if (project.pinnedAt != null) {
+        if (hasPinnedSection) nestedProjectKeys.add(project.path)
+      } else if (project.groupId && groupIds.has(project.groupId)) {
+        nestedProjectKeys.add(project.path)
+      }
+    }
+    const includeNoProject = scratch && (includePinnedFolders || !noProjPinned)
+    return collectSidebarCollapsibleScope({
+      projectKeys: scopedProjects.map((project) => project.path),
+      customGroupKeys,
+      nestedProjectKeys,
+      pinnedGroupKey: hasPinnedSection ? PINNED_GROUP : null,
+      noProjectGroupKey: includeNoProject ? noProjectGroup(hostId) : null,
+      noProjectNestedInPinned: hasPinnedSection && noProjPinned,
+    })
+  }, [
+    groups,
+    hostId,
+    includePinnedFolders,
+    includePinnedHeader,
+    noProjPinned,
+    own,
+    pinnedRows,
+    pinnedTaskRows,
+    scratch,
+  ])
+  const anyOpen = useViewStore((s) => hasAnyOpenSidebarGroup(s.collapsedProjects, scope))
+  const anyCollapsed = useViewStore((s) => hasAnyCollapsedSidebarGroup(s.collapsedProjects, scope))
+  return { scope, anyOpen, anyCollapsed }
 }
 
 /** Sort button for a Projects or host header; hover-revealed in manual mode, highlighted in activity mode. */
@@ -793,6 +916,7 @@ const ProjectList = memo(function ProjectList({
   away?: boolean
 }) {
   const groups = useProjectsStore((s) => hostProjectGroups(s.projectGroups, hostId))
+  const scratch = useHasNoProjectSessions(hostId)
   const shown = useMemo(() => projects.filter((project) => project.pinnedAt == null), [projects])
   const renderGroupedProject = useCallback(
     (project: Project, handleRef: (element: Element | null) => void) => (
@@ -846,20 +970,23 @@ const ProjectList = memo(function ProjectList({
       />
     )
   }
-  const noProjectRow = !noProjectPinned ? (
-    <ProjectGroup
-      project={null}
-      hint={undefined}
-      shownBotIds={shownBotIds}
-      onEdit={onEdit}
-      onImport={onImport}
-      onArchive={onArchive}
-      onRemove={onRemove}
-      onCreateGroup={onCreateGroup}
-      hostId={hostId}
-      away={away}
-    />
-  ) : null
+  const noProjectRow =
+    !noProjectPinned && scratch ? (
+      <div className="kettu-side-sortable">
+        <ProjectGroup
+          project={null}
+          hint={undefined}
+          shownBotIds={shownBotIds}
+          onEdit={onEdit}
+          onImport={onImport}
+          onArchive={onArchive}
+          onRemove={onRemove}
+          onCreateGroup={onCreateGroup}
+          hostId={hostId}
+          away={away}
+        />
+      </div>
+    ) : null
   if (groups.length > 0) {
     return (
       <>
@@ -915,6 +1042,7 @@ const ProjectList = memo(function ProjectList({
 const SingleHostProjects = memo(function SingleHostProjects({
   hostId,
   projects,
+  allProjects,
   nameHints,
   shownBotIds,
   onEdit,
@@ -926,6 +1054,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
 }: {
   hostId: string | null
   projects: readonly Project[]
+  allProjects: readonly Project[]
   nameHints: ReadonlyMap<string, string>
   shownBotIds: ReadonlySet<string> | undefined
   onEdit: (project: Project) => void
@@ -952,9 +1081,24 @@ const SingleHostProjects = memo(function SingleHostProjects({
   const [labelMenuMounted, setLabelMenuMounted] = useState(false)
   const scratch = useHasNoProjectSessions(hostId)
   const pinned = useProjectsStore((s) => noProjectPinned(s.noProjects, hostId))
+  const {
+    scope: groupScope,
+    anyOpen,
+    anyCollapsed,
+  } = useHostCollapsibleScope({
+    hostId,
+    own,
+    allProjects,
+    groups,
+    scratch,
+    noProjPinned: pinned,
+    includePinnedHeader: true,
+    includePinnedFolders: true,
+  })
+  const hasCollapsibleGroups = groupScope.allKeys.length > 0
   const showState = remoteHost !== null && remoteHost.connection.state !== 'online'
   const showSortControl = own.length > 0 || scratch || groups.length > 0 || projectSort !== 'manual'
-  const hasContextMenu = showSortControl || canManageGroups
+  const hasContextMenu = showSortControl || canManageGroups || hasCollapsibleGroups
   const headerBar = (
     <div
       data-kettu-slot="sidebar-group"
@@ -973,6 +1117,12 @@ const SingleHostProjects = memo(function SingleHostProjects({
               value={projectSort}
               onChange={setProjectSort}
               onOpenChange={setSortOpen}
+            />
+          )}
+          {hasCollapsibleGroups && (
+            <ToggleAllGroupsButton
+              anyOpen={anyOpen}
+              onToggle={() => setAllGroupsCollapsed(groupScope.allKeys, anyOpen)}
             />
           )}
           <LocateCurrentSessionButton />
@@ -999,12 +1149,32 @@ const SingleHostProjects = memo(function SingleHostProjects({
               {showSortControl && (
                 <ProjectSortMenuItems value={projectSort} onChange={setProjectSort} />
               )}
-              {showSortControl && canManageGroups && <DropdownMenuSeparator />}
+              {showSortControl && (canManageGroups || hasCollapsibleGroups) && (
+                <DropdownMenuSeparator />
+              )}
               {canManageGroups && (
                 <DropdownMenuItem onClick={() => onCreateGroup(hostId)}>
                   <MenuGlyph icon={Layers01Icon} />
                   {t('projectGroup.menu.newGroup')}
                 </DropdownMenuItem>
+              )}
+              {hasCollapsibleGroups && (
+                <>
+                  <DropdownMenuItem
+                    disabled={!anyOpen}
+                    onClick={() => setAllGroupsCollapsed(groupScope.allKeys, true)}
+                  >
+                    <MenuGlyph icon={UnfoldLessIcon} />
+                    {t('nav.collapseAllGroups')}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={!anyCollapsed}
+                    onClick={() => setAllGroupsCollapsed(groupScope.allKeys, false)}
+                  >
+                    <MenuGlyph icon={UnfoldMoreIcon} />
+                    {t('nav.expandAllGroups')}
+                  </DropdownMenuItem>
+                </>
               )}
             </ContextMenuContent>
           )}
@@ -1125,14 +1295,20 @@ const HostSection = memo(function HostSection({
   const hasShownPins = includePins && hasPins
   const hasProjects =
     own.some((project) => project.pinnedAt == null) || groups.length > 0 || (scratch && !pinned)
-  const foldAll = () => {
-    const keys = [noProjectGroup(hostId), ...own.map((project) => project.path)]
-    useViewStore.setState((s) => {
-      const collapsedProjects = { ...s.collapsedProjects }
-      for (const folder of keys) collapsedProjects[folder] = true
-      return { collapsedProjects }
-    })
-  }
+  const {
+    scope: hostGroupScope,
+    anyOpen: anyHostGroupOpen,
+    anyCollapsed: anyHostGroupCollapsed,
+  } = useHostCollapsibleScope({
+    hostId,
+    own,
+    allProjects,
+    groups,
+    scratch,
+    noProjPinned: pinned,
+    includePinnedHeader: false,
+    includePinnedFolders: includePins,
+  })
   const startSession = () => {
     // As New session's host picker does: the host's first project, or No project without one.
     const first = own.find((project) => !project.missing)
@@ -1159,9 +1335,19 @@ const HostSection = memo(function HostSection({
           {t('projectGroup.menu.newGroup')}
         </DropdownMenuItem>
       )}
-      <DropdownMenuItem disabled={own.length === 0 && !scratch} onClick={foldAll}>
-        <MenuGlyph icon={FolderMinusIcon} />
-        {t('hosts.foldAll')}
+      <DropdownMenuItem
+        disabled={hostGroupScope.allKeys.length === 0 || !anyHostGroupOpen}
+        onClick={() => setAllGroupsCollapsed(hostGroupScope.allKeys, true)}
+      >
+        <MenuGlyph icon={UnfoldLessIcon} />
+        {t('nav.collapseAllGroups')}
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={hostGroupScope.allKeys.length === 0 || !anyHostGroupCollapsed}
+        onClick={() => setAllGroupsCollapsed(hostGroupScope.allKeys, false)}
+      >
+        <MenuGlyph icon={UnfoldMoreIcon} />
+        {t('nav.expandAllGroups')}
       </DropdownMenuItem>
       <DropdownMenuSeparator />
       {hostId !== null && <RemoteDesktopMenuItem hostId={hostId} hostName={label} online={!away} />}
@@ -1746,6 +1932,38 @@ const ProjectGroup = memo(function ProjectGroup({
     const canCollapse = allShown ? limitRows(rows, false, keepRow).hidden > 0 : next.hidden > 0
     return { limited: next, collapsible: canCollapse }
   }, [rows, allShown, shownRowIdInTail, projectDraftedIds])
+  const showingAllRows = open && allShown && collapsible && rows.length > ROWS_SHOWN
+  const folderRowRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const folderRow = folderRowRef.current
+    if (!folderRow) return
+    if (!showingAllRows) {
+      folderRow.removeAttribute('data-stuck')
+      return
+    }
+    const scroller = folderRow.closest<HTMLElement>('.ui-as-side__nav')
+    const container = folderRow.parentElement
+    if (!scroller || !container) return
+    let wasStuck = false
+    const syncStuck = () => {
+      const nextStuck =
+        folderRow.getBoundingClientRect().top > container.getBoundingClientRect().top + 0.5
+      if (nextStuck !== wasStuck) {
+        wasStuck = nextStuck
+        folderRow.toggleAttribute('data-stuck', nextStuck)
+      }
+    }
+    syncStuck()
+    scroller.addEventListener('scroll', syncStuck, { passive: true })
+    const observer = new ResizeObserver(syncStuck)
+    observer.observe(scroller)
+    observer.observe(container)
+    return () => {
+      scroller.removeEventListener('scroll', syncStuck)
+      observer.disconnect()
+      folderRow.removeAttribute('data-stuck')
+    }
+  }, [showingAllRows])
   if (!project && tree.length === 0) return null
   const toggle = () => toggleGroup(key)
   const newLabel = project ? t('project.newSessionIn', { name }) : t('project.newSessionNoProject')
@@ -1935,8 +2153,10 @@ const ProjectGroup = memo(function ProjectGroup({
   return (
     <>
       <div
+        ref={folderRowRef}
         className="ui-as-chat-folder-row"
         data-has-tools=""
+        data-sticky={showingAllRows ? '' : undefined}
         data-menu={moreOpen || menuOpen || undefined}
       >
         <ContextMenu
@@ -1985,6 +2205,22 @@ const ProjectGroup = memo(function ProjectGroup({
           )}
           {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
         </ContextMenu>
+        {showingAllRows && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-folder-show-less=""
+            aria-label={t('list.showLess')}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation()
+              showAllRows(key, false)
+            }}
+            className="kettu-folder-show-less"
+          >
+            {t('list.showLess')}
+          </button>
+        )}
         <span className="ui-as-chat-row__tools">
           <DropdownMenu
             open={moreOpen}
@@ -2094,12 +2330,11 @@ function useKeptNodes(next: SessionNode[]): SessionNode[] {
 }
 
 function toggleGroup(key: string): void {
-  useViewStore.setState((s) => {
-    const collapsedProjects = { ...s.collapsedProjects }
-    if (collapsedProjects[key]) delete collapsedProjects[key]
-    else collapsedProjects[key] = true
-    return { collapsedProjects }
-  })
+  useViewStore.setState((s) => toggleSidebarGroupCollapse(s, key))
+}
+
+function setAllGroupsCollapsed(keys: readonly string[], collapsed: boolean): void {
+  useViewStore.setState((s) => setSidebarGroupsCollapsed(s, keys, collapsed) ?? s)
 }
 
 /**

@@ -1014,6 +1014,72 @@
 .ui-as-chat-folder-row {
   contain: layout style;
 }
+/* While a project folder shows all rows, stick its header to the top of the sidebar scroller with
+   an opaque sidebar ground, a bottom hairline only while stuck, and a compact Show less button
+   before the hover tools without shifting layout or dodging the pointer. */
+.ui-as.ui-as .ui-as-chat-folder-row[data-sticky] {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  align-items: center;
+  background: var(--bg-sidebar);
+}
+.ui-as.ui-as .ui-as-chat-folder-row[data-sticky][data-stuck] {
+  box-shadow: inset 0 -1px 0 0 var(--border-subtle);
+}
+.ui-as.ui-as .ui-as-chat-folder-row[data-sticky]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--sidebar-item-radius);
+  background: transparent;
+  pointer-events: none;
+}
+.ui-as.ui-as
+  .ui-as-chat-folder-row[data-sticky]:is(:hover, :has(:focus-visible), [data-menu])::before {
+  background: var(--hover);
+}
+.ui-as.ui-as .ui-as-chat-folder-row[data-sticky] > .ui-as-chat-folder {
+  position: relative;
+  z-index: 1;
+  padding-right: 6px;
+  background: transparent;
+}
+.ui-as.ui-as .ui-as-chat-folder-row[data-sticky] .kettu-row-end {
+  min-width: 0;
+}
+.ui-as.ui-as .ui-as-chat-folder-row[data-sticky] .kettu-row-end[data-empty] {
+  display: none;
+}
+.ui-as.ui-as .ui-as-chat-folder-row[data-sticky] > .ui-as-chat-row__tools {
+  position: relative;
+  top: auto;
+  right: auto;
+  z-index: 1;
+  flex: none;
+  padding-right: 4px;
+}
+.kettu-folder-show-less {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  margin-right: 4px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  transition: color var(--duration-fast) ease;
+}
+.kettu-folder-show-less:hover {
+  color: var(--fill-ink);
+}
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
   /* An empty status slot leaves row content and badges flush against the always-visible tools. */
   :is(.ui-as-chat-row, .ui-as-chat-folder-row) .kettu-row-end[data-empty] {
@@ -1037,6 +1103,14 @@
     .kettu-row-end {
     opacity: 0;
     transition: none;
+  }
+  .ui-as.ui-as .ui-as-chat-folder-row[data-sticky] > .ui-as-chat-row__tools {
+    pointer-events: none;
+  }
+  .ui-as.ui-as
+    .ui-as-chat-folder-row[data-sticky]:is(:hover, :has(:focus-visible), [data-menu])
+    > .ui-as-chat-row__tools {
+    pointer-events: auto;
   }
   /* Badged rows stay flush right while idle, then swap the end slot to 42 px (+ 8 px gap + 6 px
      padding = 56 px) for two tools or 16 px (+ 8 px + 6 px = 30 px) for a single More button
@@ -1142,7 +1216,9 @@
   .kettu-bot-section-running,
   .kettu-bot-size-tool,
   .kettu-bot-row__top-end,
+  .kettu-folder-show-less,
   .kettu-projects-sort,
+  .kettu-projects-toggle-all,
   .kettu-host-label__state,
   .kettu-project-pin-mark,
   .kettu-row-time,
@@ -1170,7 +1246,9 @@
     .kettu-bot-section-running,
     .kettu-bot-size-tool,
     .kettu-bot-row__top-end,
+    .kettu-folder-show-less,
     .kettu-projects-sort,
+    .kettu-projects-toggle-all,
     .kettu-host-label__state,
     .kettu-project-pin-mark,
     .kettu-row-time,
@@ -1433,6 +1511,20 @@ li[data-row-exit='dust'] > * {
   background: var(--shell-accent-soft);
   color: var(--shell-accent);
 }
+.kettu-projects-toggle-all {
+  flex: none;
+  margin: -4px 0;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-toggle-all {
+  opacity: 1;
+  pointer-events: auto;
+}
 /* Multi-host computer list: space host sections via container gap and draw inter-host hairlines
    outside each section's border box so drag feedback and placeholders keep identical metrics. */
 .kettu-side-list .kettu-side-hosts {
@@ -1499,8 +1591,10 @@ li[data-row-exit='dust'] > * {
   flex-direction: column;
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
-  .kettu-projects-sort {
+  .kettu-projects-sort,
+  .kettu-projects-toggle-all {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 .kettu-host-head {
@@ -1587,6 +1681,8 @@ li[data-row-exit='dust'] > * {
 .ui-as-app[data-collapsed] .kettu-add-project,
 .ui-as-app[data-collapsed] .kettu-locate-session,
 .ui-as-app[data-collapsed] .kettu-projects-sort,
+.ui-as-app[data-collapsed] .kettu-projects-toggle-all,
+.ui-as-app[data-collapsed] .kettu-folder-show-less,
 .ui-as-app[data-collapsed] .kettu-bot-size-tool,
 .ui-as-app[data-collapsed] .kettu-bot-section-running,
 .ui-as-app[data-collapsed] .kettu-bot-row__expand,
