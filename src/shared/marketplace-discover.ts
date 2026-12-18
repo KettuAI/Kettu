@@ -288,7 +288,7 @@ const DANGLING_ZH_CONNECTOR_RE = /(?:和|与|或|及|以及|并|并且|但|但�
  * falls back to the end of the last complete sentence; otherwise strips the ellipsis plus any
  * dangling trailing punctuation or connector words.
  */
-function stripTrailingEllipsis(text: string): string {
+export function stripTrailingEllipsis(text: string): string {
   if (!TRAILING_ELLIPSIS_RE.test(text)) return text
   const withoutEllipsis = text.replace(TRAILING_ELLIPSIS_RE, '').trimEnd()
   if (!withoutEllipsis) return ''
