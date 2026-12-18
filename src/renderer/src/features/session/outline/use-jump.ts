@@ -58,10 +58,17 @@ export function useJumpToMessage(
   const { scrollToMessage } = useMessageScroller()
   const [waiting, setWaiting] = useState<string | null>(null)
   const jumping = useRef(0)
+  const activeHold = useRef<(() => void) | null>(null)
   const failureToast = useRef<ToastId | null>(null)
   const jumpRef = useRef<(target: JumpTarget, options?: JumpOptions) => Promise<boolean>>(
     async () => false,
   )
+  const releaseHold = useCallback(() => {
+    const release = activeHold.current
+    if (!release) return
+    activeHold.current = null
+    release()
+  }, [])
   const dismissFailure = useCallback(() => {
     if (failureToast.current !== null) {
       dismissToast(failureToast.current)
@@ -71,9 +78,10 @@ export function useJumpToMessage(
   useEffect(
     () => () => {
       jumping.current++
+      releaseHold()
       dismissFailure()
     },
-    [sessionId, dismissFailure],
+    [sessionId, dismissFailure, releaseHold],
   )
 
   /**
@@ -128,6 +136,7 @@ export function useJumpToMessage(
       if (!view || !column) return false
       dismissFailure()
       const id = ++jumping.current
+      releaseHold()
       const current = (): boolean => jumping.current === id
       const timer = setTimeout(() => {
         if (current()) setWaiting(target.entryId)
@@ -166,14 +175,17 @@ export function useJumpToMessage(
       }
       if (!current()) return false
       options.onRevealed?.()
-      jumps.hold(true)
+      if (!current()) return false
+      const release = jumps.hold()
+      activeHold.current = release
       try {
         return await settle(view, column, resolvedKey, options.instant ?? false, current)
       } finally {
-        if (current()) jumps.hold(false)
+        if (activeHold.current === release) activeHold.current = null
+        release()
       }
     },
-    [sessionId, viewport, content, jumps, settle, dismissFailure, t],
+    [sessionId, viewport, content, jumps, settle, dismissFailure, releaseHold, t],
   )
 
   useEffect(() => {

@@ -3574,9 +3574,11 @@ describe('renderer store async synchronization races', () => {
       // 3. On-demand gap loading forward ('after') fails cleanly with retry state, then succeeds on retry.
       failNextGap = true
       expect(await threadsMod.loadGap('S-long', 'after', true)).toBe(false)
-      expect(threadsMod.useThreadsStore.getState().replicas['S-long']?.gap?.failure?.message).toBe(
-        'Host busy',
-      )
+      expect(threadsMod.useThreadsStore.getState().replicas['S-long']?.gap?.failure).toMatchObject({
+        message: 'Host busy',
+        direction: 'after',
+        count: 1,
+      })
       expect(await threadsMod.loadGap('S-long', 'after', true)).toBe(true)
       const afterForward = threadsMod.useThreadsStore.getState().replicas['S-long']!
       expect(afterForward.gap).toMatchObject({ from: 160, before: 79500, failure: null })
@@ -3696,6 +3698,121 @@ describe('renderer store async synchronization races', () => {
           posOf,
         }),
       ).toBe('u-tail')
+    })
+
+    it('preserves failure direction on history-gap load failure and retries from that side (#6984)', async () => {
+      const threadsMod = await import('./threads')
+      const makeEntries = (start: number, count: number): ThreadEntry[] =>
+        Array.from({ length: count }, (_, i) => ({
+          kind: 'user' as const,
+          id: `e-${start + i}`,
+          content: [{ type: 'text' as const, text: `msg ${start + i}` }],
+        }))
+
+      const windowCalls: Array<{ before?: number; from?: number; alignTurn?: boolean }> = []
+      const pageCalls: Array<{ before?: number; from?: number }> = []
+      let failPageCount = 2
+      let failAfterCount = 0
+
+      hostMock.mockImplementation(
+        (
+          method: string,
+          params?: { sessionId?: string; before?: number; from?: number; alignTurn?: boolean },
+        ) => {
+          const id = params?.sessionId ?? ''
+          if (method === 'sessions.watch' || method === 'sessions.unwatch') {
+            return Promise.resolve(undefined)
+          }
+          if (method === 'sessions.open') {
+            return Promise.resolve({
+              ...makeSnapshot(id, 10),
+              entries: makeEntries(9500, 500),
+              older: 9500,
+            })
+          }
+          if (method === 'sessions.pageWindow') {
+            windowCalls.push({
+              before: params?.before,
+              from: params?.from,
+              alignTurn: params?.alignTurn,
+            })
+            if (params?.alignTurn === false && failAfterCount > 0) {
+              failAfterCount--
+              return Promise.reject(new Error('After side failed'))
+            }
+            if (params?.from === 0) {
+              return Promise.resolve({ entries: makeEntries(0, 80), older: null, newer: 80 })
+            }
+            return Promise.resolve({ entries: makeEntries(80, 80), older: 80, newer: 160 })
+          }
+          if (method === 'sessions.page') {
+            pageCalls.push({ before: params?.before, from: params?.from })
+            if (failPageCount > 0) {
+              failPageCount--
+              return Promise.reject(new Error('Tail page failed'))
+            }
+            return Promise.resolve({ entries: makeEntries(9400, 100), older: 9400 })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      threadsMod.keepWatched(['S-gap-dir'])
+      await threadsMod.focusSession('S-gap-dir')
+      expect(await threadsMod.loadForJump('S-gap-dir', { pos: 0, entryId: 'e-0' })).toEqual({
+        ok: true,
+      })
+      expect(windowCalls).toHaveLength(1)
+
+      // Loading from the live tail ('before') fails twice and records direction: 'before'.
+      expect(await threadsMod.loadGap('S-gap-dir', 'before')).toBe(false)
+      expect(
+        threadsMod.useThreadsStore.getState().replicas['S-gap-dir']?.gap?.failure,
+      ).toMatchObject({
+        message: 'Tail page failed',
+        direction: 'before',
+        count: 1,
+      })
+      // Auto-retry before backoff elapses is suppressed.
+      expect(threadsMod.loadGap('S-gap-dir')).toBeUndefined()
+
+      // Forced retry with omitted direction reuses the failed 'before' side (not 'after').
+      expect(await threadsMod.loadGap('S-gap-dir', undefined, true)).toBe(false)
+      expect(windowCalls).toHaveLength(1)
+      expect(pageCalls).toEqual([
+        { before: 9500, from: undefined },
+        { before: 9500, from: undefined },
+      ])
+      expect(
+        threadsMod.useThreadsStore.getState().replicas['S-gap-dir']?.gap?.failure,
+      ).toMatchObject({
+        message: 'Tail page failed',
+        direction: 'before',
+        count: 2,
+      })
+
+      // Explicit failure on the opposite side resets backoff count and updates failure direction.
+      failAfterCount = 1
+      expect(await threadsMod.loadGap('S-gap-dir', 'after', true)).toBe(false)
+      expect(
+        threadsMod.useThreadsStore.getState().replicas['S-gap-dir']?.gap?.failure,
+      ).toMatchObject({
+        message: 'After side failed',
+        direction: 'after',
+        count: 1,
+      })
+
+      // Retrying from the live tail ('before') succeeds and retreats gap.before without touching gap.from.
+      expect(await threadsMod.loadGap('S-gap-dir', 'before', true)).toBe(true)
+      const afterRetry = threadsMod.useThreadsStore.getState().replicas['S-gap-dir']!
+      expect(afterRetry.gap).toMatchObject({
+        from: 80,
+        before: 9400,
+        beforeEntryId: 'e-9400',
+        failure: null,
+      })
+      expect(afterRetry.state?.byId['e-9400']).toBeDefined()
+      expect(afterRetry.state?.byId['e-80']).toBeUndefined()
     })
 
     it('caches estimateOf across identical and shareSignatureSlot-linked byId snapshots', async () => {

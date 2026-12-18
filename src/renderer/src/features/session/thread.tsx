@@ -14,6 +14,7 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { ToastId } from '@renderer/components/affect/toaster'
 import {
   MessageScroller,
   MessageScrollerContent,
@@ -26,6 +27,7 @@ import {
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { dismissToast, showToast } from '@renderer/components/ui/toast'
 import { BotLastSyncLine } from '@renderer/features/bots/bot-last-sync-line'
 import { GroupChatIntro } from '@renderer/features/bots/group-chat-intro'
 import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
@@ -41,6 +43,7 @@ import {
   loadGap,
   loadOlder,
   useThreadsStore,
+  type HistoryGapDirection,
 } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import { createShellResizeDeferrer, isShellResizing } from '@renderer/features/shell/shell-resize'
@@ -124,7 +127,14 @@ function findRenderedItem(column: HTMLElement, itemKey: string): HTMLElement | n
 }
 
 type PendingScrollAnchor =
-  { kind: 'bottom' } | { kind: 'item'; key: string; viewportTop: number; scrollTop: number }
+  | { kind: 'bottom'; forGapBeforeId?: string | null }
+  | {
+      kind: 'item'
+      key: string
+      viewportTop: number
+      scrollTop: number
+      forGapBeforeId?: string | null
+    }
 
 const isWebClient = (): boolean =>
   typeof window !== 'undefined' &&
@@ -232,6 +242,7 @@ interface ThreadItemProps {
   isTail: boolean
   isLatestRun: boolean
   isReturnTarget: boolean
+  onLoadGap: (direction: HistoryGapDirection) => void
 }
 
 function sameThreadItem(a: ThreadItemProps, b: ThreadItemProps): boolean {
@@ -247,6 +258,7 @@ function sameThreadItem(a: ThreadItemProps, b: ThreadItemProps): boolean {
     a.isTail === b.isTail &&
     a.isLatestRun === b.isLatestRun &&
     a.isReturnTarget === b.isReturnTarget &&
+    a.onLoadGap === b.onLoadGap &&
     sameItem(a.item, b.item)
   )
 }
@@ -264,6 +276,7 @@ const ThreadItem = memo(function ThreadItem({
   isTail,
   isLatestRun,
   isReturnTarget,
+  onLoadGap,
 }: ThreadItemProps) {
   if (item.type === 'history_gap') {
     return (
@@ -272,7 +285,7 @@ const ThreadItem = memo(function ThreadItem({
         data-history-gap=""
         className={spacingClass || undefined}
       >
-        <HistoryGapRow sessionId={sessionId} />
+        <HistoryGapRow sessionId={sessionId} onLoadGap={onLoadGap} />
       </MessageScrollerItem>
     )
   }
@@ -491,9 +504,10 @@ export interface ThreadJumps {
   reveal(key: string): Promise<string | void>
   /**
    * Holds the rendering of older items and the loading of older pages while a jump's scroll
-   * settles: either would prepend items and cut the scroll short.
+   * settles: either would prepend items and cut the scroll short. Returns an idempotent release
+   * callback so overlapping or interrupted jumps cannot leak the hold.
    */
-  hold(on: boolean): void
+  hold(): () => void
 }
 
 /**
@@ -626,7 +640,13 @@ function OlderLoadMore({ sessionId }: { sessionId: string }) {
 }
 
 /** Between an earlier jumped window and the live tail: loads skipped history on demand or retries. */
-function HistoryGapRow({ sessionId }: { sessionId: string }) {
+function HistoryGapRow({
+  sessionId,
+  onLoadGap,
+}: {
+  sessionId: string
+  onLoadGap: (direction: HistoryGapDirection) => void
+}) {
   const { t } = useTranslation(['session', 'common'])
   const gap = useThreadsStore((s) => s.replicas[sessionId]?.gap ?? null)
   if (!gap) return null
@@ -644,6 +664,7 @@ function HistoryGapRow({ sessionId }: { sessionId: string }) {
     )
   }
   if (gap.failure) {
+    const direction = gap.failure.direction
     return (
       <div
         role="alert"
@@ -653,7 +674,7 @@ function HistoryGapRow({ sessionId }: { sessionId: string }) {
         <span className="min-w-0 truncate" title={gap.failure.message}>
           {t('thread.gapFailed')}
         </span>
-        <Button size="xs" variant="outline" onClick={() => void loadGap(sessionId, 'after', true)}>
+        <Button size="xs" variant="outline" onClick={() => onLoadGap(direction)}>
           {t('common:actions.retry')}
         </Button>
         <span aria-hidden className="h-px flex-1 bg-border" />
@@ -663,7 +684,7 @@ function HistoryGapRow({ sessionId }: { sessionId: string }) {
   return (
     <div className="flex items-center justify-center gap-3 py-2">
       <span aria-hidden className="h-px flex-1 bg-border" />
-      <Button size="xs" variant="ghost" onClick={() => void loadGap(sessionId, 'after', true)}>
+      <Button size="xs" variant="ghost" onClick={() => onLoadGap('after')}>
         {t('thread.loadMore')}
       </Button>
       <span aria-hidden className="h-px flex-1 bg-border" />
@@ -741,7 +762,7 @@ export const Thread = memo(function Thread({
   /** The enclosing page locks messaging (such as a paused Bot). */
   locked?: boolean
 }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'common'])
   const autoCollapseAfterTurn = useSettingsStore(
     (s) => s.settings.thread.autoCollapseAfterTurn ?? DEFAULT_SETTINGS.thread.autoCollapseAfterTurn,
   )
@@ -769,6 +790,7 @@ export const Thread = memo(function Thread({
   // Another session's footer may share a key, so a switch made from the keyboard starts clear.
   useEffect(() => () => hoverReply(null), [sessionId])
   const sent = lastSent(order, signature)
+  const holdsRef = useRef(new Set<symbol>())
   const [held, setHeld] = useState(false)
   // Reopening a session restores its saved reading position unless Search asked to reveal a message.
   const [returning] = useState(() =>
@@ -835,6 +857,20 @@ export const Thread = memo(function Thread({
     returnToRef.current = returnTo
     followBottomRef.current = followBottom
   }, [gap, gapOpen, gapStart, gapEnd, returnTo, followBottom])
+  const returnFailureToast = useRef<ToastId | null>(null)
+  const dismissReturnFailure = useCallback(() => {
+    if (returnFailureToast.current !== null) {
+      dismissToast(returnFailureToast.current)
+      returnFailureToast.current = null
+    }
+  }, [])
+  useEffect(() => () => dismissReturnFailure(), [sessionId, dismissReturnFailure])
+  useEffect(() => {
+    if (returnTo === null) dismissReturnFailure()
+  }, [returnTo, dismissReturnFailure])
+  const [pagesLoaded, setPagesLoaded] = useState(false)
+  const [returnFailed, setReturnFailed] = useState(false)
+  const [returnAttempt, setReturnAttempt] = useState(0)
   // 不再在后台无条件连续展开整个离屏 gap：仅当用户滚动接近 gap 时按需展开，
   // 避免切回长会话或大纲跳转后在视口外一口气挂载数百条消息导致 CPU 暴涨。
   const jumps = useMemo<ThreadJumps>(
@@ -846,21 +882,31 @@ export const Thread = memo(function Thread({
           userScrolledRef.current = false
           followBottomRef.current = false
           returnToRef.current = null
+          dismissReturnFailure()
           setFollowBottom(false)
           setReturnTo(null)
+          setReturnFailed(false)
           setReturnPositioned(true)
           setPinnedKey(key)
           revealing.current = { key, resolve }
           setRevealTick((tick) => tick + 1)
         }),
-      hold: setHeld,
+      hold: () => {
+        const token = Symbol()
+        holdsRef.current.add(token)
+        setHeld(true)
+        return () => {
+          if (holdsRef.current.delete(token) && holdsRef.current.size === 0) {
+            setHeld(false)
+          }
+        }
+      },
     }),
-    [],
+    [dismissReturnFailure],
   )
   const older = useThreadsStore((s) => s.replicas[sessionId]?.older ?? null)
   const hasOlder = older !== null
   // A replica dropped since holds only the latest page: the pages it was read in load first.
-  const [pagesLoaded, setPagesLoaded] = useState(false)
   const loadTo = returnTo?.older ?? 0
   const needsPages =
     returnTo !== null &&
@@ -868,18 +914,48 @@ export const Thread = memo(function Thread({
     !pagesLoaded &&
     ((older !== null && older > loadTo) || hasHistoryGap)
   useEffect(() => {
-    if (!needsPages || !returnTo) return
+    if (!needsPages || !returnTo || returnFailed) return
     let live = true
+    dismissReturnFailure()
     void loadForJump(sessionId, {
       pos: returnTo.entry ? null : loadTo,
       entryId: returnTo.entry ?? undefined,
-    }).then(() => {
-      if (live) setPagesLoaded(true)
+    }).then((loaded) => {
+      if (!live) return
+      if (loaded.ok) {
+        setPagesLoaded(true)
+        return
+      }
+      setReturnFailed(true)
+      if (loaded.error) {
+        returnFailureToast.current = showToast(
+          t('thread.outline.jumpFailed'),
+          {
+            label: t('common:actions.retry'),
+            onClick: () => {
+              returnFailureToast.current = null
+              if (returnToRef.current === null) return
+              setReturnFailed(false)
+              setReturnAttempt((attempt) => attempt + 1)
+            },
+          },
+          { tone: 'warning', description: loaded.error },
+        )
+      }
     })
     return () => {
       live = false
     }
-  }, [needsPages, sessionId, loadTo, returnTo])
+  }, [
+    needsPages,
+    sessionId,
+    loadTo,
+    returnTo,
+    returnFailed,
+    returnAttempt,
+    dismissReturnFailure,
+    t,
+  ])
   const prepareReturnWindow = useCallback(
     (position: ReadingPosition, at: number) => {
       const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
@@ -901,18 +977,22 @@ export const Thread = memo(function Thread({
   const markReturnPositioned = useCallback(() => setReturnPositioned(true), [])
   const finishReturn = useCallback(() => {
     returnToRef.current = null
+    dismissReturnFailure()
     setReturnTo(null)
-  }, [])
+    setReturnFailed(false)
+  }, [dismissReturnFailure])
   const resumeFollowBottom = useCallback(() => {
     collapseHistoryGap(sessionId)
     detachedRef.current = false
     userScrolledRef.current = false
     returnToRef.current = null
     followBottomRef.current = true
+    dismissReturnFailure()
     setReturnTo(null)
+    setReturnFailed(false)
     setReturnPositioned(true)
     setFollowBottom(true)
-  }, [sessionId])
+  }, [sessionId, dismissReturnFailure])
   const viewport = useRef<HTMLDivElement | null>(null)
   const content = useRef<HTMLDivElement | null>(null)
   const selected = useSelectedText(viewport)
@@ -983,7 +1063,8 @@ export const Thread = memo(function Thread({
     windowStateRef.current = windowState
     const anchor = pendingScrollAnchor.current
     if (!anchor) return
-    pendingScrollAnchor.current = null
+    const keepForGap = anchor.forGapBeforeId !== undefined && anchor.forGapBeforeId === gapBeforeId
+    if (!keepForGap) pendingScrollAnchor.current = null
     if (returnToRef.current !== null) return
     const view = viewport.current
     const column = content.current
@@ -1003,6 +1084,9 @@ export const Thread = memo(function Thread({
     const delta = currentViewportTop - anchor.viewportTop
     if (Math.abs(delta) > 0.5) {
       view.scrollTop = Math.max(0, view.scrollTop + delta)
+    }
+    if (keepForGap) {
+      anchor.scrollTop = view.scrollTop
     }
   }, [windowState, gapBeforeId])
   useEffect(() => {
@@ -1054,30 +1138,96 @@ export const Thread = memo(function Thread({
   const idleHandle = useRef<number | null>(null)
 
   const captureScrollAnchor = useCallback(
-    (view: HTMLElement | null, column: HTMLElement | null) => {
-      if (!view || !column || returnToRef.current !== null) return
+    (
+      view: HTMLElement | null,
+      column: HTMLElement | null,
+      options?: { forGapBeforeId?: string | null; skipHistoryGap?: boolean },
+    ): PendingScrollAnchor | null => {
+      if (!view || !column || returnToRef.current !== null) return null
       const distance = distanceFromEnd(view, column)
       if (
         followBottomRef.current &&
         !detachedRef.current &&
         (distance === null || distance <= STICK_TO_BOTTOM_THRESHOLD)
       ) {
-        pendingScrollAnchor.current = { kind: 'bottom' }
-        return
+        const anchor: PendingScrollAnchor = {
+          kind: 'bottom',
+          ...(options?.forGapBeforeId !== undefined && {
+            forGapBeforeId: options.forGapBeforeId,
+          }),
+        }
+        pendingScrollAnchor.current = anchor
+        return anchor
       }
-      const top = itemAtTop(view, column, {
+      let top = itemAtTop(view, column, {
         edgeThreshold: -1,
         detached: true,
       })
-      if (!top) return
-      pendingScrollAnchor.current = {
+      if (!top) return null
+      if (options?.skipHistoryGap && top.item === 'history-gap') {
+        const gapEl = findRenderedItem(column, 'history-gap')
+        let next = gapEl?.nextElementSibling ?? null
+        while (next && !(next instanceof HTMLElement && next.dataset.messageId)) {
+          next = next.nextElementSibling
+        }
+        if (next instanceof HTMLElement && next.dataset.messageId) {
+          top = {
+            item: next.dataset.messageId,
+            offset: next.getBoundingClientRect().top - view.getBoundingClientRect().top,
+          }
+        }
+      }
+      const anchor: PendingScrollAnchor = {
         kind: 'item',
         key: top.item,
         viewportTop: top.offset,
         scrollTop: view.scrollTop,
+        ...(options?.forGapBeforeId !== undefined && { forGapBeforeId: options.forGapBeforeId }),
       }
+      pendingScrollAnchor.current = anchor
+      return anchor
     },
     [],
+  )
+
+  const loadHistoryGap = useCallback(
+    (direction: HistoryGapDirection, now = false): Promise<boolean> | undefined => {
+      const beforeId = useThreadsStore.getState().replicas[sessionId]?.gap?.beforeEntryId ?? null
+      const started = loadGap(sessionId, direction, now)
+      if (!started) return undefined
+      if (direction === 'before') {
+        const view = viewport.current
+        const column = content.current
+        if (view && column) {
+          const captured = captureScrollAnchor(view, column, {
+            forGapBeforeId: beforeId,
+            skipHistoryGap: true,
+          })
+          if (windowStateRef.current !== null) setWindowState(null)
+          if (captured) {
+            void started.then((ok) => {
+              const currentGapBeforeId =
+                useThreadsStore.getState().replicas[sessionId]?.gap?.beforeEntryId ?? null
+              if (
+                (!ok || currentGapBeforeId === beforeId) &&
+                pendingScrollAnchor.current === captured
+              ) {
+                pendingScrollAnchor.current = null
+              }
+            })
+          }
+        }
+      }
+      return started
+    },
+    [sessionId, captureScrollAnchor],
+  )
+
+  const onGapRowLoad = useCallback(
+    (direction: HistoryGapDirection) => {
+      void loadHistoryGap(direction, true)
+    },
+    [loadHistoryGap],
   )
 
   const syncWidthBucket = useCallback(
@@ -1509,7 +1659,7 @@ export const Thread = memo(function Thread({
         const gapRect = gapEl.getBoundingClientRect()
         const threshold = Math.min(view.clientHeight * 0.85, 720)
         if (gapRect.top <= viewRect.bottom + threshold && gapRect.bottom >= viewRect.top - 120) {
-          const started = loadGap(sessionId, 'after')
+          const started = loadHistoryGap('after')
           if (started) {
             lastGapAutoLoadRef.current = {
               from: gap.from,
@@ -1518,9 +1668,7 @@ export const Thread = memo(function Thread({
             }
           }
         } else if (gapRect.bottom >= viewRect.top - threshold && gapRect.bottom < viewRect.top) {
-          captureScrollAnchor(view, column)
-          if (windowStateRef.current !== null) setWindowState(null)
-          const started = loadGap(sessionId, 'before')
+          const started = loadHistoryGap('before')
           if (started) {
             lastGapAutoLoadRef.current = {
               from: gap.from,
@@ -1540,7 +1688,7 @@ export const Thread = memo(function Thread({
     hasHistoryGap,
     shownFrom,
     showFrom,
-    captureScrollAnchor,
+    loadHistoryGap,
   ])
 
   const scheduleScrollSync = useCallback(
@@ -1758,7 +1906,7 @@ export const Thread = memo(function Thread({
           aria-label={t('thread.label')}
           className={cn(
             'outline-none [scroll-timeline:--scroll-fade-y_y]',
-            !returnPositioned && 'invisible',
+            !returnPositioned && !returnFailed && returnAttempt === 0 && 'invisible',
           )}
         >
           <div className="ks-thread__slot min-h-full w-full">
@@ -1808,6 +1956,7 @@ export const Thread = memo(function Thread({
                     isTail={isTail}
                     isLatestRun={isLatestRun}
                     isReturnTarget={isReturnTarget}
+                    onLoadGap={onGapRowLoad}
                   />
                 )
               })}
