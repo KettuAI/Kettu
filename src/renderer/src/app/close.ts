@@ -1,9 +1,11 @@
 import { isSplit } from '@renderer/features/split/layout'
+import { hasVisibleOverlay } from '@renderer/lib/overlay-layers'
 import { closeBotMemoryDoc, useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { closeSettings, closeSplitPane, useViewStore } from '@renderer/stores/view'
+import { closeSettings, closeSplitPane, goBack, useViewStore } from '@renderer/stores/view'
 import { leaveSession } from './actions'
 import { emitAppEvent } from './events'
+import { canShow, historyPlaces } from './history'
 import { dialogOpen, popupOpen } from './shortcuts'
 import { bottomTerminalUsed, sidePanelUsed } from './used-pane'
 
@@ -14,14 +16,23 @@ import { bottomTerminalUsed, sidePanelUsed } from './used-pane'
  * window under it.
  */
 export function closeCurrent(browserFocused = false): boolean {
+  if (hasVisibleOverlay('[role=alertdialog]')) return true
+  if (hasVisibleOverlay('[data-host-file-browser]')) {
+    emitAppEvent({ kind: 'close-host-file-browser' })
+    return true
+  }
   if (dialogOpen()) return true
-  const { settings, main, layout } = useViewStore.getState()
+  const { settings, main, layout, history } = useViewStore.getState()
   if (settings.open) {
     closeSettings()
     return true
   }
   if (main.kind === 'bot' && useBotPanelStore.getState().memoryDoc?.botId === main.botId) {
     closeBotMemoryDoc()
+    return true
+  }
+  if (main.kind === 'workflow-editor' && historyPlaces(history, 'back').length > 0) {
+    goBack(canShow)
     return true
   }
   if (bottomTerminalUsed(browserFocused)) {

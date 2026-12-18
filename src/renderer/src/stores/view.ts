@@ -2769,15 +2769,23 @@ export function openTask(taskId: string, { flow = true }: { flow?: boolean } = {
 
 /** Opens the dual-mode workflow editor (`workflowId === null` creates a new workflow). */
 export function openWorkflowEditor(workflowId: string | null, hostId?: string | null): void {
-  guardViewChange(() => {
-    useViewStore.setState((s) => ({
-      main:
-        hostId !== undefined
-          ? { kind: 'workflow-editor', workflowId, hostId }
-          : { kind: 'workflow-editor', workflowId },
-      settings: { ...s.settings, open: false },
-    }))
-  })
+  const before = useViewStore.getState()
+  const sameEditor =
+    before.main.kind === 'workflow-editor' &&
+    before.main.workflowId === workflowId &&
+    (before.main.hostId ?? null) === (hostId ?? null)
+  guardViewChange(
+    () => {
+      useViewStore.setState((s) => ({
+        main:
+          hostId !== undefined
+            ? { kind: 'workflow-editor', workflowId, hostId }
+            : { kind: 'workflow-editor', workflowId },
+        settings: { ...s.settings, open: false },
+      }))
+    },
+    { leavesMain: !sameEditor },
+  )
 }
 
 /** Opens the built-in Remote Desktop viewer targeting `hostId` (`null` on web client). */
