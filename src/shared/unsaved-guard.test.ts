@@ -215,4 +215,229 @@ describe('createUnsavedGuardController', () => {
     expect(ctrl.getSnapshot().pending).toBeNull()
     expect(ctrl.getSnapshot().hasDirty).toBe(false)
   })
+
+  it('aborts navigation when an editor stays dirty after save resolves (#6936, #6996)', async () => {
+    const ctrl = createUnsavedGuardController()
+    let savedBaseline = 'v0'
+    let draft = 'v1'
+    let resolveSave!: (ok: boolean) => void
+    const save = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSave = resolve
+        }),
+    )
+    ctrl.register({
+      id: 'memory',
+      scope: 'main',
+      isDirty: () => draft !== savedBaseline,
+      getName: () => 'Release notes',
+      save,
+    })
+
+    const proceed = vi.fn()
+    expect(ctrl.guard('main', proceed)).toBe(false)
+
+    const pendingAnswer = ctrl.answer('save')
+    expect(ctrl.getSnapshot().pending?.saving).toBe(true)
+
+    // User keeps typing while the save for v1 is still in flight.
+    savedBaseline = 'v1'
+    draft = 'v2'
+    resolveSave(true)
+    await pendingAnswer
+
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(proceed).not.toHaveBeenCalled()
+    expect(ctrl.getSnapshot().pending).toBeNull()
+    expect(ctrl.getSnapshot().hasDirty).toBe(true)
+
+    // A later navigation still guards the new unsaved edits.
+    expect(ctrl.guard('main', proceed)).toBe(false)
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('memory')
+  })
+
+  it('walks every dirty scope before running a direct proceed callback (#6995)', async () => {
+    const ctrl = createUnsavedGuardController()
+    let roleDirty = true
+    let memoryDirty = true
+    const saveRole = vi.fn(async () => {
+      roleDirty = false
+      return true
+    })
+    const saveMemory = vi.fn(async () => {
+      memoryDirty = false
+      return true
+    })
+    ctrl.register({
+      id: 'role',
+      scope: 'settings',
+      isDirty: () => roleDirty,
+      getName: () => 'Code Reviewer',
+      save: saveRole,
+    })
+    ctrl.register({
+      id: 'memory',
+      scope: 'main',
+      isDirty: () => memoryDirty,
+      getName: () => 'Release notes',
+      save: saveMemory,
+    })
+
+    // 1. Discarding the first scope prompts the second scope before calling proceed.
+    const proceedAfterDiscard = vi.fn()
+    expect(ctrl.guard(['settings', 'main'], proceedAfterDiscard)).toBe(false)
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('role')
+
+    await ctrl.answer('discard')
+    expect(proceedAfterDiscard).not.toHaveBeenCalled()
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('memory')
+
+    await ctrl.answer('discard')
+    expect(proceedAfterDiscard).toHaveBeenCalledTimes(1)
+    expect(ctrl.getSnapshot().pending).toBeNull()
+
+    // 2. Canceling the second prompt aborts the entire navigation and keeps both scopes protected.
+    const proceedCanceled = vi.fn()
+    expect(ctrl.guard(['settings', 'main'], proceedCanceled)).toBe(false)
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('role')
+
+    await ctrl.answer('discard')
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('memory')
+
+    await ctrl.answer('cancel')
+    expect(proceedCanceled).not.toHaveBeenCalled()
+    expect(ctrl.getSnapshot().pending).toBeNull()
+
+    // 3. Saving each scope sequentially advances through all scopes before running proceed.
+    const proceedAfterSave = vi.fn()
+    expect(ctrl.guard(['settings', 'main'], proceedAfterSave)).toBe(false)
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('role')
+
+    await ctrl.answer('save')
+    expect(saveRole).toHaveBeenCalledTimes(1)
+    expect(proceedAfterSave).not.toHaveBeenCalled()
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('memory')
+
+    await ctrl.answer('save')
+    expect(saveMemory).toHaveBeenCalledTimes(1)
+    expect(proceedAfterSave).toHaveBeenCalledTimes(1)
+    expect(ctrl.getSnapshot().pending).toBeNull()
+  })
+
+  it('aborts multi-scope navigation if the first editor stays dirty after save', async () => {
+    const ctrl = createUnsavedGuardController()
+    ctrl.register({
+      id: 'role',
+      scope: 'settings',
+      isDirty: () => true,
+      getName: () => 'Code Reviewer',
+      save: async () => true,
+    })
+    ctrl.register({
+      id: 'memory',
+      scope: 'main',
+      isDirty: () => true,
+      getName: () => 'Release notes',
+      save: async () => true,
+    })
+
+    const proceed = vi.fn()
+    expect(ctrl.guard(['settings', 'main'], proceed)).toBe(false)
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('role')
+
+    await ctrl.answer('save')
+    expect(proceed).not.toHaveBeenCalled()
+    expect(ctrl.getSnapshot().pending).toBeNull()
+  })
+
+  it('bypasses all discarded guards during proceed while still guarding multiple entries in one scope', async () => {
+    const ctrl = createUnsavedGuardController()
+    ctrl.register({
+      id: 'main-a',
+      scope: 'main',
+      isDirty: () => true,
+      getName: () => 'Memory A',
+      save: () => true,
+    })
+    ctrl.register({
+      id: 'main-b',
+      scope: 'main',
+      isDirty: () => true,
+      getName: () => 'Memory B',
+      save: () => true,
+    })
+    ctrl.register({
+      id: 'settings-role',
+      scope: 'settings',
+      isDirty: () => true,
+      getName: () => 'Code Reviewer',
+      save: () => true,
+    })
+
+    const nestedDone = vi.fn()
+    const proceed = vi.fn(() => {
+      // Nested guards for already-discarded entries pass without re-prompting.
+      expect(ctrl.guard(['settings', 'main'], nestedDone)).toBe(true)
+    })
+
+    expect(ctrl.guard(['settings', 'main'], proceed)).toBe(false)
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('settings-role')
+
+    await ctrl.answer('discard')
+    expect(proceed).not.toHaveBeenCalled()
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('main-a')
+
+    await ctrl.answer('discard')
+    expect(proceed).not.toHaveBeenCalled()
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('main-b')
+
+    await ctrl.answer('discard')
+    expect(proceed).toHaveBeenCalledTimes(1)
+    expect(nestedDone).toHaveBeenCalledTimes(1)
+    expect(ctrl.getSnapshot().pending).toBeNull()
+  })
+
+  it('re-checks a previously saved scope if it becomes dirty again before the second scope finishes', async () => {
+    const ctrl = createUnsavedGuardController()
+    let roleDirty = true
+    let memoryDirty = true
+    ctrl.register({
+      id: 'role',
+      scope: 'settings',
+      isDirty: () => roleDirty,
+      getName: () => 'Code Reviewer',
+      save: async () => {
+        roleDirty = false
+        return true
+      },
+    })
+    ctrl.register({
+      id: 'memory',
+      scope: 'main',
+      isDirty: () => memoryDirty,
+      getName: () => 'Release notes',
+      save: async () => {
+        memoryDirty = false
+        return true
+      },
+    })
+
+    const proceed = vi.fn()
+    expect(ctrl.guard(['settings', 'main'], proceed)).toBe(false)
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('role')
+
+    await ctrl.answer('save')
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('memory')
+
+    // First scope becomes dirty again before the second scope completes.
+    roleDirty = true
+    await ctrl.answer('save')
+    expect(proceed).not.toHaveBeenCalled()
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('role')
+
+    await ctrl.answer('save')
+    expect(proceed).toHaveBeenCalledTimes(1)
+    expect(ctrl.getSnapshot().pending).toBeNull()
+  })
 })

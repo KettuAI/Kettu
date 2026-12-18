@@ -61,29 +61,33 @@ export function answerUnsavedGuard(choice: UnsavedPromptAnswer): Promise<void> {
 export function useUnsavedGuard({
   scope,
   dirty,
+  isDirty,
   name,
   validationError = null,
   onSave,
 }: {
   scope: UnsavedGuardScope
   dirty: boolean
+  /** Optional live dirty check for synchronous post-save verification before React re-renders. */
+  isDirty?: () => boolean
   name: string
   validationError?: string | null
   onSave: () => Promise<boolean> | boolean
 }): void {
   const id = useId()
-  const stateRef = useRef({ dirty, name, validationError, onSave })
+  const stateRef = useRef({ dirty, isDirty, name, validationError, onSave })
 
   useLayoutEffect(() => {
-    stateRef.current = { dirty, name, validationError, onSave }
+    stateRef.current = { dirty, isDirty, name, validationError, onSave }
     controller.notifyDirtyChange()
-  }, [dirty, name, validationError, onSave])
+  }, [dirty, isDirty, name, validationError, onSave])
 
   useEffect(() => {
     return controller.register({
       id,
       scope,
-      isDirty: () => stateRef.current.dirty,
+      isDirty: () =>
+        stateRef.current.isDirty ? stateRef.current.isDirty() : stateRef.current.dirty,
       getName: () => stateRef.current.name,
       getValidationError: () => stateRef.current.validationError,
       save: () => stateRef.current.onSave(),
