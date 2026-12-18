@@ -1,101 +1,132 @@
-import { McpConfirmation, McpRunPreview } from './mcp-confirmation'
-// What Install asks before it runs: the agents that get the server, and a field for each value
-// it needs, a password field for a secret. Kettu keeps the server and hands it to those agents
-// when their sessions start.
+// Install form controls: agent selection cards ("Who can use it") and input labels.
 
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { specInputs, type CatalogServer } from '@shared/marketplace'
-import type { AgentId } from '@shared/thread'
+import {
+  describeAgentSelection,
+  formatServiceInputLabel,
+  isAgentCardPicked,
+  toggleAgentCardChoice,
+} from '@shared/marketplace-item'
 import { Button } from '@renderer/components/affect/button'
 import { TextField } from '@renderer/components/affect/text-field'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { currentLocale } from '@renderer/lib/i18n'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
-import { installServer, type AgentChoice } from './actions'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { installServer, type AgentChoice } from './actions'
 import { useChoosableAgents, useInstalling } from './hooks'
+import { McpConfirmation, McpRunPreview } from './mcp-confirmation'
 import { asksFirst } from './model'
 
 /**
- * All agents, or some of them: All takes in agents added later; picking an agent narrows the
- * choice to the agents picked, and unpicking the last one goes back to All. For skills, an agent
- * that cannot take them shows why and cannot be picked.
+ * Click-to-pick agent cards ("Who can use it"): all eligible agents are picked by default
+ * (`'all'`), picked cards show a light blue fill with blue text and no check mark, and at least
+ * one agent stays picked.
  */
 export function AgentPicker({
   value,
   onChange,
   label,
   forSkills = false,
+  showHeader = false,
+  showNote = true,
 }: {
   value: AgentChoice
   onChange: (value: AgentChoice) => void
   label: string
   forSkills?: boolean
+  showHeader?: boolean
+  showNote?: boolean
 }) {
   const { t } = useTranslation('marketplace')
+  const { hostId } = useHostScope()
   const agents = useChoosableAgents()
-  const pick = (id: AgentId) => {
-    if (value === 'all') return onChange([id])
-    const next = value.includes(id) ? value.filter((x) => x !== id) : [...value, id]
-    onChange(next.length === 0 ? 'all' : next)
-  }
+  const eligible = agents.filter((agent) => !(forSkills && agent.skills === false))
+  const eligibleIds = eligible.map((agent) => agent.id)
+  const summary = describeAgentSelection(value, eligible)
+  const excludedText =
+    summary.excludedNames.length > 0
+      ? new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(summary.excludedNames)
+      : ''
+
   return (
-    <div className="k-mkt-agents" role="group" aria-label={label}>
-      <button
-        type="button"
-        role="checkbox"
-        aria-checked={value === 'all'}
-        className="k-mkt-agents__agent"
-        onClick={() => onChange('all')}
-      >
-        <span className="k-mkt-agents__all" aria-hidden>
-          {agents.slice(0, 4).map((agent) => (
-            <AgentMark key={agent.id} agent={agent.id} size={11} dot={null} />
-          ))}
-        </span>
-        {t('install.allAgents')}
-      </button>
-      {agents.map((agent) => (
-        <button
-          key={agent.id}
-          type="button"
-          role="checkbox"
-          aria-checked={value !== 'all' && value.includes(agent.id)}
-          className="k-mkt-agents__agent"
-          disabled={forSkills && agent.skills === false}
-          onClick={() => pick(agent.id)}
-        >
-          <AgentMark agent={agent.id} size={13} />
-          <span className="k-mkt-agents__name">{agent.name}</span>
-          {forSkills && agent.skills === false && (
-            <span className="k-mkt-agents__note">{t('install.noSkills')}</span>
+    <div className="mx-sheet-sec">
+      {showHeader && (
+        <div className="mx-sheet-lbl">
+          <span>{label}</span>
+          {summary.totalCount > 0 && (
+            <span className="mx-sheet-lbl__count">
+              {summary.allSelected
+                ? t('itemPage.allAgents')
+                : t('itemPage.agentsCount', {
+                    picked: summary.pickedCount,
+                    total: summary.totalCount,
+                  })}
+            </span>
           )}
-        </button>
-      ))}
+        </div>
+      )}
+      <div className="mx-acards" role="group" aria-label={label}>
+        {agents.map((agent) => {
+          const disabled = forSkills && agent.skills === false
+          const picked = !disabled && isAgentCardPicked(value, agent.id, eligibleIds)
+          return (
+            <button
+              key={agent.id}
+              type="button"
+              className="mx-acard"
+              aria-pressed={picked}
+              data-on={picked ? '' : undefined}
+              disabled={disabled}
+              title={disabled ? t('install.noSkills') : undefined}
+              onClick={() => onChange(toggleAgentCardChoice(value, agent.id, eligibleIds))}
+            >
+              <AgentMark agent={agent.id} size={15} hostId={hostId} dot={null} />
+              <span className="mx-acard__name">{agent.name}</span>
+            </button>
+          )
+        })}
+      </div>
+      {showNote && summary.totalCount > 0 && (
+        <p className="mx-acard-note">
+          {summary.allSelected
+            ? t('installSheet.newAgentsGetIt')
+            : t('installSheet.excludedAgentsCanAdd', { agents: excludedText })}
+        </p>
+      )}
     </div>
   )
 }
 
-/** The input's label: its title, else its name in mono, marked when it must be filled. */
+/** Input label: service-named when given `service`, with a quiet "· optional" marker when optional. */
 export function InputLabel({
   name,
   title,
   required,
+  service,
+  secret = true,
 }: {
   name: string
   title?: string
   required: boolean
+  service?: string
+  secret?: boolean
 }) {
   const { t } = useTranslation('marketplace')
+  const display = service
+    ? formatServiceInputLabel(service, { name, title, secret })
+    : title || name
   return (
     <span className="k-mkt-input-label">
-      {title ? <span>{title}</span> : <span className="k-mkt-mono">{name}</span>}
-      {required && <span className="k-mkt-required">{t('install.required')}</span>}
+      <span className={!service && !title ? 'k-mkt-mono' : undefined}>{display}</span>
+      {!required && <span className="mx-sheet-lbl__opt">· {t('installSheet.optionalTag')}</span>}
     </span>
   )
 }
 
-/** The install form, in the popover of a row's add button or of a listing's Install. */
+/** Fallback inline install form used by compact confirmation callers. */
 export function InstallForm({
   server,
   onDone,
@@ -108,9 +139,11 @@ export function InstallForm({
   const inputs = specInputs(server.spec)
   const [agents, setAgents] = useState<AgentChoice>('all')
   const [values, setValues] = useState<Record<string, string>>({})
+  const [submitted, setSubmitted] = useState(false)
   const missing = inputs.some((input) => input.required && !values[input.name]?.trim())
   const submit = (event: FormEvent) => {
     event.preventDefault()
+    setSubmitted(true)
     if (missing) return
     const trimmed = Object.fromEntries(
       Object.entries(values).map(([name, value]) => [name, value.trim()]),
@@ -120,30 +153,54 @@ export function InstallForm({
   return (
     <form className="k-mkt-install" onSubmit={submit}>
       <McpRunPreview spec={server.spec} />
-      <div className="k-mkt-install__field">
-        <small>{t('install.useIn')}</small>
-        <AgentPicker value={agents} onChange={setAgents} label={t('install.useIn')} />
-      </div>
-      {inputs.map((input, i) => (
-        <TextField
-          key={input.name}
-          size="sm"
-          type={input.secret ? 'password' : 'text'}
-          labels={fieldLabels}
-          autoFocus={i === 0}
-          autoComplete="off"
-          spellCheck={false}
-          prefix={input.prefix}
-          label={<InputLabel name={input.name} title={input.title} required={input.required} />}
-          hint={
-            input.description || (input.secret ? t('install.secretHint') : t('install.valueHint'))
-          }
-          value={values[input.name] ?? ''}
-          onChange={(event) => setValues((v) => ({ ...v, [input.name]: event.target.value }))}
-        />
-      ))}
-      <Button size="sm" type="submit" disabled={missing}>
-        {t('mcp.addAndCheck')}
+      <AgentPicker
+        value={agents}
+        onChange={setAgents}
+        label={t('redesign.install.whoCanUse')}
+        showHeader
+      />
+      {inputs.map((input, i) => {
+        const label = formatServiceInputLabel(server.title, input)
+        const hasError = submitted && input.required && !values[input.name]?.trim()
+        return (
+          <TextField
+            key={input.name}
+            size="sm"
+            type={input.secret ? 'password' : 'text'}
+            labels={fieldLabels}
+            autoFocus={i === 0}
+            autoComplete="off"
+            spellCheck={false}
+            prefix={input.prefix}
+            placeholder={t(
+              input.secret ? 'installSheet.placeholderSecret' : 'installSheet.placeholderValue',
+              { label },
+            )}
+            label={
+              <InputLabel
+                name={input.name}
+                title={input.title}
+                required={input.required}
+                service={server.title}
+                secret={input.secret}
+              />
+            }
+            error={
+              hasError
+                ? t('installSheet.requiredError', { label, service: server.title })
+                : undefined
+            }
+            hint={
+              input.description ||
+              (input.secret ? t('installSheet.keysGoToKeychain') : t('install.valueHint'))
+            }
+            value={values[input.name] ?? ''}
+            onChange={(event) => setValues((v) => ({ ...v, [input.name]: event.target.value }))}
+          />
+        )
+      })}
+      <Button size="sm" type="submit">
+        {t('row.install')}
       </Button>
     </form>
   )

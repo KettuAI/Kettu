@@ -108,7 +108,15 @@ function KeysForm({ server, onDone }: { server: MarketServer; onDone: () => void
             spellCheck={false}
             autoFocus={i === 0}
             prefix={input.prefix}
-            label={<InputLabel name={input.name} required={input.required} />}
+            label={
+              <InputLabel
+                name={input.name}
+                title={input.title}
+                required={input.required}
+                service={server.title}
+                secret={input.secret}
+              />
+            }
             hint={input.description}
             placeholder={
               values[input.name] === null
@@ -239,7 +247,7 @@ function ChooseAgentsDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent>
+      <SettingsDialogContent className="mx-sheet-dialog">
         {open && (
           <AgentsForm
             name={name}
