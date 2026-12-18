@@ -5,6 +5,7 @@
 
 import { ATTENTION_SETTING } from './attention'
 import type { PluginTexts } from './plugins'
+import type { SettingsFile } from './settings'
 import type { ToolKind } from './thread'
 
 /**
@@ -27,6 +28,35 @@ export function isPluginNoticeKind(value: unknown): value is PluginNoticeKind {
 /** The kind a notice of the host counts as. */
 export function noticeKindOf(attention: keyof typeof ATTENTION_SETTING): PluginNoticeKind {
   return ATTENTION_SETTING[attention]
+}
+
+/** The Settings > Notifications switches corresponding to plugin notice kinds. */
+export type SystemNoticeSwitches = Pick<SettingsFile['notifications'], PluginNoticeKind>
+
+/** The plugin notice kinds currently turned on in Settings > Notifications, in canonical order. */
+export function systemEnabledNoticeKinds(switches: SystemNoticeSwitches): PluginNoticeKind[] {
+  return PLUGIN_NOTICE_KINDS.filter((kind) => switches[kind])
+}
+
+/**
+ * Plugin channel notice kinds that are still enabled on the channel while turned off in
+ * Settings > Notifications, returned in canonical order without duplicates.
+ */
+export function channelKindsDisabledInSystem(
+  channelKinds: readonly PluginNoticeKind[],
+  switches: SystemNoticeSwitches,
+): PluginNoticeKind[] {
+  const picked = new Set(channelKinds)
+  return PLUGIN_NOTICE_KINDS.filter((kind) => picked.has(kind) && !switches[kind])
+}
+
+/** Whether a plugin channel's selected kinds match Settings > Notifications exactly. */
+export function channelKindsMatchSystem(
+  channelKinds: readonly PluginNoticeKind[],
+  switches: SystemNoticeSwitches,
+): boolean {
+  const picked = new Set(channelKinds)
+  return PLUGIN_NOTICE_KINDS.every((kind) => picked.has(kind) === Boolean(switches[kind]))
 }
 
 /** A channel's id in a manifest, which also names what wakes the plugin for its notices. */

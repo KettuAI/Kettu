@@ -77,7 +77,6 @@ import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
 import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugin-landing'
 import {
-  channelText,
   contentsRows,
   mergeTemplateRows,
   missingWords,
@@ -87,7 +86,7 @@ import {
   SCRIPT_ICON,
   settingRow,
 } from './plugin-model'
-import { ChannelRows, PluginSettingRow } from './plugin-settings'
+import { PluginChannelSection, PluginSettingRow } from './plugin-settings'
 import {
   PluginControls,
   PluginInstalledSide,
@@ -806,21 +805,9 @@ function PluginBody({
             )}
           </section>
         )}
-        {(contents.channels ?? []).map((channel) => {
-          const text = channelText(channel)
-          return (
-            <section key={channel.id} className="k-plug-sec">
-              <h3>
-                {t('plugin.page.notices')}
-                <span className="k-plug-sec__note">{text.title}</span>
-              </h3>
-              <div className="ui-sg-card">
-                <ChannelRows plugin={plugin} channel={channel} />
-              </div>
-              <p className="k-plug-sec__hint">{text.description ?? t('plugin.page.noticesHint')}</p>
-            </section>
-          )
-        })}
+        {(contents.channels ?? []).map((channel) => (
+          <PluginChannelSection key={channel.id} plugin={plugin} channel={channel} />
+        ))}
         <StatusSection plugin={plugin} />
         <WhereSection plugin={plugin} />
         <PluginCommandsAndRolesSection pluginId={plugin.id} fallbackRows={manifestCmdRoleRows} />
