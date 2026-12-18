@@ -96,3 +96,80 @@ describe.skipIf(platform === 'win32')('a command server stopped by the router', 
     expect(await gone(child)).toBe(true)
   })
 })
+
+const OVERFLOW_SERVER = `
+process.stdout.on('error', () => {})
+process.stdin.on('data', () => {
+  const megabyte = Buffer.alloc(1024 * 1024, 0x61)
+  for (let i = 0; i < 11; i++) process.stdout.write(megabyte)
+  process.stdout.write('\\n' + JSON.stringify({ jsonrpc: '2.0', id: 2, result: {} }) + '\\n')
+})
+process.stdin.on('end', () => process.exit(0))
+`
+
+const ECHO_SERVER = `
+process.stdin.on('data', (chunk) => {
+  for (const line of chunk.toString().split('\\n').filter(Boolean)) {
+    const message = JSON.parse(line)
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { ok: true } }) + '\\n')
+  }
+})
+process.stdin.on('end', () => process.exit(0))
+`
+
+describe('stdout ReadBuffer overflow isolation', () => {
+  const timings = { eofMs: 300, termMs: 500 }
+
+  it('reports an error and closes only the overflowing connection without crashing', async () => {
+    const overflowFile = path.join(dir, 'overflow.cjs')
+    const echoFile = path.join(dir, 'echo.cjs')
+    await writeFile(overflowFile, OVERFLOW_SERVER)
+    await writeFile(echoFile, ECHO_SERVER)
+
+    const noisy = await startCommand(
+      'noisy',
+      { command: process.execPath, args: [overflowFile], env: {} },
+      dir,
+      { platform, trees, timings },
+      () => {},
+    )
+    const healthy = await startCommand(
+      'healthy',
+      { command: process.execPath, args: [echoFile], env: {} },
+      dir,
+      { platform, trees, timings },
+      () => {},
+    )
+
+    const noisyErrors: Error[] = []
+    const noisyMessages: unknown[] = []
+    const healthyErrors: Error[] = []
+    const noisyClosed = new Promise<void>((resolve) => {
+      noisy.onclose = resolve
+    })
+    noisy.onerror = (error) => noisyErrors.push(error)
+    noisy.onmessage = (message) => noisyMessages.push(message)
+    healthy.onerror = (error) => healthyErrors.push(error)
+
+    try {
+      await noisy.start()
+      await healthy.start()
+
+      await noisy.send({ jsonrpc: '2.0', id: 1, method: 'initialize' })
+      await noisyClosed
+
+      expect(noisyErrors).toHaveLength(1)
+      expect(noisyErrors[0]!.message).toMatch(/exceeded maximum size/i)
+      expect(noisyMessages).toEqual([])
+
+      const reply = new Promise<unknown>((resolve) => {
+        healthy.onmessage = resolve
+      })
+      await healthy.send({ jsonrpc: '2.0', id: 1, method: 'ping' })
+      expect(await reply).toEqual({ jsonrpc: '2.0', id: 1, result: { ok: true } })
+      expect(healthyErrors).toEqual([])
+    } finally {
+      await Promise.all([noisy.close(), healthy.close()])
+    }
+  })
+})
