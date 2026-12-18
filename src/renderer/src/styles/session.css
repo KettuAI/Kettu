@@ -6142,6 +6142,9 @@
 .ks-subagent__head:hover {
   background: var(--thread-hover);
 }
+.ks-subagent__head:active {
+  background: var(--pressed);
+}
 .ks-subagent__icon {
   color: var(--thread-muted);
 }

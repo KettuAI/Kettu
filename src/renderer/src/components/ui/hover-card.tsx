@@ -2,6 +2,7 @@ import { PreviewCard as PreviewCardPrimitive } from '@base-ui/react/preview-card
 import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { cn } from 'cn'
+import { menuCollisionPadding } from '@renderer/lib/platform'
 import { useOverlayRoot } from '@renderer/stores/overlays'
 
 function HoverCard({ open, defaultOpen, onOpenChange, ...props }: PreviewCardPrimitive.Root.Props) {
@@ -51,6 +52,8 @@ function HoverCardContent({
       container={protectedContainer ?? undefined}
     >
       <HostPopoverTopLayer>
+        {/* The portal comes after the page, so its no-drag wins over a top bar's drag region under
+            it and clicks on the card never drag the window. */}
         <PreviewCardPrimitive.Positioner
           anchor={anchor}
           align={align}
@@ -58,9 +61,9 @@ function HoverCardContent({
           side={side}
           sideOffset={sideOffset}
           collisionBoundary={collisionBoundary}
-          collisionPadding={collisionPadding}
+          collisionPadding={collisionPadding ?? menuCollisionPadding}
           collisionAvoidance={collisionAvoidance}
-          className="isolate z-(--layer-menu)"
+          className="isolate z-(--layer-menu) app-region-no-drag"
         >
           <PreviewCardPrimitive.Popup
             data-slot="hover-card-content"
