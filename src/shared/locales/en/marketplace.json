@@ -70,6 +70,8 @@
   },
   "row": {
     "install": "Install",
+    "installing": "Installing",
+    "updating": "Updating",
     "manage": "Manage {{name}}",
     "manageTitle": "Installed – open to manage",
     "setUp": "Set up",
@@ -96,7 +98,12 @@
   "search": {
     "noneTitle": "Nothing found",
     "none": "Nothing matches “{{query}}”.",
-    "failedTitle": "Couldn’t search the MCP Registry"
+    "failedTitle": "Couldn’t search the MCP Registry",
+    "bestMatches": "Best matches",
+    "registryNote": "From the official MCP Registry · published by individuals, not reviewed by Kettu",
+    "showAllCount": "Show all {{count}}",
+    "tailNote": "Not here? Add an MCP server by URL or command, or a Skill, plugin or workflow from a GitHub repo.",
+    "addFromGithub": "Add from GitHub"
   },
   "install": {
     "title": "Install {{name}}",
@@ -323,11 +330,87 @@
     }
   },
   "kind": {
-    "mcp": "MCP",
+    "mcp": "MCP server",
     "plugin": "Plugin",
     "skill": "Skill",
     "workflow": "Workflow",
     "theme": "Theme"
+  },
+  "toolbar": {
+    "search": "Search",
+    "filterInstalled": "Filter installed"
+  },
+  "discover": {
+    "communityLabel": "Community"
+  },
+  "addMenu": {
+    "githubTitle": "From a GitHub repo…",
+    "githubDesc": "A plugin, Skill, theme, workflow or MCP server",
+    "localTitle": "From a folder or file…",
+    "localDesc": "A folder, .zip or .mcpb on this computer",
+    "mcpTitle": "MCP server by URL or command…",
+    "mcpDesc": "Paste a URL, a command or mcpServers JSON",
+    "importTitle": "Import from your agents…",
+    "importFound": "{{count}} found",
+    "publishTitle": "Publish to the Marketplace…"
+  },
+  "accountMenu": {
+    "yourListings": "Your listings",
+    "needsYou": "{{count}} needs you",
+    "publicProfile": "Public profile",
+    "publish": "Publish…",
+    "signOut": "Sign out of Kettu"
+  },
+  "publishGate": {
+    "title": "Sign in to publish",
+    "subtitle": "Browsing and installing never need an account.",
+    "shareTitle": "Share with everyone",
+    "shareDesc": "Listed in Discover under your name. Kettu checks it first, usually within a day.",
+    "privateTitle": "Or keep it to yourself",
+    "privateDesc": "Private listings sync to your other computers; nobody else sees them.",
+    "statsTitle": "See it used",
+    "statsDesc": "Installs per day and per version — never who installed it.",
+    "notNow": "Not now",
+    "signIn": "Sign in"
+  },
+  "featuredWhy": {
+    "oauth": "One sign-in, every agent",
+    "mcpRemote": "Connects over HTTPS · no local setup",
+    "mcpLocal": "Runs on this computer for all your agents",
+    "workflowWithApproval": "{{steps}} steps · pauses for your approval",
+    "workflowSteps": "{{steps}} steps",
+    "workflowGeneric": "Runs as a guided workflow",
+    "pluginSandbox": "Sandboxed · runs with declared permissions",
+    "pluginLocal": "Runs on this computer",
+    "skill": "Works across all your agents",
+    "theme": "Light and dark variants included"
+  },
+  "skillsPage": {
+    "intro": "Instructions your agents read when a task calls for them. A Skill runs no code of its own and costs almost no context until it is used.",
+    "publisherLabel": "Publisher",
+    "sortLabel": "Sort",
+    "scenariosLabel": "Filter Skills by scenario",
+    "allSkillsHeading": "All skills",
+    "showMore": "Show {{count}} more",
+    "sort": {
+      "popular": "Popular",
+      "official": "Official first",
+      "az": "A–Z"
+    },
+    "scenarios": {
+      "all": "All",
+      "docs": "Docs & office",
+      "frontend": "Frontend & design",
+      "backend": "Backend & cloud",
+      "mobile": "Mobile",
+      "dev": "Dev craft",
+      "security": "Security"
+    }
+  },
+  "kindIntro": {
+    "plugins": "Extensions that add channels, tools, and integrations across all your agents.",
+    "mcp": "Servers that connect your agents to tools, databases, and external services.",
+    "themes": "Color palettes and typography crafted for both light and dark modes."
   },
   "notes": {
     "agentPlugins": "Couldn’t read {{agent}}’s plugins: {{error}}",
@@ -2178,10 +2261,10 @@
       "development": "Development",
       "design": "Design",
       "documents": "Documents and data",
-      "bots": "Bots and alerts",
+      "bots": "Bots and notifications",
       "botsSub": "Reach your Bots from the chat apps you already use",
       "community": "From the community",
-      "communitySub": "Published by people who use Kettu",
+      "communitySub": "Published by people who use Kettu · not reviewed by Kettu",
       "seeAll": "See all"
     },
     "workflows": {
@@ -2190,8 +2273,9 @@
       "fromCommunity": "From the community"
     },
     "toast": {
-      "installedAll": "{{name}} is installed · all your agents can use it",
-      "changeAgents": "Change agents"
+      "installedAll": "{{name}} is ready for all your agents",
+      "changeAgents": "Change agents",
+      "undo": "Undo"
     },
     "install": {
       "whoCanUse": "Who can use it",

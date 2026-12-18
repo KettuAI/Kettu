@@ -55,6 +55,8 @@ export interface ToastOptions {
   duration?: number
   /** A line under the title, such as what went wrong for each of several items. */
   description?: string
+  /** Optional second action button shown beside the primary action. */
+  secondaryAction?: ToastActionSpec
 }
 
 // The toasts on screen, so the layer can tell the browser pane it is covered.
@@ -126,7 +128,7 @@ export function showToast(
   action?: ToastActionSpec,
   options: ToastOptions = {},
 ): ToastId {
-  const { tone, icon, duration, description } = options
+  const { tone, icon, duration, description, secondaryAction } = options
   const show =
     tone === 'success' ? affectToast.success : tone === 'info' ? affectToast.info : affectToast
   const mark =
@@ -144,7 +146,8 @@ export function showToast(
     icon: mark,
     ...(description !== undefined && { description }),
     ...(action && { action: actionOf(action) }),
-    ...((duration !== undefined || action) && { duration: duration ?? 6000 }),
+    ...(secondaryAction && { secondaryAction: actionOf(secondaryAction) }),
+    ...((duration !== undefined || action || secondaryAction) && { duration: duration ?? 6000 }),
   })
 }
 

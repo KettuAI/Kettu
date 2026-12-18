@@ -48,11 +48,14 @@ export function ItemTile({
   surface?: 'default' | 'neutral'
 }) {
   const art = tileArt(subject)
+  const artNeutral = art.type === 'glyph' && art.neutral === true
   const site =
-    !quiet && art.type === 'glyph' && subject.kind === 'mcp' ? (subject.site ?? null) : null
+    !quiet && !artNeutral && art.type === 'glyph' && subject.kind === 'mcp'
+      ? (subject.site ?? null)
+      : null
   const logo = useServerIcon(site)
   const sized = size === 'row' ? undefined : size
-  const neutral = surface === 'neutral'
+  const neutral = surface === 'neutral' || artNeutral
   const surfaceAttr = neutral ? 'neutral' : undefined
   if (art.type === 'image') {
     return (
