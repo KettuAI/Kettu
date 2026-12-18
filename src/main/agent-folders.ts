@@ -4,7 +4,18 @@
 // daemon, writes the paths into the settings.
 
 import { randomBytes } from 'node:crypto'
-import { chmod, cp, mkdir, open, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import {
+  chmod,
+  cp,
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+} from 'node:fs/promises'
 import os from 'node:os'
 import { join, relative, isAbsolute } from 'node:path'
 import { detachSharedAgyConfig, ensureSharedAgyConfig } from '@shared/antigravity-config-link'
@@ -36,6 +47,15 @@ async function resolved(folder: string): Promise<string> {
 
 async function exists(folder: string): Promise<boolean> {
   return (await stat(folder).catch(() => null))?.isDirectory() ?? false
+}
+
+async function isMissing(folder: string): Promise<boolean> {
+  try {
+    await lstat(folder)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+  }
 }
 
 export class AgentFolders {
@@ -203,20 +223,44 @@ export class AgentFolders {
   /**
    * Removes an added agent. Its folder moves to the trash only when Kettu made it and the user
    * chose so; a folder the user picked stays as it is.
+   *
+   * Trashing runs before unregistering the agent from settings so a failed trash leaves the agent
+   * registered and retryable instead of stranding its managed folder on disk.
    */
   async remove(agentId: unknown, trash: unknown): Promise<void> {
     if (!isAgentId(agentId)) throw new SettingsError(`Unknown agent "${String(agentId)}"`)
     if (typeof trash !== 'boolean') throw new SettingsError('"trash" must be a boolean')
     const agent = this.settings.get().addedAgents.find((candidate) => candidate.id === agentId)
     if (!agent && !isHarnessId(agentId)) throw new SettingsError(`No added agent "${agentId}"`)
-    this.settings.removeAgent(agentId)
     if (trash && agent?.created && this.inRoot(agent.configDir)) {
-      if (harnessOf(agent.id) === 'antigravity') {
-        // Always unlink a shared `~/.gemini/config` symlink/junction before trashing the folder.
-        await detachSharedAgyConfig(agent.configDir).catch(() => {})
+      if (!(await isMissing(agent.configDir))) {
+        let detachedSharedAgyConfig = false
+        if (harnessOf(agent.id) === 'antigravity') {
+          // Always unlink a shared `~/.gemini/config` symlink/junction before trashing the folder.
+          try {
+            detachedSharedAgyConfig = await detachSharedAgyConfig(agent.configDir)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          }
+        }
+        try {
+          await this.trash(agent.configDir)
+        } catch (error) {
+          if (detachedSharedAgyConfig && agent.sharedConfig) {
+            await ensureSharedAgyConfig(agent.configDir, { homeDir: this.homeDir }).catch(
+              (restoreError) => {
+                this.log(
+                  `Could not restore shared Antigravity config link for ${agent.id}: ${(restoreError as Error).message}`,
+                )
+              },
+            )
+          }
+          throw error
+        }
       }
-      await this.trash(agent.configDir)
+      if (!this.settings.get().addedAgents.some((candidate) => candidate.id === agentId)) return
     }
+    this.settings.removeAgent(agentId)
   }
 
   private inRoot(folder: string): boolean {
