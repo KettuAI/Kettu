@@ -6982,7 +6982,8 @@ li[data-row-exit='dust'] > * {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-:is(.kettu-settings, .kettu-sd) .k-lines > small.k-pool-note {
+:is(.kettu-settings, .kettu-sd) .k-lines > small.k-pool-note,
+:is(.kettu-settings, .kettu-sd) .k-lines > small[data-tone='warning'] {
   color: var(--warning);
 }
 /* A line that says what to do, such as on another computer, wraps rather than cut it off */

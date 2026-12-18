@@ -922,10 +922,12 @@
       }
     },
     "alsoSent": {
-      "description": "插件加的渠道。每个渠道收哪几种，在市场里插件的页上选。",
+      "description": "插件加的渠道。每个渠道收哪几种，在市场里插件的页上单独选，与上面的系统通知开关相互独立。",
       "keywords": "插件 渠道 webhook 群聊 机器人",
       "none": "还没选要发的通知",
-      "open": "打开 {{plugin}}，它发到 {{channel}}"
+      "open": "打开 {{plugin}}，它发到 {{channel}}",
+      "mismatchBadge": "包含系统已关闭项",
+      "mismatchNote": "仍会发送系统通知已关闭的：{{kinds}}。"
     },
     "footer": "只在没有 Kettu 窗口位于前台时显示。窗口在前台时，你没在看的会话结束一轮或需要你时，在窗口里提示。",
     "groups": {
