@@ -134,6 +134,8 @@ interface Forwarded {
   params: Record<string, unknown> | undefined
   /** The request was for a list's first page, whose answer is kept. */
   keeps: boolean
+  /** The instance-scoped progress token active for the current upstream attempt. */
+  progressToken?: string
 }
 
 interface Opening {
@@ -306,8 +308,8 @@ export class Instance {
   private nextToken = 1
   private readonly forwarded = new Map<Id, Forwarded>()
   private readonly opening = new Map<Id, Opening>()
-  /** Progress tokens as the server sees them, to the link and token they stand for. */
-  private readonly tokens = new Map<string, { link: Link; token: Id }>()
+  /** Progress tokens as the server sees them, to the link, client token and request id they stand for. */
+  private readonly tokens = new Map<string, { link: Link; token: Id; requestId: Id }>()
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private lastActive = 0
   /** When the running process or connection started. */
@@ -360,6 +362,7 @@ export class Instance {
     for (const [id, forwarded] of this.forwarded) {
       if (forwarded.link !== link) continue
       this.forwarded.delete(id)
+      this.releaseToken(forwarded)
       this.send({
         jsonrpc: '2.0',
         method: 'notifications/cancelled',
@@ -616,10 +619,11 @@ export class Instance {
   }
 
   private sendForwarded(forwarded: Forwarded, extra?: Record<string, unknown>): void {
+    this.releaseToken(forwarded)
     const id = this.nextId++
     this.forwarded.set(id, forwarded)
     let params = forwarded.params ? { ...forwarded.params, ...extra } : extra
-    params = this.ownTokens(forwarded.link, params)
+    params = this.ownTokens(forwarded, params)
     if (this.era === 'modern' && forwarded.link.era !== 'modern') {
       params = { ...params, _meta: { ...metaOf(params), ...forwarded.link.modernMeta() } }
     } else if (this.era === 'legacy') {
@@ -635,15 +639,22 @@ export class Instance {
 
   /** A progress token the link chose, as one of the instance's own. */
   private ownTokens(
-    link: Link,
+    forwarded: Forwarded,
     params: Record<string, unknown> | undefined,
   ): Record<string, unknown> | undefined {
     const meta = metaOf(params)
     const token = meta.progressToken
     if (typeof token !== 'string' && typeof token !== 'number') return params
     const own = `p${this.nextToken++}`
-    this.tokens.set(own, { link, token })
+    forwarded.progressToken = own
+    this.tokens.set(own, { link: forwarded.link, token, requestId: forwarded.id })
     return { ...params, _meta: { ...meta, progressToken: own } }
+  }
+
+  private releaseToken(forwarded: Forwarded): void {
+    if (forwarded.progressToken === undefined) return
+    this.tokens.delete(forwarded.progressToken)
+    forwarded.progressToken = undefined
   }
 
   /** A link's notification, sent on where it means something to the server. */
@@ -654,6 +665,7 @@ export class Instance {
       for (const [id, forwarded] of this.forwarded) {
         if (forwarded.link !== link || forwarded.id !== requestId) continue
         this.forwarded.delete(id)
+        this.releaseToken(forwarded)
         this.send({ ...notification, params: { ...notification.params, requestId: id } })
       }
       return
@@ -691,6 +703,7 @@ export class Instance {
     const forwarded = this.forwarded.get(id)
     if (!forwarded) return
     this.forwarded.delete(id)
+    this.releaseToken(forwarded)
     if (forwarded.method.startsWith('subscriptions/') && isMethodNotFoundError(undefined, reason)) {
       this.subscriptionsUnsupported = true
       forwarded.link.reply(errorResponse(forwarded.id, METHOD_NOT_FOUND, reason))
@@ -719,6 +732,7 @@ export class Instance {
     const forwarded = this.forwarded.get(response.id)
     if (!forwarded) return
     this.forwarded.delete(response.id)
+    this.releaseToken(forwarded)
     if (forwarded.method.startsWith('subscriptions/') && isMethodNotFoundError(response.error)) {
       this.subscriptionsUnsupported = true
     }
@@ -769,11 +783,22 @@ export class Instance {
     const asks = isRecord(result.inputRequests) ? result.inputRequests : {}
     const answers: Record<string, unknown> = {}
     for (const [key, ask] of Object.entries(asks)) {
+      if (!this.links.has(forwarded.link) || !forwarded.link.isWaiting(forwarded.id)) return
+      if (!this.running) {
+        forwarded.link.reply(errorResponse(forwarded.id, SERVER_UNAVAILABLE, 'The server stopped'))
+        return
+      }
       if (!isRecord(ask) || typeof ask.method !== 'string') continue
       const params = isRecord(ask.params) ? ask.params : undefined
       const answer = await forwarded.link.request(ask.method, params, null, forwarded.id)
-      answers[key] = answer.result ?? { action: 'decline' }
+      if (!this.links.has(forwarded.link) || !forwarded.link.isWaiting(forwarded.id)) return
+      if (!this.running) {
+        forwarded.link.reply(errorResponse(forwarded.id, SERVER_UNAVAILABLE, 'The server stopped'))
+        return
+      }
+      answers[key] = answer?.result ?? { action: 'decline' }
     }
+    if (!this.links.has(forwarded.link) || !forwarded.link.isWaiting(forwarded.id)) return
     if (!this.running) {
       forwarded.link.reply(errorResponse(forwarded.id, SERVER_UNAVAILABLE, 'The server stopped'))
       return
@@ -804,8 +829,9 @@ export class Instance {
       this.send(errorResponse(request.id, METHOD_NOT_FOUND, 'No client can answer this request'))
       return
     }
-    void link.request(request.method, request.params, null).then((answer) => {
-      this.send({ ...answer, id: request.id })
+    const upstream = this.upstream
+    void link.request(request.method, request.params, request.id).then((answer) => {
+      if (answer && this.upstream === upstream) this.send({ ...answer, id: request.id })
     })
   }
 
@@ -815,11 +841,14 @@ export class Instance {
       const token = params?.progressToken
       const held = typeof token === 'string' ? this.tokens.get(token) : undefined
       if (!held) return
-      held.link.notify({ ...notification, params: { ...params, progressToken: held.token } })
+      held.link.notify(
+        { ...notification, params: { ...params, progressToken: held.token } },
+        held.requestId,
+      )
       return
     }
     if (method === 'notifications/cancelled') {
-      for (const link of this.links) link.serverCancelled(params?.requestId)
+      for (const link of this.links) link.serverCancelled(params?.requestId, params?.reason)
       return
     }
     const stale = LIST_CHANGED[method]
@@ -874,6 +903,7 @@ export class Instance {
       opening.resolve(errorResponse(id, SERVER_UNAVAILABLE, reason))
     this.opening.clear()
     for (const forwarded of this.forwarded.values()) {
+      forwarded.progressToken = undefined
       forwarded.link.reply(errorResponse(forwarded.id, SERVER_UNAVAILABLE, reason))
     }
     this.forwarded.clear()
@@ -904,7 +934,10 @@ export class Link {
   private readonly open = new Set<Id>()
   private nextAsk = 1
   /** Requests sent to the link, by the id it was sent with. */
-  private readonly asked = new Map<Id, { resolve(response: Response): void; serverId: Id | null }>()
+  private readonly asked = new Map<
+    Id,
+    { resolve(response: Response | null): void; serverId: Id | null; related?: Id }
+  >()
   /** The link's tool calls not yet answered, by its own id, for their records. */
   private readonly calls = new Map<Id, { tool: string; at: number; refused?: boolean }>()
   private closed = false
@@ -923,6 +956,7 @@ export class Link {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.open.clear()
     for (const id of [...this.calls.keys()]) this.ended(id, null, 'The client disconnected')
     for (const [id, asked] of this.asked) {
       asked.resolve(errorResponse(id, INTERNAL_ERROR, 'The client disconnected'))
@@ -936,6 +970,11 @@ export class Link {
   /** The requests the link waits on. */
   waiting(): number {
     return this.open.size
+  }
+
+  /** Whether the link is still waiting on a reply to `id`. */
+  isWaiting(id: Id): boolean {
+    return !this.closed && this.open.has(id)
   }
 
   /** The requests sent to the link that it has not answered. */
@@ -1016,42 +1055,54 @@ export class Link {
     called(outcome)
   }
 
-  notify(notification: Notification): void {
+  notify(notification: Notification, related?: Id): void {
     // A new client hears of changes only on a stream it asked for, which names its subscription.
     const subscribed = metaOf(notification.params)[META_SUBSCRIPTION] !== undefined
     if (this.era === 'modern' && notification.method !== 'notifications/progress' && !subscribed) {
       return
     }
-    this.deliver(notification, this.related())
+    this.deliver(notification, related ?? this.related())
   }
 
-  /** A request to the link: the server's, or one the instance makes for it. */
+  /**
+   * A request to the link: the server's, or one the instance makes for it. Resolves to null when
+   * cancelled before the client answers.
+   */
   request(
     method: string,
     params: Record<string, unknown> | undefined,
     serverId: Id | null,
     related?: Id,
-  ): Promise<Response> {
+  ): Promise<Response | null> {
     const id = `kettu-ask-${this.nextAsk++}`
     return new Promise((resolve) => {
       if (this.closed) {
         resolve(errorResponse(id, INTERNAL_ERROR, 'The client disconnected'))
         return
       }
-      this.asked.set(id, { resolve, serverId })
-      this.deliver(
-        { jsonrpc: '2.0', id, method, ...(params ? { params } : {}) },
-        related ?? this.related(),
-      )
+      const stream = related ?? this.related()
+      this.asked.set(id, { resolve, serverId, related: stream })
+      this.deliver({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }, stream)
     })
   }
 
   /** The server cancelled a request of its own, which may be one the link was asked. */
-  serverCancelled(serverId: unknown): void {
+  serverCancelled(serverId: unknown, reason?: unknown): void {
+    if (typeof serverId !== 'string' && typeof serverId !== 'number') return
     for (const [id, asked] of this.asked) {
       if (asked.serverId === null || asked.serverId !== serverId) continue
       this.asked.delete(id)
-      this.deliver({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } })
+      asked.resolve(null)
+      const stream =
+        asked.related !== undefined && this.open.has(asked.related) ? asked.related : this.related()
+      this.deliver(
+        {
+          jsonrpc: '2.0',
+          method: 'notifications/cancelled',
+          params: { requestId: id, ...(typeof reason === 'string' ? { reason } : {}) },
+        },
+        stream,
+      )
     }
   }
 
@@ -1110,6 +1161,16 @@ export class Link {
         if (typeof requestId === 'string' || typeof requestId === 'number') {
           this.open.delete(requestId)
           this.ended(requestId, null, 'Cancelled')
+          for (const [id, asked] of this.asked) {
+            if (asked.serverId !== null || asked.related !== requestId) continue
+            this.asked.delete(id)
+            asked.resolve(null)
+            this.deliver({
+              jsonrpc: '2.0',
+              method: 'notifications/cancelled',
+              params: { requestId: id, reason: 'The parent request was cancelled' },
+            })
+          }
         }
       }
       this.instance.notify(this, message)
