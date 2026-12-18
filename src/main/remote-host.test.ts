@@ -907,4 +907,91 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
     await expect(probe).resolves.toBe('directory')
     await host.stop()
   })
+
+  it('rejects listClientTunnels and closeClientTunnel on IPC failure instead of returning empty snapshots (#6914)', async () => {
+    const host = new RemoteHost({
+      userDataPath: '/tmp/kettu-test',
+      appVersion: '0.1.83',
+      relayUrl: 'https://relay.kettu.test',
+      pushUrl: 'https://push.kettu.test',
+      identity: vi.fn(async () => ({ privateKey: 'host-key', plainText: false })),
+      newIdentity: vi.fn(async () => {}),
+      relayKey: vi.fn(async () => ({ privateKey: 'relay-key', plainText: false })),
+      newRelayKey: vi.fn(async () => {}),
+      deviceKey: vi.fn(async () => ({
+        privateKey: Buffer.alloc(32, 7).toString('base64'),
+        plainText: false,
+      })),
+      devicePlatform: vi.fn(async () => 'macOS 27.0'),
+      hostsKnown: vi.fn(async () => false),
+      hostName: () => 'Test Host',
+      devices: vi.fn(async () => ({
+        list: () => [],
+        remove: async () => false,
+        rename: async () => false,
+        activity: () => [],
+        flush: async () => {},
+      })),
+      direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
+      terminal: () => true,
+      relay: () => ({ enabled: true, own: null }) as never,
+      useOwnRelay: vi.fn(),
+      discoverable: () => false,
+      openPort: () => null,
+      openTerminalPort: () => null,
+    })
+
+    // When remote-host is not running, no client tunnels can exist.
+    await expect(host.listClientTunnels('h1')).resolves.toEqual([])
+    await expect(host.closeClientTunnel('t1')).resolves.toBeUndefined()
+
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+
+    // Normal list reply returns the host's tunnels.
+    const sampleTunnel = {
+      id: 't1',
+      hostId: 'h1',
+      localHost: '127.0.0.1' as const,
+      localPort: 41001,
+      remoteHost: '127.0.0.1',
+      remotePort: 3000,
+      via: 'direct' as const,
+      createdAt: 100,
+    }
+    const listOk = host.listClientTunnels('h1')
+    const listReq = child.posted.find((m) => m.type === 'remote-host:client-tunnel-list')
+    expect(listReq).toMatchObject({ type: 'remote-host:client-tunnel-list', hostId: 'h1' })
+    if (listReq?.type === 'remote-host:client-tunnel-list') {
+      child.emit({
+        type: 'remote-host:client-tunnels-list',
+        requestId: listReq.requestId,
+        tunnels: [sampleTunnel],
+      })
+    }
+    await expect(listOk).resolves.toEqual([sampleTunnel])
+
+    // Failed IPC delivery/timeout rejects instead of fabricating an empty tunnel list.
+    child.nextPostResult = false
+    await expect(host.listClientTunnels('h1')).rejects.toThrow('Timed out listing port tunnels')
+
+    // Failed IPC delivery/timeout on close rejects instead of silently claiming success.
+    child.nextPostResult = false
+    await expect(host.closeClientTunnel('t1')).rejects.toThrow('Timed out closing port tunnel')
+
+    // Explicit error reply on close propagates the remote-host error message.
+    const closeErr = host.closeClientTunnel('t1')
+    const closeReq = child.posted.find((m) => m.type === 'remote-host:client-tunnel-close')
+    if (closeReq?.type === 'remote-host:client-tunnel-close') {
+      child.emit({
+        type: 'remote-host:client-tunnel-result',
+        requestId: closeReq.requestId,
+        ok: false,
+        error: 'Tunnel still busy',
+      })
+    }
+    await expect(closeErr).rejects.toThrow('Tunnel still busy')
+
+    await host.stop()
+  })
 })
