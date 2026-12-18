@@ -35,6 +35,7 @@
   },
   "controls": {
     "model": "Model",
+    "modelTriggerTitle": "{{model}} · Effort {{effort}}",
     "modelOutOfCredit": "Model, out of credit",
     "options": "Options",
     "changesBetweenTurns": "Changes between turns",

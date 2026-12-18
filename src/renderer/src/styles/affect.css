@@ -10965,6 +10965,11 @@ body[data-composer-menu-open] .kettu-toasts {
   gap: var(--space-1);
   padding-right: 8px;
 }
+.kettu-option > .kettu-option__icon {
+  display: none;
+  flex: none;
+  color: var(--ui-ccc-icon);
+}
 .kettu-option > .ui-ccc__approval-text {
   min-width: 0;
   overflow: hidden;
@@ -10974,8 +10979,9 @@ body[data-composer-menu-open] .kettu-toasts {
   flex: none;
   color: var(--ui-ccc-faint);
 }
-/* Keep composer controls on a single clean row in narrow windows and split panes: the model picker
-   and option menus truncate gracefully before pushing the Send button or overflowing. */
+/* Keep composer controls on a single clean row in narrow windows and split panes: yield on the
+   left first (option menus, then the permission button) while the model picker keeps a readable
+   floor (~118px) for glyph + ~6 characters of model name + effort label. */
 .kettu-composer .ui-ccc__tools {
   min-width: 0;
 }
@@ -10983,8 +10989,11 @@ body[data-composer-menu-open] .kettu-toasts {
   flex: 0 1 auto;
 }
 .kettu-composer .kettu-model-picker {
+  display: inline-flex;
   flex: 0 1 auto;
-  min-width: 0;
+  justify-content: flex-end;
+  min-width: min(118px, 100%);
+  min-width: calc-size(max-content, min(size, 118px));
   max-width: 100%;
 }
 .kettu-composer .kettu-model-picker .ui-mdpc__trigger {
@@ -10992,18 +11001,44 @@ body[data-composer-menu-open] .kettu-toasts {
   max-width: 100%;
   overflow: hidden;
 }
-@container (max-width: 400px) {
-  /* Option menus have no standalone icon, so keep a truncated label instead of a bare chevron. */
+@container (max-width: 520px) {
   .kettu-composer .kettu-option {
+    flex: none;
     width: auto;
-    max-width: 112px;
-    padding: 0 8px;
+    max-width: none;
+    gap: calc(2px * var(--spacing-scale));
+    padding: 0 6px 0 8px;
+  }
+  .kettu-composer .kettu-option > .kettu-option__icon {
+    display: block;
   }
   .kettu-composer .kettu-option > .ui-ccc__approval-text {
-    position: static;
-    width: auto;
-    height: auto;
-    clip-path: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@container (max-width: 440px) {
+  .kettu-composer .ui-ccc__approval:not(.kettu-option) {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+  .kettu-composer .ui-ccc__approval:not(.kettu-option) .ui-ccc__approval-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@media (pointer: coarse) {
+  @container (max-width: 440px) {
+    .kettu-composer .ui-ccc__approval:not(.kettu-option) {
+      width: 34px;
+    }
   }
 }
 /* Composer slot tokens bound onto ChatComposer so themes customize surface, border, radius and send. */

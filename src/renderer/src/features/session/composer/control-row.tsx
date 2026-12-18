@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Menu as MenuPrimitive } from '@base-ui/react/menu'
-import { ArrowDown01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { ArrowDown01Icon, SlidersHorizontalIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   DropdownMenu,
@@ -68,20 +68,23 @@ export function OptionMenu({
   const { t } = useTranslation('composer')
   const [value, pick] = useSelectPick(option, onSelect)
   const [open, setOpen] = useState(false)
+  const optionTitle = t('controls.optionValue', {
+    name: option.name,
+    value: choiceName(option, value),
+  })
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger
         render={
           <button
             type="button"
-            aria-label={t('controls.optionValue', {
-              name: option.name,
-              value: choiceName(option, value),
-            })}
+            aria-label={optionTitle}
+            title={optionTitle}
             className="ui-ccc__approval kettu-option"
           />
         }
       >
+        <Glyph icon={SlidersHorizontalIcon} size={14} className="kettu-option__icon" />
         <span className="ui-ccc__approval-text">{choiceName(option, value)}</span>
         <Glyph icon={ArrowDown01Icon} size={14} className="kettu-option__chevron" />
       </DropdownMenuTrigger>
