@@ -1479,6 +1479,12 @@ export class ProviderLibrary implements ProviderLibraryService {
       !sameBalanceSpec(input.balanceSpec, existing.balanceSpec),
     )
 
+    const sameEndpointTarget = Boolean(
+      existing &&
+      input.baseUrl === undefined &&
+      (input.endpoints === undefined || sameEndpoints(input.endpoints, existing.endpoints)),
+    )
+
     if (apiKey) addLogSecret(apiKey)
     const result = await testProviderConnection({
       ...(input.baseUrl ? { baseUrl: input.baseUrl } : {}),
@@ -1487,6 +1493,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       headers,
       apiKey,
       modelId: input.modelId,
+      ...(sameEndpointTarget && existing ? { preferredModels: existing.models } : {}),
       probeMode: input.probeMode,
       fetch: this.fetchFn,
     })
