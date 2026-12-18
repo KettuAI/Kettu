@@ -84,8 +84,10 @@ export interface BarProps {
   title: string
   /** Other artifacts to switch to, in the main area only. */
   switcher: MenuItem[] | null
-  /** Returns to the Artifacts list page, in the main area only. */
+  /** Returns from the artifact viewer, in the main area only. */
   onBack?: (() => void) | null
+  /** Accessible label and tooltip text for the main-area Back button. */
+  backLabel?: string
   files: BarFiles | null
   version: { number: number; at: number | null } | null
   /** Highlight tone for the side panel's version chip: viewing an earlier version, or a new one arrived. */
@@ -171,7 +173,18 @@ function Pill({
 }
 
 function MainRow(props: BarProps) {
-  const { kind, title, switcher, onBack, files, version, historyOpen, onVersion, presence } = props
+  const {
+    kind,
+    title,
+    switcher,
+    onBack,
+    backLabel: customBackLabel,
+    files,
+    version,
+    historyOpen,
+    onVersion,
+    presence,
+  } = props
   const { presenceItems, onChat, onPresent, share, exporting, menu } = props
   const { t } = useTranslation(['artifacts', 'common'])
   const { tier, tight } = useShell()
@@ -179,7 +192,7 @@ function MainRow(props: BarProps) {
   // Wide, the tools keep their words; narrower they drop them, the mode pill never does.
   const labels = tier === 'wide'
   const [sharing, setSharing] = useState(false)
-  const backLabel = t('page.backToArtifacts')
+  const backLabel = customBackLabel ?? t('page.backToArtifacts')
   const handleBack =
     onBack === undefined
       ? shouldShowViewerBackButton(props.where)
@@ -199,15 +212,21 @@ function MainRow(props: BarProps) {
     <div className="avs-bar">
       <NoDrag className="avs-bar__lead">
         {handleBack && (
-          <button
-            type="button"
-            aria-label={backLabel}
-            title={backLabel}
-            onClick={handleBack}
-            className="avs-bar__btn avs-bar__back"
-          >
-            <Icon icon={ArrowLeft01Icon} size={15} />
-          </button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={backLabel}
+                  onClick={handleBack}
+                  className="avs-bar__btn avs-bar__back"
+                />
+              }
+            >
+              <Icon icon={ArrowLeft01Icon} size={15} />
+            </TooltipTrigger>
+            <TooltipContent>{backLabel}</TooltipContent>
+          </Tooltip>
         )}
         <Switcher kind={kind} title={title} items={switcher} />
         {version && (

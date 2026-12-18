@@ -174,7 +174,7 @@ function makeDiff(path: string, newText: string): FileDiff {
   }
 }
 
-describe('renderer store async synchronization races', () => {
+describe('renderer store async synchronization races', { timeout: 20_000 }, () => {
   let setUnsavedMock: ReturnType<typeof vi.fn>
   let kettuClient: 'desktop' | 'web'
 
@@ -2406,6 +2406,134 @@ describe('renderer store async synchronization races', () => {
       preparedMod.clearOptionRefused(null, 'pi', 'thought_level')
       await expect(preparedMod.settleOptions(null, 'pi')).resolves.toBeUndefined()
     })
+
+    it('keeps unpicked Codex speed defaults out of startValues and picks while preserving explicit picks (#7270)', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const startOptionsMod = await import('@renderer/features/session/new-session/start-options')
+
+      const fastOff: ConfigOption = {
+        id: 'fast-mode',
+        name: 'Fast mode',
+        category: 'model_config',
+        type: 'boolean',
+        value: false,
+      }
+      const fastOn: ConfigOption = { ...fastOff, value: true }
+      const speedStd: ConfigOption = {
+        id: 'service-tier',
+        name: 'Speed',
+        category: 'model_config',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Standard' },
+          { value: 'priority', name: 'Fast' },
+          { value: 'ultrafast', name: 'Ultrafast' },
+        ],
+      }
+      const codexModel: ConfigOption = {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gpt-6-luna',
+        choices: [
+          { value: 'gpt-6-luna', name: '6 Luna' },
+          { value: 'gpt-6.3-astra', name: '6.3 Astra' },
+          { value: 'gpt-6.2-sol', name: '6.2 Sol' },
+        ],
+      }
+
+      const entry = {
+        agentId: 'codex' as const,
+        config: [codexModel],
+        levels: {},
+        speeds: {
+          'gpt-6.3-astra': fastOff,
+          'gpt-6.2-sol': speedStd,
+        },
+        noSpeeds: ['gpt-6-luna'],
+        remembered: {},
+        observedAt: 1,
+        pinned: [],
+        recent: [],
+      }
+
+      // 1. Switching to a speed-capable model without picking speed omits the default speed so it
+      // does not pollute remembered choices or override a changed config.toml.
+      expect(startOptionsMod.startValues(entry, { model: 'gpt-6.2-sol' })).toEqual({
+        model: 'gpt-6.2-sol',
+      })
+      expect(startOptionsMod.startValues(entry, { model: 'gpt-6.3-astra' })).toEqual({
+        model: 'gpt-6.3-astra',
+      })
+
+      // 2. An explicit speed pick is always sent even when it equals the cached default.
+      expect(
+        startOptionsMod.startValues(entry, { model: 'gpt-6.3-astra', 'fast-mode': false }),
+      ).toEqual({
+        model: 'gpt-6.3-astra',
+        'fast-mode': false,
+      })
+
+      // 3. Switching models on a prepared session carries the live speed across model representations
+      // instead of reverting to stale cached entry.speeds values.
+      const carried = startOptionsMod.preparedConfig(
+        [{ ...codexModel, value: 'gpt-6.3-astra' }, fastOn],
+        {},
+        { model: 'gpt-6.2-sol' },
+        undefined,
+        entry.speeds,
+        entry.noSpeeds,
+      )
+      expect(carried.find((o) => o.id === 'service-tier')?.value).toBe('priority')
+
+      // 4. Discarding or recreating a prepared session does not turn untouched fast-mode=false into
+      // an explicit pick, while still keeping options the user actually changed via setOption.
+      const prepConfig: ConfigOption[] = [{ ...codexModel, value: 'gpt-6.3-astra' }, fastOff]
+      optionsMod.useAgentOptionsStore.setState({
+        loaded: true,
+        byId: { codex: entry },
+        picks: {},
+        prepared: null,
+      })
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.prepare') {
+          return Promise.resolve(makePreparedSummary('prep-codex-1', 'codex', prepConfig))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await preparedMod.prepare({
+        hostId: null,
+        agentId: 'codex',
+        projectPath: '/project',
+        parentId: null,
+      })
+      // User never touched fast-mode; host drops the prepared session (e.g. after config.toml edit).
+      expect(preparedMod.preparedRemoved('prep-codex-1')).toBe(true)
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toBeUndefined()
+
+      // When the user explicitly sets fast-mode=false on a prepared session, discarding keeps it.
+      await preparedMod.prepare({
+        hostId: null,
+        agentId: 'codex',
+        projectPath: '/project',
+        parentId: null,
+      })
+      preparedMod.setOption(null, 'codex', 'fast-mode', false)
+      await preparedMod.settleOptions(null, 'codex')
+      preparedMod.discardPrepared()
+      expect(optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex')).toEqual(
+        {
+          'fast-mode': false,
+        },
+      )
+      preparedMod.sessionStarted(null, 'codex', 'final-session')
+    })
   })
 
   describe('files store missing & changedOnDisk recovery (#6482)', () => {
@@ -3574,9 +3702,11 @@ describe('renderer store async synchronization races', () => {
       // 3. On-demand gap loading forward ('after') fails cleanly with retry state, then succeeds on retry.
       failNextGap = true
       expect(await threadsMod.loadGap('S-long', 'after', true)).toBe(false)
-      expect(threadsMod.useThreadsStore.getState().replicas['S-long']?.gap?.failure?.message).toBe(
-        'Host busy',
-      )
+      expect(threadsMod.useThreadsStore.getState().replicas['S-long']?.gap?.failure).toMatchObject({
+        message: 'Host busy',
+        direction: 'after',
+        count: 1,
+      })
       expect(await threadsMod.loadGap('S-long', 'after', true)).toBe(true)
       const afterForward = threadsMod.useThreadsStore.getState().replicas['S-long']!
       expect(afterForward.gap).toMatchObject({ from: 160, before: 79500, failure: null })
@@ -3696,6 +3826,121 @@ describe('renderer store async synchronization races', () => {
           posOf,
         }),
       ).toBe('u-tail')
+    })
+
+    it('preserves failure direction on history-gap load failure and retries from that side (#6984)', async () => {
+      const threadsMod = await import('./threads')
+      const makeEntries = (start: number, count: number): ThreadEntry[] =>
+        Array.from({ length: count }, (_, i) => ({
+          kind: 'user' as const,
+          id: `e-${start + i}`,
+          content: [{ type: 'text' as const, text: `msg ${start + i}` }],
+        }))
+
+      const windowCalls: Array<{ before?: number; from?: number; alignTurn?: boolean }> = []
+      const pageCalls: Array<{ before?: number; from?: number }> = []
+      let failPageCount = 2
+      let failAfterCount = 0
+
+      hostMock.mockImplementation(
+        (
+          method: string,
+          params?: { sessionId?: string; before?: number; from?: number; alignTurn?: boolean },
+        ) => {
+          const id = params?.sessionId ?? ''
+          if (method === 'sessions.watch' || method === 'sessions.unwatch') {
+            return Promise.resolve(undefined)
+          }
+          if (method === 'sessions.open') {
+            return Promise.resolve({
+              ...makeSnapshot(id, 10),
+              entries: makeEntries(9500, 500),
+              older: 9500,
+            })
+          }
+          if (method === 'sessions.pageWindow') {
+            windowCalls.push({
+              before: params?.before,
+              from: params?.from,
+              alignTurn: params?.alignTurn,
+            })
+            if (params?.alignTurn === false && failAfterCount > 0) {
+              failAfterCount--
+              return Promise.reject(new Error('After side failed'))
+            }
+            if (params?.from === 0) {
+              return Promise.resolve({ entries: makeEntries(0, 80), older: null, newer: 80 })
+            }
+            return Promise.resolve({ entries: makeEntries(80, 80), older: 80, newer: 160 })
+          }
+          if (method === 'sessions.page') {
+            pageCalls.push({ before: params?.before, from: params?.from })
+            if (failPageCount > 0) {
+              failPageCount--
+              return Promise.reject(new Error('Tail page failed'))
+            }
+            return Promise.resolve({ entries: makeEntries(9400, 100), older: 9400 })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      threadsMod.keepWatched(['S-gap-dir'])
+      await threadsMod.focusSession('S-gap-dir')
+      expect(await threadsMod.loadForJump('S-gap-dir', { pos: 0, entryId: 'e-0' })).toEqual({
+        ok: true,
+      })
+      expect(windowCalls).toHaveLength(1)
+
+      // Loading from the live tail ('before') fails twice and records direction: 'before'.
+      expect(await threadsMod.loadGap('S-gap-dir', 'before')).toBe(false)
+      expect(
+        threadsMod.useThreadsStore.getState().replicas['S-gap-dir']?.gap?.failure,
+      ).toMatchObject({
+        message: 'Tail page failed',
+        direction: 'before',
+        count: 1,
+      })
+      // Auto-retry before backoff elapses is suppressed.
+      expect(threadsMod.loadGap('S-gap-dir')).toBeUndefined()
+
+      // Forced retry with omitted direction reuses the failed 'before' side (not 'after').
+      expect(await threadsMod.loadGap('S-gap-dir', undefined, true)).toBe(false)
+      expect(windowCalls).toHaveLength(1)
+      expect(pageCalls).toEqual([
+        { before: 9500, from: undefined },
+        { before: 9500, from: undefined },
+      ])
+      expect(
+        threadsMod.useThreadsStore.getState().replicas['S-gap-dir']?.gap?.failure,
+      ).toMatchObject({
+        message: 'Tail page failed',
+        direction: 'before',
+        count: 2,
+      })
+
+      // Explicit failure on the opposite side resets backoff count and updates failure direction.
+      failAfterCount = 1
+      expect(await threadsMod.loadGap('S-gap-dir', 'after', true)).toBe(false)
+      expect(
+        threadsMod.useThreadsStore.getState().replicas['S-gap-dir']?.gap?.failure,
+      ).toMatchObject({
+        message: 'After side failed',
+        direction: 'after',
+        count: 1,
+      })
+
+      // Retrying from the live tail ('before') succeeds and retreats gap.before without touching gap.from.
+      expect(await threadsMod.loadGap('S-gap-dir', 'before', true)).toBe(true)
+      const afterRetry = threadsMod.useThreadsStore.getState().replicas['S-gap-dir']!
+      expect(afterRetry.gap).toMatchObject({
+        from: 80,
+        before: 9400,
+        beforeEntryId: 'e-9400',
+        failure: null,
+      })
+      expect(afterRetry.state?.byId['e-9400']).toBeDefined()
+      expect(afterRetry.state?.byId['e-80']).toBeUndefined()
     })
 
     it('caches estimateOf across identical and shareSignatureSlot-linked byId snapshots', async () => {

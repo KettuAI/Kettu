@@ -68,6 +68,7 @@ import {
 } from './workflow-picks'
 import {
   chooseWorkflowPermissionMode,
+  getWorkflowDraftOverrides,
   setDraftAutoPool,
   setDraftCircuitBreaker,
   setDraftStepModelMode,
@@ -169,6 +170,7 @@ export function WorkflowBlueprint({
   workflowId,
   workflowLabel,
   hostId,
+  draftScopeKey,
   sessionPick,
   workflowPins,
   draftPins,
@@ -177,6 +179,7 @@ export function WorkflowBlueprint({
   workflowId: string | null
   workflowLabel: string
   hostId: string | null
+  draftScopeKey: string | null
   sessionPick: StepPick | null
   workflowPins: Record<string, StepPick>
   draftPins: Record<string, StepPick>
@@ -188,9 +191,12 @@ export function WorkflowBlueprint({
   const defaultStepAgent = scope.useSettingsStore((s) => s.settings.workflow.defaultStepAgent)
   const hostWorkflows = useHostWorkflows(hostId)
   const hostAutoPool = hostWorkflows.settings?.autoModelPool ?? null
-  const draftStepModelMode = useWorkflowChoice((s) => s.stepModelMode)
-  const draftAutoPoolOverride = useWorkflowChoice((s) => s.autoPoolOverride)
-  const draftPermissionMode = useWorkflowChoice((s) => s.permissionMode)
+  const draftOverrides = useWorkflowChoice((s) =>
+    getWorkflowDraftOverrides(s.draftOverrides, draftScopeKey),
+  )
+  const draftStepModelMode = draftOverrides.stepModelMode
+  const draftAutoPoolOverride = draftOverrides.autoPoolOverride
+  const draftPermissionMode = draftOverrides.permissionMode
   const isAutoMode =
     draftStepModelMode === 'auto' ||
     (draftStepModelMode === 'default' && defaultStepAgent?.mode === 'auto')
@@ -217,8 +223,8 @@ export function WorkflowBlueprint({
       poolPreflight.usableCount === 0 ||
       poolPreflight.pinConflicts.length > 0 ||
       poolPreflight.reviewConflict)
-  const draftMaxRounds = useWorkflowChoice((s) => s.maxRounds)
-  const draftMaxDuration = useWorkflowChoice((s) => s.maxDurationMinutes)
+  const draftMaxRounds = draftOverrides.maxRounds
+  const draftMaxDuration = draftOverrides.maxDurationMinutes
   const effectiveMaxRounds =
     draftMaxRounds !== undefined ? draftMaxRounds : (workflow.maxRounds ?? null)
   const effectiveMaxDuration =
@@ -485,7 +491,7 @@ export function WorkflowBlueprint({
                       type="button"
                       role="radio"
                       aria-checked={!isAutoMode}
-                      onClick={() => setDraftStepModelMode('follow')}
+                      onClick={() => setDraftStepModelMode(draftScopeKey, 'follow')}
                       className={cn(
                         'inline-flex h-7 items-center justify-center rounded-[7px] px-2 text-small font-medium transition-colors',
                         !isAutoMode
@@ -499,7 +505,7 @@ export function WorkflowBlueprint({
                       type="button"
                       role="radio"
                       aria-checked={isAutoMode}
-                      onClick={() => setDraftStepModelMode('auto')}
+                      onClick={() => setDraftStepModelMode(draftScopeKey, 'auto')}
                       className={cn(
                         'inline-flex h-7 items-center justify-center rounded-[7px] px-2 text-small font-medium transition-colors',
                         isAutoMode
@@ -515,13 +521,13 @@ export function WorkflowBlueprint({
                       hostId={hostId}
                       value={effectiveAutoPool}
                       onChange={(next) => {
-                        setDraftStepModelMode('auto')
-                        setDraftAutoPool(next)
+                        setDraftStepModelMode(draftScopeKey, 'auto')
+                        setDraftAutoPool(draftScopeKey, next)
                       }}
                       inherited={{
                         pool: hostAutoPool,
                         isOverridden: draftAutoPoolOverride !== undefined,
-                        onReset: () => setDraftAutoPool(undefined),
+                        onReset: () => setDraftAutoPool(draftScopeKey, undefined),
                       }}
                       workflow={workflow}
                       workflowPins={workflowPins}
@@ -541,7 +547,10 @@ export function WorkflowBlueprint({
                       <button
                         type="button"
                         onClick={() =>
-                          setDraftCircuitBreaker({ maxRounds: null, maxDurationMinutes: null })
+                          setDraftCircuitBreaker(draftScopeKey, {
+                            maxRounds: null,
+                            maxDurationMinutes: null,
+                          })
                         }
                         className="text-small text-link hover:underline"
                       >
@@ -563,12 +572,12 @@ export function WorkflowBlueprint({
                         onChange={(e) => {
                           const raw = e.target.value.trim()
                           if (!raw) {
-                            setDraftCircuitBreaker({ maxRounds: null })
+                            setDraftCircuitBreaker(draftScopeKey, { maxRounds: null })
                             return
                           }
                           const parsed = Number.parseInt(raw, 10)
                           if (Number.isInteger(parsed) && parsed >= 1) {
-                            setDraftCircuitBreaker({
+                            setDraftCircuitBreaker(draftScopeKey, {
                               maxRounds: Math.min(MAX_WORKFLOW_ROUNDS, parsed),
                             })
                           }
@@ -589,12 +598,12 @@ export function WorkflowBlueprint({
                         onChange={(e) => {
                           const raw = e.target.value.trim()
                           if (!raw) {
-                            setDraftCircuitBreaker({ maxDurationMinutes: null })
+                            setDraftCircuitBreaker(draftScopeKey, { maxDurationMinutes: null })
                             return
                           }
                           const parsed = Number.parseInt(raw, 10)
                           if (Number.isInteger(parsed) && parsed >= 1) {
-                            setDraftCircuitBreaker({
+                            setDraftCircuitBreaker(draftScopeKey, {
                               maxDurationMinutes: Math.min(MAX_WORKFLOW_DURATION_MINUTES, parsed),
                             })
                           }
@@ -614,7 +623,7 @@ export function WorkflowBlueprint({
                     value={draftPermissionMode ?? ''}
                     onChange={(e) => {
                       const val = e.target.value as WorkflowPermissionMode | ''
-                      chooseWorkflowPermissionMode(val === '' ? null : val)
+                      chooseWorkflowPermissionMode(draftScopeKey, val === '' ? null : val)
                     }}
                     className="h-7.5 rounded-lg bg-subtle px-2 text-small text-primary outline-none focus:ring-[1.5px] focus:ring-(--focus)"
                   >
@@ -696,6 +705,7 @@ export function WorkflowBlueprint({
             stepIndexById={stepIndexById}
             specsByStepId={specsByStepId}
             hostId={hostId}
+            draftScopeKey={draftScopeKey}
             sessionPick={sessionPick}
             workflowPins={workflowPins}
             draftPins={draftPins}
@@ -818,11 +828,12 @@ export function WorkflowBlueprint({
                       className="w-[316px] max-w-[92vw] overflow-hidden p-0 shadow-(--thread-float-shadow)"
                     >
                       <WorkflowStepInspector
-                        key={step.id}
+                        key={`${draftScopeKey ?? ''}:${step.id}`}
                         step={step}
                         stepIndex={index}
                         stepTitle={title}
                         hostId={hostId}
+                        draftScopeKey={draftScopeKey}
                         sessionPick={sessionPick}
                         workflowPin={workflowPins[step.id] ?? null}
                         draftPin={draftPins[step.id] ?? null}
@@ -907,6 +918,7 @@ export function WorkflowBlueprint({
               stepIndexById={stepIndexById}
               specsByStepId={specsByStepId}
               hostId={hostId}
+              draftScopeKey={draftScopeKey}
               sessionPick={sessionPick}
               workflowPins={workflowPins}
               draftPins={draftPins}
@@ -923,11 +935,12 @@ export function WorkflowBlueprint({
             <aside className="hidden min-h-0 flex-col overflow-y-auto border-l border-(--thread-line) bg-surface md:flex">
               {selectedStep && selectedStep.by === 'agent' ? (
                 <WorkflowStepInspector
-                  key={selectedStep.id}
+                  key={`${draftScopeKey ?? ''}:${selectedStep.id}`}
                   step={selectedStep}
                   stepIndex={stepIndexById.get(selectedStep.id) ?? 0}
                   stepTitle={localStepName(workflow, selectedStep.id)}
                   hostId={hostId}
+                  draftScopeKey={draftScopeKey}
                   sessionPick={sessionPick}
                   workflowPin={workflowPins[selectedStep.id] ?? null}
                   draftPin={draftPins[selectedStep.id] ?? null}
@@ -959,6 +972,7 @@ function DagViewport({
   stepIndexById,
   specsByStepId,
   hostId,
+  draftScopeKey,
   sessionPick,
   workflowPins,
   draftPins,
@@ -982,6 +996,7 @@ function DagViewport({
   stepIndexById: Map<string, number>
   specsByStepId: Map<string, EffectiveStepSpec>
   hostId: string | null
+  draftScopeKey: string | null
   sessionPick: StepPick | null
   workflowPins: Record<string, StepPick>
   draftPins: Record<string, StepPick>
@@ -1377,11 +1392,12 @@ function DagViewport({
                 className="w-[316px] max-w-[92vw] overflow-hidden p-0 shadow-(--thread-float-shadow)"
               >
                 <WorkflowStepInspector
-                  key={step.id}
+                  key={`${draftScopeKey ?? ''}:${step.id}`}
                   step={step}
                   stepIndex={index}
                   stepTitle={title}
                   hostId={hostId}
+                  draftScopeKey={draftScopeKey}
                   sessionPick={sessionPick}
                   workflowPin={workflowPins[step.id] ?? null}
                   draftPin={draftPins[step.id] ?? null}

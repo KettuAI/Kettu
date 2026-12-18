@@ -410,6 +410,18 @@ export function defaultUses(read: ModelRead, all: readonly ModelRead[]): string 
 }
 
 /**
+ * Returns the full upstream model ID for a config choice: preserves `<provider>/<modelId>` when
+ * `value` carries a namespace prefix, otherwise prefers `choice.modelId` over shorthand `value`.
+ */
+export function rawChoiceModelId(choice: Pick<Choice, 'value' | 'modelId'>): string {
+  if (choice.modelId) {
+    if (choice.value.endsWith(`/${choice.modelId}`)) return choice.value
+    return choice.modelId
+  }
+  return choice.value
+}
+
+/**
  * Display name for a Model API provider model: prefers a provider/user-supplied display name
  * distinct from its id, then the harness's official catalog name for the same model id when
  * available, and otherwise keeps the raw model id as-is without inventing one.

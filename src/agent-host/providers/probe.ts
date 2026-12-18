@@ -146,14 +146,15 @@ function parsePositiveInt(value: unknown): number | null {
   return null
 }
 
-function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] {
-  let list: unknown[] = []
+function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] | null {
+  let list: unknown[] | null = null
   if (Array.isArray(body)) {
     list = body
   } else if (isRecord(body)) {
     if (Array.isArray(body.data)) list = body.data
     else if (Array.isArray(body.models)) list = body.models
   }
+  if (!list) return null
   const seen = new Set<string>()
   const out: ProviderDiscoveredModel[] = []
   for (const item of list) {
@@ -806,8 +807,23 @@ async function probeModelsRoute(
         },
       }
     }
+    const models = extractDiscoveredModels(parsed)
+    if (models === null) {
+      return {
+        models: [],
+        result: {
+          protocol,
+          status: 'error',
+          url: baseUrl,
+          latencyMs,
+          httpStatus: response.status,
+          error: 'Model listing endpoint returned an unrecognized response.',
+          errorKind: 'error',
+        },
+      }
+    }
     return {
-      models: extractDiscoveredModels(parsed),
+      models,
       result: {
         protocol,
         status: 'ok',

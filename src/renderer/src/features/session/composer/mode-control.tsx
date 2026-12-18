@@ -19,7 +19,7 @@ export type ModeControlProps = Pick<
   ChatComposerProps,
   | 'approval'
   | 'approvalModes'
-  | 'approvalWidth'
+  | 'approvalMinWidth'
   | 'approvalHead'
   | 'approvalFoot'
   | 'onApprovalChange'
@@ -28,7 +28,8 @@ export type ModeControlProps = Pick<
 
 /**
  * The permission mode as the Chat Composer's approval button and menu: each mode with its icon and
- * what it does, Full access in red, the number keys and the note that Shift+Tab cycles them.
+ * name, an inline pending-switch note when queued, Full access in red, the number keys and the note
+ * that Shift+Tab cycles them.
  */
 export function useModeControl(
   option: SelectOption | undefined,
@@ -63,17 +64,12 @@ export function useModeControl(
   const approvalModes: ComposerMode[] = option.choices.map((choice, index) => {
     const look = modeLook(choice.value)
     const disabled = isDisabled?.(choice.value) === true
-    const description =
-      pending && choice.value === pending.value && pendingHint
-        ? choice.description
-          ? `${pendingHint} · ${choice.description}`
-          : pendingHint
-        : (choice.description ?? '')
+    const note = pending && choice.value === pending.value && pendingHint ? pendingHint : undefined
     return {
       id: choice.value,
       label: choice.name,
-      description,
       icon: <Glyph icon={MODE_GLYPH[look]} />,
+      ...(note ? { note } : {}),
       ...(look === 'full' ? { tone: 'alert' as const } : {}),
       ...(disabled ? { disabled: true } : index < 9 ? { shortcut: String(index + 1) } : {}),
     }
@@ -102,7 +98,7 @@ export function useModeControl(
   return {
     approval: value,
     approvalModes,
-    approvalWidth: 392,
+    approvalMinWidth: 240,
     approvalHead: (
       <>
         <span className="kettu-mode-title">{t('controls.permissionMode')}</span>

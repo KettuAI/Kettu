@@ -1123,4 +1123,40 @@ describe('agy-auto-policy: shell parser and evaluator hardening (#6373)', () => 
       expect(evaluateAgyCommand(cmd, ctx).safe, `expected interpreter allowed: ${cmd}`).toBe(true)
     }
   })
+
+  it('allows read-only git config queries while blocking git config writes', () => {
+    const ctx = makeCtx()
+
+    for (const cmd of [
+      'git config user.name',
+      'git config user.email',
+      'git config --global user.name',
+      'git config --local --show-origin user.email',
+      'git config --get user.name',
+      'git config --list',
+      'git config -l',
+      'git config get user.name',
+      'git config list',
+      'cd android && git checkout -b fix/branch origin/dev && git config user.name && git config user.email',
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx).safe, `expected git config read allowed: ${cmd}`).toBe(
+        true,
+      )
+    }
+
+    for (const cmd of [
+      'git config user.name "Alice"',
+      'git config --global user.email alice@example.com',
+      'git config --unset user.name',
+      'git config --add user.name Alice',
+      'git config set user.name Alice',
+      'git config unset user.name',
+      'git config -e',
+      'git config --edit',
+    ]) {
+      expect(evaluateAgyCommand(cmd, ctx).safe, `expected git config write blocked: ${cmd}`).toBe(
+        false,
+      )
+    }
+  })
 })

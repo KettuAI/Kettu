@@ -26,6 +26,7 @@ import {
   CODEX_ORIGINATOR_ENV,
   fingerprintCodexCatalog,
   isOfficialOpenAIEndpoint,
+  readCodexConfig,
   resolveCodexHome,
   usesCustomCodexEndpoint,
   withCodexOriginator,
@@ -599,6 +600,13 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
     const third = await fingerprintCodexCatalog(env, { platform, home: dir })
     expect(third.catalogPath).toBe(profileCatalog)
     expect(third.fingerprint).not.toBe(second.fingerprint)
+
+    // Changing service_tier (including same-length values or active profile overrides) changes the fingerprint.
+    await writeFile(path.join(codexHome, 'config.toml'), 'service_tier = "fast"\n', 'utf8')
+    const fastFp = await fingerprintCodexCatalog(env, { platform, home: dir })
+    await writeFile(path.join(codexHome, 'config.toml'), 'service_tier = "flex"\n', 'utf8')
+    const flexFp = await fingerprintCodexCatalog(env, { platform, home: dir })
+    expect(flexFp.fingerprint).not.toBe(fastFp.fingerprint)
   })
 
   it('model_catalog_json 变更后：无忙碌会话时优雅释放空闲会话并重启 app-server，忙碌时延后至空闲自动刷新', async () => {
@@ -870,6 +878,248 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
         'group/kettu-sync-probe',
         'group/after-busy',
       ])
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('refreshes Codex cached speed options and clears stale remembered speed when config.toml service_tier changes (#7270)', async () => {
+    const dir = await tempFolder('kettu-codex-speed-refresh-')
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const home = path.join(dir, 'home')
+    const codexHome = path.join(home, '.codex')
+    await mkdir(codexHome, { recursive: true })
+    const configPath = path.join(codexHome, 'config.toml')
+    await writeFile(configPath, 'service_tier = "default"\n', 'utf8')
+
+    const program = path.join(dir, platform === 'win32' ? 'codex.cmd' : 'codex')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const settings: HostSettings = {
+      locale: 'en',
+      initialSetupDone: true,
+      agents: { codex: { enabled: true, binaryPath: program } },
+      addedAgents: [],
+      disabledAgents: [],
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: DEFAULT_SETTINGS.startModes,
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const envService = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: {
+        PATH: '',
+        ...(platform === 'win32' ? { USERPROFILE: home } : { HOME: home }),
+      },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+
+    const file = {
+      load: async (): Promise<AgentOptionsFile> => ({ version: 1, agents: {} }),
+      save: () => {},
+      flush: async () => {},
+    } as unknown as JsonFile<AgentOptionsFile>
+    const optionsStore = new AgentOptionsStore({ file, changed: () => {} })
+    await optionsStore.load()
+
+    const driver: ProcessDriver = {
+      kind: 'process',
+      connect: () => {
+        let closed = false
+        const conn = {
+          get isClosed() {
+            return closed
+          },
+          unpromptedSessions: true,
+          hiddenSessions: true,
+          initialize: async () => ({
+            version: '0.178.0',
+            capabilities: {
+              loadSession: true,
+              listSessions: true,
+              resumeSession: true,
+              closeSession: true,
+              deleteSession: false,
+              forkSession: false,
+              forkAtMessage: false,
+              ownTitles: false,
+              logout: false,
+              authStatus: false,
+              steering: false,
+              additionalDirectories: false,
+              mcpHttp: false,
+              mcpSse: false,
+              mcpStdio: true,
+              prompt: { image: false, audio: false, embeddedContext: false },
+            },
+            authMethods: [],
+            raw: null,
+          }),
+          newSession: async () => {
+            const parsed = await readCodexConfig(configPath)
+            const fast = parsed.service_tier === 'fast'
+            const modelOpt: ConfigOption = {
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              value: 'gpt-6-luna',
+              choices: [
+                { value: 'gpt-6-luna', name: '6 Luna' },
+                { value: 'gpt-6.3-astra', name: '6.3 Astra' },
+              ],
+            }
+            const fastOpt: ConfigOption = {
+              id: 'fast-mode',
+              name: 'Fast mode',
+              category: 'model_config',
+              type: 'boolean',
+              value: fast,
+            }
+            return {
+              sessionId: 'hidden-speed-probe',
+              config: [modelOpt],
+              modelSpeeds: {
+                'gpt-6-luna': null,
+                'gpt-6.3-astra': fastOpt,
+              },
+            }
+          },
+          closeSession: async () => {},
+          removeHidden: async () => {},
+          close: () => {
+            closed = true
+          },
+        } as unknown as AgentConnection
+        return conn
+      },
+    }
+
+    const agents = new AgentManager({
+      catalog: [CODEX],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      homeDir: home,
+      env: envService,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          let exitedFlag = false
+          let resolveExited!: (info: { code: number | null; signal: NodeJS.Signals | null }) => void
+          const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+            (resolve) => {
+              resolveExited = resolve
+            },
+          )
+          const finish = () => {
+            if (exitedFlag) return
+            exitedFlag = true
+            resolveExited({ code: 0, signal: null })
+          }
+          return {
+            transport: {} as never,
+            pid: 2001,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return exitedFlag
+            },
+            stop: async () => {
+              finish()
+              return exited
+            },
+            kill: async () => finish(),
+          }
+        },
+      },
+      settings: () => settings,
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: dir,
+      drivers: { 'codex-app-server': driver },
+      probeCli: async () => ({ version: '0.178.0' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    agents.hooks = {
+      liveSessions: () => 0,
+      activeSessions: () => 0,
+      busySessions: () => 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: async () => {},
+      optionsKnown: (id) => optionsStore.known(id),
+      optionsMeta: (id) => {
+        const entry = optionsStore.get(id)
+        if (!entry) return null
+        return {
+          observedAt: entry.observedAt,
+          configFingerprint: optionsStore.configFingerprint(id),
+        }
+      },
+      optionsFingerprintSeen: (id, fp) => {
+        optionsStore.setConfigFingerprint(id, fp)
+      },
+      optionsSeen: (id, config, folder, modelLevels, modelSpeeds, seenOptions) => {
+        optionsStore.started(
+          id,
+          config,
+          pathKey(folder, platform),
+          modelLevels,
+          modelSpeeds,
+          seenOptions,
+        )
+      },
+      configChanged: () => {},
+    }
+
+    try {
+      await agents.readFirstOptions('codex')
+      expect(optionsStore.get('codex')?.speeds?.['gpt-6.3-astra']?.value).toBe(false)
+      expect(await agents.hasStaleConfigOptions('codex')).toBe(false)
+
+      // Seed a remembered fast-mode=false from an earlier session, then toggle service_tier="fast".
+      optionsStore.chose(
+        'codex',
+        optionsStore.get('codex')!.speeds!['gpt-6.3-astra']!,
+        false,
+        optionsStore.get('codex')!.config,
+      )
+      expect(optionsStore.rememberedOf('codex')).toEqual({ 'fast-mode': false })
+
+      await writeFile(configPath, 'service_tier = "fast"\n', 'utf8')
+      expect(await agents.hasStaleConfigOptions('codex')).toBe(true)
+
+      await agents.readOptions('codex')
+      expect(optionsStore.get('codex')?.speeds?.['gpt-6.3-astra']?.value).toBe(true)
+      expect(optionsStore.rememberedOf('codex')).toEqual({})
+      expect(await agents.hasStaleConfigOptions('codex')).toBe(false)
     } finally {
       await agents.stopAll()
     }

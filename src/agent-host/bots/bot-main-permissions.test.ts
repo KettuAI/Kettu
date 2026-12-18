@@ -115,6 +115,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     worktrees?: ConstructorParameters<typeof SessionManager>[0]['worktrees']
     releaseHiddenMs?: number
     strictPermissions?: () => boolean
+    onPrompt?: (acpSessionId: string) => void | Promise<void>
   }) {
     let target: SessionTarget | null = null
     let currentConfig: ConfigOption[] = options?.initialConfig
@@ -157,7 +158,10 @@ describe("A Bot main chat's permissions in its workspace", () => {
       setMode: async (_acpSessionId: string, mode: string) => {
         setConfigCalls.push({ optionId: 'mode', value: mode })
       },
-      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      prompt: async (acpSessionId: string) => {
+        await options?.onPrompt?.(acpSessionId)
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
       cancel: async () => {},
       closeSession: async () => {},
     }
@@ -511,13 +515,33 @@ describe("A Bot main chat's permissions in its workspace", () => {
     await sessions.setConfigOption(userSession, 'mode', 'auto')
     expect(sessions.directConfigAccess(userSession)).toBe(true)
 
-    // Derived child sub-sessions always require confirmation cards.
+    // Derived and child sub-sessions (local, manual parentId, or cross-host remoteStartedBy)
+    // always require confirmation cards (#5226).
     const { id: childSession } = await sessions.create({
       agentId: 'claude-code',
       projectPath: workspaceDir,
       startedBy: userSession,
     })
     expect(sessions.directConfigAccess(childSession)).toBe(false)
+    expect(sessions.isSubOrDerivedSession(childSession)).toBe(true)
+
+    const { id: manualSubsession } = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: workspaceDir,
+      parentId: userSession,
+    })
+    expect(sessions.directConfigAccess(manualSubsession)).toBe(false)
+    expect(sessions.isSubOrDerivedSession(manualSubsession)).toBe(true)
+
+    const { id: remoteDerivedSession } = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: workspaceDir,
+      remoteStartedBy: { hostId: 'host-remote', hostName: 'Remote Mac', sessionId: 'remote-p1' },
+    })
+    expect(sessions.directConfigAccess(remoteDerivedSession)).toBe(false)
+    expect(sessions.isSubOrDerivedSession(remoteDerivedSession)).toBe(true)
+    expect(sessions.isSubOrDerivedSession(userSession)).toBe(false)
+    expect(sessions.isSubOrDerivedSession(ownerMain)).toBe(false)
 
     const { sessionId: channelMain } = await sessions.createBotMainSession({
       bot,
@@ -627,6 +651,170 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(openCodeSessions.directConfigAccess(openCodeSession)).toBe(true)
     await openCodeSessions.setConfigOption(openCodeSession, 'agent_mode', 'plan')
     expect(openCodeSessions.directConfigAccess(openCodeSession)).toBe(false)
+  })
+
+  it('allows isUserMessageTurn only on user-initiated turns in user sub-sessions and derived sessions while blocking agent/inter-session turns (#5226)', async () => {
+    const claudeMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    }
+    let observedSessionId: string | null = null
+    const observed: boolean[] = []
+    const { sessions } = createHarness({
+      initialConfig: [claudeMode],
+      onPrompt: () => {
+        if (observedSessionId) observed.push(sessions.isUserMessageTurn(observedSessionId))
+      },
+    })
+    await sessions.load()
+
+    const { id: topUser } = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: workspaceDir,
+    })
+
+    // 1. Manual child sub-session: user-sent prompt is allowed; inter-session send is blocked.
+    const { id: manualChild } = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: workspaceDir,
+      parentId: topUser,
+    })
+    observedSessionId = manualChild
+    await sessions.prompt(manualChild, [{ type: 'text', text: 'Create a release Bot' }])
+    await vi.waitFor(() => expect(observed).toHaveLength(1))
+    expect(observed[0]).toBe(true)
+
+    await sessions.sendFromTool(
+      manualChild,
+      'Agent follow-up',
+      {
+        sessionId: topUser,
+        title: 'Parent',
+      },
+      false,
+    )
+    await vi.waitFor(() => expect(observed).toHaveLength(2))
+    expect(observed[1]).toBe(false)
+
+    // 2. Local derived session (startedBy): opening agent turn is blocked; subsequent user turn is allowed.
+    const localDerivedObserved: boolean[] = []
+    let localDerivedId: string | null = null
+    const { sessions: localSessions } = createHarness({
+      onPrompt: () => {
+        if (localDerivedId) {
+          localDerivedObserved.push(localSessions.isUserMessageTurn(localDerivedId))
+        }
+      },
+    })
+    await localSessions.load()
+    const { id: parentForLocal } = await localSessions.create({
+      agentId: 'claude-code',
+      projectPath: workspaceDir,
+    })
+    const localDerived = await localSessions.create({
+      agentId: 'claude-code',
+      projectPath: workspaceDir,
+      parentId: parentForLocal,
+      startedBy: parentForLocal,
+      prompt: [{ type: 'text', text: 'Delegated initial prompt' }],
+    })
+    localDerivedId = localDerived.id
+    // Verify userTurn was false on the delegated opening turn by checking a fresh inter-session send
+    // and then a direct user turn.
+    await vi.waitFor(async () => {
+      expect((await localSessions.snapshot(localDerived.id)).session.status).toBe('ready')
+    })
+    localDerivedObserved.length = 0
+    await localSessions.sendFromTool(
+      localDerived.id,
+      'Inter-session prompt',
+      {
+        sessionId: parentForLocal,
+        title: 'Parent',
+      },
+      false,
+    )
+    await vi.waitFor(() => expect(localDerivedObserved).toHaveLength(1))
+    expect(localDerivedObserved[0]).toBe(false)
+
+    await localSessions.prompt(localDerived.id, [{ type: 'text', text: 'Now make this a Bot' }])
+    await vi.waitFor(() => expect(localDerivedObserved).toHaveLength(2))
+    expect(localDerivedObserved[1]).toBe(true)
+
+    // 3. Cross-host derived session (remoteStartedBy): agent opening turn blocked; user follow-up allowed.
+    const remoteObserved: Array<{ id: string; allowed: boolean }> = []
+    let remoteId: string | null = null
+    let releaseRemoteOpening!: () => void
+    let remoteOpeningStarted = false
+    const { sessions: remoteSessions } = createHarness({
+      onPrompt: async () => {
+        if (!remoteOpeningStarted) {
+          remoteOpeningStarted = true
+          await new Promise<void>((resolve) => {
+            releaseRemoteOpening = resolve
+          })
+        }
+        if (remoteId) {
+          remoteObserved.push({
+            id: remoteId,
+            allowed: remoteSessions.isUserMessageTurn(remoteId),
+          })
+        }
+      },
+    })
+    await remoteSessions.load()
+    const remoteDerived = await remoteSessions.create({
+      agentId: 'claude-code',
+      projectPath: workspaceDir,
+      remoteStartedBy: { hostId: 'host-b', hostName: 'Host B', sessionId: 'remote-parent-1' },
+      prompt: [{ type: 'text', text: 'Remote delegated task' }],
+    })
+    remoteId = remoteDerived.id
+    await vi.waitFor(() => expect(remoteOpeningStarted).toBe(true))
+    expect(remoteSessions.isUserMessageTurn(remoteDerived.id)).toBe(false)
+    releaseRemoteOpening()
+    await vi.waitFor(() => expect(remoteObserved).toHaveLength(1))
+    expect(remoteObserved[0]?.allowed).toBe(false)
+
+    await remoteSessions.prompt(remoteDerived.id, [{ type: 'text', text: 'Create Bot from this' }])
+    await vi.waitFor(() => expect(remoteObserved).toHaveLength(2))
+    expect(remoteObserved[1]?.allowed).toBe(true)
+
+    // 4. Bot work session stays blocked even if user prompts directly.
+    const bot = makeBot({ agentId: 'claude-code' })
+    const { sessionId: workId } = await sessions.createBotWorkSession({
+      projectPath: workspaceDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Work task',
+      title: 'Work',
+      level: 'full',
+      worktree: false,
+      bot: {
+        botId: bot.id,
+        role: 'work',
+        botName: bot.name,
+        botHandle: bot.handle,
+        sourceKind: 'main',
+      },
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(workId)).session.status).toBe('ready')
+    })
+    observedSessionId = workId
+    const beforeWork = observed.length
+    await sessions.prompt(workId, [{ type: 'text', text: 'User follow-up in bot_work' }])
+    await vi.waitFor(() => expect(observed).toHaveLength(beforeWork + 1))
+    expect(observed[beforeWork]).toBe(false)
   })
 
   it('外部群聊 Bot 对话受入口权限上限强制约束，越权切换原生模式时被拒绝', async () => {

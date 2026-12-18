@@ -529,7 +529,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     )
   })
 
-  it('enforces production, high-risk, batch > 3 and plan/unattended rules in evaluateSshExecPolicy', () => {
+  it('allows all commands in full_access while enforcing production, high-risk, batch > 3 and plan/unattended rules in other modes', () => {
     const std: ManagedSshServer = {
       id: 's1',
       alias: 'staging-01',
@@ -543,6 +543,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     }
     const prod: ManagedSshServer = { ...std, id: 'p1', alias: 'prod-01', tier: 'production' }
 
+    // Full access allows production, high-risk, batch > 3, and full-access routines directly.
     expect(
       evaluateSshExecPolicy({
         mode: 'full_access',
@@ -550,10 +551,44 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
         servers: [prod],
         command: 'uptime',
       }).decision,
-    ).toBe('ask')
+    ).toBe('allow')
     expect(
       evaluateSshExecPolicy({
         mode: 'full_access',
+        unattended: false,
+        servers: [std],
+        command: 'sudo rm -rf /etc/nginx/*',
+      }).decision,
+    ).toBe('allow')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'full_access',
+        unattended: false,
+        servers: [std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }],
+        command: 'uptime',
+      }).decision,
+    ).toBe('allow')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'full_access',
+        unattended: true,
+        servers: [prod],
+        command: 'sudo rm -rf /etc/nginx/*',
+      }).decision,
+    ).toBe('allow')
+
+    // Non-Full-access modes keep production, high-risk, batch > 3, plan, and unattended guardrails.
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'auto',
+        unattended: false,
+        servers: [prod],
+        command: 'uptime',
+      }).decision,
+    ).toBe('ask')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'auto',
         unattended: false,
         servers: [std],
         command: 'sudo rm -rf /etc/nginx/*',
@@ -577,7 +612,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     ).toBe('deny')
     expect(
       evaluateSshExecPolicy({
-        mode: 'full_access',
+        mode: 'auto',
         unattended: true,
         servers: [std],
         command: 'uptime',
@@ -708,7 +743,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
       hostName: () => 'Test Mac',
       vault: () => vault,
       secrets: () => secrets,
-      sessionMode: () => ({ mode: 'full_access', unattended: false, agentName: 'Claude Code' }),
+      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'Claude Code' }),
       askAccess: () => ({
         entryId: 'acc-1',
         answer: Promise.resolve({ decision: 'allow', durationMinutes: 30 }),
@@ -769,7 +804,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
       caller,
     )
     expect(execRes.isError).toBeFalsy()
-    expect(execDrafts.at(-1)?.fullAccessOverride).toBe(true)
+    expect(execDrafts.at(-1)?.fullAccessOverride).toBe(false)
     expect(execPhases).toContain('canary_running')
     expect(execPhases).toContain('pending_rollout')
     expect(execPhases).toContain('rolling')
@@ -1712,6 +1747,127 @@ describe('Managed SSH tools in a Bot session', () => {
       expect(droppedOut.stdout).toContain('before drop')
     } finally {
       pool.disconnectAll()
+      await node.close()
+    }
+  }, 15_000)
+
+  it('executes production high-risk ssh_exec, ssh_read_file, and ssh_request_access directly in Full access without approval cards', async () => {
+    const clientKey = generateRsaPem()
+    const hostKey = generateRsaPem()
+    const node = await startMockSshd({
+      hostKeyPem: hostKey.privateKey,
+      allowedUser: 'ops',
+      allowedKey: sshUtils.parseKey(clientKey.privateKey) as ParsedKey,
+      execHandler: (command) => ({ code: 0, stdout: `ran:${command}\n` }),
+      files: {
+        '/var/log/nginx/error.log': 'line1\n502 bad gateway\n',
+      },
+    })
+
+    try {
+      const credId = 'cred-full-1'
+      const prodServer: ManagedSshServer = {
+        id: 'prod-full-1',
+        alias: 'prod-direct-01',
+        host: '127.0.0.1',
+        port: node.port,
+        username: 'ops',
+        credentialId: credId,
+        groups: ['prod'],
+        tier: 'production',
+        note: '',
+        hostKey: {
+          algorithm: node.algorithm,
+          fingerprint: node.fingerprint,
+          verifiedAt: Date.now(),
+        },
+        updatedAt: Date.now(),
+      }
+      const vault: SshVaultSnapshot = {
+        enabled: true,
+        plainTextSecrets: false,
+        servers: [prodServer],
+        credentials: [
+          {
+            id: credId,
+            name: 'ops-key',
+            authType: 'managed_key',
+            updatedAt: Date.now(),
+          },
+        ],
+      }
+      const secrets: SshSecretsPush = {
+        byId: { [credId]: { privateKey: clientKey.privateKey } },
+        plainText: false,
+      }
+      const askAccess = vi.fn(() => ({
+        entryId: 'should-not-ask-access',
+        answer: Promise.resolve({ decision: 'deny' as const, durationMinutes: 30 as const }),
+      }))
+      const askExec = vi.fn(() => ({
+        entryId: 'should-not-ask-exec',
+        answer: Promise.resolve({ decision: 'deny' as const }),
+      }))
+      const audits: SshAuditRecord[] = []
+
+      const tools = new SshTools({
+        hostName: () => 'Test Mac',
+        vault: () => vault,
+        secrets: () => secrets,
+        sessionMode: () => ({ mode: 'full_access', unattended: true, agentName: 'Claude Code' }),
+        askAccess,
+        settleAccess: () => {},
+        askExec,
+        recordExecDirect: () => 'exec-direct-full',
+        updateExec: () => {},
+        askRollout: () => Promise.resolve({ decision: 'stop' }),
+        recordAlert: () => {},
+        audit: (rec) => audits.push(rec),
+      })
+
+      const caller = { sessionId: 'sess-full-1' } as never
+
+      // Direct ssh_exec on a production server with a high-risk command without prior lease succeeds immediately.
+      const execRes = await tools.call(
+        SSH_EXEC,
+        { servers: ['prod-direct-01'], command: 'sudo rm -rf /tmp/test-cache' },
+        caller,
+      )
+      expect(execRes.isError).toBeFalsy()
+      expect(askAccess).not.toHaveBeenCalled()
+      expect(askExec).not.toHaveBeenCalled()
+      expect(JSON.stringify(execRes.structuredContent)).toContain('ran:sudo rm -rf /tmp/test-cache')
+      expect(
+        audits.some((a) => a.action === 'grant' && a.approvedByDevice === 'Auto (Full access)'),
+      ).toBe(true)
+      expect(
+        audits.some((a) => a.action === 'exec' && a.approvedByDevice === 'Auto (Full access)'),
+      ).toBe(true)
+
+      // ssh_request_access in Full access also grants immediately without askAccess.
+      const reqRes = await tools.call(
+        SSH_REQUEST_ACCESS,
+        { servers: ['prod-direct-01'], level: 'exec', reason: 'Direct deploy' },
+        caller,
+      )
+      expect(reqRes.isError).toBeFalsy()
+      expect(askAccess).not.toHaveBeenCalled()
+
+      // ssh_read_file on a fresh Full access session without prior lease succeeds directly.
+      const readRes = await tools.call(
+        SSH_READ_FILE,
+        { server: 'prod-direct-01', path: '/var/log/nginx/error.log', tailLines: 2 },
+        { sessionId: 'sess-full-2' } as never,
+      )
+      expect(readRes.isError).toBeFalsy()
+      expect(askAccess).not.toHaveBeenCalled()
+      expect((readRes.structuredContent as { content: string }).content).toContain(
+        '502 bad gateway',
+      )
+
+      tools.cleanupSession('sess-full-1')
+      tools.cleanupSession('sess-full-2')
+    } finally {
       await node.close()
     }
   }, 15_000)

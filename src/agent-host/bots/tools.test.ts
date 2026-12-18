@@ -711,10 +711,27 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
 
     expect(isBotToolAllowedForRole(CREATE_BOT, { origin: 'routine', isDerived: false })).toBe(false)
     expect(isBotToolAllowedForRole(CREATE_BOT, { origin: 'subagent', isDerived: true })).toBe(false)
+    expect(isBotToolAllowedForRole(CREATE_BOT, { origin: 'task', isDerived: false })).toBe(false)
     expect(isBotToolAllowedForRole(CREATE_BOT, { origin: 'user', isDerived: false })).toBe(true)
     expect(isBotToolAllowedForRole(HANDOFF_TO_BOT, { origin: 'bot_main', isDerived: false })).toBe(
       true,
     )
+
+    // Derived and child user sessions expose only create_bot (never update_bot/delete_bot/handoff_to_bot).
+    const derivedUserNames = botToolsForRole({ origin: 'user', isDerived: true }).map((t) => t.name)
+    expect(derivedUserNames).toEqual([CREATE_BOT])
+    const subsessionUserNames = botToolsForRole({
+      origin: 'user',
+      isDerived: false,
+      isSubsession: true,
+    }).map((t) => t.name)
+    expect(subsessionUserNames).toEqual([CREATE_BOT])
+    for (const blocked of [UPDATE_BOT, DELETE_BOT, HANDOFF_TO_BOT, LIST_BOTS, GET_BOT]) {
+      expect(isBotToolAllowedForRole(blocked, { origin: 'user', isDerived: true })).toBe(false)
+      expect(
+        isBotToolAllowedForRole(blocked, { origin: 'user', isDerived: false, isSubsession: true }),
+      ).toBe(false)
+    }
   })
 
   it('refuses self-handoff when a Bot tries to hand off work to itself', async () => {
@@ -2192,5 +2209,125 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(properties.rule?.description).toMatch(/manual user merge/i)
     expect(properties.steps?.description).toMatch(/automated git delivery steps/i)
     expect(properties.steps?.description).toMatch(/Leave empty when rule is null/i)
+  })
+
+  it('applies delete_bot and unregister_project directly without confirmation cards in Full access', async () => {
+    const h = createHarness()
+    const recordedBotChanges: Array<{ action: string; outcome: string }> = []
+    const recordedTargetAccess: Array<{ decision: string; unregisteredProjects?: boolean }> = []
+    const applyUnregisterSpy = vi.fn(async () => ({
+      hostName: 'This Mac',
+      removedProjects: [{ path: '/Users/dev/old-project', name: 'old-project' }],
+      alreadyGone: [],
+      removedGrantCount: 1,
+    }))
+    const askTargetSpy = vi.fn()
+    const askSpy = vi.fn()
+
+    const tools = new BotTools({
+      ...h.deps,
+      botIdOfSession: () => 'bot-dev-1',
+      fullAccess: () => true,
+      canAutoApplyBotChange: () => false,
+      canAutoApproveTargetAccess: () => false,
+      ask: askSpy,
+      askTargetAccess: askTargetSpy,
+      recordApplied: (_sid, ask, outcome) => {
+        recordedBotChanges.push({ action: ask.action, outcome: outcome.kind })
+      },
+      recordTargetAccessApplied: (_sid, _ask, outcome) => {
+        if ('decision' in outcome) {
+          recordedTargetAccess.push({
+            decision: outcome.decision,
+            ...('unregisteredProjects' in outcome && outcome.unregisteredProjects
+              ? { unregisteredProjects: true }
+              : {}),
+          })
+        }
+      },
+      inspectUnregisterProjects: async () => ({
+        kind: 'ask',
+        notRegistered: [],
+        card: {
+          botId: 'bot-dev-1',
+          botName: 'Dev Bot',
+          botHandle: 'dev',
+          hostId: null,
+          hostName: 'This Mac',
+          platform: 'darwin',
+          online: true,
+          alreadyAuthorizedHost: true,
+          requestedProjectPath: '/Users/dev/old-project',
+          requestedProjectName: 'old-project',
+          availableProjects: [{ path: '/Users/dev/old-project', name: 'old-project' }],
+          existingProjects: [],
+          unregisterProjects: true as const,
+          cleanupGrants: true,
+          reason: 'Remove archived project',
+        },
+      }),
+      applyUnregisterProjects: applyUnregisterSpy,
+    })
+
+    const unregRes = await tools.call({ sessionId: 'main-1', project: '' }, UNREGISTER_PROJECT, {
+      path: '/Users/dev/old-project',
+      reason: 'Remove archived project',
+    })
+    expect(unregRes.isError).toBeUndefined()
+    expect(askTargetSpy).not.toHaveBeenCalled()
+    expect(applyUnregisterSpy).toHaveBeenCalledTimes(1)
+    expect(recordedTargetAccess).toEqual([
+      { decision: 'allow_permanent', unregisteredProjects: true },
+    ])
+
+    const deleteRes = await tools.call({ sessionId: 'main-1', project: '' }, DELETE_BOT, {
+      bot: 'dev',
+    })
+    expect(deleteRes.isError).toBeUndefined()
+    expect(askSpy).not.toHaveBeenCalled()
+    expect(recordedBotChanges).toEqual([{ action: 'delete', outcome: 'done' }])
+  })
+
+  it('always shows a create_bot confirmation card when mustConfirmCreateBot is true, even with Strict permissions off or Full access (#5226)', async () => {
+    const h = createHarness()
+    const createSpy = vi.fn(async (draft: BotDraft) =>
+      makeBotView({ id: 'bot-created-5226', name: draft.name, handle: draft.handle }),
+    )
+    const asks: BotAsk[] = []
+    let answerCard!: (answer: BotAnswer) => void
+    const tools = new BotTools({
+      ...h.deps,
+      create: createSpy,
+      canCreateBot: () => true,
+      mustConfirmCreateBot: () => true,
+      fullAccess: () => true,
+      canAutoApplyBotChange: () => true,
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: 'card-5226',
+          answer: new Promise<BotAnswer>((resolve) => {
+            answerCard = resolve
+          }),
+        }
+      },
+    })
+
+    const pending = tools.call({ sessionId: 'derived-1', project: '/tmp/ws' }, CREATE_BOT, {
+      name: 'Release Helper',
+      handle: 'release-helper',
+      roleMarkdown: 'Coordinate release checklists.',
+    })
+
+    await vi.waitFor(() => expect(asks).toHaveLength(1))
+    expect(asks[0]?.action).toBe('create')
+    expect(asks[0]?.bot.name).toBe('Release Helper')
+    expect(createSpy).not.toHaveBeenCalled()
+
+    answerCard({ decision: 'confirm' })
+    const res = await pending
+    expect(res.isError).toBeUndefined()
+    expect(createSpy).toHaveBeenCalledTimes(1)
+    expect(res.structuredContent).toMatchObject({ outcome: 'done' })
   })
 })

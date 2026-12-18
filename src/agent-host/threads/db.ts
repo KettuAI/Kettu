@@ -111,6 +111,15 @@ export const SCHEMA_VERSION = 17
 export const COMPRESS_ENTRY_MIN_CHARS = 4 * 1024
 const ENTRY_GZIP_PREFIX = 'KTGZ:'
 
+function parseStoredSessionJson(raw: unknown): StoredSession | null {
+  if (raw === null || raw === undefined) return null
+  try {
+    return parseStoredSession(JSON.parse(String(raw)))
+  } catch {
+    return null
+  }
+}
+
 function isRefWithStoredBlob(ref: Record<string, unknown>): boolean {
   if (typeof ref.blob === 'string' && ref.blob !== '') return true
   if (ref.kind === 'attachment' && typeof ref.attachment === 'object' && ref.attachment !== null) {
@@ -1510,12 +1519,7 @@ export class ThreadDb {
   ): (ThreadHead & { session: StoredSession; updatedAt: number }) | null {
     const row = sql.thread.get(sessionId)
     if (!row) return null
-    let session: StoredSession | null = null
-    try {
-      session = parseStoredSession(JSON.parse(String(row.session_json)))
-    } catch {
-      // Reported below with the session.
-    }
+    const session = parseStoredSessionJson(row.session_json)
     if (!session) {
       this.log('error', `The stored session view of ${sessionId} does not parse`)
       return null
@@ -2386,9 +2390,7 @@ export class ThreadDb {
     const kept = storedBlobs(next.map(({ entry }) => entry))
     const storedRow = sql.thread.get(sessionId)
     if (storedRow?.session_json) {
-      for (const hash of sideChatBlobs(
-        parseStoredSession(String(storedRow.session_json))?.sideChat,
-      )) {
+      for (const hash of sideChatBlobs(parseStoredSessionJson(storedRow.session_json)?.sideChat)) {
         kept.add(hash)
       }
     }
@@ -2467,7 +2469,7 @@ export class ThreadDb {
             change.session !== undefined
               ? change.session.sideChat
               : prior?.session_json
-                ? (parseStoredSession(String(prior.session_json))?.sideChat ?? null)
+                ? (parseStoredSessionJson(prior.session_json)?.sideChat ?? null)
                 : null
           for (const hash of sideChatBlobs(sideChat)) hashes.add(hash)
           for (const hash of change.keepBlobs ?? []) hashes.add(hash)

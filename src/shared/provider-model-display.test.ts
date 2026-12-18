@@ -4,6 +4,8 @@ import {
   formatContextWindowCompact,
   formatInlineModelPrice,
   formatModelPriceAmount,
+  modelIdNamespace,
+  resolveModelDisambiguators,
   resolveModelRowAction,
 } from './provider-model-display'
 
@@ -134,6 +136,279 @@ describe('provider-model-display', () => {
         contextLabel: '256K',
         priceLabel: '$2.5 / $10',
       })
+    })
+  })
+
+  describe('modelIdNamespace', () => {
+    it('extracts the prefix before the last slash and returns null without a namespace', () => {
+      expect(modelIdNamespace('sjb-cpa/minimax-m4')).toBe('sjb-cpa')
+      expect(modelIdNamespace('accounts/fireworks/models/deepseek-v4')).toBe(
+        'accounts/fireworks/models',
+      )
+      expect(modelIdNamespace('minimax-m4')).toBeNull()
+      expect(modelIdNamespace('/leading-only')).toBeNull()
+      expect(modelIdNamespace('trailing-only/')).toBeNull()
+      expect(modelIdNamespace('   ')).toBeNull()
+    })
+  })
+
+  describe('resolveModelDisambiguators', () => {
+    it('leaves rows without a display-name clash untouched', () => {
+      const result = resolveModelDisambiguators([
+        {
+          key: 'a',
+          displayName: 'MiniMax-M4',
+          modelId: 'sjb-cpa/minimax-m4',
+          sourceId: 'p-magpie',
+          sourceName: 'Magpie',
+        },
+        {
+          key: 'b',
+          displayName: 'DeepSeek-V4',
+          modelId: 'sjb-cpa/deepseek-v4',
+          sourceId: 'p-magpie',
+          sourceName: 'Magpie',
+        },
+      ])
+      expect(result.size).toBe(0)
+    })
+
+    it('uses the namespace prefix for same-source rows with distinct namespaces', () => {
+      const result = resolveModelDisambiguators([
+        {
+          key: 'a',
+          displayName: 'MiniMax-M4',
+          modelId: 'sjb-cpa/minimax-m4',
+          sourceId: 'p-magpie',
+          sourceName: 'Magpie',
+        },
+        {
+          key: 'b',
+          displayName: 'MiniMax-M4',
+          modelId: 'cpa-2/minimax-m4',
+          sourceId: 'p-magpie',
+          sourceName: 'Magpie',
+        },
+        {
+          key: 'c',
+          displayName: 'GLM-5',
+          modelId: 'sjb-cpa/glm-5',
+          sourceId: 'p-magpie',
+          sourceName: 'Magpie',
+        },
+      ])
+      expect(result.get('a')).toBe('sjb-cpa')
+      expect(result.get('b')).toBe('cpa-2')
+      expect(result.has('c')).toBe(false)
+    })
+
+    it('falls back to full model ID for same-source rows without namespaces or sharing a namespace', () => {
+      const noNs = resolveModelDisambiguators([
+        {
+          key: 'a',
+          displayName: 'MiniMax-M4',
+          modelId: 'minimax-m4-preview',
+          sourceId: 'p-custom',
+          sourceName: 'Custom',
+        },
+        {
+          key: 'b',
+          displayName: 'MiniMax-M4',
+          modelId: 'minimax-m4-202606',
+          sourceId: 'p-custom',
+          sourceName: 'Custom',
+        },
+      ])
+      expect(noNs.get('a')).toBe('minimax-m4-preview')
+      expect(noNs.get('b')).toBe('minimax-m4-202606')
+
+      const mixedAndSharedNs = resolveModelDisambiguators([
+        {
+          key: 'a',
+          displayName: 'MiniMax-M4',
+          modelId: 'sjb-cpa/minimax-m4-fast',
+          sourceId: 'p-magpie',
+          sourceName: 'Magpie',
+        },
+        {
+          key: 'b',
+          displayName: 'MiniMax-M4',
+          modelId: 'sjb-cpa/minimax-m4-pro',
+          sourceId: 'p-magpie',
+          sourceName: 'Magpie',
+        },
+        {
+          key: 'c',
+          displayName: 'MiniMax-M4',
+          modelId: 'cpa-2/minimax-m4',
+          sourceId: 'p-magpie',
+          sourceName: 'Magpie',
+        },
+        {
+          key: 'd',
+          displayName: 'MiniMax-M4',
+          modelId: 'minimax-m4',
+          sourceId: 'p-magpie',
+          sourceName: 'Magpie',
+        },
+      ])
+      expect(mixedAndSharedNs.get('a')).toBe('sjb-cpa/minimax-m4-fast')
+      expect(mixedAndSharedNs.get('b')).toBe('sjb-cpa/minimax-m4-pro')
+      expect(mixedAndSharedNs.get('c')).toBe('cpa-2')
+      expect(mixedAndSharedNs.get('d')).toBe('minimax-m4')
+    })
+
+    it('falls back to full model ID when a namespace prefix equals another row bare ID', () => {
+      const result = resolveModelDisambiguators([
+        {
+          key: 'a',
+          displayName: 'Model X',
+          modelId: 'foo/bar',
+          sourceId: 'p-1',
+          sourceName: 'Gateway',
+        },
+        {
+          key: 'b',
+          displayName: 'Model X',
+          modelId: 'foo',
+          sourceId: 'p-1',
+          sourceName: 'Gateway',
+        },
+      ])
+      expect(result.get('a')).toBe('foo/bar')
+      expect(result.get('b')).toBe('foo')
+    })
+
+    it('uses the source name when colliding models come from distinct sources', () => {
+      const result = resolveModelDisambiguators([
+        {
+          key: 'official',
+          displayName: 'Sonnet 4.6',
+          modelId: 'claude-sonnet-4-6',
+          sourceId: '',
+          sourceName: 'Official login',
+        },
+        {
+          key: 'magpie',
+          displayName: 'Sonnet 4.6',
+          modelId: 'sjb-cpa/claude-sonnet-4-6',
+          sourceId: 'p-magpie',
+          sourceName: 'Magpie',
+        },
+      ])
+      expect(result.get('official')).toBe('Official login')
+      expect(result.get('magpie')).toBe('Magpie')
+    })
+
+    it('combines source name and namespace/ID when one source repeats or multiple sources share a name', () => {
+      const multiInOneSource = resolveModelDisambiguators([
+        {
+          key: 'm1',
+          displayName: 'MiniMax-M4',
+          modelId: 'sjb-cpa/minimax-m4',
+          sourceId: 'p-magpie',
+          sourceName: 'Magpie',
+        },
+        {
+          key: 'm2',
+          displayName: 'MiniMax-M4',
+          modelId: 'cpa-2/minimax-m4',
+          sourceId: 'p-magpie',
+          sourceName: 'Magpie',
+        },
+        {
+          key: 'or',
+          displayName: 'MiniMax-M4',
+          modelId: 'minimax/minimax-m4',
+          sourceId: 'p-or',
+          sourceName: 'OpenRouter',
+        },
+      ])
+      expect(multiInOneSource.get('m1')).toBe('Magpie · sjb-cpa')
+      expect(multiInOneSource.get('m2')).toBe('Magpie · cpa-2')
+      expect(multiInOneSource.get('or')).toBe('OpenRouter')
+
+      const sameSourceName = resolveModelDisambiguators([
+        {
+          key: 'p1',
+          displayName: 'MiniMax-M4',
+          modelId: 'sjb-cpa/minimax-m4',
+          sourceId: 'prov-1',
+          sourceName: 'Magpie',
+        },
+        {
+          key: 'p2',
+          displayName: 'MiniMax-M4',
+          modelId: 'cpa-2/minimax-m4',
+          sourceId: 'prov-2',
+          sourceName: 'Magpie',
+        },
+      ])
+      expect(sameSourceName.get('p1')).toBe('Magpie · sjb-cpa')
+      expect(sameSourceName.get('p2')).toBe('Magpie · cpa-2')
+    })
+
+    it('breaks ties with sourceHint or sourceId when different sources share both name and model ID', () => {
+      const withHint = resolveModelDisambiguators([
+        {
+          key: 'p1',
+          displayName: 'MiniMax-M4',
+          modelId: 'minimax-m4',
+          sourceId: 'prov-1',
+          sourceName: 'Proxy',
+          sourceHint: 'a.example.com',
+        },
+        {
+          key: 'p2',
+          displayName: 'MiniMax-M4',
+          modelId: 'minimax-m4',
+          sourceId: 'prov-2',
+          sourceName: 'Proxy',
+          sourceHint: 'b.example.com',
+        },
+      ])
+      expect(withHint.get('p1')).toBe('Proxy · a.example.com')
+      expect(withHint.get('p2')).toBe('Proxy · b.example.com')
+
+      const withoutHint = resolveModelDisambiguators([
+        {
+          key: 'p1',
+          displayName: 'MiniMax-M4',
+          modelId: 'minimax-m4',
+          sourceId: 'prov-1',
+          sourceName: 'Proxy',
+        },
+        {
+          key: 'p2',
+          displayName: 'MiniMax-M4',
+          modelId: 'minimax-m4',
+          sourceId: 'prov-2',
+          sourceName: 'Proxy',
+        },
+      ])
+      expect(withoutHint.get('p1')).toBe('Proxy · prov-1')
+      expect(withoutHint.get('p2')).toBe('Proxy · prov-2')
+    })
+
+    it('detects collisions case-insensitively and ignores surrounding whitespace', () => {
+      const result = resolveModelDisambiguators([
+        {
+          key: 'a',
+          displayName: ' MiniMax-M4 ',
+          modelId: 'sjb-cpa/minimax-m4',
+          sourceId: 'p-1',
+          sourceName: 'Magpie',
+        },
+        {
+          key: 'b',
+          displayName: 'minimax-m4',
+          modelId: 'cpa-2/minimax-m4',
+          sourceId: 'p-1',
+          sourceName: 'Magpie',
+        },
+      ])
+      expect(result.get('a')).toBe('sjb-cpa')
+      expect(result.get('b')).toBe('cpa-2')
     })
   })
 })

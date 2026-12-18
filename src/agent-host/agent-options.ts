@@ -9,7 +9,13 @@ import { harnessOf, isStartMode } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import { modeOptionIdFor } from '@shared/permission-modes'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
-import { findSpeedOption } from '@shared/speed-option'
+import {
+  findSpeedOption,
+  isSpeedOption,
+  isSpeedOptionId,
+  speedValueForOption,
+  translateSpeedValue,
+} from '@shared/speed-option'
 import {
   isAgentId,
   isConfigValue,
@@ -147,6 +153,8 @@ export function startModeIn(
 export interface ReplacedValue {
   option: ConfigOption // as the session lists it, at the agent's own value
   wanted: string | boolean
+  /** Original key in `remembered` when a peer option id (such as `service-tier` vs `fast-mode`) was dropped. */
+  rememberedId?: string
 }
 
 /** The order in which start values are set: a level is checked against its model's levels. */
@@ -510,13 +518,29 @@ function withModelLevels<T extends Pick<AgentOptions, 'levels' | 'noLevels'>>(
   return next
 }
 
-/** 根据最新会话配置（及可选按模型预上报的速度选项映射）同步更新每个模型的速度选项缓存与无速度选项列表。 */
+function preserveCachedSpeedValue(
+  existing: ConfigOption | undefined,
+  incoming: ConfigOption,
+): ConfigOption {
+  if (
+    existing &&
+    existing.id === incoming.id &&
+    existing.type === incoming.type &&
+    isValueOf(incoming, existing.value)
+  ) {
+    return { ...incoming, value: existing.value }
+  }
+  return incoming
+}
+
+/** Updates per-model speed options and no-speed lists from session config and optional catalog map. */
 function updateModelSpeeds(
   speeds: Readonly<Record<string, ConfigOption>> | undefined,
   noSpeeds: readonly string[] | undefined,
   config: readonly ConfigOption[],
   modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
   trackAbsence = false,
+  preserveExistingValues = false,
 ): { speeds: Record<string, ConfigOption>; noSpeeds: string[] } {
   const nextSpeeds: Record<string, ConfigOption> = speeds ? { ...speeds } : {}
   let nextNoSpeeds = noSpeeds ? [...noSpeeds] : []
@@ -524,8 +548,11 @@ function updateModelSpeeds(
   if (modelSpeeds) {
     for (const [modelValue, option] of Object.entries(modelSpeeds)) {
       if (option) {
+        const existing = preserveExistingValues ? nextSpeeds[modelValue] : undefined
         delete nextSpeeds[modelValue]
-        nextSpeeds[modelValue] = option
+        nextSpeeds[modelValue] = preserveExistingValues
+          ? preserveCachedSpeedValue(existing, option)
+          : option
         nextNoSpeeds = nextNoSpeeds.filter((m) => m !== modelValue)
       } else {
         delete nextSpeeds[modelValue]
@@ -538,8 +565,11 @@ function updateModelSpeeds(
   if (model && typeof model.value === 'string') {
     const speed = findSpeedOption(config)
     if (speed) {
+      const existing = preserveExistingValues ? nextSpeeds[model.value] : undefined
       delete nextSpeeds[model.value]
-      nextSpeeds[model.value] = speed
+      nextSpeeds[model.value] = preserveExistingValues
+        ? preserveCachedSpeedValue(existing, speed)
+        : speed
       nextNoSpeeds = nextNoSpeeds.filter((m) => m !== model.value)
     } else if (Object.keys(nextSpeeds).length > 0 || trackAbsence) {
       delete nextSpeeds[model.value]
@@ -555,12 +585,13 @@ function updateModelSpeeds(
   }
 }
 
-/** 将 `config` 的模型速度档位观测结果写入选项条目（无记录时删除 `speeds` / `noSpeeds` 字段）。 */
+/** Writes per-model speed observations onto an AgentOptions entry. */
 function withModelSpeeds<T extends Pick<AgentOptions, 'speeds' | 'noSpeeds'>>(
   entry: T,
   config: readonly ConfigOption[],
   modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
   trackAbsence = false,
+  preserveExistingValues = false,
 ): T {
   const { speeds, noSpeeds } = updateModelSpeeds(
     entry.speeds,
@@ -568,6 +599,7 @@ function withModelSpeeds<T extends Pick<AgentOptions, 'speeds' | 'noSpeeds'>>(
     config,
     modelSpeeds,
     trackAbsence,
+    preserveExistingValues,
   )
   const next = { ...entry }
   if (Object.keys(speeds).length > 0) next.speeds = speeds
@@ -668,7 +700,7 @@ export class AgentOptionsStore {
     folderKey?: string,
     modelLevels?: Readonly<Record<string, ConfigOption | null>>,
     modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
-    options?: { allowAgyShrink?: boolean },
+    options?: { allowAgyShrink?: boolean; externalConfigChanged?: boolean },
   ): ReplacedValue[] {
     if (config.length === 0) return []
     const current = this.byAgent.get(agentId)
@@ -696,18 +728,37 @@ export class AgentOptionsStore {
     const remembered = { ...current?.remembered }
     const replaced: ReplacedValue[] = []
     const before = folderKey === undefined ? undefined : current?.defaults?.[folderKey]
-    if (before) {
-      for (const [id, wanted] of Object.entries(remembered)) {
-        const option = config.find((o) => o.id === id)
-        if (!option || !(id in before) || before[id] === option.value) continue
+    const checkExternalSpeed = before !== undefined || options?.externalConfigChanged === true
+    for (const [id, wanted] of Object.entries(remembered)) {
+      if (isSpeedOptionId(id)) {
+        if (!checkExternalSpeed) continue
+        const option = representativeSpeedOption(config, modelSpeeds, id)
+        if (!option) continue
+        const previous =
+          (before ? speedValueForOption(option, before) : null) ??
+          cachedSpeedDefaultFor(option, current)
+        if (previous === null || previous === option.value) continue
         delete remembered[id]
-        if (wanted !== option.value) replaced.push({ option, wanted })
+        const translatedWanted = translateSpeedValue(option, id, wanted) ?? wanted
+        if (translatedWanted !== option.value) {
+          replaced.push({
+            option,
+            wanted: translatedWanted,
+            ...(id !== option.id ? { rememberedId: id } : {}),
+          })
+        }
+        continue
       }
+      if (!before) continue
+      const option = config.find((o) => o.id === id)
+      if (!option || !(id in before) || before[id] === option.value) continue
+      delete remembered[id]
+      if (wanted !== option.value) replaced.push({ option, wanted })
     }
     const defaults =
       folderKey === undefined
         ? current?.defaults
-        : withDefaults(current?.defaults ?? {}, folderKey, config)
+        : withDefaults(current?.defaults ?? {}, folderKey, config, modelSpeeds)
     const hadSpeed = Boolean(findSpeedOption(current?.config))
     this.put(
       withModelSpeeds(
@@ -789,6 +840,7 @@ export class AgentOptionsStore {
           config,
           modelSpeeds,
           hadSpeed,
+          true,
         ),
       )
       return
@@ -853,6 +905,7 @@ export class AgentOptionsStore {
       config,
       undefined,
       hadSpeed,
+      true,
     )
     const model = option.category === 'model' ? modelInUse(config) : null
     this.put(model ? withRecent(next, model) : next)
@@ -922,7 +975,7 @@ export class AgentOptionsStore {
     const current = this.byAgent.get(agentId)
     if (current) {
       const hadSpeed = Boolean(findSpeedOption(current.config))
-      this.put(withModelSpeeds(withModelLevels(current, config), config, undefined, hadSpeed))
+      this.put(withModelSpeeds(withModelLevels(current, config), config, undefined, hadSpeed, true))
     }
   }
 
@@ -1053,17 +1106,69 @@ function withList(entry: AgentOptions, list: 'pinned' | 'recent', values: string
   return next
 }
 
+function representativeSpeedOption(
+  config: readonly ConfigOption[],
+  modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
+  preferId?: string,
+): ConfigOption | null {
+  const fromConfig = findSpeedOption(config)
+  if (fromConfig && (!preferId || fromConfig.id === preferId)) return fromConfig
+  if (modelSpeeds) {
+    let selectOpt: ConfigOption | null = null
+    let first: ConfigOption | null = null
+    for (const option of Object.values(modelSpeeds)) {
+      if (!option || !isSpeedOption(option)) continue
+      if (preferId && option.id === preferId) return option
+      if (!selectOpt && option.type === 'select') selectOpt = option
+      if (!first) first = option
+    }
+    if (fromConfig) return fromConfig
+    return selectOpt ?? first
+  }
+  return fromConfig ?? null
+}
+
+function cachedSpeedDefaultFor(
+  target: ConfigOption,
+  current: AgentOptions | undefined,
+): string | boolean | null {
+  if (!current) return null
+  const fromConfig = findSpeedOption(current.config)
+  if (fromConfig) {
+    const translated = translateSpeedValue(target, fromConfig.id, fromConfig.value)
+    if (translated !== null) return translated
+  }
+  if (current.speeds) {
+    let fallback: string | boolean | null = null
+    for (const option of Object.values(current.speeds)) {
+      if (!option || !isSpeedOption(option)) continue
+      const translated = translateSpeedValue(target, option.id, option.value)
+      if (translated === null) continue
+      if (option.id === target.id) return translated
+      fallback ??= translated
+    }
+    if (fallback !== null) return fallback
+  }
+  return null
+}
+
 function withDefaults(
   defaults: Record<string, Record<string, string | boolean>>,
   folderKey: string,
   config: readonly ConfigOption[],
+  modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
 ): Record<string, Record<string, string | boolean>> {
   const next = { ...defaults }
   // The folder seen last goes to the end, so the oldest are dropped first.
   delete next[folderKey]
-  next[folderKey] = Object.fromEntries(
+  const entry = Object.fromEntries(
     config.filter((o) => FOLDER_DEFAULT_CATEGORIES.has(o.category)).map((o) => [o.id, o.value]),
   )
+  if (!findSpeedOption(config) && modelSpeeds) {
+    const speed = representativeSpeedOption([], modelSpeeds)
+    if (speed) entry[speed.id] = speed.value
+  }
+  next[folderKey] = entry
   const keys = Object.keys(next)
   for (const key of keys.slice(0, Math.max(0, keys.length - MAX_FOLDERS))) delete next[key]
   return next

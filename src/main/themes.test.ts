@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { crc32, deflateRawSync } from 'node:zlib'
 import JSZip from 'jszip'
 import { afterEach, describe, expect, it } from 'vitest'
 import { PLUGIN_THEMES_VERSION } from '@shared/plugin-themes'
@@ -75,6 +76,49 @@ async function makeZip(
     })
   }
   return zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' })
+}
+
+/** A deflated zip written by hand so declared entry CRCs can be corrupted in tests. */
+function makeRawZip(entries: { name: string; data: Buffer; crc?: number }[]): Buffer {
+  const locals: Buffer[] = []
+  const centrals: Buffer[] = []
+  let offset = 0
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name)
+    const packed = deflateRawSync(entry.data)
+    const crc = entry.crc ?? crc32(entry.data)
+    const size = entry.data.byteLength
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(8, 8)
+    local.writeUInt32LE(crc >>> 0, 14)
+    local.writeUInt32LE(packed.byteLength, 18)
+    local.writeUInt32LE(size, 22)
+    local.writeUInt16LE(name.byteLength, 26)
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE((3 << 8) | 20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(8, 10)
+    central.writeUInt32LE(crc >>> 0, 16)
+    central.writeUInt32LE(packed.byteLength, 20)
+    central.writeUInt32LE(size, 24)
+    central.writeUInt16LE(name.byteLength, 28)
+    central.writeUInt32LE((0o100644 << 16) >>> 0, 38)
+    central.writeUInt32LE(offset, 42)
+    locals.push(local, name, packed)
+    centrals.push(central, name)
+    offset += local.byteLength + name.byteLength + packed.byteLength
+  }
+  const directory = Buffer.concat(centrals)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(entries.length, 8)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(directory.byteLength, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, directory, end])
 }
 
 describe('ThemeStore and theme package installation', () => {
@@ -480,5 +524,50 @@ describe('ThemeStore and theme package installation', () => {
       github,
     )
     expect(unsafeCss.status).toBe('failed')
+  })
+
+  it('accepts 0-byte zip entries during theme import while rejecting corrupted CRCs on non-empty entries', async () => {
+    // A valid format 2 package with an empty theme.css must not fail zip inflation as not-package.
+    const emptyCssZip = await makeZip([
+      { name: 'theme.json', content: V2_MANIFEST('Empty Css Pack') },
+      { name: 'theme.css', content: '' },
+      { name: 'assets/bg.png', content: PNG_BYTES },
+      { name: 'assets/font.woff2', content: WOFF2_BYTES },
+    ])
+    const okRes = await checkThemeZipBytes(emptyCssZip)
+    expect(okRes.ok).toBe(true)
+    if (okRes.ok) {
+      expect(okRes.hasCss).toBe(true)
+      expect(okRes.payload.kind).toBe('package')
+      if (okRes.payload.kind === 'package') {
+        expect(okRes.payload.files.find((f) => f.path === 'theme.css')?.data).toEqual(
+          Buffer.alloc(0),
+        )
+      }
+    }
+
+    // A 0-byte disallowed placeholder inflates cleanly and is reported as disallowed-file, not not-package.
+    const gitkeepZip = await makeZip([
+      { name: 'theme.json', content: V2_MANIFEST('Gitkeep Pack') },
+      { name: '.gitkeep', content: '' },
+      { name: 'assets/bg.png', content: PNG_BYTES },
+      { name: 'assets/font.woff2', content: WOFF2_BYTES },
+    ])
+    expect(await checkThemeZipBytes(gitkeepZip)).toEqual({
+      ok: false,
+      error: { code: 'disallowed-file', file: '.gitkeep', line: 1 },
+    })
+
+    // Non-empty entries with a bad CRC are still refused as not-package.
+    const badCrcZip = makeRawZip([
+      { name: 'theme.json', data: Buffer.from(V2_MANIFEST('Corrupt Pack'), 'utf8') },
+      { name: 'theme.css', data: Buffer.from(V2_CSS, 'utf8'), crc: 0xdeadbeef },
+      { name: 'assets/bg.png', data: PNG_BYTES },
+      { name: 'assets/font.woff2', data: WOFF2_BYTES },
+    ])
+    expect(await checkThemeZipBytes(badCrcZip)).toEqual({
+      ok: false,
+      error: { code: 'not-package', file: 'theme.css', line: 1 },
+    })
   })
 })

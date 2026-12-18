@@ -50,7 +50,7 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { basename, mediumAgo } from '@renderer/lib/format'
-import { errorMessage, routineHost } from '@renderer/lib/host'
+import { botKey, errorMessage, routineHost } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
@@ -111,6 +111,25 @@ export default function RoutinesPage() {
   useEffect(() => {
     if (!useRoutinesStore.getState().loaded) void useRoutinesStore.getState().load()
   }, [])
+
+  const botHostsDep = useMemo(() => {
+    const hosts = new Set<string>()
+    if (hostId !== undefined && !away) hosts.add(hostId ?? '')
+    for (const routine of routines) {
+      if (!routine.botId) continue
+      hosts.add(routineHost(routine.id) ?? '')
+    }
+    return hosts.size === 0 ? null : [...hosts].sort().join('\0')
+  }, [hostId, away, routines])
+
+  useEffect(() => {
+    if (botHostsDep === null) return
+    const state = useBotsStore.getState()
+    for (const key of botHostsDep.split('\0')) {
+      if (key in state.syncedAt) continue
+      void state.load(key === '' ? null : key)
+    }
+  }, [botHostsDep])
 
   // 从详情页返回或从其他会话切回例程列表时恢复滚动位置。
   useLayoutEffect(() => {
@@ -399,6 +418,7 @@ function RoutineRow({
   onError: (message: string | null) => void
 }) {
   const { t } = useTranslation('routines')
+  const { t: tBots } = useTranslation('bots')
   const routineOn = routineHost(routine.id)
   const projects = useProjectsStore((s) => s.projects)
   const id = useId()
@@ -412,10 +432,10 @@ function RoutineRow({
   const project = routineProject(routine, projects)
   const name = routine.name
   const schedule = scheduleWords(routine.trigger.schedule)
-  // A routine run by a Bot names the Bot; only this computer's Bots run routines.
-  const bot = useBotsStore((s) =>
-    routineOn === null && routine.botId ? s.byId[routine.botId] : undefined,
-  )
+  // Resolve the Bot on the routine's own host; remote Bots are keyed by `botKey(hostId, id)`.
+  const scopedBotId = routine.botId ? botKey(routineOn, routine.botId) : null
+  const bot = useBotsStore((s) => (scopedBotId ? s.byId[scopedBotId] : undefined))
+  const botsKnown = useBotsStore((s) => (scopedBotId ? (routineOn ?? '') in s.syncedAt : false))
   const effectiveAgentId = bot && routine.inheritBotAgent ? bot.agentId : routine.agentId
   const agent = agentName(effectiveAgentId, routineOn)
   const projectName =
@@ -698,7 +718,7 @@ function RoutineRow({
                       <span className="k-rrow__bot-handle">@{bot.handle}</span>
                     </>
                   ) : (
-                    <span>{t('row.missingBot')}</span>
+                    <span>{botsKnown ? t('row.missingBot') : tBots('work.botFallback')}</span>
                   )}
                 </span>
               </>

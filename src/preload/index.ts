@@ -10,6 +10,7 @@ import {
   type RemoteDesktopBinaryViewerHandle,
   type RemoteDesktopBinaryViewerOpenParams,
   type RemoteDesktopEvent,
+  type RemoteDesktopViewerError,
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerOutbound,
   type RemoteDesktopViewerToHostControl,
@@ -44,6 +45,7 @@ const otherHosts = new HostsClient({
       if (port) listener(port)
     })
   },
+  limitMs: hostRequestLimit,
 })
 
 const terminals = new PortClient<TerminalEvent>({
@@ -79,6 +81,7 @@ const pendingRdViewerSessions = new Map<
   {
     closed: boolean
     attach: (port: ClientPort) => void
+    fail: (error: RemoteDesktopViewerError) => void
   }
 >()
 
@@ -86,7 +89,12 @@ ipcRenderer.on('remote-desktop:viewer-port', (event, sessionId: number) => {
   const [port] = event.ports as unknown as ClientPort[]
   const entry = pendingRdViewerSessions.get(sessionId)
   pendingRdViewerSessions.delete(sessionId)
-  if (!port) return
+  if (!port) {
+    if (entry && !entry.closed) {
+      entry.fail({ code: 'unavailable', message: 'Remote host service is not running' })
+    }
+    return
+  }
   if (!entry || entry.closed) {
     port.close()
     return
@@ -128,11 +136,16 @@ function openRemoteDesktopBinaryViewer(
       }
       nextPort.start()
       for (const msg of queuedOutbound.splice(0)) {
+        if (closed) break
         nextPort.postMessage({
           type: 'control',
           message: msg,
         } satisfies RemoteDesktopViewerOutbound)
       }
+    },
+    fail: (error: RemoteDesktopViewerError): void => {
+      if (closed) return
+      deliver({ type: 'error', error })
     },
   }
 
@@ -332,6 +345,7 @@ const api: KettuApi = {
     onAttention,
     reportInteractive: () => send('perf:interactive'),
     setUnsaved: (files) => send('app:set-unsaved', files),
+    setUnsavedGuards: (names) => send('app:set-unsaved-guards', names),
     setPageVisibility: (hidden) => send('app:page-visibility', Boolean(hidden)),
     syncColorMode: (mode) => send('window:color-mode', mode),
     closeWindow: () => send('app:close-window'),
@@ -617,7 +631,7 @@ const api: KettuApi = {
     choose: (path) => invoke('editors:choose', path),
   },
   media: {
-    copyImage: (source) => invoke('media:copy-image', source),
+    copyImage: (source, options) => invoke('media:copy-image', source, options ?? null),
     saveAs: (source) => invoke('media:save-as', source),
     reveal: (url) => invoke('media:reveal', url),
     openExternal: (url) => invoke('media:open-external', url),

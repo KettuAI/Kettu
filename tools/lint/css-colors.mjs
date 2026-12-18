@@ -31,6 +31,8 @@ const BRAND_FILES = [
   'src/renderer/src/assets/kettu-glyph-on-dark.svg',
   'src/renderer/src/assets/kettu-glyph-on-light.svg',
   // Partner model provider marks keep their vendor colors.
+  'src/renderer/src/assets/providers/apophiscode.svg',
+  'src/renderer/src/assets/providers/codecat.svg',
   'src/renderer/src/assets/providers/hrouter.svg',
   'src/renderer/src/assets/providers/infistar.svg',
   'src/renderer/src/assets/providers/yuyu.svg',

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import type { WorktreeRecord } from '../storage'
 import type { WorktreeGit, WorktreeInspection } from './api'
-import { WorktreeManager, type PrepareState } from './manager'
+import { MAX_SETUP_LOG_ENTRIES, WorktreeManager, type PrepareState } from './manager'
 
 const PLATFORM = process.platform as Platform
 
@@ -207,5 +207,115 @@ describe('WorktreeManager.remove setup teardown (#6478)', () => {
     })
     expect(result).toEqual({ branchDeleted: true })
     expect(removed).toBe(1)
+  })
+
+  it('clears cached setup logs after full removal and keeps them on partial or failed removal (#6924)', async () => {
+    let failRemove = false
+    let partialKept = false
+    const manager = new WorktreeManager({
+      git: makeGitStub({
+        runSetup: async (_command, options) => {
+          options.onOutput?.('installing dependencies\n')
+          return { exitCode: 0, timedOut: false, tail: '' }
+        },
+        remove: async () => {
+          if (failRemove) throw new Error('locked')
+          if (partialKept) {
+            return {
+              branchDeleted: false,
+              kept: [
+                {
+                  repo: '/work/project/repo-a',
+                  path: '/work/project-worktrees/fix-race/repo-a',
+                  reason: 'dirty',
+                },
+              ],
+            }
+          }
+          return { branchDeleted: true }
+        },
+      }),
+      platform: PLATFORM,
+      settings: () => ({
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: 'pnpm install',
+        waitForSetup: false,
+      }),
+      root: () => null,
+      env: async () => ({}),
+      log: () => undefined,
+    })
+
+    const record = makeRecord()
+    await manager.prepare('/work/project', record, () => undefined)
+    expect(manager.setupLog(record.path)).toEqual({
+      log: 'installing dependencies\n',
+      start: 0,
+      end: 'installing dependencies\n'.length,
+    })
+
+    // Failed remove must keep setup log intact.
+    failRemove = true
+    await expect(
+      manager.remove('/work/project', record, { branch: 'delete', expected: CLEAN_INSPECTION }),
+    ).rejects.toThrow('locked')
+    expect(manager.setupLog(record.path).log).toBe('installing dependencies\n')
+
+    // Partial remove (kept repositories remain) keeps setup log intact.
+    failRemove = false
+    partialKept = true
+    await manager.remove('/work/project', record, { branch: 'delete', expected: CLEAN_INSPECTION })
+    expect(manager.setupLog(record.path).log).toBe('installing dependencies\n')
+
+    // Full removal clears both logs and written offset.
+    partialKept = false
+    await manager.remove('/work/project', record, { branch: 'delete', expected: CLEAN_INSPECTION })
+    expect(manager.setupLog(record.path)).toEqual({ log: '', start: 0, end: 0 })
+  })
+
+  it('bounds retained setup logs to MAX_SETUP_LOG_ENTRIES without evicting running setups (#6924)', async () => {
+    let releaseActive!: () => void
+    const manager = new WorktreeManager({
+      git: makeGitStub({
+        runSetup: async (_command, options) => {
+          options.onOutput?.(`log:${options.cwd}`)
+          if (options.cwd === '/work/wt-active') {
+            await new Promise<void>((resolve) => {
+              releaseActive = resolve
+            })
+          }
+          return { exitCode: 0, timedOut: false, tail: '' }
+        },
+      }),
+      platform: PLATFORM,
+      settings: () => ({
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: 'echo ok',
+        waitForSetup: false,
+      }),
+      root: () => null,
+      env: async () => ({}),
+      log: () => undefined,
+    })
+
+    const activeRecord = makeRecord({ path: '/work/wt-active' })
+    const activePrep = manager.prepare('/work/project', activeRecord, () => undefined)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    for (let i = 0; i < MAX_SETUP_LOG_ENTRIES + 5; i++) {
+      await manager.prepare('/work/project', makeRecord({ path: `/work/wt-${i}` }), () => undefined)
+    }
+
+    // Active preparation's log is retained; oldest completed entries were evicted.
+    expect(manager.setupLog('/work/wt-active').log).toBe('log:/work/wt-active')
+    expect(manager.setupLog('/work/wt-0')).toEqual({ log: '', start: 0, end: 0 })
+    expect(manager.setupLog(`/work/wt-${MAX_SETUP_LOG_ENTRIES + 4}`).log).toBe(
+      `log:/work/wt-${MAX_SETUP_LOG_ENTRIES + 4}`,
+    )
+
+    releaseActive()
+    await activePrep
   })
 })

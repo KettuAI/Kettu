@@ -55,7 +55,7 @@ import type { BusySession, BusyTerminal } from './host-control'
 import type { HostSessionChange } from './host-sessions'
 import type { Locale } from './locale'
 import type { MarketKeysPatch, MarketKeyState } from './marketplace'
-import type { CarriedMedia } from './media'
+import type { CarriedMedia, CopyImageOptions } from './media'
 import type { NotificationSoundPreset, NotificationSoundScenario } from './notification-sounds'
 import type { Platform } from './platform'
 import type { DeviceActivity } from './remote/activity'
@@ -252,6 +252,8 @@ export interface QuitRequest {
   sessions: BusySession[]
   terminals: BusyTerminal[]
   unsaved: UnsavedFile[]
+  /** Dirty unsaved-guard editor names when main asks this window to confirm them first. */
+  unsavedGuards?: string[]
   /** The work may keep running in the background, with the windows closed, instead of stopping. */
   keepRunning: boolean
   /** A restart to update may wait for the working sessions to finish instead of stopping them. */
@@ -534,7 +536,10 @@ export interface IpcInvokeContract {
   'editors:choose': { args: [path: string]; result: EditorApp | null }
   // A media URL main still grants, never a path; copy and save also take the bytes the thread
   // carries. `media:save-as` is false when the save dialog was cancelled.
-  'media:copy-image': { args: [source: string | CarriedMedia]; result: void }
+  'media:copy-image': {
+    args: [source: string | CarriedMedia, options: CopyImageOptions | null]
+    result: void
+  }
   'media:save-as': { args: [source: string | CarriedMedia]; result: boolean }
   'media:reveal': { args: [url: string]; result: void }
   'media:open-external': { args: [url: string]; result: void }
@@ -1212,6 +1217,8 @@ export interface IpcSendContract {
   'app:confirm-quit-unhandled': [id: number]
   /** Every file with unsaved edits, whenever that changes, so quitting can ask without a round trip. */
   'app:set-unsaved': [files: UnsavedFile[]]
+  /** Dirty shared unsaved-guard editor names (e.g. Role editor, Bot memory) for close/quit checks. */
+  'app:set-unsaved-guards': [names: string[]]
   /** 渲染进程上报当前窗口页面的 document.hidden 状态，用于按窗口独立控制隐藏态推流节拍。 */
   'app:page-visibility': [hidden: boolean]
   /** Windows 渲染端在主题翻转帧上报生效明暗模式，用于将 titleBarOverlay 符号色与页面过渡对齐。 */
@@ -1283,6 +1290,7 @@ export interface KettuApi {
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
     setUnsaved(files: UnsavedFile[]): void
+    setUnsavedGuards(names: string[]): void
     setPageVisibility?(hidden: boolean): void
     /** 渲染端在主题翻转帧通知主进程对齐原生窗口主题色（仅 Windows 桌面端生效）。 */
     syncColorMode?(mode: 'light' | 'dark'): void
@@ -1792,7 +1800,7 @@ export interface KettuApi {
   /** Actions on a file served on the media scheme, by its URL, or on bytes the thread carries. */
   media: {
     /** Puts the picture on the clipboard as an image. */
-    copyImage(source: string | CarriedMedia): Promise<void>
+    copyImage(source: string | CarriedMedia, options?: CopyImageOptions): Promise<void>
     /** Saves a copy where the save dialog says; false when cancelled. */
     saveAs(source: string | CarriedMedia): Promise<boolean>
     /** Shows the file in the system file manager. */

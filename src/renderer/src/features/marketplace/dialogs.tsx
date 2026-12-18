@@ -233,7 +233,7 @@ function ChooseAgentsDialog({
   value: AgentChoice
   open: boolean
   onOpenChange: (open: boolean) => void
-  save: (agents: AgentChoice) => Promise<void>
+  save: (agents: AgentChoice) => Promise<boolean>
   forSkills?: boolean
   forTools?: boolean
 }) {
@@ -265,7 +265,7 @@ function AgentsForm({
 }: {
   name: string
   value: AgentChoice
-  save: (agents: AgentChoice) => Promise<void>
+  save: (agents: AgentChoice) => Promise<boolean>
   onDone: () => void
   forSkills: boolean
   forTools: boolean
@@ -277,12 +277,16 @@ function AgentsForm({
     <form
       onSubmit={(event) => {
         event.preventDefault()
+        if (busy) return
         setBusy(true)
-        // A failure shows as a toast, so the dialog closes either way.
-        void save(agents).finally(() => {
-          setBusy(false)
-          onDone()
-        })
+        // Keep the dialog open with the user's choices when saving fails; the action already toasted the error.
+        void save(agents)
+          .then((saved) => {
+            if (saved) onDone()
+          })
+          .finally(() => {
+            setBusy(false)
+          })
       }}
     >
       <SettingsDialogHeader title={t('dialogs.agents.title', { name })}>

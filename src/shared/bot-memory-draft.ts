@@ -45,10 +45,20 @@ export function shouldHydrateBotMemory(params: {
   return params.found && !params.userEdited && params.hydratedKey !== params.entryKey
 }
 
+export function isBotMemoryDraftEqual(a: BotMemoryDraftFields, b: BotMemoryDraftFields): boolean {
+  const normA = normalizeBotMemoryDraft(a)
+  const normB = normalizeBotMemoryDraft(b)
+  return (
+    normA.title === normB.title &&
+    normA.description === normB.description &&
+    normA.body === normB.body
+  )
+}
+
 /**
  * Returns true when normalized fields differ from the loaded entry (or empty baseline in create
- * mode). Reverting edits back to the baseline clears dirty; loading, missing, degraded, or
- * read-only states are never dirty.
+ * mode, or the already-created entry baseline after an in-place save). Reverting edits back to the
+ * baseline clears dirty; loading, missing, degraded, or read-only states are never dirty.
  */
 export function isBotMemoryDraftDirty(params: {
   mode: 'create' | 'edit'
@@ -59,17 +69,13 @@ export function isBotMemoryDraftDirty(params: {
   degraded: boolean
 }): boolean {
   if (params.isReadOnly || params.degraded) return false
-  const current = normalizeBotMemoryDraft(params.draft)
   if (params.mode === 'create') {
+    if (params.entry) return !isBotMemoryDraftEqual(params.draft, params.entry)
+    const current = normalizeBotMemoryDraft(params.draft)
     return current.title !== '' || current.description !== '' || current.body !== ''
   }
   if (!params.loadedEntry || !params.entry) return false
-  const baseline = normalizeBotMemoryDraft(params.entry)
-  return (
-    current.title !== baseline.title ||
-    current.description !== baseline.description ||
-    current.body !== baseline.body
-  )
+  return !isBotMemoryDraftEqual(params.draft, params.entry)
 }
 
 export function validateBotMemoryDraft(

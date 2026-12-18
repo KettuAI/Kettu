@@ -1492,6 +1492,11 @@ describe('dsh process lifecycle races (#6336)', () => {
   function fakeControllableDsh(options?: {
     delayClose?: boolean
     failInit?: boolean
+    holdMethod?: {
+      method: string
+      gate: Promise<void>
+      onEnter?: () => void
+    }
     onRequest?: (
       msg: { id: number; method: string; params?: unknown },
       notify: (method: string, params: unknown) => void,
@@ -1553,17 +1558,27 @@ describe('dsh process lifecycle races (#6336)', () => {
           continue
         }
         if (msg.id !== undefined && msg.method !== undefined) {
-          if (msg.method === 'initialize' && options?.failInit) {
-            stdout.write(
-              `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'init boom' } })}\n`,
+          const reply = () => {
+            if (msg.method === 'initialize' && options?.failInit) {
+              stdout.write(
+                `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'init boom' } })}\n`,
+              )
+              return
+            }
+            const result = options?.onRequest?.(
+              { id: msg.id!, method: msg.method!, params: msg.params },
+              notify,
             )
+            stdout.write(
+              `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: result ?? {} })}\n`,
+            )
+          }
+          if (options?.holdMethod && msg.method === options.holdMethod.method) {
+            options.holdMethod.onEnter?.()
+            void options.holdMethod.gate.then(reply)
             continue
           }
-          const result = options?.onRequest?.(
-            { id: msg.id, method: msg.method, params: msg.params },
-            notify,
-          )
-          stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: result ?? {} })}\n`)
+          reply()
         }
       }
     })
@@ -1881,5 +1896,112 @@ describe('dsh process lifecycle races (#6336)', () => {
     closeSpy.mockRestore()
 
     connection.close()
+  })
+
+  it('aborts pending prompt when cancelled during cold start or resume ready() without dispatching session/prompt (#6925)', async () => {
+    const root = await makeTempDir('kettu-dsh-cancel-ready-')
+    const procs: ReturnType<typeof fakeControllableDsh>[] = []
+    let nextHold: { method: string; gate: Promise<void>; onEnter?: () => void } | undefined
+
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: () => {
+        const holdMethod = nextHold
+        nextHold = undefined
+        const p = fakeControllableDsh({ ...(holdMethod ? { holdMethod } : {}) })
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    try {
+      // 1. Cold start: cancel while awaiting `initialize` settles immediately and never dispatches prompt.
+      let enteredInit!: () => void
+      const initEntered = new Promise<void>((resolve) => {
+        enteredInit = resolve
+      })
+      let releaseInit!: () => void
+      const initGate = new Promise<void>((resolve) => {
+        releaseInit = resolve
+      })
+      nextHold = { method: 'initialize', gate: initGate, onEnter: enteredInit }
+
+      const opened = await connection.newSession(root, { providerLaunch: makeProviderLaunch() })
+      const coldPrompt = connection.prompt(opened.sessionId, [
+        { type: 'text', text: 'cancel during cold start' },
+      ])
+      await initEntered
+      await connection.cancel(opened.sessionId)
+      expect(await coldPrompt).toEqual({ stopReason: 'cancelled', tokens: null, models: [] })
+
+      releaseInit()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(procs).toHaveLength(1)
+      expect(procs[0]!.received.filter((m) => m.method === 'session/prompt')).toEqual([])
+
+      // Follow-up prompt reuses the warmed process and dispatches normally.
+      const secondTurn = connection.prompt(opened.sessionId, [
+        { type: 'text', text: 'after cold cancel' },
+      ])
+      await vi.waitFor(() =>
+        expect(procs[0]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      expect(procs).toHaveLength(1)
+      procs[0]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      })
+      expect((await secondTurn).stopReason).toBe('end_turn')
+
+      // 2. Resume: cancel while awaiting `session/resume` settles immediately and never dispatches prompt.
+      let enteredResume!: () => void
+      const resumeEntered = new Promise<void>((resolve) => {
+        enteredResume = resolve
+      })
+      let releaseResume!: () => void
+      const resumeGate = new Promise<void>((resolve) => {
+        releaseResume = resolve
+      })
+      nextHold = { method: 'session/resume', gate: resumeGate, onEnter: enteredResume }
+
+      await connection.resumeSession('kettu-resumed-cancel', root, {
+        providerLaunch: makeProviderLaunch(),
+      })
+      const resumedPrompt = connection.prompt('kettu-resumed-cancel', [
+        { type: 'text', text: 'cancel during resume' },
+      ])
+      await resumeEntered
+      await connection.cancel('kettu-resumed-cancel')
+      expect(await resumedPrompt).toEqual({ stopReason: 'cancelled', tokens: null, models: [] })
+
+      releaseResume()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(procs).toHaveLength(2)
+      expect(procs[1]!.received.filter((m) => m.method === 'session/prompt')).toEqual([])
+
+      // Subsequent prompt on the resumed session succeeds cleanly.
+      const followUp = connection.prompt('kettu-resumed-cancel', [
+        { type: 'text', text: 'after resume cancel' },
+      ])
+      await vi.waitFor(() =>
+        expect(procs[1]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      procs[1]!.notify('session.event', {
+        sessionId: 'kettu-resumed-cancel',
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      })
+      expect((await followUp).stopReason).toBe('end_turn')
+    } finally {
+      connection.close()
+    }
   })
 })

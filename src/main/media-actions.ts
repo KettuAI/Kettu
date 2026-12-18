@@ -25,8 +25,10 @@ import { safeName } from '@shared/file-name'
 import type { HostMedia } from './host-media'
 import { t } from './i18n'
 import { grantedFile, type MediaGrants } from './media'
+import { rasterizeImageToPng, type RasterSize } from './media-rasterize'
 
 const MIME_TYPE = /^(?:image|audio|video)\/[\w.+-]{1,100}$/
+const NATIVE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg'])
 const NAME_MAX_CHARS = 255
 
 const EXTENSIONS: Record<MediaType, string> = {
@@ -84,36 +86,91 @@ export function savedName({ name, mimeType }: Pick<CarriedMedia, 'name' | 'mimeT
 /** The most of another host's picture a copy reads from it. */
 const COPIED_HOST_BYTES = 128 * 1024 * 1024
 
+export interface CopyImageDeps {
+  rasterize?: (
+    bytes: Uint8Array,
+    mimeType: string,
+    size: RasterSize | null,
+  ) => Promise<Uint8Array | null>
+  decodeNative?: (bytes: Uint8Array) => Uint8Array | null
+  writePng?: (png: Uint8Array) => Promise<void>
+}
+
+/** Optional copy-image parameters from the renderer: untrusted input, validated. */
+export function parseCopyImageOptions(value: unknown): { size: RasterSize | null } {
+  if (value === null || value === undefined) return { size: null }
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Not copy image options')
+  }
+  const { size } = value as Record<string, unknown>
+  if (size === null || size === undefined) return { size: null }
+  if (typeof size !== 'object' || Array.isArray(size)) {
+    throw new Error('Copy image size must be an object')
+  }
+  const { width, height } = size as Record<string, unknown>
+  if (
+    typeof width !== 'number' ||
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    typeof height !== 'number' ||
+    !Number.isFinite(height) ||
+    height <= 0
+  ) {
+    throw new Error('Copy image size needs positive width and height')
+  }
+  return { size: { width, height } }
+}
+
+function defaultDecodeNative(bytes: Uint8Array): Uint8Array | null {
+  const image = nativeImage.createFromBuffer(
+    Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+  )
+  if (image.isEmpty()) return null
+  return new Uint8Array(image.toPNG())
+}
+
+async function defaultWritePng(pngBytes: Uint8Array): Promise<void> {
+  const png = new Blob([new Uint8Array(pngBytes)], { type: 'image/png' })
+  await clipboard.write([new ClipboardItem({ 'image/png': png })])
+}
+
 /**
  * `media:copy-image`: the picture on the clipboard, from the granted file, from another host, or
- * from the given bytes.
+ * from the given bytes. PNG and JPEG decode directly with `nativeImage`; other image formats such
+ * as SVG (including those with `<foreignObject>`) rasterize in a sandboxed offscreen window.
  */
 export async function copyImage(
   source: unknown,
   grants: MediaGrants,
   hostMedia?: HostMedia,
+  options: unknown = null,
+  deps: CopyImageDeps = {},
 ): Promise<void> {
+  const { size } = parseCopyImageOptions(options)
   let bytes: Uint8Array
+  let mimeType: string
   const onHost = hostMedia?.byUrl(source)
   if (onHost) {
     if (!onHost.mimeType.startsWith('image/')) throw new Error(t('media.onlyPicture'))
     bytes = await hostMedia!.readAll(onHost, COPIED_HOST_BYTES)
+    mimeType = onHost.mimeType
   } else if (typeof source === 'string') {
     const grant = await grantedFile(source, grants)
     if (!grant.mimeType.startsWith('image/')) throw new Error(t('media.onlyPicture'))
     bytes = await readFile(grant.path)
+    mimeType = grant.mimeType
   } else {
     const carried = carriedMedia(source)
     if (!carried.mimeType.startsWith('image/')) throw new Error(t('media.onlyPicture'))
     bytes = carried.bytes
+    mimeType = carried.mimeType
   }
-  // Electron decodes PNG and JPEG here; the renderer hands carried pictures over as PNG.
-  const image = nativeImage.createFromBuffer(
-    Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
-  )
-  if (image.isEmpty()) throw new Error(t('media.formatNotCopied'))
-  const png = new Blob([new Uint8Array(image.toPNG())], { type: 'image/png' })
-  await clipboard.write([new ClipboardItem({ 'image/png': png })])
+
+  const pngBytes = NATIVE_IMAGE_TYPES.has(mimeType)
+    ? (deps.decodeNative ?? defaultDecodeNative)(bytes)
+    : await (deps.rasterize ?? rasterizeImageToPng)(bytes, mimeType, size)
+  if (!pngBytes || pngBytes.byteLength === 0) throw new Error(t('media.formatNotCopied'))
+  await (deps.writePng ?? defaultWritePng)(pngBytes)
 }
 
 /** `media:save-as`: a copy where the save dialog says, in Downloads at first; false if none. */

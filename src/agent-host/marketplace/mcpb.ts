@@ -97,7 +97,8 @@ function endsZip(data: Buffer, end: number): boolean {
 }
 
 // What JSZip read from the central directory for an entry; its typings leave it out. JSZip's
-// readInt gives a CRC with the top bit set as a negative number.
+// readInt gives a CRC with the top bit set as a negative number. For a 0-byte entry, JSZip
+// replaces its CompressedObject with an empty-content promise, leaving both fields undefined.
 interface Declared {
   _data?: { uncompressedSize?: number; crc32?: number }
 }
@@ -123,7 +124,11 @@ function inflate(entry: JSZip.JSZipObject, budget: number): Promise<Buffer> {
     })
     stream.on('error', () => reject(bad(t('marketBundle.notZip'))))
     stream.on('end', () => {
-      if (typeof expected !== 'number' || expected >>> 0 !== crc >>> 0) {
+      const validCrc =
+        typeof expected === 'number'
+          ? expected >>> 0 === crc >>> 0
+          : expected === undefined && size === 0
+      if (!validCrc) {
         reject(bad(t('marketBundle.notZip')))
       } else resolve(Buffer.concat(chunks))
     })
@@ -167,8 +172,14 @@ export async function unpackBundle(
     if (seen.has(key)) throw bad(t('marketBundle.unsafePath', { path: name }))
     seen.add(key)
     if (entry.dir) continue
-    const size = (entry as unknown as Declared)._data?.uncompressedSize
-    if (typeof size !== 'number' || size < 0) throw bad(t('marketBundle.notZip'))
+    const rawSize = (entry as unknown as Declared)._data?.uncompressedSize
+    if (
+      rawSize !== undefined &&
+      (typeof rawSize !== 'number' || !Number.isFinite(rawSize) || rawSize < 0)
+    ) {
+      throw bad(t('marketBundle.notZip'))
+    }
+    const size = rawSize ?? 0
     declared += size
     if (declared > limits.unpacked) throw bad(t('marketBundle.tooLarge'))
     wanted.push(entry)

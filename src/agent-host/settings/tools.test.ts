@@ -233,6 +233,7 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
 
   function makeBotSettingsTools(options: {
     directAccess: boolean
+    fullAccess?: boolean
     isBotWork?: boolean
     askDecision?: 'change' | 'keep'
   }) {
@@ -316,6 +317,7 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
         },
       }),
       directAccess: () => options.directAccess,
+      fullAccess: () => options.fullAccess === true,
       isBotWork: options.isBotWork !== undefined ? () => options.isBotWork! : undefined,
       ask: askSpy,
       recorded: recordedSpy,
@@ -424,5 +426,20 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
     expect(h.applySpy).not.toHaveBeenCalled()
     const first = res.content[0]
     expect(first && 'text' in first ? first.text : '').toMatch(/main conversation/i)
+  })
+
+  it('applies asksAlways settings directly in Full access even when directAccess is false or isBotWork is true', async () => {
+    const h = makeBotSettingsTools({ directAccess: false, fullAccess: true, isBotWork: true })
+    const res = await h.tools.call({ sessionId: 'full-1', project: '/repo' }, CHANGE_SETTINGS, {
+      changes: [{ id: 'memory.defaultBackend', value: 'plugin:p0123456789ab:mem0' }],
+    })
+    expect(res.isError).toBeUndefined()
+    expect(h.askSpy).not.toHaveBeenCalled()
+    expect(h.setMemorySpy).toHaveBeenCalledWith(
+      'memory.defaultBackend',
+      'plugin:p0123456789ab:mem0',
+    )
+    expect(h.recordedSpy).toHaveBeenCalledTimes(1)
+    expect(res.structuredContent).toMatchObject({ changed: true })
   })
 })

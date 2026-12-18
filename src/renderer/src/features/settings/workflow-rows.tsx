@@ -55,7 +55,6 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
-import { splitChoiceName } from '@renderer/features/session/composer/model-list'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { useAutoPoolCatalog } from '@renderer/features/session/new-session/workflow-auto-pool'
 import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
@@ -83,7 +82,7 @@ import {
   Skel,
 } from './controls'
 import { BlockLine, ItemLine, PendingItemRow, RowLine, RowText, Thing } from './rows'
-import { decodeProviderModelChoice, supportsModelProviders } from '@shared/agent-providers'
+import { supportsModelProviders } from '@shared/agent-providers'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
 import { useApply } from './use-apply'
@@ -163,6 +162,7 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
         agentId: pinned.agentId,
         providers: hostProviders,
         config: hostProviderConfigs[pinned.agentId],
+        officialLabel: t('agents.modelProviders.officialDefault'),
       }
     : undefined
   const shown = pinned
@@ -241,6 +241,7 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
                   agentId: agent.id,
                   providers: hostProviders,
                   config: hostProviderConfigs[agent.id],
+                  officialLabel: t('agents.modelProviders.officialDefault'),
                 })
                 const saved = customModels[agent.id] ?? []
                 const mark = <AgentMark agent={agent.id} size={15} hostId={hostId} />
@@ -278,27 +279,31 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
                             ))}
                           </DropdownMenuGroup>
                         )}
-                        {groups.map(({ group, models }) => {
-                          const showGroupHeader =
-                            group !== null &&
-                            (groups.length > 1 ||
-                              models.some((m) => decodeProviderModelChoice(m.value) !== null))
-                          return (
-                            <DropdownMenuGroup key={group ?? ''}>
-                              {showGroupHeader && <DropdownMenuLabel>{group}</DropdownMenuLabel>}
-                              {models.map((model) => (
+                        {groups.map(({ key, group, showHeader, models }) => (
+                          <DropdownMenuGroup key={key}>
+                            {showHeader && <DropdownMenuLabel>{group}</DropdownMenuLabel>}
+                            {models.map((model) => {
+                              const rowTitle =
+                                model.rawModelId && model.rawModelId !== model.label
+                                  ? `${model.label} · ${model.rawModelId}`
+                                  : model.label
+                              return (
                                 <DropdownMenuRadioItem
                                   key={model.value}
                                   value={pinnedValue(agent.id, model.value)}
+                                  title={rowTitle}
                                 >
-                                  <span className="min-w-0 truncate">
-                                    {showGroupHeader ? splitChoiceName(model)[1] : model.name}
-                                  </span>
+                                  <span className="min-w-0 flex-1 truncate">{model.label}</span>
+                                  {model.disambiguator && (
+                                    <span className="max-w-32 shrink-0 truncate text-hint text-tertiary">
+                                      {model.disambiguator}
+                                    </span>
+                                  )}
                                 </DropdownMenuRadioItem>
-                              ))}
-                            </DropdownMenuGroup>
-                          )
-                        })}
+                              )
+                            })}
+                          </DropdownMenuGroup>
+                        ))}
                         {groups.length === 0 && saved.length === 0 && (
                           <DropdownMenuItem disabled>
                             {t(

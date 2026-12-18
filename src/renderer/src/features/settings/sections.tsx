@@ -80,7 +80,6 @@ import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { harnessReason, shortLabel } from '@renderer/features/agents/harness-problem'
-import { splitChoiceName } from '@renderer/features/session/composer/model-list'
 import { forgetSite } from '@renderer/features/session/link-open'
 import { terminalFontStack } from '@renderer/features/terminal/font-stack'
 import { errorMessage } from '@renderer/lib/host'
@@ -138,11 +137,7 @@ import {
 import type { AllowedSite } from './allowed-sites'
 import { LanguageFlag } from './language-flag'
 import { harnessOf } from '@shared/agents'
-import {
-  decodeProviderModelChoice,
-  supportsModelProviders,
-  type AgentProvidersConfig,
-} from '@shared/agent-providers'
+import { supportsModelProviders, type AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
 import { useAgentProvidersStore, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
@@ -441,6 +436,7 @@ function PinnedModelMenuGroup({
             agentId: agent.agentId,
             providers: hostProviders,
             config: hostProviderConfigs[agent.agentId],
+            officialLabel: t('agents.modelProviders.officialDefault'),
           })
           const mark = <AgentMark agent={agent.agentId} size={15} hostId={hostId} />
           if (groups.length === 0) {
@@ -468,27 +464,31 @@ function PinnedModelMenuGroup({
                     onPick(agent.agentId, picked.slice(agent.agentId.length + 1))
                   }
                 >
-                  {groups.map(({ group, models }) => {
-                    const showGroupHeader =
-                      group !== null &&
-                      (groups.length > 1 ||
-                        models.some((m) => decodeProviderModelChoice(m.value) !== null))
-                    return (
-                      <DropdownMenuGroup key={group ?? ''}>
-                        {showGroupHeader && <DropdownMenuLabel>{group}</DropdownMenuLabel>}
-                        {models.map((model) => (
+                  {groups.map(({ key, group, showHeader, models }) => (
+                    <DropdownMenuGroup key={key}>
+                      {showHeader && <DropdownMenuLabel>{group}</DropdownMenuLabel>}
+                      {models.map((model) => {
+                        const rowTitle =
+                          model.rawModelId && model.rawModelId !== model.label
+                            ? `${model.label} · ${model.rawModelId}`
+                            : model.label
+                        return (
                           <DropdownMenuRadioItem
                             key={model.value}
                             value={pinnedValue(agent.agentId, model.value)}
+                            title={rowTitle}
                           >
-                            <span className="min-w-0 truncate">
-                              {showGroupHeader ? splitChoiceName(model)[1] : model.name}
-                            </span>
+                            <span className="min-w-0 flex-1 truncate">{model.label}</span>
+                            {model.disambiguator && (
+                              <span className="max-w-32 shrink-0 truncate text-hint text-tertiary">
+                                {model.disambiguator}
+                              </span>
+                            )}
                           </DropdownMenuRadioItem>
-                        ))}
-                      </DropdownMenuGroup>
-                    )
-                  })}
+                        )
+                      })}
+                    </DropdownMenuGroup>
+                  ))}
                 </DropdownMenuRadioGroup>
               </DropdownMenuSubContent>
             </DropdownMenuSub>
@@ -536,6 +536,7 @@ export function LightModelChoice({ label }: { label: string }) {
         agentId: pinned.agentId,
         providers: hostProviders,
         config: hostProviderConfigs[pinned.agentId],
+        officialLabel: t('agents.modelProviders.officialDefault'),
       }
     : undefined
   const shown = pinned
@@ -677,6 +678,7 @@ export function ThinkingTranslationModelChoice({
         agentId: pinned.agentId,
         providers: hostProviders,
         config: hostProviderConfigs[pinned.agentId],
+        officialLabel: t('agents.modelProviders.officialDefault'),
       }
     : undefined
   const pinnedDisplayName = pinned

@@ -103,6 +103,7 @@ import { DiscoveryRequests } from './discovery'
 import { DirectListener } from './direct'
 import {
   HostFileTransferService,
+  probeRemoteFileTarget,
   pullRemoteArchiveToPath,
   pullRemoteFileToPath,
   pushLocalFileToRemote,
@@ -2230,6 +2231,26 @@ export function startRemoteHost(
             ok: false,
             error: 'Remote host is not running',
           })
+        }
+        break
+      }
+      case 'remote-host:file-transfer-probe': {
+        const { requestId, hostId, path: remotePath, projectPath } = message
+        if (!Number.isSafeInteger(requestId)) break
+        const started = withRunning(async () => {
+          const kind = await probeRemoteFileTarget(
+            openDataStream,
+            hostId,
+            {
+              path: remotePath,
+              ...(projectPath ? { projectPath } : {}),
+            },
+            { signal: AbortSignal.timeout(12_000) },
+          )
+          send({ type: 'remote-host:file-transfer-probe-result', requestId, kind })
+        })
+        if (!started) {
+          send({ type: 'remote-host:file-transfer-probe-result', requestId, kind: 'unknown' })
         }
         break
       }

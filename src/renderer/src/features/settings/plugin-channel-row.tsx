@@ -9,27 +9,34 @@ import { PluginStateMark } from '@renderer/features/marketplace/plugin-state'
 import { PluginTile } from '@renderer/features/plugin-views/plugin-tile'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { Pill } from './controls'
 import { ItemLine, ItemRow } from './rows'
 
 export function PluginChannelRow({
   plugin,
   title,
   kinds,
+  disabledInSystem,
 }: {
   plugin: InstalledKettuPlugin
   title: string
   kinds: string
+  disabledInSystem: string | null
 }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const name = pluginTitle(plugin.contents, currentLocale())
   const state = pluginState(plugin)
+  const hasMismatch = state === 'ready' && disabledInSystem !== null
   return (
     <ItemRow
       item={`channel-${plugin.id}`}
       label={t('notifications.alsoSent.open', { channel: title, plugin: name })}
       tile={<PluginTile name={plugin.contents.name} icon={plugin.contents.icon} size={24} />}
       name={title}
+      right={
+        hasMismatch ? <Pill tone="warning">{t('notifications.alsoSent.mismatchBadge')}</Pill> : null
+      }
       onOpen={() => openPluginPage(plugin.id, { hostId })}
     >
       <ItemLine>
@@ -37,6 +44,11 @@ export function PluginChannelRow({
         {' · '}
         {name}
       </ItemLine>
+      {hasMismatch && (
+        <ItemLine wrap tone="warning">
+          {t('notifications.alsoSent.mismatchNote', { kinds: disabledInSystem })}
+        </ItemLine>
+      )}
     </ItemRow>
   )
 }

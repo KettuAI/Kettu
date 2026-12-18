@@ -8,7 +8,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, rmdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { Duplex } from 'node:stream'
@@ -182,6 +182,8 @@ export class SystemSshTransport implements SshTransport {
   private readonly explicitControlDir?: string
   private readonly controlPersistSec: number
   private readonly instanceId = randomBytes(4).toString('hex')
+  private nextControlSeq = 0
+  private readonly fallbackControlDirs = new Map<string, string>()
   private readonly entries = new Map<string, SystemControlEntry>()
   private readonly creatingEntries = new Map<string, PendingControlEntry>()
   private readonly pendingExits = new Set<Promise<void>>()
@@ -261,22 +263,35 @@ export class SystemSshTransport implements SshTransport {
     return fallback
   }
 
-  /** Builds a short (< 84 byte) Unix socket path for one (sessionId, serverId) pair. */
+  /** Builds a unique short (< 84 byte) Unix socket path for one control entry. */
   private async controlSocketPath(sessionId: string, serverId: string): Promise<string | null> {
     if (!this.supportsControlMaster) return null
     const dir = await this.ensureControlDir()
+    const seq = (++this.nextControlSeq).toString(36)
+    const nonce = randomBytes(4).toString('hex')
     const digest = createHash('sha256')
-      .update(`${this.instanceId}\0${sessionId}\0${serverId}`)
+      .update(`${this.instanceId}\0${seq}\0${nonce}\0${sessionId}\0${serverId}`)
       .digest('hex')
-      .slice(0, 14)
-    const sockPath = path.join(dir, `s-${digest}`)
+      .slice(0, Math.max(8, 13 - seq.length))
+    const fileName = `s-${digest}-${seq}`
+    const sockPath = path.join(dir, fileName)
     if (Buffer.byteLength(sockPath, 'utf8') > MAX_UNIX_CONTROL_PATH_BYTES) {
       // Fall back to a shorter /tmp dir if a custom controlDir exceeded the sun_path budget.
       const shortDir = await mkdtemp('/tmp/ks-')
       await chmod(shortDir, 0o700).catch(() => {})
-      return path.join(shortDir, `s-${digest}`)
+      const fallbackPath = path.join(shortDir, fileName)
+      this.fallbackControlDirs.set(fallbackPath, shortDir)
+      return fallbackPath
     }
     return sockPath
+  }
+
+  private async cleanupFallbackDir(controlPath: string | null): Promise<void> {
+    if (!controlPath) return
+    const fallbackDir = this.fallbackControlDirs.get(controlPath)
+    if (!fallbackDir) return
+    this.fallbackControlDirs.delete(controlPath)
+    await rmdir(fallbackDir).catch(() => {})
   }
 
   private isEntryActive(entry: SystemControlEntry): boolean {
@@ -328,10 +343,12 @@ export class SystemSshTransport implements SshTransport {
     try {
       const controlPath = await this.controlSocketPath(pending.sessionId, pending.serverId)
       if (pending.revoked || this.creatingEntries.get(pending.key) !== pending) {
+        await this.cleanupFallbackDir(controlPath)
         throw new ControlEntryRevokedError(pending.alias)
       }
       const existing = this.entries.get(pending.key)
       if (existing && !existing.tornDown) {
+        await this.cleanupFallbackDir(controlPath)
         existing.inFlight += pending.busyHolds
         existing.execHolds += pending.execHolds
         this.scheduleIdleIfUnused(existing)
@@ -1584,6 +1601,7 @@ export class SystemSshTransport implements SshTransport {
         clearTimeout(timer)
         void rm(controlPath, { force: true })
           .catch(() => {})
+          .then(() => this.cleanupFallbackDir(controlPath))
           .finally(resolve)
       }
       const timer = setTimeout(() => {

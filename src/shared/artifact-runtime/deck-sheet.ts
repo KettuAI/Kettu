@@ -53,7 +53,16 @@ export interface DeckPlace {
 export interface DeckKept {
   path: (string | number)[]
   text: string
+  /** The base version the edit was made on; absent from older viewers. */
+  version?: number
+  /** True when kept as a safety net for an unmount flush that should auto-save if still pending. */
+  autoSave?: boolean
 }
+
+export type DeckKeptResolution =
+  | { kind: 'already-saved' }
+  | { kind: 'apply'; items: DeckKept[]; autoSave: boolean }
+  | { kind: 'conflict'; items: DeckKept[] }
 
 export type DeckSaveState = 'editing' | 'saving' | 'saved' | 'failed' | 'conflict' | 'refused'
 
@@ -151,8 +160,14 @@ export type DeckDrive =
   /** A change to the deck's make-up, to save as a version. */
   | { v: typeof RUNTIME_VERSION; kind: 'select-deck-edit'; edit: DeckEdit }
   | { v: typeof RUNTIME_VERSION; kind: 'select-deck-do'; do: 'undo' | 'retry' }
-  /** The speaker notes typed under a slide, to save as the deck's. */
-  | { v: typeof RUNTIME_VERSION; kind: 'select-deck-notes'; slide: number; text: string }
+  /** The speaker notes typed under a slide, to save as the deck's; `flush` saves immediately. */
+  | {
+      v: typeof RUNTIME_VERSION
+      kind: 'select-deck-notes'
+      slide: number
+      text: string
+      flush?: boolean
+    }
 
 /** The event the slides viewer dispatches on its window for the page script to report. */
 export const DECK_REPORT_EVENT = 'kettu:deck-report'
@@ -213,6 +228,13 @@ export function parseDeckKept(value: unknown): DeckKept[] {
   for (const item of value.slice(0, DECK_KEPT_TEXTS)) {
     if (!isRecord(item) || typeof item.text !== 'string' || !Array.isArray(item.path)) continue
     if (item.text.length > DECK_NOTES_CHARS) continue
+    if (
+      item.version !== undefined &&
+      (!Number.isSafeInteger(item.version) || (item.version as number) < 1)
+    ) {
+      continue
+    }
+    if (item.autoSave !== undefined && typeof item.autoSave !== 'boolean') continue
     const path = item.path as unknown[]
     if (path.length === 0 || path.length > KEPT_PATH_DEPTH) continue
     const named = path.every(
@@ -220,9 +242,73 @@ export function parseDeckKept(value: unknown): DeckKept[] {
         (typeof step === 'string' && KEY.test(step) && !UNSAFE_KEYS.has(step)) ||
         (Number.isSafeInteger(step) && (step as number) >= 0 && (step as number) < 10_000),
     )
-    if (named) out.push({ path: path as (string | number)[], text: item.text })
+    if (named) {
+      out.push({
+        path: path as (string | number)[],
+        text: item.text,
+        ...(item.version !== undefined && { version: item.version as number }),
+        ...(item.autoSave !== undefined && { autoSave: item.autoSave }),
+      })
+    }
   }
   return out
+}
+
+/** Merges an extra kept entry (such as host-side speaker notes) into an existing list by path. */
+export function mergeDeckKept(
+  base: readonly DeckKept[] | null | undefined,
+  extra: DeckKept | null | undefined,
+): DeckKept[] {
+  const byPath = new Map<string, DeckKept>()
+  for (const item of base ?? []) byPath.set(JSON.stringify(item.path), item)
+  if (extra) byPath.set(JSON.stringify(extra.path), extra)
+  return [...byPath.values()].slice(0, DECK_KEPT_TEXTS)
+}
+
+function deckTextMatches(
+  path: readonly (string | number)[],
+  wanted: string,
+  current: string,
+): boolean {
+  if (path.at(-1) === 'notes' && wanted.trim() === '') return current.trim() === ''
+  return wanted === current
+}
+
+/**
+ * Reconciles kept deck text edits against the loaded version so an unmount flush that already
+ * landed resolves silently as `'already-saved'`, an unlanded edit on the same base version applies
+ * cleanly, and an unmount safety net never silently overwrites a newer diverged version.
+ */
+export function resolveDeckKept(
+  version: number,
+  readAt: (path: readonly (string | number)[]) => { exists: boolean; text: string },
+  kept: readonly DeckKept[],
+): DeckKeptResolution {
+  if (kept.length === 0) return { kind: 'already-saved' }
+  const pending: DeckKept[] = []
+  let missing = 0
+  for (const item of kept) {
+    const current = readAt(item.path)
+    if (!current.exists) {
+      missing += 1
+      continue
+    }
+    if (!deckTextMatches(item.path, item.text, current.text)) pending.push(item)
+  }
+  if (pending.length === 0) {
+    return missing === 0 ? { kind: 'already-saved' } : { kind: 'conflict', items: [] }
+  }
+  const diverged = pending.some(
+    (item) => item.autoSave === true && item.version !== undefined && item.version !== version,
+  )
+  if (diverged) {
+    return { kind: 'conflict', items: pending.map((item) => ({ ...item, autoSave: false })) }
+  }
+  return {
+    kind: 'apply',
+    items: pending,
+    autoSave: missing === 0 && pending.every((item) => item.autoSave === true),
+  }
 }
 
 const SAVE_STATES: readonly DeckSaveState[] = [

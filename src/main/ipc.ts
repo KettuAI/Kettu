@@ -768,6 +768,8 @@ function attachmentPaths(value: unknown): string[] {
 
 // A few open files per project, so more than this many is not what the renderer sends.
 const UNSAVED_MAX_FILES = 1_000
+const UNSAVED_MAX_GUARDS = 100
+const UNSAVED_GUARD_NAME_MAX_CHARS = 500
 
 /** The renderer's files with unsaved edits, or null when they are not that shape. */
 function unsavedFiles(value: unknown): UnsavedFile[] | null {
@@ -781,6 +783,17 @@ function unsavedFiles(value: unknown): UnsavedFile[] | null {
     files.push({ projectPath, path })
   }
   return files
+}
+
+/** The renderer's dirty unsaved-guard editor names, or null when malformed. */
+export function unsavedGuardNames(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > UNSAVED_MAX_GUARDS) return null
+  const names: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || item.length > UNSAVED_GUARD_NAME_MAX_CHARS) return null
+    names.push(item)
+  }
+  return names
 }
 
 async function chooseProgram(window: BrowserWindow | null, title: string): Promise<string | null> {
@@ -1315,7 +1328,9 @@ export function registerIpcHandlers({
   handle('editors:open-default', 1, ({ window }, target) => editors.openDefault(window, target))
   handle('editors:choose', 1, ({ window }, target) => editors.choose(window, target))
 
-  handle('media:copy-image', 1, (_, source) => copyImage(source, mediaGrants, hostMedia))
+  handle('media:copy-image', 2, (_, source, options) =>
+    copyImage(source, mediaGrants, hostMedia, options),
+  )
   handle('media:save-as', 1, ({ window }, source) =>
     saveMediaAs(window, source, mediaGrants, hostMedia),
   )
@@ -1658,16 +1673,74 @@ export function registerIpcHandlers({
   handle('remote:inbox-choose-dir', 0, ({ window }) => chooseInboxDir(window))
   handle('remote:inbox-open-dir', 0, () => openInboxDir())
   handle('remote:list-host-ports', 0, () => remoteHost.listListeningPorts())
+  const remotePathBasename = (remotePath: string): string => {
+    const trimmed = remotePath.trim().replace(/[\\/]+$/, '')
+    const last = trimmed.split(/[\\/]/).pop() ?? ''
+    return last === '.' || last === '..' ? '' : last
+  }
+  const startRemoteArchiveDownload = async (
+    window: BrowserWindow | null,
+    params: { hostId: string; paths: string[]; projectPath?: string; archiveName?: string },
+  ): Promise<{ transferId: string } | null> => {
+    if (window?.isDestroyed()) return null
+    const suggestedBase = params.archiveName ? remotePathBasename(params.archiveName) : ''
+    const firstBase = remotePathBasename(params.paths[0] ?? '')
+    const projectBase = params.projectPath ? remotePathBasename(params.projectPath) : ''
+    const rawName = suggestedBase
+      ? suggestedBase
+      : params.paths.length === 1
+        ? `${firstBase || projectBase || 'archive'}.zip`
+        : 'kettu-archive.zip'
+    const defaultName = rawName.toLowerCase().endsWith('.zip') ? rawName : `${rawName}.zip`
+    const saveOpts: Electron.SaveDialogOptions = {
+      defaultPath: join(app.getPath('downloads'), defaultName),
+      filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+    }
+    const picked = window
+      ? await dialog.showSaveDialog(window, saveOpts)
+      : await dialog.showSaveDialog(saveOpts)
+    if (picked.canceled || !picked.filePath) return null
+    const transferId = `dl-${randomUUID()}`
+    const ok = remoteHost.startFileTransfer({
+      transferId,
+      hostId: params.hostId,
+      op: {
+        kind: 'pull-archive',
+        paths: params.paths,
+        ...(params.projectPath ? { projectPath: params.projectPath } : {}),
+        archiveName: basename(picked.filePath),
+        destPath: picked.filePath,
+        name: basename(picked.filePath),
+      },
+    })
+    if (!ok) throw new Error('Remote host is not running')
+    return { transferId }
+  }
   handle('remote:download-file', 1, async ({ window }, raw) => {
     if (typeof raw !== 'object' || raw === null) throw new Error('Invalid download params')
     const { hostId, path: remotePath, projectPath, suggestedName } = raw as Record<string, unknown>
     if (typeof hostId !== 'string' || !hostId || typeof remotePath !== 'string' || !remotePath) {
       throw new Error('hostId and path are required')
     }
-    const defaultName =
-      typeof suggestedName === 'string' && suggestedName.trim()
-        ? suggestedName.trim()
-        : basename(remotePath.replace(/[\\/]+$/, '')) || 'download'
+    const normalizedProjectPath =
+      typeof projectPath === 'string' && projectPath ? projectPath : undefined
+    const cleanSuggested =
+      typeof suggestedName === 'string' ? remotePathBasename(suggestedName) : ''
+    const targetKind = await remoteHost.probeFileTransferTarget({
+      hostId,
+      path: remotePath,
+      ...(normalizedProjectPath ? { projectPath: normalizedProjectPath } : {}),
+    })
+    if (window?.isDestroyed()) return null
+    if (targetKind === 'directory') {
+      return startRemoteArchiveDownload(window, {
+        hostId,
+        paths: [remotePath],
+        ...(normalizedProjectPath ? { projectPath: normalizedProjectPath } : {}),
+        ...(cleanSuggested ? { archiveName: cleanSuggested } : {}),
+      })
+    }
+    const defaultName = cleanSuggested || remotePathBasename(remotePath) || 'download'
     const saveOpts: Electron.SaveDialogOptions = {
       defaultPath: join(app.getPath('downloads'), defaultName),
     }
@@ -1682,7 +1755,7 @@ export function registerIpcHandlers({
       op: {
         kind: 'pull-file',
         path: remotePath,
-        ...(typeof projectPath === 'string' && projectPath ? { projectPath } : {}),
+        ...(normalizedProjectPath ? { projectPath: normalizedProjectPath } : {}),
         destPath: picked.filePath,
         name: basename(picked.filePath),
       },
@@ -1702,36 +1775,12 @@ export function registerIpcHandlers({
     ) {
       throw new Error('hostId and non-empty paths are required')
     }
-    const rawName =
-      typeof archiveName === 'string' && archiveName.trim()
-        ? archiveName.trim()
-        : paths.length === 1
-          ? `${basename((paths[0] as string).replace(/[\\/]+$/, '')) || 'archive'}.zip`
-          : 'kettu-archive.zip'
-    const defaultName = rawName.toLowerCase().endsWith('.zip') ? rawName : `${rawName}.zip`
-    const saveOpts: Electron.SaveDialogOptions = {
-      defaultPath: join(app.getPath('downloads'), defaultName),
-      filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
-    }
-    const picked = window
-      ? await dialog.showSaveDialog(window, saveOpts)
-      : await dialog.showSaveDialog(saveOpts)
-    if (picked.canceled || !picked.filePath) return null
-    const transferId = `dl-${randomUUID()}`
-    const ok = remoteHost.startFileTransfer({
-      transferId,
+    return startRemoteArchiveDownload(window, {
       hostId,
-      op: {
-        kind: 'pull-archive',
-        paths: paths as string[],
-        ...(typeof projectPath === 'string' && projectPath ? { projectPath } : {}),
-        archiveName: basename(picked.filePath),
-        destPath: picked.filePath,
-        name: basename(picked.filePath),
-      },
+      paths: paths as string[],
+      ...(typeof projectPath === 'string' && projectPath ? { projectPath } : {}),
+      ...(typeof archiveName === 'string' && archiveName.trim() ? { archiveName } : {}),
     })
-    if (!ok) throw new Error('Remote host is not running')
-    return { transferId }
   })
   handle('remote:upload-file', 1, async ({ window }, raw) => {
     if (typeof raw !== 'object' || raw === null) throw new Error('Invalid upload params')
@@ -2203,6 +2252,12 @@ export function registerIpcHandlers({
     const valid = unsavedFiles(files)
     if (valid) quit.setUnsaved(event.sender, valid)
     else log.warn('Rejected "app:set-unsaved" with malformed files')
+  })
+
+  on('app:set-unsaved-guards', (event, names) => {
+    const valid = unsavedGuardNames(names)
+    if (valid) quit.setUnsavedGuards(event.sender, valid)
+    else log.warn('Rejected "app:set-unsaved-guards" with malformed names')
   })
 
   on('app:page-visibility', (event, hidden) => {

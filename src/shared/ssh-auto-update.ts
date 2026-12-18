@@ -254,6 +254,12 @@ export function evaluateSshAutoUpdate(input: SshAutoUpdateCandidateInput): SshAu
     }
   }
 
+  // Hosts that explicitly report why remote updates are unavailable (container, foreground,
+  // development, or package manager) cannot be updated over SSH either.
+  if (input.hostInfo.updatesUnavailableReason) {
+    return { action: 'skip', reason: 'unsupported_remote' }
+  }
+
   // Legacy SSH daemons do not have update channels and always track stable releases; never push a
   // beta desktop version over them via SSH fallback.
   if (desktopIsBeta) {

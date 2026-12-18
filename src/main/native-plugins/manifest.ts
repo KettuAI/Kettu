@@ -13,6 +13,7 @@ import {
 import { constants as fsConstants, createReadStream, createWriteStream } from 'node:fs'
 import { access, chmod, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import type { Writable } from 'node:stream'
 import {
   compareNativePluginVersions,
   DYNAMIC_ISLAND_PLUGIN_ID,
@@ -911,15 +912,21 @@ export async function canReadFile(filePath: string): Promise<boolean> {
   }
 }
 
+export interface DownloadToTempFileOptions {
+  createWriteStream?: (filePath: string, options: { mode: number }) => Writable
+}
+
 /** 将 HTTP 响应流式写入临时文件，同时实时计算 SHA-256 并执行体积上限保护。 */
-async function downloadToTempFile(
+export async function downloadToTempFile(
   response: NativePluginFetchResponse,
   tempFilePath: string,
   expectedSizeBytes: number,
   pluginId: string,
   onProgress?: (progress: NativePluginInstallProgress) => void,
+  options?: DownloadToTempFileOptions,
 ): Promise<{ sha256: string; sizeBytes: number }> {
   await mkdir(dirname(tempFilePath), { recursive: true })
+  const openWriteStream = options?.createWriteStream ?? createWriteStream
   const hash = createHash('sha256')
   let receivedBytes = 0
   const maxAllowed = Math.min(expectedSizeBytes, MAX_NATIVE_BINARY_BYTES)
@@ -942,10 +949,113 @@ async function downloadToTempFile(
 
   if (response.body) {
     const reader = response.body.getReader()
-    const out = createWriteStream(tempFilePath, { mode: 0o600 })
+    const out = openWriteStream(tempFilePath, { mode: 0o600 })
+    let writeError: Error | null = null
+    let activeWaiterReject: ((err: Error) => void) | null = null
+
+    const onError = (raw: unknown): void => {
+      const err = raw instanceof Error ? raw : new Error(String(raw))
+      if (!writeError) {
+        writeError = err
+      }
+      const rejectWaiter = activeWaiterReject
+      activeWaiterReject = null
+      rejectWaiter?.(writeError)
+    }
+
+    // Attach a single persistent error listener immediately so async open/write failures
+    // never become uncaught EventEmitter errors and drain cycles never accumulate listeners.
+    out.on('error', onError)
+
+    const throwIfStreamFailed = (): void => {
+      const existing = writeError ?? out.errored
+      if (existing) throw existing
+      if (out.destroyed) {
+        throw new NativePluginError('io', 'Download write stream closed unexpectedly')
+      }
+    }
+
+    const readNext = (): ReturnType<typeof reader.read> => {
+      if (writeError) return Promise.reject(writeError)
+      if (out.errored) return Promise.reject(out.errored)
+      if (out.destroyed) {
+        return Promise.reject(
+          new NativePluginError('io', 'Download write stream closed unexpectedly'),
+        )
+      }
+      return new Promise((resolve, reject) => {
+        let settled = false
+        const rejectOnStreamError = (err: Error): void => {
+          if (settled) return
+          settled = true
+          reject(err)
+        }
+        activeWaiterReject = rejectOnStreamError
+        reader.read().then(
+          (result) => {
+            if (activeWaiterReject === rejectOnStreamError) activeWaiterReject = null
+            if (settled) return
+            settled = true
+            if (writeError) reject(writeError)
+            else resolve(result)
+          },
+          (err) => {
+            if (activeWaiterReject === rejectOnStreamError) activeWaiterReject = null
+            if (settled) return
+            settled = true
+            reject(writeError ?? err)
+          },
+        )
+      })
+    }
+
+    const waitForDrain = (): Promise<void> => {
+      if (writeError) return Promise.reject(writeError)
+      if (out.errored) return Promise.reject(out.errored)
+      if (out.destroyed) {
+        return Promise.reject(
+          new NativePluginError('io', 'Download write stream closed before drain'),
+        )
+      }
+      return new Promise<void>((resolve, reject) => {
+        let settled = false
+        const cleanup = (): void => {
+          out.off('drain', onDrain)
+          out.off('close', onClose)
+          if (activeWaiterReject === onStreamError) activeWaiterReject = null
+        }
+        const onDrain = (): void => {
+          if (settled) return
+          settled = true
+          cleanup()
+          if (writeError) reject(writeError)
+          else resolve()
+        }
+        const onClose = (): void => {
+          if (settled) return
+          settled = true
+          cleanup()
+          reject(
+            writeError ??
+              out.errored ??
+              new NativePluginError('io', 'Download write stream closed before drain'),
+          )
+        }
+        const onStreamError = (err: Error): void => {
+          if (settled) return
+          settled = true
+          cleanup()
+          reject(err)
+        }
+        activeWaiterReject = onStreamError
+        out.once('drain', onDrain)
+        out.once('close', onClose)
+      })
+    }
+
     try {
       while (true) {
-        const { done, value } = await reader.read()
+        const { done, value } = await readNext()
         if (done) break
         if (!value || value.byteLength === 0) continue
         receivedBytes += value.byteLength
@@ -956,20 +1066,53 @@ async function downloadToTempFile(
           )
         }
         hash.update(value)
-        if (!out.write(value)) {
-          await new Promise<void>((resolve, reject) => {
-            out.once('drain', resolve)
-            out.once('error', reject)
-          })
+        throwIfStreamFailed()
+        const ok = out.write(value)
+        if (writeError) throw writeError
+        if (!ok) {
+          await waitForDrain()
         }
         report()
       }
+      throwIfStreamFailed()
       await new Promise<void>((resolve, reject) => {
-        out.once('finish', resolve)
-        out.once('error', reject)
+        let settled = false
+        const cleanup = (): void => {
+          out.off('finish', onFinish)
+          out.off('close', onClose)
+          if (activeWaiterReject === onStreamError) activeWaiterReject = null
+        }
+        const onFinish = (): void => {
+          if (settled) return
+          settled = true
+          cleanup()
+          if (writeError) reject(writeError)
+          else resolve()
+        }
+        const onClose = (): void => {
+          if (settled) return
+          settled = true
+          cleanup()
+          reject(
+            writeError ??
+              out.errored ??
+              new NativePluginError('io', 'Download write stream closed before finish'),
+          )
+        }
+        const onStreamError = (err: Error): void => {
+          if (settled) return
+          settled = true
+          cleanup()
+          reject(err)
+        }
+        activeWaiterReject = onStreamError
+        out.once('finish', onFinish)
+        out.once('close', onClose)
         out.end()
       })
+      out.off('error', onError)
     } catch (error) {
+      activeWaiterReject = null
       out.destroy()
       await reader.cancel().catch(() => {})
       throw error
@@ -985,9 +1128,37 @@ async function downloadToTempFile(
     }
     hash.update(buf)
     await new Promise<void>((resolve, reject) => {
-      const out = createWriteStream(tempFilePath, { mode: 0o600 })
-      out.once('finish', resolve)
-      out.once('error', reject)
+      const out = openWriteStream(tempFilePath, { mode: 0o600 })
+      let settled = false
+      const cleanup = (): void => {
+        out.off('finish', onFinish)
+        out.off('close', onClose)
+        out.off('error', onError)
+      }
+      const onFinish = (): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      }
+      const onError = (raw: unknown): void => {
+        if (settled) return
+        settled = true
+        out.off('finish', onFinish)
+        out.off('close', onClose)
+        reject(raw instanceof Error ? raw : new Error(String(raw)))
+      }
+      const onClose = (): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(
+          out.errored ?? new NativePluginError('io', 'Download write stream closed before finish'),
+        )
+      }
+      out.on('error', onError)
+      out.once('finish', onFinish)
+      out.once('close', onClose)
       out.end(buf)
     })
     report()

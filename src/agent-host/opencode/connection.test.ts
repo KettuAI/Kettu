@@ -1066,6 +1066,78 @@ describe('a command that starts no turn', () => {
     await setup.connection.cancel(id)
     expect((await turn).stopReason).toBe('cancelled')
   })
+
+  it('cancels a prompt awaiting event-stream reconnection without sending it (#7114)', async () => {
+    const setup = await connect()
+    const { id } = await session(setup)
+
+    // Drop the SSE stream so prompt() blocks in streaming() while reconnect backs off.
+    setup.server.drop()
+    await settle()
+
+    const turn = setup.connection.prompt(id, text('cancelled before stream returns'))
+    await expect(setup.connection.prompt(id, text('second'))).rejects.toThrow('already running')
+    await setup.connection.cancel(id)
+
+    expect(await turn).toEqual({ stopReason: 'cancelled', tokens: null, models: [] })
+    expect(setup.server.posts(/\/prompt$/)).toEqual([])
+    expect(setup.server.posts(/\/interrupt$/)).toEqual([])
+
+    // Wait for reconnect and confirm the cancelled prompt was never sent and a new turn works.
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    expect(setup.server.posts(/\/prompt$/)).toEqual([])
+
+    setup.server.on('POST', /\/prompt$/, () => {
+      queueMicrotask(() =>
+        setup.server.push(
+          { type: 'session.execution.started', data: { sessionID: id } },
+          { type: 'session.execution.succeeded', data: { sessionID: id } },
+        ),
+      )
+      return { data: {} }
+    })
+    expect((await setup.connection.prompt(id, text('fresh prompt'))).stopReason).toBe('end_turn')
+    expect(setup.server.posts(/\/prompt$/).map((sent) => sent.body)).toEqual([
+      { text: 'fresh prompt' },
+    ])
+  })
+
+  it('cancels a prompt while preparing folder offers before posting /prompt (#7114)', async () => {
+    const setup = await connect()
+    const { id } = await session(setup)
+
+    let releaseOffer = (): void => {}
+    setup.connection.invalidateOffers(CWD)
+    setup.server.on('GET', /^\/api\/model\?/, async () => {
+      await new Promise<void>((resolve) => {
+        releaseOffer = resolve
+      })
+      return { data: [{ ...MODEL, name: 'DeepSeek Flash' }] }
+    })
+    setup.server.on('POST', /\/interrupt$/, () => ({ interrupted: false }))
+
+    // Slash text triggers offer() inside send() before POST /prompt.
+    const turn = setup.connection.prompt(id, text('apply /unknown-skill'))
+    await settle()
+    await setup.connection.cancel(id)
+    releaseOffer()
+
+    expect(await turn).toEqual({ stopReason: 'cancelled', tokens: null, models: [] })
+    expect(setup.server.posts(/\/(prompt|command|compact)$/)).toEqual([])
+  })
+
+  it('rejects a prompt waiting on stream reconnection when the connection closes (#7114)', async () => {
+    const setup = await connect()
+    const { id } = await session(setup)
+
+    setup.server.drop()
+    await settle()
+
+    const turn = setup.connection.prompt(id, text('closed while reconnecting'))
+    setup.connection.close()
+    await expect(turn).rejects.toMatchObject({ kind: 'closed' })
+    expect(setup.server.posts(/\/prompt$/)).toEqual([])
+  })
 })
 
 describe('steering', () => {

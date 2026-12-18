@@ -8,7 +8,14 @@ import type { Duplex } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import type { Transport, TransportSendOptions } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
-import { isRequest, isResponse, readMessage, type Id, type Message } from './jsonrpc'
+import {
+  isNotification,
+  isRequest,
+  isResponse,
+  readMessage,
+  type Id,
+  type Message,
+} from './jsonrpc'
 
 /** The longest line the bridge may send, as the service's own requests. */
 export const MAX_LINE_BYTES = 16 * 1024 * 1024
@@ -84,6 +91,7 @@ export class LineTransport implements Transport {
 interface Waiting {
   res: http.ServerResponse
   streaming: boolean
+  originalId: Id
 }
 
 /**
@@ -94,6 +102,7 @@ export class StatelessTransport implements Transport {
   onclose?: () => void
   onerror?: (error: Error) => void
   onmessage?: (message: JSONRPCMessage) => void
+  private nextId = 1
   private readonly waiting = new Map<Id, Waiting>()
 
   async start(): Promise<void> {}
@@ -102,22 +111,41 @@ export class StatelessTransport implements Transport {
   deliver(res: http.ServerResponse, message: Message): void {
     if (!isRequest(message)) {
       res.writeHead(202).end()
+      if (isNotification(message) && message.method === 'notifications/cancelled') {
+        const requestId = message.params?.requestId
+        if (typeof requestId === 'string' || typeof requestId === 'number') {
+          const matches: Id[] = []
+          for (const [wireId, held] of this.waiting) {
+            if (held.originalId === requestId) matches.push(wireId)
+          }
+          if (matches.length === 1) {
+            this.onmessage?.({
+              ...message,
+              params: { ...message.params, requestId: matches[0]! },
+            } as JSONRPCMessage)
+          }
+        }
+        return
+      }
       this.onmessage?.(message as JSONRPCMessage)
       return
     }
-    const { id } = message
-    this.waiting.set(id, { res, streaming: false })
+    if (res.writableEnded || res.destroyed) return
+    // Assign a synthetic per-request wire id so concurrent stateless POSTs sharing a client id
+    // (such as repeated `1` across requests or shared folder grants) never collide.
+    const wireId = `s${this.nextId++}`
+    this.waiting.set(wireId, { res, streaming: false, originalId: message.id })
     res.on('close', () => {
-      if (this.waiting.get(id)?.res !== res) return
-      this.waiting.delete(id)
+      if (this.waiting.get(wireId)?.res !== res) return
+      this.waiting.delete(wireId)
       // Closing the response is how the stateless protocol cancels over HTTP.
       this.onmessage?.({
         jsonrpc: '2.0',
         method: 'notifications/cancelled',
-        params: { requestId: id, reason: 'The request was closed' },
+        params: { requestId: wireId, reason: 'The request was closed' },
       } as JSONRPCMessage)
     })
-    this.onmessage?.(message as JSONRPCMessage)
+    this.onmessage?.({ ...message, id: wireId } as JSONRPCMessage)
   }
 
   async send(message: JSONRPCMessage, options?: TransportSendOptions): Promise<void> {
@@ -127,12 +155,17 @@ export class StatelessTransport implements Transport {
     const held = this.waiting.get(id)
     if (!held) return
     const { res } = held
+    if (res.writableEnded || res.destroyed) {
+      this.waiting.delete(id)
+      return
+    }
     if (isResponse(read)) {
       this.waiting.delete(id)
+      const out = { ...read, id: held.originalId }
       if (held.streaming) {
-        res.end(`event: message\ndata: ${JSON.stringify(read)}\n\n`)
+        res.end(`event: message\ndata: ${JSON.stringify(out)}\n\n`)
       } else {
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(read))
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(out))
       }
       return
     }
@@ -148,8 +181,9 @@ export class StatelessTransport implements Transport {
   }
 
   async close(): Promise<void> {
-    for (const { res } of this.waiting.values()) res.destroy()
+    const responses = [...this.waiting.values()]
     this.waiting.clear()
+    for (const { res } of responses) res.destroy()
     this.onclose?.()
   }
 }

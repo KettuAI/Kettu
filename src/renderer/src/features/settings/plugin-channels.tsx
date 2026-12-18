@@ -3,7 +3,7 @@
 
 import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { InstalledKettuPlugin } from '@shared/plugins'
+import { channelKindsDisabledInSystem, type PluginNoticeKind } from '@shared/plugin-channels'
 import { useInstalledPlugins } from '@renderer/features/marketplace/plugin-hooks'
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { channelText } from '@renderer/features/marketplace/plugin-model'
@@ -12,18 +12,17 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import type { GroupDef, RowDef } from './model'
 import { PluginChannelRow } from './plugin-channel-row'
 
-type Channel = NonNullable<InstalledKettuPlugin['contents']['channels']>[number]
-
 /** The rows of Also sent to, one per channel of a plugin on the host; none when no plugin adds one. */
 export function usePluginChannelRows(): RowDef[] {
   const { t } = useTranslation('settings')
-  const { hostId, useMarketplaceStore } = useHostScope()
+  const { hostId, useMarketplaceStore, useSettingsStore } = useHostScope()
+  const notifications = useSettingsStore((s) => s.settings.notifications)
   const plugins = useInstalledPlugins()
   const load = useMarketplaceStore((s) => s.loadPlugins)
   useEffect(() => {
     if (plugins === null) void load()
   }, [plugins, load])
-  const kindNames = useKindNames()
+  const formatKinds = useFormatKinds()
   const group: GroupDef = {
     id: 'also-sent',
     label: t('notifications.groups.alsoSent'),
@@ -32,7 +31,10 @@ export function usePluginChannelRows(): RowDef[] {
   return (plugins ?? []).flatMap((plugin) =>
     (plugin.contents.channels ?? []).map((channel): RowDef => {
       const { title } = channelText(channel)
-      const kinds = kindNames(plugin, channel)
+      const picked = plugin.channelKinds?.[channel.id] ?? []
+      const kinds = picked.length === 0 ? t('notifications.alsoSent.none') : formatKinds(picked)
+      const extraKinds = channelKindsDisabledInSystem(picked, notifications)
+      const disabledInSystem = extraKinds.length > 0 ? formatKinds(extraKinds) : null
       return {
         id: `channel-${plugin.id}-${channel.id}`,
         setting: 'notifications.plugin-channels',
@@ -40,21 +42,25 @@ export function usePluginChannelRows(): RowDef[] {
         group,
         layout: 'custom',
         open: () => openPluginPage(plugin.id, { hostId }),
-        render: () => <PluginChannelRow plugin={plugin} title={title} kinds={kinds} />,
+        render: () => (
+          <PluginChannelRow
+            plugin={plugin}
+            title={title}
+            kinds={kinds}
+            disabledInSystem={disabledInSystem}
+          />
+        ),
       }
     }),
   )
 }
 
-/** Which notices a channel gets, as one line: "Needs approval and Errors", or that it gets none. */
-function useKindNames(): (plugin: InstalledKettuPlugin, channel: Channel) => string {
+/** Formats notice kinds as one localized list, e.g. "Needs approval and Errors". */
+function useFormatKinds(): (kinds: readonly PluginNoticeKind[]) => string {
   const { t } = useTranslation('settings')
   const locale = currentLocale()
-  return (plugin, channel) => {
-    const picked = plugin.channelKinds?.[channel.id] ?? []
-    if (picked.length === 0) return t('notifications.alsoSent.none')
-    return new Intl.ListFormat(locale, { type: 'conjunction' }).format(
-      picked.map((kind) => t(`notifications.${kind}.name`)),
+  return (kinds) =>
+    new Intl.ListFormat(locale, { type: 'conjunction' }).format(
+      kinds.map((kind) => t(`notifications.${kind}.name`)),
     )
-  }
 }

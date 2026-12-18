@@ -15,9 +15,11 @@ import {
 import {
   canAnswerUpdateConfirmation,
   compareFleetVersions,
+  containerManualUpdateCommand,
   FLEET_CONFIRM_NOT_APPLIED_ERROR,
   FLEET_CONFIRM_TIMEOUT_ERROR,
   FLEET_RESTART_INCOMPLETE_ERROR,
+  isActionableManualSkipReason,
   type FleetNodeSnapshot,
 } from '@shared/fleet-updates'
 import type { AgentId, HarnessId } from '@shared/thread'
@@ -50,7 +52,7 @@ export type FleetTaskAction =
   | {
       kind: 'manual-command-dialog'
       node: FleetNodeSnapshot
-      variant: 'old_daemon' | 'foreground'
+      variant: 'old_daemon' | 'foreground' | 'container'
     }
   | { kind: 'download-self' }
   | { kind: 'link-only-dialog'; node: FleetNodeSnapshot }
@@ -160,7 +162,7 @@ function collectPrograms(
   const kettuNodes = [
     ...summary.primaryNodes.filter((n) => includeUpdated || n.phase !== 'updated'),
     ...summary.skippedNodes.filter(
-      (n) => (n.skipReason === 'old_daemon' || n.skipReason === 'link_only') && n.targetVersion,
+      (n) => isActionableManualSkipReason(n.skipReason) && n.targetVersion,
     ),
   ]
 
@@ -610,7 +612,47 @@ function buildTasks(
   // Always surface manual updates so they are never hidden behind automatic updates; top "Update all"
   // remains visible whenever `canUpdateAll` is true.
   for (const node of summary.skippedNodes) {
-    if (node.skipReason === 'old_daemon' && node.targetVersion) {
+    if (node.skipReason === 'container' && node.targetVersion) {
+      const host = hostLabelOf(node.isSelf, node.name, t)
+      const id = `container-daemon:${hostKeyOf(node.id)}`
+      warnTasks.push({
+        id,
+        tone: 'warn',
+        hostLabel: host,
+        hostId: node.id,
+        title: t('fleet.taskOldDaemonTitle', { host }),
+        sub: t('fleet.taskContainerDaemonSub'),
+        cardTitle: t('fleet.cardSingleOldDaemonTitle', { host }),
+        cardSub: t('fleet.cardSingleContainerSub', { version: node.targetVersion }),
+        cardActionLabel: t('fleet.viewCommand'),
+        directOnCard: false,
+        focusRow: fleetTaskRowId(id),
+        actionLabel: t('fleet.viewCommand'),
+        manualCommand: node.manualCommand ?? containerManualUpdateCommand(node.targetVersion),
+        action: { kind: 'manual-command-dialog', node, variant: 'container' },
+        skipAction: { kind: 'skip-client', hostId: node.id },
+      })
+    } else if (node.skipReason === 'foreground' && node.targetVersion) {
+      const host = hostLabelOf(node.isSelf, node.name, t)
+      const id = `foreground-daemon:${hostKeyOf(node.id)}`
+      warnTasks.push({
+        id,
+        tone: 'warn',
+        hostLabel: host,
+        hostId: node.id,
+        title: t('fleet.dialogForegroundTitle', { host }),
+        sub: t('fleet.taskForegroundDaemonSub'),
+        cardTitle: t('fleet.cardSingleOldDaemonTitle', { host }),
+        cardSub: t('fleet.cardSingleForegroundSub', { version: node.targetVersion }),
+        cardActionLabel: t('fleet.viewCommand'),
+        directOnCard: false,
+        focusRow: fleetTaskRowId(id),
+        actionLabel: t('fleet.viewCommand'),
+        manualCommand: node.manualCommand ?? 'kettu update',
+        action: { kind: 'manual-command-dialog', node, variant: 'foreground' },
+        skipAction: { kind: 'skip-client', hostId: node.id },
+      })
+    } else if (node.skipReason === 'old_daemon' && node.targetVersion) {
       const host = hostLabelOf(node.isSelf, node.name, t)
       const id = `old-daemon:${hostKeyOf(node.id)}`
       warnTasks.push({

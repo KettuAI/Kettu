@@ -6,7 +6,7 @@ import { mkdir, rename } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { logFolder } from '@shared/log/process-log'
-import { ARTIFACT_RECORDS } from '@shared/remote/host-admin'
+import { ARTIFACT_RECORDS, type HostUpdatesUnavailableReason } from '@shared/remote/host-admin'
 import { AGENTS_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { BUILTIN_THEME_ID } from '@shared/themes'
@@ -83,7 +83,12 @@ export interface DaemonAdminOptions {
   /** Lossless local storage scanning and safe cleanup on this daemon host. */
   storage?: HostAdminDeps['storage']
   /** Remote self-updater when this daemon runs as an install-script service. */
-  updates?: (AdminUpdates & { supported?: boolean }) | null
+  updates?:
+    | (AdminUpdates & {
+        supported?: boolean
+        unavailableReason?: HostUpdatesUnavailableReason | null
+      })
+    | null
   /** 查询当前守护进程上受重启影响的活跃会话、内置终端与 cgroup 后台进程。 */
   runningWork?: HostAdminDeps['runningWork']
   marketKeys: HostAdminDeps['marketKeys']
@@ -146,6 +151,9 @@ export async function startDaemonAdmin({
   setRelayMode,
 }: DaemonAdminOptions): Promise<HostAdmin> {
   const canUpdate = Boolean(updates && updates.supported !== false)
+  const updatesUnavailableReason: HostUpdatesUnavailableReason | undefined = canUpdate
+    ? undefined
+    : (updates?.unavailableReason ?? undefined)
   const themesDir = path.join(dataPath, 'themes')
   const themeTweaksDir = path.join(dataPath, 'theme-tweaks')
   const sourcesFile = path.join(dataPath, 'theme-sources.json')
@@ -246,6 +254,7 @@ export async function startDaemonAdmin({
         isPackaged: true,
         sharing: false,
         updates: canUpdate,
+        ...(updatesUnavailableReason ? { updatesUnavailableReason } : {}),
         remoteUpdateFlow: canUpdate,
         remoteSwitch: false,
         remotePair: true,

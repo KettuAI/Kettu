@@ -7,7 +7,7 @@ import type { DeviceEvent, DeviceInput } from '@shared/device-host'
 import type { DeviceHostToMain, MainToDeviceHost } from '@shared/host-control'
 import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
-import type { DriverEvents } from './driver'
+import { DriverError, type DriverEvents } from './driver'
 import type { FoundDevice } from './discovery'
 import { DeviceError, DeviceManager } from './devices'
 import { startDeviceHost, type StartedDeviceHost } from './start'
@@ -671,6 +671,36 @@ describe('device streams', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('stops the driver and broadcasts an error when starting a stream fails', async () => {
+    const devices = manager()
+    await devices.open(EMULATOR.id, 's1')
+    let failStart!: (error: Error) => void
+    fake.starting = new Promise<void>((_resolve, reject) => (failStart = reject))
+
+    const watching = devices.watch('p1', EMULATOR.id, 's1')
+    for (let i = 0; i < 50 && fake.drivers.length === 0; i++) {
+      await Promise.resolve()
+    }
+    expect(fake.drivers).toHaveLength(1)
+    failStart(new DriverError('connect', 'connect failed'))
+
+    await expect(watching).rejects.toMatchObject({
+      code: 'unavailable',
+      data: { reason: 'connect' },
+    })
+    expect(fake.drivers[0]!.stopped).toBe(true)
+    expect(
+      events.some(
+        (sent) =>
+          sent.port === 'p1' &&
+          sent.event.type === 'device.stream' &&
+          sent.event.deviceId === EMULATOR.id &&
+          sent.event.state === 'error' &&
+          sent.event.error === 'connect failed',
+      ),
+    ).toBe(true)
   })
 })
 
@@ -1571,7 +1601,17 @@ describe('device list polling with remote capabilities', () => {
 })
 
 describe('DeviceManager per-provider failure backoff and log deduplication (#6523)', () => {
+  // Step one 5s interval at a time and drain the full async chain of runList() -> refresh() ->
+  // finally { this.listing = null } before the next tick or assertion inspects call counts/logs.
+  const advancePollTicks = async (ticks = 1): Promise<void> => {
+    for (let i = 0; i < ticks; i++) {
+      await vi.advanceTimersByTimeAsync(5_000)
+      for (let j = 0; j < 16; j++) await Promise.resolve()
+    }
+  }
+
   afterEach(() => {
+    vi.clearAllTimers()
     vi.useRealTimers()
   })
 
@@ -1580,7 +1620,7 @@ describe('DeviceManager per-provider failure backoff and log deduplication (#652
     const logs: string[] = []
     const devices = new DeviceManager({
       platform: 'darwin',
-      dataDir,
+      dataDir: null,
       env: async () => ({}),
       resourcesPath: null,
       emit: (port, event) => events.push({ port, event }),
@@ -1592,33 +1632,33 @@ describe('DeviceManager per-provider failure backoff and log deduplication (#652
     devices.setPolling(true)
 
     // Tick 1 at t=5s: simulators fails (failure #1 -> 10s backoff, nextAttemptAt = 15s), logs once.
-    await vi.advanceTimersByTimeAsync(5_000)
+    await advancePollTicks(1)
     expect(fake.listCalls).toBe(1)
     expect(fake.androidCalls).toBe(1)
     expect(fake.physicalIosCalls).toBe(1)
     expect(logs).toEqual(['Cannot list simulators: Error: CoreSimulatorService unavailable'])
 
     // Tick 2 at t=10s: simulators is skipped due to backoff, while android & physicalIos keep polling.
-    await vi.advanceTimersByTimeAsync(5_000)
+    await advancePollTicks(1)
     expect(fake.listCalls).toBe(1)
     expect(fake.androidCalls).toBe(2)
     expect(fake.physicalIosCalls).toBe(2)
     expect(logs).toHaveLength(1)
 
     // Tick 3 at t=15s: simulators retries (failure #2 -> 20s backoff, nextAttemptAt = 35s), identical error deduplicated.
-    await vi.advanceTimersByTimeAsync(5_000)
+    await advancePollTicks(1)
     expect(fake.listCalls).toBe(2)
     expect(fake.androidCalls).toBe(3)
     expect(logs).toHaveLength(1)
 
     // Ticks at t=20s, 25s, 30s: simulators remains backed off.
-    await vi.advanceTimersByTimeAsync(15_000)
+    await advancePollTicks(3)
     expect(fake.listCalls).toBe(2)
     expect(fake.androidCalls).toBe(6)
 
     // Tick at t=35s: simulators retries with a DIFFERENT error -> logged once, failure #3 -> 40s backoff (nextAttemptAt = 75s).
     fake.simulatorsError = new Error('Xcode license agreement required')
-    await vi.advanceTimersByTimeAsync(5_000)
+    await advancePollTicks(1)
     expect(fake.listCalls).toBe(3)
     expect(logs).toEqual([
       'Cannot list simulators: Error: CoreSimulatorService unavailable',
@@ -1627,17 +1667,17 @@ describe('DeviceManager per-provider failure backoff and log deduplication (#652
 
     // Recovery at t=75s: simulators succeeds -> logs recovery and resets backoff to normal 5s polling.
     fake.simulatorsError = null
-    await vi.advanceTimersByTimeAsync(40_000)
+    await advancePollTicks(8)
     expect(fake.listCalls).toBe(4)
     expect(logs.at(-1)).toBe('Listed simulators again after 3 failures')
 
     // Next 5s tick polls simulators normally again.
-    await vi.advanceTimersByTimeAsync(5_000)
+    await advancePollTicks(1)
     expect(fake.listCalls).toBe(5)
 
     // A later failure after recovery logs once again (dedup state was reset).
     fake.simulatorsError = new Error('Xcode license agreement required')
-    await vi.advanceTimersByTimeAsync(5_000)
+    await advancePollTicks(1)
     expect(fake.listCalls).toBe(6)
     expect(logs.at(-1)).toBe('Cannot list simulators: Error: Xcode license agreement required')
   })
@@ -1647,7 +1687,7 @@ describe('DeviceManager per-provider failure backoff and log deduplication (#652
     const logs: string[] = []
     const devices = new DeviceManager({
       platform: 'darwin',
-      dataDir,
+      dataDir: null,
       env: async () => ({}),
       resourcesPath: null,
       emit: (port, event) => events.push({ port, event }),
@@ -1659,7 +1699,7 @@ describe('DeviceManager per-provider failure backoff and log deduplication (#652
     devices.setPolling(true)
 
     // First poll fails -> enters 10s backoff.
-    await vi.advanceTimersByTimeAsync(5_000)
+    await advancePollTicks(1)
     expect(fake.listCalls).toBe(1)
 
     // Service recovers and user triggers explicit list() before backoff expires.
@@ -1670,7 +1710,7 @@ describe('DeviceManager per-provider failure backoff and log deduplication (#652
     expect(logs.at(-1)).toBe('Listed simulators again after 1 failure')
 
     // Subsequent 5s poll runs without backoff.
-    await vi.advanceTimersByTimeAsync(5_000)
+    await advancePollTicks(1)
     expect(fake.listCalls).toBe(3)
   })
 })

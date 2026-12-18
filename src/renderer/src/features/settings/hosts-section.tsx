@@ -8,6 +8,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { isActionableManualSkipReason } from '@shared/fleet-updates'
 import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, type ThisComputerName } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -430,8 +431,7 @@ function HostUpdateLink({ hostId }: { hostId: string | null }) {
     node.phase === 'awaiting_confirmation' ||
     node.phase === 'awaiting_host' ||
     (node.phase === 'restarting' && node.restartTimedOut) ||
-    ((node.skipReason === 'old_daemon' || node.skipReason === 'link_only') &&
-      Boolean(node.targetVersion))
+    (isActionableManualSkipReason(node.skipReason) && Boolean(node.targetVersion))
   const hasUpdate =
     hasAttention ||
     node.phase === 'available' ||

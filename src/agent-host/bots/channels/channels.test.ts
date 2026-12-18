@@ -518,4 +518,112 @@ describe('Plugin network.custom origin lock & PluginWebSockets', () => {
     ])
     sockets.dispose()
   })
+
+  it('does not leak socket slots on protocol or constructor errors and catches async proxy failures', async () => {
+    const events: { pluginId: string; event: string; payload: unknown }[] = []
+    class FakeSocket extends EventEmitter {
+      readyState: number = WebSocket.OPEN
+      send() {}
+      close() {}
+      terminate() {}
+    }
+
+    let failCreate = false
+    const syncSockets = new PluginWebSockets({
+      deliver: (pluginId, event, payload) => events.push({ pluginId, event, payload }),
+      customOrigins: () => ['http://127.0.0.1:8787'],
+      createSocket: () => {
+        if (failCreate) throw new SyntaxError('constructor failed')
+        return new FakeSocket() as unknown as WebSocket
+      },
+    })
+
+    // Invalid or duplicate subprotocols fail before reserving a slot.
+    for (let i = 0; i < 6; i++) {
+      expect(() =>
+        syncSockets.open('p1', ['network.custom'], {
+          url: 'ws://127.0.0.1:8787/ws',
+          protocols: ['chat', 'chat'],
+        }),
+      ).toThrow(/duplicates/)
+      expect(() =>
+        syncSockets.open('p1', ['network.custom'], {
+          url: 'ws://127.0.0.1:8787/ws',
+          protocols: ['bad proto'],
+        }),
+      ).toThrow(/valid subprotocol/)
+    }
+
+    // Synchronous createSocket failures also leave zero leaked slots.
+    failCreate = true
+    for (let i = 0; i < 6; i++) {
+      expect(() =>
+        syncSockets.open('p1', ['network.custom'], { url: 'ws://127.0.0.1:8787/ws' }),
+      ).toThrow(/constructor failed/)
+    }
+    failCreate = false
+    for (let i = 0; i < 4; i++) {
+      expect(() =>
+        syncSockets.open('p1', ['network.custom'], { url: 'ws://127.0.0.1:8787/ws' }),
+      ).not.toThrow()
+    }
+    syncSockets.dispose()
+
+    // Async system proxy branch catches createSocket errors, frees the slot, and notifies plugin.
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      let asyncFail = true
+      const asyncSockets = new PluginWebSockets({
+        deliver: (pluginId, event, payload) => events.push({ pluginId, event, payload }),
+        env: () => ({}),
+        resolveSystemProxy: async () => 'DIRECT',
+        createSocket: () => {
+          if (asyncFail) throw new SyntaxError('async constructor failed')
+          return new FakeSocket() as unknown as WebSocket
+        },
+      })
+
+      const failedIds: string[] = []
+      for (let i = 0; i < 4; i++) {
+        failedIds.push(
+          asyncSockets.open('p1', ['network:open.feishu.cn'], {
+            url: 'wss://open.feishu.cn/ws/v2',
+          }).id,
+        )
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      expect(unhandled).toEqual([])
+      for (const id of failedIds) {
+        expect(events).toContainEqual({
+          pluginId: 'p1',
+          event: 'network.ws.error',
+          payload: { id, message: 'async constructor failed' },
+        })
+        expect(events).toContainEqual({
+          pluginId: 'p1',
+          event: 'network.ws.close',
+          payload: { id, code: 1006, reason: 'async constructor failed' },
+        })
+      }
+
+      // All 4 slots were released, so 4 new sockets can be opened immediately.
+      asyncFail = false
+      for (let i = 0; i < 4; i++) {
+        expect(() =>
+          asyncSockets.open('p1', ['network:open.feishu.cn'], {
+            url: 'wss://open.feishu.cn/ws/v2',
+          }),
+        ).not.toThrow()
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      asyncSockets.dispose()
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
 })

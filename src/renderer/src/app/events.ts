@@ -7,6 +7,7 @@ export type AppEvent =
   | { kind: 'new-terminal'; panel?: string }
   | { kind: 'close-side-tab' } // Mod+W with the side panel used last
   | { kind: 'close-bottom-terminal-tab' } // Mod+W with the bottom terminal dock used last
+  | { kind: 'close-host-file-browser' } // Mod+W while the remote host file browser dialog is open
   | { kind: 'new-browser-tab' } // Mod+T with the browser used last
   | { kind: 'insert-into-composer'; sessionId: string | null; text: string; paneId?: string | null }
   // A selected passage quoted into the session's composer as an inline quote chip.

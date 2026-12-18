@@ -1,8 +1,9 @@
-// In-app Google OAuth login manager for Google Antigravity (`agy acp --login`).
+// In-app Google OAuth login manager for Google Antigravity (`agy acp --login`, with automatic
+// `agy login --no-browser` fallback when an active unified Google session blocks `acp --login`).
 //
-// Driving `agy acp --login` directly over piped stdio avoids shell-quoting failures across
-// Windows PowerShell / CMD / POSIX shells and works identically for local and remote hosts.
-// The authorization code entered by the user goes straight to `agy`'s stdin and is never logged.
+// Driving `agy` directly over piped stdio avoids shell-quoting failures across Windows PowerShell /
+// CMD / POSIX shells and works identically for local and remote hosts. The authorization code
+// entered by the user goes straight to `agy`'s stdin and is never logged.
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdir } from 'node:fs/promises'
@@ -10,12 +11,15 @@ import os from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
+import { AGY_FILE_TOKEN_ENV } from './antigravity-token'
 import { needsShell, type Env } from './find-command'
+import { withHome } from './shell-env'
 
 const LOGIN_START_TIMEOUT_MS = 30_000
 const LOGIN_FINISH_TIMEOUT_MS = 60_000
 const LOGIN_WAIT_TIMEOUT_MS = 15 * 60_000
 const SIGN_IN_URL_RE = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/
+const UNIFIED_SESSION_ACTIVE_RE = /unified\s+Google\s+session\s+is\s+active/i
 
 interface ActiveLogin {
   child: ChildProcess
@@ -23,6 +27,22 @@ interface ActiveLogin {
   output: string
   exited: { code: number | null; error?: string } | null
   waiters: Array<() => void>
+  onCancel?: () => void
+}
+
+type StartAttemptResult =
+  { kind: 'url'; url: string } | { kind: 'exited'; code: number | null; output: string }
+
+interface SpawnLoginAttemptOptions {
+  agentId: AgentId
+  seq: number
+  program: string
+  args: readonly string[]
+  env: Env
+  platform: Platform
+  startTimeoutMs: number
+  waitTimeoutMs: number
+  spawnFn?: typeof spawn
 }
 
 export interface StartAgyLoginOptions {
@@ -45,6 +65,34 @@ function lastNonEmptyLine(text: string): string {
   return lines.at(-1) ?? ''
 }
 
+function withFileTokenEnv(env: Env, platform: Platform): Env {
+  const out: Env = { ...env }
+  if (platform === 'win32') {
+    for (const key of Object.keys(out)) {
+      if (key.toUpperCase() === AGY_FILE_TOKEN_ENV) delete out[key]
+    }
+  } else {
+    delete out[AGY_FILE_TOKEN_ENV]
+  }
+  out[AGY_FILE_TOKEN_ENV] = '1'
+  return out
+}
+
+/**
+ * Environment for `agy login --no-browser` fallback. `agy login` takes no `--gemini-dir` flag, so
+ * isolated accounts are scoped by pointing HOME/USERPROFILE at the parent of `.gemini` with
+ * file-backed token storage forced. Returns null when a non-standard `geminiDir` cannot be safely
+ * mapped without risking the user's real home or keyring.
+ */
+function unifiedFallbackEnv(geminiDir: string | null, env: Env, platform: Platform): Env | null {
+  if (!geminiDir) return env
+  const p = platform === 'win32' ? path.win32 : path.posix
+  if (p.basename(geminiDir) !== '.gemini') return null
+  const isolatedHome = p.dirname(geminiDir)
+  if (!isolatedHome || isolatedHome === geminiDir) return null
+  return withFileTokenEnv(withHome(env, isolatedHome, platform), platform)
+}
+
 function stopChild(child: ChildProcess): void {
   try {
     child.stdin?.end()
@@ -60,31 +108,107 @@ function stopChild(child: ChildProcess): void {
 
 export class AntigravityLoginManager {
   private readonly active = new Map<AgentId, ActiveLogin>()
+  private readonly startSeq = new Map<AgentId, number>()
 
   /**
-   * Starts `agy acp --login` for `agentId` and resolves with the Google OAuth URL once `agy`
-   * prints it. Starting a second login for the same agent stops the previous one.
+   * Starts `agy acp --login` for `agentId` (falling back to `agy login --no-browser` when an
+   * active unified Google session blocks `acp --login`) and resolves with the Google OAuth URL
+   * once `agy` prints it. Starting a second login for the same agent stops the previous one.
    */
   async start(options: StartAgyLoginOptions): Promise<{ url: string }> {
     this.cancel(options.agentId)
+    const seq = (this.startSeq.get(options.agentId) ?? 0) + 1
+    this.startSeq.set(options.agentId, seq)
     if (options.geminiDir) {
       // Pre-create the CLI data directory so `agy acp --login` does not emit summary_store errors.
       const p = options.platform === 'win32' ? path.win32 : path.posix
       await mkdir(p.join(options.geminiDir, 'antigravity-cli'), { recursive: true, mode: 0o700 })
     }
-    const args = [
+    if (this.startSeq.get(options.agentId) !== seq) {
+      throw new Error('Sign-in was cancelled.')
+    }
+    const startTimeoutMs = options.startTimeoutMs ?? LOGIN_START_TIMEOUT_MS
+    const waitTimeoutMs = options.waitTimeoutMs ?? LOGIN_WAIT_TIMEOUT_MS
+    const deadline = Date.now() + startTimeoutMs
+    const acpArgs = [
       'acp',
       '--login',
       ...(options.geminiDir ? ['--gemini-dir', options.geminiDir] : []),
     ]
-    const spawnProcess = options.spawnFn ?? spawn
-    const startTimeoutMs = options.startTimeoutMs ?? LOGIN_START_TIMEOUT_MS
-    const waitTimeoutMs = options.waitTimeoutMs ?? LOGIN_WAIT_TIMEOUT_MS
 
-    return await new Promise<{ url: string }>((resolve, reject) => {
+    const first = await this.spawnLoginAttempt({
+      agentId: options.agentId,
+      seq,
+      program: options.program,
+      args: acpArgs,
+      env: options.env,
+      platform: options.platform,
+      startTimeoutMs,
+      waitTimeoutMs,
+      spawnFn: options.spawnFn,
+    })
+    if (first.kind === 'url') return { url: first.url }
+    if (this.startSeq.get(options.agentId) !== seq) {
+      throw new Error('Sign-in was cancelled.')
+    }
+    if (/Usage:/i.test(first.output) && !SIGN_IN_URL_RE.test(first.output)) {
+      throw new Error(
+        'This agy version does not support `agy acp --login`. Update agy to 1.5.16 or newer and try again.',
+      )
+    }
+    if (UNIFIED_SESSION_ACTIVE_RE.test(first.output)) {
+      const fallbackEnv = unifiedFallbackEnv(options.geminiDir, options.env, options.platform)
+      if (!fallbackEnv) {
+        throw new Error(
+          'An active unified Google session prevented `agy acp --login` from starting. Run `agy login` (or `agy logout` then `agy login`) in a terminal, then refresh.',
+        )
+      }
+      const remainingStartMs = Math.max(1, deadline - Date.now())
+      let fallback: StartAttemptResult
+      try {
+        fallback = await this.spawnLoginAttempt({
+          agentId: options.agentId,
+          seq,
+          program: options.program,
+          args: ['login', '--no-browser'],
+          env: fallbackEnv,
+          platform: options.platform,
+          startTimeoutMs: remainingStartMs,
+          waitTimeoutMs,
+          spawnFn: options.spawnFn,
+        })
+      } catch (error) {
+        if (this.startSeq.get(options.agentId) !== seq) throw error
+        throw new Error(
+          `An active unified Google session prevented \`agy acp --login\` from starting, and fallback \`agy login --no-browser\` failed: ${(error as Error).message} Run \`agy login\` (or \`agy logout\` then \`agy login\`) in a terminal, then refresh.`,
+          { cause: error },
+        )
+      }
+      if (fallback.kind === 'url') return { url: fallback.url }
+      if (this.startSeq.get(options.agentId) !== seq) {
+        throw new Error('Sign-in was cancelled.')
+      }
+      const detail = lastNonEmptyLine(fallback.output)
+      throw new Error(
+        `An active unified Google session prevented \`agy acp --login\` from starting, and \`agy login --no-browser\` exited before printing a sign-in link${detail ? `: ${detail}` : ` (exit code ${String(fallback.code)})`}. Run \`agy login\` (or \`agy logout\` then \`agy login\`) in a terminal, then refresh.`,
+      )
+    }
+    const tail = lastNonEmptyLine(first.output)
+    throw new Error(
+      `agy exited before printing a sign-in link${tail ? `: ${tail}` : ` (exit code ${String(first.code)})`}.`,
+    )
+  }
+
+  private async spawnLoginAttempt(options: SpawnLoginAttemptOptions): Promise<StartAttemptResult> {
+    const spawnProcess = options.spawnFn ?? spawn
+    return await new Promise<StartAttemptResult>((resolve, reject) => {
+      if (this.startSeq.get(options.agentId) !== options.seq) {
+        reject(new Error('Sign-in was cancelled.'))
+        return
+      }
       let child: ChildProcess
       try {
-        child = spawnProcess(options.program, args, {
+        child = spawnProcess(options.program, [...options.args], {
           cwd: os.tmpdir(),
           env: options.env as NodeJS.ProcessEnv,
           shell: needsShell(options.program, options.platform),
@@ -97,16 +221,18 @@ export class AntigravityLoginManager {
       }
 
       let settled = false
-      const settleResolve = (url: string): void => {
+      const settleResolve = (result: StartAttemptResult): void => {
         if (settled) return
         settled = true
         clearTimeout(startTimer)
-        resolve({ url })
+        entry.onCancel = undefined
+        resolve(result)
       }
       const settleReject = (message: string): void => {
         if (settled) return
         settled = true
         clearTimeout(startTimer)
+        entry.onCancel = undefined
         reject(new Error(message))
       }
 
@@ -115,7 +241,7 @@ export class AntigravityLoginManager {
           this.active.delete(options.agentId)
         }
         stopChild(child)
-      }, waitTimeoutMs)
+      }, options.waitTimeoutMs)
       waitTimer.unref?.()
 
       const entry: ActiveLogin = {
@@ -124,6 +250,7 @@ export class AntigravityLoginManager {
         output: '',
         exited: null,
         waiters: [],
+        onCancel: () => settleReject('Sign-in was cancelled.'),
       }
       this.active.set(options.agentId, entry)
 
@@ -135,15 +262,15 @@ export class AntigravityLoginManager {
         stopChild(child)
         const tail = lastNonEmptyLine(entry.output)
         settleReject(
-          `agy did not print a sign-in link within ${Math.round(startTimeoutMs / 1000)}s${tail ? ` (${tail})` : ''}.`,
+          `agy did not print a sign-in link within ${Math.round(options.startTimeoutMs / 1000)}s${tail ? ` (${tail})` : ''}.`,
         )
-      }, startTimeoutMs)
+      }, options.startTimeoutMs)
       startTimer.unref?.()
 
       const onData = (chunk: string | Buffer): void => {
         entry.output += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
         const match = SIGN_IN_URL_RE.exec(entry.output)
-        if (match?.[0]) settleResolve(match[0])
+        if (match?.[0]) settleResolve({ kind: 'url', url: match[0] })
       }
 
       child.stdout?.setEncoding('utf8')
@@ -165,18 +292,7 @@ export class AntigravityLoginManager {
         if (this.active.get(options.agentId) === entry) this.active.delete(options.agentId)
         entry.exited ??= { code }
         for (const wake of entry.waiters.splice(0)) wake()
-        if (!settled) {
-          if (/Usage:/i.test(entry.output) && !SIGN_IN_URL_RE.test(entry.output)) {
-            settleReject(
-              'This agy version does not support `agy acp --login`. Update agy to 1.5.16 or newer and try again.',
-            )
-            return
-          }
-          const tail = lastNonEmptyLine(entry.output)
-          settleReject(
-            `agy exited before printing a sign-in link${tail ? `: ${tail}` : ` (exit code ${String(code)})`}.`,
-          )
-        }
+        settleResolve({ kind: 'exited', code, output: entry.output })
       })
     })
   }
@@ -244,17 +360,21 @@ export class AntigravityLoginManager {
 
   /** Cancels an active login process for `agentId`, if any. */
   cancel(agentId: AgentId): void {
+    this.startSeq.set(agentId, (this.startSeq.get(agentId) ?? 0) + 1)
     const entry = this.active.get(agentId)
     if (!entry) return
     this.active.delete(agentId)
     clearTimeout(entry.waitTimer)
+    entry.onCancel?.()
     stopChild(entry.child)
   }
 
   /** Terminates all active login processes (called when the agent host shuts down). */
   dispose(): void {
-    for (const id of [...this.active.keys()]) {
+    const ids = new Set<AgentId>([...this.active.keys(), ...this.startSeq.keys()])
+    for (const id of ids) {
       this.cancel(id)
     }
+    this.startSeq.clear()
   }
 }

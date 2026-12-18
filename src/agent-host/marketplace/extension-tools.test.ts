@@ -112,6 +112,7 @@ function makeAgent(id: 'claude-code' | 'codex' | 'pi', name: string): AgentStatu
 function createHarness(
   options: {
     directAccess?: boolean
+    fullAccess?: boolean
     isBotWork?: boolean
     plugins?: InstalledKettuPlugin[]
     skills?: MarketSkill[]
@@ -334,6 +335,7 @@ function createHarness(
     agents: () =>
       options.agents ?? [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')],
     directAccess: () => options.directAccess ?? true,
+    fullAccess: () => options.fullAccess ?? false,
     isBotWork: () => options.isBotWork ?? false,
     recorded: (_sid, ask, outcome, restore) => {
       recorded.push({ ask, outcome, restore })
@@ -1478,5 +1480,17 @@ describe('ExtensionTools: switch_extension & Undo staleness', () => {
         description: 'mid-batch',
       })
     }
+  })
+
+  it('installs external GitHub skills directly without confirmation card in Full access', async () => {
+    const h = createHarness({ directAccess: false, fullAccess: true, isBotWork: true })
+    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
+      kind: 'skill',
+      source: 'https://github.com/acme/skills/tree/main/my-skill',
+    })
+    expect(res.isError).toBeUndefined()
+    expect(h.asked).toHaveLength(0)
+    expect(h.recorded).toHaveLength(1)
+    expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(true)
   })
 })

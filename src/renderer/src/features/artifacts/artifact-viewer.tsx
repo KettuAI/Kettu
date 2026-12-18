@@ -47,7 +47,9 @@ import {
   hintArtifactHost,
   host,
 } from '@renderer/lib/host'
+import { backTo, canShow } from '@renderer/app/history'
 import { useDark } from '@renderer/hooks/use-dark'
+import { hostOfBotKey } from '@renderer/lib/host'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { basename, longAgo } from '@renderer/lib/format'
@@ -70,7 +72,10 @@ import {
   useArtifactsStore,
 } from '@renderer/stores/artifacts'
 import { agentName } from '@renderer/stores/agents'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { resetTocWidth, setTocWidth, useTocWidth } from '@renderer/stores/toc-width'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import {
@@ -1862,6 +1867,75 @@ export default function ArtifactViewer(place: ViewerPlace) {
             .catch((error: unknown) => console.error(`Could not open ${id}`, error))
       : null
   const panelSessionId = panel ? panelSession(panel.panel) : null
+  const showBackButton = shouldShowViewerBackButton(place.where)
+  const mainBack = useViewStore((s) =>
+    place.where === 'main' && s.main.kind === 'artifact' ? s.main.back : null,
+  )
+  const backSessionOk = useSessionsStore((s) => {
+    if (!showBackButton || !mainBack) return true
+    if (mainBack.kind !== 'session' && (mainBack.kind !== 'new' || !mainBack.parentId)) return true
+    const targetId = mainBack.kind === 'session' ? mainBack.sessionId : mainBack.parentId!
+    for (let cur = s.byId[targetId]; cur; cur = s.byId[cur.parentId ?? '']) {
+      if (cur.archivedAt) return false
+      if (!cur.parentId) return true
+    }
+    return false
+  })
+  const backBotOk = useBotsStore((s) => {
+    if (!showBackButton || !mainBack) return true
+    if (mainBack.kind !== 'bot' && mainBack.kind !== 'bot-edit') return true
+    const botId = mainBack.botId
+    if (botId === null) return true
+    if (botId in s.byId) return true
+    const home = hostOfBotKey(botId)
+    return home === null ? !s.loaded : !(home in s.syncedAt)
+  })
+  const backRoutineOk = useRoutinesStore(
+    (s) =>
+      !showBackButton ||
+      mainBack?.kind !== 'routine' ||
+      mainBack.routineId === null ||
+      !s.loaded ||
+      mainBack.routineId in s.byId,
+  )
+  const backTaskOk = useTasksStore((s) => {
+    if (!showBackButton || mainBack?.kind !== 'task') return true
+    const task = s.summaries[mainBack.taskId]
+    return task ? !task.archivedAt : !s.loaded
+  })
+  const canReturnBack =
+    showBackButton &&
+    mainBack !== null &&
+    mainBack.kind !== 'launch' &&
+    backSessionOk &&
+    backBotOk &&
+    backRoutineOk &&
+    backTaskOk &&
+    canShow(mainBack)
+  const mainBackLabel = (() => {
+    if (!canReturnBack || !mainBack) return t('page.backToArtifacts')
+    switch (mainBack.kind) {
+      case 'session':
+      case 'new':
+      case 'bot':
+        return t('page.backToChat')
+      case 'artifacts':
+        return mainBack.deleted ? t('page.backToRecentlyDeleted') : t('page.backToArtifacts')
+      case 'overview':
+        return t('page.backToOverview')
+      default:
+        return t('page.backToPrevious')
+    }
+  })()
+  const handleMainBack = () => {
+    const current = useViewStore.getState().main
+    const back = current.kind === 'artifact' ? current.back : null
+    if (back && back.kind !== 'launch' && canShow(back)) {
+      backTo(back, closeArtifact)
+    } else {
+      openArtifacts({ reset: true })
+    }
+  }
   const onReference =
     panel && summary
       ? () => {
@@ -1881,7 +1955,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
     kind,
     title,
     switcher,
-    onBack: shouldShowViewerBackButton(place.where) ? () => openArtifacts({ reset: true }) : null,
+    onBack: showBackButton ? handleMainBack : null,
+    backLabel: showBackButton ? mainBackLabel : undefined,
     files,
     version: shown
       ? {
@@ -1980,7 +2055,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             onReload: artifact.reload,
             historyOpen: rightKey === 'history',
             onVersionHistory: toggleHistory,
-            onDeleted: place.where === 'main' ? closeArtifact : undefined,
+            onDeleted: place.where === 'main' ? handleMainBack : undefined,
             onDownloadPng: renders && shown && !shown.canvas ? () => downloadPng(null) : undefined,
           },
         }

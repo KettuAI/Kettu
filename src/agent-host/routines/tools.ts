@@ -364,6 +364,8 @@ export interface RoutineToolsDeps {
    * (interactive / owner-direct session when Strict permissions is off). Never applies to delete.
    */
   directApply?(sessionId: string): boolean
+  /** True when `sessionId` is in Full access mode (applies create, update, delete, and run directly). */
+  fullAccess?(sessionId: string): boolean
   /** Records an inline receipt entry for a Routine action applied directly without a card. */
   recordApplied?(sessionId: string, ask: RoutineAsk, outcome: RoutineChangeOutcome): string | null
   now?(): number
@@ -670,7 +672,10 @@ export class RoutineTools {
               ? await this.planDelete(input)
               : await this.planRun(input)
       if ('result' in plan) return plan.result
-      if (plan.ask.action !== 'delete' && this.deps.directApply?.(caller.sessionId)) {
+      if (
+        this.deps.fullAccess?.(caller.sessionId) ||
+        (plan.ask.action !== 'delete' && this.deps.directApply?.(caller.sessionId))
+      ) {
         return await this.applyDirectly(caller.sessionId, plan)
       }
       return await this.open(caller.sessionId, key, plan)

@@ -289,7 +289,10 @@ export function initialServiceTier(
 
 /**
  * The `serviceTier` value to send on `turn/start` or `thread/settings/update`, or undefined to omit
- * the field (when the model advertises no speed tiers or does not support the remembered tier).
+ * the field when the model advertises no speed tiers. When the model advertises speed tiers, always
+ * sends the exact tier shown by `buildSpeedOption` (falling back to `STANDARD_SERVICE_TIER` when
+ * unset or unsupported by this model) so Codex's `config.toml` cannot silently override a Standard
+ * or Off display.
  */
 export function serviceTierParam(
   settings: Pick<Settings, 'serviceTier'>,
@@ -297,7 +300,7 @@ export function serviceTierParam(
 ): string | undefined {
   if (modelSpeedTiers(model).length === 0) return undefined
   if (settings.serviceTier === null) return STANDARD_SERVICE_TIER
-  return resolveServiceTier(settings.serviceTier, model) ?? undefined
+  return resolveServiceTier(settings.serviceTier, model) ?? STANDARD_SERVICE_TIER
 }
 
 /**
@@ -545,10 +548,13 @@ export function buildModelLevels(models: readonly Model[]): Record<string, Confi
 }
 
 /** Pre-computed speed options (`fast-mode` / `service-tier`) for every model in Codex's catalog (`null` when a model has no speed tiers). */
-export function buildModelSpeeds(models: readonly Model[]): Record<string, ConfigOption | null> {
+export function buildModelSpeeds(
+  models: readonly Model[],
+  defaultServiceTier: string | null = null,
+): Record<string, ConfigOption | null> {
   const result: Record<string, ConfigOption | null> = {}
   for (const model of models) {
-    result[model.id] = buildSpeedOption(model, null)
+    result[model.id] = buildSpeedOption(model, defaultServiceTier)
   }
   return result
 }

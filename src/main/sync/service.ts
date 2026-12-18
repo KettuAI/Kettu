@@ -244,12 +244,6 @@ export interface ConfigSyncServiceDeps {
   /** 本机工作区同步读写适配器。 */
   adapter: LocalSyncAdapter & {
     setBotSyncContext?: (context: DesktopBotSyncContext) => void
-    writeConflictBothCopy?: (params: {
-      domain: 'commands-roles' | 'workflows'
-      itemId: string
-      remoteValue: unknown
-      remoteDeviceLabel: string
-    }) => Promise<void>
   }
   /** 可选：自定义后端工厂（测试或第三方插件存储后端注入）。 */
   createBackend?: (backendId: string, accountId: string) => SyncStorageBackend
@@ -402,6 +396,7 @@ export class ConfigSyncService {
   private readonly peerListeners = new Set<(notification: SyncPeerChangeNotification) => void>()
   private config: PersistedSyncConfig = defaultPersistedConfig()
   private loaded = false
+  private loadPromise: Promise<void> | null = null
   private stopped = false
   private manager: ConfigSyncManager | null = null
   private managerKey: string | null = null
@@ -532,20 +527,45 @@ export class ConfigSyncService {
       this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
       return
     }
+    if (!this.loaded) {
+      void this.ensureLoaded()
+        .then(() => {
+          this.processIncomingKeyHandoffConfirm(prompt)
+        })
+        .catch(() => {
+          this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
+        })
+      return
+    }
+    this.processIncomingKeyHandoffConfirm(prompt)
+  }
+
+  private processIncomingKeyHandoffConfirm(prompt: RemoteSyncHandoffConfirmPrompt): void {
+    if (this.stopped) {
+      this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
+      return
+    }
     const accountId = this.storageAccountId()
     if (accountId !== prompt.accountId) {
       this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
       return
     }
     if (this.config.autoTrustPairedKeyHandoff) {
+      let answered = false
       void this.keyStore
         .loadKey(accountId)
         .then(async (loaded) => {
-          if (this.stopped || !loaded) {
+          if (
+            this.stopped ||
+            !loaded ||
+            !this.config.autoTrustPairedKeyHandoff ||
+            this.storageAccountId() !== prompt.accountId
+          ) {
             this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
             return
           }
           const now = this.now()
+          answered = true
           this.deps.answerRemoteKeyHandoffConfirm?.(
             prompt.confirmId,
             true,
@@ -570,7 +590,9 @@ export class ConfigSyncService {
           await this.emitChanged()
         })
         .catch(() => {
-          this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
+          if (!answered) {
+            this.deps.answerRemoteKeyHandoffConfirm?.(prompt.confirmId, false)
+          }
         })
       return
     }
@@ -1064,25 +1086,7 @@ export class ConfigSyncService {
   async resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState> {
     await this.ensureLoaded()
     const manager = await this.requireManager()
-    if (input.strategy === 'both') {
-      const conflicts = await manager.listConflicts()
-      const target = conflicts.find((item) => item.id === input.id)
-      if (!target) throw new Error(`Sync conflict not found: ${input.id}`)
-      if (
-        (target.domain === 'commands-roles' || target.domain === 'workflows') &&
-        this.deps.adapter.writeConflictBothCopy
-      ) {
-        await this.deps.adapter.writeConflictBothCopy({
-          domain: target.domain,
-          itemId: target.itemId,
-          remoteValue: target.remoteValue,
-          remoteDeviceLabel: target.remoteDeviceId ?? 'remote',
-        })
-      }
-      await manager.resolveConflict(input.id, 'local')
-    } else {
-      await manager.resolveConflict(input.id, input.strategy)
-    }
+    await manager.resolveConflict(input.id, input.strategy)
     return this.emitChanged()
   }
 
@@ -1098,22 +1102,65 @@ export class ConfigSyncService {
   async resetCloudVault(): Promise<ConfigSyncState> {
     await this.ensureLoaded()
     const manager = await this.requireManager()
-    const resetResult = await manager.resetVault({ rotateKey: false })
-    this.lastVaultGeneration = resetResult.vaultGeneration
-    const accountId = this.activeAccountId() ?? LOCAL_ACCOUNT_FALLBACK
-    await this.keyStore.deleteKey(accountId)
-    this.config.enabled = false
-    this.config.lastKeyVerifiedAt = null
-    this.activeHandoff = null
-    this.lastError = null
-    await this.saveConfig()
-    await this.disposeActiveManager()
-    return this.emitChanged()
+    const prevGeneration = (await manager.getStatus()).vaultGeneration
+    const prevConfig = {
+      enabled: this.config.enabled,
+      lastKeyVerifiedAt: this.config.lastKeyVerifiedAt,
+    }
+    let remoteCleared = false
+    let configSaved = false
+    try {
+      const resetResult = await manager.resetVault({ rotateKey: false })
+      remoteCleared = true
+      this.lastVaultGeneration = resetResult.vaultGeneration
+      const accountId = this.storageAccountId()
+      await this.keyStore.deleteKey(accountId)
+      this.config.enabled = false
+      this.config.lastKeyVerifiedAt = null
+      this.activeHandoff = null
+      this.lastError = null
+      await this.saveConfig()
+      configSaved = true
+      await this.disposeActiveManager()
+      return this.emitChanged()
+    } catch (error) {
+      if (!configSaved) {
+        this.config.enabled = prevConfig.enabled
+        this.config.lastKeyVerifiedAt = prevConfig.lastKeyVerifiedAt
+      }
+      const afterGeneration =
+        (await manager.getStatus().catch(() => null))?.vaultGeneration ?? prevGeneration
+      if (remoteCleared || afterGeneration > prevGeneration) {
+        this.lastVaultGeneration = Math.max(this.lastVaultGeneration, afterGeneration)
+        manager.stopPeerListening()
+        const detail = error instanceof Error ? error.message : String(error)
+        const partialError = new Error(
+          `Cloud vault was erased, but local cleanup did not finish: ${detail}`,
+        )
+        this.lastError = partialError.message
+        await this.emitChanged().catch(() => {})
+        throw partialError
+      }
+      throw error
+    }
   }
 
   private async ensureLoaded(): Promise<void> {
     if (this.loaded) return
-    this.loaded = true
+    if (!this.loadPromise) {
+      this.loadPromise = this.loadConfigInternal()
+        .then(() => {
+          this.loaded = true
+        })
+        .catch((error) => {
+          this.loadPromise = null
+          throw error
+        })
+    }
+    await this.loadPromise
+  }
+
+  private async loadConfigInternal(): Promise<void> {
     const read = await readJsonFile(this.configPath)
     if (read.kind === 'ok' && read.value && typeof read.value === 'object') {
       const parsed = read.value as Partial<PersistedSyncConfig>

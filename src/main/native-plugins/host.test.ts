@@ -1036,3 +1036,452 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     await host.dispose()
   })
 })
+
+function deferred<T = void>(): {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (reason?: unknown) => void
+} {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+class ControlledExitProcess extends FakeManagedProcess {
+  quitReceived = false
+
+  override write(line: string): void {
+    this.written.push(line)
+    if (line.includes('"type":"quit"')) {
+      this.quitReceived = true
+    }
+  }
+
+  finishGracefulExit(code = 0): void {
+    this.crash(code)
+  }
+}
+
+describe('NativeProcessGuard lifecycle races and update rollback', () => {
+  it('deduplicates overlapping start() calls for the same binary without leaking processes or cleanup', async () => {
+    const prepGate = deferred<void>()
+    let prepCalls = 0
+    let spawnCalls = 0
+    let cleanupCalls = 0
+    const procs: FakeManagedProcess[] = []
+
+    const guard = new NativeProcessGuard({
+      id: 'com.test.overlap-start',
+      platform: 'darwin',
+      prepareLaunch: async () => {
+        prepCalls += 1
+        await prepGate.promise
+        return {
+          cleanup: () => {
+            cleanupCalls += 1
+          },
+        }
+      },
+      spawnProcess: () => {
+        spawnCalls += 1
+        const proc = new FakeManagedProcess()
+        procs.push(proc)
+        return proc
+      },
+    })
+
+    const p1 = guard.start('/fake/v1')
+    const p2 = guard.start('/fake/v1')
+    expect(prepCalls).toBe(1)
+
+    prepGate.resolve()
+    await Promise.all([p1, p2])
+
+    expect(prepCalls).toBe(1)
+    expect(spawnCalls).toBe(1)
+    expect(procs).toHaveLength(1)
+    expect(guard.getState()).toEqual({ state: 'running' })
+    expect(cleanupCalls).toBe(0)
+
+    await guard.stop()
+    expect(cleanupCalls).toBe(1)
+  })
+
+  it('supersedes an in-flight start() when start() is called with a different binaryPath', async () => {
+    const firstSpawnGate = deferred<FakeManagedProcess>()
+    const spawnedPaths: string[] = []
+    let cleanup1Calls = 0
+    let cleanup2Calls = 0
+    let prepIndex = 0
+    let secondProc: FakeManagedProcess | null = null
+
+    const guard = new NativeProcessGuard({
+      id: 'com.test.supersede-path',
+      platform: 'darwin',
+      prepareLaunch: () => {
+        const idx = ++prepIndex
+        return {
+          cleanup: () => {
+            if (idx === 1) cleanup1Calls += 1
+            else cleanup2Calls += 1
+          },
+        }
+      },
+      spawnProcess: (binaryPath) => {
+        spawnedPaths.push(binaryPath)
+        if (binaryPath === '/fake/v1') return firstSpawnGate.promise
+        secondProc = new FakeManagedProcess()
+        return secondProc
+      },
+    })
+
+    const p1 = guard.start('/fake/v1')
+    await Promise.resolve()
+    await guard.start('/fake/v2')
+
+    expect(guard.getState()).toEqual({ state: 'running' })
+    expect(secondProc).not.toBeNull()
+
+    const staleProc = new FakeManagedProcess()
+    firstSpawnGate.resolve(staleProc)
+    await p1
+
+    expect(spawnedPaths).toEqual(['/fake/v1', '/fake/v2'])
+    expect(staleProc.killed).toBe(true)
+    expect(cleanup1Calls).toBe(1)
+    expect(secondProc!.killed).toBe(false)
+    expect(cleanup2Calls).toBe(0)
+    expect(guard.send({ type: 'ping' })).toBe(true)
+    expect(secondProc!.written).toHaveLength(1)
+    expect(staleProc.written).toHaveLength(0)
+
+    await guard.stop()
+    expect(cleanup2Calls).toBe(1)
+  })
+
+  it('guards against ABA start()->stop()->start() races and ignores stale launch failures', async () => {
+    vi.useFakeTimers()
+    const staleSpawnGate = deferred<FakeManagedProcess>()
+    let cleanup1Calls = 0
+    let cleanup2Calls = 0
+    let prepCalls = 0
+    let secondProc: FakeManagedProcess | null = null
+
+    const guard = new NativeProcessGuard({
+      id: 'com.test.aba-resolve',
+      platform: 'darwin',
+      prepareLaunch: () => {
+        const idx = ++prepCalls
+        return {
+          cleanup: () => {
+            if (idx === 1) cleanup1Calls += 1
+            else cleanup2Calls += 1
+          },
+        }
+      },
+      spawnProcess: () => {
+        if (prepCalls === 1) return staleSpawnGate.promise
+        secondProc = new FakeManagedProcess()
+        return secondProc
+      },
+    })
+
+    const p1 = guard.start('/fake/v1')
+    await Promise.resolve()
+    await guard.stop()
+    await guard.start('/fake/v1')
+
+    expect(guard.getState()).toEqual({ state: 'running' })
+    const staleProc = new FakeManagedProcess()
+    staleSpawnGate.resolve(staleProc)
+    await p1
+
+    expect(staleProc.killed).toBe(true)
+    expect(cleanup1Calls).toBe(1)
+    expect(secondProc!.killed).toBe(false)
+    expect(cleanup2Calls).toBe(0)
+    expect(guard.getState()).toEqual({ state: 'running' })
+    expect(guard.send({ type: 'ping' })).toBe(true)
+    expect(secondProc!.written).toHaveLength(1)
+
+    await guard.stop()
+    expect(cleanup2Calls).toBe(1)
+
+    // Verify a stale launch rejection after stop() cleans up without recording a crash or retry timer.
+    const staleRejectGate = deferred<FakeManagedProcess>()
+    let staleCleanupCalls = 0
+    let staleSpawnCalls = 0
+    let autoDisabled = false
+    const guard2 = new NativeProcessGuard({
+      id: 'com.test.aba-reject',
+      platform: 'darwin',
+      restartDelayMs: 50,
+      prepareLaunch: () => ({
+        cleanup: () => {
+          staleCleanupCalls += 1
+        },
+      }),
+      spawnProcess: () => {
+        staleSpawnCalls += 1
+        return staleRejectGate.promise
+      },
+      onAutoDisabled: () => {
+        autoDisabled = true
+      },
+    })
+
+    const pReject = guard2.start('/fake/v1')
+    await Promise.resolve()
+    await guard2.stop()
+    staleRejectGate.reject(new Error('late spawn error'))
+    await pReject
+
+    await vi.advanceTimersByTimeAsync(500)
+    expect(staleCleanupCalls).toBe(1)
+    expect(staleSpawnCalls).toBe(1)
+    expect(autoDisabled).toBe(false)
+    expect(guard2.getState()).toEqual({ state: 'off' })
+  })
+
+  it('waits for an in-flight stop() and its cleanup across concurrent stop() calls', async () => {
+    const proc = new ControlledExitProcess()
+    const cleanupGate = deferred<void>()
+    let cleanupFinished = false
+
+    const guard = new NativeProcessGuard({
+      id: 'com.test.concurrent-stop',
+      platform: 'darwin',
+      quitWaitMs: 5_000,
+      prepareLaunch: () => ({
+        cleanup: async () => {
+          await cleanupGate.promise
+          cleanupFinished = true
+        },
+      }),
+      spawnProcess: () => proc,
+    })
+
+    await guard.start('/fake/v1')
+
+    let stop1Done = false
+    let stop2Done = false
+    const s1 = guard.stop().then(() => {
+      stop1Done = true
+    })
+    const s2 = guard.stop().then(() => {
+      stop2Done = true
+    })
+
+    await Promise.resolve()
+    expect(proc.quitReceived).toBe(true)
+    expect(stop1Done).toBe(false)
+    expect(stop2Done).toBe(false)
+
+    proc.finishGracefulExit(0)
+    await Promise.resolve()
+    expect(stop1Done).toBe(false)
+    expect(stop2Done).toBe(false)
+
+    cleanupGate.resolve()
+    await Promise.all([s1, s2])
+    expect(cleanupFinished).toBe(true)
+    expect(stop1Done).toBe(true)
+    expect(stop2Done).toBe(true)
+  })
+
+  it('deduplicates start() overlapping with a scheduled crash restartTimer launch', async () => {
+    vi.useFakeTimers()
+    const retryPrepGate = deferred<void>()
+    let prepCalls = 0
+    const procs: FakeManagedProcess[] = []
+
+    const guard = new NativeProcessGuard({
+      id: 'com.test.timer-overlap',
+      platform: 'darwin',
+      restartDelayMs: 100,
+      prepareLaunch: async () => {
+        prepCalls += 1
+        if (prepCalls === 2) {
+          await retryPrepGate.promise
+        }
+        return {}
+      },
+      spawnProcess: () => {
+        const proc = new FakeManagedProcess()
+        procs.push(proc)
+        return proc
+      },
+    })
+
+    await guard.start('/fake/v1')
+    expect(procs).toHaveLength(1)
+
+    procs[0]!.crash(1)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(prepCalls).toBe(2)
+
+    const overlapStart = guard.start('/fake/v1')
+    expect(prepCalls).toBe(2)
+
+    retryPrepGate.resolve()
+    await overlapStart
+
+    expect(procs).toHaveLength(2)
+    expect(guard.getState()).toEqual({ state: 'running' })
+    await guard.stop()
+  })
+
+  it('rethrows prepareLaunch errors from restart()', async () => {
+    const guard = new NativeProcessGuard({
+      id: 'com.test.restart-prep-error',
+      platform: 'darwin',
+      prepareLaunch: async () => {
+        throw new Error('socket bind failed')
+      },
+      spawnProcess: () => new FakeManagedProcess(),
+    })
+
+    await expect(guard.restart('/fake/v1')).rejects.toThrow('socket bind failed')
+    await guard.stop()
+  })
+
+  it('rolls back a guard-managed plugin automatically when runUpdate() fails to start the new version', async () => {
+    const baseDir = await makeTempDir()
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const rawPubKey = Buffer.from(
+      (publicKey.export({ format: 'jwk' }) as { x: string }).x,
+      'base64url',
+    ).toString('base64')
+
+    const pluginId = 'com.community.guard-rollback'
+    const v100Bytes = Buffer.from('#!/bin/sh\necho guard-1.0.0\n', 'utf8')
+    const v110Bytes = Buffer.from('#!/bin/sh\necho guard-1.1.0\n', 'utf8')
+
+    const makeChannelEntry = (version: string, bytes: Buffer): NativePluginManifestEntry => {
+      const binSig = cryptoSign(
+        null,
+        updateFileMessage('guard-plugin', bytes),
+        privateKey,
+      ).toString('base64')
+      return {
+        id: pluginId,
+        name: 'Guard Rollback Plugin',
+        version,
+        publisher: '@community',
+        official: false,
+        runtimeTier: 3,
+        category: 'desktop',
+        platforms: ['darwin'],
+        arches: ['arm64', 'x64'],
+        binaryName: 'guard-plugin',
+        sizeBytes: bytes.byteLength,
+        sha256: sha256Hex(bytes),
+        signature: binSig,
+        urls: {
+          github: `https://github.com/KettuAI/plugins/releases/download/v${version}/guard-plugin`,
+        },
+        minProtocolVersion: 1,
+        maxProtocolVersion: 1,
+      }
+    }
+
+    const makeChannel = (version: string, bytes: Buffer) => {
+      const unsigned = {
+        schemaVersion: 2 as const,
+        pluginId,
+        releasedAt: '2026-12-18T00:00:00Z',
+        releases: [makeChannelEntry(version, bytes)],
+      }
+      const sig = cryptoSign(null, channelManifestSigningBytes(unsigned), privateKey).toString(
+        'base64url',
+      )
+      return { ...unsigned, signature: sig }
+    }
+
+    let currentChannel = makeChannel('1.0.0', v100Bytes)
+    const binByVersion: Record<string, Buffer> = {
+      '1.0.0': v100Bytes,
+      '1.1.0': v110Bytes,
+    }
+    const spawnedPaths: string[] = []
+
+    const host = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.82',
+      platform: 'darwin',
+      arch: 'arm64',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      keys: [rawPubKey],
+      initialCatalog: [makeChannelEntry('1.0.0', v100Bytes)],
+      channelPluginIds: [pluginId],
+      hostProtocolVersion: () => 1,
+      guardRestartDelayMs: 1_000,
+      fetcher: async (url) => {
+        if (url.endsWith('/manifest.json')) {
+          const text = JSON.stringify(currentChannel)
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => String(Buffer.byteLength(text)) },
+            arrayBuffer: async () => Uint8Array.from(Buffer.from(text)).buffer,
+            text: async () => text,
+            body: null,
+          }
+        }
+        const match = /\/v(\d+\.\d+\.\d+)\/guard-plugin$/.exec(url)
+        const bytes = match ? binByVersion[match[1]!] : undefined
+        if (!bytes) {
+          return {
+            ok: false,
+            status: 404,
+            headers: { get: () => null },
+            arrayBuffer: async () => new ArrayBuffer(0),
+            text: async () => '',
+            body: null,
+          }
+        }
+        return makeBinaryResponse(bytes)
+      },
+      spawnProcess: (binaryPath) => {
+        spawnedPaths.push(binaryPath)
+        if (binaryPath.includes(`${join(pluginId, '1.1.0')}`)) {
+          throw new Error('v1.1.0 spawn failure')
+        }
+        return new FakeManagedProcess()
+      },
+    })
+
+    await host.init()
+    const installed = await host.install(pluginId)
+    expect(installed.installedVersion).toBe('1.0.0')
+    expect(installed.runState).toEqual({ state: 'running' })
+
+    currentChannel = makeChannel('1.1.0', v110Bytes)
+    await host.checkForUpdates(pluginId)
+    expect(host.get(pluginId)?.updateAvailable).toBe(true)
+
+    await expect(host.update(pluginId)).rejects.toThrow('v1.1.0 spawn failure')
+
+    const afterRollback = host.get(pluginId)!
+    expect(afterRollback.installedVersion).toBe('1.0.0')
+    expect(afterRollback.previousVersion).toBe('1.1.0')
+    expect(afterRollback.runState).toEqual({ state: 'running' })
+    expect(spawnedPaths.map((p) => (p.includes('1.1.0') ? '1.1.0' : '1.0.0'))).toEqual([
+      '1.0.0',
+      '1.1.0',
+      '1.0.0',
+    ])
+
+    const persisted = JSON.parse(await readFile(join(baseDir, 'registry.json'), 'utf8')) as {
+      plugins: Record<string, { version: string; previousVersion: string }>
+    }
+    expect(persisted.plugins[pluginId]?.version).toBe('1.0.0')
+    expect(persisted.plugins[pluginId]?.previousVersion).toBe('1.1.0')
+
+    await host.dispose()
+  })
+})

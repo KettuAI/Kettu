@@ -2689,4 +2689,249 @@ describe('DualAcpConnection protocol negotiation', () => {
       conn.close()
     }
   })
+
+  it('retries transient CodeBuddy model sync once, fails prompt on persistent RPC error, and proceeds on -32601 over ACP v2 (#6970)', async () => {
+    const modelConfig = (value: string) => [
+      {
+        configId: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        currentValue: value,
+        options: [
+          { value: 'hy4std', name: 'Hy4' },
+          { value: 'hy4flash-free', name: 'Hy4 Flash' },
+        ],
+      },
+    ]
+
+    const emitPromptDone = (
+      ctx: {
+        params: { sessionId: string }
+        client: { notify: (method: string, params: unknown) => Promise<void> }
+      },
+      msgId: string,
+    ) => {
+      queueMicrotask(() => {
+        void (async () => {
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: { sessionUpdate: 'state_update', state: 'running' },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+          })
+        })()
+      })
+      return { messageId: msgId }
+    }
+
+    // 1. Transient failure succeeds on automatic single retry.
+    {
+      let setAttempts = 0
+      const runtimeModels = new Map<string, string>()
+      const prompts: string[] = []
+      const app = v2Agent({ name: 'codebuddy-v2-retry' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'CodeBuddy', version: '2.191.3' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({
+          sessionId: 'cb-v2-retry-1',
+          configOptions: modelConfig('hy4std'),
+        }))
+        .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+          setAttempts++
+          if (setAttempts === 1) {
+            throw new V2RequestError(-32603, 'transient v2 model sync error')
+          }
+          runtimeModels.set(ctx.params.sessionId, String(ctx.params.value))
+          return { configOptions: modelConfig(String(ctx.params.value)) }
+        })
+        .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+          prompts.push(runtimeModels.get(ctx.params.sessionId) ?? 'hy4flash-free')
+          return emitPromptDone(ctx, 'u-retry-1')
+        })
+
+      const conn = AcpV2Connection.connect(inProcessTransport(app), {
+        agentId: 'codebuddy',
+        name: 'Codebuddy Code',
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      })
+      try {
+        await conn.initialize('0.1.83')
+        const opened = await conn.newSession('/repo')
+        const res = await conn.prompt(opened.sessionId, [{ type: 'text', text: 'first' }])
+        expect(res.stopReason).toBe('end_turn')
+        expect(setAttempts).toBe(2)
+        expect(prompts).toEqual(['hy4std'])
+      } finally {
+        conn.close()
+      }
+    }
+
+    // 2. Persistent RPC error fails first prompt after one retry without calling session/prompt;
+    // manual retry succeeds once sync recovers.
+    {
+      let setAttempts = 0
+      const runtimeModels = new Map<string, string>()
+      const prompts: string[] = []
+      const app = v2Agent({ name: 'codebuddy-v2-fail' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'CodeBuddy', version: '2.191.3' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({
+          sessionId: 'cb-v2-fail-1',
+          configOptions: modelConfig('hy4std'),
+        }))
+        .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+          setAttempts++
+          if (setAttempts <= 2) {
+            throw new V2RequestError(-32603, 'persistent v2 model sync error')
+          }
+          runtimeModels.set(ctx.params.sessionId, String(ctx.params.value))
+          return { configOptions: modelConfig(String(ctx.params.value)) }
+        })
+        .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+          prompts.push(runtimeModels.get(ctx.params.sessionId) ?? 'hy4flash-free')
+          return emitPromptDone(ctx, 'u-fail-retry-1')
+        })
+
+      const conn = AcpV2Connection.connect(inProcessTransport(app), {
+        agentId: 'codebuddy',
+        name: 'Codebuddy Code',
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      })
+      try {
+        await conn.initialize('0.1.83')
+        const opened = await conn.newSession('/repo')
+        await expect(
+          conn.prompt(opened.sessionId, [{ type: 'text', text: 'first' }]),
+        ).rejects.toMatchObject({
+          kind: 'agent_error',
+          message: expect.stringContaining('hy4std'),
+        })
+        expect(setAttempts).toBe(2)
+        expect(prompts).toEqual([])
+
+        const retried = await conn.prompt(opened.sessionId, [{ type: 'text', text: 'first' }])
+        expect(retried.stopReason).toBe('end_turn')
+        expect(setAttempts).toBe(3)
+        expect(prompts).toEqual(['hy4std'])
+      } finally {
+        conn.close()
+      }
+    }
+
+    // 3. Method not found (-32601) does not retry and allows prompt to proceed, and cancel during sync aborts cleanly.
+    {
+      let setAttempts = 0
+      const prompts: string[] = []
+      const app = v2Agent({ name: 'codebuddy-v2-unsupported' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'CodeBuddy', version: '2.191.3' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({
+          sessionId: 'cb-v2-unsup-1',
+          configOptions: modelConfig('hy4std'),
+        }))
+        .onRequest(v2Methods.agent.session.setConfigOption, () => {
+          setAttempts++
+          throw new V2RequestError(-32601, 'Method not found')
+        })
+        .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+          prompts.push(ctx.params.sessionId)
+          return emitPromptDone(ctx, `u-unsup-${prompts.length}`)
+        })
+
+      const conn = AcpV2Connection.connect(inProcessTransport(app), {
+        agentId: 'codebuddy',
+        name: 'Codebuddy Code',
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      })
+      try {
+        await conn.initialize('0.1.83')
+        const opened = await conn.newSession('/repo')
+        await conn.prompt(opened.sessionId, [{ type: 'text', text: 'first' }])
+        await conn.prompt(opened.sessionId, [{ type: 'text', text: 'second' }])
+        expect(setAttempts).toBe(1)
+        expect(prompts).toEqual(['cb-v2-unsup-1', 'cb-v2-unsup-1'])
+      } finally {
+        conn.close()
+      }
+    }
+
+    // 4. Cancel during CodeBuddy model sync aborts cleanly without retrying or sending session/prompt.
+    {
+      let enteredSync!: () => void
+      const syncEntered = new Promise<void>((resolve) => {
+        enteredSync = resolve
+      })
+      let releaseSync!: () => void
+      const syncGate = new Promise<void>((resolve) => {
+        releaseSync = resolve
+      })
+      let setAttempts = 0
+      const prompts: string[] = []
+      const app = v2Agent({ name: 'codebuddy-v2-cancel-sync' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'CodeBuddy', version: '2.191.3' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({
+          sessionId: 'cb-v2-cancel-1',
+          configOptions: modelConfig('hy4std'),
+        }))
+        .onRequest(v2Methods.agent.session.setConfigOption, async () => {
+          setAttempts++
+          enteredSync()
+          await syncGate
+          throw new V2RequestError(-32603, 'late failure after cancel')
+        })
+        .onRequest(v2Methods.agent.session.prompt, (ctx) => {
+          prompts.push(ctx.params.sessionId)
+          return emitPromptDone(ctx, 'u-cancel-1')
+        })
+
+      const conn = AcpV2Connection.connect(inProcessTransport(app), {
+        agentId: 'codebuddy',
+        name: 'Codebuddy Code',
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      })
+      try {
+        await conn.initialize('0.1.83')
+        const opened = await conn.newSession('/repo')
+        const prompting = conn.prompt(opened.sessionId, [{ type: 'text', text: 'cancel me' }])
+        await syncEntered
+        await conn.cancel(opened.sessionId)
+        expect((await prompting).stopReason).toBe('cancelled')
+        releaseSync()
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(setAttempts).toBe(1)
+        expect(prompts).toEqual([])
+      } finally {
+        releaseSync()
+        conn.close()
+      }
+    }
+  })
 })

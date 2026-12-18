@@ -394,6 +394,12 @@ interface Session {
   suggestionsPaused: boolean
 }
 
+interface PendingPrompt {
+  cancelled: boolean
+  cancel(): void
+  reject(error: Error): void
+}
+
 interface Pending {
   at: number
   items: Delivery[]
@@ -779,6 +785,10 @@ export class ClaudeConnection implements AgentConnection {
   private readonly sessions = new Map<string, Session>()
   private readonly targets = new Map<string, SessionTarget>()
   private readonly pending = new Map<string, Pending>()
+  /** Prompts awaiting `ready()` by session id so `cancel()` aborts dispatch even across reopens. */
+  private readonly pendingPrompts = new Map<string, PendingPrompt>()
+  /** Shared in-flight `ready()` handles so retries after pre-dispatch cancel avoid duplicate reopens. */
+  private readonly readying = new Map<string, { active: boolean; promise: Promise<Session> }>()
   private readonly unregistered = new Set<string>()
   /** The session each subagent's task runs under. */
   private readonly children = new Map<string, string>()
@@ -830,6 +840,12 @@ export class ClaudeConnection implements AgentConnection {
   close(): void {
     if (this.done) return
     this.done = true
+    for (const entry of this.readying.values()) entry.active = false
+    this.readying.clear()
+    for (const pending of this.pendingPrompts.values()) {
+      pending.reject(this.closedError())
+    }
+    this.pendingPrompts.clear()
     for (const session of this.sessions.values()) {
       const turn = session.turn
       session.turn = null
@@ -1164,7 +1180,26 @@ export class ClaudeConnection implements AgentConnection {
     return same[point.occurrence - 1]?.uuid ?? null
   }
 
+  private dropReadying(sessionId: string): void {
+    const entry = this.readying.get(sessionId)
+    if (entry) {
+      entry.active = false
+      this.readying.delete(sessionId)
+    }
+    const pending = this.pendingPrompts.get(sessionId)
+    if (pending) {
+      pending.reject(
+        new AgentRequestError(
+          'agent_error',
+          t('agentRun.notOpen', { id: sessionId }),
+          RESOURCE_NOT_FOUND,
+        ),
+      )
+    }
+  }
+
   async closeSession(sessionId: string): Promise<void> {
+    this.dropReadying(sessionId)
     const session = this.sessions.get(sessionId)
     if (!session) return
     this.sessions.delete(sessionId)
@@ -1172,6 +1207,7 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
+    this.dropReadying(sessionId)
     const session = this.sessions.get(sessionId)
     if (session) {
       this.sessions.delete(sessionId)
@@ -2444,7 +2480,21 @@ export class ClaudeConnection implements AgentConnection {
   // Turns.
 
   /** The session, its query opened again when it ended or its sign-in failed. */
-  private async ready(sessionId: string): Promise<Session> {
+  private ready(sessionId: string): Promise<Session> {
+    const existing = this.readying.get(sessionId)
+    if (existing) return existing.promise
+    const entry: { active: boolean; promise: Promise<Session> } = {
+      active: true,
+      promise: Promise.resolve() as unknown as Promise<Session>,
+    }
+    this.readying.set(sessionId, entry)
+    entry.promise = this.ensureReady(sessionId, () => entry.active).finally(() => {
+      if (this.readying.get(sessionId) === entry) this.readying.delete(sessionId)
+    })
+    return entry.promise
+  }
+
+  private async ensureReady(sessionId: string, isCurrent: () => boolean): Promise<Session> {
     const session = this.sessions.get(sessionId)
     if (!session) {
       throw new AgentRequestError(
@@ -2454,7 +2504,23 @@ export class ClaudeConnection implements AgentConnection {
       )
     }
     if (session.query && !session.stale && (session.turn || !(await this.released(session)))) {
+      if (this.done) throw this.closedError()
+      if (!isCurrent() || this.sessions.get(sessionId) !== session) {
+        throw new AgentRequestError(
+          'agent_error',
+          t('agentRun.notOpen', { id: sessionId }),
+          RESOURCE_NOT_FOUND,
+        )
+      }
       return session
+    }
+    if (this.done) throw this.closedError()
+    if (!isCurrent() || this.sessions.get(sessionId) !== session) {
+      throw new AgentRequestError(
+        'agent_error',
+        t('agentRun.notOpen', { id: sessionId }),
+        RESOURCE_NOT_FOUND,
+      )
     }
     if (session.options.hidden) {
       throw new AgentRequestError('agent_error', t('agentRun.ended', { id: sessionId }))
@@ -2465,10 +2531,40 @@ export class ClaudeConnection implements AgentConnection {
     } catch (error) {
       // Claude Code keeps no history for a session never prompted, so it starts again as new.
       if (!(error instanceof AgentRequestError) || error.code !== RESOURCE_NOT_FOUND) throw error
+      if (this.done) throw this.closedError()
+      if (!isCurrent()) {
+        throw new AgentRequestError(
+          'agent_error',
+          t('agentRun.notOpen', { id: sessionId }),
+          RESOURCE_NOT_FOUND,
+        )
+      }
       reopened = await this.open(sessionId, session.cwd, session.options, { resume: false })
+    }
+    if (this.done || !isCurrent()) {
+      if (this.sessions.get(sessionId) === reopened) this.sessions.delete(sessionId)
+      void this.stop(reopened)
+      throw this.done
+        ? this.closedError()
+        : new AgentRequestError(
+            'agent_error',
+            t('agentRun.notOpen', { id: sessionId }),
+            RESOURCE_NOT_FOUND,
+          )
     }
     // What the user chose before goes back to the reopened query.
     await this.restoreChoices(reopened, session.choices)
+    if (this.done || !isCurrent()) {
+      if (this.sessions.get(sessionId) === reopened) this.sessions.delete(sessionId)
+      void this.stop(reopened)
+      throw this.done
+        ? this.closedError()
+        : new AgentRequestError(
+            'agent_error',
+            t('agentRun.notOpen', { id: sessionId }),
+            RESOURCE_NOT_FOUND,
+          )
+    }
     reopened.buildMode = session.buildMode
     reopened.titleText = session.titleText
     return reopened
@@ -2594,12 +2690,73 @@ export class ClaudeConnection implements AgentConnection {
     this.deliver({ sessionId: session.id, map: () => ({ patches: [], effects: [effect] }) })
   }
 
+  private beginPendingPrompt(sessionId: string): {
+    pending: PendingPrompt
+    settled: Promise<null>
+  } {
+    let resolveSettled!: () => void
+    let rejectSettled!: (error: Error) => void
+    const settled = new Promise<null>((resolve, reject) => {
+      resolveSettled = () => resolve(null)
+      rejectSettled = reject
+    })
+    // Avoid unhandled rejections if ready() settles before close() rejects the pending prompt.
+    settled.catch(() => {})
+    let done = false
+    const pending: PendingPrompt = {
+      cancelled: false,
+      cancel: () => {
+        if (done) return
+        done = true
+        pending.cancelled = true
+        if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
+        resolveSettled()
+      },
+      reject: (error: Error) => {
+        if (done) return
+        done = true
+        if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
+        rejectSettled(error)
+      },
+    }
+    this.pendingPrompts.set(sessionId, pending)
+    return { pending, settled }
+  }
+
   async prompt(
     sessionId: string,
     prompt: readonly PromptBlock[],
     sent?: (ref: string) => void,
   ): Promise<PromptResult> {
-    const session = await this.ready(sessionId)
+    const current = this.sessions.get(sessionId)
+    if (!current) {
+      throw new AgentRequestError(
+        'agent_error',
+        t('agentRun.notOpen', { id: sessionId }),
+        RESOURCE_NOT_FOUND,
+      )
+    }
+    if (this.pendingPrompts.has(sessionId) || (current.turn && !current.turn.byAgent)) {
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    }
+    const { pending, settled } = this.beginPendingPrompt(sessionId)
+    let session: Session | null
+    try {
+      const ready = this.ready(sessionId)
+      // Avoid unhandled rejections if cancellation settles before a shared reopen fails.
+      ready.catch(() => {})
+      session = await Promise.race([ready, settled])
+    } catch (error) {
+      if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
+      if (pending.cancelled) return { stopReason: 'cancelled', tokens: null, models: [] }
+      throw error
+    }
+    if (pending.cancelled || !session) {
+      if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
+      return { stopReason: 'cancelled', tokens: null, models: [] }
+    }
+    // Hand off synchronously to `startTurn` with no await gap so `cancel()` always sees one.
+    if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
     const turn = this.startTurn(session, null)
     const uuid = this.send(session, prompt)
     sent?.(uuid)
@@ -2727,7 +2884,49 @@ export class ClaudeConnection implements AgentConnection {
     options?: CollectOptions,
   ): Promise<CollectedTurn> {
     const startedAt = performance.now()
-    const session = await this.ready(sessionId)
+    const current = this.sessions.get(sessionId)
+    if (!current) {
+      throw new AgentRequestError(
+        'agent_error',
+        t('agentRun.notOpen', { id: sessionId }),
+        RESOURCE_NOT_FOUND,
+      )
+    }
+    if (this.pendingPrompts.has(sessionId) || current.turn) {
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    }
+    const { pending, settled } = this.beginPendingPrompt(sessionId)
+    let session: Session | null
+    try {
+      const ready = this.ready(sessionId)
+      ready.catch(() => {})
+      session = await Promise.race([ready, settled])
+    } catch (error) {
+      if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
+      if (pending.cancelled) {
+        return {
+          texts: [],
+          tokens: null,
+          model: current.model ?? null,
+          models: [],
+          durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+          coldStartMs: null,
+        }
+      }
+      throw error
+    }
+    if (pending.cancelled || !session) {
+      if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
+      return {
+        texts: [],
+        tokens: null,
+        model: current.model ?? null,
+        models: [],
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        coldStartMs: null,
+      }
+    }
+    if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
     const texts: string[] = []
     const turn = this.startTurn(session, texts)
     if (session.turn && options?.onActivity) session.turn.onActivity = options.onActivity
@@ -2760,6 +2959,10 @@ export class ClaudeConnection implements AgentConnection {
     if (root) {
       await this.sessions.get(root)?.query?.stopTask(sessionId)
       return
+    }
+    const pending = this.pendingPrompts.get(sessionId)
+    if (pending) {
+      pending.cancel()
     }
     const session = this.sessions.get(sessionId)
     if (!session?.turn || !session.query) return

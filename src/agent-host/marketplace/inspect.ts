@@ -4,6 +4,8 @@
 
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import type { Readable } from 'node:stream'
+import { crc32 } from 'node:zlib'
 import JSZip from 'jszip'
 import type { HostThemeInstallFile } from '@shared/host-control'
 import type {
@@ -881,12 +883,66 @@ export async function extractGithubThemeFiles(
 
 interface RawZipEntry {
   unsafeOriginalName?: string
-  _data?: { uncompressedSize?: number }
+  _data?: { uncompressedSize?: number; crc32?: number }
 }
 
 const ZIP_TYPE_BITS = 0o170000
 const ZIP_REGULAR = 0o100000
 const ZIP_DIRECTORY = 0o040000
+
+/** Inflates one JSZip entry while streaming, aborting as soon as output exceeds `budget` bytes. */
+export function inflateZipEntry(
+  entry: JSZip.JSZipObject,
+  budget: number,
+  errors: { tooLarge: () => Error; invalid: () => Error },
+): Promise<Buffer> {
+  if (budget < 0) return Promise.reject(errors.tooLarge())
+  const expectedCrc = (entry as unknown as RawZipEntry)._data?.crc32
+  const chunks: Buffer[] = []
+  let size = 0
+  let crc = 0
+  return new Promise<Buffer>((resolve, reject) => {
+    let stream: Readable
+    try {
+      stream = entry.nodeStream('nodebuffer') as unknown as Readable
+    } catch {
+      reject(errors.invalid())
+      return
+    }
+    let settled = false
+    const fail = (error: Error): void => {
+      if (settled) return
+      settled = true
+      chunks.length = 0
+      stream.pause()
+      stream.destroy()
+      reject(error)
+    }
+    stream.on('data', (raw: Buffer | Uint8Array) => {
+      if (settled) return
+      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+      size += chunk.byteLength
+      if (size > budget) {
+        // JSZip stops feeding its inflater once the output stream is paused and destroyed.
+        fail(errors.tooLarge())
+        return
+      }
+      crc = crc32(chunk, crc)
+      chunks.push(chunk)
+    })
+    stream.on('error', () => fail(errors.invalid()))
+    stream.on('end', () => {
+      if (settled) return
+      settled = true
+      if (typeof expectedCrc === 'number' && expectedCrc >>> 0 !== crc >>> 0) {
+        chunks.length = 0
+        reject(errors.invalid())
+        return
+      }
+      resolve(Buffer.concat(chunks, size))
+    })
+  })
+}
 
 /** Safely unpacks a `.zip` buffer in memory, rejecting symlinks, path traversal, and zip bombs. */
 export async function readSafeZipFiles(
@@ -904,7 +960,8 @@ export async function readSafeZipFiles(
   }
   let zip: JSZip
   try {
-    zip = await JSZip.loadAsync(data)
+    // Skip eager CRC verification so JSZip does not inflate entries before limits are checked.
+    zip = await JSZip.loadAsync(data, { checkCRC32: false })
   } catch {
     throw new HostError('invalid_params', 'Not a valid .zip archive.')
   }
@@ -934,7 +991,10 @@ export async function readSafeZipFiles(
     if (entry.dir) continue
 
     const declared = rawMeta._data?.uncompressedSize
-    if (typeof declared === 'number' && declared > 0) {
+    if (typeof declared === 'number') {
+      if (!Number.isFinite(declared) || declared < 0) {
+        throw new HostError('invalid_params', 'Not a valid .zip archive.')
+      }
       declaredBytes += declared
       if (declaredBytes > limits.maxBytes) {
         throw new HostError(
@@ -959,6 +1019,14 @@ export async function readSafeZipFiles(
     }
   }
 
+  const tooLargeError = (): HostError =>
+    new HostError(
+      'invalid_params',
+      `Unpacked archive exceeds the ${Math.round(limits.maxBytes / (1024 * 1024))} MB limit.`,
+    )
+  const invalidZipError = (): HostError =>
+    new HostError('invalid_params', 'Not a valid .zip archive.')
+
   let totalBytes = 0
   const files: { path: string; data: Buffer }[] = []
   for (const item of rawEntries) {
@@ -966,14 +1034,11 @@ export async function readSafeZipFiles(
     if (!safePackagePath(rel)) {
       throw new HostError('invalid_params', `Archive contains an unsafe path (${item.path}).`)
     }
-    const content = await item.entry.async('nodebuffer')
+    const content = await inflateZipEntry(item.entry, limits.maxBytes - totalBytes, {
+      tooLarge: tooLargeError,
+      invalid: invalidZipError,
+    })
     totalBytes += content.byteLength
-    if (totalBytes > limits.maxBytes) {
-      throw new HostError(
-        'invalid_params',
-        `Unpacked archive exceeds the ${Math.round(limits.maxBytes / (1024 * 1024))} MB limit.`,
-      )
-    }
     files.push({ path: rel, data: content })
   }
   return files
@@ -1217,6 +1282,12 @@ async function inspectLocalFile(
   }
 
   if (lower.endsWith('.zip')) {
+    if (stat.size > THEME_PACKAGE_MAX_BYTES) {
+      throw new HostError(
+        'invalid_params',
+        `Archive exceeds the ${Math.round(THEME_PACKAGE_MAX_BYTES / (1024 * 1024))} MB limit.`,
+      )
+    }
     const data = await readFile(targetPath)
     const files = await readSafeZipFiles(data, {
       maxBytes: THEME_PACKAGE_MAX_BYTES,

@@ -151,4 +151,27 @@ describe('role-editor-draft', () => {
       }),
     ).toBe('tooLarge')
   })
+
+  it('keeps edits made during save dirty against the saved snapshot and allows re-saving the persisted slug (#6996)', () => {
+    const savedSnapshot: RoleDraftFields = { ...BASE }
+    const editedDuringSave: RoleDraftFields = {
+      ...BASE,
+      instructions: `${BASE.instructions}\nCheck edge cases too.`,
+    }
+    expect(isRoleDraftDirty(editedDuringSave, savedSnapshot)).toBe(true)
+    expect(isRoleDraftDirty(savedSnapshot, savedSnapshot)).toBe(false)
+
+    // After creating or renaming to a new slug and staying on the editor, the persisted slug is not a conflict.
+    const takenAfterSave = new Set(['existing-role', 'my-new-role'])
+    expect(
+      validateRoleDraft({
+        title: 'My New Role',
+        slug: 'my-new-role',
+        instructions: editedDuringSave.instructions,
+        previousSlug: 'my-new-role',
+        existingUserSlugs: takenAfterSave,
+        previewBytes: 128,
+      }),
+    ).toBeNull()
+  })
 })

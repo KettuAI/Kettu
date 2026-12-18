@@ -20,10 +20,15 @@ import { splitLegacyCanvas } from '@shared/canvas-legacy'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import type { LogFn } from '../storage'
-import type { ArtifactStore, FoundVersion } from './store'
+import type { ArtifactErrorCode, ArtifactStore, FoundVersion } from './store'
 
 /** How long a canvas stays quiet before the user's operations become a version. */
 export const CANVAS_QUIET_MS = 30_000
+/** Maximum reload-and-merge retries when `store.write` hits a concurrent version conflict. */
+const MAX_SAVE_CONFLICT_RETRIES = 3
+/** Initial and upper-bound backoff delays for retrying failed canvas saves. */
+const SAVE_RETRY_BASE_MS = 2_000
+const SAVE_RETRY_MAX_MS = 60_000
 
 /** The file of a page the user drew, until an agent writes it. */
 const BLANK_PAGE =
@@ -39,6 +44,10 @@ interface Live {
   doc: CanvasDoc
   seq: number
   timer: ReturnType<typeof setTimeout> | null
+  /** Consecutive transient save failures, used to compute exponential retry backoff. */
+  saveFailures: number
+  /** True once the last viewer closed while pending changes awaited a retry. */
+  closeAfterSave: boolean
 }
 
 export interface LiveCanvasDeps {
@@ -47,16 +56,46 @@ export interface LiveCanvasDeps {
   ports(id: string): Iterable<string>
   send(ports: Iterable<string>, event: CanvasEvent): void
   quietMs?: number
+  retryMs?: number
+}
+
+function artifactErrorReason(error: unknown): ArtifactErrorCode | null {
+  if (!(error instanceof HostError) || error.name !== 'ArtifactError') return null
+  const reason = (error as { reason?: unknown }).reason
+  return reason === 'not_found' || reason === 'deleted' || reason === 'conflict' ? reason : null
+}
+
+function isTerminalSaveError(error: unknown): boolean {
+  const reason = artifactErrorReason(error)
+  return reason === 'not_found' || reason === 'deleted'
+}
+
+function isRetryableConflict(error: unknown): boolean {
+  if (artifactErrorReason(error) !== 'conflict') return false
+  const held = (error as { state?: { held?: unknown[] } | null }).state?.held
+  return !Array.isArray(held) || held.length === 0
 }
 
 export class LiveCanvases {
   private readonly live = new Map<string, Live>()
   private readonly queue = new Map<string, Promise<unknown>>()
+  /** Monotonically incremented on `dropAll()` so in-flight work from an older account exits. */
+  private generation = 0
 
   constructor(
     private readonly store: ArtifactStore,
     private readonly deps: LiveCanvasDeps,
   ) {}
+
+  private stale(gen: number): boolean {
+    return gen !== this.generation
+  }
+
+  private retryDelayMs(failures: number): number {
+    const base = this.deps.retryMs ?? SAVE_RETRY_BASE_MS
+    const max = Math.max(base, SAVE_RETRY_MAX_MS)
+    return Math.min(base * 2 ** Math.min(Math.max(0, failures - 1), 5), max)
+  }
 
   /** Runs `work` after everything already queued for the artifact. */
   private serial<T>(id: string, work: () => Promise<T>): Promise<T> {
@@ -94,20 +133,28 @@ export class LiveCanvases {
   }
 
   /** The live document, read from the latest version when there is none or it is behind. */
-  private async load(id: string, options: { writable?: boolean } = {}): Promise<Live | null> {
+  private async load(
+    id: string,
+    gen: number,
+    options: { writable?: boolean } = {},
+  ): Promise<Live | null> {
+    if (this.stale(gen)) return null
     const found = await this.store.get(id)
+    if (this.stale(gen)) return null
     if (options.writable) this.store.refuseDeleted(found)
     const current = this.live.get(id)
     if (current && current.version === found.artifact.head) return current
-    return this.loadFrom(id, found, current)
+    return this.loadFrom(id, found, current, gen)
   }
 
   private async loadFrom(
     id: string,
     found: FoundVersion,
     current: Live | undefined,
+    gen: number,
   ): Promise<Live | null> {
     const doc = await this.docOf(found)
+    if (this.stale(gen)) return null
     if (!doc) {
       if (current) this.drop(id)
       return null
@@ -132,6 +179,8 @@ export class LiveCanvases {
       doc: next,
       seq: (current?.seq ?? 0) + 1,
       timer: current?.timer ?? null,
+      saveFailures: current?.saveFailures ?? 0,
+      closeAfterSave: current?.closeAfterSave ?? false,
     }
     this.live.set(id, live)
     return live
@@ -142,10 +191,17 @@ export class LiveCanvases {
    * `legacy` and no document until a change splits it.
    */
   state(id: string): Promise<CanvasState> {
+    const gen = this.generation
     return this.serial(id, async () => {
-      const live = await this.load(id)
-      if (live) return { version: live.version, seq: live.seq, doc: live.doc, legacy: false }
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
+      const live = await this.load(id, gen)
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
+      if (live) {
+        live.closeAfterSave = false
+        return { version: live.version, seq: live.seq, doc: live.doc, legacy: false }
+      }
       const found = await this.store.get(id)
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
       return {
         version: found.artifact.head,
         seq: 0,
@@ -156,8 +212,10 @@ export class LiveCanvases {
   }
 
   /** Splits an old canvas into the canvas format as a new version, before its first change. */
-  private async split(id: string): Promise<Live> {
+  private async split(id: string, gen: number): Promise<Live> {
+    if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
     const found = await this.store.get(id)
+    if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
     const entry = found.files.find((f) => f.path === ARTIFACT_ENTRY)
     const split = entry
       ? splitLegacyCanvas(
@@ -165,6 +223,7 @@ export class LiveCanvases {
           new Set(found.files.map((f) => f.path)),
         )
       : null
+    if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
     if (!split) throw new HostError('invalid_params', `${id} is not a canvas`)
     const changes = [
       ...[...split.files].map(([path, text]) => ({ path, data: Buffer.from(text, 'utf8') })),
@@ -179,8 +238,10 @@ export class LiveCanvases {
       author: null,
       note: CANVAS_SPLIT_NOTE,
     })
+    if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
     this.deps.log('info', `Split ${id} into the canvas format as version ${version}`)
-    const live = await this.load(id)
+    const live = await this.load(id, gen)
+    if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
     if (!live) throw new HostError('internal', `${id} has no canvas document after its split`)
     this.deps.send(this.deps.ports(id), { id, seq: live.seq, doc: live.doc, version: live.version })
     return live
@@ -191,11 +252,15 @@ export class LiveCanvases {
    * `from` is the version it was converted from, null when it already was a canvas document.
    */
   convert(id: string): Promise<{ version: number; from: number | null }> {
+    const gen = this.generation
     return this.serial(id, async () => {
-      const live = await this.load(id)
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
+      const live = await this.load(id, gen)
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
       if (live) return { version: live.version, from: null }
       const from = (await this.store.get(id)).artifact.head
-      const split = await this.split(id)
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
+      const split = await this.split(id, gen)
       return { version: split.version, from }
     })
   }
@@ -210,8 +275,13 @@ export class LiveCanvases {
     client: string,
     clientSeq: number,
   ): Promise<{ seq: number }> {
+    const gen = this.generation
     return this.serial(id, async () => {
-      const live = (await this.load(id, { writable: true })) ?? (await this.split(id))
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
+      const loaded = await this.load(id, gen, { writable: true })
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
+      const live = loaded ?? (await this.split(id, gen))
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
       const pages = touchedPages(live.doc, ops)
       this.store.refuseHeld(
         id,
@@ -228,67 +298,132 @@ export class LiveCanvases {
       live.doc = doc
       live.pending.push(...ops)
       live.seq++
+      live.saveFailures = 0
+      live.closeAfterSave = false
       this.deps.send(this.deps.ports(id), { id, seq: live.seq, ops: [...ops], client, clientSeq })
-      this.schedule(id, live)
+      this.schedule(id, live, gen)
       return { seq: live.seq }
     })
   }
 
-  private schedule(id: string, live: Live): void {
+  private schedule(id: string, live: Live, gen: number, delayMs?: number): void {
+    if (this.stale(gen)) return
     if (live.timer) clearTimeout(live.timer)
-    live.timer = setTimeout(() => void this.flush(id), this.deps.quietMs ?? CANVAS_QUIET_MS)
+    live.timer = setTimeout(
+      () => void this.flushForGeneration(id, gen),
+      delayMs ?? this.deps.quietMs ?? CANVAS_QUIET_MS,
+    )
     live.timer.unref?.()
+  }
+
+  private flushForGeneration(id: string, gen: number): Promise<void> {
+    if (this.stale(gen)) return Promise.resolve()
+    return this.serial(id, async () => {
+      if (this.stale(gen)) return
+      const flushed = await this.flushNow(id, gen)
+      if (this.stale(gen)) return
+      if (flushed && this.live.get(id)?.closeAfterSave) this.drop(id)
+    })
   }
 
   /** Writes the user's pending operations as a version now. */
   flush(id: string): Promise<void> {
-    return this.serial(id, async () => {
-      await this.flushNow(id)
-    })
+    return this.flushForGeneration(id, this.generation)
   }
 
-  private async savePending(id: string, prefetched?: FoundVersion): Promise<void> {
+  private async savePending(id: string, gen: number, prefetched?: FoundVersion): Promise<void> {
+    if (this.stale(gen)) return
     let live = this.live.get(id)
     if (!live || live.pending.length === 0) return
     if (live.timer) clearTimeout(live.timer)
     live.timer = null
-    const found = prefetched ?? (await this.store.get(id))
-    if (live.version !== found.artifact.head) {
-      const reloaded = await this.loadFrom(id, found, live)
-      if (!reloaded || reloaded.pending.length === 0) return
-      live = reloaded
+
+    let nextFound: FoundVersion | undefined = prefetched
+    let didReload = false
+    for (let attempt = 0; attempt <= MAX_SAVE_CONFLICT_RETRIES; attempt++) {
+      if (this.stale(gen)) return
+      const found = nextFound ?? (await this.store.get(id))
+      nextFound = undefined
+      if (this.stale(gen)) return
+      this.store.refuseDeleted(found)
+      if (live.version !== found.artifact.head) {
+        const reloaded = await this.loadFrom(id, found, live, gen)
+        if (this.stale(gen)) return
+        if (!reloaded) return
+        live = reloaded
+        didReload = true
+        if (reloaded.pending.length === 0) {
+          live.saveFailures = 0
+          this.deps.send(this.deps.ports(id), {
+            id,
+            seq: live.seq,
+            doc: live.doc,
+            version: live.version,
+          })
+          return
+        }
+      }
+      // A page the user drew has no file yet: it starts as an empty page, for an agent to fill.
+      const has = new Set(found.files.map((f) => f.path))
+      const blank = [...new Set(live.doc.pages.map((p) => p.file))].filter((file) => !has.has(file))
+      try {
+        const { version } = await this.store.write({
+          id,
+          baseVersion: live.version,
+          changes: [
+            { path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(live.doc), 'utf8') },
+            ...blank.map((path) => ({ path, data: Buffer.from(BLANK_PAGE, 'utf8') })),
+          ],
+          pages: live.doc.pages.length,
+          author: null,
+          note: null,
+        })
+        if (this.stale(gen)) return
+        live.version = version
+        live.base = live.doc
+        live.pending = []
+        live.saveFailures = 0
+        if (didReload) {
+          this.deps.send(this.deps.ports(id), {
+            id,
+            seq: live.seq,
+            doc: live.doc,
+            version: live.version,
+          })
+        }
+        return
+      } catch (error) {
+        if (this.stale(gen)) return
+        if (isRetryableConflict(error) && attempt < MAX_SAVE_CONFLICT_RETRIES) {
+          continue
+        }
+        throw error
+      }
     }
-    // A page the user drew has no file yet: it starts as an empty page, for an agent to fill.
-    const has = new Set(found.files.map((f) => f.path))
-    const blank = [...new Set(live.doc.pages.map((p) => p.file))].filter((file) => !has.has(file))
-    const { version } = await this.store.write({
-      id,
-      baseVersion: live.version,
-      changes: [
-        { path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(live.doc), 'utf8') },
-        ...blank.map((path) => ({ path, data: Buffer.from(BLANK_PAGE, 'utf8') })),
-      ],
-      unchecked: [CANVAS_FILE, ...blank],
-      pages: live.doc.pages.length,
-      author: null,
-      note: null,
-    })
-    live.version = version
-    live.base = live.doc
-    live.pending = []
   }
 
-  private async flushNow(id: string): Promise<boolean> {
+  private async flushNow(id: string, gen: number): Promise<boolean> {
+    if (this.stale(gen)) return false
     const live = this.live.get(id)
     if (!live || live.pending.length === 0) return true
     try {
-      await this.savePending(id)
-      return true
+      await this.savePending(id, gen)
+      return !this.stale(gen)
     } catch (error) {
+      if (this.stale(gen)) return false
       this.deps.log(
         'warn',
         `The canvas changes of ${id} were not saved: ${(error as Error).message}`,
       )
+      if (isTerminalSaveError(error)) {
+        this.drop(id)
+        return false
+      }
+      const current = this.live.get(id)
+      if (current && current.pending.length > 0) {
+        current.saveFailures += 1
+        this.schedule(id, current, gen, this.retryDelayMs(current.saveFailures))
+      }
       return false
     }
   }
@@ -298,32 +433,47 @@ export class LiveCanvases {
    * operations, so client edits cannot interleave with or be lost by tombstoning.
    */
   beforeDelete<T>(id: string, project: string | undefined, work: () => Promise<T>): Promise<T> {
+    const gen = this.generation
     return this.serial(id, async () => {
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
       const live = this.live.get(id)
       if (live && live.pending.length > 0) {
         const found = await this.store.get(id, project !== undefined ? { project } : {})
+        if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
         if (found.artifact.deletedAt === null) {
           try {
-            await this.savePending(id, found)
+            await this.savePending(id, gen, found)
           } catch (error) {
             this.deps.log(
               'warn',
               `The canvas changes of ${id} were not saved before delete: ${(error as Error).message}`,
             )
+            if (!this.stale(gen)) {
+              const current = this.live.get(id)
+              if (current && current.pending.length > 0 && !isTerminalSaveError(error)) {
+                current.saveFailures += 1
+                this.schedule(id, current, gen, this.retryDelayMs(current.saveFailures))
+              }
+            }
             throw error
           }
         }
       }
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
       const result = await work()
-      const after = this.live.get(id)
-      if (after && after.pending.length === 0) this.drop(id)
+      if (!this.stale(gen)) {
+        const after = this.live.get(id)
+        if (after && after.pending.length === 0) this.drop(id)
+      }
       return result
     })
   }
 
   /** Drops any in-memory live canvas state for an erased artifact without writing. */
   discard(id: string): Promise<void> {
+    const gen = this.generation
     return this.serial(id, async () => {
+      if (this.stale(gen)) return
       this.drop(id)
     })
   }
@@ -338,14 +488,20 @@ export class LiveCanvases {
     ops: readonly CanvasOp[],
     write: (canvas: { data: Buffer; pages: number } | null) => Promise<T>,
   ): Promise<T> {
+    const gen = this.generation
     return this.serial(id, async () => {
-      await this.flushNow(id)
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
+      await this.flushNow(id, gen)
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
       if (ops.length === 0) return write(null)
       const found = await this.store.get(id)
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
       let doc = await this.docOf(found)
+      if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
       if (!doc) {
-        await this.split(id)
-        doc = (await this.load(id))?.doc ?? null
+        await this.split(id, gen)
+        doc = (await this.load(id, gen))?.doc ?? null
+        if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
       }
       if (!doc) throw new HostError('invalid_params', `${id} is not a canvas`)
       let next: CanvasDoc
@@ -368,11 +524,13 @@ export class LiveCanvases {
    */
   versioned(id: string): void {
     if (!this.live.has(id)) return
+    const gen = this.generation
     void this.serial(id, async () => {
+      if (this.stale(gen)) return
       const before = this.live.get(id)?.version
       if (before === undefined) return
-      const live = await this.load(id).catch(() => null)
-      if (!live || live.version === before) return
+      const live = await this.load(id, gen).catch(() => null)
+      if (this.stale(gen) || !live || live.version === before) return
       this.deps.send(this.deps.ports(id), {
         id,
         seq: live.seq,
@@ -384,8 +542,15 @@ export class LiveCanvases {
 
   /** The last client stopped showing the artifact: its pending operations are saved. */
   closed(id: string): void {
+    const gen = this.generation
     void this.serial(id, async () => {
-      if (await this.flushNow(id)) this.drop(id)
+      if (this.stale(gen)) return
+      const live = this.live.get(id)
+      if (!live) return
+      live.closeAfterSave = true
+      if (await this.flushNow(id, gen)) {
+        if (!this.stale(gen)) this.drop(id)
+      }
     })
   }
 
@@ -402,6 +567,7 @@ export class LiveCanvases {
 
   /** Drops every live canvas from memory without writing (e.g. after switching accounts). */
   dropAll(): void {
+    this.generation += 1
     for (const id of [...this.live.keys()]) this.drop(id)
   }
 }

@@ -1050,8 +1050,8 @@ export function collectInterruptedSessionIds(
  * Collects archivable top-level session IDs and ended workflow task IDs currently in the
  * `completed` bucket for the "Archive all completed" bulk action.
  *
- * Never includes running, waiting, interrupted, background, or non-archivable rows (such as
- * `bot_main`).
+ * Never includes running, waiting, interrupted, background, pinned, or non-archivable rows (such
+ * as `bot_main`).
  */
 export function collectArchivableCompletedTargets(
   items: readonly ActivityItem[],
@@ -1061,12 +1061,16 @@ export function collectArchivableCompletedTargets(
   for (const item of items) {
     if (item.bucket !== 'completed') continue
     if (item.kind === 'task') {
-      if (item.task.archivedAt === null && item.task.status !== 'running') {
+      if (
+        item.task.archivedAt === null &&
+        item.task.status !== 'running' &&
+        item.task.pinnedAt == null
+      ) {
         taskIds.push(item.task.id)
       }
       continue
     }
-    if (canArchiveSession(item.node.summary)) {
+    if (item.node.summary.pinnedAt == null && canArchiveSession(item.node.summary)) {
       sessionIds.push(item.node.summary.id)
     }
   }

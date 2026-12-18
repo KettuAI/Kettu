@@ -1,6 +1,6 @@
 {
-  "sequence": 9,
-  "updatedAt": "2026-12-17T00:00:00Z",
+  "sequence": 11,
+  "updatedAt": "2026-12-18T00:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -10,8 +10,10 @@
       "icon": "yuyu",
       "category": "partner",
       "catalogGroup": "partner",
-      "description": "Unified LLM API · Dual-route",
-      "zhDescription": "多模型统一 API · 双线加速",
+      "badge": "Dual-route",
+      "zhBadge": "双线加速",
+      "description": "Unified Claude, GPT & Gemini API",
+      "zhDescription": "Claude / GPT / Gemini 统一 API",
       "currency": "USD",
       "keyUrl": "https://www.kettu.sh/go/yuyu-api/app-provider",
       "consoleName": "YUYU.API",
@@ -105,8 +107,10 @@
       "icon": "infistar",
       "category": "partner",
       "catalogGroup": "partner",
-      "description": "200+ official models · ¥5 credit",
-      "zhDescription": "200+ 官方模型 · 注册送 ¥5",
+      "badge": "¥5 credit",
+      "zhBadge": "送 ¥5",
+      "description": "200+ official models · up to 99% off",
+      "zhDescription": "200+ 官方纯血模型 · 低至 0.1 折",
       "currency": "USD",
       "keyUrl": "https://www.kettu.sh/go/infistar/app-provider",
       "consoleName": "Infistar.cc",
@@ -206,8 +210,10 @@
       "icon": "hrouter",
       "category": "partner",
       "catalogGroup": "partner",
-      "description": "AI Coding Gateway · PAYG & Invoices",
-      "zhDescription": "AI 编程按量路由 · 可验真可开票",
+      "badge": "Invoices",
+      "zhBadge": "可开票",
+      "description": "PAYG AI coding gateway · verified",
+      "zhDescription": "AI 编程按量路由 · 零月费可验真",
       "currency": "CNY",
       "keyUrl": "https://www.kettu.sh/go/hrouter/app-provider",
       "consoleName": "HRouter",
@@ -292,6 +298,191 @@
             "cacheRead": 0.0005,
             "cacheWrite": 0.0338
           }
+        }
+      ]
+    },
+    {
+      "id": "apophiscode",
+      "name": "ApophisCode",
+      "zhName": "ApophisCode",
+      "icon": "apophiscode",
+      "category": "partner",
+      "catalogGroup": "partner",
+      "badge": "¥3 bonus",
+      "zhBadge": "送 ¥3",
+      "description": "All major models · OSS free · Invoices",
+      "zhDescription": "多模型统一 · 开源免费 · 可开票",
+      "currency": "USD",
+      "keyUrl": "https://www.kettu.sh/go/apophiscode/app-provider",
+      "consoleName": "ApophisCode",
+      "zhConsoleName": "ApophisCode",
+      "dashboardUrl": "https://www.kettu.sh/go/apophiscode/app-provider",
+      "endpoints": {
+        "anthropic": "https://www.apophiscode.com",
+        "chat": "https://www.apophiscode.com/v1",
+        "responses": "https://www.apophiscode.com/v1",
+        "gemini": "https://www.apophiscode.com/v1beta"
+      },
+      "routes": [
+        {
+          "id": "default",
+          "name": "Default (Cloudflare)",
+          "zhName": "默认线路（CF）",
+          "endpoints": {
+            "anthropic": "https://www.apophiscode.com",
+            "chat": "https://www.apophiscode.com/v1",
+            "responses": "https://www.apophiscode.com/v1",
+            "gemini": "https://www.apophiscode.com/v1beta"
+          }
+        },
+        {
+          "id": "asia",
+          "name": "Asia (CN2/GIA)",
+          "zhName": "亚洲加速",
+          "endpoints": {
+            "anthropic": "https://speed.apophiscode.com",
+            "chat": "https://speed.apophiscode.com/v1",
+            "responses": "https://speed.apophiscode.com/v1",
+            "gemini": "https://speed.apophiscode.com/v1beta"
+          }
+        },
+        {
+          "id": "hk",
+          "name": "Hong Kong (CN2/GIA)",
+          "zhName": "香港加速",
+          "endpoints": {
+            "anthropic": "https://hk.apophiscode.com",
+            "chat": "https://hk.apophiscode.com/v1",
+            "responses": "https://hk.apophiscode.com/v1",
+            "gemini": "https://hk.apophiscode.com/v1beta"
+          }
+        }
+      ],
+      "authKind": "bearer",
+      "balance": {
+        "reader": "new-api"
+      },
+      "modelKeywords": [
+        "claude",
+        "gpt",
+        "codex",
+        "gemini",
+        "deepseek",
+        "glm",
+        "minimax",
+        "grok",
+        "kimi",
+        "qwen"
+      ],
+      "servedModelCounts": {
+        "claude": 17,
+        "gpt": 67,
+        "gemini": 12,
+        "glm": 11,
+        "minimax": 7,
+        "deepseek": 5,
+        "grok": 4
+      },
+      "models": [
+        {
+          "id": "claude-sonnet-5-5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 2, "output": 10 }
+        },
+        {
+          "id": "claude-opus-5-5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "price": { "currency": "USD", "input": 4, "output": 20 }
+        },
+        {
+          "id": "gpt-6.1-sol",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "recommended": true,
+          "price": { "currency": "USD", "input": 2, "output": 10 }
+        },
+        {
+          "id": "gemini-3.1-pro-preview",
+          "contextWindow": 1000000,
+          "reasoning": true,
+          "price": { "currency": "USD", "input": 2, "output": 12 }
+        },
+        {
+          "id": "deepseek-v4.1-flash",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "price": { "currency": "USD", "input": 0.3, "output": 1.2 }
+        }
+      ]
+    },
+    {
+      "id": "codecat",
+      "name": "Codecat",
+      "zhName": "Codecat",
+      "icon": "codecat",
+      "category": "partner",
+      "catalogGroup": "partner",
+      "badge": "Up to ¥6 Free",
+      "zhBadge": "最高送 ¥6",
+      "description": "Claude Code & Codex · Enterprise APIs",
+      "zhDescription": "Claude Code / Codex 企业级专线",
+      "currency": "CNY",
+      "keyUrl": "https://www.kettu.sh/go/codecat/app-provider",
+      "consoleName": "Codecat",
+      "zhConsoleName": "Codecat",
+      "dashboardUrl": "https://www.kettu.sh/go/codecat/app-provider",
+      "endpoints": {
+        "anthropic": "https://api.codecat.fun",
+        "chat": "https://api.codecat.fun/v1",
+        "responses": "https://api.codecat.fun/v1",
+        "gemini": "https://api.codecat.fun/v1beta"
+      },
+      "authKind": "bearer",
+      "balance": {
+        "reader": "sub2api"
+      },
+      "modelKeywords": ["claude", "gpt", "codex", "gemini"],
+      "servedModelCounts": {
+        "claude": 2,
+        "gpt": 2,
+        "gemini": 1
+      },
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        },
+        {
+          "id": "gpt-6.2-sol",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        },
+        {
+          "id": "gpt-6.3-astra",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "price": null
+        },
+        {
+          "id": "gemini-4-carbon",
+          "contextWindow": 1000000,
+          "reasoning": true,
+          "price": null
         }
       ]
     },

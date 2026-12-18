@@ -196,9 +196,14 @@ export interface ProviderPreset {
   /** Optional localized display name (for example Simplified Chinese). */
   zhName?: string
   icon: string
+  /** Optional inline static vector SVG icon carried by signed remote manifests for hot-added presets. */
+  iconSvg?: string
   category: ProviderPresetCategory
   /** Display section in the add-provider catalog. */
   catalogGroup?: ProviderCatalogGroup
+  /** Short corner badge shown beside the name on partner cards (for example promo credit or feature). */
+  badge?: string
+  zhBadge?: string
   /** Short one-line description (shown on partner cards or catalog hints). */
   description?: string
   zhDescription?: string
@@ -782,4 +787,32 @@ export function rewritePresetEndpointsBaseUrl(
     }
   }
   return out
+}
+
+/** Maximum serialized length (characters) accepted for a signed preset's inline vector SVG icon. */
+export const PRESET_ICON_SVG_MAX_LENGTH = 8192
+
+const UNSAFE_PRESET_SVG_RE =
+  /<(?:script|foreignobject|iframe|object|embed|meta|image|use|animate|animatemotion|animatetransform|set|link|style|audio|video|canvas|a)\b|<!(?:entity|doctype)\b|\bon[a-z]+\s*=|\b(?:javascript|vbscript|data)\s*:|\b(?:xlink:)?href\s*=\s*['"]?\s*(?!#)|\burl\s*\(\s*['"]?\s*(?!#)/i
+
+/**
+ * Validates an inline SVG icon string from a signed provider manifest so only self-contained
+ * static vector markup is accepted (no scripts, event handlers, embedded images, or external URLs).
+ */
+export function sanitizePresetIconSvg(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || trimmed.length > PRESET_ICON_SVG_MAX_LENGTH) return null
+  if (trimmed.includes('\0')) return null
+  if (!/^<svg\b/i.test(trimmed) || !/<\/svg>$/i.test(trimmed)) return null
+  const closingTags = trimmed.match(/<\/svg\s*>/gi)
+  if (!closingTags || closingTags.length !== 1) return null
+  if (UNSAFE_PRESET_SVG_RE.test(trimmed)) return null
+  return trimmed
+}
+
+/** Encodes a validated inline preset SVG icon as an isolated `<img>` data URL. */
+export function presetIconSvgDataUrl(value: unknown): string | null {
+  const clean = sanitizePresetIconSvg(value)
+  return clean ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(clean)}` : null
 }

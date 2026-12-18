@@ -276,4 +276,322 @@ describe('AgySuggestionStripper and stripSuggestionMarker (#6141)', () => {
       marker: { status: 'hit', suggestion: 'Run lint' },
     })
   })
+
+  it('strips well-formed markers and keeps trailing text when text follows --> on the same line (#7021)', () => {
+    const cases: Array<{
+      input: string
+      expected: { text: string; suggestion: string | null; status: string }
+    }> = [
+      {
+        input: 'All done.\n<!--kettu-next: Check gallery v3-->tracer',
+        expected: { text: 'All done.\ntracer', suggestion: 'Check gallery v3', status: 'hit' },
+      },
+      {
+        input: 'All done.\n<!--kettu-next: Run unit tests-->  tracer',
+        expected: { text: 'All done.\ntracer', suggestion: 'Run unit tests', status: 'hit' },
+      },
+      {
+        input: '<!--kettu-next: Open the PR-->tracer',
+        expected: { text: 'tracer', suggestion: 'Open the PR', status: 'hit' },
+      },
+      {
+        input: 'All done.\r\n<!--kettu-next: Ship it-->tracer',
+        expected: { text: 'All done.\r\ntracer', suggestion: 'Ship it', status: 'hit' },
+      },
+      {
+        input: 'All done.\n<!--kettu-next: NONE-->tracer',
+        expected: { text: 'All done.\ntracer', suggestion: null, status: 'miss' },
+      },
+      {
+        input: 'All done.\n<!--kettu-next:   -->tracer',
+        expected: { text: 'All done.\ntracer', suggestion: null, status: 'malformed' },
+      },
+      {
+        input: 'All done.\n<!--kettu-next: First--><!--kettu-next: Second-->',
+        expected: { text: 'All done.', suggestion: 'Second', status: 'hit' },
+      },
+      {
+        input: 'All done.\n<!--kettu-next: First-->tracer\n<!--kettu-next: Second-->',
+        expected: { text: 'All done.\ntracer', suggestion: 'Second', status: 'hit' },
+      },
+      {
+        input: 'All done.\n<!--kettu-next: Review diff--><details>info</details>',
+        expected: {
+          text: 'All done.\n<details>info</details>',
+          suggestion: 'Review diff',
+          status: 'hit',
+        },
+      },
+      {
+        input: 'All done.\n<!--kettu-next: Mid-reply suggestion-->\nMore prose.',
+        expected: {
+          text: 'All done.\nMore prose.',
+          suggestion: 'Mid-reply suggestion',
+          status: 'hit',
+        },
+      },
+      {
+        input: 'All done.\n\n  <!--kettu-next: Mid-reply suggestion-->\nMore prose.',
+        expected: {
+          text: 'All done.\n\nMore prose.',
+          suggestion: 'Mid-reply suggestion',
+          status: 'hit',
+        },
+      },
+      {
+        input: '<!--kettu-next: Leading suggestion-->\nMore prose.',
+        expected: {
+          text: 'More prose.',
+          suggestion: 'Leading suggestion',
+          status: 'hit',
+        },
+      },
+    ]
+
+    for (const { input, expected } of cases) {
+      expect(stripSuggestionMarker(input)).toEqual(expected)
+      for (const size of [1, 2, 5, 17]) {
+        const streamed = streamChunks(input, size, (soFar) => {
+          expect(soFar).not.toContain('<!--')
+          expect(soFar).not.toContain('kettu-next')
+        })
+        expect(streamed).toEqual(expected)
+      }
+    }
+
+    // Balanced code fence containing a marker followed by text on the same line stays verbatim.
+    const fenced = ['```html', '<!--kettu-next: Inside fence--> trailing', '```'].join('\n')
+    expect(stripSuggestionMarker(fenced)).toEqual({
+      text: fenced,
+      suggestion: null,
+      status: 'miss',
+    })
+    for (const size of [1, 3, 13]) {
+      expect(streamChunks(fenced, size)).toEqual({
+        text: fenced,
+        suggestion: null,
+        status: 'miss',
+      })
+    }
+
+    // flushBoundary(), finish('abort'), and finish('replay') keep trailing text clean.
+    const boundary = new AgySuggestionStripper()
+    expect(boundary.push('All done.\n<!--kettu-next: Run tests-->tracer')).toBe('All done.\ntracer')
+    expect(boundary.flushBoundary()).toEqual({
+      text: '',
+      marker: { status: 'hit', suggestion: 'Run tests' },
+    })
+
+    const aborted = new AgySuggestionStripper()
+    expect(aborted.push('All done.\n<!--kettu-next: Run tests-->tracer')).toBe('All done.\ntracer')
+    expect(aborted.finish('abort')).toEqual({ text: '', suggestion: null, status: 'ignored' })
+
+    const replayed = new AgySuggestionStripper()
+    expect(replayed.push('All done.\n<!--kettu-next: Run tests-->tracer')).toBe('All done.\ntracer')
+    expect(replayed.finish('replay')).toEqual({ text: '', suggestion: null, status: 'ignored' })
+  })
+
+  it('strips well-formed markers following text on the same line outside inline code and fences (#7127)', () => {
+    const stripCases: Array<{
+      input: string
+      expected: { text: string; suggestion: string | null; status: string }
+    }> = [
+      {
+        input: 'Done. <!--kettu-next: Run the tests-->',
+        expected: { text: 'Done.', suggestion: 'Run the tests', status: 'hit' },
+      },
+      {
+        input: 'Done.<!--kettu-next: Run the tests-->',
+        expected: { text: 'Done.', suggestion: 'Run the tests', status: 'hit' },
+      },
+      {
+        input: 'Done.   \t <!--kettu-next: Run the tests-->  \n',
+        expected: { text: 'Done.', suggestion: 'Run the tests', status: 'hit' },
+      },
+      {
+        input: 'Done. <!--kettu-next: NONE-->',
+        expected: { text: 'Done.', suggestion: null, status: 'miss' },
+      },
+      {
+        input: 'Done. <!--kettu-next:   -->',
+        expected: { text: 'Done.', suggestion: null, status: 'malformed' },
+      },
+      {
+        input: 'Done. <!--kettu-next: Run tests--> More prose.',
+        expected: { text: 'Done. More prose.', suggestion: 'Run tests', status: 'hit' },
+      },
+      {
+        input: 'Done.<!--kettu-next: Run tests--> More prose.',
+        expected: { text: 'Done. More prose.', suggestion: 'Run tests', status: 'hit' },
+      },
+      {
+        input: 'Done. <!--kettu-next: Run tests-->\nNext line.',
+        expected: { text: 'Done.\nNext line.', suggestion: 'Run tests', status: 'hit' },
+      },
+      {
+        input: 'Done. <!--kettu-next: Run tests-->\r\nNext line.',
+        expected: { text: 'Done.\r\nNext line.', suggestion: 'Run tests', status: 'hit' },
+      },
+      {
+        input: 'Done. <!--kettu-next: First--><!--kettu-next: Second-->',
+        expected: { text: 'Done.', suggestion: 'Second', status: 'hit' },
+      },
+      {
+        input: 'Done. <!--kettu-next: First--> <!--kettu-next: Second-->',
+        expected: { text: 'Done.', suggestion: 'Second', status: 'hit' },
+      },
+      {
+        input: 'Done. <!--kettu-next: First-->\n<!--kettu-next: Second-->',
+        expected: { text: 'Done.', suggestion: 'Second', status: 'hit' },
+      },
+      {
+        input: 'Updated `foo.ts`. <!--kettu-next: Run tests-->',
+        expected: { text: 'Updated `foo.ts`.', suggestion: 'Run tests', status: 'hit' },
+      },
+      {
+        input: 'Updated `foo.ts`<!--kettu-next: Run tests-->',
+        expected: { text: 'Updated `foo.ts`', suggestion: 'Run tests', status: 'hit' },
+      },
+      {
+        input: 'Code `foo\\` <!--kettu-next: Run tests-->',
+        expected: { text: 'Code `foo\\`', suggestion: 'Run tests', status: 'hit' },
+      },
+      {
+        input: 'Escaped \\` <!--kettu-next: Run tests-->',
+        expected: { text: 'Escaped \\`', suggestion: 'Run tests', status: 'hit' },
+      },
+      {
+        input: 'Unclosed `foo\nDone. <!--kettu-next: Run tests-->',
+        expected: { text: 'Unclosed `foo\nDone.', suggestion: 'Run tests', status: 'hit' },
+      },
+      {
+        input: 'Done. <!--kettu-next: Run `pnpm test`--> <!--kettu-next: Open PR-->',
+        expected: { text: 'Done.', suggestion: 'Open PR', status: 'hit' },
+      },
+      {
+        input: 'Done. <<!--kettu-next: Run tests-->',
+        expected: { text: 'Done. <', suggestion: 'Run tests', status: 'hit' },
+      },
+      {
+        input: 'a < b <!--kettu-next: Run tests-->',
+        expected: { text: 'a < b', suggestion: 'Run tests', status: 'hit' },
+      },
+    ]
+
+    for (const { input, expected } of stripCases) {
+      expect(stripSuggestionMarker(input)).toEqual(expected)
+      for (const size of [1, 2, 5, 17]) {
+        const streamed = streamChunks(input, size, (soFar) => {
+          expect(soFar).not.toContain('<!--')
+          expect(soFar).not.toContain('kettu-next')
+        })
+        expect(streamed).toEqual(expected)
+      }
+    }
+
+    // Regular comments, inline code examples, and fenced code stay intact alongside real markers.
+    const mixedCases: Array<{
+      input: string
+      expected: { text: string; suggestion: string | null; status: string }
+    }> = [
+      {
+        input: 'Use `<!--kettu-next: example-->` in your reply.',
+        expected: {
+          text: 'Use `<!--kettu-next: example-->` in your reply.',
+          suggestion: null,
+          status: 'miss',
+        },
+      },
+      {
+        input: 'Use ``<!--kettu-next: `foo`-->`` in your reply.',
+        expected: {
+          text: 'Use ``<!--kettu-next: `foo`-->`` in your reply.',
+          suggestion: null,
+          status: 'miss',
+        },
+      },
+      {
+        input: 'Path \\\\`<!--kettu-next: literal-->`',
+        expected: {
+          text: 'Path \\\\`<!--kettu-next: literal-->`',
+          suggestion: null,
+          status: 'miss',
+        },
+      },
+      {
+        input: 'Use `<!--kettu-next: example-->` here. <!--kettu-next: Real next-->',
+        expected: {
+          text: 'Use `<!--kettu-next: example-->` here.',
+          suggestion: 'Real next',
+          status: 'hit',
+        },
+      },
+      {
+        input: 'Done. <!--kettu-next: First--> `<!--kettu-next: literal-->`',
+        expected: {
+          text: 'Done. `<!--kettu-next: literal-->`',
+          suggestion: 'First',
+          status: 'hit',
+        },
+      },
+      {
+        input: 'Done. <!-- regular comment --> <!--kettu-next: Run tests-->',
+        expected: {
+          text: 'Done. <!-- regular comment -->',
+          suggestion: 'Run tests',
+          status: 'hit',
+        },
+      },
+      {
+        input: ['```html', '<p>Done.</p> <!--kettu-next: Inside fence-->', '```'].join('\n'),
+        expected: {
+          text: ['```html', '<p>Done.</p> <!--kettu-next: Inside fence-->', '```'].join('\n'),
+          suggestion: null,
+          status: 'miss',
+        },
+      },
+      {
+        input: ['~~~html <!--kettu-next: In fence info-->', 'body', '~~~'].join('\n'),
+        expected: {
+          text: ['~~~html <!--kettu-next: In fence info-->', 'body', '~~~'].join('\n'),
+          suggestion: null,
+          status: 'miss',
+        },
+      },
+    ]
+
+    for (const { input, expected } of mixedCases) {
+      expect(stripSuggestionMarker(input)).toEqual(expected)
+      for (const size of [1, 2, 5, 17]) {
+        expect(streamChunks(input, size)).toEqual(expected)
+      }
+    }
+
+    // Unclosed same-line marker never leaks on end, newline, or abort; flushBoundary strips cleanly.
+    expect(stripSuggestionMarker('Done. <!--kettu-next: partial')).toEqual({
+      text: 'Done.',
+      suggestion: null,
+      status: 'malformed',
+    })
+    expect(stripSuggestionMarker('Done. <!--kettu-next: partial\nNext line.')).toEqual({
+      text: 'Done.\nNext line.',
+      suggestion: null,
+      status: 'malformed',
+    })
+
+    const aborted = new AgySuggestionStripper()
+    expect(aborted.push('Done. <!--kettu-next: partial')).toBe('Done.')
+    expect(aborted.finish('abort')).toEqual({ text: '', suggestion: null, status: 'ignored' })
+
+    const boundary = new AgySuggestionStripper()
+    expect(boundary.push('Done. <!--kettu-next: Run tests-->')).toBe('Done.')
+    expect(boundary.flushBoundary()).toEqual({
+      text: '',
+      marker: { status: 'hit', suggestion: 'Run tests' },
+    })
+
+    const replayed = new AgySuggestionStripper()
+    expect(replayed.push('Done. <!--kettu-next: Run tests-->')).toBe('Done.')
+    expect(replayed.finish('replay')).toEqual({ text: '', suggestion: null, status: 'ignored' })
+  })
 })

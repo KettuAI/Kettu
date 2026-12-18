@@ -295,7 +295,12 @@ function inflateEntry(entry: JSZip.JSZipObject, budget: number): Promise<Buffer>
     })
     stream.on('error', () => reject(new Error('not-package')))
     stream.on('end', () => {
-      if (typeof expected !== 'number' || expected >>> 0 !== crc >>> 0) {
+      // JSZip omits `_data.crc32` for 0-byte entries because it replaces their CompressedObject.
+      const validCrc =
+        typeof expected === 'number'
+          ? expected >>> 0 === crc >>> 0
+          : expected === undefined && size === 0
+      if (!validCrc) {
         reject(new Error('not-package'))
       } else {
         resolve(Buffer.concat(chunks, size))
@@ -385,8 +390,15 @@ export async function checkThemeZipBytes(
     if (rawEntries.length >= THEME_PACKAGE_MAX_FILES) {
       return { ok: false, error: { code: 'too-large', file: clean, line: 1 } }
     }
-    const declared = (entry as unknown as DeclaredZipEntry)._data?.uncompressedSize ?? 0
-    if (declared < 0 || declaredBytes + declared > THEME_PACKAGE_MAX_BYTES) {
+    const rawDeclared = (entry as unknown as DeclaredZipEntry)._data?.uncompressedSize
+    if (
+      rawDeclared !== undefined &&
+      (typeof rawDeclared !== 'number' || !Number.isFinite(rawDeclared) || rawDeclared < 0)
+    ) {
+      return { ok: false, error: { code: 'not-package', file: clean, line: 1 } }
+    }
+    const declared = rawDeclared ?? 0
+    if (declaredBytes + declared > THEME_PACKAGE_MAX_BYTES) {
       return { ok: false, error: { code: 'too-large', file: clean, line: 1 } }
     }
     declaredBytes += declared

@@ -39,7 +39,12 @@ import {
   type ProjectSortMode,
 } from '@shared/project-sort'
 import { collectFinishedArchivableIds } from '@shared/session-auto-archive'
-import { isGloballyPinned, isProjectPinned, reorderSectionRowIds } from '@shared/session-pin'
+import {
+  isGloballyPinned,
+  isProjectPinned,
+  mergePinnedSessionOrder,
+  reorderSectionRowIds,
+} from '@shared/session-pin'
 import { countDraftedRows, draftedIdsKeyForRows, prioritizeDraftRows } from '@shared/sidebar-drafts'
 import { resetSidebarScrollForHostFilter } from '@shared/sidebar-glide'
 import { resolveSidebarPinsPlacement } from '@shared/sidebar-pins'
@@ -2182,18 +2187,26 @@ const PinnedGroup = memo(function PinnedGroup({
     [],
   )
 
+  const readGlobalPinnedRowIds = useCallback(() => {
+    const allTree = pinnedTree(useSessionsStore.getState().byId).filter(
+      (node) => !isSessionInArchivedProject(node.summary, allProjects),
+    )
+    const allTasks = pinnedTasks(useTasksStore.getState().summaries).filter((task) => {
+      const owner = findProjectForPath(allProjects, task.projectPath)
+      return !(owner && isProjectArchived(owner))
+    })
+    return sortedSidebarRows(allTree, allTasks, sortMode, customOrder, 'bottom').map((r) => r.id)
+  }, [allProjects, customOrder, sortMode])
+
   const handlePinnedSortChange = useCallback(
     (nextSort: PinnedSessionSortMode) => {
       if (nextSort === 'custom' && (!customOrder || customOrder.length === 0)) {
-        persistPinnedSort(
-          'custom',
-          rows.map((r) => r.id),
-        )
+        persistPinnedSort('custom', readGlobalPinnedRowIds())
       } else {
         persistPinnedSort(nextSort)
       }
     },
-    [customOrder, persistPinnedSort, rows],
+    [customOrder, persistPinnedSort, readGlobalPinnedRowIds],
   )
 
   const handlePinnedReorder = useCallback(
@@ -2201,11 +2214,12 @@ const PinnedGroup = memo(function PinnedGroup({
       const currentIds = rows.map((r) => r.id)
       const reordered = reorderRowIds(currentIds, rowId, targetId, position)
       if (!reordered) return
-      // Under a host only its pins are listed; the other hosts' keep their places in the order.
-      const own = new Set(currentIds)
-      const nextOrder = underHost
-        ? [...(customOrder ?? []).filter((id) => !own.has(id)), ...reordered]
-        : reordered
+      const nextOrder = mergePinnedSessionOrder({
+        sortMode,
+        customOrder,
+        globalOrder: readGlobalPinnedRowIds(),
+        reordered,
+      })
       const prevSort = sortMode
       const prevOrder = customOrder
       persistPinnedSort('custom', nextOrder)
@@ -2216,7 +2230,7 @@ const PinnedGroup = memo(function PinnedGroup({
         })
       }
     },
-    [customOrder, persistPinnedSort, rows, sortMode, t, underHost],
+    [customOrder, persistPinnedSort, readGlobalPinnedRowIds, rows, sortMode, t],
   )
 
   const listRef = useRef<HTMLUListElement>(null)
@@ -2244,11 +2258,14 @@ const PinnedGroup = memo(function PinnedGroup({
   const canReorderFolders = canReorderPinnedProjects(localNoProject) && folders.length > 1
   const handlePinnedFolderMove = useCallback(
     (from: number, to: number) => {
+      const { projects: allHostProjects, noProjects: allNoProjects } = useProjectsStore.getState()
+      const globalOrder = pinnedFolders(allHostProjects, allNoProjects, null).map(pinnedFolderKey)
       const nextOrder = reorderPinnedProjectOrder(
         localNoProject?.pinnedProjectOrder,
         folders.map(pinnedFolderKey),
         from,
         to,
+        globalOrder,
       )
       if (!nextOrder) return
       useProjectsStore

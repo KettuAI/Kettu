@@ -43,7 +43,7 @@ import { checkIcon, ICON_FILES } from '../plugins/icon'
 import { MANIFEST_FILE, readPackage, type PackageFile } from '../plugins/package'
 import { parseWorkflow, problemText } from '../workflow/format'
 import { frontmatter } from './frontmatter'
-import { discoverLocalPublishCandidates } from './inspect'
+import { discoverLocalPublishCandidates, inflateZipEntry } from './inspect'
 import { problem, problemOf, problemWith } from './localized-error'
 import { catalogServer } from './registry'
 import { isIgnoredSkillEntry, SKILL_NAME } from './skills'
@@ -476,12 +476,35 @@ function readServer(check: FolderCheck, file: CheckedFile): void {
 /** An MCP bundle on its own: its `manifest.json` gives what a `server.json` would. */
 async function readBundle(check: FolderCheck, file: CheckedFile): Promise<void> {
   let manifest: Fields | null = null
+  let manifestTooLarge = false
   try {
-    const zip = await JSZip.loadAsync(file.data)
+    const zip = await JSZip.loadAsync(file.data, { checkCRC32: false })
     const entry = zip.file('manifest.json')
-    if (entry) manifest = record(JSON.parse(await entry.async('string')))
+    if (entry && !entry.dir) {
+      const declared = (entry as unknown as { _data?: { uncompressedSize?: number } })._data
+        ?.uncompressedSize
+      if (typeof declared === 'number') {
+        if (!Number.isFinite(declared) || declared < 0) throw new Error('invalid')
+        if (declared > MANIFEST_BYTES) {
+          manifestTooLarge = true
+          throw new Error('too_large')
+        }
+      }
+      const raw = await inflateZipEntry(entry, MANIFEST_BYTES, {
+        tooLarge: () => {
+          manifestTooLarge = true
+          return new Error('too_large')
+        },
+        invalid: () => new Error('invalid'),
+      })
+      manifest = record(JSON.parse(raw.toString('utf8')))
+    }
   } catch {
-    check.problems.push(problem(file.path, 'marketPublish.check.notBundle'))
+    check.problems.push(
+      manifestTooLarge
+        ? problem(`${file.path} manifest.json`, 'marketPublish.check.manifestTooLarge')
+        : problem(file.path, 'marketPublish.check.notBundle'),
+    )
     return
   }
   if (!manifest) {

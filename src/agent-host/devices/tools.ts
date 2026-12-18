@@ -307,8 +307,10 @@ export interface DeviceToolDeps {
   /** Devices the user always allows, kept on the host. */
   alwaysAllowed(deviceId: string): boolean
   allowAlways(deviceId: string): void
-  /** Full access uses a device without asking. */
+  /** Full access (or relaxed surface access) uses a simulator/emulator without asking. */
   fullAccess?(sessionId: string): boolean
+  /** True only when the session is explicitly in Full access mode (also allows physical devices). */
+  isFullAccess?(sessionId: string): boolean
   /** Full access let the agent use a device without asking: the thread says so. */
   used?(sessionId: string, name: string): void
   /** The user referenced the device in a message to the session, which allows it. */
@@ -494,8 +496,8 @@ function failure(code: string, message: string): CallToolResult {
 export class DeviceTools {
   /** The devices each session's user allowed for this session, by session. */
   private readonly allowed = new Map<string, Set<string>>()
-  /** One question per session and device at a time. */
-  private readonly asking = new Map<string, Promise<DeviceAccessAnswer>>()
+  /** One pending access resolution per session and device at a time. */
+  private readonly asking = new Map<string, Promise<CallToolResult | null>>()
 
   constructor(private readonly deps: DeviceToolDeps) {}
 
@@ -554,36 +556,50 @@ export class DeviceTools {
    * emulator the agent connects itself (`opening`) is its own; one the user connected to the
    * session, and every physical device, which holds the user's own things, needs their allow.
    */
-  private async access(
+  private access(
     sessionId: string,
     deviceId: string,
     opening: boolean,
   ): Promise<CallToolResult | null> {
-    if (this.deps.alwaysAllowed(deviceId) || this.allowed.get(sessionId)?.has(deviceId)) return null
-    if (this.deps.shared?.(sessionId, deviceId)) return this.allow(sessionId, deviceId)
-    const key = `${sessionId}\0${deviceId}`
-    let asking = this.asking.get(key)
-    if (!asking) {
-      const listed = await this.forward({ kind: 'list', sessionId })
-      const devices =
-        'result' in listed
-          ? ((listed.result.value as { devices?: DeviceInfo[] })?.devices ?? [])
-          : []
-      const device = devices.find((entry) => entry.id === deviceId)
-      if (!device)
-        return failure('not_found', 'No such device on this host. Call device_list for the ids.')
-      if (opening && device.kind !== 'physical' && device.sessionId !== sessionId) {
-        return this.allow(sessionId, deviceId)
-      }
-      if (device.kind !== 'physical' && this.deps.fullAccess?.(sessionId)) {
-        this.deps.used?.(sessionId, device.name)
-        return this.allow(sessionId, deviceId)
-      }
-      asking = this.deps.ask(sessionId, deviceId, device.name)
-      this.asking.set(key, asking)
-      void asking.finally(() => this.asking.delete(key))
+    if (this.deps.alwaysAllowed(deviceId) || this.allowed.get(sessionId)?.has(deviceId)) {
+      return Promise.resolve(null)
     }
-    const answer = await asking
+    if (this.deps.shared?.(sessionId, deviceId)) {
+      return Promise.resolve(this.allow(sessionId, deviceId))
+    }
+    const key = `${sessionId}\0${deviceId}`
+    const existing = this.asking.get(key)
+    if (existing) return existing
+    const pending = this.resolveAccess(sessionId, deviceId, opening).finally(() => {
+      if (this.asking.get(key) === pending) this.asking.delete(key)
+    })
+    this.asking.set(key, pending)
+    return pending
+  }
+
+  private async resolveAccess(
+    sessionId: string,
+    deviceId: string,
+    opening: boolean,
+  ): Promise<CallToolResult | null> {
+    const listed = await this.forward({ kind: 'list', sessionId })
+    const devices =
+      'result' in listed ? ((listed.result.value as { devices?: DeviceInfo[] })?.devices ?? []) : []
+    const device = devices.find((entry) => entry.id === deviceId)
+    if (!device) {
+      return failure('not_found', 'No such device on this host. Call device_list for the ids.')
+    }
+    if (opening && device.kind !== 'physical' && device.sessionId !== sessionId) {
+      return this.allow(sessionId, deviceId)
+    }
+    if (
+      this.deps.isFullAccess?.(sessionId) ||
+      (device.kind !== 'physical' && this.deps.fullAccess?.(sessionId))
+    ) {
+      this.deps.used?.(sessionId, device.name)
+      return this.allow(sessionId, deviceId)
+    }
+    const answer = await this.deps.ask(sessionId, deviceId, device.name)
     if (answer === 'always') this.deps.allowAlways(deviceId)
     if (answer === 'session' || answer === 'always') return this.allow(sessionId, deviceId)
     return failure(

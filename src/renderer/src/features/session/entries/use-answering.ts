@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
@@ -25,15 +25,41 @@ export function useAnswering(sessionId: string, respondSessionId?: string) {
   const served = useWebHostStore((s) => s.host?.name ?? null)
   const [answering, setAnswering] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const inFlightRef = useRef(false)
+
+  // If a request already resolved (waiting for the thread patch to fold the card) and the remote
+  // host disconnects or resyncs while the card is still mounted, unlock so it never stays stuck.
+  useEffect(() => {
+    if (answering === null || (hostId === null && respondHostId === null)) return
+    return window.kettu?.hosts?.onSession((eventHostId, change) => {
+      if (eventHostId !== hostId && eventHostId !== respondHostId) return
+      if (
+        (change.kind === 'closed' || change.kind === 'open' || change.kind === 'resync') &&
+        !inFlightRef.current
+      ) {
+        setAnswering(null)
+      }
+    })
+  }, [answering, hostId, respondHostId])
+
+  useEffect(() => {
+    if (away && answering !== null && !inFlightRef.current) {
+      setAnswering(null)
+    }
+  }, [away, answering])
 
   /** Sends the answer under `key`; false when it did not go, after saying why. */
   const send = async (key: string, request: () => Promise<void>): Promise<boolean> => {
+    if (inFlightRef.current) return false
+    inFlightRef.current = true
     setAnswering(key)
     setError(null)
     try {
       await request()
+      inFlightRef.current = false
       return true
     } catch (e) {
+      inFlightRef.current = false
       const by = answeredBy(e)
       if (by !== undefined) {
         // The card turns into the first answer as its patch lands, so the note goes in a toast.

@@ -226,6 +226,18 @@ function parseDoc(raw: string): { doc: Document.Parsed | null; error: string | n
   return { doc, error: null }
 }
 
+/**
+ * Normalizes a workflow YAML string through the lossless AST serializer (preserving comments,
+ * key order, and locales) so reverting a visual/inspector edit back to the loaded values clears
+ * dirty state even when the loaded file used alternate YAML formatting or CRLF line endings.
+ */
+export function canonicalizeWorkflowYaml(raw: string): string {
+  const normalized = raw.replace(/\r\n?/g, '\n')
+  const { doc } = parseDoc(normalized)
+  if (!doc) return normalized
+  return doc.toString(STRINGIFY_OPTS).replace(/\r\n?/g, '\n')
+}
+
 function pairOf(map: YAMLMap, key: string): Pair | undefined {
   return map.items.find((item) => isScalar(item.key) && String(item.key.value) === key)
 }
@@ -435,10 +447,13 @@ function writeV2Routing(map: YAMLMap, outcomes: readonly WorkflowAstOutcome[]): 
     deleteKey(map, 'branches')
     if (single.end) {
       setScalar(map, 'next', single.end)
-    } else if (single.to.length === 1) {
-      setScalar(map, 'next', single.to[0]!)
     } else {
-      setStringList(map, 'next', single.to, { flow: true })
+      const target = single.to.length === 1 ? single.to[0]!.trim() : ''
+      if (single.to.length === 1 && target && target !== 'done' && target !== 'dropped') {
+        setScalar(map, 'next', target)
+      } else {
+        setStringList(map, 'next', single.to, { flow: true })
+      }
     }
     return
   }

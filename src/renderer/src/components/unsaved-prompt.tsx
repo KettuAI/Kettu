@@ -16,9 +16,13 @@ import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import {
   answerUnsavedGuard,
+  getUnsavedGuardSnapshot,
   hasDirtyUnsavedGuard,
+  subscribeUnsavedGuard,
   useUnsavedGuardSnapshot,
 } from '@renderer/stores/unsaved-guard'
+
+const MAX_REPORTED_GUARD_NAME_CHARS = 500
 
 export type { UnsavedPromptAnswer }
 
@@ -109,8 +113,8 @@ export function UnsavedDot({ className }: { className?: string }) {
 }
 
 /**
- * Root host mounted once in App: renders the shared `UnsavedPrompt` when navigation is blocked
- * and registers Web `beforeunload` whenever any mounted editor has unsaved changes.
+ * Root host mounted once in App: renders the shared `UnsavedPrompt` when navigation is blocked,
+ * registers Web `beforeunload`, and syncs dirty editor summaries to desktop main for close/quit.
  */
 export function UnsavedGuardHost() {
   const snapshot = useUnsavedGuardSnapshot()
@@ -125,6 +129,26 @@ export function UnsavedGuardHost() {
     window.addEventListener('beforeunload', onBeforeUnload)
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
   }, [snapshot.hasDirty])
+
+  useEffect(() => {
+    if (isWeb) return
+    let reported = ''
+    const sync = (): void => {
+      const names = getUnsavedGuardSnapshot().dirtyNames.map((name) =>
+        name.slice(0, MAX_REPORTED_GUARD_NAME_CHARS),
+      )
+      const key = JSON.stringify(names)
+      if (key === reported) return
+      reported = key
+      window.kettu.app?.setUnsavedGuards?.(names)
+    }
+    sync()
+    const off = subscribeUnsavedGuard(sync)
+    return () => {
+      off()
+      if (reported !== '[]') window.kettu.app?.setUnsavedGuards?.([])
+    }
+  }, [])
 
   const pending = snapshot.pending
   return (

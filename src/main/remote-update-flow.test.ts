@@ -227,9 +227,9 @@ async function flushMicrotasks(): Promise<void> {
   }
 }
 
-function makeFakeWindow(options?: { fullScreen?: boolean }) {
+function makeFakeWindow(options?: { fullScreen?: boolean; id?: number }) {
   const wc = Object.assign(new EventEmitter(), {
-    id: 101,
+    id: options?.id ?? 101,
     isDestroyed: () => false,
     isLoadingMainFrame: () => false,
     isCrashed: () => false,
@@ -2210,6 +2210,272 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       await flushMicrotasks()
       expect(shutDown).toHaveBeenCalledTimes(1)
       expect(mockState.quit).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
+  })
+
+  it('prompts dirty unsaved guards on window close and app quit, targeting the dirty window (#6987)', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      const dirtyWin = makeFakeWindow({ id: 201 })
+      const focusedWin = makeFakeWindow({ id: 202 })
+      mockState.currentWindow = focusedWin
+      mockState.allWindows = [dirtyWin, focusedWin]
+      mockState.appWindows = [dirtyWin, focusedWin]
+
+      const shutDown = vi.fn(async () => {})
+      const quit = new QuitFlow({
+        settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+        busySessions: async () => [],
+        busyTerminals: async () => [],
+        clearUpdateResume: async () => {},
+        shutDown,
+        installUpdate: async () => {},
+        moveApp: async () => false,
+        restartWhenIdle: () => {},
+      })
+
+      quit.watchWindow(dirtyWin as never)
+      quit.watchWindow(focusedWin as never)
+      quit.setUnsavedGuards(dirtyWin.webContents as never, ['Code Reviewer'])
+
+      // 1. Closing the dirty window prompts for its unsaved guards and stays open on cancel.
+      const closeEvent = { preventDefault: vi.fn() }
+      dirtyWin.emit('close', closeEvent)
+      expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1)
+      await flushMicrotasks()
+
+      const closePrompt = mockState.sendEvent.mock.calls.find(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )
+      expect(closePrompt?.[0]).toBe(dirtyWin.webContents)
+      expect(closePrompt?.[2]).toMatchObject({
+        reason: 'close',
+        unsaved: [],
+        unsavedGuards: ['Code Reviewer'],
+      })
+
+      quit.respond((closePrompt![2] as { id: number }).id, false)
+      await flushMicrotasks()
+      expect(dirtyWin.close).not.toHaveBeenCalled()
+
+      // 2. App-wide quit targets dirtyWin even though focusedWin is currentWindow.
+      mockState.sendEvent.mockClear()
+      const beforeQuitEvent = { preventDefault: vi.fn() }
+      mockState.appEmitter!.emit('before-quit', beforeQuitEvent)
+      expect(beforeQuitEvent.preventDefault).toHaveBeenCalledTimes(1)
+      await flushMicrotasks()
+
+      const quitPrompt = mockState.sendEvent.mock.calls.find(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )
+      expect(quitPrompt?.[0]).toBe(dirtyWin.webContents)
+      expect(quitPrompt?.[2]).toMatchObject({
+        reason: 'quit',
+        unsaved: [],
+        unsavedGuards: ['Code Reviewer'],
+        keepRunning: false,
+        whenIdle: false,
+      })
+      expect(dirtyWin.focus).toHaveBeenCalled()
+
+      // Confirming quits cleanly without a second dialog when no files or sessions are active.
+      quit.respond((quitPrompt![2] as { id: number }).id, true)
+      await flushMicrotasks()
+      expect(shutDown).toHaveBeenCalledTimes(1)
+      expect(mockState.quit).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
+  })
+
+  it('recomputes keepRunning after unsaved guards are saved vs discarded during quit with busy sessions (#6987)', async () => {
+    const win = makeFakeWindow({ id: 211 })
+    mockState.currentWindow = win
+    mockState.allWindows = [win]
+    mockState.appWindows = [win]
+
+    const shutDown = vi.fn(async () => {})
+    const quit = new QuitFlow({
+      settings: () => makeSettings({ confirmQuitWhileRunning: true }),
+      busySessions: async () => [BUSY_SESSION],
+      busyTerminals: async () => [],
+      clearUpdateResume: async () => {},
+      shutDown,
+      installUpdate: async () => {},
+      moveApp: async () => false,
+      restartWhenIdle: () => {},
+    })
+
+    quit.watchWindow(win as never)
+    quit.setUnsavedGuards(win.webContents as never, ['Release notes'])
+
+    // First attempt: user clicks Don't save (guards remain dirty), so keepRunning stays false.
+    expect(quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+
+    const guardPrompt1 = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number; unsavedGuards?: string[] }
+    expect(guardPrompt1.unsavedGuards).toEqual(['Release notes'])
+    quit.respond(guardPrompt1.id, true)
+    await flushMicrotasks()
+
+    const busyPrompt1 = mockState.sendEvent.mock.calls.findLast(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number; keepRunning: boolean; sessions: BusySession[] }
+    expect(busyPrompt1.sessions).toHaveLength(1)
+    expect(busyPrompt1.keepRunning).toBe(false)
+
+    // Cancel at QuitConfirm -> quit aborts cleanly.
+    quit.respond(busyPrompt1.id, false)
+    await flushMicrotasks()
+    expect(shutDown).not.toHaveBeenCalled()
+
+    // Second attempt: user saves the guard (clearing unsavedGuards before responding), so keepRunning becomes true.
+    mockState.sendEvent.mockClear()
+    expect(quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+
+    const guardPrompt2 = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number; unsavedGuards?: string[] }
+    expect(guardPrompt2.unsavedGuards).toEqual(['Release notes'])
+    quit.setUnsavedGuards(win.webContents as never, [])
+    quit.respond(guardPrompt2.id, true)
+    await flushMicrotasks()
+
+    const busyPrompt2 = mockState.sendEvent.mock.calls.findLast(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number; keepRunning: boolean }
+    expect(busyPrompt2.keepRunning).toBe(true)
+
+    quit.respond(busyPrompt2.id, false)
+    await flushMicrotasks()
+  })
+
+  it('includes dirty unsaved guards in remote update confirmation, rejects whenIdle, and dismisses on remote decision (#6987)', async () => {
+    const win = makeFakeWindow({ id: 221 })
+    mockState.currentWindow = win
+    mockState.allWindows = [win]
+    mockState.appWindows = [win]
+
+    const h = createHarness({ sessions: [BUSY_SESSION] })
+    h.quit.setUnsavedGuards(win.webContents as never, ['Code Reviewer'])
+    await makeUpdateReady(h.updater)
+
+    await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+    await flushMicrotasks()
+
+    const confirmation = h.updater.getStatus().confirmation!
+    expect(confirmation.busy.unsavedFiles).toBe(1)
+    expect(confirmation.choices).toEqual(['now', 'cancel'])
+
+    const guardPrompt = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number; unsavedGuards?: string[] } | undefined
+    expect(guardPrompt?.unsavedGuards).toEqual(['Code Reviewer'])
+
+    // Remote cancel dismisses the desktop guard prompt and cancels the update.
+    await h.admin.answer(DEVICE_A, 'updates.confirm', {
+      requestId: confirmation.requestId,
+      action: 'cancel',
+    })
+    await flushMicrotasks()
+
+    expect(mockState.sendEvent).toHaveBeenCalledWith(
+      win.webContents,
+      'app:confirm-quit-resolved',
+      guardPrompt!.id,
+    )
+    expect(h.updater.getStatus().phase).toBe('cancelled')
+    expect(h.shutDown).not.toHaveBeenCalled()
+
+    // Retry and let remote confirm 'now' -> dismisses desktop prompt and restarts immediately.
+    mockState.sendEvent.mockClear()
+    await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+    await flushMicrotasks()
+    const confirmation2 = h.updater.getStatus().confirmation!
+    const guardPrompt2 = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number } | undefined
+
+    await h.admin.answer(DEVICE_A, 'updates.confirm', {
+      requestId: confirmation2.requestId,
+      action: 'now',
+    })
+    await flushMicrotasks()
+
+    expect(mockState.sendEvent).toHaveBeenCalledWith(
+      win.webContents,
+      'app:confirm-quit-resolved',
+      guardPrompt2!.id,
+    )
+    expect(h.shutDown).toHaveBeenCalledTimes(1)
+  })
+
+  it('escalates confirmClose with unsaved guards on before-quit and falls back to native dialog when unhandled (#6987)', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      const win = makeFakeWindow({ id: 231 })
+      mockState.currentWindow = win
+      mockState.allWindows = [win]
+      mockState.appWindows = [win]
+
+      const shutDown = vi.fn(async () => {})
+      const quit = new QuitFlow({
+        settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+        busySessions: async () => [],
+        busyTerminals: async () => [],
+        clearUpdateResume: async () => {},
+        shutDown,
+        installUpdate: async () => {},
+        moveApp: async () => false,
+        restartWhenIdle: () => {},
+      })
+
+      quit.watchWindow(win as never)
+      quit.setUnsavedGuards(win.webContents as never, ['Bot Memory'])
+
+      win.emit('close', { preventDefault: vi.fn() })
+      await flushMicrotasks()
+
+      const closePrompt = mockState.sendEvent.mock.calls.find(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )?.[2] as { id: number; reason: string; unsavedGuards?: string[] } | undefined
+      expect(closePrompt).toMatchObject({ reason: 'close', unsavedGuards: ['Bot Memory'] })
+
+      // Cmd+Q while close guard prompt is open dismisses close prompt and escalates to app-wide quit.
+      mockState.appEmitter!.emit('before-quit', { preventDefault: vi.fn() })
+      await flushMicrotasks()
+
+      expect(mockState.sendEvent).toHaveBeenCalledWith(
+        win.webContents,
+        'app:confirm-quit-resolved',
+        closePrompt!.id,
+      )
+      expect(win.close).not.toHaveBeenCalled()
+
+      const quitPrompt = mockState.sendEvent.mock.calls.findLast(
+        ([, channel]) => channel === 'app:confirm-quit',
+      )?.[2] as { id: number; reason: string; unsavedGuards?: string[] } | undefined
+      expect(quitPrompt).toMatchObject({ reason: 'quit', unsavedGuards: ['Bot Memory'] })
+
+      // If renderer has no listener, native fallback lists the unsaved guard name.
+      mockState.showMessageBox.mockResolvedValueOnce({ response: 0 })
+      quit.unhandled(quitPrompt!.id, win.webContents as never)
+      await flushMicrotasks()
+
+      expect(mockState.showMessageBox).toHaveBeenCalledTimes(1)
+      const dialogOptions = mockState.showMessageBox.mock.calls[0]?.[1] as {
+        detail?: string
+        buttons?: string[]
+      }
+      expect(dialogOptions.detail).toContain('Bot Memory')
+      expect(shutDown).not.toHaveBeenCalled()
     } finally {
       Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
     }

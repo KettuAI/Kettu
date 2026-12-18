@@ -6179,6 +6179,8 @@
   display: flex;
   gap: calc(10px * var(--spacing-scale));
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
   min-height: var(--composer-min);
   padding: 10px 10px 10px 14px;
   border-radius: calc(var(--radius) * 8 / 3);
@@ -6187,6 +6189,9 @@
   --agent-dot-ring: var(--thread-card);
   font-size: var(--ui-size);
   color: var(--thread-text);
+}
+.ks-bar[data-overflow-mode='badge-in-menu'] {
+  gap: calc(6px * var(--spacing-scale));
 }
 .ks-bar > p {
   flex: 1;

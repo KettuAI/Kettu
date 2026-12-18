@@ -3,7 +3,7 @@
 // 本地快照回滚、重置加密库、Free/SignedOut 降级、非法 IPC 参数拦截与远程主机只读安全边界。
 
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -243,11 +243,6 @@ class MemoryLocalAdapter implements LocalSyncAdapter {
   ])
   mcpServers = new Map<string, MarketServer>()
   workflows = new Map<string, LocalWorkflowInput>()
-  readonly conflictBothWrites: Array<{
-    domain: 'commands-roles' | 'workflows'
-    itemId: string
-    remoteDeviceLabel: string
-  }> = []
 
   async readLocalInput(): Promise<LocalSyncInput> {
     return {
@@ -298,19 +293,6 @@ class MemoryLocalAdapter implements LocalSyncAdapter {
         content: item.content,
       })
     }
-  }
-
-  async writeConflictBothCopy(params: {
-    domain: 'commands-roles' | 'workflows'
-    itemId: string
-    remoteValue: unknown
-    remoteDeviceLabel: string
-  }): Promise<void> {
-    this.conflictBothWrites.push({
-      domain: params.domain,
-      itemId: params.itemId,
-      remoteDeviceLabel: params.remoteDeviceLabel,
-    })
   }
 }
 
@@ -746,7 +728,10 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       strategy: 'both',
     })
     expect(afterBoth.conflicts.some((c) => c.id === conflictId)).toBe(false)
-    expect(adapterB.conflictBothWrites).toHaveLength(1)
+    expect(adapterB.commandsRoles.get('ship')?.content).toBe('1. Local updated on B')
+    expect(adapterB.commandsRoles.get('ship-conflict-dev-a')?.content).toBe(
+      '1. Remote updated on A',
+    )
 
     // 验证本地快照回滚
     const snapshotId = afterBoth.snapshots[0]!.id
@@ -1871,6 +1856,425 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     } finally {
       serviceA.stop()
       serviceLocked.stop()
+    }
+  })
+
+  it('awaits single-flight config load before deciding incoming key handoff and preserves sync/config.json', async () => {
+    const backend = new FakeCloudVaultBackend()
+    const dir = await makeTempDir()
+    const keyStore = new InMemorySyncKeyStore()
+    const answers: Array<{ confirmId: number; approved: boolean; masterKeyBase64?: string }> = []
+
+    const setupService = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-host-a',
+      getDeviceName: () => 'Host A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore,
+      adapter: new MemoryLocalAdapter(),
+      createBackend: () => backend,
+    })
+    await setupService.start()
+    await setupService.enableFresh()
+    await setupService.setAutoTrustKeyHandoff(false)
+    await setupService.setRequireExecutableGate(true)
+    setupService.stop()
+
+    const configPath = join(dir, 'sync', 'config.json')
+    const restarted = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-host-a',
+      getDeviceName: () => 'Host A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore,
+      adapter: new MemoryLocalAdapter(),
+      createBackend: () => backend,
+      answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) => {
+        answers.push({ confirmId, approved, masterKeyBase64 })
+        return true
+      },
+    })
+
+    try {
+      // Fire start(), concurrent getState(), and incoming handoff in the same tick before disk load finishes.
+      const startPromise = restarted.start()
+      const statePromise = restarted.getState()
+      restarted.handleIncomingKeyHandoffConfirm({
+        confirmId: 41,
+        accountId: 'acc_pro_1',
+        targetDeviceId: 'dev-peer-b',
+        requestingDeviceId: 'dev-peer-b',
+        requestingDeviceName: 'Peer B',
+        via: 'direct',
+        sasCode: '901 234',
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      })
+
+      const [, concurrentState] = await Promise.all([startPromise, statePromise])
+      await new Promise((r) => setTimeout(r, 30))
+
+      expect(concurrentState.enabled).toBe(true)
+      expect(concurrentState.autoTrustPairedKeyHandoff).toBe(false)
+      expect(concurrentState.requireExecutableGate).toBe(true)
+      expect(answers).toHaveLength(0)
+
+      const settledState = await restarted.getState()
+      expect(settledState.handoff?.status).toBe('pending')
+      expect(settledState.handoff?.sasCode).toBe('901 234')
+
+      const persisted = JSON.parse(await readFile(configPath, 'utf8')) as {
+        enabled: boolean
+        autoTrustPairedKeyHandoff: boolean
+        requireExecutableGate: boolean
+      }
+      expect(persisted.enabled).toBe(true)
+      expect(persisted.autoTrustPairedKeyHandoff).toBe(false)
+      expect(persisted.requireExecutableGate).toBe(true)
+    } finally {
+      restarted.stop()
+    }
+
+    // With autoTrust enabled on disk, a startup handoff still waits for load so saveConfig preserves
+    // persisted fields instead of overwriting sync/config.json with defaults.
+    answers.length = 0
+    const rawCfg = JSON.parse(await readFile(configPath, 'utf8')) as Record<string, unknown>
+    rawCfg.autoTrustPairedKeyHandoff = true
+    rawCfg.requireExecutableGate = true
+    rawCfg.enabled = true
+    await writeFile(configPath, `${JSON.stringify(rawCfg, null, 2)}\n`, 'utf8')
+
+    const autoRestarted = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-host-a',
+      getDeviceName: () => 'Host A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore,
+      adapter: new MemoryLocalAdapter(),
+      createBackend: () => backend,
+      answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) => {
+        answers.push({ confirmId, approved, masterKeyBase64 })
+        return true
+      },
+    })
+    try {
+      const startPromise = autoRestarted.start()
+      autoRestarted.handleIncomingKeyHandoffConfirm({
+        confirmId: 42,
+        accountId: 'acc_pro_1',
+        targetDeviceId: 'dev-peer-c',
+        requestingDeviceId: 'dev-peer-c',
+        requestingDeviceName: 'Peer C',
+        via: 'relay',
+        sasCode: '222 333',
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      })
+      await startPromise
+      await new Promise((r) => setTimeout(r, 30))
+
+      expect(answers).toHaveLength(1)
+      expect(answers[0]).toMatchObject({ confirmId: 42, approved: true })
+      const persistedAfterAuto = JSON.parse(await readFile(configPath, 'utf8')) as {
+        enabled: boolean
+        autoTrustPairedKeyHandoff: boolean
+        requireExecutableGate: boolean
+      }
+      expect(persistedAfterAuto.enabled).toBe(true)
+      expect(persistedAfterAuto.autoTrustPairedKeyHandoff).toBe(true)
+      expect(persistedAfterAuto.requireExecutableGate).toBe(true)
+    } finally {
+      autoRestarted.stop()
+    }
+
+    // Stopping the service while config load is still in flight rejects the queued prompt cleanly.
+    answers.length = 0
+    const stoppingService = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-host-a',
+      getDeviceName: () => 'Host A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore,
+      adapter: new MemoryLocalAdapter(),
+      createBackend: () => backend,
+      answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) => {
+        answers.push({ confirmId, approved, masterKeyBase64 })
+        return true
+      },
+    })
+    stoppingService.handleIncomingKeyHandoffConfirm({
+      confirmId: 43,
+      accountId: 'acc_pro_1',
+      targetDeviceId: 'dev-peer-d',
+      requestingDeviceId: 'dev-peer-d',
+      requestingDeviceName: 'Peer D',
+      via: 'relay',
+      sasCode: '444 555',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    })
+    stoppingService.stop()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(answers).toEqual([{ confirmId: 43, approved: false, masterKeyBase64: undefined }])
+  })
+
+  it('broadcasts actual post-failure state and keeps config consistent when resetCloudVault fails after clearing remote vault', async () => {
+    // 1. Partial failure during keyStore.deleteKey after remote reset succeeds.
+    const backendA = new FakeCloudVaultBackend()
+    const dirA = await makeTempDir()
+    const innerKeyStoreA = new InMemorySyncKeyStore()
+    let failDeleteKey = false
+    const keyStoreA = {
+      hasKey: (accountId: string) => innerKeyStoreA.hasKey(accountId),
+      loadKey: (accountId: string) => innerKeyStoreA.loadKey(accountId),
+      saveKey: (accountId: string, key: Uint8Array) => innerKeyStoreA.saveKey(accountId, key),
+      deleteKey: async (accountId: string) => {
+        if (failDeleteKey) throw new Error('OS keychain locked')
+        await innerKeyStoreA.deleteKey(accountId)
+      },
+    }
+    const adapterA = new MemoryLocalAdapter()
+    adapterA.commandsRoles.set('cmd-reset', {
+      id: 'cmd-reset',
+      kind: 'command',
+      name: 'cmd-reset',
+      content: 'Reset me',
+    })
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'dev-reset-a',
+      getDeviceName: () => 'Reset A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: keyStoreA,
+      adapter: adapterA,
+      createBackend: () => backendA,
+    })
+
+    const broadcastedA: ConfigSyncState[] = []
+    serviceA.onChange((s) => broadcastedA.push(s))
+
+    try {
+      await serviceA.start()
+      await serviceA.enableFresh()
+      expect((await serviceA.getState()).objectCount).toBeGreaterThan(0)
+
+      broadcastedA.length = 0
+      failDeleteKey = true
+      await expect(serviceA.resetCloudVault()).rejects.toThrow(
+        /Cloud vault was erased.*OS keychain locked/,
+      )
+      expect(backendA.vaultGeneration).toBe(2)
+      expect(broadcastedA.length).toBeGreaterThanOrEqual(1)
+      const latestA = broadcastedA[broadcastedA.length - 1]!
+      expect(latestA.vaultGeneration).toBe(2)
+      expect(latestA.objectCount).toBe(0)
+      expect(latestA.usedBytes).toBe(0)
+      expect(latestA.keyInitialized).toBe(true)
+      expect(latestA.enabled).toBe(true)
+      expect(latestA.error).toContain('OS keychain locked')
+
+      const rereadA = await serviceA.getState()
+      expect(rereadA.vaultGeneration).toBe(2)
+      expect(rereadA.objectCount).toBe(0)
+      expect(rereadA.keyInitialized).toBe(true)
+
+      // Retry after keychain unlocks finishes cleanly.
+      failDeleteKey = false
+      const finishedA = await serviceA.resetCloudVault()
+      expect(finishedA.enabled).toBe(false)
+      expect(finishedA.status).toBe('disabled')
+      expect(finishedA.keyInitialized).toBe(false)
+      expect(finishedA.error).toBeNull()
+    } finally {
+      serviceA.stop()
+    }
+
+    // 2. Partial failure during saveConfig after keyStore.deleteKey already deleted the master key.
+    const backendB = new FakeCloudVaultBackend()
+    const dirB = await makeTempDir()
+    const keyStoreB = new InMemorySyncKeyStore()
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'dev-reset-b',
+      getDeviceName: () => 'Reset B',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: keyStoreB,
+      adapter: new MemoryLocalAdapter(),
+      createBackend: () => backendB,
+    })
+
+    const broadcastedB: ConfigSyncState[] = []
+    serviceB.onChange((s) => broadcastedB.push(s))
+
+    try {
+      await serviceB.start()
+      await serviceB.enableFresh()
+
+      const configPathB = join(dirB, 'sync', 'config.json')
+      const blockingTmpDir = `${configPathB}.tmp`
+      await mkdir(blockingTmpDir)
+      broadcastedB.length = 0
+
+      await expect(serviceB.resetCloudVault()).rejects.toThrow(/Cloud vault was erased/)
+      expect(await keyStoreB.hasKey('acc_pro_1')).toBe(false)
+      expect(broadcastedB.length).toBeGreaterThanOrEqual(1)
+      const latestB = broadcastedB[broadcastedB.length - 1]!
+      expect(latestB.vaultGeneration).toBe(2)
+      expect(latestB.keyInitialized).toBe(false)
+      expect(latestB.enabled).toBe(true)
+      expect(latestB.status).toBe('locked')
+      expect(latestB.error).toContain('Cloud vault was erased')
+
+      // In-memory state stays aligned with persisted config.json on disk.
+      const diskBeforeRetry = JSON.parse(await readFile(configPathB, 'utf8')) as {
+        enabled: boolean
+      }
+      expect(diskBeforeRetry.enabled).toBe(true)
+
+      await rm(blockingTmpDir, { recursive: true, force: true })
+      const finishedB = await serviceB.resetCloudVault()
+      expect(finishedB.enabled).toBe(false)
+      expect(finishedB.status).toBe('disabled')
+      expect(finishedB.keyInitialized).toBe(false)
+      expect(finishedB.error).toBeNull()
+      const diskAfterRetry = JSON.parse(await readFile(configPathB, 'utf8')) as {
+        enabled: boolean
+      }
+      expect(diskAfterRetry.enabled).toBe(false)
+    } finally {
+      serviceB.stop()
+    }
+  })
+
+  it('routes workflow "both" conflict copies through ExecutableApprovalGate over IPC (#7110)', async () => {
+    const backend = new FakeCloudVaultBackend()
+    const dirA = await makeTempDir()
+    const dirB = await makeTempDir()
+    const adapterA = new MemoryLocalAdapter()
+    const adapterB = new MemoryLocalAdapter()
+
+    adapterA.workflows.set('wf-approve', {
+      id: 'wf-approve',
+      name: 'wf-approve',
+      content: 'steps:\n  - base-approve\n',
+    })
+    adapterA.workflows.set('wf-reject', {
+      id: 'wf-reject',
+      name: 'wf-reject',
+      content: 'steps:\n  - base-reject\n',
+    })
+
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'dev-a',
+      getDeviceName: () => 'Device A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterA,
+      createBackend: () => backend,
+    })
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'dev-b',
+      getDeviceName: () => 'Device B',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterB,
+      createBackend: () => backend,
+    })
+
+    try {
+      await serviceA.start()
+      await serviceB.start()
+      const { recovery } = await serviceA.enableFresh()
+      await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
+      await serviceB.setRequireExecutableGate(true)
+
+      // Mutate both workflows concurrently on A and B.
+      adapterA.workflows.set('wf-approve', {
+        id: 'wf-approve',
+        name: 'wf-approve',
+        content: 'steps:\n  - remote-approve\n',
+      })
+      adapterA.workflows.set('wf-reject', {
+        id: 'wf-reject',
+        name: 'wf-reject',
+        content: 'steps:\n  - remote-reject\n',
+      })
+      await serviceA.syncNow()
+
+      adapterB.workflows.set('wf-approve', {
+        id: 'wf-approve',
+        name: 'wf-approve',
+        content: 'steps:\n  - local-approve\n',
+      })
+      adapterB.workflows.set('wf-reject', {
+        id: 'wf-reject',
+        name: 'wf-reject',
+        content: 'steps:\n  - local-reject\n',
+      })
+      const conflictState = await serviceB.syncNow()
+      const approveConflict = conflictState.conflicts.find((c) => c.itemId === 'wf-approve')!
+      const rejectConflict = conflictState.conflicts.find((c) => c.itemId === 'wf-reject')!
+      expect(approveConflict).toBeDefined()
+      expect(rejectConflict).toBeDefined()
+
+      const ipcB = buildHarness(serviceB)
+
+      // Keep both on wf-approve: remote copy stays pending until explicitly approved.
+      const afterBothApprove = await ipcB.invoke<ConfigSyncState>('config-sync:resolve-conflict', {
+        id: approveConflict.id,
+        strategy: 'both',
+      })
+      expect(afterBothApprove.conflicts.some((c) => c.id === approveConflict.id)).toBe(false)
+      expect(adapterB.workflows.get('wf-approve')?.content).toBe('steps:\n  - local-approve\n')
+      expect(adapterB.workflows.has('wf-approve-conflict-dev-a')).toBe(false)
+      expect(afterBothApprove.pendingApprovals).toHaveLength(1)
+      expect(afterBothApprove.pendingApprovals[0]?.itemId).toBe('wf-approve-conflict-dev-a')
+
+      const approvedState = await ipcB.invoke<ConfigSyncState>('config-sync:resolve-gate-items', {
+        approveIds: [afterBothApprove.pendingApprovals[0]!.id],
+        rejectIds: [],
+      })
+      expect(approvedState.pendingApprovals).toHaveLength(0)
+      expect(adapterB.workflows.get('wf-approve-conflict-dev-a')?.content).toBe(
+        'steps:\n  - remote-approve\n',
+      )
+
+      // Keep both on wf-reject: rejecting removes the pending copy without writing it.
+      const afterBothReject = await ipcB.invoke<ConfigSyncState>('config-sync:resolve-conflict', {
+        id: rejectConflict.id,
+        strategy: 'both',
+      })
+      expect(adapterB.workflows.has('wf-reject-conflict-dev-a')).toBe(false)
+      expect(afterBothReject.pendingApprovals).toHaveLength(1)
+      expect(afterBothReject.pendingApprovals[0]?.itemId).toBe('wf-reject-conflict-dev-a')
+
+      const rejectedState = await ipcB.invoke<ConfigSyncState>('config-sync:resolve-gate-items', {
+        approveIds: [],
+        rejectIds: [afterBothReject.pendingApprovals[0]!.id],
+      })
+      expect(rejectedState.pendingApprovals).toHaveLength(0)
+      expect(adapterB.workflows.has('wf-reject-conflict-dev-a')).toBe(false)
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
     }
   })
 })

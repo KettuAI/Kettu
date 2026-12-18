@@ -18,6 +18,7 @@ import {
   DECK_KEPT_TEXTS,
   DECK_TEXT_CHARS,
   DECK_TRACKED,
+  resolveDeckKept,
   type DeckBox,
   type DeckEdit,
   type DeckKept,
@@ -91,10 +92,25 @@ function withTyped(deck: Deck, path: TextPath, value: unknown): Deck {
 }
 
 /** What waits to save, as the window keeps it: the texts only. */
-function keptTexts(pending: Iterable<{ path: TextPath; value: unknown }>): DeckKept[] {
+function keptTexts(
+  pending: Iterable<{ path: TextPath; value: unknown }>,
+  version?: number | null,
+  autoSave?: boolean,
+): DeckKept[] {
+  const validVersion =
+    typeof version === 'number' && Number.isSafeInteger(version) && version >= 1
+      ? version
+      : undefined
   const out: DeckKept[] = []
   for (const { path, value } of pending) {
-    if (typeof value === 'string') out.push({ path, text: value })
+    if (typeof value === 'string') {
+      out.push({
+        path,
+        text: value,
+        ...(validVersion !== undefined && { version: validVersion }),
+        ...(autoSave !== undefined && { autoSave }),
+      })
+    }
   }
   return out.slice(0, DECK_KEPT_TEXTS)
 }
@@ -171,6 +187,7 @@ export function DrivenDeck({
     timer: number
     busy: boolean
     again: boolean
+    disposed: boolean
     /** The deck before the first save of this run, which Undo writes back. */
     before: Loaded | null
     last: number | null
@@ -180,6 +197,7 @@ export function DrivenDeck({
     timer: 0,
     busy: false,
     again: false,
+    disposed: false,
     before: null,
     last: null,
     state: null,
@@ -200,82 +218,102 @@ export function DrivenDeck({
 
   const tell = useCallback((next: DeckSaveState, saved: number | null = run.current.last) => {
     run.current.state = next
-    // Once a save ends, what still waits is the window's to keep; nothing, once all is written.
-    const ended = next !== 'editing' && next !== 'saving'
+    if (run.current.disposed) return
+    const baseVersion = saved ?? sourceRef.current.loaded?.version ?? null
+    const kept =
+      next === 'saving'
+        ? undefined
+        : keptTexts(
+            run.current.pending.values(),
+            baseVersion,
+            next === 'editing' || next === 'saved',
+          )
     report({
       t: 'save',
       state: next,
       version: saved,
       undo: run.current.before !== null,
-      ...(ended && { kept: keptTexts(run.current.pending.values()) }),
+      ...(kept !== undefined && { kept }),
     })
   }, [])
 
   // A save asked for while one ran, once it is done.
-  const againRef = useRef<() => Promise<void>>(async () => {})
-  const save = useCallback(async (): Promise<void> => {
-    const now = run.current
-    clearTimeout(now.timer)
-    if (now.pending.size === 0) return
-    if (now.busy) {
-      now.again = true
-      return
-    }
-    const src = sourceRef.current
-    const base = src.loaded
-    if (!base || src.head === null) return tell('failed')
-    const typed = [...now.pending.entries()]
-    const apply = (text: string): string | null => {
-      let next = deckOf(text)
-      if (!next) return null
-      for (const [, change] of typed) next = withTyped(next, change.path, change.value)
-      return `${JSON.stringify(next, null, 2)}\n`
-    }
-    let text = apply(base.text)
-    if (text === null) return tell('refused')
-    if (text === base.text) {
-      for (const [key, change] of typed) {
-        if (now.pending.get(key)?.value === change.value) now.pending.delete(key)
+  const againRef = useRef<(options?: { urgent?: boolean; silent?: boolean }) => Promise<void>>(
+    async () => {},
+  )
+  const save = useCallback(
+    async (options: { urgent?: boolean; silent?: boolean } = {}): Promise<void> => {
+      const now = run.current
+      clearTimeout(now.timer)
+      if (now.pending.size === 0) return
+      if (now.busy) {
+        now.again = true
+        return
       }
-      return tell(now.last === null ? 'editing' : 'saved')
-    }
-    now.busy = true
-    tell('saving')
-    let written = await src.write(src.head, text)
-    if (!written.ok && written.code === 'conflict') {
-      // Another version came first: the same changes on it.
-      const latest = await sourceRef.current.latest()
-      text = latest ? apply(latest.text) : null
-      written =
-        latest && text !== null
-          ? await sourceRef.current.write(latest.version, text)
-          : { ok: false, code: 'conflict' }
-    }
-    now.busy = false
-    if (!written.ok) {
-      tell(
-        written.code === 'invalid'
-          ? 'refused'
-          : written.code === 'conflict'
-            ? 'conflict'
-            : 'failed',
-      )
-    } else {
-      now.before ??= base
-      now.last = written.version
-      // What was typed while it saved stays to save next.
-      for (const [key, change] of typed) {
-        if (now.pending.get(key)?.value === change.value) now.pending.delete(key)
+      const src = sourceRef.current
+      const base = src.loaded
+      if (!base || src.head === null) return tell('failed')
+      const typed = [...now.pending.entries()]
+      const apply = (text: string): string | null => {
+        let next = deckOf(text)
+        if (!next) return null
+        for (const [, change] of typed) next = withTyped(next, change.path, change.value)
+        return `${JSON.stringify(next, null, 2)}\n`
       }
-      showsKept.current = false
-      setShownKept(null)
-      tell('saved', written.version)
-    }
-    if (now.again) {
-      now.again = false
-      void againRef.current()
-    }
-  }, [tell])
+      let text = apply(base.text)
+      if (text === null) return tell('refused')
+      if (text === base.text) {
+        for (const [key, change] of typed) {
+          if (now.pending.get(key)?.value === change.value) now.pending.delete(key)
+        }
+        return tell('saved', now.last ?? base.version)
+      }
+      now.busy = true
+      if (!options.silent) tell('saving')
+      let written = await src.write(src.head, text)
+      if (!written.ok && written.code === 'conflict') {
+        // Another version came first: if it already holds these exact changes (for example an
+        // unmount flush racing with reopen), treat it as saved; otherwise replay on latest.
+        const latest = await sourceRef.current.latest()
+        text = latest ? apply(latest.text) : null
+        if (latest && text === latest.text) {
+          written = { ok: true, version: latest.version }
+        } else {
+          written =
+            latest && text !== null
+              ? await sourceRef.current.write(latest.version, text)
+              : { ok: false, code: 'conflict' }
+        }
+      }
+      now.busy = false
+      if (!written.ok) {
+        tell(
+          written.code === 'invalid'
+            ? 'refused'
+            : written.code === 'conflict'
+              ? 'conflict'
+              : 'failed',
+        )
+      } else {
+        now.before ??= base
+        now.last = written.version
+        // What was typed while it saved stays to save next.
+        for (const [key, change] of typed) {
+          if (now.pending.get(key)?.value === change.value) now.pending.delete(key)
+        }
+        if (!now.disposed) {
+          showsKept.current = false
+          setShownKept(null)
+          tell('saved', written.version)
+        }
+      }
+      if (now.again) {
+        now.again = false
+        void againRef.current({ urgent: now.disposed, silent: now.disposed })
+      }
+    },
+    [tell],
+  )
   useEffect(() => {
     againRef.current = save
   })
@@ -439,16 +477,33 @@ export function DrivenDeck({
         void save()
         return
       }
-      if (now.state !== 'editing') tell('editing')
+      tell('editing')
       now.timer = window.setTimeout(() => void save(), SAVE_AFTER_MS)
     },
     [save, tell],
   )
 
+  // Flush any debounced slide or speaker-notes edits before the iframe unloads or unmounts.
+  useEffect(() => {
+    const now = run.current
+    now.disposed = false
+    const flushUrgent = () => {
+      if (now.pending.size > 0) void save({ urgent: true, silent: true })
+    }
+    window.addEventListener('pagehide', flushUrgent)
+    return () => {
+      window.removeEventListener('pagehide', flushUrgent)
+      flushUrgent()
+      clearTimeout(now.timer)
+      now.disposed = true
+    }
+  }, [save])
+
   useEffect(() => {
     asksRef.current = (ask) => {
-      if (ask.do === 'notes') typed(['slides', ask.slide - 1, 'notes'], ask.text, 'input')
-      else if (ask.do === 'undo') void undo()
+      if (ask.do === 'notes') {
+        typed(['slides', ask.slide - 1, 'notes'], ask.text, ask.flush ? 'leave' : 'input')
+      } else if (ask.do === 'undo') void undo()
       else if (ask.do === 'edit') {
         // Only the latest version, in Edit, takes a change.
         if (mode === 'edit' && sourceRef.current.head === version) void onEdit(ask.edit)
@@ -466,25 +521,46 @@ export function DrivenDeck({
   }, [mode, save])
 
   const keptAsked = state.kept
-  const restored = useRef(false)
+  const restoredKey = useRef<string | null>(null)
   useEffect(() => {
-    if (restored.current || !keptAsked?.length || !deck || mode !== 'edit') return
-    if (source.head === null || source.head !== version) return
-    restored.current = true
+    if (!keptAsked?.length || !deck) return
     const now = run.current
-    if (now.pending.size > 0) return
-    // A text a newer version no longer has is left out; with none left, nothing can show.
-    const found = keptAsked.filter(({ path }) => hasText(deck, path))
-    for (const change of found) {
-      now.pending.set(JSON.stringify(change.path), { path: change.path, value: change.text })
+    if (now.pending.size > 0 || now.busy) return
+    const key = JSON.stringify(keptAsked)
+    if (restoredKey.current === key) return
+    const resolved = resolveDeckKept(
+      version,
+      (path) => {
+        const p = path as TextPath
+        if (!hasText(deck, p)) return { exists: false, text: '' }
+        const current = valueAt(deck, p)
+        return { exists: true, text: typeof current === 'string' ? current : '' }
+      },
+      keptAsked,
+    )
+    if (resolved.kind === 'already-saved') {
+      restoredKey.current = key
+      queueMicrotask(() => tell('saved', version))
+      return
     }
-    showsKept.current = found.length > 0
-    // After this pass, as typing would set it.
+    if (source.head === null || source.head !== version) return
+    const autoSave = resolved.kind === 'apply' && resolved.autoSave
+    if (!autoSave && mode !== 'edit') return
+    restoredKey.current = key
+    for (const change of resolved.items) {
+      now.pending.set(JSON.stringify(change.path), {
+        path: change.path as TextPath,
+        value: change.text,
+      })
+    }
+    showsKept.current = resolved.items.length > 0
     queueMicrotask(() => {
-      if (found.length > 0) setShownKept(found)
-      tell(found.length > 0 ? 'failed' : 'conflict')
+      if (resolved.items.length > 0) setShownKept(resolved.items)
+      if (resolved.kind === 'conflict') tell('conflict')
+      else if (resolved.autoSave) void save()
+      else tell('failed')
     })
-  }, [keptAsked, deck, mode, source.head, version, tell])
+  }, [keptAsked, deck, mode, source.head, version, save, tell])
   // A place moved shows until a version read from the host has it.
   const [movedFor, setMovedFor] = useState(deck)
   if (movedFor !== deck) {

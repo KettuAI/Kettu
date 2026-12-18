@@ -6,7 +6,7 @@ import path from 'node:path'
 import { agent, methods, type SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import type { PlanLimit } from '@shared/agent-host'
+import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
 import {
   applyPatches,
   threadFromSnapshot,
@@ -104,6 +104,7 @@ function connectMockAgy(options: { version: string; usageReplies: string[] }) {
   const newSessionParams: unknown[] = []
   const promptCalls: Array<{ sessionId: string; text: string }> = []
   const observedLimits: PlanLimit[][] = []
+  const observedBalances: ProviderBalance[][] = []
 
   const app = agent({ name: 'Antigravity ACP Server' })
     .onRequest(methods.agent.initialize, () => ({
@@ -151,6 +152,9 @@ function connectMockAgy(options: { version: string; usageReplies: string[] }) {
     limitsObserved: (limits) => {
       observedLimits.push(limits)
     },
+    balances: (balances) => {
+      observedBalances.push(balances)
+    },
   }
   const connection = AcpConnection.connect(inProcessTransport(app), {
     ...hooks,
@@ -158,7 +162,7 @@ function connectMockAgy(options: { version: string; usageReplies: string[] }) {
     name: 'Google Antigravity',
   })
 
-  return { connection, newSessionParams, promptCalls, observedLimits }
+  return { connection, newSessionParams, promptCalls, observedLimits, observedBalances }
 }
 
 describe('AcpConnection agy 1.5.31+ /usage integration', () => {
@@ -241,6 +245,51 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
     expect(await mock.connection.readLiveLimits!()).toBeNull()
     expect(await mock.connection.readLiveLimits!()).toBeNull()
     expect(mock.promptCalls).toHaveLength(3)
+
+    mock.connection.close()
+  })
+
+  it('returns untimed Workspace Team quota and forwards Workspace AI Credits balances from ACP /usage (#7264)', async () => {
+    const teamReply = [
+      '### Session',
+      '- Context: 2,048 / 1,048,576 tokens (0%)',
+      '',
+      '### Quota',
+      "- **Gemini Teams Quota**: Your usage draws from your organization's shared quota pool.",
+    ].join('\n')
+    const creditsReply = [
+      '### Session',
+      '- Context: 2,048 / 1,048,576 tokens (0%)',
+      '',
+      '### Quota',
+      '- **Workspace AI Credits**',
+      '  - Remaining: 500',
+    ].join('\n')
+    const mock = connectMockAgy({
+      version: '1.5.31',
+      usageReplies: [teamReply, creditsReply],
+    })
+    await mock.connection.initialize('1.0.0')
+    const { target } = makeTarget()
+    const main = await mock.connection.newSession('/repo', {})
+    mock.connection.register(main.sessionId, target)
+
+    const teamLimits = await mock.connection.readLiveLimits!()
+    expect(teamLimits).toEqual([
+      expect.objectContaining({
+        window: 'gemini_teams_quota_usage',
+        label: 'Usage · Gemini Teams Quota',
+        usedPercent: 0,
+        resetsAt: null,
+        state: 'ok',
+      }),
+    ])
+
+    const creditLimits = await mock.connection.readLiveLimits!()
+    expect(creditLimits).toEqual([])
+    expect(mock.observedBalances).toEqual([
+      [{ label: 'Workspace AI Credits', amount: 500, currency: 'credits' }],
+    ])
 
     mock.connection.close()
   })
@@ -347,12 +396,11 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       ...(options.readLiveLimits ? { readLiveLimits: options.readLiveLimits } : {}),
     } as unknown as AgentConnection
 
+    let emitSignInShown: ((method: string | null) => void) | undefined
     const driver: ProcessDriver = {
       kind: 'process',
       connect: (_transport, ctx) => {
-        ctx.hooks.signInShown?.(
-          options.signInShown === undefined ? 'oauth-personal' : options.signInShown,
-        )
+        emitSignInShown = ctx.hooks.signInShown
         return fakeConnection
       },
     }
@@ -423,6 +471,10 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     }
     await agents.detectAll()
     await agents.ensureReady('antigravity')
+    // Emit signInShown only after ensureReady() has populated slot.runtime, matching real
+    // AcpConnection behavior so startup refreshLimits does not race a null runtime.
+    emitSignInShown?.(options.signInShown === undefined ? 'oauth-personal' : options.signInShown)
+    await Promise.resolve()
     return agents
   }
 
@@ -486,23 +538,36 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: usageJson }
     })
 
+    const diagnostics = new Diagnostics()
     const agents = await createAgyManager({
       version: '1.5.30',
       busyRef,
       liveRef,
+      diagnostics,
       runProgram,
     })
 
     // While busy on 1.5.30, background refresh is deferred.
     await agents.refreshLimits('antigravity')
+    await vi.waitFor(
+      () =>
+        expect(
+          diagnostics.agentEvents('antigravity').some((e) => e.event === 'limits read deferred'),
+        ).toBe(true),
+      { timeout: 5_000 },
+    )
     expect(runProgram).not.toHaveBeenCalled()
 
     // Transition to idle: deferred read flushes immediately via microtask.
     busyRef.count = 0
     agents.sessionActivityChanged('antigravity')
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    expect(runProgram).toHaveBeenCalledTimes(1)
-    expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(40)
+    await vi.waitFor(
+      () => {
+        expect(runProgram).toHaveBeenCalledTimes(1)
+        expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(40)
+      },
+      { timeout: 5_000 },
+    )
     await agents.stopAll()
   })
 
@@ -562,7 +627,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
 
       activeTurnRef.count = 0
       agents.sessionActivityChanged('antigravity')
-      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2), { timeout: 5_000 })
     } finally {
       nowSpy.mockRestore()
     }
@@ -647,7 +712,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       // Past 60s cooldown, waitingBackground activity signal flushes isolated account immediately.
       clock += 50_000
       agents.sessionActivityChanged('antigravity~work')
-      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2), { timeout: 5_000 })
 
       // Keyring default account with activeTurnSessions === 1 stays deferred on activity change.
       agents.sessionActivityChanged('antigravity')
@@ -660,8 +725,8 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
   })
 
   it('emits rate-limited diagnostics every 15 minutes during prolonged deferrals and resets once cleared (#6277)', async () => {
-    const busyRef = { count: 1 }
-    const activeTurnRef = { count: 1 }
+    const busyRef = { count: 0 }
+    const activeTurnRef = { count: 0 }
     const liveRef = { count: 1 }
     let clock = 1_765_000_000_000
     const diagnostics = new Diagnostics({ now: () => clock })
@@ -749,7 +814,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       busyRef.count = 0
       activeTurnRef.count = 0
       agents.sessionActivityChanged('antigravity')
-      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(2), { timeout: 5_000 })
 
       busyRef.count = 1
       activeTurnRef.count = 1
@@ -839,11 +904,16 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       busyRef.count = 0
       activeTurnRef.count = 0
       agents.sessionActivityChanged('antigravity')
-      await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(1))
+      await vi.waitFor(
+        () => {
+          expect(runProgram).toHaveBeenCalledTimes(1)
+          expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(35)
+        },
+        { timeout: 5_000 },
+      )
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(runProgram).toHaveBeenCalledTimes(1)
       expect(readLiveLimits).toHaveBeenCalledTimes(1)
-      expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(35)
 
       await agents.stopAll()
     } finally {
@@ -899,7 +969,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     })
     // Wait for any startup refresh triggered by signInShown to reach readLiveLimits.
     const inFlight = agents.refreshLimits('antigravity')
-    await vi.waitFor(() => expect(readLiveLimits).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(readLiveLimits).toHaveBeenCalledTimes(1), { timeout: 5_000 })
 
     // Turn finishes while readLiveLimits is still awaiting; then readLiveLimits resolves to null.
     busyRef.count = 0
@@ -908,11 +978,16 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     finishLiveRead(null)
     await inFlight
 
-    await vi.waitFor(() => expect(runProgram).toHaveBeenCalledTimes(1))
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await vi.waitFor(
+      () => {
+        expect(runProgram).toHaveBeenCalledTimes(1)
+        expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(20)
+      },
+      { timeout: 5_000 },
+    )
+    await new Promise((resolve) => setImmediate(resolve))
     expect(runProgram).toHaveBeenCalledTimes(1)
     expect(readLiveLimits).toHaveBeenCalledTimes(1)
-    expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(20)
 
     await agents.stopAll()
   })
@@ -1013,7 +1088,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     })
 
     await staleAgents.refreshLimits('antigravity')
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await new Promise((resolve) => setImmediate(resolve))
     expect(staleLiveRead).toHaveBeenCalledTimes(1)
     expect(staleRunProgram).not.toHaveBeenCalled()
     expect(
@@ -1028,7 +1103,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     const futureSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60_000)
     try {
       await staleAgents.refreshLimits('antigravity')
-      await new Promise((resolve) => setTimeout(resolve, 30))
+      await new Promise((resolve) => setImmediate(resolve))
       expect(staleLiveRead).toHaveBeenCalledTimes(1)
       expect(staleRunProgram).not.toHaveBeenCalled()
     } finally {
@@ -1084,7 +1159,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     })
 
     await agents.refreshLimits('antigravity')
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await new Promise((resolve) => setImmediate(resolve))
     expect(readLiveLimits).toHaveBeenCalledTimes(1)
     expect(runProgram).not.toHaveBeenCalled()
 

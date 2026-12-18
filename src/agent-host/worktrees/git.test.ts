@@ -83,6 +83,9 @@ describe('createWorktreeGit', () => {
     expect(second.branch).toBe('kettu/fix-the-login-button-3')
     expect((await create('taken remote')).branch).toBe('kettu/taken-remote-2')
     expect((await create('修复登录')).branch).toBe('kettu/session-abcdef')
+    expect((await create('D:\\workspace\\sample-repo')).branch).toBe('kettu/session-abcdef-2')
+    expect((await create('/Users/dev/sample-repo')).branch).toBe('kettu/session-abcdef-3')
+    expect((await create('Fix db-gov timeout')).branch).toBe('kettu/fix-db-gov-timeout')
     expect((await create('x', { branch: 'mine/feature' })).branch).toBe('mine/feature')
   })
 

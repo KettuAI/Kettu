@@ -26,12 +26,13 @@ import { imagePathOf, isImagePath } from '@shared/artifact-document'
 import { documentSections } from '@shared/artifact-changes'
 import { MESSAGE_BYTES } from '@shared/artifact-runtime/page-messages'
 import {
+  applyDocKept,
   DOC_DIAGRAM_CHARS,
   DOC_HEADINGS,
-  DOC_KEPT_CHARS,
   DOC_PLACES,
   DOC_QUOTE_CHARS,
   DOC_TEXT_CHARS,
+  docKeptOf,
   type DocAsk,
   type DocHeading,
   type DocKept,
@@ -228,23 +229,6 @@ function mergeText(base: string, mine: string, theirs: string): string {
   return blocks.length ? `${blocks.join('\n\n')}\n` : ''
 }
 
-/** What was typed and did not save, as one span of the text, if it is small enough to keep. */
-function keptOf(was: string, now: string): DocKept | null {
-  let start = 0
-  while (start < was.length && start < now.length && was[start] === now[start]) start++
-  let end = 0
-  while (
-    end < was.length - start &&
-    end < now.length - start &&
-    was[was.length - 1 - end] === now[now.length - 1 - end]
-  )
-    end++
-  const before = was.slice(start, was.length - end)
-  const after = now.slice(start, now.length - end)
-  if (before.length > DOC_KEPT_CHARS || after.length > DOC_KEPT_CHARS) return null
-  return { at: start, was: before, now: after }
-}
-
 function docBox(rect: { left: number; top: number; width: number; height: number }) {
   return {
     x: rect.left + window.scrollX,
@@ -271,8 +255,15 @@ interface Run {
   /** The version shown. */
   version: number | null
   timer: number
+  scheduled: boolean
   busy: boolean
   again: boolean
+  disposed: boolean
+  inFlightText: string | null
+  pendingText: string | null
+  pendingBase: Base | null
+  queuedWrite: { text: string; base: Base } | null
+  hadReportedKept: boolean
   state: DocSaveState | null
   last: number | null
 }
@@ -370,8 +361,15 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     saved: null,
     version: null,
     timer: 0,
+    scheduled: false,
     busy: false,
     again: false,
+    disposed: false,
+    inFlightText: null,
+    pendingText: null,
+    pendingBase: null,
+    queuedWrite: null,
+    hadReportedKept: false,
     state: null,
     last: null,
   })
@@ -500,6 +498,8 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   const tell = useCallback(
     (next: DocSaveState, saved: number | null = run.current.last, kept?: DocKept | null) => {
       run.current.state = next
+      if (kept !== undefined) run.current.hadReportedKept = kept !== null
+      if (run.current.disposed) return
       report({
         t: 'save',
         state: next,
@@ -511,66 +511,121 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     [],
   )
 
-  const save = useCallback(async (): Promise<void> => {
-    const r = run.current
-    const editor = live.editor
-    clearTimeout(r.timer)
-    if (!editor || !r.base || r.saved === null) return
-    if (r.busy) {
-      r.again = true
-      return
-    }
-    if (slashOpen()) {
-      r.timer = window.setTimeout(() => live.save(), SAVE_AFTER_MS)
-      return
-    }
-    const now = written(editor.state.doc, r.base)
-    if (now.text === r.saved) {
-      if (r.state === 'editing' || r.state === 'failed' || r.state === 'conflict') {
-        tell('saved', r.last, null)
+  const saveRef = useRef<(options?: { urgent?: boolean; silent?: boolean }) => Promise<void>>(
+    async () => {},
+  )
+  const save = useCallback(
+    async (options: { urgent?: boolean; silent?: boolean } = {}): Promise<void> => {
+      const r = run.current
+      const editor = live.editor
+      clearTimeout(r.timer)
+      if (!r.base || r.saved === null) return
+      if (!options.urgent && slashOpen()) {
+        r.scheduled = true
+        r.timer = window.setTimeout(() => live.save(), SAVE_AFTER_MS)
+        return
       }
-      return
-    }
-    const src = sourceRef.current
-    const kept = keptOf(r.saved, now.text)
-    if (src.head === null) return tell('failed', undefined, kept)
-    r.busy = true
-    tell('saving')
-    let text = now.text
-    let base = now.base
-    let result = await src.write(src.head, text)
-    if (!result.ok && result.code === 'conflict') {
-      // Another version came first: what each side changed, both kept where they differ.
-      const theirs = await src.latest()
-      if (theirs) {
-        const merged = mergeText(r.saved, text, theirs.text)
-        result = await src.write(theirs.version, merged)
-        if (result.ok) {
-          r.saved = merged
-          base = showText(editor, merged)
-          text = merged
+      const readNow = (): Written | null => {
+        if (editor) return written(editor.state.doc, r.base!)
+        if (r.pendingText !== null && r.pendingBase !== null) {
+          return { text: r.pendingText, base: r.pendingBase, offsets: [] }
+        }
+        return null
+      }
+      if (r.busy) {
+        r.again = true
+        if (options.urgent) {
+          const snap = readNow()
+          if (snap && snap.text !== r.saved && snap.text !== r.inFlightText) {
+            r.queuedWrite = { text: snap.text, base: snap.base }
+          }
+          r.scheduled = false
+        }
+        return
+      }
+      const now = readNow()
+      r.scheduled = false
+      if (!now) return
+      if (now.text === r.saved) {
+        r.pendingText = null
+        r.pendingBase = null
+        if (r.state === 'editing' || r.state === 'failed' || r.state === 'conflict') {
+          tell('saved', r.last, null)
+        }
+        return
+      }
+      const src = sourceRef.current
+      const kept = docKeptOf(r.saved, now.text, r.version, false)
+      if (src.head === null) return tell('failed', undefined, kept)
+      r.busy = true
+      r.inFlightText = now.text
+      if (!options.silent) tell('saving')
+      let text = now.text
+      let base = now.base
+      let result = await src.write(src.head, text)
+      if (!result.ok && result.code === 'conflict') {
+        // Another version came first: if it already holds our exact text (for example an unmount
+        // flush racing with reopen), treat it as saved; otherwise merge both sides.
+        const theirs = await src.latest()
+        if (theirs) {
+          if (theirs.text === text) {
+            result = { ok: true, version: theirs.version }
+          } else {
+            const merged = mergeText(r.saved, text, theirs.text)
+            result = await src.write(theirs.version, merged)
+            if (result.ok) {
+              r.saved = merged
+              base = editor && !r.disposed ? showText(editor, merged) : base
+              text = merged
+            }
+          }
         }
       }
-    }
-    r.busy = false
-    if (!result.ok) {
-      tell(
-        result.code === 'invalid' ? 'refused' : result.code === 'conflict' ? 'conflict' : 'failed',
-        undefined,
-        kept,
-      )
-    } else {
-      setBase(r, editor, base)
-      r.saved = text
-      r.version = result.version
-      r.last = result.version
-      tell('saved', result.version, null)
-    }
-    if (r.again) {
-      r.again = false
-      live.save()
-    }
-  }, [tell])
+      r.busy = false
+      r.inFlightText = null
+      if (!result.ok) {
+        r.queuedWrite = null
+        tell(
+          result.code === 'invalid'
+            ? 'refused'
+            : result.code === 'conflict'
+              ? 'conflict'
+              : 'failed',
+          undefined,
+          kept,
+        )
+      } else {
+        if (editor && !r.disposed) setBase(r, editor, base)
+        r.saved = text
+        r.version = result.version
+        r.last = result.version
+        if (r.pendingText === text) {
+          r.pendingText = null
+          r.pendingBase = null
+        }
+        tell('saved', result.version, null)
+      }
+      const followUp = r.queuedWrite
+      if (result.ok && followUp) {
+        r.queuedWrite = null
+        r.again = false
+        if (followUp.text !== r.saved) {
+          r.pendingText = followUp.text
+          r.pendingBase = followUp.base
+          void saveRef.current({ urgent: r.disposed, silent: r.disposed })
+        }
+      } else if (r.again && !r.disposed) {
+        r.again = false
+        live.save()
+      } else {
+        r.again = false
+      }
+    },
+    [tell],
+  )
+  useEffect(() => {
+    saveRef.current = save
+  })
 
   useEffect(() => {
     live.save = () => void save()
@@ -578,16 +633,43 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       const r = run.current
       const editor = live.editor
       clearTimeout(r.timer)
-      if (!editor || !r.base) return
+      if (!editor || !r.base || r.saved === null) return
       // A change that writes the same Markdown, such as an empty line at the end, waits for none.
-      if (written(editor.state.doc, r.base).text === r.saved) {
+      const current = written(editor.state.doc, r.base)
+      if (current.text === r.saved) {
+        r.scheduled = false
+        r.pendingText = null
+        r.pendingBase = null
         if (r.state === 'editing') tell('saved', r.last, null)
         return
       }
-      if (r.state !== 'editing') tell('editing')
+      r.scheduled = true
+      r.pendingText = current.text
+      r.pendingBase = current.base
+      const pendingKept = docKeptOf(r.saved, current.text, r.version, true)
+      const nextKept = pendingKept !== null ? pendingKept : r.hadReportedKept ? null : undefined
+      if (r.state !== 'editing' || nextKept !== undefined) {
+        tell('editing', r.last, nextKept)
+      }
       r.timer = window.setTimeout(() => void save(), SAVE_AFTER_MS)
     }
   }, [save, tell])
+
+  // Flush any debounced document edits before the iframe unloads or unmounts.
+  useEffect(() => {
+    const r = run.current
+    r.disposed = false
+    const flushUrgent = () => {
+      if (r.scheduled || r.state === 'editing') void save({ urgent: true, silent: true })
+    }
+    window.addEventListener('pagehide', flushUrgent)
+    return () => {
+      window.removeEventListener('pagehide', flushUrgent)
+      flushUrgent()
+      clearTimeout(r.timer)
+      r.disposed = true
+    }
+  }, [save])
 
   useEffect(() => {
     asks.current = (ask) => {
@@ -687,7 +769,9 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       editor.setEditable(typable)
       redrawPictures(editor.view)
     }
-    if (!typable && run.current.state === 'editing') void save()
+    if (!typable && (run.current.scheduled || run.current.state === 'editing')) {
+      void save({ urgent: true })
+    }
   }, [editor, typable, save])
 
   // Opened in Edit, the caret waits at the end of the first paragraph.
@@ -704,18 +788,35 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     editor.view.focus()
   }, [editor, typable, tick, loaded])
 
-  // What an earlier frame typed and could not save: shown again as typed, still to save.
+  // What an earlier frame typed and could not confirm saved: verify or restore once loaded.
   const keptAsked = state?.kept ?? null
-  const restored = useRef(false)
+  const restoredKey = useRef<string | null>(null)
   useEffect(() => {
     const r = run.current
-    if (restored.current || !keptAsked || !editor || !typable || !r.base || r.saved === null) return
-    restored.current = true
-    const { at, was, now } = keptAsked
-    if (r.saved.slice(at, at + was.length) !== was) return tell('conflict', undefined, keptAsked)
-    showText(editor, r.saved.slice(0, at) + now + r.saved.slice(at + was.length))
-    tell('failed', undefined, keptAsked)
-  }, [keptAsked, editor, typable, tell, tick])
+    if (!keptAsked || !editor || !r.base || r.saved === null || r.version === null) return
+    if (r.scheduled || r.busy) return
+    const key = `${keptAsked.version ?? 0}:${keptAsked.hash ?? ''}:${keptAsked.at}:${keptAsked.was.length}:${keptAsked.now.length}:${keptAsked.autoSave ? '1' : '0'}`
+    if (restoredKey.current === key) return
+    const resolved = applyDocKept({ version: r.version, text: r.saved }, keptAsked)
+    if (resolved.kind === 'already-saved') {
+      restoredKey.current = key
+      tell('saved', r.version, null)
+      return
+    }
+    if (!latest) return
+    if (!keptAsked.autoSave && !typable) return
+    restoredKey.current = key
+    if (resolved.kind === 'conflict') {
+      tell('conflict', undefined, { ...keptAsked, autoSave: false })
+      return
+    }
+    showText(editor, resolved.text)
+    if (keptAsked.autoSave) {
+      void save({ urgent: true })
+    } else {
+      tell('failed', undefined, { ...keptAsked, autoSave: false })
+    }
+  }, [keptAsked, editor, latest, typable, save, tell, tick])
 
   // The text and where each node starts in it, for the window's marks and places.
   const now = useSyncExternalStore(subscribeShown, () => shown)

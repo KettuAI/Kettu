@@ -21,7 +21,7 @@ export interface GroupDef {
   id: string
   label: string
   /** Shown after the label, as Agents counts its installed agents. */
-  count?: number
+  count?: number | string
   /** Optional inline badge/pill rendered beside the group heading (e.g. external provider source). */
   badge?: ReactNode
   /** A line under the label saying what the group is for, as affectUI's section heads have. */

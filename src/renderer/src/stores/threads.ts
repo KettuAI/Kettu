@@ -48,6 +48,8 @@ import {
 // page of the thread, takes older pages as the thread scrolls back, and applies patch batches in
 // sequence order; a gap or a patch for an unknown entry refetches a snapshot.
 
+export type HistoryGapDirection = 'after' | 'before'
+
 /**
  * An unloaded span of history between a jumped-to earlier window and the live tail of a thread.
  * `beforeEntryId` is the first entry of the live tail right after the gap; entries loaded on
@@ -61,7 +63,12 @@ export interface HistoryGap {
   /** Entry ID of the first entry in the live tail immediately after the gap. */
   beforeEntryId: string
   loading: boolean
-  failure: { message: string; count: number; retryAt: number } | null
+  failure: {
+    message: string
+    direction: HistoryGapDirection
+    count: number
+    retryAt: number
+  } | null
 }
 
 export interface JumpLoadResult {
@@ -1163,7 +1170,7 @@ export async function loadForJump(
  */
 export function loadGap(
   sessionId: string,
-  direction: 'after' | 'before',
+  direction?: HistoryGapDirection,
   now = false,
 ): Promise<boolean> | undefined {
   const existing = gapInFlight.get(sessionId)
@@ -1173,13 +1180,14 @@ export function loadGap(
   if (!replica?.state || !gap || gap.loading) return
   if (currentSnapshotInFlight(sessionId)) return
   if (!now && gap.failure && performance.now() < gap.failure.retryAt) return
+  const resolvedDirection: HistoryGapDirection = direction ?? gap.failure?.direction ?? 'after'
 
   const gen = ensureReplicaGen(sessionId)
   const epoch = ensureWindowEpoch(sessionId)
   setReplica(sessionId, { ...replica, gap: { ...gap, loading: true } })
 
   const run = (async (): Promise<boolean> => {
-    if (direction === 'after') {
+    if (resolvedDirection === 'after') {
       let cursor = gap.from
       let window: PageWindow | null = null
       for (let step = 0; step < LEGACY_GAP_EMPTY_STEPS; step++) {
@@ -1254,14 +1262,20 @@ export function loadGap(
       console.warn(`Could not load skipped entries of ${sessionId}: ${message}`)
       const current = useThreadsStore.getState().replicas[sessionId]
       if (current?.gap?.loading) {
-        const count = (current.gap.failure?.count ?? 0) + 1
+        const sameDirection = current.gap.failure?.direction === resolvedDirection
+        const count = (sameDirection ? (current.gap.failure?.count ?? 0) : 0) + 1
         const wait = Math.min(OLDER_RETRY_MS * 2 ** (count - 1), OLDER_RETRY_MAX_MS)
         setReplica(sessionId, {
           ...current,
           gap: {
             ...current.gap,
             loading: false,
-            failure: { message, count, retryAt: performance.now() + wait },
+            failure: {
+              message,
+              direction: resolvedDirection,
+              count,
+              retryAt: performance.now() + wait,
+            },
           },
         })
       }
