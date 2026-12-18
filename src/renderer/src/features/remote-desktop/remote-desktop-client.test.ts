@@ -15,6 +15,7 @@ import {
   disconnectRemoteDesktopSession,
   getReenterableRemoteDesktopSession,
   reconcileRemoteDesktopModifiers,
+  reconnectRemoteDesktopSession,
   releaseRemoteDesktopInputs,
   remoteDesktopSessionKey,
   resetRemoteDesktopSessionsForTest,
@@ -22,6 +23,7 @@ import {
   sendRemoteDesktopKeyEvent,
   setRemoteDesktopDocumentHidden,
   setRemoteDesktopMode,
+  takeOverRemoteDesktopSession,
   toggleRemoteDesktopReadOnly,
   useRemoteDesktopSessionsStore,
   type RemoteDesktopCanvasSink,
@@ -812,6 +814,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 
   afterEach(() => {
     resetRemoteDesktopSessionsForTest()
+    vi.unstubAllGlobals()
     vi.useRealTimers()
   })
 
@@ -1240,6 +1243,393 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       { type: 'input.releaseAll' },
     ])
     expect(fake.isClosed()).toBe(true)
+  })
+
+  it('ignores stale JPEG decode callbacks and resets jpegBusy across reconnects (#6928)', async () => {
+    const decodeQueue: Deferred<ImageBitmap>[] = []
+    const createImageBitmapMock = vi.fn(() => {
+      const deferred = createDeferred<ImageBitmap>()
+      decodeQueue.push(deferred)
+      return deferred.promise
+    })
+    vi.stubGlobal('createImageBitmap', createImageBitmapMock)
+
+    const opens: ReturnType<typeof createFakeBinaryHandle>[] = []
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => {
+        const fake = createFakeBinaryHandle()
+        opens.push(fake)
+        return fake.handle
+      },
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => false,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    const drawFrame = vi.fn()
+    const sink: RemoteDesktopCanvasSink = { drawFrame, resizeCanvas: vi.fn() }
+    attachRemoteDesktopViewer('host-jpeg', 'Mac', sink)
+    const conn1 = opens[0]!
+    conn1.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+
+    const makeJpegPacket = (seq: number) => ({
+      type: 'video' as const,
+      packet: {
+        kind: 'jpeg' as const,
+        displayIndex: 0,
+        cursorIncluded: true,
+        hardwareEncoded: false,
+        seq,
+        timestampUs: seq * 16_667,
+        width: 1280,
+        height: 720,
+        payload: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+      },
+    })
+
+    // Start decoding JPEG seq 1 on connection 1.
+    conn1.emit(makeJpegPacket(1))
+    expect(createImageBitmapMock).toHaveBeenCalledTimes(1)
+
+    // Reconnect before seq 1 finishes decoding.
+    reconnectRemoteDesktopSession('host-jpeg', 'Mac')
+    const conn2 = opens[1]!
+    conn2.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+
+    // jpegBusy must be reset so connection 2's first JPEG frame is decoded instead of dropped.
+    conn2.emit(makeJpegPacket(10))
+    expect(createImageBitmapMock).toHaveBeenCalledTimes(2)
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-jpeg']?.droppedFrames).toBe(0)
+
+    // Stale bitmap from connection 1 resolves: must close without drawing, recording metrics,
+    // sending decode ack on conn2, or clearing conn2's jpegBusy flag.
+    const staleBitmap = { width: 640, height: 480, close: vi.fn() } as unknown as ImageBitmap
+    conn2.sent.length = 0
+    decodeQueue[0]!.resolve(staleBitmap)
+    await flushMicrotasks()
+
+    expect(staleBitmap.close).toHaveBeenCalledTimes(1)
+    expect(drawFrame).not.toHaveBeenCalled()
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-jpeg']?.hasFirstFrame).toBe(false)
+    expect(conn2.sent.some((m) => m.type === 'video.ack' && m.seq === 1)).toBe(false)
+
+    // Connection 2 is still decoding seq 10, so seq 11 must be dropped because jpegBusy stayed true.
+    conn2.emit(makeJpegPacket(11))
+    expect(createImageBitmapMock).toHaveBeenCalledTimes(2)
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-jpeg']?.droppedFrames).toBe(1)
+
+    // Connection 2's seq 10 finishes: draws, updates metrics, sends decode ack, and clears jpegBusy.
+    const freshBitmap = { width: 1280, height: 720, close: vi.fn() } as unknown as ImageBitmap
+    fakeNow += 12
+    decodeQueue[1]!.resolve(freshBitmap)
+    await flushMicrotasks()
+
+    expect(drawFrame).toHaveBeenCalledTimes(1)
+    expect(drawFrame).toHaveBeenCalledWith(freshBitmap, 1280, 720)
+    expect(freshBitmap.close).toHaveBeenCalledTimes(1)
+    const snap = useRemoteDesktopSessionsStore.getState().byKey['host-jpeg']!
+    expect(snap.hasFirstFrame).toBe(true)
+    expect(snap.resolution).toEqual({ width: 1280, height: 720 })
+    expect(conn2.sent).toContainEqual({ type: 'video.ack', seq: 10, decodeMs: 12 })
+
+    // Next frame on connection 2 decodes normally now that jpegBusy is false again.
+    conn2.emit(makeJpegPacket(12))
+    expect(createImageBitmapMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('drops stale legacy control RPC responses after reconnect (#6928)', async () => {
+    const setModeDeferred = createDeferred<{ mode: 'view' | 'control'; activeController: null }>()
+    const takeOverDeferred = createDeferred<{
+      mode: 'control'
+      activeController: {
+        viewerId: string
+        deviceId: string
+        deviceName: string
+        via: 'direct'
+      }
+    }>()
+    const toggleDeferred = createDeferred<{ mode: 'view' | 'control'; activeController: null }>()
+    const selectDisplayDeferred = createDeferred<{
+      activeDisplayIndex: number
+      display: {
+        id: number
+        index: number
+        name: string
+        width: number
+        height: number
+        scaleFactor: number
+        primary: boolean
+      }
+    }>()
+
+    let openCount = 0
+    let setModeCallCount = 0
+    const requestMock = vi.fn((_hostId: string | null, method: string) => {
+      if (method === 'remoteDesktop.status') return Promise.resolve(makeStatus())
+      if (method === 'remoteDesktop.close') return Promise.resolve({ ok: true })
+      if (method === 'remoteDesktop.open') {
+        openCount += 1
+        return Promise.resolve({
+          viewerId: openCount === 1 ? 'v-old' : 'v-new',
+          mode: 'control',
+          displays: [
+            {
+              id: 1,
+              index: 0,
+              name: 'Primary',
+              width: 1920,
+              height: 1080,
+              scaleFactor: 2,
+              primary: true,
+            },
+            {
+              id: 2,
+              index: 1,
+              name: 'Secondary',
+              width: 1920,
+              height: 1080,
+              scaleFactor: 2,
+              primary: false,
+            },
+          ],
+          activeDisplayIndex: 0,
+          codec: 'h264',
+          hardwareEncoder: true,
+          width: 1920,
+          height: 1080,
+          activeController: {
+            viewerId: openCount === 1 ? 'v-old' : 'v-new',
+            deviceId: 'local',
+            deviceName: 'Mac',
+            via: 'direct',
+          },
+        })
+      }
+      if (method === 'remoteDesktop.setMode') {
+        setModeCallCount += 1
+        return setModeCallCount === 1 ? setModeDeferred.promise : toggleDeferred.promise
+      }
+      if (method === 'remoteDesktop.takeOver') return takeOverDeferred.promise
+      if (method === 'remoteDesktop.selectDisplay') return selectDisplayDeferred.promise
+      return Promise.resolve({ ok: true })
+    })
+
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => null,
+      request: requestMock as never,
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    attachRemoteDesktopViewer('host-rpc', 'Legacy Host', noopCanvasSink)
+    await flushMicrotasks()
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-rpc']?.viewerId).toBe('v-old')
+
+    // Start all 4 legacy RPCs on v-old (without awaiting them yet).
+    const pSetMode = setRemoteDesktopMode('host-rpc', 'view')
+    const pTakeOver = takeOverRemoteDesktopSession('host-rpc')
+    const pToggle = toggleRemoteDesktopReadOnly('host-rpc')
+    const pSelectDisplay = selectRemoteDesktopDisplay('host-rpc', 1)
+
+    // Reconnect before any of the 4 RPCs settle; new session has viewerId 'v-new', mode 'control', display 0.
+    reconnectRemoteDesktopSession('host-rpc', 'Legacy Host')
+    await flushMicrotasks()
+    const afterReconnect = useRemoteDesktopSessionsStore.getState().byKey['host-rpc']!
+    expect(afterReconnect.viewerId).toBe('v-new')
+    expect(afterReconnect.mode).toBe('control')
+    expect(afterReconnect.activeDisplayIndex).toBe(0)
+
+    // Resolve all stale responses with conflicting values from the old epoch.
+    setModeDeferred.resolve({ mode: 'view', activeController: null })
+    takeOverDeferred.resolve({
+      mode: 'control',
+      activeController: {
+        viewerId: 'v-old',
+        deviceId: 'old-device',
+        deviceName: 'Old Mac',
+        via: 'direct',
+      },
+    })
+    toggleDeferred.resolve({ mode: 'view', activeController: null })
+    selectDisplayDeferred.resolve({
+      activeDisplayIndex: 1,
+      display: {
+        id: 2,
+        index: 1,
+        name: 'Secondary',
+        width: 1920,
+        height: 1080,
+        scaleFactor: 2,
+        primary: false,
+      },
+    })
+    await Promise.all([pSetMode, pTakeOver, pToggle, pSelectDisplay])
+
+    const finalSnap = useRemoteDesktopSessionsStore.getState().byKey['host-rpc']!
+    expect(finalSnap.viewerId).toBe('v-new')
+    expect(finalSnap.mode).toBe('control')
+    expect(finalSnap.activeController?.viewerId).toBe('v-new')
+    expect(finalSnap.activeDisplayIndex).toBe(0)
+  })
+
+  it('transitions a stuck connecting or p2p session to error after connect timeout and allows reconnect (#6929)', () => {
+    const opens: ReturnType<typeof createFakeBinaryHandle>[] = []
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => {
+        const fake = createFakeBinaryHandle()
+        opens.push(fake)
+        return fake.handle
+      },
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    // 1. Stuck in 'connecting' (e.g., port never arrives): times out after 30s and closes handle.
+    attachRemoteDesktopViewer('host-timeout', 'Stuck Host', noopCanvasSink)
+    const conn1 = opens[0]!
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-timeout']?.phase).toBe('connecting')
+
+    vi.advanceTimersByTime(29_999)
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-timeout']?.phase).toBe('connecting')
+    expect(conn1.isClosed()).toBe(false)
+
+    vi.advanceTimersByTime(1)
+    const timedOut = useRemoteDesktopSessionsStore.getState().byKey['host-timeout']!
+    expect(timedOut.phase).toBe('error')
+    expect(timedOut.viewerError?.code).toBe('timeout')
+    expect(conn1.isClosed()).toBe(true)
+
+    // Late messages on the timed-out handle are ignored.
+    conn1.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-timeout']?.phase).toBe('error')
+
+    // 2. Reconnecting succeeds and reaching 'live' clears the connect timeout.
+    reconnectRemoteDesktopSession('host-timeout', 'Stuck Host')
+    const conn2 = opens[1]!
+    conn2.emit({ type: 'phase', phase: 'p2p', routeKind: 'p2p' })
+    conn2.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' })
+    vi.advanceTimersByTime(60_000)
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-timeout']?.phase).toBe('live')
+    expect(conn2.isClosed()).toBe(false)
+  })
+
+  it('unsubscribes legacy status events when remoteDesktop.open fails (#7118)', async () => {
+    const subs: {
+      listener: (event: RemoteDesktopEvent) => void
+      unsub: ReturnType<typeof vi.fn>
+    }[] = []
+    const openDeferreds: Deferred<unknown>[] = []
+    const requestMock = vi.fn((_hostId: string | null, method: string) => {
+      if (method === 'remoteDesktop.status') return Promise.resolve(makeStatus())
+      if (method === 'remoteDesktop.close') return Promise.resolve({ ok: true })
+      if (method === 'remoteDesktop.open') {
+        const deferred = createDeferred<unknown>()
+        openDeferreds.push(deferred)
+        return deferred.promise
+      }
+      return Promise.resolve({ ok: true })
+    })
+
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => null,
+      request: requestMock as never,
+      subscribe: (_hostId, listener) => {
+        const unsub = vi.fn()
+        subs.push({ listener, unsub })
+        return unsub
+      },
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    // 1. Failed open on current epoch unsubscribes and stops status updates from mutating the errored entry.
+    attachRemoteDesktopViewer('host-legacy-fail', 'Legacy Fail', noopCanvasSink)
+    expect(subs).toHaveLength(1)
+    expect(subs[0]!.unsub).not.toHaveBeenCalled()
+
+    openDeferreds[0]!.reject(Object.assign(new Error('Permission denied'), { code: 'denied' }))
+    await flushMicrotasks()
+
+    expect(subs[0]!.unsub).toHaveBeenCalledTimes(1)
+    const errored = useRemoteDesktopSessionsStore.getState().byKey['host-legacy-fail']!
+    expect(errored.phase).toBe('error')
+    expect(errored.viewerError).toEqual({ code: 'denied', message: 'Permission denied' })
+
+    subs[0]!.listener({
+      type: 'remoteDesktop.status',
+      status: makeStatus({
+        activeController: {
+          viewerId: 'other-viewer',
+          deviceId: 'other',
+          deviceName: 'Other Mac',
+          via: 'direct',
+        },
+        agentOperator: { sessionId: 'sess-1', agentName: 'Claude Code' },
+        displays: [
+          {
+            id: 1,
+            index: 0,
+            name: 'Primary',
+            width: 1920,
+            height: 1080,
+            scaleFactor: 2,
+            primary: true,
+          },
+        ],
+      }),
+    })
+
+    const afterStatus = useRemoteDesktopSessionsStore.getState().byKey['host-legacy-fail']!
+    expect(afterStatus.phase).toBe('error')
+    expect(afterStatus.activeController).toBeNull()
+    expect(afterStatus.agentOperator).toBeNull()
+    expect(afterStatus.displays).toEqual([])
+
+    // 2. A stale open rejection from an earlier epoch must not unsubscribe the newer epoch's listener.
+    attachRemoteDesktopViewer('host-legacy-race', 'Legacy Race', noopCanvasSink)
+    expect(subs).toHaveLength(2)
+    reconnectRemoteDesktopSession('host-legacy-race', 'Legacy Race')
+    expect(subs).toHaveLength(3)
+    expect(subs[1]!.unsub).toHaveBeenCalledTimes(1)
+    expect(subs[2]!.unsub).not.toHaveBeenCalled()
+
+    openDeferreds[2]!.resolve({
+      viewerId: 'v-live',
+      mode: 'control',
+      displays: [],
+      activeDisplayIndex: 0,
+      codec: 'h264',
+      hardwareEncoder: true,
+      width: 1920,
+      height: 1080,
+      activeController: null,
+    })
+    openDeferreds[1]!.reject(new Error('Stale open failed'))
+    await flushMicrotasks()
+
+    expect(subs[2]!.unsub).not.toHaveBeenCalled()
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-legacy-race']?.phase).toBe('live')
+    subs[2]!.listener({
+      type: 'remoteDesktop.status',
+      status: makeStatus({
+        agentOperator: { sessionId: 'sess-live', agentName: 'Codex' },
+      }),
+    })
+    expect(
+      useRemoteDesktopSessionsStore.getState().byKey['host-legacy-race']?.agentOperator,
+    ).toEqual({ sessionId: 'sess-live', agentName: 'Codex' })
   })
 })
 

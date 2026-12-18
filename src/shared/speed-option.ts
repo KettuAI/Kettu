@@ -20,6 +20,11 @@ const ULTRAFAST_ALIASES: ReadonlySet<string> = new Set([
   'ultra fast',
 ])
 
+/** Whether `optionId` identifies a per-model speed option (`fast-mode` / `service-tier`). */
+export function isSpeedOptionId(optionId: string): boolean {
+  return SPEED_OPTION_IDS.has(optionId) || /fast/i.test(optionId)
+}
+
 /** Whether `option` is a per-model speed tier option (`fast-mode`/`fast` toggle or `service-tier` select). */
 export function isSpeedOption(option: ConfigOption): boolean {
   if (option.category !== 'model_config') return false

@@ -36,6 +36,7 @@ const MAX_OFFSET = 64 * 1024 * 1024
 const MAX_PX = 1_000_000
 const SLUG = /^[\p{L}\p{N}_-]{1,80}$/u
 const TAG = /^[a-z][a-z0-9-]{0,31}$/
+const KEPT_HASH = /^[0-9a-f]{16}$/
 
 /** Where something lies in the viewer's document, in CSS pixels from its top left. */
 export interface DocBox {
@@ -66,7 +67,16 @@ export interface DocKept {
   at: number
   was: string
   now: string
+  /** The base version the diff span applies to; absent from older viewers. */
+  version?: number
+  /** 16-hex-char fingerprint of the full target document text, used to detect landed flushes. */
+  hash?: string
+  /** True when kept as a safety net for an unmount flush that should auto-save if still pending. */
+  autoSave?: boolean
 }
+
+export type DocKeptResolution =
+  { kind: 'already-saved' } | { kind: 'patched'; text: string } | { kind: 'conflict' }
 
 /** What the window's tools ask the editor to do to the selection or at the caret. */
 export const DOC_COMMANDS = [
@@ -303,10 +313,101 @@ function box(value: unknown): DocBox | null {
 export function parseDocKept(value: unknown): DocKept | null {
   if (!isRecord(value)) return null
   const at = offset(value.at)
-  const { was, now } = value
+  const { was, now, version, hash, autoSave } = value
   if (at === null || typeof was !== 'string' || typeof now !== 'string') return null
   if (was.length > DOC_KEPT_CHARS || now.length > DOC_KEPT_CHARS) return null
-  return { at, was, now }
+  if (version !== undefined && (!Number.isSafeInteger(version) || (version as number) < 1)) {
+    return null
+  }
+  if (hash !== undefined && (typeof hash !== 'string' || !KEPT_HASH.test(hash))) return null
+  if (autoSave !== undefined && typeof autoSave !== 'boolean') return null
+  return {
+    at,
+    was,
+    now,
+    ...(version !== undefined && { version: version as number }),
+    ...(hash !== undefined && { hash }),
+    ...(autoSave !== undefined && { autoSave }),
+  }
+}
+
+/** Deterministic 64-bit (16-hex-char) non-cryptographic fingerprint of document Markdown text. */
+export function hashDocumentText(text: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x050c5d1f
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    h1 ^= code & 0xff
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= (code >>> 8) ^ (code & 0xff)
+    h2 = Math.imul(h2, 0x01000193) ^ (i & 0xff)
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0')
+}
+
+/**
+ * Computes the minimal single changed span between `was` and `now`, or null when unchanged or
+ * larger than `DOC_KEPT_CHARS`.
+ */
+export function docKeptOf(
+  was: string,
+  now: string,
+  version?: number | null,
+  autoSave?: boolean,
+): DocKept | null {
+  if (was === now) return null
+  let start = 0
+  while (start < was.length && start < now.length && was[start] === now[start]) start++
+  let end = 0
+  while (
+    end < was.length - start &&
+    end < now.length - start &&
+    was[was.length - 1 - end] === now[now.length - 1 - end]
+  ) {
+    end++
+  }
+  const before = was.slice(start, was.length - end)
+  const after = now.slice(start, now.length - end)
+  if (before.length > DOC_KEPT_CHARS || after.length > DOC_KEPT_CHARS) return null
+  const validVersion =
+    typeof version === 'number' && Number.isSafeInteger(version) && version >= 1
+      ? version
+      : undefined
+  return {
+    at: start,
+    was: before,
+    now: after,
+    ...(validVersion !== undefined && { version: validVersion }),
+    hash: hashDocumentText(now),
+    ...(autoSave !== undefined && { autoSave }),
+  }
+}
+
+/**
+ * Reconciles a kept document edit span against the currently loaded version:
+ * - `'already-saved'` when `loaded.text` already matches `kept.hash` (unmount flush landed)
+ * - `'patched'` when the base version matches (when known) and the span still applies cleanly
+ * - `'conflict'` when the document diverged to different content
+ */
+export function applyDocKept(
+  loaded: { version: number; text: string },
+  kept: DocKept,
+): DocKeptResolution {
+  if (kept.hash !== undefined && hashDocumentText(loaded.text) === kept.hash) {
+    return { kind: 'already-saved' }
+  }
+  if (
+    (kept.version === undefined || loaded.version === kept.version) &&
+    kept.at <= loaded.text.length &&
+    loaded.text.slice(kept.at, kept.at + kept.was.length) === kept.was
+  ) {
+    const text =
+      loaded.text.slice(0, kept.at) + kept.now + loaded.text.slice(kept.at + kept.was.length)
+    if (kept.hash === undefined || hashDocumentText(text) === kept.hash) {
+      return { kind: 'patched', text }
+    }
+  }
+  return { kind: 'conflict' }
 }
 
 function heading(value: unknown): DocHeading | null {

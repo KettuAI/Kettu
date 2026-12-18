@@ -18,6 +18,10 @@ import {
   nextModelPickerFillState,
   type ModelPickerFillState,
 } from "@shared/model-picker-fill";
+import {
+  planTriggerWidthMorph,
+  shouldRecordTriggerWidth,
+} from "@shared/model-picker-morph";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
 import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
@@ -62,6 +66,10 @@ export type PickerModel = {
   note?: ReactNode;
   /** Kettu: 悬停或聚焦该模型行时底部展示的自定义说明 */
   caption?: string;
+  /** Kettu: footer caption override while hovering or selecting this row in More models */
+  flyCaption?: string;
+  /** Kettu: quiet trailing disambiguator shown on More models rows that share a display name */
+  flyDetail?: string;
   /** Kettu: the name its row shows; the trigger and the row's tooltip keep `name` */
   short?: string;
   /** Kettu: subtle secondary badge after the model name, e.g. "Current" for an unpinned active row */
@@ -223,6 +231,8 @@ export type ModelPickerProps = {
   hideTriggerGlyph?: boolean;
   /** Kettu: the trigger's accessible name in place of "Model: …" */
   triggerLabel?: string;
+  /** Kettu: native hover tooltip on the trigger button */
+  triggerTitle?: string;
   /** Kettu: what the trigger shows in place of the chosen model's glyph, name and details */
   trigger?: ReactNode;
   /** Kettu: a column at the menu's left, such as the agents whose models it lists */
@@ -247,8 +257,6 @@ export type ModelPickerProps = {
   cardBody?: ReactNode;
   /** Kettu: morph trigger width when this key changes after a pick */
   triggerMorphKey?: string;
-  /** Kettu: tint trigger label while an agent switch is pending */
-  triggerPending?: boolean;
   /** Kettu: invoke onChange even when clicking the already-selected row */
   allowReselect?: boolean;
   /** Kettu: increment to move keyboard focus into the model list */
@@ -427,6 +435,74 @@ function flySideFor(menuLeft: number, menuRight: number, start: number, end: num
   const right = end - 12 - (menuRight + 6);
   const left = menuLeft - 6 - (start + 12);
   return right >= width || right >= left ? "right" : "left";
+}
+
+/** Measures the height (px) a vertical flex/block container's in-flow items require without flex stretch. */
+function measureFlowColumnContentHeight(el: HTMLElement): number {
+  const style = getComputedStyle(el);
+  const padTop = Number.parseFloat(style.paddingTop) || 0;
+  const padBottom = Number.parseFloat(style.paddingBottom) || 0;
+  const borderTop = Number.parseFloat(style.borderTopWidth) || 0;
+  const borderBottom = Number.parseFloat(style.borderBottomWidth) || 0;
+  const rowGap = Number.parseFloat(style.rowGap) || 0;
+
+  let content = 0;
+  let inFlowCount = 0;
+  for (let child = el.firstElementChild; child; child = child.nextElementSibling) {
+    if (!(child instanceof HTMLElement)) continue;
+    const childStyle = getComputedStyle(child);
+    if (
+      childStyle.display === "none" ||
+      childStyle.position === "absolute" ||
+      childStyle.position === "fixed"
+    ) {
+      continue;
+    }
+    const marginTop = Number.parseFloat(childStyle.marginTop) || 0;
+    const marginBottom = Number.parseFloat(childStyle.marginBottom) || 0;
+    const flexGrow = Number.parseFloat(childStyle.flexGrow) || 0;
+    const childHeight =
+      flexGrow > 0 && child.children.length > 0
+        ? measureFlowColumnContentHeight(child)
+        : child.offsetHeight;
+    content += marginTop + childHeight + marginBottom;
+    inFlowCount += 1;
+  }
+  if (inFlowCount > 1) content += rowGap * (inFlowCount - 1);
+  return Math.ceil(borderTop + padTop + content + padBottom + borderBottom);
+}
+
+/** Measures the minimum height (px) required by the rail's own items so icons never overlap or clip. */
+function measureRailMinHeight(
+  pop: HTMLElement | null,
+  card: HTMLElement | null,
+  hasRail: boolean,
+): number | undefined {
+  if (!hasRail || !pop) return undefined;
+  const first = pop.firstElementChild;
+  if (
+    !(first instanceof HTMLElement) ||
+    first === card ||
+    first.classList.contains("ui-mdpc__glow") ||
+    first.classList.contains("ui-mdpc__foot")
+  ) {
+    return undefined;
+  }
+  const h = measureFlowColumnContentHeight(first);
+  return h > 0 ? h : undefined;
+}
+
+/** Measures the spring spacer height in unscaled layout pixels, rounding down to avoid subpixel list overflow. */
+function measureSpringHeight(pop: HTMLElement | null, spring: HTMLElement | null): number {
+  if (!spring) return 0;
+  const offset = spring.offsetHeight;
+  if (!pop || pop.offsetHeight <= 0) return offset;
+  const popRect = pop.getBoundingClientRect();
+  if (popRect.height <= 0) return offset;
+  const scale = popRect.height / pop.offsetHeight;
+  if (!Number.isFinite(scale) || scale <= 0) return offset;
+  const unscaled = spring.getBoundingClientRect().height / scale;
+  return Number.isFinite(unscaled) ? Math.max(0, Math.floor(unscaled + 1e-3)) : offset;
 }
 
 /** Measures card chrome height excluding the dynamic list, More row, and spring spacer. */
@@ -725,6 +801,7 @@ export function ModelPicker({
   triggerGlyph,
   hideTriggerGlyph = false,
   triggerLabel,
+  triggerTitle,
   trigger,
   rail,
   head,
@@ -736,7 +813,6 @@ export function ModelPicker({
   cardEnter,
   cardBody,
   triggerMorphKey,
-  triggerPending = false,
   allowReselect = false,
   focusListToken,
   onFocusRail,
@@ -800,12 +876,20 @@ export function ModelPicker({
     fillList && isOpen && !busy && !cardBody && fillState.sig === fillSig
       ? Math.min(fillState.count, more.length)
       : 0;
+  const adaptiveHeight =
+    fillList && isOpen && !busy && !cardBody && more.length > 0 && fillState.sig === fillSig
+      ? (fillState.targetHeight ?? null)
+      : null;
   const place = order ? new Map(order.map((id, i) => [id, i])) : null;
   const inOrder = (list: PickerModel[]) =>
     place ? [...list].sort((a, b) => (place.get(a.id) ?? place.size) - (place.get(b.id) ?? place.size)) : list;
   const visibleModels = inOrder(promoted > 0 ? models.concat(more.slice(0, promoted)) : models);
   const remainingMore = inOrder(promoted > 0 ? more.slice(promoted) : more);
-  const shownMore = remainingMore.filter((m) => (moreFilter ? moreFilter(m, q) : m.name.toLowerCase().includes(q)));
+  const shownMore = remainingMore.filter((m) =>
+    moreFilter
+      ? moreFilter(m, q)
+      : !q || `${m.name} ${m.flyDetail ?? ""} ${m.group ?? ""}`.toLowerCase().includes(q),
+  );
   const anyRated = visibleModels.some((m) => m.speed !== undefined || m.quality !== undefined || m.cost !== undefined);
 
   // Kettu: the chosen model may be one of More models; then no row of the list is checked
@@ -851,6 +935,10 @@ export function ModelPicker({
           ? chosenIndex
           : Math.min(active, visibleModels.length - 1);
   const lit = visibleModels[pointing ? safeActive : chosenIndex] ?? chosen;
+  const safeFlyActive = shownMore.length === 0 ? 0 : Math.min(flyActive, shownMore.length - 1);
+  const flyRow = flyOpen && flyPointing ? shownMore[safeFlyActive] : undefined;
+  const activeRow = flyRow ?? lit;
+  const isPointing = Boolean(flyRow) || pointing;
 
   /* ---------- Opening and closing ---------- */
 
@@ -970,13 +1058,20 @@ export function ModelPicker({
       const limit = pop?.style.getPropertyValue("--ui-mdpc-room") ?? "";
       pop?.style.removeProperty("--ui-mdpc-room");
       const height = pop?.offsetHeight ?? 0;
+      const adapted = pop?.style.height ?? "";
+      let baseHeight = height;
+      if (adapted && pop) {
+        pop.style.removeProperty("height");
+        baseHeight = pop.offsetHeight;
+        pop.style.setProperty("height", adapted);
+      }
       if (limit) pop?.style.setProperty("--ui-mdpc-room", limit);
       const above = trigger.top - ceiling - 6 - margin;
       const below = floor - trigger.bottom - 6 - margin;
       // A menu a little taller than the room reaches into the margin rather than flip, staying 2px off the
       // edge so it adds no scroll to a scroller it sits in
       const reach = margin - 2;
-      const fits = (side === "top" ? above : below) + reach >= height;
+      const fits = (side === "top" ? above : below) + reach >= baseHeight;
       const placed = fits ? side : side === "top" ? (below > above ? "bottom" : "top") : above > below ? "top" : "bottom";
       const avail = (placed === "top" ? above : below) + reach;
       // Taller still, it slides towards its trigger to stay whole; only a view too short for all of it scrolls it
@@ -984,7 +1079,7 @@ export function ModelPicker({
       const over = height > avail ? Math.min(height, span) - avail : 0;
       setPlacedSide(placed);
       setLift(placed === "top" ? over : -over);
-      setRoom(height > span ? Math.max(200, span) : null);
+      setRoom(Math.max(baseHeight, height) > span ? Math.max(200, span) : null);
       const next =
         left < start + margin
           ? start + margin - left
@@ -1038,9 +1133,9 @@ export function ModelPicker({
       window.removeEventListener("resize", scheduleMeasure);
       if (useTopLayer) window.removeEventListener("scroll", onScroll, true);
     };
-  }, [isOpen, useTopLayer, align, side, levelIds, cardKey, busy, cardBody, modelIds]);
+  }, [isOpen, useTopLayer, align, side, levelIds, cardKey, busy, cardBody, modelIds, adaptiveHeight]);
 
-  // Kettu: grow-only popover height while open + fill-the-list-first promotion from More models
+  // Kettu: adaptive popover height + fill-the-list-first promotion from More models
   const hasRail = Boolean(rail);
   const nextOverflowModel = remainingMore[0];
   useLayoutEffect(() => {
@@ -1056,10 +1151,10 @@ export function ModelPicker({
     if (!pop) return;
     const card = cardRef.current;
     const list = listRef.current;
-    const cardOverflow = Boolean(
-      (card && card.scrollHeight > card.clientHeight + 1) ||
-        (list && list.scrollHeight > list.clientHeight + 1),
-    );
+    const listOverflow = list ? Math.max(0, list.scrollHeight - list.clientHeight) : 0;
+    const cardSelfOverflow = card ? Math.max(0, card.scrollHeight - card.clientHeight) : 0;
+    const cardOverflow = listOverflow > 1 || cardSelfOverflow > 1;
+    const overflowHeight = cardOverflow ? listOverflow + cardSelfOverflow : 0;
 
     if (!fillList || busy || cardBody || more.length === 0) {
       settledBudgetRef.current = null;
@@ -1072,6 +1167,8 @@ export function ModelPicker({
       return;
     }
 
+    if (pop.offsetHeight <= 0) return;
+
     if (fillState.sig !== fillSig) {
       settledBudgetRef.current = null;
       const base = Math.max(openMinHeightRef.current, pop.offsetHeight);
@@ -1083,8 +1180,11 @@ export function ModelPicker({
     }
 
     const rowHeight = measureFillRowHeight(list, nextOverflowModel, anyRated);
-    const springHeight = springRef.current?.offsetHeight ?? 0;
+    const springHeight = measureSpringHeight(pop, springRef.current);
     const moreHeight = moreRef.current?.offsetHeight ?? 0;
+    const bounds = shownBounds(rootRef.current);
+    const maxHeight = room ?? Math.max(200, Math.floor(bounds.bottom - bounds.top - 4));
+    const minHeight = measureRailMinHeight(pop, card, hasRail);
 
     const next = nextModelPickerFillState({
       state: fillState,
@@ -1096,9 +1196,19 @@ export function ModelPicker({
       popHeight: pop.offsetHeight,
       baselineHeight: baselineHeightRef.current,
       cardOverflow,
+      overflowHeight,
       rowHeight,
+      adaptHeight: true,
+      maxHeight,
+      minHeight,
     });
     if (next) {
+      if (next.targetHeight != null) {
+        pop.style.minHeight = "";
+      } else if (hasRail && openMinHeightRef.current > 0) {
+        const keep = openMinHeightRef.current;
+        pop.style.minHeight = `min(${keep}px, var(--ui-mdpc-room, ${keep}px))`;
+      }
       fillPhaseRef.current = next.phase;
       setFillState(next);
       return;
@@ -1109,7 +1219,9 @@ export function ModelPicker({
       card: card?.clientHeight ?? 0,
       chrome: measureCardChromeHeight(card, list, moreRef.current, springRef.current),
     };
-    if (hasRail) {
+    if (adaptiveHeight != null) {
+      pop.style.minHeight = "";
+    } else if (hasRail) {
       const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
       openMinHeightRef.current = nextMin;
       pop.style.minHeight = `min(${nextMin}px, var(--ui-mdpc-room, ${nextMin}px))`;
@@ -1121,9 +1233,11 @@ export function ModelPicker({
     busy,
     cardBody,
     more.length,
+    room,
     fillSig,
     fillState,
     promoted,
+    adaptiveHeight,
     remainingMore.length,
     anyRated,
     nextOverflowModel,
@@ -1187,7 +1301,7 @@ export function ModelPicker({
     if (!trig) return;
     lastTriggerWidthRef.current = trig.offsetWidth;
     const observer = new ResizeObserver(() => {
-      if (!morphingRef.current && trig.offsetWidth > 0) {
+      if (shouldRecordTriggerWidth(morphingRef.current, trig.offsetWidth)) {
         lastTriggerWidthRef.current = trig.offsetWidth;
       }
     });
@@ -1195,46 +1309,53 @@ export function ModelPicker({
     return () => {
       observer.disconnect();
       window.clearTimeout(morphTimerRef.current);
+      morphingRef.current = false;
     };
   }, []);
   useLayoutEffect(() => {
     const trig = triggerRef.current;
     if (!trig) return;
-    if (prevMorphKeyRef.current === undefined) {
-      prevMorphKeyRef.current = triggerMorphKey;
-      lastTriggerWidthRef.current = trig.offsetWidth;
-      return;
-    }
-    if (prevMorphKeyRef.current === triggerMorphKey) return;
+    const clearMorph = () => {
+      window.clearTimeout(morphTimerRef.current);
+      trig.style.width = "";
+      trig.removeAttribute("data-morph");
+      morphingRef.current = false;
+    };
+    const plan = planTriggerWidthMorph({
+      prevKey: prevMorphKeyRef.current,
+      nextKey: triggerMorphKey,
+      reducedMotion: reduced(),
+      lastWidth: lastTriggerWidthRef.current,
+      currentWidth: trig.offsetWidth,
+      measureTargetWidth: () => {
+        clearMorph();
+        const out = Array.from(trig.querySelectorAll<HTMLElement>(".ui-mdpc__swap-item[data-out]"));
+        out.forEach((el) => {
+          el.style.display = "none";
+        });
+        const measured = trig.offsetWidth;
+        out.forEach((el) => {
+          el.style.display = "";
+        });
+        return measured;
+      },
+    });
     prevMorphKeyRef.current = triggerMorphKey;
-    if (!triggerMorphKey || reduced()) {
-      lastTriggerWidthRef.current = trig.offsetWidth;
+    if (plan.kind === "noop") return;
+    if (plan.kind === "seed") {
+      lastTriggerWidthRef.current = plan.nextWidth;
       return;
     }
-    const from = lastTriggerWidthRef.current;
-    if (from <= 0) {
-      lastTriggerWidthRef.current = trig.offsetWidth;
-      return;
-    }
-    window.clearTimeout(morphTimerRef.current);
-    trig.style.width = "";
-    const out = Array.from(trig.querySelectorAll<HTMLElement>(".ui-mdpc__swap-item[data-out]"));
-    out.forEach((el) => {
-      el.style.display = "none";
-    });
-    const to = trig.offsetWidth;
-    out.forEach((el) => {
-      el.style.display = "";
-    });
-    if (Math.abs(to - from) < 1) {
-      lastTriggerWidthRef.current = to;
+    if (plan.kind === "reset") {
+      clearMorph();
+      lastTriggerWidthRef.current = plan.nextWidth;
       return;
     }
     morphingRef.current = true;
-    trig.style.width = `${from}px`;
+    trig.style.width = `${plan.from}px`;
     trig.setAttribute("data-morph", "");
     void trig.offsetWidth;
-    trig.style.width = `${to}px`;
+    trig.style.width = `${plan.to}px`;
     morphTimerRef.current = window.setTimeout(() => {
       trig.style.width = "";
       trig.removeAttribute("data-morph");
@@ -1275,7 +1396,7 @@ export function ModelPicker({
       flyFillShownRef.current = false;
       return;
     }
-    const row = flyListRef.current?.querySelector<HTMLElement>(`[data-fly-index="${flyActive}"]`);
+    const row = flyListRef.current?.querySelector<HTMLElement>(`[data-fly-index="${safeFlyActive}"]`);
     if (!row) {
       fill.style.opacity = "0";
       flyFillShownRef.current = false;
@@ -1287,7 +1408,7 @@ export function ModelPicker({
     fill.style.height = `${row.offsetHeight}px`;
     fill.style.opacity = "1";
     flyFillShownRef.current = true;
-  }, [flyOpen, flyPointing, flyActive, query, shownMore.length]);
+  }, [flyOpen, flyPointing, safeFlyActive, query, shownMore.length]);
 
   // While open, a press outside closes it
   useEffect(() => {
@@ -1380,10 +1501,13 @@ export function ModelPicker({
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n) {
       e.preventDefault();
       setFlyPointing(true);
-      setFlyActive((a) => (((a + (e.key === "ArrowDown" ? 1 : -1)) % n) + n) % n);
+      setFlyActive((a) => {
+        const cur = Math.min(a, n - 1);
+        return (((cur + (e.key === "ArrowDown" ? 1 : -1)) % n) + n) % n;
+      });
     } else if (e.key === "Enter") {
       e.preventDefault();
-      pickModel(shownMore[flyActive]);
+      pickModel(shownMore[safeFlyActive]);
     }
   };
   const toggleThinking = () => {
@@ -1418,6 +1542,16 @@ export function ModelPicker({
     else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)
       list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
   }, [safeActive, isOpen, cardKey]);
+
+  // Keep the keyboard-selected row in More models scrolled into view
+  useEffect(() => {
+    const list = flyListRef.current;
+    const row = list?.querySelector<HTMLElement>(`[data-fly-index="${safeFlyActive}"]`) ?? undefined;
+    if (!flyOpen || !flyPointing || !list || !row) return;
+    if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
+    else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)
+      list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
+  }, [safeFlyActive, flyOpen, flyPointing, query]);
 
   /* ---------- Keyboard ---------- */
 
@@ -1510,8 +1644,8 @@ export function ModelPicker({
   /* ---------- What the last row says ---------- */
 
   const factor = (isThinking ? THINK_FACTOR[effortNow] : 1) ?? 1;
-  const litLatency = finite(lit?.latencyMs);
-  const litPrice = finite(lit?.pricePerM);
+  const litLatency = finite(activeRow?.latencyMs);
+  const litPrice = finite(activeRow?.pricePerM);
   const latency = (litLatency ?? 0) * factor;
   const price = litPrice ?? 0;
   const rolled = useRolling({ latency, price }, 560);
@@ -1563,14 +1697,21 @@ export function ModelPicker({
     caption = isSearching ? "Looks things up on the web when it helps" : "Answers from what it already knows";
     captionKey = `search-${isSearching}`;
     spoken = caption as string;
-  } else if (idleCaption && !pointing) {
+  } else if (idleCaption && !isPointing) {
     caption = idleCaption;
     captionKey = `idle-${idleCaption}`;
     spoken = idleCaption;
   } else if (!hasStats) {
-    caption = lit?.caption ?? lit?.description ?? lit?.name ?? "";
-    captionKey = `plain-${lit?.id}`;
-    spoken = `${lit?.name ?? ""}: ${caption as string}`;
+    const plain = flyRow
+      ? (flyRow.flyCaption ?? flyRow.caption ?? flyRow.description ?? flyRow.name)
+      : (activeRow?.caption ?? activeRow?.description ?? activeRow?.name ?? "");
+    caption = plain;
+    captionKey = flyRow ? `fly-${flyRow.id}` : `plain-${activeRow?.id}`;
+    spoken = activeRow
+      ? plain && plain !== activeRow.name
+        ? `${activeRow.name}: ${plain}`
+        : activeRow.name
+      : "";
   } else {
     const parts: ReactNode[] = [];
     const words: string[] = [];
@@ -1585,7 +1726,7 @@ export function ModelPicker({
     caption = parts.flatMap((p, i) => (i ? [<span key={`d${i}`} className="ui-mdpc__dot"> · </span>, p] : [p]));
     // One key for every model with numbers – the numbers roll instead of the line swapping
     captionKey = "stats";
-    spoken = `${lit.name}: ${words.join(", ")}`;
+    spoken = `${activeRow?.name ?? ""}: ${words.join(", ")}`;
   }
 
   // Ids by position – a model id may hold spaces or slashes, which an element id can't
@@ -1632,10 +1773,10 @@ export function ModelPicker({
         ref={triggerRef}
         type="button"
         className="ui-mdpc__trigger"
-        data-pending={triggerPending ? "" : undefined}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-controls={`${uid}-menu`}
+        title={triggerTitle}
         aria-label={
           triggerLabel ??
           `${labels.model}: ${chosen?.name ?? "none"}${isThinking ? ", extended thinking" : ""}${(toggles ?? [])
@@ -1664,7 +1805,7 @@ export function ModelPicker({
               ) : (
                 chosen && <Glyph model={chosen} />
               ))}
-            <span className="ui-mdpc__name" title={chosen?.name}>
+            <span className="ui-mdpc__name" title={triggerTitle ? undefined : chosen?.name}>
               <Swap id={chosen?.id ?? "none"}>{chosen?.name ?? labels.choose}</Swap>
             </span>
             {/* Kettu: a switch's icon unfolds like the bulb while it is on */}
@@ -1728,11 +1869,12 @@ export function ModelPicker({
         data-overlay-layer={isOpen ? "" : undefined}
         data-tight={room ? "" : undefined}
         style={
-          (useTopLayer && anchorPos) || shift || lift || room
+          (useTopLayer && anchorPos) || shift || lift || room || adaptiveHeight
             ? ({
                 ...(useTopLayer && anchorPos ? anchorPos : {}),
                 ...(shift || lift ? { translate: `${shift}px ${lift}px` } : {}),
                 ...(room ? { "--ui-mdpc-room": `${room}px` } : {}),
+                ...(adaptiveHeight ? { height: `${adaptiveHeight}px` } : {}),
               } as CSSProperties)
             : undefined
         }
@@ -1758,24 +1900,19 @@ export function ModelPicker({
           className="ui-mdpc__card"
           data-enter={cardEnter && !reduced() ? cardEnter : undefined}
         >
-          {(() => {
-            const flyRow = flyOpen && flyPointing ? shownMore[flyActive] : undefined;
-            return (
-            <div className="ui-mdpc__head">
-              {typeof head === "function"
-                ? head(flyRow ?? lit, !!flyRow || pointing, anyRated)
-                : (head ?? <span>{labels.model}</span>)}
-              {/* Kettu: no model rated, no columns – and no "Varies" on every row */}
-              {!head && anyRated && (
-                <span className="ui-mdpc__cols">
-                  {STRENGTHS.map((s) => (
-                    <span key={s.key}>{labels[s.key]}</span>
-                  ))}
-                </span>
-              )}
-            </div>
-            );
-          })()}
+          <div className="ui-mdpc__head">
+            {typeof head === "function"
+              ? head(activeRow, isPointing, anyRated)
+              : (head ?? <span>{labels.model}</span>)}
+            {/* Kettu: no model rated, no columns – and no "Varies" on every row */}
+            {!head && anyRated && (
+              <span className="ui-mdpc__cols">
+                {STRENGTHS.map((s) => (
+                  <span key={s.key}>{labels[s.key]}</span>
+                ))}
+              </span>
+            )}
+          </div>
 
           {cardBody ? (
             cardBody
@@ -2056,7 +2193,11 @@ export function ModelPicker({
 
         {/* The last row: what the model you point at costs you */}
         <div className="ui-mdpc__foot">
-          <span className="ui-mdpc__caption" aria-hidden="true">
+          <span
+            className="ui-mdpc__caption"
+            aria-hidden="true"
+            title={typeof caption === "string" ? caption : undefined}
+          >
             <Swap id={captionKey}>{caption}</Swap>
           </span>
           <span className="ui-mdpc__keys" aria-hidden="true">
@@ -2088,11 +2229,12 @@ export function ModelPicker({
               aria-label={labels.searchModels}
               aria-expanded="true"
               aria-controls={`${uid}-more`}
-              aria-activedescendant={shownMore[flyActive] ? `${uid}-more-${flyActive}` : undefined}
+              aria-activedescendant={shownMore[safeFlyActive] ? `${uid}-more-${safeFlyActive}` : undefined}
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
                 setFlyActive(0);
+                setFlyPointing(true);
               }}
               onKeyDown={onFlyKey}
             />
@@ -2107,40 +2249,53 @@ export function ModelPicker({
             >
               <span ref={flyFillRef} className="ui-mdpc__fill" aria-hidden="true" />
               {shownMore.length === 0 && <div className="ui-mdpc__empty">{labels.noMatch}</div>}
-              {shownMore.map((m, i) => (
-                <Fragment key={m.id}>
-                  {m.group && m.group !== shownMore[i - 1]?.group && (
+              {shownMore.map((m, i) => {
+                const rowDetail = m.flyCaption ?? m.caption ?? m.description;
+                const rowInfo = rowDetail && rowDetail !== m.name ? rowDetail : m.flyDetail;
+                const rowTitle = rowInfo ? `${m.name} · ${rowInfo}` : m.name;
+                const rowAriaLabel = rowInfo ? `${m.name}, ${rowInfo}` : m.name;
+                return (
+                  <Fragment key={m.id}>
+                    {m.group && m.group !== shownMore[i - 1]?.group && (
+                      <div
+                        className="ui-mdpc__fly-group kmp-fly-group"
+                        role="presentation"
+                        title={m.group}
+                      >
+                        <span>{m.group}</span>
+                      </div>
+                    )}
                     <div
-                      className="ui-mdpc__fly-group kmp-fly-group"
-                      role="presentation"
-                      title={m.group}
+                      id={`${uid}-more-${i}`}
+                      role="option"
+                      aria-selected={m.id === chosen?.id}
+                      aria-disabled={m.disabled || undefined}
+                      aria-label={rowAriaLabel}
+                      title={rowTitle}
+                      className="ui-mdpc__fly-row kmp-fly-row"
+                      data-fly-index={i}
+                      data-disabled={m.disabled ? "true" : undefined}
+                      data-active={flyPointing && i === safeFlyActive ? "" : undefined}
+                      onPointerEnter={() => {
+                        setFlyActive(i);
+                        setFlyPointing(true);
+                      }}
+                      onClick={() => pickModel(m)}
                     >
-                      <span>{m.group}</span>
+                      <Glyph model={m} />
+                      <span className="ui-mdpc__title-name" dir="auto">
+                        {m.name}
+                      </span>
+                      {m.flyDetail && (
+                        <span className="ui-mdpc__fly-detail" dir="auto">
+                          {m.flyDetail}
+                        </span>
+                      )}
+                      {m.id === chosen?.id && <CheckIcon />}
                     </div>
-                  )}
-                  <div
-                    id={`${uid}-more-${i}`}
-                    role="option"
-                    aria-selected={m.id === chosen?.id}
-                    aria-disabled={m.disabled || undefined}
-                    className="ui-mdpc__fly-row kmp-fly-row"
-                    data-fly-index={i}
-                    data-disabled={m.disabled ? "true" : undefined}
-                    data-active={flyPointing && i === flyActive ? "" : undefined}
-                    onPointerEnter={() => {
-                      setFlyActive(i);
-                      setFlyPointing(true);
-                    }}
-                    onClick={() => pickModel(m)}
-                  >
-                    <Glyph model={m} />
-                    <span className="ui-mdpc__title-name" dir="auto" title={m.name}>
-                      {m.name}
-                    </span>
-                    {m.id === chosen?.id && <CheckIcon />}
-                  </div>
-                </Fragment>
-              ))}
+                  </Fragment>
+                );
+              })}
             </div>
             {moreNote && <div className="ui-mdpc__fly-note">{moreNote}</div>}
           </div>
@@ -2376,9 +2531,8 @@ const css = /* css */ `
 /* Side-by-side switches when an agent has two or more toggles */
 .ui-mdpc__toggle-row { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .ui-mdpc__toggle-row .ui-mdpc__toggle { min-width: 0; gap: 8px; }
-/* Trigger width morph & pending switch tint */
+/* Trigger width morph */
 .ui-mdpc__trigger[data-morph] { transition: width 260ms var(--ui-mdpc-glide), background-color 160ms ease, color 160ms ease; overflow: hidden; }
-.ui-mdpc__trigger[data-pending] .ui-mdpc__name { color: var(--ui-mdpc-accent); }
 /* Card directional entrance when switching agents on the rail */
 .ui-mdpc__card[data-enter] { animation: ui-mdpc-card-in 240ms var(--ui-mdpc-glide) both; }
 .ui-mdpc__card[data-enter="up"] { --ui-mdpc-from: -6px; }
@@ -2426,6 +2580,7 @@ const css = /* css */ `
 .ui-mdpc__fly-row { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 8px; border-radius: 6px; font-weight: 500; color: var(--ui-mdpc-strong); cursor: pointer; }
 .ui-mdpc__fly-row[data-active] { background: var(--ui-mdpc-fill); }
 .ui-mdpc__fly-row .ui-mdpc__title-name { flex: 1; }
+.ui-mdpc__fly-detail { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; font-size: 12px; font-weight: 400; line-height: 16px; color: var(--ui-mdpc-muted); white-space: nowrap; text-overflow: ellipsis; }
 .ui-mdpc__fly-note { margin: 4px -4px -4px; padding: 6px 12px 8px; border-top: 0.5px solid var(--ui-mdpc-line); font-size: 12px; line-height: 16px; color: var(--ui-mdpc-muted); }
 @keyframes ui-mdpc-fly-in { from { opacity: 0; transform: translateX(-4px) scale(0.98); } }
 @keyframes ui-mdpc-fly-in-left { from { opacity: 0; transform: translateX(4px) scale(0.98); } }

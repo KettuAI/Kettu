@@ -1,5 +1,11 @@
-import { useState } from 'react'
-import { BubbleChatIcon, Copy01Icon, FolderOpenIcon, StopIcon } from '@hugeicons/core-free-icons'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  BubbleChatIcon,
+  Copy01Icon,
+  FolderOpenIcon,
+  MoreHorizontalIcon,
+  StopIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { SessionSummary } from '@shared/agent-host'
@@ -9,8 +15,16 @@ import {
   type BotAvatar as BotAvatarSpec,
 } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
-import { Badge } from '@renderer/components/ui/badge'
-import { Button } from '@renderer/components/ui/button'
+import { Badge, badgeVariants } from '@renderer/components/ui/badge'
+import { Button, buttonVariants } from '@renderer/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -22,9 +36,15 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { botWorkExecutionLevel, findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { basename } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { useBotsStore } from '@renderer/stores/bots'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { sessionTitle } from '@renderer/stores/sessions'
+import {
+  formatBotWorkStatusTitle,
+  resolveBotWorkBarMode,
+  type BotWorkBarMode,
+} from '@shared/bot-work-bar-layout'
 import { addDraftQuote, quoteToken } from './composer/draft-quotes'
 import { botDraftId, flushDraft, readDraft, writeDraft } from './composer/drafts'
 import { useSessionView } from './use-thread'
@@ -35,7 +55,7 @@ import { useSessionView } from './use-thread'
  * message the owning Bot about it, or copy it as their own session.
  */
 export function BotWorkBar({ summary }: { summary: SessionSummary }) {
-  const { t } = useTranslation('bots')
+  const { t, i18n } = useTranslation('bots')
   const botRef = summary.bot
   const knownBot = useBotsStore((s) => (botRef ? s.byId[botRef.botId] : undefined))
   const request = useBotsStore((s) => findBotWorkRequest(s.requestsById, summary))
@@ -47,6 +67,9 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const [promoting, setPromoting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copyOpen, setCopyOpen] = useState(false)
+  const [mode, setMode] = useState<BotWorkBarMode>('expanded')
+  const barRef = useRef<HTMLDivElement>(null)
+  const probeRef = useRef<HTMLDivElement>(null)
 
   const botId = knownBot?.id ?? botRef?.botId ?? null
   const botName = knownBot?.name ?? botRef?.botName ?? t('work.botFallback')
@@ -59,6 +82,97 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const awaitingPermission = summary.status === 'awaiting_permission'
   const projectName = summary.scratch ? null : basename(summary.projectPath)
   const executionLevel = botWorkExecutionLevel(summary.agentId, request, session?.config)
+
+  const statusKey = awaitingPermission
+    ? 'work.barWaiting'
+    : running
+      ? 'work.barRunning'
+      : 'work.barRan'
+  const statusTitle = formatBotWorkStatusTitle(
+    (placeholder) => t(statusKey, { bot: placeholder }),
+    botName,
+  )
+  const levelName = executionLevel ? t(`grants.levels.${executionLevel}`) : null
+  const fullLevelLabel = levelName
+    ? t(running ? 'work.barLevel' : 'work.barLevelPast', { level: levelName })
+    : null
+
+  const measure = useCallback(() => {
+    const bar = barRef.current
+    const probe = probeRef.current
+    if (!bar || !probe) return
+
+    const barStyle = getComputedStyle(bar)
+    const probeStyle = getComputedStyle(probe)
+    const padX =
+      (Number.parseFloat(barStyle.paddingLeft) || 0) +
+      (Number.parseFloat(barStyle.paddingRight) || 0)
+    const gap = Number.parseFloat(probeStyle.columnGap) || Number.parseFloat(probeStyle.gap) || 10
+    const availableWidth = bar.clientWidth - padX
+
+    const outerWidth = (key: string): number => {
+      const el = probe.querySelector<HTMLElement>(`[data-measure="${key}"]`)
+      if (!el) return 0
+      const rectWidth = el.getBoundingClientRect().width
+      const cs = getComputedStyle(el)
+      const marginX =
+        (Number.parseFloat(cs.marginLeft) || 0) + (Number.parseFloat(cs.marginRight) || 0)
+      return rectWidth + marginX
+    }
+
+    const avatarWidth = outerWidth('avatar')
+    const attnWidth = awaitingPermission ? outerWidth('attn') : 0
+    const approvalWidth = awaitingPermission && botId ? outerWidth('approval') : 0
+    const stopWidth = running ? outerWidth('stop') : 0
+    const fullBadgeWidth = fullLevelLabel ? outerWidth('badge-full') : 0
+    const shortBadgeWidth = levelName ? outerWidth('badge-short') : 0
+    const showInProjectWidth = canShowInProject ? outerWidth('show-in-project') : 0
+    const tellBotWidth = botId ? outerWidth('tell-bot') : 0
+    const copyWidth = outerWidth('copy')
+    const moreButtonWidth = outerWidth('more') || 26
+
+    const next = resolveBotWorkBarMode({
+      availableWidth,
+      gap,
+      leadingWidth: avatarWidth + attnWidth,
+      leadingCount: 1 + (awaitingPermission ? 1 : 0),
+      primaryActionsWidth: approvalWidth + stopWidth,
+      primaryActionsCount: (awaitingPermission && botId ? 1 : 0) + (running ? 1 : 0),
+      fullBadgeWidth,
+      shortBadgeWidth,
+      secondaryActionsWidth: showInProjectWidth + tellBotWidth + copyWidth,
+      secondaryActionsCount: (canShowInProject ? 1 : 0) + (botId ? 1 : 0) + 1,
+      moreButtonWidth,
+    })
+    setMode((prev) => (prev === next ? prev : next))
+  }, [awaitingPermission, botId, canShowInProject, fullLevelLabel, levelName, running])
+
+  useLayoutEffect(() => {
+    measure()
+  }, [measure, botName, i18n.language, stopping, promoting])
+
+  useEffect(() => {
+    const bar = barRef.current
+    if (!bar) return
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => measure()) : null
+    ro?.observe(bar)
+    const unsubTheme = onThemeStyleChange(() => measure())
+    let cancelled = false
+    void document.fonts?.ready.then(() => {
+      if (!cancelled) measure()
+    })
+    return () => {
+      cancelled = true
+      ro?.disconnect()
+      unsubTheme()
+    }
+  }, [measure])
+
+  const collapsed = mode !== 'expanded'
+  const compactBadge = mode === 'compact'
+  const showInlineBadge = Boolean(
+    executionLevel && fullLevelLabel && levelName && mode !== 'badge-in-menu',
+  )
 
   const stop = async () => {
     setStopping(true)
@@ -130,11 +244,93 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   }
 
   return (
-    <div className="flex flex-col">
+    <div className="relative flex min-w-0 flex-col">
       <div
+        aria-hidden="true"
+        inert
+        className="pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden"
+      >
+        <div ref={probeRef} className="ks-bar w-max">
+          <span data-measure="avatar" className="size-5 shrink-0" />
+          {awaitingPermission && <span data-measure="attn" className="ks-status__attn" />}
+          {executionLevel && fullLevelLabel && (
+            <span
+              data-measure="badge-full"
+              className={badgeVariants({
+                variant: executionLevel === 'full' ? 'error' : 'neutral',
+              })}
+            >
+              {fullLevelLabel}
+            </span>
+          )}
+          {executionLevel && levelName && (
+            <span
+              data-measure="badge-short"
+              className={badgeVariants({
+                variant: executionLevel === 'full' ? 'error' : 'neutral',
+              })}
+            >
+              {levelName}
+            </span>
+          )}
+          {awaitingPermission && botId && (
+            <span
+              data-measure="approval"
+              className={buttonVariants({ variant: 'default', size: 'dialog' })}
+            >
+              {t('work.goToApproval')}
+            </span>
+          )}
+          {running && (
+            <span
+              data-measure="stop"
+              className={buttonVariants({ variant: 'destructive-tint', size: 'dialog' })}
+            >
+              <span data-icon="inline-start" className="size-3.5 shrink-0" />
+              {t('work.stop')}
+            </span>
+          )}
+          {canShowInProject && (
+            <span
+              data-measure="show-in-project"
+              className={buttonVariants({ variant: 'outline', size: 'dialog' })}
+            >
+              <span data-icon="inline-start" className="size-3.5 shrink-0" />
+              {t('work.showInProject')}
+            </span>
+          )}
+          {botId && (
+            <span
+              data-measure="tell-bot"
+              className={buttonVariants({ variant: 'outline', size: 'dialog' })}
+            >
+              <span data-icon="inline-start" className="size-3.5 shrink-0" />
+              {t('work.tellBot', { bot: botName })}
+            </span>
+          )}
+          <span
+            data-measure="copy"
+            className={buttonVariants({ variant: 'outline', size: 'dialog' })}
+          >
+            <span data-icon="inline-start" className="size-3.5 shrink-0" />
+            {t('work.copyAsMySession')}
+          </span>
+          <span
+            data-measure="more"
+            className={buttonVariants({
+              variant: 'outline',
+              size: 'dialog',
+              className: 'w-6.5 px-0',
+            })}
+          />
+        </div>
+      </div>
+      <div
+        ref={barRef}
         className="ks-bar"
         data-running={running ? '' : undefined}
         data-awaiting-permission={awaitingPermission ? '' : undefined}
+        data-overflow-mode={mode}
       >
         <BotAvatar
           avatar={avatar}
@@ -143,13 +339,13 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
           size={20}
           className="shrink-0"
         />
-        {awaitingPermission && <span className="ks-status__attn" aria-hidden />}
-        <p className="min-w-0 flex-1 truncate" title={t('work.barWatchOnlyHint', { bot: botName })}>
+        {awaitingPermission && mode !== 'badge-in-menu' && (
+          <span className="ks-status__attn" aria-hidden />
+        )}
+        <p className="min-w-0 flex-1 truncate" title={statusTitle}>
           <Trans
             t={t}
-            i18nKey={
-              awaitingPermission ? 'work.barWaiting' : running ? 'work.barRunning' : 'work.barRan'
-            }
+            i18nKey={statusKey}
             values={{ bot: botName }}
             components={{
               b: <b />,
@@ -157,7 +353,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
             }}
           />
         </p>
-        {executionLevel && (
+        {showInlineBadge && executionLevel && (
           <Tooltip>
             <TooltipTrigger
               render={
@@ -167,12 +363,17 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
                 />
               }
             >
-              {t(running ? 'work.barLevel' : 'work.barLevelPast', {
-                level: t(`grants.levels.${executionLevel}`),
-              })}
+              {compactBadge ? levelName : fullLevelLabel}
             </TooltipTrigger>
             <TooltipContent side="top" className="max-w-xs">
-              {t('work.barWatchOnlyHint', { bot: botName })}
+              {compactBadge ? (
+                <div className="flex flex-col gap-0.5">
+                  <div className="font-medium">{fullLevelLabel}</div>
+                  <div>{t('work.barWatchOnlyHint', { bot: botName })}</div>
+                </div>
+              ) : (
+                t('work.barWatchOnlyHint', { bot: botName })
+              )}
             </TooltipContent>
           </Tooltip>
         )}
@@ -196,27 +397,78 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
             {t('work.stop')}
           </Button>
         )}
-        {canShowInProject && (
-          <Button
-            variant="outline"
-            size="dialog"
-            disabled={promoting}
-            onClick={() => void showInProject()}
-          >
-            <Glyph icon={FolderOpenIcon} size={14} data-icon="inline-start" />
-            {t('work.showInProject')}
-          </Button>
+        {collapsed ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="outline"
+                  size="dialog"
+                  className="w-6.5 px-0"
+                  aria-label={t('work.moreActions')}
+                  title={t('work.moreActions')}
+                />
+              }
+            >
+              <Glyph icon={MoreHorizontalIcon} size={14} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="top" align="end" sideOffset={8} className="max-w-72">
+              {mode === 'badge-in-menu' && fullLevelLabel && (
+                <>
+                  <DropdownMenuLabel
+                    className="truncate"
+                    title={t('work.barWatchOnlyHint', { bot: botName })}
+                  >
+                    {fullLevelLabel}
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              {canShowInProject && (
+                <DropdownMenuItem disabled={promoting} onClick={() => void showInProject()}>
+                  <Glyph icon={FolderOpenIcon} size={15} />
+                  <span className="min-w-0 flex-1 truncate">{t('work.showInProject')}</span>
+                </DropdownMenuItem>
+              )}
+              {botId && (
+                <DropdownMenuItem onClick={tellBot}>
+                  <Glyph icon={BubbleChatIcon} size={15} />
+                  <span className="min-w-0 flex-1 truncate">
+                    {t('work.tellBot', { bot: botName })}
+                  </span>
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onClick={() => setCopyOpen(true)}>
+                <Glyph icon={Copy01Icon} size={15} />
+                <span className="min-w-0 flex-1 truncate">{t('work.copyAsMySession')}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          <>
+            {canShowInProject && (
+              <Button
+                variant="outline"
+                size="dialog"
+                disabled={promoting}
+                onClick={() => void showInProject()}
+              >
+                <Glyph icon={FolderOpenIcon} size={14} data-icon="inline-start" />
+                {t('work.showInProject')}
+              </Button>
+            )}
+            {botId && (
+              <Button variant="outline" size="dialog" onClick={tellBot}>
+                <Glyph icon={BubbleChatIcon} size={14} data-icon="inline-start" />
+                {t('work.tellBot', { bot: botName })}
+              </Button>
+            )}
+            <Button variant="outline" size="dialog" onClick={() => setCopyOpen(true)}>
+              <Glyph icon={Copy01Icon} size={14} data-icon="inline-start" />
+              {t('work.copyAsMySession')}
+            </Button>
+          </>
         )}
-        {botId && (
-          <Button variant="outline" size="dialog" onClick={tellBot}>
-            <Glyph icon={BubbleChatIcon} size={14} data-icon="inline-start" />
-            {t('work.tellBot', { bot: botName })}
-          </Button>
-        )}
-        <Button variant="outline" size="dialog" onClick={() => setCopyOpen(true)}>
-          <Glyph icon={Copy01Icon} size={14} data-icon="inline-start" />
-          {t('work.copyAsMySession')}
-        </Button>
       </div>
       {error && (
         <p role="alert" className="animate-in truncate px-2 pt-1 text-xs text-danger fade-in">

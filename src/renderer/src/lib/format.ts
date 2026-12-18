@@ -7,6 +7,7 @@ import {
   type WindowParts,
 } from '@shared/plan-limits'
 import type { TokenUnit } from '@shared/settings'
+import { formatCostAxis } from '@shared/usage-trend-layout'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { currentLocale, i18n } from './i18n'
 import { hostPath } from './host-paths'
@@ -372,6 +373,11 @@ export function usd(amount: number): string {
   return (amount < 100 ? format().usdCents : format().usdWhole).format(amount)
 }
 
+/** Axis-only USD formatter with narrow currency symbol and trimmed trailing zeros: "$10", "$2.5", "$0.05". */
+export function usdAxis(amount: number): string {
+  return formatCostAxis(amount, currentLocale())
+}
+
 /**
  * Single-turn USD cost with adaptive precision so sub-cent turns never round misleadingly to "$0.00":
  * "$123", "$1.25", "$0.042", "$0.0042", "<$0.0001", or "$0.00" when genuinely zero.
@@ -515,6 +521,7 @@ const BALANCE_LABELS = {
   'Prepaid balance': 'usage:limits.prepaidBalance',
   'Extra usage': 'usage:limits.extraUsage',
   'Add-on credits': 'usage:limits.addOnCredits',
+  'Workspace AI Credits': 'usage:limits.workspaceAiCredits',
   'Recharge balance': 'usage:limits.rechargeBalance',
   'Bonus balance': 'usage:limits.bonusBalance',
 } as const

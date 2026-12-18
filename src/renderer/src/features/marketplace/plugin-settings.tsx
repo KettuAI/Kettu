@@ -2,9 +2,15 @@
 // for each setting, a switch for each kind of notice. Each change goes to the host, which answers
 // with the plugin as it is then.
 
-import { useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { PLUGIN_NOTICE_KINDS, type PluginNoticeKind } from '@shared/plugin-channels'
+import {
+  channelKindsMatchSystem,
+  PLUGIN_NOTICE_KINDS,
+  systemEnabledNoticeKinds,
+  type PluginNoticeKind,
+} from '@shared/plugin-channels'
 import {
   settingDescription,
   settingTitle,
@@ -12,6 +18,7 @@ import {
   type PluginSetting,
   type PluginSettingValue,
 } from '@shared/plugins'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import {
   ControlError,
@@ -25,7 +32,7 @@ import { RowFrame, RowText } from '@renderer/features/settings/rows'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
-import { settingRow } from './plugin-model'
+import { channelText, settingRow } from './plugin-model'
 
 type Channel = NonNullable<InstalledKettuPlugin['contents']['channels']>[number]
 
@@ -251,23 +258,131 @@ function SecretField({
   )
 }
 
-/** The kinds of notice the user sends to one of the plugin's channels, a switch for each. */
-export function ChannelRows({
+/**
+ * One plugin channel's notice-kind section: states that channel notices are independent of
+ * Settings > Notifications and offers a one-shot copy of the current system toggles.
+ */
+export function PluginChannelSection({
   plugin,
   channel,
 }: {
   plugin: InstalledKettuPlugin
   channel: Channel
 }) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const notifications = scope.useSettingsStore((s) => s.settings.notifications)
+  const [syncing, setSyncing] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const copiedTimer = useRef<number | null>(null)
+
+  useEffect(
+    () => () => {
+      if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current)
+    },
+    [],
+  )
+
+  const text = channelText(channel)
+  const picked = plugin.channelKinds?.[channel.id] ?? []
+  const matchesSystem = channelKindsMatchSystem(picked, notifications)
+
+  const copyFromSystem = async (): Promise<void> => {
+    setSyncing(true)
+    setError(null)
+    const kinds = systemEnabledNoticeKinds(notifications)
+    const failed = await put(scope, () =>
+      scope.request('plugins.setChannelKinds', { pluginId: plugin.id, channel: channel.id, kinds }),
+    )
+    setSyncing(false)
+    setError(failed)
+    if (failed === null) {
+      setCopied(true)
+      if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current)
+      copiedTimer.current = window.setTimeout(() => {
+        copiedTimer.current = null
+        setCopied(false)
+      }, 1800)
+    }
+  }
+
+  return (
+    <section className="k-plug-sec">
+      <div className="k-plug-sec__head">
+        <h3>
+          {t('plugin.page.notices')}
+          <span className="k-plug-sec__sub">{text.title}</span>
+        </h3>
+        <span role="status" className="sr-only">
+          {copied ? t('plugin.page.noticesMatched') : ''}
+        </span>
+        <SetButton
+          size="sm"
+          className="shrink-0"
+          loading={syncing}
+          disabled={syncing || matchesSystem}
+          icon={copied ? <Icon icon={Tick02Icon} size={14} /> : undefined}
+          title={
+            matchesSystem
+              ? t('plugin.page.noticesMatchesSystem')
+              : t('plugin.page.noticesMatchSystemHint')
+          }
+          onClick={() => void copyFromSystem()}
+        >
+          {t('plugin.page.noticesMatchSystem')}
+        </SetButton>
+      </div>
+      <p className="k-plug-sec__lead">{t('plugin.page.noticesIndependent')}</p>
+      <div className="ui-sg-card">
+        <ChannelRows
+          plugin={plugin}
+          channel={channel}
+          disabled={syncing}
+          error={error}
+          onError={setError}
+          onPicked={() => {
+            if (copiedTimer.current !== null) {
+              window.clearTimeout(copiedTimer.current)
+              copiedTimer.current = null
+            }
+            setCopied(false)
+          }}
+        />
+      </div>
+      <p className="k-plug-sec__hint">{text.description ?? t('plugin.page.noticesHint')}</p>
+    </section>
+  )
+}
+
+/** The kinds of notice the user sends to one of the plugin's channels, a switch for each. */
+export function ChannelRows({
+  plugin,
+  channel,
+  disabled = false,
+  error: controlledError,
+  onError,
+  onPicked,
+}: {
+  plugin: InstalledKettuPlugin
+  channel: Channel
+  disabled?: boolean
+  error?: string | null
+  onError?: (error: string | null) => void
+  onPicked?: () => void
+}) {
   const { t } = useTranslation('settings')
   const scope = useHostScope()
-  const [error, setError] = useState<string | null>(null)
+  const [localError, setLocalError] = useState<string | null>(null)
+  const error = onError ? (controlledError ?? null) : localError
+  const reportError = onError ?? setLocalError
   const picked = plugin.channelKinds?.[channel.id] ?? []
   const pick = (kind: PluginNoticeKind, on: boolean): void => {
+    onPicked?.()
     const kinds = on ? [...picked, kind] : picked.filter((item) => item !== kind)
     void put(scope, () =>
       scope.request('plugins.setChannelKinds', { pluginId: plugin.id, channel: channel.id, kinds }),
-    ).then(setError)
+    ).then(reportError)
   }
   return (
     <>
@@ -285,6 +400,7 @@ export function ChannelRows({
           <SettingSwitch
             label={t(`notifications.${kind}.name`)}
             checked={picked.includes(kind)}
+            disabled={disabled}
             onChange={(on) => pick(kind, on)}
           />
         </RowFrame>

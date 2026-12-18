@@ -2,7 +2,15 @@
 // 原始 YAML 文本为唯一真实来源；表单与顶栏读取即时解析视图（避免 IME 输入跳标与吞字），
 // 仅对重型 DAG 画布做延迟渲染；顶栏基于 `@container/top-bar` 渐进降级确保全宽度零撞车。
 
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import {
   Alert02Icon,
   ArrowLeft02Icon,
@@ -42,9 +50,11 @@ import {
   type WorkflowAstView,
 } from '@shared/workflow-ast'
 import {
+  isWorkflowDraftDirty,
   resolveWorkflowAiPlanProjectPath,
   resolveWorkflowAiRewrite,
   resolveWorkflowRunNowTarget,
+  resolveWorkflowValidationError,
 } from '@shared/workflow-editor'
 import { canShow } from '@renderer/app/history'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -62,18 +72,24 @@ import {
   ResizablePanelGroup,
 } from '@renderer/components/ui/resizable'
 import { toast } from '@renderer/components/ui/toast'
+import { UnsavedDot } from '@renderer/components/unsaved-prompt'
 import { chooseWorkflowSelection } from '@renderer/features/session/new-session/workflow-choice'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { dialogOpen } from '@renderer/lib/overlay-layers'
+import { isMod } from '@renderer/lib/platform'
+import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
+import { useBackLayer } from '@renderer/stores/back-layers'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
+import { runWithoutUnsavedGuard, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
 import { goBack, openNewSession, openWorkflowEditor } from '@renderer/stores/view'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
 import { EditorDagCanvas } from './editor-dag-canvas'
@@ -125,29 +141,48 @@ export default function WorkflowEditorPage({
   // 宽屏在画布模式默认展开属性面板；切分屏/YAML 自动收起以消除 4 列挤压，用户可随时手动开关。
   const [inspectorOpen, setInspectorOpen] = useState(true)
   const [narrowInspectorOpen, setNarrowInspectorOpen] = useState(false)
-  const [yamlText, setYamlText] = useState<string>(() => defaultWorkflowYaml())
+  const [initialYaml] = useState<string>(() => defaultWorkflowYaml())
+  const [yamlText, setYamlText] = useState<string>(initialYaml)
+  const [baselineYaml, setBaselineYaml] = useState<string>(initialYaml)
   const [fallbackView, setFallbackView] = useState<WorkflowAstView | null>(
-    () => inspectWorkflowYamlCached(defaultWorkflowYaml()).view,
+    () => inspectWorkflowYamlCached(initialYaml).view,
   )
   const [serverProblems, setServerProblems] = useState<WorkflowProblem[]>([])
   const [entry, setEntry] = useState<WireWorkflowEntry | null>(null)
   const [selectedStepId, setSelectedStepId] = useState<string>('plan')
   const [history, setHistory] = useState<HistoryStack>({ past: [], future: [] })
 
-  const yamlRef = useRef(yamlText)
-  const historyRef = useRef(history)
-  useEffect(() => {
-    yamlRef.current = yamlText
-  }, [yamlText])
-  useEffect(() => {
-    historyRef.current = history
-  }, [history])
-
-  const [dirty, setDirty] = useState(workflowId === null)
   const [saving, setSaving] = useState(false)
   const loadKey = workflowId ? `${hostId ?? ''}:${workflowId}` : null
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
   const loading = loadKey !== null && loadedKey !== loadKey
+
+  const yamlRef = useRef(yamlText)
+  const baselineRef = useRef(baselineYaml)
+  const historyRef = useRef(history)
+  const loadingRef = useRef(loading)
+  const savingRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    yamlRef.current = yamlText
+  }, [yamlText])
+  useLayoutEffect(() => {
+    baselineRef.current = baselineYaml
+  }, [baselineYaml])
+  useLayoutEffect(() => {
+    loadingRef.current = loading
+  }, [loading])
+  useEffect(() => {
+    historyRef.current = history
+  }, [history])
 
   // 顶栏点击原地编辑标题状态
   const [editingTitle, setEditingTitle] = useState(false)
@@ -201,8 +236,10 @@ export default function WorkflowEditorPage({
         setEntry(res.entry)
         setServerProblems(res.entry.problems)
         if (res.text) {
-          setYamlText(res.text)
           yamlRef.current = res.text
+          baselineRef.current = res.text
+          setYamlText(res.text)
+          setBaselineYaml(res.text)
           const emptyHistory: HistoryStack = { past: [], future: [] }
           historyRef.current = emptyHistory
           setHistory(emptyHistory)
@@ -211,8 +248,10 @@ export default function WorkflowEditorPage({
             setFallbackView(parsed.view)
             setSelectedStepId(parsed.view.steps[0]?.id ?? '')
           }
+        } else {
+          baselineRef.current = yamlRef.current
+          setBaselineYaml(yamlRef.current)
         }
-        setDirty(false)
       })
       .catch((error: unknown) => {
         if (active) toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -278,7 +317,6 @@ export default function WorkflowEditorPage({
       yamlRef.current = nextText
       setYamlText(nextText)
       setServerProblems([])
-      setDirty(true)
       syncParsedSelection(nextText, nextSelectedStepId)
     },
     [syncParsedSelection],
@@ -299,7 +337,6 @@ export default function WorkflowEditorPage({
     yamlRef.current = previous
     setYamlText(previous)
     setServerProblems([])
-    setDirty(true)
     syncParsedSelection(previous)
   }, [syncParsedSelection])
 
@@ -317,16 +354,115 @@ export default function WorkflowEditorPage({
     yamlRef.current = next
     setYamlText(next)
     setServerProblems([])
-    setDirty(true)
     syncParsedSelection(next)
   }, [syncParsedSelection])
 
-  // 全局撤销/重做快捷键与窄屏属性面板 Escape 关闭（不抢占输入框与 CodeMirror 原生编辑栈）。
+  const dirty = useMemo(
+    () => !loading && isWorkflowDraftDirty(yamlText, baselineYaml),
+    [loading, yamlText, baselineYaml],
+  )
+  const isLiveDirty = useCallback(
+    () => !loadingRef.current && isWorkflowDraftDirty(yamlRef.current, baselineRef.current),
+    [],
+  )
+  const validationError = useMemo(
+    () => resolveWorkflowValidationError(inspection, serverProblems),
+    [inspection, serverProblems],
+  )
+
+  const updateMeta = useCallback(
+    (patch: WorkflowAstMetaPatch) => {
+      const current = yamlRef.current
+      const next = patchWorkflowMeta(current, patch)
+      if (next !== current) applyYaml(next)
+    },
+    [applyYaml],
+  )
+
+  const commitTitleEdit = useCallback(() => {
+    const trimmed = titleDraft.trim()
+    if (trimmed && trimmed !== (activeView?.name ?? '')) {
+      updateMeta({ name: trimmed })
+    }
+    setEditingTitle(false)
+  }, [activeView?.name, titleDraft, updateMeta])
+
+  const editingTitleRef = useRef(editingTitle)
+  const commitTitleEditRef = useRef(commitTitleEdit)
+  useLayoutEffect(() => {
+    editingTitleRef.current = editingTitle
+    commitTitleEditRef.current = commitTitleEdit
+  }, [editingTitle, commitTitleEdit])
+
+  const saveAndApprove = useCallback(
+    async (
+      asCopy = false,
+      options?: { navigateOnIdChange?: boolean },
+    ): Promise<WireWorkflowEntry | null> => {
+      if (savingRef.current) return null
+      const savedYaml = yamlRef.current
+      const liveInspection = inspectWorkflowYamlCached(savedYaml)
+      if (liveInspection.syntaxError) {
+        toast(liveInspection.syntaxError, undefined, { tone: 'warning' })
+        return null
+      }
+      savingRef.current = true
+      setSaving(true)
+      try {
+        const targetId = isPlugin || asCopy ? undefined : (entry?.id ?? workflowId ?? undefined)
+        const res = await hostAt(hostId, 'workflows.save', {
+          ...(targetId ? { workflowId: targetId } : {}),
+          text: savedYaml,
+          approve: true,
+        })
+        if (!mountedRef.current) return null
+        setEntry(res.entry)
+        setServerProblems(res.problems)
+        await useWorkflowsStore.getState().load(hostId)
+        if (!mountedRef.current) return null
+        if (res.problems.length > 0) {
+          toast(res.problems[0]!.message, undefined, { tone: 'warning' })
+          return null
+        }
+        baselineRef.current = savedYaml
+        setBaselineYaml(savedYaml)
+        const stillDirty = isWorkflowDraftDirty(yamlRef.current, savedYaml)
+        toast(t('editor.savedToast', { name: res.entry.name }), undefined, { tone: 'success' })
+        if (
+          (options?.navigateOnIdChange ?? true) &&
+          !stillDirty &&
+          (!targetId || targetId !== res.entry.id)
+        ) {
+          runWithoutUnsavedGuard(() => openWorkflowEditor(res.entry.id, hostId))
+        }
+        return res.entry
+      } catch (error) {
+        if (mountedRef.current) {
+          toast(errorMessage(error), undefined, { tone: 'warning' })
+        }
+        return null
+      } finally {
+        savingRef.current = false
+        if (mountedRef.current) setSaving(false)
+      }
+    },
+    [entry, hostId, isPlugin, t, workflowId],
+  )
+
+  // 全局保存、撤销/重做快捷键与窄屏属性面板 Escape 关闭（不抢占输入框与 CodeMirror 原生撤销栈）。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (isShortcutRecordingActive() || dialogOpen()) return
       if (event.key === 'Escape' && narrow && narrowInspectorOpen) {
         event.preventDefault()
         setNarrowInspectorOpen(false)
+        return
+      }
+      if (isMod(event) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        if (editingTitleRef.current) commitTitleEditRef.current()
+        void saveAndApprove(false)
         return
       }
       const target = event.target as HTMLElement | null
@@ -352,7 +488,7 @@ export default function WorkflowEditorPage({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [narrow, narrowInspectorOpen, handleUndo, handleRedo])
+  }, [narrow, narrowInspectorOpen, handleUndo, handleRedo, saveAndApprove])
 
   // 切换三视图时联动右侧属性面板：进入分屏或 YAML 自动收起，回到画布恢复展开。
   const handleViewModeChange = useCallback((next: EditorViewMode) => {
@@ -407,15 +543,6 @@ export default function WorkflowEditorPage({
       toast(t(toastKey), undefined, { tone: 'success' })
     },
     [applyYaml, t],
-  )
-
-  const updateMeta = useCallback(
-    (patch: WorkflowAstMetaPatch) => {
-      const current = yamlRef.current
-      const next = patchWorkflowMeta(current, patch)
-      if (next !== current) applyYaml(next)
-    },
-    [applyYaml],
   )
 
   const updateSelectedStep = useCallback(
@@ -491,52 +618,10 @@ export default function WorkflowEditorPage({
     setEditingTitle(true)
   }
 
-  const commitTitleEdit = () => {
-    const trimmed = titleDraft.trim()
-    if (trimmed && trimmed !== (activeView?.name ?? '')) {
-      updateMeta({ name: trimmed })
-    }
-    setEditingTitle(false)
-  }
-
-  const saveAndApprove = async (asCopy = false): Promise<WireWorkflowEntry | null> => {
-    if (inspection.syntaxError) {
-      toast(inspection.syntaxError, undefined, { tone: 'warning' })
-      return null
-    }
-    setSaving(true)
-    try {
-      const targetId = isPlugin || asCopy ? undefined : (entry?.id ?? workflowId ?? undefined)
-      const res = await hostAt(hostId, 'workflows.save', {
-        ...(targetId ? { workflowId: targetId } : {}),
-        text: yamlRef.current,
-        approve: true,
-      })
-      setEntry(res.entry)
-      setServerProblems(res.problems)
-      setDirty(false)
-      await useWorkflowsStore.getState().load(hostId)
-      if (res.problems.length > 0) {
-        toast(res.problems[0]!.message, undefined, { tone: 'warning' })
-        return null
-      }
-      toast(t('editor.savedToast', { name: res.entry.name }), undefined, { tone: 'success' })
-      if (!targetId || targetId !== res.entry.id) {
-        openWorkflowEditor(res.entry.id, hostId)
-      }
-      return res.entry
-    } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-      return null
-    } finally {
-      setSaving(false)
-    }
-  }
-
   const runNow = async () => {
     let target = entry
     if (dirty || !target || target.approval !== 'approved') {
-      target = await saveAndApprove()
+      target = await saveAndApprove(false, { navigateOnIdChange: false })
     }
     if (!target) return
     const runTarget = resolveWorkflowRunNowTarget(projects, hostId)
@@ -606,6 +691,23 @@ export default function WorkflowEditorPage({
   const hasComments = activeView?.hasComments ?? false
   const workflowTitle = activeView?.name?.trim() || t('editor.newTitle')
   const needsSave = dirty || entry?.approval !== 'approved'
+
+  const handleGuardSave = useCallback(async (): Promise<boolean> => {
+    const saved = await saveAndApprove(false, { navigateOnIdChange: false })
+    return saved !== null && !isLiveDirty()
+  }, [isLiveDirty, saveAndApprove])
+
+  useUnsavedGuard({
+    scope: 'main',
+    dirty,
+    isDirty: isLiveDirty,
+    name: workflowTitle,
+    validationError,
+    onSave: handleGuardSave,
+  })
+
+  useBackLayer(true, () => goBack(canShow))
+  useBackLayer(narrow && narrowInspectorOpen, () => setNarrowInspectorOpen(false))
 
   const originBadge = useMemo(() => {
     const parts: string[] = []
@@ -696,13 +798,7 @@ export default function WorkflowEditorPage({
               className="-mx-0.5 h-7 min-w-14 max-w-full shrink px-1.5 font-sans text-label font-semibold text-primary"
             >
               <span className="truncate">{workflowTitle}</span>
-              {dirty && (
-                <span
-                  aria-label={t('editor.unsavedChanges')}
-                  title={t('editor.unsavedChanges')}
-                  className="size-1.5 shrink-0 rounded-full bg-(--control-on)"
-                />
-              )}
+              {dirty && <UnsavedDot />}
             </Button>
           )}
           {totalErrors > 0 ? (

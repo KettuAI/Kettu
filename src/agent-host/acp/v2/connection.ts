@@ -25,6 +25,7 @@ import {
   type McpServer as AcpV2McpServer,
   type Stream,
 } from '@agentclientprotocol/sdk/experimental/v2/unstable'
+import { isFullAccessMode } from '@shared/agents'
 import { clampConfigThoughtLevel } from '@shared/effort'
 import {
   harnessOf,
@@ -131,6 +132,7 @@ import {
   codebuddyModelSelection,
   isCodebuddyModelDependentOption,
   type CodebuddyInitialModel,
+  type CodebuddyModelSyncResult,
 } from '../codebuddy-tools'
 import {
   CURSOR_PARAMETERIZED_MODEL_PICKER_META,
@@ -528,12 +530,13 @@ export class AcpV2Connection implements AgentConnection {
   /** CodeBuddy sessions whose runtime model has already been explicitly synced in this attachment. */
   private readonly codebuddySyncedModels = new Set<string>()
   /** Deduplicates concurrent pre-prompt or pre-option CodeBuddy initial model sync requests. */
-  private readonly codebuddySyncInFlight = new Map<string, Promise<ConfigOption[] | null>>()
+  private readonly codebuddySyncInFlight = new Map<string, Promise<CodebuddyModelSyncResult>>()
   private readonly openAsks = new OpenAsks()
   private ompElicitationSeq = 0
   private version: string | null = null
   private canCloseSession = false
   private fullAccess = false
+  private readonly fullAccessSessions = new Set<string>()
   private codebuddyNoPersist = false
   private agyAppDataDirRouting = false
   readonly offersFullAccess?: () => boolean
@@ -657,6 +660,33 @@ export class AcpV2Connection implements AgentConnection {
           terminals: this.terminals,
           echoedUserMessages: run.echoedUserMessages,
         })
+        if (this.isSessionFullAccess(ctx.params.sessionId, target)) {
+          const allowOption =
+            mapped.options.find((option) => option.kind === 'allow_once') ??
+            mapped.options.find((option) => option.kind === 'allow_always')
+          if (allowOption) {
+            // Respect PLUG-7: permission plugins may still deny before auto-allowing.
+            if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+              const denied = await target.checkPermissionPlugin(
+                {
+                  toolCallId: mapped.toolCallId,
+                  toolEntryId: mapped.entryId,
+                  output: mapped.output,
+                  options: mapped.options,
+                  ...(mapped.reason ? { reason: mapped.reason } : {}),
+                },
+                ctx.signal,
+              )
+              if (denied !== null) {
+                const picked = optionAnswer(denied)
+                return picked === 'cancelled'
+                  ? { outcome: { outcome: 'cancelled' as const } }
+                  : { outcome: { outcome: 'selected' as const, optionId: picked.optionId } }
+              }
+            }
+            return { outcome: { outcome: 'selected' as const, optionId: allowOption.id } }
+          }
+        }
         let answer: PermissionAnswer
         try {
           answer = await target.requestPermission(
@@ -1838,13 +1868,13 @@ export class AcpV2Connection implements AgentConnection {
     this.codebuddyUnsyncedModels.delete(sessionId)
   }
 
-  private async syncCodebuddyModel(sessionId: string): Promise<ConfigOption[] | null> {
-    if (!this.codebuddy || this.isClosed) return null
+  private async syncCodebuddyModel(sessionId: string): Promise<CodebuddyModelSyncResult> {
+    if (!this.codebuddy || this.isClosed) return { status: 'synced', config: null }
     const existing = this.codebuddySyncInFlight.get(sessionId)
     if (existing) return existing
     const pending = this.codebuddyUnsyncedModels.get(sessionId)
-    if (!pending) return null
-    const run = (async (): Promise<ConfigOption[] | null> => {
+    if (!pending) return { status: 'synced', config: null }
+    const run = (async (): Promise<CodebuddyModelSyncResult> => {
       try {
         const response = await this.call(() =>
           this.connection.agent.request(methods.agent.session.setConfigOption, {
@@ -1855,17 +1885,24 @@ export class AcpV2Connection implements AgentConnection {
           }),
         )
         this.markCodebuddyModelSynced(sessionId)
-        return this.mapConfig(response.configOptions)
+        return { status: 'synced', config: this.mapConfig(response.configOptions) }
       } catch (error) {
-        if (this.isClosed) return null
+        if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
+          return { status: 'synced', config: null }
+        }
         if (error instanceof AgentRequestError && error.code === -32601) {
           this.markCodebuddyModelSynced(sessionId)
+          this.hooks.log(
+            'warn',
+            `CodeBuddy session ${sessionId} does not support syncing initial model ${pending.value}: ${error.message}`,
+          )
+          return { status: 'unsupported' }
         }
         this.hooks.log(
           'warn',
           `CodeBuddy session ${sessionId} failed to sync initial model ${pending.value}: ${(error as Error).message}`,
         )
-        return null
+        return { status: 'failed', model: pending.value, error }
       }
     })().finally(() => {
       if (this.codebuddySyncInFlight.get(sessionId) === run) {
@@ -1876,30 +1913,60 @@ export class AcpV2Connection implements AgentConnection {
     return run
   }
 
+  private codebuddySyncError(model: string, error: unknown): AgentRequestError {
+    if (
+      error instanceof AgentRequestError &&
+      (error.kind === 'closed' || error.kind === 'auth_required')
+    ) {
+      return error
+    }
+    const detail = error instanceof Error ? error.message : String(error)
+    return new AgentRequestError(
+      'agent_error',
+      t('codebuddy.model.syncFailed', {
+        agent: this.hooks.name ?? 'Codebuddy Code',
+        model,
+        error: detail,
+      }),
+      error instanceof AgentRequestError ? error.code : null,
+      error instanceof AgentRequestError ? error.data : undefined,
+    )
+  }
+
   private async ensureCodebuddyModelBeforePrompt(
     sessionId: string,
     isAborted?: () => boolean,
   ): Promise<void> {
-    if (!this.codebuddy) return
-    const updated = await this.syncCodebuddyModel(sessionId)
-    if (
-      !updated ||
-      updated.length === 0 ||
-      isAborted?.() ||
-      this.isClosed ||
-      !this.runs.has(sessionId)
-    ) {
-      return
-    }
-    const target = this.targets.get(sessionId)
-    if (!target) return
-    const current = target.context().thread.session.config
-    const merged = mergeConfig(current, updated)
-    if (JSON.stringify(current) !== JSON.stringify(merged)) {
-      target.apply({
-        patches: [{ op: 'session.update', changes: { config: merged } }],
-        effects: [],
-      })
+    if (!this.codebuddy || !this.codebuddyUnsyncedModels.has(sessionId)) return
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (isAborted?.() || this.isClosed || !this.runs.has(sessionId)) return
+      if (!this.codebuddyUnsyncedModels.has(sessionId)) return
+      const outcome = await this.syncCodebuddyModel(sessionId)
+      if (isAborted?.() || this.isClosed || !this.runs.has(sessionId)) return
+      if (outcome.status === 'unsupported') return
+      if (outcome.status === 'synced') {
+        const updated = outcome.config
+        if (!updated || updated.length === 0) return
+        const target = this.targets.get(sessionId)
+        if (!target) return
+        const current = target.context().thread.session.config
+        const merged = mergeConfig(current, updated)
+        if (JSON.stringify(current) !== JSON.stringify(merged)) {
+          target.apply({
+            patches: [{ op: 'session.update', changes: { config: merged } }],
+            effects: [],
+          })
+        }
+        return
+      }
+      if (!this.codebuddyUnsyncedModels.has(sessionId)) return
+      if (
+        attempt === 0 &&
+        !(outcome.error instanceof AgentRequestError && outcome.error.kind === 'auth_required')
+      ) {
+        continue
+      }
+      throw this.codebuddySyncError(outcome.model, outcome.error)
     }
   }
 
@@ -1970,7 +2037,10 @@ export class AcpV2Connection implements AgentConnection {
         requireModelOption: !options.hidden,
       },
     )
-    if (!options.hidden) this.rememberAgyMode(response.sessionId, config)
+    if (!options.hidden) {
+      this.rememberAgyMode(response.sessionId, config)
+      this.syncFullAccessState(response.sessionId, config, options.fullAccess === true)
+    }
     this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
     return {
       sessionId: response.sessionId,
@@ -2021,7 +2091,10 @@ export class AcpV2Connection implements AgentConnection {
       this.mapConfig(response.configOptions),
       { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
     )
-    if (!options.hidden) this.rememberAgyMode(sessionId, config)
+    if (!options.hidden) {
+      this.rememberAgyMode(sessionId, config)
+      this.syncFullAccessState(sessionId, config, options.fullAccess === true)
+    }
     this.noteCodebuddyUnsyncedModel(sessionId, config, options)
     return { config }
   }
@@ -2060,7 +2133,10 @@ export class AcpV2Connection implements AgentConnection {
         preferredModel: previousModel,
       },
     )
-    if (!options.hidden) this.rememberAgyMode(sessionId, config)
+    if (!options.hidden) {
+      this.rememberAgyMode(sessionId, config)
+      this.syncFullAccessState(sessionId, config, options.fullAccess === true)
+    }
     this.noteCodebuddyUnsyncedModel(sessionId, config, options)
     return { config }
   }
@@ -2185,7 +2261,10 @@ export class AcpV2Connection implements AgentConnection {
         config = [...config, { ...sourceMode, value: HELD_MODE, pending: undefined }]
       }
     }
-    if (!options.hidden) this.rememberAgyMode(response.sessionId, config)
+    if (!options.hidden) {
+      this.rememberAgyMode(response.sessionId, config)
+      this.syncFullAccessState(response.sessionId, config, options.fullAccess === true)
+    }
     this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
     return {
       sessionId: response.sessionId,
@@ -2275,6 +2354,7 @@ export class AcpV2Connection implements AgentConnection {
     this.sessionProcesses.delete(sessionId)
     this.unprompted.delete(sessionId)
     this.agyHidden.delete(sessionId)
+    this.fullAccessSessions.delete(sessionId)
     this.agyDirtyHidden.delete(sessionId)
     this.agyAppDataDirs.delete(sessionId)
     this.agyModes.delete(sessionId)
@@ -2828,7 +2908,38 @@ export class AcpV2Connection implements AgentConnection {
         this.agyPoisonedSessions.delete(sessionId)
       }
     }
+    this.syncFullAccessState(
+      sessionId,
+      mapped,
+      typeof value === 'string' && isFullAccessMode(value),
+    )
     return mapped
+  }
+
+  private syncFullAccessState(
+    sessionId: string,
+    config: readonly ConfigOption[],
+    explicitFullAccess: boolean,
+  ): void {
+    const modeOption = config.find(
+      (option) => option.category === 'mode' && option.type === 'select',
+    )
+    if (modeOption && typeof modeOption.value === 'string') {
+      if (isFullAccessMode(modeOption.value)) this.fullAccessSessions.add(sessionId)
+      else this.fullAccessSessions.delete(sessionId)
+      return
+    }
+    if (explicitFullAccess) this.fullAccessSessions.add(sessionId)
+  }
+
+  private isSessionFullAccess(sessionId: string, target: SessionTarget): boolean {
+    const rootId = this.rootOf(sessionId)
+    if (this.fullAccessSessions.has(sessionId) || this.fullAccessSessions.has(rootId)) return true
+    const config = target.context().thread.session.config
+    const modeOption = config.find(
+      (option) => option.category === 'mode' && option.type === 'select',
+    )
+    return typeof modeOption?.value === 'string' && isFullAccessMode(modeOption.value)
   }
 
   isAgySessionPoisoned(sessionId: string): boolean {

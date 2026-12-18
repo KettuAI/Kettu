@@ -1,7 +1,9 @@
 import type { CSSProperties } from 'react'
 import { ComputerIcon, ServerStack01Icon } from '@hugeicons/core-free-icons'
+import { presetIconSvgDataUrl } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { useProvidersStore } from '@renderer/stores/providers'
 import { getBrandAsset } from './brand-icons'
 
 const LOCAL_COMPUTER_IDS = new Set(['cliproxy', 'cliproxyapi', 'local'])
@@ -28,6 +30,8 @@ export interface ProviderMarkProps {
   id?: string | null
   name?: string
   icon?: string | null
+  /** Optional inline static vector SVG icon from a signed remote preset manifest. */
+  iconSvg?: string | null
   presetId?: string | null
   local?: boolean
   isLocal?: boolean
@@ -41,6 +45,7 @@ export function ProviderMark({
   id,
   name = '',
   icon,
+  iconSvg,
   presetId,
   local = false,
   isLocal = false,
@@ -53,6 +58,16 @@ export function ProviderMark({
   const isLocalProxy = local || isLocal
   const candidates = [icon, id, presetId, name]
   const rawKey = (icon ?? id ?? presetId ?? '').trim().toLowerCase()
+  const dynamicIconSrc = useProvidersStore((s) => {
+    if (plain) return null
+    for (const candidate of candidates) {
+      if (!candidate) continue
+      const key = candidate.trim().toLowerCase()
+      const hit = key ? s.dynamicIcons[key] : undefined
+      if (hit) return hit
+    }
+    return null
+  })
 
   if (!plain) {
     for (const candidate of candidates) {
@@ -97,6 +112,26 @@ export function ProviderMark({
             className="kmp-brand-svg"
             style={{ width: size, height: size, fontSize: size }}
             dangerouslySetInnerHTML={{ __html: asset.svg }}
+          />
+        </span>
+      )
+    }
+
+    const remoteSvgSrc = (iconSvg ? presetIconSvgDataUrl(iconSvg) : null) ?? dynamicIconSrc
+    if (remoteSvgSrc) {
+      return (
+        <span
+          aria-hidden
+          className="relative grid shrink-0 place-items-center text-primary"
+          style={boxStyle}
+        >
+          <img
+            src={remoteSvgSrc}
+            width={size}
+            height={size}
+            alt=""
+            draggable={false}
+            className="kmp-brand kmp-brand--tile"
           />
         </span>
       )

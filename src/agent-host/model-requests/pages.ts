@@ -53,7 +53,7 @@ export async function readPageFrom(
     const chunk = await source.read(start, at - start)
     const data = Buffer.concat([chunk, rest])
     let stop = data.length
-    for (;;) {
+    while (stop > 0) {
       const newline = data.lastIndexOf(NEWLINE, stop - 1)
       if (newline === -1 && start > 0) break
       const bytes = data.subarray(newline + 1, stop)

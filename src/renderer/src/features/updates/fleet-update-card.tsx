@@ -12,7 +12,13 @@ import {
   FLEET_UPDATE_ROW,
   type FleetHarnessItem,
 } from '@shared/fleet-harness-updates'
-import { canAnswerUpdateConfirmation, type FleetNodeSnapshot } from '@shared/fleet-updates'
+import {
+  canAnswerUpdateConfirmation,
+  containerManualUpdateCommand,
+  isActionableManualSkipReason,
+  isManualDaemonSkipReason,
+  type FleetNodeSnapshot,
+} from '@shared/fleet-updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommandLine } from '@renderer/components/command-line'
 import {
@@ -76,7 +82,11 @@ const MINUTE = 60_000
 
 export type ActiveFleetDialog =
   | { kind: 'confirm'; node: FleetNodeSnapshot }
-  | { kind: 'manual-command'; node: FleetNodeSnapshot; variant: 'old_daemon' | 'foreground' }
+  | {
+      kind: 'manual-command'
+      node: FleetNodeSnapshot
+      variant: 'old_daemon' | 'foreground' | 'container'
+    }
   | { kind: 'link-only'; node: FleetNodeSnapshot }
 
 function nodeKeyOf(node: FleetNodeSnapshot): string {
@@ -101,8 +111,7 @@ function nodeTone(node: FleetNodeSnapshot): 'bad' | 'warn' | 'new' | null {
     node.phase === 'awaiting_confirmation' ||
     node.phase === 'awaiting_host' ||
     (node.phase === 'restarting' && node.restartTimedOut) ||
-    node.skipReason === 'old_daemon' ||
-    node.skipReason === 'link_only'
+    isActionableManualSkipReason(node.skipReason)
   ) {
     return 'warn'
   }
@@ -162,6 +171,8 @@ function nodeSubtext(node: FleetNodeSnapshot, t: TFunction<'updates'>): string {
     case 'unknown':
       return t('fleet.nodeUnknown')
     case 'skipped':
+      if (node.skipReason === 'container') return t('fleet.nodeContainer')
+      if (node.skipReason === 'foreground') return t('fleet.nodeForeground')
       if (node.skipReason === 'old_daemon') return t('fleet.nodeOldDaemon')
       if (node.skipReason === 'link_only') return t('fleet.nodeLinkOnly')
       if (node.skipReason === 'development') return t('fleet.nodeDev')
@@ -415,10 +426,15 @@ export function FleetUpdateCard() {
               const busy = Boolean(pendingActions[key])
               const hostLabel = node.isSelf ? t('fleet.thisComputer') : node.name
               const tone = nodeTone(node)
-              const isOldDaemon = node.skipReason === 'old_daemon'
+              const isManualDaemon = isManualDaemonSkipReason(node.skipReason)
               const isForeground = node.phase === 'failed' && node.error === 'update_foreground'
               const inlineCommand =
-                isOldDaemon || isForeground ? (node.manualCommand ?? 'kettu update') : null
+                isManualDaemon || isForeground
+                  ? (node.manualCommand ??
+                    (node.skipReason === 'container'
+                      ? containerManualUpdateCommand(node.targetVersion)
+                      : 'kettu update'))
+                  : null
               const commandOpen = Boolean(inlineCommand && expandedCommands[key])
 
               return (
@@ -821,29 +837,34 @@ export function FleetTaskDialog({
   if (dialog && dialog !== shown) setShown(dialog)
 
   const open = dialog !== null
-  const confirmHostId = shown?.kind === 'confirm' ? shown.node.id : null
-  const liveConfirmNode =
-    confirmHostId !== null
-      ? (summary.nodes.find((entry) => entry.id === confirmHostId) ?? null)
+  const trackedHostId = shown ? shown.node.id : null
+  const liveTrackedNode =
+    trackedHostId !== null
+      ? (summary.nodes.find((entry) => entry.id === trackedHostId) ?? null)
       : null
 
   useEffect(() => {
+    if (!open || !shown || !liveTrackedNode) return
+    if (shown.kind === 'confirm' && liveTrackedNode.phase !== 'awaiting_confirmation') {
+      onClose()
+      return
+    }
     if (
-      open &&
-      shown?.kind === 'confirm' &&
-      liveConfirmNode &&
-      liveConfirmNode.phase !== 'awaiting_confirmation'
+      shown.kind === 'manual-command' &&
+      (liveTrackedNode.phase === 'uptodate' || liveTrackedNode.phase === 'updated')
     ) {
       onClose()
     }
-  }, [open, shown?.kind, liveConfirmNode, onClose])
+  }, [open, shown, liveTrackedNode, onClose])
 
   if (!shown) return null
 
   if (shown.kind === 'manual-command') {
     const { node, variant } = shown
     const host = node.isSelf ? t('fleet.thisComputer') : node.name
-    const command = node.manualCommand ?? 'kettu update'
+    const command =
+      node.manualCommand ??
+      (variant === 'container' ? containerManualUpdateCommand(node.targetVersion) : 'kettu update')
     return (
       <AlertDialog open={open} onOpenChange={(next) => !next && onClose()}>
         <AlertDialogContent className="gap-0 px-5.5 pt-5 pb-4.5 data-[size=default]:sm:max-w-[460px]">
@@ -854,9 +875,11 @@ export function FleetTaskDialog({
                 : t('fleet.taskOldDaemonTitle', { host })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {variant === 'foreground'
-                ? t('fleet.dialogForegroundBody', { host })
-                : t('fleet.dialogOldDaemonBody', { host })}
+              {variant === 'container'
+                ? t('fleet.dialogContainerBody', { host })
+                : variant === 'foreground'
+                  ? t('fleet.dialogForegroundBody', { host })
+                  : t('fleet.dialogOldDaemonBody', { host })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div className="mt-3.5">
@@ -892,7 +915,7 @@ export function FleetTaskDialog({
   }
 
   // Confirmation detail dialog (unsaved files, background processes, or busy sessions/terminals)
-  const node = liveConfirmNode ?? shown.node
+  const node = liveTrackedNode ?? shown.node
   const conf = node.confirmation
   const host = node.isSelf ? t('fleet.thisComputer') : node.name
   const hasUnsaved = node.unsavedFiles > 0
@@ -927,8 +950,8 @@ export function FleetTaskDialog({
 
   const handleSkip = async (): Promise<void> => {
     if (!node.id) return
-    await skipFleetNode(node.id)
-    onClose()
+    const skipped = await skipFleetNode(node.id)
+    if (skipped) onClose()
   }
 
   return (

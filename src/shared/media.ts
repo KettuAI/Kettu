@@ -235,3 +235,9 @@ export interface CarriedMedia {
   mimeType: string
   name: string
 }
+
+/** Optional parameters for copying a picture to the clipboard. */
+export interface CopyImageOptions {
+  /** Target CSS pixel dimensions when rasterizing a vector image such as SVG. */
+  size?: { width: number; height: number } | null
+}

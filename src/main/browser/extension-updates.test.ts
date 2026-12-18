@@ -389,4 +389,102 @@ describe('BrowserExtensionUpdater', () => {
     expect(getAppState().dismissedBrowserExtensionUpdate).toBeNull()
     expect(updater.getStatus().outdatedInstances).toEqual([])
   })
+
+  it('rejects download strictly when the selected browser target asset is missing instead of falling back (#6992)', async () => {
+    const downloadsDir = await mkdtemp(join(tmpdir(), 'kettu-ext-strict-'))
+    tempDirs.push(downloadsDir)
+
+    const chromeZip = makeZipBytes('chrome-0.1.3')
+    const edgeZip = makeZipBytes('edge-0.1.3')
+    const chromeUrl =
+      'https://download.kettu.sh/browser-extension/v0.1.3/kettu-browser-connector-0.1.3-chrome.zip'
+    const edgeUrl =
+      'https://download.kettu.sh/browser-extension/v0.1.3/kettu-browser-connector-0.1.3-edge.zip'
+
+    // Case 1: Edge extension connected, manifest only publishes Chrome package.
+    const edgeRequested: string[] = []
+    const edgeHarness = makeHarness({
+      downloadsDir,
+      instances: [makeInstance({ browserId: 'edge', browserName: 'Microsoft Edge' })],
+      fetch: async (url) => {
+        edgeRequested.push(url)
+        if (url === 'https://download.kettu.sh/browser-extension/latest.json') {
+          return Response.json({
+            version: '0.1.3',
+            tag: 'v0.1.3',
+            assets: {
+              chrome: {
+                name: 'kettu-browser-connector-0.1.3-chrome.zip',
+                url: chromeUrl,
+                sha256: sha256(chromeZip),
+              },
+            },
+          })
+        }
+        return new Response(new Uint8Array(chromeZip), { status: 200 })
+      },
+    })
+
+    await edgeHarness.updater.check({ manual: true })
+    const edgeStatus = await edgeHarness.updater.downloadUpdate('edge')
+    expect(edgeRequested).toEqual(['https://download.kettu.sh/browser-extension/latest.json'])
+    expect(edgeStatus.download).toEqual({
+      state: 'error',
+      version: '0.1.3',
+      target: 'edge',
+      fileName: null,
+      filePath: null,
+      sha256Verified: false,
+      source: null,
+      error: 'No compatible Microsoft Edge extension package found for this release',
+    })
+    expect(edgeHarness.updater.revealDownload()).toBe(false)
+    expect(await readdir(downloadsDir)).toEqual([])
+
+    // Case 2: Chrome extension connected, manifest only publishes Edge package.
+    const chromeRequested: string[] = []
+    const chromeHarness = makeHarness({
+      downloadsDir,
+      instances: [
+        makeInstance({
+          instanceId: 'chrome-default',
+          browserId: 'chrome',
+          browserName: 'Google Chrome',
+        }),
+      ],
+      fetch: async (url) => {
+        chromeRequested.push(url)
+        if (url === 'https://download.kettu.sh/browser-extension/latest.json') {
+          return Response.json({
+            version: '0.1.3',
+            tag: 'v0.1.3',
+            assets: {
+              edge: {
+                name: 'kettu-browser-connector-0.1.3-edge.zip',
+                url: edgeUrl,
+                sha256: sha256(edgeZip),
+              },
+            },
+          })
+        }
+        return new Response(new Uint8Array(edgeZip), { status: 200 })
+      },
+    })
+
+    await chromeHarness.updater.check({ manual: true })
+    const chromeStatus = await chromeHarness.updater.downloadUpdate('chrome')
+    expect(chromeRequested).toEqual(['https://download.kettu.sh/browser-extension/latest.json'])
+    expect(chromeStatus.download).toEqual({
+      state: 'error',
+      version: '0.1.3',
+      target: 'chrome',
+      fileName: null,
+      filePath: null,
+      sha256Verified: false,
+      source: null,
+      error: 'No compatible Chrome extension package found for this release',
+    })
+    expect(chromeHarness.updater.revealDownload()).toBe(false)
+    expect(await readdir(downloadsDir)).toEqual([])
+  })
 })

@@ -8,17 +8,15 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentOptions } from '@shared/agent-host'
-import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
-import { harnessOf } from '@shared/agents'
-import { modelHasNoLevels } from '@shared/effort'
 import {
   isWorkflowPermissionMode,
   WORKFLOW_PERMISSION_MODES,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import type { AgentId } from '@shared/thread'
 import { isLocalHostAlias, type StepPick, type WorkflowStep } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { pinOf, pinValues } from '@renderer/features/marketplace/workflow-model'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -35,18 +33,6 @@ import { applyMenuModelChoice } from './start-options'
 import { setDraftStepPin } from './workflow-choice'
 import { pickNames, runsSteps } from './workflow-picks'
 
-function modelOption(entry: AgentOptions | undefined): ConfigOption | undefined {
-  return entry?.config.find((o) => o.category === 'model' && o.type === 'select')
-}
-
-function levelOption(entry: AgentOptions | undefined, model: string | null) {
-  if (modelHasNoLevels(entry?.noLevels, model)) return undefined
-  return (
-    (model === null ? undefined : entry?.levels[model]) ??
-    entry?.config.find((o) => o.category === 'thought_level' && o.type === 'select')
-  )
-}
-
 function pickFromOptions(
   entry: AgentOptions | undefined,
   agentId: AgentId,
@@ -54,40 +40,16 @@ function pickFromOptions(
   hostSpec: string | null,
   permissionMode: WorkflowPermissionMode | null | undefined,
 ): StepPick {
-  const model = modelOption(entry)
-  const modelId = model?.id ?? 'model'
-  const chosen = values[modelId] ?? (modelId !== 'model' ? values.model : undefined)
-  const modelValue =
-    typeof chosen === 'string' ? chosen : typeof model?.value === 'string' ? model.value : null
-  const isProviderModel = Boolean(modelValue && decodeProviderModelChoice(modelValue))
-  const level = isProviderModel ? undefined : levelOption(entry, modelValue)
-  const effortId =
-    (isProviderModel ? providerEffortOptionId(harnessOf(agentId)) : null) ??
-    level?.id ??
-    providerEffortOptionId(harnessOf(agentId))
-  const effort = effortId ? values[effortId] : undefined
+  const base = pinOf(entry, agentId, values)
   return {
-    agentId,
-    model: modelValue,
-    effort:
-      typeof effort === 'string' ? effort : typeof level?.value === 'string' ? level.value : null,
+    ...base,
     ...(hostSpec ? { host: hostSpec } : {}),
     ...(permissionMode !== undefined ? { permissionMode } : {}),
   }
 }
 
 function valuesFromPick(entry: AgentOptions | undefined, pick: StepPick): OptionValues {
-  const values: OptionValues = {}
-  const model = modelOption(entry)
-  const modelId = model?.id ?? 'model'
-  if (pick.model !== null) values[modelId] = pick.model
-  const isProviderModel = Boolean(pick.model && decodeProviderModelChoice(pick.model))
-  const effortId =
-    (isProviderModel ? providerEffortOptionId(harnessOf(pick.agentId)) : null) ??
-    levelOption(entry, pick.model)?.id ??
-    providerEffortOptionId(harnessOf(pick.agentId))
-  if (effortId && pick.effort !== null) values[effortId] = pick.effort
-  return values
+  return pinValues(entry, pick)
 }
 
 /**
@@ -101,6 +63,7 @@ export function WorkflowStepInspector({
   stepIndex,
   stepTitle,
   hostId,
+  draftScopeKey,
   sessionPick,
   workflowPin,
   draftPin,
@@ -111,6 +74,7 @@ export function WorkflowStepInspector({
   stepIndex: number
   stepTitle: string
   hostId: string | null
+  draftScopeKey: string | null
   /** 当前输入框托盘选中的默认 Agent / Model / Effort。 */
   sessionPick: StepPick | null
   /** 工作流 YAML/本地库保存的固定 Pin（若有）。 */
@@ -173,6 +137,7 @@ export function WorkflowStepInspector({
     const permissionSpec =
       nextPermission !== '' ? nextPermission : workflowPin?.permissionMode ? null : undefined
     setDraftStepPin(
+      draftScopeKey,
       step.id,
       pickFromOptions(entry, nextAgentId, nextValues, hostSpec, permissionSpec),
     )
@@ -183,7 +148,16 @@ export function WorkflowStepInspector({
     const fallbackAgent = agentId ?? sessionPick?.agentId ?? null
     if (fallbackAgent) {
       setAgentId(fallbackAgent)
-      applyPin(fallbackAgent, values, targetHost, stepPermission)
+      const entry = optionsOn(useAgentOptionsStore.getState(), effectiveHostId)[fallbackAgent]
+      const baseValues =
+        Object.keys(values).length > 0
+          ? values
+          : sessionPick
+            ? valuesFromPick(entry, sessionPick)
+            : {}
+      const nextValues = valuesFromPick(entry, pinOf(entry, fallbackAgent, baseValues))
+      setValues(nextValues)
+      applyPin(fallbackAgent, nextValues, targetHost, stepPermission)
     }
   }
 
@@ -191,7 +165,7 @@ export function WorkflowStepInspector({
     setMode('follow')
     setTargetHost('')
     setStepPermission('')
-    setDraftStepPin(step.id, null)
+    setDraftStepPin(draftScopeKey, step.id, null)
   }
 
   const { providers: hostProviders } = useHostModelProviders(hostId)
@@ -304,12 +278,14 @@ export function WorkflowStepInspector({
                 onChoose={(id, model) => {
                   setAgentId(id)
                   const entry = optionsOn(useAgentOptionsStore.getState(), effectiveHostId)[id]
-                  const seed = {
-                    ...(picksOf(useAgentOptionsStore.getState(), effectiveHostId, id) ?? {}),
-                  }
+                  const seed =
+                    id === agentId
+                      ? { ...values }
+                      : { ...(picksOf(useAgentOptionsStore.getState(), effectiveHostId, id) ?? {}) }
                   const settled = applyMenuModelChoice(entry, id, seed, model)
-                  setValues(settled)
-                  applyPin(id, settled, targetHost)
+                  const nextValues = valuesFromPick(entry, pinOf(entry, id, settled, model))
+                  setValues(nextValues)
+                  applyPin(id, nextValues, targetHost)
                 }}
                 onValues={(optionId, value) => {
                   const next = { ...values, [optionId]: value }

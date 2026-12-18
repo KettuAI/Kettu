@@ -2,7 +2,7 @@
 // display and HID services, before that USB screen capture with input left to the agent's runner.
 // Both speak the tagged framing over stdio.
 
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -40,8 +40,28 @@ export function majorVersion(osVersion: string | null): number {
   return Number.parseInt(osVersion?.split('.')[0] ?? '', 10) || 0
 }
 
+export interface IosDeviceDriverDeps {
+  mountDdi?: (udid: string, env: Env) => Promise<void>
+  helperPath?: typeof helperPath
+  spawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
+  stopGraceMs?: number
+}
+
+function defaultMountDdi(udid: string, env: Env): Promise<void> {
+  return new Promise<void>((resolve) =>
+    execFile(
+      XCRUN,
+      ['devicectl', 'device', 'info', 'ddiServices', '--device', udid],
+      { env, timeout: 60_000 },
+      () => resolve(),
+    ),
+  )
+}
+
 export class IosDeviceDriver implements DeviceDriver {
   private child: ChildProcess | null = null
+  private stopping: Promise<void> | null = null
+  private abortStart: ((error: Error) => void) | null = null
   private events: DriverEvents | null = null
   private stopped = false
   private hid = false
@@ -52,40 +72,62 @@ export class IosDeviceDriver implements DeviceDriver {
     private readonly resourcesPath: string | null,
     private readonly env: Env,
     private readonly log: (message: string) => void,
+    private readonly deps: IosDeviceDriverDeps = {},
   ) {}
 
   async start(events: DriverEvents): Promise<void> {
     this.events = events
+    if (this.stopped) throw new DriverError('stopped', 'Stopped')
+    const mountDdi = this.deps.mountDdi ?? defaultMountDdi
+    const findHelper = this.deps.helperPath ?? helperPath
+    const spawnProcess = this.deps.spawn ?? spawn
     // The developer disk image carries the services the helpers need; mounting it is idempotent.
-    await new Promise<void>((resolve) =>
-      execFile(
-        XCRUN,
-        ['devicectl', 'device', 'info', 'ddiServices', '--device', this.udid],
-        { env: this.env, timeout: 60_000 },
-        () => resolve(),
-      ),
-    )
+    await mountDdi(this.udid, this.env)
+    if (this.stopped) throw new DriverError('stopped', 'Stopped')
     const modern = majorVersion(this.osVersion) >= 27
     const name = modern ? 'kettu-ios-device' : 'kettu-ios-usb-capture'
-    const helper = await helperPath(name, this.resourcesPath)
+    const helper = await findHelper(name, this.resourcesPath)
+    if (this.stopped) throw new DriverError('stopped', 'Stopped')
     if (!helper) throw new DriverError('helper_missing', t('devices.notInstalled', { name }))
-    const child = spawn(helper, ['stream', '--udid', this.udid], {
+    const child = spawnProcess(helper, ['stream', '--udid', this.udid], {
       env: this.env as NodeJS.ProcessEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     this.child = child
+    child.stdin?.on('error', () => undefined)
     child.stderr?.on('data', (chunk: Buffer) => this.log(chunk.toString().trimEnd()))
     const reader = new FrameReader()
+    let phase: 'starting' | 'ready' | 'failed' = 'starting'
     let settle: ((error: Error | null) => void) | null = null
     const ready = new Promise<void>((resolve, reject) => {
       settle = (error) => {
+        if (!settle) return
         settle = null
-        if (error) reject(error)
-        else resolve()
+        this.abortStart = null
+        if (error) {
+          phase = 'failed'
+          reject(error)
+        } else if (this.stopped) {
+          phase = 'failed'
+          reject(new DriverError('stopped', 'Stopped'))
+        } else {
+          phase = 'ready'
+          resolve()
+        }
       }
     })
+    const failStart = (error: Error): boolean => {
+      if (phase !== 'starting') return false
+      settle?.(error)
+      return true
+    }
+    this.abortStart = (error) => {
+      failStart(error)
+    }
     child.stdout?.on('data', (chunk: Buffer) => {
+      if (this.stopped || phase === 'failed') return
       for (const frame of reader.push(new Uint8Array(chunk))) {
+        if (this.stopped) return
         const kind = KIND_BY_TAG[frame.tag]
         if (kind) {
           events.frame(kind, frame.payload)
@@ -112,37 +154,72 @@ export class IosDeviceDriver implements DeviceDriver {
           } else if (value.type === 'error') {
             const code = String(value.code)
             const message = helperError(code, value.message)
-            settle?.(new DriverError(code, message))
-            if (!settle) this.end(message)
+            if (failStart(new DriverError(code, message))) return
+            if (phase === 'ready') {
+              this.end(message)
+              return
+            }
           }
         }
       }
     })
-    child.once('exit', (code) => {
-      this.child = null
-      const stopped = t('devices.deviceStreamStopped', { code: code ?? 'signal' })
-      settle?.(new DriverError('helper_exit', stopped))
-      if (!this.stopped) this.end(stopped)
+    child.on('error', (error) => {
+      if (this.child === child) this.child = null
+      if (failStart(new DriverError('helper_spawn', error.message))) return
+      if (phase === 'ready' && !this.stopped) this.end(error.message)
     })
-    await ready
+    child.once('exit', (code) => {
+      if (this.child === child) this.child = null
+      const stopped = t('devices.deviceStreamStopped', { code: code ?? 'signal' })
+      if (failStart(new DriverError('helper_exit', stopped))) return
+      if (phase === 'ready' && !this.stopped) this.end(stopped)
+    })
+    try {
+      if (this.stopped) throw new DriverError('stopped', 'Stopped')
+      await ready
+      if (this.stopped) throw new DriverError('stopped', 'Stopped')
+    } catch (error) {
+      this.abortStart = null
+      if (phase === 'starting') phase = 'failed'
+      await this.stop()
+      throw error
+    }
   }
 
   async stop(): Promise<void> {
     this.stopped = true
+    this.abortStart?.(new DriverError('stopped', 'Stopped'))
+    if (this.stopping) return this.stopping
     const child = this.child
     if (!child) return
-    // Closing stdin asks the helper to stop its stream and exit.
-    child.stdin?.end()
-    await new Promise<void>((resolve) => {
+    if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') {
+      if (this.child === child) this.child = null
+      return
+    }
+    const stopChild = new Promise<void>((resolve) => {
+      let done = false
+      const finish = (): void => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        child.off('exit', finish)
+        child.off('error', finish)
+        if (this.child === child) this.child = null
+        resolve()
+      }
       const timer = setTimeout(() => {
         child.kill('SIGKILL')
-        resolve()
-      }, 3_000)
-      child.once('exit', () => {
-        clearTimeout(timer)
-        resolve()
-      })
+        finish()
+      }, this.deps.stopGraceMs ?? 3_000)
+      child.once('exit', finish)
+      child.once('error', finish)
+      // Closing stdin asks the helper to stop its stream and exit.
+      child.stdin?.end()
+    }).finally(() => {
+      if (this.stopping === stopChild) this.stopping = null
     })
+    this.stopping = stopChild
+    return stopChild
   }
 
   requestKeyframe(): void {

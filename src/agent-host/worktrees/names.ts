@@ -17,10 +17,55 @@ import { pathKey } from '../paths'
 
 const MAX_SLUG_LENGTH = 40
 const MAX_FOLDER_PREFIX = 24
+const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/
+const RELATIVE_PATH_PREFIX_RE = /^(?:~|\.\.?)[\\/]/
+const URI_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//
+const SLASH_FILE_PATH_RE = /^[^/]+\/[^/]*\.[A-Za-z0-9]{1,10}$/
+const QUOTED_OR_WORD_RE =
+  /"[^"\r\n]*"|`[^`\r\n]*`|(?<=^|[\s([{<\u0080-\uFFFF])'[^'\r\n]*'(?=$|[\s)\]}<>,;:!?.\u0080-\uFFFF])|[^\s"`]+/g
 
-/** The leading ASCII words of `text` as a slug, or '' when none is usable. */
+function unwrapToken(raw: string): string {
+  return raw
+    .replace(/^["'`([{<\u0080-\uFFFF]+/, '')
+    .replace(/(?:["'`)\]}<>,;:!?\u0080-\uFFFF]|\.(?=$|["'`)\]}<>,;:!?\u0080-\uFFFF]))+$/, '')
+}
+
+function isRootedPath(token: string): boolean {
+  return (
+    WINDOWS_DRIVE_PATH_RE.test(token) ||
+    token.startsWith('\\\\') ||
+    token.startsWith('/') ||
+    RELATIVE_PATH_PREFIX_RE.test(token) ||
+    URI_SCHEME_RE.test(token)
+  )
+}
+
+function isPathLikeToken(token: string): boolean {
+  if (token === '') return false
+  if (isRootedPath(token) || token.includes('\\') || token.endsWith('/')) return true
+  const slashCount = token.split('/').length - 1
+  return slashCount >= 2 || (slashCount === 1 && SLASH_FILE_PATH_RE.test(token))
+}
+
+/** The leading ASCII words of `text` as a slug, skipping path-like tokens, or '' when none is usable. */
 export function slugOf(text: string): string {
-  return joinWords(text.split(/\s+/).map((raw) => raw.toLowerCase().replace(/[^a-z0-9]/g, '')))
+  const words: string[] = []
+  for (const raw of text.match(QUOTED_OR_WORD_RE) ?? []) {
+    const inner = unwrapToken(raw)
+    if (inner === '') continue
+    if (/\s/.test(inner)) {
+      if (isRootedPath(inner)) continue
+      for (const part of inner.split(/\s+/)) {
+        const cleaned = unwrapToken(part)
+        if (cleaned === '' || isPathLikeToken(cleaned)) continue
+        words.push(...cleaned.toLowerCase().split(/[^a-z0-9]+/))
+      }
+      continue
+    }
+    if (isPathLikeToken(inner)) continue
+    words.push(...inner.toLowerCase().split(/[^a-z0-9]+/))
+  }
+  return joinWords(words)
 }
 
 /**

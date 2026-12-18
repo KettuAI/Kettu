@@ -11,6 +11,7 @@ import { constants as fsConstants } from 'node:fs'
 import { mkdir, open, realpath, rename, rm, stat, type FileHandle } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { isDirectoryReadError } from '@shared/files'
 import { PortRequestError } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import { formatCollisionFilename, sanitizeInboxFilename } from '@shared/remote/inbox'
@@ -204,6 +205,14 @@ export class HostFileTransferService {
       info = await stat(resolved)
     } catch {
       request.reject({ code: 'not_found', message: 'File not found' })
+      return
+    }
+    if (info.isDirectory()) {
+      request.reject({
+        code: 'invalid_params',
+        message: 'Target path is a directory',
+        data: { reason: 'is_directory' },
+      })
       return
     }
     if (!info.isFile()) {
@@ -711,6 +720,86 @@ async function readFirstFrameAndRemainder<T>(
 export interface PullTransferProgress {
   bytesReceived: number
   totalBytes: number | null
+}
+
+export type RemoteTransferTargetKind = 'file' | 'directory' | 'unknown'
+
+/** Returns true when a `pull-file` rejection indicates the remote path is a directory. */
+export function isPullFileDirectoryError(error: unknown): boolean {
+  if (isDirectoryReadError(error)) return true
+  if (error instanceof PortRequestError) {
+    return error.code === 'invalid_params' && error.message === 'Target path is not a regular file'
+  }
+  return false
+}
+
+/**
+ * Probes whether a remote transfer path is a regular file or a directory using a zero-byte
+ * `pull-file` request so no file data is transferred and older hosts remain supported.
+ */
+export async function probeRemoteFileTarget(
+  openDataStream: FileTransferOpenStreamFn,
+  hostId: string,
+  params: { path: string; projectPath?: string },
+  options?: { signal?: AbortSignal },
+): Promise<RemoteTransferTargetKind> {
+  const signal = options?.signal
+  let stream: MuxStream
+  try {
+    stream = await openTransferStream(
+      openDataStream,
+      hostId,
+      {
+        op: 'pull-file',
+        path: params.path,
+        ...(params.projectPath ? { projectPath: params.projectPath } : {}),
+        offset: 0,
+        length: 0,
+      },
+      signal,
+    )
+  } catch (error) {
+    return isPullFileDirectoryError(error) ? 'directory' : 'unknown'
+  }
+
+  const onAbortSignal = (): void => {
+    if (!stream.closed) {
+      void stream.cancel({ code: 'unavailable', message: 'Probe cancelled' })
+    }
+  }
+  if (signal?.aborted) {
+    onAbortSignal()
+    return 'unknown'
+  }
+  signal?.addEventListener('abort', onAbortSignal, { once: true })
+
+  try {
+    let doneResolve!: () => void
+    let doneReject!: (err: Error) => void
+    const finished = new Promise<void>((res, rej) => {
+      doneResolve = res
+      doneReject = rej
+    })
+    finished.catch(() => {})
+
+    await readFirstFrameAndRemainder(
+      stream,
+      (rawHeader) => parsePullFileAck(rawHeader),
+      async () => {},
+      () => doneResolve(),
+      (err) => doneReject(err),
+    )
+    await finished
+    await stream.end()
+    return 'file'
+  } catch {
+    if (!stream.closed) {
+      void stream.cancel({ code: 'unavailable', message: 'Probe closed' })
+    }
+    return 'unknown'
+  } finally {
+    signal?.removeEventListener('abort', onAbortSignal)
+  }
 }
 
 /** Pulls any remote file over Data Lane directly into `destPath` on local disk. */

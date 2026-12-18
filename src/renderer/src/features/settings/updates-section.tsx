@@ -14,7 +14,12 @@ import {
   fleetNodeRowId,
   type FleetHarnessItem,
 } from '@shared/fleet-harness-updates'
-import type { FleetNodeSnapshot } from '@shared/fleet-updates'
+import {
+  containerManualUpdateCommand,
+  isActionableManualSkipReason,
+  isManualDaemonSkipReason,
+  type FleetNodeSnapshot,
+} from '@shared/fleet-updates'
 import { shouldShowUpdatesHeroActions } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommandLine } from '@renderer/components/command-line'
@@ -112,8 +117,7 @@ function nodeTone(node: FleetNodeSnapshot): 'bad' | 'warn' | 'new' | null {
     node.phase === 'awaiting_confirmation' ||
     node.phase === 'awaiting_host' ||
     (node.phase === 'restarting' && node.restartTimedOut) ||
-    node.skipReason === 'old_daemon' ||
-    node.skipReason === 'link_only'
+    isActionableManualSkipReason(node.skipReason)
   ) {
     return 'warn'
   }
@@ -175,6 +179,8 @@ function nodeSubtext(node: FleetNodeSnapshot, t: TFunction<'updates'>): string {
     case 'unknown':
       return t('fleet.nodeUnknown')
     case 'skipped':
+      if (node.skipReason === 'container') return t('fleet.nodeContainer')
+      if (node.skipReason === 'foreground') return t('fleet.nodeForeground')
       if (node.skipReason === 'old_daemon') return t('fleet.nodeOldDaemon')
       if (node.skipReason === 'link_only') return t('fleet.nodeLinkOnly')
       if (node.skipReason === 'development') return t('fleet.nodeDev')
@@ -302,13 +308,18 @@ function InlineTaskDrawer({
   if (action.kind === 'manual-command-dialog') {
     const { node, variant } = action
     const host = node.isSelf ? t('updates:fleet.thisComputer') : node.name
-    const command = task.manualCommand ?? node.manualCommand ?? 'kettu update'
+    const command =
+      task.manualCommand ??
+      node.manualCommand ??
+      (variant === 'container' ? containerManualUpdateCommand(node.targetVersion) : 'kettu update')
     return (
       <div className="k-fleet-drawer">
         <p className="k-fleet-drawer__text">
-          {variant === 'foreground'
-            ? t('updates:fleet.dialogForegroundBody', { host })
-            : t('updates:fleet.dialogOldDaemonBody', { host })}
+          {variant === 'container'
+            ? t('updates:fleet.dialogContainerBody', { host })
+            : variant === 'foreground'
+              ? t('updates:fleet.dialogForegroundBody', { host })
+              : t('updates:fleet.dialogOldDaemonBody', { host })}
         </p>
         <CommandLine command={command} wrap />
       </div>
@@ -359,8 +370,8 @@ function InlineTaskDrawer({
 
   const handleSkip = async (): Promise<void> => {
     if (!node.id) return
-    await skipFleetNode(node.id)
-    onCollapse()
+    const skipped = await skipFleetNode(node.id)
+    if (skipped) onCollapse()
   }
 
   return (
@@ -681,7 +692,7 @@ export function UpdatesOverview() {
         if (matchedNode) {
           const key = nodeKeyOf(matchedNode)
           const isCmd =
-            matchedNode.skipReason === 'old_daemon' ||
+            isManualDaemonSkipReason(matchedNode.skipReason) ||
             (matchedNode.phase === 'failed' && matchedNode.error === 'update_foreground')
           if (isCmd && !expandedNodes[key]) {
             setExpandedNodes((prev) => ({ ...prev, [key]: true }))
@@ -906,10 +917,15 @@ export function UpdatesOverview() {
             const busy = Boolean(pendingActions[key])
             const hostLabel = node.isSelf ? node.name || t('updates:fleet.thisComputer') : node.name
             const tone = nodeTone(node)
-            const isOldDaemon = node.skipReason === 'old_daemon'
+            const isManualDaemon = isManualDaemonSkipReason(node.skipReason)
             const isForeground = node.phase === 'failed' && node.error === 'update_foreground'
             const inlineCommand =
-              isOldDaemon || isForeground ? (node.manualCommand ?? 'kettu update') : null
+              isManualDaemon || isForeground
+                ? (node.manualCommand ??
+                  (node.skipReason === 'container'
+                    ? containerManualUpdateCommand(node.targetVersion)
+                    : 'kettu update'))
+                : null
             const commandOpen = Boolean(inlineCommand && expandedNodes[key])
             const confirmTask =
               node.phase === 'awaiting_confirmation'

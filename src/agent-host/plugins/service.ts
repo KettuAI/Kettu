@@ -91,6 +91,8 @@ import {
 } from './package'
 import {
   emptyPluginsFile,
+  parsePendingRemoval,
+  sanitizePendingRemovals,
   type PluginAccessDigests,
   type PluginRecord,
   type PluginsFile,
@@ -108,6 +110,8 @@ const FIRST_CHECK_MS = 60_000
 export const UPDATE_CHECK_MS = 6 * 60 * 60_000
 const PARTIAL = '.partial-'
 const RM_DIR = { recursive: true, force: true, maxRetries: 4, retryDelay: 50 } as const
+const PENDING_REMOVAL_RETRY_MS = 5_000
+const PENDING_REMOVAL_MAX_ATTEMPTS = 6
 /** 触发 S6 安全门禁识别的原生二进制文件扩展名集合。 */
 const NATIVE_BINARY_EXTENSIONS = new Set([
   '.exe',
@@ -223,6 +227,8 @@ export interface PluginsDeps {
   fetch?: typeof fetch
   now?: () => number
   platform?: Platform
+  /** Removes a plugin directory recursively; defaults to `fs/promises` `rm` with retries. */
+  removeDir?(dir: string): Promise<void>
 }
 
 /** A channel of a plugin that is on, with the notice kinds the user sends to it. */
@@ -485,6 +491,9 @@ export class PluginsService {
   /** Changes run one at a time. */
   private queue: Promise<unknown> = Promise.resolve()
   private timers: ReturnType<typeof setTimeout>[] = []
+  private pendingRemovalTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingRemovalAttempts = 0
+  private stopped = false
   private readonly now: () => number
   private readonly platform: Platform
 
@@ -515,7 +524,9 @@ export class PluginsService {
 
   /** Checks for updates a minute after the host starts, then every six hours. */
   start(): void {
+    this.stopped = false
     const check = (): void => {
+      void this.cleanupPendingRemovals()
       void this.checkUpdates().catch((error: unknown) => {
         this.deps.log('warn', `Could not check the plugins for updates: ${logText(error)}`)
       })
@@ -525,11 +536,17 @@ export class PluginsService {
     first.unref()
     every.unref()
     this.timers = [first, every]
+    void this.cleanupPendingRemovals()
   }
 
   stop(): void {
+    this.stopped = true
     for (const timer of this.timers) clearTimeout(timer)
     this.timers = []
+    if (this.pendingRemovalTimer) {
+      clearTimeout(this.pendingRemovalTimer)
+      this.pendingRemovalTimer = null
+    }
   }
 
   flush(): Promise<void> {
@@ -1052,19 +1069,153 @@ export class PluginsService {
     return this.queued(() => this.uninstallLocked(id))
   }
 
-  /** 在串行队列锁内执行插件卸载，供 `uninstall` 与云同步删除复用，避免队列重入死锁。 */
+  /** Runs uninstall under the serial queue lock for both direct uninstall and sync removal. */
   private async uninstallLocked(id: string): Promise<void> {
     const record = await this.record(id)
+    const file = await this.load()
     await this.deps.editSettings({
       skills: { remove: record.kept.skills },
       servers: { remove: record.kept.servers },
     })
     await this.deps.workflows.remove(id)
-    await rm(this.folderOf(id), RM_DIR)
-    const file = await this.load()
+    // Remove the persisted record and stop/clean up the runtime before touching the folder on
+    // disk so a file lock (such as EBUSY/EPERM on Windows) never leaves the plugin half-uninstalled.
     delete file.plugins[id]
     this.save()
     await this.deps.removed?.(id)
+    await this.removePluginFolderLocked(id, file)
+  }
+
+  /** Retries removing plugin or stale version folders whose deletion failed earlier. */
+  cleanupPendingRemovals(): Promise<void> {
+    return this.queued(async () => {
+      const file = await this.load()
+      const pending = file.pendingRemovals
+      if (!pending || pending.length === 0) {
+        this.pendingRemovalAttempts = 0
+        return
+      }
+      const remaining: string[] = []
+      for (const entry of pending) {
+        const target = parsePendingRemoval(entry)
+        if (!target) continue
+        if (target.kind === 'plugin') {
+          if (file.plugins[target.id]) continue
+          try {
+            await this.removeDir(this.folderOf(target.id))
+          } catch (error) {
+            this.deps.log(
+              'warn',
+              `Retry removing folder for uninstalled plugin ${target.id} failed: ${logText(error)}`,
+            )
+            remaining.push(entry)
+          }
+          continue
+        }
+        const record = file.plugins[target.id]
+        if (record && (record.dir === target.dir || record.previous?.dir === target.dir)) {
+          continue
+        }
+        try {
+          await this.removeDir(this.packageDir({ id: target.id, dir: target.dir }))
+        } catch (error) {
+          this.deps.log(
+            'warn',
+            `Retry removing old version folder ${target.dir} for plugin ${target.id} failed: ${logText(error)}`,
+          )
+          remaining.push(entry)
+        }
+      }
+      this.setPendingRemovals(file, remaining)
+      if (remaining.length === 0) {
+        this.clearPendingRemovalTimer()
+      } else {
+        this.schedulePendingRemovalRetry()
+      }
+    })
+  }
+
+  private removeDir(dir: string): Promise<void> {
+    return this.deps.removeDir ? this.deps.removeDir(dir) : rm(dir, RM_DIR)
+  }
+
+  private clearPendingRemovalTimer(): void {
+    this.pendingRemovalAttempts = 0
+    if (this.pendingRemovalTimer) {
+      clearTimeout(this.pendingRemovalTimer)
+      this.pendingRemovalTimer = null
+    }
+  }
+
+  private setPendingRemovals(file: PluginsFile, entries: readonly string[]): boolean {
+    const next = sanitizePendingRemovals(entries, file.plugins)
+    const prev = file.pendingRemovals ?? []
+    if (next.length === prev.length && next.every((item, index) => item === prev[index])) {
+      return false
+    }
+    if (next.length === 0) {
+      delete file.pendingRemovals
+      this.clearPendingRemovalTimer()
+    } else {
+      file.pendingRemovals = next
+    }
+    this.deps.file.save(file)
+    return true
+  }
+
+  private async removePluginFolderLocked(id: string, file: PluginsFile): Promise<void> {
+    try {
+      await this.removeDir(this.folderOf(id))
+      const matchesPlugin = (item: string): boolean => item === id || item.startsWith(`${id}/`)
+      if (file.pendingRemovals?.some(matchesPlugin)) {
+        this.setPendingRemovals(
+          file,
+          file.pendingRemovals.filter((item) => !matchesPlugin(item)),
+        )
+      }
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not remove folder for uninstalled plugin ${id}; will retry later: ${logText(error)}`,
+      )
+      this.setPendingRemovals(file, [...(file.pendingRemovals ?? []), id])
+      this.pendingRemovalAttempts = 0
+      this.schedulePendingRemovalRetry()
+    }
+  }
+
+  private async removePackageDirLocked(id: string, dir: string, file: PluginsFile): Promise<void> {
+    const entry = `${id}/${dir}`
+    try {
+      await this.removeDir(this.packageDir({ id, dir }))
+      if (file.pendingRemovals?.includes(entry)) {
+        this.setPendingRemovals(
+          file,
+          file.pendingRemovals.filter((item) => item !== entry),
+        )
+      }
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not remove old version folder ${dir} for plugin ${id}; will retry later: ${logText(error)}`,
+      )
+      this.setPendingRemovals(file, [...(file.pendingRemovals ?? []), entry])
+      this.pendingRemovalAttempts = 0
+      this.schedulePendingRemovalRetry()
+    }
+  }
+
+  private schedulePendingRemovalRetry(): void {
+    if (this.stopped || this.pendingRemovalTimer) return
+    if (this.pendingRemovalAttempts >= PENDING_REMOVAL_MAX_ATTEMPTS) return
+    const delay = Math.min(PENDING_REMOVAL_RETRY_MS * 2 ** this.pendingRemovalAttempts, 60_000)
+    this.pendingRemovalAttempts++
+    this.pendingRemovalTimer = setTimeout(() => {
+      this.pendingRemovalTimer = null
+      if (this.stopped) return
+      void this.cleanupPendingRemovals()
+    }, delay)
+    this.pendingRemovalTimer.unref?.()
   }
 
   /**
@@ -1361,6 +1512,7 @@ export class PluginsService {
   /** Goes back to the version before the last update, which no check then installs again. */
   rollBack(id: string): Promise<InstalledKettuPlugin> {
     return this.queued(async () => {
+      const file = await this.load()
       const record = await this.record(id)
       const { previous } = record
       if (!previous) throw new HostError('conflict', t('plugins.noPrevious'))
@@ -1375,7 +1527,7 @@ export class PluginsService {
       record.availableUpdate = null
       this.touch(record)
       this.save()
-      await rm(this.packageDir({ id, dir: left.dir }), RM_DIR)
+      await this.removePackageDirLocked(id, left.dir, file)
       return this.installed(record)
     })
   }
@@ -1505,9 +1657,23 @@ export class PluginsService {
     keep: boolean,
   ): Promise<PluginRecord> {
     const was = before ? await this.snapshot(before) : null
+    const file = await this.load()
+    if (!before && file.pendingRemovals?.includes(id)) {
+      try {
+        await this.removeDir(this.folderOf(id))
+        this.setPendingRemovals(
+          file,
+          file.pendingRemovals.filter((item) => item !== id),
+        )
+      } catch (error) {
+        this.deps.log(
+          'warn',
+          `Could not clear previous folder before reinstalling plugin ${id}: ${logText(error)}`,
+        )
+      }
+    }
     const dir = `v-${randomBytes(6).toString('hex')}`
     await this.writePackage(this.packageDir({ id, dir }), fetched.pkg.files)
-    const file = await this.load()
     const record: PluginRecord = before ?? {
       id,
       source,
@@ -1536,7 +1702,14 @@ export class PluginsService {
       await this.apply(record, fetched.pkg, dir)
     } catch (error) {
       await this.undo(record, was)
-      await rm(this.packageDir({ id, dir }), RM_DIR)
+      try {
+        await this.removeDir(this.packageDir({ id, dir }))
+      } catch (cleanupError) {
+        this.deps.log(
+          'warn',
+          `Could not remove failed version folder ${dir} for plugin ${id}: ${logText(cleanupError)}`,
+        )
+      }
       throw error
     }
     const old = was
@@ -1552,10 +1725,19 @@ export class PluginsService {
     if (before) this.touch(record)
     else record.updatedAt = this.now()
     file.plugins[id] = record
+    if (file.pendingRemovals) {
+      const nextPending = sanitizePendingRemovals(file.pendingRemovals, file.plugins)
+      if (nextPending.length === 0) {
+        delete file.pendingRemovals
+        this.clearPendingRemovalTimer()
+      } else {
+        file.pendingRemovals = nextPending
+      }
+    }
     this.save()
     for (const gone of [stale, record.previous ? undefined : old?.dir]) {
       if (gone && gone !== dir) {
-        await rm(this.packageDir({ id, dir: gone }), RM_DIR)
+        await this.removePackageDirLocked(id, gone, file)
       }
     }
     return record
@@ -1807,7 +1989,14 @@ export class PluginsService {
       }
       await renameWithRetry(partial, dir)
     } catch (error) {
-      await rm(partial, RM_DIR)
+      try {
+        await this.removeDir(partial)
+      } catch (cleanupError) {
+        this.deps.log(
+          'warn',
+          `Could not remove partial plugin folder ${path.basename(partial)}: ${logText(cleanupError)}`,
+        )
+      }
       throw error
     }
   }

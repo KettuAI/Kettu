@@ -65,11 +65,26 @@ type Source =
       bytes: Uint8Array | null
     }
 
-// Main decodes these when it copies a picture; any other is drawn here and handed over as PNG.
+// Main decodes these natively when it copies a picture; on desktop SVG also goes straight to main
+// for offscreen rasterization so SVGs with `<foreignObject>` never taint an OffscreenCanvas.
 const MAIN_DECODES = new Set(['image/png', 'image/jpeg'])
 const ACTION_DONE_MS = 1800
 const COPY_BUSY_DELAY_MS = 120
 const NOTICE_DONE_MS = 2500
+
+function isSvgMimeType(mimeType: string): boolean {
+  return (mimeType.split(';')[0] ?? '').trim().toLowerCase() === 'image/svg+xml'
+}
+
+function isCanvasTaintError(error: unknown): boolean {
+  if (error instanceof DOMException) return error.name === 'SecurityError'
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name?: unknown }).name === 'SecurityError'
+  )
+}
 
 type ActionFeedback = 'idle' | 'busy' | 'done'
 
@@ -503,26 +518,33 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
     void (async () => {
       try {
         const media = ready.url ?? carried()
-        if (MAIN_DECODES.has(ready.mimeType)) {
-          await window.kettu.media.copyImage(media)
+        const isSvg = isSvgMimeType(ready.mimeType)
+        // An SVG at the size the viewer fits it to; any other picture at its own pixels.
+        const fitted =
+          isSvg && view.pixels && view.zoom
+            ? {
+                width: Math.max(1, Math.round(view.pixels.width * view.zoom.fit)),
+                height: Math.max(1, Math.round(view.pixels.height * view.zoom.fit)),
+              }
+            : null
+        const mimeType = (ready.mimeType.split(';')[0] ?? '').trim().toLowerCase()
+        if (mimeType === 'image/png' || (!isWeb && (MAIN_DECODES.has(mimeType) || isSvg))) {
+          await window.kettu.media.copyImage(media, fitted ? { size: fitted } : undefined)
         } else {
-          // An SVG at the size the viewer fits it to; any other picture at its own pixels.
-          const fitted =
-            ready.mimeType === 'image/svg+xml' && view.pixels && view.zoom
-              ? {
-                  width: view.pixels.width * view.zoom.fit,
-                  height: view.pixels.height * view.zoom.fit,
-                }
-              : null
           const source =
             typeof media === 'string'
               ? media
               : new Blob([new Uint8Array(media.bytes)], { type: media.mimeType })
-          await window.kettu.media.copyImage({
-            bytes: await drawnAsPng(source, fitted),
-            mimeType: 'image/png',
-            name,
-          })
+          try {
+            await window.kettu.media.copyImage({
+              bytes: await drawnAsPng(source, fitted),
+              mimeType: 'image/png',
+              name,
+            })
+          } catch (error: unknown) {
+            if (!isCanvasTaintError(error) || (isWeb && !isSvg)) throw error
+            await window.kettu.media.copyImage(media, fitted ? { size: fitted } : undefined)
+          }
         }
         if (!mounted.current || copySeq.current !== seq || viewing.current !== key) return
         setCopyFeedback('done')

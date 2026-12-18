@@ -1158,6 +1158,7 @@ export function guardUpdaterHttpExecutor(
 
   const CancellationError = guardOptions?.CancellationError
   const states = new WeakMap<UpdaterRequest, RequestState>()
+  const tempFileOwners = new Map<string, number>()
   const attemptController: UpdaterAttemptController = {
     activeId: 0,
     activePromise: null,
@@ -1546,6 +1547,29 @@ export function guardUpdaterHttpExecutor(
       if (!record || record.updater !== target) {
         return origExecuteDownload.call(this, taskOptions)
       }
+      if (isAbandonedOrSuperseded(record)) {
+        return Promise.reject(createCancellationError(CancellationError))
+      }
+      let settledByAbandon = false
+      let settleAbandoned: ((error: Error) => void) | null = null
+      const abandonedPromise = new Promise<never>((_resolve, reject) => {
+        settleAbandoned = reject
+      })
+      // Avoid unhandled rejections if innerPromise settles first or races with abandonment.
+      abandonedPromise.catch(() => undefined)
+
+      const abortAbandoned = (): Promise<never> => {
+        if (!settledByAbandon) {
+          settledByAbandon = true
+          const reject = settleAbandoned
+          settleAbandoned = null
+          reject?.(createCancellationError(CancellationError))
+        }
+        // Keep the inner AppUpdater.executeDownload paused so it cannot rename over or unlink
+        // pending/<installer> belonging to a newer attempt; the outer race settles immediately.
+        return new Promise<never>(() => {})
+      }
+
       const wrappedOptions: GuardableExecuteDownloadTaskOptions = { ...taskOptions }
       const origTask = taskOptions.task
       if (typeof origTask === 'function') {
@@ -1555,6 +1579,17 @@ export function guardUpdaterHttpExecutor(
           packageFile,
           removeTempDirIfAny,
         ) => {
+          tempFileOwners.set(destinationFile, record.id)
+          const releaseTempOwnership = (): void => {
+            if (tempFileOwners.get(destinationFile) === record.id) {
+              tempFileOwners.delete(destinationFile)
+            }
+          }
+          const cleanupOwnedTempFile = async (): Promise<void> => {
+            if (tempFileOwners.get(destinationFile) !== record.id) return
+            tempFileOwners.delete(destinationFile)
+            await rm(destinationFile, { force: true }).catch(() => undefined)
+          }
           const guardedRemove = async (): Promise<void> => {
             if (isAbandonedOrSuperseded(record)) return
             await removeTempDirIfAny()
@@ -1570,11 +1605,12 @@ export function guardUpdaterHttpExecutor(
             await origTask(destinationFile, downloadOptions, packageFile, guardedRemove)
           } catch (error) {
             if (isAbandonedOrSuperseded(record)) {
-              // Remove only this attempt's temp file and stop before AppUpdater.executeDownload
-              // runs removeFileIfAny() (which would unlink pending/<installer> for a newer attempt).
-              await rm(destinationFile, { force: true }).catch(() => undefined)
-              return await new Promise<never>(() => {})
+              // Remove only this attempt's temp file (if not reclaimed by a newer attempt) and
+              // settle the outer promise before AppUpdater.executeDownload runs removeFileIfAny().
+              await cleanupOwnedTempFile()
+              return await abortAbandoned()
             }
+            releaseTempOwnership()
             if (record.token?.cancelled) {
               throw createCancellationError(CancellationError)
             }
@@ -1582,28 +1618,47 @@ export function guardUpdaterHttpExecutor(
           }
           if (isAbandonedOrSuperseded(record)) {
             // Do not allow an abandoned attempt to rename over pending/<installer> or emit ready.
-            await rm(destinationFile, { force: true }).catch(() => undefined)
-            return await new Promise<never>(() => {})
+            await cleanupOwnedTempFile()
+            return await abortAbandoned()
           }
           if (record.token?.cancelled) {
-            await rm(destinationFile, { force: true }).catch(() => undefined)
+            await cleanupOwnedTempFile()
             throw createCancellationError(CancellationError)
           }
+          releaseTempOwnership()
         }
       }
       const origDone = taskOptions.done
       if (typeof origDone === 'function') {
         wrappedOptions.done = async (event) => {
           if (isAbandonedOrSuperseded(record)) {
-            return await new Promise<never>(() => {})
+            return await abortAbandoned()
           }
           if (record.token?.cancelled) {
             throw createCancellationError(CancellationError)
           }
-          return origDone(event)
+          const result = await origDone(event)
+          if (isAbandonedOrSuperseded(record)) {
+            return await abortAbandoned()
+          }
+          return result
         }
       }
-      return origExecuteDownload.call(this, wrappedOptions)
+      const innerPromise = origExecuteDownload.call(this, wrappedOptions)
+      innerPromise.then(
+        () => {
+          settleAbandoned = null
+        },
+        () => {
+          settleAbandoned = null
+        },
+      )
+      return Promise.race([innerPromise, abandonedPromise]).then((files) => {
+        if (isAbandonedOrSuperseded(record)) {
+          throw createCancellationError(CancellationError)
+        }
+        return files
+      })
     }
   }
 

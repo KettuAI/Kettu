@@ -78,14 +78,22 @@ export class CommandTransport implements Transport {
 
   async start(): Promise<void> {
     this.spawned.child.stdout?.on('data', (chunk: Buffer) => {
-      this.buffer.append(chunk)
+      if (this.closing) return
+      try {
+        this.buffer.append(chunk)
+      } catch (error) {
+        this.buffer.clear()
+        this.onerror?.(error instanceof Error ? error : new Error(String(error)))
+        void this.close().catch(() => undefined)
+        return
+      }
       this.trees?.active(this.root)
-      for (;;) {
+      while (!this.closing) {
         let message: JSONRPCMessage | null
         try {
           message = this.buffer.readMessage()
         } catch (error) {
-          this.onerror?.(error as Error)
+          this.onerror?.(error instanceof Error ? error : new Error(String(error)))
           continue
         }
         if (!message) break
@@ -100,13 +108,14 @@ export class CommandTransport implements Transport {
   }
 
   async send(message: JSONRPCMessage): Promise<void> {
-    if (this.spawned.hasExited) return
+    if (this.closing || this.spawned.hasExited) return
     this.spawned.child.stdin?.write(serializeMessage(message))
   }
 
   /** EOF, then its whole tree is stopped, and what it left is reaped. */
   close(): Promise<void> {
     this.closing ??= (async () => {
+      this.buffer.clear()
       if (this.deps.quitting?.()) {
         await this.spawned.kill()
       } else if (!this.spawned.hasExited) {

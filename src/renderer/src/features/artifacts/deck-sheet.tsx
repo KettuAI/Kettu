@@ -36,10 +36,13 @@ import {
   DECK_NOTES_CHARS,
   DECK_PICTURE_BYTES,
   DECK_TRACKED,
+  mergeDeckKept,
   type DeckBox,
   type DeckEdit,
   type DeckInsert,
+  type DeckKept,
   type DeckReport,
+  type DeckSaveState,
   type DeckState,
   type DeckTrack,
 } from '@shared/artifact-runtime/deck-sheet'
@@ -57,7 +60,9 @@ import {
   useDeckSlide,
 } from '@renderer/stores/artifact-deck'
 import {
+  dropPendingDeck,
   dropUnsaved,
+  keepPendingDeck,
   keepUnsaved,
   useArtifactUnsavedStore,
 } from '@renderer/stores/artifact-unsaved'
@@ -103,8 +108,6 @@ const NOTES_H = 102
 /** How long a slide landed on flashes: two pulses. */
 const FLASH_MS = 1000
 const NOTES_GAP = 12
-/** How long the notes rest before what was typed goes to the deck. */
-const NOTES_AFTER_MS = 900
 const PIN = 26
 /** The key the agent's element is tracked by, and how much of its words find it. */
 const AGENT_KEY = 'agent'
@@ -375,11 +378,15 @@ export function DeckSheet({
   // What the viewer reported last.
   const [layout, setLayout] = useState<Extract<DeckReport, { t: 'layout' }> | null>(null)
   const [save, setSave] = useState<Save | null>(null)
+  const pendingKeptRef = useRef<readonly DeckKept[] | null>(null)
+  const saveStateRef = useRef<DeckSaveState | null>(null)
+  const dirtyNotesRef = useRef<{ slide: number; text: string; version: number } | null>(null)
   useUnsaved(id, !!save && ['failed', 'conflict', 'refused'].includes(save.state))
-  // Texts typed that did not save before the viewer was left, which the frame shows again.
+  // Texts typed that did not confirm saved before the viewer was left, to verify or restore.
   const keptTexts = useArtifactUnsavedStore((s) => {
-    const change = s.byId[id]?.slides
-    return change?.kind === 'slides' ? change.kept : null
+    const failed = s.byId[id]?.slides
+    if (failed?.kind === 'slides') return failed.kept
+    return s.pendingDecks[id] ?? null
   })
 
   useEffect(() => {
@@ -395,6 +402,32 @@ export function DeckSheet({
     }
     link.post({ v: RUNTIME_VERSION, kind: 'select-deck', channel: link.channel, state })
   }, [link, deck, current, latest, mode, version, track, focusKey, keptTexts, agentWriting])
+
+  // Keep any in-progress slide or speaker-notes edits as an unmount/reload safety net in case
+  // the iframe's flush cannot complete before teardown.
+  useEffect(() => {
+    pendingKeptRef.current = null
+    saveStateRef.current = null
+    dirtyNotesRef.current = null
+    return () => {
+      const currentState = saveStateRef.current
+      const pendingFromFrame =
+        pendingKeptRef.current && (currentState === 'editing' || currentState === 'saving')
+          ? pendingKeptRef.current.map((item) => ({ ...item, autoSave: true }))
+          : null
+      const dirtyNotes = dirtyNotesRef.current
+      const notesEntry: DeckKept | null = dirtyNotes
+        ? {
+            path: ['slides', dirtyNotes.slide - 1, 'notes'],
+            text: dirtyNotes.text.slice(0, DECK_NOTES_CHARS),
+            version: dirtyNotes.version,
+            autoSave: true,
+          }
+        : null
+      const merged = mergeDeckKept(pendingFromFrame, notesEntry)
+      if (merged.length > 0) keepPendingDeck(id, merged)
+    }
+  }, [id, reloads])
 
   const onReport = useRef<(report: DeckReport) => void>(() => {})
   useEffect(() => {
@@ -422,10 +455,41 @@ export function DeckSheet({
           return
         }
         case 'save':
-          setSave(report)
-          // What did not save is kept beyond this viewer, until it saves or is discarded.
-          if (report.kept?.length) keepUnsaved(id, { kind: 'slides', kept: report.kept })
-          else if (report.kept || report.state === 'saved') dropUnsaved(id, 'slides')
+          setSave((prev) =>
+            prev &&
+            prev.state === 'editing' &&
+            report.state === 'editing' &&
+            prev.version === report.version &&
+            prev.undo === report.undo
+              ? prev
+              : report,
+          )
+          saveStateRef.current = report.state
+          if (report.state === 'saved' && (!report.kept || report.kept.length === 0)) {
+            pendingKeptRef.current = null
+            dirtyNotesRef.current = null
+            dropUnsaved(id, 'slides')
+          } else if (report.state === 'saved' && report.kept?.length) {
+            pendingKeptRef.current = report.kept
+            dropUnsaved(id, 'slides')
+          } else if (
+            report.state === 'failed' ||
+            report.state === 'conflict' ||
+            report.state === 'refused'
+          ) {
+            const unsaved = report.kept?.length ? report.kept : pendingKeptRef.current
+            pendingKeptRef.current = unsaved
+            dropPendingDeck(id)
+            if (unsaved?.length) {
+              keepUnsaved(id, {
+                kind: 'slides',
+                kept: unsaved.map((item) => ({ ...item, autoSave: false })),
+              })
+            }
+          } else if (report.kept !== undefined) {
+            pendingKeptRef.current = report.kept.length > 0 ? report.kept : null
+            if (report.kept.length === 0) dropUnsaved(id, 'slides')
+          }
       }
     }
   })
@@ -704,29 +768,46 @@ export function DeckSheet({
     sendEdit({ op: 'picture', slide: current, bytes })
   }
 
-  // The notes typed under the slide go to the deck after a rest; what is typed stays meanwhile.
+  // Speaker notes go straight to the deck viewer (which owns the debounce and pagehide flush);
+  // local draft keeps the textarea responsive and flushes immediately on slide/mode leave.
   const notesEditable = mode === 'edit' && latest
   const [notesDraft, setNotesDraft] = useState<{ slide: number; text: string } | null>(() => {
-    // Notes that did not save before the viewer was left show as typed.
+    // Notes that did not confirm saved before the viewer was left show as typed.
     const notes = keptTexts?.find(({ path }) => path.length === 3 && path[2] === 'notes')
     return notes && typeof notes.path[1] === 'number'
       ? { slide: notes.path[1] + 1, text: notes.text }
       : null
   })
-  const notesTimer = useRef(0)
   const sendNotes = useCallback(
-    (at: number, text: string) => {
-      clearTimeout(notesTimer.current)
+    (at: number, text: string, flush = false) => {
       link.post({
         v: RUNTIME_VERSION,
         kind: 'select-deck-notes',
         slide: at,
         text: text.slice(0, DECK_NOTES_CHARS),
+        ...(flush && { flush: true }),
       })
     },
     [link],
   )
-  useEffect(() => () => clearTimeout(notesTimer.current), [])
+  // Flush any dirty speaker notes immediately when switching slides, leaving edit, or hiding notes.
+  useEffect(() => {
+    const dirty = dirtyNotesRef.current
+    if (!dirty) return
+    if (dirty.slide !== current || !notesEditable || !notesOn || grid) {
+      sendNotes(dirty.slide, dirty.text, true)
+    }
+  }, [current, notesEditable, notesOn, grid, sendNotes])
+  // Once the deck reflects the drafted notes, clear the local override so later edits show through.
+  if (notesDraft && notesDraft.slide === current && (slide?.notes ?? '') === notesDraft.text) {
+    setNotesDraft(null)
+  }
+  useEffect(() => {
+    const dirty = dirtyNotesRef.current
+    if (!dirty || !deck) return
+    const saved = deck.slides[dirty.slide - 1]?.notes ?? ''
+    if (saved === dirty.text) dirtyNotesRef.current = null
+  }, [deck])
   const notesText =
     notesDraft && notesDraft.slide === current ? notesDraft.text : (slide?.notes ?? '')
 
@@ -926,14 +1007,17 @@ export function DeckSheet({
                 }}
                 onChange={(text) => {
                   setNotesDraft({ slide: current, text })
-                  clearTimeout(notesTimer.current)
-                  notesTimer.current = window.setTimeout(
-                    () => sendNotes(current, text),
-                    NOTES_AFTER_MS,
-                  )
+                  if (text === (slide?.notes ?? '')) {
+                    if (dirtyNotesRef.current?.slide === current) dirtyNotesRef.current = null
+                  } else {
+                    dirtyNotesRef.current = { slide: current, text, version }
+                  }
+                  sendNotes(current, text, false)
                 }}
                 onLeave={(text) => {
-                  if (text !== (slide?.notes ?? '')) sendNotes(current, text)
+                  if (dirtyNotesRef.current?.slide === current || text !== (slide?.notes ?? '')) {
+                    sendNotes(current, text, true)
+                  }
                 }}
               />
             )}

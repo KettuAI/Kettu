@@ -269,6 +269,7 @@ import {
 import type { CodexRequest } from './codex/rpc'
 import { takesSkills } from './marketplace/skill-tools'
 import {
+  brewCaskOf,
   installedFolder,
   installMethodOf,
   installPlans,
@@ -565,7 +566,7 @@ export interface AgentSessionHooks {
     folder: string,
     modelLevels?: Record<string, ConfigOption | null>,
     modelSpeeds?: Record<string, ConfigOption | null>,
-    options?: { allowAgyShrink?: boolean },
+    options?: { allowAgyShrink?: boolean; externalConfigChanged?: boolean },
   ): void
   /** Drops un-adopted prepared draft sessions for `agentId` before restarting an idle runtime. */
   dropPrepared?(agentId: AgentId): Promise<void>
@@ -737,6 +738,8 @@ class Harness {
   cliMethod: ProgramMethod | null = null
   /** The package manager's global install it lies in, and the folder its commands name. */
   cliGlobal: GlobalInstall | null = null
+  /** The Homebrew cask token the user's CLI lives under in Caskroom (e.g. `claude-code@latest`). */
+  cliBrewCask: string | null = null
   /**
    * True when the user's CLI lives inside an enclosing desktop app or store package (such as
    * Windows `WindowsApps` or a macOS `.app/Contents/` bundle) that owns its updates.
@@ -1424,6 +1427,32 @@ type Move = NonNullable<NonNullable<AgentStatus['automatic']>['moved']>
 const sameVersion = (a: string, b: string | null | undefined): boolean =>
   !!b && compareVersions(a, b) === 0
 
+/** Whether `command` names the Node.js binary itself (bare name or full path). */
+function isNodeBinary(command: string, platform: Platform): boolean {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const normalized = p.basename(command.trim()).toLowerCase()
+  return normalized === 'node' || normalized === 'nodejs' || normalized === 'node.exe'
+}
+
+/** Whether two executable or script paths normalize to the same path on `platform`. */
+function sameCommandPath(a: string, b: string, platform: Platform): boolean {
+  const trimmedA = a.trim()
+  const trimmedB = b.trim()
+  if (trimmedA === trimmedB) return true
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const normA = p.isAbsolute(trimmedA) ? p.resolve(trimmedA) : p.normalize(trimmedA)
+  const normB = p.isAbsolute(trimmedB) ? p.resolve(trimmedB) : p.normalize(trimmedB)
+  return platform === 'win32' ? normA.toLowerCase() === normB.toLowerCase() : normA === normB
+}
+
+/** Whether `arg` is already a script path or inline eval flag passed to Node.js. */
+function isNodeScriptArg(arg: string, platform: Platform): boolean {
+  const trimmed = arg.trim()
+  if (trimmed === '-e' || trimmed === '--eval') return true
+  const p = platform === 'win32' ? path.win32 : path.posix
+  return p.isAbsolute(trimmed) && /\.[cm]?js$/i.test(trimmed)
+}
+
 // npm's and pnpm's shims are under 1 KB; a larger file is not one of them.
 const SHIM_LIMIT = 64 * 1024
 
@@ -1713,10 +1742,12 @@ export class AgentManager {
     let route: {
       method: ProgramMethod | null
       global: GlobalInstall | null
+      brewCask: string | null
       externallyManaged: boolean
     } = {
       method: null,
       global: null,
+      brewCask: null,
       externallyManaged: false,
     }
     if (uninstalled) {
@@ -1782,6 +1813,7 @@ export class AgentManager {
     h.installPlans = plans
     h.cliMethod = route.method
     h.cliGlobal = route.global
+    h.cliBrewCask = route.brewCask
     h.cliExternallyManaged = route.externallyManaged
     // A binary agent's own version is asked in the background, so detection never waits for it.
     // A routed program's launch command is the runtime the router runs on, not the program.
@@ -1852,9 +1884,10 @@ export class AgentManager {
   ): Promise<{
     method: ProgramMethod | null
     global: GlobalInstall | null
+    brewCask: string | null
     externallyManaged: boolean
   }> {
-    const none = { method: null, global: null, externallyManaged: false }
+    const none = { method: null, global: null, brewCask: null, externallyManaged: false }
     if (detection.cliCustomLauncher) return none
     const { platform } = this.deps
     const installs = { ...h.def.installs }
@@ -1874,9 +1907,11 @@ export class AgentManager {
       })
       if (!method) return null
       const global = packageGlobalInstallOf(installs, file, platform)
+      const brewCask = method === 'brew' ? brewCaskOf(installs, file, platform) : null
       return {
         method,
         global: global?.manager === method ? global : null,
+        brewCask,
         externallyManaged: false,
       }
     }
@@ -1900,11 +1935,11 @@ export class AgentManager {
       if (fromRoot) return fromRoot
     }
     if (installs.npm && (await isLocalNpmWrapper(real, installs.npm, platform))) {
-      return { method: 'npm', global: null, externallyManaged: false }
+      return { method: 'npm', global: null, brewCask: null, externallyManaged: false }
     }
     const externallyManaged =
       isAppManagedBinaryPath(found, platform) || isAppManagedBinaryPath(real, platform)
-    return { method: null, global: null, externallyManaged }
+    return { method: null, global: null, brewCask: null, externallyManaged }
   }
 
   /**
@@ -3305,9 +3340,10 @@ export class AgentManager {
     }
     if (!installs) return null
     if (method === 'brew') {
-      const name = installs.brewCask ?? installs.brew
+      const caskName = h.cliBrewCask ?? installs.brewCask
+      const name = caskName ?? installs.brew
       if (!name) return null
-      const args = installs.brewCask ? ['uninstall', '--cask', name] : ['uninstall', name]
+      const args = caskName ? ['uninstall', '--cask', name] : ['uninstall', name]
       return {
         command: formatCommand({ command: 'brew', args }, this.deps.platform),
         program: 'brew',
@@ -3899,8 +3935,9 @@ export class AgentManager {
     const installs = h.def.installs
     const resolvedChannel = channel ?? h.cliChannel ?? undefined
     if (h.cliMethod === 'brew') {
-      const name = installs?.brewCask ?? installs?.brew
-      return name ? { kind: 'brew', name, cask: !!installs?.brewCask } : null
+      const caskName = h.cliBrewCask ?? installs?.brewCask
+      const name = caskName ?? installs?.brew
+      return name ? { kind: 'brew', name, cask: !!caskName } : null
     }
     // WinGet gets new versions after npm does, so npm's would offer an upgrade it cannot make.
     if (h.cliMethod === 'winget') return null
@@ -4834,6 +4871,7 @@ export class AgentManager {
         program: mine.path,
         npmPrefix: method === 'npm' ? (global?.dir ?? null) : null,
         globalDir: method === 'pnpm' || method === 'yarn' ? (global?.dir ?? null) : null,
+        brewCask: method === 'brew' ? h.cliBrewCask : null,
         ...(version ? { version } : {}),
       })
       if (plan) return plan
@@ -5802,7 +5840,8 @@ export class AgentManager {
         if (
           !this.hasLimits(slot.id) ||
           antigravityLimitsRead(decided) !== 'read' ||
-          slot.limits.size > 0
+          slot.limits.size > 0 ||
+          slot.balances.length > 0
         ) {
           return
         }
@@ -5866,7 +5905,7 @@ export class AgentManager {
                   ...(models && models.length > 0 ? { models: [...models] } : {}),
                 }
               })
-              this.applyVendorUsage(slot, { limits: merged, balances: [] }, now)
+              this.applyVendorUsage(slot, { limits: merged, balances: slot.balances }, now)
               this.resetLimitsBackoff(slot)
               this.limitsReadEnded(slot, null)
             },
@@ -7498,7 +7537,7 @@ export class AgentManager {
         const liveLimits = await slot.runtime!.connection.readLiveLimits!([...slot.limits.values()])
         if (liveLimits) {
           if (liveLimits.length > 0) {
-            this.applyVendorUsage(slot, { limits: liveLimits, balances: [] }, Date.now())
+            this.applyVendorUsage(slot, { limits: liveLimits, balances: slot.balances }, Date.now())
             return
           }
           if (!force) {
@@ -7565,7 +7604,7 @@ export class AgentManager {
         const liveLimits = await slot.runtime!.connection.readLiveLimits!([...slot.limits.values()])
         if (liveLimits) {
           if (liveLimits.length > 0) {
-            this.applyVendorUsage(slot, { limits: liveLimits, balances: [] }, Date.now())
+            this.applyVendorUsage(slot, { limits: liveLimits, balances: slot.balances }, Date.now())
             return
           }
           this.noteAntigravityEmptyLiveLimits(slot)
@@ -7633,12 +7672,13 @@ export class AgentManager {
         if (afterSync.accountSwitched || quotaShrank) slot.agyOptionsAllowShrink = true
         this.scheduleOptionsRefresh(slot)
       }
-      // 若同邮箱套餐升级导致 setAccount 清空了旧配额，立即把刚才读出的新配额还原回去。
+      // Restore freshly read limits or balances if a plan change cleared them during the probe.
       if (
-        usage.limits.length > 0 &&
+        (usage.limits.length > 0 || usage.balances.length > 0) &&
         slot.signIn !== 'required' &&
         !throughGateway(slot) &&
-        (slot.agyStateEpoch !== epochBeforeProbe || slot.limits.size === 0)
+        (slot.agyStateEpoch !== epochBeforeProbe ||
+          (slot.limits.size === 0 && slot.balances.length === 0))
       ) {
         this.applyVendorUsage(slot, usage, now, { skipOptionsRefresh: true })
       }
@@ -7807,6 +7847,7 @@ export class AgentManager {
       return (
         slot.agyTokenPresent ||
         slot.limits.size > 0 ||
+        slot.balances.length > 0 ||
         slot.account?.kind === 'account' ||
         antigravityLimitsRead(slot.signInMethod) === 'read'
       )
@@ -7858,6 +7899,7 @@ export class AgentManager {
       slot.signInAnswered &&
       slot.answeredSignIn === null &&
       slot.limits.size === 0 &&
+      slot.balances.length === 0 &&
       slot.account?.kind !== 'account'
     ) {
       slot.limitsUnsupported = true
@@ -9050,6 +9092,7 @@ export class AgentManager {
       }
       const config = await this.readInHiddenSession(slot, runtime, log, folder, {
         retryDegradedAgy: slot.def.id === 'antigravity',
+        externalConfigChanged: Boolean(codexCheck?.stale),
       })
       if (slot.def.id === 'opencode' && config && config.length > 0) {
         this.recordOpenCodeOptionsObserved(slot, folder, openCodeCheck)
@@ -9236,6 +9279,7 @@ export class AgentManager {
     try {
       read = await this.readInHiddenSession(slot, runtime, log, undefined, {
         retryDegradedAgy: slot.def.id === 'antigravity',
+        externalConfigChanged: Boolean(codexCheck?.stale),
       })
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
@@ -9296,6 +9340,7 @@ export class AgentManager {
     options?: {
       allowAgyShrink?: boolean
       retryDegradedAgy?: boolean
+      externalConfigChanged?: boolean
       limitsSnapshot?: readonly PlanLimit[]
       limitsAuthoritative?: boolean
     },
@@ -9416,13 +9461,20 @@ export class AgentManager {
               slot.agyStaleCatalogProbedSignature = null
             }
             if (setup.config.length > 0) {
+              const seenOptions =
+                allowShrink || options?.externalConfigChanged
+                  ? {
+                      ...(allowShrink ? { allowAgyShrink: true } : {}),
+                      ...(options?.externalConfigChanged ? { externalConfigChanged: true } : {}),
+                    }
+                  : undefined
               this.hooks.optionsSeen(
                 agentId,
                 setup.config,
                 dir,
                 setup.modelLevels,
                 setup.modelSpeeds,
-                allowShrink ? { allowAgyShrink: true } : undefined,
+                seenOptions,
               )
             }
           }
@@ -12306,6 +12358,38 @@ export class AgentManager {
     return shellKindForPath(configured, platform)
   }
 
+  /**
+   * Launch args with trailing ACP launch flags (and any per-session router prefix) removed,
+   * leaving only the runner/entry script arguments for invoking subcommands such as `login`.
+   */
+  private launchBaseArgs(slot: Slot, display: CommandWords): string[] {
+    const { launch } = slot.def
+    const launched =
+      launch.kind === 'package'
+        ? (launch.args ?? [])
+        : launch.kind === 'binary' || launch.kind === 'uvx'
+          ? launch.args
+          : []
+    let args = [...display.args]
+    if (
+      launched.length > 0 &&
+      args.length >= launched.length &&
+      launched.every((word, index) => args[args.length - launched.length + index] === word)
+    ) {
+      args = args.slice(0, args.length - launched.length)
+    }
+    if (
+      launch.kind === 'package' &&
+      launch.perSession &&
+      this.deps.sessionRouterPath &&
+      args[0] === this.deps.sessionRouterPath
+    ) {
+      // Router prefix is `[sessionRouterPath, ...sessionFlagArgs, node]` followed by the entry.
+      args = args.length > 1 ? [args[args.length - 1]!] : []
+    }
+    return args
+  }
+
   private signInCommand(
     slot: Slot,
     display: CommandWords,
@@ -12336,9 +12420,37 @@ export class AgentManager {
       )
     }
     if (method.command) {
+      const { platform } = this.deps
+      const baseArgs = this.launchBaseArgs(slot, display)
+      const reportsBareNode =
+        isNodeBinary(method.command, platform) ||
+        (slot.def.launch.kind === 'package' &&
+          baseArgs.length > 0 &&
+          sameCommandPath(method.command, display.command, platform))
+      if (reportsBareNode) {
+        const firstArg = method.args[0]
+        const entry = baseArgs.at(-1)
+        const alreadyHasScript = Boolean(
+          firstArg &&
+          ((entry && sameCommandPath(firstArg, entry, platform)) ||
+            isNodeScriptArg(firstArg, platform)),
+        )
+        // Package harnesses launched via Node may report `process.execPath` (node) in
+        // `_meta["terminal-auth"]`, dropping their entry script; fall back to launch command + script.
+        if (
+          !alreadyHasScript &&
+          !(isNodeBinary(display.command, platform) && baseArgs.length === 0)
+        ) {
+          return formatCommand(
+            { command: display.command, args: [...baseArgs, ...method.args], env },
+            platform,
+            terminalShell,
+          )
+        }
+      }
       return formatCommand(
         { command: method.command, args: method.args, env },
-        this.deps.platform,
+        platform,
         terminalShell,
       )
     }
@@ -13216,6 +13328,7 @@ export class AgentManager {
       version,
       h.cliMethod,
       h.cliGlobal?.dir,
+      h.cliBrewCask,
       h.cliExternallyManaged ? '1' : '0',
       mine?.path,
       h.cliChannel,

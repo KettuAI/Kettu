@@ -508,7 +508,7 @@ async function awaitReportWithGuard(
         new ReportAbortError(
           'cancelled',
           'commit',
-          'report_step was cancelled; the report was not committed.',
+          'report_step was cancelled while committing the step report. Check the step status before retrying.',
         ),
       )
     }

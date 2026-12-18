@@ -1,6 +1,8 @@
 // Sidebar project groups: optional single-level named containers scoped per host.
 // Pure types, validation, partitioning, drag/drop planning, and collapsed status aggregation.
 
+import { portErrorCode } from './port-rpc'
+
 export const MAX_PROJECT_GROUPS = 100
 export const MAX_PROJECT_GROUP_NAME = 100
 export const MAX_PROJECT_GROUP_ID = 128
@@ -345,5 +347,170 @@ export function aggregateProjectGroupStatus(
     counts,
     hasWaiting: counts.waiting > 0,
     hasRunning: counts.running > 0 || counts.starting > 0 || counts.background > 0,
+  }
+}
+
+export interface CreateProjectGroupFlowOps {
+  createGroup: (name: string) => Promise<ProjectGroup>
+  renameGroup: (id: string, name: string) => Promise<ProjectGroup>
+  deleteGroup: (id: string) => Promise<void>
+  assignProject?: (groupId: string) => Promise<unknown>
+  /** Returns false when the local cache already knows `id` no longer exists on the host. */
+  groupExists?: (id: string) => boolean
+  /** Returns false when another project already belongs to `id`, preventing unsafe rollback. */
+  isGroupEmpty?: (id: string) => boolean
+}
+
+export interface CreateProjectGroupFlow {
+  submit: (name: string) => Promise<ProjectGroup>
+  cancel: () => Promise<void>
+  pendingGroup: () => ProjectGroup | null
+}
+
+/**
+ * Coordinates creating a project group and optionally assigning a project to it with rollback
+ * and idempotent retry semantics:
+ * - If project assignment fails, immediately attempts to delete the newly created empty group.
+ * - If that rollback also fails (for example, the host disconnected between requests), keeps the
+ *   pending group ID so retries reuse or rename it instead of creating duplicate groups.
+ * - Cancelling the flow best-effort deletes any retained empty pending group.
+ */
+export function createProjectGroupFlow(ops: CreateProjectGroupFlowOps): CreateProjectGroupFlow {
+  let pending: ProjectGroup | null = null
+  let inFlight = false
+  let cancelled = false
+
+  const tryRollbackPending = async (): Promise<void> => {
+    const target = pending
+    if (!target) return
+    if (ops.isGroupEmpty && !ops.isGroupEmpty(target.id)) {
+      pending = null
+      return
+    }
+    try {
+      await ops.deleteGroup(target.id)
+      if (pending?.id === target.id) pending = null
+    } catch (rollbackErr) {
+      if (portErrorCode(rollbackErr) === 'not_found' && pending?.id === target.id) {
+        pending = null
+      }
+    }
+  }
+
+  const rollbackIfCancelled = async (): Promise<void> => {
+    if (!cancelled) return
+    await tryRollbackPending()
+    pending = null
+  }
+
+  const submit = async (rawName: string): Promise<ProjectGroup> => {
+    if (cancelled) throw new Error('Project group creation was cancelled')
+    if (inFlight) throw new Error('Project group creation is already in progress')
+    const name = rawName.trim() || rawName
+    if (!ops.assignProject) {
+      return await ops.createGroup(name)
+    }
+
+    inFlight = true
+    try {
+      if (pending && ops.groupExists && !ops.groupExists(pending.id)) {
+        pending = null
+      }
+
+      let group: ProjectGroup
+      let reusedUnverified = false
+
+      if (pending) {
+        if (pending.name !== name) {
+          try {
+            group = await ops.renameGroup(pending.id, name)
+            pending = group
+          } catch (renameErr) {
+            if (portErrorCode(renameErr) === 'not_found') {
+              pending = null
+              if (cancelled) {
+                throw new Error('Project group creation was cancelled', { cause: renameErr })
+              }
+              group = await ops.createGroup(name)
+              pending = group
+            } else {
+              await rollbackIfCancelled()
+              throw renameErr
+            }
+          }
+        } else {
+          group = pending
+          reusedUnverified = true
+        }
+      } else {
+        group = await ops.createGroup(name)
+        pending = group
+      }
+
+      if (cancelled) {
+        await rollbackIfCancelled()
+        throw new Error('Project group creation was cancelled')
+      }
+
+      try {
+        await ops.assignProject(group.id)
+        pending = null
+        return group
+      } catch (moveErr) {
+        // When reusing a pending group without renaming, `not_found` may mean the group was
+        // deleted externally rather than the project missing. Probe with a no-op rename to tell
+        // the two apart without creating a duplicate group when the group still exists.
+        if (reusedUnverified && portErrorCode(moveErr) === 'not_found' && !cancelled) {
+          let groupMissing = false
+          try {
+            await ops.renameGroup(group.id, name)
+          } catch (probeErr) {
+            if (portErrorCode(probeErr) === 'not_found') {
+              groupMissing = true
+            }
+          }
+          if (groupMissing) {
+            pending = null
+            if (cancelled) {
+              throw new Error('Project group creation was cancelled', { cause: moveErr })
+            }
+            const recreated = await ops.createGroup(name)
+            pending = recreated
+            if (cancelled) {
+              await rollbackIfCancelled()
+              throw new Error('Project group creation was cancelled', { cause: moveErr })
+            }
+            try {
+              await ops.assignProject(recreated.id)
+              pending = null
+              return recreated
+            } catch (retryMoveErr) {
+              await tryRollbackPending()
+              if (cancelled) pending = null
+              throw retryMoveErr
+            }
+          }
+        }
+
+        await tryRollbackPending()
+        if (cancelled) pending = null
+        throw moveErr
+      }
+    } finally {
+      inFlight = false
+    }
+  }
+
+  const cancel = async (): Promise<void> => {
+    cancelled = true
+    if (inFlight) return
+    await tryRollbackPending()
+    pending = null
+  }
+
+  return {
+    submit,
+    cancel,
+    pendingGroup: () => (pending ? { ...pending } : null),
   }
 }

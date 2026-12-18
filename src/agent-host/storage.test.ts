@@ -775,6 +775,68 @@ describe('the host files', () => {
     ).toEqual({ version: 1, sessions: [session] })
   })
 
+  it('persists provider, null official, and legacy omission on EarlierAgent (#7195)', () => {
+    const withProviders: SessionRecord = {
+      ...session,
+      agentId: 'codex',
+      earlier: [
+        {
+          agentId: 'claude-code',
+          acpSessionId: 'acp-provider',
+          provider: {
+            providerId: 'prov-a',
+            model: 'claude-sonnet-4-6',
+            protocol: 'anthropic',
+          },
+          endedAt: 'e2',
+        },
+        {
+          agentId: 'claude-code',
+          acpSessionId: 'acp-official',
+          provider: null,
+          endedAt: 'e4',
+        },
+        {
+          agentId: 'codex',
+          acpSessionId: 'acp-legacy',
+          endedAt: 'e6',
+        },
+      ],
+    }
+    const parsed = parseSessionsFile({ sessions: [withProviders] })
+    expect(parsed).toEqual({ version: 1, sessions: [withProviders] })
+    if (typeof parsed === 'string') throw new Error(parsed)
+    expect('provider' in parsed.sessions[0]!.earlier![2]!).toBe(false)
+
+    // Malformed provider values on EarlierAgent are dropped without losing the entry.
+    const malformed = parseSessionsFile({
+      sessions: [
+        {
+          ...session,
+          earlier: [
+            {
+              agentId: 'claude-code',
+              acpSessionId: 'acp-bad-1',
+              provider: { providerId: '', model: 'claude-sonnet-4-6' },
+              endedAt: 'e1',
+            },
+            {
+              agentId: 'claude-code',
+              acpSessionId: 'acp-bad-2',
+              provider: 'prov-a',
+              endedAt: 'e2',
+            },
+          ],
+        },
+      ],
+    })
+    if (typeof malformed === 'string') throw new Error(malformed)
+    expect(malformed.sessions[0]?.earlier).toEqual([
+      { agentId: 'claude-code', acpSessionId: 'acp-bad-1', endedAt: 'e1' },
+      { agentId: 'claude-code', acpSessionId: 'acp-bad-2', endedAt: 'e2' },
+    ])
+  })
+
   it("keeps a Bot's waiting message with its level and drops one without it", () => {
     const item = { id: 'q1', content: [{ type: 'text' as const, text: 'Check CI' }], at: 1 }
     const from = { sessionId: 'bot-main', title: 'Dev' }

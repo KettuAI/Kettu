@@ -1297,6 +1297,9 @@ li[data-row-exit='dust'] > * {
 .kettu-tree-line:not([data-last])::before {
   top: calc(15px + var(--kettu-side-row-gap, 0px));
 }
+.kettu-row-fold-toggle:focus:not(:focus-visible) {
+  outline: none;
+}
 /* 侧边栏跨主机列表行尾的远端主机轻胶囊（方案 A：本机免标，仅远端展示 OS 图标 + 机器名）。 */
 .kettu-host-pill {
   display: inline-flex;
@@ -6979,7 +6982,8 @@ li[data-row-exit='dust'] > * {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-:is(.kettu-settings, .kettu-sd) .k-lines > small.k-pool-note {
+:is(.kettu-settings, .kettu-sd) .k-lines > small.k-pool-note,
+:is(.kettu-settings, .kettu-sd) .k-lines > small[data-tone='warning'] {
   color: var(--warning);
 }
 /* A line that says what to do, such as on another computer, wraps rather than cut it off */
@@ -8723,6 +8727,45 @@ li[data-row-exit='dust'] > * {
 }
 :is(.kettu-settings, .kettu-sd) .k-find.ui-sm-search {
   width: 100%;
+}
+:is(.kettu-settings, .kettu-sd) .k-find--compact.ui-sm-search {
+  flex: none;
+  width: 220px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 6px 0 9px;
+  border-radius: var(--radius);
+}
+:is(.kettu-settings, .kettu-sd) .k-find--compact.ui-sm-search > input {
+  font-size: var(--ui-size);
+}
+:is(.kettu-settings, .kettu-sd) .k-find--compact.ui-sm-search > button {
+  cursor: pointer;
+}
+:is(.kettu-settings, .kettu-sd) .k-find--compact.ui-sm-search > button:hover {
+  background: var(--chip-hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-head-actions:has(> .k-find--compact) {
+  max-width: 100%;
+}
+@media (pointer: coarse) {
+  :is(.kettu-settings, .kettu-sd) .k-find--compact.ui-sm-search {
+    height: 34px;
+  }
+}
+@container ui-as-main (max-width: 600px) {
+  :is(.kettu-settings, .kettu-sd) .k-head-actions:has(> .k-find--compact) {
+    flex: 0 1 220px;
+    min-width: 0;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-find--compact.ui-sm-search {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+}
+:root[data-reduce-motion='always'] :is(.kettu-settings, .kettu-sd) .k-find.ui-sm-search {
+  transition: none;
 }
 .kettu-sd .kettu-sd__scroll {
   display: flex;
@@ -10882,6 +10925,9 @@ body[data-composer-menu-open] .kettu-toasts {
 .kettu-prompt-grip[data-dragging]::after {
   background: var(--composer-muted);
 }
+.kettu-mode-title {
+  flex: none;
+}
 .kettu-menu-keys {
   flex: none;
   font-size: var(--text-caption);
@@ -10891,19 +10937,43 @@ body[data-composer-menu-open] .kettu-toasts {
 .ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__menu-panel {
   max-height: none;
 }
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__menu-head {
+  white-space: nowrap;
+}
+/* Keep optional footer notes (such as Bot access guardrails) wrapped to the content-fitted menu width. */
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__menu-foot {
+  width: 0;
+  min-width: 100%;
+}
 .ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option {
+  align-items: center;
   gap: calc(var(--spacing) * 2);
-  padding-block: calc(var(--spacing) * 1.25);
+  min-height: var(--row-height);
+  padding-block: calc(var(--spacing) * 1);
+}
+.ui-ccc__menu:has(.kettu-mode-title)
+  :is(.ui-ccc__option-logo, .ui-ccc__option-key, .ui-ccc__option-check) {
+  margin-top: 0;
+}
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option-text {
+  flex: 1 1 auto;
+  flex-direction: row;
+  align-items: baseline;
+  gap: calc(var(--spacing) * 1.5);
 }
 .ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option-name {
+  flex: 0 1 auto;
+  min-width: 0;
   font-size: var(--text-menu);
   line-height: var(--text-menu--line-height);
 }
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option-desc {
-  color: var(--text-secondary);
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
   font-size: var(--text-small);
   line-height: var(--text-meta--line-height);
-  overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -10935,6 +11005,11 @@ body[data-composer-menu-open] .kettu-toasts {
   gap: var(--space-1);
   padding-right: 8px;
 }
+.kettu-option > .kettu-option__icon {
+  display: none;
+  flex: none;
+  color: var(--ui-ccc-icon);
+}
 .kettu-option > .ui-ccc__approval-text {
   min-width: 0;
   overflow: hidden;
@@ -10944,8 +11019,9 @@ body[data-composer-menu-open] .kettu-toasts {
   flex: none;
   color: var(--ui-ccc-faint);
 }
-/* Keep composer controls on a single clean row in narrow windows and split panes: the model picker
-   and option menus truncate gracefully before pushing the Send button or overflowing. */
+/* Keep composer controls on a single clean row in narrow windows and split panes: yield on the
+   left first (option menus, then the permission button) while the model picker keeps a readable
+   floor (~118px) for glyph + ~6 characters of model name + effort label. */
 .kettu-composer .ui-ccc__tools {
   min-width: 0;
 }
@@ -10953,8 +11029,11 @@ body[data-composer-menu-open] .kettu-toasts {
   flex: 0 1 auto;
 }
 .kettu-composer .kettu-model-picker {
+  display: inline-flex;
   flex: 0 1 auto;
-  min-width: 0;
+  justify-content: flex-end;
+  min-width: min(118px, 100%);
+  min-width: calc-size(max-content, min(size, 118px));
   max-width: 100%;
 }
 .kettu-composer .kettu-model-picker .ui-mdpc__trigger {
@@ -10962,18 +11041,44 @@ body[data-composer-menu-open] .kettu-toasts {
   max-width: 100%;
   overflow: hidden;
 }
-@container (max-width: 400px) {
-  /* Option menus have no standalone icon, so keep a truncated label instead of a bare chevron. */
+@container (max-width: 520px) {
   .kettu-composer .kettu-option {
+    flex: none;
     width: auto;
-    max-width: 112px;
-    padding: 0 8px;
+    max-width: none;
+    gap: calc(2px * var(--spacing-scale));
+    padding: 0 6px 0 8px;
+  }
+  .kettu-composer .kettu-option > .kettu-option__icon {
+    display: block;
   }
   .kettu-composer .kettu-option > .ui-ccc__approval-text {
-    position: static;
-    width: auto;
-    height: auto;
-    clip-path: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@container (max-width: 440px) {
+  .kettu-composer .ui-ccc__approval:not(.kettu-option) {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+  .kettu-composer .ui-ccc__approval:not(.kettu-option) .ui-ccc__approval-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@media (pointer: coarse) {
+  @container (max-width: 440px) {
+    .kettu-composer .ui-ccc__approval:not(.kettu-option) {
+      width: 34px;
+    }
   }
 }
 /* Composer slot tokens bound onto ChatComposer so themes customize surface, border, radius and send. */
@@ -13145,6 +13250,11 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-model-picker .ui-mdpc__trigger .ui-mdpc__glyph > :is(svg, img) {
   width: 14px;
   height: 14px;
+}
+/* Keep the active model name tinted in every trigger state (idle, hover, open, pending);
+   empty ("Choose agent") and out-of-credit states omit data-accent to keep their neutral color. */
+.kettu-agent-picker .ui-mdpc__trigger .ui-mdpc__name[data-accent] {
+  color: var(--ui-mdpc-accent);
 }
 /* The Model Picker 40px wider than its own, so a model's name fits beside the bars. */
 .kettu-model-picker .ui-mdpc__pop {
@@ -15630,6 +15740,10 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   border-top: var(--border-width) solid var(--border-subtle);
 }
 :is(.kettu-settings, .kettu-sd) .k-ar-proj__empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
   padding: 8px 10px;
   font-size: calc(12.5px * var(--type-scale-small));
   color: var(--muted);

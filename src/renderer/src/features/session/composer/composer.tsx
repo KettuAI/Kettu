@@ -39,6 +39,7 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SwarmMemberInfo } from '@shared/swarm'
 import type { AgentAccount, KettuRole, SessionSummary } from '@shared/agent-host'
 import type { BotView } from '@shared/bots'
+import type { ModelProvider } from '@shared/providers'
 import type { PaneSelection } from '@renderer/stores/artifacts'
 import type { PendingSwitch } from '@renderer/stores/agent-switch'
 import {
@@ -508,6 +509,8 @@ const ComposerNotices = memo(function ComposerNotices({
   )
 })
 
+const NO_PROVIDERS: readonly ModelProvider[] = []
+
 const PromptBoxTop = memo(function PromptBoxTop({
   sessionId,
   historyPosition,
@@ -522,6 +525,9 @@ const PromptBoxTop = memo(function PromptBoxTop({
   onSwitchModelFromCredit,
   heldOutside,
   pending,
+  pendingProvider,
+  pendingProviders,
+  pendingEffort,
   currentAgentId,
   currentRoleTitle,
   mustSwitch,
@@ -547,6 +553,9 @@ const PromptBoxTop = memo(function PromptBoxTop({
   onSwitchModelFromCredit: () => void
   heldOutside: boolean
   pending: PendingSwitch | null
+  pendingProvider: SessionProviderView | null
+  pendingProviders: readonly ModelProvider[]
+  pendingEffort: SelectOption | null | undefined
   currentAgentId: AgentId
   currentRoleTitle: string | null
   mustSwitch: boolean
@@ -597,6 +606,9 @@ const PromptBoxTop = memo(function PromptBoxTop({
             agentName={agentName}
             config={config}
             pending={pending}
+            provider={pendingProvider}
+            providers={pendingProviders}
+            effortOption={pendingEffort}
             currentRoleTitle={currentRoleTitle}
             onSummarize={(on) => updatePendingSwitch(sessionId, { summarize: on })}
             {...(mustSwitch ? {} : { onUndo: () => setPendingSwitch(sessionId, null) })}
@@ -1443,7 +1455,14 @@ function ComposerInner({
     (o): o is SelectOption => o.category === 'thought_level' && isSelect(o),
   )
   const activeEffortAgentId = pending?.agentId ?? (mustSwitch ? null : session.agentId)
-  const activeEffortProvider = pending ? (pending.provider ?? null) : effectiveProvider
+  const pendingActiveProvider: SessionProviderView | null = pending
+    ? pending.provider !== undefined
+      ? pending.provider
+      : pending.agentId === session.agentId && !mustSwitch
+        ? effectiveProvider
+        : null
+    : null
+  const activeEffortProvider = pending ? pendingActiveProvider : effectiveProvider
   const activeEffortOptions = useAgentOptionsStore((s) =>
     activeEffortAgentId ? optionsOn(s, hostId)[activeEffortAgentId] : undefined,
   )
@@ -2279,12 +2298,17 @@ function ComposerInner({
     if (targetAgentId === session.agentId && !mustSwitch) {
       if (pending?.role !== undefined) {
         const own = session.config.find((o) => o.category === 'model')
+        const baseValues = pending.agentId === targetAgentId ? pending.values : {}
+        const nextValues = { ...baseValues, ...pendingOptions }
+        if (nextView === null) {
+          if (own) nextValues[own.id] = selection.modelId
+        } else {
+          if (own) delete nextValues[own.id]
+          delete nextValues.model
+        }
         setPendingSwitch(sessionId, {
           agentId: targetAgentId,
-          values: {
-            ...pendingOptions,
-            ...(nextView === null && own ? { [own.id]: selection.modelId } : {}),
-          },
+          values: nextValues,
           provider: nextView,
           summarize: pending.summarize,
           role: pending.role,
@@ -2306,20 +2330,29 @@ function ComposerInner({
     const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[targetAgentId]
     const modelId = entry?.config.find((o) => o.category === 'model')?.id
     if (pending && pending.agentId === targetAgentId) {
+      const nextValues = { ...pending.values, ...pendingOptions }
+      if (nextView === null) {
+        if (modelId) nextValues[modelId] = selection.modelId
+      } else {
+        if (modelId) delete nextValues[modelId]
+        delete nextValues.model
+      }
       updatePendingSwitch(sessionId, {
         provider: nextView,
-        ...(nextView === null && modelId
-          ? { values: { ...pending.values, [modelId]: selection.modelId } }
-          : {}),
+        values: nextValues,
       })
       return
     }
+    const nextValues = { ...pendingOptions }
+    if (nextView === null) {
+      if (modelId) nextValues[modelId] = selection.modelId
+    } else {
+      if (modelId) delete nextValues[modelId]
+      delete nextValues.model
+    }
     setPendingSwitch(sessionId, {
       agentId: targetAgentId,
-      values: {
-        ...pendingOptions,
-        ...(nextView === null && modelId ? { [modelId]: selection.modelId } : {}),
-      },
+      values: nextValues,
       provider: nextView,
       summarize: pending?.summarize ?? false,
       ...(pending?.role !== undefined ? { role: pending.role } : {}),
@@ -2823,6 +2856,9 @@ function ComposerInner({
         onSwitchModelFromCredit={stableSwitchModelFromCredit}
         heldOutside={heldOutside}
         pending={pending}
+        pendingProvider={pendingActiveProvider}
+        pendingProviders={pending ? hostProviders : NO_PROVIDERS}
+        pendingEffort={pending ? (effort ?? null) : undefined}
         currentAgentId={session.agentId}
         currentRoleTitle={currentRole?.title ?? null}
         mustSwitch={mustSwitch}
@@ -2847,6 +2883,9 @@ function ComposerInner({
       stableSwitchModelFromCredit,
       heldOutside,
       pending,
+      pendingActiveProvider,
+      hostProviders,
+      effort,
       session.agentId,
       currentRole?.title,
       mustSwitch,
@@ -3097,8 +3136,8 @@ function ComposerInner({
               activeRoleFallback={effectiveRoleFallback}
               onChooseRole={rolesEnabled ? stableChooseRole : undefined}
               onClearRole={rolesEnabled ? stableClearRole : undefined}
-              activeProvider={pending ? (pending.provider ?? null) : effectiveProvider}
-              sessionProvider={pending ? (pending.provider ?? null) : (session.provider ?? null)}
+              activeProvider={pending ? pendingActiveProvider : effectiveProvider}
+              sessionProvider={pending ? pendingActiveProvider : (session.provider ?? null)}
               hasTurns={hasTurns}
               onPickModel={stablePickModel}
               onChangeOption={stableChangeOption}

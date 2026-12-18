@@ -1691,6 +1691,8 @@ interface Prepared {
   scratch: boolean
   /** Whether `newSession` was launched with the harness full-access flag. */
   fullAccess: boolean
+  /** Whether an external config file change triggered a refresh right before this prepare opened. */
+  externalConfigChanged?: boolean
   /** Resolves once an in-flight `adopt` either claims this session or declines it. */
   adopting: Promise<void> | null
   unwatch: (() => void) | null
@@ -1956,6 +1958,10 @@ interface Live {
   listedTitleTimer: ReturnType<typeof setTimeout> | null
   /** The values New session chose, set once `session/new` answers, also after a sign-in. */
   startValues: Record<string, string | boolean>
+  /** Option ids explicitly provided by the caller on `sessions.create` (not from remembered defaults). */
+  explicitStartKeys?: Set<string>
+  /** Whether an external config file change was observed right before this session started. */
+  externalConfigChanged?: boolean
   /** Categories explicitly configured by a Bot so external folder default changes never strip them. */
   explicitStartCategories?: Set<ConfigOption['category']>
   /** Option ids in `startValues` that came from defaults/inheritance and must not be remembered. */
@@ -5398,6 +5404,7 @@ export class SessionManager {
 
   private workOpen(live: Live, ownTurn: boolean): boolean {
     if (ownTurn && (isWorkingSessionStatus(live.thread.session.status) || live.turn)) return true
+    if (live.first !== null || live.heldFirst !== null) return true
     if (live.pendingInterSession.length > 0 || live.deliveringInterSession) return true
     if (live.agentTurn) return true
     if (this.hasActiveBackgroundWork(live)) return true
@@ -11852,17 +11859,28 @@ export class SessionManager {
 
   /**
    * Whether `sessionId` is currently running a turn started by the user's own message in a
-   * top-level user session or a Bot main chat (never a work session, routine, subagent, task,
-   * report, Kettu internal prompt, or Bot-sent turn).
+   * user session (top-level, sub-session, or derived) or a personal Bot main chat (never a
+   * work session, routine, subagent, task, report, Kettu internal prompt, channel message,
+   * or agent-dispatched/inter-session turn).
    */
   isUserMessageTurn(sessionId: string): boolean {
     const live = this.live.get(sessionId)
-    if (!live || !live.userTurn) return false
-    const { origin, parentId, startedBy } = live.record
+    if (!live || !live.userTurn || live.channelTurn) return false
+    const { origin } = live.record
     // A group's chat holds someone else's text, however its turn started.
     if (origin === 'bot_main') return live.record.bot?.sourceKind !== 'channel'
-    if (origin === 'user' && !parentId && !startedBy) return true
+    if (origin === 'user') return true
     return false
+  }
+
+  /**
+   * Whether `sessionId` is a child sub-session (`parentId`) or an agent-derived session
+   * (`startedBy` / `remoteStartedBy`).
+   */
+  isSubOrDerivedSession(sessionId: string): boolean {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record) return false
+    return record.parentId != null || record.startedBy != null || record.remoteStartedBy != null
   }
 
   /**
@@ -15505,10 +15523,13 @@ export class SessionManager {
             if (modelId in cleanOptions) delete cleanOptions[modelId]
           }
         }
+        const fallbackModel =
+          bareModelFromOption ??
+          (decodedFromOption?.providerId === explicit.providerId ? decodedFromOption.model : null)
         return {
           provider: {
             ...explicit,
-            model: explicitModel || bareModelFromOption || '',
+            model: explicitModel || fallbackModel || '',
           },
           explicitOfficial: false,
           options: cleanOptions,
@@ -16537,9 +16558,9 @@ export class SessionManager {
     isUserMessage: boolean,
   ): string[] | null {
     if (!this.deps.botMentionTargets || !isUserMessage) return null
-    const { origin, parentId, startedBy } = live.record
+    const { origin, parentId, startedBy, remoteStartedBy } = live.record
     // 仅针对普通顶层用户会话；bot_main/bot_work/routine/task/subagent 及派生子会话不注入。
-    if (origin !== 'user' || parentId || startedBy) return null
+    if (origin !== 'user' || parentId || startedBy || remoteStartedBy) return null
     const text = shown.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
     const handles = extractBotMentionHandles(text)
     return handles.length > 0 ? handles : null
@@ -17027,13 +17048,13 @@ export class SessionManager {
         this.deps.artifactWrite?.(live.record.id, effect)
         break
       case 'limit':
-        this.deps.agents.setLimit(agentId, effect.limit)
+        if (!live.record.provider) this.deps.agents.setLimit(agentId, effect.limit)
         break
       case 'limits-allowed':
-        this.deps.agents.allowLimits(agentId)
+        if (!live.record.provider) this.deps.agents.allowLimits(agentId)
         break
       case 'extra-usage':
-        this.deps.agents.setExtraUsage(agentId, effect.inUse)
+        if (!live.record.provider) this.deps.agents.setExtraUsage(agentId, effect.inUse)
         break
       case 'title': {
         if (
@@ -18157,7 +18178,9 @@ export class SessionManager {
           params.from === undefined &&
           params.startedBy === undefined &&
           params.remoteStartedBy === undefined,
-        ...(preparedCandidate.explicit ? {} : { options: params.options }),
+        ...(preparedCandidate.explicit || preparedCandidate.options === undefined
+          ? {}
+          : { options: preparedCandidate.options }),
       })
       if (adopted) return adopted
     }
@@ -18294,8 +18317,13 @@ export class SessionManager {
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
     const options = resolvedProvider.options
-    await agents.syncExternalConfig?.(params.agentId, projectPath)
+    const externalConfigChanged =
+      (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
     const live = this.makeLive(record, false, 'starting')
+    if (externalConfigChanged) live.externalConfigChanged = true
+    if (Object.keys(options).length > 0) {
+      live.explicitStartKeys = new Set(Object.keys(options))
+    }
     live.unread = false
     live.used = true
     if (params.language !== undefined) live.titleLanguage = params.language
@@ -19010,17 +19038,32 @@ export class SessionManager {
       params.projectPath === null
         ? undefined
         : await this.deps.projects.resolveDirectory(params.projectPath).catch(() => undefined)
-    if (await this.deps.agents.syncExternalConfig?.(params.agentId, configFolder)) {
+    const externalConfigChanged =
+      (await this.deps.agents.syncExternalConfig?.(params.agentId, configFolder)) === true
+    if (externalConfigChanged) {
       slot.stale = true
     }
     const held = slot.next ?? (slot.stale ? null : slot.current)
     if (!params.replace && held?.prepared?.key === key) {
       await held.prepared.opening
-      if (params.options && held.prepared && held.connection) {
-        const options = params.options
+      if (
+        params.options &&
+        Object.keys(resolved.options).length > 0 &&
+        held.prepared &&
+        held.connection
+      ) {
+        const options = resolved.options
         await this.serializeConfig(held.id, async () => {
           if (!held.prepared || !held.connection || held.closing) return
-          await this.applyStartOptions(held, held.connection, options)
+          const skipRemember = held.record.provider
+            ? this.modelOptionIdsOf(held.record.agentId, held.thread.session.config)
+            : undefined
+          await this.applyStartOptions(
+            held,
+            held.connection,
+            options,
+            skipRemember ? { skipRemember } : undefined,
+          )
           const cleared = new Set<string>()
           for (const key of Object.keys(options)) {
             cleared.add(key)
@@ -19033,7 +19076,7 @@ export class SessionManager {
       }
       return this.summary(held.id)
     }
-    const live = await this.openPrepared(params, portId, key)
+    const live = await this.openPrepared(params, portId, key, externalConfigChanged)
     if (slot.next && slot.next !== live) void this.dropPrepared(slot.next)
     slot.next = live
     try {
@@ -19092,6 +19135,7 @@ export class SessionManager {
     params: PrepareParams & { options?: Record<string, string | boolean> },
     portId: string,
     key: string,
+    externalConfigChanged = false,
   ): Promise<Live> {
     const { projects, scratch } = this.deps
     let projectPath: string
@@ -19170,6 +19214,7 @@ export class SessionManager {
       opening: Promise.resolve(),
       scratch: params.projectPath === null && params.parentId === undefined,
       fullAccess: false,
+      ...(externalConfigChanged ? { externalConfigChanged: true } : {}),
       adopting: null,
       unwatch: null,
     }
@@ -19222,16 +19267,7 @@ export class SessionManager {
     if (gone()) throw removedWhileStarting()
     const openPrepareOnce = async (currentRuntime: AgentRuntime) => {
       let nextAttach = await this.attachOptions(live.id, live.record, currentRuntime)
-      const initialInherited =
-        live.record.parentId !== null
-          ? await this.inheritedParentModeOf(live.record.parentId, agentId)
-          : {}
-      const initialWanted = {
-        ...this.deps.options?.rememberedOf(agentId),
-        ...this.startModeOf(agentId),
-        ...initialInherited,
-        ...picks,
-      }
+      const initialWanted = await this.effectivePrepareOptions(live, picks)
       const startsFullAccess = this.startsInFullAccess(live, initialWanted)
       if (live.prepared) live.prepared.fullAccess = startsFullAccess
       if (startsFullAccess) {
@@ -19375,6 +19411,7 @@ export class SessionManager {
           pathKey(live.record.projectPath, this.deps.platform),
           setup.modelLevels,
           setup.modelSpeeds,
+          live.prepared?.externalConfigChanged ? { externalConfigChanged: true } : undefined,
         ) ?? [])
     if (own.length > 0 && !poisonedAgyNew)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
@@ -19393,12 +19430,13 @@ export class SessionManager {
       live.record.parentId !== null
         ? await this.inheritedParentModeOf(live.record.parentId, agentId, own)
         : {}
-    const wanted: Record<string, string | boolean> = {
-      ...remembered,
-      ...startMode,
-      ...inherited,
-      ...picks,
-    }
+    const wanted: Record<string, string | boolean> = mergeStartValues(
+      own,
+      remembered,
+      startMode,
+      inherited,
+      picks,
+    )
     const modeIds = this.modeOptionIdsOf(agentId, own)
     const skipRemember = new Set<string>()
     if (live.record.provider) {
@@ -19408,6 +19446,7 @@ export class SessionManager {
     }
     for (const id of Object.keys(remembered)) {
       if (modeIds.has(id) && !(id in startMode) && !(id in inherited) && !(id in picks)) {
+        if (wanted[id] === undefined) continue
         const opt = own.find((o) => o.id === id)
         if (!opt || !isValueOf(opt, wanted[id]!)) {
           delete wanted[id]
@@ -19586,7 +19625,10 @@ export class SessionManager {
       bot?: BotSessionRef
     },
     portId?: string,
-  ): { preparedId: string; explicit: boolean } | null {
+  ):
+    | { preparedId: string; explicit: true }
+    | { preparedId: string; explicit: false; options?: Record<string, string | boolean> }
+    | null {
     if (params.worktree !== undefined || params.existingWorktree !== undefined) return null
     const resolved = this.resolveInitialProvider(params.agentId, params.provider, params.options)
     if (params.preparedId !== undefined) {
@@ -19628,7 +19670,11 @@ export class SessionManager {
     if (!candidate?.prepared || candidate.prepared.adopting || candidate.prepared.key !== key) {
       return null
     }
-    return { preparedId: candidate.id, explicit: false }
+    return {
+      preparedId: candidate.id,
+      explicit: false,
+      ...(params.options ? { options: resolved.options } : {}),
+    }
   }
 
   /**
@@ -19678,11 +19724,23 @@ export class SessionManager {
       if (!live.prepared || this.live.get(live.id) !== live || !live.connection) return null
       if (live.thread.session.status !== 'ready') return null
       const requestedOptions = params.options ?? {}
-      if (
-        Object.keys(requestedOptions).length > 0 &&
-        this.startsInFullAccess(live, requestedOptions) !== live.prepared.fullAccess
-      ) {
-        return null
+      if (Object.keys(requestedOptions).length > 0) {
+        const effectiveOptions = await this.effectivePrepareOptions(
+          live,
+          requestedOptions,
+          live.thread.session.config,
+        )
+        if (
+          !live.prepared ||
+          this.live.get(live.id) !== live ||
+          !live.connection ||
+          live.thread.session.status !== 'ready'
+        ) {
+          return null
+        }
+        if (this.startsInFullAccess(live, effectiveOptions) !== live.prepared.fullAccess) {
+          return null
+        }
       }
       if (live.record.parentId !== null) {
         const parent =
@@ -19735,7 +19793,11 @@ export class SessionManager {
         ? (this.deps.options?.get(live.record.agentId)?.config ?? [])
         : []
     if (Object.keys(changedOptions).length > 0) {
+      const skipRemember = live.record.provider
+        ? this.modelOptionIdsOf(live.record.agentId, ownConfig)
+        : undefined
       await this.applyStartOptions(live, live.connection, changedOptions, {
+        ...(skipRemember ? { skipRemember } : {}),
         stop: () => live.closing || !live.connection || live.connection.isClosed,
       })
       if (live.closing || this.live.get(live.id) !== live) throw removedWhileStarting()
@@ -20048,6 +20110,7 @@ export class SessionManager {
           pathKey(live.record.projectPath, this.deps.platform),
           setup.modelLevels,
           setup.modelSpeeds,
+          live.externalConfigChanged ? { externalConfigChanged: true } : undefined,
         ) ?? [])
     if (own.length > 0 && !poisonedAgyNew)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
@@ -20061,8 +20124,19 @@ export class SessionManager {
       live.record.remoteStartedBy === undefined
     ) {
       const isBotSession = live.record.origin === 'bot_main' || live.record.origin === 'bot_work'
-      for (const { option, wanted } of replaced) {
+      for (const { option, wanted, rememberedId } of replaced) {
         if (isBotSession && live.explicitStartCategories?.has(option.category)) continue
+        const keysToCheck =
+          rememberedId && rememberedId !== option.id ? [rememberedId, option.id] : [option.id]
+        const explicitlyPicked = keysToCheck.some((k) => {
+          if (live.explicitStartKeys?.has(k)) return true
+          const peer = peerSpeedOptionId(k)
+          return peer !== null && Boolean(live.explicitStartKeys?.has(peer))
+        })
+        if (explicitlyPicked) continue
+        if (rememberedId && rememberedId !== option.id && rememberedId in live.startValues) {
+          delete live.startValues[rememberedId]
+        }
         if (live.startValues[option.id] === wanted) delete live.startValues[option.id]
       }
     }
@@ -20203,8 +20277,9 @@ export class SessionManager {
       return
     }
     if (this.waitsForWorktree(live)) {
-      // 工作树初始化已失败，清理待发首条消息占位并重新评估空闲释放，避免会话永久滞留。
+      // Worktree setup already failed; clear the pending first prompt and re-evaluate idle release.
       this.refreshRelease(live)
+      this.touch(live.id)
       return
     }
     // The first message never goes out with a value the user did not choose. Per-model capability
@@ -20269,6 +20344,7 @@ export class SessionManager {
     })
     this.persist(live)
     this.refreshRelease(live)
+    if (live.record.bot) this.touch(live.id)
   }
 
   /** Whether `record` belongs to a headless background session with no interactive composer. */
@@ -22594,6 +22670,28 @@ export class SessionManager {
         })
       }
     }
+  }
+
+  /**
+   * Effective option values used to decide whether a prepared session opens or can be adopted
+   * in full access: remembered options, configured start mode, inherited parent mode, then picks.
+   */
+  private async effectivePrepareOptions(
+    live: Live,
+    picks: Readonly<Record<string, string | boolean>>,
+    targetConfig?: readonly ConfigOption[],
+  ): Promise<Record<string, string | boolean>> {
+    const { agentId, parentId } = live.record
+    const inherited =
+      parentId !== null ? await this.inheritedParentModeOf(parentId, agentId, targetConfig) : {}
+    const knownOptions = targetConfig ?? this.knownOptionsOf(agentId)
+    return mergeStartValues(
+      knownOptions,
+      this.deps.options?.rememberedOf(agentId),
+      this.startModeOf(agentId),
+      inherited,
+      picks,
+    )
   }
 
   /**
@@ -27663,8 +27761,10 @@ export class SessionManager {
             ? Object.fromEntries(prevConfig.map((option) => [option.id, option.value]))
             : { ...(record.config ?? {}) }
           : {}
-      const effectiveValues: Record<string, string | boolean> =
-        from === agentId && provider === undefined ? { ...prevConfigValues, ...values } : values
+      let effectiveValues: Record<string, string | boolean> =
+        from === agentId && provider === undefined
+          ? { ...prevConfigValues, ...values }
+          : { ...values }
       await this.closeAll(this.descendants(live.id, 'subagent'), true)
       assertOwned()
       await this.letGo(live)
@@ -27698,14 +27798,61 @@ export class SessionManager {
           // Role changes invalidate every prior native session's system prompt, so none may resume.
           acpSessionId: isRoleHandoff ? '' : record.acpSessionId,
           ...(record.configDir && !isRoleHandoff ? { configDir: record.configDir } : {}),
+          provider: record.provider ? { ...record.provider } : null,
           endedAt: entryId,
         })
       }
+      let nextProvider: SessionProviderView | null
+      let nextExplicitOfficial: boolean
+      if (provider !== undefined) {
+        if (provider === null) {
+          nextProvider = null
+          nextExplicitOfficial =
+            harnessOf(agentId) === 'codex'
+              ? this.isCodexExplicitOfficialAllowed(agentId)
+              : this.shouldIsolateOfficial(agentId)
+          effectiveValues = this.resolveInitialProvider(agentId, null, effectiveValues).options
+        } else {
+          const resolved = this.resolveInitialProvider(agentId, provider, effectiveValues)
+          nextProvider = resolved.provider ?? { ...provider }
+          effectiveValues = resolved.options
+          if (from === agentId && nextProvider.model?.trim()) {
+            for (const option of prevConfig) {
+              if (option.category === 'model' && option.id in effectiveValues) {
+                delete effectiveValues[option.id]
+              }
+            }
+          }
+          nextExplicitOfficial = false
+        }
+      } else if (from !== agentId) {
+        const def = this.resolveInitialProvider(agentId, undefined, effectiveValues)
+        effectiveValues = def.options
+        nextProvider = def.provider
+        nextExplicitOfficial = def.provider ? false : def.explicitOfficial
+      } else {
+        nextProvider = record.provider ?? null
+        nextExplicitOfficial = record.explicitOfficial === true
+      }
+      const targetProviderId = nextProvider?.providerId ?? null
+      const defaultProviderId =
+        isProviderHandoff || isRoleHandoff
+          ? null
+          : (this.resolveInitialProvider(agentId, undefined).provider?.providerId ?? null)
       // Cross-protocol, provider, and role handoffs always start a fresh native session.
+      // An earlier native session may only resume when it ran under the same provider; legacy
+      // entries without a recorded provider resume only when the target is the agent's default.
       const back =
         isProviderHandoff || isRoleHandoff
           ? undefined
-          : earlier.findLast((item) => item.agentId === agentId && item.acpSessionId !== '')
+          : earlier.findLast(
+              (item) =>
+                item.agentId === agentId &&
+                item.acpSessionId !== '' &&
+                (item.provider === undefined
+                  ? targetProviderId === defaultProviderId
+                  : (item.provider?.providerId ?? null) === targetProviderId),
+            )
       let fromTurn = 1
       if (back) {
         fromTurn = turnsBefore(live.thread, back.endedAt) + 1
@@ -27736,32 +27883,13 @@ export class SessionManager {
           if (keptTools) record.commandTools = keptTools
         }
       }
-      if (provider !== undefined) {
-        if (provider === null) {
-          delete record.provider
-          const explicitOfficial =
-            harnessOf(agentId) === 'codex'
-              ? this.isCodexExplicitOfficialAllowed(agentId)
-              : this.shouldIsolateOfficial(agentId)
-          if (explicitOfficial) {
-            record.explicitOfficial = true
-          } else {
-            delete record.explicitOfficial
-          }
-        } else {
-          record.provider = { ...provider }
-          delete record.explicitOfficial
-        }
-      } else if (from !== agentId) {
-        const def = this.resolveInitialProvider(agentId, undefined, effectiveValues)
-        if (def.provider) {
-          record.provider = def.provider
-          delete record.explicitOfficial
-        } else {
-          delete record.provider
-          if (def.explicitOfficial) record.explicitOfficial = true
-          else delete record.explicitOfficial
-        }
+      if (nextProvider) {
+        record.provider = nextProvider
+        delete record.explicitOfficial
+      } else {
+        delete record.provider
+        if (nextExplicitOfficial) record.explicitOfficial = true
+        else delete record.explicitOfficial
       }
       delete record.suggestRoute
       if (earlier.length > 0) record.earlier = earlier
@@ -30647,6 +30775,7 @@ export class SessionManager {
           ...sourceRecordSnapshot,
           ...(sourceRecordSnapshot.folders ? { folders: [...sourceRecordSnapshot.folders] } : {}),
           origin: 'user',
+          parentId: null,
           id: forkId,
           acpSessionId: setup.sessionId,
           title,
@@ -30794,7 +30923,7 @@ export class SessionManager {
     source: Live,
     runtime: AgentRuntime,
   ): Promise<SessionOptions> {
-    const forkRecord: SessionRecord = { ...source.record, origin: 'user' }
+    const forkRecord: SessionRecord = { ...source.record, origin: 'user', parentId: null }
     delete forkRecord.bot
     delete forkRecord.botDelivery
     delete forkRecord.startedBy
@@ -30932,6 +31061,7 @@ export class SessionManager {
       ...source.record,
       ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
       origin: 'user',
+      parentId: null,
       id: forkId,
       acpSessionId: '',
       title,
@@ -31044,6 +31174,7 @@ export class SessionManager {
     const record: SessionRecord = {
       ...source.record,
       origin: 'user',
+      parentId: null,
       id: randomUUID(),
       agentId,
       acpSessionId: '',
@@ -38199,6 +38330,46 @@ export class SessionManager {
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
+    const gateEntry = live.thread.byId[request.toolEntryId]
+    const isPlainToolGate =
+      request.plan === undefined &&
+      !request.elicitation &&
+      !request.questions &&
+      !request.nonBlocking &&
+      !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
+    // Full access auto-approves every plain tool permission request across all harnesses without
+    // blocking on risk/destructive heuristics (questions, plans, and MCP elicitations still wait).
+    if (isPlainToolGate && this.surfaceAccessOf(live.id).fullAccess) {
+      const allowOption =
+        request.options.find((option) => option.kind === 'allow_once') ??
+        request.options.find((option) => option.kind === 'allow_always')
+      if (allowOption) {
+        const by =
+          live.record.origin === 'routine'
+            ? 'routine'
+            : live.record.origin === 'bot_work' || live.record.origin === 'bot_main' || live.botTurn
+              ? 'bot'
+              : live.record.origin === 'task'
+                ? 'task'
+                : undefined
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id: request.toolEntryId,
+            changes: {
+              permission: null,
+              permissionResult: {
+                optionId: allowOption.id,
+                kind: allowOption.kind,
+                ...(by ? { by } : {}),
+              },
+            },
+          },
+        ])
+        this.touch(live.id)
+        return Promise.resolve({ optionId: allowOption.id })
+      }
+    }
     // Scoped sessions (a Routine's first turn, a Bot's sessions, a task's) answer within their
     // scope; anything outside it waits for the user.
     const scopeActive =
@@ -38352,16 +38523,9 @@ export class SessionManager {
     // Session-scoped auto-allow for Kettu-gated Pi workflow step and full-access routine sessions
     // (enabled via Full access or clicking "Always allow in this session"). Never auto-approves
     // plans, questions, MCP elicitations, non-blocking cards, or destructive requests.
-    const gateEntry = live.thread.byId[request.toolEntryId]
     const isBotSession = Boolean(
       live.record.bot && (live.record.origin === 'bot_main' || live.record.origin === 'bot_work'),
     )
-    const isPlainToolGate =
-      request.plan === undefined &&
-      !request.elicitation &&
-      !request.questions &&
-      !request.nonBlocking &&
-      !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
     // Bot-level persistent MCP tool grant check (#4605): checks live Bot grants before prompting
     // across open/new sessions and agent switches. Elicitations, opaque code-exec, and destructive
     // requests are never auto-approved.
@@ -41019,7 +41183,11 @@ export class SessionManager {
     const record = live?.record ?? this.records.get(sessionId)
     if (!record) return false
     const allowed =
-      (record.origin === 'user' && !record.startedBy) || this.isOwnerDirectBotMain(sessionId)
+      (record.origin === 'user' &&
+        !record.parentId &&
+        !record.startedBy &&
+        !record.remoteStartedBy) ||
+      this.isOwnerDirectBotMain(sessionId)
     if (!allowed) return false
     if (live?.channelTurn || live?.turn?.interSession) return false
     return !this.isReadOnlyOrPlanMode(sessionId)
@@ -41082,7 +41250,13 @@ export class SessionManager {
     if (effective?.planning) return { mode: 'plan', unattended, agentName }
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
     const liveRank =
-      isRanked(harness) && effective !== null ? starterRank(harness, effective.value, false) : null
+      effective !== null
+        ? isRanked(harness)
+          ? starterRank(harness, effective.value, false)
+          : isFullAccessMode(effective.value)
+            ? FULL_ACCESS_RANK
+            : null
+        : null
     const rank: ModeRank | null =
       liveRank ?? (policy?.level ? workflowPermissionRank(policy.level) : null)
     const mode: SshSessionMode =
@@ -41109,12 +41283,23 @@ export class SessionManager {
     const effective = effectiveModeOf(record.agentId, config)
     const planning = effective?.planning === true
     if (planning) return { fullAccess: false, planning: true }
-    if (isRanked(harness) && effective !== null) {
-      const rank = starterRank(harness, effective.value, false)
-      return { fullAccess: rank === 4, planning: false }
+    if (effective !== null) {
+      if (isRanked(harness)) {
+        const rank = starterRank(harness, effective.value, false)
+        return { fullAccess: rank === 4, planning: false }
+      }
+      if (isFullAccessMode(effective.value)) {
+        return { fullAccess: true, planning: false }
+      }
     }
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
     return { fullAccess: policy?.level === 'full-access', planning: false }
+  }
+
+  /** Whether `sessionId` is currently running in Full access mode (never throws for unknown ids). */
+  isSessionFullAccess(sessionId: string): boolean {
+    if (!this.live.has(sessionId) && !this.records.has(sessionId)) return false
+    return this.surfaceAccessOf(sessionId).fullAccess
   }
 
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */
@@ -44700,7 +44885,10 @@ export class SessionManager {
   /** The setup command's output in the session's worktree, whole or from an offset. */
   worktreeSetupLog(sessionId: string, from?: number): SetupLog {
     const { worktree } = this.recordOf(sessionId)
-    const log = worktree ? this.deps.worktrees?.setupLog(worktree.path, from) : undefined
+    const log =
+      worktree && worktree.path !== '' && worktree.removed === undefined
+        ? this.deps.worktrees?.setupLog(worktree.path, from)
+        : undefined
     return log ?? { log: '', start: 0, end: 0 }
   }
 

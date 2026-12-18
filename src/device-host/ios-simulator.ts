@@ -1,7 +1,7 @@
 // An iOS simulator through serve-sim (Apache-2.0), run as this host's child on loopback with a
 // token of its own: its `stream.avcc` carries the frames, its helper socket the input.
 
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Env } from '../agent-host/find-command'
@@ -43,6 +43,18 @@ interface Started {
   token: string
 }
 
+export interface IosSimulatorDriverDeps {
+  serveSimScript?: () => string
+  stopOrphanedServeSims?: typeof stopOrphanedServeSims
+  freePort?: typeof freePort
+  nodeCommand?: typeof nodeCommand
+  spawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
+  fetch?: typeof fetch
+  createWebSocket?: (url: string, protocols: string[]) => WebSocket
+  startTimeoutMs?: number
+  stopGraceMs?: number
+}
+
 function serveSimScript(): string {
   return path.join(packageRoot('@expo/serve-sim'), 'dist', 'serve-sim.js')
 }
@@ -54,6 +66,8 @@ function codecOf(description: Uint8Array): string {
 
 export class IosSimulatorDriver implements DeviceDriver {
   private child: ChildProcess | null = null
+  private stopping: Promise<void> | null = null
+  private abortStart: ((error: Error) => void) | null = null
   private started: Started | null = null
   private events: DriverEvents | null = null
   private video: AbortController | null = null
@@ -72,17 +86,24 @@ export class IosSimulatorDriver implements DeviceDriver {
     private readonly udid: string,
     private readonly env: Env,
     private readonly log: (message: string) => void,
+    private readonly deps: IosSimulatorDriverDeps = {},
   ) {}
 
   async start(events: DriverEvents): Promise<void> {
     this.events = events
-    const script = serveSimScript()
-    await stopOrphanedServeSims(script, this.udid, this.env, this.log)
-    const port = await freePort()
+    const script = (this.deps.serveSimScript ?? serveSimScript)()
+    await (this.deps.stopOrphanedServeSims ?? stopOrphanedServeSims)(
+      script,
+      this.udid,
+      this.env,
+      this.log,
+    )
+    const port = await (this.deps.freePort ?? freePort)()
     // Stopped while it looked for orphans: a serve-sim started now would have nobody to stop it.
     if (this.stopped) return
-    const node = nodeCommand(this.env as NodeJS.ProcessEnv)
-    const child = spawn(
+    const node = (this.deps.nodeCommand ?? nodeCommand)(this.env as NodeJS.ProcessEnv)
+    const spawnProcess = this.deps.spawn ?? spawn
+    const child = spawnProcess(
       node.file,
       [
         script,
@@ -103,38 +124,82 @@ export class IosSimulatorDriver implements DeviceDriver {
     )
     this.child = child
     child.stderr?.on('data', (chunk: Buffer) => this.log(chunk.toString().trimEnd()))
-    child.once('exit', (code) => {
-      this.child = null
-      if (!this.stopped) this.end(t('devices.simulatorStopped', { code: code ?? 'signal' }))
-    })
+    let phase: 'starting' | 'ready' | 'failed' = 'starting'
+    let settle: ((result: { value: Started } | { error: Error }) => void) | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let lines: ReturnType<typeof createInterface> | null = null
     const started = new Promise<Started>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new DriverError('start_timeout', t('devices.simulatorStreamSlow'))),
-        START_TIMEOUT_MS,
-      )
-      const lines = createInterface({ input: child.stdout! })
-      lines.on('line', (line) => {
-        const value = (() => {
-          try {
-            return JSON.parse(line) as Partial<Started>
-          } catch {
-            return null
-          }
-        })()
-        if (value && typeof value.url === 'string' && typeof value.token === 'string') {
+      settle = (result) => {
+        if (!settle) return
+        settle = null
+        this.abortStart = null
+        if (timer) {
           clearTimeout(timer)
-          lines.close()
-          resolve({ url: value.url, token: value.token })
+          timer = null
         }
-      })
-      child.once('exit', () => {
-        clearTimeout(timer)
-        reject(new DriverError('start_failed', t('devices.simulatorStreamFailed')))
-      })
+        lines?.close()
+        lines = null
+        if ('error' in result) {
+          phase = 'failed'
+          reject(result.error)
+        } else if (this.stopped) {
+          phase = 'failed'
+          reject(new DriverError('stopped', 'Stopped'))
+        } else {
+          phase = 'ready'
+          resolve(result.value)
+        }
+      }
+      timer = setTimeout(
+        () =>
+          settle?.({
+            error: new DriverError('start_timeout', t('devices.simulatorStreamSlow')),
+          }),
+        this.deps.startTimeoutMs ?? START_TIMEOUT_MS,
+      )
+      if (child.stdout) {
+        lines = createInterface({ input: child.stdout })
+        lines.on('line', (line) => {
+          const value = (() => {
+            try {
+              return JSON.parse(line) as Partial<Started>
+            } catch {
+              return null
+            }
+          })()
+          if (value && typeof value.url === 'string' && typeof value.token === 'string') {
+            settle?.({ value: { url: value.url, token: value.token } })
+          }
+        })
+      }
+    })
+    const failStart = (error: Error): boolean => {
+      if (phase !== 'starting') return false
+      settle?.({ error })
+      return true
+    }
+    this.abortStart = (error) => {
+      failStart(error)
+    }
+    child.on('error', (error) => {
+      if (this.child === child) this.child = null
+      if (failStart(new DriverError('helper_spawn', error.message))) return
+      if (phase === 'ready' && !this.stopped) this.end(error.message)
+    })
+    child.once('exit', (code) => {
+      if (this.child === child) this.child = null
+      if (failStart(new DriverError('start_failed', t('devices.simulatorStreamFailed')))) return
+      if (phase === 'ready' && !this.stopped) {
+        this.end(t('devices.simulatorStopped', { code: code ?? 'signal' }))
+      }
     })
     try {
+      if (this.stopped) throw new DriverError('stopped', 'Stopped')
       this.started = await started
+      if (this.stopped) throw new DriverError('stopped', 'Stopped')
     } catch (error) {
+      this.abortStart = null
+      if (phase === 'starting') phase = 'failed'
       // One that never reported its address would run on beside the next try.
       await this.stop()
       throw error
@@ -145,21 +210,39 @@ export class IosSimulatorDriver implements DeviceDriver {
 
   async stop(): Promise<void> {
     this.stopped = true
+    this.abortStart?.(new DriverError('stopped', 'Stopped'))
     this.video?.abort()
     this.socket?.close()
+    if (this.stopping) return this.stopping
     const child = this.child
     if (!child) return
-    await new Promise<void>((resolve) => {
+    if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') {
+      if (this.child === child) this.child = null
+      return
+    }
+    const stopChild = new Promise<void>((resolve) => {
+      let done = false
+      const finish = (): void => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        child.off('exit', finish)
+        child.off('error', finish)
+        if (this.child === child) this.child = null
+        resolve()
+      }
       const timer = setTimeout(() => {
         child.kill('SIGKILL')
-        resolve()
-      }, 3_000)
-      child.once('exit', () => {
-        clearTimeout(timer)
-        resolve()
-      })
+        finish()
+      }, this.deps.stopGraceMs ?? 3_000)
+      child.once('exit', finish)
+      child.once('error', finish)
       child.kill('SIGTERM')
+    }).finally(() => {
+      if (this.stopping === stopChild) this.stopping = null
     })
+    this.stopping = stopChild
+    return stopChild
   }
 
   requestKeyframe(): void {
@@ -353,7 +436,10 @@ export class IosSimulatorDriver implements DeviceDriver {
     const started = this.started
     if (!started || this.stopped) return
     const url = `${started.url.replace(/^http/, 'ws')}/helper/${this.udid}/ws`
-    const socket = new WebSocket(url, [`serve-sim.token.${started.token}`])
+    const protocols = [`serve-sim.token.${started.token}`]
+    const socket = this.deps.createWebSocket
+      ? this.deps.createWebSocket(url, protocols)
+      : new WebSocket(url, protocols)
     socket.binaryType = 'arraybuffer'
     this.socket = socket
     this.admitted = false
@@ -396,10 +482,13 @@ export class IosSimulatorDriver implements DeviceDriver {
     const controller = new AbortController()
     this.video = controller
     try {
-      const response = await fetch(`${started.url}/helper/${this.udid}/stream.avcc`, {
-        headers: { authorization: `Bearer ${started.token}` },
-        signal: controller.signal,
-      })
+      const response = await (this.deps.fetch ?? fetch)(
+        `${started.url}/helper/${this.udid}/stream.avcc`,
+        {
+          headers: { authorization: `Bearer ${started.token}` },
+          signal: controller.signal,
+        },
+      )
       if (!response.ok || !response.body) throw new Error(`stream.avcc answered ${response.status}`)
       const reader = new FrameReader()
       for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
@@ -422,6 +511,8 @@ export class IosSimulatorDriver implements DeviceDriver {
   }
 
   private end(error: string | null): void {
+    if (this.stopped) return
+    this.stopped = true
     this.video?.abort()
     this.socket?.close()
     this.events?.ended(error)

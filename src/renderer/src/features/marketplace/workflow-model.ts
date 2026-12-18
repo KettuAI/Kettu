@@ -7,6 +7,7 @@ import { harnessOf } from '@shared/agents'
 import { modelHasNoLevels } from '@shared/effort'
 import { communityDescription, communityName, type CommunityItem } from '@shared/market-community'
 import type { ModelProvider } from '@shared/providers'
+import { findSpeedOption, modelHasNoSpeeds } from '@shared/speed-option'
 import {
   canRunWorkflowSteps,
   LEGACY_OFFICIAL,
@@ -21,7 +22,12 @@ import {
   type StepPick,
 } from '@shared/workflow'
 import type { AgentId, ConfigOption } from '@shared/thread'
-import { applyFastOption, explicitFastFromValues, fastValueFromConfig } from '@shared/workflow-fast'
+import {
+  applyFastOption,
+  explicitFastFromValues,
+  fallbackFastOptionId,
+  fastValueFromConfig,
+} from '@shared/workflow-fast'
 import {
   resolveProviderChoiceEffortLabel,
   resolveProviderChoiceLabel,
@@ -302,7 +308,12 @@ function levelOption(entry: AgentOptions, model: string | null): ConfigOption | 
   return own ?? entry.config.find((o) => o.category === 'thought_level' && o.type === 'select')
 }
 
-/** The agent menu's values for a pin: its model, effort and optional fast mode under the agent's option ids. */
+function speedOption(entry: AgentOptions, model: string | null): ConfigOption | undefined {
+  if (model !== null && modelHasNoSpeeds(entry.noSpeeds, model)) return undefined
+  return (model !== null ? entry.speeds?.[model] : undefined) ?? findSpeedOption(entry.config)
+}
+
+/** The agent menu's values for a pin: its model, effort and effective fast mode under the agent's option ids. */
 export function pinValues(entry: AgentOptions | undefined, pick: StepPick): OptionValues {
   const values: OptionValues = {}
   const model = entry ? modelOption(entry) : undefined
@@ -314,7 +325,22 @@ export function pinValues(entry: AgentOptions | undefined, pick: StepPick): Opti
     (entry ? levelOption(entry, pick.model)?.id : undefined) ??
     providerEffortOptionId(harnessOf(pick.agentId))
   if (effortId && pick.effort !== null) values[effortId] = pick.effort
-  if (entry) applyFastOption(values, entry.config, pick.fast)
+  if (!isProviderModel) {
+    const speedOpt = entry ? speedOption(entry, pick.model) : undefined
+    const speedConfig = speedOpt ? [speedOpt] : entry?.config
+    const fallbackFast = fallbackFastOptionId(harnessOf(pick.agentId))
+    if (typeof pick.fast === 'boolean') {
+      applyFastOption(values, speedConfig, pick.fast, fallbackFast)
+    } else if (entry) {
+      // Seed the effective speed value explicitly so AgentMenu reflects what will actually run
+      // instead of falling back to an unrelated prepared session's live config.
+      const effectiveFast =
+        pick.fast === null
+          ? fastValueFromConfig(speedOpt ? [speedOpt] : [])
+          : fastValueFromConfig(startConfig(entry, values))
+      applyFastOption(values, speedConfig, effectiveFast, fallbackFast)
+    }
+  }
   return values
 }
 
@@ -338,15 +364,16 @@ export function pinOf(
         : null
   const effectiveRaw = rawModel ?? model
   const isProviderModel = Boolean(effectiveRaw && decodeProviderModelChoice(effectiveRaw))
+  const fallbackFast = fallbackFastOptionId(harnessOf(agentId))
   if (!entry || isProviderModel) {
     const effortId =
       providerEffortOptionId(harnessOf(agentId)) ??
       (entry ? levelOption(entry, effectiveRaw)?.id : undefined)
     const effort =
       effortId && typeof values[effortId] === 'string' ? (values[effortId] as string) : null
-    const fast = entry
-      ? fastValueFromConfig(startConfig(entry, values))
-      : explicitFastFromValues(values)
+    const fast = isProviderModel
+      ? undefined
+      : explicitFastFromValues(values, undefined, fallbackFast)
     return {
       agentId,
       model: effectiveRaw,
@@ -354,7 +381,11 @@ export function pinOf(
       ...(fast !== undefined ? { fast } : {}),
     }
   }
-  const config = startConfig(entry, values)
+  const effectiveValues =
+    effectiveRaw !== null && values[modelId] !== effectiveRaw
+      ? { ...values, [modelId]: effectiveRaw }
+      : values
+  const config = startConfig(entry, effectiveValues)
   const chosen = config.find((o) => o.category === 'model' && o.type === 'select')?.value
   const level = config.find((o) => o.category === 'thought_level' && o.type === 'select')?.value
   const fast = fastValueFromConfig(config)

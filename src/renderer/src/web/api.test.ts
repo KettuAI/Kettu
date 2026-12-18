@@ -434,4 +434,273 @@ describe('webApi avatars and resync recovery', () => {
     await Promise.resolve()
     expect(observed.at(-1)).toBe('Fourth Name')
   })
+
+  it('routes Web remote.downloadFile to file.archive ZIP when the target is a directory (#6961)', async () => {
+    const clicked: { download: string; href: string }[] = []
+    stubBrowserGlobals()
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      title: 'Kettu',
+      hasFocus: () => true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      createElement: () => {
+        const el = {
+          href: '',
+          download: '',
+          rel: '',
+          click: () => clicked.push({ download: el.download, href: el.href }),
+          remove: vi.fn(),
+        }
+        return el
+      },
+      body: { append: vi.fn() },
+    })
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-zip')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+    const zipPayload = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4]).buffer
+    const fake = createFakeLink(async (method, params) => {
+      if (method === 'file.read') {
+        expect(params).toEqual({
+          path: 'docs',
+          projectPath: '/workspace/proj',
+          offset: 0,
+          length: 0,
+        })
+        return { kind: 'is_directory' }
+      }
+      if (method === 'file.archive') {
+        expect(params).toEqual({
+          paths: ['docs'],
+          projectPath: '/workspace/proj',
+          archiveName: 'docs.zip',
+        })
+        return { kind: 'granted', archiveName: 'docs.zip', entryCount: 2, bytes: zipPayload }
+      }
+      return null
+    })
+
+    const { webApi } = await import('./api')
+    const api = webApi(fake.link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Remote Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+
+    const events: { kind: string; name: string; state: string }[] = []
+    api.remote.onTransferEvent((item) => {
+      events.push({ kind: item.kind, name: item.name, state: item.state })
+    })
+
+    const result = await api.remote.downloadFile({
+      hostId: 'host-1',
+      path: 'docs',
+      projectPath: '/workspace/proj',
+      suggestedName: 'docs',
+    })
+    expect(result?.transferId).toMatch(/^web-zip-/)
+
+    await vi.waitFor(() => {
+      expect(events.at(-1)).toEqual({ kind: 'archive', name: 'docs.zip', state: 'done' })
+    })
+    expect(clicked).toEqual([{ download: 'docs.zip', href: 'blob:mock-zip' }])
+    expect(fake.request).toHaveBeenCalledWith(
+      'file.archive',
+      { paths: ['docs'], projectPath: '/workspace/proj', archiveName: 'docs.zip' },
+      expect.any(AbortSignal),
+    )
+
+    createObjectURL.mockRestore()
+    revokeObjectURL.mockRestore()
+  })
+
+  it('copies SVG via image/svg+xml + text/plain when supported and falls back to writeText otherwise', async () => {
+    const write = vi.fn(async () => {})
+    const writeText = vi.fn(async () => {})
+    stubBrowserGlobals()
+    vi.stubGlobal('navigator', {
+      platform: 'MacIntel',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0',
+      languages: ['en-US'],
+      clipboard: { write, writeText },
+    })
+
+    class FakeClipboardItem {
+      static supports = vi.fn((type: string) => type === 'image/svg+xml')
+      constructor(public readonly items: Record<string, Blob>) {}
+    }
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem)
+
+    const { webApi } = await import('./api')
+    const { link } = createFakeLink(async () => null)
+    const api = webApi(link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div>Hi</div></foreignObject></svg>'
+    const svgBytes = new TextEncoder().encode(svg)
+
+    // Supported browser writes both image/svg+xml and text/plain.
+    await api.media.copyImage({ bytes: svgBytes, mimeType: 'image/svg+xml', name: 'diagram.svg' })
+    expect(write).toHaveBeenCalledTimes(1)
+    const [firstBatch] = write.mock.calls[0]! as unknown as [FakeClipboardItem[]]
+    expect(Object.keys(firstBatch[0]!.items).sort()).toEqual(['image/svg+xml', 'text/plain'])
+    expect(await firstBatch[0]!.items['image/svg+xml']!.text()).toBe(svg)
+    expect(await firstBatch[0]!.items['text/plain']!.text()).toBe(svg)
+    expect(writeText).not.toHaveBeenCalled()
+
+    // If clipboard.write rejects an SVG ClipboardItem, fall back to plain SVG text.
+    write.mockRejectedValueOnce(new DOMException('Rejected SVG', 'DataError'))
+    await api.media.copyImage({ bytes: svgBytes, mimeType: 'image/svg+xml', name: 'diagram.svg' })
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText).toHaveBeenLastCalledWith(svg)
+
+    // Browsers without image/svg+xml ClipboardItem support write SVG text directly.
+    FakeClipboardItem.supports.mockReturnValue(false)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(svg, { headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' } }),
+      ),
+    )
+    await api.media.copyImage('/media/token/diagram.svg')
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(writeText).toHaveBeenLastCalledWith(svg)
+
+    // PNG still writes an image/png ClipboardItem directly.
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+    await api.media.copyImage({ bytes: pngBytes, mimeType: 'image/png', name: 'shot.png' })
+    const [pngBatch] = write.mock.calls.at(-1)! as unknown as [FakeClipboardItem[]]
+    expect(Object.keys(pngBatch[0]!.items)).toEqual(['image/png'])
+  })
+
+  it('converts non-PNG raster images (JPEG/WebP) to image/png before writing to the clipboard', async () => {
+    const write = vi.fn(async () => {})
+    stubBrowserGlobals()
+    vi.stubGlobal('navigator', {
+      platform: 'MacIntel',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0',
+      languages: ['en-US'],
+      clipboard: { write, writeText: vi.fn(async () => {}) },
+    })
+
+    class FakeClipboardItem {
+      constructor(public readonly items: Record<string, Blob>) {}
+    }
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem)
+
+    const encodedPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const bitmapClose = vi.fn()
+    const createBitmap = vi.fn(async () => ({ width: 320, height: 240, close: bitmapClose }))
+    const drawImage = vi.fn()
+    const convertToBlob = vi.fn(async () => new Blob([encodedPng], { type: 'image/png' }))
+    class FakeOffscreenCanvas {
+      constructor(
+        public readonly width: number,
+        public readonly height: number,
+      ) {}
+      getContext(kind: string) {
+        return kind === '2d' ? { drawImage } : null
+      }
+      convertToBlob = convertToBlob
+    }
+    vi.stubGlobal('createImageBitmap', createBitmap)
+    vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas)
+
+    const { webApi } = await import('./api')
+    const { link } = createFakeLink(async () => null)
+    const api = webApi(link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+
+    // Carried JPEG bytes convert to PNG before writing ClipboardItem.
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0])
+    await api.media.copyImage({ bytes: jpegBytes, mimeType: 'image/jpeg', name: 'photo.jpg' })
+    expect(createBitmap).toHaveBeenCalledTimes(1)
+    expect(drawImage).toHaveBeenCalledTimes(1)
+    expect(convertToBlob).toHaveBeenCalledWith({ type: 'image/png' })
+    expect(bitmapClose).toHaveBeenCalledTimes(1)
+    const [jpegBatch] = write.mock.calls[0]! as unknown as [FakeClipboardItem[]]
+    expect(Object.keys(jpegBatch[0]!.items)).toEqual(['image/png'])
+    expect(jpegBatch[0]!.items['image/png']!.type).toBe('image/png')
+    expect(new Uint8Array(await jpegBatch[0]!.items['image/png']!.arrayBuffer())).toEqual(
+      encodedPng,
+    )
+
+    // Fetched JPEG URLs also convert to PNG before writing ClipboardItem.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(jpegBytes, { headers: { 'Content-Type': 'image/jpeg' } })),
+    )
+    await api.media.copyImage('/media/token/photo.jpg')
+    expect(createBitmap).toHaveBeenCalledTimes(2)
+    expect(bitmapClose).toHaveBeenCalledTimes(2)
+    const [fetchedBatch] = write.mock.calls[1]! as unknown as [FakeClipboardItem[]]
+    expect(Object.keys(fetchedBatch[0]!.items)).toEqual(['image/png'])
+
+    // PNG writes directly without canvas re-encoding.
+    const rawPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+    await api.media.copyImage({ bytes: rawPng, mimeType: 'image/png', name: 'shot.png' })
+    expect(createBitmap).toHaveBeenCalledTimes(2)
+
+    // Fallback path when createImageBitmap and OffscreenCanvas are unavailable (Image + <canvas>).
+    vi.stubGlobal('createImageBitmap', undefined)
+    vi.stubGlobal('OffscreenCanvas', undefined)
+    const htmlDraw = vi.fn()
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-webp')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    class FakeImage {
+      crossOrigin = ''
+      src = ''
+      naturalWidth = 100
+      naturalHeight = 50
+      decode = vi.fn(async () => {})
+    }
+    vi.stubGlobal('Image', FakeImage)
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      title: 'Kettu',
+      hasFocus: () => true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      createElement: (tag: string) => {
+        if (tag !== 'canvas') throw new Error(`Unexpected tag ${tag}`)
+        return {
+          width: 0,
+          height: 0,
+          getContext: (kind: string) => (kind === '2d' ? { drawImage: htmlDraw } : null),
+          toBlob: (cb: (blob: Blob | null) => void) =>
+            cb(new Blob([encodedPng], { type: 'image/png' })),
+        }
+      },
+    })
+
+    try {
+      await api.media.copyImage({
+        bytes: new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+        mimeType: 'image/webp',
+        name: 'pic.webp',
+      })
+      expect(htmlDraw).toHaveBeenCalledTimes(1)
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-webp')
+      const [webpBatch] = write.mock.calls.at(-1)! as unknown as [FakeClipboardItem[]]
+      expect(Object.keys(webpBatch[0]!.items)).toEqual(['image/png'])
+    } finally {
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+    }
+  })
 })

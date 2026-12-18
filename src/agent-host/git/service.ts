@@ -398,7 +398,9 @@ export function createGitService(
   let env = deps.env
   const now = options.now ?? Date.now
   const editDebounceMs = options.editDebounceMs ?? EDIT_TOOL_REFRESH_DEBOUNCE_MS
-  const runner = options.exec ? { exec: options.exec, killAll() {} } : createExec(() => env)
+  const runner = options.exec
+    ? { exec: options.exec, killAll: () => Promise.resolve() }
+    : createExec(() => env)
   const exec = runner.exec
   const log = deps.log
   const reportListenerError = (error: unknown): void =>
@@ -3090,7 +3092,7 @@ export function createGitService(
         clearEvictTimer(state)
         stopLive(state)
       }
-      runner.killAll()
+      await runner.killAll()
       await Promise.allSettled([...pending])
     },
   }

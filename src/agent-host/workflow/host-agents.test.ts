@@ -477,4 +477,103 @@ describe('workflowAgents Model API integration and officialDisabled (#5870)', ()
     )
     expect(fromConfig).toEqual({ model: encoded, reasoning_effort: 'high' })
   })
+
+  it('honors remembered speed in optionsOfPick when fast is omitted and carries same-agent fast in workflowOptionsFromConfig (#6953)', () => {
+    const codexRememberedOff: AgentOptions = {
+      ...codexOptions(true),
+      remembered: { 'fast-mode': false },
+      noSpeeds: ['no-speed-model'],
+    }
+    // Unpinned / legacy pin (fast omitted) honors remembered fast-mode: false so it does not
+    // silently inherit config.toml service_tier=priority.
+    expect(
+      optionsOfPick(codexRememberedOff, { agentId: 'codex', model: '6-luna', effort: 'high' }),
+    ).toEqual({
+      model: '6-luna',
+      reasoning_effort: 'high',
+      'fast-mode': false,
+    })
+    // Omitted model also falls back to remembered fast-mode: false.
+    expect(
+      optionsOfPick(codexRememberedOff, { agentId: 'codex', model: null, effort: null }),
+    ).toEqual({
+      'fast-mode': false,
+    })
+    // Explicit pin fast: true overrides remembered fast-mode: false.
+    expect(
+      optionsOfPick(codexRememberedOff, {
+        agentId: 'codex',
+        model: '6-luna',
+        effort: 'high',
+        fast: true,
+      }),
+    ).toEqual({
+      model: '6-luna',
+      reasoning_effort: 'high',
+      'fast-mode': true,
+    })
+    // Explicit fast: null leaves the agent's own default untouched.
+    expect(
+      optionsOfPick(codexRememberedOff, {
+        agentId: 'codex',
+        model: '6-luna',
+        effort: 'high',
+        fast: null,
+      }),
+    ).toEqual({
+      model: '6-luna',
+      reasoning_effort: 'high',
+    })
+    // Multi-tier target translates remembered fast-mode: false to service-tier: default.
+    const multiRememberedOff: AgentOptions = {
+      ...codexMultiTierOptions(),
+      remembered: { 'fast-mode': false },
+    }
+    expect(
+      optionsOfPick(multiRememberedOff, { agentId: 'codex', model: '6-luna', effort: null }),
+    ).toEqual({
+      model: '6-luna',
+      'service-tier': 'default',
+    })
+    // Models known to lack speed tiers omit remembered fast-mode.
+    expect(
+      optionsOfPick(codexRememberedOff, {
+        agentId: 'codex',
+        model: 'no-speed-model',
+        effort: null,
+      }),
+    ).toEqual({
+      model: 'no-speed-model',
+    })
+
+    // Same-agent workflow launched from an existing Codex session carries its fast-mode state.
+    expect(
+      workflowOptionsFromConfig(
+        'codex',
+        [
+          {
+            id: 'model',
+            name: 'Model',
+            type: 'select',
+            category: 'model',
+            value: '6-luna',
+            choices: [{ value: '6-luna', name: '6 Luna' }],
+          },
+          {
+            id: 'fast-mode',
+            name: 'Fast mode',
+            type: 'boolean',
+            category: 'model_config',
+            value: false,
+          },
+        ],
+        '6-luna',
+        'codex',
+        codexOptions(true),
+      ),
+    ).toEqual({
+      model: '6-luna',
+      'fast-mode': false,
+    })
+  })
 })

@@ -427,7 +427,7 @@ A page you use already lays out at desktop width (at least 1280 px wide) and aut
 ## Reading and acting
 
 - \`browser_snapshot\` gives the page as an outline with a ref on each element you can act on. Act by ref with \`browser_click\`, \`browser_type\`, \`browser_select_option\`, \`browser_press_key\` and \`browser_scroll\`; they return the page with a fresh snapshot.
-- \`browser_upload_file\` attaches one or more local files on this computer to an \`<input type="file">\` element (located by snapshot \`ref\` or CSS \`selector\`, including hidden inputs) in Kettu's built-in browser or Chrome direct (\`autoconnect\`). Every upload asks the user to confirm in an approval card showing the target site and local file list (never bypassed even in Full access). Desktop extension mode and cross-host browser sessions do not support direct file upload—call \`browser_ask_user\` there or switch targets with \`browser_select_target\`.
+- \`browser_upload_file\` attaches one or more local files on this computer to an \`<input type="file">\` element (located by snapshot \`ref\` or CSS \`selector\`, including hidden inputs) in Kettu's built-in browser or Chrome direct (\`autoconnect\`). In Full access mode uploads proceed directly; otherwise each upload asks the user to confirm in an approval card showing the target site and local file list. Desktop extension mode and cross-host browser sessions do not support direct file upload—call \`browser_ask_user\` there or switch targets with \`browser_select_target\`.
 - \`browser_take_screenshot\` shows how the page looks: use it to check layout, colors and images, not to find elements.
 - \`browser_wait_for\` waits for text to show or to go.
 - \`browser_console_messages\` and \`browser_network_requests\` show errors and failed requests; \`since_navigation\` keeps those of the current page.
@@ -682,7 +682,7 @@ Each takes the Routine's id from list_routines as \`routine\`.
 
 ## The card
 
-Every create, change, delete and run waits for the user's answer in a card in this session, in every mode, Full access too, since a Routine later runs on its own and spends the user's plan. Nothing happens until they approve. The call returns within a minute: when it says the user has not answered yet, call it again with the same arguments, which shows no second card and creates no second Routine, and returns what became of this one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do. The card has only approve and decline; to change what you proposed, the user edits the Routine on its page afterwards, or tells you and you call again.
+In Full access mode, create, update, delete, and run apply directly with an inline record; in other modes, create, update, and run apply directly in interactive sessions when Strict permissions is off, while delete (and restricted sessions) waits for the user's answer in a card. The call returns within a minute: when it says the user has not answered yet, call it again with the same arguments, which shows no second card and creates no second Routine, and returns what became of this one. When the user declines or does not answer within 10 minutes, nothing happened: do not ask again unless they do. The card has only approve and decline; to change what you proposed, the user edits the Routine on its page afterwards, or tells you and you call again.
 
 ## What a Routine is not
 
@@ -899,8 +899,8 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'unregistered local folder). To propose registering a newly created or cloned local folder ' +
       'as a sidebar project, call `register_project`. To propose removing one or more registered ' +
       'local projects from the sidebar (`path` or `paths`, without deleting local disk files or ' +
-      'existing session history), call `unregister_project`, which ALWAYS waits for an explicit ' +
-      'interactive confirmation card (even in Full access mode or with Strict permissions off) ' +
+      'existing session history), call `unregister_project`, which applies directly in Full access ' +
+      'mode and otherwise waits for an interactive confirmation card ' +
       'where the user can check or uncheck individual projects.\n' +
       '- A Bot work session with write access in a registered project automatically isolates in a ' +
       'git worktree (overriding `worktree: false` with a note in the `start_session` result; to ' +
@@ -923,8 +923,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '- Creating a Bot (`create_bot`): propose a Bot ONLY when the user explicitly asks for one, ' +
       'for a recurring role. Run one-off work in a work session (`start_session`) instead of ' +
       'creating a Bot. `create_bot` works only in a turn started by the user’s own message in a ' +
-      "Bot's main chat or a top-level user session; routines, webhooks, external messages, " +
-      'handed-off work and work sessions cannot call it. New Bots start with every entry off.\n' +
+      "Bot's main chat or a user session (including sub-sessions and derived conversations, " +
+      'which always show a confirmation card); routines, webhooks, external messages, handed-off ' +
+      'work and work sessions cannot call it. New Bots start with every entry off.\n' +
       '- Splitting into a sibling chat (`open_bot_chat`): during a user-initiated turn in a ' +
       'personal Bot chat, call `open_bot_chat` with `title`, `brief`, and optional `start_turn` ' +
       '(default `false` pre-seeds the brief without spending a turn; `true` starts the opening ' +
@@ -945,14 +946,11 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'entries are preserved; ONLY call mutating tools when the user explicitly asks. In an ' +
       'owner-direct Bot main chat outside read-only/plan ' +
       'mode, ordinary Kettu settings (`change_settings`) and existing MCP switches ' +
-      '(`switch_mcp_servers`) apply directly with inline Undo; in Full access mode, ' +
-      'non-privilege self-updates via `update_bot` (`name`, `handle`, `description`, `avatar`, ' +
-      '`roleMarkdown`, `model`, `effort`, tightening limits, `showWorkInProjects`) also apply ' +
-      'directly with an inline receipt. High-risk security boundary settings, adding MCP ' +
-      'servers, changing `grants`, loosening limits, switching `agent`, updating another Bot, ' +
-      '`create_bot`, `delete_bot`, or calling from restricted/external sessions ALWAYS shows an ' +
-      'interactive confirmation card. Bot work sessions cannot call `change_settings` directly ' +
-      'and should report setting changes back to the Bot main chat. Deleting a Bot keeps ' +
+      '(`switch_mcp_servers`) apply directly with inline Undo; in Full access mode, all Bot ' +
+      'management, settings, routine, extension, and MCP changes apply directly without confirmation ' +
+      'cards. Outside Full access mode, high-risk security boundary settings, adding MCP ' +
+      'servers, `delete_bot`, or calling from restricted/external sessions shows an ' +
+      'interactive confirmation card. Deleting a Bot keeps ' +
       'historical sessions as normal sessions by default.',
   },
   {
@@ -1084,14 +1082,16 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '## Workflow\n' +
       '1. Call `ssh_list_servers` first to discover server aliases, groups (`group:<name>`), ' +
       'environment tiers (`standard` vs `production`), and whether host fingerprints are verified.\n' +
-      '2. Every new session starts with zero SSH access. Call `ssh_request_access` with the exact ' +
+      '2. In Full access mode, SSH tools run directly without approval cards. In other modes, ' +
+      'every new session starts with zero SSH access: call `ssh_request_access` with the exact ' +
       'target aliases or `group:<name>`, level (`read` or `exec`), and a concise reason. If it ' +
       'returns `status: "pending"`, call it again with the exact same arguments to continue ' +
       'waiting without opening a second card.\n' +
       '3. Prefer `ssh_read_file` (SFTP read-only with `tailLines`) for inspecting remote logs and ' +
       'configs.\n' +
-      '4. Call `ssh_exec` only for non-interactive commands. Production servers, high-risk ' +
-      'commands, and batches over 3 servers always ask for confirmation (even in Full access) and ' +
+      '4. Call `ssh_exec` only for non-interactive commands. In Full access mode, all commands ' +
+      'execute directly; in other modes, production servers, high-risk ' +
+      'commands, and batches over 3 servers ask for confirmation and ' +
       'default to canary-first execution with automatic circuit breaking on error. If it returns ' +
       '`status: "pending"`, the command has NOT run yet: call `ssh_exec` again with the exact same ' +
       'arguments to keep waiting without opening a second card, or end the turn and Kettu will ' +

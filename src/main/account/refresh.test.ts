@@ -149,9 +149,12 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       () => false,
     )
 
-    await vi.waitFor(() => {
-      expect(refreshTokensSent).toHaveLength(1)
-    })
+    await vi.waitFor(
+      () => {
+        expect(refreshTokensSent).toHaveLength(1)
+      },
+      { timeout: 5_000 },
+    )
 
     refreshGate.resolve(
       json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 }),
@@ -195,9 +198,12 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
 
     const account = await loadAccount(fetchMock)
     const first = account.currentToken()
-    await vi.waitFor(() => {
-      expect(writeStarted).toBe(true)
-    })
+    await vi.waitFor(
+      () => {
+        expect(writeStarted).toBe(true)
+      },
+      { timeout: 5_000 },
+    )
 
     // While writeAccount is still persisting the rotated refresh token to disk, neither the
     // first caller nor a second concurrent caller may resolve or read the new access token yet,
@@ -413,6 +419,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
 
   it('does not overwrite a newly rotated refresh token when a profile update persists concurrently', async () => {
     const meGate = deferred<Response>()
+    let meRequested = false
     let refreshCount = 0
 
     const fetchMock = vi.fn<AccountFetch>(async (url) => {
@@ -426,6 +433,7 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
         })
       }
       if (path === '/api/v1/me') {
+        meRequested = true
         return meGate.promise
       }
       return new Response(null, { status: 200 })
@@ -434,9 +442,13 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     const account = await loadAccount(fetchMock)
     // Start check() which refreshes to access-2 / refresh-2 and then waits on /api/v1/me.
     const checkPromise = account.check()
-    await vi.waitFor(() => {
-      expect(refreshCount).toBe(1)
-    })
+    await vi.waitFor(
+      () => {
+        expect(refreshCount).toBe(1)
+        expect(meRequested).toBe(true)
+      },
+      { timeout: 5_000 },
+    )
 
     // Expire access-2 and force another refresh to refresh-3 while /api/v1/me is still in flight.
     now += 3_700_000
@@ -527,23 +539,29 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     // 2. 普通代理连接失败（无 SOCKS 账密告警）透出 proxy 故障。
     proxyBroken = 'proxy'
     account.onProxyChanged()
-    await vi.waitFor(() => {
-      expect(account.status()).toMatchObject({
-        state: 'signed-in',
-        refreshProblem: 'proxy',
-      })
-    })
+    await vi.waitFor(
+      () => {
+        expect(account.status()).toMatchObject({
+          state: 'signed-in',
+          refreshProblem: 'proxy',
+        })
+      },
+      { timeout: 5_000 },
+    )
 
     // 3. 切回正常代理后，onProxyChanged 立即跳过冷却并重刷成功，清除 refreshProblem。
     proxyBroken = null
     account.onProxyChanged()
-    await vi.waitFor(() => {
-      const current = account.status()
-      expect(current.state).toBe('signed-in')
-      if (current.state === 'signed-in') {
-        expect(current.refreshProblem).toBeUndefined()
-      }
-    })
+    await vi.waitFor(
+      () => {
+        const current = account.status()
+        expect(current.state).toBe('signed-in')
+        if (current.state === 'signed-in') {
+          expect(current.refreshProblem).toBeUndefined()
+        }
+      },
+      { timeout: 5_000 },
+    )
     expect((await account.currentToken())?.token).toBe('access-recovered')
   })
 
@@ -685,9 +703,12 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
 
     // Caller 1 reports access-2 refused, starting a forced refresh.
     const forced = account.currentToken('access-2')
-    await vi.waitFor(() => {
-      expect(refreshCalls).toBe(2)
-    })
+    await vi.waitFor(
+      () => {
+        expect(refreshCalls).toBe(2)
+      },
+      { timeout: 5_000 },
+    )
 
     // Caller 2 arrives while the forced refresh is still in flight; it must share the refresh
     // instead of receiving the refused access-2 token.

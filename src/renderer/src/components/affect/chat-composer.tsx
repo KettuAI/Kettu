@@ -49,7 +49,7 @@ type Menu = "add" | "approval" | "model" | "folder" | "apps";
 export type ApprovalMode = "ask" | "auto" | "full";
 
 /** A permission mode of your own, for the approval menu */
-export type ComposerMode = { id: string; label: string; description: string; icon: ReactNode; tone?: "alert"; shortcut?: string; disabled?: boolean };
+export type ComposerMode = { id: string; label: string; description?: string; note?: string; icon: ReactNode; tone?: "alert"; shortcut?: string; disabled?: boolean };
 
 /** Effort, switches and more models in the model menu, the way a coding agent offers them */
 export type ComposerModelMenu = {
@@ -119,6 +119,8 @@ export type ChatComposerProps = {
   approvalFoot?: ReactNode;
   /** Width of the approval menu – default 468, room for long descriptions */
   approvalWidth?: number;
+  /** Minimum width of the approval menu when sizing to its content instead of a fixed width */
+  approvalMinWidth?: number;
   /** Your own plus menu */
   addSections?: ComposerAddSection[];
   /** Your own model control in place of the built-in model button */
@@ -235,7 +237,8 @@ export function ChatComposer({
   approvalModes: ownModes,
   approvalHead,
   approvalFoot,
-  approvalWidth = 468,
+  approvalWidth,
+  approvalMinWidth,
   addSections: ownAdd,
   modelSlot,
   extra,
@@ -581,6 +584,7 @@ export function ChatComposer({
                 type="button"
                 className="ui-ccc__approval"
                 data-tone={mode.tone}
+                title={mode.label}
                 aria-haspopup="listbox"
                 aria-expanded={menu === "approval"}
                 onClick={() => toggleMenu("approval")}
@@ -757,9 +761,10 @@ export function ChatComposer({
               </>
             )
           }
-          width={approvalWidth}
+          width={approvalWidth ?? (approvalMinWidth === undefined ? 468 : undefined)}
+          minWidth={approvalMinWidth}
           align="start"
-          sections={[{ rows: approvalModes.map((m) => ({ id: m.id, label: m.label, description: m.description, icon: m.icon, tone: m.tone, shortcut: m.shortcut, disabled: m.disabled, checked: m.id === approval })), foot: approvalFoot }]}
+          sections={[{ rows: approvalModes.map((m) => ({ id: m.id, label: m.label, description: m.description, note: m.note, icon: m.icon, tone: m.tone, shortcut: m.shortcut, disabled: m.disabled, checked: m.id === approval })), foot: approvalFoot }]}
           anchor={approvalButton}
           container={body}
           onPick={(id) => pickApproval(id)}
@@ -904,7 +909,7 @@ function clippingFrame(from: HTMLElement) {
 
 /* ---------- Menus: open upward, or downward when there is no room above ---------- */
 
-type MenuRow = { id: string; label: string; description?: string; icon?: ReactNode; tone?: "alert"; checked?: boolean; shortcut?: string; toggle?: boolean; disabled?: boolean };
+type MenuRow = { id: string; label: string; description?: string; note?: string; icon?: ReactNode; tone?: "alert"; checked?: boolean; shortcut?: string; toggle?: boolean; disabled?: boolean };
 type MenuSection = { title?: string; rows: MenuRow[]; block?: ReactNode; foot?: ReactNode };
 
 function PopMenu({
@@ -916,7 +921,8 @@ function PopMenu({
   anchor,
   container,
   align = "end",
-  width = 260,
+  width,
+  minWidth,
   wide = false,
   inline = false,
   divided = false,
@@ -938,6 +944,8 @@ function PopMenu({
   /** Which edge of the button the menu lines up with */
   align?: "start" | "end";
   width?: number;
+  /** Minimum width when fitting content instead of using a fixed width */
+  minWidth?: number;
   /** As wide as the composer, above it */
   wide?: boolean;
   /** Descriptions next to the names instead of under them */
@@ -947,6 +955,8 @@ function PopMenu({
   onShiftTab?: () => boolean;
   onClose: (refocus: boolean) => void;
 }) {
+  const fitWidth = !wide && width === undefined && minWidth !== undefined;
+  const fixedWidth = width ?? 260;
   const id = useId();
   const menuRef = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -963,7 +973,11 @@ function PopMenu({
     setSeenChecked(checkedIndex);
     if (open && checkedIndex >= 0) setActive(checkedIndex);
   }
-  const [place, setPlace] = useState({ top: 0, left: 0, width, up: true, fromTop: 0, fromLeft: 0, fromRadius: 0 });
+  const [place, setPlace] = useState({ top: 0, left: 0, width: fitWidth ? minWidth : fixedWidth, up: true, fromTop: 0, fromLeft: 0, fromRadius: 0 });
+  const measuredFitKey = useRef("");
+  const fitKey = fitWidth
+    ? flat.map((row) => `${row.id}\0${row.label}\0${row.note ?? ""}\0${row.checked ? 1 : 0}`).join("\n")
+    : "";
   const [fill, setFill] = useState({ y: 0, h: 0, glide: false });
   // The fill only shows while the pointer is over a row (or the keyboard moves through the list)
   const [shown, setShown] = useState(false);
@@ -997,29 +1011,28 @@ function PopMenu({
     };
   }, [useTopLayer, parked, layerId, ownerModalId]);
 
-  // Place the menu next to its button, always inside the visible frame (the nearest clipping ancestor, or the viewport), and focus it
-  useLayoutEffect(() => {
-    if (!open) {
-      setVisible(false);
-      const park = window.setTimeout(() => setParked(true), 320);
-      return () => clearTimeout(park);
-    }
-    if (parked) {
-      setParked(false);
-      return;
-    }
-    if (!anchor.current || !container.current || !panel.current) return;
+  const measurePlacement = () => {
+    if (!anchor.current || !container.current || !panel.current) return null;
     const button = anchor.current.getBoundingClientRect();
     const box = container.current.getBoundingClientRect();
     const frame = clippingFrame(container.current);
     // Inside a scaled preview (a CSS transform) the measured pixels are scaled too – work in those, then scale back.
     // Top-layer popovers render in unscaled viewport pixels, so their effective scale is 1.
     const scale = useTopLayer ? 1 : box.width / (container.current.offsetWidth || box.width) || 1;
+    const maxLayoutWidth = Math.max(0, (frame.right - frame.left) / scale - 16);
+    let desiredWidth: number;
+    if (wide) {
+      desiredWidth = useTopLayer ? box.width : container.current.offsetWidth;
+    } else if (fitWidth) {
+      panel.current.style.width = "max-content";
+      panel.current.style.maxHeight = "";
+      const naturalWidth = Math.ceil(panel.current.getBoundingClientRect().width / scale);
+      desiredWidth = Math.max(minWidth, naturalWidth);
+    } else {
+      desiredWidth = fixedWidth;
+    }
     // Never wider than the visible frame
-    const layoutWidth = Math.min(
-      wide ? (useTopLayer ? box.width : container.current.offsetWidth) : width,
-      (frame.right - frame.left) / scale - 16,
-    );
+    const layoutWidth = Math.min(desiredWidth, maxLayoutWidth);
     panel.current.style.width = `${layoutWidth}px`;
     panel.current.style.maxHeight = "";
     const menuWidth = layoutWidth * scale;
@@ -1045,7 +1058,7 @@ function PopMenu({
     const fromLeft = clamp(button.left - left, 0, menuWidth - 1) / scale;
     const fromTop = (up ? clamp(height - button.height, 0, height - 1) : 0) / scale;
     panel.current.style.maxHeight = `${height / scale}px`;
-    setPlace({
+    return {
       top: useTopLayer ? top : (top - box.top) / scale,
       left: useTopLayer ? left : (left - box.left) / scale,
       width: layoutWidth,
@@ -1053,11 +1066,41 @@ function PopMenu({
       fromTop,
       fromLeft,
       fromRadius: 6,
-    });
+    };
+  };
+
+  // Place the menu next to its button, always inside the visible frame (the nearest clipping ancestor, or the viewport), and focus it
+  useLayoutEffect(() => {
+    if (!open) {
+      setVisible(false);
+      const park = window.setTimeout(() => setParked(true), 320);
+      return () => clearTimeout(park);
+    }
+    if (parked) {
+      setParked(false);
+      return;
+    }
+    const next = measurePlacement();
+    if (!next) return;
+    measuredFitKey.current = fitKey;
+    setPlace(next);
     setActive(Math.max(0, flat.findIndex((row) => row.checked)));
     setShown(false);
     setPlacing(true);
   }, [open, parked, useTopLayer]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Re-fit content-sized menus when live updates (such as Shift+Tab pending labels) change row text while open
+  useLayoutEffect(() => {
+    if (!fitWidth || !open || parked || !visible || measuredFitKey.current === fitKey) return;
+    const next = measurePlacement();
+    if (!next) return;
+    measuredFitKey.current = fitKey;
+    setPlace((prev) =>
+      prev.width === next.width && prev.top === next.top && prev.left === next.left && prev.up === next.up
+        ? prev
+        : { ...prev, top: next.top, left: next.left, width: next.width, up: next.up },
+    );
+  }, [fitKey, fitWidth, open, parked, visible]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Once the closed shape sits at the button, apply it, then open – so the browser has a start shape to morph from
   useLayoutEffect(() => {
@@ -1231,6 +1274,11 @@ function PopMenu({
                     <span className="ui-ccc__option-name" title={row.label} dir="auto">
                       {row.label}
                     </span>
+                    {row.note && (
+                      <span className="ui-ccc__option-note" dir="auto">
+                        {row.note}
+                      </span>
+                    )}
                     {row.description && (
                       <span className="ui-ccc__option-desc" dir="auto">
                         {row.description}
@@ -1958,6 +2006,7 @@ const css = /* css */ `
 .ui-ccc__option-name { overflow: hidden; text-align: start; font-size: 13px; font-weight: 400; line-height: 20px; white-space: nowrap; text-overflow: ellipsis; color: var(--ui-ccc-ink); }
 .ui-ccc__option[aria-selected="true"] .ui-ccc__option-name { color: var(--ui-ccc-strong); }
 .ui-ccc__option-desc { text-align: start; font-size: 12px; line-height: 16px; color: var(--ui-ccc-hint); }
+.ui-ccc__option-note { overflow: hidden; font-size: 12px; line-height: 16px; white-space: nowrap; text-overflow: ellipsis; color: var(--ui-ccc-muted); }
 .ui-ccc__model-detail { flex: none; font-weight: 400; color: var(--ui-ccc-muted); }
 .ui-ccc__option[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 .ui-ccc__switch { position: relative; flex: none; width: 26px; height: 16px; margin-top: 2px; border-radius: 5px; background: var(--ui-ccc-fill); box-shadow: inset 0 0 0 0.5px var(--ui-ccc-line); transition: background-color 220ms ease; }

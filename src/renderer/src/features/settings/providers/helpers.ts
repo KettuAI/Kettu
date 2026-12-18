@@ -57,6 +57,11 @@ export function presetDescription(
   return preset.description ?? null
 }
 
+export function presetBadge(preset: Pick<ProviderPreset, 'badge' | 'zhBadge'>): string | null {
+  if (isZhLocale() && preset.zhBadge) return preset.zhBadge
+  return preset.badge ?? null
+}
+
 export function presetConsoleName(
   preset: Pick<ProviderPreset, 'name' | 'zhName' | 'consoleName' | 'zhConsoleName'>,
 ): string {
@@ -132,6 +137,8 @@ export function searchCatalogPresets(
       preset.id,
       preset.name,
       preset.zhName ?? '',
+      preset.badge ?? '',
+      preset.zhBadge ?? '',
       preset.description ?? '',
       preset.zhDescription ?? '',
       host,

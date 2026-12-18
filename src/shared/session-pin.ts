@@ -143,3 +143,104 @@ export function reorderSectionRowIds(
   if (next.length === currentIds.length && next.every((id, i) => id === currentIds[i])) return null
   return next
 }
+
+/**
+ * Merges a subset reorder (`reordered`) into the shared global pinned session order, keeping every
+ * item outside `reordered` at its existing slot and updating `reordered` in place within the slots
+ * those items already occupied.
+ *
+ * In `custom` sort mode, `customOrder` anchors the base order (preserving pins on currently hidden
+ * or disconnected hosts) with any newly pinned items from `globalOrder` appended. When switching
+ * into `custom` sort from another mode, `globalOrder` seeds the base order so other hosts' pins
+ * keep their displayed positions instead of being dropped or reshuffled by a stale custom order.
+ */
+export function mergePinnedSessionOrder(params: {
+  sortMode: PinnedSessionSortMode
+  customOrder?: readonly string[] | null
+  globalOrder: readonly string[]
+  reordered: readonly string[]
+}): string[] {
+  const uniqueReordered: string[] = []
+  const own = new Set<string>()
+  for (const id of params.reordered) {
+    if (!own.has(id)) {
+      own.add(id)
+      uniqueReordered.push(id)
+    }
+  }
+
+  const baseOrder: string[] = []
+  const seen = new Set<string>()
+  const append = (list: readonly string[] | null | undefined) => {
+    if (!list) return
+    for (const id of list) {
+      if (!seen.has(id)) {
+        seen.add(id)
+        baseOrder.push(id)
+      }
+    }
+  }
+  if (params.sortMode === 'custom') {
+    append(params.customOrder)
+    append(params.globalOrder)
+  } else {
+    append(params.globalOrder)
+    append(params.customOrder)
+  }
+  append(uniqueReordered)
+
+  let cursor = 0
+  return baseOrder.map((id) => (own.has(id) ? uniqueReordered[cursor++]! : id))
+}
+
+/**
+ * Computes the next persisted `pinnedProjectOrder` after moving the visible pinned folder at
+ * `from` to `to`, keeping other hosts' pins and hidden entries (such as offline hosts or an empty
+ * pinned No project group) in their existing global slots while updating only the visible subset
+ * in place.
+ *
+ * When no custom order exists yet, `globalOrder` seeds the base order across every host in its
+ * current displayed order so a per-host reorder never pushes other hosts' pins to the end.
+ */
+export function reorderPinnedProjectOrder(
+  currentOrder: readonly string[] | null | undefined,
+  visibleKeys: readonly string[],
+  from: number,
+  to: number,
+  globalOrder?: readonly string[],
+): string[] | null {
+  if (from === to || from < 0 || to < 0 || from >= visibleKeys.length || to >= visibleKeys.length) {
+    return null
+  }
+  const nextVisible = [...visibleKeys]
+  const [moved] = nextVisible.splice(from, 1)
+  if (!moved) return null
+  nextVisible.splice(to, 0, moved)
+
+  const uniqueReordered: string[] = []
+  const own = new Set<string>()
+  for (const key of nextVisible) {
+    if (!own.has(key)) {
+      own.add(key)
+      uniqueReordered.push(key)
+    }
+  }
+
+  const baseOrder: string[] = []
+  const seen = new Set<string>()
+  const append = (list: readonly string[] | null | undefined) => {
+    if (!list) return
+    for (const key of list) {
+      if (!seen.has(key)) {
+        seen.add(key)
+        baseOrder.push(key)
+      }
+    }
+  }
+  append(currentOrder)
+  append(globalOrder)
+  append(uniqueReordered)
+
+  let cursor = 0
+  return baseOrder.map((key) => (own.has(key) ? uniqueReordered[cursor++]! : key))
+}

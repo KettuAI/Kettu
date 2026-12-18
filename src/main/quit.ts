@@ -125,6 +125,8 @@ export class QuitFlow {
   private systemShuttingDown = false
   /** Each page's files with unsaved edits, as it last said. */
   private readonly unsaved = new Map<number, UnsavedFile[]>()
+  /** Each page's dirty unsaved-guard editor names (e.g. Role editor, Bot memory), as it last said. */
+  private readonly unsavedGuards = new Map<number, string[]>()
   /** A window the user agreed to close with its unsaved edits. */
   private closing: BrowserWindow | null = null
   /** The user chose to keep the work running: the windows close and the app stays. */
@@ -263,9 +265,12 @@ export class QuitFlow {
     // Coming back to a window ends a choice to keep running: closing it goes as the setting says.
     this.background = false
     // A page that lost its process lost its edits with it.
-    window.webContents.on('render-process-gone', () => this.unsaved.delete(window.webContents.id))
+    window.webContents.on('render-process-gone', () => {
+      this.unsaved.delete(window.webContents.id)
+      this.unsavedGuards.delete(window.webContents.id)
+    })
     const confirmUnsaved = (event: Electron.Event): void => {
-      if (this.unsaved.get(window.webContents.id)?.length) {
+      if (this.hasUnsavedForWindow(window.webContents.id)) {
         event.preventDefault()
         void this.confirmClose(window)
       }
@@ -275,7 +280,7 @@ export class QuitFlow {
         if (this.phase === 'done' || this.closing === window) return
         // The last window hides with its page as it was, for the Dock icon or the menu to bring
         // back; one with unsaved edits asks and closes as before.
-        if (hidesOnClose(window) && !this.unsaved.get(window.webContents.id)?.length) {
+        if (hidesOnClose(window) && !this.hasUnsavedForWindow(window.webContents.id)) {
           event.preventDefault()
           hideOnClose(window)
           return
@@ -307,8 +312,51 @@ export class QuitFlow {
     this.unsaved.set(webContents.id, files)
   }
 
+  /** A page's dirty shared unsaved-guard editor names; they count until cleared or the page goes away. */
+  setUnsavedGuards(webContents: WebContents, names: string[]): void {
+    if (!this.unsavedGuards.has(webContents.id)) {
+      webContents.once('destroyed', () => this.unsavedGuards.delete(webContents.id))
+    }
+    this.unsavedGuards.set(webContents.id, names)
+  }
+
+  private hasUnsavedForWindow(webContentsId: number): boolean {
+    return (
+      (this.unsaved.get(webContentsId)?.length ?? 0) > 0 ||
+      (this.unsavedGuards.get(webContentsId)?.length ?? 0) > 0
+    )
+  }
+
   private unsavedFiles(): UnsavedFile[] {
     return [...this.unsaved.values()].flat()
+  }
+
+  private unsavedGuardEntries(): { webContentsId: number; names: string[] }[] {
+    const result: { webContentsId: number; names: string[] }[] = []
+    for (const [webContentsId, names] of this.unsavedGuards.entries()) {
+      if (names.length > 0) result.push({ webContentsId, names })
+    }
+    return result
+  }
+
+  private unsavedGuardCount(): number {
+    let total = 0
+    for (const names of this.unsavedGuards.values()) total += names.length
+    return total
+  }
+
+  private windowFor(webContentsId: number): BrowserWindow | null {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed() && window.webContents.id === webContentsId) return window
+    }
+    for (const window of appWindows()) {
+      if (!window.isDestroyed() && window.webContents.id === webContentsId) return window
+    }
+    const current = currentWindow()
+    if (current && !current.isDestroyed() && current.webContents.id === webContentsId) {
+      return current
+    }
+    return null
   }
 
   /** The system is going down: no question would get an answer in time. */
@@ -320,21 +368,46 @@ export class QuitFlow {
     if (this.phase !== 'idle') return
     this.phase = 'asking'
     this.askingClose = true
-    let answer: QuitAnswer
+    let answer: QuitAnswer = true
     try {
-      const unsaved = this.unsaved.get(window.webContents.id) ?? []
-      ;({ answer } = await this.ask(
-        {
-          id: this.nextId++,
-          reason: 'close',
-          sessions: [],
-          terminals: [],
-          unsaved,
-          keepRunning: false,
-          whenIdle: false,
-        },
-        window,
-      ))
+      const guardNames = this.unsavedGuards.get(window.webContents.id) ?? []
+      if (guardNames.length > 0) {
+        ;({ answer } = await this.ask(
+          {
+            id: this.nextId++,
+            reason: 'close',
+            sessions: [],
+            terminals: [],
+            unsaved: [],
+            unsavedGuards: [...guardNames],
+            keepRunning: false,
+            whenIdle: false,
+          },
+          window,
+        ))
+      }
+      if (answer && !window.isDestroyed()) {
+        const unsaved = this.unsaved.get(window.webContents.id) ?? []
+        if (unsaved.length > 0) {
+          if (this.queuedAfterClose !== null) {
+            // An app-wide quit/restart arrived while confirming guards; let it prompt for files.
+            answer = false
+          } else {
+            ;({ answer } = await this.ask(
+              {
+                id: this.nextId++,
+                reason: 'close',
+                sessions: [],
+                terminals: [],
+                unsaved,
+                keepRunning: false,
+                whenIdle: false,
+              },
+              window,
+            ))
+          }
+        }
+      }
     } finally {
       this.askingClose = false
       this.phase = 'idle'
@@ -344,6 +417,7 @@ export class QuitFlow {
     if (answer && !window.isDestroyed()) {
       this.closing = window
       this.unsaved.delete(window.webContents.id)
+      this.unsavedGuards.delete(window.webContents.id)
       window.close()
     }
     if (queued) {
@@ -363,7 +437,6 @@ export class QuitFlow {
     const requestId = options?.requestId ?? (isUpdate ? randomUUID() : null)
     if (!this.systemShuttingDown) {
       // Unsaved edits are lost on quitting, so they ask whatever the setting says.
-      const unsaved = this.unsavedFiles()
       const [sessions, terminals] =
         this.deps.settings().general.confirmQuitWhileRunning && !confirmed
           ? await Promise.all([
@@ -371,55 +444,103 @@ export class QuitFlow {
               this.deps.busyTerminals(BUSY_TIMEOUT_MS),
             ])
           : [[], []]
-      if (sessions.length > 0 || terminals.length > 0 || unsaved.length > 0) {
+      const unsaved = this.unsavedFiles()
+      const guardCount = this.unsavedGuardCount()
+      if (sessions.length > 0 || terminals.length > 0 || unsaved.length > 0 || guardCount > 0) {
         const waitableSessions = sessions.filter(restartWaitsFor).length
         const backgroundTerminals = terminals.filter((terminal) => terminal.background).length
         const terminalDetails = summarizeBusyTerminalDetails(terminals)
-        const busy: UpdateBusySummary = {
+        const buildBusy = (unsavedCount: number): UpdateBusySummary => ({
           sessions: sessions.length,
           waitableSessions,
           terminals: terminals.length,
           ...(backgroundTerminals > 0 ? { backgroundTerminals } : {}),
           ...(terminalDetails.length > 0 ? { terminalDetails } : {}),
-          unsavedFiles: unsaved.length,
+          unsavedFiles: unsavedCount,
+        })
+        const emitConfirmation = (busySummary: UpdateBusySummary): UpdateConfirmationAction[] => {
+          const choices = updateConfirmationChoices(busySummary)
+          if (isUpdate && requestId) {
+            this.deps.onUpdateConfirmation?.({
+              requestId,
+              version: this.deps.updateVersion?.() ?? null,
+              initiator,
+              busy: busySummary,
+              choices,
+              requestedAt: Date.now(),
+            })
+          }
+          return choices
         }
-        const choices = updateConfirmationChoices(busy)
-        const whenIdle = reason === 'update' && choices.includes('whenIdle')
-        if (isUpdate && requestId) {
-          this.deps.onUpdateConfirmation?.({
-            requestId,
-            version: this.deps.updateVersion?.() ?? null,
-            initiator,
-            busy,
-            choices,
-            requestedAt: Date.now(),
-          })
+        const remoteInitiated = isUpdate && initiator.kind === 'remote'
+        const updateRequestId = isUpdate ? requestId : null
+        let activeBusy = buildBusy(unsaved.length + guardCount)
+        let activeChoices = emitConfirmation(activeBusy)
+        let resolution: AskResolution = { answer: true, by: 'local' }
+        let decidedByRemote = false
+        try {
+          for (const entry of this.unsavedGuardEntries()) {
+            const liveNames = this.unsavedGuards.get(entry.webContentsId)
+            if (!liveNames || liveNames.length === 0) continue
+            const target = this.windowFor(entry.webContentsId)
+            resolution = await this.ask(
+              {
+                id: this.nextId++,
+                // Moving the app restarts it to update, so it asks the same question.
+                reason: reason === 'move' ? 'update' : reason,
+                sessions: [],
+                terminals: [],
+                unsaved: [],
+                unsavedGuards: [...liveNames],
+                keepRunning: false,
+                whenIdle: false,
+              },
+              target ?? undefined,
+              { remoteInitiated, updateRequestId },
+            )
+            if (!resolution.answer) break
+            if (resolution.by === 'remote') {
+              decidedByRemote = true
+              break
+            }
+          }
+          if (resolution.answer && !decidedByRemote) {
+            const remainingUnsaved = this.unsavedFiles()
+            const remainingGuardCount = this.unsavedGuardCount()
+            if (sessions.length > 0 || terminals.length > 0 || remainingUnsaved.length > 0) {
+              const nextUnsavedCount = remainingUnsaved.length + remainingGuardCount
+              if (nextUnsavedCount !== activeBusy.unsavedFiles) {
+                activeBusy = buildBusy(nextUnsavedCount)
+                activeChoices = emitConfirmation(activeBusy)
+              }
+              const whenIdle = reason === 'update' && activeChoices.includes('whenIdle')
+              resolution = await this.ask(
+                {
+                  id: this.nextId++,
+                  // Moving the app restarts it to update, so it asks the same question.
+                  reason: reason === 'move' ? 'update' : reason,
+                  sessions,
+                  terminals,
+                  unsaved: remainingUnsaved,
+                  // Closing the windows would lose unsaved edits.
+                  keepRunning:
+                    reason === 'quit' && remainingUnsaved.length === 0 && remainingGuardCount === 0,
+                  whenIdle,
+                },
+                undefined,
+                { remoteInitiated, updateRequestId },
+              )
+            }
+          }
+        } finally {
+          if (isUpdate) this.deps.onUpdateConfirmation?.(null)
         }
-        const resolution = await this.ask(
-          {
-            id: this.nextId++,
-            // Moving the app restarts it to update, so it asks the same question.
-            reason: reason === 'move' ? 'update' : reason,
-            sessions,
-            terminals,
-            unsaved,
-            // Closing the windows would lose unsaved edits.
-            keepRunning: reason === 'quit' && unsaved.length === 0,
-            whenIdle,
-          },
-          undefined,
-          {
-            remoteInitiated: isUpdate && initiator.kind === 'remote',
-            updateRequestId: isUpdate ? requestId : null,
-          },
-        )
-        if (isUpdate) this.deps.onUpdateConfirmation?.(null)
         const { answer } = resolution
         if (answer === 'when-idle') {
           log.info('Restart to update turned into restarting once the running work finishes')
           this.phase = 'idle'
           if (initiator.kind === 'remote') {
-            this.deps.restartWhenIdle(initiator, requestId ?? undefined, busy)
+            this.deps.restartWhenIdle(initiator, requestId ?? undefined, activeBusy)
           } else {
             this.deps.restartWhenIdle(undefined, requestId ?? undefined)
           }
@@ -621,12 +742,18 @@ export class QuitFlow {
 
   private async askNatively(pending: PendingAnswer): Promise<void> {
     pending.webContents = null
-    const { reason, sessions, terminals, unsaved, keepRunning, whenIdle } = pending.request
+    const {
+      reason,
+      sessions,
+      terminals,
+      unsaved,
+      unsavedGuards = [],
+      keepRunning,
+      whenIdle,
+    } = pending.request
+    const hasUnsaved = unsaved.length > 0 || unsavedGuards.length > 0
     const window = shownWindow()
-    const buttons = [
-      t('quit.cancel'),
-      confirmLabel(reason, unsaved.length > 0, keepRunning, whenIdle),
-    ]
+    const buttons = [t('quit.cancel'), confirmLabel(reason, hasUnsaved, keepRunning, whenIdle)]
     if (keepRunning) buttons.push(t('quit.keepRunning'))
     else if (whenIdle) buttons.push(t('quit.restartWhenIdle'))
     const restarts = reason === 'update' || reason === 'restart'
@@ -640,7 +767,16 @@ export class QuitFlow {
             : reason === 'close'
               ? t('quit.titleClose')
               : t('quit.titleQuit', { name: app.name }),
-      detail: describeWork(sessions, terminals, restarts, unsaved, reason, keepRunning, whenIdle),
+      detail: describeWork(
+        sessions,
+        terminals,
+        restarts,
+        unsaved,
+        reason,
+        keepRunning,
+        whenIdle,
+        unsavedGuards,
+      ),
       buttons,
       cancelId: 0,
       // Stopping can lose work, so keeping it running, or waiting for it, is the default.
@@ -686,6 +822,7 @@ export function describeWork(
   reason: QuitRequest['reason'] = update ? 'update' : 'quit',
   keepRunning = false,
   whenIdle = false,
+  unsavedGuards: string[] = [],
 ): string {
   const lines: string[] = []
   const separator = t('quit.listSeparator')
@@ -710,9 +847,14 @@ export function describeWork(
             : t('quit.stops'),
     )
   }
-  if (unsaved.length > 0) {
-    const names = unsaved.map((file) => file.path.slice(file.path.lastIndexOf('/') + 1))
-    lines.push(t('quit.filesUnsaved', { count: unsaved.length, names: names.join(separator) }))
+  const totalUnsaved = unsaved.length + unsavedGuards.length
+  if (totalUnsaved > 0) {
+    const names = [
+      ...unsaved.map((file) => file.path.slice(file.path.lastIndexOf('/') + 1)),
+      ...unsavedGuards.map((name) => name.trim()).filter(Boolean),
+    ]
+    const key = unsavedGuards.length > 0 ? 'quit.changesUnsaved' : 'quit.filesUnsaved'
+    lines.push(t(key, { count: totalUnsaved, names: names.join(separator) }))
     lines.push(
       reason === 'close'
         ? t('quit.losesOnClose')

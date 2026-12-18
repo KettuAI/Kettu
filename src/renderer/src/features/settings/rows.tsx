@@ -135,7 +135,7 @@ export function Group({
   children,
 }: {
   label?: string
-  count?: number
+  count?: number | string
   actions?: ReactNode
   note?: ReactNode
   children: ReactNode
@@ -374,8 +374,20 @@ export function ItemRow({
 }
 
 /** A line under an item row's name, in the quiet small role. */
-export function ItemLine({ children, wrap }: { children: ReactNode; wrap?: boolean }) {
-  return <small data-wrap={wrap ? '' : undefined}>{children}</small>
+export function ItemLine({
+  children,
+  wrap,
+  tone,
+}: {
+  children: ReactNode
+  wrap?: boolean
+  tone?: 'warning'
+}) {
+  return (
+    <small data-wrap={wrap ? '' : undefined} data-tone={tone}>
+      {children}
+    </small>
+  )
 }
 
 /**

@@ -529,3 +529,142 @@ describe('remote confirmation ownership, error preservation, and post-upgrade st
     expect(reconnectedNode.error).toBeNull()
   })
 })
+
+describe('daemon update unavailability reasons and manual upgrade convergence (#6971)', () => {
+  it('classifies container, foreground, development, and package_manager hosts without falling back to old_daemon or SSH', () => {
+    const containerNode = deriveFleetNode(
+      makeRemoteInput({
+        currentVersion: '0.1.80',
+        hasSsh: true,
+        hostInfo: makeHostInfo({
+          version: '0.1.80',
+          updates: false,
+          updatesUnavailableReason: 'container',
+        }),
+        status: null,
+        fleetLatestVersion: '0.1.83',
+        selfVersion: '0.1.83',
+      }),
+    )
+    expect(containerNode.channel).toBe('manual-daemon')
+    expect(containerNode.phase).toBe('skipped')
+    expect(containerNode.skipReason).toBe('container')
+    expect(containerNode.manualCommand).toBe('docker pull ghcr.io/kettuai/kettu:0.1.83')
+    expect(containerNode.canTrigger).toBe(false)
+
+    const foregroundNode = deriveFleetNode(
+      makeRemoteInput({
+        currentVersion: '0.1.80',
+        hasSsh: true,
+        hostInfo: makeHostInfo({
+          version: '0.1.80',
+          updates: false,
+          updatesUnavailableReason: 'foreground',
+        }),
+        status: null,
+        fleetLatestVersion: '0.1.83',
+        selfVersion: '0.1.83',
+      }),
+    )
+    expect(foregroundNode.channel).toBe('manual-daemon')
+    expect(foregroundNode.phase).toBe('skipped')
+    expect(foregroundNode.skipReason).toBe('foreground')
+    expect(foregroundNode.manualCommand).toBe('kettu update')
+    expect(foregroundNode.canTrigger).toBe(false)
+
+    const devNode = deriveFleetNode(
+      makeRemoteInput({
+        currentVersion: '0.1.80',
+        hostInfo: makeHostInfo({
+          version: '0.1.80',
+          updates: false,
+          updatesUnavailableReason: 'development',
+        }),
+        status: null,
+        fleetLatestVersion: '0.1.83',
+      }),
+    )
+    expect(devNode.channel).toBe('unsupported')
+    expect(devNode.skipReason).toBe('development')
+    expect(devNode.manualCommand).toBeNull()
+
+    const pkgNode = deriveFleetNode(
+      makeRemoteInput({
+        currentVersion: '0.1.80',
+        hostInfo: makeHostInfo({
+          version: '0.1.80',
+          updates: false,
+          updatesUnavailableReason: 'package_manager',
+        }),
+        status: null,
+        fleetLatestVersion: '0.1.83',
+      }),
+    )
+    expect(pkgNode.channel).toBe('unsupported')
+    expect(pkgNode.skipReason).toBe('package_manager')
+
+    // Older daemons omitting updatesUnavailableReason stay compatible with legacy old_daemon guidance.
+    const legacyNode = deriveFleetNode(
+      makeRemoteInput({
+        currentVersion: '0.1.80',
+        hasSsh: false,
+        hostInfo: makeHostInfo({ version: '0.1.80', updates: false }),
+        status: null,
+        fleetLatestVersion: '0.1.83',
+      }),
+    )
+    expect(legacyNode.skipReason).toBe('old_daemon')
+    expect(legacyNode.manualCommand).toBe('kettu update')
+
+    const summary = deriveFleetSummary([containerNode, foregroundNode, legacyNode], {
+      checkingAll: false,
+      batchActive: false,
+    })
+    expect(summary.counts.manual).toBe(3)
+  })
+
+  it('clears manual notices, stale sshUpdate failures, stale localErrors, and old completedToVersion after manual upgrade', () => {
+    const upgradedContainer = deriveFleetNode(
+      makeRemoteInput({
+        currentVersion: '0.1.83',
+        hostInfo: makeHostInfo({
+          version: '0.1.83',
+          updates: false,
+          updatesUnavailableReason: 'container',
+        }),
+        status: null,
+        completedFromVersion: '0.1.78',
+        completedToVersion: '0.1.80',
+        fleetLatestVersion: '0.1.83',
+      }),
+    )
+    expect(upgradedContainer.phase).toBe('uptodate')
+    expect(upgradedContainer.currentVersion).toBe('0.1.83')
+    expect(upgradedContainer.targetVersion).toBeNull()
+    expect(upgradedContainer.skipReason).toBe('uptodate')
+    expect(upgradedContainer.manualCommand).toBeNull()
+
+    // Legacy SSH host whose previous update failed with update_foreground converges to uptodate
+    // once manually upgraded and reconnected on 0.1.83.
+    const upgradedLegacySsh = deriveFleetNode(
+      makeRemoteInput({
+        currentVersion: '0.1.83',
+        hasSsh: true,
+        hostInfo: makeHostInfo({ version: '0.1.80', updates: false }),
+        status: null,
+        sshUpdate: {
+          state: 'failed',
+          version: '0.1.83',
+          result: { ok: false, reason: 'update_foreground' },
+        },
+        localError: 'update_foreground',
+        fleetLatestVersion: '0.1.83',
+        selfVersion: '0.1.83',
+      }),
+    )
+    expect(upgradedLegacySsh.phase).toBe('uptodate')
+    expect(upgradedLegacySsh.currentVersion).toBe('0.1.83')
+    expect(upgradedLegacySsh.error).toBeNull()
+    expect(upgradedLegacySsh.targetVersion).toBeNull()
+  })
+})

@@ -20,21 +20,30 @@ export interface MergeResult {
   error: string | null
 }
 
+export interface GitCallOptions {
+  signal?: AbortSignal
+}
+
 export interface TaskGit {
   /** The folder is inside a Git work tree. */
   isRepo(cwd: string): Promise<boolean>
   /** The commit checked out, or null when there is none. */
   head(cwd: string): Promise<string | null>
   /** Changed, staged and untracked paths, at most 50. */
-  uncommitted(cwd: string): Promise<string[]>
+  uncommitted(cwd: string, options?: GitCallOptions): Promise<string[]>
   /** A merge stopped on conflicts waits to be committed. */
-  merging(cwd: string): Promise<boolean>
+  merging(cwd: string, options?: GitCallOptions): Promise<boolean>
   /** The paths in conflict now. */
-  conflicts(cwd: string): Promise<string[]>
+  conflicts(cwd: string, options?: GitCallOptions): Promise<string[]>
   /** Merges `branch` into what `cwd` has checked out, as its own commit. */
-  merge(cwd: string, branch: string, message: string): Promise<MergeResult>
+  merge(
+    cwd: string,
+    branch: string,
+    message: string,
+    options?: GitCallOptions,
+  ): Promise<MergeResult>
   /** Whether `branch` is already part of what `cwd` has checked out. */
-  contains(cwd: string, branch: string): Promise<boolean>
+  contains(cwd: string, branch: string, options?: GitCallOptions): Promise<boolean>
 }
 
 function ok(result: ExecResult): boolean {
@@ -42,11 +51,16 @@ function ok(result: ExecResult): boolean {
 }
 
 export function createTaskGit(exec: Exec): TaskGit {
-  const git = (cwd: string, args: string[], timeoutMs = GIT_TIMEOUT_MS) =>
-    exec('git', args, { cwd, timeoutMs })
+  const git = (cwd: string, args: string[], timeoutMs = GIT_TIMEOUT_MS, signal?: AbortSignal) =>
+    exec('git', args, { cwd, timeoutMs, ...(signal ? { signal } : {}) })
 
-  const conflicts = async (cwd: string): Promise<string[]> => {
-    const result = await git(cwd, ['diff', '--name-only', '--diff-filter=U', '-z'])
+  const conflicts = async (cwd: string, options?: GitCallOptions): Promise<string[]> => {
+    const result = await git(
+      cwd,
+      ['diff', '--name-only', '--diff-filter=U', '-z'],
+      GIT_TIMEOUT_MS,
+      options?.signal,
+    )
     if (!ok(result)) return []
     return result.stdout.split('\0').filter(Boolean).slice(0, MAX_LISTED)
   }
@@ -60,8 +74,13 @@ export function createTaskGit(exec: Exec): TaskGit {
       const result = await git(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD'])
       return ok(result) ? result.stdout.trim() || null : null
     },
-    async uncommitted(cwd) {
-      const result = await git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+    async uncommitted(cwd, options) {
+      const result = await git(
+        cwd,
+        ['status', '--porcelain=v1', '-z', '--untracked-files=all'],
+        GIT_TIMEOUT_MS,
+        options?.signal,
+      )
       if (!ok(result)) throw new Error(commandFailureText('git status', result))
       return result.stdout
         .split('\0')
@@ -69,25 +88,40 @@ export function createTaskGit(exec: Exec): TaskGit {
         .map((item) => item.slice(3))
         .slice(0, MAX_LISTED)
     },
-    async merging(cwd) {
-      const result = await git(cwd, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])
+    async merging(cwd, options) {
+      const result = await git(
+        cwd,
+        ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'],
+        GIT_TIMEOUT_MS,
+        options?.signal,
+      )
       return ok(result)
     },
     conflicts,
-    async merge(cwd, branch, message) {
+    async merge(cwd, branch, message, options) {
       // Only branches Kettu named reach here, and none of them starts with a dash.
+      const signal = options?.signal
       const result = await git(
         cwd,
         ['merge', '--no-ff', '--no-edit', '-m', message, branch],
         MERGE_TIMEOUT_MS,
+        signal,
       )
       if (ok(result)) return { merged: true, conflicts: [], error: null }
-      const found = await conflicts(cwd)
+      if (signal?.aborted) {
+        return { merged: false, conflicts: [], error: failureText(result) }
+      }
+      const found = await conflicts(cwd, options)
       if (found.length > 0) return { merged: false, conflicts: found, error: null }
       return { merged: false, conflicts: [], error: failureText(result) }
     },
-    async contains(cwd, branch) {
-      const result = await git(cwd, ['merge-base', '--is-ancestor', branch, 'HEAD'])
+    async contains(cwd, branch, options) {
+      const result = await git(
+        cwd,
+        ['merge-base', '--is-ancestor', branch, 'HEAD'],
+        GIT_TIMEOUT_MS,
+        options?.signal,
+      )
       return ok(result)
     },
   }

@@ -522,6 +522,7 @@ interface PrecheckedReport {
   uncommitted?: {
     key: string
     left: string[]
+    error: string | null
   }
 }
 
@@ -749,6 +750,7 @@ interface ReportMetrics {
 
 interface ReportDeadline {
   readonly timeoutMs: number
+  readonly signal: AbortSignal
   readonly aborted: boolean
   readonly code: ReportAbortCode | null
   abortByClose(): void
@@ -759,6 +761,9 @@ interface ReportDeadline {
 
 function reportAbortMessage(code: ReportAbortCode, stage: ReportStage, timeoutMs: number): string {
   if (code === 'cancelled') {
+    if (stage === 'commit') {
+      return 'report_step was cancelled while committing the step report. Check the step status before retrying.'
+    }
     return `report_step was cancelled during ${stage}; the report was not committed.`
   }
   switch (stage) {
@@ -807,6 +812,7 @@ function createReportDeadline(options?: ReportOptions): ReportDeadline {
 
   return {
     timeoutMs,
+    signal: controller.signal,
     get aborted(): boolean {
       return controller.signal.aborted
     },
@@ -918,6 +924,12 @@ export class TaskEngine implements TaskSessionHooks {
   private readonly stepTitleInFlight = new Set<string>()
   /** In-flight store.put writes per task id, drained before store.remove during deletion. */
   private readonly pendingSaves = new Map<string, Promise<void>>()
+  /** Per-worktree single-flight merge queue; never nests `this.locked()`. */
+  private readonly worktreeMergeLocks = new Map<string, Promise<void>>()
+  /** Tracks lanes currently being removed by `cleanLanes` to avoid duplicate removal calls. */
+  private readonly cleaningLanes = new Set<string>()
+  /** Aborted when `close()` runs so in-flight git commands exit cleanly. */
+  private readonly closeController = new AbortController()
   private chain: Promise<unknown> = Promise.resolve()
   private timer: ReturnType<typeof setTimeout> | null = null
   private breakerTimer: ReturnType<typeof setTimeout> | null = null
@@ -1067,6 +1079,9 @@ export class TaskEngine implements TaskSessionHooks {
 
   close(): void {
     this.closed = true
+    if (!this.closeController.signal.aborted) {
+      this.closeController.abort(new Error('Workflow engine closed'))
+    }
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     if (this.breakerTimer) clearTimeout(this.breakerTimer)
@@ -1094,6 +1109,64 @@ export class TaskEngine implements TaskSessionHooks {
     const run = this.chain.then(fn, fn)
     this.chain = run.catch(() => {})
     return run
+  }
+
+  /** Serializes mutating git merges per worktree without acquiring `this.locked()` inside `fn`. */
+  private async withWorktreeMergeLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.worktreeMergeLocks.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = prev.then(() => current)
+    this.worktreeMergeLocks.set(key, tail)
+    await prev
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (this.worktreeMergeLocks.get(key) === tail) {
+        this.worktreeMergeLocks.delete(key)
+      }
+    }
+  }
+
+  private isStartingRound(
+    taskId: string,
+    roundId: string,
+    task: TaskRecord,
+    round: RoundRecord,
+  ): boolean {
+    return (
+      !this.closed &&
+      this.tasks.get(taskId) === task &&
+      task.status === 'running' &&
+      !task.circuitBreaker?.tripped &&
+      !round.pausedByCircuitBreaker &&
+      round.state === 'starting' &&
+      this.roundOf(taskId, roundId)?.round === round
+    )
+  }
+
+  private pauseStartingRoundOnBreaker(task: TaskRecord, round: RoundRecord): void {
+    if (
+      !this.closed &&
+      this.tasks.get(task.id) === task &&
+      task.status === 'running' &&
+      task.circuitBreaker?.tripped &&
+      round.state === 'starting'
+    ) {
+      round.state = 'working'
+      round.pausedByCircuitBreaker = true
+      this.save(task)
+    }
+  }
+
+  private deleteBySessionIfMatch(sessionId: string, taskId: string, roundId: string): void {
+    const mapped = this.bySession.get(sessionId)
+    if (mapped && mapped.taskId === taskId && mapped.roundId === roundId) {
+      this.bySession.delete(sessionId)
+    }
   }
 
   /**
@@ -1502,6 +1575,7 @@ export class TaskEngine implements TaskSessionHooks {
       )
     })
     if (anyRemote) await this.refreshRemoteTargets(true)
+    if (this.closed) throw new Error('Workflow engine is closed')
     const explicitTitle = params.title?.trim()
     const shouldGenerateDirectTitle = !explicitTitle && !from
     const worktrees = this.deps.worktrees
@@ -1511,15 +1585,17 @@ export class TaskEngine implements TaskSessionHooks {
       requestedWorktree !== false &&
       (Boolean(requestedWorktree?.repositories?.length) ||
         (await this.deps.git.isRepo(projectPath)))
-    const [title, worktree] = await Promise.all([
-      explicitTitle ||
-        (from
-          ? this.deps
-              .titleTask(from.sessionId, params.text, params.language)
-              .then((title) => title ?? resolved.name)
-          : firstLine(params.text) || resolved.name),
-      hasWorktree
-        ? worktrees.create(
+    if (this.closed) throw new Error('Workflow engine is closed')
+    const titlePromise: Promise<string> = explicitTitle
+      ? Promise.resolve(explicitTitle)
+      : from
+        ? Promise.resolve()
+            .then(() => this.deps.titleTask(from.sessionId, params.text, params.language))
+            .then((title) => title ?? resolved.name)
+        : Promise.resolve(firstLine(params.text) || resolved.name)
+    const worktreePromise: Promise<WorktreeRecord | null> = hasWorktree
+      ? Promise.resolve().then(() =>
+          worktrees.create(
             projectPath,
             {
               base: (requestedWorktree && requestedWorktree.base) || 'HEAD',
@@ -1532,9 +1608,29 @@ export class TaskEngine implements TaskSessionHooks {
               text: params.text,
             },
             { agentId: effectiveAgentId, options: startOptions },
-          )
-        : null,
-    ])
+          ),
+        )
+      : Promise.resolve(null)
+    const [titleResult, worktreeResult] = await Promise.allSettled([titlePromise, worktreePromise])
+    const createdWorktree = worktreeResult.status === 'fulfilled' ? worktreeResult.value : null
+    const cleanupCreatedWorktree = async (): Promise<void> => {
+      if (!createdWorktree || !worktrees) return
+      await worktrees.remove(projectPath, createdWorktree, 'delete').catch((error: unknown) => {
+        this.deps.log(
+          'warn',
+          `Could not remove orphaned task worktree: ${(error as Error).message}`,
+        )
+      })
+    }
+    if (worktreeResult.status === 'rejected') {
+      throw worktreeResult.reason
+    }
+    if (titleResult.status === 'rejected') {
+      await cleanupCreatedWorktree()
+      throw titleResult.reason
+    }
+    const title = titleResult.value
+    const worktree = createdWorktree
     const now = this.now()
     const effectiveMaxRounds =
       params.maxRounds !== undefined ? params.maxRounds : (resolved.workflow.maxRounds ?? null)
@@ -1591,16 +1687,25 @@ export class TaskEngine implements TaskSessionHooks {
       updatedAt: now,
       endedAt: null,
     }
-    if (!TASK_ID.test(task.id)) throw new Error('Bad task id')
-    const view = await this.locked(() => {
-      this.tasks.set(task.id, task)
-      this.activate(task, first.id, MAIN, {})
-      this.advance(task)
-      this.save(task)
-      this.armBreakerTimer()
-      this.pump()
-      return this.view(task)
-    })
+    let inserted = false
+    let view: TaskView
+    try {
+      if (!TASK_ID.test(task.id)) throw new Error('Bad task id')
+      view = await this.locked(() => {
+        if (this.closed) throw new Error('Workflow engine is closed')
+        this.tasks.set(task.id, task)
+        inserted = true
+        this.activate(task, first.id, MAIN, {})
+        this.advance(task)
+        this.save(task)
+        this.armBreakerTimer()
+        this.pump()
+        return this.view(task)
+      })
+    } catch (error) {
+      if (!inserted) await cleanupCreatedWorktree()
+      throw error
+    }
     if (shouldGenerateDirectTitle) {
       const startPick = this.deps.pickOf(effectiveAgentId, startOptions)
       void this.generateTaskTitle(task.id, params.text, params.language, {
@@ -2595,118 +2700,100 @@ export class TaskEngine implements TaskSessionHooks {
 
   /** Makes the round's folder and session; failures leave it stuck for the user. */
   private async launch(taskId: string, roundId: string): Promise<void> {
-    const found = await this.locked(() => this.roundOf(taskId, roundId))
-    if (!found || found.round.state !== 'starting') return
-    const { task, round } = found
-    if (round.hostId) {
-      await this.launchRemote(task, round)
+    const initial = await this.locked(() => {
+      const found = this.roundOf(taskId, roundId)
+      if (!found) return null
+      const { task, round } = found
+      if (!this.isStartingRound(taskId, roundId, task, round)) {
+        this.pauseStartingRoundOnBreaker(task, round)
+        return null
+      }
+      return { task, round, isRemote: Boolean(round.hostId) }
+    })
+    if (!initial) return
+    const { task, round } = initial
+    if (initial.isRemote) {
+      await this.launchRemote(taskId, roundId)
       return
     }
+    let createdLaneWorktree: {
+      projectPath: string
+      lane: LaneRecord
+      worktree: WorktreeRecord
+    } | null = null
     try {
-      const prepared = await this.prepareLane(task, round)
-      const merged = await this.mergeArrivals(task, round)
+      const lanePrep = await this.prepareLaneForLaunch(taskId, roundId, task, round)
+      if (!lanePrep.ok) return
+      const prepared = lanePrep.prepared
+      createdLaneWorktree = lanePrep.created
+      const merged = await this.mergeArrivalsForLaunch(taskId, roundId, task, round)
       if (!merged) return
-      const lane = task.lanes.find((l) => l.id === round.lane)!
-      const where = {
-        folder: lane.worktree ? worktreeWorkDir(lane.worktree) : task.projectPath,
-        branch: lane.worktree?.branch ?? null,
-      }
-      // Before the prompt goes, so what the agent writes counts as this round's.
-      round.startedAt = this.now()
-      let sessionId = round.sessionId
-      let cancelledDuringStart = false
+
       let delivery: StepSendDelivery = 'sent'
       let delivered = false
       let dropped = false
-      if (sessionId && this.deps.sessions.has(sessionId)) {
-        const reusedId = sessionId
-        this.bySession.set(reusedId, { taskId, roundId })
-        this.deps.sessions.updateTaskMeta?.(reusedId, {
-          round: round.n,
-          taskTitle: task.title,
-        })
-        this.deps.events.sessionBound?.(reusedId)
-        // A session made for this round before a restart may never have had its first message.
-        const own = !task.rounds.some((r) => r !== round && r.sessionId === reusedId)
-        const due = () =>
-          task.status === 'running' &&
-          (round.state === 'starting' || round.state === 'queued') &&
-          this.roundOfSession(reusedId)?.round === round
-        const onDelivered = () => {
-          delivered = true
-          if (!this.pendingDispatch.has(round.id)) return
-          const startedAt = this.now()
-          this.deliveredDispatch.add(round.id)
-          // Transition inside `this.locked` so any prior turn's `turnEnded` already queued on the
-          // lock still sees `round.state === 'queued'` and does not send a spurious reminder.
-          void this.locked(() => {
-            this.deliveredDispatch.delete(round.id)
-            if (
-              !this.pendingDispatch.delete(round.id) ||
-              task.status !== 'running' ||
-              round.state !== 'queued'
-            ) {
-              return
-            }
-            round.state = 'working'
-            round.startedAt = startedAt
-            this.save(task)
-            this.stepEvent(task, round, 'started')
-          })
-        }
-        const onDropped = () => {
-          dropped = true
-          if (!this.pendingDispatch.delete(round.id)) return
-          void this.locked(() => {
-            if (task.status !== 'running' || round.state !== 'queued') return
-            this.stick(
-              round,
-              'start_failed',
-              'The queued round prompt was removed before delivery.',
-            )
-            this.save(task)
-            this.pump()
-          })
-        }
-        const structured =
-          round.structuredReport === true ||
-          this.deps.sessions.usesStructuredReport?.(reusedId) === true
-        if (structured) round.structuredReport = true
-        const text = structured
-          ? own
-            ? localStructuredStepPrompt(task, round, where)
-            : localStructuredAgainPrompt(task, round, where)
-          : own
-            ? stepPrompt(task, round, where)
-            : againPrompt(task, round, where)
-        const result = await this.deps.sessions.send(reusedId, text, due, {
-          wakeInterruptible: true,
-          onDelivered,
-          onDropped,
-        })
-        delivery = result ?? 'sent'
-      } else {
-        const step = stepOf(task.workflow, round.stepId)!
-        const pool = effectiveAutoPool(task)
-        if (pool !== null && round.by && (this.isAutoModeTask(task) || step.role !== undefined)) {
-          const currentAgents = this.deps.agents()
-          const targetAgent = currentAgents.find((a) => a.id === round.by!.agentId)
-          const concrete = resolveConcretePick(round.by, this.inheritedPick(task), targetAgent)
-          const isExplicitPin =
-            round.pickedBy.kind === 'task_pin' || round.pickedBy.kind === 'workflow_pin'
-          const permitted =
-            targetAgent !== undefined &&
-            !targetAgent.disabled &&
-            !targetAgent.missing &&
-            STEP_HARNESSES.has(targetAgent.harness) &&
-            (isExplicitPin ||
-              this.deps.library.autoPick(targetAgent.id, targetAgent.apiKey).allowed) &&
-            isInAutoModelPool(pool, concrete.agentId, concrete.model) &&
-            (targetAgent.models === null ||
-              targetAgent.models.some((m) => m.value === concrete.model))
-          if (!permitted) {
-            await this.locked(() => {
-              if (round.state !== 'starting' || task.status !== 'running') return
+      let sessionId: string | null = null
+      let createdSummary: SessionSummary | null = null
+      let cancelledDuringStart = false
+
+      const dispatchPlan = await this.locked(
+        ():
+          | { kind: 'abort' }
+          | { kind: 'reuse'; reusedId: string; text: string }
+          | { kind: 'create'; params: TaskStepStart } => {
+          if (!this.isStartingRound(taskId, roundId, task, round)) {
+            this.pauseStartingRoundOnBreaker(task, round)
+            return { kind: 'abort' }
+          }
+          const lane = task.lanes.find((l) => l.id === round.lane)!
+          const where = {
+            folder: lane.worktree ? worktreeWorkDir(lane.worktree) : task.projectPath,
+            branch: lane.worktree?.branch ?? null,
+          }
+          // Before the prompt goes, so what the agent writes counts as this round's.
+          round.startedAt = this.now()
+          const existingSessionId = round.sessionId
+          if (existingSessionId && this.deps.sessions.has(existingSessionId)) {
+            this.bySession.set(existingSessionId, { taskId, roundId })
+            this.deps.sessions.updateTaskMeta?.(existingSessionId, {
+              round: round.n,
+              taskTitle: task.title,
+            })
+            this.deps.events.sessionBound?.(existingSessionId)
+            // A session made for this round before a restart may never have had its first message.
+            const own = !task.rounds.some((r) => r !== round && r.sessionId === existingSessionId)
+            const structured =
+              round.structuredReport === true ||
+              this.deps.sessions.usesStructuredReport?.(existingSessionId) === true
+            if (structured) round.structuredReport = true
+            const text = structured
+              ? own
+                ? localStructuredStepPrompt(task, round, where)
+                : localStructuredAgainPrompt(task, round, where)
+              : own
+                ? stepPrompt(task, round, where)
+                : againPrompt(task, round, where)
+            return { kind: 'reuse', reusedId: existingSessionId, text }
+          }
+          const step = stepOf(task.workflow, round.stepId)!
+          const pool = effectiveAutoPool(task)
+          if (pool !== null && round.by && (this.isAutoModeTask(task) || step.role !== undefined)) {
+            const currentAgents = this.deps.agents()
+            const targetAgent = currentAgents.find((a) => a.id === round.by!.agentId)
+            const concrete = resolveConcretePick(round.by, this.inheritedPick(task), targetAgent)
+            const isExplicitPin =
+              round.pickedBy.kind === 'task_pin' || round.pickedBy.kind === 'workflow_pin'
+            const permitted =
+              targetAgent !== undefined &&
+              !targetAgent.disabled &&
+              !targetAgent.missing &&
+              STEP_HARNESSES.has(targetAgent.harness) &&
+              (isExplicitPin ||
+                this.deps.library.autoPick(targetAgent.id, targetAgent.apiKey).allowed) &&
+              isInAutoModelPool(pool, concrete.agentId, concrete.model) &&
+              (targetAgent.models === null ||
+                targetAgent.models.some((m) => m.value === concrete.model))
+            if (!permitted) {
               round.state = 'stopped'
               round.endedAt ??= this.now()
               const arrivals = [...new Set([round.lane, ...(round.merge?.lanes ?? [])])]
@@ -2722,69 +2809,185 @@ export class TaskEngine implements TaskSessionHooks {
               this.advance(task)
               this.save(task)
               this.pump()
-            })
-            return
+              return { kind: 'abort' }
+            }
+            if (
+              concrete.model !== round.by.model ||
+              concrete.effort !== round.by.effort ||
+              (concrete.fast ?? null) !== (round.by.fast ?? null)
+            ) {
+              round.by = concrete
+            }
           }
-          if (
-            concrete.model !== round.by.model ||
-            concrete.effort !== round.by.effort ||
-            (concrete.fast ?? null) !== (round.by.fast ?? null)
-          ) {
-            round.by = concrete
+          const inherited = this.inheritedPick(task)
+          const useFirstOptions =
+            round.pickedBy.kind === 'first' &&
+            round.by!.agentId === task.first.agentId &&
+            round.by!.model === inherited.model &&
+            round.by!.effort === inherited.effort &&
+            (round.by!.fast ?? null) === (inherited.fast ?? null)
+          const stepPermission = this.stepPermissionOf(task, round.stepId)
+          const options = useFirstOptions
+            ? { ...task.first.options }
+            : this.deps.optionsOf(round.by!)
+          return {
+            kind: 'create',
+            params: {
+              agentId: round.by!.agentId,
+              projectPath: task.projectPath,
+              worktree: lane.worktree,
+              prepare: prepared,
+              options,
+              ...(stepPermission ? { permission: { ...stepPermission } } : {}),
+              prompt: stepPrompt(task, round, where),
+              fallbackPrompt: localStructuredStepPrompt(task, round, where),
+              title: round.generatedTitle ?? this.stepFallbackTitle(task, round),
+              task: this.buildStepTaskRef(task, round),
+              ...(step.role === undefined ? {} : { role: step.role }),
+            },
           }
+        },
+      )
+
+      if (dispatchPlan.kind === 'abort') {
+        await this.cleanupAbortedLaunchWorktree(taskId, task, createdLaneWorktree)
+        return
+      }
+
+      if (dispatchPlan.kind === 'reuse') {
+        const reusedId = dispatchPlan.reusedId
+        sessionId = reusedId
+        const due = () =>
+          !this.closed &&
+          this.tasks.get(taskId) === task &&
+          task.status === 'running' &&
+          !task.circuitBreaker?.tripped &&
+          !round.pausedByCircuitBreaker &&
+          (round.state === 'starting' || round.state === 'queued') &&
+          this.roundOfSession(reusedId)?.round === round
+        const onDelivered = () => {
+          delivered = true
+          if (!this.pendingDispatch.has(round.id)) return
+          const startedAt = this.now()
+          this.deliveredDispatch.add(round.id)
+          // Transition inside `this.locked` so any prior turn's `turnEnded` already queued on the
+          // lock still sees `round.state === 'queued'` and does not send a spurious reminder.
+          void this.locked(() => {
+            this.deliveredDispatch.delete(round.id)
+            if (
+              !this.pendingDispatch.delete(round.id) ||
+              this.closed ||
+              this.tasks.get(taskId) !== task ||
+              task.status !== 'running' ||
+              task.circuitBreaker?.tripped ||
+              round.pausedByCircuitBreaker ||
+              round.state !== 'queued'
+            ) {
+              return
+            }
+            round.state = 'working'
+            round.startedAt = startedAt
+            this.save(task)
+            this.stepEvent(task, round, 'started')
+          })
         }
-        const inherited = this.inheritedPick(task)
-        const useFirstOptions =
-          round.pickedBy.kind === 'first' &&
-          round.by!.agentId === task.first.agentId &&
-          round.by!.model === inherited.model &&
-          round.by!.effort === inherited.effort &&
-          (round.by!.fast ?? null) === (inherited.fast ?? null)
-        const stepPermission = this.stepPermissionOf(task, round.stepId)
-        const options = useFirstOptions ? { ...task.first.options } : this.deps.optionsOf(round.by!)
-        const summary = await this.deps.sessions.createStep({
-          agentId: round.by!.agentId,
-          projectPath: task.projectPath,
-          worktree: lane.worktree,
-          prepare: prepared,
-          options,
-          ...(stepPermission ? { permission: { ...stepPermission } } : {}),
-          prompt: stepPrompt(task, round, where),
-          fallbackPrompt: localStructuredStepPrompt(task, round, where),
-          title: round.generatedTitle ?? this.stepFallbackTitle(task, round),
-          task: this.buildStepTaskRef(task, round),
-          ...(step.role === undefined ? {} : { role: step.role }),
+        const onDropped = () => {
+          dropped = true
+          if (!this.pendingDispatch.delete(round.id)) return
+          void this.locked(() => {
+            if (
+              this.closed ||
+              this.tasks.get(taskId) !== task ||
+              task.status !== 'running' ||
+              task.circuitBreaker?.tripped ||
+              round.pausedByCircuitBreaker ||
+              round.state !== 'queued'
+            ) {
+              return
+            }
+            this.stick(
+              round,
+              'start_failed',
+              'The queued round prompt was removed before delivery.',
+            )
+            this.save(task)
+            this.pump()
+          })
+        }
+        const result = await this.deps.sessions.send(reusedId, dispatchPlan.text, due, {
+          wakeInterruptible: true,
+          onDelivered,
+          onDropped,
         })
+        delivery = result ?? 'sent'
+      } else {
+        const summary = await this.deps.sessions.createStep(dispatchPlan.params)
+        createdSummary = summary
         sessionId = summary.id
-        round.sessionId = summary.id
         cancelledDuringStart =
           summary.status === 'ready' && summary.lastTurn?.reason === 'cancelled'
-        if (this.deps.sessions.usesStructuredReport?.(summary.id) === true) {
-          round.structuredReport = true
-        }
-        this.bySession.set(summary.id, { taskId, roundId })
-        this.deps.events.sessionBound?.(summary.id)
       }
+
+      let orphanSessionToDelete: string | null = null
+      let shouldCleanupWorktree = false
       await this.locked(() => {
-        if (
-          round.state !== 'starting' ||
-          task.circuitBreaker?.tripped ||
-          round.pausedByCircuitBreaker
-        ) {
-          // Cancelled, ended, paused by circuit breaker or sent back while its session started.
+        const taskPresent = this.tasks.get(taskId) === task
+        const active = this.isStartingRound(taskId, roundId, task, round)
+        if (!active) {
+          // Cancelled, ended, deleted, paused by circuit breaker or sent back while starting.
           this.pendingDispatch.delete(round.id)
           this.deliveredDispatch.delete(round.id)
           this.resumedFromStuck.delete(round.id)
-          if (sessionId) {
-            void this.deps.sessions.cancel(sessionId).catch(() => {})
-            this.deps.sessions.withdrawPending(sessionId)
-          }
-          if (task.circuitBreaker?.tripped && round.state === 'starting') {
+          if (
+            taskPresent &&
+            !this.closed &&
+            task.status === 'running' &&
+            task.circuitBreaker?.tripped &&
+            round.state === 'starting'
+          ) {
+            if (createdSummary) {
+              round.sessionId = createdSummary.id
+              if (this.deps.sessions.usesStructuredReport?.(createdSummary.id) === true) {
+                round.structuredReport = true
+              }
+              this.bySession.set(createdSummary.id, { taskId, roundId })
+              this.deps.events.sessionBound?.(createdSummary.id)
+            }
+            if (sessionId) {
+              void this.deps.sessions.cancel(sessionId).catch(() => {})
+              this.deps.sessions.withdrawPending(sessionId)
+            }
             round.state = 'working'
             round.pausedByCircuitBreaker = true
             this.save(task)
+            return
+          }
+          if (sessionId) {
+            void this.deps.sessions.cancel(sessionId).catch(() => {})
+            this.deps.sessions.withdrawPending(sessionId)
+            const unattachedNew = createdSummary !== null && round.sessionId !== sessionId
+            if (!taskPresent || unattachedNew) {
+              this.deleteBySessionIfMatch(sessionId, taskId, roundId)
+            }
+            if (createdSummary !== null && (!taskPresent || unattachedNew)) {
+              orphanSessionToDelete = sessionId
+            }
+          }
+          if (createdLaneWorktree && (!taskPresent || task.status !== 'running')) {
+            if (taskPresent && createdLaneWorktree.lane.state === 'open') {
+              createdLaneWorktree.lane.state = 'abandoned'
+            }
+            shouldCleanupWorktree = true
           }
           return
+        }
+        if (createdSummary) {
+          round.sessionId = createdSummary.id
+          if (this.deps.sessions.usesStructuredReport?.(createdSummary.id) === true) {
+            round.structuredReport = true
+          }
+          this.bySession.set(createdSummary.id, { taskId, roundId })
+          this.deps.events.sessionBound?.(createdSummary.id)
         }
         if (delivery === 'queued' && !delivered) {
           if (dropped) {
@@ -2812,7 +3015,7 @@ export class TaskEngine implements TaskSessionHooks {
           return
         }
         if (cancelledDuringStart) {
-          // 启动阶段会话已被手动取消：直接收敛为 stuck，避免残留成空闲的 working 状态。
+          // Session was cancelled during startup; settle directly to stuck instead of idle working.
           this.stick(round, 'no_report', null)
           this.save(task)
           this.pump()
@@ -2823,13 +3026,70 @@ export class TaskEngine implements TaskSessionHooks {
         this.save(task)
         this.stepEvent(task, round, 'started')
       })
+      if (orphanSessionToDelete) {
+        await this.deps.sessions.delete(orphanSessionToDelete).catch((error: unknown) => {
+          this.deps.log(
+            'warn',
+            `Could not delete orphaned step session: ${(error as Error).message}`,
+          )
+        })
+      }
+      if (shouldCleanupWorktree) {
+        await this.cleanupAbortedLaunchWorktree(taskId, task, createdLaneWorktree)
+      }
     } catch (error) {
+      let shouldCleanupWorktree = false
       await this.locked(() => {
-        if (round.state !== 'starting') return
+        const taskPresent = this.tasks.get(taskId) === task
+        if (!this.isStartingRound(taskId, roundId, task, round)) {
+          this.pauseStartingRoundOnBreaker(task, round)
+          if (createdLaneWorktree && (!taskPresent || task.status !== 'running')) {
+            if (taskPresent && createdLaneWorktree.lane.state === 'open') {
+              createdLaneWorktree.lane.state = 'abandoned'
+            }
+            shouldCleanupWorktree = true
+          }
+          return
+        }
         this.stick(round, 'start_failed', (error as Error).message)
         this.save(task)
         this.pump()
       })
+      if (shouldCleanupWorktree) {
+        await this.cleanupAbortedLaunchWorktree(taskId, task, createdLaneWorktree)
+      }
+    }
+  }
+
+  private async cleanupAbortedLaunchWorktree(
+    taskId: string,
+    task: TaskRecord,
+    created: { projectPath: string; lane: LaneRecord; worktree: WorktreeRecord } | null,
+  ): Promise<void> {
+    if (!created || !this.deps.worktrees) return
+    if (this.tasks.get(taskId) === task) {
+      if (task.status !== 'running') {
+        await this.cleanLanes(task)
+      }
+      return
+    }
+    const cleanKey = `${taskId}:${created.lane.id}`
+    if (created.lane.state === 'removed' || this.cleaningLanes.has(cleanKey)) return
+    this.cleaningLanes.add(cleanKey)
+    try {
+      await this.deps.worktrees
+        .remove(created.projectPath, created.worktree, 'delete')
+        .then(() => {
+          created.lane.state = 'removed'
+        })
+        .catch((error: unknown) => {
+          this.deps.log(
+            'warn',
+            `Could not remove orphaned launch worktree: ${(error as Error).message}`,
+          )
+        })
+    } finally {
+      this.cleaningLanes.delete(cleanKey)
     }
   }
 
@@ -2862,37 +3122,60 @@ export class TaskEngine implements TaskSessionHooks {
     return branch
   }
 
-  /** 聚合检查 worktree 下所有真实 Git 仓库的未提交改动（单仓库原样返回，多仓库带子仓前缀）。 */
-  private async worktreeUncommitted(worktree: WorktreeRecord): Promise<string[]> {
+  /** Checks uncommitted changes across all real git repos in a worktree; surfaces git status errors instead of swallowing them. */
+  private async worktreeUncommitted(
+    worktree: WorktreeRecord,
+    signal?: AbortSignal,
+  ): Promise<{ left: string[]; error: string | null }> {
+    const opts = signal ? { signal } : undefined
     if (!isMultiRepoWorktree(worktree)) {
-      return this.deps.git.uncommitted(worktree.path).catch(() => [] as string[])
+      try {
+        return { left: await this.deps.git.uncommitted(worktree.path, opts), error: null }
+      } catch (error) {
+        return { left: [], error: (error as Error).message || 'git status failed' }
+      }
     }
     const left: string[] = []
     for (const entry of worktree.repositories) {
-      const files = await this.deps.git.uncommitted(entry.path).catch(() => [] as string[])
+      if (signal?.aborted) {
+        return { left: [], error: 'The command was aborted' }
+      }
+      let files: string[]
+      try {
+        files = await this.deps.git.uncommitted(entry.path, opts)
+      } catch (error) {
+        const prefix = repoLabel(worktree.path, entry.path)
+        const detail = (error as Error).message || 'git status failed'
+        return { left: [], error: prefix ? `${prefix}: ${detail}` : detail }
+      }
       for (const file of files) {
         left.push(scopeRepoPath(worktree.path, entry.path, file))
-        if (left.length >= MAX_UNCOMMITTED_LISTED) return left
+        if (left.length >= MAX_UNCOMMITTED_LISTED) return { left, error: null }
       }
     }
-    return left
+    return { left, error: null }
   }
 
-  /** 检查 worktree 下所有真实 Git 仓库是否处于未提交合并态，并汇总全部冲突路径。 */
+  /** Checks whether any real git repo in a worktree has an unfinished merge and lists remaining conflicts. */
   private async worktreeMergeState(
     worktree: WorktreeRecord,
+    signal?: AbortSignal,
   ): Promise<{ merging: boolean; conflicts: string[] }> {
+    const opts = signal ? { signal } : undefined
     if (!isMultiRepoWorktree(worktree)) {
-      const merging = await this.deps.git.merging(worktree.path)
-      const conflicts = merging ? await this.deps.git.conflicts(worktree.path) : []
+      const merging = await this.deps.git.merging(worktree.path, opts)
+      if (signal?.aborted) return { merging, conflicts: [] }
+      const conflicts = merging ? await this.deps.git.conflicts(worktree.path, opts) : []
       return { merging, conflicts }
     }
     let merging = false
     const conflicts: string[] = []
     for (const entry of worktree.repositories) {
-      if (!(await this.deps.git.merging(entry.path))) continue
+      if (signal?.aborted) return { merging, conflicts }
+      if (!(await this.deps.git.merging(entry.path, opts))) continue
       merging = true
-      const found = await this.deps.git.conflicts(entry.path)
+      if (signal?.aborted) return { merging, conflicts }
+      const found = await this.deps.git.conflicts(entry.path, opts)
       for (const file of found) {
         conflicts.push(scopeRepoPath(worktree.path, entry.path, file))
       }
@@ -2900,18 +3183,26 @@ export class TaskEngine implements TaskSessionHooks {
     return { merging, conflicts }
   }
 
-  /** 将来源 lane 的共享分支按仓库逐一合入目标 worktree；中途遇冲突时标记是否尚余未处理子仓。 */
+  /** Merges the source lane's branch repo by repo into the target worktree. */
   private async mergeWorktreeBranch(
     into: WorktreeRecord,
     source: WorktreeRecord,
     message: string,
+    signal?: AbortSignal,
   ): Promise<MergeResult & { remaining: boolean }> {
+    const opts = signal ? { signal } : undefined
     const targets = mergeTargetsFor(into, source)
     const branch = source.branch
     for (let i = 0; i < targets.length; i++) {
+      if (signal?.aborted) {
+        return { merged: false, conflicts: [], error: 'The command was aborted', remaining: false }
+      }
       const target = targets[i]!
-      if (await this.deps.git.contains(target.path, branch)) continue
-      const result = await this.deps.git.merge(target.path, branch, message)
+      if (await this.deps.git.contains(target.path, branch, opts)) continue
+      if (signal?.aborted) {
+        return { merged: false, conflicts: [], error: 'The command was aborted', remaining: false }
+      }
+      const result = await this.deps.git.merge(target.path, branch, message, opts)
       if (!result.merged) {
         const prefix = target.label
         return {
@@ -2927,57 +3218,252 @@ export class TaskEngine implements TaskSessionHooks {
     return { merged: true, conflicts: [], error: null, remaining: false }
   }
 
-  /** Makes a parallel branch's worktree when its first step starts; true when it is new. */
-  private async prepareLane(task: TaskRecord, round: RoundRecord): Promise<boolean> {
-    if (round.hostId) return false
-    const lane = task.lanes.find((l) => l.id === round.lane)
-    const main = task.lanes.find((l) => l.id === MAIN)!
-    if (!lane || lane.id === MAIN)
-      return !task.rounds.some((r) => r !== round && r.startedAt !== null)
-    if (lane.worktree || !main.worktree || !this.deps.worktrees) return false
-    const parent = task.lanes.find((l) => l.id === lane.parent) ?? main
-    const n = task.lanes.filter((l) => l.id.startsWith(`${round.stepId}~`)).length
-    const branch = `${main.worktree.branch}-${round.stepId}${n > 1 ? `-${n}` : ''}`
-    const text = `${task.title} ${round.stepId}`
-    if (isMultiRepoWorktree(parent.worktree)) {
-      // 多仓库任务容器外层本身不是 Git 仓库：逐一核验各子仓库 HEAD，并以父 lane 共享分支名及仓库列表派生并行容器。
-      for (const entry of parent.worktree.repositories) {
+  /** Makes a parallel branch's worktree when its first step starts, re-checking launch state under the lock. */
+  private async prepareLaneForLaunch(
+    taskId: string,
+    roundId: string,
+    task: TaskRecord,
+    round: RoundRecord,
+  ): Promise<
+    | { ok: false }
+    | {
+        ok: true
+        prepared: boolean
+        created: { projectPath: string; lane: LaneRecord; worktree: WorktreeRecord } | null
+      }
+  > {
+    const plan = await this.locked(
+      ():
+        | { kind: 'abort' }
+        | { kind: 'ready'; prepared: boolean }
+        | {
+            kind: 'create'
+            projectPath: string
+            laneId: string
+            branch: string
+            text: string
+            laneBase: string | null
+            parentWorktree: WorktreeRecord | null
+          } => {
+        if (!this.isStartingRound(taskId, roundId, task, round)) {
+          this.pauseStartingRoundOnBreaker(task, round)
+          return { kind: 'abort' }
+        }
+        if (round.hostId) return { kind: 'ready', prepared: false }
+        const lane = task.lanes.find((l) => l.id === round.lane)
+        const main = task.lanes.find((l) => l.id === MAIN)!
+        if (!lane || lane.id === MAIN) {
+          return {
+            kind: 'ready',
+            prepared: !task.rounds.some((r) => r !== round && r.startedAt !== null),
+          }
+        }
+        if (lane.worktree || !main.worktree || !this.deps.worktrees) {
+          return { kind: 'ready', prepared: false }
+        }
+        const parent = task.lanes.find((l) => l.id === lane.parent) ?? main
+        const n = task.lanes.filter((l) => l.id.startsWith(`${round.stepId}~`)).length
+        const branch = `${main.worktree.branch}-${round.stepId}${n > 1 ? `-${n}` : ''}`
+        const text = `${task.title} ${round.stepId}`
+        return {
+          kind: 'create',
+          projectPath: task.projectPath,
+          laneId: lane.id,
+          branch,
+          text,
+          laneBase: lane.base,
+          parentWorktree: parent.worktree ? structuredClone(parent.worktree) : null,
+        }
+      },
+    )
+    if (plan.kind === 'abort') return { ok: false }
+    if (plan.kind === 'ready') return { ok: true, prepared: plan.prepared, created: null }
+
+    const worktrees = this.deps.worktrees!
+    let createdWorktree: WorktreeRecord
+    if (isMultiRepoWorktree(plan.parentWorktree)) {
+      for (const entry of plan.parentWorktree.repositories) {
         const head = await this.deps.git.head(entry.path)
         if (!head) throw new Error(t('tasks.noCommit'))
       }
-      const base = parent.worktree.branch.trim()
+      const base = plan.parentWorktree.branch.trim()
       if (!base) throw new Error(t('tasks.noCommit'))
-      lane.worktree = await this.deps.worktrees.create(task.projectPath, {
+      createdWorktree = await worktrees.create(plan.projectPath, {
         base,
-        branch,
-        repositories: parent.worktree.repositories.map((entry) => entry.repo),
-        text,
+        branch: plan.branch,
+        repositories: plan.parentWorktree.repositories.map((entry) => entry.repo),
+        text: plan.text,
       })
-      this.save(task)
-      return true
+    } else {
+      const base =
+        plan.laneBase ?? (await this.deps.git.head(plan.parentWorktree?.path ?? plan.projectPath))
+      if (!base) throw new Error(t('tasks.noCommit'))
+      createdWorktree = await worktrees.create(plan.projectPath, {
+        base,
+        branch: plan.branch,
+        text: plan.text,
+      })
     }
-    const base = lane.base ?? (await this.deps.git.head(parent.worktree?.path ?? task.projectPath))
-    if (!base) throw new Error(t('tasks.noCommit'))
-    lane.worktree = await this.deps.worktrees.create(task.projectPath, {
-      base,
-      branch,
-      text,
+
+    const attached = await this.locked((): LaneRecord | null => {
+      if (!this.isStartingRound(taskId, roundId, task, round)) {
+        this.pauseStartingRoundOnBreaker(task, round)
+        return null
+      }
+      const lane = task.lanes.find((l) => l.id === plan.laneId)
+      if (!lane || lane.worktree) return null
+      lane.worktree = createdWorktree
+      this.save(task)
+      return lane
     })
-    this.save(task)
-    return true
+
+    if (!attached) {
+      await worktrees
+        .remove(plan.projectPath, createdWorktree, 'delete')
+        .catch((error: unknown) => {
+          this.deps.log(
+            'warn',
+            `Could not remove cancelled lane worktree: ${(error as Error).message}`,
+          )
+        })
+      return { ok: false }
+    }
+
+    return {
+      ok: true,
+      prepared: true,
+      created: { projectPath: plan.projectPath, lane: attached, worktree: createdWorktree },
+    }
   }
 
-  /** Merges the branches that join at the round into its folder; false when it cannot go on. */
-  private async mergeArrivals(task: TaskRecord, round: RoundRecord): Promise<boolean> {
+  /** Merges joining arrival branches during `launch()`, mutating task state only inside `this.locked()`. */
+  private async mergeArrivalsForLaunch(
+    taskId: string,
+    roundId: string,
+    task: TaskRecord,
+    round: RoundRecord,
+  ): Promise<boolean> {
+    let initialized = false
+    for (;;) {
+      const step = await this.locked(
+        ():
+          | { kind: 'done' }
+          | { kind: 'abort' }
+          | {
+              kind: 'merge'
+              laneId: string
+              into: WorktreeRecord
+              source: WorktreeRecord
+              branch: string
+            } => {
+          if (!this.isStartingRound(taskId, roundId, task, round)) {
+            this.pauseStartingRoundOnBreaker(task, round)
+            return { kind: 'abort' }
+          }
+          if (!round.merge || round.merge.lanes.length === 0) {
+            if (initialized) this.save(task)
+            return { kind: 'done' }
+          }
+          const into = task.lanes.find((l) => l.id === round.lane)
+          if (!into?.worktree) {
+            round.merge = null
+            this.save(task)
+            return { kind: 'done' }
+          }
+          if (!initialized) {
+            round.merge.conflicts = []
+            round.merge.error = null
+            initialized = true
+          }
+          while (round.merge.lanes.length > 0) {
+            const laneId = round.merge.lanes[0]!
+            const lane = task.lanes.find((l) => l.id === laneId)
+            const source = lane?.worktree
+            const branch = source?.branch
+            if (!lane || !source || !branch) {
+              round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
+              continue
+            }
+            return { kind: 'merge', laneId, into: into.worktree, source, branch }
+          }
+          this.save(task)
+          return { kind: 'done' }
+        },
+      )
+      if (step.kind === 'done') return true
+      if (step.kind === 'abort') return false
+
+      const result = await this.withWorktreeMergeLock(worktreeKey(step.into), () =>
+        this.mergeWorktreeBranch(
+          step.into,
+          step.source,
+          `Merge ${step.branch}`,
+          this.closeController.signal,
+        ),
+      )
+
+      const outcome = await this.locked(async (): Promise<'continue' | 'done' | 'abort'> => {
+        if (!this.isStartingRound(taskId, roundId, task, round)) {
+          this.pauseStartingRoundOnBreaker(task, round)
+          return 'abort'
+        }
+        const lane = task.lanes.find((l) => l.id === step.laneId)
+        if (!round.merge) return 'done'
+        if (result.merged) {
+          if (lane) lane.state = 'merged'
+          round.merge.lanes = round.merge.lanes.filter((id) => id !== step.laneId)
+          await this.relocateMergedDeliverables(
+            task,
+            step.source,
+            step.into,
+            this.closeController.signal,
+          )
+          if (!this.isStartingRound(taskId, roundId, task, round)) {
+            this.pauseStartingRoundOnBreaker(task, round)
+            return 'abort'
+          }
+          this.save(task)
+          return 'continue'
+        }
+        // The rest merge once the step's agent committed this one.
+        round.merge.conflicts = result.conflicts
+        round.merge.error = result.error
+        if (result.error !== null) {
+          this.stick(round, 'merge_failed', result.error)
+          this.save(task)
+          this.pump()
+          return 'abort'
+        }
+        if (!result.remaining) {
+          round.merge.lanes = round.merge.lanes.filter((id) => id !== step.laneId)
+          if (lane) lane.state = 'merged'
+        }
+        this.save(task)
+        return 'done'
+      })
+      if (outcome === 'done') return true
+      if (outcome === 'abort') return false
+    }
+  }
+
+  /** Merges the branches that join at the round into its folder under `this.locked()`; false when it cannot go on. */
+  private async mergeArrivals(
+    task: TaskRecord,
+    round: RoundRecord,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
     if (!round.merge || round.merge.lanes.length === 0) return true
     const into = task.lanes.find((l) => l.id === round.lane)
     if (!into?.worktree) {
       round.merge = null
       return true
     }
+    const targetWorktree = into.worktree
+    const lockKey = worktreeKey(targetWorktree)
     round.merge.conflicts = []
     round.merge.error = null
     for (const laneId of [...round.merge.lanes]) {
+      if (signal?.aborted) return false
       const lane = task.lanes.find((l) => l.id === laneId)
       const source = lane?.worktree
       const branch = source?.branch
@@ -2985,11 +3471,24 @@ export class TaskEngine implements TaskSessionHooks {
         round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
         continue
       }
-      const result = await this.mergeWorktreeBranch(into.worktree, source, `Merge ${branch}`)
+      const result = await this.withWorktreeMergeLock(lockKey, () => {
+        if (signal?.aborted) {
+          return Promise.resolve({
+            merged: false,
+            conflicts: [],
+            error: 'The command was aborted',
+            remaining: false,
+          })
+        }
+        return this.mergeWorktreeBranch(targetWorktree, source, `Merge ${branch}`, signal)
+      })
+      if (signal?.aborted) return false
       if (result.merged) {
         lane.state = 'merged'
         round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
-        await this.relocateMergedDeliverables(task, source, into.worktree)
+        await this.relocateMergedDeliverables(task, source, targetWorktree, signal)
+        if (signal?.aborted) return false
+        this.save(task)
         continue
       }
       // The rest merge once the step's agent committed this one.
@@ -3001,13 +3500,14 @@ export class TaskEngine implements TaskSessionHooks {
         this.pump()
         return false
       }
-      // 多仓库若尚余后续子仓未合入该 lane，保留 laneId 待当前冲突解决提交后继续合入剩余子仓。
+      // Keep laneId queued when a multi-repo merge still has subsequent repos to merge after this conflict.
       if (!result.remaining) {
         round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
         lane.state = 'merged'
       }
       break
     }
+    if (signal?.aborted) return false
     this.save(task)
     return true
   }
@@ -3028,7 +3528,9 @@ export class TaskEngine implements TaskSessionHooks {
     task: TaskRecord,
     source: WorktreeRecord,
     target: WorktreeRecord,
+    signal?: AbortSignal,
   ): Promise<boolean> {
+    if (signal?.aborted) return false
     const mappings = worktreePathMappings(source, target)
     if (mappings.length === 0) return false
     const sourceKey = worktreeKey(source)
@@ -3044,8 +3546,10 @@ export class TaskEngine implements TaskSessionHooks {
     }
     let changed = false
     for (const round of task.rounds) {
+      if (signal?.aborted) return changed
       if (round.hostId || !round.deliverables || round.deliverables.length === 0) continue
       for (const item of round.deliverables) {
+        if (signal?.aborted) return changed
         if (item.kind !== 'file') continue
         const candidate = await relocateWorktreeFile(
           item.path,
@@ -3053,10 +3557,12 @@ export class TaskEngine implements TaskSessionHooks {
           otherRoots,
           getRealMappings,
         )
+        if (signal?.aborted) return changed
         if (!candidate || candidate === item.path || candidate.length > DELIVERABLE_PATH_CHARS) {
           continue
         }
         if (!(await this.exists(candidate))) continue
+        if (signal?.aborted) return changed
         item.path = candidate
         changed = true
       }
@@ -3069,9 +3575,11 @@ export class TaskEngine implements TaskSessionHooks {
     task: TaskRecord,
     targetLaneId: string,
     target: WorktreeRecord,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     let changed = false
     for (let i = task.lanes.length - 1; i >= 0; i--) {
+      if (signal?.aborted) return changed
       const lane = task.lanes[i]!
       if (
         lane.id === MAIN ||
@@ -3082,7 +3590,7 @@ export class TaskEngine implements TaskSessionHooks {
         continue
       }
       if (!this.isDescendantLane(task, lane.id, targetLaneId)) continue
-      if (await this.relocateMergedDeliverables(task, lane.worktree, target)) {
+      if (await this.relocateMergedDeliverables(task, lane.worktree, target, signal)) {
         changed = true
       }
     }
@@ -3104,10 +3612,18 @@ export class TaskEngine implements TaskSessionHooks {
   // What a step's session hears.
 
   sessionCreated(sessionId: string, ref: SessionTaskRef): void {
+    const found = this.roundOf(ref.taskId, ref.roundId)
+    if (
+      this.closed ||
+      !found ||
+      found.task.status !== 'running' ||
+      found.round.state !== 'starting'
+    ) {
+      return
+    }
     this.bySession.set(sessionId, { taskId: ref.taskId, roundId: ref.roundId })
     this.deps.events.sessionBound?.(sessionId)
-    const found = this.roundOf(ref.taskId, ref.roundId)
-    if (!found || found.round.sessionId !== null) return
+    if (found.round.sessionId !== null) return
     found.round.sessionId = sessionId
     // Kept at once, so a restart before the step starts goes on in this session.
     this.save(found.task)
@@ -3878,32 +4394,47 @@ export class TaskEngine implements TaskSessionHooks {
     return latest ? { task: found.task, round: latest } : found
   }
 
-  /** 在目标远端主机上启动或复用该步骤的远端会话。 */
-  private async launchRemote(task: TaskRecord, round: RoundRecord): Promise<void> {
+  /** Starts or reuses a remote step session while validating launch state under `this.locked()`. */
+  private async launchRemote(taskId: string, roundId: string): Promise<void> {
     const remote = this.deps.remote
-    const hostId = round.hostId!
-    const hostName = round.hostName ?? hostId
-    const step = stepOf(task.workflow, round.stepId)!
-    if (!remote) {
-      await this.locked(() => {
-        if (round.state !== 'starting') return
+    const initial = await this.locked(() => {
+      const found = this.roundOf(taskId, roundId)
+      if (!found) return null
+      const { task, round } = found
+      if (!this.isStartingRound(taskId, roundId, task, round)) {
+        this.pauseStartingRoundOnBreaker(task, round)
+        return null
+      }
+      if (!remote) {
         this.stick(round, 'start_failed', 'Cross-host bridge is not available on this host.')
         this.save(task)
         this.syncRemoteEvents()
         this.pump()
-      })
-      return
-    }
-    try {
+        return null
+      }
+      const hostId = round.hostId!
+      const hostName = round.hostName ?? hostId
       const coordinatorName = remote.selfHostName() || remote.selfHostId() || 'Kettu'
-      const where = {
+      round.startedAt = this.now()
+      return {
+        task,
+        round,
+        hostId,
         hostName,
         coordinatorName,
-        folder: round.projectPath ?? null,
+        where: {
+          hostName,
+          coordinatorName,
+          folder: round.projectPath ?? null,
+        },
+        sessionId: round.sessionId,
       }
-      round.startedAt = this.now()
+    })
+    if (!initial || !remote) return
+    const { task, round, hostId, hostName, coordinatorName, where } = initial
 
-      let sessionId = round.sessionId
+    try {
+      let sessionId = initial.sessionId
       let baseLastTurnAt: number | null = null
       let sawActive = false
       let reused = false
@@ -3920,14 +4451,15 @@ export class TaskEngine implements TaskSessionHooks {
         if (inspect.ok && inspect.data) {
           const data = inspect.data as RemoteSessionInspect
           baseLastTurnAt = data.summary.lastTurn?.endedAt ?? null
-          const own = !task.rounds.some(
-            (r) => r !== round && r.hostId === hostId && r.sessionId === sessionId,
-          )
-          const sendAns = await this.callRemote(
-            {
-              kind: 'send_session',
-              hostId,
-              sessionId,
+          const sendPayload = await this.locked(() => {
+            if (!this.isStartingRound(taskId, roundId, task, round)) {
+              this.pauseStartingRoundOnBreaker(task, round)
+              return null
+            }
+            const own = !task.rounds.some(
+              (r) => r !== round && r.hostId === hostId && r.sessionId === sessionId,
+            )
+            return {
               text: own
                 ? remoteStepPrompt(task, round, where)
                 : remoteAgainPrompt(task, round, where),
@@ -3936,8 +4468,18 @@ export class TaskEngine implements TaskSessionHooks {
                 title: task.title,
                 hostId: remote.selfHostId(),
                 hostName: coordinatorName,
-                report: false,
+                report: false as const,
               },
+            }
+          })
+          if (!sendPayload) return
+          const sendAns = await this.callRemote(
+            {
+              kind: 'send_session',
+              hostId,
+              sessionId,
+              text: sendPayload.text,
+              from: sendPayload.from,
             },
             this.remoteLaunchTimeoutMs(),
           )
@@ -3963,38 +4505,57 @@ export class TaskEngine implements TaskSessionHooks {
 
       let createdSummary: SessionSummary | null = null
       if (!reused) {
+        const agentIdForCatalog = await this.locked(() => {
+          if (!this.isStartingRound(taskId, roundId, task, round)) {
+            this.pauseStartingRoundOnBreaker(task, round)
+            return null
+          }
+          return round.by!.agentId
+        })
+        if (!agentIdForCatalog) return
+
         let catalog: RemoteAgentCatalog | null = null
         const catalogAns = await this.callRemote(
           {
             kind: 'list_agents',
             hostId,
-            agentId: round.by!.agentId,
+            agentId: agentIdForCatalog,
           },
           this.remoteTargetsTimeoutMs(),
         )
         if (catalogAns.ok && catalogAns.data) {
           catalog = catalogAns.data as RemoteAgentCatalog
         }
-        const stepPermission = this.stepPermissionOf(task, round.stepId)
-        const options = remoteSessionOptions(round.by!, stepPermission, catalog)
+        const createParams = await this.locked(() => {
+          if (!this.isStartingRound(taskId, roundId, task, round)) {
+            this.pauseStartingRoundOnBreaker(task, round)
+            return null
+          }
+          const step = stepOf(task.workflow, round.stepId)!
+          const stepPermission = this.stepPermissionOf(task, round.stepId)
+          const options = remoteSessionOptions(round.by!, stepPermission, catalog)
+          return {
+            agentId: round.by!.agentId,
+            projectPath: round.projectPath ?? null,
+            options,
+            ...(stepPermission?.level ? { permissionMode: stepPermission.level } : {}),
+            prompt: [{ type: 'text' as const, text: remoteStepPrompt(task, round, where) }],
+            title: this.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
+            ...(step.role === undefined ? {} : { role: step.role }),
+            remoteStartedBy: {
+              hostId: remote.selfHostId(),
+              hostName: coordinatorName,
+              sessionId: task.from?.sessionId ?? task.id,
+            },
+          }
+        })
+        if (!createParams) return
+
         const createAns = await this.callRemote(
           {
             kind: 'create_session',
             hostId,
-            params: {
-              agentId: round.by!.agentId,
-              projectPath: round.projectPath ?? null,
-              options,
-              ...(stepPermission?.level ? { permissionMode: stepPermission.level } : {}),
-              prompt: [{ type: 'text', text: remoteStepPrompt(task, round, where) }],
-              title: this.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
-              ...(step.role === undefined ? {} : { role: step.role }),
-              remoteStartedBy: {
-                hostId: remote.selfHostId(),
-                hostName: coordinatorName,
-                sessionId: task.from?.sessionId ?? task.id,
-              },
-            },
+            params: createParams,
           },
           this.remoteLaunchTimeoutMs(),
         )
@@ -4013,14 +4574,24 @@ export class TaskEngine implements TaskSessionHooks {
 
       let inspectImmediately = false
       await this.locked(() => {
-        if (
-          round.state !== 'starting' ||
-          task.circuitBreaker?.tripped ||
-          round.pausedByCircuitBreaker
-        ) {
+        const taskPresent = this.tasks.get(taskId) === task
+        const active = this.isStartingRound(taskId, roundId, task, round)
+        if (!active) {
           if (sessionId) void this.stopRemoteSession(hostId, sessionId)
-          if (task.circuitBreaker?.tripped && round.state === 'starting') {
+          if (
+            taskPresent &&
+            !this.closed &&
+            task.status === 'running' &&
+            task.circuitBreaker?.tripped &&
+            round.state === 'starting'
+          ) {
             round.sessionId = sessionId
+            if (sessionId) {
+              this.byRemoteSession.set(remoteSessionKey(hostId, sessionId), {
+                taskId: task.id,
+                roundId: round.id,
+              })
+            }
             round.state = 'working'
             round.pausedByCircuitBreaker = true
             this.save(task)
@@ -4057,7 +4628,10 @@ export class TaskEngine implements TaskSessionHooks {
       }
     } catch (error) {
       await this.locked(() => {
-        if (round.state !== 'starting') return
+        if (!this.isStartingRound(taskId, roundId, task, round)) {
+          this.pauseStartingRoundOnBreaker(task, round)
+          return
+        }
         this.stick(round, 'start_failed', (error as Error).message)
         this.save(task)
         this.syncRemoteEvents()
@@ -4066,7 +4640,7 @@ export class TaskEngine implements TaskSessionHooks {
     }
   }
 
-  /** 启动瞬间发现目标机离线时，将轮次安全放回等待队列以待重新上线后自动启动。 */
+  /** Requeues a remote round when its target host is offline at launch time. */
   private async requeueOfflineRemoteRound(
     task: TaskRecord,
     round: RoundRecord,
@@ -4074,7 +4648,10 @@ export class TaskEngine implements TaskSessionHooks {
     hostId: string,
   ): Promise<void> {
     await this.locked(() => {
-      if (round.state !== 'starting') return
+      if (!this.isStartingRound(task.id, round.id, task, round)) {
+        this.pauseStartingRoundOnBreaker(task, round)
+        return
+      }
       round.state = 'stopped'
       round.endedAt = this.now()
       const existing = this.remoteTargets.find((t) => t.hostId === hostId)
@@ -4570,12 +5147,16 @@ export class TaskEngine implements TaskSessionHooks {
           if (snapWorktree && !snapRound.merge && (snapRound.lane !== MAIN || snapSplits)) {
             deadline.throwIfAborted('verify_deliverables')
             const gitStart = Date.now()
-            const left = await deadline.race(
-              this.worktreeUncommitted(snapWorktree),
+            const checked = await deadline.race(
+              this.worktreeUncommitted(snapWorktree, deadline.signal),
               'verify_deliverables',
             )
             metrics.gitVerifyMs += Date.now() - gitStart
-            prechecked.uncommitted = { key: worktreeKey(snapWorktree), left }
+            prechecked.uncommitted = {
+              key: worktreeKey(snapWorktree),
+              left: checked.left,
+              error: checked.error,
+            }
           }
         }
 
@@ -4843,11 +5424,12 @@ export class TaskEngine implements TaskSessionHooks {
         `These files you hand over are not there: ${missing.join(', ')}. Pass paths that exist, absolute or from your folder.`,
       )
     }
+    const commitSignal = deadline?.signal ?? this.closeController.signal
     const hadMerge = Boolean(worktree && round.merge)
     if (worktree && round.merge) {
-      const { merging, conflicts } = await (deadline
-        ? deadline.race(this.worktreeMergeState(worktree), 'commit')
-        : this.worktreeMergeState(worktree))
+      deadline?.throwIfAborted('commit')
+      const { merging, conflicts } = await this.worktreeMergeState(worktree, commitSignal)
+      deadline?.throwIfAborted('commit')
       if (merging || conflicts.length > 0) {
         line(
           'merged',
@@ -4855,10 +5437,9 @@ export class TaskEngine implements TaskSessionHooks {
           `The merge is not committed yet${conflicts.length > 0 ? `; these files still conflict: ${conflicts.join(', ')}` : ''}. Resolve and commit it.`,
         )
       } else if (round.merge.lanes.length > 0) {
-        // The next branch merges now; a conflict there goes back to the agent too.
-        const ok = await (deadline
-          ? deadline.race(this.mergeArrivals(task, round), 'commit')
-          : this.mergeArrivals(task, round))
+        // The next branch merges now; keep the engine lock until git exits on timeout/cancel.
+        const ok = await this.mergeArrivals(task, round, commitSignal)
+        deadline?.throwIfAborted('commit')
         const left = round.merge as RoundRecord['merge']
         if (!ok) return refused()
         if (left && left.conflicts.length > 0) {
@@ -4874,40 +5455,37 @@ export class TaskEngine implements TaskSessionHooks {
     if (worktree && (round.lane !== MAIN || splits)) {
       const preUncommitted = mode.prechecked?.uncommitted
       const currentKey = worktreeKey(worktree)
-      const left =
+      const checked =
         !hadMerge && preUncommitted && preUncommitted.key === currentKey
-          ? preUncommitted.left
-          : await (deadline
-              ? deadline.race(this.worktreeUncommitted(worktree), 'commit')
-              : this.worktreeUncommitted(worktree))
-      line(
-        'committed',
-        left.length === 0,
-        `Commit your changes before reporting; not committed: ${left.slice(0, 10).join(', ')}.`,
-      )
+          ? preUncommitted
+          : await this.worktreeUncommitted(worktree, commitSignal)
+      deadline?.throwIfAborted('commit')
+      if (checked.error !== null) {
+        line(
+          'committed',
+          false,
+          `Could not check uncommitted changes (${checked.error}). Resolve the git status error and retry reporting.`,
+        )
+      } else {
+        line(
+          'committed',
+          checked.left.length === 0,
+          `Commit your changes before reporting; not committed: ${checked.left.slice(0, 10).join(', ')}.`,
+        )
+      }
     }
     if (checks.some((c) => !c.ok) || !outcome) return refused()
 
-    // 原子提交前最后一次确认是否已超时或取消，防止迟到请求推进状态机。
+    // Final abort check before mutating task/round state.
     deadline?.throwIfAborted('commit')
 
     if (hadMerge && worktree) {
-      await (deadline
-        ? deadline.race(
-            this.relocateDescendantMergedDeliverables(task, round.lane, worktree),
-            'commit',
-          )
-        : this.relocateDescendantMergedDeliverables(task, round.lane, worktree))
+      await this.relocateDescendantMergedDeliverables(task, round.lane, worktree, commitSignal)
       deadline?.throwIfAborted('commit')
     }
 
     const needed = this.picksNeeded(task, round, outcome)
-    const facts =
-      needed.length > 0
-        ? await (deadline
-            ? deadline.race(this.factsFor(task, needed), 'commit')
-            : this.factsFor(task, needed))
-        : null
+    const facts = needed.length > 0 ? await this.factsFor(task, needed) : null
     deadline?.throwIfAborted('commit')
 
     const wasUserResumed = this.resumedFromStuck.delete(round.id)
@@ -5368,7 +5946,9 @@ export class TaskEngine implements TaskSessionHooks {
     if (end === 'done' && main.worktree) {
       const pendingLaneIds = this.lanesToMergeOnEnd(round)
       if (pendingLaneIds.length > 0) {
-        const mergeState = await this.worktreeMergeState(main.worktree)
+        const closeSignal = this.closeController.signal
+        const mergeState = await this.worktreeMergeState(main.worktree, closeSignal)
+        if (closeSignal.aborted) return
         if (mergeState.merging || mergeState.conflicts.length > 0) {
           const activeLane =
             pendingLaneIds.find((id) => {
@@ -5392,7 +5972,10 @@ export class TaskEngine implements TaskSessionHooks {
           }
           return
         }
+        const mainWorktree = main.worktree
+        const mainMergeKey = worktreeKey(mainWorktree)
         for (const laneId of pendingLaneIds) {
+          if (closeSignal.aborted) return
           const lane = task.lanes.find((l) => l.id === laneId)
           if (!lane || lane.id === MAIN || !lane.worktree) {
             if (round.merge) {
@@ -5406,11 +5989,16 @@ export class TaskEngine implements TaskSessionHooks {
             }
             continue
           }
-          const result = await this.mergeWorktreeBranch(
-            main.worktree,
-            lane.worktree,
-            `Merge ${lane.worktree.branch}`,
+          const sourceWorktree = lane.worktree
+          const result = await this.withWorktreeMergeLock(mainMergeKey, () =>
+            this.mergeWorktreeBranch(
+              mainWorktree,
+              sourceWorktree,
+              `Merge ${sourceWorktree.branch}`,
+              closeSignal,
+            ),
           )
+          if (closeSignal.aborted) return
           if (!result.merged) {
             if (round.merge) {
               round.merge.conflicts = result.conflicts
@@ -5429,13 +6017,18 @@ export class TaskEngine implements TaskSessionHooks {
           if (round.merge) {
             round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
           }
-          await this.relocateMergedDeliverables(task, lane.worktree, main.worktree)
+          await this.relocateMergedDeliverables(task, sourceWorktree, mainWorktree, closeSignal)
         }
         if (round.merge && round.merge.lanes.length === 0) {
           round.merge = null
         }
       }
-      await this.relocateDescendantMergedDeliverables(task, MAIN, main.worktree)
+      await this.relocateDescendantMergedDeliverables(
+        task,
+        MAIN,
+        main.worktree,
+        this.closeController.signal,
+      )
     }
     this.finish(task, end)
   }
@@ -5484,27 +6077,45 @@ export class TaskEngine implements TaskSessionHooks {
   private async cleanLanes(task: TaskRecord): Promise<void> {
     const worktrees = this.deps.worktrees
     if (!worktrees) return
-    let changed = false
+    const candidates: {
+      lane: LaneRecord
+      worktree: WorktreeRecord
+      branch: 'delete' | 'keep'
+      key: string
+    }[] = []
     for (const lane of task.lanes) {
       if (lane.id === MAIN || !lane.worktree) continue
       if (lane.state !== 'merged' && lane.state !== 'abandoned') continue
-      try {
-        await worktrees.remove(
-          task.projectPath,
-          lane.worktree,
-          lane.state === 'merged' ? 'delete' : 'keep',
-        )
-        lane.state = 'removed'
-        changed = true
-      } catch (error) {
-        this.deps.log(
-          'warn',
-          `Could not remove a task's branch worktree: ${(error as Error).message}`,
-        )
-      }
+      const key = `${task.id}:${lane.id}`
+      if (this.cleaningLanes.has(key)) continue
+      this.cleaningLanes.add(key)
+      candidates.push({
+        lane,
+        worktree: lane.worktree,
+        branch: lane.state === 'merged' ? 'delete' : 'keep',
+        key,
+      })
     }
-    if (!changed) return
+    if (candidates.length === 0) return
+    const removed: LaneRecord[] = []
+    try {
+      for (const item of candidates) {
+        try {
+          await worktrees.remove(task.projectPath, item.worktree, item.branch)
+          removed.push(item.lane)
+        } catch (error) {
+          this.deps.log(
+            'warn',
+            `Could not remove a task's branch worktree: ${(error as Error).message}`,
+          )
+        }
+      }
+    } finally {
+      for (const item of candidates) this.cleaningLanes.delete(item.key)
+    }
+    if (removed.length === 0) return
     await this.locked(() => {
+      for (const lane of removed) lane.state = 'removed'
       if (this.tasks.get(task.id) !== task) return
       this.save(task)
     })
@@ -6097,13 +6708,20 @@ export class TaskEngine implements TaskSessionHooks {
     return this.locked(() => {
       const task = this.task(taskId)
       if (task.status !== 'running') return this.view(task)
-      for (const round of task.rounds) if (LIVE.has(round.state)) this.stopRound(round)
+      for (const round of task.rounds) {
+        delete round.pausedByCircuitBreaker
+        if (LIVE.has(round.state)) this.stopRound(round)
+      }
       task.waiting = []
       task.ending = null
       if (task.circuitBreaker) task.circuitBreaker.tripped = null
+      for (const lane of task.lanes) {
+        if (lane.id !== MAIN && lane.state === 'open') lane.state = 'abandoned'
+      }
       task.status = 'cancelled'
       task.endedAt = this.now()
       this.save(task)
+      void this.cleanLanes(task)
       this.deps.agentInbox?.resolveOpenForTask(task.id, this.localSessionIdsOf(task), {
         label: 'Cancelled',
         outcome: 'Task cancelled',
@@ -6126,6 +6744,11 @@ export class TaskEngine implements TaskSessionHooks {
       for (const round of task.rounds) {
         this.interruptedRemoteOnBoot.delete(round.id)
         this.remoteRuntime.delete(round.id)
+        this.pausedByQuestion.delete(round.id)
+        this.resumedFromStuck.delete(round.id)
+        this.pendingDispatch.delete(round.id)
+        this.deliveredDispatch.delete(round.id)
+        this.stepTitleInFlight.delete(round.id)
         if (!round.sessionId) continue
         if (round.hostId) {
           // 遵守绝不远程删除历史会话的约束，仅清理本机内存索引。

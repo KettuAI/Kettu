@@ -3,7 +3,8 @@
 // remote clients before blocking on system confirmation and sync the outcome (launched,
 // cancelled, or failed) while remote access is still online.
 
-import { access, constants } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { constants as fsConstants, open, unlink, type FileHandle } from 'node:fs/promises'
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { dirname, join } from 'node:path'
 
@@ -99,9 +100,63 @@ export function isWindowsElevationRequired(error: unknown): boolean {
 function normalizeNsisInstallDir(dir: string): string {
   const trimmed = dir.trim()
   if (!trimmed) return ''
+  // NSIS /D= cannot contain double quotes or control characters (newlines/NUL break verbatim args).
+  if (/[\0\r\n"]/.test(trimmed)) return ''
   // Preserve bare drive roots (e.g. `D:\`) while trimming trailing slashes from normal folders.
   if (/^[A-Za-z]:[\\/]+$/.test(trimmed)) return `${trimmed.slice(0, 2)}\\`
   return trimmed.replace(/[\\/]+$/, '')
+}
+
+/** Quotes a single Windows command-line argument per Win32 CommandLineToArgvW rules. */
+export function quoteWindowsArg(arg: string): string {
+  if (arg.length === 0) return '""'
+  if (!/[\s"]/.test(arg)) return arg
+  let out = '"'
+  let backslashes = 0
+  for (const ch of arg) {
+    if (ch === '\\') {
+      backslashes += 1
+    } else if (ch === '"') {
+      out += `${'\\'.repeat(backslashes * 2 + 1)}"`
+      backslashes = 0
+    } else {
+      if (backslashes > 0) {
+        out += '\\'.repeat(backslashes)
+        backslashes = 0
+      }
+      out += ch
+    }
+  }
+  if (backslashes > 0) out += '\\'.repeat(backslashes * 2)
+  out += '"'
+  return out
+}
+
+/**
+ * Prepares Windows `spawn` arguments and options so a trailing NSIS `/D=<installDir>` with
+ * whitespace is passed verbatim without quotes (NSIS requires `/D=` last and unquoted), while
+ * `argv0` and all preceding arguments stay properly quoted.
+ */
+export function buildWindowsSpawnCall(
+  command: string,
+  args: readonly string[],
+  baseOptions: SpawnOptions,
+): { command: string; args: readonly string[]; options: SpawnOptions } {
+  const last = args.at(-1)
+  if (!last || !last.startsWith('/D=') || !/\s/.test(last)) {
+    return { command, args, options: baseOptions }
+  }
+  const verbatimArgs = [...args.slice(0, -1).map(quoteWindowsArg), last]
+  const quotedCommand = quoteWindowsArg(command)
+  return {
+    command,
+    args: verbatimArgs,
+    options: {
+      ...baseOptions,
+      windowsVerbatimArguments: true,
+      ...(quotedCommand !== command ? { argv0: quotedCommand } : {}),
+    },
+  }
 }
 
 /** Builds the NSIS installer arguments matching electron-updater's NsisUpdater.doInstall. */
@@ -124,16 +179,47 @@ export function buildNsisArgs(options: {
   return args
 }
 
-/** Whether the current user can write to `dir` without UAC elevation. */
-export async function canWriteInstallDir(dir: string): Promise<boolean> {
-  try {
-    await access(dir, constants.W_OK)
-    return true
-  } catch (error) {
-    const code = errorCodeOf(error)
-    if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return false
-    // Missing or inaccessible path outside permission errors should not falsely force elevation.
-    return true
+export interface WriteProbeOps {
+  open?: (path: string, flags: number, mode?: number) => Promise<Pick<FileHandle, 'close'>>
+  unlink?: (path: string) => Promise<void>
+}
+
+/**
+ * Whether the current user can write to `dir` without UAC elevation.
+ * Uses an exclusive file creation probe instead of `fs.access(..., W_OK)` because Windows CRT
+ * `_waccess_s` ignores NTFS ACLs and falsely reports protected folders like Program Files writable.
+ */
+export async function canWriteInstallDir(dir: string, ops?: WriteProbeOps): Promise<boolean> {
+  const openFile = ops?.open ?? open
+  const unlinkFile = ops?.unlink ?? unlink
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL
+  let current = dir
+
+  for (;;) {
+    const probePath = join(current, `.kettu-write-probe-${randomUUID()}`)
+    let handle: Pick<FileHandle, 'close'> | null = null
+    try {
+      handle = await openFile(probePath, flags, 0o600)
+      return true
+    } catch (error) {
+      const code = errorCodeOf(error)
+      if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return false
+      if (code === 'ENOENT') {
+        const parent = dirname(current)
+        if (parent && parent !== current) {
+          current = parent
+          continue
+        }
+      }
+      // Missing or inaccessible path outside permission errors should not falsely force elevation.
+      return true
+    } finally {
+      if (handle) {
+        // Close the handle before unlinking so Windows does not reject deletion with EBUSY/EPERM.
+        await handle.close().catch(() => undefined)
+        await unlinkFile(probePath).catch(() => undefined)
+      }
+    }
   }
 }
 
@@ -157,10 +243,11 @@ function runElevated(
 
     let child: ChildProcess
     try {
-      child = spawn(elevatePath, [installerPath, ...args], {
+      const call = buildWindowsSpawnCall(elevatePath, [installerPath, ...args], {
         stdio: 'ignore',
         windowsHide: true,
       })
+      child = spawn(call.command, call.args, call.options)
     } catch (error) {
       if (isWindowsCancelError(error)) {
         finish({
@@ -241,10 +328,11 @@ function runDirect(
 
     let child: ChildProcess
     try {
-      child = spawn(installerPath, args, {
+      const call = buildWindowsSpawnCall(installerPath, args, {
         stdio: 'ignore',
         detached: true,
       })
+      child = spawn(call.command, call.args, call.options)
     } catch (error) {
       if (isWindowsElevationRequired(error)) {
         finish({ kind: 'needs_elevation' })

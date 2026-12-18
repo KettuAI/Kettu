@@ -272,37 +272,66 @@ export class SshSecretsStore {
     if (secret.passphrase) clean.passphrase = secret.passphrase
     if (secret.password) clean.password = secret.password
 
-    if (!clean.privateKey && !clean.passphrase && !clean.password) {
+    const hadPrev = id in this.secrets
+    const prev = hadPrev ? this.secrets[id] : undefined
+    const clearing = !clean.privateKey && !clean.passphrase && !clean.password
+    if (clearing) {
       delete this.secrets[id]
     } else {
       this.secrets[id] = clean
     }
-    await this.persist()
+    try {
+      await this.persist()
+    } catch (error) {
+      const untouched = clearing ? !(id in this.secrets) : this.secrets[id] === clean
+      if (untouched) {
+        if (hadPrev && prev) this.secrets[id] = prev
+        else delete this.secrets[id]
+      }
+      throw error
+    }
     this.onChanged(this.pushPayload())
   }
 
   async delete(id: string): Promise<void> {
     if (!(id in this.secrets)) return
+    const prev = this.secrets[id]!
     delete this.secrets[id]
-    await this.persist()
+    try {
+      await this.persist()
+    } catch (error) {
+      if (!(id in this.secrets)) {
+        this.secrets[id] = prev
+      }
+      throw error
+    }
     this.onChanged(this.pushPayload())
   }
 
   async prune(validIds: ReadonlySet<string>): Promise<void> {
-    let changed = false
+    const removed: Array<[string, SshCredentialSecret]> = []
     for (const id of Object.keys(this.secrets)) {
       if (!validIds.has(id)) {
+        removed.push([id, this.secrets[id]!])
         delete this.secrets[id]
-        changed = true
       }
     }
-    if (!changed) return
-    await this.persist()
+    if (removed.length === 0) return
+    try {
+      await this.persist()
+    } catch (error) {
+      for (const [id, secret] of removed) {
+        if (!(id in this.secrets)) {
+          this.secrets[id] = secret
+        }
+      }
+      throw error
+    }
     this.onChanged(this.pushPayload())
   }
 
   private persist(): Promise<void> {
-    this.writeQueue = this.writeQueue.then(async () => {
+    const run = async (): Promise<void> => {
       const canEncrypt = this.cipher ? await this.cipher.available() : false
       this.plainText = !canEncrypt || (this.cipher?.plainText() ?? true)
       const data: SecretsFile =
@@ -320,7 +349,9 @@ export class SshSecretsStore {
               payload: this.secrets,
             }
       await writeFileAtomic(this.file, `${JSON.stringify(data, null, 2)}\n`, FILE_MODE)
-    })
-    return this.writeQueue
+    }
+    const next = this.writeQueue.then(run, run)
+    this.writeQueue = next.catch(() => {})
+    return next
   }
 }

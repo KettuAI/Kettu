@@ -111,6 +111,7 @@ export interface RemoteDesktopTransportAdapter {
   now(): number
   monotonicMs(): number
   idleSuspendMs: number
+  connectTimeoutMs?: number
 }
 
 interface DeferredVideoAck {
@@ -142,6 +143,7 @@ interface ManagedSession {
   lastKeyframeReqAt: number
   pingSeq: number
   pingTimer: ReturnType<typeof setInterval> | null
+  connectTimer: ReturnType<typeof setTimeout> | null
   watchdogTimers: ReturnType<typeof setTimeout>[]
   p2pRetryCount: number
   p2pRetryTimer: ReturnType<typeof setTimeout> | null
@@ -159,6 +161,7 @@ export interface RemoteDesktopSessionsState {
 
 const KEYFRAME_REQUEST_THROTTLE_MS = 300
 const RTT_PING_INTERVAL_MS = 2_000
+const CONNECT_TIMEOUT_MS = 30_000
 const P2P_AUTO_RECONNECT_DELAYS_MS = [1_500, 3_000, 6_000] as const
 const MAX_RECENT_ACTIVITY = 12
 
@@ -297,6 +300,13 @@ function clearPing(entry: ManagedSession): void {
   }
 }
 
+function clearConnectTimer(entry: ManagedSession): void {
+  if (entry.connectTimer !== null) {
+    clearTimeout(entry.connectTimer)
+    entry.connectTimer = null
+  }
+}
+
 function clearWatchdogs(entry: ManagedSession): void {
   for (const timer of entry.watchdogTimers) clearTimeout(timer)
   entry.watchdogTimers = []
@@ -379,13 +389,14 @@ function requestFreshKeyframe(entry: ManagedSession, force = false): void {
   }
   const id = entry.snapshot.viewerId
   if (!id) return
+  const epoch = entry.connectEpoch
   void transport
     .request(entry.hostId, 'remoteDesktop.requestKeyframe', { viewerId: id })
     .catch(async () => {
-      if (entry.snapshot.viewerId !== id) return
+      if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== id) return
       try {
         await transport.request(entry.hostId, 'remoteDesktop.pause', { viewerId: id, paused: true })
-        if (entry.snapshot.viewerId !== id) return
+        if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== id) return
         await transport.request(entry.hostId, 'remoteDesktop.pause', {
           viewerId: id,
           paused: false,
@@ -455,6 +466,31 @@ function startPingLoop(entry: ManagedSession): void {
   }
   sendPing()
   entry.pingTimer = setInterval(sendPing, RTT_PING_INTERVAL_MS)
+}
+
+function scheduleConnectTimeout(entry: ManagedSession, epoch: number): void {
+  clearConnectTimer(entry)
+  const timeoutMs = transport.connectTimeoutMs ?? CONNECT_TIMEOUT_MS
+  entry.connectTimer = setTimeout(() => {
+    entry.connectTimer = null
+    if (entry.connectEpoch !== epoch) return
+    const phase = entry.snapshot.phase
+    if (phase !== 'connecting' && phase !== 'p2p' && phase !== 'reconnecting-p2p') return
+    entry.connectEpoch += 1
+    teardownTransport(entry, false)
+    commitSnapshot(entry, {
+      viewerId: null,
+      viewerError: {
+        code: 'timeout',
+        message: 'Connection timed out',
+      },
+      phase: 'error',
+      pausedAt: null,
+      pauseExpiresAt: null,
+      fps: 0,
+      bitrateKbps: 0,
+    })
+  }, timeoutMs)
 }
 
 function scheduleFirstFrameWatchdog(entry: ManagedSession, epoch: number): void {
@@ -552,23 +588,37 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
     }
     sendAck(entry, { seq: packet.seq, recvAtUs, bytes: packetBytes })
     entry.jpegBusy = true
+    const epoch = entry.connectEpoch
+    const activeBinary = entry.binary
+    const activeViewerId = entry.snapshot.viewerId
+    const isStale = (): boolean =>
+      entry.connectEpoch !== epoch ||
+      entry.binary !== activeBinary ||
+      (activeBinary === null && entry.snapshot.viewerId !== activeViewerId)
     const startedAt = transport.monotonicMs()
     const copy = new Uint8Array(bytes.byteLength)
     copy.set(bytes)
     const blob = new Blob([copy], { type: 'image/jpeg' })
     void createImageBitmap(blob)
       .then((bitmap) => {
+        if (isStale()) {
+          bitmap.close()
+          return
+        }
         const width = bitmap.width
         const height = bitmap.height
-        entry.sink?.drawFrame(bitmap, width, height)
-        bitmap.close()
+        try {
+          entry.sink?.drawFrame(bitmap, width, height)
+        } finally {
+          bitmap.close()
+        }
         const elapsed = transport.monotonicMs() - startedAt
         recordFrameMetrics(entry, elapsed, width, height)
         sendAck(entry, { seq: packet.seq, decodeMs: elapsed })
       })
       .catch(() => {})
       .finally(() => {
-        entry.jpegBusy = false
+        if (!isStale()) entry.jpegBusy = false
       })
     return
   }
@@ -668,9 +718,11 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
 function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): void {
   entry.keyTracker.clear()
   clearPing(entry)
+  clearConnectTimer(entry)
   clearWatchdogs(entry)
   clearIdleTimer(entry)
   clearP2pRetryTimer(entry)
+  entry.jpegBusy = false
   entry.openBuffer?.clear()
   entry.openBuffer = null
   entry.rpcUnsub?.()
@@ -699,6 +751,7 @@ function startConnection(
   entry.byteSamples = []
   entry.idrTimestamps = []
   entry.droppedFrames = 0
+  entry.jpegBusy = false
   entry.lastKeyframeReqAt = 0
 
   const requestedCodec: RemoteDesktopCodec = transport.supportsWebCodecs() ? 'h264' : 'jpeg'
@@ -725,6 +778,7 @@ function startConnection(
     },
     { setLastActive: true },
   )
+  scheduleConnectTimeout(entry, epoch)
 
   const startLegacyRpc = (fallbackRoute?: RemoteDesktopRouteKind): void => {
     if (entry.connectEpoch !== epoch) return
@@ -812,7 +866,7 @@ function startConnection(
     }
 
     entry.rpcUnsub = transport.subscribe(entry.hostId, (event) => {
-      if (entry.connectEpoch !== epoch) return
+      if (entry.connectEpoch !== epoch || entry.openBuffer !== openBuffer) return
       openBuffer.push(event, applyEvent)
     })
 
@@ -831,6 +885,7 @@ function startConnection(
             .catch(() => {})
           return
         }
+        clearConnectTimer(entry)
         if (res.width > 0 && res.height > 0) {
           entry.sink?.resizeCanvas(res.width, res.height)
         }
@@ -853,6 +908,10 @@ function startConnection(
       .catch((err) => {
         openBuffer.clear()
         if (entry.connectEpoch !== epoch) return
+        if (entry.openBuffer === openBuffer) entry.openBuffer = null
+        entry.rpcUnsub?.()
+        entry.rpcUnsub = null
+        clearConnectTimer(entry)
         const msg = errorMessage(err)
         const rawData = (err as { data?: Record<string, unknown> } | null)?.data
         commitSnapshot(entry, {
@@ -976,6 +1035,7 @@ function startConnection(
         case 'phase':
           if (inbound.routeKind) commitSnapshot(entry, { routeKind: inbound.routeKind })
           if (inbound.phase === 'live') {
+            clearConnectTimer(entry)
             entry.p2pRetryCount = 0
             commitSnapshot(entry, {
               phase: entry.snapshot.attached ? 'live' : 'paused',
@@ -1004,6 +1064,7 @@ function startConnection(
           break
         case 'fallback-rpc':
           clearPing(entry)
+          entry.jpegBusy = false
           entry.binaryUnsub?.()
           entry.binaryUnsub = null
           binary.close()
@@ -1022,8 +1083,10 @@ function startConnection(
         case 'closed': {
           entry.keyTracker.clear()
           clearPing(entry)
+          clearConnectTimer(entry)
           clearWatchdogs(entry)
           clearIdleTimer(entry)
+          entry.jpegBusy = false
           closeDecoder(entry)
           entry.binaryUnsub?.()
           entry.binaryUnsub = null
@@ -1132,6 +1195,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     lastKeyframeReqAt: 0,
     pingSeq: 1,
     pingTimer: null,
+    connectTimer: null,
     watchdogTimers: [],
     p2pRetryCount: 0,
     p2pRetryTimer: null,
@@ -1309,20 +1373,24 @@ export async function setRemoteDesktopMode(
     return
   }
   if (!viewerId) return
+  const epoch = entry.connectEpoch
   if (targetMode === 'view') {
     const res = await transport.request(entry.hostId, 'remoteDesktop.setMode', {
       viewerId,
       mode: 'view',
     })
+    if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== viewerId) return
     commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
   } else if (activeController && activeController.viewerId !== viewerId) {
     const res = await transport.request(entry.hostId, 'remoteDesktop.takeOver', { viewerId })
+    if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== viewerId) return
     commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
   } else {
     const res = await transport.request(entry.hostId, 'remoteDesktop.setMode', {
       viewerId,
       mode: 'control',
     })
+    if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== viewerId) return
     commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
   }
 }
@@ -1401,7 +1469,9 @@ export async function takeOverRemoteDesktopSession(hostId: string | null): Promi
   }
   const id = entry.snapshot.viewerId
   if (!id) return
+  const epoch = entry.connectEpoch
   const res = await transport.request(entry.hostId, 'remoteDesktop.takeOver', { viewerId: id })
+  if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== id) return
   commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
 }
 
@@ -1423,20 +1493,24 @@ export async function toggleRemoteDesktopReadOnly(hostId: string | null): Promis
     return
   }
   if (!viewerId) return
+  const epoch = entry.connectEpoch
   if (mode === 'control') {
     const res = await transport.request(entry.hostId, 'remoteDesktop.setMode', {
       viewerId,
       mode: 'view',
     })
+    if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== viewerId) return
     commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
   } else if (activeController && activeController.viewerId !== viewerId) {
     const res = await transport.request(entry.hostId, 'remoteDesktop.takeOver', { viewerId })
+    if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== viewerId) return
     commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
   } else {
     const res = await transport.request(entry.hostId, 'remoteDesktop.setMode', {
       viewerId,
       mode: 'control',
     })
+    if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== viewerId) return
     commitSnapshot(entry, { mode: res.mode, activeController: res.activeController })
   }
 }
@@ -1455,11 +1529,13 @@ export async function selectRemoteDesktopDisplay(
   }
   const id = entry.snapshot.viewerId
   if (!id) return
+  const epoch = entry.connectEpoch
   try {
     const res = await transport.request(entry.hostId, 'remoteDesktop.selectDisplay', {
       viewerId: id,
       displayIndex: index,
     })
+    if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== id) return
     commitSnapshot(entry, { activeDisplayIndex: res.activeDisplayIndex })
   } catch {
     // Ignore transient display change failures.

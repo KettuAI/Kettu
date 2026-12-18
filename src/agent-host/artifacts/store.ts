@@ -106,6 +106,8 @@ export interface ArtifactStoreDeps {
   canvas?(portIds: Iterable<string>, event: CanvasEvent): void
   /** How long a canvas stays quiet before the user's changes on it become a version. */
   canvasQuietMs?: number
+  /** Initial retry backoff delay for failed live canvas saves. */
+  canvasRetryMs?: number
   /** Initial active Kettu account id for ownership and isolation; null when signed out. */
   initialAccountId?: string | null
   /** Fired when the active Kettu account changes, after local watches and caches are cleared. */
@@ -208,6 +210,7 @@ export class ArtifactStore {
       ports: (id) => this.watchers(id),
       send: (ports, event) => deps.canvas?.(ports, event),
       ...(deps.canvasQuietMs !== undefined ? { quietMs: deps.canvasQuietMs } : {}),
+      ...(deps.canvasRetryMs !== undefined ? { retryMs: deps.canvasRetryMs } : {}),
     })
   }
 
@@ -226,10 +229,16 @@ export class ArtifactStore {
     this.currentAccountId = accountId
     this.compared.clear()
     this.notifiedVersion.clear()
+    for (const timer of this.soon.values()) clearTimeout(timer)
+    this.soon.clear()
+    this.users.clear()
+    const activeWriting = [...this.writingSent.keys()]
+    this.writingSent.clear()
     const watched = [...this.watches.keys()]
     this.watches.clear()
     this.views.clear()
     this.canvases.dropAll()
+    for (const id of activeWriting) this.deps.writing?.(id, null)
     for (const id of watched) this.deps.unwatched?.(id)
     this.deps.changed()
     this.deps.accountChanged?.()

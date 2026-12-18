@@ -3,6 +3,8 @@ import {
   compareSortableSidebarRows,
   isGloballyPinned,
   isProjectPinned,
+  mergePinnedSessionOrder,
+  reorderPinnedProjectOrder,
   reorderSectionRowIds,
   sessionPinScope,
   supportsProjectPin,
@@ -135,5 +137,135 @@ describe('reorderSectionRowIds', () => {
     expect(reorderSectionRowIds(rows, 'p1', 'u2', 'after')).toBeNull()
     expect(reorderSectionRowIds(rows, 'u1', 'u1', 'before')).toBeNull()
     expect(reorderSectionRowIds(rows, 'p1', 'p2', 'before')).toBeNull()
+  })
+})
+
+describe('mergePinnedSessionOrder', () => {
+  it('reorders one host in place inside an interleaved custom order without moving other hosts', () => {
+    expect(
+      mergePinnedSessionOrder({
+        sortMode: 'custom',
+        customOrder: ['A1', 'B1', 'A2', 'B2'],
+        globalOrder: ['A1', 'B1', 'A2', 'B2'],
+        reordered: ['A2', 'A1'],
+      }),
+    ).toEqual(['A2', 'B1', 'A1', 'B2'])
+  })
+
+  it('seeds from the full displayed global order when customOrder is absent', () => {
+    expect(
+      mergePinnedSessionOrder({
+        sortMode: 'pin',
+        customOrder: undefined,
+        globalOrder: ['A1', 'B1', 'A2', 'B2'],
+        reordered: ['A2', 'A1'],
+      }),
+    ).toEqual(['A2', 'B1', 'A1', 'B2'])
+
+    expect(
+      mergePinnedSessionOrder({
+        sortMode: 'custom',
+        customOrder: [],
+        globalOrder: ['A1', 'B1', 'A2', 'B2'],
+        reordered: ['B2', 'B1'],
+      }),
+    ).toEqual(['A1', 'B2', 'A2', 'B1'])
+  })
+
+  it('preserves displayed global positions when switching from non-custom mode with a stale customOrder', () => {
+    expect(
+      mergePinnedSessionOrder({
+        sortMode: 'activity',
+        customOrder: ['B2', 'C1', 'A2', 'B1', 'A1'],
+        globalOrder: ['A1', 'B1', 'A2', 'B2'],
+        reordered: ['A2', 'A1'],
+      }),
+    ).toEqual(['A2', 'B1', 'A1', 'B2', 'C1'])
+  })
+
+  it('preserves offline host entries and newly pinned items in custom mode', () => {
+    expect(
+      mergePinnedSessionOrder({
+        sortMode: 'custom',
+        customOrder: ['A1', 'C1', 'B1', 'A2', 'B2'],
+        globalOrder: ['A1', 'B1', 'A2', 'B2', 'A3'],
+        reordered: ['A3', 'A1', 'A2'],
+      }),
+    ).toEqual(['A3', 'C1', 'B1', 'A1', 'B2', 'A2'])
+  })
+
+  it('keeps offline host entries in place when reordering in global view', () => {
+    expect(
+      mergePinnedSessionOrder({
+        sortMode: 'custom',
+        customOrder: ['A1', 'C1', 'B1', 'A2'],
+        globalOrder: ['A1', 'B1', 'A2'],
+        reordered: ['A2', 'A1', 'B1'],
+      }),
+    ).toEqual(['A2', 'C1', 'A1', 'B1'])
+  })
+})
+
+describe('reorderPinnedProjectOrder', () => {
+  it('seeds from the global order across all hosts when no custom order exists yet', () => {
+    expect(reorderPinnedProjectOrder(null, ['A1', 'A2'], 1, 0, ['A1', 'B1', 'A2', 'B2'])).toEqual([
+      'A2',
+      'B1',
+      'A1',
+      'B2',
+    ])
+
+    expect(reorderPinnedProjectOrder([], ['B1', 'B2'], 0, 1, ['A1', 'B1', 'A2', 'B2'])).toEqual([
+      'A1',
+      'B2',
+      'A2',
+      'B1',
+    ])
+  })
+
+  it('keeps other hosts pinned projects in their existing global slots when reordering under one host', () => {
+    const current = ['A1', 'B1', 'A2', 'B2']
+    expect(reorderPinnedProjectOrder(current, ['A1', 'A2'], 1, 0, current)).toEqual([
+      'A2',
+      'B1',
+      'A1',
+      'B2',
+    ])
+    expect(reorderPinnedProjectOrder(current, ['A1', 'A2'], 0, 1, current)).toEqual([
+      'A2',
+      'B1',
+      'A1',
+      'B2',
+    ])
+  })
+
+  it('preserves offline host entries and newly pinned projects from other hosts', () => {
+    expect(
+      reorderPinnedProjectOrder(['A1', 'C1', 'B1', 'A2'], ['A1', 'A2', 'A3'], 2, 0, [
+        'A1',
+        'B1',
+        'A2',
+        'A3',
+        'B2',
+      ]),
+    ).toEqual(['A3', 'C1', 'B1', 'A1', 'A2', 'B2'])
+  })
+
+  it('keeps hidden or offline entries in place when reordering in the combined view', () => {
+    expect(
+      reorderPinnedProjectOrder(
+        ['A1', 'no-project:offline', 'B1', 'A2'],
+        ['A1', 'B1', 'A2'],
+        2,
+        0,
+        ['A1', 'B1', 'A2'],
+      ),
+    ).toEqual(['A2', 'no-project:offline', 'A1', 'B1'])
+  })
+
+  it('returns null for no-op or out-of-range moves', () => {
+    expect(reorderPinnedProjectOrder(null, ['A1', 'A2'], 0, 0, ['A1', 'A2'])).toBeNull()
+    expect(reorderPinnedProjectOrder(null, ['A1', 'A2'], -1, 1, ['A1', 'A2'])).toBeNull()
+    expect(reorderPinnedProjectOrder(null, ['A1', 'A2'], 0, 2, ['A1', 'A2'])).toBeNull()
   })
 })

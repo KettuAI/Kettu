@@ -5,6 +5,7 @@ import { CODEX, parseCodexReleaseVersion } from './agents/codex'
 import { GROK } from './agents/grok'
 import { PI } from './agents/pi'
 import {
+  brewCaskOf,
   installMethodOf,
   installPlans,
   isAppManagedBinaryPath,
@@ -705,5 +706,98 @@ describe('CODEX Windows install plans, hoisted packages, and app-managed bundles
     ).toBe(true)
     expect(isAppManagedBinaryPath('/Users/alice/.local/bin/codex', 'darwin')).toBe(false)
     expect(isAppManagedBinaryPath('/opt/custom/bin/codex', 'linux')).toBe(false)
+  })
+})
+
+describe('Homebrew cask detection and updatePlan (#6829)', () => {
+  it('extracts base and channel-variant cask tokens from /Caskroom/<cask>/', () => {
+    const claudeInstalls = CLAUDE_CODE.installs!
+    expect(
+      brewCaskOf(claudeInstalls, '/opt/homebrew/Caskroom/claude-code/2.1.351/claude', 'darwin'),
+    ).toBe('claude-code')
+    expect(
+      brewCaskOf(
+        claudeInstalls,
+        '/opt/homebrew/Caskroom/claude-code@latest/2.1.351/claude',
+        'darwin',
+      ),
+    ).toBe('claude-code@latest')
+    expect(
+      brewCaskOf(claudeInstalls, '/usr/local/Caskroom/claude-code@latest/2.1.351/claude', 'darwin'),
+    ).toBe('claude-code@latest')
+
+    expect(
+      installMethodOf(claudeInstalls, '/opt/homebrew/Caskroom/claude-code@latest/2.1.351/claude', {
+        platform: 'darwin',
+        home: '/Users/alice',
+      }),
+    ).toBe('brew')
+
+    // Preserves tap prefix when declared on installs.brewCask.
+    expect(
+      brewCaskOf(
+        { brewCask: 'vendor/tap/tool' },
+        '/opt/homebrew/Caskroom/tool@beta/1.2.3/tool',
+        'darwin',
+      ),
+    ).toBe('vendor/tap/tool@beta')
+
+    // Rejects unrelated casks and malformed/flag-like variant suffixes.
+    expect(
+      brewCaskOf(
+        CODEX.installs!,
+        '/opt/homebrew/Caskroom/codex-app/1.0.0/Codex.app/Contents/Resources/codex',
+        'darwin',
+      ),
+    ).toBeNull()
+    expect(
+      installMethodOf(
+        CODEX.installs!,
+        '/opt/homebrew/Caskroom/codex-app/1.0.0/Codex.app/Contents/Resources/codex',
+        { platform: 'darwin', home: '/Users/alice' },
+      ),
+    ).toBeNull()
+    expect(
+      brewCaskOf(claudeInstalls, '/opt/homebrew/Caskroom/claude-code@--evil/1.0/claude', 'darwin'),
+    ).toBeNull()
+    expect(
+      brewCaskOf(claudeInstalls, '/opt/homebrew/Caskroom/claude-code@/1.0/claude', 'darwin'),
+    ).toBeNull()
+    expect(
+      brewCaskOf(claudeInstalls, 'C:\\Caskroom\\claude-code@latest\\2.1.351\\claude.exe', 'win32'),
+    ).toBeNull()
+  })
+
+  it('uses the detected cask token in brew upgrade commands', async () => {
+    const plan = await updatePlan(CLAUDE_CODE.installs!, 'brew', {
+      ...planContext({
+        platform: 'darwin',
+        executables: ['/opt/homebrew/bin/brew'],
+      }),
+      program: '/opt/homebrew/bin/claude',
+      brewCask: 'claude-code@latest',
+    })
+    expect(plan).toEqual({
+      command: 'brew upgrade --cask claude-code@latest',
+      run: {
+        program: '/opt/homebrew/bin/brew',
+        args: ['upgrade', '--cask', 'claude-code@latest'],
+      },
+    })
+
+    const fallbackPlan = await updatePlan(CLAUDE_CODE.installs!, 'brew', {
+      ...planContext({
+        platform: 'darwin',
+        executables: ['/opt/homebrew/bin/brew'],
+      }),
+      program: '/opt/homebrew/bin/claude',
+    })
+    expect(fallbackPlan).toEqual({
+      command: 'brew upgrade --cask claude-code',
+      run: {
+        program: '/opt/homebrew/bin/brew',
+        args: ['upgrade', '--cask', 'claude-code'],
+      },
+    })
   })
 })

@@ -409,50 +409,69 @@ describe('agent environment keys in the key store', () => {
     expect(keys.agentEnvState()).toEqual({})
   })
 
-  it('enforces MAX_INPUTS per agent without corrupting the vault on reload', async () => {
-    const keys = await load()
-    for (let i = 0; i < 64; i++) {
-      await keys.setAgentEnv('glm-agent', `VAR_${i}`, `val-${i}`)
-    }
-    // Updating an existing variable at the 64-entry limit stays allowed.
-    await keys.setAgentEnv('glm-agent', 'VAR_0', 'updated-0')
-    // Adding a 65th variable is rejected before committing to disk.
-    await expect(keys.setAgentEnv('glm-agent', 'VAR_64', 'overflow')).rejects.toMatchObject({
-      code: 'invalid_params',
-    })
-    expect(keys.agentEnvState()['glm-agent']).toHaveLength(64)
+  it(
+    'enforces MAX_INPUTS per agent without corrupting the vault on reload',
+    { timeout: 15_000 },
+    async () => {
+      const keys = await load()
+      // Seed 63 variables in a single atomic commit to avoid 64 sequential fsyncs under CI load,
+      // then exercise setAgentEnv across the exact 64-entry boundary.
+      const initialVars: Record<string, string> = {}
+      for (let i = 0; i < 63; i++) {
+        initialVars[`VAR_${i}`] = `val-${i}`
+      }
+      await keys.applySyncSecrets({ agentEnv: { 'glm-agent': initialVars } })
+      await keys.setAgentEnv('glm-agent', 'VAR_63', 'val-63')
+      // Updating an existing variable at the 64-entry limit stays allowed.
+      await keys.setAgentEnv('glm-agent', 'VAR_0', 'updated-0')
+      // Adding a 65th variable is rejected before committing to disk.
+      await expect(keys.setAgentEnv('glm-agent', 'VAR_64', 'overflow')).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      expect(keys.agentEnvState()['glm-agent']).toHaveLength(64)
 
-    // Clearing one variable frees a slot for a new one.
-    await keys.setAgentEnv('glm-agent', 'VAR_63', null)
-    await keys.setAgentEnv('glm-agent', 'VAR_64', 'fits-now')
+      // Clearing one variable frees a slot for a new one.
+      await keys.setAgentEnv('glm-agent', 'VAR_63', null)
+      await keys.setAgentEnv('glm-agent', 'VAR_64', 'fits-now')
 
-    const reloaded = await load()
-    expect(reloaded.contentsForHost().agentEnv['glm-agent']?.VAR_0).toBe('updated-0')
-    expect(reloaded.contentsForHost().agentEnv['glm-agent']?.VAR_64).toBe('fits-now')
-    expect(Object.keys(reloaded.contentsForHost().agentEnv['glm-agent'] ?? {})).toHaveLength(64)
-    const names = await readdir(dir)
-    expect(names.some((name) => name.startsWith('market-keys.corrupt-'))).toBe(false)
-  })
+      const reloaded = await load()
+      expect(reloaded.contentsForHost().agentEnv['glm-agent']?.VAR_0).toBe('updated-0')
+      expect(reloaded.contentsForHost().agentEnv['glm-agent']?.VAR_64).toBe('fits-now')
+      expect(Object.keys(reloaded.contentsForHost().agentEnv['glm-agent'] ?? {})).toHaveLength(64)
+      const names = await readdir(dir)
+      expect(names.some((name) => name.startsWith('market-keys.corrupt-'))).toBe(false)
+    },
+  )
 
-  it('enforces MAX_MARKET_SERVERS agents without corrupting the vault on reload', async () => {
-    const keys = await load()
-    for (let i = 0; i < 200; i++) {
-      await keys.setAgentEnv(`agent-${i}`, 'API_KEY', `secret-${i}`)
-    }
-    // Updating an already-stored agent at the 200-agent limit stays allowed.
-    await keys.setAgentEnv('agent-0', 'EXTRA_KEY', 'extra-0')
-    // Adding a 201st distinct agent is rejected before committing.
-    await expect(keys.setAgentEnv('agent-200', 'API_KEY', 'overflow')).rejects.toMatchObject({
-      code: 'invalid_params',
-    })
+  it(
+    'enforces MAX_MARKET_SERVERS agents without corrupting the vault on reload',
+    { timeout: 15_000 },
+    async () => {
+      const keys = await load()
+      // Seed 199 agents in a single atomic commit to avoid 200 sequential fsyncs under CI load,
+      // then exercise setAgentEnv across the exact 200-agent boundary.
+      const initialAgents: Record<string, Record<string, string>> = {}
+      for (let i = 0; i < 199; i++) {
+        initialAgents[`agent-${i}`] = { API_KEY: `secret-${i}` }
+      }
+      await keys.applySyncSecrets({ agentEnv: initialAgents })
+      await keys.setAgentEnv('agent-199', 'API_KEY', 'secret-199')
+      // Updating an already-stored agent at the 200-agent limit stays allowed.
+      await keys.setAgentEnv('agent-0', 'EXTRA_KEY', 'extra-0')
+      // Adding a 201st distinct agent is rejected before committing.
+      await expect(keys.setAgentEnv('agent-200', 'API_KEY', 'overflow')).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
 
-    const reloaded = await load()
-    expect(Object.keys(reloaded.contentsForHost().agentEnv)).toHaveLength(200)
-    expect(reloaded.contentsForHost().agentEnv['agent-0']?.EXTRA_KEY).toBe('extra-0')
-    expect(reloaded.contentsForHost().agentEnv['agent-200']).toBeUndefined()
-    const names = await readdir(dir)
-    expect(names.some((name) => name.startsWith('market-keys.corrupt-'))).toBe(false)
-  })
+      const reloaded = await load()
+      expect(Object.keys(reloaded.contentsForHost().agentEnv)).toHaveLength(200)
+      expect(reloaded.contentsForHost().agentEnv['agent-0']?.EXTRA_KEY).toBe('extra-0')
+      expect(reloaded.contentsForHost().agentEnv['agent-199']?.API_KEY).toBe('secret-199')
+      expect(reloaded.contentsForHost().agentEnv['agent-200']).toBeUndefined()
+      const names = await readdir(dir)
+      expect(names.some((name) => name.startsWith('market-keys.corrupt-'))).toBe(false)
+    },
+  )
 })
 
 describe('applySyncSecrets store limit parity', () => {

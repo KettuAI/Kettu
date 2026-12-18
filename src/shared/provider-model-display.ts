@@ -92,3 +92,147 @@ export function resolveModelRowAction(
     priceLabel,
   }
 }
+
+export interface ModelDisambiguationItem {
+  /** Unique row identifier used as the map key in the returned disambiguator map. */
+  readonly key: string
+  /** Visible model display name used to detect name collisions. */
+  readonly displayName: string
+  /** Raw upstream model ID (e.g. `sjb-cpa/minimax-m4`, `minimax-m4`). */
+  readonly modelId: string
+  /** Stable identifier of the model source (e.g. `''` for official login, or `provider.id`). */
+  readonly sourceId: string
+  /** Human-readable source label (e.g. `Magpie`, `OpenRouter`, `Official login`). */
+  readonly sourceName: string
+  /** Optional secondary source hint (e.g. endpoint host) used only if source names and model IDs still collide. */
+  readonly sourceHint?: string
+}
+
+/** Extracts the namespace prefix before the last `/` in a model ID, or null when unprefixed. */
+export function modelIdNamespace(modelId: string): string | null {
+  const trimmed = modelId.trim()
+  const slash = trimmed.lastIndexOf('/')
+  if (slash <= 0 || slash === trimmed.length - 1) return null
+  const prefix = trimmed.slice(0, slash).trim()
+  return prefix || null
+}
+
+function resolveWithinSourceParts(items: readonly ModelDisambiguationItem[]): Map<string, string> {
+  const initial = items.map((item) => {
+    const raw = item.modelId.trim()
+    const ns = modelIdNamespace(raw)
+    return { key: item.key, raw, candidate: ns ?? raw }
+  })
+  const counts = new Map<string, number>()
+  for (const entry of initial) {
+    const norm = entry.candidate.toLowerCase()
+    counts.set(norm, (counts.get(norm) ?? 0) + 1)
+  }
+  const result = new Map<string, string>()
+  for (const entry of initial) {
+    const chosen =
+      (counts.get(entry.candidate.toLowerCase()) ?? 0) === 1 ? entry.candidate : entry.raw
+    if (chosen) result.set(entry.key, chosen)
+  }
+  return result
+}
+
+/**
+ * Computes concise trailing distinguishing words for model rows that share a display name.
+ *
+ * Rules per colliding display-name group (rows without a name clash receive no entry):
+ * - Same source: uses the `<upstream>/` namespace prefix when unique, otherwise the full model ID.
+ * - Different sources: uses the source name when unique within the group; when multiple colliding
+ *   rows share a source or source name, combines `<source> · <namespace or model ID>` (falling
+ *   back to `sourceHint` or `sourceId` only when even source name and model ID are identical).
+ */
+export function resolveModelDisambiguators(
+  items: readonly ModelDisambiguationItem[],
+): Map<string, string> {
+  const result = new Map<string, string>()
+  const byName = new Map<string, ModelDisambiguationItem[]>()
+  for (const item of items) {
+    const nameKey = item.displayName.trim().toLowerCase()
+    if (!nameKey) continue
+    const list = byName.get(nameKey)
+    if (list) list.push(item)
+    else byName.set(nameKey, [item])
+  }
+
+  for (const group of byName.values()) {
+    if (group.length < 2) continue
+
+    const distinctSourceIds = new Set(group.map((item) => item.sourceId))
+    if (distinctSourceIds.size === 1) {
+      const parts = resolveWithinSourceParts(group)
+      for (const [key, value] of parts) result.set(key, value)
+      continue
+    }
+
+    const bySourceLabel = new Map<string, { label: string; items: ModelDisambiguationItem[] }>()
+    for (const item of group) {
+      const label = item.sourceName.trim() || item.sourceId.trim()
+      const norm = label.toLowerCase()
+      const existing = bySourceLabel.get(norm)
+      if (existing) existing.items.push(item)
+      else bySourceLabel.set(norm, { label, items: [item] })
+    }
+
+    for (const { label: sourceLabel, items: subGroup } of bySourceLabel.values()) {
+      if (subGroup.length === 1) {
+        const only = subGroup[0]!
+        const value = sourceLabel || modelIdNamespace(only.modelId) || only.modelId.trim()
+        if (value) result.set(only.key, value)
+        continue
+      }
+
+      const modelParts = resolveWithinSourceParts(subGroup)
+      const combined = subGroup.map((item) => {
+        const part = modelParts.get(item.key) ?? ''
+        const text = sourceLabel && part ? `${sourceLabel} · ${part}` : sourceLabel || part
+        return { item, part, text }
+      })
+      const combinedCounts = new Map<string, number>()
+      for (const entry of combined) {
+        const norm = entry.text.toLowerCase()
+        combinedCounts.set(norm, (combinedCounts.get(norm) ?? 0) + 1)
+      }
+
+      const tiedByText = new Map<string, typeof combined>()
+      for (const entry of combined) {
+        const norm = entry.text.toLowerCase()
+        if ((combinedCounts.get(norm) ?? 0) === 1) {
+          if (entry.text) result.set(entry.item.key, entry.text)
+        } else {
+          const list = tiedByText.get(norm)
+          if (list) list.push(entry)
+          else tiedByText.set(norm, [entry])
+        }
+      }
+
+      for (const tied of tiedByText.values()) {
+        const hintCounts = new Map<string, number>()
+        for (const entry of tied) {
+          const hint = entry.item.sourceHint?.trim().toLowerCase() ?? ''
+          if (hint) hintCounts.set(hint, (hintCounts.get(hint) ?? 0) + 1)
+        }
+        const distinctIds = new Set(
+          tied.map((entry) => entry.item.sourceId.trim().toLowerCase()).filter(Boolean),
+        )
+        for (const entry of tied) {
+          const hint = entry.item.sourceHint?.trim() ?? ''
+          const id = entry.item.sourceId.trim()
+          let value = entry.text
+          if (hint && hintCounts.get(hint.toLowerCase()) === 1) {
+            value = sourceLabel ? `${sourceLabel} · ${hint}` : hint
+          } else if (distinctIds.size > 1 && id) {
+            value = sourceLabel ? `${sourceLabel} · ${id}` : id
+          }
+          if (value) result.set(entry.item.key, value)
+        }
+      }
+    }
+  }
+
+  return result
+}

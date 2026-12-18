@@ -143,6 +143,7 @@
     "barLevelPast": "Ran at {{level}}",
     "barWatchOnlyHint": "Managed by {{bot}} — you can only watch here, while the badge shows {{bot}}'s execution permission for this session.",
     "goToApproval": "Review approval",
+    "moreActions": "More actions",
     "tellBot": "Tell {{bot}}",
     "waitingInBot": "Waiting for you in {{bot}}",
     "waitingBotHandles": "{{bot}} is handling this request",
@@ -781,7 +782,12 @@
     "create": "Create",
     "missingName": "Give it a name first",
     "badHandle": "A handle uses lowercase letters, digits, - and _",
-    "noAgent": "No agent on this computer can run a Bot"
+    "noAgent": "No agent on this computer can run a Bot",
+    "avatarUploadFailed": "Created {{name}}, but its avatar couldn’t be uploaded",
+    "avatarRetryFailed": "Still couldn’t upload {{name}}’s avatar",
+    "retryingAvatar": "Uploading avatar for {{name}}…",
+    "avatarRetryDone": "Uploaded avatar for {{name}}",
+    "retryAvatar": "Retry upload"
   },
   "manage": {
     "title": "{{name}}'s settings",

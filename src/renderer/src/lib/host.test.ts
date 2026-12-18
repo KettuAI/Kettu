@@ -1898,6 +1898,7 @@ describe('synced Bots sharing botId across hosts', () => {
       expect(state.byId[remoteKeyB]).toBeUndefined()
       expect(state.byId[sharedId]?.name).toBe('Local Dev')
       expect(state.remoteChannels[HOST_B]).toBeUndefined()
+      expect(state.syncedAt[HOST_B]).toBeUndefined()
     } finally {
       followBotHosts(() => true)
       forgetBotHost(sharedId, null)

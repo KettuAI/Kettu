@@ -1,9 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { createUnsavedGuardController } from './unsaved-guard'
 import type { Workflow } from './workflow'
+import { defaultWorkflowYaml, inspectWorkflowYaml, patchWorkflowMeta } from './workflow-ast'
 import {
+  isWorkflowDraftDirty,
+  normalizeWorkflowDraftYaml,
   resolveWorkflowAiPlanProjectPath,
   resolveWorkflowAiRewrite,
   resolveWorkflowRunNowTarget,
+  resolveWorkflowValidationError,
   selectWorkflowEditorProject,
   type WorkflowEditorProjectCandidate,
 } from './workflow-editor'
@@ -207,6 +212,137 @@ describe('workflow-editor shared helpers (#6398, #6410)', () => {
         ok: false,
         message: null,
       })
+    })
+  })
+
+  describe('workflow editor unsaved draft & YAML validation guard (#6200)', () => {
+    it('tracks dirty state against normalized baseline and clears dirty when reverted', () => {
+      const loaded = defaultWorkflowYaml()
+      expect(isWorkflowDraftDirty(loaded, loaded)).toBe(false)
+
+      // Windows CRLF loaded baseline matches CodeMirror LF text without false dirtiness.
+      const loadedCrlf = loaded.replace(/\n/g, '\r\n')
+      expect(normalizeWorkflowDraftYaml(loadedCrlf)).toBe(normalizeWorkflowDraftYaml(loaded))
+      expect(isWorkflowDraftDirty(loaded, loadedCrlf)).toBe(false)
+
+      // Modifying metadata marks dirty; reverting back clears dirty automatically.
+      const edited = patchWorkflowMeta(loaded, { name: 'Updated Flow' })
+      expect(isWorkflowDraftDirty(edited, loaded)).toBe(true)
+
+      const reverted = patchWorkflowMeta(edited, { name: 'Feature Delivery Flow' })
+      expect(isWorkflowDraftDirty(reverted, loaded)).toBe(false)
+
+      // Adding a YAML comment marks dirty; removing it clears dirty.
+      const withComment = `# release workflow\n${loaded}`
+      expect(isWorkflowDraftDirty(withComment, loaded)).toBe(true)
+      expect(isWorkflowDraftDirty(loaded, loaded)).toBe(false)
+    })
+
+    it('surfaces syntax errors, structural YAML problems, and server problems cleanly', () => {
+      const valid = defaultWorkflowYaml()
+      expect(resolveWorkflowValidationError(inspectWorkflowYaml(valid))).toBeNull()
+
+      const brokenSyntax = 'format: 2\nname: [unclosed\n'
+      const syntaxErr = resolveWorkflowValidationError(inspectWorkflowYaml(brokenSyntax))
+      expect(syntaxErr).toBeTruthy()
+      expect(syntaxErr).not.toMatch(/^yaml:/)
+
+      const missingSteps = 'format: 2\nname: Empty Flow\nsteps: []\n'
+      expect(resolveWorkflowValidationError(inspectWorkflowYaml(missingSteps))).toBe(
+        'steps: must have at least one step',
+      )
+
+      const serverOnly = resolveWorkflowValidationError(inspectWorkflowYaml(valid), [
+        { at: 'steps[0].prompt', message: 'server rejected prompt' },
+      ])
+      expect(serverOnly).toBe('steps[0].prompt: server rejected prompt')
+    })
+
+    it('blocks Save in UnsavedGuard when YAML is invalid and proceeds once valid save clears dirty', async () => {
+      const ctrl = createUnsavedGuardController()
+      let baseline = defaultWorkflowYaml()
+      let draft = 'format: 2\nname: Broken\nsteps: []\n'
+      const saveAndApprove = vi.fn(async () => {
+        const err = resolveWorkflowValidationError(inspectWorkflowYaml(draft))
+        if (err) return false
+        baseline = draft
+        return true
+      })
+
+      ctrl.register({
+        id: 'workflow-editor',
+        scope: 'main',
+        isDirty: () => isWorkflowDraftDirty(draft, baseline),
+        getName: () => inspectWorkflowYaml(draft).view?.name || 'Workflow',
+        getValidationError: () => resolveWorkflowValidationError(inspectWorkflowYaml(draft)),
+        save: saveAndApprove,
+      })
+
+      // Leaving while YAML has validation error pauses navigation and reports error reason.
+      const leave = vi.fn()
+      expect(ctrl.guard('main', leave)).toBe(false)
+      expect(ctrl.getSnapshot().pending).toMatchObject({
+        name: 'Broken',
+        validationError: 'steps: must have at least one step',
+        saving: false,
+      })
+
+      // Attempting Save while invalid keeps prompt open and never runs saveAndApprove.
+      await ctrl.answer('save')
+      expect(saveAndApprove).not.toHaveBeenCalled()
+      expect(leave).not.toHaveBeenCalled()
+      expect(ctrl.getSnapshot().pending?.validationError).toBe('steps: must have at least one step')
+
+      // Cancel keeps user in editor; fixing YAML clears validationError and allows Save to proceed.
+      await ctrl.answer('cancel')
+      expect(ctrl.getSnapshot().pending).toBeNull()
+
+      draft = patchWorkflowMeta(baseline, { name: 'Shipped Flow' })
+      ctrl.notifyDirtyChange()
+      expect(ctrl.guard('main', leave)).toBe(false)
+      expect(ctrl.getSnapshot().pending).toMatchObject({
+        name: 'Shipped Flow',
+        validationError: null,
+      })
+
+      await ctrl.answer('save')
+      expect(saveAndApprove).toHaveBeenCalledTimes(1)
+      expect(leave).toHaveBeenCalledTimes(1)
+      expect(ctrl.hasDirty('main')).toBe(false)
+    })
+
+    it('stays in editor if user edits YAML while saveAndApprove is in flight', async () => {
+      const ctrl = createUnsavedGuardController()
+      let baseline = defaultWorkflowYaml()
+      let draft = patchWorkflowMeta(baseline, { name: 'First Edit' })
+      let resolveSave!: () => void
+
+      ctrl.register({
+        id: 'workflow-editor',
+        scope: 'main',
+        isDirty: () => isWorkflowDraftDirty(draft, baseline),
+        getName: () => 'First Edit',
+        save: () =>
+          new Promise<boolean>((resolve) => {
+            const snapshot = draft
+            resolveSave = () => {
+              baseline = snapshot
+              resolve(!isWorkflowDraftDirty(draft, baseline))
+            }
+          }),
+      })
+
+      const leave = vi.fn()
+      expect(ctrl.guard('main', leave)).toBe(false)
+      const pendingAnswer = ctrl.answer('save')
+
+      // User continues editing before save settles.
+      draft = patchWorkflowMeta(draft, { name: 'Second Edit' })
+      resolveSave()
+      await pendingAnswer
+
+      expect(leave).not.toHaveBeenCalled()
+      expect(ctrl.hasDirty('main')).toBe(true)
     })
   })
 })

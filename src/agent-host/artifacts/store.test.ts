@@ -3,7 +3,13 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CONTENT_MISSING } from '@shared/artifacts'
-import { CANVAS_FILE, parseCanvasDoc, stringifyCanvasDoc, type CanvasDoc } from '@shared/canvas-doc'
+import {
+  applyCanvasOps,
+  CANVAS_FILE,
+  parseCanvasDoc,
+  stringifyCanvasDoc,
+  type CanvasDoc,
+} from '@shared/canvas-doc'
 import { FilesService } from '../files'
 import type { Exec } from '../git/exec'
 import { startThreadService } from '../threads/service'
@@ -437,5 +443,322 @@ describe('flushing pending canvas edits before soft delete', () => {
     expect(stored.version).toBe(1)
     expect(stored.deletedAt).toBeNull()
     expect((await store.canvases.state(id)).doc?.notes).toHaveLength(1)
+  })
+})
+
+describe('live canvas conflict retries, failure backoff, and account switch isolation', () => {
+  async function waitUntil(check: () => Promise<boolean>, timeoutMs = 1500): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (await check()) return true
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    }
+    return check()
+  }
+
+  function textNoteOp(id: string, text: string) {
+    return {
+      op: 'add' as const,
+      object: {
+        type: 'note' as const,
+        id,
+        canvas: 'c1',
+        kind: 'text' as const,
+        color: 'ink' as const,
+        locked: false,
+        by: null,
+        x: 10,
+        y: 20,
+        text,
+        size: 16,
+      },
+    }
+  }
+
+  it('reloads, merges, and retries when store.write hits a concurrent version conflict', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-conflict-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    let injectedConflict = false
+    const sentEvents: unknown[] = []
+
+    const initial: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'c1', name: 'Canvas' }],
+      pages: [],
+      notes: [],
+    }
+    const concurrentDoc = applyCanvasOps(initial, [textNoteOp('n-agent', 'Agent note')])
+
+    const wrappedThreads: ThreadStore = {
+      ...threads.store,
+      artifact: async (name, params) => {
+        if (
+          name === 'write' &&
+          !injectedConflict &&
+          (params as { author: string | null }).author === null
+        ) {
+          injectedConflict = true
+          // Simulate an agent committing version 2 right before the live canvas write lands.
+          await threads.store.artifact('write', {
+            id: (params as { id: string }).id,
+            baseVersion: 1,
+            changes: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(concurrentDoc)) }],
+            pages: 0,
+            author: 'agent',
+            note: null,
+            project: null,
+            accountId: null,
+            at: Date.now(),
+          } as never)
+        }
+        return threads.store.artifact(name, params as never)
+      },
+    } as ThreadStore
+
+    const store = new ArtifactStore({
+      threads: wrappedThreads,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: (_ports, event) => sentEvents.push(event),
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(initial)) }],
+      pages: 0,
+      note: null,
+    })
+
+    await store.watch(id, 'viewer')
+    await store.canvases.apply(id, [textNoteOp('n-user', 'User note')], 'client', 1)
+    await store.canvases.flush(id)
+
+    const found = await store.get(id)
+    const file = found.files.find((f) => f.path === CANVAS_FILE)!
+    const saved = parseCanvasDoc((await store.bytes(found, file)).toString('utf8'))
+    expect(found.version.version).toBe(3)
+    expect(saved.notes.map((n) => n.id).sort()).toEqual(['n-agent', 'n-user'])
+    expect(
+      sentEvents.some(
+        (event) =>
+          typeof event === 'object' &&
+          event !== null &&
+          'version' in event &&
+          (event as { version: number }).version === 3,
+      ),
+    ).toBe(true)
+  })
+
+  it('reschedules retry with backoff after transient save failure and drops after saving on close', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-retry-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    let failWrites = true
+    const wrappedThreads: ThreadStore = {
+      ...threads.store,
+      artifact: async (name, params) => {
+        if (name === 'write' && failWrites) throw new Error('temporary db lock')
+        return threads.store.artifact(name, params as never)
+      },
+    } as ThreadStore
+    const store = new ArtifactStore({
+      threads: wrappedThreads,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: () => {},
+      canvasRetryMs: 25,
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+    const initial: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'c1', name: 'Canvas' }],
+      pages: [],
+      notes: [],
+    }
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(initial)) }],
+      pages: 0,
+      note: null,
+    })
+
+    await store.watch(id, 'viewer')
+    await store.canvases.apply(id, [textNoteOp('n1', 'Retry me')], 'client', 1)
+    // Last viewer closes while writes are transiently failing: edits must stay scheduled for retry.
+    store.canvases.closed(id)
+    await store.canvases.flush(id)
+
+    const liveMap = (store.canvases as unknown as { live: Map<string, { timer: unknown }> }).live
+    expect(liveMap.has(id)).toBe(true)
+    expect(liveMap.get(id)?.timer).not.toBeNull()
+
+    // Once storage recovers, the scheduled retry saves the version and drops the closed entry.
+    failWrites = false
+    const saved = await waitUntil(async () => {
+      const current = await store.get(id)
+      return current.version.version === 2 && !liveMap.has(id)
+    })
+    expect(saved).toBe(true)
+    const found = await store.get(id)
+    const file = found.files.find((f) => f.path === CANVAS_FILE)!
+    const doc = parseCanvasDoc((await store.bytes(found, file)).toString('utf8'))
+    expect(doc.notes).toHaveLength(1)
+    expect(doc.notes[0]).toMatchObject({ id: 'n1', text: 'Retry me' })
+  })
+
+  it('drops live canvas immediately when save hits terminal not_found error', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-terminal-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: () => {},
+      canvasRetryMs: 20,
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+    const initial: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'c1', name: 'Canvas' }],
+      pages: [],
+      notes: [],
+    }
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(initial)) }],
+      pages: 0,
+      note: null,
+    })
+
+    await store.canvases.apply(id, [textNoteOp('n1', 'Ephemeral')], 'client', 1)
+    // Delete the artifact directly in the underlying thread store so flush sees not_found.
+    await threads.store.artifact('delete', { id, at: Date.now(), project: null, accountId: null })
+    await threads.store.artifact('erase', { id, accountId: null })
+    await store.canvases.flush(id)
+
+    const liveMap = (store.canvases as unknown as { live: Map<string, unknown> }).live
+    expect(liveMap.has(id)).toBe(false)
+  })
+
+  it('prevents in-flight apply() from repopulating live canvas after dropAll() and clears writer state on setAccount()', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-account-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    const getEntered = gate()
+    const releaseGet = gate()
+    let pauseNextGet = false
+    const writingEvents: Array<{ id: string; writing: unknown }> = []
+
+    const wrappedThreads: ThreadStore = {
+      ...threads.store,
+      artifact: async (name, params) => {
+        if (name === 'get' && pauseNextGet) {
+          pauseNextGet = false
+          getEntered.resolve()
+          await releaseGet.promise
+        }
+        return threads.store.artifact(name, params as never)
+      },
+    } as ThreadStore
+
+    const store = new ArtifactStore({
+      threads: wrappedThreads,
+      contentDir: path.join(folder, 'content'),
+      initialAccountId: 'acct-a',
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      writing: (id, writing) => writingEvents.push({ id, writing }),
+      canvas: () => {},
+      canvasQuietMs: 25,
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    const initial: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'c1', name: 'Canvas' }],
+      pages: [],
+      notes: [],
+    }
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(initial)) }],
+      pages: 0,
+      note: null,
+    })
+
+    // Populate users, soon timer, and writingSent before switching accounts.
+    store.setWriting(id, { session: 'agent', current: () => true }, 'call-1', {
+      call: 'call-1',
+      live: true,
+      place: { kind: 'frame', id: 'f1' },
+      path: 'frame-1.html',
+      name: 'Frame 1',
+      text: 'hello',
+      replacing: null,
+    })
+    expect(store.liveWriting(id, 'agent')).not.toBeNull()
+
+    pauseNextGet = true
+    const inFlightApply = store.canvases.apply(id, [textNoteOp('n1', 'Stale')], 'client', 1)
+    await getEntered.promise
+
+    store.setAccount('acct-b')
+    releaseGet.resolve()
+    await expect(inFlightApply).rejects.toMatchObject({ code: 'conflict' })
+
+    const liveMap = (store.canvases as unknown as { live: Map<string, unknown> }).live
+    const storeInternals = store as unknown as {
+      users: Map<string, unknown>
+      soon: Map<string, unknown>
+      writingSent: Map<string, unknown>
+    }
+    expect(liveMap.size).toBe(0)
+    expect(store.liveWriting(id, 'agent')).toBeNull()
+    expect(storeInternals.users.size).toBe(0)
+    expect(storeInternals.soon.size).toBe(0)
+    expect(storeInternals.writingSent.size).toBe(0)
+
+    // Wait past WRITING_EVERY_MS (80ms) to confirm cancelled `soon` timers do not fire late.
+    const countAfterSwitch = writingEvents.length
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(writingEvents.length).toBe(countAfterSwitch)
   })
 })

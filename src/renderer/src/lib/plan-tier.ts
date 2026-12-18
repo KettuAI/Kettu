@@ -19,11 +19,15 @@ export function joinPlanTier(plan: string, tier: string | undefined): string {
 
 /**
  * A subscription's plan for the badge. Claude Code and Codex name it "<brand> <plan>", such as
- * "Claude Max" or "ChatGPT Plus", and the agent's mark already shows the brand.
+ * "Claude Max" or "ChatGPT Plus", and the agent's mark already shows the brand. Plan names that
+ * lead with "Team " (such as Google Antigravity's "Team Standard" / "Team Premium") have no brand
+ * prefix and are kept intact.
  */
 export function planTier(account: AgentAccount | null): string | null {
   if (account?.kind !== 'account') return null
-  const plan = account.label.trim().split(/\s+/).slice(1).join(' ')
+  const trimmed = account.label.trim()
+  if (/^team\s+/i.test(trimmed)) return joinPlanTier(trimmed, account.tier)
+  const plan = trimmed.split(/\s+/).slice(1).join(' ')
   if (!plan) return null
   return joinPlanTier(plan, account.tier)
 }

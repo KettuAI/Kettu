@@ -6855,6 +6855,54 @@ steps:
       reasoning_effort: 'high',
     })
     h.engine.close()
+
+    // With remembered fast-mode: false on Codex (even when config.toml defaults to priority),
+    // a legacy/unpinned step receives explicit fast-mode: false while an explicit fast: true pin wins.
+    const rememberedOffOpts = { ...codexOpts, remembered: { 'fast-mode': false } }
+    const h2 = await harness({
+      workflows: { three: THREE_STEPS },
+      agents: [agent('codex', ['6-luna'])],
+      optionsOf: (pick) => optionsOfPick(pick.agentId === 'codex' ? rememberedOffOpts : null, pick),
+      pickOf: (agentId, values) =>
+        pickOfOptions(agentId === 'codex' ? rememberedOffOpts : null, agentId, values),
+    })
+    const [wf2] = await h2.library.list()
+    await h2.library.setPin(wf2!.id, 'first', {
+      agentId: 'codex',
+      model: '6-luna',
+      effort: 'high',
+    })
+    await h2.library.setPin(wf2!.id, 'second', {
+      agentId: 'codex',
+      model: '6-luna',
+      effort: 'high',
+      fast: true,
+    })
+    const task2 = await h2.engine.start({
+      projectPath: '/repo',
+      workflowId: wf2!.id,
+      text: 'Honor remembered fast-mode false on legacy pins',
+      agentId: 'codex',
+      options: { model: '6-luna', reasoning_effort: 'high' },
+    })
+    await h2.settle()
+    expect(h2.created.find((c) => c.task.stepId === 'first')?.options).toEqual({
+      model: '6-luna',
+      reasoning_effort: 'high',
+      'fast-mode': false,
+    })
+    await h2.engine.report(h2.sessionOf(task2.id, 'first'), {
+      outcome: 'Next',
+      note: 'done first',
+      artifactId: null,
+    })
+    await h2.settle()
+    expect(h2.created.find((c) => c.task.stepId === 'second')?.options).toEqual({
+      model: '6-luna',
+      reasoning_effort: 'high',
+      'fast-mode': true,
+    })
+    h2.engine.close()
   })
 })
 
@@ -8404,5 +8452,443 @@ steps:
     expect(h.created[2]?.title).toBe('Release Flow · Plan Release')
 
     h.engine.close()
+  })
+
+  it('#6887: cleans up worktrees and avoids post-cancel createStep when cancelled during prepareLane', async () => {
+    let releaseBranchWorktree!: () => void
+    let branchCreateStartedResolve!: () => void
+    const branchCreateStarted = new Promise<void>((resolve) => {
+      branchCreateStartedResolve = resolve
+    })
+    const removed: { branch: string; mode: string }[] = []
+
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      createWorktree: async (_project, request) => {
+        if (request.branch?.endsWith('-front')) {
+          branchCreateStartedResolve()
+          await new Promise<void>((resolve) => {
+            releaseBranchWorktree = resolve
+          })
+        }
+        return {
+          path: `/wt/${request.branch ?? 'task'}`,
+          branch: request.branch ?? 'kettu/task',
+          base: request.base,
+          baseOid: 'c0ffee',
+        }
+      },
+      removeWorktree: async (_project, wt, mode) => {
+        removed.push({ branch: wt.branch, mode })
+      },
+    })
+
+    const task = await h.start('parallel')
+    const split = h.sessionOf(task.id, 'split')
+    await h.engine.report(split, done)
+    await h.engine.pick(split, [
+      { step: 'front', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'a' },
+      { step: 'back', agent: 'codex', model: 'gpt', effort: null, reason: 'b' },
+    ])
+
+    await branchCreateStarted
+    await h.engine.cancel(task.id)
+    releaseBranchWorktree()
+    await h.settle()
+
+    // Branch worktree created after cancel must be removed immediately and never start a step session.
+    expect(removed).toContainEqual({ branch: 'kettu/task-front', mode: 'delete' })
+    expect(h.created.some((item) => item.task.stepId === 'front')).toBe(false)
+    const frontRound = h.engine.get(task.id).rounds.find((r) => r.stepId === 'front')!
+    expect(frontRound.state).toBe('stopped')
+    h.engine.close()
+  })
+
+  it('#6887: deletes orphan step session and removes bySession when task is cancelled and deleted during createStep', async () => {
+    let releaseCreate!: () => void
+    let createStartedResolve!: () => void
+    const createStarted = new Promise<void>((resolve) => {
+      createStartedResolve = resolve
+    })
+    let callCount = 0
+
+    const h = await harness({
+      workflows: { ship: SHIP },
+      starting: async () => {
+        callCount++
+        if (callCount === 1) {
+          createStartedResolve()
+          await new Promise<void>((resolve) => {
+            releaseCreate = resolve
+          })
+        }
+      },
+    })
+
+    const task = await h.start('ship')
+    await createStarted
+    const createdSessionId = 's1'
+    expect(h.sessions.has(createdSessionId)).toBe(true)
+
+    await h.engine.cancel(task.id)
+    await h.engine.delete(task.id)
+    releaseCreate()
+    await h.settle()
+
+    // Orphaned session must not remain registered in bySession or alive in the session manager.
+    expect(h.sessions.has(createdSessionId)).toBe(false)
+    expect(h.engine.working(createdSessionId)).toBe(false)
+    await expect(h.engine.report(createdSessionId, done)).rejects.toThrow(
+      'This session does not work on a workflow step',
+    )
+    h.engine.close()
+  })
+
+  it('#6887: does not dispatch remote create_session when task is cancelled during list_agents', async () => {
+    let releaseListAgents!: () => void
+    let listAgentsStartedResolve!: () => void
+    const listAgentsStarted = new Promise<void>((resolve) => {
+      listAgentsStartedResolve = resolve
+    })
+    const remoteCalls: string[] = []
+    const remoteWorkflow = [
+      'format: 1',
+      'name: Remote Cancel Flow',
+      'steps:',
+      '  - id: remote-build',
+      '    name: Remote Build',
+      '    host: mac-mini',
+      '    project: /remote/repo',
+      '    prompt: Run remotely.',
+      '    outcomes:',
+      '      - name: Done',
+      '        end: done',
+    ].join('\n')
+
+    const h = await harness({
+      workflows: { remoteFlow: remoteWorkflow },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      remote: {
+        selfHostId: () => 'host-local',
+        selfHostName: () => 'Local',
+        call: async (call) => {
+          remoteCalls.push(call.kind)
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-mini',
+                  name: 'mac-mini',
+                  platform: 'darwin',
+                  online: true,
+                  self: false,
+                  projects: [{ path: '/remote/repo', name: 'repo' }],
+                  agents: [
+                    {
+                      id: 'codex',
+                      name: 'Codex',
+                      harnessId: 'codex',
+                      harnessName: 'Codex',
+                      ready: true,
+                      status: 'ready',
+                      mcp: true,
+                    },
+                  ],
+                  load: null,
+                },
+              ],
+            }
+          }
+          if (call.kind === 'list_agents') {
+            listAgentsStartedResolve()
+            await new Promise<void>((resolve) => {
+              releaseListAgents = resolve
+            })
+            return {
+              ok: true,
+              data: {
+                agents: [
+                  {
+                    id: 'codex',
+                    name: 'Codex',
+                    harnessId: 'codex',
+                    harnessName: 'Codex',
+                    status: 'ready',
+                    offersFullAccess: true,
+                    models: [{ id: 'gpt', name: 'GPT', efforts: null }],
+                    efforts: null,
+                  },
+                ],
+                roles: [],
+              },
+            }
+          }
+          return {
+            ok: true,
+            data: { id: 'remote-orphan', status: 'running', projectPath: '/remote/repo' },
+          }
+        },
+      },
+    })
+
+    const task = await h.start('remoteFlow')
+    await listAgentsStarted
+    await h.engine.cancel(task.id)
+    releaseListAgents()
+    await h.settle()
+
+    expect(remoteCalls).toContain('list_agents')
+    expect(remoteCalls).not.toContain('create_session')
+    h.engine.close()
+  })
+
+  it('#6887: holds engine lock until timed-out/cancelled mergeArrivals settles and avoids false not-committed copy', async () => {
+    let activeMerges = 0
+    let maxConcurrentMerges = 0
+    let slowMergeStartedResolve!: () => void
+    const slowMergeStarted = new Promise<void>((resolve) => {
+      slowMergeStartedResolve = resolve
+    })
+    let releaseSlowMerge!: () => void
+    let receivedSignal: AbortSignal | undefined
+    let secondBranchSlow = true
+
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      git: {
+        merge: async (_cwd, branch, _message, options) => {
+          if (branch === 'kettu/task-front') {
+            // First branch conflicts on join launch so the second branch stays queued for report().
+            return { merged: false, conflicts: ['src/app.ts'], error: null }
+          }
+          if (branch === 'kettu/task-back' && secondBranchSlow) {
+            secondBranchSlow = false
+            receivedSignal = options?.signal
+            activeMerges++
+            maxConcurrentMerges = Math.max(maxConcurrentMerges, activeMerges)
+            slowMergeStartedResolve()
+            await new Promise<void>((resolve) => {
+              releaseSlowMerge = resolve
+            })
+            activeMerges--
+            return { merged: false, conflicts: [], error: 'The command was aborted' }
+          }
+          activeMerges++
+          maxConcurrentMerges = Math.max(maxConcurrentMerges, activeMerges)
+          const res = { merged: true, conflicts: [] as string[], error: null }
+          activeMerges--
+          return res
+        },
+      },
+    })
+
+    const task = await h.start('parallel')
+    const split = h.sessionOf(task.id, 'split')
+    await h.engine.report(split, done)
+    await h.engine.pick(split, [
+      { step: 'front', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'a' },
+      { step: 'back', agent: 'codex', model: 'gpt', effort: null, reason: 'b' },
+    ])
+    await h.settle()
+
+    await h.engine.report(h.sessionOf(task.id, 'front'), done)
+    await h.engine.report(h.sessionOf(task.id, 'back'), done)
+    await h.engine.pick(h.sessionOf(task.id, 'back'), [
+      { step: 'join', agent: 'claude-code', model: 'opus', effort: null, reason: 'c' },
+    ])
+    await h.settle()
+
+    const joinSid = h.sessionOf(task.id, 'join')
+    const ac = new AbortController()
+    const firstReport = h.engine.report(
+      joinSid,
+      { outcome: 'Pass', note: 'Resolved first conflict', artifactId: null },
+      { signal: ac.signal, timeoutMs: 5_000 },
+    )
+    await slowMergeStarted
+    expect(receivedSignal).toBeDefined()
+    expect(receivedSignal!.aborted).toBe(false)
+
+    // Abort while mergeArrivals is still running inside the commit stage.
+    ac.abort()
+    const abortErr = await firstReport.catch((error: unknown) => error)
+    expect(abortErr).toBeInstanceOf(ReportAbortError)
+    expect(abortErr).toMatchObject({ code: 'cancelled', stage: 'commit' })
+    expect((abortErr as Error).message).not.toContain('the report was not committed')
+    expect(receivedSignal!.aborted).toBe(true)
+
+    // Retry immediately before the slow git merge exits: it must wait on the engine lock.
+    const retryReport = h.engine.report(joinSid, {
+      outcome: 'Pass',
+      note: 'Retry after abort',
+      artifactId: null,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(maxConcurrentMerges).toBe(1)
+
+    releaseSlowMerge()
+    const retryResult = await retryReport
+    expect(retryResult.accepted).toBe(true)
+    expect(maxConcurrentMerges).toBe(1)
+    expect(h.engine.get(task.id).status).toBe('done')
+    h.engine.close()
+  })
+
+  it('#6887: fails committed check when git status fails instead of swallowing error as clean', async () => {
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      git: {
+        uncommitted: async () => {
+          throw new Error('git status: fatal: Unable to create .git/index.lock: File exists.')
+        },
+      },
+    })
+
+    const task = await h.start('parallel')
+    const split = h.sessionOf(task.id, 'split')
+    const result = await h.engine.report(split, done)
+    expect(result.accepted).toBe(false)
+    expect(result.checks).toContainEqual(
+      expect.objectContaining({
+        check: 'committed',
+        ok: false,
+        detail: expect.stringContaining('.git/index.lock'),
+      }),
+    )
+    expect(h.engine.get(task.id).rounds[0]!.state).toBe('working')
+    h.engine.close()
+  })
+
+  it('#6887: cleans up worktrees on start failure/close and on cancel of parallel lanes', async () => {
+    const removedOnStartFail: { branch: string; mode: string }[] = []
+    const hFail = await harness({
+      workflows: { ship: SHIP },
+      titleTask: async () => {
+        throw new Error('title generator failed')
+      },
+      removeWorktree: async (_project, wt, mode) => {
+        removedOnStartFail.push({ branch: wt.branch, mode })
+      },
+    })
+    await expect(
+      hFail.engine.start(
+        {
+          projectPath: '/repo',
+          workflowId: hFail.workflowIds.ship!,
+          text: 'Test start failure cleanup',
+          agentId: 'claude-code',
+          options: { model: 'opus' },
+        },
+        { sessionId: 'origin-session' },
+      ),
+    ).rejects.toThrow('title generator failed')
+    expect(removedOnStartFail).toEqual([{ branch: 'kettu/task', mode: 'delete' }])
+    expect(hFail.engine.list()).toEqual([])
+    hFail.engine.close()
+
+    // Closing the engine while start() is creating a worktree must delete the worktree and reject.
+    let releaseCloseCreate!: () => void
+    let closeCreateStartedResolve!: () => void
+    const closeCreateStarted = new Promise<void>((resolve) => {
+      closeCreateStartedResolve = resolve
+    })
+    const removedOnClose: { branch: string; mode: string }[] = []
+    const hClose = await harness({
+      workflows: { ship: SHIP },
+      createWorktree: async (_project, request) => {
+        closeCreateStartedResolve()
+        await new Promise<void>((resolve) => {
+          releaseCloseCreate = resolve
+        })
+        return {
+          path: `/wt/${request.branch ?? 'task'}`,
+          branch: request.branch ?? 'kettu/task',
+          base: request.base,
+          baseOid: 'c0ffee',
+        }
+      },
+      removeWorktree: async (_project, wt, mode) => {
+        removedOnClose.push({ branch: wt.branch, mode })
+      },
+    })
+    const startPromise = hClose.start('ship')
+    await closeCreateStarted
+    hClose.engine.close()
+    releaseCloseCreate()
+    await expect(startPromise).rejects.toThrow('Workflow engine is closed')
+    expect(removedOnClose).toEqual([{ branch: 'kettu/task', mode: 'delete' }])
+    expect(hClose.engine.list()).toEqual([])
+
+    // Cancelling a running task with open parallel lanes must abandon and clean non-main worktrees.
+    const removedOnCancel: { branch: string; mode: string }[] = []
+    const hCancel = await harness({
+      workflows: { parallel: PARALLEL },
+      removeWorktree: async (_project, wt, mode) => {
+        removedOnCancel.push({ branch: wt.branch, mode })
+      },
+    })
+    const task = await hCancel.start('parallel')
+    const split = hCancel.sessionOf(task.id, 'split')
+    await hCancel.engine.report(split, done)
+    await hCancel.engine.pick(split, [
+      { step: 'front', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'a' },
+      { step: 'back', agent: 'codex', model: 'gpt', effort: null, reason: 'b' },
+    ])
+    await hCancel.settle()
+
+    await hCancel.engine.cancel(task.id)
+    await hCancel.settle()
+
+    expect(removedOnCancel).toEqual(
+      expect.arrayContaining([
+        { branch: 'kettu/task-front', mode: 'keep' },
+        { branch: 'kettu/task-back', mode: 'keep' },
+      ]),
+    )
+    expect(removedOnCancel.some((item) => item.branch === 'kettu/task')).toBe(false)
+    const stored = hCancel.store.get(task.id)!
+    expect(
+      stored.lanes.filter((lane) => lane.id !== 'main').every((lane) => lane.state === 'removed'),
+    ).toBe(true)
+    await hCancel.engine.delete(task.id)
+    hCancel.engine.close()
+  })
+
+  it('#6887: createTaskGit forwards AbortSignal to exec for merge and uncommitted checks', async () => {
+    const calls: { args: readonly string[]; signal?: AbortSignal }[] = []
+    const ac = new AbortController()
+    const git = createTaskGit(async (_file, args, options) => {
+      calls.push({ args, signal: options.signal })
+      if (args[0] === 'merge') {
+        ac.abort()
+        return {
+          code: null,
+          stdout: '',
+          stderr: '',
+          failure: 'killed',
+          message: 'The command was aborted',
+        }
+      }
+      return {
+        code: 128,
+        stdout: '',
+        stderr: 'fatal: Unable to create .git/index.lock: File exists.',
+        failure: null,
+        message: 'exit 128',
+      }
+    })
+
+    const mergeRes = await git.merge('/wt/task', 'kettu/task-a', 'Merge a', { signal: ac.signal })
+    expect(mergeRes.merged).toBe(false)
+    expect(mergeRes.conflicts).toEqual([])
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.signal).toBe(ac.signal)
+
+    const ac2 = new AbortController()
+    await expect(git.uncommitted('/wt/task', { signal: ac2.signal })).rejects.toThrow(
+      '.git/index.lock',
+    )
+    expect(calls[1]!.signal).toBe(ac2.signal)
   })
 })

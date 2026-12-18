@@ -493,8 +493,14 @@ export class SshVault {
 
   async setEnabled(enabled: boolean): Promise<SshVaultSnapshot> {
     if (this.enabled !== enabled) {
+      const prev = this.enabled
       this.enabled = enabled
-      await this.persistAndEmit()
+      try {
+        await this.persistAndEmit()
+      } catch (error) {
+        if (this.enabled === enabled) this.enabled = prev
+        throw error
+      }
     }
     return this.snapshot()
   }
@@ -631,6 +637,8 @@ export class SshVault {
       updatedAt: now,
     }
 
+    const prevEnabled = this.enabled
+    const prevRecord = anyExistingIndex >= 0 ? this.servers[anyExistingIndex] : undefined
     if (anyExistingIndex >= 0) {
       this.servers[anyExistingIndex] = record
       if (firstServer) this.enabled = true
@@ -640,7 +648,22 @@ export class SshVault {
       if (firstServer) this.enabled = true
     }
 
-    await this.persistAndEmit()
+    try {
+      await this.persistAndEmit()
+    } catch (error) {
+      if (anyExistingIndex >= 0) {
+        if (this.servers[anyExistingIndex] === record && prevRecord) {
+          this.servers[anyExistingIndex] = prevRecord
+        }
+      } else {
+        const idx = this.servers.indexOf(record)
+        if (idx >= 0) this.servers.splice(idx, 1)
+      }
+      if (firstServer && this.activeServerCount() === 0) {
+        this.enabled = prevEnabled
+      }
+      throw error
+    }
     return { ...record, groups: [...record.groups] }
   }
 
@@ -700,25 +723,52 @@ export class SshVault {
   async deleteServers(ids: readonly string[]): Promise<SshVaultSnapshot> {
     const targetSet = new Set(ids)
     const now = Date.now()
-    let changed = false
+    const deletedServers: Array<{ server: ManagedSshServer; prevUpdatedAt: number }> = []
+    const clearedJumps: Array<{
+      server: ManagedSshServer
+      prevJumpServerId: string
+      prevUpdatedAt: number
+    }> = []
 
     for (const server of this.servers) {
       if (!server.deletedAt && targetSet.has(server.id)) {
+        deletedServers.push({ server, prevUpdatedAt: server.updatedAt })
         server.deletedAt = now
         server.updatedAt = now
-        changed = true
       }
     }
     // Clear dangling jump references on remaining servers.
     for (const server of this.servers) {
       if (!server.deletedAt && server.jumpServerId && targetSet.has(server.jumpServerId)) {
+        clearedJumps.push({
+          server,
+          prevJumpServerId: server.jumpServerId,
+          prevUpdatedAt: server.updatedAt,
+        })
         delete server.jumpServerId
         server.updatedAt = now
-        changed = true
       }
     }
 
-    if (changed) await this.persistAndEmit()
+    if (deletedServers.length > 0 || clearedJumps.length > 0) {
+      try {
+        await this.persistAndEmit()
+      } catch (error) {
+        for (const { server, prevUpdatedAt } of deletedServers) {
+          if (server.deletedAt === now) {
+            delete server.deletedAt
+            server.updatedAt = prevUpdatedAt
+          }
+        }
+        for (const { server, prevJumpServerId, prevUpdatedAt } of clearedJumps) {
+          if (!server.deletedAt && server.jumpServerId === undefined && server.updatedAt === now) {
+            server.jumpServerId = prevJumpServerId
+            server.updatedAt = prevUpdatedAt
+          }
+        }
+        throw error
+      }
+    }
     return this.snapshot()
   }
 
@@ -994,13 +1044,26 @@ export class SshVault {
       updatedAt: now,
     }
 
+    const prevMeta = existingIndex >= 0 ? this.credentials[existingIndex] : undefined
     if (existingIndex >= 0) {
       this.credentials[existingIndex] = meta
     } else {
       this.credentials.push(meta)
     }
 
-    await this.persistAndEmit()
+    try {
+      await this.persistAndEmit()
+    } catch (error) {
+      if (existingIndex >= 0) {
+        if (this.credentials[existingIndex] === meta && prevMeta) {
+          this.credentials[existingIndex] = prevMeta
+        }
+      } else {
+        const idx = this.credentials.indexOf(meta)
+        if (idx >= 0) this.credentials.splice(idx, 1)
+      }
+      throw error
+    }
     return { ...meta }
   }
 
@@ -1071,30 +1134,60 @@ export class SshVault {
       updatedAt: Date.now(),
     }
 
+    const prevMeta = existingIndex >= 0 ? this.credentials[existingIndex] : undefined
     if (existingIndex >= 0) {
       this.credentials[existingIndex] = meta
     } else {
       this.credentials.push(meta)
     }
 
-    await this.persistAndEmit()
+    try {
+      await this.persistAndEmit()
+    } catch (error) {
+      if (existingIndex >= 0) {
+        if (this.credentials[existingIndex] === meta && prevMeta) {
+          this.credentials[existingIndex] = prevMeta
+        }
+      } else {
+        const idx = this.credentials.indexOf(meta)
+        if (idx >= 0) this.credentials.splice(idx, 1)
+      }
+      throw error
+    }
     return { ...meta }
   }
 
   async deleteCredential(id: string): Promise<SshVaultSnapshot> {
     const cred = this.credentials.find((c) => c.id === id && !c.deletedAt)
     if (!cred) return this.snapshot()
+    const prevCredUpdatedAt = cred.updatedAt
+    const detachedServers: Array<{ server: ManagedSshServer; prevUpdatedAt: number }> = []
     const now = Date.now()
     cred.deletedAt = now
     cred.updatedAt = now
     for (const server of this.servers) {
       if (!server.deletedAt && server.credentialId === id) {
+        detachedServers.push({ server, prevUpdatedAt: server.updatedAt })
         delete server.credentialId
         server.updatedAt = now
       }
     }
+    try {
+      await this.persistAndEmit()
+    } catch (error) {
+      if (cred.deletedAt === now) {
+        delete cred.deletedAt
+        cred.updatedAt = prevCredUpdatedAt
+      }
+      for (const { server, prevUpdatedAt } of detachedServers) {
+        if (!server.deletedAt && server.credentialId === undefined && server.updatedAt === now) {
+          server.credentialId = id
+          server.updatedAt = prevUpdatedAt
+        }
+      }
+      throw error
+    }
     await this.secrets.delete(id)
-    await this.persistAndEmit()
     return this.snapshot()
   }
 
@@ -1102,7 +1195,7 @@ export class SshVault {
   async deleteSyncedCredentials(ids: readonly string[]): Promise<SshVaultSnapshot> {
     const targetSet = new Set(ids)
     const now = Date.now()
-    const deletedIds: string[] = []
+    const deletedCreds: Array<{ cred: SshCredentialMeta; prevUpdatedAt: number }> = []
 
     for (const cred of this.credentials) {
       if (
@@ -1110,24 +1203,50 @@ export class SshVault {
         targetSet.has(cred.id) &&
         (cred.authType === 'managed_key' || cred.authType === 'managed_password')
       ) {
+        deletedCreds.push({ cred, prevUpdatedAt: cred.updatedAt })
         cred.deletedAt = now
         cred.updatedAt = now
-        deletedIds.push(cred.id)
       }
     }
-    if (deletedIds.length === 0) return this.snapshot()
+    if (deletedCreds.length === 0) return this.snapshot()
 
-    const deletedSet = new Set(deletedIds)
+    const deletedSet = new Set(deletedCreds.map((entry) => entry.cred.id))
+    const detachedServers: Array<{
+      server: ManagedSshServer
+      prevCredentialId: string
+      prevUpdatedAt: number
+    }> = []
     for (const server of this.servers) {
       if (!server.deletedAt && server.credentialId && deletedSet.has(server.credentialId)) {
+        detachedServers.push({
+          server,
+          prevCredentialId: server.credentialId,
+          prevUpdatedAt: server.updatedAt,
+        })
         delete server.credentialId
         server.updatedAt = now
       }
     }
-    for (const id of deletedIds) {
-      await this.secrets.delete(id)
+    try {
+      await this.persistAndEmit()
+    } catch (error) {
+      for (const { cred, prevUpdatedAt } of deletedCreds) {
+        if (cred.deletedAt === now) {
+          delete cred.deletedAt
+          cred.updatedAt = prevUpdatedAt
+        }
+      }
+      for (const { server, prevCredentialId, prevUpdatedAt } of detachedServers) {
+        if (!server.deletedAt && server.credentialId === undefined && server.updatedAt === now) {
+          server.credentialId = prevCredentialId
+          server.updatedAt = prevUpdatedAt
+        }
+      }
+      throw error
     }
-    await this.persistAndEmit()
+    for (const { cred } of deletedCreds) {
+      await this.secrets.delete(cred.id)
+    }
     return this.snapshot()
   }
 
@@ -1286,17 +1405,19 @@ export class SshVault {
   }
 
   private async persistAndEmit(): Promise<void> {
-    const fileData: VaultFile = {
-      version: 1,
-      enabled: this.enabled,
-      ...(this.configSignInMigrated ? { configSignInMigrated: true } : {}),
-      servers: this.servers,
-      credentials: this.credentials,
+    const run = (): Promise<void> => {
+      const fileData: VaultFile = {
+        version: 1,
+        enabled: this.enabled,
+        ...(this.configSignInMigrated ? { configSignInMigrated: true } : {}),
+        servers: this.servers,
+        credentials: this.credentials,
+      }
+      return writeFileAtomic(this.file, `${JSON.stringify(fileData, null, 2)}\n`)
     }
-    this.writeQueue = this.writeQueue.then(() =>
-      writeFileAtomic(this.file, `${JSON.stringify(fileData, null, 2)}\n`),
-    )
-    await this.writeQueue
+    const next = this.writeQueue.then(run, run)
+    this.writeQueue = next.catch(() => {})
+    await next
     this.onChanged(this.snapshot())
   }
 }

@@ -68,8 +68,10 @@ export type BrowserToolDeps = {
 
 /** What lets the agent use a tab the user opened in the session's browser. */
 export interface BrowserAccessDeps {
-  /** Full access uses a tab of the user's without asking. */
+  /** Full access uses a tab of the user's without asking (also true for relaxed surface access). */
   fullAccess(sessionId: string): boolean
+  /** True only when the session is explicitly in Full access mode (bypasses upload cards too). */
+  isFullAccess?(sessionId: string): boolean
   /** Asks the user in the thread whether the agent may use their tab. */
   ask(sessionId: string, tab: { id: string; title: string }): Promise<SurfaceAccessAnswer>
   /** 在会话流中发起交互审批卡，确认是否允许首次跨 Profile 切换至指定外部浏览器目标。 */
@@ -1370,6 +1372,10 @@ export class BrowserTools {
     upload: BrowserUploadApprovalRequest,
   ): Promise<SurfaceAccessAnswer | 'waiting'> {
     const access = this.deps.access
+    if (access?.isFullAccess?.(sessionId)) {
+      access.used(sessionId, upload.site)
+      return 'allow'
+    }
     if (!access?.askUpload) return 'deny'
     const key = `upload\n${sessionId}\n${upload.url}\n${upload.files.map((file) => file.path).join('\0')}`
     if (this.granted.delete(key)) return 'allow'

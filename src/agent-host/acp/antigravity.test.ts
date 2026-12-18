@@ -1365,6 +1365,40 @@ describe("agy's ACP mode", () => {
     connection.close()
   })
 
+  it('recognizes Google Workspace Team plans without consumer Ultra multiplier badges (#7264)', async () => {
+    const reported: Array<{ label: string; tier?: string }> = []
+    const { connection, signIns } = connect(
+      '1.5.31',
+      undefined,
+      [
+        {
+          name: 'Team Premium',
+          id: 'ws-gemini-teams-premium-tier',
+          upgradeUri: '',
+          description: '5x Team Standard',
+        } as unknown as typeof TIER,
+        {
+          name: 'Workspace Pay-As-You-Go',
+          id: 'agy-business-paygo-tier',
+          upgradeUri: '',
+        },
+      ],
+      true,
+      'end_turn',
+      {
+        account: (account) => {
+          reported.push({ label: account.label, ...(account.tier ? { tier: account.tier } : {}) })
+        },
+      },
+    )
+    await connection.initialize('1.0.0')
+    await connection.newSession('/repo')
+    await connection.newSession('/repo')
+    expect(reported).toEqual([{ label: 'Team Premium' }, { label: 'Workspace Pay-As-You-Go' }])
+    expect(signIns).toEqual(['oauth-personal', 'oauth-personal'])
+    connection.close()
+  })
+
   it('reads none of it on an earlier version', async () => {
     const { connection, accounts, signIns } = connect('1.4.3')
     const init = await connection.initialize('1.0.0')

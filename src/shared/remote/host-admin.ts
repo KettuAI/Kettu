@@ -807,12 +807,24 @@ export type DeviceReport =
   | { ok: true; zip: string; files: ReportFileInfo[]; size: number; ref: string }
   | { ok: false; reason: 'too_large' | 'failed' }
 
+/**
+ * Why a host cannot perform automatic/remote updates (`updates: false`); absent from older hosts,
+ * which clients treat as legacy daemons that only accept manual `kettu update`.
+ */
+export type HostUpdatesUnavailableReason =
+  'container' | 'foreground' | 'development' | 'package_manager'
+
 /** The host's own facts, and what it can do beyond its sessions. */
 export interface HostInfo extends AppInfo {
   /** Publishing artifacts, which the desktop app has and the daemon does not. */
   sharing: boolean
   /** Updating Kettu from Settings, which the desktop app has and the daemon does not. */
   updates: boolean
+  /**
+   * Why remote updates are unavailable when `updates` is false; absent from older hosts (treated
+   * as a legacy daemon without remote update RPC).
+   */
+  updatesUnavailableReason?: HostUpdatesUnavailableReason
   /**
    * Rich remote update lifecycle status and timing confirmation (`updates.confirm`); absent from
    * older hosts.

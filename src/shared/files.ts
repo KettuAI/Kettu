@@ -448,7 +448,9 @@ export function hostFilePreviewReducer(
     case 'editDraft':
       if (
         !state.selected ||
+        !state.selected.writable ||
         state.preview?.kind !== 'text' ||
+        !state.preview.editable ||
         state.preview.path !== state.selected.path
       ) {
         return state
@@ -495,13 +497,20 @@ export function hostFilePreviewReducer(
   }
 }
 
+function normalizeHostFileLineEndings(text: string): string {
+  return text.replace(/\r\n?/g, '\n')
+}
+
 export function isHostFilePreviewDirty(state: HostFilePreviewState): boolean {
   return (
     state.selected !== null &&
+    state.selected.writable &&
     state.preview?.kind === 'text' &&
+    state.preview.editable &&
     state.preview.path === state.selected.path &&
     state.draftText !== null &&
-    state.draftText !== state.preview.text
+    normalizeHostFileLineEndings(state.draftText) !==
+      normalizeHostFileLineEndings(state.preview.text)
   )
 }
 
@@ -514,7 +523,9 @@ export function getHostFileSaveTarget(
     state.loading ||
     state.hostId !== hostId ||
     !state.selected ||
+    !state.selected.writable ||
     state.preview?.kind !== 'text' ||
+    !state.preview.editable ||
     state.preview.path !== state.selected.path ||
     state.draftText === null
   ) {

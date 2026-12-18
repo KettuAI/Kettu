@@ -145,6 +145,43 @@ describe('the files a plugin holds', () => {
     expect(files.claimFiles(A, { text: 'no files' })).toEqual({ text: 'no files' })
     files.dispose()
   })
+
+  it('rejects duplicate handles in one claimFiles call atomically without taking any file', () => {
+    const files = new PluginFiles()
+    const one = files.put(A, bytes(2, 1))
+    const two = files.put(A, bytes(2, 2))
+
+    expect(() =>
+      files.claimFiles(A, {
+        text: 'dup',
+        files: [
+          { name: 'a.jpg', handle: one.handle },
+          { name: 'b.jpg', handle: two.handle },
+          { name: 'c.jpg', handle: one.handle },
+        ],
+      }),
+    ).toThrow(/unknown, already used or expired/)
+
+    // Neither handle was consumed by the rejected call, so a valid retry succeeds.
+    expect(files.has(A, one.handle)).toBe(true)
+    expect(files.has(A, two.handle)).toBe(true)
+    expect(
+      files.claimFiles(A, {
+        text: 'ok',
+        files: [
+          { name: 'a.jpg', handle: one.handle },
+          { name: 'b.jpg', handle: two.handle },
+        ],
+      }),
+    ).toEqual({
+      text: 'ok',
+      files: [
+        { name: 'a.jpg', bytes: bytes(2, 1) },
+        { name: 'b.jpg', bytes: bytes(2, 2) },
+      ],
+    })
+    files.dispose()
+  })
 })
 
 describe('network.download', () => {

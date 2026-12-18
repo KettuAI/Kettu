@@ -124,8 +124,12 @@ function SyncGateDialogBody({
   const submit = async (action: 'approve' | 'reject') => {
     const input = buildGateSubmitInput(items, selected, action)
     if (input.approveIds.length === 0 && input.rejectIds.length === 0) return
-    await resolveGateItems(input)
-    if (useConfigSyncStore.getState().state?.pendingApprovals.length === 0) onClose()
+    try {
+      await resolveGateItems(input)
+      if (useConfigSyncStore.getState().state?.pendingApprovals.length === 0) onClose()
+    } catch {
+      // Error is stored in actionError and displayed inside the dialog.
+    }
   }
 
   return (
@@ -308,16 +312,25 @@ function SyncKeyDialogBody({
 
   const copyRecovery = async () => {
     if (!latestRecovery?.recoveryCode) return
-    await navigator.clipboard.writeText(latestRecovery.recoveryCode)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1800)
+    try {
+      await navigator.clipboard.writeText(latestRecovery.recoveryCode)
+      setActionError(null)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1800)
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error))
+    }
   }
 
   const handleRestoreSubmit = async () => {
     const trimmed = restoreInput.trim()
     if (!trimmed) return
-    await restoreWithRecoveryCode(trimmed)
-    onClose()
+    try {
+      await restoreWithRecoveryCode(trimmed)
+      onClose()
+    } catch {
+      // Error is stored in actionError and displayed inside the dialog.
+    }
   }
 
   return (
@@ -413,7 +426,7 @@ function SyncKeyDialogBody({
                 variant="ghost"
                 size="sm"
                 loading={busy === 'reject-handoff'}
-                onClick={() => void rejectKeyHandoff(handoff.requestId)}
+                onClick={() => void rejectKeyHandoff(handoff.requestId).catch(() => {})}
               >
                 {t('sync.dialogs.key.rejectHandoff')}
               </SetButton>
@@ -421,7 +434,7 @@ function SyncKeyDialogBody({
                 variant="primary"
                 size="sm"
                 loading={busy === 'approve-handoff'}
-                onClick={() => void approveKeyHandoff(handoff.requestId)}
+                onClick={() => void approveKeyHandoff(handoff.requestId).catch(() => {})}
               >
                 {t('sync.dialogs.key.approveHandoff')}
               </SetButton>
@@ -480,7 +493,7 @@ function SyncKeyDialogBody({
                         variant="secondary"
                         size="sm"
                         loading={busy === 'request-handoff'}
-                        onClick={() => void requestKeyHandoff(peer.hostId)}
+                        onClick={() => void requestKeyHandoff(peer.hostId).catch(() => {})}
                       >
                         {t('sync.dialogs.key.requestFromPeer')}
                       </SetButton>
@@ -562,7 +575,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
   const maxSnapshots = state?.maxSnapshots ?? 10
 
   const handleResolve = (id: string, strategy: ConfigSyncConflictStrategy) => {
-    void resolveConflict(id, strategy)
+    void resolveConflict(id, strategy).catch(() => {})
   }
 
   return (
@@ -732,7 +745,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                 if (!confirmSnapshot) return
                 const targetId = confirmSnapshot.id
                 setConfirmSnapshot(null)
-                void restoreSnapshot(targetId)
+                void restoreSnapshot(targetId).catch(() => {})
               }}
             >
               {t('sync.dialogs.conflict.confirmRestoreAction')}
@@ -749,21 +762,39 @@ function SyncResetVaultDialog({ open, onClose }: { open: boolean; onClose: () =>
   const { t } = useTranslation('settings')
   const resetCloudVault = useConfigSyncStore((s) => s.resetCloudVault)
   const busy = useConfigSyncStore((s) => s.busy)
+  const actionError = useConfigSyncStore((s) => s.actionError)
+  const resetting = busy === 'reset-vault'
+
+  const handleConfirm = async () => {
+    try {
+      await resetCloudVault()
+      onClose()
+    } catch {
+      // Error is stored in actionError and displayed inside the dialog.
+    }
+  }
 
   return (
-    <AlertDialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <AlertDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !resetting) onClose()
+      }}
+    >
       <AlertDialogContent className={CONFIRM}>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('sync.danger.confirmTitle')}</AlertDialogTitle>
           <AlertDialogDescription>{t('sync.danger.confirmDescription')}</AlertDialogDescription>
         </AlertDialogHeader>
+        <ControlError error={actionError} wrap />
         <AlertDialogFooter>
-          <AlertDialogCancel>{t('sync.dialogs.cancel')}</AlertDialogCancel>
+          <AlertDialogCancel disabled={resetting}>{t('sync.dialogs.cancel')}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={busy === 'reset-vault'}
-            onClick={() => {
-              void resetCloudVault().finally(() => onClose())
+            disabled={resetting}
+            onClick={(event) => {
+              event.preventDefault()
+              void handleConfirm()
             }}
           >
             {t('sync.danger.confirmAction')}

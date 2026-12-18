@@ -143,6 +143,7 @@
     "barLevelPast": "本次权限：{{level}}",
     "barWatchOnlyHint": "此会话由 {{bot}} 托管，你在这里仅可查看、不能直接输入；标签显示的是 {{bot}} 本次实际拥有的执行权限。",
     "goToApproval": "前往审批",
+    "moreActions": "更多操作",
     "tellBot": "告诉 {{bot}}",
     "waitingInBot": "在 {{bot}} 里等你处理",
     "waitingBotHandles": "{{bot}} 正在处理这个请求",
@@ -781,7 +782,12 @@
     "create": "创建",
     "missingName": "先起个名字",
     "badHandle": "代号只能用小写字母、数字、- 和 _",
-    "noAgent": "这台电脑上没有能跑 Bot 的智能体"
+    "noAgent": "这台电脑上没有能跑 Bot 的智能体",
+    "avatarUploadFailed": "已创建「{{name}}」，但自定义头像上传失败",
+    "avatarRetryFailed": "「{{name}}」的自定义头像仍未上传成功",
+    "retryingAvatar": "正在为「{{name}}」上传头像…",
+    "avatarRetryDone": "已为「{{name}}」上传头像",
+    "retryAvatar": "重试上传"
   },
   "manage": {
     "title": "{{name}} 的设置",

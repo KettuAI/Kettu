@@ -1,4 +1,13 @@
-import { access, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1949,6 +1958,249 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     expect(projectList.map((p) => p.path)).toEqual([repoC])
     expect(
       (await manager.get(botA.id)).grants.some((g) => g.kind === 'project' && g.path === repoB),
+    ).toBe(true)
+  })
+
+  it('retries Bot grant cleanup for alreadyGone confirmed paths after saveBotConfig failure without widening scope (#7000)', async () => {
+    const repoA = path.join(fakeHome, 'workspace', 'retry-repo-a')
+    const repoB = path.join(fakeHome, 'workspace', 'retry-repo-b')
+    const repoC = path.join(fakeHome, 'workspace', 'retry-repo-c')
+    await mkdir(repoA, { recursive: true })
+    await mkdir(repoB, { recursive: true })
+    await mkdir(repoC, { recursive: true })
+
+    const { manager, projectList } = await createBotManager({
+      projects: [
+        { path: repoA, name: 'retry-repo-a', missing: false, lastOpenedAt: 1 },
+        { path: repoB, name: 'retry-repo-b', missing: false, lastOpenedAt: 2 },
+        { path: repoC, name: 'retry-repo-c', missing: false, lastOpenedAt: 3 },
+      ],
+    })
+    const botA = await manager.create({
+      name: 'Retry Cleanup Bot',
+      handle: 'retrycleanupbot',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'computer', hostId: null, level: 'full' },
+        { kind: 'project', hostId: null, path: repoA, name: 'retry-repo-a', level: 'commands' },
+        { kind: 'project', hostId: null, path: repoB, name: 'retry-repo-b', level: 'write' },
+        { kind: 'project', hostId: null, path: repoC, name: 'retry-repo-c', level: 'read' },
+        { kind: 'folder', hostId: null, path: path.join(fakeHome, 'workspace'), level: 'read' },
+        {
+          kind: 'project',
+          hostId: 'remote-1',
+          hostName: 'Build Box',
+          path: repoA,
+          name: 'retry-repo-a',
+          level: 'commands',
+        },
+      ],
+    })
+    const peerBot = await manager.create({
+      name: 'Retry Peer Bot',
+      handle: 'retrypeerbot',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: repoA, name: 'retry-repo-a', level: 'write' },
+      ],
+    })
+
+    let pendingAnswer: ((answer: BotTargetAccessAnswer) => void) | null = null
+    const asks: BotTargetAccessAsk[] = []
+    const tools = new BotTools({
+      list: () => manager.list(),
+      get: (id) => manager.get(id),
+      findByHandle: async (h) => {
+        const found = manager.findByHandle(h)
+        return found ? manager.get(found.id) : null
+      },
+      create: (d) => manager.create(d),
+      update: (id, c) => manager.update(id, c),
+      delete: (id) => manager.delete(id),
+      inspectTargetAccess: (p) => manager.inspectTargetAccess(p),
+      inspectRegisterProject: (p) => manager.inspectRegisterProject(p),
+      inspectUnregisterProjects: (p) => manager.inspectUnregisterProjects(p),
+      applyUnregisterProjects: (p) => manager.applyUnregisterProjects(p),
+      applyTargetAccessGrant: (p) => manager.applyTargetAccessGrant(p),
+      canAutoApproveTargetAccess: () => true,
+      workOf: (id) => manager.workOf(id),
+      handoff: vi.fn(),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => botA.id,
+      sessionAgent: () => 'claude-code',
+      agents: () => [fakeAgentStatus('claude-code', 'Claude Code')],
+      ask: () => ({ entryId: 'c1', answer: new Promise<BotAnswer>(() => {}) }),
+      settle: () => {},
+      askTargetAccess: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `ta-${asks.length}`,
+          answer: new Promise<BotTargetAccessAnswer>((resolve) => {
+            pendingAnswer = resolve
+          }),
+        }
+      },
+    })
+
+    // 1. Sidebar removal succeeds, then saveBotConfig fails -> project is gone, grant remains.
+    const botConfigTmp = path.join(tmpDir, 'user-data', 'bots', botA.id, 'bot.json.tmp')
+    await mkdir(botConfigTmp, { recursive: true })
+    try {
+      const failedCall = tools.call({ sessionId: 's-retry', project: tmpDir }, UNREGISTER_PROJECT, {
+        path: repoA,
+        reason: 'Remove repoA and clean its grant',
+      })
+      await vi.waitFor(() => expect(asks).toHaveLength(1))
+      pendingAnswer!({
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: [repoA],
+        unregisteredProjects: true,
+      })
+      const failedRes = await failedCall
+      expect(failedRes.isError).toBe(true)
+    } finally {
+      await rm(botConfigTmp, { recursive: true, force: true })
+    }
+    expect(projectList.some((p) => p.path === repoA)).toBe(false)
+    expect(
+      (await manager.get(botA.id)).grants.some(
+        (g) => g.kind === 'project' && g.hostId === null && g.path === repoA,
+      ),
+    ).toBe(true)
+
+    // 2. Retrying with cleanupGrants: false reports not_registered and leaves grant untouched.
+    const optOutRetry = await tools.call(
+      { sessionId: 's-retry', project: tmpDir },
+      UNREGISTER_PROJECT,
+      {
+        path: repoA,
+        cleanupGrants: false,
+        reason: 'Opt out of grant cleanup',
+      },
+    )
+    expect(optOutRetry.structuredContent).toMatchObject({
+      outcome: 'not_registered',
+      notRegistered: [repoA],
+    })
+    expect(asks).toHaveLength(1)
+
+    // 3. Retrying the same unregister_project (cleanupGrants: true) asks confirmation again
+    //    and finishes removing the stale standalone local project grant for repoA.
+    const retryCall = tools.call({ sessionId: 's-retry', project: tmpDir }, UNREGISTER_PROJECT, {
+      path: repoA,
+      reason: 'Retry removing repoA and clean its grant',
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(2))
+    expect(asks[1]?.availableProjects).toEqual([{ path: repoA, name: 'retry-repo-a' }])
+    pendingAnswer!({
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: [repoA],
+      unregisteredProjects: true,
+    })
+    const retryRes = await retryCall
+    expect(retryRes.structuredContent).toMatchObject({
+      outcome: 'allow_permanent',
+      unregisteredProjects: true,
+      removedProjects: [],
+      alreadyGone: [repoA],
+      removedGrantCount: 1,
+    })
+
+    // Only botA's standalone local repoA grant was removed; all other grants & peer Bot stay intact.
+    expect((await manager.get(botA.id)).grants).toEqual([
+      { kind: 'computer', hostId: null, level: 'full' },
+      { kind: 'project', hostId: null, path: repoB, name: 'retry-repo-b', level: 'write' },
+      { kind: 'project', hostId: null, path: repoC, name: 'retry-repo-c', level: 'read' },
+      { kind: 'folder', hostId: null, path: path.join(fakeHome, 'workspace'), level: 'read' },
+      {
+        kind: 'project',
+        hostId: 'remote-1',
+        hostName: 'Build Box',
+        path: repoA,
+        name: 'retry-repo-a',
+        level: 'commands',
+      },
+    ])
+    expect((await manager.get(peerBot.id)).grants).toEqual([
+      { kind: 'project', hostId: null, path: repoA, name: 'retry-repo-a', level: 'write' },
+    ])
+    const savedBotA = JSON.parse(
+      await readFile(path.join(tmpDir, 'user-data', 'bots', botA.id, 'bot.json'), 'utf8'),
+    ) as { grants: Array<{ kind: string; hostId?: string | null; path?: string }> }
+    expect(
+      savedBotA.grants.some(
+        (g) => g.kind === 'project' && (g.hostId ?? null) === null && g.path === repoA,
+      ),
+    ).toBe(false)
+
+    // 4. Subsequent call for repoA now reports not_registered because both project & grant are gone.
+    const afterDone = await tools.call(
+      { sessionId: 's-retry', project: tmpDir },
+      UNREGISTER_PROJECT,
+      {
+        path: repoA,
+        reason: 'Already cleaned up',
+      },
+    )
+    expect(afterDone.structuredContent).toMatchObject({
+      outcome: 'not_registered',
+      notRegistered: [repoA],
+    })
+
+    // 5. Batch retry security boundary: when repoB is already gone (with stale grant) and user
+    //    unchecks repoB while confirming repoC, repoB's grant must NOT be removed.
+    const repoBIdx = projectList.findIndex((p) => p.path === repoB)
+    projectList.splice(repoBIdx, 1)
+    const batchRetry = tools.call({ sessionId: 's-retry', project: tmpDir }, UNREGISTER_PROJECT, {
+      paths: [repoB, repoC],
+      reason: 'Batch cleanup',
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(3))
+    expect(asks[2]?.availableProjects).toEqual([
+      { path: repoB, name: 'retry-repo-b' },
+      { path: repoC, name: 'retry-repo-c' },
+    ])
+    pendingAnswer!({
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: [repoC],
+      unregisteredProjects: true,
+    })
+    const batchRes = await batchRetry
+    expect(batchRes.structuredContent).toMatchObject({
+      outcome: 'allow_permanent',
+      unregisteredProjects: true,
+      removedProjects: [{ path: repoC, name: 'retry-repo-c' }],
+      keptProjects: [{ path: repoB, name: 'retry-repo-b' }],
+      alreadyGone: [],
+      removedGrantCount: 1,
+    })
+    expect(
+      (await manager.get(botA.id)).grants.some(
+        (g) => g.kind === 'project' && g.hostId === null && g.path === repoB,
+      ),
+    ).toBe(true)
+    expect(
+      (await manager.get(botA.id)).grants.some(
+        (g) => g.kind === 'project' && g.hostId === null && g.path === repoC,
+      ),
+    ).toBe(false)
+
+    // 6. Traversal paths passed to applyUnregisterProjects never clean up alreadyGone grants.
+    const subDir = path.join(fakeHome, 'workspace', 'sub')
+    const traversalRes = await manager.applyUnregisterProjects({
+      botId: botA.id,
+      projectPaths: [`${subDir}${path.sep}..${path.sep}retry-repo-b`],
+      cleanupGrants: true,
+    })
+    expect(traversalRes.removedGrantCount).toBe(0)
+    expect(
+      (await manager.get(botA.id)).grants.some(
+        (g) => g.kind === 'project' && g.hostId === null && g.path === repoB,
+      ),
     ).toBe(true)
   })
 })

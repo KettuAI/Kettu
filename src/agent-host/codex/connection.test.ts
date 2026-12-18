@@ -5224,13 +5224,14 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     const opened = await connection.newSession('/project')
     await connection.setConfigOption(opened.sessionId, 'service-tier', 'ultrafast')
 
-    // Switch to Fast-only model: ultrafast is unsupported, so fast-mode shows false and turn omits serviceTier.
+    // Switch to Fast-only model: ultrafast is unsupported, so fast-mode shows false and turn sends
+    // explicit serviceTier="default" so config.toml cannot silently run fast.
     const onFastOnly = await connection.setConfigOption(opened.sessionId, 'model', 'gpt-6.1-sol')
     expect(onFastOnly.find((o) => o.id === 'service-tier')).toBeUndefined()
     expect(onFastOnly.find((o) => o.id === 'fast-mode')?.value).toBe(false)
     const p1 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'on sol' }])
     await until(() => server.sent('turn/start').length === 1)
-    expect(server.sent('turn/start')[0]).not.toHaveProperty('serviceTier')
+    expect(server.sent('turn/start')[0]).toMatchObject({ serviceTier: 'default' })
     server.notify('turn/completed', {
       threadId: opened.sessionId,
       turn: turn('turn-1', 'completed'),
@@ -5900,6 +5901,151 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     await until(() => codexCredits.length === 2)
     expect(codexCredits).toEqual(['available', 'unavailable'])
   })
+
+  it('ignores live account/rateLimits/updated during third-party Model API turns and routes official updates only to official targets (#6983)', async () => {
+    const { server, connection, accounts, balances, codexCredits } = await connect()
+    server.on('account/read', () => ({
+      account: { type: 'chatgpt', email: 'user@example.com', planType: 'plus' },
+      requiresOpenaiAuth: true,
+    }))
+    await connection.readAuthStatus()
+    expect(accounts.at(-1)).toMatchObject({ kind: 'account', label: 'ChatGPT Plus' })
+
+    let seq = 0
+    server.on('thread/start', (params) => {
+      const id = `thread-6983-${++seq}`
+      const modelProvider = (params.modelProvider as string | undefined) ?? 'openai'
+      return {
+        ...threadResponse(id),
+        modelProvider,
+        thread: { ...threadResponse(id).thread, modelProvider },
+      }
+    })
+
+    // 1. Third-party session open alone (idle and active): live rateLimits updates are ignored.
+    const custom = await connection.newSession('/project', {
+      providerLaunch: {
+        env: {},
+        codexThreadConfig: {
+          modelProvider: 'kettu_relay',
+          model: 'gpt-5-relay',
+          config: { model_provider: 'kettu_relay' },
+        },
+      },
+    })
+    const customTarget = threadTarget()
+    connection.register(custom.sessionId, customTarget.target)
+
+    const customTurn = connection.prompt(custom.sessionId, [{ type: 'text', text: 'via relay' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: custom.sessionId, turn: turn('turn-1') })
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'pro',
+        primary: { usedPercent: 88, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: null,
+        credits: { hasCredits: true, unlimited: false, balance: '99.00' },
+      },
+    })
+    await tick()
+    server.notify('turn/completed', {
+      threadId: custom.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await customTurn
+
+    // Also ignored while idle when only custom-provider sessions are open.
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'pro',
+        primary: { usedPercent: 77, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: null,
+        credits: { hasCredits: false, unlimited: false, balance: '0' },
+      },
+    })
+    await tick()
+    expect(accounts.at(-1)?.label).toBe('ChatGPT Plus')
+    expect(balances).toEqual([])
+    expect(codexCredits).toEqual([])
+    expect(customTarget.effects.some((effect) => effect.kind === 'limit')).toBe(false)
+
+    // 2. Official session also open: while third-party turn runs, live updates must not pollute
+    // official limits or fall back onto the idle official target.
+    const official = await connection.newSession('/project')
+    const officialTarget = threadTarget()
+    connection.register(official.sessionId, officialTarget.target)
+
+    const customTurn2 = connection.prompt(custom.sessionId, [{ type: 'text', text: 'relay 2' }])
+    await until(() => server.sent('turn/start').length === 2)
+    server.notify('turn/started', { threadId: custom.sessionId, turn: turn('turn-2') })
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'enterprise',
+        primary: { usedPercent: 95, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: null,
+        credits: { hasCredits: false, unlimited: false, balance: '0' },
+      },
+    })
+    await tick()
+    expect(accounts.at(-1)?.label).toBe('ChatGPT Plus')
+    expect(balances).toEqual([])
+    expect(codexCredits).toEqual([])
+    expect(officialTarget.effects.some((effect) => effect.kind === 'limit')).toBe(false)
+
+    // Concurrent official + custom turns: still ignored while custom turn is active.
+    const officialTurn = connection.prompt(official.sessionId, [{ type: 'text', text: 'official' }])
+    await until(() => server.sent('turn/start').length === 3)
+    server.notify('turn/started', { threadId: official.sessionId, turn: turn('turn-3') })
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'enterprise',
+        primary: { usedPercent: 91, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: null,
+      },
+    })
+    await tick()
+    expect(officialTarget.effects.some((effect) => effect.kind === 'limit')).toBe(false)
+
+    // Finish custom turn; now only the official turn is active, so live updates apply to official.
+    server.notify('turn/completed', {
+      threadId: custom.sessionId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await customTurn2
+
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'plus',
+        primary: { usedPercent: 31, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: null,
+        credits: { hasCredits: true, unlimited: false, balance: '12.50' },
+      },
+    })
+    await until(() => officialTarget.effects.some((effect) => effect.kind === 'limit'))
+    expect(officialTarget.effects).toContainEqual({
+      kind: 'limit',
+      limit: expect.objectContaining({ window: 'five_hour', usedPercent: 31 }),
+    })
+    expect(customTarget.effects.some((effect) => effect.kind === 'limit')).toBe(false)
+    expect(balances).toEqual([[{ label: 'Balance', amount: 12.5, currency: 'credits' }]])
+    expect(codexCredits).toEqual(['available'])
+
+    server.notify('turn/completed', {
+      threadId: official.sessionId,
+      turn: turn('turn-3', 'completed'),
+    })
+    await officialTurn
+  })
 })
 
 describe('inter-session notifications', () => {
@@ -6281,6 +6427,153 @@ describe('inter-session notifications', () => {
       'persistent',
     ])
     expect(opened.modelLevels?.[ultraModel.id]?.choices?.map((c) => c.value)).toEqual(['low'])
+
+    // When config.toml sets service_tier = "priority", newSession reflects priority across all
+    // fast-capable models in modelSpeeds, and explicit fast-mode=false sends serviceTier="default".
+    server.on('thread/start', () =>
+      threadResponse('thread-priority-default', {
+        model: fastOnlyModel.id,
+        serviceTier: 'priority',
+      }),
+    )
+    const priorityOpened = await connection.newSession('/project')
+    expect(priorityOpened.config.find((o) => o.id === 'fast-mode')?.value).toBe(true)
+    expect(priorityOpened.modelSpeeds?.[fastOnlyModel.id]).toMatchObject({
+      id: 'fast-mode',
+      type: 'boolean',
+      value: true,
+    })
+    expect(priorityOpened.modelSpeeds?.[ultraModel.id]).toMatchObject({
+      id: 'service-tier',
+      type: 'select',
+      value: 'priority',
+    })
+    expect(priorityOpened.modelSpeeds?.[noSpeedModel.id]).toBeNull()
+
+    const afterOff = await connection.setConfigOption(priorityOpened.sessionId, 'fast-mode', false)
+    expect(afterOff.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+    const p = connection.prompt(priorityOpened.sessionId, [{ type: 'text', text: 'standard tier' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({ serviceTier: 'default' })
+    server.notify('turn/completed', {
+      threadId: priorityOpened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await p
+  })
+
+  it('propagates configured service_tier across modelSpeeds on no-speed default models and on resume/load/fork (#7270)', async () => {
+    const fastOnlyModel = {
+      id: 'gpt-6.3-astra',
+      displayName: 'gpt-6.3-astra',
+      description: 'Fast-only model',
+      supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: 'Balanced' }],
+      defaultReasoningEffort: 'medium',
+      serviceTiers: [{ id: 'priority', name: 'Fast', description: '1.5x speed' }],
+      isDefault: false,
+    }
+    const ultraModel = {
+      id: 'gpt-6.2-sol',
+      displayName: 'gpt-6.2-sol',
+      description: 'Multi-tier model',
+      supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: 'Balanced' }],
+      defaultReasoningEffort: 'medium',
+      serviceTiers: [
+        { id: 'priority', name: 'Fast', description: '1.5x speed' },
+        { id: 'ultrafast', name: 'Ultrafast', description: 'Fastest' },
+      ],
+      isDefault: false,
+    }
+    const noSpeedModel = {
+      id: 'gpt-6-luna',
+      displayName: 'gpt-6-luna',
+      description: 'No speed tiers',
+      supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'Quick' }],
+      defaultReasoningEffort: 'low',
+      serviceTiers: [],
+      isDefault: true,
+    }
+
+    const { server, connection } = await connect()
+    server.on('model/list', () => ({
+      data: [noSpeedModel, fastOnlyModel, ultraModel],
+      nextCursor: null,
+    }))
+    server.on('config/read', () => ({
+      config: { service_tier: 'fast' },
+      layers: [{ name: { type: 'user' }, config: { service_tier: 'fast' } }],
+    }))
+    // Codex 0.178.0 returns serviceTier: null on thread/start when the default model has no speed tiers.
+    server.on('thread/start', () =>
+      threadResponse('thread-nospeed-default', {
+        model: noSpeedModel.id,
+        serviceTier: null,
+      }),
+    )
+
+    const opened = await connection.newSession('/project')
+    expect(opened.config.find((o) => o.id === 'fast-mode')).toBeUndefined()
+    expect(opened.modelSpeeds?.[fastOnlyModel.id]).toMatchObject({
+      id: 'fast-mode',
+      type: 'boolean',
+      value: true,
+    })
+    expect(opened.modelSpeeds?.[ultraModel.id]).toMatchObject({
+      id: 'service-tier',
+      type: 'select',
+      value: 'priority',
+    })
+    expect(opened.modelSpeeds?.[noSpeedModel.id]).toBeNull()
+
+    // Switching from the no-speed default model to a fast-capable model shows Fast on and runs priority.
+    const switched = await connection.setConfigOption(opened.sessionId, 'model', fastOnlyModel.id)
+    expect(switched.find((o) => o.id === 'fast-mode')?.value).toBe(true)
+    const p1 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'fast turn' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({ serviceTier: 'priority' })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await p1
+
+    // When thread/start explicitly returns serviceTier: null for a model that DOES support fast,
+    // trust thread/start rather than overriding it from config/read.
+    server.on('thread/start', () =>
+      threadResponse('thread-explicit-null', {
+        model: fastOnlyModel.id,
+        serviceTier: null,
+      }),
+    )
+    const nullOnFastModel = await connection.newSession('/project')
+    expect(nullOnFastModel.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+    expect(nullOnFastModel.modelSpeeds?.[fastOnlyModel.id]?.value).toBe(false)
+
+    // Resumed, loaded, and forked fast threads populate modelSpeeds with their active speed tier.
+    server.on('thread/resume', (params) =>
+      threadResponse(params.threadId as string, {
+        model: fastOnlyModel.id,
+        serviceTier: 'priority',
+      }),
+    )
+    const resumed = await connection.resumeSession('thread-resume-fast', '/project')
+    expect(resumed.modelSpeeds?.[fastOnlyModel.id]?.value).toBe(true)
+    expect(resumed.modelSpeeds?.[ultraModel.id]?.value).toBe('priority')
+
+    server.on('thread/items/list', () => ({ data: [], nextCursor: null }))
+    const loaded = await connection.loadSession('thread-load-fast', '/project')
+    expect(loaded.modelSpeeds?.[fastOnlyModel.id]?.value).toBe(true)
+    expect(loaded.modelSpeeds?.[ultraModel.id]?.value).toBe('priority')
+
+    server.on('thread/fork', () =>
+      threadResponse('thread-fork-fast', {
+        model: fastOnlyModel.id,
+        serviceTier: 'priority',
+      }),
+    )
+    const forked = await connection.forkSession('thread-resume-fast', '/project')
+    expect(forked.modelSpeeds?.[fastOnlyModel.id]?.value).toBe(true)
+    expect(forked.modelSpeeds?.[ultraModel.id]?.value).toBe('priority')
   })
 
   it('calibrates session context usage from the rollout for historical reasoning and unreported tool outputs (#3315)', async () => {

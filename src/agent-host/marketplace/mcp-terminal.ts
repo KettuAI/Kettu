@@ -653,7 +653,13 @@ export class McpTerminal {
     targetId: McpTerminalTarget,
     target: Target,
     reason: McpTerminalBackup['reason'],
-    writes: { path: string; before: string; existed: boolean; text: string; claude: boolean }[],
+    writes: {
+      path: string
+      before: string
+      existed: boolean
+      text: string | null
+      claude: boolean
+    }[],
     next: Target,
     lockedClaudePath: string | null = null,
   ): Promise<void> {
@@ -680,7 +686,8 @@ export class McpTerminal {
       try {
         const locked = lockedClaudePath ? path.resolve(lockedClaudePath) : null
         for (const item of writes) {
-          const put = () => writeInPlace(item.path, item.text)
+          const put = () =>
+            item.text === null ? rm(item.path, { force: true }) : writeInPlace(item.path, item.text)
           const needsLock = item.claude && (locked === null || path.resolve(item.path) !== locked)
           await (needsLock ? withClaudeLock(item.path, put) : put())
         }
@@ -749,7 +756,15 @@ export class McpTerminal {
           const edit = await this.toolEdit(setting, target.tools, ours, same ? text : undefined)
           if (edit) {
             if (same && writes[0]) writes[0].text = edit.text
-            else writes.push({ path: setting.file, ...edit, claude: false })
+            else if (same) {
+              writes.push({
+                path: reading.file.path,
+                before: reading.text,
+                existed: reading.existed,
+                text: edit.text,
+                claude: reading.file.layout === 'claude',
+              })
+            } else writes.push({ path: setting.file, ...edit, claude: false })
           }
           tools = ours
         }
@@ -1029,14 +1044,14 @@ export class McpTerminal {
           let text = reading.text
           if (edits.length > 0) {
             text = editServers(reading.text, reading.format, reading.container, edits)
+            writes.push({
+              path: reading.file.path,
+              before: reading.text,
+              existed: reading.existed,
+              text,
+              claude: reading.file.layout === 'claude',
+            })
           }
-          writes.push({
-            path: reading.file.path,
-            before: reading.text,
-            existed: reading.existed,
-            text,
-            claude: reading.file.layout === 'claude',
-          })
           const setting = this.toolSetting(reading)
           let tools: string[] = []
           if (setting) {
@@ -1044,8 +1059,16 @@ export class McpTerminal {
             const same = setting.file === reading.file.path
             const edit = await this.toolEdit(setting, [], tools, same ? text : undefined)
             if (edit) {
-              if (same) writes[0]!.text = edit.text
-              else writes.push({ path: setting.file, ...edit, claude: false })
+              if (same && writes[0]) writes[0].text = edit.text
+              else if (same) {
+                writes.push({
+                  path: reading.file.path,
+                  before: reading.text,
+                  existed: reading.existed,
+                  text: edit.text,
+                  claude: reading.file.layout === 'claude',
+                })
+              } else writes.push({ path: setting.file, ...edit, claude: false })
             }
           }
           await this.write(
@@ -1247,7 +1270,7 @@ export class McpTerminal {
         const writes: Parameters<McpTerminal['write']>[3] = []
         for (const file of backup.files) {
           const now = await readTextIfExists(file.path)
-          const text = file.blob ? await this.unsealText(file.blob) : ''
+          const text = file.blob !== null ? await this.unsealText(file.blob) : null
           writes.push({
             path: file.path,
             before: now ?? '',

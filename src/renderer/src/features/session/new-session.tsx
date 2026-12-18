@@ -48,6 +48,7 @@ import {
   type Workflow,
   type WireWorkflowEntry,
 } from '@shared/workflow'
+import { fastValueFromConfig } from '@shared/workflow-fast'
 import {
   isWorktreeEligible,
   normalizeProjectNewSessionWorkspace,
@@ -239,11 +240,14 @@ import { openTask } from './new-session/open-task'
 import {
   chooseWorkflowPermissionMode,
   clearWorkflowAiPlanError,
+  filterStepPinsForWorkflow,
+  getWorkflowDraftOverrides,
   resolveWorkflowSelection,
   runWorkflowAiPlan,
   setDraftStepModelMode,
   taskStarted,
   useWorkflowChoice,
+  workflowDraftScopeKey,
 } from './new-session/workflow-choice'
 import { WorkflowComposerCap } from './new-session/workflow-composer-cap'
 import { ModeSwitch } from './new-session/mode-switch'
@@ -667,14 +671,25 @@ function DraftComposer({
 
   const workflows = useHostWorkflows(hostId)
   const storedSelection = useWorkflowChoice((s) => (taskPath ? s.selections[taskPath] : undefined))
-  const draftStepPins = useWorkflowChoice((s) => s.stepPins)
+  const selection = useMemo(
+    () => (workflowMode ? resolveWorkflowSelection(storedSelection, workflows.entries) : null),
+    [workflowMode, storedSelection, workflows.entries],
+  )
+  const draftScopeKey = useMemo(
+    () => workflowDraftScopeKey(taskPath, selection, hostId),
+    [taskPath, selection, hostId],
+  )
+  const draftOverrides = useWorkflowChoice((s) =>
+    getWorkflowDraftOverrides(s.draftOverrides, draftScopeKey),
+  )
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
   const aiPlan = useWorkflowChoice((s) => (taskPath ? s.aiPlans[taskPath] : undefined))
   const aiDraft = aiPlan?.draft ?? null
   const aiPlanning = aiPlan?.pending != null
   const aiPlanError = aiPlan?.error ?? null
-  const draftStepModelMode = useWorkflowChoice((s) => s.stepModelMode)
-  const draftAutoPoolOverride = useWorkflowChoice((s) => s.autoPoolOverride)
+  const draftStepModelMode = draftOverrides.stepModelMode
+  const draftAutoPoolOverride = draftOverrides.autoPoolOverride
+  const workflowPermissionMode = draftOverrides.permissionMode
   const defaultStepAgent = useSettingsStore((s) => s.settings.workflow.defaultStepAgent)
   const workflowUsesAutoMode =
     draftStepModelMode === 'auto' ||
@@ -760,10 +775,6 @@ function DraftComposer({
   )
   const templateError = useWorktreeChoice((s) =>
     workingPath ? (s.templateError[workingPath] ?? null) : null,
-  )
-  const selection = useMemo(
-    () => (workflowMode ? resolveWorkflowSelection(storedSelection, workflows.entries) : null),
-    [workflowMode, storedSelection, workflows.entries],
   )
   const selectedLibraryEntry =
     selection?.kind === 'library'
@@ -957,12 +968,14 @@ function DraftComposer({
     const effortVal =
       effort?.pending?.value ??
       (typeof effort?.value === 'string' && effort.value ? effort.value : null)
+    const fastVal = !displayProvider && config ? fastValueFromConfig(config) : undefined
     return {
       agentId,
       model: modelVal ? String(modelVal) : null,
       effort: effortVal ? String(effortVal) : null,
+      ...(fastVal !== undefined ? { fast: fastVal } : {}),
     }
-  }, [agentId, model, effort])
+  }, [agentId, model, effort, displayProvider, config])
   // A used-up window of another model does not hold the picked one back. Select only the reached
   // limit index and formatted reset time from the 30 s clock so idle DraftComposer never re-renders.
   const reachedLimitKey = useClock((now) => {
@@ -1088,9 +1101,12 @@ function DraftComposer({
             worktreeBaseRepo,
           ) ?? { base: defaultTaskBase ?? 'HEAD' })
         : false
-    const pins = Object.keys(draftStepPins).length > 0 ? draftStepPins : undefined
-    const { maxRounds, maxDurationMinutes, stepModelMode, autoPoolOverride } =
-      useWorkflowChoice.getState()
+    const scopedOverrides = getWorkflowDraftOverrides(
+      useWorkflowChoice.getState().draftOverrides,
+      draftScopeKey,
+    )
+    const pins = filterStepPinsForWorkflow(scopedOverrides.stepPins, entry.workflow)
+    const { maxRounds, maxDurationMinutes, stepModelMode, autoPoolOverride } = scopedOverrides
     const currentDefaultStepAgent = useSettingsStore.getState().settings.workflow.defaultStepAgent
     const usesAutoMode =
       stepModelMode === 'auto' ||
@@ -1133,7 +1149,6 @@ function DraftComposer({
   }
 
   // The message leaves the draft with the request and comes back to it if the start fails.
-  const workflowPermissionMode = useWorkflowChoice((s) => s.permissionMode)
   const inheritedWorkflowLevel: WorkflowPermissionMode | null = (() => {
     if (parent && parentConfig) {
       const fromParent = captureTaskPermissionFromConfig(parent.agentId, parentConfig)?.level
@@ -1219,7 +1234,10 @@ function DraftComposer({
               options && opt.id in options ? { ...opt, value: options[opt.id]! } : opt,
             )
           : undefined
-        const explicitPermission = useWorkflowChoice.getState().permissionMode
+        const explicitPermission = getWorkflowDraftOverrides(
+          useWorkflowChoice.getState().draftOverrides,
+          draftScopeKey,
+        ).permissionMode
         const derivedLevel = settledConfig
           ? (captureTaskPermissionFromConfig(activeAgentId, settledConfig)?.level ?? undefined)
           : (inheritedWorkflowLevel ?? undefined)
@@ -1547,7 +1565,7 @@ function DraftComposer({
   }, [agentId, startingTask, rawMode, workflowPermissionMode, inheritedWorkflowLevel, t])
   const pickMode = (optionId: string, value: string | boolean) => {
     if (startingTask && agentId && typeof value === 'string' && isWorkflowPermissionMode(value)) {
-      chooseWorkflowPermissionMode(value)
+      chooseWorkflowPermissionMode(draftScopeKey, value)
       return Promise.resolve(true)
     }
     return pick(optionId, value)
@@ -1672,7 +1690,9 @@ function DraftComposer({
     void loadKettuRoles(hostId)
     refreshOnMenu(
       hostId,
-      railAgents.filter((s) => s.state === 'ready').map((s) => s.id),
+      railAgents
+        .filter((s) => s.state === 'ready' || (s.harnessId === 'codex' && s.state === 'available'))
+        .map((s) => s.id),
     )
   })
 
@@ -1766,7 +1786,7 @@ function DraftComposer({
                   render={
                     <button
                       type="button"
-                      onClick={() => setDraftStepModelMode('follow')}
+                      onClick={() => setDraftStepModelMode(draftScopeKey, 'follow')}
                       className="inline-flex h-7 items-center gap-1.5 rounded-full bg-(--control-on-tint) px-2.5 text-small font-medium text-(--control-on) transition-colors hover:opacity-90"
                     />
                   }

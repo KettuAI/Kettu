@@ -16,7 +16,7 @@ import {
 
 export type DeckAsk =
   | { do: 'undo' | 'retry' }
-  | { do: 'notes'; slide: number; text: string }
+  | { do: 'notes'; slide: number; text: string; flush?: boolean }
   | { do: 'edit'; edit: DeckEdit }
 
 /** Only the window that holds the frame drives it. */
@@ -54,7 +54,12 @@ window.addEventListener('message', (event) => {
     drive.slide <= DECK_MAX_SLIDE &&
     typeof drive.text === 'string'
   ) {
-    asked?.({ do: 'notes', slide: drive.slide, text: drive.text.slice(0, DECK_NOTES_CHARS) })
+    asked?.({
+      do: 'notes',
+      slide: drive.slide,
+      text: drive.text.slice(0, DECK_NOTES_CHARS),
+      ...(drive.flush === true && { flush: true }),
+    })
   }
 })
 const subscribe = (notify: () => void): (() => void) => {
