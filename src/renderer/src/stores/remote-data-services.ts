@@ -10,6 +10,7 @@ import type {
   UserForwardsStatus,
 } from '@shared/remote/user-forwards'
 import type { RemoteInboxSettings } from '@shared/settings'
+import { errorMessage } from '@renderer/lib/host'
 import type { HostScope } from './host-scope'
 
 const MIB = 1024 * 1024
@@ -29,6 +30,7 @@ export interface ScopedRemoteDataState {
   inbox: HostInboxStatus | null
   ports: DiscoveredLoopbackPort[]
   clientTunnels: ClientForwardTunnel[]
+  clientTunnelsError: string | null
   loaded: boolean
   busy: boolean
 }
@@ -38,6 +40,7 @@ const EMPTY_SCOPED: ScopedRemoteDataState = {
   inbox: null,
   ports: [],
   clientTunnels: [],
+  clientTunnelsError: null,
   loaded: false,
   busy: false,
 }
@@ -63,10 +66,26 @@ export function remoteDataScopeKey(isWebClient: boolean, hostId: string | null):
   return isWebClient ? 'web' : 'local'
 }
 
-function patchScope(key: string, patch: Partial<ScopedRemoteDataState>): void {
+const clientTunnelSeqByScope = new Map<string, number>()
+const busyCountByScope = new Map<string, number>()
+
+function nextClientTunnelSeq(key: string): number {
+  const next = (clientTunnelSeqByScope.get(key) ?? 0) + 1
+  clientTunnelSeqByScope.set(key, next)
+  return next
+}
+
+function isLatestClientTunnelSeq(key: string, seq: number): boolean {
+  return (clientTunnelSeqByScope.get(key) ?? 0) === seq
+}
+
+function updateScope(
+  key: string,
+  updater: (prev: ScopedRemoteDataState) => Partial<ScopedRemoteDataState>,
+): void {
   useRemoteDataServicesStore.setState((state) => {
     const prev = state.byScope[key] ?? EMPTY_SCOPED
-    const next = { ...prev, ...patch }
+    const next = { ...prev, ...updater(prev) }
     return {
       byScope: { ...state.byScope, [key]: next },
       ...(key === 'local'
@@ -79,6 +98,68 @@ function patchScope(key: string, patch: Partial<ScopedRemoteDataState>): void {
         : {}),
     }
   })
+}
+
+function patchScope(key: string, patch: Partial<ScopedRemoteDataState>): void {
+  updateScope(key, () => patch)
+}
+
+async function withScopeBusy<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const count = (busyCountByScope.get(key) ?? 0) + 1
+  busyCountByScope.set(key, count)
+  if (count === 1) patchScope(key, { busy: true })
+  try {
+    return await run()
+  } finally {
+    const remaining = Math.max(0, (busyCountByScope.get(key) ?? 1) - 1)
+    if (remaining === 0) {
+      busyCountByScope.delete(key)
+      patchScope(key, { busy: false })
+    } else {
+      busyCountByScope.set(key, remaining)
+    }
+  }
+}
+
+/** Inserts or updates a single client tunnel entry while preserving all other known tunnels. */
+export function upsertClientTunnel(
+  tunnels: readonly ClientForwardTunnel[],
+  tunnel: ClientForwardTunnel,
+): ClientForwardTunnel[] {
+  const index = tunnels.findIndex((item) => item.id === tunnel.id)
+  if (index === -1) return [...tunnels, tunnel]
+  return tunnels.map((item, idx) => (idx === index ? tunnel : item))
+}
+
+/** Removes only the closed client tunnel entry while preserving all other known tunnels. */
+export function removeClientTunnel(
+  tunnels: readonly ClientForwardTunnel[],
+  tunnelId: string,
+): ClientForwardTunnel[] {
+  return tunnels.filter((item) => item.id !== tunnelId)
+}
+
+function formatRefreshError(error: unknown): string {
+  return errorMessage(error).trim()
+}
+
+async function reconcileScopedClientTunnels(
+  scope: HostScope,
+  key: string,
+  hostId: string,
+  tunnelSeq: number,
+): Promise<void> {
+  try {
+    const clientTunnels = await scope.api.remote.listTunnels(hostId)
+    if (isLatestClientTunnelSeq(key, tunnelSeq)) {
+      patchScope(key, { clientTunnels, clientTunnelsError: null })
+    }
+  } catch (error) {
+    console.warn('Failed to refresh client tunnels', error)
+    if (isLatestClientTunnelSeq(key, tunnelSeq)) {
+      patchScope(key, { clientTunnelsError: formatRefreshError(error) })
+    }
+  }
 }
 
 /**
@@ -240,31 +321,48 @@ export function subscribeScopedRemoteData(scope: HostScope, key: string): () => 
 
 /** Fetches live port tunnel, discovered ports, client tunnels, and inbox status for `scope`. */
 export async function refreshScopedRemoteData(scope: HostScope, key: string): Promise<void> {
-  try {
-    const [userForwards, inbox, ports, clientTunnels] = await Promise.all([
-      scope.api.remote.userForwardsStatus(),
-      scope.api.remote.inboxStatus(),
-      scope.api.remote.listHostPorts().catch(() => [] as DiscoveredLoopbackPort[]),
-      scope.hostId !== null
-        ? scope.api.remote.listTunnels(scope.hostId).catch(() => [] as ClientForwardTunnel[])
-        : Promise.resolve([] as ClientForwardTunnel[]),
-    ])
-    patchScope(key, { userForwards, inbox, ports, clientTunnels, loaded: true })
-  } catch (error) {
-    console.warn('读取主机端口隧道与文件收件箱状态失败', error)
-    patchScope(key, { loaded: true })
+  const hostId = scope.hostId
+  const tunnelSeq = hostId !== null ? nextClientTunnelSeq(key) : null
+  const [userForwardsRes, inboxRes, portsRes, clientTunnelsRes] = await Promise.allSettled([
+    scope.api.remote.userForwardsStatus(),
+    scope.api.remote.inboxStatus(),
+    scope.api.remote.listHostPorts(),
+    hostId !== null
+      ? scope.api.remote.listTunnels(hostId)
+      : Promise.resolve([] as ClientForwardTunnel[]),
+  ])
+
+  const patch: Partial<ScopedRemoteDataState> = { loaded: true }
+  if (userForwardsRes.status === 'fulfilled') patch.userForwards = userForwardsRes.value
+  else console.warn('Failed to refresh host user forwards status', userForwardsRes.reason)
+
+  if (inboxRes.status === 'fulfilled') patch.inbox = inboxRes.value
+  else console.warn('Failed to refresh host inbox status', inboxRes.reason)
+
+  if (portsRes.status === 'fulfilled') patch.ports = portsRes.value
+
+  if (tunnelSeq === null) {
+    patch.clientTunnels = []
+    patch.clientTunnelsError = null
+  } else if (isLatestClientTunnelSeq(key, tunnelSeq)) {
+    if (clientTunnelsRes.status === 'fulfilled') {
+      patch.clientTunnels = clientTunnelsRes.value
+      patch.clientTunnelsError = null
+    } else {
+      console.warn('Failed to refresh client tunnels', clientTunnelsRes.reason)
+      patch.clientTunnelsError = formatRefreshError(clientTunnelsRes.reason)
+    }
   }
+
+  patchScope(key, patch)
 }
 
 /** Disconnects all active inbound port tunnels on the scoped host. */
 export async function disconnectAllScopedForwards(scope: HostScope, key: string): Promise<void> {
-  patchScope(key, { busy: true })
-  try {
+  return withScopeBusy(key, async () => {
     const userForwards = await scope.api.remote.disconnectAllUserForwards()
     patchScope(key, { userForwards, loaded: true })
-  } finally {
-    patchScope(key, { busy: false })
-  }
+  })
 }
 
 /** Opens a built-in local loopback TCP tunnel to a remote host port (Desktop remote scope). */
@@ -273,21 +371,22 @@ export async function openScopedClientTunnel(
   key: string,
   params: { remotePort: number; remoteHost?: string; localPort?: number },
 ): Promise<ClientForwardTunnel | null> {
-  if (!scope.hostId) return null
-  patchScope(key, { busy: true })
-  try {
+  const hostId = scope.hostId
+  if (!hostId) return null
+  return withScopeBusy(key, async () => {
     const tunnel = await scope.api.remote.openTunnel({
-      hostId: scope.hostId,
+      hostId,
       remotePort: params.remotePort,
       ...(params.remoteHost ? { remoteHost: params.remoteHost } : {}),
       ...(params.localPort !== undefined ? { localPort: params.localPort } : {}),
     })
-    const clientTunnels = await scope.api.remote.listTunnels(scope.hostId).catch(() => [tunnel])
-    patchScope(key, { clientTunnels })
+    const tunnelSeq = nextClientTunnelSeq(key)
+    updateScope(key, (prev) => ({
+      clientTunnels: upsertClientTunnel(prev.clientTunnels, tunnel),
+    }))
+    await reconcileScopedClientTunnels(scope, key, hostId, tunnelSeq)
     return tunnel
-  } finally {
-    patchScope(key, { busy: false })
-  }
+  })
 }
 
 /** Closes a built-in client-side TCP tunnel by ID. */
@@ -296,38 +395,33 @@ export async function closeScopedClientTunnel(
   key: string,
   tunnelId: string,
 ): Promise<void> {
-  if (!scope.hostId) return
-  patchScope(key, { busy: true })
-  try {
+  const hostId = scope.hostId
+  if (!hostId) return
+  return withScopeBusy(key, async () => {
     await scope.api.remote.closeTunnel(tunnelId)
-    const clientTunnels = await scope.api.remote.listTunnels(scope.hostId).catch(() => [])
-    patchScope(key, { clientTunnels })
-  } finally {
-    patchScope(key, { busy: false })
-  }
+    const tunnelSeq = nextClientTunnelSeq(key)
+    updateScope(key, (prev) => ({
+      clientTunnels: removeClientTunnel(prev.clientTunnels, tunnelId),
+    }))
+    await reconcileScopedClientTunnels(scope, key, hostId, tunnelSeq)
+  })
 }
 
 /** Disconnects all active local inbound port tunnels. */
 export async function disconnectAllLocalForwards(): Promise<void> {
-  patchScope('local', { busy: true })
-  try {
+  return withScopeBusy('local', async () => {
     const userForwards = await window.kettu.remote.disconnectAllUserForwards()
     patchScope('local', { userForwards, loaded: true })
-  } finally {
-    patchScope('local', { busy: false })
-  }
+  })
 }
 
 /** Opens the system folder picker to change the local host's inbox directory. */
 export async function chooseLocalInboxDir(): Promise<HostInboxStatus | null> {
-  patchScope('local', { busy: true })
-  try {
+  return withScopeBusy('local', async () => {
     const next = await window.kettu.remote.chooseInboxDir()
     if (next) patchScope('local', { inbox: next, loaded: true })
     return next
-  } finally {
-    patchScope('local', { busy: false })
-  }
+  })
 }
 
 /** Opens the local host's inbox directory in the system file manager. */

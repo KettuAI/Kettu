@@ -6043,4 +6043,261 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(agentInboxMod.useAgentInboxStore.getState().remoteErrors[REMOTE_HOST]).toBeUndefined()
     })
   })
+
+  describe('remote client tunnel list refresh failure resilience (#6914)', () => {
+    const HOST_ID = 'remote-host-6914'
+
+    const makeTunnel = (
+      id: string,
+      localPort: number,
+      remotePort: number,
+      createdAt: number,
+    ): import('@shared/remote/transfers').ClientForwardTunnel => ({
+      id,
+      hostId: HOST_ID,
+      localHost: '127.0.0.1',
+      localPort,
+      remoteHost: '127.0.0.1',
+      remotePort,
+      via: 'direct',
+      createdAt,
+    })
+
+    const makeScope = (overrides: {
+      listTunnels?: ReturnType<typeof vi.fn>
+      openTunnel?: ReturnType<typeof vi.fn>
+      closeTunnel?: ReturnType<typeof vi.fn>
+      userForwardsStatus?: ReturnType<typeof vi.fn>
+      inboxStatus?: ReturnType<typeof vi.fn>
+      listHostPorts?: ReturnType<typeof vi.fn>
+    }) => {
+      const remote = {
+        userForwardsStatus:
+          overrides.userForwardsStatus ??
+          vi.fn().mockResolvedValue({ enabled: true, activeTunnels: [] }),
+        inboxStatus:
+          overrides.inboxStatus ??
+          vi.fn().mockResolvedValue({
+            resolvedDir: '~/Downloads/Kettu Drop',
+            defaultDir: '~/Downloads/Kettu Drop',
+            isCustomDir: false,
+            freeBytes: 1024,
+            requireConfirm: true,
+            minFreeBytes: 512,
+            activeTransfers: 0,
+            recent: [],
+          }),
+        listHostPorts: overrides.listHostPorts ?? vi.fn().mockResolvedValue([]),
+        listTunnels: overrides.listTunnels ?? vi.fn().mockResolvedValue([]),
+        openTunnel: overrides.openTunnel ?? vi.fn(),
+        closeTunnel: overrides.closeTunnel ?? vi.fn(),
+      }
+      return {
+        scope: {
+          hostId: HOST_ID,
+          api: { remote },
+        } as unknown as import('./host-scope').HostScope,
+        remote,
+      }
+    }
+
+    it('preserves existing tunnels and records refresh error when listTunnels fails after open, then reconciles on recovery', async () => {
+      const mod = await import('./remote-data-services')
+      const t1 = makeTunnel('t-1', 41001, 3000, 1)
+      const t2 = makeTunnel('t-2', 41002, 5173, 2)
+      const t3 = makeTunnel('t-3', 41003, 8080, 3)
+
+      const listTunnels = vi
+        .fn()
+        .mockResolvedValueOnce([t1, t2])
+        .mockRejectedValueOnce(new Error('Host disconnected'))
+        .mockRejectedValueOnce(new Error('Still disconnected'))
+        .mockResolvedValueOnce([t1, t3])
+      const t3Updated = { ...t3, localPort: 41033 }
+      const openTunnel = vi.fn().mockResolvedValueOnce(t3).mockResolvedValueOnce(t3Updated)
+      const { scope } = makeScope({ listTunnels, openTunnel })
+
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnels).toEqual([
+        t1,
+        t2,
+      ])
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnelsError).toBe(
+        null,
+      )
+
+      // Opening t3 succeeds, but subsequent listTunnels fails: keep t1 & t2 and append t3.
+      const opened = await mod.openScopedClientTunnel(scope, HOST_ID, { remotePort: 8080 })
+      expect(opened).toEqual(t3)
+      const afterOpen = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterOpen?.clientTunnels).toEqual([t1, t2, t3])
+      expect(afterOpen?.clientTunnelsError).toBe('Host disconnected')
+      expect(afterOpen?.busy).toBe(false)
+
+      // Upserting an existing tunnel ID updates it in place without duplicating entries.
+      await mod.openScopedClientTunnel(scope, HOST_ID, { remotePort: 8080 })
+      const afterUpsert = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterUpsert?.clientTunnels).toEqual([t1, t2, t3Updated])
+      expect(afterUpsert?.clientTunnelsError).toBe('Still disconnected')
+
+      // Next successful refresh aligns with the host's authoritative list and clears the error.
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      const afterRecovery = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterRecovery?.clientTunnels).toEqual([t1, t3])
+      expect(afterRecovery?.clientTunnelsError).toBeNull()
+    })
+
+    it('removes only the closed tunnel and preserves remaining tunnels when listTunnels fails after close', async () => {
+      const mod = await import('./remote-data-services')
+      const t1 = makeTunnel('t-1', 41001, 3000, 1)
+      const t2 = makeTunnel('t-2', 41002, 5173, 2)
+      const t3 = makeTunnel('t-3', 41003, 8080, 3)
+
+      const listTunnels = vi
+        .fn()
+        .mockResolvedValueOnce([t1, t2, t3])
+        .mockRejectedValueOnce(new Error('Timed out listing port tunnels'))
+        .mockResolvedValueOnce([])
+      const closeTunnel = vi.fn().mockResolvedValue(undefined)
+      const { scope } = makeScope({ listTunnels, closeTunnel })
+
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      await mod.closeScopedClientTunnel(scope, HOST_ID, t2.id)
+
+      const afterClose = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterClose?.clientTunnels).toEqual([t1, t3])
+      expect(afterClose?.clientTunnelsError).toBe('Timed out listing port tunnels')
+      expect(afterClose?.busy).toBe(false)
+
+      // A genuine empty list on a later successful refresh clears both list and error.
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      const afterSync = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterSync?.clientTunnels).toEqual([])
+      expect(afterSync?.clientTunnelsError).toBeNull()
+    })
+
+    it('preserves known tunnels and records refresh error when refreshScopedRemoteData fails listTunnels', async () => {
+      const mod = await import('./remote-data-services')
+      const t1 = makeTunnel('t-1', 41001, 3000, 1)
+      const t2 = makeTunnel('t-2', 41002, 5173, 2)
+
+      const listTunnels = vi
+        .fn()
+        .mockResolvedValueOnce([t1, t2])
+        .mockRejectedValueOnce(new Error('IPC unavailable'))
+        .mockRejectedValueOnce(new Error(''))
+      const listHostPorts = vi
+        .fn()
+        .mockResolvedValueOnce([{ host: '127.0.0.1', port: 3000 }])
+        .mockResolvedValueOnce([
+          { host: '127.0.0.1', port: 3000 },
+          { host: '127.0.0.1', port: 5173 },
+        ])
+        .mockRejectedValueOnce(new Error('ports probe failed'))
+      const { scope } = makeScope({ listTunnels, listHostPorts })
+
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+
+      const afterFirstFail = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterFirstFail?.clientTunnels).toEqual([t1, t2])
+      expect(afterFirstFail?.clientTunnelsError).toBe('IPC unavailable')
+      expect(afterFirstFail?.ports).toEqual([
+        { host: '127.0.0.1', port: 3000 },
+        { host: '127.0.0.1', port: 5173 },
+      ])
+
+      // Empty-message errors still produce a non-null error marker and preserve known tunnels/ports.
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      const afterEmptyErr = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterEmptyErr?.clientTunnels).toEqual([t1, t2])
+      expect(afterEmptyErr?.clientTunnelsError).toBe('')
+      expect(afterEmptyErr?.ports).toEqual([
+        { host: '127.0.0.1', port: 3000 },
+        { host: '127.0.0.1', port: 5173 },
+      ])
+    })
+
+    it('leaves clientTunnels untouched and skips listTunnels when openTunnel or closeTunnel fails', async () => {
+      const mod = await import('./remote-data-services')
+      const t1 = makeTunnel('t-1', 41001, 3000, 1)
+      const t2 = makeTunnel('t-2', 41002, 5173, 2)
+
+      const listTunnels = vi.fn().mockResolvedValueOnce([t1, t2])
+      const openTunnel = vi.fn().mockRejectedValueOnce(new Error('Port in use'))
+      const closeTunnel = vi.fn().mockRejectedValueOnce(new Error('Close failed'))
+      const { scope } = makeScope({ listTunnels, openTunnel, closeTunnel })
+
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      listTunnels.mockClear()
+
+      await expect(
+        mod.openScopedClientTunnel(scope, HOST_ID, { remotePort: 8080 }),
+      ).rejects.toThrow('Port in use')
+      expect(listTunnels).not.toHaveBeenCalled()
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnels).toEqual([
+        t1,
+        t2,
+      ])
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.busy).toBe(false)
+
+      await expect(mod.closeScopedClientTunnel(scope, HOST_ID, t1.id)).rejects.toThrow(
+        'Close failed',
+      )
+      expect(listTunnels).not.toHaveBeenCalled()
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnels).toEqual([
+        t1,
+        t2,
+      ])
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.busy).toBe(false)
+    })
+
+    it('discards stale refreshScopedRemoteData tunnel results and errors after a newer open or close', async () => {
+      const mod = await import('./remote-data-services')
+      const t1 = makeTunnel('t-1', 41001, 3000, 1)
+      const t2 = makeTunnel('t-2', 41002, 5173, 2)
+
+      const staleList = deferred<import('@shared/remote/transfers').ClientForwardTunnel[]>()
+      const staleErr = deferred<import('@shared/remote/transfers').ClientForwardTunnel[]>()
+      const listTunnels = vi
+        .fn()
+        .mockResolvedValueOnce([t1])
+        .mockReturnValueOnce(staleList.promise)
+        .mockResolvedValueOnce([t1, t2])
+        .mockReturnValueOnce(staleErr.promise)
+        .mockResolvedValueOnce([t2])
+      const openTunnel = vi.fn().mockResolvedValueOnce(t2)
+      const closeTunnel = vi.fn().mockResolvedValueOnce(undefined)
+      const { scope } = makeScope({ listTunnels, openTunnel, closeTunnel })
+
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+
+      // Start a slow refresh, then complete a newer open before the slow refresh returns.
+      const pendingRefresh = mod.refreshScopedRemoteData(scope, HOST_ID)
+      await mod.openScopedClientTunnel(scope, HOST_ID, { remotePort: 5173 })
+      staleList.resolve([t1])
+      await pendingRefresh
+
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnels).toEqual([
+        t1,
+        t2,
+      ])
+      expect(
+        mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnelsError,
+      ).toBeNull()
+
+      // Start another slow refresh that will reject, then complete a newer close first.
+      const pendingErrRefresh = mod.refreshScopedRemoteData(scope, HOST_ID)
+      await mod.closeScopedClientTunnel(scope, HOST_ID, t1.id)
+      staleErr.reject(new Error('stale refresh failure'))
+      await pendingErrRefresh
+
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnels).toEqual([
+        t2,
+      ])
+      expect(
+        mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnelsError,
+      ).toBeNull()
+    })
+  })
 })

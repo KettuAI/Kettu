@@ -3379,7 +3379,9 @@
         "copied": "已复制 {{url}}",
         "copyUrl": "复制本地地址",
         "openBrowser": "在浏览器中打开",
-        "close": "关闭隧道"
+        "close": "关闭隧道",
+        "refreshFailed": "无法刷新隧道列表，当前保留上次已知隧道，可能与主机状态不一致。",
+        "refreshFailedReason": "无法刷新隧道列表：{{error}}"
       }
     },
     "inbox": {

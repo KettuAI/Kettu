@@ -3410,7 +3410,9 @@
         "copied": "Copied {{url}}",
         "copyUrl": "Copy local URL",
         "openBrowser": "Open in browser",
-        "close": "Close tunnel"
+        "close": "Close tunnel",
+        "refreshFailed": "Could not refresh the tunnel list. Showing the last known tunnels, which may be out of date.",
+        "refreshFailedReason": "Could not refresh the tunnel list: {{error}}"
       }
     },
     "inbox": {
