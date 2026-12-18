@@ -781,12 +781,14 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
   })
 })
 
-describe('bundled 46-provider catalog, single-address detection, and protocol error kinds', () => {
-  it('loads the bundled 46-entry catalog across all five groups including partner and local loopback presets', () => {
+describe('bundled 47-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 47-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
-    expect(manifest.presets.length).toBe(46)
+    expect(manifest.presets.length).toBe(47)
     const yuyu = manifest.presets.find((p) => p.id === 'yuyu')
     expect(yuyu?.category).toBe('partner')
+    expect(yuyu?.badge).toBe('Dual-route')
+    expect(yuyu?.zhBadge).toBe('双线加速')
     expect(yuyu?.balance).toEqual({ reader: 'new-api' })
     expect(yuyu?.keyUrl).toBe('https://www.kettu.sh/go/yuyu-api/app-provider')
     expect(yuyu?.dashboardUrl).toBe('https://www.kettu.sh/go/yuyu-api/app-provider')
@@ -802,6 +804,8 @@ describe('bundled 46-provider catalog, single-address detection, and protocol er
     ])
     const infistar = manifest.presets.find((p) => p.id === 'infistar')
     expect(infistar?.category).toBe('partner')
+    expect(infistar?.badge).toBe('¥5 credit')
+    expect(infistar?.zhBadge).toBe('送 ¥5')
     expect(infistar?.balance).toEqual({ reader: 'new-api' })
     expect(infistar?.keyUrl).toBe('https://www.kettu.sh/go/infistar/app-provider')
     expect(infistar?.dashboardUrl).toBe('https://www.kettu.sh/go/infistar/app-provider')
@@ -817,6 +821,8 @@ describe('bundled 46-provider catalog, single-address detection, and protocol er
     ])
     const hrouter = manifest.presets.find((p) => p.id === 'hrouter')
     expect(hrouter?.category).toBe('partner')
+    expect(hrouter?.badge).toBe('Invoices')
+    expect(hrouter?.zhBadge).toBe('可开票')
     expect(hrouter?.currency).toBe('CNY')
     expect(hrouter?.balance).toEqual({ reader: 'sub2api' })
     expect(hrouter?.keyUrl).toBe('https://www.kettu.sh/go/hrouter/app-provider')
@@ -827,6 +833,25 @@ describe('bundled 46-provider catalog, single-address detection, and protocol er
       responses: 'https://hrouter.net/v1',
       gemini: 'https://hrouter.net/v1beta',
     })
+    const apophiscode = manifest.presets.find((p) => p.id === 'apophiscode')
+    expect(apophiscode?.category).toBe('partner')
+    expect(apophiscode?.badge).toBe('¥3 bonus')
+    expect(apophiscode?.zhBadge).toBe('送 ¥3')
+    expect(apophiscode?.currency).toBe('USD')
+    expect(apophiscode?.balance).toEqual({ reader: 'new-api' })
+    expect(apophiscode?.keyUrl).toBe('https://www.kettu.sh/go/apophiscode/app-provider')
+    expect(apophiscode?.dashboardUrl).toBe('https://www.kettu.sh/go/apophiscode/app-provider')
+    expect(apophiscode?.endpoints).toEqual({
+      anthropic: 'https://www.apophiscode.com',
+      chat: 'https://www.apophiscode.com/v1',
+      responses: 'https://www.apophiscode.com/v1',
+      gemini: 'https://www.apophiscode.com/v1beta',
+    })
+    expect(apophiscode?.routes?.map((r) => ({ id: r.id, chat: r.endpoints.chat }))).toEqual([
+      { id: 'default', chat: 'https://www.apophiscode.com/v1' },
+      { id: 'asia', chat: 'https://speed.apophiscode.com/v1' },
+      { id: 'hk', chat: 'https://hk.apophiscode.com/v1' },
+    ])
     const locals = manifest.presets.filter((p) => p.category === 'local')
     expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])
     for (const preset of manifest.presets) {

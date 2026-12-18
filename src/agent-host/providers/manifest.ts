@@ -328,6 +328,20 @@ function readPreset(value: unknown): ProviderPreset | null {
   }
   if (isCatalogGroup(value.catalogGroup)) preset.catalogGroup = value.catalogGroup
   if (
+    typeof value.badge === 'string' &&
+    value.badge.trim().length > 0 &&
+    value.badge.length <= 24
+  ) {
+    preset.badge = value.badge.trim()
+  }
+  if (
+    typeof value.zhBadge === 'string' &&
+    value.zhBadge.trim().length > 0 &&
+    value.zhBadge.length <= 24
+  ) {
+    preset.zhBadge = value.zhBadge.trim()
+  }
+  if (
     typeof value.description === 'string' &&
     value.description.trim().length > 0 &&
     value.description.length <= 256

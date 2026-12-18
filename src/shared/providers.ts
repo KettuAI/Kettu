@@ -199,6 +199,9 @@ export interface ProviderPreset {
   category: ProviderPresetCategory
   /** Display section in the add-provider catalog. */
   catalogGroup?: ProviderCatalogGroup
+  /** Short corner badge shown beside the name on partner cards (for example promo credit or feature). */
+  badge?: string
+  zhBadge?: string
   /** Short one-line description (shown on partner cards or catalog hints). */
   description?: string
   zhDescription?: string

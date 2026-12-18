@@ -82,6 +82,7 @@ import {
   hostOfEndpoints,
   isBalanceSpecDraftValid,
   openExternalUrl,
+  presetBadge,
   presetConsoleName,
   presetDescription,
   presetDisplayName,
@@ -1047,27 +1048,32 @@ export function AddProviderDialog({
                           </span>
                         </h3>
                         <div className="kmp-cat-ads">
-                          {catalogGroups.partner.map((preset) => (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              className="kmp-cat-ad"
-                              onClick={() => resetForScreen({ kind: 'preset', preset })}
-                            >
-                              <ProviderMark
-                                id={preset.icon || preset.id}
-                                name={preset.name}
-                                size={28}
-                                boxSize={28}
-                              />
-                              <span className="kmp-cat-ad__t">
-                                <b>{presetDisplayName(preset)}</b>
-                                {presetDescription(preset) && (
-                                  <small>{presetDescription(preset)}</small>
-                                )}
-                              </span>
-                            </button>
-                          ))}
+                          {catalogGroups.partner.map((preset) => {
+                            const badge = presetBadge(preset)
+                            const description = presetDescription(preset)
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                className="kmp-cat-ad"
+                                onClick={() => resetForScreen({ kind: 'preset', preset })}
+                              >
+                                <ProviderMark
+                                  id={preset.icon || preset.id}
+                                  name={preset.name}
+                                  size={28}
+                                  boxSize={28}
+                                />
+                                <span className="kmp-cat-ad__t">
+                                  <span className="kmp-cat-ad__head">
+                                    <b>{presetDisplayName(preset)}</b>
+                                    {badge && <span className="kmp-cat-ad__badge">{badge}</span>}
+                                  </span>
+                                  {description && <small>{description}</small>}
+                                </span>
+                              </button>
+                            )
+                          })}
                         </div>
                       </section>
                     )}
