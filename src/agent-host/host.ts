@@ -1933,6 +1933,7 @@ export class AgentHost {
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
       canCreateBot: (sessionId) =>
         this.sessions.isUserMessageTurn(sessionId) && !this.bots.isHandoffMainTurn(sessionId),
+      mustConfirmCreateBot: (sessionId) => this.sessions.isSubOrDerivedSession(sessionId),
       canOpenBotChat: (sessionId) =>
         this.sessions.isUserBotMainTurn(sessionId) && this.bots.canOpenSiblingChat(sessionId),
       openBotChat: (params) => this.bots.openSiblingChat(params),

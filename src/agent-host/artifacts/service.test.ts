@@ -1423,13 +1423,20 @@ describe('MCP tool exposure by session role', () => {
   it('crops SESSION_TOOLS and BOT_TOOLS cleanly for normal, bot_main, and derived child sessions', async () => {
     const infoById: Record<
       string,
-      { origin: 'user' | 'bot_main' | 'bot_work'; startedBy: string | null; worktreePath?: string }
+      {
+        origin: 'user' | 'bot_main' | 'bot_work'
+        startedBy: string | null
+        parentId?: string | null
+        worktreePath?: string
+      }
     > = {
       'user-top': { origin: 'user', startedBy: null },
       'bot-main': { origin: 'bot_main', startedBy: null },
       'bot-work-wt': { origin: 'bot_work', startedBy: null, worktreePath: '/tmp/wt-1' },
       'bot-work-inplace': { origin: 'bot_work', startedBy: null },
-      'derived-child': { origin: 'user', startedBy: 'user-top' },
+      'derived-child': { origin: 'user', startedBy: 'user-top', parentId: 'user-top' },
+      'manual-child': { origin: 'user', startedBy: null, parentId: 'user-top' },
+      'remote-derived': { origin: 'user', startedBy: 'remote:host-b:parent-1', parentId: null },
     }
     const deps = {
       log: () => {},
@@ -1454,7 +1461,7 @@ describe('MCP tool exposure by session role', () => {
             projectPath: '/repo',
             status: 'ready',
             updatedAt: 1,
-            parentId: null,
+            parentId: role.parentId ?? null,
             startedBy: role.startedBy,
             archived: false,
             origin: role.origin,
@@ -1539,12 +1546,13 @@ describe('MCP tool exposure by session role', () => {
         'This work does not change code in a worktree of its own, so it has nothing to deliver.',
     })
 
-    // Derived child session (leaf): self-management session tools only, no Bot tools.
+    // Derived child session (leaf): self-management session tools + create_bot only (#5226).
     const child = await listAndCall('derived-child')
     expect(child.listed).toContain('get_session')
     expect(child.listed).toContain('read_session_history')
     expect(child.listed).toContain('rename_session')
     expect(child.listed).toContain('archive_session')
+    expect(child.listed).toContain('create_bot')
     expect(child.listed).not.toContain('list_targets')
     expect(child.listed).not.toContain('start_session')
     expect(child.listed).not.toContain('send_message')
@@ -1556,8 +1564,31 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('answer_work_request')
     expect(child.listed).not.toContain('escalate_work_request')
     expect(child.listed).not.toContain('handoff_to_bot')
-    expect(child.listed).not.toContain('create_bot')
+    expect(child.listed).not.toContain('update_bot')
+    expect(child.listed).not.toContain('delete_bot')
     expect(child.listed).not.toContain('open_bot_chat')
+    expect((await child.call('create_bot')).result.isError).toBeUndefined()
+    for (const blocked of ['update_bot', 'delete_bot', 'handoff_to_bot']) {
+      const res = await child.call(blocked)
+      expect(res.result.isError).toBe(true)
+      expect(res.result.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+
+    // Manual child sub-session & remote-started derived session share the same create_bot-only Bot boundary.
+    for (const id of ['manual-child', 'remote-derived'] as const) {
+      const sub = await listAndCall(id)
+      expect(sub.listed).toContain('create_bot')
+      expect(sub.listed).not.toContain('list_bots')
+      expect(sub.listed).not.toContain('get_bot')
+      expect(sub.listed).not.toContain('update_bot')
+      expect(sub.listed).not.toContain('delete_bot')
+      expect(sub.listed).not.toContain('handoff_to_bot')
+      expect(sub.listed).not.toContain('open_bot_chat')
+      expect((await sub.call('create_bot')).result.isError).toBeUndefined()
+      const deniedUpdate = await sub.call('update_bot')
+      expect(deniedUpdate.result.isError).toBe(true)
+      expect(deniedUpdate.result.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
   })
 
   it('lists start_session, list_targets, and list_agents for top-level Codex scratch sessions and explains omissions for derived/routine roles', async () => {
