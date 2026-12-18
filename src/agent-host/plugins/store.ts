@@ -103,6 +103,8 @@ export interface PluginRecord {
 export interface PluginsFile {
   version: 1
   plugins: Record<string, PluginRecord>
+  /** Plugin ids whose folders could not be removed during uninstall and await retry cleanup. */
+  pendingRemovals?: string[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -550,7 +552,19 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       toolAgents: toolAgentsOf(raw.toolAgents),
     }
   }
-  return { version: 1, plugins }
+  const pendingRemovals = Array.isArray(data.pendingRemovals)
+    ? [
+        ...new Set(
+          data.pendingRemovals.filter(
+            (item): item is string =>
+              typeof item === 'string' && PLUGIN_ID.test(item) && !(item in plugins),
+          ),
+        ),
+      ].slice(0, MAX_ITEMS)
+    : []
+  return pendingRemovals.length > 0
+    ? { version: 1, plugins, pendingRemovals }
+    : { version: 1, plugins }
 }
 
 export function emptyPluginsFile(): PluginsFile {

@@ -82,7 +82,12 @@ afterEach(async () => {
 /** A host's libraries around the service: the settings' lists, the skills on disk, the workflows. */
 async function host(
   data: PluginsFile = emptyPluginsFile(),
-  options: { autoUpdateSafeExtensions?: boolean } = {},
+  options: {
+    autoUpdateSafeExtensions?: boolean
+    removeDir?: (dir: string) => Promise<void>
+    onRemoved?: (id: string) => void | Promise<void>
+    onChanged?: () => void
+  } = {},
 ) {
   const settings = { skills: [] as MarketSkill[], servers: [] as MarketServer[] }
   let autoUpdateSafe = options.autoUpdateSafeExtensions ?? true
@@ -174,12 +179,18 @@ async function host(
     }),
     count: (id, version, reason) => counted.push(`${reason} ${id} ${version}`),
     secretsSet: () => told.secrets,
-    removed: (id) => told.removed.push(id),
+    removed: async (id) => {
+      told.removed.push(id)
+      await options.onRemoved?.(id)
+    },
     settingChanged: (id, key) => {
       told.settings.push(`${id}:${key}`)
     },
     autoUpdateSafeExtensions: () => autoUpdateSafe,
-    changed: () => {},
+    changed: () => {
+      options.onChanged?.()
+    },
+    ...(options.removeDir ? { removeDir: options.removeDir } : {}),
   })
   await plugins.load()
   const skillFile = (id: string, name: string): string =>
@@ -1741,5 +1752,133 @@ describe("a plugin's tools, settings and storage", () => {
     // Clearing the setting revokes the custom origin and never falls back to the manifest default.
     await h.plugins.setSetting(plugin.id, 'endpoint', '')
     expect(h.plugins.customOrigins(plugin.id)).toEqual([])
+  })
+
+  it('removes the record and cleans up runtime before deleting the plugin folder, and retries locked folders', async () => {
+    const order: string[] = []
+    let locked = true
+    let hRef: Awaited<ReturnType<typeof host>> | null = null
+    const h = await host(emptyPluginsFile(), {
+      onChanged: () => {
+        if (order.length > 0 || hRef?.saved().plugins) {
+          order.push(`changed:installed=${Object.keys(hRef?.saved().plugins ?? {}).length}`)
+        }
+      },
+      onRemoved: async (id) => {
+        order.push(`removed:${id}:exists=${existsSync(hRef!.plugins.folderOf(id))}`)
+      },
+      removeDir: async (dir) => {
+        order.push(`removeDir:${path.basename(dir)}:locked=${locked}`)
+        if (locked) {
+          throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+        }
+        await rm(dir, { recursive: true, force: true })
+      },
+    })
+    hRef = h
+    try {
+      const { plugin } = await installFolder(h)
+      const folder = h.plugins.folderOf(plugin.id)
+      order.length = 0
+
+      // Uninstall completes cleanly even when the folder is locked on disk.
+      await h.plugins.uninstall(plugin.id)
+
+      // Record removal and runtime cleanup both ran before touching the folder on disk.
+      expect(order).toEqual([
+        'changed:installed=0',
+        `removed:${plugin.id}:exists=true`,
+        `removeDir:${plugin.id}:locked=true`,
+      ])
+      expect(await h.plugins.list()).toEqual([])
+      expect(h.saved().plugins[plugin.id]).toBeUndefined()
+      expect(h.settings).toEqual({ skills: [], servers: [] })
+      expect(await h.library.list()).toEqual([])
+      expect(h.told.removed).toEqual([plugin.id])
+      expect(h.saved().pendingRemovals).toEqual([plugin.id])
+      expect(existsSync(folder)).toBe(true)
+
+      // Once the lock releases, retrying pending removals deletes the folder and clears state.
+      locked = false
+      await h.plugins.cleanupPendingRemovals()
+      expect(existsSync(folder)).toBe(false)
+      expect(h.saved().pendingRemovals).toBeUndefined()
+    } finally {
+      h.plugins.stop()
+    }
+  })
+
+  it('does not delete a reinstalled plugin folder when an earlier uninstall had a pending removal', async () => {
+    let failRemoval = true
+    const h = await host(emptyPluginsFile(), {
+      removeDir: async (dir) => {
+        if (failRemoval) {
+          throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
+        }
+        await rm(dir, { recursive: true, force: true })
+      },
+    })
+    try {
+      const { plugin } = await installFolder(h)
+      await h.plugins.uninstall(plugin.id)
+      expect(h.saved().pendingRemovals).toEqual([plugin.id])
+
+      // Reinstall while the old folder lock still prevents removal of old files.
+      const reinstalled = await installFolder(h)
+      expect(reinstalled.plugin.id).toBe(plugin.id)
+      expect(h.saved().pendingRemovals).toBeUndefined()
+
+      // Even after locks clear, cleanupPendingRemovals never touches the reinstalled folder.
+      failRemoval = false
+      await h.plugins.cleanupPendingRemovals()
+      expect(existsSync(h.plugins.folderOf(plugin.id))).toBe(true)
+      expect(await h.plugins.list()).toHaveLength(1)
+    } finally {
+      h.plugins.stop()
+    }
+  })
+
+  it('parses pendingRemovals safely, dropping invalid ids and already-installed plugins', () => {
+    const parsed = parsePluginsFile({
+      version: 1,
+      plugins: {},
+      pendingRemovals: [
+        'p0123456789ab',
+        'p0123456789ab',
+        '../escape',
+        'not-a-plugin-id',
+        'pabcdef012345',
+      ],
+    })
+    expect(typeof parsed).not.toBe('string')
+    if (typeof parsed === 'string') throw new Error(parsed)
+    expect(parsed.pendingRemovals).toEqual(['p0123456789ab', 'pabcdef012345'])
+  })
+
+  it('reports syncRemove as removed when directory deletion is deferred due to a lock', async () => {
+    let locked = true
+    const h = await host(emptyPluginsFile(), {
+      removeDir: async (dir) => {
+        if (locked) {
+          throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+        }
+        await rm(dir, { recursive: true, force: true })
+      },
+    })
+    try {
+      const plan = await h.plugins.inspect(fromMarket)
+      const plugin = await h.plugins.install(plan.token)
+      const res = await h.plugins.syncRemove(`kettu:${LISTING}`)
+      expect(res).toEqual({ removed: true })
+      expect(await h.plugins.list()).toEqual([])
+      expect(h.saved().pendingRemovals).toEqual([plugin.id])
+
+      locked = false
+      await h.plugins.cleanupPendingRemovals()
+      expect(existsSync(h.plugins.folderOf(plugin.id))).toBe(false)
+      expect(h.saved().pendingRemovals).toBeUndefined()
+    } finally {
+      h.plugins.stop()
+    }
   })
 })
