@@ -448,6 +448,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onConfirmQuit: never,
       onConfirmQuitResolved: never,
       setUnsaved: () => {},
+      setUnsavedGuards: () => {},
       setPageVisibility: () => {},
       closeWindow: () => {},
       reloadWindow: () => window.location.reload(),

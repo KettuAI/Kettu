@@ -19,6 +19,7 @@ import { folderOf, nameOf } from '@renderer/features/files/paths'
 import { cn } from '@renderer/lib/utils'
 import { saveAll } from '@renderer/stores/files'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { confirmUnsavedGuards } from '@renderer/stores/unsaved-guard'
 import { RunningWorkList } from './running-work'
 
 export interface QuitConfirmViewProps {
@@ -228,18 +229,57 @@ export function QuitConfirm() {
   const remote = useSettingsStore((s) => s.settings.remote.enabled)
   const keep = useRef<HTMLButtonElement>(null)
   const wait = useRef<HTMLButtonElement>(null)
+  const guardPromptRef = useRef<{ id: number; cancel: () => void } | null>(null)
   useEffect(() => {
+    const cancelActiveGuardPrompt = (): void => {
+      const active = guardPromptRef.current
+      if (!active) return
+      guardPromptRef.current = null
+      active.cancel()
+    }
     const offAsk = window.kettu.app.onConfirmQuit((next) => {
+      if (next.unsavedGuards?.length) {
+        setRequest(null)
+        cancelActiveGuardPrompt()
+        let settled = false
+        const settle = (proceed: boolean): void => {
+          if (settled) return
+          settled = true
+          if (guardPromptRef.current?.id === next.id) {
+            guardPromptRef.current = null
+          }
+          void window.kettu.app.respondQuit(next.id, proceed)
+        }
+        const handle = confirmUnsavedGuards(['settings', 'main'], {
+          onProceed: () => settle(true),
+          onAbort: () => settle(false),
+        })
+        if (!settled) {
+          guardPromptRef.current = {
+            id: next.id,
+            cancel: () => {
+              settled = true
+              handle.dismiss()
+            },
+          }
+        }
+        return
+      }
+      cancelActiveGuardPrompt()
       setSaveFailed(false)
       setNow(Date.now())
       setRequest(next)
     })
     const offResolved = window.kettu.app.onConfirmQuitResolved((id) => {
+      if (guardPromptRef.current?.id === id) {
+        cancelActiveGuardPrompt()
+      }
       setRequest((current) => (current?.id === id ? null : current))
     })
     return () => {
       offAsk()
       offResolved()
+      cancelActiveGuardPrompt()
     }
   }, [])
   const open = request !== null
