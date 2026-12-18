@@ -40,7 +40,13 @@ import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude
 import { AgentOptionsStore, agentOptionsFile } from '../agent-options'
 import { offered, pickedValues } from '../started-options'
 import { NATIVE_SIDE_BOUNDARY, nativeSidePrompt } from '../side-chat'
-import { ClaudeConnection, promptContent, type ClaudeConnectionOptions } from './connection'
+import {
+  canUseClaudeGenerateSessionTitle,
+  ClaudeConnection,
+  isRecognizedClaudeModel,
+  promptContent,
+  type ClaudeConnectionOptions,
+} from './connection'
 import { claudeSdkDriver } from './driver'
 import {
   ANSWER_IN_REPLY,
@@ -7089,6 +7095,273 @@ describe('session titles', () => {
     expect(target.effects.filter((effect) => effect.kind === 'title')).toEqual([])
     expect(s.sdk.last.calls.some((call) => call.method === 'generateSessionTitle')).toBe(false)
     expect(s.sdk.last.calls.some((call) => call.method === 'renameSession')).toBe(false)
+  })
+
+  it('syncs system/session_title_changed without logging ignored and prevents generateSessionTitle from clobbering it', async () => {
+    const s = await setup()
+    s.sdk.generatedTitle = 'Generated Title Should Not Clobber'
+    let releaseGenerate!: (title: string | null) => void
+    const baseQuery = s.sdk.query.bind(s.sdk)
+    s.sdk.query = (params) => {
+      const query = baseQuery(params) as FakeQuery
+      const origGen = query.generateSessionTitle.bind(query)
+      query.generateSessionTitle = async (description, options) => {
+        void origGen
+        query.calls.push({ method: 'generateSessionTitle', args: [description, options] })
+        return await new Promise<string | null>((resolve) => {
+          releaseGenerate = resolve
+        })
+      }
+      return query
+    }
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'system',
+        subtype: 'session_title_changed',
+        title: 'Hook Session Title',
+        session_id: query.sessionId,
+      })
+      query.finish()
+    }
+    const target = new Target()
+    const { sessionId } = await s.connection.newSession('/repo')
+    s.connection.register(sessionId, target)
+    await s.connection.prompt(sessionId, [
+      { type: 'text', text: 'Investigate auth timeout on custom gateway' },
+    ])
+    await vi.waitFor(() => expect(target.thread.session.title).toBe('Hook Session Title'))
+    releaseGenerate('Generated Title Should Not Clobber')
+    await settle()
+
+    expect(target.thread.session.title).toBe('Hook Session Title')
+    expect(target.effects.filter((effect) => effect.kind === 'title')).toEqual([
+      { kind: 'title', title: 'Hook Session Title' },
+    ])
+    expect(s.ignored).toEqual([])
+    expect(s.sdk.last.calls.some((call) => call.method === 'renameSession')).toBe(false)
+
+    // Subsequent system/session_title_changed (e.g. /rename) syncs cleanly too.
+    s.sdk.last.emit({
+      type: 'system',
+      subtype: 'session_title_changed',
+      title: 'Renamed Inside Claude',
+      session_id: sessionId,
+    })
+    await vi.waitFor(() => expect(target.thread.session.title).toBe('Renamed Inside Claude'))
+    expect(s.ignored).toEqual([])
+  })
+
+  it('queues early system/session_title_changed before register and suppresses hidden session title updates', async () => {
+    const s = await setup()
+    s.sdk.generatedTitle = 'Should Not Run'
+    const { sessionId } = await s.connection.newSession('/repo')
+    // Emitted before register() (e.g. SessionStart hook).
+    s.sdk.last.emit({
+      type: 'system',
+      subtype: 'session_title_changed',
+      title: 'Early Hook Title',
+      session_id: sessionId,
+    })
+    await settle()
+    const target = new Target()
+    s.connection.register(sessionId, target)
+    expect(target.thread.session.title).toBe('Early Hook Title')
+
+    await s.connection.prompt(sessionId, [
+      { type: 'text', text: 'Investigate auth timeout on custom gateway' },
+    ])
+    await settle()
+    expect(s.sdk.last.calls.some((call) => call.method === 'generateSessionTitle')).toBe(false)
+    expect(s.ignored).toEqual([])
+
+    // Hidden sessions ignore session_title_changed silently without logging ignored.
+    const hidden = await s.connection.newSession('/repo', { hidden: 'titles' })
+    const hiddenTarget = new Target()
+    s.connection.register(hidden.sessionId, hiddenTarget)
+    s.sdk.last.emit({
+      type: 'system',
+      subtype: 'session_title_changed',
+      title: 'Hidden Title',
+      session_id: hidden.sessionId,
+    })
+    await settle()
+    expect(hiddenTarget.thread.session.title).toBeNull()
+    expect(s.ignored).toEqual([])
+  })
+
+  it('classifies official Claude vs custom gateway models for generate_session_title safety', () => {
+    for (const official of [
+      'default',
+      'haiku',
+      'sonnet',
+      'opus[1m]',
+      'fable',
+      'claude-haiku-4-5-20251001',
+      'claude-sonnet-4-6[1m]',
+      'claude-opus-5-5',
+      'claude-3-5-haiku-20241022',
+      'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+      'claude-haiku-4-5@20251001',
+    ]) {
+      expect(isRecognizedClaudeModel(official)).toBe(true)
+    }
+    for (const custom of [
+      '',
+      'group/deepseekv41f[1m]',
+      'auto/deepseek-v4.1-flash[1m]',
+      'auto/claude-sonnet-4-6',
+      'deepseek-chat',
+      'glm-4.7',
+      'corp-sonnet',
+    ]) {
+      expect(isRecognizedClaudeModel(custom)).toBe(false)
+    }
+
+    expect(
+      canUseClaudeGenerateSessionTitle({
+        customGateway: false,
+        smallFastModel: null,
+        defaultHaikuModel: null,
+        configuredModel: null,
+        choiceModel: 'default',
+        observedModel: null,
+        listedModels: [],
+      }),
+    ).toBe(true)
+    expect(
+      canUseClaudeGenerateSessionTitle({
+        customGateway: true,
+        smallFastModel: 'group/deepseekv41f[1m]',
+        defaultHaikuModel: 'group/deepseekv41f[1m]',
+        configuredModel: 'group/deepseekv41f[1m]',
+        choiceModel: 'group/deepseekv41f[1m]',
+        observedModel: null,
+        listedModels: [],
+      }),
+    ).toBe(false)
+    expect(
+      canUseClaudeGenerateSessionTitle({
+        customGateway: true,
+        smallFastModel: null,
+        defaultHaikuModel: null,
+        configuredModel: null,
+        choiceModel: 'auto/claude-sonnet-4-6',
+        observedModel: null,
+        listedModels: [
+          {
+            value: 'auto/claude-sonnet-4-6',
+            resolvedModel: 'claude-sonnet-4-6',
+            displayName: 'Claude Sonnet 4.6',
+            description: '',
+          },
+        ],
+      }),
+    ).toBe(false)
+    expect(
+      canUseClaudeGenerateSessionTitle({
+        customGateway: true,
+        smallFastModel: null,
+        defaultHaikuModel: null,
+        configuredModel: 'claude-sonnet-4-6',
+        choiceModel: 'claude-sonnet-4-6',
+        observedModel: null,
+        listedModels: [],
+      }),
+    ).toBe(true)
+  })
+
+  it('skips generateSessionTitle and clears per-session ownTitles on custom gateways with non-Anthropic models (#7354)', async () => {
+    const s = await setup()
+    s.sdk.settings = {
+      env: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+        ANTHROPIC_AUTH_TOKEN: 'magpie-token',
+        ANTHROPIC_SMALL_FAST_MODEL: 'group/deepseekv41f[1m]',
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'group/deepseekv41f[1m]',
+      },
+      model: 'group/deepseekv41f[1m]',
+    }
+    s.sdk.generatedTitle = 'Should Never Be Asked'
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish()
+    }
+    const target = new Target()
+    const { sessionId } = await s.connection.newSession('/repo')
+    s.connection.register(sessionId, target)
+
+    expect(s.connection.ownTitlesFor?.(sessionId)).toBeNull()
+    expect(s.connection.ownTitlesFor?.('missing-session')).toBeUndefined()
+
+    await s.connection.prompt(sessionId, [
+      { type: 'text', text: 'Investigate gateway title generation with DeepSeek model' },
+    ])
+    await settle()
+
+    expect(s.sdk.last.calls.some((call) => call.method === 'generateSessionTitle')).toBe(false)
+    expect(target.thread.session.title).toBeNull()
+
+    // Explicit system/session_title_changed still syncs cleanly on custom gateways.
+    s.sdk.last.emit({
+      type: 'system',
+      subtype: 'session_title_changed',
+      title: 'Gateway Hook Title',
+      session_id: sessionId,
+    })
+    await vi.waitFor(() => expect(target.thread.session.title).toBe('Gateway Hook Title'))
+    expect(s.ignored).toEqual([])
+  })
+
+  it('updates ownTitlesFor dynamically when switching to a custom gateway model and emits titleFallback on runtime failure', async () => {
+    const s = await setup()
+    s.sdk.settings = {
+      env: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+        ANTHROPIC_AUTH_TOKEN: 'magpie-token',
+      },
+    }
+    s.sdk.init = {
+      ...s.sdk.init,
+      models: [
+        { value: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', description: '' },
+        { value: 'group/deepseekv41f[1m]', displayName: 'DeepSeek V4.1F', description: '' },
+      ],
+    }
+
+    // 1. Switching to a non-Anthropic model on a custom gateway disables native generateSessionTitle.
+    const switched = await s.connection.newSession('/repo')
+    expect(s.connection.ownTitlesFor?.(switched.sessionId)).toBe('sent')
+    await s.connection.setConfigOption(switched.sessionId, 'model', 'group/deepseekv41f[1m]')
+    expect(s.connection.ownTitlesFor?.(switched.sessionId)).toBeNull()
+
+    // 2. Runtime unrecognized_model error on generateSessionTitle flips ownTitlesFor to null and emits titleFallback.
+    s.sdk.titleError = new Error(
+      '[claude-code:unrecognized_model] {"model":"group/deepseekv41f[1m]","query_source":"generate_session_title"}',
+    )
+    const fallbackTarget = new Target()
+    const opened = await s.connection.newSession('/repo')
+    s.connection.register(opened.sessionId, fallbackTarget)
+    expect(s.connection.ownTitlesFor?.(opened.sessionId)).toBe('sent')
+    await s.connection.prompt(opened.sessionId, [
+      { type: 'text', text: 'Investigate runtime unrecognized_model fallback' },
+    ])
+    await vi.waitFor(() => expect(fallbackTarget.effects).toContainEqual({ kind: 'titleFallback' }))
+    expect(s.connection.ownTitlesFor?.(opened.sessionId)).toBeNull()
+    const callsAfterFirst = s.sdk.last.calls.filter(
+      (call) => call.method === 'generateSessionTitle',
+    ).length
+    expect(callsAfterFirst).toBe(1)
+
+    // Subsequent turns do not call generateSessionTitle again after nativeTitleFailed.
+    s.sdk.titleError = null
+    await s.connection.prompt(opened.sessionId, [
+      { type: 'text', text: 'Follow up after fallback on custom gateway' },
+    ])
+    await settle()
+    expect(s.sdk.last.calls.filter((call) => call.method === 'generateSessionTitle').length).toBe(
+      callsAfterFirst,
+    )
   })
 })
 

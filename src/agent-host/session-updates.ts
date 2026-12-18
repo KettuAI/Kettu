@@ -117,6 +117,9 @@ export type MapperEffect =
   // Extra usage starts or stops letting requests through while the plan's used-up windows refuse them.
   | { kind: 'extra-usage'; inUse: boolean }
   | { kind: 'title'; title: string | null }
+  // The adapter's native session title generator failed or cannot run for this session, so the
+  // host may fall back to its own lightweight title writer.
+  | { kind: 'titleFallback' }
   | { kind: 'ignored'; variant: string; detail: string }
   | {
       kind: 'tool'

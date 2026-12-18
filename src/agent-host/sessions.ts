@@ -17094,6 +17094,11 @@ export class SessionManager {
         this.persist(live)
         break
       }
+      case 'titleFallback':
+        if (!live.replaying && live.turn === null && live.record.origin !== 'bot_main') {
+          this.maybeWriteTitle(live)
+        }
+        break
       case 'ignored':
         this.deps.diagnostics.ignored(agentId, live.id, `${effect.variant}: ${effect.detail}`)
         break
@@ -29673,7 +29678,9 @@ export class SessionManager {
       live.routineTurnStarted = true
       this.deps.routine?.current?.turnStarted(live.id)
     }
-    if (live.record.origin !== 'bot_main') this.maybeWriteTitle(live)
+    if (live.record.origin !== 'bot_main' && !this.defersFallbackTitleToTurnEnd(live)) {
+      this.maybeWriteTitle(live)
+    }
     void this.runTurn(live, turn)
   }
 
@@ -29880,6 +29887,21 @@ export class SessionManager {
   }
 
   /**
+   * Whether an own-titling adapter with per-session fallback (`ownTitlesFor`) should defer Kettu's
+   * lightweight title writer until the turn settles, letting upstream hooks
+   * (`system/session_title_changed`) claim the title first without spawning a redundant hidden
+   * session or racing them.
+   */
+  private defersFallbackTitleToTurnEnd(live: Live): boolean {
+    const runtime = this.deps.agents.runtime(live.record.agentId)
+    if (!runtime) return false
+    return (
+      runtime.init.capabilities.ownTitles !== null &&
+      typeof runtime.connection.ownTitlesFor === 'function'
+    )
+  }
+
+  /**
    * Starts a written title for the message that gave the session its first title, when a turn of
    * it starts (or ends for an eligible personal `bot_main` chat): once, and again on a later turn
    * only after the last try failed 5 minutes ago.
@@ -29967,10 +29989,20 @@ export class SessionManager {
     try {
       const runtime = await this.deps.agents.ensureReady(agentId)
       if (this.stopped) return
-      // Only an agent that titles none has Kettu pay for one; keep titleLanguage so an incoming
-      // upstream English title can still be localized into the sending client's UI language.
-      if (runtime.init.capabilities.ownTitles !== null) {
-        live.titlePrompt = null
+      // Only an agent (or session) that titles none has Kettu pay for one; keep titleLanguage so
+      // an incoming upstream English title can still be localized into the sending client's UI
+      // language, and keep titlePrompt when the adapter supports per-session own-title fallback.
+      const ownTitlesFor =
+        typeof runtime.connection.ownTitlesFor === 'function'
+          ? runtime.connection.ownTitlesFor.bind(runtime.connection)
+          : null
+      const ownTitles = ownTitlesFor
+        ? live.record.acpSessionId
+          ? ownTitlesFor(live.record.acpSessionId)
+          : undefined
+        : runtime.init.capabilities.ownTitles
+      if (ownTitles !== null) {
+        if (!ownTitlesFor) live.titlePrompt = null
         return
       }
       const { value: title } = await this.runLightTask({
@@ -34095,8 +34127,13 @@ export class SessionManager {
     this.followAgentTurn(live)
     // An agent that lists its titles sends none in the thread: the turn's end reads the session's.
     this.maybeReadListedTitle(live, this.userMessages(live) === 1)
-    if (live.record.origin === 'bot_main' && stopReason !== 'cancelled') {
-      // Bot 个人对话延后到首轮结束再触发自动起名，避免与首轮内派发任务改名竞态或白耗额度。
+    if (
+      stopReason !== 'cancelled' &&
+      (live.record.origin === 'bot_main' || this.defersFallbackTitleToTurnEnd(live))
+    ) {
+      // Defer personal Bot chats and own-titling fallback sessions until the turn settles so
+      // upstream hooks (such as Claude `system/session_title_changed`) or in-turn renames win
+      // without racing or spawning a redundant hidden title session.
       this.maybeWriteTitle(live)
     }
     this.checkpoint(live)

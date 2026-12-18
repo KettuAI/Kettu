@@ -5032,6 +5032,272 @@ describe('agent-given session titles', () => {
       connection.close()
     }
   })
+
+  it('syncs Claude system/session_title_changed while preserving user manual renames (#7354)', async () => {
+    const sdkDir = await mkdtemp(path.join(dir, 'claude-sdk-title-event-'))
+    const entry = path.join(sdkDir, 'sdk.mjs')
+    await writeFile(path.join(sdkDir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+    const sdk = new FakeClaudeSdk()
+    const ignored: string[] = []
+    sdk.settings = {
+      env: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+        ANTHROPIC_AUTH_TOKEN: 'magpie-token',
+        ANTHROPIC_SMALL_FAST_MODEL: 'group/deepseekv41f[1m]',
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'group/deepseekv41f[1m]',
+      },
+      model: 'group/deepseekv41f[1m]',
+    }
+    sdk.script = (query) => {
+      query.running()
+      if (query.options.persistSession !== false) {
+        query.emit({
+          type: 'system',
+          subtype: 'session_title_changed',
+          title: 'Magpie Hook Title',
+          session_id: query.sessionId,
+        })
+      }
+      query.finish()
+    }
+    const connection = claudeSdkDriver(async () => sdk).connect({
+      def: CLAUDE_CODE,
+      hooks: {
+        traffic: () => {},
+        account: () => {},
+        ignored: (_id, what) => ignored.push(what),
+        log: () => {},
+      },
+      spec: {
+        command: entry,
+        args: [],
+        env: { CLAUDE_CODE_EXECUTABLE: '/opt/claude/bin/claude' },
+        shell: false,
+        display: { command: entry, args: [], env: {} },
+      },
+      env: { PATH: '/usr/bin', HOME: dir },
+      claudeSettingsDir: path.join(sdkDir, 'settings'),
+      spawn: () => new FakeChild() as never,
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'claude-code' as const, kettu: false, init, connection }
+    const agents = {
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      status: () => ({ capabilities: init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents, settings: titleSettings })
+    await sessions.load()
+
+    try {
+      const created = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: 'Analyze gateway timeout and model routing' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(created.id).title).toBe('Magpie Hook Title'))
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const mainQuery = sdk.queries.find((query) => query.options.persistSession !== false)!
+      expect(mainQuery.calls.some((call) => call.method === 'generateSessionTitle')).toBe(false)
+      expect(sdk.queries.filter((query) => query.options.persistSession === false)).toHaveLength(0)
+      expect(ignored).toEqual([])
+
+      await sessions.flush()
+      const saved = (await index())?.sessions.find((record) => record.id === created.id)
+      expect(saved?.title).toBe('Magpie Hook Title')
+      expect(saved?.titleSource).toBe('agent')
+
+      // Manual rename by the user must never be overwritten by subsequent session_title_changed.
+      sessions.rename(created.id, 'User Manual Title')
+      expect(sessions.summary(created.id).title).toBe('User Manual Title')
+      mainQuery.emit({
+        type: 'system',
+        subtype: 'session_title_changed',
+        title: 'Late Hook Overwrite',
+        session_id: mainQuery.sessionId,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(sessions.summary(created.id).title).toBe('User Manual Title')
+      // Clearing customTitle restores the pre-rename agent title, not the blocked late event.
+      sessions.rename(created.id, null)
+      expect(sessions.summary(created.id).title).toBe('Magpie Hook Title')
+      await sessions.flush()
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('falls back to Kettu lightModel title generation on custom gateway Claude sessions without calling generateSessionTitle (#7354)', async () => {
+    const sdkDir = await mkdtemp(path.join(dir, 'claude-sdk-gateway-title-'))
+    const entry = path.join(sdkDir, 'sdk.mjs')
+    await writeFile(path.join(sdkDir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+    const sdk = new FakeClaudeSdk()
+    sdk.settings = {
+      env: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+        ANTHROPIC_AUTH_TOKEN: 'magpie-token',
+        ANTHROPIC_SMALL_FAST_MODEL: 'group/deepseekv41f[1m]',
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'group/deepseekv41f[1m]',
+      },
+      model: 'group/deepseekv41f[1m]',
+    }
+    sdk.script = (query) => {
+      query.running()
+      if (query.options.persistSession === false) {
+        query.emit({
+          type: 'assistant',
+          message: {
+            id: 'msg_title',
+            model: 'group/deepseekv41f[1m]',
+            content: [{ type: 'text', text: '{"0":"Gateway Auto Title"}' }],
+          },
+          parent_tool_use_id: null,
+          uuid: 'uuid-title',
+          session_id: query.sessionId,
+        })
+      }
+      query.finish()
+    }
+    const connection = claudeSdkDriver(async () => sdk).connect({
+      def: CLAUDE_CODE,
+      hooks: {
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      },
+      spec: {
+        command: entry,
+        args: [],
+        env: { CLAUDE_CODE_EXECUTABLE: '/opt/claude/bin/claude' },
+        shell: false,
+        display: { command: entry, args: [], env: {} },
+      },
+      env: { PATH: '/usr/bin', HOME: dir },
+      claudeSettingsDir: path.join(sdkDir, 'settings'),
+      spawn: () => new FakeChild() as never,
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'claude-code' as const, kettu: false, init, connection }
+    const agents = {
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      status: () => ({ capabilities: init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents, settings: titleSettings })
+    await sessions.load()
+
+    try {
+      const created = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: 'Investigate custom gateway model routing and timeouts' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(created.id).title).toBe('Gateway Auto Title'))
+      const visibleQueries = sdk.queries.filter((query) => query.options.persistSession !== false)
+      const hiddenQueries = sdk.queries.filter((query) => query.options.persistSession === false)
+      expect(visibleQueries).toHaveLength(1)
+      expect(visibleQueries[0]!.calls.some((call) => call.method === 'generateSessionTitle')).toBe(
+        false,
+      )
+      expect(hiddenQueries).toHaveLength(1)
+
+      await sessions.flush()
+      const saved = (await index())?.sessions.find((record) => record.id === created.id)
+      expect(saved?.title).toBe('Gateway Auto Title')
+      expect(saved?.titleSource).toBe('written')
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('falls back to Kettu lightModel when Claude generateSessionTitle fails with unrecognized_model at runtime (#7354)', async () => {
+    const sdkDir = await mkdtemp(path.join(dir, 'claude-sdk-runtime-fallback-'))
+    const entry = path.join(sdkDir, 'sdk.mjs')
+    await writeFile(path.join(sdkDir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+    const sdk = new FakeClaudeSdk()
+    sdk.titleError = new Error(
+      '[claude-code:unrecognized_model] {"model":"group/deepseekv41f[1m]","query_source":"generate_session_title"}',
+    )
+    sdk.script = (query) => {
+      query.running()
+      if (query.options.persistSession === false) {
+        query.emit({
+          type: 'assistant',
+          message: {
+            id: 'msg_title_rt',
+            model: 'claude-haiku-5-5',
+            content: [{ type: 'text', text: '{"0":"Runtime Fallback Title"}' }],
+          },
+          parent_tool_use_id: null,
+          uuid: 'uuid-title-rt',
+          session_id: query.sessionId,
+        })
+      }
+      query.finish()
+    }
+    const connection = claudeSdkDriver(async () => sdk).connect({
+      def: CLAUDE_CODE,
+      hooks: {
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      },
+      spec: {
+        command: entry,
+        args: [],
+        env: { CLAUDE_CODE_EXECUTABLE: '/opt/claude/bin/claude' },
+        shell: false,
+        display: { command: entry, args: [], env: {} },
+      },
+      env: { PATH: '/usr/bin', HOME: dir },
+      claudeSettingsDir: path.join(sdkDir, 'settings'),
+      spawn: () => new FakeChild() as never,
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'claude-code' as const, kettu: false, init, connection }
+    const agents = {
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      status: () => ({ capabilities: init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents, settings: titleSettings })
+    await sessions.load()
+
+    try {
+      const created = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: 'Investigate unrecognized_model fallback on turn one' }],
+      })
+      await vi.waitFor(() =>
+        expect(sessions.summary(created.id).title).toBe('Runtime Fallback Title'),
+      )
+      const visibleQueries = sdk.queries.filter((query) => query.options.persistSession !== false)
+      const hiddenQueries = sdk.queries.filter((query) => query.options.persistSession === false)
+      expect(visibleQueries[0]!.calls.some((call) => call.method === 'generateSessionTitle')).toBe(
+        true,
+      )
+      expect(hiddenQueries).toHaveLength(1)
+      await sessions.flush()
+    } finally {
+      connection.close()
+    }
+  })
 })
 
 describe('agent-started turns and empty turn_end deduplication', () => {
