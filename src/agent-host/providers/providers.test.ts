@@ -2745,4 +2745,185 @@ describe('bundled 46-provider catalog, single-address detection, and protocol er
     await expect(syncPromise).rejects.toThrow(/configuration changed/i)
     expect(library.get(provider.id)?.models.map((m) => m.id)).toEqual(['key-b-model'])
   })
+
+  it('treats HTTP 200 non-catalog JSON as unverified while keeping valid empty catalogs complete (#6975)', async () => {
+    const dir = await makeTempDir()
+    let chatBody: unknown = { data: [{ id: 'model-a', context_window: 128_000 }] }
+    let anthropicBody: unknown = {
+      data: [
+        { id: 'model-b', context_window: 200_000 },
+        { id: 'model-b-disabled', context_window: 200_000 },
+      ],
+    }
+
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url === 'https://chat.example.com/v1/models') {
+        return new Response(JSON.stringify(chatBody), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url === 'https://messages.example.com/v1/models') {
+        return new Response(JSON.stringify(anthropicBody), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: fakeFetch,
+    })
+    await library.load()
+
+    const custom = await library.create({
+      name: 'Split Endpoints Non-Catalog',
+      endpoints: {
+        chat: 'https://chat.example.com/v1',
+        anthropic: 'https://messages.example.com',
+      },
+      apiKey: 'sk-split-non-catalog',
+      models: [
+        {
+          id: 'manual-only',
+          contextWindow: 64_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    // 1. Initial complete sync discovers model-a (chat) and model-b / model-b-disabled (anthropic).
+    await library.refreshModels({ providerIds: [custom.id], force: true })
+    const afterInitial = library.get(custom.id)!
+    await library.update(custom.id, {
+      models: [
+        ...afterInitial.models
+          .filter((m) => m.id !== 'manual-only')
+          .map((m) =>
+            m.id === 'model-b-disabled' ? { ...m, enabled: false, userModified: true } : m,
+          ),
+        {
+          id: 'manual-only',
+          contextWindow: 64_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    // 2. Endpoint B returns HTTP 200 JSON that is not a model catalog while Endpoint A succeeds:
+    //    catalog must be incomplete so model-b and its enabled state stay intact across refresh,
+    //    sync, and connection tests.
+    chatBody = {
+      data: [
+        { id: 'model-a', context_window: 256_000 },
+        { id: 'model-c', context_window: 128_000 },
+      ],
+    }
+    anthropicBody = { message: 'maintenance' }
+
+    const directProbe = await fetchProviderModels({
+      endpoints: {
+        chat: 'https://chat.example.com/v1',
+        anthropic: 'https://messages.example.com',
+      },
+      authKind: 'bearer',
+      apiKey: 'sk-split-non-catalog',
+      fetch: fakeFetch,
+    })
+    expect(directProbe.outcome).toBe('ok')
+    expect(directProbe.modelsComplete).toBe(false)
+    expect(directProbe.protocols?.anthropic?.status).toBe('error')
+    expect(directProbe.protocols?.anthropic?.errorKind).toBe('error')
+
+    const refreshed = await library.refreshModels({ providerIds: [custom.id], force: true })
+    expect(refreshed.updatedIds).toEqual([custom.id])
+    const afterRefresh = library.get(custom.id)!
+    expect(afterRefresh.models.find((m) => m.id === 'model-a')?.contextWindow).toBe(256_000)
+    expect(afterRefresh.models.find((m) => m.id === 'model-c')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+    })
+    expect(afterRefresh.models.find((m) => m.id === 'model-b')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+    })
+    expect(afterRefresh.models.find((m) => m.id === 'model-b-disabled')).toMatchObject({
+      source: 'synced',
+      enabled: false,
+      userModified: true,
+    })
+    expect(afterRefresh.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBeUndefined()
+
+    const synced = await library.syncModels(custom.id)
+    expect(synced.modelsComplete).toBe(false)
+    expect(synced.missing).toEqual([])
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-b')?.missingUpstream).toBe(
+      undefined,
+    )
+
+    const tested = await library.test({ providerId: custom.id })
+    expect(tested.outcome).toBe('ok')
+    expect(tested.modelsComplete).toBe(false)
+    expect(library.get(custom.id)?.models.find((m) => m.id === 'model-b')).toMatchObject({
+      source: 'synced',
+      enabled: true,
+    })
+
+    // 3. Unrecognized HTTP 200 JSON shapes on a single endpoint fail cleanly as an error rather
+    //    than an empty catalog or missing endpoint.
+    for (const badBody of [
+      { message: 'maintenance' },
+      {},
+      null,
+      'ok',
+      { data: null },
+      { models: {} },
+    ]) {
+      const singleProbe = await fetchProviderModels({
+        endpoints: { chat: 'https://bad-json.example.com/v1' },
+        authKind: 'bearer',
+        apiKey: 'sk-bad-json',
+        fetch: async () =>
+          new Response(JSON.stringify(badBody), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      })
+      expect(singleProbe.outcome).toBe('error')
+      expect(singleProbe.errorKind).toBe('error')
+    }
+
+    // 4. Valid empty catalogs (`{ data: [] }`, `{ models: [] }`, `[]`) still count as complete.
+    for (const validEmpty of [{ data: [] }, { models: [] }, []]) {
+      anthropicBody = validEmpty
+      const completeProbe = await fetchProviderModels({
+        endpoints: {
+          chat: 'https://chat.example.com/v1',
+          anthropic: 'https://messages.example.com',
+        },
+        authKind: 'bearer',
+        apiKey: 'sk-split-non-catalog',
+        fetch: fakeFetch,
+      })
+      expect(completeProbe.outcome).toBe('ok')
+      expect(completeProbe.modelsComplete).toBe(true)
+    }
+
+    anthropicBody = { data: [] }
+    await library.refreshModels({ providerIds: [custom.id], force: true })
+    const afterCompleteEmpty = library.get(custom.id)!
+    expect(afterCompleteEmpty.models.some((m) => m.id === 'model-b')).toBe(false)
+    expect(afterCompleteEmpty.models.some((m) => m.id === 'model-b-disabled')).toBe(false)
+    expect(afterCompleteEmpty.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(
+      true,
+    )
+  })
 })
