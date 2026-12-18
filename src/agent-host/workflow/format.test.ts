@@ -15,6 +15,7 @@ import {
   inspectWorkflowYaml,
   patchWorkflowMeta,
   patchWorkflowStep,
+  serializeWorkflowToYamlV2,
   upgradeWorkflowYamlToV2,
 } from '@shared/workflow-ast'
 import { diffWorkflows } from '@shared/workflow-diff'
@@ -803,5 +804,78 @@ steps:
     expect(v2Upgraded.problems).toEqual([])
     expect(v2Upgraded.workflow!.format).toBe(2)
     expect(sameFlow(v1Parsed.workflow!, v2Upgraded.workflow!)).toBe(true)
+  })
+
+  it('#6854: keeps step targets named done or dropped as list next entries instead of task ends', () => {
+    for (const targetId of ['done', 'dropped'] as const) {
+      const v1Yaml = `format: 1
+name: Preserve ${targetId} step target
+steps:
+  - id: build
+    name: Build
+    prompt: Build it.
+    outcomes:
+      - name: Done
+        to: ${targetId}
+  - id: ${targetId}
+    name: Finish
+    prompt: Finish it.
+    outcomes:
+      - name: Done
+        end: ${targetId}
+`
+      const parsedV1 = parseWorkflow(v1Yaml)
+      expect(parsedV1.problems).toEqual([])
+
+      for (const emitted of [
+        upgradeWorkflowYamlToV2(v1Yaml),
+        serializeWorkflowToYamlV2(parsedV1.workflow!),
+      ]) {
+        expect(emitted).toMatch(new RegExp(`next:\\s*\\[\\s*${targetId}\\s*\\]`))
+        expect(emitted).toContain(`next: ${targetId}`)
+        const reparsed = parseWorkflow(emitted)
+        expect(reparsed.problems).toEqual([])
+        expect(reparsed.workflow!.steps[0]!.outcomes).toEqual([
+          { name: 'Done', to: [targetId], end: null, limit: null },
+        ])
+        expect(reparsed.workflow!.steps[1]!.outcomes).toEqual([
+          { name: 'Done', to: [], end: targetId, limit: null },
+        ])
+        expect(sameFlow(parsedV1.workflow!, reparsed.workflow!)).toBe(true)
+
+        const inspected = inspectWorkflowYaml(emitted)
+        expect(inspected.syntaxError).toBeNull()
+        expect(inspected.view!.problems).toEqual([])
+        expect(inspected.view!.steps[0]!.outcomes).toEqual([
+          { name: 'Done', to: [targetId], end: null, limit: null },
+        ])
+        expect(inspected.view!.steps[1]!.outcomes).toEqual([
+          { name: 'Done', to: [], end: targetId, limit: null },
+        ])
+      }
+
+      // Editing a v2 step's routing to target a step named `done` or `dropped` preserves list form.
+      const baseV2 = `format: 2
+name: Edit v2 routing to ${targetId}
+steps:
+  - id: build
+    name: Build
+    prompt: Build it.
+    next: ${targetId === 'done' ? 'dropped' : 'done'}
+  - id: ${targetId}
+    name: Finish
+    prompt: Finish it.
+    next: ${targetId}
+`
+      const patched = patchWorkflowStep(baseV2, 'build', {
+        outcomes: [{ name: 'Done', to: [targetId], end: null, limit: null }],
+      })
+      expect(patched).toMatch(new RegExp(`next:\\s*\\[\\s*${targetId}\\s*\\]`))
+      const reparsedPatched = parseWorkflow(patched)
+      expect(reparsedPatched.problems).toEqual([])
+      expect(reparsedPatched.workflow!.steps[0]!.outcomes).toEqual([
+        { name: 'Done', to: [targetId], end: null, limit: null },
+      ])
+    }
   })
 })

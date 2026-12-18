@@ -63,6 +63,7 @@ export function WorkflowStepInspector({
   stepIndex,
   stepTitle,
   hostId,
+  draftScopeKey,
   sessionPick,
   workflowPin,
   draftPin,
@@ -73,6 +74,7 @@ export function WorkflowStepInspector({
   stepIndex: number
   stepTitle: string
   hostId: string | null
+  draftScopeKey: string | null
   /** 当前输入框托盘选中的默认 Agent / Model / Effort。 */
   sessionPick: StepPick | null
   /** 工作流 YAML/本地库保存的固定 Pin（若有）。 */
@@ -135,6 +137,7 @@ export function WorkflowStepInspector({
     const permissionSpec =
       nextPermission !== '' ? nextPermission : workflowPin?.permissionMode ? null : undefined
     setDraftStepPin(
+      draftScopeKey,
       step.id,
       pickFromOptions(entry, nextAgentId, nextValues, hostSpec, permissionSpec),
     )
@@ -162,7 +165,7 @@ export function WorkflowStepInspector({
     setMode('follow')
     setTargetHost('')
     setStepPermission('')
-    setDraftStepPin(step.id, null)
+    setDraftStepPin(draftScopeKey, step.id, null)
   }
 
   const { providers: hostProviders } = useHostModelProviders(hostId)
