@@ -137,7 +137,7 @@ function SubagentBlock({
         variant="ghost"
         disabled={!child}
         onClick={() => child && openSession(child.id, child.projectPath)}
-        className="ks-subagent__head focus-visible:ring-inset"
+        className="ks-subagent__head active:not-aria-[haspopup]:scale-100 focus-visible:ring-inset"
       >
         <AgentDotWrap color={childDot} size={16}>
           <HugeiconsIcon
