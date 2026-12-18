@@ -126,8 +126,9 @@ export interface AccountAgent {
   /** The agent's name, or the account's email when its agents go by different names. */
   name: string
   /**
-   * True when multiple shown hosts report unidentified entries for the same harness and a compact
-   * surface focused onto this host's entry.
+   * True when compact surfaces should display this entry's source computer: either because
+   * unidentified entries for the same harness spanned multiple hosts and focused onto this host,
+   * or because an unidentified entry appears alongside another host's card for the same harness.
    */
   hostScoped?: boolean
 }
@@ -178,28 +179,43 @@ export function accountAgents(
  *
  * Identified accounts (`accountKey !== null`) remain merged across hosts as-is. For any harness
  * whose unidentified (`accountKey === null`) entries appear on multiple hosts, keeps only the
- * entries of one host—`activeHostId` when present, else this computer (`null`) when present, else
- * the host with the newest limit reading (earliest in order on a tie)—and marks them `hostScoped`.
+ * entries of one host (`activeHostId` when present, else this computer `null` when present, else
+ * the host with the newest limit reading, earliest in order on a tie) and marks them `hostScoped`.
+ * When an unidentified entry only exists on one host but another shown host also reports a card
+ * for the same harness, keeps it and marks it `hostScoped` so its source computer is shown.
  * Never merges or guesses account identity across hosts.
  */
 export function focusUnidentifiedAccounts(
   accounts: readonly AccountAgent[],
   activeHostId: string | null | undefined,
 ): AccountAgent[] {
+  const hostsByHarness = new Map<string, Set<string | null>>()
   const groups = new Map<string, AccountAgent[]>()
   for (const entry of accounts) {
+    let harnessHosts = hostsByHarness.get(entry.agent.harnessId)
+    if (!harnessHosts) {
+      harnessHosts = new Set()
+      hostsByHarness.set(entry.agent.harnessId, harnessHosts)
+    }
+    for (const hostId of entry.hostIds) harnessHosts.add(hostId)
     if (accountKey(entry.agent) !== null) continue
     const list = groups.get(entry.agent.harnessId)
     if (list) list.push(entry)
     else groups.set(entry.agent.harnessId, [entry])
   }
   const focusedHost = new Map<string, string | null>()
+  const multiHostUnidentified = new Set<string>()
   for (const [harnessId, entries] of groups) {
     const hosts: (string | null)[] = []
     for (const entry of entries) {
       if (!hosts.includes(entry.hostId)) hosts.push(entry.hostId)
     }
-    if (hosts.length <= 1) continue
+    if (hosts.length <= 1) {
+      if ((hostsByHarness.get(harnessId)?.size ?? 0) > 1) {
+        multiHostUnidentified.add(harnessId)
+      }
+      continue
+    }
     let chosen: string | null
     if (activeHostId !== undefined && hosts.includes(activeHostId)) {
       chosen = activeHostId
@@ -220,7 +236,7 @@ export function focusUnidentifiedAccounts(
     }
     focusedHost.set(harnessId, chosen)
   }
-  if (focusedHost.size === 0) return [...accounts]
+  if (focusedHost.size === 0 && multiHostUnidentified.size === 0) return [...accounts]
   const out: AccountAgent[] = []
   for (const entry of accounts) {
     if (accountKey(entry.agent) !== null) {
@@ -228,10 +244,14 @@ export function focusUnidentifiedAccounts(
       continue
     }
     const target = focusedHost.get(entry.agent.harnessId)
-    if (target === undefined) {
-      out.push(entry)
-    } else if (entry.hostId === target) {
+    if (target !== undefined) {
+      if (entry.hostId === target) {
+        out.push({ ...entry, hostScoped: true })
+      }
+    } else if (multiHostUnidentified.has(entry.agent.harnessId)) {
       out.push({ ...entry, hostScoped: true })
+    } else {
+      out.push(entry)
     }
   }
   return out

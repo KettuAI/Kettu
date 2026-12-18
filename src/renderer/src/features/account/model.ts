@@ -114,8 +114,9 @@ export interface PlanCard {
   /** The account's reset credits; null when it holds none or none could be read. */
   resets: CardResets | null
   /**
-   * True when multiple shown hosts report unidentified cards for this harness and the compact
-   * surface focused onto this host's card.
+   * True when compact surfaces should display this card's source computer: either because
+   * unidentified cards for this harness spanned multiple hosts and focused onto this host, or
+   * because an unidentified card appears alongside another host's card for the same harness.
    */
   hostScoped: boolean
 }
