@@ -15506,10 +15506,13 @@ export class SessionManager {
             if (modelId in cleanOptions) delete cleanOptions[modelId]
           }
         }
+        const fallbackModel =
+          bareModelFromOption ??
+          (decodedFromOption?.providerId === explicit.providerId ? decodedFromOption.model : null)
         return {
           provider: {
             ...explicit,
-            model: explicitModel || bareModelFromOption || '',
+            model: explicitModel || fallbackModel || '',
           },
           explicitOfficial: false,
           options: cleanOptions,
@@ -27693,8 +27696,10 @@ export class SessionManager {
             ? Object.fromEntries(prevConfig.map((option) => [option.id, option.value]))
             : { ...(record.config ?? {}) }
           : {}
-      const effectiveValues: Record<string, string | boolean> =
-        from === agentId && provider === undefined ? { ...prevConfigValues, ...values } : values
+      let effectiveValues: Record<string, string | boolean> =
+        from === agentId && provider === undefined
+          ? { ...prevConfigValues, ...values }
+          : { ...values }
       await this.closeAll(this.descendants(live.id, 'subagent'), true)
       assertOwned()
       await this.letGo(live)
@@ -27778,12 +27783,23 @@ export class SessionManager {
           } else {
             delete record.explicitOfficial
           }
+          effectiveValues = this.resolveInitialProvider(agentId, null, effectiveValues).options
         } else {
-          record.provider = { ...provider }
+          const resolved = this.resolveInitialProvider(agentId, provider, effectiveValues)
+          record.provider = resolved.provider ?? { ...provider }
+          effectiveValues = resolved.options
+          if (from === agentId && record.provider.model?.trim()) {
+            for (const option of prevConfig) {
+              if (option.category === 'model' && option.id in effectiveValues) {
+                delete effectiveValues[option.id]
+              }
+            }
+          }
           delete record.explicitOfficial
         }
       } else if (from !== agentId) {
         const def = this.resolveInitialProvider(agentId, undefined, effectiveValues)
+        effectiveValues = def.options
         if (def.provider) {
           record.provider = def.provider
           delete record.explicitOfficial

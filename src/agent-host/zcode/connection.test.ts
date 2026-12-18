@@ -463,4 +463,103 @@ describe('ZCodeConnection', () => {
 
     conn.close()
   })
+
+  it('cancels prompt before spawning during materializePrompt and resolveProgram (#7114)', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    await mkdir(home, { recursive: true })
+
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      authState: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+
+    let spawnCount = 0
+    const spawn: HostedSpawn = (opts) => {
+      spawnCount++
+      return mockChild(({ stdout, close }) => {
+        stdout.write(`${JSON.stringify({ type: 'result', sessionId: 'z-ok', response: 'ok' })}\n`)
+        close(0)
+      }, opts.signal)
+    }
+
+    let blockCli = false
+    let releaseCli = (): void => {}
+    let cliEntered = (): void => {}
+    let waitForCli = new Promise<void>((resolve) => {
+      cliEntered = resolve
+    })
+
+    const conn = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec: {
+        command: '/usr/local/bin/zcode',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+      },
+      env: { HOME: home },
+      home,
+      platform: 'darwin',
+      cliVersion: '4.0.0',
+      currentCli: async (started) => {
+        if (!blockCli) return started
+        cliEntered()
+        await new Promise<void>((resolve) => {
+          releaseCli = resolve
+        })
+        return started
+      },
+      spawn,
+    })
+
+    await conn.initialize()
+    const opened = await conn.newSession('/repo')
+
+    // 1. Stop right after prompt() starts (while materializePrompt writes the image attachment).
+    const turn1 = conn.prompt(opened.sessionId, [
+      { type: 'text', text: 'Inspect attachment' },
+      { type: 'image', mimeType: 'image/png', data: Buffer.from('png-data').toString('base64') },
+    ])
+    await conn.cancel(opened.sessionId)
+    expect(await turn1).toEqual({ stopReason: 'cancelled', tokens: null, models: [] })
+    expect(spawnCount).toBe(0)
+
+    // 2. Stop while awaiting resolveProgram() resolves immediately without spawning the CLI.
+    blockCli = true
+    const turn2 = conn.prompt(opened.sessionId, [
+      { type: 'text', text: 'Cancel in resolveProgram' },
+    ])
+    await waitForCli
+    await conn.cancel(opened.sessionId)
+    expect(await turn2).toEqual({ stopReason: 'cancelled', tokens: null, models: [] })
+    expect(spawnCount).toBe(0)
+    releaseCli()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(spawnCount).toBe(0)
+
+    // 3. After cancellation, the session accepts a subsequent turn normally.
+    blockCli = false
+    const turn3 = await conn.prompt(opened.sessionId, [{ type: 'text', text: 'Run after cancel' }])
+    expect(turn3.stopReason).toBe('end_turn')
+    expect(spawnCount).toBe(1)
+
+    // 4. Closing the connection while awaiting resolveProgram() rejects with closed and never spawns.
+    blockCli = true
+    waitForCli = new Promise<void>((resolve) => {
+      cliEntered = resolve
+    })
+    const turn4 = conn.prompt(opened.sessionId, [{ type: 'text', text: 'Closed while preparing' }])
+    await waitForCli
+    conn.close()
+    await expect(turn4).rejects.toMatchObject({ kind: 'closed' })
+    releaseCli()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(spawnCount).toBe(1)
+  })
 })
