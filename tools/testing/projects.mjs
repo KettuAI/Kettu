@@ -65,6 +65,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/search/index-without-fts.test.ts',
   'src/agent-host/settings-file.test.ts',
   'src/agent-host/sqlite.test.ts',
+  'src/daemon/daemon.test.ts',
   'src/device-host/host.test.ts',
   'src/device-host/ios-physical-setup.test.ts',
   'src/main/account/refresh.test.ts',

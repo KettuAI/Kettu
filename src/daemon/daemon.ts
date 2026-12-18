@@ -88,7 +88,7 @@ import {
   ThemeStore,
 } from '../main/themes'
 import { installDiscoveredMcp } from '../main/mcp-install'
-import { watchClockJump } from '../main/clock-jump'
+import { watchClockJump, type ClockJumpWatcher } from '../main/clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from '../main/relay-token'
 import { nodeSystemNameForRun, nodeSystemReleaseForRun } from '../main/system-name'
 import type { RemoteIdentity } from '../main/remote-identity'
@@ -700,11 +700,26 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   )
 
   let settings: SettingsStore
+  let settingsToFlush: SettingsStore | null = null
   let identity: RemoteIdentity
   let relayKey: RemoteIdentity | null = null
   let deviceKey: RemoteIdentity | null = null
   let sshPort: number | null
   let runtimeRecordPath: string | null = null
+  let account: Account | null = null
+  let relayToken: RelayToken | null = null
+  let marketKeysToFlush: MarketKeys | null = null
+  let sshAuditToFlush: SshAuditLog | null = null
+  let nativePluginsRef: DaemonNativePlugins | null = null
+  let sharingStoreToFlush: SharingStore | null = null
+  let updaterRef: DaemonUpdater | null = null
+  let verboseTimer: NodeJS.Timeout | null = null
+  let clockJumpRef: ClockJumpWatcher | null = null
+  const syncProcessProxy = (): void => {
+    const current = settings.get()
+    applyDaemonProcessProxy(current.proxy, options.env, ownRelayBypassUrls(current))
+  }
+  let started = false
   try {
     await chmod(options.controlSocket, 0o600)
     runtimeRecordPath = await writeRuntimeDaemonRecord({
@@ -739,6 +754,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     })
     identity = await loadHostKey(options.dataPath, (message) => log.warn(message))
     settings = await SettingsStore.load(options.dataPath)
+    settingsToFlush = settings
     // A container publishes a port chosen before it starts, which a random one cannot be.
     const wantedPort = options.env[DIRECT_PORT_ENV]?.trim()
     if (wantedPort) {
@@ -773,909 +789,997 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     // hold on while the relay is not in use.
     if (!settings.get().remote.enabled) settings.update({ remote: { enabled: true } })
     await clearReports(options.dataPath)
-  } catch (error) {
-    await release(claimed, runtimeRecordPath)
-    throw error
-  }
-  // The text main's modules write follows the daemon's language, as its hosts' does.
-  const systemLocale = matchLocale([Intl.DateTimeFormat().resolvedOptions().locale])
-  setLocale(resolveLocale(settings.get().general.language, systemLocale))
-  const syncProcessProxy = (): void => {
-    const current = settings.get()
-    applyDaemonProcessProxy(current.proxy, options.env, ownRelayBypassUrls(current))
-  }
-  syncProcessProxy()
-  settings.onChange((next, changed) => {
-    if (changed.has('general')) setLocale(resolveLocale(next.general.language, systemLocale))
-    if (changed.has('proxy') || changed.has('remote')) syncProcessProxy()
-  })
-  try {
-    relayKey = await loadRelayHostKey(options.dataPath)
-  } catch (error) {
-    log.error(`The relay cannot be used without its key: ${(error as Error).message}`)
-  }
-  try {
-    deviceKey = await loadDeviceHostKey(options.dataPath, (message) => log.warn(message))
-  } catch (error) {
-    log.error(
-      `Outbound host connections cannot start without a device key: ${(error as Error).message}`,
-    )
-  }
-  const devicePlatform = await nodeSystemNameForRun().catch(() => process.platform)
-  // Per-ID self-hosted relay access keys, in a 0600 file only the user can read.
-  let accessKeys: Record<string, string> = await loadAccessKeys(
-    options.dataPath,
-    NO_SYSTEM_ENCRYPTION,
-  ).catch((error: unknown) => {
-    log.error(`The own relay access keys cannot be read: ${(error as Error).message}`)
-    return {}
-  })
-  const primaryAccessKey = (): string | null => {
-    const remote = settings.get().remote
-    for (const entry of orderedEnabledOwnRelays(remote)) {
-      if (accessKeys[entry.id]) return accessKeys[entry.id]!
+    // The text main's modules write follows the daemon's language, as its hosts' does.
+    const systemLocale = matchLocale([Intl.DateTimeFormat().resolvedOptions().locale])
+    setLocale(resolveLocale(settings.get().general.language, systemLocale))
+    syncProcessProxy()
+    settings.onChange((next, changed) => {
+      if (changed.has('general')) setLocale(resolveLocale(next.general.language, systemLocale))
+      if (changed.has('proxy') || changed.has('remote')) syncProcessProxy()
+    })
+    try {
+      relayKey = await loadRelayHostKey(options.dataPath)
+    } catch (error) {
+      log.error(`The relay cannot be used without its key: ${(error as Error).message}`)
     }
-    for (const entry of remote.ownRelays) {
-      if (accessKeys[entry.id]) return accessKeys[entry.id]!
-    }
-    return accessKeys.default ?? null
-  }
-  let relayUrl = RELAY_URL
-  try {
-    relayUrl = relayUrlFrom(options.env[RELAY_URL_ENV])
-  } catch (error) {
-    log.error(`Using the relay at ${RELAY_URL} instead: ${(error as Error).message}`)
-  }
-  let pushUrl = PUSH_URL
-  try {
-    pushUrl = pushUrlFrom(options.env[PUSH_URL_ENV])
-  } catch (error) {
-    log.error(`Using the push gateway at ${PUSH_URL} instead: ${(error as Error).message}`)
-  }
-  let accountBase: string | null = null
-  try {
-    accountBase = accountBaseUrl(options.env)
-  } catch (error) {
-    log.error(`The account cannot be used: ${(error as Error).message}`)
-  }
-  // `kettu login` writes the sign-in; the daemon refreshes its tokens for the relay from it.
-  const hostName = (): string => settings.get().remote.name?.trim() || os.hostname()
-  let account: Account | null = null
-  let relayToken: RelayToken | null = null
-  if (accountBase) {
-    const accountLog = createLogger('account')
-    const daemonDeviceId = (): Promise<string | undefined> =>
-      loadAccountDeviceId(options.dataPath, (message) => accountLog.warn(message)).catch(
-        (error: unknown) => {
-          accountLog.warn(`Could not load account device id: ${(error as Error).message}`)
-          return undefined
-        },
+    try {
+      deviceKey = await loadDeviceHostKey(options.dataPath, (message) => log.warn(message))
+    } catch (error) {
+      log.error(
+        `Outbound host connections cannot start without a device key: ${(error as Error).message}`,
       )
-    account = await Account.load({
-      file: accountFile(options.dataPath),
-      api: new AccountApi(
-        accountBase,
-        proxiedFetch(
+    }
+    const devicePlatform = await nodeSystemNameForRun().catch(() => process.platform)
+    // Per-ID self-hosted relay access keys, in a 0600 file only the user can read.
+    let accessKeys: Record<string, string> = await loadAccessKeys(
+      options.dataPath,
+      NO_SYSTEM_ENCRYPTION,
+    ).catch((error: unknown) => {
+      log.error(`The own relay access keys cannot be read: ${(error as Error).message}`)
+      return {}
+    })
+    const primaryAccessKey = (): string | null => {
+      const remote = settings.get().remote
+      for (const entry of orderedEnabledOwnRelays(remote)) {
+        if (accessKeys[entry.id]) return accessKeys[entry.id]!
+      }
+      for (const entry of remote.ownRelays) {
+        if (accessKeys[entry.id]) return accessKeys[entry.id]!
+      }
+      return accessKeys.default ?? null
+    }
+    let relayUrl = RELAY_URL
+    try {
+      relayUrl = relayUrlFrom(options.env[RELAY_URL_ENV])
+    } catch (error) {
+      log.error(`Using the relay at ${RELAY_URL} instead: ${(error as Error).message}`)
+    }
+    let pushUrl = PUSH_URL
+    try {
+      pushUrl = pushUrlFrom(options.env[PUSH_URL_ENV])
+    } catch (error) {
+      log.error(`Using the push gateway at ${PUSH_URL} instead: ${(error as Error).message}`)
+    }
+    let accountBase: string | null = null
+    try {
+      accountBase = accountBaseUrl(options.env)
+    } catch (error) {
+      log.error(`The account cannot be used: ${(error as Error).message}`)
+    }
+    // `kettu login` writes the sign-in; the daemon refreshes its tokens for the relay from it.
+    const hostName = (): string => settings.get().remote.name?.trim() || os.hostname()
+    if (accountBase) {
+      const accountLog = createLogger('account')
+      const daemonDeviceId = (): Promise<string | undefined> =>
+        loadAccountDeviceId(options.dataPath, (message) => accountLog.warn(message)).catch(
+          (error: unknown) => {
+            accountLog.warn(`Could not load account device id: ${(error as Error).message}`)
+            return undefined
+          },
+        )
+      account = await Account.load({
+        file: accountFile(options.dataPath),
+        api: new AccountApi(
+          accountBase,
+          proxiedFetch(
+            () => settings.get().proxy,
+            options.env,
+            () => ownRelayBypassUrls(settings.get()),
+          ),
+        ),
+        client: DAEMON_CLIENT,
+        cipher: NO_SYSTEM_ENCRYPTION,
+        clientInfo: async () => {
+          const [osRelease, deviceId] = await Promise.all([
+            nodeSystemReleaseForRun(),
+            daemonDeviceId(),
+          ])
+          return clientInfo({
+            kind: 'daemon',
+            name: hostName(),
+            os: osRelease,
+            arch: process.arch,
+            version: options.version,
+            ...(deviceId ? { device_id: deviceId } : {}),
+          })
+        },
+        deviceName: hostName,
+        locale: currentLocale,
+        openBrowser: () => Promise.reject(new Error('The daemon signs in with kettu login')),
+        bringToFront: () => {},
+        avatar: async () => null,
+        failureText: () => '',
+        // The daemon has no switch for Kettu's services.
+        cloud: () => true,
+        changed: () => {
+          relayToken?.update()
+          hosts?.accountChanged()
+          hosts?.relayChanged()
+          hosts?.settingsChanged(new Set(['remote']))
+          hosts?.marketAccountChanged()
+          void configSync?.onAccountChanged()
+        },
+        log: accountLog,
+      })
+    }
+    const signedIn = (): boolean => account?.status().state === 'signed-in'
+    const marketAccount = (): MarketAccount | null => {
+      const status = account?.status()
+      return status?.state === 'signed-in'
+        ? { name: status.account.name, email: status.account.email }
+        : null
+    }
+
+    let admin: HostAdmin | null = null
+    const daemonDiagnosticsStatus = (
+      debug: DebugStatus = debugPorts?.status() ?? DEBUG_OFF,
+    ): DiagnosticsStatus => ({
+      recording: null,
+      debug,
+      canRecord: false,
+      canClearVerbose: logFolder() !== null,
+      canRestartNormally: false,
+    })
+    // Taken once the socket is this run's, so a second `kettu run` leaves the service's marker be.
+    const marked = await takeDebugRun(options.dataPath).catch((error: unknown) => {
+      log.warn(`Could not read the debug marker: ${(error as Error).message}`)
+      return false
+    })
+    debugPorts = await startDebugMode(options.debug || marked, (debug) =>
+      admin?.diagnosticsChanged(daemonDiagnosticsStatus(debug)),
+    )
+    // The marker stays with the daemon, so a `kettu run` in a shell an agent or terminal starts is
+    // not taken for the service.
+    const hostEnv: NodeJS.ProcessEnv = {
+      ...options.env,
+      ...logEnvironment(),
+      ...(options.debug || marked ? { [INSPECT_ENV]: '1' } : {}),
+    }
+    delete hostEnv[SERVICE_ENV]
+    const reportShelf = new ReportShelf(reportsFolder(options.dataPath))
+    // The data folder is the user's alone, which is all that guards the keys without encryption.
+    const marketKeys = await MarketKeys.load({
+      file: marketKeysFile(options.dataPath),
+      cipher: NO_SYSTEM_ENCRYPTION,
+      plainTextAllowed: true,
+      servers: () => settings.get().marketplace.mcp,
+      changed: (contents) => hosts?.marketKeysChanged(contents),
+      log: createLogger('market-keys'),
+    })
+    marketKeysToFlush = marketKeys
+    const sshSecrets = await SshSecretsStore.load({
+      file: sshSecretsFile(options.dataPath),
+      cipher: null,
+      changed: (secrets) => hosts?.sshSecretsChanged(secrets),
+      log: createLogger('ssh-secrets'),
+    })
+    const sshVault = await SshVault.load({
+      file: sshVaultFile(options.dataPath),
+      secrets: sshSecrets,
+      changed: (snapshot) => {
+        hosts?.sshVaultChanged(snapshot)
+        admin?.sshVaultChanged(snapshot)
+      },
+      log: createLogger('ssh-vault'),
+    })
+    const sshAudit = new SshAuditLog(sshAuditFile(options.dataPath), createLogger('ssh-audit'))
+    sshAuditToFlush = sshAudit
+    const nativePlugins = createDaemonNativePlugins({
+      dataPath: options.dataPath,
+      version: options.version,
+      settings,
+      env: options.env,
+      log: createLogger('native-plugins'),
+    })
+    nativePluginsRef = nativePlugins
+    registerProtocolBridge(nativePlugins, { appVersion: options.version })
+    await nativePlugins.init().catch((error: unknown) => {
+      log.warn(
+        `Could not initialize headless native plugins: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    })
+    settings.onChange((_, changed) => {
+      if (changed.has('marketplace')) marketKeys.prune()
+    })
+    // 采集静态系统与运行用户信息，供 remote-host 在 Welcome 中随 daemon 元数据一并上报。
+    const daemonOs = await nodeSystemReleaseForRun().catch(() => process.platform)
+    const daemonUser = (() => {
+      try {
+        const name = os.userInfo().username.trim()
+        return name || undefined
+      } catch {
+        return undefined
+      }
+    })()
+    const daemonMarketCall = (call: MarketCall) => {
+      const signed = account
+      if (!accountBase) {
+        return Promise.resolve({
+          error: { code: 'signed_out' as const, status: null, message: t('daemon.noAccount') },
+        })
+      }
+      return runMarketCall(call, {
+        base: accountBase,
+        fetch: proxiedFetch(
           () => settings.get().proxy,
           options.env,
           () => ownRelayBypassUrls(settings.get()),
         ),
-      ),
-      client: DAEMON_CLIENT,
-      cipher: NO_SYSTEM_ENCRYPTION,
-      clientInfo: async () => {
-        const [osRelease, deviceId] = await Promise.all([
-          nodeSystemReleaseForRun(),
-          daemonDeviceId(),
-        ])
-        return clientInfo({
-          kind: 'daemon',
-          name: hostName(),
-          os: osRelease,
-          arch: process.arch,
-          version: options.version,
-          ...(deviceId ? { device_id: deviceId } : {}),
+        withToken: (run) =>
+          signed
+            ? signed.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
+            : Promise.reject(new NotSignedIn()),
+        signedOut: (error) => error instanceof NotSignedIn,
+        allowAnonymous: () => settings.get().cloud.enabled,
+      })
+    }
+    let themesRef: ThemeStore | null = null
+    const running = new Hosts({
+      bundleDir: options.bundleDir,
+      dataPath: options.dataPath,
+      version: options.version,
+      systemLocale,
+      daemonInfo: {
+        os: daemonOs,
+        arch: process.arch,
+        ...(daemonUser ? { user: daemonUser } : {}),
+      },
+      settings: () => settings.get(),
+      marketKeys: () => marketKeys.contentsForHost(),
+      sshVault: () => sshVault.snapshot(),
+      sshSecrets: () => sshSecrets.pushPayload(),
+      onSshAudit: (record) => void sshAudit.append(record),
+      onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
+      marketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
+      ensureProtocolBridge: (onProgress) =>
+        ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent)),
+      installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
+      mcpBackupKey: () =>
+        marketKeys.ensureBackupKey().then(
+          () => null,
+          (error: unknown) => (error as Error).message,
+        ),
+      pluginSecret: (pluginId, key, value) =>
+        marketKeys.setPluginSecret(pluginId, key, value).then(
+          () => null,
+          (error: unknown) => (error as Error).message,
+        ),
+      botWebhookSecret: (entryId, value) =>
+        marketKeys.setBotWebhookSecret(entryId, value).then(
+          () => null,
+          (error: unknown) => (error as Error).message,
+        ),
+      botChannelSecret: (connectionId, values) =>
+        marketKeys.setBotChannelSecrets(connectionId, values).then(
+          () => null,
+          (error: unknown) => (error as Error).message,
+        ),
+      providerKey: (providerId, value) =>
+        marketKeys.setProviderKey(providerId, value).then(
+          () => null,
+          (error: unknown) => (error as Error).message,
+        ),
+      firstStart: (harnesses) => settings.firstStart(harnesses),
+      pluginThemes: () => admin?.refreshThemes(),
+      privateKey: identity.privateKey,
+      deviceKey: deviceKey?.privateKey ?? null,
+      devicePlatform,
+      accessToken: async () =>
+        signedIn() && account
+          ? ((await account.currentToken().catch(() => null))?.token ?? null)
+          : null,
+      newIdentity: async () => (await newHostKey(options.dataPath)).privateKey,
+      relayKey: relayKey?.privateKey ?? null,
+      accessKey: primaryAccessKey,
+      accessKeys: () => accessKeys,
+      relayGroups: () => account?.knownRelayGroups() ?? undefined,
+      newRelayKey: async () => (await newRelayHostKey(options.dataPath)).privateKey,
+      relayUrl,
+      pushUrl,
+      signedIn,
+      accountId: () => {
+        const status = account?.status()
+        return status?.state === 'signed-in' ? status.account.id : null
+      },
+      marketAccount,
+      settingsCall: (call) =>
+        answerSettingsCall(call, {
+          settings,
+          desktop: false,
+          facts: () => ({
+            'remote.devices': hosts?.remoteAccess().devices.length ?? null,
+            'advanced.data-folder': options.dataPath,
+          }),
+        }),
+      themeCall: (call) =>
+        themesRef
+          ? answerThemeCall(call, {
+              themes: themesRef,
+              chosenId: () => settings.get().appearance.colorTheme,
+              selectTheme: (id) => {
+                settings.update({ appearance: { colorTheme: id } })
+                themesRef?.choose(id)
+              },
+            })
+          : Promise.resolve({ error: 'The daemon themes store is still starting.' }),
+      marketCall: daemonMarketCall,
+      hostName: os.hostname(),
+      env: hostEnv,
+      inspector: (name, url) => debugPorts?.setInspector(name, url),
+      timings: options.timings,
+      sshPort,
+      sshPortChanged: (port) => {
+        writeSshPort(options.dataPath, port).catch((error: unknown) => {
+          log.warn(`Could not keep the port for SSH: ${(error as Error).message}`)
         })
       },
-      deviceName: hostName,
-      locale: currentLocale,
-      openBrowser: () => Promise.reject(new Error('The daemon signs in with kettu login')),
-      bringToFront: () => {},
-      avatar: async () => null,
-      failureText: () => '',
-      // The daemon has no switch for Kettu's services.
-      cloud: () => true,
-      changed: () => {
-        relayToken?.update()
-        hosts?.accountChanged()
-        hosts?.relayChanged()
-        hosts?.settingsChanged(new Set(['remote']))
-        hosts?.marketAccountChanged()
-        void configSync?.onAccountChanged()
+      admin: async (deviceId, method, params) =>
+        admin
+          ? admin.answer(deviceId, method, params)
+          : { error: { code: 'unavailable', message: t('hostAdmin.starting') } },
+      discoveryChanged: (event) => {
+        admin?.discoveryChanged(event)
+        for (const watcher of requestWatchers) watcher.notify({ type: 'discovery', event })
+        if (event.request.state === 'confirm' && !event.request.deviceConfirmed) {
+          log.info('A device of the account asks to be added; see "kettu requests"')
+        }
       },
-      log: accountLog,
+      deviceJoined: (device, via) => {
+        admin?.deviceJoined(device, via)
+        log.info(`Device ${device.id} joined (${via})`)
+      },
+      relayUnauthorized: (token) => relayToken?.unauthorized(token),
+      syncPeerNotified: (notification) => configSync?.handleIncomingPeerNotification(notification),
+      syncHandoffConfirm: (prompt) => configSync?.handleIncomingKeyHandoffConfirm(prompt),
+      pluginSyncBackendsChanged: () => void configSync?.onPluginBackendsChanged(),
+      ownRelayCapsChanged: () => void configSync?.onAccountChanged(),
     })
-  }
-  const signedIn = (): boolean => account?.status().state === 'signed-in'
-  const marketAccount = (): MarketAccount | null => {
-    const status = account?.status()
-    return status?.state === 'signed-in'
-      ? { name: status.account.name, email: status.account.email }
-      : null
-  }
-
-  let admin: HostAdmin | null = null
-  const daemonDiagnosticsStatus = (
-    debug: DebugStatus = debugPorts?.status() ?? DEBUG_OFF,
-  ): DiagnosticsStatus => ({
-    recording: null,
-    debug,
-    canRecord: false,
-    canClearVerbose: logFolder() !== null,
-    canRestartNormally: false,
-  })
-  // Taken once the socket is this run's, so a second `kettu run` leaves the service's marker be.
-  const marked = await takeDebugRun(options.dataPath).catch((error: unknown) => {
-    log.warn(`Could not read the debug marker: ${(error as Error).message}`)
-    return false
-  })
-  debugPorts = await startDebugMode(options.debug || marked, (debug) =>
-    admin?.diagnosticsChanged(daemonDiagnosticsStatus(debug)),
-  )
-  // The marker stays with the daemon, so a `kettu run` in a shell an agent or terminal starts is
-  // not taken for the service.
-  const hostEnv: NodeJS.ProcessEnv = {
-    ...options.env,
-    ...logEnvironment(),
-    ...(options.debug || marked ? { [INSPECT_ENV]: '1' } : {}),
-  }
-  delete hostEnv[SERVICE_ENV]
-  const reportShelf = new ReportShelf(reportsFolder(options.dataPath))
-  // The data folder is the user's alone, which is all that guards the keys without encryption.
-  const marketKeys = await MarketKeys.load({
-    file: marketKeysFile(options.dataPath),
-    cipher: NO_SYSTEM_ENCRYPTION,
-    plainTextAllowed: true,
-    servers: () => settings.get().marketplace.mcp,
-    changed: (contents) => hosts?.marketKeysChanged(contents),
-    log: createLogger('market-keys'),
-  })
-  const sshSecrets = await SshSecretsStore.load({
-    file: sshSecretsFile(options.dataPath),
-    cipher: null,
-    changed: (secrets) => hosts?.sshSecretsChanged(secrets),
-    log: createLogger('ssh-secrets'),
-  })
-  const sshVault = await SshVault.load({
-    file: sshVaultFile(options.dataPath),
-    secrets: sshSecrets,
-    changed: (snapshot) => {
-      hosts?.sshVaultChanged(snapshot)
-      admin?.sshVaultChanged(snapshot)
-    },
-    log: createLogger('ssh-vault'),
-  })
-  const sshAudit = new SshAuditLog(sshAuditFile(options.dataPath), createLogger('ssh-audit'))
-  const nativePlugins = createDaemonNativePlugins({
-    dataPath: options.dataPath,
-    version: options.version,
-    settings,
-    env: options.env,
-    log: createLogger('native-plugins'),
-  })
-  registerProtocolBridge(nativePlugins, { appVersion: options.version })
-  await nativePlugins.init().catch((error: unknown) => {
-    log.warn(
-      `Could not initialize headless native plugins: ${error instanceof Error ? error.message : String(error)}`,
-    )
-  })
-  settings.onChange((_, changed) => {
-    if (changed.has('marketplace')) marketKeys.prune()
-  })
-  // 采集静态系统与运行用户信息，供 remote-host 在 Welcome 中随 daemon 元数据一并上报。
-  const daemonOs = await nodeSystemReleaseForRun().catch(() => process.platform)
-  const daemonUser = (() => {
-    try {
-      const name = os.userInfo().username.trim()
-      return name || undefined
-    } catch {
-      return undefined
-    }
-  })()
-  const daemonMarketCall = (call: MarketCall) => {
-    const signed = account
-    if (!accountBase) {
-      return Promise.resolve({
-        error: { code: 'signed_out' as const, status: null, message: t('daemon.noAccount') },
+    hosts = running
+    if (account) {
+      const signed = account
+      const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
+      relayToken = new RelayToken({
+        current: (refused) => signed.currentToken(refused),
+        exchange: async () =>
+          (await mainRelay.has(RELAY_TOKENS_FEATURE)) ? signed.relayToken() : null,
+        signedIn,
+        needed: () => true,
+        send: (token, relay) => running.setToken(token, relay),
       })
     }
-    return runMarketCall(call, {
-      base: accountBase,
-      fetch: proxiedFetch(
-        () => settings.get().proxy,
-        options.env,
-        () => ownRelayBypassUrls(settings.get()),
-      ),
-      withToken: (run) =>
-        signed
-          ? signed.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
-          : Promise.reject(new NotSignedIn()),
-      signedOut: (error) => error instanceof NotSignedIn,
-      allowAnonymous: () => settings.get().cloud.enabled,
-    })
-  }
-  let themesRef: ThemeStore | null = null
-  const running = new Hosts({
-    bundleDir: options.bundleDir,
-    dataPath: options.dataPath,
-    version: options.version,
-    systemLocale,
-    daemonInfo: {
-      os: daemonOs,
-      arch: process.arch,
-      ...(daemonUser ? { user: daemonUser } : {}),
-    },
-    settings: () => settings.get(),
-    marketKeys: () => marketKeys.contentsForHost(),
-    sshVault: () => sshVault.snapshot(),
-    sshSecrets: () => sshSecrets.pushPayload(),
-    onSshAudit: (record) => void sshAudit.append(record),
-    onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
-    marketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
-    ensureProtocolBridge: (onProgress) =>
-      ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent)),
-    installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
-    mcpBackupKey: () =>
-      marketKeys.ensureBackupKey().then(
-        () => null,
-        (error: unknown) => (error as Error).message,
-      ),
-    pluginSecret: (pluginId, key, value) =>
-      marketKeys.setPluginSecret(pluginId, key, value).then(
-        () => null,
-        (error: unknown) => (error as Error).message,
-      ),
-    botWebhookSecret: (entryId, value) =>
-      marketKeys.setBotWebhookSecret(entryId, value).then(
-        () => null,
-        (error: unknown) => (error as Error).message,
-      ),
-    botChannelSecret: (connectionId, values) =>
-      marketKeys.setBotChannelSecrets(connectionId, values).then(
-        () => null,
-        (error: unknown) => (error as Error).message,
-      ),
-    providerKey: (providerId, value) =>
-      marketKeys.setProviderKey(providerId, value).then(
-        () => null,
-        (error: unknown) => (error as Error).message,
-      ),
-    firstStart: (harnesses) => settings.firstStart(harnesses),
-    pluginThemes: () => admin?.refreshThemes(),
-    privateKey: identity.privateKey,
-    deviceKey: deviceKey?.privateKey ?? null,
-    devicePlatform,
-    accessToken: async () =>
-      signedIn() && account
-        ? ((await account.currentToken().catch(() => null))?.token ?? null)
-        : null,
-    newIdentity: async () => (await newHostKey(options.dataPath)).privateKey,
-    relayKey: relayKey?.privateKey ?? null,
-    accessKey: primaryAccessKey,
-    accessKeys: () => accessKeys,
-    relayGroups: () => account?.knownRelayGroups() ?? undefined,
-    newRelayKey: async () => (await newRelayHostKey(options.dataPath)).privateKey,
-    relayUrl,
-    pushUrl,
-    signedIn,
-    accountId: () => {
-      const status = account?.status()
-      return status?.state === 'signed-in' ? status.account.id : null
-    },
-    marketAccount,
-    settingsCall: (call) =>
-      answerSettingsCall(call, {
-        settings,
-        desktop: false,
-        facts: () => ({
-          'remote.devices': hosts?.remoteAccess().devices.length ?? null,
-          'advanced.data-folder': options.dataPath,
-        }),
-      }),
-    themeCall: (call) =>
-      themesRef
-        ? answerThemeCall(call, {
-            themes: themesRef,
-            chosenId: () => settings.get().appearance.colorTheme,
-            selectTheme: (id) => {
-              settings.update({ appearance: { colorTheme: id } })
-              themesRef?.choose(id)
-            },
-          })
-        : Promise.resolve({ error: 'The daemon themes store is still starting.' }),
-    marketCall: daemonMarketCall,
-    hostName: os.hostname(),
-    env: hostEnv,
-    inspector: (name, url) => debugPorts?.setInspector(name, url),
-    timings: options.timings,
-    sshPort,
-    sshPortChanged: (port) => {
-      writeSshPort(options.dataPath, port).catch((error: unknown) => {
-        log.warn(`Could not keep the port for SSH: ${(error as Error).message}`)
-      })
-    },
-    admin: async (deviceId, method, params) =>
-      admin
-        ? admin.answer(deviceId, method, params)
-        : { error: { code: 'unavailable', message: t('hostAdmin.starting') } },
-    discoveryChanged: (event) => {
-      admin?.discoveryChanged(event)
-      for (const watcher of requestWatchers) watcher.notify({ type: 'discovery', event })
-      if (event.request.state === 'confirm' && !event.request.deviceConfirmed) {
-        log.info('A device of the account asks to be added; see "kettu requests"')
-      }
-    },
-    deviceJoined: (device, via) => {
-      admin?.deviceJoined(device, via)
-      log.info(`Device ${device.id} joined (${via})`)
-    },
-    relayUnauthorized: (token) => relayToken?.unauthorized(token),
-    syncPeerNotified: (notification) => configSync?.handleIncomingPeerNotification(notification),
-    syncHandoffConfirm: (prompt) => configSync?.handleIncomingKeyHandoffConfirm(prompt),
-    pluginSyncBackendsChanged: () => void configSync?.onPluginBackendsChanged(),
-    ownRelayCapsChanged: () => void configSync?.onAccountChanged(),
-  })
-  hosts = running
-  if (account) {
-    const signed = account
-    const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
-    relayToken = new RelayToken({
-      current: (refused) => signed.currentToken(refused),
-      exchange: async () =>
-        (await mainRelay.has(RELAY_TOKENS_FEATURE)) ? signed.relayToken() : null,
-      signedIn,
-      needed: () => true,
-      send: (token, relay) => running.setToken(token, relay),
-    })
-  }
-  const multiOwnDeps = () => ({
-    list: () => settings.get().remote.ownRelays,
-    keyOf: (id: string) => accessKeys[id] ?? null,
-    saveKeyFor: async (id: string, key: string) => {
-      accessKeys = await setAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id, key)
-    },
-    deleteKeyFor: async (id: string) => {
-      accessKeys = await deleteAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id)
-    },
-    add: (entry: Parameters<typeof settings.addOwnRelay>[0]) => settings.addOwnRelay(entry),
-    update: (patch: Parameters<typeof settings.updateOwnRelay>[0]) =>
-      settings.updateOwnRelay(patch),
-    remove: (id: string) => settings.removeOwnRelay(id),
-    changed: () => running.relayChanged(),
-    check: async (opts: Parameters<typeof checkRelayHere>[0]) => {
-      const checked = await checkRelayHere(opts)
-      if (checked.ok) running.seedOwnRelayFeatures(checked.url, checked.pin, checked.features)
-      return checked
-    },
-  })
-  ownRelay = (input) => {
-    const resolveTargetId = (): string => {
-      const list = settings.get().remote.ownRelays
-      const normalizedUrl = input.url.trim().replace(/\/+$/, '')
-      const byUrl = list.find((entry) => entry.url === normalizedUrl)
-      if (byUrl) return byUrl.id
-      const fallback =
-        list.find((entry) => entry.id === 'default') ?? (list.length === 1 ? list[0] : undefined)
-      return fallback?.id ?? 'default'
-    }
-    return useOwnRelay(input, {
-      key: () => accessKeys[resolveTargetId()] ?? primaryAccessKey(),
-      saveKey: async (key) => {
-        const targetId = resolveTargetId()
-        accessKeys = await setAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, targetId, key)
+    const multiOwnDeps = () => ({
+      list: () => settings.get().remote.ownRelays,
+      keyOf: (id: string) => accessKeys[id] ?? null,
+      saveKeyFor: async (id: string, key: string) => {
+        accessKeys = await setAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id, key)
       },
-      current: () => settings.get().remote.ownRelay,
-      apply: (own) => settings.useOwnRelay(own),
+      deleteKeyFor: async (id: string) => {
+        accessKeys = await deleteAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id)
+      },
+      add: (entry: Parameters<typeof settings.addOwnRelay>[0]) => settings.addOwnRelay(entry),
+      update: (patch: Parameters<typeof settings.updateOwnRelay>[0]) =>
+        settings.updateOwnRelay(patch),
+      remove: (id: string) => settings.removeOwnRelay(id),
       changed: () => running.relayChanged(),
-      check: async (opts) => {
+      check: async (opts: Parameters<typeof checkRelayHere>[0]) => {
         const checked = await checkRelayHere(opts)
         if (checked.ok) running.seedOwnRelayFeatures(checked.url, checked.pin, checked.features)
         return checked
       },
     })
-  }
-  ownRelayAdd = (input) => addOwnRelay(input, multiOwnDeps())
-  ownRelayUpdate = (input) => updateOwnRelay(input, multiOwnDeps())
-  ownRelayRemove = (id) => removeOwnRelay(id, multiOwnDeps())
-  const updaterFetch = proxiedFetch(
-    () => settings.get().proxy,
-    options.env,
-    () => ownRelayBypassUrls(settings.get()),
-  )
-  const themesDir = path.join(options.dataPath, 'themes')
-  const themeTweaksDir = path.join(options.dataPath, 'theme-tweaks')
-  const sourcesFile = path.join(options.dataPath, 'theme-sources.json')
-  const pluginThemesFile = path.join(options.dataPath, PLUGIN_THEMES_FILE)
-  const [daemonThemeFolder, daemonThemeSources, daemonPluginThemes] = await Promise.all([
-    readThemeFolder(themesDir),
-    readThemeSources(sourcesFile),
-    readPluginThemes(pluginThemesFile),
-  ])
-  const daemonThemeTweaks = await readThemeTweaksFolder(
-    themeTweaksDir,
-    (id) =>
-      daemonThemeFolder.installed.find((item) => item.id === id) ??
-      daemonPluginThemes.installed.find((item) => item.id === id) ??
-      null,
-  )
-  const themes = new ThemeStore(
-    daemonThemeFolder,
-    daemonThemeSources,
-    daemonPluginThemes,
-    settings.get().appearance.colorTheme || BUILTIN_THEME_ID,
-    {
-      dir: themesDir,
-      tweaksDir: themeTweaksDir,
-      initialTweaks: daemonThemeTweaks,
-      sourcesFile,
-      pluginFile: pluginThemesFile,
-      market: {
-        call: daemonMarketCall,
-        cloudEnabled: () => settings.get().cloud.enabled,
-        signedIn: () => account?.status().state === 'signed-in',
-      },
-      // The daemon has no window to show a theme in; each device shows the one it chose.
-      select: () => {},
-      changed: () => admin?.themesChanged(themes.hostThemes()),
-    },
-  )
-  themesRef = themes
-  const sharingStore = await SharingStore.load(options.dataPath, {
-    encrypt: async (text) => text,
-    decrypt: async (encoded) => encoded,
-  })
-  const configSyncLog = createLogger('config-sync')
-  const resolvedDaemonDeviceId =
-    (await loadAccountDeviceId(options.dataPath, (message) => configSyncLog.warn(message)).catch(
-      () => undefined,
-    )) ?? os.hostname()
-  const configSyncFetch = ((input: string | URL | Request, init?: RequestInit) => {
-    const url =
-      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-    return updaterFetch(url, init ?? {})
-  }) as typeof fetch
-  const configSyncAccessToken = async (): Promise<string | null> => {
-    if (!signedIn() || !account) return null
-    return (await account.currentToken().catch(() => null))?.token ?? null
-  }
-  const ownRelaySyncConfigs = () => {
-    const remote = settings.get().remote
-    return resolveOwnRelaySyncConfigs({
-      ownRelays: orderedEnabledOwnRelays(remote),
-      accessKeys,
-      featuresFor: (relay) => running.ownRelayFeatures(relay.url, relay.pin),
-      createFetch: createPinnedRelayFetch,
-    })
-  }
-  const ownRelaySyncConfigFor = (backendId: string) => {
-    const configs = ownRelaySyncConfigs()
-    const targetId = parseOwnRelaySyncBackendId(backendId)
-    if (targetId) return configs.find((item) => item.id === targetId) ?? null
-    return (
-      configs.find((item) => item.id === 'default') ??
-      configs.find((item) => item.supportsSync) ??
-      configs[0] ??
-      null
+    ownRelay = (input) => {
+      const resolveTargetId = (): string => {
+        const list = settings.get().remote.ownRelays
+        const normalizedUrl = input.url.trim().replace(/\/+$/, '')
+        const byUrl = list.find((entry) => entry.url === normalizedUrl)
+        if (byUrl) return byUrl.id
+        const fallback =
+          list.find((entry) => entry.id === 'default') ?? (list.length === 1 ? list[0] : undefined)
+        return fallback?.id ?? 'default'
+      }
+      return useOwnRelay(input, {
+        key: () => accessKeys[resolveTargetId()] ?? primaryAccessKey(),
+        saveKey: async (key) => {
+          const targetId = resolveTargetId()
+          accessKeys = await setAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, targetId, key)
+        },
+        current: () => settings.get().remote.ownRelay,
+        apply: (own) => settings.useOwnRelay(own),
+        changed: () => running.relayChanged(),
+        check: async (opts) => {
+          const checked = await checkRelayHere(opts)
+          if (checked.ok) running.seedOwnRelayFeatures(checked.url, checked.pin, checked.features)
+          return checked
+        },
+      })
+    }
+    ownRelayAdd = (input) => addOwnRelay(input, multiOwnDeps())
+    ownRelayUpdate = (input) => updateOwnRelay(input, multiOwnDeps())
+    ownRelayRemove = (id) => removeOwnRelay(id, multiOwnDeps())
+    const updaterFetch = proxiedFetch(
+      () => settings.get().proxy,
+      options.env,
+      () => ownRelayBypassUrls(settings.get()),
     )
-  }
-  configSync = new ConfigSyncService({
-    userDataPath: options.dataPath,
-    getDeviceId: () => resolvedDaemonDeviceId,
-    getDeviceName: hostName,
-    getHostId: async () => {
-      const pub = running.publicKey()
-      const bytes = pub ? Buffer.from(pub, 'base64') : null
-      return bytes && bytes.length === 32 ? deviceId(bytes) : null
-    },
-    getAccountStatus: () =>
-      account?.status() ?? { state: 'signed-out', reason: null, failure: null },
-    isCloudEnabled: () => settings.get().cloud.enabled,
-    getAccessToken: configSyncAccessToken,
-    ...(accountBase ? { accountBaseUrl: accountBase } : {}),
-    identityCipher: NO_SYSTEM_ENCRYPTION,
-    adapter: new DesktopLocalSyncAdapter({
+    const themesDir = path.join(options.dataPath, 'themes')
+    const themeTweaksDir = path.join(options.dataPath, 'theme-tweaks')
+    const sourcesFile = path.join(options.dataPath, 'theme-sources.json')
+    const pluginThemesFile = path.join(options.dataPath, PLUGIN_THEMES_FILE)
+    const [daemonThemeFolder, daemonThemeSources, daemonPluginThemes] = await Promise.all([
+      readThemeFolder(themesDir),
+      readThemeSources(sourcesFile),
+      readPluginThemes(pluginThemesFile),
+    ])
+    const daemonThemeTweaks = await readThemeTweaksFolder(
+      themeTweaksDir,
+      (id) =>
+        daemonThemeFolder.installed.find((item) => item.id === id) ??
+        daemonPluginThemes.installed.find((item) => item.id === id) ??
+        null,
+    )
+    const themes = new ThemeStore(
+      daemonThemeFolder,
+      daemonThemeSources,
+      daemonPluginThemes,
+      settings.get().appearance.colorTheme || BUILTIN_THEME_ID,
+      {
+        dir: themesDir,
+        tweaksDir: themeTweaksDir,
+        initialTweaks: daemonThemeTweaks,
+        sourcesFile,
+        pluginFile: pluginThemesFile,
+        market: {
+          call: daemonMarketCall,
+          cloudEnabled: () => settings.get().cloud.enabled,
+          signedIn: () => account?.status().state === 'signed-in',
+        },
+        // The daemon has no window to show a theme in; each device shows the one it chose.
+        select: () => {},
+        changed: () => admin?.themesChanged(themes.hostThemes()),
+      },
+    )
+    themesRef = themes
+    const sharingStore = await SharingStore.load(options.dataPath, {
+      encrypt: async (text) => text,
+      decrypt: async (encoded) => encoded,
+    })
+    sharingStoreToFlush = sharingStore
+    const configSyncLog = createLogger('config-sync')
+    const resolvedDaemonDeviceId =
+      (await loadAccountDeviceId(options.dataPath, (message) => configSyncLog.warn(message)).catch(
+        () => undefined,
+      )) ?? os.hostname()
+    const configSyncFetch = ((input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      return updaterFetch(url, init ?? {})
+    }) as typeof fetch
+    const configSyncAccessToken = async (): Promise<string | null> => {
+      if (!signedIn() || !account) return null
+      return (await account.currentToken().catch(() => null))?.token ?? null
+    }
+    const ownRelaySyncConfigs = () => {
+      const remote = settings.get().remote
+      return resolveOwnRelaySyncConfigs({
+        ownRelays: orderedEnabledOwnRelays(remote),
+        accessKeys,
+        featuresFor: (relay) => running.ownRelayFeatures(relay.url, relay.pin),
+        createFetch: createPinnedRelayFetch,
+      })
+    }
+    const ownRelaySyncConfigFor = (backendId: string) => {
+      const configs = ownRelaySyncConfigs()
+      const targetId = parseOwnRelaySyncBackendId(backendId)
+      if (targetId) return configs.find((item) => item.id === targetId) ?? null
+      return (
+        configs.find((item) => item.id === 'default') ??
+        configs.find((item) => item.supportsSync) ??
+        configs[0] ??
+        null
+      )
+    }
+    configSync = new ConfigSyncService({
       userDataPath: options.dataPath,
-      settings,
-      themes,
-      sshVault,
-      marketKeys,
-      sshSecrets,
-      ownRelayKeys: {
-        read: async () => ({ ...accessKeys }),
-        set: async (id, key) => {
-          const normalized = key.trim()
-          if (!normalized) return
-          accessKeys = await setAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id, normalized)
-          running.relayChanged()
-        },
-        delete: async (id) => {
-          accessKeys = await deleteAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id)
-          running.relayChanged()
-        },
+      getDeviceId: () => resolvedDaemonDeviceId,
+      getDeviceName: hostName,
+      getHostId: async () => {
+        const pub = running.publicKey()
+        const bytes = pub ? Buffer.from(pub, 'base64') : null
+        return bytes && bytes.length === 32 ? deviceId(bytes) : null
       },
-      cloudflareToken: {
-        read: async () => {
-          const stored = sharingStore.account()
-          if (!stored) return null
-          if (!stored.plainText) {
-            throw new Error('Encrypted Cloudflare token cannot be decrypted in daemon mode')
-          }
-          return sharingStore.token()
+      getAccountStatus: () =>
+        account?.status() ?? { state: 'signed-out', reason: null, failure: null },
+      isCloudEnabled: () => settings.get().cloud.enabled,
+      getAccessToken: configSyncAccessToken,
+      ...(accountBase ? { accountBaseUrl: accountBase } : {}),
+      identityCipher: NO_SYSTEM_ENCRYPTION,
+      adapter: new DesktopLocalSyncAdapter({
+        userDataPath: options.dataPath,
+        settings,
+        themes,
+        sshVault,
+        marketKeys,
+        sshSecrets,
+        ownRelayKeys: {
+          read: async () => ({ ...accessKeys }),
+          set: async (id, key) => {
+            const normalized = key.trim()
+            if (!normalized) return
+            accessKeys = await setAccessKeyFor(
+              options.dataPath,
+              NO_SYSTEM_ENCRYPTION,
+              id,
+              normalized,
+            )
+            running.relayChanged()
+          },
+          delete: async (id) => {
+            accessKeys = await deleteAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id)
+            running.relayChanged()
+          },
         },
-        write: async (token) => {
-          const stored = sharingStore.account()
-          if (stored && !stored.plainText) {
-            throw new Error('Encrypted Cloudflare token cannot be modified in daemon mode')
-          }
-          const trimmed = typeof token === 'string' ? token.trim() : ''
-          if (!trimmed) {
-            if (stored) {
-              sharingStore.removeAccount()
-              await sharingStore.flush()
+        cloudflareToken: {
+          read: async () => {
+            const stored = sharingStore.account()
+            if (!stored) return null
+            if (!stored.plainText) {
+              throw new Error('Encrypted Cloudflare token cannot be decrypted in daemon mode')
             }
-            return
-          }
-          const currentToken = stored ? await sharingStore.token().catch(() => null) : null
-          if (currentToken === trimmed) return
-          const accounts = await findAccounts(configSyncFetch, trimmed)
-          const preferred =
-            (stored
-              ? accounts.find((acc) => acc.id === stored.accountId && acc.subdomain !== null)
-              : undefined) ?? accounts.find((acc) => acc.subdomain !== null)
-          if (!preferred?.subdomain) {
-            configSyncLog.warn(
-              'Synced Cloudflare token matched no account with a workers.dev subdomain',
-            )
-            return
-          }
-          await sharingStore.connect(preferred.id, preferred.subdomain, trimmed, true)
-          await sharingStore.flush()
+            return sharingStore.token()
+          },
+          write: async (token) => {
+            const stored = sharingStore.account()
+            if (stored && !stored.plainText) {
+              throw new Error('Encrypted Cloudflare token cannot be modified in daemon mode')
+            }
+            const trimmed = typeof token === 'string' ? token.trim() : ''
+            if (!trimmed) {
+              if (stored) {
+                sharingStore.removeAccount()
+                await sharingStore.flush()
+              }
+              return
+            }
+            const currentToken = stored ? await sharingStore.token().catch(() => null) : null
+            if (currentToken === trimmed) return
+            const accounts = await findAccounts(configSyncFetch, trimmed)
+            const preferred =
+              (stored
+                ? accounts.find((acc) => acc.id === stored.accountId && acc.subdomain !== null)
+                : undefined) ?? accounts.find((acc) => acc.subdomain !== null)
+            if (!preferred?.subdomain) {
+              configSyncLog.warn(
+                'Synced Cloudflare token matched no account with a workers.dev subdomain',
+              )
+              return
+            }
+            await sharingStore.connect(preferred.id, preferred.subdomain, trimmed, true)
+            await sharingStore.flush()
+          },
         },
-      },
-      hostAliases: {
-        list: () => {
-          const known = running.knownHostsSnapshot()
-          if (known === null) return null
-          return known
-            .filter(
-              (host) =>
-                !host.removed &&
-                (host.displayName !== undefined ||
-                  (host.relayRoute !== undefined && host.relayRoute !== 'follow')),
-            )
-            .map((host) => ({
-              hostId: host.id,
-              ...(host.displayName !== undefined ? { displayName: host.displayName } : {}),
-              ...(host.relayRoute !== undefined && host.relayRoute !== 'follow'
-                ? { relayRoute: host.relayRoute }
-                : {}),
-            }))
-        },
-        apply: async (alias) => {
-          if (alias.displayName !== undefined) {
-            if (!running.setHostDisplayName(alias.hostId, alias.displayName)) {
-              const pub = running.publicKey()
-              const bytes = pub ? Buffer.from(pub, 'base64') : null
-              if (bytes && bytes.length === 32 && (await deviceId(bytes)) === alias.hostId) {
-                const normalized = normalizeHostDisplayName(alias.displayName)
-                const next = normalized === null || normalized === os.hostname() ? null : normalized
-                if (next !== settings.get().remote.name) {
-                  settings.update({ remote: { name: next } })
+        hostAliases: {
+          list: () => {
+            const known = running.knownHostsSnapshot()
+            if (known === null) return null
+            return known
+              .filter(
+                (host) =>
+                  !host.removed &&
+                  (host.displayName !== undefined ||
+                    (host.relayRoute !== undefined && host.relayRoute !== 'follow')),
+              )
+              .map((host) => ({
+                hostId: host.id,
+                ...(host.displayName !== undefined ? { displayName: host.displayName } : {}),
+                ...(host.relayRoute !== undefined && host.relayRoute !== 'follow'
+                  ? { relayRoute: host.relayRoute }
+                  : {}),
+              }))
+          },
+          apply: async (alias) => {
+            if (alias.displayName !== undefined) {
+              if (!running.setHostDisplayName(alias.hostId, alias.displayName)) {
+                const pub = running.publicKey()
+                const bytes = pub ? Buffer.from(pub, 'base64') : null
+                if (bytes && bytes.length === 32 && (await deviceId(bytes)) === alias.hostId) {
+                  const normalized = normalizeHostDisplayName(alias.displayName)
+                  const next =
+                    normalized === null || normalized === os.hostname() ? null : normalized
+                  if (next !== settings.get().remote.name) {
+                    settings.update({ remote: { name: next } })
+                  }
                 }
               }
             }
-          }
-          if (alias.relayRoute !== undefined) {
-            running.setHostRelayRoute(alias.hostId, alias.relayRoute)
-          }
+            if (alias.relayRoute !== undefined) {
+              running.setHostRelayRoute(alias.hostId, alias.relayRoute)
+            }
+          },
+          remove: (hostId) => {
+            running.setHostDisplayName(hostId, null)
+            running.setHostRelayRoute(hostId, 'follow')
+          },
         },
-        remove: (hostId) => {
-          running.setHostDisplayName(hostId, null)
-          running.setHostRelayRoute(hostId, 'follow')
+        agentHost: {
+          readSnapshot: () => running.readConfigSyncSnapshot(),
+          applyChanges: (request) => running.applyConfigSyncChanges(request),
         },
+        log: configSyncLog,
+      }),
+      listOwnRelaySyncConfigs: ownRelaySyncConfigs,
+      ensureOwnRelaySyncCapabilities: async () => {
+        await running.ensureOwnRelayCapabilities()
       },
-      agentHost: {
-        readSnapshot: () => running.readConfigSyncSnapshot(),
-        applyChanges: (request) => running.applyConfigSyncChanges(request),
-      },
-      log: configSyncLog,
-    }),
-    listOwnRelaySyncConfigs: ownRelaySyncConfigs,
-    ensureOwnRelaySyncCapabilities: async () => {
-      await running.ensureOwnRelayCapabilities()
-    },
-    listPluginBackends: (): ConfigSyncBackendOption[] =>
-      running.listPluginSyncBackends().map((backend) => ({
-        id: backend.id,
-        name: backend.name,
-        kind: 'plugin',
-        pluginId: backend.pluginId,
-        ...(backend.description ? { description: backend.description } : {}),
-        requiresPro: false,
-      })),
-    createBackend: (backendId) => {
-      if (backendId === 'kettu-cloud') {
-        if (!accountBase) throw new Error('Account service URL is not configured')
-        return new KettuCloudSyncBackend({
-          accountUrl: accountBase,
-          getAccessToken: configSyncAccessToken,
-          deviceId: resolvedDaemonDeviceId,
-          fetch: configSyncFetch,
-        })
-      }
-      if (isOwnRelaySyncBackendId(backendId)) {
-        const own = ownRelaySyncConfigFor(backendId)
-        if (!own || !own.supportsSync) {
-          throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
+      listPluginBackends: (): ConfigSyncBackendOption[] =>
+        running.listPluginSyncBackends().map((backend) => ({
+          id: backend.id,
+          name: backend.name,
+          kind: 'plugin',
+          pluginId: backend.pluginId,
+          ...(backend.description ? { description: backend.description } : {}),
+          requiresPro: false,
+        })),
+      createBackend: (backendId) => {
+        if (backendId === 'kettu-cloud') {
+          if (!accountBase) throw new Error('Account service URL is not configured')
+          return new KettuCloudSyncBackend({
+            accountUrl: accountBase,
+            getAccessToken: configSyncAccessToken,
+            deviceId: resolvedDaemonDeviceId,
+            fetch: configSyncFetch,
+          })
         }
-        return new KettuCloudSyncBackend({
-          id: backendId,
-          syncBaseUrl: `${own.url.replace(/\/+$/, '')}/v1/sync`,
-          getAccessToken: own.getAccessKey,
-          deviceId: resolvedDaemonDeviceId,
-          fetch: own.fetch,
-        })
-      }
-      if (parsePluginSyncBackendId(backendId)) {
-        return new PluginSyncStorageBackend({
-          backendId,
-          invoke: (call) => running.invokePluginSyncBackend(call),
-        })
-      }
-      throw new Error(`Unsupported sync storage backend: ${backendId}`)
-    },
-    listOnlinePeers: () => running.onlinePeers(),
-    sendPeerNotification: (notification) => running.sendSyncPeerNotification(notification),
-    requestRemoteKeyHandoff: (params) => running.requestSyncKeyHandoff(params),
-    answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) =>
-      running.answerSyncKeyHandoffConfirm(confirmId, approved, masterKeyBase64),
-    fetch: configSyncFetch,
-    log: configSyncLog,
-  })
-  running.onHostsChanged(() => configSync?.onOnlinePeersChanged())
-  configSync.onChange((state) => admin?.syncChanged(state))
-  void configSync.start().catch((error: unknown) => {
-    configSyncLog.warn(`Daemon config sync init failed: ${String(error)}`)
-  })
-  const inContainer = await detectContainerEnvironment({ env: options.env })
-  const updater = new DaemonUpdater({
-    version: options.version,
-    bundleDir: options.bundleDir,
-    service: options.env[SERVICE_ENV] === '1',
-    container: inContainer,
-    env: options.env,
-    proxy: () => settings.get().proxy,
-    ownRelayUrl: () => ownRelayBypassUrls(settings.get()),
-    logDir: logFolder(),
-    resumeDir: path.join(options.dataPath, RESUME_CACHE_DIR_NAME),
-    releaseOptions: () => {
-      const current = settings.get()
-      return {
-        cloudEnabled: current.cloud.enabled,
-        source: current.updates.source,
-        channel: current.updates.channel,
-      }
-    },
-    fetch: ((input, init) => updaterFetch(String(input), init ?? {})) as typeof fetch,
-    busyWork: (timeoutMs) => collectBusyWork(timeoutMs),
-    isInitiatorOnline: (deviceId) => running.remoteAccess().online.includes(deviceId),
-    onChanged: (next) => admin?.updatesChanged(next),
-  })
-  running.onBusyChanged(() => updater.notifyBusyChanged())
-  running.onRemoteChanged(() => updater.notifyRemoteChanged())
-  const daemonVersionsDir =
-    path.basename(path.dirname(options.bundleDir)) === 'versions'
-      ? path.dirname(options.bundleDir)
-      : null
-  const storageCleanup = createStorageCleanupService({
-    userDataPath: options.dataPath,
-    logsDir: () => logFolder(),
-    platform: process.platform,
-    currentVersion: options.version,
-    updaterCacheDir: null,
-    dmgFolder: null,
-    daemonTmpDir: os.tmpdir(),
-    daemonVersionsDir,
-    isUpdateBusy: () => {
-      const status = updater.getStatus()
-      return (
-        status.state.kind === 'downloading' ||
-        status.state.kind === 'ready' ||
-        status.state.kind === 'moving' ||
-        status.phase === 'accepted' ||
-        status.phase === 'downloading' ||
-        status.phase === 'ready' ||
-        status.phase === 'moving' ||
-        status.phase === 'awaiting_confirmation' ||
-        status.phase === 'waiting_for_idle' ||
-        status.phase === 'awaiting_host_confirmation' ||
-        status.phase === 'restarting'
-      )
-    },
-    rebuildSearchIndex: () => running.rebuildSearchIndex(),
-    log: createLogger('storage-cleanup'),
-  })
-  admin = await startDaemonAdmin({
-    dataPath: options.dataPath,
-    version: options.version,
-    settings,
-    hosts: running,
-    env: options.env,
-    marketKeys,
-    sshVault,
-    sshAudit,
-    themes,
-    sync: configSync,
-    useOwnRelay: useOwn,
-    addOwnRelay: addOwn,
-    updateOwnRelay: updateOwn,
-    removeOwnRelay: async (id) => {
-      await removeOwn(id)
-    },
-    reorderRelays: async (order) => {
-      settings.reorderRelays(order)
-      running.relayChanged()
-    },
-    setRelayMode: async (mode: RelayRoutingMode) => {
-      settings.setRelayMode(mode)
-      running.relayChanged()
-    },
-    updates: updater,
-    runningWork: () => collectBusyWork(2_000),
-    report: async (request) =>
-      bundleForDevice(
-        await daemonReport(
-          running,
-          { version: options.version, dataPath: options.dataPath, settings: settings.get() },
-          request,
-        ),
-        request,
-        reportShelf,
-      ),
-    submitReport: async (ref) => {
-      const shelved = reportShelf.get(ref)
-      if (!shelved?.request || !account) return { ok: false, reason: 'failed' }
-      // Reuse the daemon's single Account instance so report submission shares its single-flight
-      // refresh lock and never races with relay/market token rotations.
-      return submitBundle(shelved.file, shelved.request.description, options.version, account)
-    },
-    attachAccount: createDaemonAccountAttacher({
-      file: accountFile(options.dataPath),
-      cipher: NO_SYSTEM_ENCRYPTION,
-      account,
-      log,
-    }),
-    diagnostics: {
-      status: () => daemonDiagnosticsStatus(),
-      clearVerbose: async () => {
-        const folder = logFolder()
-        if (folder) await clearDaemonVerboseRecords(folder)
+        if (isOwnRelaySyncBackendId(backendId)) {
+          const own = ownRelaySyncConfigFor(backendId)
+          if (!own || !own.supportsSync) {
+            throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
+          }
+          return new KettuCloudSyncBackend({
+            id: backendId,
+            syncBaseUrl: `${own.url.replace(/\/+$/, '')}/v1/sync`,
+            getAccessToken: own.getAccessKey,
+            deviceId: resolvedDaemonDeviceId,
+            fetch: own.fetch,
+          })
+        }
+        if (parsePluginSyncBackendId(backendId)) {
+          return new PluginSyncStorageBackend({
+            backendId,
+            invoke: (call) => running.invokePluginSyncBackend(call),
+          })
+        }
+        throw new Error(`Unsupported sync storage backend: ${backendId}`)
       },
-    },
-    storage: storageCleanup,
-  })
-  let verboseTimer: NodeJS.Timeout | null = null
-  /** Applies the detailed records setting to the daemon and its agent host, until it ends. */
-  const applyVerbose = (): void => {
-    if (verboseTimer) clearTimeout(verboseTimer)
-    verboseTimer = null
-    const until = settings.get().diagnostics.verboseUntil
-    const now = Date.now()
-    if (until !== null && until <= now) {
-      // The change comes back here, with the setting off.
-      settings.update({ diagnostics: { verboseUntil: null } })
-      return
-    }
-    const verbose = until !== null
-    // A debug run logs at the debug level whether or not detailed records are on.
-    const level = verbose || debugPorts ? 'debug' : 'info'
-    if (verbose !== verboseRecords())
-      log.info(verbose ? 'Detailed records on' : 'Detailed records off')
-    setLogLevel(level)
-    setVerboseRecords(verbose)
-    running.setLogLevel(level, verbose)
-    if (until !== null) {
-      verboseTimer = setTimeout(applyVerbose, Math.min(until - now, MAX_TIMER_MS))
-      verboseTimer.unref()
-    }
-  }
-  applyVerbose()
-  settings.onChange((_, changed) => {
-    if (changed.has('diagnostics')) applyVerbose()
-    if (changed.has('remote')) void account?.syncClientName()
-    if (changed.has('updates')) updater.settingsChanged(changed)
-  })
-  running.start()
-  if (signedIn()) void account?.syncClientName()
-  relayToken?.update()
-  const clockJump = watchClockJump((jumpMs) => {
-    log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)
-    account?.onResume(jumpMs)
-    relayToken?.resume()
-    running.resume()
-  })
-  // A container names its relay(s) in the environment, checked and applied at every start.
-  const relayLinksRaw = options.env[RELAY_LINKS_ENV]?.trim()
-  const relayLink = options.env[RELAY_LINK_ENV]?.trim()
-  if (relayLinksRaw) {
-    void applyRelayLinks(relayLinksRaw)
-  } else if (relayLink) {
-    void applyRelayLink(relayLink)
-  }
-
-  async function applyRelayLink(link: string): Promise<void> {
-    const parsed = parseRelayLink(link)
-    if (!parsed?.key) {
-      log.error(`${RELAY_LINK_ENV} must be the link the relay printed, with its key`)
-      return
-    }
-    const current = settings.get().remote
-    const existing = current.ownRelays.find((entry) => entry.url === parsed.url)
-    if (
-      existing &&
-      existing.enabled &&
-      existing.pin === parsed.pin &&
-      accessKeys[existing.id] === parsed.key
-    ) {
-      return
-    }
-    const result = await useOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
-    if (result.ok) log.info(`Using the relay at ${parsed.url}`)
-    else log.error(`The relay in ${RELAY_LINK_ENV} did not pass its check: ${result.problem}`)
-  }
-
-  async function applyRelayLinks(raw: string): Promise<void> {
-    const items = raw
-      .split(/[\r\n,]+/)
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0)
-    for (const item of items) {
-      const parsed = parseRelayLink(item)
-      if (!parsed?.key) {
-        log.error(`${RELAY_LINKS_ENV} contains an invalid relay link (missing key or URL)`)
-        continue
+      listOnlinePeers: () => running.onlinePeers(),
+      sendPeerNotification: (notification) => running.sendSyncPeerNotification(notification),
+      requestRemoteKeyHandoff: (params) => running.requestSyncKeyHandoff(params),
+      answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) =>
+        running.answerSyncKeyHandoffConfirm(confirmId, approved, masterKeyBase64),
+      fetch: configSyncFetch,
+      log: configSyncLog,
+    })
+    running.onHostsChanged(() => configSync?.onOnlinePeersChanged())
+    configSync.onChange((state) => admin?.syncChanged(state))
+    void configSync.start().catch((error: unknown) => {
+      configSyncLog.warn(`Daemon config sync init failed: ${String(error)}`)
+    })
+    const inContainer = await detectContainerEnvironment({ env: options.env })
+    const updater = new DaemonUpdater({
+      version: options.version,
+      bundleDir: options.bundleDir,
+      service: options.env[SERVICE_ENV] === '1',
+      container: inContainer,
+      env: options.env,
+      proxy: () => settings.get().proxy,
+      ownRelayUrl: () => ownRelayBypassUrls(settings.get()),
+      logDir: logFolder(),
+      resumeDir: path.join(options.dataPath, RESUME_CACHE_DIR_NAME),
+      releaseOptions: () => {
+        const current = settings.get()
+        return {
+          cloudEnabled: current.cloud.enabled,
+          source: current.updates.source,
+          channel: current.updates.channel,
+        }
+      },
+      fetch: ((input, init) => updaterFetch(String(input), init ?? {})) as typeof fetch,
+      busyWork: (timeoutMs) => collectBusyWork(timeoutMs),
+      isInitiatorOnline: (deviceId) => running.remoteAccess().online.includes(deviceId),
+      onChanged: (next) => admin?.updatesChanged(next),
+    })
+    updaterRef = updater
+    running.onBusyChanged(() => updater.notifyBusyChanged())
+    running.onRemoteChanged(() => updater.notifyRemoteChanged())
+    const daemonVersionsDir =
+      path.basename(path.dirname(options.bundleDir)) === 'versions'
+        ? path.dirname(options.bundleDir)
+        : null
+    const storageCleanup = createStorageCleanupService({
+      userDataPath: options.dataPath,
+      logsDir: () => logFolder(),
+      platform: process.platform,
+      currentVersion: options.version,
+      updaterCacheDir: null,
+      dmgFolder: null,
+      daemonTmpDir: os.tmpdir(),
+      daemonVersionsDir,
+      isUpdateBusy: () => {
+        const status = updater.getStatus()
+        return (
+          status.state.kind === 'downloading' ||
+          status.state.kind === 'ready' ||
+          status.state.kind === 'moving' ||
+          status.phase === 'accepted' ||
+          status.phase === 'downloading' ||
+          status.phase === 'ready' ||
+          status.phase === 'moving' ||
+          status.phase === 'awaiting_confirmation' ||
+          status.phase === 'waiting_for_idle' ||
+          status.phase === 'awaiting_host_confirmation' ||
+          status.phase === 'restarting'
+        )
+      },
+      rebuildSearchIndex: () => running.rebuildSearchIndex(),
+      log: createLogger('storage-cleanup'),
+    })
+    admin = await startDaemonAdmin({
+      dataPath: options.dataPath,
+      version: options.version,
+      settings,
+      hosts: running,
+      env: options.env,
+      marketKeys,
+      sshVault,
+      sshAudit,
+      themes,
+      sync: configSync,
+      useOwnRelay: useOwn,
+      addOwnRelay: addOwn,
+      updateOwnRelay: updateOwn,
+      removeOwnRelay: async (id) => {
+        await removeOwn(id)
+      },
+      reorderRelays: async (order) => {
+        settings.reorderRelays(order)
+        running.relayChanged()
+      },
+      setRelayMode: async (mode: RelayRoutingMode) => {
+        settings.setRelayMode(mode)
+        running.relayChanged()
+      },
+      updates: updater,
+      runningWork: () => collectBusyWork(2_000),
+      report: async (request) =>
+        bundleForDevice(
+          await daemonReport(
+            running,
+            { version: options.version, dataPath: options.dataPath, settings: settings.get() },
+            request,
+          ),
+          request,
+          reportShelf,
+        ),
+      submitReport: async (ref) => {
+        const shelved = reportShelf.get(ref)
+        if (!shelved?.request || !account) return { ok: false, reason: 'failed' }
+        // Reuse the daemon's single Account instance so report submission shares its single-flight
+        // refresh lock and never races with relay/market token rotations.
+        return submitBundle(shelved.file, shelved.request.description, options.version, account)
+      },
+      attachAccount: createDaemonAccountAttacher({
+        file: accountFile(options.dataPath),
+        cipher: NO_SYSTEM_ENCRYPTION,
+        account,
+        log,
+      }),
+      diagnostics: {
+        status: () => daemonDiagnosticsStatus(),
+        clearVerbose: async () => {
+          const folder = logFolder()
+          if (folder) await clearDaemonVerboseRecords(folder)
+        },
+      },
+      storage: storageCleanup,
+    })
+    /** Applies the detailed records setting to the daemon and its agent host, until it ends. */
+    const applyVerbose = (): void => {
+      if (verboseTimer) clearTimeout(verboseTimer)
+      verboseTimer = null
+      const until = settings.get().diagnostics.verboseUntil
+      const now = Date.now()
+      if (until !== null && until <= now) {
+        // The change comes back here, with the setting off.
+        settings.update({ diagnostics: { verboseUntil: null } })
+        return
       }
-      const existing = settings.get().remote.ownRelays.find((entry) => entry.url === parsed.url)
-      if (existing) {
-        if (
-          existing.enabled &&
-          existing.pin === parsed.pin &&
-          accessKeys[existing.id] === parsed.key
-        ) {
+      const verbose = until !== null
+      // A debug run logs at the debug level whether or not detailed records are on.
+      const level = verbose || debugPorts ? 'debug' : 'info'
+      if (verbose !== verboseRecords())
+        log.info(verbose ? 'Detailed records on' : 'Detailed records off')
+      setLogLevel(level)
+      setVerboseRecords(verbose)
+      running.setLogLevel(level, verbose)
+      if (until !== null) {
+        verboseTimer = setTimeout(applyVerbose, Math.min(until - now, MAX_TIMER_MS))
+        verboseTimer.unref()
+      }
+    }
+    applyVerbose()
+    settings.onChange((_, changed) => {
+      if (changed.has('diagnostics')) applyVerbose()
+      if (changed.has('remote')) void account?.syncClientName()
+      if (changed.has('updates')) updater.settingsChanged(changed)
+    })
+    running.start()
+    if (signedIn()) void account?.syncClientName()
+    relayToken?.update()
+    const clockJump = watchClockJump((jumpMs) => {
+      log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)
+      account?.onResume(jumpMs)
+      relayToken?.resume()
+      running.resume()
+    })
+    clockJumpRef = clockJump
+    // A container names its relay(s) in the environment, checked and applied at every start.
+    const relayLinksRaw = options.env[RELAY_LINKS_ENV]?.trim()
+    const relayLink = options.env[RELAY_LINK_ENV]?.trim()
+    if (relayLinksRaw) {
+      void applyRelayLinks(relayLinksRaw)
+    } else if (relayLink) {
+      void applyRelayLink(relayLink)
+    }
+
+    async function applyRelayLink(link: string): Promise<void> {
+      const parsed = parseRelayLink(link)
+      if (!parsed?.key) {
+        log.error(`${RELAY_LINK_ENV} must be the link the relay printed, with its key`)
+        return
+      }
+      const current = settings.get().remote
+      const existing = current.ownRelays.find((entry) => entry.url === parsed.url)
+      if (
+        existing &&
+        existing.enabled &&
+        existing.pin === parsed.pin &&
+        accessKeys[existing.id] === parsed.key
+      ) {
+        return
+      }
+      const result = await useOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
+      if (result.ok) log.info(`Using the relay at ${parsed.url}`)
+      else log.error(`The relay in ${RELAY_LINK_ENV} did not pass its check: ${result.problem}`)
+    }
+
+    async function applyRelayLinks(raw: string): Promise<void> {
+      const items = raw
+        .split(/[\r\n,]+/)
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+      for (const item of items) {
+        const parsed = parseRelayLink(item)
+        if (!parsed?.key) {
+          log.error(`${RELAY_LINKS_ENV} contains an invalid relay link (missing key or URL)`)
           continue
         }
-        const updated = await updateOwn({
-          id: existing.id,
-          url: parsed.url,
-          key: parsed.key,
-          pin: parsed.pin,
-          enabled: true,
-        })
-        if (updated.ok) log.info(`Updated relay at ${parsed.url}`)
+        const existing = settings.get().remote.ownRelays.find((entry) => entry.url === parsed.url)
+        if (existing) {
+          if (
+            existing.enabled &&
+            existing.pin === parsed.pin &&
+            accessKeys[existing.id] === parsed.key
+          ) {
+            continue
+          }
+          const updated = await updateOwn({
+            id: existing.id,
+            url: parsed.url,
+            key: parsed.key,
+            pin: parsed.pin,
+            enabled: true,
+          })
+          if (updated.ok) log.info(`Updated relay at ${parsed.url}`)
+          else
+            log.error(
+              `The relay ${parsed.url} in ${RELAY_LINKS_ENV} failed check: ${updated.problem}`,
+            )
+          continue
+        }
+        const added = await addOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
+        if (added.ok) log.info(`Added relay at ${parsed.url}`)
         else
-          log.error(
-            `The relay ${parsed.url} in ${RELAY_LINKS_ENV} failed check: ${updated.problem}`,
-          )
-        continue
+          log.error(`The relay ${parsed.url} in ${RELAY_LINKS_ENV} failed check: ${added.problem}`)
       }
-      const added = await addOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
-      if (added.ok) log.info(`Added relay at ${parsed.url}`)
-      else log.error(`The relay ${parsed.url} in ${RELAY_LINKS_ENV} failed check: ${added.problem}`)
+    }
+    log.info(
+      `Kettu daemon ${options.version} running (pid ${process.pid}), data in ${options.dataPath}`,
+    )
+
+    started = true
+    let stopped: Promise<void> | null = null
+    return {
+      nativePlugins,
+      stop: () => {
+        stopped ??= (async () => {
+          stopping = true
+          log.info('Stopping')
+          if (verboseTimer) {
+            clearTimeout(verboseTimer)
+            verboseTimer = null
+          }
+          clockJump.stop()
+          updater.stop()
+          configSync?.stop()
+          relayToken?.stop()
+          account?.stop()
+          await Promise.all([nativePlugins.dispose(), running.stop()])
+          await Promise.all([
+            settings.flush(),
+            marketKeys.flush(),
+            sshAudit.flush(),
+            sharingStore.flush(),
+          ])
+          // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
+          await release(claimed, runtimeRecordPath)
+          log.info('Stopped')
+        })()
+        return stopped
+      },
+    }
+  } finally {
+    if (!started) {
+      stopping = true
+      if (verboseTimer) {
+        clearTimeout(verboseTimer)
+        verboseTimer = null
+      }
+      const errorText = (error: unknown): string =>
+        error instanceof Error ? error.message : String(error)
+      const stopQuietly = (name: string, fn: () => void): void => {
+        try {
+          fn()
+        } catch (error) {
+          log.warn(`Could not stop ${name} during startup rollback: ${errorText(error)}`)
+        }
+      }
+      const settleQuietly = async (
+        name: string,
+        fn: (() => Promise<void>) | undefined,
+      ): Promise<void> => {
+        if (!fn) return
+        try {
+          await fn()
+        } catch (error) {
+          log.warn(`Could not clean up ${name} during startup rollback: ${errorText(error)}`)
+        }
+      }
+      stopQuietly('clock-jump watcher', () => clockJumpRef?.stop())
+      stopQuietly('updater', () => updaterRef?.stop())
+      stopQuietly('config sync', () => configSync?.stop())
+      stopQuietly('relay token', () => relayToken?.stop())
+      stopQuietly('account', () => account?.stop())
+      await Promise.all([
+        settleQuietly(
+          'native plugins',
+          nativePluginsRef ? () => nativePluginsRef!.dispose() : undefined,
+        ),
+        settleQuietly('hosts', hosts ? () => hosts!.stop() : undefined),
+      ])
+      await Promise.all([
+        settleQuietly('settings', settingsToFlush ? () => settingsToFlush!.flush() : undefined),
+        settleQuietly(
+          'market keys',
+          marketKeysToFlush ? () => marketKeysToFlush!.flush() : undefined,
+        ),
+        settleQuietly('ssh audit', sshAuditToFlush ? () => sshAuditToFlush!.flush() : undefined),
+        settleQuietly(
+          'sharing store',
+          sharingStoreToFlush ? () => sharingStoreToFlush!.flush() : undefined,
+        ),
+      ])
+      await settleQuietly('control socket', () => release(claimed, runtimeRecordPath))
     }
   }
-  log.info(
-    `Kettu daemon ${options.version} running (pid ${process.pid}), data in ${options.dataPath}`,
-  )
 
   // Asked for as soon as the socket listens, before the key and the hosts exist.
   async function status(): Promise<DaemonStatus> {
@@ -1729,33 +1833,6 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       if (error instanceof SettingsError) throw new ControlError('invalid_params', error.message)
       throw error
     }
-  }
-
-  let stopped: Promise<void> | null = null
-  return {
-    nativePlugins,
-    stop: () => {
-      stopped ??= (async () => {
-        stopping = true
-        log.info('Stopping')
-        clockJump.stop()
-        updater.stop()
-        configSync?.stop()
-        relayToken?.stop()
-        account?.stop()
-        await Promise.all([nativePlugins.dispose(), running.stop()])
-        await Promise.all([
-          settings.flush(),
-          marketKeys.flush(),
-          sshAudit.flush(),
-          sharingStore.flush(),
-        ])
-        // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
-        await release(claimed, runtimeRecordPath)
-        log.info('Stopped')
-      })()
-      return stopped
-    },
   }
 }
 
