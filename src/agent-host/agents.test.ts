@@ -5866,4 +5866,141 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     expect(recovered).toMatchObject({ usedPercent: 3, state: 'ok' })
     expect(recovered?.extraUsage).toBeUndefined()
   })
+
+  it('detects Homebrew claude-code@latest cask for version check, update, and uninstall (#6829)', async () => {
+    if (process.platform === 'win32') return
+    const rawRoot = await tempFolder('kettu-claude-brew-latest-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    const binDir = path.join(root, 'homebrew', 'bin')
+    const caskBin = path.join(
+      root,
+      'homebrew',
+      'Caskroom',
+      'claude-code@latest',
+      '2.1.350',
+      'claude',
+    )
+    const symlinkBin = path.join(binDir, 'claude')
+    const brewBin = path.join(binDir, 'brew')
+    await mkdir(path.dirname(caskBin), { recursive: true })
+    await mkdir(binDir, { recursive: true })
+    await mkdir(home, { recursive: true })
+    await writeFile(caskBin, '#!/bin/sh\necho "2.1.350 (Claude Code)"\n', 'utf8')
+    await chmod(caskBin, 0o755)
+    await symlink(caskBin, symlinkBin)
+    await writeFile(brewBin, '#!/bin/sh\nexit 0\n', 'utf8')
+    await chmod(brewBin, 0o755)
+
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let installedVersion = '2.1.350'
+    const brewCalls: { program: string; args: readonly string[] }[] = []
+
+    const cliVersions = new CliVersions({
+      platform: 'darwin',
+      isDesktopApp: async () => false,
+      run: async () => ({
+        code: 0,
+        signal: null,
+        output: new TextRing(1024),
+        stdout: `${installedVersion} (Claude Code)\n`,
+        timedOut: false,
+        aborted: false,
+      }),
+    })
+
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform: 'darwin',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: 'darwin',
+        nodeRuntime,
+        baseEnv: { PATH: binDir, HOME: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '22.19.0',
+          npmPath: '/usr/local/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('should not launch real agent')
+        },
+      },
+      settings: () => makeSettings({ agents: { 'claude-code': { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      cliVersions,
+      isDesktopApp: async () => false,
+      fetchLatest: async () => ({ adapterVersion: '0.3.314', cliVersion: null }),
+      runProgram: async (run) => {
+        brewCalls.push({ program: run.program, args: run.args })
+        if (run.args[0] === 'info') {
+          return {
+            code: 0,
+            signal: null,
+            output: new TextRing(4096),
+            stdout: JSON.stringify({
+              casks: [{ token: 'claude-code@latest', version: '2.1.351' }],
+            }),
+            timedOut: false,
+            aborted: false,
+          }
+        }
+        if (run.args[0] === 'upgrade') {
+          installedVersion = '2.1.351'
+        }
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(4096),
+          stdout: '',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      const initial = agents.status('claude-code')
+      expect(initial.cli?.method).toBe('brew')
+      expect(initial.uninstallCommand).toBe('brew uninstall --cask claude-code@latest')
+
+      await agents.checkUpdates()
+      expect(brewCalls).toContainEqual({
+        program: brewBin,
+        args: ['info', '--json=v2', '--cask', 'claude-code@latest'],
+      })
+
+      // Allow refreshCliCommand microtask to resolve the update command.
+      await vi.waitFor(() => {
+        expect(agents.status('claude-code').cli?.update).toEqual({
+          version: '2.1.351',
+          command: 'brew upgrade --cask claude-code@latest',
+        })
+      })
+
+      await agents.updateCli('claude-code')
+      expect(brewCalls).toContainEqual({
+        program: brewBin,
+        args: ['upgrade', '--cask', 'claude-code@latest'],
+      })
+    } finally {
+      await agents.stopAll()
+    }
+  })
 })

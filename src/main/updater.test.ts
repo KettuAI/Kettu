@@ -355,4 +355,145 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
       message: 'Could not verify code signature',
     })
   })
+
+  it('settles abandoned executeDownload promises and drains abandonedDownloads (#6879)', async () => {
+    const { updater } = createUpdater()
+    const auto = mockState.autoUpdater!
+
+    let removeCalled = 0
+    let renameCalled = 0
+    let dispatchErrorCalled = 0
+    let dispatchDownloadedCalled = 0
+    const pendingReleases: Array<(action: 'resolve' | 'reject') => void> = []
+
+    const guardableAuto = auto as unknown as FakeAutoUpdater & {
+      httpExecutor: {
+        createRequest: () => EventEmitter
+        addErrorAndTimeoutHandlers: () => void
+      }
+      dispatchError: (error: Error) => void
+      dispatchUpdateDownloaded: (event: unknown) => void
+      executeDownload: (taskOptions: {
+        task: (
+          destinationFile: string,
+          downloadOptions: { onProgress?: (progress: unknown) => void },
+          packageFile: string | null,
+          removeTempDirIfAny: () => Promise<void>,
+        ) => Promise<void>
+        done?: (event: unknown) => Promise<void>
+      }) => Promise<string[]>
+    }
+
+    guardableAuto.httpExecutor = {
+      createRequest: () => new EventEmitter(),
+      addErrorAndTimeoutHandlers: () => {},
+    }
+    guardableAuto.dispatchError = (error: Error) => {
+      dispatchErrorCalled += 1
+      auto.emit('error', error)
+    }
+    guardableAuto.dispatchUpdateDownloaded = (event: unknown) => {
+      dispatchDownloadedCalled += 1
+      auto.emit('update-downloaded', event)
+    }
+    // Mirrors AppUpdater.executeDownload: rename on task success, removeFileIfAny on task throw.
+    guardableAuto.executeDownload = async (taskOptions) => {
+      const tempFile = `/tmp/kettu-nonexistent-temp-${pendingReleases.length}`
+      const removeFileIfAny = async (): Promise<void> => {
+        removeCalled += 1
+      }
+      try {
+        await taskOptions.task(tempFile, {}, null, removeFileIfAny)
+        renameCalled += 1
+      } catch (error) {
+        await removeFileIfAny()
+        throw error
+      }
+      await taskOptions.done?.({ version: '0.1.82', releaseNotes: null })
+      return ['pending/Kettu-0.1.82-x64-setup.exe']
+    }
+
+    let attemptIndex = 0
+    auto.downloadUpdate.mockImplementation(() => {
+      const idx = ++attemptIndex
+      const p = guardableAuto
+        .executeDownload({
+          task: async () => {
+            if (idx <= 2) {
+              await new Promise<void>((resolve, reject) => {
+                pendingReleases.push((action) => {
+                  if (action === 'reject') reject(new Error('net::ERR_QUIC_PROTOCOL_ERROR'))
+                  else resolve()
+                })
+              })
+            }
+          },
+          done: async (event) => {
+            guardableAuto.dispatchUpdateDownloaded(event)
+          },
+        })
+        .catch((error: unknown) => {
+          if (!(error instanceof CancellationError)) {
+            guardableAuto.dispatchError(error instanceof Error ? error : new Error(String(error)))
+          }
+          throw error
+        })
+        .finally(() => {
+          auto.downloadPromise = null
+        })
+      auto.downloadPromise = p
+      return p
+    })
+
+    auto.checkForUpdates.mockImplementationOnce(async () => {
+      mockState.checkedCallback?.(
+        new SourceRun(
+          [KETTU_SOURCE, { id: 'mirror', url: 'https://mirror.kettu.sh' }, GITHUB_SOURCE],
+          0,
+          15_000,
+        ),
+      )
+      auto.emit('update-available', {
+        version: '0.1.82',
+        files: [{ url: 'Kettu-0.1.82-x64-setup.exe', sha512: 'abc', size: 1000 }],
+        releaseNotes: null,
+      })
+      return { isUpdateAvailable: true, updateInfo: { version: '0.1.82', files: [] } }
+    })
+
+    const internals = updater as unknown as {
+      abandonedDownloads: Set<Promise<string[]>>
+      ignoreLateDownloadEvents: boolean
+    }
+
+    await updater.check()
+    const download = updater.download()
+    await flushMicrotasks()
+
+    // Stall + cancel grace abandons attempt 1, then attempt 2, then attempt 3 completes cleanly.
+    await vi.advanceTimersByTimeAsync(20_100)
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(20_100)
+    await flushMicrotasks()
+    await download
+
+    expect(pendingReleases).toHaveLength(2)
+    expect(internals.abandonedDownloads.size).toBe(2)
+    expect(renameCalled).toBe(1)
+    expect(removeCalled).toBe(0)
+    expect(dispatchDownloadedCalled).toBe(1)
+    expect(dispatchErrorCalled).toBe(0)
+
+    // Release attempt 1 with an error and attempt 2 with a late resolve; both promises must
+    // settle and drain abandonedDownloads without touching rename, removeFileIfAny, or events.
+    vi.useRealTimers()
+    pendingReleases[0]!('reject')
+    pendingReleases[1]!('resolve')
+    await vi.waitFor(() => expect(internals.abandonedDownloads.size).toBe(0), { timeout: 5_000 })
+    expect(internals.ignoreLateDownloadEvents).toBe(false)
+    expect(renameCalled).toBe(1)
+    expect(removeCalled).toBe(0)
+    expect(dispatchDownloadedCalled).toBe(1)
+    expect(dispatchErrorCalled).toBe(0)
+  })
 })

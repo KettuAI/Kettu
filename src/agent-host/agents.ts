@@ -269,6 +269,7 @@ import {
 import type { CodexRequest } from './codex/rpc'
 import { takesSkills } from './marketplace/skill-tools'
 import {
+  brewCaskOf,
   installedFolder,
   installMethodOf,
   installPlans,
@@ -737,6 +738,8 @@ class Harness {
   cliMethod: ProgramMethod | null = null
   /** The package manager's global install it lies in, and the folder its commands name. */
   cliGlobal: GlobalInstall | null = null
+  /** The Homebrew cask token the user's CLI lives under in Caskroom (e.g. `claude-code@latest`). */
+  cliBrewCask: string | null = null
   /**
    * True when the user's CLI lives inside an enclosing desktop app or store package (such as
    * Windows `WindowsApps` or a macOS `.app/Contents/` bundle) that owns its updates.
@@ -1739,10 +1742,12 @@ export class AgentManager {
     let route: {
       method: ProgramMethod | null
       global: GlobalInstall | null
+      brewCask: string | null
       externallyManaged: boolean
     } = {
       method: null,
       global: null,
+      brewCask: null,
       externallyManaged: false,
     }
     if (uninstalled) {
@@ -1808,6 +1813,7 @@ export class AgentManager {
     h.installPlans = plans
     h.cliMethod = route.method
     h.cliGlobal = route.global
+    h.cliBrewCask = route.brewCask
     h.cliExternallyManaged = route.externallyManaged
     // A binary agent's own version is asked in the background, so detection never waits for it.
     // A routed program's launch command is the runtime the router runs on, not the program.
@@ -1878,9 +1884,10 @@ export class AgentManager {
   ): Promise<{
     method: ProgramMethod | null
     global: GlobalInstall | null
+    brewCask: string | null
     externallyManaged: boolean
   }> {
-    const none = { method: null, global: null, externallyManaged: false }
+    const none = { method: null, global: null, brewCask: null, externallyManaged: false }
     if (detection.cliCustomLauncher) return none
     const { platform } = this.deps
     const installs = { ...h.def.installs }
@@ -1900,9 +1907,11 @@ export class AgentManager {
       })
       if (!method) return null
       const global = packageGlobalInstallOf(installs, file, platform)
+      const brewCask = method === 'brew' ? brewCaskOf(installs, file, platform) : null
       return {
         method,
         global: global?.manager === method ? global : null,
+        brewCask,
         externallyManaged: false,
       }
     }
@@ -1926,11 +1935,11 @@ export class AgentManager {
       if (fromRoot) return fromRoot
     }
     if (installs.npm && (await isLocalNpmWrapper(real, installs.npm, platform))) {
-      return { method: 'npm', global: null, externallyManaged: false }
+      return { method: 'npm', global: null, brewCask: null, externallyManaged: false }
     }
     const externallyManaged =
       isAppManagedBinaryPath(found, platform) || isAppManagedBinaryPath(real, platform)
-    return { method: null, global: null, externallyManaged }
+    return { method: null, global: null, brewCask: null, externallyManaged }
   }
 
   /**
@@ -3331,9 +3340,10 @@ export class AgentManager {
     }
     if (!installs) return null
     if (method === 'brew') {
-      const name = installs.brewCask ?? installs.brew
+      const caskName = h.cliBrewCask ?? installs.brewCask
+      const name = caskName ?? installs.brew
       if (!name) return null
-      const args = installs.brewCask ? ['uninstall', '--cask', name] : ['uninstall', name]
+      const args = caskName ? ['uninstall', '--cask', name] : ['uninstall', name]
       return {
         command: formatCommand({ command: 'brew', args }, this.deps.platform),
         program: 'brew',
@@ -3925,8 +3935,9 @@ export class AgentManager {
     const installs = h.def.installs
     const resolvedChannel = channel ?? h.cliChannel ?? undefined
     if (h.cliMethod === 'brew') {
-      const name = installs?.brewCask ?? installs?.brew
-      return name ? { kind: 'brew', name, cask: !!installs?.brewCask } : null
+      const caskName = h.cliBrewCask ?? installs?.brewCask
+      const name = caskName ?? installs?.brew
+      return name ? { kind: 'brew', name, cask: !!caskName } : null
     }
     // WinGet gets new versions after npm does, so npm's would offer an upgrade it cannot make.
     if (h.cliMethod === 'winget') return null
@@ -4860,6 +4871,7 @@ export class AgentManager {
         program: mine.path,
         npmPrefix: method === 'npm' ? (global?.dir ?? null) : null,
         globalDir: method === 'pnpm' || method === 'yarn' ? (global?.dir ?? null) : null,
+        brewCask: method === 'brew' ? h.cliBrewCask : null,
         ...(version ? { version } : {}),
       })
       if (plan) return plan
@@ -13302,6 +13314,7 @@ export class AgentManager {
       version,
       h.cliMethod,
       h.cliGlobal?.dir,
+      h.cliBrewCask,
       h.cliExternallyManaged ? '1' : '0',
       mine?.path,
       h.cliChannel,

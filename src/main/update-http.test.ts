@@ -1302,19 +1302,22 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     expect((await readFile(pendingInstaller)).equals(payload)).toBe(true)
     expect(downloadedEvents).toHaveLength(1)
 
-    // Release the abandoned zombie attempt with a late QUIC error; abandoned attempts intentionally
-    // remove only their own temp file and never settle into AppUpdater cleanup.
+    // Release the abandoned zombie attempt with a late QUIC error; it must remove only its own
+    // temp file and settle with CancellationError without running AppUpdater cleanup.
     releaseZombie('error')
-    await vi.waitFor(() => expect(existsSync(zombieTempFile)).toBe(false), { timeout: 5_000 })
+    const zombieErr = await hungPromise.catch((e: unknown) => e)
+    expect(zombieErr).toBeInstanceOf(CancellationError)
+    expect(existsSync(zombieTempFile)).toBe(false)
 
     expect(existsSync(pendingInstaller)).toBe(true)
     expect((await readFile(pendingInstaller)).equals(payload)).toBe(true)
     expect(updater.getStagedFile()).toBe(pendingInstaller)
     expect(errors).toHaveLength(0)
     expect(downloadedEvents).toHaveLength(1)
+    expect(cancelledEvents).toHaveLength(1)
 
-    // 3. Abandoned hung attempt completing LATE after fallback finished must not overwrite
-    // pending/<installer> or emit a duplicate update-downloaded event.
+    // 3. Abandoned hung attempt completing LATE after fallback finished must settle with
+    // CancellationError without overwriting pending/<installer> or emitting update-downloaded.
     await updater.clearStaged()
     downloadedEvents.length = 0
     updater.releaseHungAttempt = null
@@ -1322,7 +1325,6 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     updater.mode = 'hang-then-error'
     const hungToken2 = new CancellationToken()
     const hungPromise2 = updater.downloadUpdate(hungToken2)
-    void hungPromise2.catch(() => {})
     await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 5_000 })
     const releaseLateSuccess = updater.releaseHungAttempt!
     const lateTempFile = updater.lastHungTempFile!
@@ -1339,12 +1341,74 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     expect(downloadedEvents).toHaveLength(1)
 
     releaseLateSuccess('resolve')
-    await vi.waitFor(() => expect(existsSync(lateTempFile)).toBe(false), { timeout: 5_000 })
+    const lateErr = await hungPromise2.catch((e: unknown) => e)
+    expect(lateErr).toBeInstanceOf(CancellationError)
+    expect(existsSync(lateTempFile)).toBe(false)
 
     expect((await readFile(pendingInstaller2)).equals(payload)).toBe(true)
     expect(updater.getStagedFile()).toBe(pendingInstaller2)
     expect(errors).toHaveLength(0)
     expect(downloadedEvents).toHaveLength(1)
+    expect(cancelledEvents).toHaveLength(1)
+
+    // 4. Abandoned attempt settling while a newer fallback attempt is still in flight must
+    // preserve the active attempt's downloadPromise reference and never unlink a temp path
+    // reclaimed by the active attempt (#6879).
+    await updater.clearStaged()
+    downloadedEvents.length = 0
+    updater.releaseHungAttempt = null
+    updater.lastHungTempFile = null
+    updater.mode = 'hang-then-error'
+    const hungToken3 = new CancellationToken()
+    const hungPromise3 = updater.downloadUpdate(hungToken3)
+    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 5_000 })
+    const releaseFirst = updater.releaseHungAttempt!
+
+    hungToken3.cancel()
+    abandonUpdaterDownloadAttempt(updater)
+    ;(updater as unknown as { downloadPromise: Promise<string[]> | null }).downloadPromise = null
+
+    updater.releaseHungAttempt = null
+    updater.lastHungTempFile = null
+    const secondPromise = updater.downloadUpdate(new CancellationToken())
+    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 5_000 })
+    const releaseSecond = updater.releaseHungAttempt!
+    const secondTempFile = updater.lastHungTempFile!
+    expect(
+      (updater as unknown as { downloadPromise: Promise<string[]> | null }).downloadPromise,
+    ).toBe(secondPromise)
+
+    releaseFirst('error')
+    const firstErr = await hungPromise3.catch((e: unknown) => e)
+    expect(firstErr).toBeInstanceOf(CancellationError)
+    expect(existsSync(secondTempFile)).toBe(true)
+    expect(
+      (updater as unknown as { downloadPromise: Promise<string[]> | null }).downloadPromise,
+    ).toBe(secondPromise)
+
+    releaseSecond('resolve')
+    await secondPromise
+    expect(errors).toHaveLength(0)
+    expect(downloadedEvents).toHaveLength(1)
+
+    // 5. Abandoned attempt without a successor still removes its own temp file and settles.
+    await updater.clearStaged()
+    updater.releaseHungAttempt = null
+    updater.lastHungTempFile = null
+    updater.mode = 'hang-then-error'
+    const hungToken4 = new CancellationToken()
+    const hungPromise4 = updater.downloadUpdate(hungToken4)
+    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 5_000 })
+    const releaseOrphan = updater.releaseHungAttempt!
+    const orphanTempFile = updater.lastHungTempFile!
+    expect(existsSync(orphanTempFile)).toBe(true)
+
+    hungToken4.cancel()
+    abandonUpdaterDownloadAttempt(updater)
+    releaseOrphan('error')
+    const orphanErr = await hungPromise4.catch((e: unknown) => e)
+    expect(orphanErr).toBeInstanceOf(CancellationError)
+    expect(existsSync(orphanTempFile)).toBe(false)
   })
 
   it('settles immediately with CancellationError when cancelled after a 3xx Location redirect (#6780)', async () => {
