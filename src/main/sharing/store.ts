@@ -19,9 +19,10 @@ const log = createLogger('sharing')
 const VERSION = 3
 const MAX_PUBLISHED = 10_000
 const MAX_DECLINED = 10_000
+const MAX_PENDING_CLEANUPS = 10_000
 const MAX_TOKEN_CHARS = 16_384
 const SUBDOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-const WORKER = /^ob-[a-z2-7]{16}$/
+export const CLOUDFLARE_WORKER = /^ob-[a-z2-7]{16}$/
 /** A page's id at Kettu's sharing service: 10 lowercase base32 characters, or 20 for older pages. */
 export const KETTU_PAGE = /^(?:[a-z2-7]{10}|[a-z2-7]{20})$/
 /** A Kettu account's id as the account service gives it. */
@@ -100,12 +101,28 @@ export interface AutoState {
   declined: string[]
 }
 
+/**
+ * A Cloudflare Worker whose publish did not finish and whose rollback deletion has not yet been
+ * confirmed. Persisted before the Worker script is written so crashes and rollback failures never
+ * leave an untracked Worker behind.
+ */
+export interface PendingCleanup {
+  target: 'cloudflare'
+  ref: string
+  accountId: string
+  /** The artifact this Worker was allocated for, when known, so a retry can reuse it. */
+  artifactId?: string
+  createdAt: number
+}
+
 export interface SharingFile {
   version: 3
   account: StoredAccount | null
   published: PublishedPage[]
   /** Null in a file from before automatic publishing, which main then starts. */
   auto: AutoState | null
+  /** Cloudflare Workers from incomplete publishes waiting to be deleted or reused on retry. */
+  pendingCleanups?: PendingCleanup[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -158,7 +175,7 @@ function parsePage(raw: unknown, version: 1 | 2 | 3): PublishedPage | null {
   if (typeof accountId !== 'string' || typeof ref !== 'string') return null
   if (target === 'cloudflare') {
     // Cloudflare's addresses are always https.
-    if (!WORKER.test(ref) || !CLOUDFLARE_ACCOUNT_ID.test(accountId)) return null
+    if (!CLOUDFLARE_WORKER.test(ref) || !CLOUDFLARE_ACCOUNT_ID.test(accountId)) return null
     if (!url.startsWith('https://') || accountEmail !== null) return null
   } else if (target === 'kettu') {
     if (!KETTU_PAGE.test(ref) || !KETTU_ACCOUNT.test(accountId)) return null
@@ -200,6 +217,28 @@ function parsePage(raw: unknown, version: 1 | 2 | 3): PublishedPage | null {
   }
 }
 
+function parsePendingCleanup(raw: unknown): PendingCleanup | null {
+  if (!isRecord(raw)) return null
+  const { target, ref, accountId, artifactId, createdAt } = raw
+  if (target !== 'cloudflare') return null
+  if (typeof ref !== 'string' || !CLOUDFLARE_WORKER.test(ref)) return null
+  if (typeof accountId !== 'string' || !CLOUDFLARE_ACCOUNT_ID.test(accountId)) return null
+  if (
+    artifactId !== undefined &&
+    (typeof artifactId !== 'string' || !ARTIFACT_ID.test(artifactId))
+  ) {
+    return null
+  }
+  if (!Number.isSafeInteger(createdAt) || (createdAt as number) < 0) return null
+  return {
+    target,
+    ref,
+    accountId,
+    ...(artifactId !== undefined ? { artifactId } : {}),
+    createdAt: createdAt as number,
+  }
+}
+
 /** The file as main keeps it, from version 1, 2 or 3; null for anything else. */
 export function parseSharingFile(raw: unknown): SharingFile | null {
   if (!isRecord(raw) || (raw.version !== 1 && raw.version !== 2 && raw.version !== VERSION)) {
@@ -221,7 +260,33 @@ export function parseSharingFile(raw: unknown): SharingFile | null {
   // Files from before automatic publishing have no state for it.
   const auto = fileVersion === VERSION ? parseAuto(raw.auto) : null
   if (auto === undefined) return null
-  return { version: VERSION, account, published, auto }
+  const pendingCleanups: PendingCleanup[] = []
+  if (fileVersion === VERSION && raw.pendingCleanups !== undefined) {
+    if (!Array.isArray(raw.pendingCleanups) || raw.pendingCleanups.length > MAX_PENDING_CLEANUPS) {
+      return null
+    }
+    const publishedCloudflare = new Set(
+      published
+        .filter((page) => page.target === 'cloudflare')
+        .map((page) => `${page.accountId}:${page.ref}`),
+    )
+    const seen = new Set<string>()
+    for (const value of raw.pendingCleanups) {
+      const entry = parsePendingCleanup(value)
+      if (!entry) return null
+      const key = `${entry.accountId}:${entry.ref}`
+      if (publishedCloudflare.has(key) || seen.has(key)) continue
+      seen.add(key)
+      pendingCleanups.push(entry)
+    }
+  }
+  return {
+    version: VERSION,
+    account,
+    published,
+    auto,
+    ...(pendingCleanups.length > 0 ? { pendingCleanups } : {}),
+  }
 }
 
 /**
@@ -303,10 +368,65 @@ export class SharingStore {
     return this.state.published.find((page) => page.id === id)
   }
 
+  pendingCleanups(): readonly PendingCleanup[] {
+    return this.state.pendingCleanups ?? []
+  }
+
+  /** Finds a pending Cloudflare Worker allocated for `artifactId` under `accountId`, if any. */
+  pendingCleanupFor(
+    accountId: string,
+    artifactId: string,
+    exclude?: ReadonlySet<string>,
+  ): PendingCleanup | undefined {
+    return this.pendingCleanups().find(
+      (entry) =>
+        entry.accountId === accountId &&
+        entry.artifactId === artifactId &&
+        !exclude?.has(entry.ref),
+    )
+  }
+
+  /** Records a Cloudflare Worker awaiting cleanup or retry; replaces an existing entry for the same ref. */
+  addPendingCleanup(entry: PendingCleanup): void {
+    const rest = this.pendingCleanups().filter(
+      (item) => !(item.accountId === entry.accountId && item.ref === entry.ref),
+    )
+    this.state = { ...this.state, pendingCleanups: [...rest, entry] }
+    this.save()
+  }
+
+  /** Removes a Cloudflare Worker once confirmed deleted or promoted to a published page. */
+  removePendingCleanup(accountId: string, ref: string): void {
+    const existing = this.pendingCleanups()
+    const next = existing.filter((item) => !(item.accountId === accountId && item.ref === ref))
+    if (next.length === existing.length) return
+    this.state = {
+      version: this.state.version,
+      account: this.state.account,
+      published: this.state.published,
+      auto: this.state.auto,
+      ...(next.length > 0 ? { pendingCleanups: next } : {}),
+    }
+    this.save()
+  }
+
   /** Adds a page, or replaces the entry of the same artifact. */
   put(page: PublishedPage): void {
     const published = this.state.published.filter((entry) => entry.id !== page.id)
-    this.state = { ...this.state, published: [...published, page] }
+    const existingPending = this.state.pendingCleanups ?? []
+    const nextPending =
+      page.target === 'cloudflare'
+        ? existingPending.filter(
+            (item) => !(item.accountId === page.accountId && item.ref === page.ref),
+          )
+        : existingPending
+    this.state = {
+      version: this.state.version,
+      account: this.state.account,
+      published: [...published, page],
+      auto: this.state.auto,
+      ...(nextPending.length > 0 ? { pendingCleanups: nextPending } : {}),
+    }
     this.save()
   }
 

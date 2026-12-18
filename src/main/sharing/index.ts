@@ -41,10 +41,16 @@ import { canvasExportOf, type CanvasExportPlan } from '../artifacts/overview'
 import { isInside } from '../artifacts/protocol'
 import { createLogger } from '../log'
 import { planAuto, type AutoStep } from './auto'
-import { accountSubdomain, Cloudflare, findAccounts, type Fetch } from './cloudflare'
+import { accountSubdomain, Cloudflare, findAccounts, workerName, type Fetch } from './cloudflare'
 import { KettuShare, type KettuAccess as PageAccess } from './kettu'
 import { pageHeaders, withMeta } from './page'
-import { SharingError, type PageFile, type SharingProvider } from './provider'
+import {
+  PublishRollbackError,
+  SharingError,
+  type PageFile,
+  type Published,
+  type SharingProvider,
+} from './provider'
 import {
   pagesToForget,
   pagesToUnpublish,
@@ -178,6 +184,8 @@ export class Sharing {
   private readonly artifactOwners = new Map<string, string | null>()
   /** Why counting visitors last failed, so a poll that keeps failing logs it once. */
   private visitorsFailed: string | null = null
+  /** Cloudflare Worker names currently being published or cleaned up, to avoid concurrent races. */
+  private readonly activeWorkers = new Set<string>()
 
   private constructor(
     private readonly deps: SharingDeps,
@@ -280,11 +288,17 @@ export class Sharing {
    * the addresses the service gives now, the pages it no longer has, and the storage.
    */
   async refresh(): Promise<SharingStatus> {
+    let changed = false
     try {
-      if (await this.listKettu()) this.deps.changed?.(this.status())
+      if (await this.listKettu()) changed = true
     } catch (error) {
       log.warn(`Could not list the pages published to Kettu: ${(error as Error).message}`)
     }
+    const cloudflare = this.owner('cloudflare')
+    if (cloudflare) {
+      if (await this.drainPendingCleanups(cloudflare.id)) changed = true
+    }
+    if (changed) this.deps.changed?.(this.status())
     return this.status()
   }
 
@@ -331,6 +345,7 @@ export class Sharing {
 
   private async keep(accountId: string, subdomain: string, token: string): Promise<SharingResult> {
     await this.store.connect(accountId, subdomain, token, this.deps.plainText())
+    await this.drainPendingCleanups(accountId)
     return this.report()
   }
 
@@ -399,32 +414,39 @@ export class Sharing {
     if (!owner) return failed(rawTarget === 'kettu' ? 'signed_out' : 'no_account')
     try {
       const content = await this.readFiles(wanted.id, wanted.version)
-      const published = await this.at(rawTarget, owner.id, (provider) =>
-        provider.publish(content.files, pageHeaders(), rawAccess),
-      )
-      if (rawTarget === 'kettu') {
-        this.artifactOwners.set(wanted.id, owner.id)
-        this.deps.host.claimOwner?.(wanted.id, owner.id)
-      } else if (content.ownerAccountId !== undefined) {
-        this.artifactOwners.set(wanted.id, content.ownerAccountId)
+      const commit = (published: Published): void => {
+        if (rawTarget === 'kettu') {
+          this.artifactOwners.set(wanted.id, owner.id)
+          this.deps.host.claimOwner?.(wanted.id, owner.id)
+        } else if (content.ownerAccountId !== undefined) {
+          this.artifactOwners.set(wanted.id, content.ownerAccountId)
+        }
+        this.store.put({
+          id: wanted.id,
+          target: rawTarget,
+          ref: published.ref,
+          url: published.url,
+          version: content.version,
+          publishedAt: this.now(),
+          accountId: owner.id,
+          accountEmail: owner.email,
+          ...(rawTarget === 'cloudflare' && content.ownerAccountId
+            ? { ownerAccountId: content.ownerAccountId }
+            : {}),
+          // What the target says, which a service from before levels gives as public.
+          access: published.access,
+          code: published.code,
+        })
+        this.undecline(wanted.id)
       }
-      this.store.put({
-        id: wanted.id,
-        target: rawTarget,
-        ref: published.ref,
-        url: published.url,
-        version: content.version,
-        publishedAt: this.now(),
-        accountId: owner.id,
-        accountEmail: owner.email,
-        ...(rawTarget === 'cloudflare' && content.ownerAccountId
-          ? { ownerAccountId: content.ownerAccountId }
-          : {}),
-        // What the target says, which a service from before levels gives as public.
-        access: published.access,
-        code: published.code,
-      })
-      this.undecline(wanted.id)
+      if (rawTarget === 'cloudflare') {
+        await this.publishCloudflare(wanted.id, owner.id, content.files, commit)
+      } else {
+        const published = await this.atKettu(owner.id, (share) =>
+          share.publish(content.files, pageHeaders(), rawAccess),
+        )
+        commit(published)
+      }
       return await this.changedAt(rawTarget)
     } catch (error) {
       return this.failure(error)
@@ -497,7 +519,24 @@ export class Sharing {
   async unpublish(rawId: unknown): Promise<SharingResult> {
     if (!isArtifactId(rawId)) return failed('failed', 'Not an artifact id.')
     const page = this.store.page(rawId)
-    if (!page) return { status: this.status() }
+    if (!page) {
+      const cloudflare = this.owner('cloudflare')
+      if (cloudflare) {
+        try {
+          if (
+            await this.drainPendingCleanups(cloudflare.id, {
+              artifactId: rawId,
+              throwOnFailure: true,
+            })
+          ) {
+            return this.report()
+          }
+        } catch (error) {
+          return this.failure(error)
+        }
+      }
+      return { status: this.status() }
+    }
     if (!this.isPageVisible(page)) {
       return failed('not_found', 'This artifact is not published.')
     }
@@ -789,9 +828,17 @@ export class Sharing {
   }
 
   private async doReconcile(): Promise<void> {
+    let changed = false
+    const initialCloudflare = this.owner('cloudflare')
+    if (initialCloudflare) {
+      if (await this.drainPendingCleanups(initialCloudflare.id)) changed = true
+    }
     const artifacts = await this.deps.host.artifacts()
-    if (!artifacts) return
-    let changed = this.recordArtifactOwners(artifacts)
+    if (!artifacts) {
+      if (changed) this.deps.changed?.(this.status())
+      return
+    }
+    if (this.recordArtifactOwners(artifacts)) changed = true
     const ids = new Set(artifacts.map((artifact) => artifact.id))
     this.forgetDeclined(ids)
     for (const target of SHARING_TARGETS) {
@@ -899,6 +946,102 @@ export class Sharing {
   }
 
   /**
+   * Publishes an artifact to Cloudflare while tracking the Worker ref on disk before the script
+   * write, so a rollback failure or crash never leaves an untracked Worker behind. Retrying the
+   * same artifact reuses its pending Worker rather than allocating a second one.
+   */
+  private async publishCloudflare(
+    artifactId: string,
+    accountId: string,
+    files: readonly PageFile[],
+    commit: (published: Published) => void,
+  ): Promise<void> {
+    const existing = this.store.pendingCleanupFor(accountId, artifactId, this.activeWorkers)
+    const worker = existing?.ref ?? workerName(this.deps.random)
+    this.activeWorkers.add(worker)
+    let recorded = Boolean(existing)
+    try {
+      await this.drainPendingCleanups(accountId, { skipRef: worker })
+      const published = await this.atCloudflare(accountId, (cloudflare) =>
+        cloudflare.publishWorker(files, pageHeaders(), {
+          worker,
+          reused: Boolean(existing),
+          onBeforeScriptWrite: async (ref) => {
+            if (!recorded) {
+              this.store.addPendingCleanup({
+                target: 'cloudflare',
+                ref,
+                accountId,
+                artifactId,
+                createdAt: this.now(),
+              })
+              recorded = true
+            }
+            await this.store.flush()
+          },
+          onConfirmedAbsent: (ref) => {
+            this.store.removePendingCleanup(accountId, ref)
+            recorded = false
+          },
+        }),
+      )
+      commit(published)
+    } catch (error) {
+      if (error instanceof PublishRollbackError) {
+        if (!recorded) {
+          this.store.addPendingCleanup({
+            target: 'cloudflare',
+            ref: error.ref,
+            accountId,
+            artifactId,
+            createdAt: this.now(),
+          })
+          recorded = true
+        }
+        await this.store.flush()
+        log.warn(`Cloudflare publish rollback failed for Worker ${error.ref}: ${error.message}`)
+      }
+      throw error
+    } finally {
+      this.activeWorkers.delete(worker)
+    }
+  }
+
+  /** Retries deleting recorded incomplete Cloudflare Workers for `accountId`. */
+  private async drainPendingCleanups(
+    accountId: string,
+    options?: { skipRef?: string; artifactId?: string; throwOnFailure?: boolean },
+  ): Promise<boolean> {
+    const pending = this.store.pendingCleanups().filter((entry) => {
+      if (entry.accountId !== accountId) return false
+      if (options?.skipRef && entry.ref === options.skipRef) return false
+      if (options?.artifactId && entry.artifactId !== options.artifactId) return false
+      return !this.activeWorkers.has(entry.ref)
+    })
+    if (pending.length === 0) return false
+    let changed = false
+    let firstError: unknown = null
+    for (const entry of pending) {
+      if (this.activeWorkers.has(entry.ref)) continue
+      this.activeWorkers.add(entry.ref)
+      try {
+        await this.atCloudflare(accountId, (cloudflare) => cloudflare.unpublish(entry.ref))
+        this.store.removePendingCleanup(entry.accountId, entry.ref)
+        changed = true
+      } catch (error) {
+        log.warn(
+          `Could not clean up incomplete Cloudflare Worker ${entry.ref}: ${(error as Error).message}`,
+        )
+        firstError ??= error
+      } finally {
+        this.activeWorkers.delete(entry.ref)
+      }
+    }
+    if (options?.throwOnFailure && firstError !== null) throw firstError
+    return changed
+  }
+
+  /**
    * Runs `call` with the target's provider for the account a page belongs to, refused when that
    * is not the account the target publishes with now.
    */
@@ -908,7 +1051,15 @@ export class Sharing {
     call: (provider: SharingProvider) => Promise<T>,
   ): Promise<T> {
     if (target === 'kettu') return this.atKettu(accountId, call)
-    this.checkOwner(target, accountId)
+    return this.atCloudflare(accountId, call)
+  }
+
+  /** Runs `call` with the Cloudflare provider for the connected account. */
+  private async atCloudflare<T>(
+    accountId: string,
+    call: (cloudflare: Cloudflare) => Promise<T>,
+  ): Promise<T> {
+    this.checkOwner('cloudflare', accountId)
     const account = this.store.account()!
     return call(
       new Cloudflare({

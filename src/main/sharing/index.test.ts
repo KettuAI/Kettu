@@ -623,3 +623,334 @@ describe('Account isolation for published artifacts', () => {
     expect(uploaded.get('style.css')).toBe('h1 { color: teal; }')
   })
 })
+
+describe('Cloudflare publish rollback tracking and recovery (#7309)', () => {
+  const CF_ACCOUNT = '0123456789abcdef0123456789abcdef'
+  const ARTIFACT_2 = `art_${'E'.repeat(26)}`
+
+  type CfAnswer = { status?: number; body?: unknown } | { networkError: string }
+
+  async function seedCloudflareAccount(pendingCleanups?: unknown[]): Promise<void> {
+    await writeFile(
+      join(dir, 'published-artifacts.json'),
+      JSON.stringify({
+        version: 3,
+        account: {
+          accountId: CF_ACCOUNT,
+          subdomain: 'demo',
+          token: 'cf-token',
+          plainText: false,
+        },
+        published: [],
+        auto: {
+          enabled: false,
+          confirmed: false,
+          chosen: false,
+          since: null,
+          accountId: null,
+          declined: [],
+        },
+        ...(pendingCleanups ? { pendingCleanups } : {}),
+      }),
+    )
+  }
+
+  async function cloudflareSharing(options: {
+    answers: CfAnswer[]
+    randomBytes?: number[]
+    artifacts?: ArtifactBrief[] | null
+    onRequest?: (call: Call) => Promise<void> | void
+  }) {
+    const content = join(dir, 'cf-content')
+    await mkdir(content, { recursive: true })
+    const file = join(content, 'index.html')
+    await writeFile(file, '<h1>CF Page</h1>')
+    const calls: Call[] = []
+    const answers = [...options.answers]
+    let seq = 0
+    const sharing = await Sharing.load({
+      userDataPath: dir,
+      contentDir: content,
+      host: {
+        content: async (_id, version) => ({
+          kind: 'found',
+          version: version ?? 1,
+          title: 'CF Page',
+          key: 'k',
+          strict: false,
+          files: [{ path: 'index.html', file, size: 16 }],
+          ownerAccountId: null,
+        }),
+        artifacts: async () => (options.artifacts === undefined ? [created()] : options.artifacts),
+      },
+      kettu: {
+        base: 'https://account.example',
+        account: () => null,
+        withToken: (call) => call('token'),
+      },
+      cipher: { encrypt: async (text) => text, decrypt: async (text) => text },
+      encryptionAvailable: async () => true,
+      plainText: () => false,
+      fetch: async (url, init) => {
+        const call = { method: init.method ?? 'GET', url }
+        calls.push(call)
+        await options.onRequest?.(call)
+        const answer = answers.shift() ?? { status: 500 }
+        if ('networkError' in answer) throw new Error(answer.networkError)
+        return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), {
+          status: answer.status ?? 200,
+        })
+      },
+      random: (size) => Buffer.alloc(size, options.randomBytes?.[seq++] ?? seq),
+      now: () => clock,
+    })
+    return { sharing, calls }
+  }
+
+  async function readStoredFile(): Promise<{
+    published: { id: string; ref: string; url: string }[]
+    pendingCleanups?: {
+      target: string
+      ref: string
+      accountId: string
+      artifactId?: string
+      createdAt: number
+    }[]
+  }> {
+    return JSON.parse(await readFile(join(dir, 'published-artifacts.json'), 'utf8'))
+  }
+
+  const cfUploadOk: CfAnswer = { body: { success: true, result: { jwt: 'jwt', buckets: [] } } }
+  const cfPutOk: CfAnswer = { body: { success: true, result: { id: 'ok' } } }
+  const cfSubdomainOk: CfAnswer = { body: { success: true, result: { enabled: true } } }
+  const cfDeleteOk: CfAnswer = { body: { success: true, result: {} } }
+
+  it('persists the deployed Worker ref on rollback failure and reuses it on retry without leaking a second Worker', async () => {
+    await seedCloudflareAccount()
+    const first = await cloudflareSharing({
+      randomBytes: [0, 1],
+      answers: [
+        // Attempt 1: upload + PUT succeed, subdomain fails, rollback DELETE also fails.
+        cfUploadOk,
+        cfPutOk,
+        {
+          status: 500,
+          body: { success: false, errors: [{ code: 10013, message: 'Subdomain down' }] },
+        },
+        { networkError: 'network down' },
+      ],
+    })
+
+    const failedResult = await first.sharing.publish(ARTIFACT, 1, 'cloudflare', 'public')
+    expect('failed' in failedResult).toBe(true)
+    if (!('failed' in failedResult)) return
+    expect(failedResult.failed).toBe('failed')
+    expect(failedResult.message).toContain('ob-aaaaaaaaaaaaaaaa')
+    expect(failedResult.message).toContain('Subdomain down')
+    expect(failedResult.message).toContain('network down')
+    expect(first.sharing.status().published).toEqual([])
+
+    const afterFailure = await readStoredFile()
+    expect(afterFailure.published).toEqual([])
+    expect(afterFailure.pendingCleanups).toEqual([
+      {
+        target: 'cloudflare',
+        ref: 'ob-aaaaaaaaaaaaaaaa',
+        accountId: CF_ACCOUNT,
+        artifactId: ARTIFACT,
+        createdAt: START,
+      },
+    ])
+
+    // Restart and retry publishing the same artifact: must reuse ob-aaaaaaaaaaaaaaaa and clear pendingCleanups.
+    const second = await cloudflareSharing({
+      randomBytes: [9],
+      answers: [cfUploadOk, cfPutOk, cfSubdomainOk],
+    })
+    const retried = await second.sharing.publish(ARTIFACT, 1, 'cloudflare', 'public')
+    expect('status' in retried).toBe(true)
+    expect(second.sharing.status().published).toHaveLength(1)
+    expect(second.sharing.status().published[0]).toMatchObject({
+      id: ARTIFACT,
+      url: 'https://ob-aaaaaaaaaaaaaaaa.demo.workers.dev/',
+    })
+    expect(
+      second.calls.every((call) => call.url.includes('/workers/scripts/ob-aaaaaaaaaaaaaaaa')),
+    ).toBe(true)
+
+    await second.sharing.flush()
+    const afterRetry = await readStoredFile()
+    expect(afterRetry.pendingCleanups).toBeUndefined()
+    expect(afterRetry.published).toHaveLength(1)
+    expect(afterRetry.published[0]?.ref).toBe('ob-aaaaaaaaaaaaaaaa')
+  })
+
+  it('retries deleting persisted pendingCleanups on reconcile, keeping them while DELETE fails and removing on 200 or 404', async () => {
+    await seedCloudflareAccount([
+      {
+        target: 'cloudflare',
+        ref: 'ob-aaaaaaaaaaaaaaaa',
+        accountId: CF_ACCOUNT,
+        artifactId: ARTIFACT,
+        createdAt: START,
+      },
+      {
+        target: 'cloudflare',
+        ref: 'ob-bbbbbbbbbbbbbbbb',
+        accountId: CF_ACCOUNT,
+        createdAt: START + 1,
+      },
+    ])
+
+    const run = await cloudflareSharing({
+      answers: [
+        // First reconcile: first Worker still fails to delete, second is already 404 (gone).
+        {
+          status: 500,
+          body: { success: false, errors: [{ code: 10013, message: 'Still failing' }] },
+        },
+        { status: 404, body: { success: false, errors: [{ code: 10007, message: 'Not found' }] } },
+        // Second reconcile: first Worker deletes cleanly.
+        cfDeleteOk,
+      ],
+    })
+
+    await run.sharing.reconcile()
+    await run.sharing.flush()
+    expect((await readStoredFile()).pendingCleanups).toEqual([
+      {
+        target: 'cloudflare',
+        ref: 'ob-aaaaaaaaaaaaaaaa',
+        accountId: CF_ACCOUNT,
+        artifactId: ARTIFACT,
+        createdAt: START,
+      },
+    ])
+
+    await run.sharing.reconcile()
+    await run.sharing.flush()
+    expect((await readStoredFile()).pendingCleanups).toBeUndefined()
+    expect(run.calls.filter((call) => call.method === 'DELETE')).toHaveLength(3)
+  })
+
+  it('cleans up pending Workers on unpublish, refresh, reconnect, and when publishing a different artifact', async () => {
+    await seedCloudflareAccount([
+      {
+        target: 'cloudflare',
+        ref: 'ob-aaaaaaaaaaaaaaaa',
+        accountId: CF_ACCOUNT,
+        artifactId: ARTIFACT,
+        createdAt: START,
+      },
+    ])
+
+    // Explicit unpublish cleans up the pending Worker even without a published page record.
+    const forUnpublish = await cloudflareSharing({ answers: [cfDeleteOk] })
+    const unpublished = await forUnpublish.sharing.unpublish(ARTIFACT)
+    expect('status' in unpublished).toBe(true)
+    await forUnpublish.sharing.flush()
+    expect((await readStoredFile()).pendingCleanups).toBeUndefined()
+    expect(forUnpublish.calls).toEqual([
+      {
+        method: 'DELETE',
+        url: `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT}/workers/scripts/ob-aaaaaaaaaaaaaaaa`,
+      },
+    ])
+
+    // Publishing a different artifact opportunistically deletes the orphan from ARTIFACT first.
+    await seedCloudflareAccount([
+      {
+        target: 'cloudflare',
+        ref: 'ob-aaaaaaaaaaaaaaaa',
+        accountId: CF_ACCOUNT,
+        artifactId: ARTIFACT,
+        createdAt: START,
+      },
+    ])
+    const forOther = await cloudflareSharing({
+      randomBytes: [1],
+      answers: [cfDeleteOk, cfUploadOk, cfPutOk, cfSubdomainOk],
+    })
+    const otherPublished = await forOther.sharing.publish(ARTIFACT_2, 1, 'cloudflare', 'public')
+    expect('status' in otherPublished).toBe(true)
+    await forOther.sharing.flush()
+    expect(forOther.calls[0]).toMatchObject({
+      method: 'DELETE',
+      url: `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT}/workers/scripts/ob-aaaaaaaaaaaaaaaa`,
+    })
+    expect((await readStoredFile()).pendingCleanups).toBeUndefined()
+
+    // Reconnecting with a fixed token drains pending cleanups for that account.
+    await seedCloudflareAccount([
+      {
+        target: 'cloudflare',
+        ref: 'ob-aaaaaaaaaaaaaaaa',
+        accountId: CF_ACCOUNT,
+        artifactId: ARTIFACT,
+        createdAt: START,
+      },
+    ])
+    const forConnect = await cloudflareSharing({
+      answers: [{ body: { success: true, result: { subdomain: 'demo' } } }, cfDeleteOk],
+    })
+    const connected = await forConnect.sharing.connect('new-working-token', CF_ACCOUNT)
+    expect('status' in connected).toBe(true)
+    await forConnect.sharing.flush()
+    expect((await readStoredFile()).pendingCleanups).toBeUndefined()
+
+    // Refresh drains pending cleanups too.
+    await seedCloudflareAccount([
+      {
+        target: 'cloudflare',
+        ref: 'ob-aaaaaaaaaaaaaaaa',
+        accountId: CF_ACCOUNT,
+        artifactId: ARTIFACT,
+        createdAt: START,
+      },
+    ])
+    const forRefresh = await cloudflareSharing({ answers: [cfDeleteOk] })
+    await forRefresh.sharing.refresh()
+    await forRefresh.sharing.flush()
+    expect((await readStoredFile()).pendingCleanups).toBeUndefined()
+  })
+
+  it('does not delete an in-flight Worker when reconcile runs during publish', async () => {
+    await seedCloudflareAccount()
+    let releasePut!: () => void
+    const putEntered = new Promise<void>((resolve) => {
+      releasePut = resolve
+    })
+    let finishPut!: () => void
+    const putHold = new Promise<void>((resolve) => {
+      finishPut = resolve
+    })
+
+    const run = await cloudflareSharing({
+      randomBytes: [0],
+      answers: [cfUploadOk, cfPutOk, cfSubdomainOk],
+      onRequest: async (call) => {
+        if (call.method === 'PUT') {
+          releasePut()
+          await putHold
+        }
+      },
+    })
+
+    const publishPromise = run.sharing.publish(ARTIFACT, 1, 'cloudflare', 'public')
+    await putEntered
+
+    // Pending cleanup is already flushed to disk before PUT completes, but reconcile must skip it
+    // because the Worker is actively in flight.
+    expect((await readStoredFile()).pendingCleanups?.map((item) => item.ref)).toEqual([
+      'ob-aaaaaaaaaaaaaaaa',
+    ])
+    await run.sharing.reconcile()
+    expect(run.calls.some((call) => call.method === 'DELETE')).toBe(false)
+
+    finishPut()
+    const result = await publishPromise
+    expect('status' in result).toBe(true)
+    await run.sharing.flush()
+    expect((await readStoredFile()).pendingCleanups).toBeUndefined()
+  })
+})
