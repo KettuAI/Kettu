@@ -147,52 +147,6 @@ export function collectBotWorkflowTasks(
   return out
 }
 
-export interface TaskBotOwner {
-  botId: string
-  botName: string | null
-}
-
-/**
- * Resolves the Bot that created a Workflow task (if any) from its originating session,
- * checking live session metadata, Bot chat lists, and Bot work requests.
- */
-export function resolveTaskBotOwner(
-  task: Pick<TaskSummary, 'from'>,
-  sessionsById: Readonly<Record<string, SessionSummary | undefined>>,
-  botsById: Readonly<Record<string, BotView | undefined>>,
-  requestsById: Readonly<Record<string, BotRequest | undefined>>,
-): TaskBotOwner | null {
-  const fromSessionId = task.from?.sessionId
-  if (!fromSessionId) return null
-
-  const summary = sessionsById[fromSessionId]
-  if (summary?.bot?.botId) {
-    const bot = botsById[summary.bot.botId]
-    return {
-      botId: summary.bot.botId,
-      botName: bot?.name?.trim() || summary.bot.botName?.trim() || null,
-    }
-  }
-
-  for (const bot of Object.values(botsById)) {
-    if (!bot) continue
-    if (bot.mainSessionId === fromSessionId) {
-      return { botId: bot.id, botName: bot.name.trim() || null }
-    }
-    if (botChats(bot).some((chat) => chat.sessionId === fromSessionId)) {
-      return { botId: bot.id, botName: bot.name.trim() || null }
-    }
-  }
-
-  for (const req of Object.values(requestsById)) {
-    if (!req || req.sessionId !== fromSessionId) continue
-    const bot = botsById[req.botId]
-    return { botId: req.botId, botName: bot?.name?.trim() || null }
-  }
-
-  return null
-}
-
 /**
  * Determines whether a sidebar Bots section header should display its running indicator.
  * Hidden while expanded so individual Bot rows show live status without duplicating it;

@@ -390,6 +390,7 @@ export interface DraftableSessionNode<
 export type DraftableSidebarRow<TNode extends DraftableSessionNode = DraftableSessionNode> =
   | { kind: 'session'; id: string; node: TNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
+  | { kind: 'bot-work'; id: string; nodes: readonly TNode[] }
 
 /** Extended session node shape carrying running/permission fields for `keepInSight` / `rowInSight`. */
 export interface SightSessionNode<
@@ -404,6 +405,7 @@ export interface SightSessionNode<
 export type SightSidebarRow<TNode extends SightSessionNode = SightSessionNode> =
   | { kind: 'session'; id: string; node: TNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
+  | { kind: 'bot-work'; id: string; nodes: readonly TNode[] }
 
 /** Whether a non-archived session node or any of its non-archived sub-sessions holds an unsent draft. */
 export function nodeHasDraft(
@@ -415,10 +417,14 @@ export function nodeHasDraft(
   return node.children.some((child) => nodeHasDraft(child, draftedIds))
 }
 
-/** Whether a sidebar row (session tree or workflow task with origin/steps) holds an unsent draft. */
+/**
+ * Whether a sidebar row (session tree, a Bot's folded work sessions, or workflow task with
+ * origin/steps) holds an unsent draft.
+ */
 export function rowHasDraft(row: DraftableSidebarRow, draftedIds?: ReadonlySet<string>): boolean {
   if (!draftedIds || draftedIds.size === 0) return false
   if (row.kind === 'session') return nodeHasDraft(row.node, draftedIds)
+  if (row.kind === 'bot-work') return row.nodes.some((node) => nodeHasDraft(node, draftedIds))
   if (row.task.archivedAt != null) return false
   if (row.origin !== undefined && nodeHasDraft(row.origin, draftedIds)) return true
   return allTaskStepSessionIds(row.task).some((id) => draftedIds.has(id))
@@ -460,6 +466,8 @@ export function draftedIdsKeyForRows(
   for (const row of rows) {
     if (row.kind === 'session') {
       collectDraftedIdsInNode(row.node, draftedIds, matched)
+    } else if (row.kind === 'bot-work') {
+      for (const node of row.nodes) collectDraftedIdsInNode(node, draftedIds, matched)
     } else if (row.task.archivedAt == null) {
       if (row.origin !== undefined) collectDraftedIdsInNode(row.origin, draftedIds, matched)
       for (const id of allTaskStepSessionIds(row.task)) {
@@ -575,8 +583,9 @@ export function keepInSight(
 }
 
 /**
- * Whether a session's or a workflow task's row stays in sight past the first few rows: pinned in
- * project, waiting, running, currently open, or holding an unsent draft.
+ * Whether a session's, a Bot's or a workflow task's row stays in sight past the first few rows:
+ * pinned in project, waiting, running, currently open, or holding an unsent draft. A Bot's row
+ * stays for any of its sessions.
  */
 export function rowInSight(
   row: SightSidebarRow,
@@ -584,6 +593,9 @@ export function rowInSight(
   draftedIds?: ReadonlySet<string>,
 ): boolean {
   if (row.kind === 'session') return keepInSight(row.node, shownId, draftedIds)
+  if (row.kind === 'bot-work') {
+    return row.nodes.some((node) => keepInSight(node, shownId, draftedIds))
+  }
   const { task, origin } = row
   return (
     task.id === shownId ||

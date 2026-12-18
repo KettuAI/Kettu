@@ -51,6 +51,7 @@ export interface CollapsedSessionNode<
 export type CollapsedSidebarRow<TNode extends CollapsedSessionNode = CollapsedSessionNode> =
   | { kind: 'session'; id: string; node: TNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
+  | { kind: 'bot-work'; id: string; nodes: readonly TNode[] }
 
 export type CollapsedFolderIndicatorKind =
   'waiting' | 'running' | 'starting' | 'background' | 'failed' | 'interrupted' | 'unread'
@@ -416,6 +417,9 @@ export function collectVisibleSidebarOrder<
     for (const row of rows) {
       if (row.kind === 'session') {
         pushTree(row.node, open)
+      } else if (row.kind === 'bot-work') {
+        // A Bot's folded row is no session of its own: its sessions show once it opens.
+        if (open && expanded(row.id)) for (const node of row.nodes) pushTree(node, true)
       } else {
         push(row.id)
         if (open && sources.isTaskExpanded(row as Extract<TRow, { kind: 'task' }>)) {
