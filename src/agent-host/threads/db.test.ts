@@ -1148,6 +1148,98 @@ describe('the thread database', () => {
       replace: true,
     })
     expect(db.blob('s1', hash)?.data).toEqual(data)
+
+    // Full replace that omits `session` still keeps blobs named by the prior stored sideChat.
+    db.write('s1', {
+      head,
+      entries: turns(1, 0),
+      replace: true,
+    })
+    expect(db.blob('s1', hash)?.data).toEqual(data)
+    db.close()
+  })
+
+  it('keeps side-chat image blobs when clearing set-aside entries that shared the same blob', () => {
+    const db = open()
+    const sharedData = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+    const sharedHash = 'c'.repeat(64)
+    const asideOnlyData = new Uint8Array([1, 2, 3, 4])
+    const asideOnlyHash = 'd'.repeat(64)
+    const sideSession = {
+      ...EMPTY_SESSION,
+      sideChat: {
+        answerAgent: null,
+        entries: [
+          {
+            id: 'sc-shared',
+            question: 'Check shared image',
+            quote: null,
+            images: [
+              {
+                id: 'img-shared',
+                name: 'shared.png',
+                mimeType: 'image/png',
+                size: sharedData.byteLength,
+                thumb: null,
+                blob: sharedHash,
+              },
+            ],
+            agentId: 'codex' as const,
+            route: 'codex' as const,
+            status: 'answered' as const,
+            answer: 'Looks good.',
+            steps: [],
+            saw: null,
+            error: null,
+            askedAt: 1_000,
+            answeredAt: 2_000,
+          },
+        ],
+      },
+    }
+    const attachmentEntry = (id: string, hash: string, size: number): ThreadEntry => ({
+      kind: 'user',
+      id,
+      content: [
+        { type: 'text', text: 'Look' },
+        {
+          type: 'ref',
+          ref: {
+            kind: 'attachment',
+            attachment: {
+              id: `att-${id}`,
+              type: 'image',
+              name: 'shot.png',
+              uri: null,
+              mimeType: 'image/png',
+              size,
+              sent: 'image',
+              thumb: null,
+              blob: hash,
+            },
+          },
+        },
+      ],
+    })
+    const kept = turns(1, 0)
+    const aside: PositionedEntry[] = [
+      { pos: 3, entry: attachmentEntry('u-shared', sharedHash, sharedData.byteLength) },
+      { pos: 4, entry: attachmentEntry('u-only', asideOnlyHash, asideOnlyData.byteLength) },
+    ]
+    db.write('s1', {
+      head,
+      session: sideSession,
+      entries: [...kept, ...aside],
+      blobs: [
+        { hash: sharedHash, mime: 'image/png', data: sharedData },
+        { hash: asideOnlyHash, mime: 'image/png', data: asideOnlyData },
+      ],
+    })
+    db.write('s1', { head, entries: [], cut: 3, setAside: aside })
+    db.write('s1', { head, entries: [{ pos: 5, entry: user('u2') }], setAside: [] })
+
+    expect(db.blob('s1', sharedHash)?.data).toEqual(sharedData)
+    expect(db.blob('s1', asideOnlyHash)).toBeNull()
     db.close()
   })
 
