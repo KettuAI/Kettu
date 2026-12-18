@@ -516,4 +516,70 @@ describe('webApi avatars and resync recovery', () => {
     createObjectURL.mockRestore()
     revokeObjectURL.mockRestore()
   })
+
+  it('copies SVG via image/svg+xml + text/plain when supported and falls back to writeText otherwise', async () => {
+    const write = vi.fn(async () => {})
+    const writeText = vi.fn(async () => {})
+    stubBrowserGlobals()
+    vi.stubGlobal('navigator', {
+      platform: 'MacIntel',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0',
+      languages: ['en-US'],
+      clipboard: { write, writeText },
+    })
+
+    class FakeClipboardItem {
+      static supports = vi.fn((type: string) => type === 'image/svg+xml')
+      constructor(public readonly items: Record<string, Blob>) {}
+    }
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem)
+
+    const { webApi } = await import('./api')
+    const { link } = createFakeLink(async () => null)
+    const api = webApi(link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div>Hi</div></foreignObject></svg>'
+    const svgBytes = new TextEncoder().encode(svg)
+
+    // Supported browser writes both image/svg+xml and text/plain.
+    await api.media.copyImage({ bytes: svgBytes, mimeType: 'image/svg+xml', name: 'diagram.svg' })
+    expect(write).toHaveBeenCalledTimes(1)
+    const [firstBatch] = write.mock.calls[0]! as unknown as [FakeClipboardItem[]]
+    expect(Object.keys(firstBatch[0]!.items).sort()).toEqual(['image/svg+xml', 'text/plain'])
+    expect(await firstBatch[0]!.items['image/svg+xml']!.text()).toBe(svg)
+    expect(await firstBatch[0]!.items['text/plain']!.text()).toBe(svg)
+    expect(writeText).not.toHaveBeenCalled()
+
+    // If clipboard.write rejects an SVG ClipboardItem, fall back to plain SVG text.
+    write.mockRejectedValueOnce(new DOMException('Rejected SVG', 'DataError'))
+    await api.media.copyImage({ bytes: svgBytes, mimeType: 'image/svg+xml', name: 'diagram.svg' })
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText).toHaveBeenLastCalledWith(svg)
+
+    // Browsers without image/svg+xml ClipboardItem support write SVG text directly.
+    FakeClipboardItem.supports.mockReturnValue(false)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(svg, { headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' } }),
+      ),
+    )
+    await api.media.copyImage('/media/token/diagram.svg')
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(writeText).toHaveBeenLastCalledWith(svg)
+
+    // PNG still writes an image/png ClipboardItem directly.
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+    await api.media.copyImage({ bytes: pngBytes, mimeType: 'image/png', name: 'shot.png' })
+    const [pngBatch] = write.mock.calls.at(-1)! as unknown as [FakeClipboardItem[]]
+    expect(Object.keys(pngBatch[0]!.items)).toEqual(['image/png'])
+  })
 })

@@ -630,7 +630,7 @@ const api: KettuApi = {
     choose: (path) => invoke('editors:choose', path),
   },
   media: {
-    copyImage: (source) => invoke('media:copy-image', source),
+    copyImage: (source, options) => invoke('media:copy-image', source, options ?? null),
     saveAs: (source) => invoke('media:save-as', source),
     reveal: (url) => invoke('media:reveal', url),
     openExternal: (url) => invoke('media:open-external', url),
