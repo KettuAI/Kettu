@@ -138,6 +138,8 @@ export interface GitStatus {
   lastFetchedAt: number | null
   updatedAt: number
   stale: boolean // the last refresh failed; the values are the previous ones
+  /** User-facing reason why the last status refresh failed when `stale` is true. */
+  error?: string
 }
 
 /**
