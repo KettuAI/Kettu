@@ -602,6 +602,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   clineHostPath?: string | null
   /** Where Claude Code's flag settings are written for its processes. */
   claudeSettingsDir?: string
+  /** Where the files of a session on a model provider are written, one folder per run. */
+  providerRunsDir?: string
   /** Optional home directory override (used in tests; defaults to env HOME/USERPROFILE or os.homedir). */
   homeDir?: string
   detect?(def: AgentDefinition, ctx: DetectContext): Promise<Detection>
@@ -2949,6 +2951,7 @@ export class AgentManager {
         nodeRuntime: this.deps.nodeRuntime,
         clineHostPath: this.deps.clineHostPath ?? null,
         ...(this.deps.claudeSettingsDir ? { claudeSettingsDir: this.deps.claudeSettingsDir } : {}),
+        ...(this.deps.providerRunsDir ? { providerRuns: this.deps.providerRunsDir } : {}),
         ...(folderConfigOff ? { folderConfigOff } : {}),
         ...(folderConfigOffArgs ? { folderConfigOffArgs } : {}),
         piPermissionModes: () => piPermissionModesEnabled(this.deps.settings()),
@@ -5782,7 +5785,7 @@ export class AgentManager {
     const { diagnostics, acpMessages } = this.deps
     const agentId = slot.id
     const protocol = protocolFor(slot.def, this.deps, slot.protocol)
-    const acp = protocol === 'acp' || protocol === 'acp-folders'
+    const acp = protocol === 'acp' || protocol === 'acp-folders' || protocol === 'acp-providers'
     return {
       traffic: (direction, message) => {
         diagnostics.traffic(agentId, direction, message)
@@ -13066,6 +13069,7 @@ export class AgentManager {
       ...(slot.def.id === 'deepseek' ? { balance: officialDisabled ? null : slot.balance } : {}),
       ...(!officialDisabled && slot.balances.length ? { balances: slot.balances } : {}),
       ...(limitsReason ? { limitsReason } : {}),
+      ...(slot.def.modelApi ? { modelApiReason: slot.def.modelApi.unsupported } : {}),
       ...(officialDisabled ? { officialDisabled: true } : {}),
       ...(this.hasUsableBoundProvider(slot.id) ? { hasUsableProvider: true } : {}),
       // An agent in a folder of its own keeps its sign-in and sessions apart from the vendor's apps.
@@ -13162,7 +13166,8 @@ export class AgentManager {
           // for Codex and ACP protocols, never for explicit `false` or non-ACP preferred protocols.
           return activeProtocol === 'codex-app-server' ||
             activeProtocol === 'acp' ||
-            activeProtocol === 'acp-folders'
+            activeProtocol === 'acp-folders' ||
+            activeProtocol === 'acp-providers'
             ? { listAllSessions: true }
             : {}
         })(),

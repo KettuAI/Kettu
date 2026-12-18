@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const FAST_AGENT: AgentDefinition = {
   id: 'fast-agent',
+  protocol: 'acp-providers',
   limitsReason: 'model-provider-managed',
   name: 'fast-agent',
   registryId: 'fast-agent',

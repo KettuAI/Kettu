@@ -1231,7 +1231,7 @@ export class AgentProviderManager {
     })
 
     const bridgeBaseUrl =
-      route.agentProtocol === 'responses'
+      route.agentProtocol === 'responses' || route.agentProtocol === 'chat'
         ? `${lease.origin}/v1`
         : route.agentProtocol === 'gemini'
           ? `${lease.origin}/v1beta`

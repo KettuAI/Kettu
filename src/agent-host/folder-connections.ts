@@ -4,6 +4,8 @@
 // folder's sessions. Both read and write the same stored sessions, so a session moves between
 // them by attaching again. A session on a model provider runs on a process of its own, started
 // with the provider's environment, since the harness takes its endpoint for the whole process.
+// A harness with no switch for folder config, which still takes its endpoint for the whole
+// process, runs the one for every session but those on a model provider (`shared`).
 
 import type {
   AgentConnection,
@@ -37,7 +39,10 @@ export interface FolderConnectionsOptions<C extends AgentConnection> {
     cwd: string,
     signal: AbortSignal,
     args?: readonly string[],
-  ): C
+    files?: Readonly<Record<string, string>>,
+  ): C | Promise<C>
+  /** Whether the one process serves every session that is not on a model provider. */
+  shared?: boolean
   /** Whether a connection runs a session, for ids the host never attached, such as a subagent's. */
   has?(connection: C, sessionId: string): boolean
 }
@@ -161,25 +166,33 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
    * the second once the folder may load.
    */
   private async connectionFor(options: SessionOptions | undefined, cwd: string): Promise<C> {
-    const providerEnv = options?.providerLaunch?.env
-    const providerArgs = options?.providerLaunch?.args
+    const launch = options?.providerLaunch
     if (
-      ((providerEnv && Object.keys(providerEnv).length > 0) ||
-        (providerArgs && providerArgs.length > 0)) &&
-      this.options.makeForProvider
+      launch &&
+      this.options.makeForProvider &&
+      (Object.keys(launch.env).length > 0 ||
+        (launch.args?.length ?? 0) > 0 ||
+        Object.keys(launch.files ?? {}).length > 0)
     ) {
       const stop = new AbortController()
-      const own = this.options.makeForProvider(
-        !options?.projectTrusted,
-        providerEnv ?? {},
-        cwd,
-        stop.signal,
-        providerArgs,
-      )
+      let own: C
+      try {
+        own = await this.options.makeForProvider(
+          !options?.projectTrusted,
+          launch.env,
+          cwd,
+          stop.signal,
+          launch.args,
+          launch.files,
+        )
+      } catch (error) {
+        stop.abort()
+        throw error
+      }
       this.stops.set(own, stop)
       return this.startOwn(own)
     }
-    if (!options?.projectTrusted) return this.held
+    if (this.options.shared || !options?.projectTrusted) return this.held
     if (this.open && !this.open.isClosed) return this.open
     this.opening ??= (async () => {
       const open = this.options.make(false)

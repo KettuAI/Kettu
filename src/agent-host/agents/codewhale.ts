@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const CODEWHALE: AgentDefinition = {
   id: 'codewhale',
+  protocol: 'acp-providers',
   limitsReason: 'model-provider-managed',
   name: 'CodeWhale',
   registryId: 'codewhale',

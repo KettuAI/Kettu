@@ -1599,6 +1599,13 @@
       "not-yet-supported": "Kettu does not read this agent's plan usage yet.",
       "console-managed": "With this sign-in, its usage is in Google AI Studio or Google Cloud."
     },
+    "modelApiReasons": {
+      "vendor-models-only": "{{name}} only runs {{vendor}}'s own models, so it cannot use a model API.",
+      "approved-partners": "{{name}} only takes custom models from partners its vendor has approved, so it cannot use a model API.",
+      "vendor-cloud": "{{name}} sends every request through its vendor's cloud and the account connected to it, so it cannot use a model API.",
+      "vendor-gateway": "{{name}} sends every request to its vendor's own gateway, so it cannot use a model API.",
+      "vendor-account": "{{name}} keeps your own keys on its vendor account and runs them on the vendor's servers, so it cannot use a model API here."
+    },
     "verifyAccount": {
       "antigravityTitle": "Verify your Google account",
       "antigravityBody": "Google requires account verification before using Antigravity or reading plan limits. After verifying, click \"Check plan limits\" again.",

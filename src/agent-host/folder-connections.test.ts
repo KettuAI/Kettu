@@ -123,3 +123,66 @@ describe('FolderConnections on a model provider', () => {
     expect(own[0]!.signal.aborted).toBe(false)
   })
 })
+
+describe('FolderConnections with a shared process', () => {
+  function sharedSetup() {
+    const made: boolean[] = []
+    const held = fakeConnection()
+    const own: {
+      fake: Fake
+      env: Readonly<Record<string, string>>
+      args?: readonly string[]
+      files?: Readonly<Record<string, string>>
+    }[] = []
+    const folders = new FolderConnections({
+      shared: true,
+      make: (isHeld) => {
+        made.push(isHeld)
+        return held.connection
+      },
+      makeForProvider: async (_held, env, _cwd, _signal, args, files) => {
+        await settle()
+        const fake = fakeConnection()
+        own.push({ fake, env, args, files })
+        return fake.connection
+      },
+    })
+    return { folders, held, own, made }
+  }
+  const trusted = { projectTrusted: true } as unknown as SessionOptions
+
+  it('keeps every session off a provider on the one process, whether or not its folder is trusted', async () => {
+    const { folders, held, made } = sharedSetup()
+    const first = await folders.newSession('/trusted', trusted)
+    const second = await folders.newSession('/other')
+    await folders.prompt(first.sessionId, [])
+    await folders.prompt(second.sessionId, [])
+
+    expect(made).toEqual([true])
+    expect(held.prompt).toHaveBeenCalledTimes(2)
+  })
+
+  it('starts a process of its own for a launch with only files, handing the files over', async () => {
+    const { folders, held, own } = sharedSetup()
+    const onFiles = {
+      providerLaunch: { env: {}, files: { 'config.toml': 'x = 1' } },
+    } as unknown as SessionOptions
+    const { sessionId } = await folders.newSession('/work', onFiles)
+    await folders.prompt(sessionId, [])
+
+    expect(own).toHaveLength(1)
+    expect(own[0]!.files).toEqual({ 'config.toml': 'x = 1' })
+    expect(own[0]!.fake.prompt).toHaveBeenCalledOnce()
+    expect(held.prompt).not.toHaveBeenCalled()
+  })
+
+  it('does not start a process for a launch that carries nothing', async () => {
+    const { folders, held, own } = sharedSetup()
+    const empty = { providerLaunch: { env: {} } } as unknown as SessionOptions
+    const { sessionId } = await folders.newSession('/work', empty)
+    await folders.prompt(sessionId, [])
+
+    expect(own).toHaveLength(0)
+    expect(held.prompt).toHaveBeenCalledOnce()
+  })
+})

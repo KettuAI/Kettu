@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const GOOSE: AgentDefinition = {
   id: 'goose',
+  protocol: 'acp-providers',
   limitsReason: 'model-provider-managed',
   name: 'goose',
   registryId: 'goose',

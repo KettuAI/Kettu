@@ -4,9 +4,11 @@
 import { harnessOf } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import type { AgentId, ConfigOption } from '@shared/thread'
+import type { ConnectionHooks } from '../connection'
 import type { AgentTransport, DriverContext, HostedDriver, ProcessDriver } from '../driver'
 import { deleteEnv, type Env } from '../find-command'
 import { FolderConnections } from '../folder-connections'
+import { createPrivateRun, type PrivateRun } from '../providers/private-run'
 import { DualAcpConnection } from './negotiate'
 import { restoreOmpConfig } from './omp-access'
 
@@ -92,6 +94,104 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
         const base = held ? mergeEnv(context.env, off, platform) : context.env
         const args = held ? [...offArgs, ...(providerArgs ?? [])] : providerArgs
         return start(mergeEnv(base, providerEnv, platform), cwd, signal, args)
+      },
+    })
+  },
+}
+
+/**
+ * What a connection to a process on a model provider reports of the agent itself. The process
+ * runs on the provider's key, so it says nothing of the user's own account, plan or sign-in, and
+ * a refusal of its key must not read as the agent being signed out.
+ */
+function providerHooks(hooks: ConnectionHooks): ConnectionHooks {
+  return {
+    traffic: hooks.traffic,
+    ignored: hooks.ignored,
+    log: hooks.log,
+    account: () => {},
+    ...(hooks.isBusy ? { isBusy: hooks.isBusy } : {}),
+  }
+}
+
+/**
+ * ACP for a harness that takes the model API of a session in its environment, arguments or a
+ * config file for the whole process: one process serves every session on the user's own account,
+ * and each session on a model provider runs on a process of its own, started with the provider's
+ * launch and in the session's folder, which stops with the session.
+ */
+export const ACP_PROVIDERS_DRIVER: HostedDriver = {
+  kind: 'hosted',
+  restoreConfig,
+  connect: (context) => {
+    const platform: Platform = context.platform ?? (process.platform as Platform)
+    const start = (options: {
+      env: Env
+      /** Applied last, over the catalog's own variables. */
+      overrides?: Readonly<Record<string, string>>
+      args?: readonly string[]
+      cwd?: string
+      signal?: AbortSignal
+      hooks?: ConnectionHooks
+    }) => {
+      const startedAt = Date.now()
+      const args = options.args?.length
+        ? [...context.spec.args, ...options.args]
+        : context.spec.args
+      const base = context.spec.env
+        ? mergeEnv(options.env, context.spec.env, platform)
+        : options.env
+      const launchEnv = options.overrides ? mergeEnv(base, options.overrides, platform) : base
+      const child = context.spawn({
+        command: context.spec.command,
+        args,
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+        env: launchEnv,
+        ...(options.signal ? { signal: options.signal } : {}),
+      })
+      return connect(
+        { kind: 'stdio', stdin: child.stdin!, stdout: child.stdout! },
+        {
+          ...context,
+          ...(options.hooks ? { hooks: options.hooks } : {}),
+          env: launchEnv,
+          ...(child.pid !== undefined ? { process: { pid: child.pid, startedAt } } : {}),
+        },
+      )
+    }
+    return new FolderConnections({
+      shared: true,
+      make: () => start({ env: context.env }),
+      makeForProvider: async (_held, providerEnv, cwd, signal, providerArgs, files) => {
+        let run: PrivateRun | null = null
+        if (files && Object.keys(files).length > 0) {
+          if (!context.providerRuns) {
+            throw new Error(
+              'This host has no folder for the files of a session on a model provider',
+            )
+          }
+          run = await createPrivateRun(context.providerRuns, {
+            files,
+            env: providerEnv,
+            args: providerArgs ?? [],
+          })
+        }
+        try {
+          const connection = start({
+            env: context.env,
+            overrides: run?.env ?? providerEnv,
+            ...((run?.args ?? providerArgs) ? { args: run?.args ?? providerArgs } : {}),
+            cwd,
+            signal,
+            hooks: providerHooks(context.hooks),
+          })
+          const owned = run
+          if (owned) void connection.closed.then(() => owned.remove())
+          return connection
+        } catch (error) {
+          await run?.remove().catch(() => {})
+          throw error
+        }
       },
     })
   },

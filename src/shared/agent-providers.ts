@@ -7,8 +7,10 @@ import {
   modelProtocols,
   PROVIDER_PROTOCOLS,
   providerProtocols,
+  splitGeminiEndpoint,
   type DiscoveredConfigProvider,
   type ModelProvider,
+  type ProviderAuthKind,
   type ProviderBalance,
   type ProviderBalanceSpec,
   type ProviderEndpoints,
@@ -124,7 +126,84 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     pi: ['anthropic', 'chat', 'responses'],
     deepseek: ['chat', 'responses', 'anthropic'],
     gemini: ['gemini'],
+    goose: ['chat', 'responses', 'anthropic', 'gemini'],
+    'fast-agent': ['chat', 'responses', 'anthropic'],
+    codewhale: ['chat', 'responses', 'anthropic'],
+    deepagents: ['anthropic', 'responses'],
+    poolside: ['chat'],
+    dirac: ['chat'],
+    sigit: ['chat'],
+    glm: ['chat'],
   }
+
+/** What a harness can send on one protocol on its own, from its own settings. */
+export interface HarnessProtocolLimits {
+  /** The auth schemes it sends; a Gemini endpoint always takes `x-goog-api-key`. */
+  auth: readonly ProviderAuthKind[]
+  /** Whether a provider's custom headers can be added to its requests, or which sets can be. */
+  headers: boolean | ((headers: Readonly<Record<string, string>>) => boolean)
+  /** Whether it can be pointed at the endpoint; any when absent. */
+  endpoint?: (url: string) => boolean
+}
+
+const BEARER: readonly ProviderAuthKind[] = ['bearer', 'none']
+const X_API_KEY: readonly ProviderAuthKind[] = ['x-api-key', 'none']
+
+/** Goose reads its headers from one `Name=Value,Name=Value` variable, so a comma ends a header. */
+function noCommas(headers: Readonly<Record<string, string>>): boolean {
+  return Object.entries(headers).every(
+    ([name, value]) => !name.includes(',') && !value.includes(','),
+  )
+}
+
+/**
+ * Harnesses whose own settings cannot express every provider on every protocol. A provider the
+ * harness cannot carry exactly, with another auth scheme or custom headers, is reached through
+ * Kettu's protocol bridge instead, which sends them upstream and gives the harness only a
+ * session token. A harness or protocol left out here sends everything a provider has.
+ */
+export const HARNESS_PROTOCOL_LIMITS: Partial<
+  Record<HarnessId, Partial<Record<ProviderProtocol, HarnessProtocolLimits>>>
+> = {
+  goose: {
+    chat: { auth: BEARER, headers: noCommas },
+    responses: { auth: BEARER, headers: noCommas },
+    anthropic: { auth: X_API_KEY, headers: false },
+    // Goose's Google provider adds `v1beta` to the host itself.
+    gemini: {
+      auth: ['bearer', 'x-api-key', 'none'],
+      headers: false,
+      endpoint: (url) => splitGeminiEndpoint(url).version.toLowerCase() === 'v1beta',
+    },
+  },
+  'fast-agent': {
+    chat: { auth: BEARER, headers: true },
+    responses: { auth: BEARER, headers: true },
+    anthropic: { auth: X_API_KEY, headers: true },
+  },
+  codewhale: {
+    chat: { auth: BEARER, headers: true },
+    responses: { auth: BEARER, headers: true },
+    anthropic: { auth: X_API_KEY, headers: true },
+  },
+  deepagents: {
+    anthropic: { auth: BEARER, headers: false },
+    responses: { auth: BEARER, headers: false },
+  },
+  poolside: { chat: { auth: BEARER, headers: false } },
+  dirac: { chat: { auth: BEARER, headers: false } },
+  sigit: { chat: { auth: BEARER, headers: false } },
+}
+
+/** Harnesses that reach every provider through the protocol bridge, never directly. */
+export const BRIDGED_HARNESSES: ReadonlySet<HarnessId> = new Set<HarnessId>(['glm'])
+
+/** Harnesses that never convert protocols: a provider must offer one of their own. */
+const DIRECT_ONLY_HARNESSES: ReadonlySet<HarnessId> = new Set<HarnessId>([
+  'opencode',
+  'pi',
+  'deepseek',
+])
 
 export function supportedProtocolsForHarness(harnessId: HarnessId): readonly ProviderProtocol[] {
   return HARNESS_SUPPORTED_PROTOCOLS[harnessId] ?? []
@@ -185,31 +264,6 @@ export const PROTOCOL_CONVERSION_PREFERENCE: Record<ProviderProtocol, readonly P
     gemini: ['chat', 'anthropic', 'responses'],
     chat: ['anthropic', 'responses', 'gemini'],
   }
-
-/** Upstream conversion preference for harnesses that only speak one native protocol. */
-export const CONVERSION_UPSTREAM_PREFERENCE: Partial<
-  Record<
-    HarnessId,
-    {
-      agentProtocol: ProviderProtocol
-      upstreams: readonly ProviderProtocol[]
-    }
-  >
-> = {
-  'claude-code': {
-    agentProtocol: 'anthropic',
-    upstreams: PROTOCOL_CONVERSION_PREFERENCE.anthropic,
-  },
-  // Gemini first: its native endpoint keeps thought signatures on tool calls.
-  codex: {
-    agentProtocol: 'responses',
-    upstreams: PROTOCOL_CONVERSION_PREFERENCE.responses,
-  },
-  gemini: {
-    agentProtocol: 'gemini',
-    upstreams: PROTOCOL_CONVERSION_PREFERENCE.gemini,
-  },
-}
 
 /**
  * When `protocol` did not probe `ok` directly, picks the preferred `ok` upstream protocol that
@@ -288,20 +342,60 @@ export type ProviderRoute =
       supportedProtocols: readonly ProviderProtocol[]
     }
 
+/** Whether `harnessId` sends `provider`'s auth scheme and headers unchanged on `protocol`. */
+function carriesProvider(
+  harnessId: HarnessId,
+  protocol: ProviderProtocol,
+  provider: Partial<Pick<ModelProvider, 'authKind' | 'headers'>> & Pick<ModelProvider, 'endpoints'>,
+): boolean {
+  const limits = HARNESS_PROTOCOL_LIMITS[harnessId]?.[protocol]
+  if (!limits) return true
+  const endpoint = provider.endpoints[protocol]
+  if (limits.endpoint && endpoint && !limits.endpoint(endpoint)) return false
+  if (protocol !== 'gemini' && provider.authKind && !limits.auth.includes(provider.authKind)) {
+    return false
+  }
+  const headers = provider.headers ?? {}
+  if (Object.keys(headers).length === 0) return true
+  return typeof limits.headers === 'function' ? limits.headers(headers) : limits.headers
+}
+
+/**
+ * How a harness reaches a provider it cannot take directly: through the bridge on the first of
+ * its own protocols the provider also offers, which changes nothing in the request, else on its
+ * first protocol, with the upstream the bridge converts to taken in conversion order.
+ */
+function conversionPlan(
+  supported: readonly ProviderProtocol[],
+  available: readonly ProviderProtocol[],
+): { agentProtocol: ProviderProtocol; upstreamProtocol: ProviderProtocol } | null {
+  const shared = supported.find((proto) => available.includes(proto))
+  if (shared) return { agentProtocol: shared, upstreamProtocol: shared }
+  const agentProtocol = supported[0]
+  if (!agentProtocol) return null
+  const upstreamProtocol = PROTOCOL_CONVERSION_PREFERENCE[agentProtocol].find((proto) =>
+    available.includes(proto),
+  )
+  return upstreamProtocol ? { agentProtocol, upstreamProtocol } : null
+}
+
 /**
  * Resolves how an agent reaches a model provider:
- * - `direct` whenever the agent and provider share a native protocol (unchanged direct path);
- * - `convert` when protocols differ, the harness has a supported conversion path (Claude Code
- *   prefers Gemini, OpenAI Chat, then Responses; Codex prefers Gemini, OpenAI Chat, then
- *   Anthropic; Gemini CLI prefers OpenAI Chat, Anthropic, then Responses), and the binding has
- *   conversion enabled (default true);
+ * - `direct` whenever the agent and provider share a native protocol the agent sends the
+ *   provider's auth scheme and headers on (unchanged direct path);
+ * - `convert` through the local bridge when protocols differ, or when the agent cannot send the
+ *   provider's auth scheme or headers itself, or always for a bridged harness, and the binding
+ *   has conversion enabled (default true). Claude Code prefers Gemini, OpenAI Chat, then
+ *   Responses upstream; Codex Gemini, OpenAI Chat, then Anthropic; Gemini CLI OpenAI Chat,
+ *   Anthropic, then Responses;
  * - `unavailable` with a structured reason otherwise.
  */
 export function resolveProviderRoute(
   agent: AgentId | HarnessId,
-  provider: Pick<ModelProvider, 'endpoints'> & {
-    status?: Pick<ProviderStatus, 'protocols'> | null
-  },
+  provider: Pick<ModelProvider, 'endpoints'> &
+    Partial<Pick<ModelProvider, 'authKind' | 'headers'>> & {
+      status?: Pick<ProviderStatus, 'protocols'> | null
+    },
   binding?: Pick<AgentProviderBinding, 'convert'> | null,
   model?: Pick<ProviderModel, 'protocols'> | null,
 ): ProviderRoute {
@@ -318,9 +412,11 @@ export function resolveProviderRoute(
     }
   }
 
-  for (const proto of supported) {
-    if (available.includes(proto)) {
-      return { kind: 'direct', protocol: proto }
+  if (!BRIDGED_HARNESSES.has(harnessId)) {
+    for (const proto of supported) {
+      if (available.includes(proto) && carriesProvider(harnessId, proto, provider)) {
+        return { kind: 'direct', protocol: proto }
+      }
     }
   }
 
@@ -333,25 +429,26 @@ export function resolveProviderRoute(
     }
   }
 
-  const conversion = CONVERSION_UPSTREAM_PREFERENCE[harnessId]
+  const conversion = DIRECT_ONLY_HARNESSES.has(harnessId)
+    ? null
+    : conversionPlan(supported, available)
   if (conversion) {
-    for (const upstreamProtocol of conversion.upstreams) {
-      if (!available.includes(upstreamProtocol)) continue
-      if (!isProviderConversionEnabled(binding)) {
-        return {
-          kind: 'unavailable',
-          reason: 'conversion-disabled',
-          agentProtocol: conversion.agentProtocol,
-          upstreamProtocol,
-          availableProtocols: available,
-          supportedProtocols: supported,
-        }
-      }
+    // A pass-through on one protocol converts nothing, so the binding's switch does not apply.
+    const converts = conversion.agentProtocol !== conversion.upstreamProtocol
+    if (converts && !isProviderConversionEnabled(binding)) {
       return {
-        kind: 'convert',
+        kind: 'unavailable',
+        reason: 'conversion-disabled',
         agentProtocol: conversion.agentProtocol,
-        upstreamProtocol,
+        upstreamProtocol: conversion.upstreamProtocol,
+        availableProtocols: available,
+        supportedProtocols: supported,
       }
+    }
+    return {
+      kind: 'convert',
+      agentProtocol: conversion.agentProtocol,
+      upstreamProtocol: conversion.upstreamProtocol,
     }
   }
 
@@ -572,6 +669,8 @@ const OPENCODE_EFFORT_LEVELS: readonly string[] = [
   'max',
 ]
 const OPENCODE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
+const DIRAC_EFFORT_LEVELS: readonly string[] = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
+const DIRAC_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const DEEPSEEK_EFFORT_LEVELS: readonly string[] = [
   'off',
   'minimal',
@@ -600,6 +699,8 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
       return 'effort'
     case 'deepseek':
       return 'effort'
+    case 'dirac':
+      return 'reasoning_effort'
     default:
       return null
   }
@@ -670,6 +771,14 @@ export function providerModelEffortLevels(
         if (levels.length > 0) return []
       }
       if (model?.reasoning === true) return [...DEEPSEEK_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
+    case 'dirac': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, DIRAC_EFFORT_LEVELS)
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...DIRAC_DEFAULT_EFFORT_LEVELS]
       return []
     }
     default:
