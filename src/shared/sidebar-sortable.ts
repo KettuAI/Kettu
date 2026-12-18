@@ -123,3 +123,15 @@ export function computeManualProjectMove(
   order.splice(to, 0, path)
   return { path, before: order[to + 1] ?? null }
 }
+
+/**
+ * Whether a sortable group should keep its lifted card state (`data-dragging`): true both while
+ * actively dragged and throughout dnd-kit's drop animation (`isDropping`) so the Top Layer popover
+ * keeps its opaque background and elevation until it settles back into the document flow.
+ */
+export function isSortableGroupLifted(state: {
+  isDragging: boolean
+  isDropping: boolean
+}): boolean {
+  return state.isDragging || state.isDropping
+}

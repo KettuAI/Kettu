@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   computeManualProjectMove,
   isPointWithinSortableDropBounds,
+  isSortableGroupLifted,
   resolveVerticalSortableCollision,
   SORTABLE_DROP_SLOP_X_PX,
   SORTABLE_DROP_SLOP_Y_PX,
@@ -301,5 +302,14 @@ describe('computeManualProjectMove', () => {
     expect(computeManualProjectMove(paths, -1, 1)).toBeNull()
     expect(computeManualProjectMove(paths, 0, 3)).toBeNull()
     expect(computeManualProjectMove(paths, 0.5, 1)).toBeNull()
+  })
+})
+
+describe('isSortableGroupLifted', () => {
+  it('stays lifted while dragging and throughout the drop animation, and clears once idle', () => {
+    expect(isSortableGroupLifted({ isDragging: false, isDropping: false })).toBe(false)
+    expect(isSortableGroupLifted({ isDragging: true, isDropping: false })).toBe(true)
+    expect(isSortableGroupLifted({ isDragging: false, isDropping: true })).toBe(true)
+    expect(isSortableGroupLifted({ isDragging: true, isDropping: true })).toBe(true)
   })
 })

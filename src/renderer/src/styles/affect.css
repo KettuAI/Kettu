@@ -14887,8 +14887,8 @@ button.kettu-ctx__part-row:focus-visible {
   flex: none;
   flex-direction: column;
 }
-.kettu-side-sortable[data-dragging],
-.kettu-side-hosts > .ui-as-side__group[data-dragging] {
+.kettu-side-sortable:is([data-dragging], [data-dnd-dragging]),
+.kettu-side-hosts > .ui-as-side__group:is([data-dragging], [data-dnd-dragging]) {
   border-radius: var(--radius-code);
   background: var(--bg-surface);
   box-shadow: var(--elevation-float);
