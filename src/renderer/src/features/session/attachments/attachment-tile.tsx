@@ -78,16 +78,27 @@ export function AttachmentTile({
       >
         {image ? (
           view.thumb ? (
-            <img
-              src={view.thumb}
-              alt=""
-              draggable={false}
-              className={
-                picture === 'large'
-                  ? 'block max-h-40 max-w-[min(calc(var(--spacing)*56),100%)] min-h-12 min-w-12 rounded-[inherit] object-cover'
-                  : 'block max-h-28 max-w-[min(calc(var(--spacing)*56),100%)] rounded-[inherit]'
-              }
-            />
+            <>
+              <img
+                src={view.thumb}
+                alt=""
+                draggable={false}
+                className={
+                  picture === 'large'
+                    ? 'block max-h-40 max-w-[min(calc(var(--spacing)*56),100%)] min-h-12 min-w-12 rounded-[inherit] object-cover'
+                    : 'block max-h-28 max-w-[min(calc(var(--spacing)*56),100%)] rounded-[inherit]'
+                }
+              />
+              {adding && (
+                // Shown only when host upload takes a while, so quick local pastes never flash.
+                <span
+                  data-attachment-uploading=""
+                  className="pointer-events-none absolute inset-0 grid place-items-center rounded-[inherit] bg-surface/55 text-primary animate-in fade-in fill-mode-both delay-200 duration-(--duration-fast)"
+                >
+                  <Spinner className="size-4" aria-label={t('attachments.adding')} />
+                </span>
+              )}
+            </>
           ) : (
             // Shown only when reading takes a while, so a quick one never flashes.
             <div className="absolute inset-0 animate-in rounded-[inherit] fade-in fill-mode-both delay-200 duration-(--duration-fast)">

@@ -45,6 +45,7 @@ const otherHosts = new HostsClient({
       if (port) listener(port)
     })
   },
+  limitMs: hostRequestLimit,
 })
 
 const terminals = new PortClient<TerminalEvent>({

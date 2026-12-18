@@ -36,7 +36,7 @@ function makePort(): MockPort {
   return port
 }
 
-function makeHarness(withEventPort = true) {
+function makeHarness(withEventPort = true, limitMs?: (method: string) => number | null) {
   let onPort: ((port: ClientPort) => void) | null = null
   let onEventPort: ((port: ClientPort) => void) | null = null
   const requestPort = vi.fn()
@@ -52,6 +52,7 @@ function makeHarness(withEventPort = true) {
           },
         }
       : {}),
+    ...(limitMs ? { limitMs } : {}),
   })
   return {
     client,
@@ -224,5 +225,69 @@ describe('HostsClient direct remote RPC routing', () => {
       message: { type: 'response', id: sentB2.message.id, result: { ok: true } },
     })
     await expect(reqB2).resolves.toEqual({ ok: true })
+  })
+
+  it('rejects queued, direct, and main remote requests with timeout when limitMs elapses', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = makeHarness(true, (method) =>
+        method === 'agents.update' ? null : method === 'permissions.respond' ? 30_000 : 120_000,
+      )
+      h.client.onSession(() => {})
+
+      // 1. Queued request before main port arrives times out and is not posted when main attaches.
+      const queuedReq = h.client.request(HOST_A, 'permissions.respond', {
+        sessionId: 's1',
+        requestId: 'r0',
+        optionId: 'allow',
+      })
+      const queuedCheck = expect(queuedReq).rejects.toMatchObject({ code: 'timeout' })
+      await vi.advanceTimersByTimeAsync(30_000)
+      await queuedCheck
+
+      const mainPort = h.attachMain()
+      const directPort = h.attachDirect()
+      expect(mainPort.posted).toHaveLength(0)
+
+      mainPort.emit({ kind: 'open', hostId: HOST_A })
+
+      // 2. Direct in-flight request times out and ignores any late response.
+      const directReq = h.client.request(HOST_A, 'permissions.respond', {
+        sessionId: 's1',
+        requestId: 'r1',
+        optionId: 'allow',
+      })
+      const directSent = directPort.posted[0] as { message: { id: number } }
+      // 3. Main-only in-flight request times out at its own limit.
+      const mainReq = h.client.request(HOST_A, 'sessions.list', {})
+      // 4. Unlimited method (limitMs returns null) stays pending past all timers.
+      const unlimitedReq = h.client.request(HOST_A, 'agents.update', { agentId: 'claude-code' })
+      const unlimitedSent = directPort.posted[1] as { message: { id: number } }
+
+      const directCheck = expect(directReq).rejects.toMatchObject({ code: 'timeout' })
+      await vi.advanceTimersByTimeAsync(30_000)
+      await directCheck
+
+      // Late answer for the timed-out direct request is silently dropped.
+      directPort.emit({
+        kind: 'message',
+        hostId: HOST_A,
+        message: { type: 'response', id: directSent.message.id, result: { late: true } },
+      })
+
+      const mainCheck = expect(mainReq).rejects.toMatchObject({ code: 'timeout' })
+      await vi.advanceTimersByTimeAsync(90_000)
+      await mainCheck
+
+      // Unlimited request is still alive and resolves once the host answers.
+      directPort.emit({
+        kind: 'message',
+        hostId: HOST_A,
+        message: { type: 'response', id: unlimitedSent.message.id, result: { updated: true } },
+      })
+      await expect(unlimitedReq).resolves.toEqual({ updated: true })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
