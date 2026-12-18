@@ -15630,6 +15630,10 @@ body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-r
   border-top: var(--border-width) solid var(--border-subtle);
 }
 :is(.kettu-settings, .kettu-sd) .k-ar-proj__empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
   padding: 8px 10px;
   font-size: calc(12.5px * var(--type-scale-small));
   color: var(--muted);
