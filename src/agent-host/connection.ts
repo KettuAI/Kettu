@@ -720,6 +720,12 @@ export interface SessionOptions {
    */
   enforcedPermissionMode?: WorkflowPermissionMode
   /**
+   * Allows fine-grained per-session grants (`mcp_tool`, `write_dir`, `command_prefix`) inside the
+   * adapter's permission gate for user-owned enforced sessions without an outer `routineScope`
+   * (such as delegated Pi user sub-sessions). Omitted for `routine` and `bot_work` sessions.
+   */
+  enforcedSessionGrants?: boolean
+  /**
    * Set when attaching after Kettu's own clean idle release (with no local turns, commands, or
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
    */

@@ -512,7 +512,7 @@ describe('resolveSessionAlwaysAllowAction (#3312)', () => {
       }),
     ).toEqual({ kind: 'gate' })
 
-    // Legacy Pi user sessions without a mode config option cannot synthesize a gate action.
+    // Legacy Pi user sessions without a mode config option or enforced gate cannot synthesize a gate action.
     expect(
       resolveSessionAlwaysAllowAction({
         agentId: 'pi',
@@ -524,6 +524,51 @@ describe('resolveSessionAlwaysAllowAction (#3312)', () => {
         risk: 'safe',
         heuristicRisky: false,
         options: allowOnceAndReject,
+      }),
+    ).toBeNull()
+
+    // Enforced Pi delegated user sub-sessions without a mode config option offer gate always-allow
+    // for safe tool calls while refusing risky, destructive, or outer-scoped calls (#7281).
+    expect(
+      resolveSessionAlwaysAllowAction({
+        agentId: 'pi',
+        origin: 'user',
+        config: [],
+        hasRoutineScope: false,
+        isPlainToolRequest: true,
+        toolKind: 'execute',
+        risk: 'safe',
+        heuristicRisky: false,
+        options: allowOnceAndReject,
+        hasEnforcedGate: true,
+      }),
+    ).toEqual({ kind: 'gate' })
+    expect(
+      resolveSessionAlwaysAllowAction({
+        agentId: 'pi',
+        origin: 'user',
+        config: [],
+        hasRoutineScope: false,
+        isPlainToolRequest: true,
+        toolKind: 'read',
+        risk: 'risky',
+        heuristicRisky: false,
+        options: allowOnceAndReject,
+        hasEnforcedGate: true,
+      }),
+    ).toBeNull()
+    expect(
+      resolveSessionAlwaysAllowAction({
+        agentId: 'pi',
+        origin: 'user',
+        config: [],
+        hasRoutineScope: true,
+        isPlainToolRequest: true,
+        toolKind: 'execute',
+        risk: 'safe',
+        heuristicRisky: false,
+        options: allowOnceAndReject,
+        hasEnforcedGate: true,
       }),
     ).toBeNull()
 

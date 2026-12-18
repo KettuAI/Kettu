@@ -50,8 +50,19 @@ export type PiPolicyDecision =
 export interface PiPolicyContext {
   readonly mode: PiMode
   readonly cwd: string
-  /** True for Routines, workflow steps, and Bot work sessions governed by an outer scope. */
+  /** True for managed sessions (Routines, workflow steps, Bot work, or delegated sub-sessions) under Kettu's enforced gate. */
   readonly enforced: boolean
+  /**
+   * True when an enforced session is governed by an outer Kettu scope (`routineScope`,
+   * `STEP_SCOPE`, or `autoFix`) rather than an explicit per-tier `enforcedPermissionMode`.
+   * Defaults to `enforced` when omitted so callers passing only `enforced: true` stay fail-closed.
+   */
+  readonly outerScope?: boolean
+  /**
+   * Whether fine-grained per-session grants (`mcp_tool`, `write_dir`, `command_prefix`) may be
+   * synthesized and applied. Defaults to `!enforced` when omitted.
+   */
+  readonly allowSessionGrants?: boolean
   readonly grants?: AgySessionGrants
   readonly additionalDirectories?: readonly string[]
   /**
@@ -258,11 +269,11 @@ function makeEvalContext(
 /**
  * Evaluates a Pi tool call against Kettu's permission mode policy:
  * - `full-access`: allows immediately with zero prompts.
- * - Enforced sessions (`routine` / `task` / `bot_work`) in `default`: never auto-allows here so
+ * - Scope-gated enforced sessions (`outerScope`) in `default`: never auto-allows here so
  *   the outer `withinScope` / `STEP_SCOPE` / `autoFix` rules remain authoritative.
- * - `default` (interactive): allows non-sensitive workspace and installed-skill reads/searches
- *   (after `realpath` canonicalization); asks for all edits, commands, other external accesses,
- *   and other tools.
+ * - `default` (interactive or tiered enforced session without an outer scope): allows non-sensitive
+ *   workspace and installed-skill reads/searches (after `realpath` canonicalization); asks for all
+ *   edits, commands, other external accesses, and other tools.
  * - `accept-edits`: also allows non-sensitive, non-`.git` file writes/edits inside the workspace.
  * - `auto`: also allows safe shell commands (via Kettu's deterministic shell risk analyzer) and
  *   non-sensitive external reads, while prompting on deletions, sensitive paths, destructive
@@ -275,7 +286,8 @@ export function evaluatePiPermission(
 ): PiPolicyDecision {
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
-  const allowSessionGrants = !ctx.enforced
+  const outerScope = ctx.outerScope ?? ctx.enforced
+  const allowSessionGrants = ctx.allowSessionGrants ?? !ctx.enforced
 
   // 1. Full access mode always allows without prompting.
   if (ctx.mode === 'full-access') {
@@ -288,9 +300,9 @@ export function evaluatePiPermission(
     return { action: 'allow', source: 'auto' }
   }
 
-  // 2. Enforced sessions pinned to `default` (e.g. scope-gated routines or Bot work sessions)
-  // always defer to Kettu's outer `routineScope` / `STEP_SCOPE` / `autoFix` pipeline.
-  if (ctx.enforced && ctx.mode === 'default') {
+  // 2. Scope-gated enforced sessions pinned to `default` (e.g. `routineScope`, `STEP_SCOPE`, or
+  // `autoFix` without an explicit tier) always defer to Kettu's outer scope pipeline.
+  if (outerScope && ctx.mode === 'default') {
     const risk = computeBaseRisk(payload, details, ctx)
     return {
       action: 'ask',
