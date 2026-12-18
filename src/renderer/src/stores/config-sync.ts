@@ -185,8 +185,9 @@ export interface ConfigSyncStore {
   loaded: boolean
   busy: string | null
   actionError: string | null
+  actionErrorFor: string | null
   latestRecovery: ConfigSyncRecoveryCodeResult | null
-  setActionError: (message: string | null) => void
+  setActionError: (message: string | null, action?: string | null) => void
   clearRecoveryCache: () => void
   refresh: () => Promise<void>
   enableFresh: () => Promise<ConfigSyncRecoveryCodeResult>
@@ -202,7 +203,7 @@ export interface ConfigSyncStore {
   setRelayPushEnabled: (enabled: boolean) => Promise<void>
   setAutoTrustKeyHandoff: (enabled: boolean) => Promise<void>
   setRequireExecutableGate: (enabled: boolean) => Promise<void>
-  setBackend: (backendId: string) => Promise<void>
+  setBackend: (backendId: string, source?: 'own-relay' | 'plugin') => Promise<void>
   syncNow: () => Promise<void>
   resolveGateItems: (input: ConfigSyncResolveGateInput) => Promise<void>
   resolveConflict: (id: string, strategy: ConfigSyncConflictStrategy) => Promise<void>
@@ -216,11 +217,11 @@ function errorMessageOf(error: unknown): string {
 
 export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
   const runAction = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
-    set({ busy: name, actionError: null })
+    set({ busy: name, actionError: null, actionErrorFor: null })
     try {
       return await fn()
     } catch (error) {
-      set({ actionError: errorMessageOf(error) })
+      set({ actionError: errorMessageOf(error), actionErrorFor: name })
       throw error
     } finally {
       set({ busy: null })
@@ -232,8 +233,10 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
     loaded: false,
     busy: null,
     actionError: null,
+    actionErrorFor: null,
     latestRecovery: null,
-    setActionError: (message) => set({ actionError: message }),
+    setActionError: (message, action = null) =>
+      set({ actionError: message, actionErrorFor: message ? action : null }),
     clearRecoveryCache: () => set({ latestRecovery: null }),
     refresh: async () => {
       try {
@@ -320,8 +323,8 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
         const state = await window.kettu.configSync.setRequireExecutableGate(enabled)
         set({ state, loaded: true })
       }),
-    setBackend: (backendId) =>
-      runAction('set-backend', async () => {
+    setBackend: (backendId, source) =>
+      runAction(source ? `set-backend:${source}` : 'set-backend', async () => {
         const state = await window.kettu.configSync.setBackend(backendId)
         set({ state, loaded: true })
       }),
