@@ -282,6 +282,27 @@ describe('createTerminalKeyController', () => {
     expect(mac.notifyHeld).toHaveBeenCalledTimes(1)
   })
 
+  it('passes Ctrl+R through to xterm for shell reverse history search across platforms (#6855)', () => {
+    for (const isMac of [true, false]) {
+      const h = createHarness({ isMac, ctrlCopyPaste: true, selection: 'selected' })
+      const ctrlR = makeKeyEvent({ code: 'KeyR', key: 'r', ctrlKey: true })
+      expect(h.controller.handleKey(ctrlR)).toBe(true)
+      expect(ctrlR.preventDefault).not.toHaveBeenCalled()
+    }
+
+    // Held agent turns and read-only terminals still block Ctrl+R.
+    const held = createHarness({ isMac: true, holdsInput: true })
+    const heldCtrlR = makeKeyEvent({ code: 'KeyR', key: 'r', ctrlKey: true })
+    expect(passesHeld(heldCtrlR, true)).toBe(false)
+    expect(held.controller.handleKey(heldCtrlR)).toBe(false)
+    expect(held.notifyHeld).toHaveBeenCalledTimes(1)
+
+    const ro = createHarness({ isMac: false, readOnly: true })
+    const roCtrlR = makeKeyEvent({ code: 'KeyR', key: 'r', ctrlKey: true })
+    expect(ro.controller.handleKey(roCtrlR)).toBe(false)
+    expect(ro.notifyHeld).toHaveBeenCalledTimes(1)
+  })
+
   it('still blocks synthetic Win+V when an agent holds terminal input', () => {
     const h = createHarness({ isMac: false, ctrlCopyPaste: true, holdsInput: true })
 
