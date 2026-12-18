@@ -2,13 +2,17 @@
 // Prefills Name with the server alias and User from the server, saves the credential, binds it
 // to the server, and immediately triggers a connection check.
 
-import { useState, type ChangeEvent, type FormEvent } from 'react'
+import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { Alert02Icon, SquareLock02Icon, Upload01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   formatSshDialogError,
   isConfigSshServer,
+  isSameQuickSshCredentialInput,
+  isValidSshUsername,
+  saveAndBindQuickSshCredential,
   type ManagedSshServer,
+  type SavedQuickSshCredential,
   type SshCredentialUpsertInput,
 } from '@shared/ssh-vault'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -27,6 +31,11 @@ import './ssh-servers.css'
 
 export type SshQuickCredentialKind = 'password' | 'key'
 
+interface QuickCredentialSubmitError {
+  phase: 'validation' | 'credential' | 'bind'
+  message: string
+}
+
 export function SshCredentialQuickDialog({
   open,
   kind,
@@ -42,6 +51,7 @@ export function SshCredentialQuickDialog({
   onOpenChange: (open: boolean) => void
   onSaved: (serverId: string, credentialId: string) => void
 }) {
+  const { hostId } = useHostScope()
   return (
     <Dialog
       protected
@@ -51,7 +61,7 @@ export function SshCredentialQuickDialog({
     >
       {open && server && (
         <SshCredentialQuickDialogBody
-          key={`${server.id}:${kind}`}
+          key={`${hostId ?? 'local'}:${server.id}:${kind}`}
           kind={kind}
           server={server}
           plainTextSecrets={plainTextSecrets}
@@ -86,13 +96,16 @@ function SshCredentialQuickDialogBody({
   const [privateKey, setPrivateKey] = useState('')
   const [passphrase, setPassphrase] = useState('')
   const [saving, setSaving] = useState(false)
-  const [submitError, setSubmitError] = useState<string | null>(null)
+  const [savedCredential, setSavedCredential] = useState<SavedQuickSshCredential | null>(null)
+  const [submitError, setSubmitError] = useState<QuickCredentialSubmitError | null>(null)
+  const savingRef = useRef(false)
+  const savedCredentialRef = useRef<SavedQuickSshCredential | null>(null)
 
   const handleFileImport = (event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.target.files?.[0]
     if (!file) return
     if (file.size > 64 * 1024) {
-      setSubmitError(t('sshServers.credentials.keyTooLarge'))
+      setSubmitError({ phase: 'validation', message: t('sshServers.credentials.keyTooLarge') })
       event.target.value = ''
       return
     }
@@ -113,58 +126,105 @@ function SshCredentialQuickDialogBody({
     (fromConfig || username.trim().length > 0) &&
     (kind === 'password' ? password.length > 0 : privateKey.trim().length > 0)
 
+  const currentCredentialInput: SshCredentialUpsertInput =
+    kind === 'password'
+      ? {
+          name: name.trim(),
+          authType: 'managed_password',
+          password,
+        }
+      : {
+          name: name.trim(),
+          authType: 'managed_key',
+          privateKey: privateKey.trim(),
+          ...(passphrase ? { passphrase } : {}),
+        }
+
+  const credentialChangedAfterSave =
+    savedCredential !== null &&
+    !isSameQuickSshCredentialInput(savedCredential.input, currentCredentialInput)
+
   const handleSubmit = async (event?: FormEvent): Promise<void> => {
     event?.preventDefault()
-    if (!canSubmit) return
+    if (!canSubmit || savingRef.current) return
+    const nextUsername = fromConfig ? server.username : username.trim()
+    if (!fromConfig && !isValidSshUsername(nextUsername)) {
+      setSubmitError({
+        phase: 'validation',
+        message: t('sshServers.validation.invalidUsername'),
+      })
+      return
+    }
     setSubmitError(null)
+    savingRef.current = true
     setSaving(true)
     try {
-      const credInput: SshCredentialUpsertInput =
-        kind === 'password'
-          ? {
-              name: name.trim(),
-              authType: 'managed_password',
-              password,
-            }
-          : {
-              name: name.trim(),
-              authType: 'managed_key',
-              privateKey: privateKey.trim(),
-              ...(passphrase ? { passphrase } : {}),
-            }
-      const created = await api.sshVault.upsertCredential(credInput)
-      await api.sshVault.upsertServer({
-        id: server.id,
-        alias: server.alias,
-        host: server.host,
-        port: server.port,
-        username: fromConfig ? server.username : username.trim(),
-        groups: server.groups,
-        tier: server.tier,
-        jumpServerId: server.jumpServerId,
-        proxyJump: server.proxyJump,
-        configFile: server.configFile,
-        source: server.source,
-        signIn: 'credential',
-        credentialId: created.id,
-        note: server.note,
+      const result = await saveAndBindQuickSshCredential({
+        api: api.sshVault,
+        credentialInput: currentCredentialInput,
+        serverInput: {
+          id: server.id,
+          alias: server.alias,
+          host: server.host,
+          port: server.port,
+          username: nextUsername,
+          groups: server.groups,
+          tier: server.tier,
+          jumpServerId: server.jumpServerId,
+          proxyJump: server.proxyJump,
+          configFile: server.configFile,
+          source: server.source,
+          note: server.note,
+        },
+        savedCredential: savedCredentialRef.current,
+        onCredentialSaved: (saved) => {
+          savedCredentialRef.current = saved
+          setSavedCredential(saved)
+        },
       })
-      onOpenChange(false)
-      onSaved(server.id, created.id)
-    } catch (error) {
-      setSubmitError(formatSshDialogError(error))
+      if (result.ok) {
+        onOpenChange(false)
+        onSaved(result.server.id, result.credentialId)
+        return
+      }
+      savedCredentialRef.current = result.savedCredential
+      setSavedCredential(result.savedCredential)
+      setSubmitError({
+        phase: result.phase,
+        message: formatSshDialogError(result.error),
+      })
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
   }
 
   const address = formatServerAddress(server)
   const subtitle = fromConfig ? t('sshServers.quickCred.subtitleConfig', { address }) : address
-  const keepNote = plainTextSecrets
-    ? t('sshServers.quickCred.keepFile')
-    : isMac && hostId === null
-      ? t('sshServers.quickCred.keepMacKeychain')
-      : t('sshServers.quickCred.keepKeychain')
+  const keepNote = savedCredential
+    ? credentialChangedAfterSave
+      ? t('sshServers.quickCred.savedUpdateNote', { name: savedCredential.name })
+      : t('sshServers.quickCred.savedReuseNote', { name: savedCredential.name })
+    : plainTextSecrets
+      ? t('sshServers.quickCred.keepFile')
+      : isMac && hostId === null
+        ? t('sshServers.quickCred.keepMacKeychain')
+        : t('sshServers.quickCred.keepKeychain')
+
+  const errorTitle =
+    submitError?.phase === 'bind' && savedCredential
+      ? t('sshServers.quickCred.bindFailedTitle', { name: savedCredential.name })
+      : submitError?.phase === 'credential'
+        ? savedCredential
+          ? t('sshServers.quickCred.updateFailedTitle', { name: savedCredential.name })
+          : t('sshServers.quickCred.saveFailedTitle')
+        : null
+
+  const submitLabel = savedCredential
+    ? credentialChangedAfterSave
+      ? t('sshServers.quickCred.updateAndBind')
+      : t('sshServers.quickCred.retryBindAndCheck')
+    : t('sshServers.quickCred.saveAndCheck')
 
   const inputClass =
     'h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus:border-(--control-on) focus:shadow-[0_0_0_3px_var(--control-on-tint)] disabled:opacity-60'
@@ -284,7 +344,8 @@ function SshCredentialQuickDialogBody({
           <div className="k-alert ss-form-error" data-tone="red" role="alert">
             <Icon icon={Alert02Icon} size={16} />
             <span className="k-alert__body">
-              <small>{submitError}</small>
+              {errorTitle && <b>{errorTitle}</b>}
+              {submitError.message && <small>{submitError.message}</small>}
             </span>
           </div>
         )}
@@ -307,7 +368,7 @@ function SshCredentialQuickDialogBody({
               loading={saving}
               disabled={!canSubmit}
             >
-              {t('sshServers.quickCred.saveAndCheck')}
+              {submitLabel}
             </SetButton>
           </div>
         </div>

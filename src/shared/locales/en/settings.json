@@ -4619,6 +4619,13 @@
       "user": "User",
       "password": "Password",
       "saveAndCheck": "Save and check",
+      "retryBindAndCheck": "Retry binding",
+      "updateAndBind": "Update and bind",
+      "saveFailedTitle": "Couldn’t save credential",
+      "updateFailedTitle": "Couldn’t update saved credential “{{name}}”",
+      "bindFailedTitle": "Credential “{{name}}” was saved, but couldn’t be bound to this server",
+      "savedReuseNote": "Credential “{{name}}” is already saved. Retrying will bind it without creating a duplicate.",
+      "savedUpdateNote": "Credential “{{name}}” is already saved. Submitting will update it in place and retry binding.",
       "keepMacKeychain": "Kept in the macOS Keychain on this Mac. Agents never see it.",
       "keepKeychain": "Kept in this computer’s keychain. Agents never see it.",
       "keepFile": "Kept in a private 0600 file in Kettu’s data folder. Agents never see it."
