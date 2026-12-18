@@ -1,6 +1,10 @@
+import type { ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import type { Socket } from 'node:net'
 import { describe, expect, it, vi } from 'vitest'
 import { isProcessInServiceCgroup, resolveLocalAdbPort } from './adb-server'
-import { prepareAdbServer } from './android'
+import { AndroidDriver, prepareAdbServer, type AndroidDriverDeps } from './android'
+import { DriverError, type DriverEvents } from './driver'
 
 describe('isProcessInServiceCgroup', () => {
   it('detects kettu.service in cgroup v2 and v1 systemd hierarchies', () => {
@@ -138,5 +142,197 @@ describe('prepareAdbServer', () => {
         },
       ),
     ).resolves.toBeUndefined()
+  })
+})
+
+function createFakeProcess(): ChildProcess & { kill: ReturnType<typeof vi.fn> } {
+  const proc = new EventEmitter() as ChildProcess & { kill: ReturnType<typeof vi.fn> }
+  proc.stdout = new EventEmitter() as ChildProcess['stdout']
+  proc.stderr = new EventEmitter() as ChildProcess['stderr']
+  proc.kill = vi.fn(() => true)
+  return proc
+}
+
+function createFakeSocket(): Socket & { destroy: ReturnType<typeof vi.fn> } {
+  const socket = new EventEmitter() as Socket & {
+    destroyed: boolean
+    destroy: ReturnType<typeof vi.fn>
+    write: ReturnType<typeof vi.fn>
+  }
+  socket.destroyed = false
+  socket.destroy = vi.fn(() => {
+    if (!socket.destroyed) {
+      socket.destroyed = true
+      socket.emit('close')
+    }
+    return socket
+  })
+  socket.write = vi.fn(() => true)
+  return socket
+}
+
+function createDriverEvents() {
+  return {
+    frame: vi.fn<DriverEvents['frame']>(),
+    screen: vi.fn<DriverEvents['screen']>(),
+    ended: vi.fn<DriverEvents['ended']>(),
+    input: vi.fn<DriverEvents['input']>(),
+  }
+}
+
+describe('AndroidDriver lifecycle cleanup', () => {
+  it('rolls back the adb child process and port forward when video connection fails during start', async () => {
+    const server = createFakeProcess()
+    const runCalls: string[][] = []
+    const deps: AndroidDriverDeps = {
+      helperPath: vi.fn(async () => '/helpers/scrcpy-server'),
+      prepareAdbServer: vi.fn(async () => undefined),
+      run: vi.fn(async (_file, args) => {
+        runCalls.push(args)
+        return ''
+      }),
+      freePort: vi.fn(async () => 27183),
+      spawn: vi.fn(() => server),
+      connectOnce: vi.fn(async () => {
+        throw new Error('ECONNREFUSED')
+      }),
+      connectTimeoutMs: 10,
+      connectRetryMs: 2,
+    }
+    const driver = new AndroidDriver('emulator-5554', '/sdk/adb', null, {}, () => undefined, deps)
+    const events = createDriverEvents()
+
+    await expect(driver.start(events)).rejects.toBeInstanceOf(DriverError)
+
+    expect(server.kill).toHaveBeenCalledTimes(1)
+    expect(server.kill).toHaveBeenCalledWith('SIGTERM')
+    expect(
+      runCalls.filter((args) => args.includes('forward') && args.includes('--remove')),
+    ).toEqual([['-s', 'emulator-5554', 'forward', '--remove', 'tcp:27183']])
+    expect(events.ended).not.toHaveBeenCalled()
+
+    // Calling stop again after start rollback is idempotent and does not duplicate forward removal.
+    await driver.stop()
+    expect(
+      runCalls.filter((args) => args.includes('forward') && args.includes('--remove')),
+    ).toHaveLength(1)
+  })
+
+  it('destroys the video socket, kills adb server, and removes forward when control connect fails', async () => {
+    const server = createFakeProcess()
+    const videoSocket = createFakeSocket()
+    const runCalls: string[][] = []
+    let connectAttempts = 0
+    const deps: AndroidDriverDeps = {
+      helperPath: vi.fn(async () => '/helpers/scrcpy-server'),
+      prepareAdbServer: vi.fn(async () => undefined),
+      run: vi.fn(async (_file, args) => {
+        runCalls.push(args)
+        return ''
+      }),
+      freePort: vi.fn(async () => 27184),
+      spawn: vi.fn(() => server),
+      connectOnce: vi.fn(async () => {
+        connectAttempts += 1
+        if (connectAttempts === 1) {
+          setTimeout(() => videoSocket.emit('data', Buffer.from([0])), 0)
+          return videoSocket
+        }
+        throw new Error('control refused')
+      }),
+    }
+    const driver = new AndroidDriver('emulator-5554', '/sdk/adb', null, {}, () => undefined, deps)
+    const events = createDriverEvents()
+
+    await expect(driver.start(events)).rejects.toThrow('control refused')
+
+    expect(videoSocket.destroy).toHaveBeenCalledTimes(1)
+    expect(server.kill).toHaveBeenCalledTimes(1)
+    expect(server.kill).toHaveBeenCalledWith('SIGTERM')
+    expect(
+      runCalls.filter((args) => args.includes('forward') && args.includes('--remove')),
+    ).toEqual([['-s', 'emulator-5554', 'forward', '--remove', 'tcp:27184']])
+    expect(events.ended).not.toHaveBeenCalled()
+  })
+
+  it('removes the adb port forward when the server exits unexpectedly at runtime', async () => {
+    const server = createFakeProcess()
+    const videoSocket = createFakeSocket()
+    const controlSocket = createFakeSocket()
+    const runCalls: string[][] = []
+    let connectAttempts = 0
+    const deps: AndroidDriverDeps = {
+      helperPath: vi.fn(async () => '/helpers/scrcpy-server'),
+      prepareAdbServer: vi.fn(async () => undefined),
+      run: vi.fn(async (_file, args) => {
+        runCalls.push(args)
+        return ''
+      }),
+      freePort: vi.fn(async () => 27185),
+      spawn: vi.fn(() => server),
+      connectOnce: vi.fn(async () => {
+        connectAttempts += 1
+        if (connectAttempts === 1) {
+          setTimeout(() => videoSocket.emit('data', Buffer.from([0])), 0)
+          return videoSocket
+        }
+        return controlSocket
+      }),
+    }
+    const driver = new AndroidDriver('emulator-5554', '/sdk/adb', null, {}, () => undefined, deps)
+    const events = createDriverEvents()
+
+    await driver.start(events)
+    expect(events.input).toHaveBeenCalledWith(true)
+
+    server.emit('exit', 1)
+    await Promise.resolve()
+
+    expect(videoSocket.destroy).toHaveBeenCalledTimes(1)
+    expect(controlSocket.destroy).toHaveBeenCalledTimes(1)
+    expect(events.ended).toHaveBeenCalledTimes(1)
+    expect(
+      runCalls.filter((args) => args.includes('forward') && args.includes('--remove')),
+    ).toEqual([['-s', 'emulator-5554', 'forward', '--remove', 'tcp:27185']])
+
+    await driver.stop()
+    expect(
+      runCalls.filter((args) => args.includes('forward') && args.includes('--remove')),
+    ).toHaveLength(1)
+  })
+
+  it('removes the adb port forward if stop() runs while adb forward is in flight', async () => {
+    const runCalls: string[][] = []
+    let finishForward!: () => void
+    const forwardPending = new Promise<void>((resolve) => {
+      finishForward = resolve
+    })
+    const spawnFn = vi.fn(() => createFakeProcess())
+    const deps: AndroidDriverDeps = {
+      helperPath: vi.fn(async () => '/helpers/scrcpy-server'),
+      prepareAdbServer: vi.fn(async () => undefined),
+      run: vi.fn(async (_file, args) => {
+        runCalls.push(args)
+        if (args[2] === 'forward' && args[3] !== '--remove') await forwardPending
+        return ''
+      }),
+      freePort: vi.fn(async () => 27186),
+      spawn: spawnFn,
+    }
+    const driver = new AndroidDriver('emulator-5554', '/sdk/adb', null, {}, () => undefined, deps)
+    const events = createDriverEvents()
+
+    const starting = driver.start(events)
+    for (let i = 0; i < 20 && !runCalls.some((args) => args[2] === 'forward'); i++) {
+      await Promise.resolve()
+    }
+    await driver.stop()
+    finishForward()
+
+    await expect(starting).rejects.toMatchObject({ code: 'stopped' })
+    expect(spawnFn).not.toHaveBeenCalled()
+    expect(
+      runCalls.filter((args) => args.includes('forward') && args.includes('--remove')),
+    ).toEqual([['-s', 'emulator-5554', 'forward', '--remove', 'tcp:27186']])
   })
 })

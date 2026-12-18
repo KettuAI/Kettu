@@ -1248,8 +1248,21 @@ export class DeviceManager {
           if (this.live.get(id) === live) this.live.delete(id)
         },
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         if (this.live.get(id) === live) this.live.delete(id)
+        if (live.idle) {
+          clearTimeout(live.idle)
+          live.idle = null
+        }
+        if (live.wanted) {
+          clearTimeout(live.wanted)
+          live.wanted = null
+        }
+        await driver
+          .stop()
+          .catch((stopError: unknown) =>
+            this.deps.log(`Cannot stop a failed stream: ${String(stopError)}`),
+          )
         const message = error instanceof Error ? error.message : String(error)
         for (const port of this.portsOf(id)) {
           this.deps.emit(port, {
