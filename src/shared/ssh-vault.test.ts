@@ -1,11 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import enSettings from './locales/en/settings.json'
 import enSsh from './locales/en/ssh.json'
+import zhSettings from './locales/zh-CN/settings.json'
 import zhSsh from './locales/zh-CN/ssh.json'
 import {
   classifySshProbeError,
   detectHighRiskSshCommand,
   formatSshDialogError,
   isLikelySecretFile,
+  isSameQuickSshCredentialInput,
   isSshCredentialErrorCode,
   isValidSshAgentProvider,
   isValidSshAlias,
@@ -18,6 +21,7 @@ import {
   parseSshCsvBatch,
   resolveSshTargets,
   sanitizeSshRawError,
+  saveAndBindQuickSshCredential,
   sshAliasErrorMessage,
   validateJumpChain,
   validateManualSshServerInput,
@@ -25,7 +29,9 @@ import {
   validateSshCommand,
   validateSshForwardLocalPort,
   type ManagedSshServer,
+  type SavedQuickSshCredential,
   type SshAliasError,
+  type SshCredentialUpsertInput,
   type SshProbeErrorCode,
 } from './ssh-vault'
 
@@ -580,5 +586,196 @@ describe('ssh-vault shared helpers', () => {
     expect(collectKeys(enSsh)).toEqual(collectKeys(zhSsh))
     expect(enSsh.keyFile.browse).toBeTruthy()
     expect(zhSsh.keyFile.browse).toBeTruthy()
+    expect(collectKeys(enSettings.sshServers.quickCred)).toEqual(
+      collectKeys(zhSettings.sshServers.quickCred),
+    )
+  })
+
+  it('reuses saved quick-credential id on bind failure retries without creating duplicates', async () => {
+    const baseServer = {
+      id: 'srv-1',
+      alias: 'prod-web-01',
+      host: '10.0.1.10',
+      port: 22,
+      username: 'deploy',
+      groups: [],
+      tier: 'standard' as const,
+      note: '',
+    }
+    const passwordInput: SshCredentialUpsertInput = {
+      name: 'prod-web-01',
+      authType: 'managed_password',
+      password: 'secret-password',
+    }
+
+    expect(isSameQuickSshCredentialInput(passwordInput, { ...passwordInput })).toBe(true)
+    expect(
+      isSameQuickSshCredentialInput(
+        { name: 'k', authType: 'managed_key', privateKey: 'PEM' },
+        { name: 'k', authType: 'managed_key', privateKey: 'PEM', passphrase: '' },
+      ),
+    ).toBe(true)
+    expect(
+      isSameQuickSshCredentialInput(
+        { name: 'k', authType: 'managed_key', privateKey: 'PEM', passphrase: 'pass' },
+        { name: 'k', authType: 'managed_key', privateKey: 'PEM' },
+      ),
+    ).toBe(false)
+
+    // 1. Credential save failure reports phase 'credential' and never calls upsertServer.
+    const credFailUpsertCred = vi.fn().mockRejectedValue(new Error('Keychain locked'))
+    const credFailUpsertServer = vi.fn()
+    const credFail = await saveAndBindQuickSshCredential({
+      api: { upsertCredential: credFailUpsertCred, upsertServer: credFailUpsertServer },
+      credentialInput: passwordInput,
+      serverInput: baseServer,
+    })
+    expect(credFail).toMatchObject({ ok: false, phase: 'credential', savedCredential: null })
+    expect(credFailUpsertServer).not.toHaveBeenCalled()
+
+    // 2. Bind failure preserves saved credential id; retrying unchanged skips upsertCredential.
+    const upsertCredential = vi
+      .fn()
+      .mockImplementation(async (input: SshCredentialUpsertInput) => ({
+        id: input.id ?? 'cred-1',
+        name: input.name,
+        authType: input.authType,
+        updatedAt: 1,
+      }))
+    const upsertServer = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Vault write failed'))
+      .mockImplementationOnce(async (input) =>
+        server({
+          id: input.id ?? 'srv-1',
+          alias: input.alias,
+          username: input.username,
+          signIn: input.signIn,
+          credentialId: input.credentialId ?? undefined,
+        }),
+      )
+    const savedSnapshots: Array<SavedQuickSshCredential | null> = []
+
+    const firstAttempt = await saveAndBindQuickSshCredential({
+      api: { upsertCredential, upsertServer },
+      credentialInput: passwordInput,
+      serverInput: baseServer,
+      onCredentialSaved: (saved) => savedSnapshots.push(saved),
+    })
+    expect(firstAttempt.ok).toBe(false)
+    if (firstAttempt.ok || firstAttempt.phase !== 'bind') throw new Error('expected bind failure')
+    expect(firstAttempt.savedCredential.id).toBe('cred-1')
+    expect(savedSnapshots).toHaveLength(1)
+    expect(savedSnapshots[0]?.id).toBe('cred-1')
+    expect(upsertCredential).toHaveBeenCalledTimes(1)
+    expect(upsertCredential).toHaveBeenCalledWith(passwordInput)
+
+    const retryAttempt = await saveAndBindQuickSshCredential({
+      api: { upsertCredential, upsertServer },
+      credentialInput: passwordInput,
+      serverInput: { ...baseServer, username: 'ubuntu' },
+      savedCredential: firstAttempt.savedCredential,
+    })
+    expect(retryAttempt.ok).toBe(true)
+    if (!retryAttempt.ok) throw new Error('expected retry to succeed')
+    expect(retryAttempt.credentialId).toBe('cred-1')
+    expect(upsertCredential).toHaveBeenCalledTimes(1)
+    expect(upsertServer).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: 'srv-1',
+        username: 'ubuntu',
+        signIn: 'credential',
+        credentialId: 'cred-1',
+      }),
+    )
+
+    // 3. Editing credential fields after bind failure updates the saved credential in place.
+    const editUpsertCred = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Invalid PEM'))
+      .mockImplementationOnce(async (input: SshCredentialUpsertInput) => ({
+        id: input.id ?? 'unexpected-new-id',
+        name: input.name,
+        authType: input.authType,
+        updatedAt: 2,
+      }))
+    const editUpsertServer = vi.fn().mockImplementation(async (input) =>
+      server({
+        id: input.id ?? 'srv-1',
+        alias: input.alias,
+        signIn: input.signIn,
+        credentialId: input.credentialId ?? undefined,
+      }),
+    )
+    const editedInput: SshCredentialUpsertInput = {
+      name: 'prod-web-renamed',
+      authType: 'managed_password',
+      password: 'new-password',
+    }
+    const failedUpdate = await saveAndBindQuickSshCredential({
+      api: { upsertCredential: editUpsertCred, upsertServer: editUpsertServer },
+      credentialInput: editedInput,
+      serverInput: baseServer,
+      savedCredential: firstAttempt.savedCredential,
+    })
+    expect(failedUpdate).toMatchObject({
+      ok: false,
+      phase: 'credential',
+      savedCredential: firstAttempt.savedCredential,
+    })
+    expect(editUpsertCred).toHaveBeenCalledWith({ ...editedInput, id: 'cred-1' })
+    expect(editUpsertServer).not.toHaveBeenCalled()
+
+    const succeededUpdate = await saveAndBindQuickSshCredential({
+      api: { upsertCredential: editUpsertCred, upsertServer: editUpsertServer },
+      credentialInput: editedInput,
+      serverInput: baseServer,
+      savedCredential: failedUpdate.savedCredential,
+    })
+    expect(succeededUpdate.ok).toBe(true)
+    if (!succeededUpdate.ok) throw new Error('expected update retry to succeed')
+    expect(succeededUpdate.credentialId).toBe('cred-1')
+    expect(succeededUpdate.savedCredential.name).toBe('prod-web-renamed')
+    expect(editUpsertCred).toHaveBeenLastCalledWith({ ...editedInput, id: 'cred-1' })
+    expect(editUpsertServer).toHaveBeenCalledWith(
+      expect.objectContaining({ signIn: 'credential', credentialId: 'cred-1' }),
+    )
+
+    // 4. If the saved credential was deleted externally before an unchanged retry, recreate once.
+    const recreateCred = vi.fn().mockResolvedValue({
+      id: 'cred-recreated',
+      name: 'prod-web-01',
+      authType: 'managed_password',
+      updatedAt: 3,
+    })
+    const recreateServer = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'ssh-vault:upsert-server': Error: Selected credential does not exist.",
+        ),
+      )
+      .mockImplementationOnce(async (input) =>
+        server({
+          id: input.id ?? 'srv-1',
+          alias: input.alias,
+          signIn: input.signIn,
+          credentialId: input.credentialId ?? undefined,
+        }),
+      )
+    const recreatedEvents: Array<SavedQuickSshCredential | null> = []
+    const recreatedResult = await saveAndBindQuickSshCredential({
+      api: { upsertCredential: recreateCred, upsertServer: recreateServer },
+      credentialInput: passwordInput,
+      serverInput: baseServer,
+      savedCredential: firstAttempt.savedCredential,
+      onCredentialSaved: (saved) => recreatedEvents.push(saved),
+    })
+    expect(recreatedResult.ok).toBe(true)
+    if (!recreatedResult.ok) throw new Error('expected external deletion recovery to succeed')
+    expect(recreatedResult.credentialId).toBe('cred-recreated')
+    expect(recreateCred).toHaveBeenCalledTimes(1)
+    expect(recreateCred).toHaveBeenCalledWith(passwordInput)
+    expect(recreatedEvents.map((s) => s?.id ?? null)).toEqual([null, 'cred-recreated'])
   })
 })

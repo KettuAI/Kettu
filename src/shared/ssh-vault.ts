@@ -590,6 +590,161 @@ export function formatSshDialogError(error: unknown): string {
   return cleaned || raw.trim()
 }
 
+export interface SavedQuickSshCredential {
+  id: string
+  name: string
+  input: SshCredentialUpsertInput
+}
+
+export interface QuickSshCredentialVaultApi {
+  upsertCredential: (input: SshCredentialUpsertInput) => Promise<SshCredentialMeta>
+  upsertServer: (input: SshServerUpsertInput) => Promise<ManagedSshServer>
+}
+
+export type QuickSshCredentialSaveResult =
+  | {
+      ok: true
+      credentialId: string
+      server: ManagedSshServer
+      savedCredential: SavedQuickSshCredential
+    }
+  | {
+      ok: false
+      phase: 'credential'
+      savedCredential: SavedQuickSshCredential | null
+      error: unknown
+    }
+  | {
+      ok: false
+      phase: 'bind'
+      savedCredential: SavedQuickSshCredential
+      error: unknown
+    }
+
+const MISSING_CREDENTIAL_ERROR_RE = /^Selected credential does not exist\.?$/i
+
+/** Returns true when two quick-credential payloads carry identical values (ignoring `id`). */
+export function isSameQuickSshCredentialInput(
+  a: SshCredentialUpsertInput,
+  b: SshCredentialUpsertInput,
+): boolean {
+  return (
+    a.name === b.name &&
+    a.authType === b.authType &&
+    a.privateKey === b.privateKey &&
+    (a.passphrase ?? '') === (b.passphrase ?? '') &&
+    a.password === b.password &&
+    a.keyFilePath === b.keyFilePath &&
+    a.agentProvider === b.agentProvider &&
+    a.agentSocketPath === b.agentSocketPath &&
+    a.agentPublicKey === b.agentPublicKey
+  )
+}
+
+/**
+ * Executes the two-step quick SSH credential flow (save credential, then bind it to a server).
+ * Retries reuse any already-saved credential id instead of creating duplicates: unchanged inputs
+ * skip `upsertCredential` altogether, edited inputs update the existing credential in place, and
+ * if the saved credential was deleted externally before a retry, it is recreated once.
+ */
+export async function saveAndBindQuickSshCredential(options: {
+  api: QuickSshCredentialVaultApi
+  credentialInput: SshCredentialUpsertInput
+  serverInput: Omit<SshServerUpsertInput, 'signIn' | 'credentialId'>
+  savedCredential?: SavedQuickSshCredential | null
+  onCredentialSaved?: (saved: SavedQuickSshCredential | null) => void
+}): Promise<QuickSshCredentialSaveResult> {
+  const normalizedPayload: SshCredentialUpsertInput = { ...options.credentialInput }
+  delete normalizedPayload.id
+  let currentSaved: SavedQuickSshCredential | null = options.savedCredential ?? null
+  let reusedWithoutUpsert = false
+
+  if (currentSaved && isSameQuickSshCredentialInput(currentSaved.input, normalizedPayload)) {
+    reusedWithoutUpsert = true
+  } else {
+    try {
+      const inputToSave: SshCredentialUpsertInput = currentSaved
+        ? { ...normalizedPayload, id: currentSaved.id }
+        : normalizedPayload
+      const created = await options.api.upsertCredential(inputToSave)
+      currentSaved = {
+        id: created.id,
+        name: created.name,
+        input: normalizedPayload,
+      }
+      options.onCredentialSaved?.(currentSaved)
+    } catch (error) {
+      return {
+        ok: false,
+        phase: 'credential',
+        savedCredential: currentSaved,
+        error,
+      }
+    }
+  }
+
+  const bindServer = (credentialId: string): Promise<ManagedSshServer> =>
+    options.api.upsertServer({
+      ...options.serverInput,
+      signIn: 'credential',
+      credentialId,
+    })
+
+  try {
+    const savedServer = await bindServer(currentSaved.id)
+    return {
+      ok: true,
+      credentialId: currentSaved.id,
+      server: savedServer,
+      savedCredential: currentSaved,
+    }
+  } catch (error) {
+    if (reusedWithoutUpsert && MISSING_CREDENTIAL_ERROR_RE.test(formatSshDialogError(error))) {
+      // Previously saved credential was deleted externally before this retry; recreate it once.
+      options.onCredentialSaved?.(null)
+      try {
+        const recreated = await options.api.upsertCredential(normalizedPayload)
+        currentSaved = {
+          id: recreated.id,
+          name: recreated.name,
+          input: normalizedPayload,
+        }
+        options.onCredentialSaved?.(currentSaved)
+      } catch (credError) {
+        return {
+          ok: false,
+          phase: 'credential',
+          savedCredential: null,
+          error: credError,
+        }
+      }
+      try {
+        const savedServer = await bindServer(currentSaved.id)
+        return {
+          ok: true,
+          credentialId: currentSaved.id,
+          server: savedServer,
+          savedCredential: currentSaved,
+        }
+      } catch (retryBindError) {
+        return {
+          ok: false,
+          phase: 'bind',
+          savedCredential: currentSaved,
+          error: retryBindError,
+        }
+      }
+    }
+
+    return {
+      ok: false,
+      phase: 'bind',
+      savedCredential: currentSaved,
+      error,
+    }
+  }
+}
+
 const MAX_RAW_SSH_ERROR_CHARS = 1024
 const PEM_PRIVATE_KEY_BLOCK_RE =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi

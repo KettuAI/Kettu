@@ -4551,6 +4551,13 @@
       "user": "用户名",
       "password": "密码",
       "saveAndCheck": "保存并检测",
+      "retryBindAndCheck": "重试绑定",
+      "updateAndBind": "更新并绑定",
+      "saveFailedTitle": "凭据创建失败",
+      "updateFailedTitle": "已保存的凭据“{{name}}”更新失败",
+      "bindFailedTitle": "凭据“{{name}}”已保存，但未能绑定到该服务器",
+      "savedReuseNote": "凭据“{{name}}”已保存，重试会直接复用该凭据完成绑定，不会重复创建。",
+      "savedUpdateNote": "凭据“{{name}}”已保存，提交会原地更新该凭据并重试绑定，不会重复创建。",
       "keepMacKeychain": "保存在这台 Mac 的钥匙串中，智能体看不到。",
       "keepKeychain": "保存在这台电脑的系统钥匙串中，智能体看不到。",
       "keepFile": "以 0600 权限保存在 Kettu 数据目录中，智能体看不到。"
