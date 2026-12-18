@@ -126,6 +126,7 @@ import yiSvg from '@lobehub/icons-static-svg/icons/zeroone-color.svg?raw'
 import zhipuUrl from '@lobehub/icons-static-svg/icons/zhipu-color.svg'
 import type { HarnessId } from '@shared/thread'
 import apophiscodeUrl from '@renderer/assets/providers/apophiscode.svg'
+import codecatUrl from '@renderer/assets/providers/codecat.svg'
 import hrouterUrl from '@renderer/assets/providers/hrouter.svg'
 import infistarUrl from '@renderer/assets/providers/infistar.svg'
 import yuyuUrl from '@renderer/assets/providers/yuyu.svg'
@@ -159,6 +160,7 @@ const BRAND_ASSETS: Readonly<Record<string, BrandAsset>> = {
   claudecode: { kind: 'agent', agent: 'claude-code' },
   cline: { kind: 'agent', agent: 'cline' },
   cloudflare: { kind: 'img', src: cloudflareUrl },
+  codecat: { kind: 'img', src: codecatUrl, tile: true },
   codegeex: { kind: 'img', src: codegeexUrl },
   codex: { kind: 'agent', agent: 'codex' },
   cogvideo: { kind: 'img', src: cogvideoUrl },
@@ -308,6 +310,7 @@ const BRAND_ALIASES: Readonly<Record<string, string>> = {
   bytedance: 'ark',
   'bytedance-seed': 'ark',
   'claude-code': 'claudecode',
+  'codecat-fun': 'codecat',
   cognitivecomputations: 'dolphin',
   'cursor-local': 'cursor',
   dashscope: 'bailian',

@@ -37,6 +37,7 @@
   <a href="https://www.kettu.sh/go/infistar/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/infistar-card-zh-dark.svg"><img src="./assets/sponsors/infistar-card-zh-light.svg" alt="无限星河AI — Claude / GPT / Gemini 等 200+ 官方模型" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/hrouter/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/hrouter-card-zh-dark.svg"><img src="./assets/sponsors/hrouter-card-zh-light.svg" alt="HRouter — Claude / GPT / Codex 等主力模型按量直连" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/apophiscode/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/apophiscode-card-zh-dark.svg"><img src="./assets/sponsors/apophiscode-card-zh-light.svg" alt="ApophisCode — 多模型统一接入，开源项目可申请免费订阅" width="270"></picture></a>
+  <a href="https://www.kettu.sh/go/codecat/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/codecat-card-zh-dark.svg"><img src="./assets/sponsors/codecat-card-zh-light.svg" alt="Codecat — 满血 Claude / GPT / Gemini，高效少返工" width="270"></picture></a>
 </p>
 
 </div>
