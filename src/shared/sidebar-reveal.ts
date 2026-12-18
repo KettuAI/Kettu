@@ -15,6 +15,9 @@ import { allTaskStepSessionIds } from './workflow-step-rows'
 /** Number of top-level rows shown per project group before "Show N more". */
 export const SIDEBAR_ROWS_SHOWN = 5
 
+/** Minimum hidden rows required to fold a group; hiding 1 row behind a 1-row button saves no space. */
+export const SIDEBAR_MIN_HIDDEN_ROWS = 2
+
 export const SIDEBAR_PINNED_GROUP = 'pinned'
 export const SIDEBAR_NO_PROJECT_GROUP = 'no-project'
 export const SIDEBAR_THIS_COMPUTER = 'this-computer'
@@ -585,12 +588,18 @@ function isTopRowTruncatedInProject(params: {
   }
 
   // Rows holding unsent drafts stay in sight past `rowsShown` via `rowInSight`.
-  if (draftedRowIds.has(topRowId) || rows.length <= rowsShown) return false
+  if (draftedRowIds.has(topRowId) || rows.length < rowsShown + SIDEBAR_MIN_HIDDEN_ROWS) return false
   const sortMode = project.sessionSort ?? 'activity'
   rows.sort(compareSortableSidebarRows(sortMode, project.sessionOrder, 'top', locale))
   const ordered = prioritizeDraftSortableRows(rows, draftedRowIds, sortMode)
   const index = ordered.findIndex((row) => row.id === topRowId)
-  return index >= rowsShown
+  if (index < rowsShown) return false
+  let hidden = 0
+  for (let i = rowsShown; i < ordered.length; i++) {
+    const row = ordered[i]!
+    if (!row.projectPinned && !draftedRowIds.has(row.id)) hidden++
+  }
+  return hidden >= SIDEBAR_MIN_HIDDEN_ROWS
 }
 
 function isTopRowTruncatedInNoProject(params: {
@@ -635,12 +644,18 @@ function isTopRowTruncatedInNoProject(params: {
     })
   }
 
-  if (draftedRowIds.has(topRowId) || rows.length <= rowsShown) return false
+  if (draftedRowIds.has(topRowId) || rows.length < rowsShown + SIDEBAR_MIN_HIDDEN_ROWS) return false
   const sortMode = noProject?.sessionSort ?? 'activity'
   rows.sort(compareSortableSidebarRows(sortMode, noProject?.sessionOrder, 'top', locale))
   const ordered = prioritizeDraftSortableRows(rows, draftedRowIds, sortMode)
   const index = ordered.findIndex((row) => row.id === topRowId)
-  return index >= rowsShown
+  if (index < rowsShown) return false
+  let hidden = 0
+  for (let i = rowsShown; i < ordered.length; i++) {
+    const row = ordered[i]!
+    if (!row.projectPinned && !draftedRowIds.has(row.id)) hidden++
+  }
+  return hidden >= SIDEBAR_MIN_HIDDEN_ROWS
 }
 
 function pushUnique(target: string[], key: string): void {

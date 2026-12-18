@@ -315,14 +315,33 @@ describe('computeSessionRevealPlan', () => {
     })
   })
 
+  it('omits showAllRowsKey when only one row sits past SIDEBAR_ROWS_SHOWN', () => {
+    const project = makeProject({ path: '/workspace/alpha' })
+    const sessionsById: Record<string, SessionSummary> = {}
+    for (let i = 0; i < SIDEBAR_ROWS_SHOWN + 1; i++) {
+      sessionsById[`s${i}`] = makeSession({
+        id: `s${i}`,
+        updatedAt: 10_000 - i * 100,
+        createdAt: 10_000 - i * 100,
+      })
+    }
+
+    const sixthPlan = computeSessionRevealPlan({
+      sessionId: 's5',
+      sessionsById,
+      projects: [project],
+    })
+    expect(sixthPlan.ok && sixthPlan.showAllRowsKey).toBeNull()
+  })
+
   it('respects project-pinned rows and custom session sort order when checking truncation', () => {
     const project = makeProject({
       path: '/workspace/alpha',
       sessionSort: 'custom',
-      sessionOrder: ['s5', 's4', 's3', 's2', 's1', 's0'],
+      sessionOrder: ['s6', 's5', 's4', 's3', 's2', 's1', 's0'],
     })
     const sessionsById: Record<string, SessionSummary> = {}
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < SIDEBAR_ROWS_SHOWN + 2; i++) {
       sessionsById[`s${i}`] = makeSession({
         id: `s${i}`,
         updatedAt: 1000 + i * 100,
@@ -338,7 +357,7 @@ describe('computeSessionRevealPlan', () => {
     })
     expect(pinnedInProject.ok && pinnedInProject.showAllRowsKey).toBeNull()
 
-    // s1 sits at index 5 (after project-pinned s0 + s5, s4, s3, s2), so it is truncated.
+    // s1 sits at index 6 (after project-pinned s0 + s6, s5, s4, s3, s2), with 2 tail rows hidden.
     const truncated = computeSessionRevealPlan({
       sessionId: 's1',
       sessionsById,
@@ -468,8 +487,8 @@ describe('computeSessionRevealPlan', () => {
       'origin-child': originChild,
       'step-round-1': stepSession,
     }
-    // Push the task past the first 5 rows with newer sibling sessions.
-    for (let i = 0; i < 5; i++) {
+    // Push the task into a truncated tail (>= 2 rows past the first 5) with newer sibling sessions.
+    for (let i = 0; i < 6; i++) {
       sessionsById[`newer-${i}`] = makeSession({ id: `newer-${i}`, updatedAt: 5000 + i * 100 })
     }
     const task = makeTask({
@@ -746,10 +765,10 @@ describe('computeSessionRevealPlan', () => {
     const customProject = makeProject({
       path: '/workspace/alpha',
       sessionSort: 'custom',
-      sessionOrder: ['s0', 's1', 's2', 's3', 's4', 's5'],
+      sessionOrder: ['s0', 's1', 's2', 's3', 's4', 's5', 's6'],
     })
     const sessionsById: Record<string, SessionSummary> = {}
-    for (let i = 0; i < SIDEBAR_ROWS_SHOWN + 1; i++) {
+    for (let i = 0; i < SIDEBAR_ROWS_SHOWN + 2; i++) {
       sessionsById[`s${i}`] = makeSession({
         id: `s${i}`,
         updatedAt: 10_000 - i * 100,

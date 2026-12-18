@@ -22,6 +22,7 @@ import {
   NEW_SESSION_DRAFT_PREFIX,
   nodeHasDraft,
   prioritizeDraftRows,
+  resolveSidebarGroupRows,
   rowHasDraft,
   rowInSight,
   type DraftContentSummary,
@@ -711,6 +712,84 @@ describe('keepInSight, rowInSight, and limitSidebarRows', () => {
     // Clearing drafts immediately folds them back behind "Show more".
     const cleared = limitSidebarRows(rows, false, (row) => rowInSight(row, null, new Set()))
     expect(cleared.rows.map((r) => r.id)).toEqual(['s0', 's1', 's2', 's3', 's4'])
+  })
+
+  it('does not collapse when only one row would be hidden', () => {
+    const sixRows: FullRow[] = Array.from({ length: SIDEBAR_ROWS_SHOWN + 1 }, (_, i) =>
+      sessionRow(makeNode({ id: `s${i}` })),
+    )
+    const sixLimited = limitSidebarRows(sixRows, false, (row) => rowInSight(row, null))
+    expect(sixLimited.rows.map((r) => r.id)).toEqual(['s0', 's1', 's2', 's3', 's4', 's5'])
+    expect(sixLimited.hidden).toBe(0)
+
+    // Seven rows where one tail row is running leaves only one collapsible row, so show all.
+    const sevenWithRunning: FullRow[] = [
+      ...Array.from({ length: SIDEBAR_ROWS_SHOWN }, (_, i) =>
+        sessionRow(makeNode({ id: `s${i}` })),
+      ),
+      sessionRow(makeNode({ id: 's5' }, { running: true })),
+      sessionRow(makeNode({ id: 's6' })),
+    ]
+    const sevenLimited = limitSidebarRows(sevenWithRunning, false, (row) => rowInSight(row, null))
+    expect(sevenLimited.rows.map((r) => r.id)).toEqual(['s0', 's1', 's2', 's3', 's4', 's5', 's6'])
+    expect(sevenLimited.hidden).toBe(0)
+  })
+
+  it('keeps Show less available when selecting a tail row and collapses cleanly on explicit Show less', () => {
+    const sevenIdle: FullRow[] = Array.from({ length: SIDEBAR_ROWS_SHOWN + 2 }, (_, i) =>
+      sessionRow(makeNode({ id: `s${i}` })),
+    )
+
+    // Collapsed initially: hides the two tail rows.
+    const collapsed = resolveSidebarGroupRows(sevenIdle, { allShown: false, shownId: null })
+    expect(collapsed.rows.map((r) => r.id)).toEqual(['s0', 's1', 's2', 's3', 's4'])
+    expect(collapsed.hidden).toBe(2)
+    expect(collapsed.collapsible).toBe(true)
+
+    // Expanded and selecting the last row must keep collapsible=true so "Show less" never vanishes.
+    const expandedSelectingLast = resolveSidebarGroupRows(sevenIdle, {
+      allShown: true,
+      shownId: 's6',
+    })
+    expect(expandedSelectingLast.rows.map((r) => r.id)).toEqual([
+      's0',
+      's1',
+      's2',
+      's3',
+      's4',
+      's5',
+      's6',
+    ])
+    expect(expandedSelectingLast.hidden).toBe(0)
+    expect(expandedSelectingLast.collapsible).toBe(true)
+
+    // Explicit collapse while viewing s6 passes shownId: null and collapses back to the first 5 rows.
+    const collapsedOverActive = resolveSidebarGroupRows(sevenIdle, {
+      allShown: false,
+      shownId: null,
+    })
+    expect(collapsedOverActive.rows.map((r) => r.id)).toEqual(['s0', 's1', 's2', 's3', 's4'])
+    expect(collapsedOverActive.hidden).toBe(2)
+    expect(collapsedOverActive.collapsible).toBe(true)
+
+    // Six idle rows never offer a toggle, even if allShown was set or the 6th row is selected.
+    const sixIdle = sevenIdle.slice(0, SIDEBAR_ROWS_SHOWN + 1)
+    expect(resolveSidebarGroupRows(sixIdle, { allShown: true, shownId: 's5' }).collapsible).toBe(
+      false,
+    )
+    expect(resolveSidebarGroupRows(sixIdle, { allShown: false, shownId: null }).collapsible).toBe(
+      false,
+    )
+
+    // Seven rows with one running tail row cannot hide >= 2 rows even without shownId.
+    const sevenOneRunning: FullRow[] = [
+      ...sevenIdle.slice(0, SIDEBAR_ROWS_SHOWN),
+      sessionRow(makeNode({ id: 's5' }, { running: true })),
+      sessionRow(makeNode({ id: 's6' })),
+    ]
+    expect(
+      resolveSidebarGroupRows(sevenOneRunning, { allShown: true, shownId: 's6' }).collapsible,
+    ).toBe(false)
   })
 
   it('ignores archived drafted sessions and tasks in keepInSight and rowInSight', () => {
