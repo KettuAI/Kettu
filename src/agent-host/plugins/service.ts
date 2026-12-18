@@ -1702,7 +1702,14 @@ export class PluginsService {
       await this.apply(record, fetched.pkg, dir)
     } catch (error) {
       await this.undo(record, was)
-      await rm(this.packageDir({ id, dir }), RM_DIR)
+      try {
+        await this.removeDir(this.packageDir({ id, dir }))
+      } catch (cleanupError) {
+        this.deps.log(
+          'warn',
+          `Could not remove failed version folder ${dir} for plugin ${id}: ${logText(cleanupError)}`,
+        )
+      }
       throw error
     }
     const old = was

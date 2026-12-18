@@ -496,6 +496,72 @@ describe('installing a plugin', () => {
     expect(await h.plugins.list()).toEqual([])
     expect(await readdir(h.plugins.root)).toEqual([])
   })
+
+  it('logs cleanup failure and rethrows the original apply error on failed install and update', async () => {
+    const warnings: string[] = []
+    let failCleanup = true
+    const h = await host(emptyPluginsFile(), {
+      onLog: (level, message) => {
+        if (level === 'warn') warnings.push(message)
+      },
+      removeDir: async (dir) => {
+        if (failCleanup) {
+          throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+        }
+        await rm(dir, { recursive: true, force: true })
+      },
+    })
+    try {
+      // 1. First install fails in apply(), and cleaning up the new version folder also fails.
+      const folder = path.join(root, 'source-fail')
+      await writeTree(folder, packageFiles())
+      const installPlan = await h.plugins.inspect({ kind: 'local', path: folder })
+      const realInstall = h.library.installPlugin.bind(h.library)
+      h.library.installPlugin = async () => {
+        throw new Error('original install failure')
+      }
+      await expect(h.plugins.install(installPlan.token)).rejects.toThrowError(
+        'original install failure',
+      )
+      expect(warnings.some((msg) => msg.includes('EBUSY'))).toBe(true)
+      expect(await h.plugins.list()).toEqual([])
+
+      // 2. Install v1 cleanly, then fail an update in apply() while removing the new dir fails.
+      warnings.length = 0
+      failCleanup = false
+      h.library.installPlugin = realInstall
+      const v1Plan = await h.plugins.inspect(fromMarket)
+      const installed = await h.plugins.install(v1Plan.token)
+
+      h.market.version = '2.0.0'
+      h.market.files = packageFiles({
+        'plugin.json': JSON.stringify({
+          $schema: SCHEMA,
+          name: 'review-kit',
+          version: '2.0.0',
+          extensions: { 'sh.kettu': { format: 1 } },
+        }),
+      })
+      const updatePlan = await h.plugins.inspect(fromMarket)
+      failCleanup = true
+      let failOnce = true
+      h.library.installPlugin = async (text, origin) => {
+        if (failOnce) {
+          failOnce = false
+          throw new Error('original update failure')
+        }
+        return realInstall(text, origin)
+      }
+
+      await expect(h.plugins.install(updatePlan.token)).rejects.toThrowError(
+        'original update failure',
+      )
+      expect(warnings.some((msg) => msg.includes('EBUSY'))).toBe(true)
+      expect((await h.plugins.view(installed.id)).revision).toBe('1.0.0')
+    } finally {
+      h.plugins.stop()
+    }
+  })
 })
 
 describe('updating a plugin', () => {
