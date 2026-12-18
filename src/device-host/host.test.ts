@@ -7,7 +7,7 @@ import type { DeviceEvent, DeviceInput } from '@shared/device-host'
 import type { DeviceHostToMain, MainToDeviceHost } from '@shared/host-control'
 import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
-import type { DriverEvents } from './driver'
+import { DriverError, type DriverEvents } from './driver'
 import type { FoundDevice } from './discovery'
 import { DeviceError, DeviceManager } from './devices'
 import { startDeviceHost, type StartedDeviceHost } from './start'
@@ -671,6 +671,36 @@ describe('device streams', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('stops the driver and broadcasts an error when starting a stream fails', async () => {
+    const devices = manager()
+    await devices.open(EMULATOR.id, 's1')
+    let failStart!: (error: Error) => void
+    fake.starting = new Promise<void>((_resolve, reject) => (failStart = reject))
+
+    const watching = devices.watch('p1', EMULATOR.id, 's1')
+    for (let i = 0; i < 50 && fake.drivers.length === 0; i++) {
+      await Promise.resolve()
+    }
+    expect(fake.drivers).toHaveLength(1)
+    failStart(new DriverError('connect', 'connect failed'))
+
+    await expect(watching).rejects.toMatchObject({
+      code: 'unavailable',
+      data: { reason: 'connect' },
+    })
+    expect(fake.drivers[0]!.stopped).toBe(true)
+    expect(
+      events.some(
+        (sent) =>
+          sent.port === 'p1' &&
+          sent.event.type === 'device.stream' &&
+          sent.event.deviceId === EMULATOR.id &&
+          sent.event.state === 'error' &&
+          sent.event.error === 'connect failed',
+      ),
+    ).toBe(true)
   })
 })
 
