@@ -101,11 +101,9 @@ import { startDaemonAdmin } from './admin'
 import {
   callControl,
   ControlError,
-  NotRunning,
   serveControl,
   type ControlConnection,
   type ControlHandlers,
-  type ControlServer,
   type DaemonBusyWorkReport,
   type DaemonStatus,
   type DirectReport,
@@ -113,6 +111,7 @@ import {
   type TerminalReport,
   type WebAdminReport,
 } from './control'
+import { AlreadyRunning, claimControlSocket, type ClaimedControlSocket } from './control-socket'
 import { detectServiceCgroupProcesses, mergeBusyTerminals } from './cgroup-processes'
 import { isUnavailable, type HostTimings } from './forked-host'
 import { Hosts } from './hosts'
@@ -184,46 +183,13 @@ export interface DaemonOptions {
   timings?: HostTimings
 }
 
-/** Something already listens on the data folder's control socket. */
-export class AlreadyRunning extends Error {
-  constructor(readonly pid: number | null) {
-    super(
-      pid === null
-        ? 'Something already listens on the control socket'
-        : `A Kettu daemon is already running on this data folder (pid ${pid})`,
-    )
-    this.name = 'AlreadyRunning'
-  }
-}
+export { AlreadyRunning }
 
 export interface RunningDaemon {
   /** Stops the hosts, then lets the control socket go; the same promise for every call. */
   stop(): Promise<void>
   /** 无头守护进程托管的 Tier 3 原生插件运行时（自动屏蔽桌面专属插件）。 */
   readonly nativePlugins: DaemonNativePlugins
-}
-
-/** Listens on the control socket, the lock on the data folder, unless a daemon answers on it. */
-async function claimControlSocket(
-  socketPath: string,
-  serve: () => Promise<ControlServer>,
-): Promise<ControlServer> {
-  let pid: number | null = null
-  try {
-    pid = (await callControl(socketPath, 'status', undefined, 5000)).pid
-  } catch (error) {
-    // Anything else listens but does not answer as a daemon would, so it is left alone.
-    if (!(error instanceof NotRunning)) throw new AlreadyRunning(null)
-  }
-  if (pid !== null) throw new AlreadyRunning(pid)
-  // Left by a daemon that was killed.
-  await rm(socketPath, { force: true })
-  try {
-    return await serve()
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') throw new AlreadyRunning(null)
-    throw error
-  }
 }
 
 function debugFile(): string | null {
@@ -729,8 +695,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       }
     },
   }
-  const server = await claimControlSocket(options.controlSocket, () =>
-    serveControl(options.controlSocket, handlers, (message) => log.warn(message)),
+  const claimed = await claimControlSocket(options.controlSocket, (bindPath) =>
+    serveControl(bindPath, handlers, (message) => log.warn(message)),
   )
 
   let settings: SettingsStore
@@ -808,7 +774,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     if (!settings.get().remote.enabled) settings.update({ remote: { enabled: true } })
     await clearReports(options.dataPath)
   } catch (error) {
-    await release(server, options.controlSocket, runtimeRecordPath)
+    await release(claimed, runtimeRecordPath)
     throw error
   }
   // The text main's modules write follows the daemon's language, as its hosts' does.
@@ -1780,7 +1746,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           sharingStore.flush(),
         ])
         // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
-        await release(server, options.controlSocket, runtimeRecordPath)
+        await release(claimed, runtimeRecordPath)
         log.info('Stopped')
       })()
       return stopped
@@ -1789,16 +1755,16 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
 }
 
 async function release(
-  server: ControlServer,
-  socketPath: string,
+  claimed: ClaimedControlSocket,
   runtimeRecordPath: string | null,
 ): Promise<void> {
-  await server.close()
-  await rm(socketPath, { force: true })
-  if (runtimeRecordPath) {
-    await clearRuntimeDaemonRecord(runtimeRecordPath, {
-      pid: process.pid,
-      controlSocket: socketPath,
-    })
-  }
+  await claimed.release(
+    runtimeRecordPath
+      ? () =>
+          clearRuntimeDaemonRecord(runtimeRecordPath, {
+            pid: process.pid,
+            controlSocket: claimed.socketPath,
+          })
+      : undefined,
+  )
 }
