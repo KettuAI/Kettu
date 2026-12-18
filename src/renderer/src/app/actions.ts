@@ -1026,6 +1026,41 @@ export async function unarchiveSession(sessionId: string): Promise<void> {
 }
 
 /**
+ * Archives every completed/failed non-running sub-session under `parentId`, excluding `excludeIds`,
+ * and cleans up local renderer caches and split panes for the archived sessions.
+ */
+export async function archiveCompletedSubsessions(
+  parentId: string,
+  options: { includeFailed?: boolean; excludeIds?: readonly string[] } = {},
+): Promise<{
+  archived: Array<{ id: string; title: string }>
+  skipped: Array<{ id: string; title: string; reason: string }>
+}> {
+  const targetHost = sessionHost(parentId)
+  const result = await hostAt(targetHost, 'sessions.archiveCompletedSubsessions', {
+    sessionId: parentId,
+    ...(options.includeFailed === undefined ? {} : { includeFailed: options.includeFailed }),
+    ...(options.excludeIds === undefined ? {} : { excludeIds: [...options.excludeIds] }),
+  })
+  if (result.archived.length > 0) {
+    const archivedIds = new Set(
+      archivedWith(
+        result.archived.map((item) => item.id),
+        true,
+      ),
+    )
+    for (const item of result.archived) archivedIds.add(item.id)
+    for (const id of archivedIds) {
+      forgetSession(id)
+      clearFloatingBoardAutoHidden(id)
+      closeSessionInSplit(id)
+    }
+    scheduleArchivedStatsRefresh(targetHost)
+  }
+  return result
+}
+
+/**
  * Archives a project so it leaves the sidebar while keeping its sessions and history.
  * Closes split panes showing its active sessions and moves a single pane off them.
  */

@@ -773,12 +773,15 @@
       "idle": "空闲"
     },
     "finished": {
-      "title": "已结束的子智能体",
-      "listLabel": "已结束的子智能体列表",
-      "filterPlaceholder": "筛选已结束的子智能体…",
-      "filterLabel": "筛选已结束的子智能体",
+      "title": "已结束",
+      "listLabel": "已结束的会话列表",
+      "archiveAll": "全部归档",
+      "archived_other": "已归档 {{count}} 个已结束会话",
+      "undo": "撤销",
+      "filterPlaceholder": "筛选已结束会话…",
+      "filterLabel": "筛选已结束会话",
       "clearFilter": "清除筛选",
-      "noMatches": "没有匹配的已结束子智能体",
+      "noMatches": "没有匹配的已结束会话",
       "showMore": "显示更多（还有 {{count}} 个更早的）"
     },
     "usage": {
