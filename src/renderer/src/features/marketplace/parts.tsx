@@ -1,4 +1,4 @@
-// The parts every listing shares: its frame with Back, links, and its loading and missing states.
+// The parts every listing shares: its frame with Back/breadcrumb, links, and loading/missing states.
 
 import type { ReactNode } from 'react'
 import { ArrowLeft01Icon, LinkSquare02Icon } from '@hugeicons/core-free-icons'
@@ -28,18 +28,24 @@ export function MarketAway({ children }: { children: ReactNode }) {
   )
 }
 
-/** A listing's frame: the column, and Back to the directory, or to `label` when given. */
+/** A listing's frame: the column and breadcrumb (< Discover / MCP servers), or a custom banner. */
 export function ListingFrame({
   back,
   label,
+  crumb,
+  onCrumb,
   rise,
   banner,
   children,
 }: {
   back: () => void
   label?: string
+  /** Optional kind segment shown after `/` in the breadcrumb (e.g. "MCP servers", "Skills"). */
+  crumb?: string | null
+  /** Clicking the kind segment jumps directly to that kind tab when provided. */
+  onCrumb?: () => void
   rise?: boolean
-  /** Shown in place of Back, with its own way out. */
+  /** Shown in place of the breadcrumb, with its own way out. */
   banner?: ReactNode
   children: ReactNode
 }) {
@@ -53,10 +59,26 @@ export function ListingFrame({
       }
     >
       {banner ?? (
-        <button type="button" className="mx-back" onClick={back}>
-          <Icon icon={ArrowLeft01Icon} size={14} />
-          {label ?? t('listing.back')}
-        </button>
+        <nav className="mx-crumb" aria-label={t('listing.breadcrumb')}>
+          <button type="button" className="mx-crumb__btn mx-crumb__btn--back" onClick={back}>
+            <Icon icon={ArrowLeft01Icon} size={14} />
+            <span>{label ?? t('listing.back')}</span>
+          </button>
+          {crumb && (
+            <>
+              <span className="mx-crumb__sep" aria-hidden="true">
+                /
+              </span>
+              {onCrumb ? (
+                <button type="button" className="mx-crumb__btn" onClick={onCrumb}>
+                  {crumb}
+                </button>
+              ) : (
+                <span className="mx-crumb__label">{crumb}</span>
+              )}
+            </>
+          )}
+        </nav>
       )}
       <MarketAway>{children}</MarketAway>
     </div>
