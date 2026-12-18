@@ -3,6 +3,7 @@
 // the session model.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { peerSpeedOptionIds } from '@shared/speed-option'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import {
@@ -66,6 +67,9 @@ const queuedValues = new Map<
 >()
 // Draft-only option values (such as custom-provider thinking levels) kept out of native prepared RPCs.
 const draftOnlyOptions = new Map<string, string | boolean>()
+// Option ids explicitly set by the user on the current draft per agentKey, so discarding or
+// recreating a prepared session keeps user choices without turning untouched defaults into picks.
+const touchedDraftOptions = new Map<string, Set<string>>()
 // The latest set of each option, so an earlier answer that lands late does not stand for it.
 const latestSet = new Map<string, number>()
 // The options the agent refused, by agent and option, until a later set answers or a send reports it.
@@ -87,6 +91,44 @@ function clearRefused(hostId: string | null, agentId: AgentId): void {
   for (const key of refused.keys()) {
     if (key.startsWith(prefix)) refused.delete(key)
   }
+}
+
+function markTouchedOption(hostId: string | null, agentId: AgentId, optionId: string): void {
+  const key = agentKey(hostId, agentId)
+  let ids = touchedDraftOptions.get(key)
+  if (!ids) {
+    ids = new Set()
+    touchedDraftOptions.set(key, ids)
+  }
+  ids.add(optionId)
+}
+
+function unmarkTouchedOption(hostId: string | null, agentId: AgentId, optionId: string): void {
+  const key = agentKey(hostId, agentId)
+  const ids = touchedDraftOptions.get(key)
+  if (!ids) return
+  ids.delete(optionId)
+  if (ids.size === 0) touchedDraftOptions.delete(key)
+}
+
+function clearTouchedOptions(hostId: string | null, agentId: AgentId): void {
+  touchedDraftOptions.delete(agentKey(hostId, agentId))
+}
+
+function clearTouchedModeOptions(
+  hostId: string | null,
+  agentId: AgentId,
+  config?: readonly ConfigOption[],
+): void {
+  const key = agentKey(hostId, agentId)
+  const ids = touchedDraftOptions.get(key)
+  if (!ids) return
+  const modeIds = new Set<string>(['mode', '__mode'])
+  for (const option of config ?? []) {
+    if (option.category === 'mode') modeIds.add(option.id)
+  }
+  for (const id of modeIds) ids.delete(id)
+  if (ids.size === 0) touchedDraftOptions.delete(key)
 }
 
 function setPrepared(next: PreparedState | null): void {
@@ -183,10 +225,12 @@ function flushPicks(
       if (carried === prev) continue
       if (carried === undefined) {
         if (prev !== undefined) {
+          unmarkTouchedOption(hostId, agentId, id)
           cancelQueuedOption(hostId, agentId, id)
           settlePick(hostId, agentId, id, prev)
         }
       } else {
+        markTouchedOption(hostId, agentId, id)
         pickOption(hostId, agentId, id, carried)
       }
     }
@@ -215,7 +259,10 @@ export function prepareFor(next: PrepareTarget | null): void {
     return
   }
   if (current && current.key !== keyOf(next)) discardPrepared({ keepMode: !parentChanged })
-  if (parentChanged) clearModePick(next.hostId, next.agentId)
+  if (parentChanged) {
+    clearModePick(next.hostId, next.agentId)
+    clearTouchedModeOptions(next.hostId, next.agentId)
+  }
   void prepare(next)
 }
 
@@ -268,6 +315,7 @@ export async function prepare(t: PrepareTarget, replace = false): Promise<void> 
     })
     for (const [optionId, value] of Object.entries(picks ?? {})) {
       if (isDraftOnlyPick(t.hostId, t.agentId, optionId, value)) continue
+      markTouchedOption(t.hostId, t.agentId, optionId)
       settlePick(t.hostId, t.agentId, optionId, value)
     }
     // Picks made while it opened go to it now, serialized in dependency order.
@@ -298,8 +346,16 @@ export function discardPrepared(options?: { keepMode?: boolean }): void {
 function keepDraftOptions(current: PreparedState | null, keepMode = true): void {
   const config = current?.summary?.prepared?.config
   if (!current || !config) return
-  const kept = keepMode ? config : config.filter((option) => option.category !== 'mode')
+  if (!keepMode) clearTouchedModeOptions(current.hostId, current.agentId, config)
   const key = agentKey(current.hostId, current.agentId)
+  const touched = touchedDraftOptions.get(key)
+  if (!touched || touched.size === 0) return
+  const isTouched = (option: ConfigOption): boolean =>
+    touched.has(option.id) || peerSpeedOptionIds(option.id).some((peer) => touched.has(peer))
+  const kept = config.filter(
+    (option) => (keepMode || option.category !== 'mode') && isTouched(option),
+  )
+  if (kept.length === 0) return
   const existing = useAgentOptionsStore.getState().picks[key]
   for (const option of kept) {
     if (existing?.[option.id] === undefined) {
@@ -327,6 +383,7 @@ export function claimPreparedForCreate(
   agentId: AgentId,
   preparedId: string | null,
 ): void {
+  clearTouchedOptions(hostId, agentId)
   const current = preparedFor(useAgentOptionsStore.getState(), hostId, agentId)
   if (!current) return
   if (preparedId !== null ? current.summary?.id !== preparedId : !current.opening) return
@@ -346,6 +403,7 @@ export function sessionStarted(
   sessionId: string,
   expectedPreparedId?: string | null,
 ): void {
+  clearTouchedOptions(hostId, agentId)
   const current = preparedFor(useAgentOptionsStore.getState(), hostId, agentId)
   if (!current) return
   if (expectedPreparedId !== undefined) {
@@ -449,11 +507,13 @@ export function setOption(
 ): void {
   if (options?.sendToPrepared === false) {
     draftOnlyOptions.set(setKey(hostId, agentId, optionId), value)
+    markTouchedOption(hostId, agentId, optionId)
     cancelQueuedOption(hostId, agentId, optionId)
     pickOption(hostId, agentId, optionId, value)
     return
   }
   draftOnlyOptions.delete(setKey(hostId, agentId, optionId))
+  markTouchedOption(hostId, agentId, optionId)
   const state = useAgentOptionsStore.getState()
   const before = picksOf(state, hostId, agentId) ?? {}
   const entry = optionsOn(state, hostId)[agentId]
@@ -482,10 +542,12 @@ export function setOption(
     }
     if (carried === undefined) {
       if (prev !== undefined) {
+        unmarkTouchedOption(hostId, agentId, id)
         cancelQueuedOption(hostId, agentId, id)
         settlePick(hostId, agentId, id, prev)
       }
     } else {
+      markTouchedOption(hostId, agentId, id)
       pickOption(hostId, agentId, id, carried)
       sendOption(hostId, agentId, id, carried)
     }
@@ -532,6 +594,7 @@ function sendOption(
       const picks = picksOf(useAgentOptionsStore.getState(), hostId, agentId)
       if (picks?.[optionId] !== value) return
       // Take the unapplied value back out, so the row shows the value the agent kept.
+      unmarkTouchedOption(hostId, agentId, optionId)
       settlePick(hostId, agentId, optionId, value)
       // 若最新预热配置已移除该选项（例如刚切到无思考等级的模型），不再保留失效的拒绝报错。
       const liveConfig = useAgentOptionsStore.getState().prepared?.summary?.prepared?.config
@@ -647,7 +710,7 @@ export function refreshOnMenu(hostId: string | null, runningAgents: readonly Age
   }
   const folder = target?.hostId === hostId ? (target?.projectPath ?? null) : null
   for (const agentId of runningAgents) {
-    if (target?.hostId === hostId && agentId === target.agentId) continue
+    if (current && target?.hostId === hostId && agentId === target.agentId) continue
     hostAt(hostId, 'agents.readOptions', { agentId, projectPath: folder }).catch((error: unknown) =>
       console.warn(`Could not read ${agentId}'s options: ${errorMessage(error)}`),
     )

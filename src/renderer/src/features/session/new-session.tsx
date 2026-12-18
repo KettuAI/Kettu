@@ -1690,7 +1690,9 @@ function DraftComposer({
     void loadKettuRoles(hostId)
     refreshOnMenu(
       hostId,
-      railAgents.filter((s) => s.state === 'ready').map((s) => s.id),
+      railAgents
+        .filter((s) => s.state === 'ready' || (s.harnessId === 'codex' && s.state === 'available'))
+        .map((s) => s.id),
     )
   })
 

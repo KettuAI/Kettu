@@ -642,7 +642,11 @@ export function AgentMenu({
     refreshOnMenu(
       hostId,
       statuses
-        .filter((s) => s.state === 'ready' && !providerInfoById.get(s.id)?.officialDisabled)
+        .filter(
+          (s) =>
+            (s.state === 'ready' || (s.harnessId === 'codex' && s.state === 'available')) &&
+            !providerInfoById.get(s.id)?.officialDisabled,
+        )
         .map((s) => s.id),
     )
   }

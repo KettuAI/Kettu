@@ -566,7 +566,7 @@ export interface AgentSessionHooks {
     folder: string,
     modelLevels?: Record<string, ConfigOption | null>,
     modelSpeeds?: Record<string, ConfigOption | null>,
-    options?: { allowAgyShrink?: boolean },
+    options?: { allowAgyShrink?: boolean; externalConfigChanged?: boolean },
   ): void
   /** Drops un-adopted prepared draft sessions for `agentId` before restarting an idle runtime. */
   dropPrepared?(agentId: AgentId): Promise<void>
@@ -9088,6 +9088,7 @@ export class AgentManager {
       }
       const config = await this.readInHiddenSession(slot, runtime, log, folder, {
         retryDegradedAgy: slot.def.id === 'antigravity',
+        externalConfigChanged: Boolean(codexCheck?.stale),
       })
       if (slot.def.id === 'opencode' && config && config.length > 0) {
         this.recordOpenCodeOptionsObserved(slot, folder, openCodeCheck)
@@ -9274,6 +9275,7 @@ export class AgentManager {
     try {
       read = await this.readInHiddenSession(slot, runtime, log, undefined, {
         retryDegradedAgy: slot.def.id === 'antigravity',
+        externalConfigChanged: Boolean(codexCheck?.stale),
       })
     } catch (error) {
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
@@ -9334,6 +9336,7 @@ export class AgentManager {
     options?: {
       allowAgyShrink?: boolean
       retryDegradedAgy?: boolean
+      externalConfigChanged?: boolean
       limitsSnapshot?: readonly PlanLimit[]
       limitsAuthoritative?: boolean
     },
@@ -9454,13 +9457,20 @@ export class AgentManager {
               slot.agyStaleCatalogProbedSignature = null
             }
             if (setup.config.length > 0) {
+              const seenOptions =
+                allowShrink || options?.externalConfigChanged
+                  ? {
+                      ...(allowShrink ? { allowAgyShrink: true } : {}),
+                      ...(options?.externalConfigChanged ? { externalConfigChanged: true } : {}),
+                    }
+                  : undefined
               this.hooks.optionsSeen(
                 agentId,
                 setup.config,
                 dir,
                 setup.modelLevels,
                 setup.modelSpeeds,
-                allowShrink ? { allowAgyShrink: true } : undefined,
+                seenOptions,
               )
             }
           }
