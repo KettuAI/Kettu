@@ -275,11 +275,13 @@ export function ConnectButton({
   kept = null,
   big = false,
   label,
+  variant,
 }: {
   server: CatalogServer | MarketServer
   kept?: MarketServer | null
   big?: boolean
   label?: string
+  variant?: 'primary' | 'secondary'
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -301,7 +303,7 @@ export function ConnectButton({
       <>
         <Button
           size={big ? 'md' : 'sm'}
-          variant={big ? 'primary' : 'secondary'}
+          variant={variant ?? (big ? 'primary' : 'secondary')}
           onClick={() => setOpen(true)}
         >
           {busy ? t('row.connecting') : (label ?? t('row.connect'))}
@@ -324,7 +326,7 @@ export function ConnectButton({
       <ConnectPopover server={server} kept={kept} open={open} setOpen={setOpen}>
         <Button
           size={big ? 'md' : 'sm'}
-          variant={big ? 'primary' : 'secondary'}
+          variant={variant ?? (big ? 'primary' : 'secondary')}
           aria-label={t('row.action', { action: t('row.connect'), name: server.title })}
           aria-expanded={open}
           icon={busy ? <span className="ui-as-spinner" aria-hidden /> : undefined}

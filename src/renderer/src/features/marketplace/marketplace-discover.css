@@ -1134,12 +1134,3 @@
   cursor: default;
   pointer-events: none;
 }
-
-/* Quiet update-check line at the top of Installed */
-.mx-installed-check {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 6px;
-}
