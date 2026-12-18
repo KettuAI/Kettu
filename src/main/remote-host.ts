@@ -465,11 +465,17 @@ export class RemoteHost {
   /** Tells every device why and stops for good, as when Kettu quits. */
   stop(): Promise<void> {
     this.quitting = true
-    this.changes = this.changes.then(async () => {
-      await this.end('stopping')
-      await this.releaseDevices()
-    })
-    return this.changes
+    const run = this.changes
+      .catch(() => {})
+      .then(async () => {
+        try {
+          await this.end('stopping')
+        } finally {
+          await this.releaseDevices()
+        }
+      })
+    this.changes = run.catch(() => {})
+    return run
   }
 
   /** Pairs a device; false while the host does not serve devices. */
@@ -879,7 +885,7 @@ export class RemoteHost {
       return parseDiscoveredHosts(answer.result) ?? { state: 'unavailable' }
     } finally {
       this.discovering--
-      void this.reconcile()
+      this.scheduleReconcile()
     }
   }
 
@@ -1009,7 +1015,7 @@ export class RemoteHost {
       }
     } finally {
       this.measuring--
-      void this.reconcile()
+      this.scheduleReconcile()
     }
   }
 
@@ -1156,12 +1162,15 @@ export class RemoteHost {
         [port1],
       )
     ) {
-      port1.close()
-      port2.postMessage({
+      port1.postMessage({
         type: 'error',
         error: { code: 'unavailable', message: 'Remote host service is not running' },
       })
-      port2.close()
+      try {
+        webContents.postMessage('remote-desktop:viewer-port', sessionId, [port2])
+      } finally {
+        port1.close()
+      }
       return
     }
     webContents.postMessage('remote-desktop:viewer-port', sessionId, [port2])
@@ -1277,7 +1286,7 @@ export class RemoteHost {
   closeHostPairing(pairId: number): void {
     if (!this.hostPairings.delete(pairId)) return
     this.host?.post({ type: 'remote-host:pair-host-close', pairId })
-    void this.reconcile()
+    this.scheduleReconcile()
   }
 
   /** Renames this computer on a host; false when the host is not connected. */
@@ -1435,8 +1444,15 @@ export class RemoteHost {
   }
 
   private reconcile(): Promise<void> {
-    this.changes = this.changes.then(() => this.apply())
-    return this.changes
+    const run = this.changes.then(() => this.apply())
+    this.changes = run.catch(() => {})
+    return run
+  }
+
+  private scheduleReconcile(): void {
+    void this.reconcile().catch((error: unknown) => {
+      log.error('Could not reconcile the remote host', error)
+    })
   }
 
   /** Runs the process while anything needs it, serving devices while the setting is on. */
@@ -1798,7 +1814,7 @@ export class RemoteHost {
     if (pairing.state === 'added') this.known = true
     if (pairing.state === 'added' || pairing.state === 'failed') {
       this.hostPairings.delete(pairId)
-      void this.reconcile()
+      this.scheduleReconcile()
     }
     listener(pairId, pairing)
   }
@@ -2041,7 +2057,7 @@ export class RemoteHost {
         const forgotten = this.known && !known
         this.known = known
         this.deps.hostsChanged?.()
-        if (forgotten) void this.reconcile()
+        if (forgotten) this.scheduleReconcile()
         break
       }
       case 'remote-host:host-pairing': {
