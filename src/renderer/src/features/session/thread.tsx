@@ -502,7 +502,10 @@ function hasPendingReveal(sessionId: string): boolean {
 
 /** What a jump in the outline needs of the thread. */
 export interface ThreadJumps {
-  /** Resolves with the rendered top-level item key once `key` (or the run/group holding it) is rendered. */
+  /**
+   * Resolves with the rendered top-level item key once `key` (or the run/group holding it) is
+   * rendered, or `undefined` if superseded, unmounted, or not rendered.
+   */
   reveal(key: string): Promise<string | void>
   /**
    * Holds the rendering of older items and the loading of older pages while a jump's scroll
@@ -823,6 +826,14 @@ export const Thread = memo(function Thread({
   )
   const revealing = useRef<{ key: string; resolve: (itemKey?: string) => void } | null>(null)
   const [revealTick, setRevealTick] = useState(0)
+  useEffect(
+    () => () => {
+      const pending = revealing.current
+      revealing.current = null
+      pending?.resolve(undefined)
+    },
+    [sessionId],
+  )
   // A jump far back (or returning mid-thread) renders a window's worth from its target; the items
   // past that window, from `start` up to `end`, hold their estimated height and render a window's
   // worth at a time in transitions, nearest the target first.
@@ -890,7 +901,9 @@ export const Thread = memo(function Thread({
           setReturnFailed(false)
           setReturnPositioned(true)
           setPinnedKey(key)
+          const previous = revealing.current
           revealing.current = { key, resolve }
+          previous?.resolve(undefined)
           setRevealTick((tick) => tick + 1)
         }),
       hold: () => {

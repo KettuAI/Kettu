@@ -866,7 +866,7 @@ function startConnection(
     }
 
     entry.rpcUnsub = transport.subscribe(entry.hostId, (event) => {
-      if (entry.connectEpoch !== epoch) return
+      if (entry.connectEpoch !== epoch || entry.openBuffer !== openBuffer) return
       openBuffer.push(event, applyEvent)
     })
 
@@ -908,6 +908,9 @@ function startConnection(
       .catch((err) => {
         openBuffer.clear()
         if (entry.connectEpoch !== epoch) return
+        if (entry.openBuffer === openBuffer) entry.openBuffer = null
+        entry.rpcUnsub?.()
+        entry.rpcUnsub = null
         clearConnectTimer(entry)
         const msg = errorMessage(err)
         const rawData = (err as { data?: Record<string, unknown> } | null)?.data
