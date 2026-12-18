@@ -146,6 +146,12 @@ interface Turn {
   since: number
 }
 
+interface PendingPrompt {
+  cancelled: boolean
+  cancel(): void
+  reject(error: Error): void
+}
+
 interface Session {
   id: string
   cwd: string
@@ -154,6 +160,8 @@ interface Session {
   parentId: string | null
   chosen: Chosen
   turn: Turn | null
+  /** Prompt awaiting `streaming()`, so `cancel()` aborts dispatch before `session.turn` exists. */
+  pendingPrompt: PendingPrompt | null
   /** OpenCode's agent loop runs for it. */
   running: boolean
   /** A Stop that came before the loop started, made once it does. */
@@ -203,9 +211,12 @@ interface Sent {
   answer: string | null
   /** The id OpenCode gave the user message the prompt became, when it went as one. */
   ref?: string
+  /** True when `cancel()` aborted the prompt before it was sent to OpenCode. */
+  cancelled?: boolean
 }
 
 const TURN: Sent = { turn: true, answer: null }
+const CANCELLED: Sent = { turn: false, answer: null, cancelled: true }
 
 interface PromptFile {
   uri: string
@@ -649,7 +660,10 @@ export class OpenCodeConnection implements AgentConnection {
     for (const session of this.sessions.values()) {
       this.clearHandoff(session, false)
       this.withdraw(session, 'OpenCode stopped')
-      session.turn?.reject(new AgentRequestError('closed', 'OpenCode stopped'))
+      const closed = new AgentRequestError('closed', 'OpenCode stopped')
+      session.pendingPrompt?.reject(closed)
+      session.pendingPrompt = null
+      session.turn?.reject(closed)
       session.turn = null
     }
     this.mounted.clear()
@@ -1053,6 +1067,7 @@ export class OpenCodeConnection implements AgentConnection {
       parentId,
       chosen: { model: null, agent: null },
       turn: null,
+      pendingPrompt: null,
       running: false,
       stopping: false,
       sending: false,
@@ -1437,6 +1452,10 @@ export class OpenCodeConnection implements AgentConnection {
     if (!session) return
     this.clearHandoff(session, false)
     this.withdraw(session, 'The session closed')
+    session.pendingPrompt?.reject(
+      new AgentRequestError('agent_error', t('agentRun.noSession', { id: sessionId }), NOT_FOUND),
+    )
+    session.pendingPrompt = null
     if (session.parentId) {
       const root = this.sessions.get(this.rootOf(session.id))
       root?.awaitingSubagents.delete(session.id)
@@ -1545,16 +1564,71 @@ export class OpenCodeConnection implements AgentConnection {
 
   // Turns.
 
+  private beginPendingPrompt(session: Session): {
+    pending: PendingPrompt
+    settled: Promise<void>
+  } {
+    let resolveSettled!: () => void
+    let rejectSettled!: (error: Error) => void
+    const settled = new Promise<void>((resolve, reject) => {
+      resolveSettled = resolve
+      rejectSettled = reject
+    })
+    // Avoid unhandled rejections if streaming() settles before close() or forget() rejects it.
+    settled.catch(() => {})
+    let done = false
+    const pending: PendingPrompt = {
+      cancelled: false,
+      cancel: () => {
+        if (done) return
+        done = true
+        pending.cancelled = true
+        if (session.pendingPrompt === pending) session.pendingPrompt = null
+        resolveSettled()
+      },
+      reject: (error: Error) => {
+        if (done) return
+        done = true
+        if (session.pendingPrompt === pending) session.pendingPrompt = null
+        rejectSettled(error)
+      },
+    }
+    session.pendingPrompt = pending
+    return { pending, settled }
+  }
+
   async prompt(
     sessionId: string,
     prompt: readonly PromptBlock[],
     heard?: (ref: string) => void,
   ): Promise<PromptResult> {
     const session = this.require(sessionId)
+    if (session.pendingPrompt || (session.turn && !session.turn.own)) {
+      throw new AgentRequestError('agent_error', 'A turn is already running')
+    }
+    const { pending, settled } = this.beginPendingPrompt(session)
+    try {
+      await this.streaming(settled)
+    } catch (error) {
+      if (session.pendingPrompt === pending) session.pendingPrompt = null
+      if (pending.cancelled) return { stopReason: 'cancelled', tokens: null, models: [] }
+      throw error
+    }
+    if (session.pendingPrompt === pending) session.pendingPrompt = null
+    if (pending.cancelled) {
+      return { stopReason: 'cancelled', tokens: null, models: [] }
+    }
+    if (this.done) throw new AgentRequestError('closed', 'OpenCode stopped')
+    if (this.sessions.get(sessionId) !== session) {
+      throw new AgentRequestError(
+        'agent_error',
+        t('agentRun.noSession', { id: sessionId }),
+        NOT_FOUND,
+      )
+    }
     if (session.turn && !session.turn.own) {
       throw new AgentRequestError('agent_error', 'A turn is already running')
     }
-    await this.streaming()
     const result = new Promise<PromptResult>((resolve, reject) => {
       const running = session.turn
       if (running) {
@@ -1575,8 +1649,14 @@ export class OpenCodeConnection implements AgentConnection {
     try {
       sent = await this.send(session, prompt, null)
     } catch (error) {
-      if (session.turn === turn && !session.running) session.turn = null
-      else if (session.turn === turn) this.ownTurn(session, turn)
+      if (session.turn === turn && !session.running) {
+        const cancelled = session.stopping
+        session.turn = null
+        session.stopping = false
+        if (cancelled) return { stopReason: 'cancelled', tokens: null, models: [] }
+      } else if (session.turn === turn) {
+        this.ownTurn(session, turn)
+      }
       throw error
     } finally {
       session.sending = false
@@ -1590,7 +1670,7 @@ export class OpenCodeConnection implements AgentConnection {
       // Nothing of OpenCode's runs for the command, so no event will end its turn.
       session.turn = null
       session.stopping = false
-      return { stopReason: 'end_turn', tokens: null, models: [] }
+      return { stopReason: sent.cancelled ? 'cancelled' : 'end_turn', tokens: null, models: [] }
     }
     return result
   }
@@ -1625,6 +1705,7 @@ export class OpenCodeConnection implements AgentConnection {
     delivery: 'steer' | null,
   ): Promise<Sent> {
     const input = await promptInput(prompt)
+    if (delivery === null && session.stopping) return CANCELLED
     const route = `/api/session/${session.id}`
     const command = input.files.length === 0 ? parseCommand(input.text) : null
     if (command?.name === COMPACT) {
@@ -1634,6 +1715,7 @@ export class OpenCodeConnection implements AgentConnection {
     let offer: Offer | null = null
     if (command || (!session.hidden && input.text.includes('/'))) {
       offer = await this.offer(session.cwd)
+      if (delivery === null && session.stopping) return CANCELLED
     }
     if (command && offer && offer.commands.some((item) => item.name === command.name)) {
       const commandSkills = !session.hidden
@@ -1644,6 +1726,7 @@ export class OpenCodeConnection implements AgentConnection {
       if (offer.skills.some((skill) => skill.id === command.name)) {
         offer = await this.offer(session.cwd, true).catch(() => offer)
       }
+      if (delivery === null && session.stopping) return CANCELLED
     }
     let skills =
       !session.hidden && offer ? mentionedSkillIds(input.text, offer.skills, offer.commands) : []
@@ -1680,6 +1763,10 @@ export class OpenCodeConnection implements AgentConnection {
     let droppedLinked = false
     let refreshedSkills = false
     for (;;) {
+      if (delivery === null && session.stopping) {
+        session.ahead = ahead
+        return CANCELLED
+      }
       try {
         return refOf(
           await this.call<Admitted>(
@@ -1740,6 +1827,7 @@ export class OpenCodeConnection implements AgentConnection {
       if (tag === 'CommandNotFoundError') return null
       if (!retried && skills.length > 0 && tag === 'SkillNotFoundError') {
         const fresh = await this.offer(session.cwd, true).catch(() => null)
+        if (session.stopping) return CANCELLED
         const next = fresh ? mentionedSkillIds(command.text, fresh.skills, fresh.commands) : []
         const kept =
           next.length === skills.length && next.every((id, index) => id === skills[index])
@@ -1829,20 +1917,28 @@ export class OpenCodeConnection implements AgentConnection {
   async cancel(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId)
     if (!session || session.listed) return
+    if (session.pendingPrompt) {
+      session.pendingPrompt.cancel()
+      if (!session.running && !session.turn) return
+    }
+    const turn = session.turn
+    if (session.sending && !session.running) {
+      session.stopping = true
+    }
     const answer = await this.call<{ interrupted?: boolean }>(
       'POST',
       `/api/session/${sessionId}/interrupt`,
     )
-    if (answer?.interrupted === true || !session.turn || session.running) return
+    if (answer?.interrupted === true || !turn || session.turn !== turn || session.running) return
     if (session.sending || !(await this.runsNothing(session))) {
       // A prompt on its way, or one OpenCode took but has not started, is stopped once it starts.
-      session.stopping = true
+      if (session.turn === turn) session.stopping = true
       return
     }
     // Nothing runs for the turn, so no event will end it.
-    const turn = session.turn
-    if (!turn || session.running) return
+    if (session.turn !== turn || session.running) return
     session.turn = null
+    session.stopping = false
     turn.resolve({ stopReason: 'cancelled', tokens: turn.tokens, models: [] })
   }
 
@@ -1933,7 +2029,7 @@ export class OpenCodeConnection implements AgentConnection {
 
   // The event stream.
 
-  private streaming(): Promise<void> {
+  private streaming(settled?: Promise<void>): Promise<void> {
     if (this.done) return Promise.reject(new AgentRequestError('closed', 'OpenCode stopped'))
     let timer: ReturnType<typeof setTimeout> | null = null
     const late = new Promise<never>((_, reject) => {
@@ -1941,8 +2037,11 @@ export class OpenCodeConnection implements AgentConnection {
         () => reject(new AgentRequestError('agent_error', t('opencode.noEvents'))),
         STREAM_WAIT_MS,
       )
+      timer.unref?.()
     })
-    return Promise.race([this.up, late]).finally(() => {
+    const racers: Promise<void>[] = [this.up, late]
+    if (settled) racers.push(settled)
+    return Promise.race(racers).finally(() => {
       if (timer) clearTimeout(timer)
     })
   }
