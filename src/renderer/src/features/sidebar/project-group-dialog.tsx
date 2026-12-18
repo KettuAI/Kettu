@@ -2,9 +2,11 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Project, ProjectGroup } from '@shared/agent-host'
 import {
+  createProjectGroupFlow,
   MAX_PROJECT_GROUP_NAME,
   projectGroupCollapseKey,
   validateProjectGroupName,
+  type CreateProjectGroupFlow,
 } from '@shared/project-groups'
 import {
   AlertDialog,
@@ -27,7 +29,8 @@ import {
 } from '@renderer/components/ui/dialog'
 import { Input } from '@renderer/components/ui/input'
 import { errorMessage } from '@renderer/lib/host'
-import { useProjectsStore } from '@renderer/stores/projects'
+import { hostOfPath } from '@renderer/lib/host-paths'
+import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
 import { useViewStore } from '@renderer/stores/view'
 import { dissolveGroupAndCleanup } from './project-group-actions'
 
@@ -50,22 +53,43 @@ export function CreateProjectGroupDialog({
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [prevOpen, setPrevOpen] = useState(open)
-  if (open !== prevOpen) {
-    setPrevOpen(open)
-    if (open) {
+  const assignProjectPath = assignProject?.path ?? null
+  const sessionKey = open ? `${hostId ?? ''}\0${assignProjectPath ?? ''}` : null
+  const [prevSessionKey, setPrevSessionKey] = useState(sessionKey)
+  if (sessionKey !== prevSessionKey) {
+    setPrevSessionKey(sessionKey)
+    if (sessionKey !== null) {
       setName('')
       setError(null)
       setSaving(false)
     }
   }
   const inputRef = useRef<HTMLInputElement>(null)
+  const flowRef = useRef<CreateProjectGroupFlow | null>(null)
 
   useEffect(() => {
     if (!open) return
     const frame = requestAnimationFrame(() => inputRef.current?.focus())
     return () => cancelAnimationFrame(frame)
   }, [open])
+
+  useEffect(() => {
+    return () => {
+      const active = flowRef.current
+      flowRef.current = null
+      if (active) void active.cancel()
+    }
+  }, [open, hostId, assignProjectPath])
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && saving) return
+    if (!nextOpen) {
+      const active = flowRef.current
+      flowRef.current = null
+      if (active) void active.cancel()
+    }
+    onOpenChange(nextOpen)
+  }
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -81,12 +105,35 @@ export function CreateProjectGroupDialog({
     }
     setSaving(true)
     setError(null)
+    const key = noProjectKey(hostId)
+    const flow =
+      flowRef.current ??
+      createProjectGroupFlow({
+        createGroup: (groupName) => useProjectsStore.getState().createGroup(hostId, groupName),
+        renameGroup: (id, groupName) =>
+          useProjectsStore.getState().renameGroup(hostId, id, groupName),
+        deleteGroup: (id) => useProjectsStore.getState().deleteGroup(hostId, id),
+        ...(assignProjectPath !== null
+          ? {
+              assignProject: (groupId) =>
+                useProjectsStore.getState().update(assignProjectPath, { groupId }),
+              groupExists: (id) => {
+                const groups = useProjectsStore.getState().projectGroups[key]
+                return groups ? groups.some((group) => group.id === id) : true
+              },
+              isGroupEmpty: (id) =>
+                !useProjectsStore
+                  .getState()
+                  .projects.some(
+                    (project) => hostOfPath(project.path) === hostId && project.groupId === id,
+                  ),
+            }
+          : {}),
+      })
+    flowRef.current = flow
     try {
-      const store = useProjectsStore.getState()
-      const created = await store.createGroup(hostId, checked.name)
-      if (assignProject) {
-        await store.update(assignProject.path, { groupId: created.id })
-      }
+      const created = await flow.submit(checked.name)
+      if (flowRef.current !== flow) return
       // Ensure the newly created group starts expanded.
       const collapseKey = projectGroupCollapseKey(hostId, created.id)
       if (useViewStore.getState().collapsedProjects[collapseKey]) {
@@ -96,15 +143,18 @@ export function CreateProjectGroupDialog({
           return { collapsedProjects }
         })
       }
+      flowRef.current = null
+      setSaving(false)
       onOpenChange(false)
     } catch (err) {
+      if (flowRef.current !== flow) return
       setError(errorMessage(err))
       setSaving(false)
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="gap-3.5 px-5.5 sm:max-w-96">
         <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-3.5">
           <DialogHeader>
@@ -136,7 +186,7 @@ export function CreateProjectGroupDialog({
               variant="outline"
               size="sm"
               disabled={saving}
-              onClick={() => onOpenChange(false)}
+              onClick={() => handleOpenChange(false)}
             >
               {t('common:actions.cancel')}
             </Button>
