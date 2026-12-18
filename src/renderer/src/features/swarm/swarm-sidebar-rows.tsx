@@ -1,7 +1,9 @@
 import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { isLastSwarmMember } from '@shared/sidebar-tree'
 import { RingSpinner } from '@renderer/components/ui/spinner'
+import { TreeLine } from '@renderer/features/sidebar/tree-line'
 import { cn } from '@renderer/lib/utils'
 import { openSession, toggleSidePane, useViewStore } from '@renderer/stores/view'
 import { SwarmMemberAvatar } from './swarm-avatar'
@@ -14,12 +16,16 @@ const SwarmSidebarMemberRow = memo(function SwarmSidebarMemberRow({
   swarmId,
   member,
   pad,
+  treeLeft,
+  last,
   onOpen,
 }: {
   coordinator: SessionSummary
   swarmId: string
   member: SwarmSidebarMember
   pad: number
+  treeLeft: number
+  last: boolean
   onOpen?: (summary: SessionSummary) => void
 }) {
   const { t } = useTranslation('sidebar')
@@ -46,7 +52,7 @@ const SwarmSidebarMemberRow = memo(function SwarmSidebarMemberRow({
   }
 
   return (
-    <li className="flex flex-col">
+    <li className="relative flex flex-col">
       <div className="ui-as-chat-row">
         <button
           type="button"
@@ -80,6 +86,7 @@ const SwarmSidebarMemberRow = memo(function SwarmSidebarMemberRow({
           </span>
         </button>
       </div>
+      <TreeLine last={last} left={treeLeft} />
     </li>
   )
 })
@@ -90,23 +97,29 @@ export const SwarmSidebarMemberRows = memo(function SwarmSidebarMemberRows({
   swarmId,
   members,
   pad,
+  treeLeft,
+  hasFollowingSiblings = false,
   onOpen,
 }: {
   coordinator: SessionSummary
   swarmId: string
   members: readonly SwarmSidebarMember[]
   pad: number
+  treeLeft: number
+  hasFollowingSiblings?: boolean
   onOpen?: (summary: SessionSummary) => void
 }) {
   return (
     <>
-      {members.map((member) => (
+      {members.map((member, index) => (
         <SwarmSidebarMemberRow
           key={member.sessionId ?? member.name}
           coordinator={coordinator}
           swarmId={swarmId}
           member={member}
           pad={pad}
+          treeLeft={treeLeft}
+          last={isLastSwarmMember(index, members.length, hasFollowingSiblings)}
           onOpen={onOpen}
         />
       ))}
