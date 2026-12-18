@@ -210,7 +210,7 @@ export function isExcludedUser(user, options = {}) {
  * @param {number} [size]
  * @returns {string}
  */
-export function githubAvatarUrl(login, size = 96) {
+export function githubAvatarUrl(login, size = 64) {
   return `${ALLOWED_AVATAR_ORIGIN}/${encodeURIComponent(login)}?s=${size}`
 }
 
@@ -222,7 +222,7 @@ export function githubAvatarUrl(login, size = 96) {
  * @param {number} [size]
  * @returns {string}
  */
-export function normalizeGitHubAvatarUrl(rawUrl, login, size = 96) {
+export function normalizeGitHubAvatarUrl(rawUrl, login, size = 64) {
   if (rawUrl) {
     try {
       const parsed = new URL(rawUrl)
@@ -356,7 +356,7 @@ export function aggregateContributors(items, options = {}) {
     const login = String(user.login).trim()
     const key = login.toLowerCase()
     const rawAvatar = user.avatarUrl ?? user.avatar_url ?? null
-    const candidateAvatar = normalizeGitHubAvatarUrl(rawAvatar, login, 96)
+    const candidateAvatar = normalizeGitHubAvatarUrl(rawAvatar, login, 64)
     let entry = byLogin.get(key)
     if (!entry) {
       entry = {
@@ -427,13 +427,14 @@ function escapeAttr(value) {
  * @returns {string}
  */
 export function renderAvatarWall(contributors, options = {}) {
-  const size = options.size ?? 48
+  const size = options.size ?? 32
   if (contributors.length === 0) return ''
+  const fetchSize = size * 2
   const items = contributors.map((contributor) => {
     const { login } = contributor
     const encoded = encodeURIComponent(login)
     const label = escapeAttr(`@${login}`)
-    const avatarSrc = escapeAttr(normalizeGitHubAvatarUrl(contributor.avatarUrl, login, 96))
+    const avatarSrc = escapeAttr(normalizeGitHubAvatarUrl(contributor.avatarUrl, login, fetchSize))
     return `  <a href="https://github.com/${encoded}" title="${label}"><img src="${avatarSrc}" width="${size}" height="${size}" alt="${label}"></a>`
   })
   return ['<p>', ...items, '</p>'].join('\n')
@@ -451,7 +452,7 @@ export function renderContributorsBlock(contributors, locale) {
     locale === 'zh-CN'
       ? '感谢每一位帮助打磨 Kettu 的社区协作者——无论你在桌面端、iOS、Android、鸿蒙、自建中继，还是插件、工作流与主题等开源仓库提交 PR、Issue 或建议，都在共同塑造这款产品。'
       : 'Thank you to everyone helping shape Kettu — whether through merged pull requests or accepted bug reports, ideas, and feedback across Desktop, iOS, Android, HarmonyOS, Relay, Plugins, Workflows, and Themes.'
-  const wall = renderAvatarWall(contributors, { size: 48 })
+  const wall = renderAvatarWall(contributors, { size: 32 })
   const inner = wall ? `${intro}\n\n${wall}` : intro
   return `${START_MARKER}\n\n${inner}\n\n${END_MARKER}`
 }
