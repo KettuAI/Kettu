@@ -128,8 +128,9 @@ export interface UsageCard {
   /** Its reset credits; null for an account that holds none, which shows nothing of them. */
   resets: CardResets | null
   /**
-   * True when multiple shown hosts report unidentified (`accountKey === null`) cards for this
-   * harness (or OpenCode provider), so the card displays its computer name explicitly.
+   * True when an unidentified (`accountKey === null`) card shares its harness (or OpenCode
+   * provider) with at least one other shown host, so the card displays its computer name
+   * explicitly.
    */
   showHostLabel: boolean
 }
@@ -307,18 +308,6 @@ export function usageCards(
       else accountByCardKey.set(card.key, account)
     }
   }
-  const hostsByGroup = new Map<string, Set<string | null>>()
-  for (const { card, group } of unidentifiedGroups) {
-    let set = hostsByGroup.get(group)
-    if (!set) {
-      set = new Set()
-      hostsByGroup.set(group, set)
-    }
-    set.add(card.hostId)
-  }
-  for (const { card, group } of unidentifiedGroups) {
-    if (hostsByGroup.get(group)!.size > 1) card.showHostLabel = true
-  }
   for (const card of cards) {
     const account = accountByCardKey.get(card.key)
     if (account !== undefined) {
@@ -332,6 +321,25 @@ export function usageCards(
       }
     }
     card.name = mergedAccountTitle(card.name, card.email, card.places)
+  }
+  const hostsByGroup = new Map<string, Set<string | null>>()
+  const addGroupHost = (group: string, hostId: string | null) => {
+    let set = hostsByGroup.get(group)
+    if (!set) {
+      set = new Set()
+      hostsByGroup.set(group, set)
+    }
+    set.add(hostId)
+  }
+  for (const { card, group } of unidentifiedGroups) {
+    addGroupHost(group, card.hostId)
+  }
+  for (const card of cards) {
+    if (!accountByCardKey.has(card.key)) continue
+    for (const place of card.places) addGroupHost(card.harnessId, place.hostId)
+  }
+  for (const { card, group } of unidentifiedGroups) {
+    if ((hostsByGroup.get(group)?.size ?? 0) > 1) card.showHostLabel = true
   }
   const limitsOff: AgentStatus[] = []
   for (const agent of limitsOffCandidates) {

@@ -106,6 +106,103 @@ describe('planAccountKey', () => {
       ),
     ).toBeNull()
   })
+
+  it('ignores optional tier differences for Antigravity while keeping distinct accounts and plans separate (#7316)', () => {
+    const agyWith5x = makeAgent(
+      'antigravity',
+      'Google Antigravity',
+      {
+        kind: 'account',
+        label: 'Google AI Ultra',
+        email: 'a@example.test',
+        tier: '5x',
+      },
+      { harnessId: 'antigravity' },
+    )
+    const agyWithoutTier = makeAgent(
+      'antigravity',
+      'Google Antigravity',
+      {
+        kind: 'account',
+        label: 'Google AI Ultra',
+        email: 'A@Example.Test',
+      },
+      { harnessId: 'antigravity' },
+    )
+    const agyWith20x = makeAgent(
+      'antigravity',
+      'Google Antigravity',
+      {
+        kind: 'account',
+        label: 'Google AI Ultra',
+        email: 'a@example.test',
+        tier: '20x',
+      },
+      { harnessId: 'antigravity' },
+    )
+    const agyOtherEmail = makeAgent(
+      'antigravity~2',
+      'Google Antigravity Work',
+      {
+        kind: 'account',
+        label: 'Google AI Ultra',
+        email: 'b@example.test',
+        tier: '5x',
+      },
+      { harnessId: 'antigravity' },
+    )
+    const agyOtherPlan = makeAgent(
+      'antigravity~3',
+      'Google Antigravity Pro',
+      {
+        kind: 'account',
+        label: 'Google AI Pro',
+        email: 'a@example.test',
+      },
+      { harnessId: 'antigravity' },
+    )
+    const agyUltraLite = makeAgent(
+      'antigravity~4',
+      'Google Antigravity Lite',
+      {
+        kind: 'account',
+        label: 'Google AI Ultra Lite',
+        email: 'a@example.test',
+        tier: '5x',
+      },
+      { harnessId: 'antigravity' },
+    )
+    const claudeMax5x = makeAgent('claude-code', 'Claude Max 5x', {
+      kind: 'account',
+      label: 'Claude Max',
+      email: 'a@example.test',
+      tier: '5x',
+    })
+    const claudeMax20x = makeAgent('claude-code~2', 'Claude Max 20x', {
+      kind: 'account',
+      label: 'Claude Max',
+      email: 'a@example.test',
+      tier: '20x',
+    })
+
+    expect(planAccountKey(agyWith5x)).toBe('antigravity\na@example.test\nGoogle AI Ultra\n')
+    expect(planAccountKey(agyWithoutTier)).toBe(planAccountKey(agyWith5x))
+    expect(planAccountKey(agyWith20x)).toBe(planAccountKey(agyWith5x))
+    expect(planAccountKey(agyOtherEmail)).not.toBe(planAccountKey(agyWith5x))
+    expect(planAccountKey(agyOtherPlan)).not.toBe(planAccountKey(agyWith5x))
+    expect(planAccountKey(agyUltraLite)).not.toBe(planAccountKey(agyWith5x))
+    expect(planAccountKey(claudeMax5x)).not.toBe(planAccountKey(claudeMax20x))
+
+    const collected = collectAccountPlaces([
+      { hostId: null, agents: [agyWith5x, agyOtherEmail] },
+      { hostId: 'host-b', agents: [agyWithoutTier] },
+    ])
+    expect(collected.size).toBe(2)
+    expect(collected.get(planAccountKey(agyWith5x)!)).toEqual([
+      { hostId: null, agentId: 'antigravity', agentName: 'Google Antigravity' },
+      { hostId: 'host-b', agentId: 'antigravity', agentName: 'Google Antigravity' },
+    ])
+  })
 })
 
 describe('collectAccountPlaces', () => {

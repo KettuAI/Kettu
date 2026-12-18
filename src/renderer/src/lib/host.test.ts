@@ -44,7 +44,15 @@ import {
   useAgentsStore,
 } from '@renderer/stores/agents'
 import { withOfficialDisabledAgents } from '@renderer/stores/agent-providers'
-import { accountAgents, limitWays, newestLimits, resetsOf } from '@renderer/lib/plan-readings'
+import {
+  accountAgents,
+  focusUnidentifiedAccounts,
+  limitWays,
+  newestLimits,
+  newestReadings,
+  resetsOf,
+} from '@renderer/lib/plan-readings'
+import { planTier } from '@renderer/lib/plan-tier'
 import { usageCards } from '@renderer/features/usage/plan-cards'
 import { dueReads, limitsView } from '@renderer/features/tray/model'
 import type { AgentStatus } from '@shared/agent-host'
@@ -2728,5 +2736,184 @@ describe('plan-limit views respect officialDisabled (#6702)', () => {
         providersByHost,
       ).size,
     ).toBe(0)
+  })
+
+  it('deduplicates multi-host Antigravity AI Ultra across missing/differing tiers and labels mixed unidentified host cards (#7316)', () => {
+    const now = Date.UTC(2026, 11, 18, 12, 0, 0)
+    const olderLimit = {
+      window: 'seven_day_gemini',
+      label: 'Weekly · Gemini',
+      usedPercent: 30,
+      resetsAt: now + 86_400_000,
+      state: 'ok' as const,
+      observedAt: now - 120_000,
+    }
+    const newerLimit = {
+      window: 'seven_day_gemini',
+      label: 'Weekly · Gemini',
+      usedPercent: 45,
+      resetsAt: now + 86_400_000,
+      state: 'ok' as const,
+      observedAt: now - 10_000,
+    }
+
+    const agyAgent = (overrides: Partial<AgentStatus> = {}): AgentStatus =>
+      ({
+        id: 'antigravity',
+        harnessId: 'antigravity',
+        harnessName: 'Google Antigravity',
+        name: 'Google Antigravity',
+        state: 'ready',
+        signIn: 'signed-in',
+        authMethods: [],
+        canLogout: true,
+        account: {
+          kind: 'account',
+          label: 'Google AI Ultra',
+          email: 'a@example.test',
+          tier: '5x',
+        },
+        limits: [olderLimit],
+        detail: null,
+        installUrl: null,
+        progress: [],
+        launchCommand: 'agy',
+        binaryOverride: null,
+        binaryCommand: null,
+        update: null,
+        updateCheckedAt: null,
+        updateSkipped: false,
+        task: null,
+        installMethods: [],
+        cli: null,
+        configDir: null,
+        kettuServer: { runs: true, active: true },
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: true,
+          forkSession: false,
+          forkAtMessage: false,
+          steering: false,
+          reports: true,
+          context: false,
+          liveContext: false,
+          account: true,
+          mcpHttp: null,
+          prompt: null,
+        },
+        ...overrides,
+      }) as AgentStatus
+
+    const hostA = agyAgent()
+
+    // 1. Same email & plan on both hosts, Host B missing `tier` -> merged into 1 card using B's newer reading.
+    const hostBMissingTier = agyAgent({
+      account: { kind: 'account', label: 'Google AI Ultra', email: 'a@example.test' },
+      limits: [newerLimit],
+    })
+    const hostsMissingTier = [
+      { hostId: null, agents: [hostA] },
+      { hostId: HOST_A, agents: [hostBMissingTier] },
+    ]
+    const mergedMissingTier = focusUnidentifiedAccounts(
+      accountAgents(hostsMissingTier, newestReadings(hostsMissingTier)),
+      null,
+    )
+    expect(mergedMissingTier).toHaveLength(1)
+    expect(mergedMissingTier[0]?.hostIds).toEqual([null, HOST_A])
+    expect(mergedMissingTier[0]?.limits[0]?.usedPercent).toBe(45)
+    expect(planTier(mergedMissingTier[0]!.agent.account)).toBe('AI Ultra')
+
+    // 2. Same email & plan on both hosts, Host B has a different multiplier (`20x`) -> merged into 1 card.
+    const hostBDifferentTier = agyAgent({
+      account: { kind: 'account', label: 'Google AI Ultra', email: 'a@example.test', tier: '20x' },
+      limits: [newerLimit],
+    })
+    const hostsDifferentTier = [
+      { hostId: null, agents: [hostA] },
+      { hostId: HOST_A, agents: [hostBDifferentTier] },
+    ]
+    const mergedDifferentTier = focusUnidentifiedAccounts(
+      accountAgents(hostsDifferentTier, newestReadings(hostsDifferentTier)),
+      null,
+    )
+    expect(mergedDifferentTier).toHaveLength(1)
+    expect(mergedDifferentTier[0]?.hostIds).toEqual([null, HOST_A])
+    expect(mergedDifferentTier[0]?.limits[0]?.usedPercent).toBe(45)
+
+    // 3. Host A has email, Host B lacks email -> kept separate (never merged by quota/reset time),
+    //    and Host B's unidentified card is marked hostScoped / showHostLabel so its host is shown.
+    const hostBNoEmail = agyAgent({
+      account: { kind: 'account', label: 'Google AI Ultra', email: null, tier: '5x' },
+      limits: [newerLimit],
+    })
+    const hostsMixedIdentity = [
+      { hostId: null, agents: [hostA] },
+      { hostId: HOST_A, agents: [hostBNoEmail] },
+    ]
+    const mixedReadings = newestReadings(hostsMixedIdentity)
+    const mixedFocused = focusUnidentifiedAccounts(
+      accountAgents(hostsMixedIdentity, mixedReadings),
+      null,
+    )
+    expect(mixedFocused).toHaveLength(2)
+    expect(mixedFocused[0]?.hostId).toBeNull()
+    expect(mixedFocused[0]?.hostScoped).toBeUndefined()
+    expect(mixedFocused[1]?.hostId).toBe(HOST_A)
+    expect(mixedFocused[1]?.hostScoped).toBe(true)
+
+    const mixedUsage = usageCards(hostsMixedIdentity, mixedReadings, {}, {}, now)
+    expect(mixedUsage.cards).toHaveLength(2)
+    expect(mixedUsage.cards[0]?.showHostLabel).toBe(false)
+    expect(mixedUsage.cards[1]?.showHostLabel).toBe(true)
+
+    // 4. Independent accounts (different emails, same or different plans) stay separate and unscoped.
+    const hostBOtherAccount = agyAgent({
+      account: { kind: 'account', label: 'Google AI Ultra', email: 'b@example.test', tier: '5x' },
+      limits: [newerLimit],
+    })
+    const hostAProAccount = agyAgent({
+      id: 'antigravity~pro',
+      name: 'Google Antigravity Pro',
+      account: { kind: 'account', label: 'Google AI Pro', email: 'c@example.test' },
+      limits: [olderLimit],
+    })
+    const hostsDistinct = [
+      { hostId: null, agents: [hostA, hostAProAccount] },
+      { hostId: HOST_A, agents: [hostBOtherAccount] },
+    ]
+    const distinctFocused = focusUnidentifiedAccounts(
+      accountAgents(hostsDistinct, newestReadings(hostsDistinct)),
+      null,
+    )
+    expect(distinctFocused).toHaveLength(3)
+    expect(distinctFocused.every((entry) => entry.hostScoped === undefined)).toBe(true)
+
+    // 5. Mixed identified + unidentified on a single host does not add redundant host labels.
+    const singleHostMixed = [
+      {
+        hostId: null,
+        agents: [
+          hostA,
+          agyAgent({
+            id: 'antigravity~2',
+            account: hostBNoEmail.account,
+            limits: hostBNoEmail.limits,
+          }),
+        ],
+      },
+    ]
+    const singleReadings = newestReadings(singleHostMixed)
+    const singleFocused = focusUnidentifiedAccounts(
+      accountAgents(singleHostMixed, singleReadings),
+      null,
+    )
+    expect(singleFocused).toHaveLength(2)
+    expect(singleFocused.every((entry) => entry.hostScoped === undefined)).toBe(true)
+    const singleUsage = usageCards(singleHostMixed, singleReadings, {}, {}, now)
+    expect(singleUsage.cards.every((card) => card.showHostLabel === false)).toBe(true)
   })
 })

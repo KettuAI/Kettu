@@ -5929,7 +5929,7 @@ export class AgentManager {
       account.kind === 'account' &&
       Boolean(before.label) &&
       Boolean(account.label) &&
-      (before.label !== account.label || (before.tier ?? null) !== (account.tier ?? null))
+      before.label !== account.label
     if (agyPlanChanged) {
       slot.agyStateEpoch++
       slot.agyEmail = null
@@ -5937,8 +5937,13 @@ export class AgentManager {
       slot.limitsReadAt = 0
       this.clearAntigravityLimitsDeferred(slot)
     }
+    const knownAgyEmail =
+      slot.agyEmail ??
+      (!agyPlanChanged && before?.kind === 'account' && account.kind === 'account'
+        ? before.email
+        : null)
     const enriched =
-      agyWithoutAuthStatus && slot.agyEmail ? { ...account, email: slot.agyEmail } : account
+      agyWithoutAuthStatus && knownAgyEmail ? { ...account, email: knownAgyEmail } : account
     // Grok's sign-in names no plan: the one its billing gave the same account stays.
     const named =
       enriched.label || before?.kind !== enriched.kind || before.email !== enriched.email
@@ -9407,7 +9412,7 @@ export class AgentManager {
           afterPlan !== null &&
           beforePlan.label !== '' &&
           afterPlan.label !== '' &&
-          (beforePlan.label !== afterPlan.label || beforePlan.tier !== afterPlan.tier)
+          beforePlan.label !== afterPlan.label
         const effectiveLimits =
           slot.limits.size > 0
             ? [...slot.limits.values()]
