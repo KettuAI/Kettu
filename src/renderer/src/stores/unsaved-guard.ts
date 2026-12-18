@@ -1,6 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import {
   createUnsavedGuardController,
+  type UnsavedGuardOptions,
+  type UnsavedGuardPendingHandle,
   type UnsavedGuardScope,
   type UnsavedGuardSnapshot,
   type UnsavedPromptAnswer,
@@ -8,16 +10,20 @@ import {
 
 const controller = createUnsavedGuardController()
 
-function subscribe(listener: () => void): () => void {
+export function subscribeUnsavedGuard(listener: () => void): () => void {
   return controller.subscribe(listener)
 }
 
-function getSnapshot(): UnsavedGuardSnapshot {
+export function getUnsavedGuardSnapshot(): UnsavedGuardSnapshot {
   return controller.getSnapshot()
 }
 
 export function useUnsavedGuardSnapshot(): UnsavedGuardSnapshot {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  return useSyncExternalStore(
+    subscribeUnsavedGuard,
+    getUnsavedGuardSnapshot,
+    getUnsavedGuardSnapshot,
+  )
 }
 
 export function hasDirtyUnsavedGuard(
@@ -33,9 +39,16 @@ export function runWithoutUnsavedGuard<T>(fn: () => T): T {
 export function guardNavigation(
   scopes: UnsavedGuardScope | readonly UnsavedGuardScope[],
   proceed: () => void,
-  options?: { force?: boolean },
+  options?: UnsavedGuardOptions,
 ): boolean {
   return controller.guard(scopes, proceed, options)
+}
+
+export function confirmUnsavedGuards(
+  scopes: UnsavedGuardScope | readonly UnsavedGuardScope[],
+  callbacks: { onProceed: () => void; onAbort: () => void },
+): UnsavedGuardPendingHandle {
+  return controller.confirm(scopes, callbacks)
 }
 
 export function guardSettingsNavigation(

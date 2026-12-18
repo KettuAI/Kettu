@@ -24,12 +24,25 @@ export interface UnsavedGuardPending {
 export interface UnsavedGuardSnapshot {
   pending: UnsavedGuardPending | null
   hasDirty: boolean
+  dirtyNames: readonly string[]
+}
+
+export interface UnsavedGuardOptions {
+  force?: boolean
+  onAbort?: () => void
+}
+
+export interface UnsavedGuardPendingHandle {
+  /** Dismisses this pending prompt if it is still active, invoking `onAbort`. */
+  dismiss(): void
 }
 
 interface InternalPending extends UnsavedGuardPending {
+  token: number
   scopes: readonly UnsavedGuardScope[]
   clearedGuardIds: ReadonlySet<string>
   proceed: () => void
+  onAbort?: () => void
 }
 
 export interface UnsavedGuardController {
@@ -42,8 +55,12 @@ export interface UnsavedGuardController {
   guard(
     scopes: UnsavedGuardScope | readonly UnsavedGuardScope[],
     proceed: () => void,
-    options?: { force?: boolean },
+    options?: UnsavedGuardOptions,
   ): boolean
+  confirm(
+    scopes: UnsavedGuardScope | readonly UnsavedGuardScope[],
+    callbacks: { onProceed: () => void; onAbort: () => void },
+  ): UnsavedGuardPendingHandle
   answer(choice: UnsavedPromptAnswer): Promise<void>
 }
 
@@ -67,6 +84,16 @@ function toPublicPending(pending: InternalPending | null): UnsavedGuardPending |
   }
 }
 
+function sameNames(prev: readonly string[], next: readonly string[]): boolean {
+  if (prev.length !== next.length) return false
+  for (let i = 0; i < prev.length; i += 1) {
+    if (prev[i] !== next[i]) return false
+  }
+  return true
+}
+
+const NOOP_HANDLE: UnsavedGuardPendingHandle = { dismiss() {} }
+
 /**
  * Coordinates unsaved-changes checks across navigation boundaries.
  * When a guarded navigation targets a scope with a dirty editor, the controller pauses
@@ -77,8 +104,19 @@ export function createUnsavedGuardController(): UnsavedGuardController {
   const listeners = new Set<() => void>()
   const bypassedGuardIds = new Set<string>()
   let pending: InternalPending | null = null
+  let nextToken = 1
   let bypassDepth = 0
-  let snapshot: UnsavedGuardSnapshot = { pending: null, hasDirty: false }
+  let snapshot: UnsavedGuardSnapshot = { pending: null, hasDirty: false, dirtyNames: [] }
+
+  const computeDirtyNames = (scopes: readonly UnsavedGuardScope[]): string[] => {
+    const names: string[] = []
+    for (const scope of scopes) {
+      for (const entry of entries.values()) {
+        if (entry.scope === scope && entry.isDirty()) names.push(entry.getName())
+      }
+    }
+    return names
+  }
 
   const computeHasDirty = (scopes: readonly UnsavedGuardScope[]): boolean => {
     for (const scope of scopes) {
@@ -125,7 +163,8 @@ export function createUnsavedGuardController(): UnsavedGuardController {
 
   const emit = (): void => {
     const nextPending = toPublicPending(pending)
-    const nextHasDirty = computeHasDirty(ALL_SCOPES)
+    const nextDirtyNames = computeDirtyNames(ALL_SCOPES)
+    const nextHasDirty = nextDirtyNames.length > 0
     const prev = snapshot
     const samePending =
       prev.pending === nextPending ||
@@ -136,34 +175,41 @@ export function createUnsavedGuardController(): UnsavedGuardController {
         prev.pending.name === nextPending.name &&
         prev.pending.validationError === nextPending.validationError &&
         prev.pending.saving === nextPending.saving)
-    if (samePending && prev.hasDirty === nextHasDirty) return
-    snapshot = { pending: nextPending, hasDirty: nextHasDirty }
+    if (
+      samePending &&
+      prev.hasDirty === nextHasDirty &&
+      sameNames(prev.dirtyNames, nextDirtyNames)
+    ) {
+      return
+    }
+    snapshot = { pending: nextPending, hasDirty: nextHasDirty, dirtyNames: nextDirtyNames }
     for (const listener of listeners) listener()
   }
 
   const advanceOrProceed = (
-    scopes: readonly UnsavedGuardScope[],
+    current: InternalPending,
     clearedGuardIds: ReadonlySet<string>,
-    proceed: () => void,
   ): void => {
-    const nextDirty = findDirtyEntry(scopes, clearedGuardIds)
+    const nextDirty = findDirtyEntry(current.scopes, clearedGuardIds)
     if (nextDirty) {
       pending = {
+        token: current.token,
         guardId: nextDirty.id,
         scope: nextDirty.scope,
         name: nextDirty.getName(),
         validationError: nextDirty.getValidationError?.() ?? null,
         saving: false,
-        scopes,
+        scopes: current.scopes,
         clearedGuardIds,
-        proceed,
+        proceed: current.proceed,
+        onAbort: current.onAbort,
       }
       emit()
       return
     }
     pending = null
     emit()
-    runBypassingGuards(clearedGuardIds, proceed)
+    runBypassingGuards(clearedGuardIds, current.proceed)
   }
 
   const runWithoutGuard = <T>(fn: () => T): T => {
@@ -175,6 +221,55 @@ export function createUnsavedGuardController(): UnsavedGuardController {
     }
   }
 
+  const startGuard = (
+    scopes: UnsavedGuardScope | readonly UnsavedGuardScope[],
+    proceed: () => void,
+    options?: UnsavedGuardOptions,
+  ): { proceeded: boolean; handle: UnsavedGuardPendingHandle } => {
+    if (options?.force || bypassDepth > 0) {
+      runWithoutGuard(proceed)
+      return { proceeded: true, handle: NOOP_HANDLE }
+    }
+    if (pending?.saving) {
+      options?.onAbort?.()
+      return { proceeded: false, handle: NOOP_HANDLE }
+    }
+    const targetScopes = [...normalizeScopes(scopes)]
+    const dirtyEntry = findDirtyEntry(targetScopes)
+    if (!dirtyEntry) {
+      proceed()
+      return { proceeded: true, handle: NOOP_HANDLE }
+    }
+    const replaced = pending
+    const token = nextToken++
+    pending = {
+      token,
+      guardId: dirtyEntry.id,
+      scope: dirtyEntry.scope,
+      name: dirtyEntry.getName(),
+      validationError: dirtyEntry.getValidationError?.() ?? null,
+      saving: false,
+      scopes: targetScopes,
+      clearedGuardIds: new Set<string>(),
+      proceed,
+      onAbort: options?.onAbort,
+    }
+    emit()
+    replaced?.onAbort?.()
+    return {
+      proceeded: false,
+      handle: {
+        dismiss() {
+          if (pending?.token !== token) return
+          const aborted = pending
+          pending = null
+          emit()
+          aborted.onAbort?.()
+        },
+      },
+    }
+  }
+
   return {
     register(entry) {
       entries.set(entry.id, entry)
@@ -183,17 +278,22 @@ export function createUnsavedGuardController(): UnsavedGuardController {
         if (entries.get(entry.id) === entry) {
           entries.delete(entry.id)
         }
+        let aborted: InternalPending | null = null
         if (pending?.guardId === entry.id && !pending.saving) {
+          aborted = pending
           pending = null
         }
         emit()
+        aborted?.onAbort?.()
       }
     },
 
     notifyDirtyChange() {
+      let aborted: InternalPending | null = null
       if (pending && !pending.saving) {
         const entry = entries.get(pending.guardId)
         if (!entry || !entry.isDirty()) {
+          aborted = pending
           pending = null
         } else {
           pending = {
@@ -204,6 +304,7 @@ export function createUnsavedGuardController(): UnsavedGuardController {
         }
       }
       emit()
+      aborted?.onAbort?.()
     },
 
     hasDirty(scopes) {
@@ -224,31 +325,22 @@ export function createUnsavedGuardController(): UnsavedGuardController {
     runWithoutGuard,
 
     guard(scopes, proceed, options) {
-      if (options?.force || bypassDepth > 0) {
-        runWithoutGuard(proceed)
-        return true
+      return startGuard(scopes, proceed, options).proceeded
+    },
+
+    confirm(scopes, callbacks) {
+      let settled = false
+      const settleProceed = (): void => {
+        if (settled) return
+        settled = true
+        callbacks.onProceed()
       }
-      if (pending?.saving) {
-        return false
+      const settleAbort = (): void => {
+        if (settled) return
+        settled = true
+        callbacks.onAbort()
       }
-      const targetScopes = [...normalizeScopes(scopes)]
-      const dirtyEntry = findDirtyEntry(targetScopes)
-      if (!dirtyEntry) {
-        proceed()
-        return true
-      }
-      pending = {
-        guardId: dirtyEntry.id,
-        scope: dirtyEntry.scope,
-        name: dirtyEntry.getName(),
-        validationError: dirtyEntry.getValidationError?.() ?? null,
-        saving: false,
-        scopes: targetScopes,
-        clearedGuardIds: new Set<string>(),
-        proceed,
-      }
-      emit()
-      return false
+      return startGuard(scopes, settleProceed, { onAbort: settleAbort }).handle
     },
 
     async answer(choice) {
@@ -257,17 +349,18 @@ export function createUnsavedGuardController(): UnsavedGuardController {
       if (choice === 'cancel') {
         pending = null
         emit()
+        current.onAbort?.()
         return
       }
       if (choice === 'discard') {
         const nextCleared = new Set(current.clearedGuardIds)
         nextCleared.add(current.guardId)
-        advanceOrProceed(current.scopes, nextCleared, current.proceed)
+        advanceOrProceed(current, nextCleared)
         return
       }
       const entry = entries.get(current.guardId)
       if (!entry) {
-        advanceOrProceed(current.scopes, current.clearedGuardIds, current.proceed)
+        advanceOrProceed(current, current.clearedGuardIds)
         return
       }
       const validationError = entry.getValidationError?.() ?? null
@@ -291,6 +384,9 @@ export function createUnsavedGuardController(): UnsavedGuardController {
       if (!saved || stillDirty) {
         if (pending === savingPending) {
           pending = null
+          emit()
+          current.onAbort?.()
+          return
         }
         emit()
         return
@@ -299,7 +395,7 @@ export function createUnsavedGuardController(): UnsavedGuardController {
         emit()
         return
       }
-      advanceOrProceed(current.scopes, current.clearedGuardIds, current.proceed)
+      advanceOrProceed(current, current.clearedGuardIds)
     },
   }
 }

@@ -252,6 +252,8 @@ export interface QuitRequest {
   sessions: BusySession[]
   terminals: BusyTerminal[]
   unsaved: UnsavedFile[]
+  /** Dirty unsaved-guard editor names when main asks this window to confirm them first. */
+  unsavedGuards?: string[]
   /** The work may keep running in the background, with the windows closed, instead of stopping. */
   keepRunning: boolean
   /** A restart to update may wait for the working sessions to finish instead of stopping them. */
@@ -1212,6 +1214,8 @@ export interface IpcSendContract {
   'app:confirm-quit-unhandled': [id: number]
   /** Every file with unsaved edits, whenever that changes, so quitting can ask without a round trip. */
   'app:set-unsaved': [files: UnsavedFile[]]
+  /** Dirty shared unsaved-guard editor names (e.g. Role editor, Bot memory) for close/quit checks. */
+  'app:set-unsaved-guards': [names: string[]]
   /** 渲染进程上报当前窗口页面的 document.hidden 状态，用于按窗口独立控制隐藏态推流节拍。 */
   'app:page-visibility': [hidden: boolean]
   /** Windows 渲染端在主题翻转帧上报生效明暗模式，用于将 titleBarOverlay 符号色与页面过渡对齐。 */
@@ -1283,6 +1287,7 @@ export interface KettuApi {
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
     setUnsaved(files: UnsavedFile[]): void
+    setUnsavedGuards(names: string[]): void
     setPageVisibility?(hidden: boolean): void
     /** 渲染端在主题翻转帧通知主进程对齐原生窗口主题色（仅 Windows 桌面端生效）。 */
     syncColorMode?(mode: 'light' | 'dark'): void

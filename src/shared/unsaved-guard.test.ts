@@ -440,4 +440,149 @@ describe('createUnsavedGuardController', () => {
     expect(proceed).toHaveBeenCalledTimes(1)
     expect(ctrl.getSnapshot().pending).toBeNull()
   })
+
+  it('tracks dirtyNames in snapshot order and keeps snapshot reference stable when unchanged', () => {
+    const ctrl = createUnsavedGuardController()
+    let roleDirty = false
+    let roleName = 'Code Reviewer'
+    let memoryDirty = false
+    const unregisterRole = ctrl.register({
+      id: 'role',
+      scope: 'settings',
+      isDirty: () => roleDirty,
+      getName: () => roleName,
+      save: () => true,
+    })
+    ctrl.register({
+      id: 'memory',
+      scope: 'main',
+      isDirty: () => memoryDirty,
+      getName: () => 'Release notes',
+      save: () => true,
+    })
+
+    const initial = ctrl.getSnapshot()
+    expect(initial.dirtyNames).toEqual([])
+    ctrl.notifyDirtyChange()
+    expect(ctrl.getSnapshot()).toBe(initial)
+
+    memoryDirty = true
+    roleDirty = true
+    ctrl.notifyDirtyChange()
+    expect(ctrl.getSnapshot().dirtyNames).toEqual(['Code Reviewer', 'Release notes'])
+
+    roleName = 'Principal Reviewer'
+    ctrl.notifyDirtyChange()
+    expect(ctrl.getSnapshot().dirtyNames).toEqual(['Principal Reviewer', 'Release notes'])
+
+    unregisterRole()
+    expect(ctrl.getSnapshot().dirtyNames).toEqual(['Release notes'])
+  })
+
+  it('settles confirm() with onProceed or onAbort across save, cancel, failure, replacement, and dismissal', async () => {
+    const ctrl = createUnsavedGuardController()
+    let roleDirty = false
+    let memoryDirty = false
+    let resolveSave!: (ok: boolean) => void
+    const saveRole = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSave = resolve
+        }),
+    )
+    const unregisterRole = ctrl.register({
+      id: 'role',
+      scope: 'settings',
+      isDirty: () => roleDirty,
+      getName: () => 'Code Reviewer',
+      save: saveRole,
+    })
+    ctrl.register({
+      id: 'memory',
+      scope: 'main',
+      isDirty: () => memoryDirty,
+      getName: () => 'Release notes',
+      save: async () => {
+        memoryDirty = false
+        return true
+      },
+    })
+
+    // 1. Clean scopes call onProceed synchronously.
+    const onProceedClean = vi.fn()
+    const onAbortClean = vi.fn()
+    ctrl.confirm(['settings', 'main'], { onProceed: onProceedClean, onAbort: onAbortClean })
+    expect(onProceedClean).toHaveBeenCalledTimes(1)
+    expect(onAbortClean).not.toHaveBeenCalled()
+
+    // 2. Cancel calls onAbort exactly once.
+    roleDirty = true
+    ctrl.notifyDirtyChange()
+    const onProceedCancel = vi.fn()
+    const onAbortCancel = vi.fn()
+    ctrl.confirm(['settings', 'main'], { onProceed: onProceedCancel, onAbort: onAbortCancel })
+    await ctrl.answer('cancel')
+    expect(onProceedCancel).not.toHaveBeenCalled()
+    expect(onAbortCancel).toHaveBeenCalledTimes(1)
+
+    // 3. Programmatic dismissal aborts cleanly, even while save is in flight, without calling onProceed later.
+    const onProceedDismiss = vi.fn()
+    const onAbortDismiss = vi.fn()
+    const handle = ctrl.confirm(['settings', 'main'], {
+      onProceed: onProceedDismiss,
+      onAbort: onAbortDismiss,
+    })
+    const savingPromise = ctrl.answer('save')
+    expect(ctrl.getSnapshot().pending?.saving).toBe(true)
+
+    // Another confirm while saving is in flight aborts immediately without disturbing the active save.
+    const onProceedBusy = vi.fn()
+    const onAbortBusy = vi.fn()
+    ctrl.confirm(['settings', 'main'], { onProceed: onProceedBusy, onAbort: onAbortBusy })
+    expect(onProceedBusy).not.toHaveBeenCalled()
+    expect(onAbortBusy).toHaveBeenCalledTimes(1)
+
+    handle.dismiss()
+    expect(onAbortDismiss).toHaveBeenCalledTimes(1)
+    expect(ctrl.getSnapshot().pending).toBeNull()
+
+    roleDirty = false
+    resolveSave(true)
+    await savingPromise
+    expect(onProceedDismiss).not.toHaveBeenCalled()
+    expect(onAbortDismiss).toHaveBeenCalledTimes(1)
+
+    // 4. Replacing a pending confirm with another guard aborts the first one.
+    roleDirty = true
+    memoryDirty = true
+    ctrl.notifyDirtyChange()
+    const onProceedFirst = vi.fn()
+    const onAbortFirst = vi.fn()
+    ctrl.confirm(['settings', 'main'], { onProceed: onProceedFirst, onAbort: onAbortFirst })
+    const onProceedSecond = vi.fn()
+    const onAbortSecond = vi.fn()
+    ctrl.confirm(['settings', 'main'], { onProceed: onProceedSecond, onAbort: onAbortSecond })
+    expect(onAbortFirst).toHaveBeenCalledTimes(1)
+    expect(onProceedFirst).not.toHaveBeenCalled()
+
+    // 5. Walking both scopes to completion calls onProceed once and never calls onAbort.
+    const saveStep = ctrl.answer('save')
+    roleDirty = false
+    resolveSave(true)
+    await saveStep
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('memory')
+    await ctrl.answer('save')
+    expect(onProceedSecond).toHaveBeenCalledTimes(1)
+    expect(onAbortSecond).not.toHaveBeenCalled()
+
+    // 6. Unregistering a pending guard aborts instead of hanging.
+    roleDirty = true
+    ctrl.notifyDirtyChange()
+    const onProceedUnreg = vi.fn()
+    const onAbortUnreg = vi.fn()
+    ctrl.confirm(['settings', 'main'], { onProceed: onProceedUnreg, onAbort: onAbortUnreg })
+    unregisterRole()
+    expect(onProceedUnreg).not.toHaveBeenCalled()
+    expect(onAbortUnreg).toHaveBeenCalledTimes(1)
+  })
 })

@@ -768,6 +768,8 @@ function attachmentPaths(value: unknown): string[] {
 
 // A few open files per project, so more than this many is not what the renderer sends.
 const UNSAVED_MAX_FILES = 1_000
+const UNSAVED_MAX_GUARDS = 100
+const UNSAVED_GUARD_NAME_MAX_CHARS = 500
 
 /** The renderer's files with unsaved edits, or null when they are not that shape. */
 function unsavedFiles(value: unknown): UnsavedFile[] | null {
@@ -781,6 +783,17 @@ function unsavedFiles(value: unknown): UnsavedFile[] | null {
     files.push({ projectPath, path })
   }
   return files
+}
+
+/** The renderer's dirty unsaved-guard editor names, or null when malformed. */
+export function unsavedGuardNames(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > UNSAVED_MAX_GUARDS) return null
+  const names: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || item.length > UNSAVED_GUARD_NAME_MAX_CHARS) return null
+    names.push(item)
+  }
+  return names
 }
 
 async function chooseProgram(window: BrowserWindow | null, title: string): Promise<string | null> {
@@ -2203,6 +2216,12 @@ export function registerIpcHandlers({
     const valid = unsavedFiles(files)
     if (valid) quit.setUnsaved(event.sender, valid)
     else log.warn('Rejected "app:set-unsaved" with malformed files')
+  })
+
+  on('app:set-unsaved-guards', (event, names) => {
+    const valid = unsavedGuardNames(names)
+    if (valid) quit.setUnsavedGuards(event.sender, valid)
+    else log.warn('Rejected "app:set-unsaved-guards" with malformed names')
   })
 
   on('app:page-visibility', (event, hidden) => {
