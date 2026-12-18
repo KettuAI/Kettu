@@ -238,7 +238,11 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
     refresh: async () => {
       try {
         const next = await window.kettu.configSync.getState()
-        set({ state: next, loaded: true })
+        set((prev) => ({
+          state: next,
+          loaded: true,
+          latestRecovery: next.keyInitialized ? prev.latestRecovery : null,
+        }))
       } catch (error) {
         console.warn('读取配置云同步状态失败', error)
         set({ loaded: true })
@@ -343,8 +347,23 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
       }),
     resetCloudVault: () =>
       runAction('reset-vault', async () => {
-        const state = await window.kettu.configSync.resetCloudVault()
-        set({ state, latestRecovery: null, loaded: true })
+        try {
+          const state = await window.kettu.configSync.resetCloudVault()
+          set({ state, latestRecovery: null, loaded: true })
+        } catch (error) {
+          // Re-read current state so partial failures after remote reset reflect reality in UI.
+          await window.kettu.configSync
+            .getState()
+            .then((state) => {
+              set((prev) => ({
+                state,
+                loaded: true,
+                latestRecovery: state.keyInitialized ? prev.latestRecovery : null,
+              }))
+            })
+            .catch(() => {})
+          throw error
+        }
       }),
   }
 })
@@ -356,7 +375,11 @@ export async function initConfigSync(): Promise<void> {
   if (initialized) return
   initialized = true
   window.kettu.configSync.onChange((state) => {
-    useConfigSyncStore.setState({ state, loaded: true })
+    useConfigSyncStore.setState((prev) => ({
+      state,
+      loaded: true,
+      latestRecovery: state.keyInitialized ? prev.latestRecovery : null,
+    }))
   })
   await useConfigSyncStore.getState().refresh()
 }
@@ -383,6 +406,9 @@ export const useSyncDialogStore = create<SyncDialogStore>()((set) => ({
   openGate: () => set({ dialog: { kind: 'gate' } }),
   openKey: (mode) => set({ dialog: { kind: 'key', mode } }),
   openConflict: () => set({ dialog: { kind: 'conflict' } }),
-  openReset: () => set({ dialog: { kind: 'reset' } }),
+  openReset: () => {
+    useConfigSyncStore.getState().setActionError(null)
+    set({ dialog: { kind: 'reset' } })
+  },
   close: () => set({ dialog: null }),
 }))
