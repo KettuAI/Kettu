@@ -637,3 +637,107 @@ describe('McpTerminal restore removes files that did not exist before takeover',
     expect(await fileExists(settingsFile)).toBe(false)
   })
 })
+
+describe('McpTerminal turnOn avoids creating empty config files when there are no edits', () => {
+  it('saves takeover without creating an absent Codex config.toml when no servers apply, and writes valid TOML once a server is added', async () => {
+    const dir = await makeTempDir()
+    const dataPath = path.join(dir, 'data')
+    const codexFile = path.join(dir, 'config.toml')
+    const key = randomBytes(32)
+    const library: MarketServer[] = []
+    const owner: TerminalOwner = { id: 'codex', harness: 'codex', app: null, folder: null }
+    const log = (): void => {}
+
+    const terminal = new McpTerminal({
+      dataPath,
+      log,
+      ledger: terminalLedgerFile(dataPath, log),
+      library: () => library,
+      owners: async () => [owner],
+      files: () => [{ path: codexFile, layout: 'codex', agentId: 'codex' }],
+      claudeSettings: () => path.join(dir, 'settings.json'),
+      launch: () => ({ command: '/usr/local/bin/kettu', args: ['mcp', 'connect'] }),
+      dataArg: () => null,
+      key: () => key,
+      importOwn: async () => {},
+      giveTo: async () => {},
+      changed: () => {},
+    })
+
+    expect(await fileExists(codexFile)).toBe(false)
+    const plan = await terminal.plan('codex')
+    await terminal.turnOn('codex', plan.id)
+
+    expect(terminal.isOn('codex')).toBe(true)
+    expect(await fileExists(codexFile)).toBe(false)
+    expect(await terminal.rows()).toMatchObject([{ target: 'codex', on: true }])
+
+    // Turning off while still absent keeps the file non-existent.
+    await terminal.turnOff('codex')
+    expect(terminal.isOn('codex')).toBe(false)
+    expect(await fileExists(codexFile)).toBe(false)
+
+    // Turning back on with no servers still creates nothing until a server is added and synced.
+    const planAgain = await terminal.plan('codex')
+    await terminal.turnOn('codex', planAgain.id)
+    expect(await fileExists(codexFile)).toBe(false)
+
+    library.push({
+      id: 'manual:sample',
+      name: 'sample',
+      title: 'sample',
+      source: 'manual',
+      version: null,
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://example.com/mcp',
+        headers: [],
+      },
+      agents: ['codex'],
+      on: true,
+    })
+    await terminal.sync()
+    expect(await fileExists(codexFile)).toBe(true)
+    const content = await readFile(codexFile, 'utf8')
+    expect(content).toContain('[mcp_servers.sample]')
+  })
+
+  it('saves takeover without creating absent Claude JSON config or settings files when no servers apply', async () => {
+    const dir = await makeTempDir()
+    const dataPath = path.join(dir, 'data')
+    const claudeFile = path.join(dir, '.claude.json')
+    const settingsFile = path.join(dir, 'settings.json')
+    const key = randomBytes(32)
+    const owner: TerminalOwner = {
+      id: 'claude-code',
+      harness: 'claude-code',
+      app: null,
+      folder: null,
+    }
+    const log = (): void => {}
+
+    const terminal = new McpTerminal({
+      dataPath,
+      log,
+      ledger: terminalLedgerFile(dataPath, log),
+      library: () => [],
+      owners: async () => [owner],
+      files: () => [{ path: claudeFile, layout: 'claude', agentId: 'claude-code' }],
+      claudeSettings: () => settingsFile,
+      launch: () => ({ command: '/usr/local/bin/kettu', args: ['mcp', 'connect'] }),
+      dataArg: () => null,
+      key: () => key,
+      importOwn: async () => {},
+      giveTo: async () => {},
+      changed: () => {},
+    })
+
+    const plan = await terminal.plan('claude-code')
+    await terminal.turnOn('claude-code', plan.id)
+
+    expect(terminal.isOn('claude-code')).toBe(true)
+    expect(await fileExists(claudeFile)).toBe(false)
+    expect(await fileExists(settingsFile)).toBe(false)
+  })
+})

@@ -1036,14 +1036,14 @@ export class McpTerminal {
           let text = reading.text
           if (edits.length > 0) {
             text = editServers(reading.text, reading.format, reading.container, edits)
+            writes.push({
+              path: reading.file.path,
+              before: reading.text,
+              existed: reading.existed,
+              text,
+              claude: reading.file.layout === 'claude',
+            })
           }
-          writes.push({
-            path: reading.file.path,
-            before: reading.text,
-            existed: reading.existed,
-            text,
-            claude: reading.file.layout === 'claude',
-          })
           const setting = this.toolSetting(reading)
           let tools: string[] = []
           if (setting) {
@@ -1051,8 +1051,16 @@ export class McpTerminal {
             const same = setting.file === reading.file.path
             const edit = await this.toolEdit(setting, [], tools, same ? text : undefined)
             if (edit) {
-              if (same) writes[0]!.text = edit.text
-              else writes.push({ path: setting.file, ...edit, claude: false })
+              if (same && writes[0]) writes[0].text = edit.text
+              else if (same) {
+                writes.push({
+                  path: reading.file.path,
+                  before: reading.text,
+                  existed: reading.existed,
+                  text: edit.text,
+                  claude: reading.file.layout === 'claude',
+                })
+              } else writes.push({ path: setting.file, ...edit, claude: false })
             }
           }
           await this.write(
