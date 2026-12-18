@@ -538,6 +538,7 @@ function harnessConnection(t: SettingsT, status: AgentStatus, vendor: string): s
       return t('agents.ownSdk', { vendor })
     case 'acp':
     case 'acp-folders':
+    case 'acp-providers':
       return adapter ? t('agents.via', { vendor, adapter }) : t('agents.direct', { vendor })
     default:
       // Older hosts omit `protocol`, and uninstalled preferred-protocol harnesses report `null`.

@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const DEEPAGENTS: AgentDefinition = {
   id: 'deepagents',
+  protocol: 'acp-providers',
   limitsReason: 'model-provider-managed',
   name: 'DeepAgents',
   registryId: 'deepagents',

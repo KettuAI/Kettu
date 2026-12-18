@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const CORTEX_CODE: AgentDefinition = {
   id: 'cortex-code',
+  modelApi: { unsupported: 'vendor-cloud' },
   limitsReason: 'administrator-managed',
   name: 'Cortex Code',
   registryId: 'cortex-code',

@@ -1525,3 +1525,89 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     expect(disabledSpec.effortLevels).toEqual([])
   })
 })
+
+describe('buildSessionProviderLaunch on plain ACP harnesses', () => {
+  const binding = { providerId: 'deepseek', mainModel: 'deepseek-chat' }
+
+  it('builds the launch from the provider, its key, headers and model', () => {
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'goose',
+      provider: makeProvider({ headers: { 'X-Tenant': 'acme' } }),
+      binding,
+      protocol: 'chat',
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-ds-secret',
+    })
+
+    expect(spec.env).toMatchObject({
+      GOOSE_PROVIDER: 'openai',
+      GOOSE_MODEL: 'deepseek-chat',
+      OPENAI_HOST: 'https://api.deepseek.com',
+      OPENAI_BASE_PATH: 'v1/chat/completions',
+      OPENAI_API_KEY: 'sk-ds-secret',
+      OPENAI_CUSTOM_HEADERS: 'X-Tenant=acme',
+    })
+    expect(spec.args).toBeUndefined()
+    expect(spec.files).toBeUndefined()
+  })
+
+  it('hands over the files of a harness that reads its endpoint from one', () => {
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'codewhale',
+      provider: makeProvider(),
+      binding,
+      protocol: 'chat',
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-ds-secret',
+    })
+
+    expect(Object.keys(spec.files ?? {})).toEqual(['config.toml'])
+    expect(JSON.stringify(spec.files)).not.toContain('sk-ds-secret')
+    expect(spec.env.KETTU_PROVIDER_KEY).toBe('sk-ds-secret')
+  })
+
+  it('lists the effort levels of a model that reasons for the harness that has them', () => {
+    const provider = makeProvider({
+      models: [
+        {
+          id: 'deepseek-reasoner',
+          name: 'DeepSeek Reasoner',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+          reasoning: true,
+        },
+      ],
+    })
+    const launch = (harnessId: HarnessId) =>
+      buildSessionProviderLaunch({
+        harnessId,
+        provider,
+        binding: { providerId: 'deepseek', mainModel: 'deepseek-reasoner' },
+        protocol: 'chat',
+        model: 'deepseek-reasoner',
+        baseUrl: 'https://api.deepseek.com/v1',
+        apiKey: 'sk-ds-secret',
+      })
+
+    expect(launch('dirac').effortLevels).toEqual(['low', 'medium', 'high'])
+    expect(launch('sigit').effortLevels).toBeUndefined()
+  })
+
+  it('adds nothing for a harness that takes no provider', () => {
+    expect(
+      buildSessionProviderLaunch({
+        harnessId: 'qwen',
+        provider: makeProvider(),
+        binding,
+        protocol: 'chat',
+        model: 'deepseek-chat',
+        baseUrl: 'https://api.deepseek.com/v1',
+        apiKey: 'sk-ds-secret',
+      }),
+    ).toEqual({ env: {} })
+  })
+})

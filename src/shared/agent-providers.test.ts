@@ -1390,3 +1390,173 @@ describe('resolveProviderEffortOption and resolvePickerEffortOption', () => {
     })
   })
 })
+
+describe('resolveProviderRoute on plain ACP harnesses', () => {
+  const chat = 'https://api.example.com/v1'
+  const anthropic = 'https://api.example.com/anthropic'
+
+  it('takes each protocol Goose speaks directly, keeping the order it lists them in', () => {
+    expect(resolveProviderRoute('goose', { endpoints: { chat } })).toEqual({
+      kind: 'direct',
+      protocol: 'chat',
+    })
+    expect(resolveProviderRoute('goose', { endpoints: { responses: chat, anthropic } })).toEqual({
+      kind: 'direct',
+      protocol: 'responses',
+    })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { gemini: 'https://generativelanguage.example.com/v1beta' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'gemini' })
+  })
+
+  it('sends a provider through the bridge on its own protocol when the auth scheme does not fit', () => {
+    expect(
+      resolveProviderRoute('goose', { endpoints: { chat }, authKind: 'x-api-key', headers: {} }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'chat', upstreamProtocol: 'chat' })
+    expect(
+      resolveProviderRoute('goose', { endpoints: { anthropic }, authKind: 'bearer', headers: {} }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'anthropic', upstreamProtocol: 'anthropic' })
+    // A protocol that fits is taken over one that does not, whatever the order.
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { chat, anthropic },
+        authKind: 'x-api-key',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+  })
+
+  it('does the same when the harness has no setting for the headers, or for these headers', () => {
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { anthropic },
+        authKind: 'x-api-key',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'anthropic', upstreamProtocol: 'anthropic' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'chat' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'X-Ids': 'a,b' },
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'chat', upstreamProtocol: 'chat' })
+  })
+
+  it('takes a Gemini endpoint only on the version Goose adds itself', () => {
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { gemini: 'https://generativelanguage.example.com/v1' },
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'gemini', upstreamProtocol: 'gemini' })
+  })
+
+  it('carries headers where the harness has a setting for them and not where it has none', () => {
+    const headers = { 'X-Tenant': 'acme' }
+    for (const agent of ['fast-agent', 'codewhale'] as const) {
+      expect(
+        resolveProviderRoute(agent, { endpoints: { chat }, authKind: 'bearer', headers }),
+      ).toEqual({ kind: 'direct', protocol: 'chat' })
+    }
+    for (const agent of ['poolside', 'dirac', 'sigit'] as const) {
+      expect(
+        resolveProviderRoute(agent, { endpoints: { chat }, authKind: 'bearer', headers }),
+      ).toEqual({ kind: 'convert', agentProtocol: 'chat', upstreamProtocol: 'chat' })
+      expect(
+        resolveProviderRoute(agent, { endpoints: { chat }, authKind: 'bearer', headers: {} }),
+      ).toEqual({ kind: 'direct', protocol: 'chat' })
+    }
+  })
+
+  it('converts a provider with no endpoint of the harness, to its first protocol', () => {
+    expect(resolveProviderRoute('poolside', { endpoints: { anthropic } })).toEqual({
+      kind: 'convert',
+      agentProtocol: 'chat',
+      upstreamProtocol: 'anthropic',
+    })
+    expect(resolveProviderRoute('deepagents', { endpoints: { chat } })).toEqual({
+      kind: 'convert',
+      agentProtocol: 'anthropic',
+      upstreamProtocol: 'chat',
+    })
+    expect(
+      resolveProviderRoute('poolside', { endpoints: { anthropic } }, { convert: false }),
+    ).toMatchObject({
+      kind: 'unavailable',
+      reason: 'conversion-disabled',
+      agentProtocol: 'chat',
+      upstreamProtocol: 'anthropic',
+    })
+  })
+
+  it('keeps the bridge between GLM and every provider, so its tools never see the key', () => {
+    expect(resolveProviderRoute('glm', { endpoints: { chat } })).toEqual({
+      kind: 'convert',
+      agentProtocol: 'chat',
+      upstreamProtocol: 'chat',
+    })
+    expect(resolveProviderRoute('glm', { endpoints: { anthropic } })).toEqual({
+      kind: 'convert',
+      agentProtocol: 'chat',
+      upstreamProtocol: 'anthropic',
+    })
+    // A pass-through converts nothing, so the binding's switch for conversion does not stop it.
+    expect(resolveProviderRoute('glm', { endpoints: { chat } }, { convert: false })).toEqual({
+      kind: 'convert',
+      agentProtocol: 'chat',
+      upstreamProtocol: 'chat',
+    })
+    expect(
+      resolveProviderRoute('glm', { endpoints: { anthropic } }, { convert: false }),
+    ).toMatchObject({ kind: 'unavailable', reason: 'conversion-disabled' })
+  })
+
+  it('never converts for OpenCode, Pi and DeepSeek Harness', () => {
+    for (const agent of ['opencode', 'pi', 'deepseek'] as const) {
+      expect(
+        resolveProviderRoute(agent, {
+          endpoints: { gemini: 'https://generativelanguage.example.com/v1beta' },
+        }),
+      ).toMatchObject({ kind: 'unavailable', reason: 'no-compatible-protocol' })
+    }
+  })
+})
+
+describe('provider effort on plain ACP harnesses', () => {
+  it('maps only Dirac to a tunable effort option', () => {
+    expect(providerEffortOptionId('dirac')).toBe('reasoning_effort')
+    for (const harness of [
+      'goose',
+      'fast-agent',
+      'codewhale',
+      'poolside',
+      'sigit',
+      'glm',
+    ] as const) {
+      expect(providerEffortOptionId(harness)).toBeNull()
+      expect(providerModelEffortLevels(harness, { id: 'm', reasoning: true })).toEqual([])
+    }
+  })
+
+  it('offers Dirac levels from the model, or the usual ones for a model that reasons', () => {
+    expect(providerModelEffortLevels('dirac', { id: 'm', reasoning: true })).toEqual([
+      'low',
+      'medium',
+      'high',
+    ])
+    expect(
+      providerModelEffortLevels('dirac', { id: 'm', reasoningLevels: ['none', 'high', 'max'] }),
+    ).toEqual(['none', 'high', 'max'])
+    expect(providerModelEffortLevels('dirac', { id: 'm', reasoning: false })).toEqual([])
+    expect(providerModelEffortLevels('dirac', { id: 'm' })).toEqual([])
+  })
+})

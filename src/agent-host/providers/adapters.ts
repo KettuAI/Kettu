@@ -59,6 +59,7 @@ import {
   validateModelId,
   validateSecretToken,
 } from './backup'
+import { buildAcpProviderLaunch } from './acp-launch'
 import type { ProviderPresetHint } from './port'
 
 /** Claude Code 用于自定义模型服务商的环境变量列表。 */
@@ -153,6 +154,11 @@ export interface SessionProviderLaunchSpec {
   env: Record<string, string>
   /** 启动独立会话服务商进程时追加的命令行参数（如 Gemini CLI 的 `--model`）。 */
   args?: string[]
+  /**
+   * Files the process reads, by path relative to a folder of its own that only the user can read
+   * and Kettu removes when it ends; `PRIVATE_DIR_TOKEN` in `env` and `args` stands for that folder.
+   */
+  files?: Record<string, string>
   /** Claude Code `--settings` 标志级环境变量覆盖（优先级高于用户 settings.json）。 */
   claudeFlagEnv?: Record<string, string>
   /** Codex `thread/start` / `thread/resume` 的 `config` 覆盖与 provider 标识。 */
@@ -810,8 +816,21 @@ export function buildSessionProviderLaunch(
       }
     }
 
-    default:
-      return { env: {} }
+    default: {
+      const launch = buildAcpProviderLaunch({
+        harnessId: input.harnessId,
+        protocol: input.protocol,
+        baseUrl,
+        token,
+        model,
+        headers: customHeaders,
+        modelIds: input.provider.models.filter((m) => m.enabled).map((m) => m.id),
+        maxOutputTokens: modelMeta?.maxOutputTokens ?? null,
+        contextWindow,
+      })
+      if (!launch) return { env: {} }
+      return { ...launch, ...(effortLevels.length > 0 ? { effortLevels } : {}) }
+    }
   }
 }
 

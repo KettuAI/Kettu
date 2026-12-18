@@ -1594,6 +1594,13 @@
       "not-yet-supported": "Kettu 暂时还不能读取这个智能体的套餐用量。",
       "console-managed": "用这种方式登录时，用量在 Google AI Studio 或 Google Cloud 里查看。"
     },
+    "modelApiReasons": {
+      "vendor-models-only": "{{name}} 只能用 {{vendor}} 账号自带的模型，接不了模型 API。",
+      "approved-partners": "{{name}} 只接受其厂商审核过的合作方自定义模型，接不了模型 API。",
+      "vendor-cloud": "{{name}} 的每个请求都经厂商的云端和你连接的账号发出，接不了模型 API。",
+      "vendor-gateway": "{{name}} 的每个请求都发往厂商自己的网关，接不了模型 API。",
+      "vendor-account": "{{name}} 的自备密钥配在厂商账号上，由厂商的服务器运行，接不了模型 API。"
+    },
     "verifyAccount": {
       "antigravityTitle": "需要先验证 Google 账号",
       "antigravityBody": "Google 要求先完成账号验证，才能继续使用 Antigravity 并读取套餐限额。验证通过后再点「查看套餐限额」。",

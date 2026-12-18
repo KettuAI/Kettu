@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const GLM: AgentDefinition = {
   id: 'glm',
+  protocol: 'acp-providers',
   limitsReason: 'not-yet-supported',
   name: 'GLM Agent',
   registryId: 'glm-acp-agent',

@@ -110,6 +110,8 @@ export interface HostedContext extends DriverContext {
   clineHostPath?: string | null
   /** Where Claude Code's flag settings are written for its processes; a test may leave it out. */
   claudeSettingsDir?: string
+  /** Kettu's folder for the files a session on a model provider reads, one folder per run. */
+  providerRuns?: string
   /** The environment that turns a folder's own config off, for an `acp-folders` agent. */
   folderConfigOff?: Readonly<Record<string, string>>
   /** The launch arguments that turn it off along with `folderConfigOff`. */

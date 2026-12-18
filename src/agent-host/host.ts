@@ -497,6 +497,7 @@ import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
 import { createHostProviderLibraryPort } from './providers/port'
+import { privateRunsFolder, sweepPrivateRuns } from './providers/private-run'
 import { hasDeviceTools } from '../device-host/discovery'
 import {
   agentProcessesFile,
@@ -2953,6 +2954,7 @@ export class AgentHost {
       sessionRouterPath: options.sessionRouterPath ?? null,
       clineHostPath: options.clineHostPath ?? null,
       claudeSettingsDir: flagSettingsFolder(options.userDataPath),
+      providerRunsDir: privateRunsFolder(options.userDataPath),
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
       ...(options.detect ? { detect: options.detect } : {}),
       ...(options.protocols ? { protocols: options.protocols } : {}),
@@ -4680,6 +4682,14 @@ export class AgentHost {
     // Before any agent starts: what a run before this one left is no process's any more.
     await clearFlagSettings(flagSettingsFolder(options.userDataPath)).catch((error: unknown) =>
       writeLog('warn', 'host', `Could not clear Claude Code's settings files: ${String(error)}`),
+    )
+    // Likewise the files of a session on a model provider, which hold its endpoint and headers.
+    await sweepPrivateRuns(privateRunsFolder(options.userDataPath)).catch((error: unknown) =>
+      writeLog(
+        'warn',
+        'host',
+        `Could not clear the files of sessions on model providers: ${String(error)}`,
+      ),
     )
     const host = new AgentHost(options)
     options.onCreated?.(host)

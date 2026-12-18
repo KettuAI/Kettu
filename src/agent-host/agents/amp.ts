@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const AMP: AgentDefinition = {
   id: 'amp',
+  modelApi: { unsupported: 'vendor-account' },
   limitsReason: 'not-yet-supported',
   name: 'Amp',
   registryId: 'amp-acp',

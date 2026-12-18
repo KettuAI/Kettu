@@ -166,8 +166,9 @@ const LIMITS_NOT_YET_SUPPORTED: HarnessCapabilityEntry = {
 }
 
 /**
- * Baseline capability profile for harnesses driven over generic ACP (`acp` / `acp-folders`),
- * grounded in `src/agent-host/acp/connection.ts` and `src/agent-host/acp/hidden-sessions.ts`.
+ * Baseline capability profile for harnesses driven over generic ACP (`acp`, `acp-folders` and
+ * `acp-providers`), grounded in `src/agent-host/acp/connection.ts` and
+ * `src/agent-host/acp/hidden-sessions.ts`.
  */
 function acpProfile(
   planLimits: HarnessCapabilityEntry,
