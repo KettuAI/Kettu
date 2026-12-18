@@ -111,7 +111,8 @@ export function inferSkillScenario(input: {
   tags?: readonly string[] | null
 }): SkillScenario {
   const cat = (input.category ?? '').toLowerCase()
-  const text = `${input.name} ${input.description ?? ''} ${(input.tags ?? []).join(' ')}`.toLowerCase()
+  const text =
+    `${input.name} ${input.description ?? ''} ${(input.tags ?? []).join(' ')}`.toLowerCase()
 
   if (
     cat === 'security' ||
@@ -285,7 +286,10 @@ export function splitHighlightSegments(text: string, query: string): HighlightSe
   const rawTokens = q.split(/\s+/).filter(Boolean)
   const tokens = rawTokens.length > 1 ? rawTokens.filter((t) => t.length >= 2) : rawTokens
   const candidates = [q, ...tokens]
-    .filter((t, i, arr) => t.length > 0 && arr.findIndex((x) => x.toLowerCase() === t.toLowerCase()) === i)
+    .filter(
+      (t, i, arr) =>
+        t.length > 0 && arr.findIndex((x) => x.toLowerCase() === t.toLowerCase()) === i,
+    )
     .sort((a, b) => b.length - a.length)
 
   if (candidates.length === 0) return [{ text, match: false }]

@@ -26,6 +26,7 @@ import {
 } from '@shared/marketplace-discover'
 import type { CommunityPages, MarketSearchState } from '@renderer/stores/marketplace'
 import { communityScopeKey } from '@renderer/stores/marketplace'
+import type { MarketplaceInstalledTab } from '@renderer/stores/view'
 import {
   catalogServers,
   fromCatalog,
@@ -63,6 +64,20 @@ export {
 }
 
 export type DiscoverKind = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes'
+
+export function discoverKindToInstalledSubtab(kind: DiscoverKind): MarketplaceInstalledTab {
+  if (kind === 'all') return 'overview'
+  if (kind === 'workflow') return 'workflows'
+  return kind
+}
+
+export function installedSubtabToDiscoverKind(subtab: MarketplaceInstalledTab): DiscoverKind {
+  if (subtab === 'plugins' || subtab === 'skills' || subtab === 'mcp' || subtab === 'themes') {
+    return subtab
+  }
+  if (subtab === 'workflows') return 'workflow'
+  return 'all'
+}
 
 export type DiscoverUseGroup = 'development' | 'design' | 'documents' | 'bots'
 
@@ -287,7 +302,9 @@ export function entryFeaturedWhy(entry: DiscoverEntry): FeaturedWhy {
     case 'workflow': {
       const wf = entry.workflow.workflow
       const steps = wf?.steps.length ?? 0
-      const waits = wf?.steps.filter((s) => s.await).length ?? 0
+      const waits =
+        wf?.steps.filter((s) => s.mode === 'input' || s.mode === 'review' || s.by === 'you')
+          .length ?? 0
       return { kind: 'workflow', steps, waits }
     }
     case 'native':
@@ -302,7 +319,7 @@ export function entryFeaturedWhy(entry: DiscoverEntry): FeaturedWhy {
         }
       }
       if (item.kind === 'agent-plugin' || item.kind === 'plugin') {
-        return item.runtimeTier === 'sandboxed'
+        return item.runtimeTier === undefined || item.runtimeTier <= 2
           ? { kind: 'plugin-sandbox' }
           : { kind: 'plugin-local' }
       }
@@ -1228,8 +1245,11 @@ export function buildSearchBuckets(
   const workflow = rankEntries(rawWorkflow, query, locale).list
   const themes = rankEntries(rawThemes, query, locale).list
 
-  const all = rankEntries([...mcp, ...plugins, ...skills, ...workflow, ...themes], query, locale)
-    .list
+  const all = rankEntries(
+    [...mcp, ...plugins, ...skills, ...workflow, ...themes],
+    query,
+    locale,
+  ).list
   const bestMatches = all.slice(0, 3)
   const bestKeys = new Set(bestMatches.map((e) => e.key))
 

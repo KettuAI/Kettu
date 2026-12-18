@@ -53,6 +53,7 @@ import {
   buildKindDiscoverSections,
   buildSearchBuckets,
   buildWorkflowDiscoverSections,
+  installedSubtabToDiscoverKind,
   type DiscoverKind,
   type DiscoverSectionModel,
   type DiscoverSources,
@@ -66,11 +67,7 @@ import {
 } from './discover-views'
 import { useAgentName } from './hooks'
 import { buildAgentImportSummary, formatSourceList } from './import-model'
-import {
-  MarketShellHeader,
-  installedSubtabToDiscoverKind,
-  type MarketSpace,
-} from './market-shell'
+import { MarketShellHeader, type MarketSpace } from './market-shell'
 import { itemKey } from './model'
 import { useMarketplaceScopeInfo, useMultiHostUpdateCheck } from './multi-host'
 import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'

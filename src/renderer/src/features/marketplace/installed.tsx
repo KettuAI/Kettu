@@ -274,6 +274,7 @@ function MultiHostInstalledView({
 }: InstalledViewProps) {
   const { t } = useTranslation(['marketplace', 'common'])
   const { targetHosts } = useMarketplaceScopeInfo()
+  const filter = subtabToFilter(subtab)
   const { byHost } = useMultiHostInstalledCounts(true)
 
   return (
@@ -355,6 +356,7 @@ function MultiHostInstalledView({
 function HostInstalledView({
   query,
   subtab,
+  onSubtabChange,
   onOpenImport,
   onOpenDiscover,
   onPublishPath,

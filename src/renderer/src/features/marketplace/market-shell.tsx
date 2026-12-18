@@ -44,11 +44,10 @@ import {
   setMarketplaceSubtab,
   setMarketplaceTab,
   useViewStore,
-  type MarketplaceInstalledTab,
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
-import type { DiscoverKind } from './discover-model'
+import { discoverKindToInstalledSubtab, type DiscoverKind } from './discover-model'
 import { useAttentionSummary } from './hooks'
 import { useMarketplaceScopeInfo, useMultiHostAttentionBadge } from './multi-host'
 import { useCanPublishNow, usePublishedStore } from './published-hooks'
@@ -58,7 +57,7 @@ export type MarketSpace = 'discover' | 'installed' | 'you'
 
 type SegmentSpace = 'discover' | 'installed'
 
-export const MARKET_KINDS: readonly DiscoverKind[] = [
+const MARKET_KINDS: readonly DiscoverKind[] = [
   'all',
   'plugins',
   'skills',
@@ -66,18 +65,6 @@ export const MARKET_KINDS: readonly DiscoverKind[] = [
   'workflow',
   'themes',
 ]
-
-export function discoverKindToInstalledSubtab(kind: DiscoverKind): MarketplaceInstalledTab {
-  if (kind === 'all') return 'overview'
-  if (kind === 'workflow') return 'workflows'
-  return kind
-}
-
-export function installedSubtabToDiscoverKind(subtab: MarketplaceInstalledTab): DiscoverKind {
-  if (subtab === 'overview') return 'all'
-  if (subtab === 'workflows') return 'workflow'
-  return subtab
-}
 
 function kindDotTone(
   kind: DiscoverKind,
@@ -190,12 +177,7 @@ function AddMenu({
             )}
           </button>
           <hr className="mx-menu__sep" />
-          <button
-            type="button"
-            role="menuitem"
-            className="mx-mi"
-            onClick={() => choose(onPublish)}
-          >
+          <button type="button" role="menuitem" className="mx-mi" onClick={() => choose(onPublish)}>
             <Icon icon={Upload01Icon} size={16} />
             <span>{t('addMenu.publishTitle')}</span>
           </button>
@@ -275,9 +257,7 @@ function AccountMenuButton({
   const label = hideAccount
     ? t('redesign.account.you')
     : displayName || emailPrefix || (handle ? `@${handle}` : t('redesign.account.you'))
-  const subline = hideAccount
-    ? ''
-    : [handle ? `@${handle}` : '', email].filter(Boolean).join(' · ')
+  const subline = hideAccount ? '' : [handle ? `@${handle}` : '', email].filter(Boolean).join(' · ')
   const initialSource =
     displayName || emailPrefix || handle || (isLocalHost ? identity.initial || '' : '')
   const initial = (Array.from(initialSource)[0] ?? '?').toUpperCase()
@@ -377,12 +357,7 @@ function AccountMenuButton({
             <Icon icon={UserCircleIcon} size={16} />
             <span>{t('accountMenu.publicProfile')}</span>
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="mx-mi"
-            onClick={() => choose(onPublish)}
-          >
+          <button type="button" role="menuitem" className="mx-mi" onClick={() => choose(onPublish)}>
             <Icon icon={Upload01Icon} size={16} />
             <span>{t('accountMenu.publish')}</span>
           </button>
@@ -935,7 +910,10 @@ export function MarketShellHeader({
       : MARKET_KINDS
 
   const effectiveKind: DiscoverKind =
-    space === 'discover' && searchCounts !== null && activeKind !== 'all' && searchCounts[activeKind] === 0
+    space === 'discover' &&
+    searchCounts !== null &&
+    activeKind !== 'all' &&
+    searchCounts[activeKind] === 0
       ? 'all'
       : activeKind
 
@@ -991,14 +969,11 @@ export function MarketShellHeader({
             <div
               className="mx-kinds mx-kinds--inline"
               role="group"
-              aria-label={
-                space === 'installed' ? t('v2.installedFilter') : t('v2.discoverFilter')
-              }
+              aria-label={space === 'installed' ? t('v2.installedFilter') : t('v2.discoverFilter')}
             >
               {visibleKinds.map((id) => {
                 const count = space === 'discover' && searchCounts ? searchCounts[id] : null
-                const dot =
-                  space === 'installed' ? kindDotTone(id, installedSummary.byKind) : null
+                const dot = space === 'installed' ? kindDotTone(id, installedSummary.byKind) : null
                 return (
                   <button
                     key={id}
@@ -1055,7 +1030,9 @@ export function MarketShellHeader({
                           onClick={() => selectKind(id)}
                         >
                           <span>{kindLabel(id)}</span>
-                          {dot && <span className="mx-mi__dot" data-tone={dot} aria-hidden="true" />}
+                          {dot && (
+                            <span className="mx-mi__dot" data-tone={dot} aria-hidden="true" />
+                          )}
                           {count !== null && <span className="mx-mi__badge">{count}</span>}
                         </button>
                       )

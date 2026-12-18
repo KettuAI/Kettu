@@ -37,23 +37,15 @@ import {
 } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
-import {
-  installServer,
-  installSkill,
-  updateCommunitySkill,
-  updateManagedSkill,
-} from './actions'
+import { installServer, installSkill, updateCommunitySkill, updateManagedSkill } from './actions'
 import {
   SKILL_SCENARIO_ORDER,
   buildSkillsPageModel,
   entryDescription,
   entryFeaturedWhy,
-  entryPublisherLabel,
   formatCatalogPublisher,
   formatPublisherLabel,
   inferSkillScenario,
-  isCommunityEntry,
-  isVerifiedPublisher,
   splitHighlightSegments,
   type DiscoverEntry,
   type DiscoverKind,
@@ -93,11 +85,7 @@ import { useMarketplaceThemeAction } from './theme-hooks'
 import { communitySubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
-import {
-  addCommunityWorkflow,
-  useListingWorkflow,
-  useWorkflowStanding,
-} from './workflow-actions'
+import { addCommunityWorkflow, useListingWorkflow, useWorkflowStanding } from './workflow-actions'
 import {
   communityWorkflowDescription,
   communityWorkflowName,
@@ -265,13 +253,7 @@ function EntryPresentationFrame({
 
   if (variant === 'featured') {
     return (
-      <article
-        className="mx-fcard"
-        tabIndex={0}
-        role="link"
-        onClick={onOpen}
-        onKeyDown={onKeyDown}
-      >
+      <article className="mx-fcard" tabIndex={0} role="link" onClick={onOpen} onKeyDown={onKeyDown}>
         <div className="mx-fcard__top">
           {tile}
           <div className="mx-fcard__head">
@@ -306,13 +288,7 @@ function EntryPresentationFrame({
 
   if (variant === 'hit') {
     return (
-      <article
-        className="mx-hit"
-        tabIndex={0}
-        role="link"
-        onClick={onOpen}
-        onKeyDown={onKeyDown}
-      >
+      <article className="mx-hit" tabIndex={0} role="link" onClick={onOpen} onKeyDown={onKeyDown}>
         {tile}
         <div className="mx-hit__head">
           <div className="mx-hit__name">
@@ -758,10 +734,20 @@ function WorkflowDiscoverItem({
   )
 }
 
-function CommunityThemeCompactTile({ item }: { item: CommunityItem }) {
+function CommunityThemeCompactTile({
+  item,
+  installedTheme,
+}: {
+  item: CommunityItem
+  installedTheme?: Parameters<typeof themeVariant>[0]
+}) {
   const summary = item.theme
-  const lightPreview = summary ? themeVariant(summary.preview, 'light') : null
-  const darkPreview = summary ? themeVariant(summary.preview, 'dark') : null
+  const lightPreview =
+    summary?.preview.light ??
+    (installedTheme ? themeVariant(installedTheme, 'light')?.colors : undefined)
+  const darkPreview =
+    summary?.preview.dark ??
+    (installedTheme ? themeVariant(installedTheme, 'dark')?.colors : undefined)
   return (
     <span aria-hidden className="mx-theme-tile">
       {item.themeImage ? (
@@ -813,7 +799,7 @@ function CommunityThemeDiscoverItem({
     !item.official && item.installs !== null && item.installs > 0
       ? installsLabel(item.installs)
       : null
-  const action = useMarketplaceThemeAction(item)
+  const action = useMarketplaceThemeAction(item.id, name)
   const multi = useMultiHostThemeStatus(item.id, isMultiHost)
   const [batchBusy, setBatchBusy] = useState(false)
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
@@ -821,7 +807,9 @@ function CommunityThemeDiscoverItem({
   const handleMultiInstallAll = (hostIds: (string | null)[]) => {
     setBatchBusy(true)
     void runBatchHostInstall(name, targetHosts, hostIds, (targetScope) =>
-      installMarketplaceThemeOnHost(targetScope, item.id, { use: targetScope.hostId === null })
+      installMarketplaceThemeOnHost(targetScope.hostId, item.id, {
+        use: targetScope.hostId === null,
+      })
         .then((res) => res.status === 'installed')
         .catch(() => false),
     ).finally(() => setBatchBusy(false))
@@ -830,7 +818,7 @@ function CommunityThemeDiscoverItem({
   return (
     <EntryPresentationFrame
       variant={variant}
-      tile={<CommunityThemeCompactTile item={item} />}
+      tile={<CommunityThemeCompactTile item={item} installedTheme={action.installed?.theme} />}
       name={name}
       verified={item.official}
       isCommunity={!item.official}
@@ -873,9 +861,9 @@ function CommunityThemeDiscoverItem({
           scope.hostId === null ? (
             <GetPill
               state={action.busy === 'use' ? 'busy' : 'use'}
-              label={t('themes.useTheme')}
-              ariaLabel={t('row.action', { action: t('themes.useTheme'), name })}
-              onClick={() => void action.use()}
+              label={t('themes.home.useTheme')}
+              ariaLabel={t('row.action', { action: t('themes.home.useTheme'), name })}
+              onClick={() => void action.useTheme()}
             />
           ) : (
             <GetPill
@@ -1237,23 +1225,26 @@ function CommunityPluginPill({
             onClick={() => setReviewOpen(true)}
           />
           {reviewOpen && (
-            <PluginUpdateDialog
-              plugin={plugin}
-              held={plugin.held}
-              onClose={() => setReviewOpen(false)}
-            />
+            <PluginUpdateDialog plugin={plugin} open={reviewOpen} onOpenChange={setReviewOpen} />
           )}
         </>
       )
     }
-    if (plugin.updateAvailable) {
+    if (plugin.availableUpdate) {
       return (
-        <GetPill
-          state={updating ? 'busy' : 'update'}
-          label={updating ? t('row.updating') : t('workflow.update.button')}
-          ariaLabel={t('row.action', { action: t('workflow.update.button'), name })}
-          onClick={() => void applyAvailablePluginUpdate(scope, plugin)}
-        />
+        <>
+          <GetPill
+            state={updating ? 'busy' : 'update'}
+            label={updating ? t('row.updating') : t('workflow.update.button')}
+            ariaLabel={t('row.action', { action: t('workflow.update.button'), name })}
+            onClick={() =>
+              void applyAvailablePluginUpdate(scope, plugin, () => setReviewOpen(true))
+            }
+          />
+          {reviewOpen && (
+            <PluginUpdateDialog plugin={plugin} open={reviewOpen} onOpenChange={setReviewOpen} />
+          )}
+        </>
       )
     }
     return (
@@ -1422,7 +1413,9 @@ function NativePluginDiscoverItem({
         name={text.title}
         verified={plugin.manifest.official}
         isCommunity={!plugin.manifest.official}
-        publisher={plugin.manifest.official ? 'Kettu' : formatCatalogPublisher(plugin.manifest.publisher)}
+        publisher={
+          plugin.manifest.official ? 'Kettu' : formatCatalogPublisher(plugin.manifest.publisher)
+        }
         kindLabel={hideKind ? null : t('kind.plugin')}
         description={text.summary ?? text.description ?? null}
         whyText={whyText}
@@ -1855,9 +1848,7 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
                   }
                 }}
               >
-                {remaining > 0
-                  ? t('skillsPage.showMore', { count: remaining })
-                  : t('more.load')}
+                {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
               </Button>
             </div>
           )}
@@ -1880,8 +1871,7 @@ export function DiscoverSearchView({
   onOpenAddGithub: () => void
 }) {
   const { t } = useTranslation('marketplace')
-  const effectiveKind: DiscoverKind =
-    kind !== 'all' && buckets.counts[kind] === 0 ? 'all' : kind
+  const effectiveKind: DiscoverKind = kind !== 'all' && buckets.counts[kind] === 0 ? 'all' : kind
   const kindTitle = (id: Exclude<DiscoverKind, 'all'>): string =>
     id === 'mcp' ? t('sections.mcp') : t(`page.tabs.${id}`)
 
@@ -1992,5 +1982,3 @@ export function DiscoverSearchView({
     </>
   )
 }
-
-export { entryPublisherLabel, isCommunityEntry, isVerifiedPublisher }

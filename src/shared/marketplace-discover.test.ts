@@ -31,7 +31,9 @@ describe('formatCatalogPublisher', () => {
 describe('inferSkillScenario', () => {
   it('classifies skills across the six Discover scenarios', () => {
     expect(inferSkillScenario({ name: 'pdf', category: 'documents' })).toBe('docs')
-    expect(inferSkillScenario({ name: 'brand-guidelines', description: 'Brand guide' })).toBe('docs')
+    expect(inferSkillScenario({ name: 'brand-guidelines', description: 'Brand guide' })).toBe(
+      'docs',
+    )
     expect(inferSkillScenario({ name: 'frontend-design', category: 'design' })).toBe('frontend')
     expect(inferSkillScenario({ name: 'cf-cli', description: 'Cloudflare Workers CLI' })).toBe(
       'backend',
@@ -39,9 +41,9 @@ describe('inferSkillScenario', () => {
     expect(inferSkillScenario({ name: 'swiftui-layouts', description: 'iOS SwiftUI guide' })).toBe(
       'mobile',
     )
-    expect(inferSkillScenario({ name: 'codeql-audit', description: 'Security vulnerability scan' })).toBe(
-      'security',
-    )
+    expect(
+      inferSkillScenario({ name: 'codeql-audit', description: 'Security vulnerability scan' }),
+    ).toBe('security')
     expect(inferSkillScenario({ name: 'webapp-testing', category: 'development' })).toBe('dev')
   })
 })
@@ -49,7 +51,12 @@ describe('inferSkillScenario', () => {
 describe('scoreSearchCandidate', () => {
   it('ranks exact and prefix title matches ahead of description-only matches', () => {
     const githubMcp = scoreSearchCandidate(
-      { title: 'GitHub', slug: 'io.github.github/github-mcp-server', publisher: 'GitHub', official: true },
+      {
+        title: 'GitHub',
+        slug: 'io.github.github/github-mcp-server',
+        publisher: 'GitHub',
+        official: true,
+      },
       'github',
     )
     const githubIssues = scoreSearchCandidate(

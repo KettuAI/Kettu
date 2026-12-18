@@ -375,8 +375,10 @@ export function tileArt(subject: TileSubject): Art {
   }
   if (subject.kind === 'skill') {
     const glyph = SKILLS[subject.name]
-    if (glyph) return { type: 'glyph', icon: glyph.icon, color: glyph.color ?? 'var(--tile-violet)' }
-    const fallback = SKILL_SCENARIO_GLYPHS[subject.scenario ?? inferSkillScenario({ name: subject.name })]
+    if (glyph)
+      return { type: 'glyph', icon: glyph.icon, color: glyph.color ?? 'var(--tile-violet)' }
+    const fallback =
+      SKILL_SCENARIO_GLYPHS[subject.scenario ?? inferSkillScenario({ name: subject.name })]
     return { type: 'glyph', icon: fallback.icon, color: fallback.color }
   }
   const name = pluginName(subject.id)
