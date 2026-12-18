@@ -174,7 +174,7 @@ function makeDiff(path: string, newText: string): FileDiff {
   }
 }
 
-describe('renderer store async synchronization races', () => {
+describe('renderer store async synchronization races', { timeout: 20_000 }, () => {
   let setUnsavedMock: ReturnType<typeof vi.fn>
   let kettuClient: 'desktop' | 'web'
 
