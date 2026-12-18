@@ -10887,11 +10887,9 @@ body[data-composer-menu-open] .kettu-toasts {
 }
 .kettu-mode-title {
   flex: none;
-  white-space: nowrap;
 }
 .kettu-menu-keys {
   flex: none;
-  white-space: nowrap;
   font-size: var(--text-caption);
   color: var(--ui-ccc-faint);
 }
@@ -10899,34 +10897,45 @@ body[data-composer-menu-open] .kettu-toasts {
 .ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__menu-panel {
   max-height: none;
 }
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__menu-head {
+  white-space: nowrap;
+}
+/* Keep optional footer notes (such as Bot access guardrails) wrapped to the content-fitted menu width. */
 .ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__menu-foot {
   width: 0;
   min-width: 100%;
-  box-sizing: border-box;
 }
 .ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option {
+  align-items: center;
   gap: calc(var(--spacing) * 2);
-  padding-block: calc(var(--spacing) * 1.25);
+  min-height: var(--row-height);
+  padding-block: calc(var(--spacing) * 1);
+}
+.ui-ccc__menu:has(.kettu-mode-title)
+  :is(.ui-ccc__option-logo, .ui-ccc__option-key, .ui-ccc__option-check) {
+  margin-top: 0;
+}
+.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option-text {
+  flex: 1 1 auto;
+  flex-direction: row;
+  align-items: baseline;
+  gap: calc(var(--spacing) * 1.5);
 }
 .ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option-name {
+  flex: 0 1 auto;
+  min-width: 0;
   font-size: var(--text-menu);
   line-height: var(--text-menu--line-height);
 }
 .ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-tertiary);
-  font-size: var(--text-caption);
-  line-height: var(--text-meta--line-height);
-}
-.ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__menu-tip {
-  padding: 7px 10px;
-  border-radius: calc(var(--radius) * 4 / 3);
-  background: var(--tooltip-bg);
-  color: var(--tooltip-fg);
   font-size: var(--text-small);
-  line-height: 17px;
-  box-shadow:
-    0 0 0 var(--hairline) var(--tooltip-border),
-    var(--elevation-popover);
+  line-height: var(--text-meta--line-height);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .ui-ccc__menu:has(.kettu-mode-title) .ui-ccc__option[data-checked] {
   background: var(--ui-ccc-wash);
