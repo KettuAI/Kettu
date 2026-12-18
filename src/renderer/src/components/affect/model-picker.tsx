@@ -62,6 +62,10 @@ export type PickerModel = {
   note?: ReactNode;
   /** Kettu: 悬停或聚焦该模型行时底部展示的自定义说明 */
   caption?: string;
+  /** Kettu: footer caption override while hovering or selecting this row in More models */
+  flyCaption?: string;
+  /** Kettu: quiet trailing disambiguator shown on More models rows that share a display name */
+  flyDetail?: string;
   /** Kettu: the name its row shows; the trigger and the row's tooltip keep `name` */
   short?: string;
   /** Kettu: subtle secondary badge after the model name, e.g. "Current" for an unpinned active row */
@@ -805,7 +809,11 @@ export function ModelPicker({
     place ? [...list].sort((a, b) => (place.get(a.id) ?? place.size) - (place.get(b.id) ?? place.size)) : list;
   const visibleModels = inOrder(promoted > 0 ? models.concat(more.slice(0, promoted)) : models);
   const remainingMore = inOrder(promoted > 0 ? more.slice(promoted) : more);
-  const shownMore = remainingMore.filter((m) => (moreFilter ? moreFilter(m, q) : m.name.toLowerCase().includes(q)));
+  const shownMore = remainingMore.filter((m) =>
+    moreFilter
+      ? moreFilter(m, q)
+      : !q || `${m.name} ${m.flyDetail ?? ""} ${m.group ?? ""}`.toLowerCase().includes(q),
+  );
   const anyRated = visibleModels.some((m) => m.speed !== undefined || m.quality !== undefined || m.cost !== undefined);
 
   // Kettu: the chosen model may be one of More models; then no row of the list is checked
@@ -851,6 +859,10 @@ export function ModelPicker({
           ? chosenIndex
           : Math.min(active, visibleModels.length - 1);
   const lit = visibleModels[pointing ? safeActive : chosenIndex] ?? chosen;
+  const safeFlyActive = shownMore.length === 0 ? 0 : Math.min(flyActive, shownMore.length - 1);
+  const flyRow = flyOpen && flyPointing ? shownMore[safeFlyActive] : undefined;
+  const activeRow = flyRow ?? lit;
+  const isPointing = Boolean(flyRow) || pointing;
 
   /* ---------- Opening and closing ---------- */
 
@@ -1275,7 +1287,7 @@ export function ModelPicker({
       flyFillShownRef.current = false;
       return;
     }
-    const row = flyListRef.current?.querySelector<HTMLElement>(`[data-fly-index="${flyActive}"]`);
+    const row = flyListRef.current?.querySelector<HTMLElement>(`[data-fly-index="${safeFlyActive}"]`);
     if (!row) {
       fill.style.opacity = "0";
       flyFillShownRef.current = false;
@@ -1287,7 +1299,7 @@ export function ModelPicker({
     fill.style.height = `${row.offsetHeight}px`;
     fill.style.opacity = "1";
     flyFillShownRef.current = true;
-  }, [flyOpen, flyPointing, flyActive, query, shownMore.length]);
+  }, [flyOpen, flyPointing, safeFlyActive, query, shownMore.length]);
 
   // While open, a press outside closes it
   useEffect(() => {
@@ -1380,10 +1392,13 @@ export function ModelPicker({
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n) {
       e.preventDefault();
       setFlyPointing(true);
-      setFlyActive((a) => (((a + (e.key === "ArrowDown" ? 1 : -1)) % n) + n) % n);
+      setFlyActive((a) => {
+        const cur = Math.min(a, n - 1);
+        return (((cur + (e.key === "ArrowDown" ? 1 : -1)) % n) + n) % n;
+      });
     } else if (e.key === "Enter") {
       e.preventDefault();
-      pickModel(shownMore[flyActive]);
+      pickModel(shownMore[safeFlyActive]);
     }
   };
   const toggleThinking = () => {
@@ -1418,6 +1433,16 @@ export function ModelPicker({
     else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)
       list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
   }, [safeActive, isOpen, cardKey]);
+
+  // Keep the keyboard-selected row in More models scrolled into view
+  useEffect(() => {
+    const list = flyListRef.current;
+    const row = list?.querySelector<HTMLElement>(`[data-fly-index="${safeFlyActive}"]`) ?? undefined;
+    if (!flyOpen || !flyPointing || !list || !row) return;
+    if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
+    else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)
+      list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
+  }, [safeFlyActive, flyOpen, flyPointing, query]);
 
   /* ---------- Keyboard ---------- */
 
@@ -1510,8 +1535,8 @@ export function ModelPicker({
   /* ---------- What the last row says ---------- */
 
   const factor = (isThinking ? THINK_FACTOR[effortNow] : 1) ?? 1;
-  const litLatency = finite(lit?.latencyMs);
-  const litPrice = finite(lit?.pricePerM);
+  const litLatency = finite(activeRow?.latencyMs);
+  const litPrice = finite(activeRow?.pricePerM);
   const latency = (litLatency ?? 0) * factor;
   const price = litPrice ?? 0;
   const rolled = useRolling({ latency, price }, 560);
@@ -1563,14 +1588,21 @@ export function ModelPicker({
     caption = isSearching ? "Looks things up on the web when it helps" : "Answers from what it already knows";
     captionKey = `search-${isSearching}`;
     spoken = caption as string;
-  } else if (idleCaption && !pointing) {
+  } else if (idleCaption && !isPointing) {
     caption = idleCaption;
     captionKey = `idle-${idleCaption}`;
     spoken = idleCaption;
   } else if (!hasStats) {
-    caption = lit?.caption ?? lit?.description ?? lit?.name ?? "";
-    captionKey = `plain-${lit?.id}`;
-    spoken = `${lit?.name ?? ""}: ${caption as string}`;
+    const plain = flyRow
+      ? (flyRow.flyCaption ?? flyRow.caption ?? flyRow.description ?? flyRow.name)
+      : (activeRow?.caption ?? activeRow?.description ?? activeRow?.name ?? "");
+    caption = plain;
+    captionKey = flyRow ? `fly-${flyRow.id}` : `plain-${activeRow?.id}`;
+    spoken = activeRow
+      ? plain && plain !== activeRow.name
+        ? `${activeRow.name}: ${plain}`
+        : activeRow.name
+      : "";
   } else {
     const parts: ReactNode[] = [];
     const words: string[] = [];
@@ -1585,7 +1617,7 @@ export function ModelPicker({
     caption = parts.flatMap((p, i) => (i ? [<span key={`d${i}`} className="ui-mdpc__dot"> · </span>, p] : [p]));
     // One key for every model with numbers – the numbers roll instead of the line swapping
     captionKey = "stats";
-    spoken = `${lit.name}: ${words.join(", ")}`;
+    spoken = `${activeRow?.name ?? ""}: ${words.join(", ")}`;
   }
 
   // Ids by position – a model id may hold spaces or slashes, which an element id can't
@@ -1758,24 +1790,19 @@ export function ModelPicker({
           className="ui-mdpc__card"
           data-enter={cardEnter && !reduced() ? cardEnter : undefined}
         >
-          {(() => {
-            const flyRow = flyOpen && flyPointing ? shownMore[flyActive] : undefined;
-            return (
-            <div className="ui-mdpc__head">
-              {typeof head === "function"
-                ? head(flyRow ?? lit, !!flyRow || pointing, anyRated)
-                : (head ?? <span>{labels.model}</span>)}
-              {/* Kettu: no model rated, no columns – and no "Varies" on every row */}
-              {!head && anyRated && (
-                <span className="ui-mdpc__cols">
-                  {STRENGTHS.map((s) => (
-                    <span key={s.key}>{labels[s.key]}</span>
-                  ))}
-                </span>
-              )}
-            </div>
-            );
-          })()}
+          <div className="ui-mdpc__head">
+            {typeof head === "function"
+              ? head(activeRow, isPointing, anyRated)
+              : (head ?? <span>{labels.model}</span>)}
+            {/* Kettu: no model rated, no columns – and no "Varies" on every row */}
+            {!head && anyRated && (
+              <span className="ui-mdpc__cols">
+                {STRENGTHS.map((s) => (
+                  <span key={s.key}>{labels[s.key]}</span>
+                ))}
+              </span>
+            )}
+          </div>
 
           {cardBody ? (
             cardBody
@@ -2056,7 +2083,11 @@ export function ModelPicker({
 
         {/* The last row: what the model you point at costs you */}
         <div className="ui-mdpc__foot">
-          <span className="ui-mdpc__caption" aria-hidden="true">
+          <span
+            className="ui-mdpc__caption"
+            aria-hidden="true"
+            title={typeof caption === "string" ? caption : undefined}
+          >
             <Swap id={captionKey}>{caption}</Swap>
           </span>
           <span className="ui-mdpc__keys" aria-hidden="true">
@@ -2088,11 +2119,12 @@ export function ModelPicker({
               aria-label={labels.searchModels}
               aria-expanded="true"
               aria-controls={`${uid}-more`}
-              aria-activedescendant={shownMore[flyActive] ? `${uid}-more-${flyActive}` : undefined}
+              aria-activedescendant={shownMore[safeFlyActive] ? `${uid}-more-${safeFlyActive}` : undefined}
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
                 setFlyActive(0);
+                setFlyPointing(true);
               }}
               onKeyDown={onFlyKey}
             />
@@ -2107,40 +2139,53 @@ export function ModelPicker({
             >
               <span ref={flyFillRef} className="ui-mdpc__fill" aria-hidden="true" />
               {shownMore.length === 0 && <div className="ui-mdpc__empty">{labels.noMatch}</div>}
-              {shownMore.map((m, i) => (
-                <Fragment key={m.id}>
-                  {m.group && m.group !== shownMore[i - 1]?.group && (
+              {shownMore.map((m, i) => {
+                const rowDetail = m.flyCaption ?? m.caption ?? m.description;
+                const rowInfo = rowDetail && rowDetail !== m.name ? rowDetail : m.flyDetail;
+                const rowTitle = rowInfo ? `${m.name} · ${rowInfo}` : m.name;
+                const rowAriaLabel = rowInfo ? `${m.name}, ${rowInfo}` : m.name;
+                return (
+                  <Fragment key={m.id}>
+                    {m.group && m.group !== shownMore[i - 1]?.group && (
+                      <div
+                        className="ui-mdpc__fly-group kmp-fly-group"
+                        role="presentation"
+                        title={m.group}
+                      >
+                        <span>{m.group}</span>
+                      </div>
+                    )}
                     <div
-                      className="ui-mdpc__fly-group kmp-fly-group"
-                      role="presentation"
-                      title={m.group}
+                      id={`${uid}-more-${i}`}
+                      role="option"
+                      aria-selected={m.id === chosen?.id}
+                      aria-disabled={m.disabled || undefined}
+                      aria-label={rowAriaLabel}
+                      title={rowTitle}
+                      className="ui-mdpc__fly-row kmp-fly-row"
+                      data-fly-index={i}
+                      data-disabled={m.disabled ? "true" : undefined}
+                      data-active={flyPointing && i === safeFlyActive ? "" : undefined}
+                      onPointerEnter={() => {
+                        setFlyActive(i);
+                        setFlyPointing(true);
+                      }}
+                      onClick={() => pickModel(m)}
                     >
-                      <span>{m.group}</span>
+                      <Glyph model={m} />
+                      <span className="ui-mdpc__title-name" dir="auto">
+                        {m.name}
+                      </span>
+                      {m.flyDetail && (
+                        <span className="ui-mdpc__fly-detail" dir="auto">
+                          {m.flyDetail}
+                        </span>
+                      )}
+                      {m.id === chosen?.id && <CheckIcon />}
                     </div>
-                  )}
-                  <div
-                    id={`${uid}-more-${i}`}
-                    role="option"
-                    aria-selected={m.id === chosen?.id}
-                    aria-disabled={m.disabled || undefined}
-                    className="ui-mdpc__fly-row kmp-fly-row"
-                    data-fly-index={i}
-                    data-disabled={m.disabled ? "true" : undefined}
-                    data-active={flyPointing && i === flyActive ? "" : undefined}
-                    onPointerEnter={() => {
-                      setFlyActive(i);
-                      setFlyPointing(true);
-                    }}
-                    onClick={() => pickModel(m)}
-                  >
-                    <Glyph model={m} />
-                    <span className="ui-mdpc__title-name" dir="auto" title={m.name}>
-                      {m.name}
-                    </span>
-                    {m.id === chosen?.id && <CheckIcon />}
-                  </div>
-                </Fragment>
-              ))}
+                  </Fragment>
+                );
+              })}
             </div>
             {moreNote && <div className="ui-mdpc__fly-note">{moreNote}</div>}
           </div>
@@ -2426,6 +2471,7 @@ const css = /* css */ `
 .ui-mdpc__fly-row { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 8px; border-radius: 6px; font-weight: 500; color: var(--ui-mdpc-strong); cursor: pointer; }
 .ui-mdpc__fly-row[data-active] { background: var(--ui-mdpc-fill); }
 .ui-mdpc__fly-row .ui-mdpc__title-name { flex: 1; }
+.ui-mdpc__fly-detail { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; font-size: 12px; font-weight: 400; line-height: 16px; color: var(--ui-mdpc-muted); white-space: nowrap; text-overflow: ellipsis; }
 .ui-mdpc__fly-note { margin: 4px -4px -4px; padding: 6px 12px 8px; border-top: 0.5px solid var(--ui-mdpc-line); font-size: 12px; line-height: 16px; color: var(--ui-mdpc-muted); }
 @keyframes ui-mdpc-fly-in { from { opacity: 0; transform: translateX(-4px) scale(0.98); } }
 @keyframes ui-mdpc-fly-in-left { from { opacity: 0; transform: translateX(4px) scale(0.98); } }

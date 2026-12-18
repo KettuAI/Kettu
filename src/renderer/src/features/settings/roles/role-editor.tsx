@@ -5,6 +5,7 @@ import { UserStar01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { EditableKettuRole, SaveKettuRoleParams } from '@shared/agent-host'
+import { resolveModelDisambiguators } from '@shared/provider-model-display'
 import {
   ROLE_FILE_BYTES,
   buildRolePreviewMarkdown,
@@ -30,6 +31,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
+import { rawChoiceModelId } from '@renderer/features/session/composer/model-list'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { menuAgents } from '@renderer/features/session/new-session/start-options'
 import { errorMessage } from '@renderer/lib/host'
@@ -264,6 +266,20 @@ export function RoleEditorPage({
     const opt = selectedAgentOptions?.config.find((o) => o.category === 'model' && isSelect(o))
     return opt?.choices ?? []
   }, [selectedAgentOptions])
+
+  const modelDisambiguators = useMemo(
+    () =>
+      resolveModelDisambiguators(
+        modelChoices.map((choice) => ({
+          key: choice.value,
+          displayName: choice.name,
+          modelId: rawChoiceModelId(choice),
+          sourceId: choice.group ?? '',
+          sourceName: choice.group ?? '',
+        })),
+      ),
+    [modelChoices],
+  )
 
   const effortChoices = useMemo<readonly { value: string; name: string }[]>(() => {
     const byModel = model ? selectedAgentOptions?.levels?.[model] : undefined
@@ -633,10 +649,14 @@ export function RoleEditorPage({
                   fullWidth
                   options={[
                     { value: '', label: t('roles.editor.followAgentDefault') },
-                    ...modelChoices.map((choice) => ({
-                      value: choice.value,
-                      label: choice.name,
-                    })),
+                    ...modelChoices.map((choice) => {
+                      const detail = modelDisambiguators.get(choice.value)
+                      return {
+                        value: choice.value,
+                        label: choice.name,
+                        ...(detail ? { meta: detail, hint: detail } : {}),
+                      }
+                    }),
                     ...(model && !modelChoices.some((c) => c.value === model)
                       ? [{ value: model, label: model }]
                       : []),
