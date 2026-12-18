@@ -1619,6 +1619,7 @@ export class AgentHost {
       },
       local: () => this.settingsLocal(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
       ask: (sessionId, ask) => this.sessions.settingsAsked(sessionId, ask, SETTINGS_WAIT_MS),
       recorded: (sessionId, items) => this.sessions.settingsRecorded(sessionId, items),
@@ -1755,6 +1756,7 @@ export class AgentHost {
       settle: (sessionId, entryId, outcome) =>
         this.sessions.routineSettled(sessionId, entryId, outcome),
       directApply: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       recordApplied: (sessionId, ask, outcome) =>
         this.sessions.routineApplied(sessionId, ask, outcome),
     })
@@ -1794,6 +1796,7 @@ export class AgentHost {
         })
       },
       directSwitch: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       recorded: (sessionId, ask, restore) => this.sessions.mcpRecorded(sessionId, ask, restore),
       ask: (sessionId, ask) => this.sessions.mcpAsked(sessionId, ask, MCP_WAIT_MS),
       settle: (sessionId, entryId, outcome, restore) =>
@@ -1888,6 +1891,7 @@ export class AgentHost {
       },
       agents: () => this.agents.statuses(),
       directAccess: (sessionId) => this.sessions.directConfigAccess(sessionId),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       isBotWork: (sessionId) => this.sessions.isBotWork(sessionId),
       recorded: (sessionId, ask, outcome, restore) =>
         this.sessions.extensionRecorded(sessionId, ask, outcome, restore),
@@ -1947,6 +1951,7 @@ export class AgentHost {
       ask: (sessionId, ask, waitMs) => this.sessions.botAsked(sessionId, ask, waitMs),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.botSettled(sessionId, entryId, outcome),
+      fullAccess: (sessionId) => this.sessions.isSessionFullAccess(sessionId),
       canAutoApplyBotChange: (sessionId) => this.sessions.directConfigAccess(sessionId),
       canAutoApplySelfUpdate: (sessionId) =>
         this.settings.strictPermissions !== true &&
@@ -2338,7 +2343,9 @@ export class AgentHost {
           driver: new ComputerDriver({ path: computer.driverPath, log, platform }),
           self: { pids: [computer.selfPid, process.pid], ids: computer.selfIds },
           settings: () => this.settings.computerUse,
-          allowAppsDirectly: (sessionId) => this.sessions.relaxedSurfaceAccess(sessionId),
+          allowAppsDirectly: (sessionId) =>
+            this.sessions.isSessionFullAccess(sessionId) ||
+            this.sessions.relaxedSurfaceAccess(sessionId),
           turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
           sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
           asked: (sessionId, requestId, app) =>
@@ -2571,9 +2578,13 @@ export class AgentHost {
           this.bots.botIdOfMainSession(caller.sessionId) ??
           this.bots.botIdOfChat(caller.sessionId) ??
           this.sessions.botIdOfSession(caller.sessionId),
-        requiresConfirmation: (caller) => this.sessions.isExternalBotSession(caller.sessionId),
+        requiresConfirmation: (caller) =>
+          !this.sessions.isSessionFullAccess(caller.sessionId) &&
+          this.sessions.isExternalBotSession(caller.sessionId),
         directGlobal: (caller) =>
-          !caller.external && this.sessions.directConfigAccess(caller.sessionId),
+          !caller.external &&
+          (this.sessions.isSessionFullAccess(caller.sessionId) ||
+            this.sessions.directConfigAccess(caller.sessionId)),
         written: (sessionId, write) => this.sessions.memoryWritten(sessionId, write),
         proposed: (sessionId, proposal) =>
           this.sessions.memoryProposed(sessionId, proposal, (entryId) => {
@@ -2593,6 +2604,8 @@ export class AgentHost {
             ? false
             : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
               this.sessions.relaxedSurfaceAccess(sessionId),
+        isFullAccess: (sessionId) =>
+          !isExternalStarter(sessionId) && this.sessions.isSessionFullAccess(sessionId),
         ask: (sessionId, tab) =>
           this.sessions.surfaceAccessAsked(
             sessionId,
@@ -2640,6 +2653,8 @@ export class AgentHost {
             ? false
             : this.sessions.surfaceAccessOf(sessionId).fullAccess ||
               this.sessions.relaxedSurfaceAccess(sessionId),
+        isFullAccess: (sessionId) =>
+          !isExternalStarter(sessionId) && this.sessions.isSessionFullAccess(sessionId),
         used: (sessionId, name) => this.sessions.surfaceUsed(sessionId, 'device', name),
         shared: (sessionId, deviceId) => sharedWith(this.sharedDevices, deviceId, sessionId),
         allowAlways: (deviceId) => this.deviceAccess.add(deviceId),
@@ -8598,9 +8613,11 @@ export class AgentHost {
       this.browserAskAnsweredPending.delete(page)
     }
     const strictOrigins =
-      this.settings.strictPermissions === true ||
-      isExternalStarter(page) ||
-      this.sessions.requiresStrictBrowserOrigins(page)
+      !isExternalStarter(page) && this.sessions.isSessionFullAccess(page)
+        ? false
+        : this.settings.strictPermissions === true ||
+          isExternalStarter(page) ||
+          this.sessions.requiresStrictBrowserOrigins(page)
     const enrichedRequest: BrowserCallRequest = { ...request, strictOrigins }
     if (asking) {
       this.browserAsksInFlight.set(page, (this.browserAsksInFlight.get(page) ?? 0) + 1)

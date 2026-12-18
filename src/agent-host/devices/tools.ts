@@ -307,8 +307,10 @@ export interface DeviceToolDeps {
   /** Devices the user always allows, kept on the host. */
   alwaysAllowed(deviceId: string): boolean
   allowAlways(deviceId: string): void
-  /** Full access uses a device without asking. */
+  /** Full access (or relaxed surface access) uses a simulator/emulator without asking. */
   fullAccess?(sessionId: string): boolean
+  /** True only when the session is explicitly in Full access mode (also allows physical devices). */
+  isFullAccess?(sessionId: string): boolean
   /** Full access let the agent use a device without asking: the thread says so. */
   used?(sessionId: string, name: string): void
   /** The user referenced the device in a message to the session, which allows it. */
@@ -590,7 +592,10 @@ export class DeviceTools {
     if (opening && device.kind !== 'physical' && device.sessionId !== sessionId) {
       return this.allow(sessionId, deviceId)
     }
-    if (device.kind !== 'physical' && this.deps.fullAccess?.(sessionId)) {
+    if (
+      this.deps.isFullAccess?.(sessionId) ||
+      (device.kind !== 'physical' && this.deps.fullAccess?.(sessionId))
+    ) {
       this.deps.used?.(sessionId, device.name)
       return this.allow(sessionId, deviceId)
     }

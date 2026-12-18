@@ -4728,9 +4728,9 @@
     },
     "tier": {
       "standard": "普通（Standard）",
-      "standardDesc": "开发、测试或预发环境。在 Auto / Full Access 下，持有执行租约且 ≤3 台非高危命令可自动执行。",
+      "standardDesc": "开发、测试或预发环境。在 Auto 下持有执行租约且 ≤3 台非高危命令可自动执行；完全访问下全部直接执行。",
       "production": "生产（Production）",
-      "productionDesc": "任何命令一律强制弹窗审批（Full Access 也不豁免），批量时默认开启单台试跑。"
+      "productionDesc": "非完全访问模式下任何命令都需要弹窗审批，批量时默认开启单台试跑。"
     },
     "fields": {
       "alias": "别名",
