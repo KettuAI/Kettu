@@ -18,6 +18,8 @@
     "emptyInline": "· None",
     "openShort": "Open",
     "openProject": "Open project…",
+    "collapseAllGroups": "Collapse all groups",
+    "expandAllGroups": "Expand all groups",
     "locateSession": "Locate current session",
     "locateSessionUnavailable": {
       "noSession": "No active session to locate",
@@ -744,7 +746,6 @@
     "empty": "No sessions on this host yet.",
     "new": "New",
     "newOn": "On {{name}}",
-    "foldAll": "Collapse all projects",
     "settings": "Host settings…"
   },
   "account": {
