@@ -240,7 +240,7 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
       ? [
           {
             label: t('listing.facts.version'),
-            value: <span className="mx-mono">{listing.version}</span>,
+            value: listing.version,
           },
         ]
       : []),

@@ -218,7 +218,7 @@ export function ThemeListingPage({
     },
     {
       label: t('marketplace:listing.facts.version'),
-      value: <span className="mx-mono">{listing.version}</span>,
+      value: listing.version,
     },
     ...(!Number.isNaN(updated)
       ? [{ label: t('marketplace:listing.facts.updated'), value: mediumAgo(updated) }]

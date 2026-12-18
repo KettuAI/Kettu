@@ -778,7 +778,7 @@ function ListedOther({
       })
       items.push({
         label: t('listing.facts.version'),
-        value: <span className="mx-mono">{listing.version}</span>,
+        value: listing.version,
       })
       if (!Number.isNaN(updated)) {
         items.push({ label: t('listing.facts.updated'), value: formatUpdated(updated) })
@@ -811,7 +811,7 @@ function ListedOther({
         },
         {
           label: t('listing.facts.version'),
-          value: <span className="mx-mono">{listing.version}</span>,
+          value: listing.version,
         },
         ...(!Number.isNaN(updated)
           ? [{ label: t('listing.facts.updated'), value: formatUpdated(updated) }]
@@ -826,7 +826,7 @@ function ListedOther({
         { label: t('itemPage.facts.source'), value: `@${listing.handle}` },
         {
           label: t('listing.facts.version'),
-          value: <span className="mx-mono">{listing.version}</span>,
+          value: listing.version,
         },
         ...(!Number.isNaN(updated)
           ? [{ label: t('listing.facts.updated'), value: formatUpdated(updated) }]
@@ -838,7 +838,7 @@ function ListedOther({
       return [
         {
           label: t('listing.facts.version'),
-          value: <span className="mx-mono">{listing.version}</span>,
+          value: listing.version,
         },
         ...(!Number.isNaN(updated)
           ? [{ label: t('listing.facts.updated'), value: formatUpdated(updated) }]
@@ -862,7 +862,7 @@ function ListedOther({
         : []),
       {
         label: t('listing.facts.version'),
-        value: <span className="mx-mono">{listing.version}</span>,
+        value: listing.version,
       },
       ...(!Number.isNaN(updated)
         ? [{ label: t('listing.facts.updated'), value: formatUpdated(updated) }]

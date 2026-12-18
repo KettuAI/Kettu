@@ -1,0 +1,915 @@
+/* Marketplace Installed cards, Themes mini-window previews, Empty state, and Built into Kettu page.
+   All colors come from app theme tokens so light and dark modes follow automatically.
+   No text is truncated with ellipses or line clamps; longer copy wraps cleanly. */
+
+/* ── Top summary line ("N installed on this computer" ... updates · checked · refresh · Update all) ── */
+.mx-isum {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.mx-isum__sp {
+  flex: 1;
+  min-width: 12px;
+}
+
+.mx-isum__up {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fill-ink);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.mx-isum__up-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--control-on);
+  flex: none;
+}
+
+.mx-isum__dim {
+  color: var(--thread-muted);
+}
+
+.mx-isum__refresh {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  color: var(--fill-ink);
+  cursor: pointer;
+  transition: background-color var(--duration-xs) ease;
+}
+
+.mx-isum__refresh:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.mx-isum__refresh:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.mx-isum__refresh:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* ── Kind sections ─────────────────────────────────────────────────── */
+.mx-igroup {
+  margin-top: 26px;
+}
+
+.mx-isum + .mx-igroup {
+  margin-top: 18px;
+}
+
+.mx-igroup__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 2px 8px;
+}
+
+.mx-igroup__head h2 {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--fill-ink);
+}
+
+.mx-igroup__n {
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--thread-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.mx-igroup__end {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--thread-muted);
+}
+
+.mx-igroup__acts {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── Agent import hint strip ───────────────────────────────────────── */
+.mx-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 10px 12px 10px 14px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-primary);
+}
+
+.mx-hint__ic {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-secondary);
+  flex: none;
+}
+
+.mx-hint__marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.mx-hint__text {
+  flex: 1;
+  min-width: 180px;
+}
+
+.mx-hint__text b {
+  font-weight: 500;
+  color: var(--fill-ink);
+}
+
+.mx-hint__acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+}
+
+/* ── Card grids (2-up for kinds & Needs you, 3-up for Themes) ─────── */
+.mx-icgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mx-icgrid[data-cols='3'] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@container ui-as-main (max-width: 720px) {
+  .mx-icgrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mx-icgrid[data-cols='3'] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container ui-as-main (max-width: 500px) {
+  .mx-icgrid[data-cols='3'] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ── Installed item card (no left stripe, no chevron except Built into Kettu) ── */
+.mx-ic {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 66px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  transition: box-shadow var(--duration-xs) ease;
+}
+
+.mx-ic:hover {
+  box-shadow:
+    var(--card-shadow),
+    0 0 0 1px var(--border-default);
+}
+
+.mx-ic:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.mx-ic .k-mkt-tile:not([data-size]),
+.mx-ic .k-native-tile,
+.mx-ic .k-mkt-kettu-tile,
+.mx-ic .mx-ic__tile {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  flex: none;
+}
+
+.mx-ic .k-mkt-tile:not([data-size]) svg {
+  width: 20px;
+  height: 20px;
+}
+
+.mx-ic__tile {
+  display: inline-grid;
+  place-items: center;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.mx-ic__t {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mx-ic__n {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--fill-ink);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: break-word;
+}
+
+.mx-ic__s {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  row-gap: 2px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--thread-muted);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.mx-ic__ok {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+
+.mx-ic__warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--attention);
+  font-weight: 500;
+}
+
+.mx-ic__warn > svg {
+  flex: none;
+}
+
+.mx-ic__why {
+  flex-basis: 100%;
+  color: var(--text-secondary);
+}
+
+.mx-ic__marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.mx-ic__upd {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--primary-foreground);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mx-ic__upd:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.mx-ic__upd:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.mx-ic__e {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--thread-faint);
+  flex: none;
+}
+
+.mx-ic__e .mx-get {
+  height: 26px;
+}
+
+.mx-ic__e .mx-ic__link {
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  font: 500 12px/18px var(--font);
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mx-ic__e .mx-ic__link:hover:not(:disabled) {
+  color: var(--fill-ink);
+}
+
+.mx-ic__e .mx-ic__link:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.mx-ic__chev {
+  display: inline-flex;
+  color: var(--thread-faint);
+}
+
+.mx-ic[data-state='off'] .mx-ic__n {
+  color: var(--text-secondary);
+}
+
+.mx-ic[data-state='off'] > :first-child {
+  opacity: 0.55;
+}
+
+.mx-ic[data-state='warn'] {
+  align-items: start;
+}
+
+.mx-ic[data-state='warn'] .mx-ic__e {
+  align-self: center;
+}
+
+/* ── Theme mini-window cards (3 to a row, blue ring when in use, never a switch) ── */
+.mx-tc {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+  cursor: pointer;
+  min-width: 0;
+  transition: box-shadow var(--duration-xs) ease;
+}
+
+.mx-tc:hover {
+  box-shadow:
+    var(--card-shadow),
+    0 0 0 1px var(--border-default);
+}
+
+.mx-tc:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.mx-tc[data-inuse] {
+  box-shadow:
+    var(--card-shadow),
+    0 0 0 1.5px var(--control-on);
+}
+
+.mx-tc[data-inuse]:hover {
+  box-shadow:
+    var(--card-shadow),
+    0 0 0 1.5px var(--control-on);
+}
+
+.mx-tc__pv {
+  position: relative;
+  height: 92px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--pv-app);
+  overflow: hidden;
+  flex: none;
+}
+
+.mx-tc__sd {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 30%;
+  padding: 12px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--pv-sidebar);
+}
+
+.mx-tc__sd i {
+  display: block;
+  height: 7px;
+  border-radius: 3px;
+  background: var(--pv-ink);
+  opacity: 0.1;
+}
+
+.mx-tc__sd i:first-child {
+  opacity: 0.16;
+}
+
+.mx-tc__bb {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  width: 38%;
+  height: 14px;
+  border-radius: 7px;
+  background: var(--pv-bubble);
+}
+
+.mx-tc__ln {
+  position: absolute;
+  left: calc(30% + 12px);
+  top: 36px;
+  width: 46%;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--pv-ink);
+  opacity: 0.22;
+}
+
+.mx-tc__ln--short {
+  top: 48px;
+  width: 34%;
+  opacity: 0.14;
+}
+
+.mx-tc__cd {
+  position: absolute;
+  left: calc(30% + 12px);
+  right: 12px;
+  top: 62px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--pv-card);
+}
+
+.mx-tc__accent {
+  position: absolute;
+  left: 8px;
+  top: 6px;
+  width: 22px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--pv-accent);
+}
+
+.mx-tc__b {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 11px 14px;
+  min-width: 0;
+}
+
+.mx-tc__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mx-tc__inuse {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 64px;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex: none;
+}
+
+/* ── Installed empty state (compact, no grey slab) ────────────────── */
+.mx-iempty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 56px 0 36px;
+}
+
+.mx-iempty__ic {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+.mx-iempty h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 500;
+  color: var(--fill-ink);
+}
+
+.mx-iempty p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text-secondary);
+  max-width: 420px;
+}
+
+.mx-iempty__acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.mx-iempty-starters {
+  margin-top: 24px;
+}
+
+/* ── Built into Kettu page (plain-words tool groups, preset menu, context card) ── */
+.k-mkt-listing .mx-hero .k-mkt-kettu-tile {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+}
+
+.mx-bi-drop {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 6px 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--text-secondary);
+  font: 400 12.5px/18px var(--font);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+
+.mx-bi-drop b {
+  font-weight: 500;
+  color: var(--fill-ink);
+}
+
+.mx-bi-drop:hover {
+  background: var(--bg-hover);
+}
+
+.mx-bi-drop:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.mx-bi-card {
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+}
+
+.mx-bi-group {
+  position: relative;
+}
+
+.mx-bi-group + .mx-bi-group::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 58px;
+  right: 0;
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+.mx-bi-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 56px;
+  padding: 10px 14px;
+  cursor: pointer;
+  transition: background-color var(--duration-xs) ease;
+}
+
+.mx-bi-row:hover {
+  background: var(--bg-hover);
+}
+
+.mx-bi-row:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.mx-bi-group[data-focused] > .mx-bi-row {
+  background: var(--primary-from);
+}
+
+.mx-bi-gic {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  flex: none;
+}
+
+.mx-bi-row__text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.mx-bi-row__name {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--fill-ink);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.mx-bi-row__sub {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--thread-muted);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.mx-bi-row__end {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--thread-muted);
+  font-size: 12px;
+  flex: none;
+}
+
+.mx-bi-cost {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--thread-muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 40px;
+  text-align: right;
+}
+
+.mx-bi-chev {
+  display: inline-flex;
+  color: var(--thread-faint);
+  transition: transform var(--duration-xs) ease;
+}
+
+.mx-bi-chev[data-open] {
+  transform: rotate(90deg);
+}
+
+.mx-bi-drawer {
+  padding: 10px 14px 12px 58px;
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mx-bi-drawer__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--thread-muted);
+}
+
+.mx-bi-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mx-bi-tool {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.mx-bi-tool[data-off] {
+  opacity: 0.62;
+}
+
+.mx-bi-tool__main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mx-bi-tool__name {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--fill-ink);
+  overflow-wrap: anywhere;
+}
+
+.mx-bi-tool__desc {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-secondary);
+}
+
+.mx-bi-tool__cost {
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--thread-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mx-bi-loadmore {
+  display: flex;
+  justify-content: center;
+  margin-top: 14px;
+}
+
+.mx-bi-help {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--thread-muted);
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.mx-bi-help > svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+/* ── Context card in Built into Kettu rail ─────────────────────────── */
+.mx-ctx {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+.mx-ctx__big {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mx-ctx__big b {
+  font-size: 20px;
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--fill-ink);
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.mx-ctx__big span {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--thread-muted);
+}
+
+.mx-ctxbar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+}
+
+.mx-ctxbar__upfront {
+  display: block;
+  height: 100%;
+  background: var(--control-on);
+}
+
+.mx-ctxbar__lazy {
+  display: block;
+  height: 100%;
+  background: color-mix(in srgb, var(--control-on) 30%, transparent);
+}
+
+.mx-ctx__key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--thread-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mx-ctx__key span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mx-ctx__swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--control-on);
+  flex: none;
+}
+
+.mx-ctx__swatch[data-lazy] {
+  background: color-mix(in srgb, var(--control-on) 30%, transparent);
+}
+
+.mx-ctx__note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--thread-muted);
+}
+
+.mx-bi-ext-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--border-subtle);
+}

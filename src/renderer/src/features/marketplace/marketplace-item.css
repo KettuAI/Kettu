@@ -627,12 +627,8 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-.mx-more-list .mx-drow {
-  padding: 11px 0;
-}
-
-.mx-more-list .mx-drow + .mx-drow {
-  border-top: 1px solid var(--border-subtle);
+.mx-more-list .mx-drow:first-child::before {
+  display: none;
 }
 
 /* ── SKILL.md Markdown preview card ───────────────────────────────── */

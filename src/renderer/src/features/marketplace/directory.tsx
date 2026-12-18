@@ -555,30 +555,6 @@ export function Directory({
     })
   }
 
-  const installedUpdateBar: ReactNode = (
-    <div className="mx-installed-check">
-      {latestCheckedAt && !checkingUpdates && (
-        <span className="mx-check-meta__ago">
-          {t('updates.checkedAgo', { time: mediumAgo(latestCheckedAt) })}
-        </span>
-      )}
-      <Button
-        size="sm"
-        variant="ghost"
-        disabled={checkingUpdates || singleHostAway}
-        className="mx-check-btn"
-        icon={
-          <span className={checkingUpdates ? 'mx-spin inline-flex' : 'inline-flex'}>
-            <Icon icon={RefreshIcon} size={14} />
-          </span>
-        }
-        onClick={handleCheckAllUpdates}
-      >
-        {checkingUpdates ? t('updates.checking') : t('updates.checkUpdates')}
-      </Button>
-    </div>
-  )
-
   return (
     <div className="ui-as-integrations k-mkt mx">
       <MarketShellHeader
@@ -625,7 +601,10 @@ export function Directory({
                   }
                   onOpenDiscover={() => setMarketplaceTab('all')}
                   onPublishPath={(path) => openPublishWizard({ choice: { path, draftId: null } })}
-                  updateCheckBar={installedUpdateBar}
+                  checkingUpdates={checkingUpdates}
+                  latestCheckedAt={latestCheckedAt}
+                  checkUpdatesDisabled={singleHostAway}
+                  onCheckAllUpdates={handleCheckAllUpdates}
                 />
               </Suspense>
             </div>
