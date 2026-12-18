@@ -907,7 +907,7 @@ function Facts({ entry }: { entry: WireWorkflowEntry }) {
       {origin?.kind === 'community' && (
         <span>
           <small>{t('listing.facts.version')}</small>
-          <b className="k-mkt-mono">{origin.version}</b>
+          <b>{origin.version}</b>
         </span>
       )}
       {entry.addedAt !== null && (

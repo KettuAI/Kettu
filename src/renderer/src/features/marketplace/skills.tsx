@@ -612,7 +612,7 @@ function ManagedSkillListing({
       ? [
           {
             label: t('listing.facts.version'),
-            value: <span className="mx-mono">{version.slice(0, 7)}</span>,
+            value: version.slice(0, 7),
           },
         ]
       : []),
