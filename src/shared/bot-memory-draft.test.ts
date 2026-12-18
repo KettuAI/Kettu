@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   canSubmitBotMemory,
   isBotMemoryDraftDirty,
+  isBotMemoryDraftEqual,
   isBotMemoryLoading,
   sameBotMemoryTarget,
   shouldHydrateBotMemory,
@@ -209,6 +210,53 @@ describe('bot-memory-draft', () => {
         { botId: 'b1', mode: 'edit', entryId: 'm1', from: 'chat' },
         { botId: 'b1', mode: 'create', from: 'chat' },
       ),
+    ).toBe(false)
+  })
+
+  it('compares saved snapshots against live drafts to catch edits typed during save (#6936, #6996)', () => {
+    const savedSnapshot: BotMemoryDraftFields = {
+      title: 'Release notes format',
+      description: 'Keep changelog concise',
+      body: 'Group changes by user-facing impact.',
+    }
+
+    expect(
+      isBotMemoryDraftEqual(
+        {
+          title: '  Release notes format ',
+          description: 'Keep changelog concise',
+          body: 'Group changes by user-facing impact.\r\n',
+        },
+        savedSnapshot,
+      ),
+    ).toBe(true)
+
+    const editedDuringSave: BotMemoryDraftFields = {
+      ...savedSnapshot,
+      body: `${savedSnapshot.body}\nInclude migration notes.`,
+    }
+    expect(isBotMemoryDraftEqual(editedDuringSave, savedSnapshot)).toBe(false)
+
+    // In create mode after a first save establishes a baseline, extra edits stay dirty and reverting clears dirty.
+    expect(
+      isBotMemoryDraftDirty({
+        mode: 'create',
+        loadedEntry: true,
+        entry: savedSnapshot,
+        draft: editedDuringSave,
+        isReadOnly: false,
+        degraded: false,
+      }),
+    ).toBe(true)
+    expect(
+      isBotMemoryDraftDirty({
+        mode: 'create',
+        loadedEntry: true,
+        entry: savedSnapshot,
+        draft: savedSnapshot,
+        isReadOnly: false,
+        degraded: false,
+      }),
     ).toBe(false)
   })
 })
