@@ -1963,7 +1963,8 @@ export function botsHostClosed(hostId: string): void {
   useBotsStore.setState((state) => {
     const gone = new Set(Object.keys(state.homes).filter((id) => state.homes[id] === hostId))
     const hasChannels = hostId in state.remoteChannels
-    if (gone.size === 0 && !hasChannels) return state
+    const hasSynced = hostId in state.syncedAt
+    if (gone.size === 0 && !hasChannels && !hasSynced) return state
     const byId = { ...state.byId }
     const homes = { ...state.homes }
     const pendingMain = { ...state.pendingMain }
@@ -1986,6 +1987,8 @@ export function botsHostClosed(hostId: string): void {
     )
     const remoteChannels = hasChannels ? { ...state.remoteChannels } : state.remoteChannels
     if (hasChannels) delete remoteChannels[hostId]
+    const syncedAt = hasSynced ? { ...state.syncedAt } : state.syncedAt
+    if (hasSynced) delete syncedAt[hostId]
     return {
       byId,
       homes,
@@ -1993,6 +1996,7 @@ export function botsHostClosed(hostId: string): void {
       memoryProposals,
       requestsById,
       ...(hasChannels ? { remoteChannels } : {}),
+      ...(hasSynced ? { syncedAt } : {}),
       ...(emptyStartChanged ? { emptyStart } : {}),
     }
   })
