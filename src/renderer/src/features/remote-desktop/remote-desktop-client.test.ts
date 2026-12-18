@@ -1522,6 +1522,115 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(useRemoteDesktopSessionsStore.getState().byKey['host-timeout']?.phase).toBe('live')
     expect(conn2.isClosed()).toBe(false)
   })
+
+  it('unsubscribes legacy status events when remoteDesktop.open fails (#7118)', async () => {
+    const subs: {
+      listener: (event: RemoteDesktopEvent) => void
+      unsub: ReturnType<typeof vi.fn>
+    }[] = []
+    const openDeferreds: Deferred<unknown>[] = []
+    const requestMock = vi.fn((_hostId: string | null, method: string) => {
+      if (method === 'remoteDesktop.status') return Promise.resolve(makeStatus())
+      if (method === 'remoteDesktop.close') return Promise.resolve({ ok: true })
+      if (method === 'remoteDesktop.open') {
+        const deferred = createDeferred<unknown>()
+        openDeferreds.push(deferred)
+        return deferred.promise
+      }
+      return Promise.resolve({ ok: true })
+    })
+
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => null,
+      request: requestMock as never,
+      subscribe: (_hostId, listener) => {
+        const unsub = vi.fn()
+        subs.push({ listener, unsub })
+        return unsub
+      },
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 5 * 60_000,
+    })
+
+    // 1. Failed open on current epoch unsubscribes and stops status updates from mutating the errored entry.
+    attachRemoteDesktopViewer('host-legacy-fail', 'Legacy Fail', noopCanvasSink)
+    expect(subs).toHaveLength(1)
+    expect(subs[0]!.unsub).not.toHaveBeenCalled()
+
+    openDeferreds[0]!.reject(Object.assign(new Error('Permission denied'), { code: 'denied' }))
+    await flushMicrotasks()
+
+    expect(subs[0]!.unsub).toHaveBeenCalledTimes(1)
+    const errored = useRemoteDesktopSessionsStore.getState().byKey['host-legacy-fail']!
+    expect(errored.phase).toBe('error')
+    expect(errored.viewerError).toEqual({ code: 'denied', message: 'Permission denied' })
+
+    subs[0]!.listener({
+      type: 'remoteDesktop.status',
+      status: makeStatus({
+        activeController: {
+          viewerId: 'other-viewer',
+          deviceId: 'other',
+          deviceName: 'Other Mac',
+          via: 'direct',
+        },
+        agentOperator: { sessionId: 'sess-1', agentName: 'Claude Code' },
+        displays: [
+          {
+            id: 1,
+            index: 0,
+            name: 'Primary',
+            width: 1920,
+            height: 1080,
+            scaleFactor: 2,
+            primary: true,
+          },
+        ],
+      }),
+    })
+
+    const afterStatus = useRemoteDesktopSessionsStore.getState().byKey['host-legacy-fail']!
+    expect(afterStatus.phase).toBe('error')
+    expect(afterStatus.activeController).toBeNull()
+    expect(afterStatus.agentOperator).toBeNull()
+    expect(afterStatus.displays).toEqual([])
+
+    // 2. A stale open rejection from an earlier epoch must not unsubscribe the newer epoch's listener.
+    attachRemoteDesktopViewer('host-legacy-race', 'Legacy Race', noopCanvasSink)
+    expect(subs).toHaveLength(2)
+    reconnectRemoteDesktopSession('host-legacy-race', 'Legacy Race')
+    expect(subs).toHaveLength(3)
+    expect(subs[1]!.unsub).toHaveBeenCalledTimes(1)
+    expect(subs[2]!.unsub).not.toHaveBeenCalled()
+
+    openDeferreds[2]!.resolve({
+      viewerId: 'v-live',
+      mode: 'control',
+      displays: [],
+      activeDisplayIndex: 0,
+      codec: 'h264',
+      hardwareEncoder: true,
+      width: 1920,
+      height: 1080,
+      activeController: null,
+    })
+    openDeferreds[1]!.reject(new Error('Stale open failed'))
+    await flushMicrotasks()
+
+    expect(subs[2]!.unsub).not.toHaveBeenCalled()
+    expect(useRemoteDesktopSessionsStore.getState().byKey['host-legacy-race']?.phase).toBe('live')
+    subs[2]!.listener({
+      type: 'remoteDesktop.status',
+      status: makeStatus({
+        agentOperator: { sessionId: 'sess-live', agentName: 'Codex' },
+      }),
+    })
+    expect(
+      useRemoteDesktopSessionsStore.getState().byKey['host-legacy-race']?.agentOperator,
+    ).toEqual({ sessionId: 'sess-live', agentName: 'Codex' })
+  })
 })
 
 describe('computeRemoteDesktopAvailability conditional sidebar visibility', () => {

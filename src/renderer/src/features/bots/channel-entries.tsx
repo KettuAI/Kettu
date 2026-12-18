@@ -612,6 +612,8 @@ export function ChannelEntryPage({
   const [editing, setEditing] = useState(false)
   const [testing, setTesting] = useState(false)
   const [leaving, setLeaving] = useState(false)
+  const [disconnecting, setDisconnecting] = useState(false)
+  const disconnectingRef = useRef(false)
   const now = useNow()
   const takenToday = useBotsStore((s) =>
     botChannelTodayCount(botChats(bot), requestsOfBot(s.requestsById, bot.id), channelKey, now),
@@ -674,6 +676,21 @@ export function ChannelEntryPage({
       warn(error)
     } finally {
       setTesting(false)
+    }
+  }
+
+  const leave = async () => {
+    if (disconnectingRef.current) return
+    disconnectingRef.current = true
+    setLeaving(false)
+    setDisconnecting(true)
+    try {
+      await disconnectChannel(bot.id, channelKey)
+    } catch (error) {
+      warn(error)
+    } finally {
+      disconnectingRef.current = false
+      setDisconnecting(false)
     }
   }
 
@@ -800,7 +817,7 @@ export function ChannelEntryPage({
                   <small>{t('channel.leaveHint', { noun: thing, channel: name })}</small>
                 </span>
                 <span className="ui-sg-control">
-                  <DangerButton onClick={() => setLeaving(true)}>
+                  <DangerButton busy={disconnecting} onClick={() => setLeaving(true)}>
                     {t('channel.leaveButton')}
                   </DangerButton>
                 </span>
@@ -841,7 +858,11 @@ export function ChannelEntryPage({
             <AlertDialogCancel>{t('channel.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              onClick={() => void disconnectChannel(bot.id, channelKey).catch(warn)}
+              disabled={disconnecting}
+              onClick={() => {
+                if (!leaving) return
+                void leave()
+              }}
             >
               {t('channel.leaveConfirm')}
             </AlertDialogAction>
