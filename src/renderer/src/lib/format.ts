@@ -515,6 +515,7 @@ const BALANCE_LABELS = {
   'Prepaid balance': 'usage:limits.prepaidBalance',
   'Extra usage': 'usage:limits.extraUsage',
   'Add-on credits': 'usage:limits.addOnCredits',
+  'Workspace AI Credits': 'usage:limits.workspaceAiCredits',
   'Recharge balance': 'usage:limits.rechargeBalance',
   'Bonus balance': 'usage:limits.bonusBalance',
 } as const

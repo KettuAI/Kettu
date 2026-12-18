@@ -6,7 +6,7 @@ import path from 'node:path'
 import { agent, methods, type SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import type { PlanLimit } from '@shared/agent-host'
+import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
 import {
   applyPatches,
   threadFromSnapshot,
@@ -104,6 +104,7 @@ function connectMockAgy(options: { version: string; usageReplies: string[] }) {
   const newSessionParams: unknown[] = []
   const promptCalls: Array<{ sessionId: string; text: string }> = []
   const observedLimits: PlanLimit[][] = []
+  const observedBalances: ProviderBalance[][] = []
 
   const app = agent({ name: 'Antigravity ACP Server' })
     .onRequest(methods.agent.initialize, () => ({
@@ -151,6 +152,9 @@ function connectMockAgy(options: { version: string; usageReplies: string[] }) {
     limitsObserved: (limits) => {
       observedLimits.push(limits)
     },
+    balances: (balances) => {
+      observedBalances.push(balances)
+    },
   }
   const connection = AcpConnection.connect(inProcessTransport(app), {
     ...hooks,
@@ -158,7 +162,7 @@ function connectMockAgy(options: { version: string; usageReplies: string[] }) {
     name: 'Google Antigravity',
   })
 
-  return { connection, newSessionParams, promptCalls, observedLimits }
+  return { connection, newSessionParams, promptCalls, observedLimits, observedBalances }
 }
 
 describe('AcpConnection agy 1.5.31+ /usage integration', () => {
@@ -241,6 +245,51 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
     expect(await mock.connection.readLiveLimits!()).toBeNull()
     expect(await mock.connection.readLiveLimits!()).toBeNull()
     expect(mock.promptCalls).toHaveLength(3)
+
+    mock.connection.close()
+  })
+
+  it('returns untimed Workspace Team quota and forwards Workspace AI Credits balances from ACP /usage (#7264)', async () => {
+    const teamReply = [
+      '### Session',
+      '- Context: 2,048 / 1,048,576 tokens (0%)',
+      '',
+      '### Quota',
+      "- **Gemini Teams Quota**: Your usage draws from your organization's shared quota pool.",
+    ].join('\n')
+    const creditsReply = [
+      '### Session',
+      '- Context: 2,048 / 1,048,576 tokens (0%)',
+      '',
+      '### Quota',
+      '- **Workspace AI Credits**',
+      '  - Remaining: 500',
+    ].join('\n')
+    const mock = connectMockAgy({
+      version: '1.5.31',
+      usageReplies: [teamReply, creditsReply],
+    })
+    await mock.connection.initialize('1.0.0')
+    const { target } = makeTarget()
+    const main = await mock.connection.newSession('/repo', {})
+    mock.connection.register(main.sessionId, target)
+
+    const teamLimits = await mock.connection.readLiveLimits!()
+    expect(teamLimits).toEqual([
+      expect.objectContaining({
+        window: 'gemini_teams_quota_usage',
+        label: 'Usage · Gemini Teams Quota',
+        usedPercent: 0,
+        resetsAt: null,
+        state: 'ok',
+      }),
+    ])
+
+    const creditLimits = await mock.connection.readLiveLimits!()
+    expect(creditLimits).toEqual([])
+    expect(mock.observedBalances).toEqual([
+      [{ label: 'Workspace AI Credits', amount: 500, currency: 'credits' }],
+    ])
 
     mock.connection.close()
   })

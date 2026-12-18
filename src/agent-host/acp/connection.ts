@@ -4515,6 +4515,9 @@ export class AcpConnection implements AgentConnection {
       const observedAt = Date.now()
       const parsed = parseAntigravityAcpUsage(capturedUsageText, observedAt)
       if (parsed) {
+        if (parsed.usage.balances.length > 0) {
+          this.hooks.balances?.(parsed.usage.balances)
+        }
         if (parsed.usage.limits.length > 0) {
           this.hooks.limitsObserved?.(parsed.usage.limits, observedAt)
         }
@@ -5390,7 +5393,11 @@ export class AcpConnection implements AgentConnection {
           const now = Date.now()
           const parsed = parseAntigravityAcpUsage(text, now, existingLimits)
           if (!parsed) return null
+          if (parsed.usage.balances.length > 0) {
+            this.hooks.balances?.(parsed.usage.balances)
+          }
           if (parsed.usage.limits.length === 0) {
+            if (parsed.usage.balances.length > 0) return []
             return parsed.hasQuotaSection ? null : []
           }
           return parsed.usage.limits
