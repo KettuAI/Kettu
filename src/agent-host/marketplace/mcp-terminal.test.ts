@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -14,6 +14,15 @@ async function makeTempDir(): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-mcp-terminal-'))
   tempDirs.push(dir)
   return dir
+}
+
+async function fileExists(target: string): Promise<boolean> {
+  try {
+    await access(target)
+    return true
+  } catch {
+    return false
+  }
 }
 
 afterEach(async () => {
@@ -478,5 +487,153 @@ describe('McpTerminal Claude config lock serialization', () => {
     }
     expect(afterOff.claudeSaved).toBe('v2')
     expect(afterOff.mcpServers?.sample).toBeUndefined()
+  })
+})
+
+describe('McpTerminal restore removes files that did not exist before takeover', () => {
+  it('deletes a non-existent Codex config on initial backup restore, ignores ENOENT, and keeps restore reversible', async () => {
+    const dir = await makeTempDir()
+    const dataPath = path.join(dir, 'data')
+    const codexFile = path.join(dir, 'config.toml')
+    const key = randomBytes(32)
+    const library: MarketServer[] = [
+      {
+        id: 'manual:sample',
+        name: 'sample',
+        title: 'sample',
+        source: 'manual',
+        version: null,
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: 'https://example.com/mcp',
+          headers: [],
+        },
+        agents: ['codex'],
+        on: true,
+      },
+    ]
+    const owner: TerminalOwner = { id: 'codex', harness: 'codex', app: null, folder: null }
+    const log = (): void => {}
+
+    const terminal = new McpTerminal({
+      dataPath,
+      log,
+      ledger: terminalLedgerFile(dataPath, log),
+      library: () => library,
+      owners: async () => [owner],
+      files: () => [{ path: codexFile, layout: 'codex', agentId: 'codex' }],
+      claudeSettings: () => path.join(dir, 'settings.json'),
+      launch: () => ({ command: '/usr/local/bin/kettu', args: ['mcp', 'connect'] }),
+      dataArg: () => null,
+      key: () => key,
+      importOwn: async () => {},
+      giveTo: async () => {},
+      changed: () => {},
+    })
+
+    expect(await fileExists(codexFile)).toBe(false)
+    const plan = await terminal.plan('codex')
+    await terminal.turnOn('codex', plan.id)
+    expect(await fileExists(codexFile)).toBe(true)
+    const takenOverContent = await readFile(codexFile, 'utf8')
+    expect(takenOverContent).toContain('[mcp_servers.sample]')
+
+    const firstBackup = (await terminal.backups('codex')).find((backup) => backup.first)
+    expect(firstBackup).toBeDefined()
+
+    // Restoring the initial backup (blob: null) deletes the file instead of writing 0 bytes.
+    await terminal.restore('codex', firstBackup!.id)
+    expect(await fileExists(codexFile)).toBe(false)
+
+    // Restoring again when the file is already absent ignores ENOENT cleanly.
+    await terminal.restore('codex', firstBackup!.id)
+    expect(await fileExists(codexFile)).toBe(false)
+
+    // The pre-restore backup from the first restore can still bring the taken-over file back.
+    const restoreBackups = (await terminal.backups('codex')).filter(
+      (backup) => backup.reason === 'restore',
+    )
+    const firstRestoreBackup = restoreBackups[restoreBackups.length - 1]
+    expect(firstRestoreBackup).toBeDefined()
+    await terminal.restore('codex', firstRestoreBackup!.id)
+    expect(await readFile(codexFile, 'utf8')).toBe(takenOverContent)
+  })
+
+  it('removes Claude config and settings files under the Claude lock when restoring a null-blob initial backup', async () => {
+    const dir = await makeTempDir()
+    const dataPath = path.join(dir, 'data')
+    const claudeFile = path.join(dir, '.claude.json')
+    const settingsFile = path.join(dir, 'settings.json')
+    const key = randomBytes(32)
+    const library: MarketServer[] = [
+      {
+        id: 'manual:sample',
+        name: 'sample',
+        title: 'sample',
+        source: 'manual',
+        version: null,
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: 'https://example.com/mcp',
+          headers: [],
+        },
+        toolsOff: ['danger'],
+        agents: 'all',
+        on: true,
+      },
+    ]
+    const logs: { level: string; message: string }[] = []
+    const owner: TerminalOwner = {
+      id: 'claude-code',
+      harness: 'claude-code',
+      app: null,
+      folder: null,
+    }
+    const log = (level: 'debug' | 'info' | 'warn' | 'error', message: string): void => {
+      logs.push({ level, message })
+    }
+
+    const terminal = new McpTerminal({
+      dataPath,
+      log,
+      ledger: terminalLedgerFile(dataPath, log),
+      library: () => library,
+      owners: async () => [owner],
+      files: () => [{ path: claudeFile, layout: 'claude', agentId: 'claude-code' }],
+      claudeSettings: () => settingsFile,
+      launch: () => ({ command: '/usr/local/bin/kettu', args: ['mcp', 'connect'] }),
+      dataArg: () => null,
+      key: () => key,
+      importOwn: async () => {},
+      giveTo: async () => {},
+      changed: () => {},
+    })
+
+    expect(await fileExists(claudeFile)).toBe(false)
+    expect(await fileExists(settingsFile)).toBe(false)
+
+    const plan = await terminal.plan('claude-code')
+    await terminal.turnOn('claude-code', plan.id)
+    expect(await fileExists(claudeFile)).toBe(true)
+    expect(await fileExists(settingsFile)).toBe(true)
+
+    const firstBackup = (await terminal.backups('claude-code')).find((backup) => backup.first)
+    expect(firstBackup).toBeDefined()
+
+    // Hold the Claude lock so deletion must wait until Claude releases it.
+    const lockDir = `${claudeFile}.lock`
+    await mkdir(lockDir)
+    const restoring = terminal.restore('claude-code', firstBackup!.id)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(await fileExists(claudeFile)).toBe(true)
+
+    await rmdir(lockDir)
+    await restoring
+
+    expect(logs).toEqual([])
+    expect(await fileExists(claudeFile)).toBe(false)
+    expect(await fileExists(settingsFile)).toBe(false)
   })
 })
