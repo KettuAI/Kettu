@@ -1,38 +1,17 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ComponentProps,
-  type ReactNode,
-} from 'react'
-import {
-  AiBrain01Icon,
   ArrowUpRight01Icon,
   Cancel01Icon,
-  InformationCircleIcon,
-  Key01Icon,
-  PackageIcon,
-  PaintBoardIcon,
-  Settings02Icon,
-  Wifi01Icon,
   WifiDisconnected01Icon,
 } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { Components, ExtraProps } from 'streamdown'
 import type { Locale } from '@shared/locale'
 import {
   activeReleaseLocale,
   formatReleaseEyebrowDate,
-  groupReleaseItemsByArea,
-  parseInlineMarkdown,
   parseReleaseNotes,
   type ParsedReleaseNotes,
-  type ReleaseAreaId,
-  type ReleaseChangeCategory,
-  type ReleaseItem,
   type ReleaseNotesFilter,
 } from '@shared/release-notes-parser'
 import {
@@ -47,34 +26,31 @@ import { Button as AffectButton } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { BrandIcon } from '@renderer/components/brand'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
-import { Markdown } from '@renderer/features/session/markdown'
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
-import { cn } from '@renderer/lib/utils'
 import {
   closeReleaseNotes,
   consumeReleaseNotesRangeRevalidate,
   deleteCachedReleaseHighlights,
   deleteCachedReleaseNotesRange,
-  getCachedReleaseHighlight,
   getCachedReleaseNotes,
   getCachedReleaseNotesRange,
   releaseNotesCacheKey,
   restartToUpdate,
-  setCachedReleaseHighlight,
   setCachedReleaseNotesRange,
   useUpdatesStore,
   type ReleaseNotesContext,
   type ReleaseNotesTarget,
 } from '@renderer/stores/updates'
-import './release-notes.css'
+import { ReleaseNotesContent, ReleaseNotesSkeleton } from './release-notes-content'
+import {
+  buildEyebrow,
+  useCompactDialogHeight,
+  useHighlightImage,
+  useScrollFades,
+} from './release-notes-view'
 
 const SKELETON_DELAY_MS = 120
-const SCROLL_FADE_THRESHOLD_PX = 4
-// Max dialog height is min(82svh, 680px); hide highlight images when the dialog height budget is under 560 px.
-const HIGHLIGHT_IMAGE_MIN_DIALOG_HEIGHT_PX = 560
-const DIALOG_MAX_HEIGHT_RATIO = 0.82
-const DIALOG_MAX_HEIGHT_CAP_PX = 680
 
 export type { ReleaseNotesFilter }
 
@@ -83,367 +59,9 @@ export type ReleaseNotesLoadState =
   | { status: 'error'; message: string }
   | { status: 'loaded'; range: ReleaseNotesRange }
 
-const AREA_ICONS: Readonly<Record<ReleaseAreaId, IconSvgElement>> = {
-  'model-api': Key01Icon,
-  agents: AiBrain01Icon,
-  settings: Settings02Icon,
-  remote: Wifi01Icon,
-  updates: InformationCircleIcon,
-  harness: PackageIcon,
-  appearance: PaintBoardIcon,
-}
-
-const SECTION_ORDER: readonly ReleaseChangeCategory[] = ['added', 'improved', 'fixed']
-
-function isWebUrl(raw: string): boolean {
-  const parsed = URL.parse(raw)
-  return parsed !== null && (parsed.protocol === 'http:' || parsed.protocol === 'https:')
-}
-
-function isDialogShortForImage(): boolean {
-  if (typeof window === 'undefined') return false
-  const budget = Math.min(window.innerHeight * DIALOG_MAX_HEIGHT_RATIO, DIALOG_MAX_HEIGHT_CAP_PX)
-  return budget < HIGHLIGHT_IMAGE_MIN_DIALOG_HEIGHT_PX
-}
-
-function useCompactDialogHeight(open: boolean): boolean {
-  const [compact, setCompact] = useState(isDialogShortForImage)
-  useEffect(() => {
-    if (!open || typeof window === 'undefined') return
-    const sync = (): void => setCompact(isDialogShortForImage())
-    sync()
-    window.addEventListener('resize', sync)
-    return () => window.removeEventListener('resize', sync)
-  }, [open])
-  return compact
-}
-
-function ReleaseInlineText({ text, externalHint }: { text: string; externalHint: string }) {
-  const tokens = useMemo(() => parseInlineMarkdown(text), [text])
-  return (
-    <>
-      {tokens.map((token, index) => {
-        switch (token.kind) {
-          case 'text':
-            return <span key={index}>{token.text}</span>
-          case 'code':
-            return <code key={index}>{token.text}</code>
-          case 'strong':
-            return <strong key={index}>{token.text}</strong>
-          case 'em':
-            return <em key={index}>{token.text}</em>
-          case 'link':
-            return (
-              <a
-                key={index}
-                href={token.url}
-                target="_blank"
-                rel="noreferrer"
-                title={externalHint}
-                className="rn-inline-link"
-              >
-                {token.text}
-              </a>
-            )
-        }
-      })}
-    </>
-  )
-}
-
-function createFallbackMarkdownComponents(externalHint: string): Components {
-  return {
-    a(props: ComponentProps<'a'> & ExtraProps) {
-      const href = typeof props.href === 'string' ? props.href : ''
-      if (!isWebUrl(href)) return <span>{props.children}</span>
-      return (
-        <a
-          href={href}
-          target="_blank"
-          rel="noreferrer"
-          title={externalHint}
-          className="rn-inline-link"
-        >
-          {props.children}
-        </a>
-      )
-    },
-    inlineCode({ className, children }: ComponentProps<'code'> & ExtraProps) {
-      return <code className={className}>{children}</code>
-    },
-    img(props: ComponentProps<'img'> & ExtraProps) {
-      const src = typeof props.src === 'string' ? props.src : ''
-      if (isWebUrl(src)) {
-        const label = (typeof props.alt === 'string' && props.alt.trim()) || URL.parse(src)?.host
-        return (
-          <a
-            href={src}
-            target="_blank"
-            rel="noreferrer"
-            title={externalHint}
-            className="rn-inline-link"
-          >
-            {label ?? src}
-          </a>
-        )
-      }
-      return props.alt ? <span>{props.alt}</span> : null
-    },
-  }
-}
-
-function LoadingSkeleton({ english, compactHeight }: { english: boolean; compactHeight: boolean }) {
-  return (
-    <div
-      data-slot="release-notes-skeleton"
-      aria-busy="true"
-      className={cn('rn-sk', english && 'rn-sk--en')}
-    >
-      <div className={cn('rn-sk-hl', compactHeight && 'rn-sk-hl--compact')}>
-        <i style={{ width: '22%' }} />
-        <i style={{ width: '78%', height: '16px' }} />
-        <i style={{ width: '92%' }} />
-        {!compactHeight && <div className="rn-sk-img" />}
-      </div>
-      <i className="rn-sk-h" />
-      {(
-        [
-          ['86%', '54%'],
-          ['72%', '40%'],
-          ['80%', '62%'],
-        ] as const
-      ).map(([first, second], index) => (
-        <div key={index} className="rn-sk-row">
-          <i />
-          <div>
-            <i style={{ width: first }} />
-            <i style={{ width: second }} />
-          </div>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function ReleaseEntryLine({
-  item,
-  externalHint,
-  prHint,
-}: {
-  item: ReleaseItem
-  externalHint: string
-  prHint: (number: number) => string
-}) {
-  return (
-    <div className="rn-rows__x">
-      {item.lead && (
-        <b>
-          <ReleaseInlineText text={item.lead} externalHint={externalHint} />
-        </b>
-      )}
-      {item.body && (
-        <span>
-          <ReleaseInlineText text={item.body} externalHint={externalHint} />
-        </span>
-      )}
-      {item.prs.length > 0 && (
-        <span className="rn-prs">
-          {item.prs.map((pr) => (
-            <a
-              key={pr.number}
-              href={pr.url}
-              target="_blank"
-              rel="noreferrer"
-              title={prHint(pr.number)}
-              className="rn-pr"
-            >
-              {pr.label}
-            </a>
-          ))}
-        </span>
-      )}
-    </div>
-  )
-}
-
-function ReleaseSection({
-  kind,
-  items,
-  showAreas,
-  english,
-  heading,
-  externalHint,
-  prHint,
-}: {
-  kind: ReleaseChangeCategory
-  items: readonly ReleaseItem[]
-  showAreas: boolean
-  english: boolean
-  heading: string
-  externalHint: string
-  prHint: (number: number) => string
-}) {
-  const groups = useMemo(
-    () => (showAreas ? groupReleaseItemsByArea(items) : []),
-    [items, showAreas],
-  )
-  if (items.length === 0) return null
-
-  return (
-    <section className="rn-sec" data-kind={kind} data-slot="release-notes-section">
-      <h3 className="rn-sec__h">
-        <i className="rn-sec__dot" aria-hidden="true" />
-        <span>{heading}</span>
-        <small>{items.length}</small>
-      </h3>
-      {showAreas ? (
-        <ul className={cn('rn-rows', english && 'rn-rows--en')}>
-          {groups.map((group) => {
-            const Icon = group.areaId ? AREA_ICONS[group.areaId] : null
-            const multi = group.items.length > 1
-            return (
-              <li key={group.key} data-multi={multi ? '' : undefined}>
-                <span className="rn-area" title={group.label ?? undefined}>
-                  {Icon && <HugeiconsIcon icon={Icon} size={15} strokeWidth={1.8} />}
-                  {group.label && <span>{group.label}</span>}
-                </span>
-                <div className="rn-rows__list">
-                  {group.items.map((item) => (
-                    <ReleaseEntryLine
-                      key={item.id}
-                      item={item}
-                      externalHint={externalHint}
-                      prHint={prHint}
-                    />
-                  ))}
-                </div>
-              </li>
-            )
-          })}
-        </ul>
-      ) : (
-        <ul className="rn-rows rn-rows--no-area">
-          {items.map((item) => (
-            <li key={item.id}>
-              <ReleaseEntryLine item={item} externalHint={externalHint} prHint={prHint} />
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  )
-}
-
 interface ParsedReleaseEntry {
   release: ReleaseNotes
   parsed: ParsedReleaseNotes
-}
-
-function useHighlightImage(
-  version: string | null,
-  enabled: boolean,
-  lang: ReleaseHighlightLang,
-  theme: ReleaseHighlightTheme,
-  attempt: number,
-): string | null {
-  const requestKey = version && enabled ? `${releaseNotesCacheKey(version)}:${lang}:${theme}` : null
-  const [resolved, setResolved] = useState<{ key: string; url: string | null } | null>(null)
-  const cached =
-    version && enabled && attempt === 0
-      ? getCachedReleaseHighlight(version, lang, theme)
-      : undefined
-
-  useEffect(() => {
-    if (!version || !enabled || !requestKey) return
-    if (attempt === 0 && getCachedReleaseHighlight(version, lang, theme) !== undefined) return
-
-    let cancelled = false
-    window.kettu.updates
-      .releaseNotesHighlight(version, {
-        lang,
-        theme,
-        ...(attempt > 0 ? { revalidate: true } : {}),
-      })
-      .then((url) => {
-        if (cancelled) return
-        setCachedReleaseHighlight(version, lang, theme, url)
-        setResolved({ key: requestKey, url })
-      })
-      .catch(() => {
-        if (cancelled) return
-        setResolved({ key: requestKey, url: null })
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [version, enabled, lang, theme, attempt, requestKey])
-
-  if (!requestKey) return null
-  if (cached !== undefined) return cached
-  return resolved?.key === requestKey ? resolved.url : null
-}
-
-function buildEyebrow({
-  t,
-  context,
-  canRestart,
-  normalizedFrom,
-  releaseCount,
-  dateLabel,
-}: {
-  t: ReturnType<typeof useTranslation<'updates'>>['t']
-  context: ReleaseNotesContext
-  canRestart: boolean
-  normalizedFrom: string | null
-  releaseCount: number
-  dateLabel: string | null
-}): string {
-  const isMulti = releaseCount > 1
-
-  if (context === 'pending' && canRestart) {
-    if (isMulti) {
-      return normalizedFrom
-        ? t('releaseNotes.eyebrow.pendingFromRange', { from: normalizedFrom, count: releaseCount })
-        : t('releaseNotes.eyebrow.pendingRange', { count: releaseCount })
-    }
-    return normalizedFrom
-      ? t('releaseNotes.eyebrow.pendingFrom', { from: normalizedFrom })
-      : t('releaseNotes.eyebrow.pending')
-  }
-
-  if (context === 'updated') {
-    if (isMulti && normalizedFrom) {
-      return t('releaseNotes.eyebrow.updatedFromRange', {
-        from: normalizedFrom,
-        count: releaseCount,
-      })
-    }
-    if (normalizedFrom) {
-      return dateLabel
-        ? t('releaseNotes.eyebrow.updatedFromDated', { from: normalizedFrom, date: dateLabel })
-        : t('releaseNotes.eyebrow.updatedFrom', { from: normalizedFrom })
-    }
-    return dateLabel
-      ? t('releaseNotes.eyebrow.released', { date: dateLabel })
-      : t('releaseNotes.eyebrow.about')
-  }
-
-  if (normalizedFrom) {
-    if (isMulti) {
-      return t('releaseNotes.eyebrow.availableRange', { count: releaseCount })
-    }
-    return dateLabel
-      ? t('releaseNotes.eyebrow.availableDated', { date: dateLabel })
-      : t('releaseNotes.eyebrow.available')
-  }
-
-  if (isMulti) {
-    return t('releaseNotes.eyebrow.aboutRange', { count: releaseCount })
-  }
-  return dateLabel
-    ? t('releaseNotes.eyebrow.aboutDated', { date: dateLabel })
-    : t('releaseNotes.eyebrow.about')
 }
 
 export interface ReleaseNotesDialogViewProps {
@@ -483,7 +101,6 @@ export function ReleaseNotesDialogView({
   const locale: Locale = activeReleaseLocale(i18n.language)
   const english = locale === 'en'
   const externalHint = t('releaseNotes.openExternalHint')
-  const prHint = useCallback((number: number) => t('releaseNotes.openPrHint', { number }), [t])
 
   const normalizedVersion = releaseNotesCacheKey(version)
   const normalizedFrom = useMemo(() => {
@@ -522,44 +139,14 @@ export function ReleaseNotesDialogView({
     dateLabel: activeDateLabel,
   })
 
-  const fallbackMarkdownComponents = useMemo(
-    () => createFallbackMarkdownComponents(externalHint),
-    [externalHint],
-  )
-
-  const [brokenImageUrl, setBrokenImageUrl] = useState<string | null>(null)
-  const shownImageUrl =
-    !compactHeight && highlightImageUrl && highlightImageUrl !== brokenImageUrl
-      ? highlightImageUrl
-      : null
+  const shownImageUrl = compactHeight ? null : highlightImageUrl
 
   const popupRef = useRef<HTMLDivElement>(null)
-  const bodyRef = useRef<HTMLDivElement>(null)
-  const [fades, setFades] = useState({ top: false, bottom: false })
-
-  const updateFades = useCallback(() => {
-    const el = bodyRef.current
-    if (!el) return
-    const top = el.scrollTop > SCROLL_FADE_THRESHOLD_PX
-    const bottom = el.scrollHeight - el.scrollTop - el.clientHeight > SCROLL_FADE_THRESHOLD_PX
-    setFades((prev) => (prev.top === top && prev.bottom === bottom ? prev : { top, bottom }))
-  }, [])
-
-  useEffect(() => {
-    if (!open) return
-    const el = bodyRef.current
-    if (!el) return
-    const frame = requestAnimationFrame(updateFades)
-    if (typeof ResizeObserver === 'undefined') {
-      return () => cancelAnimationFrame(frame)
-    }
-    const observer = new ResizeObserver(updateFades)
-    observer.observe(el)
-    return () => {
-      cancelAnimationFrame(frame)
-      observer.disconnect()
-    }
-  }, [open, loadState, activeVersion, shownImageUrl, updateFades])
+  const fadeWatch = useMemo(
+    () => [loadState, activeVersion, shownImageUrl] as const,
+    [loadState, activeVersion, shownImageUrl],
+  )
+  const { bodyRef, fades, updateFades } = useScrollFades(open, fadeWatch)
 
   const handleVersionChange = (next: string) => {
     onSelectVersion(next)
@@ -602,20 +189,6 @@ export function ReleaseNotesDialogView({
         {t('close')}
       </AffectButton>
     )
-  }
-
-  const sectionItems = (
-    parsed: ParsedReleaseNotes,
-    kind: ReleaseChangeCategory,
-  ): readonly ReleaseItem[] => {
-    switch (kind) {
-      case 'added':
-        return parsed.added
-      case 'improved':
-        return parsed.improved
-      case 'fixed':
-        return parsed.fixed
-    }
   }
 
   return (
@@ -682,7 +255,7 @@ export function ReleaseNotesDialogView({
           >
             {loadState.status === 'loading' &&
               (loadState.showSkeleton ? (
-                <LoadingSkeleton english={english} compactHeight={compactHeight} />
+                <ReleaseNotesSkeleton english={english} compactHeight={compactHeight} />
               ) : (
                 <div className="min-h-40" />
               ))}
@@ -724,69 +297,14 @@ export function ReleaseNotesDialogView({
 
             {loadState.status === 'loaded' && activeEntry && (
               <div data-slot="release-notes-content">
-                {activeEntry.parsed.mode === 'structured' ? (
-                  <>
-                    {activeEntry.parsed.highlight && (
-                      <article
-                        data-slot="release-notes-highlight"
-                        className={cn('rn-hl', !shownImageUrl && 'rn-hl--text')}
-                      >
-                        <div className="rn-hl__t">
-                          <p className="rn-hl__k">{t('releaseNotes.highlightKicker')}</p>
-                          <h3>
-                            <ReleaseInlineText
-                              text={activeEntry.parsed.highlight.title}
-                              externalHint={externalHint}
-                            />
-                          </h3>
-                          {activeEntry.parsed.highlight.line && (
-                            <p className="rn-hl__line">
-                              <ReleaseInlineText
-                                text={activeEntry.parsed.highlight.line}
-                                externalHint={externalHint}
-                              />
-                            </p>
-                          )}
-                        </div>
-                        {shownImageUrl && (
-                          <div className="rn-hl__img" data-slot="release-notes-highlight-image">
-                            <img
-                              src={shownImageUrl}
-                              alt=""
-                              draggable={false}
-                              onLoad={updateFades}
-                              onError={() => setBrokenImageUrl(shownImageUrl)}
-                            />
-                          </div>
-                        )}
-                      </article>
-                    )}
-
-                    {SECTION_ORDER.map((kind) => (
-                      <ReleaseSection
-                        key={kind}
-                        kind={kind}
-                        items={sectionItems(activeEntry.parsed, kind)}
-                        showAreas={activeEntry.parsed.hasAreas}
-                        english={english}
-                        heading={t(`releaseNotes.sections.${kind}`)}
-                        externalHint={externalHint}
-                        prHint={prHint}
-                      />
-                    ))}
-                  </>
-                ) : activeEntry.parsed.markdown.trim().length > 0 ? (
-                  <div className="rn-md" data-slot="release-notes-markdown">
-                    <Markdown
-                      markdown={activeEntry.parsed.markdown}
-                      components={fallbackMarkdownComponents}
-                    />
-                  </div>
-                ) : (
-                  <p className="rn-empty">
-                    {t('releaseNotes.empty', { version: activeEntry.release.version })}
-                  </p>
-                )}
+                <ReleaseNotesContent
+                  key={activeEntry.release.version}
+                  notes={activeEntry.parsed}
+                  version={activeEntry.release.version}
+                  english={english}
+                  highlightImageUrl={shownImageUrl}
+                  onImageLoad={updateFades}
+                />
               </div>
             )}
           </div>

@@ -1,4 +1,4 @@
-/* Release notes dialog layout, highlight card, grouped area rows, skeleton, and error state. */
+/* Release notes and update dialogs: layout, highlight card, grouped area rows, skeleton, error state. */
 
 .rn-dlg.rn-dlg {
   display: flex;
@@ -559,6 +559,57 @@
   padding: 12px 0;
   font-size: 13px;
   line-height: 20px;
+  color: var(--text-tertiary);
+}
+
+/* Update dialog: what a restart stops, pinned between the notes and the footer */
+.rn-dlg--update .rn-scroll {
+  padding-bottom: 16px;
+}
+
+.rn-restart {
+  flex: none;
+  padding: 4px 28px 16px;
+}
+
+.rn-body[data-fade-bottom='true'] + .rn-restart {
+  padding-top: 14px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+
+.rn-restart__h {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.rn-restart__list {
+  max-height: 140px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.rn-restart__note.rn-restart__note {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--shell-chip);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.rn-restart > .rn-restart__note:first-child {
+  margin-top: 0;
+}
+
+.rn-restart__icon {
+  flex: none;
+  margin-top: 2px;
   color: var(--text-tertiary);
 }
 
