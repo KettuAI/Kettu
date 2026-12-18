@@ -2215,6 +2215,17 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     return shownRole ? `${shownRole.title} · ${base}` : base
   })()
 
+  const triggerTitle = (() => {
+    if (!activeAgentId) return tSession('newSession.chooseAgentShort')
+    if (triggerEffortLabel) {
+      return t('controls.modelTriggerTitle', {
+        model: triggerModelName,
+        effort: triggerEffortLabel,
+      })
+    }
+    return triggerModelName
+  })()
+
   const focusRail = useCallback(() => {
     railRef.current
       ?.querySelector<HTMLElement>(`[data-slot-id="${CSS.escape(viewed)}"]`)
@@ -2270,7 +2281,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                     {activeProviderRecord?.name ?? effectiveActiveProvider.providerId}
                   </span>
                 )}
-                <span className="ui-mdpc__name" title={triggerModelName}>
+                <span className="ui-mdpc__name">
                   <Swap id={`${activeAgentId}:${triggerModelName}`}>{triggerModelName}</Swap>
                 </span>
                 {triggerFlags.map((flag) => (
@@ -2321,6 +2332,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             )
           }
           triggerLabel={triggerAriaLabel}
+          triggerTitle={triggerTitle}
           rail={
             <UnifiedRail
               railRef={railRef}

@@ -35,6 +35,7 @@
   },
   "controls": {
     "model": "模型",
+    "modelTriggerTitle": "{{model}} · 推理强度 {{effort}}",
     "modelOutOfCredit": "模型，余额不足",
     "options": "选项",
     "changesBetweenTurns": "仅在两轮对话之间可更改",

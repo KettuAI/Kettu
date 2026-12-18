@@ -584,6 +584,7 @@ export function ChatComposer({
                 type="button"
                 className="ui-ccc__approval"
                 data-tone={mode.tone}
+                title={mode.label}
                 aria-haspopup="listbox"
                 aria-expanded={menu === "approval"}
                 onClick={() => toggleMenu("approval")}

@@ -18,6 +18,10 @@ import {
   nextModelPickerFillState,
   type ModelPickerFillState,
 } from "@shared/model-picker-fill";
+import {
+  planTriggerWidthMorph,
+  shouldRecordTriggerWidth,
+} from "@shared/model-picker-morph";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
 import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
@@ -227,6 +231,8 @@ export type ModelPickerProps = {
   hideTriggerGlyph?: boolean;
   /** Kettu: the trigger's accessible name in place of "Model: …" */
   triggerLabel?: string;
+  /** Kettu: native hover tooltip on the trigger button */
+  triggerTitle?: string;
   /** Kettu: what the trigger shows in place of the chosen model's glyph, name and details */
   trigger?: ReactNode;
   /** Kettu: a column at the menu's left, such as the agents whose models it lists */
@@ -729,6 +735,7 @@ export function ModelPicker({
   triggerGlyph,
   hideTriggerGlyph = false,
   triggerLabel,
+  triggerTitle,
   trigger,
   rail,
   head,
@@ -1199,7 +1206,7 @@ export function ModelPicker({
     if (!trig) return;
     lastTriggerWidthRef.current = trig.offsetWidth;
     const observer = new ResizeObserver(() => {
-      if (!morphingRef.current && trig.offsetWidth > 0) {
+      if (shouldRecordTriggerWidth(morphingRef.current, trig.offsetWidth)) {
         lastTriggerWidthRef.current = trig.offsetWidth;
       }
     });
@@ -1207,46 +1214,53 @@ export function ModelPicker({
     return () => {
       observer.disconnect();
       window.clearTimeout(morphTimerRef.current);
+      morphingRef.current = false;
     };
   }, []);
   useLayoutEffect(() => {
     const trig = triggerRef.current;
     if (!trig) return;
-    if (prevMorphKeyRef.current === undefined) {
-      prevMorphKeyRef.current = triggerMorphKey;
-      lastTriggerWidthRef.current = trig.offsetWidth;
-      return;
-    }
-    if (prevMorphKeyRef.current === triggerMorphKey) return;
+    const clearMorph = () => {
+      window.clearTimeout(morphTimerRef.current);
+      trig.style.width = "";
+      trig.removeAttribute("data-morph");
+      morphingRef.current = false;
+    };
+    const plan = planTriggerWidthMorph({
+      prevKey: prevMorphKeyRef.current,
+      nextKey: triggerMorphKey,
+      reducedMotion: reduced(),
+      lastWidth: lastTriggerWidthRef.current,
+      currentWidth: trig.offsetWidth,
+      measureTargetWidth: () => {
+        clearMorph();
+        const out = Array.from(trig.querySelectorAll<HTMLElement>(".ui-mdpc__swap-item[data-out]"));
+        out.forEach((el) => {
+          el.style.display = "none";
+        });
+        const measured = trig.offsetWidth;
+        out.forEach((el) => {
+          el.style.display = "";
+        });
+        return measured;
+      },
+    });
     prevMorphKeyRef.current = triggerMorphKey;
-    if (!triggerMorphKey || reduced()) {
-      lastTriggerWidthRef.current = trig.offsetWidth;
+    if (plan.kind === "noop") return;
+    if (plan.kind === "seed") {
+      lastTriggerWidthRef.current = plan.nextWidth;
       return;
     }
-    const from = lastTriggerWidthRef.current;
-    if (from <= 0) {
-      lastTriggerWidthRef.current = trig.offsetWidth;
-      return;
-    }
-    window.clearTimeout(morphTimerRef.current);
-    trig.style.width = "";
-    const out = Array.from(trig.querySelectorAll<HTMLElement>(".ui-mdpc__swap-item[data-out]"));
-    out.forEach((el) => {
-      el.style.display = "none";
-    });
-    const to = trig.offsetWidth;
-    out.forEach((el) => {
-      el.style.display = "";
-    });
-    if (Math.abs(to - from) < 1) {
-      lastTriggerWidthRef.current = to;
+    if (plan.kind === "reset") {
+      clearMorph();
+      lastTriggerWidthRef.current = plan.nextWidth;
       return;
     }
     morphingRef.current = true;
-    trig.style.width = `${from}px`;
+    trig.style.width = `${plan.from}px`;
     trig.setAttribute("data-morph", "");
     void trig.offsetWidth;
-    trig.style.width = `${to}px`;
+    trig.style.width = `${plan.to}px`;
     morphTimerRef.current = window.setTimeout(() => {
       trig.style.width = "";
       trig.removeAttribute("data-morph");
@@ -1668,6 +1682,7 @@ export function ModelPicker({
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-controls={`${uid}-menu`}
+        title={triggerTitle}
         aria-label={
           triggerLabel ??
           `${labels.model}: ${chosen?.name ?? "none"}${isThinking ? ", extended thinking" : ""}${(toggles ?? [])
@@ -1696,7 +1711,7 @@ export function ModelPicker({
               ) : (
                 chosen && <Glyph model={chosen} />
               ))}
-            <span className="ui-mdpc__name" title={chosen?.name}>
+            <span className="ui-mdpc__name" title={triggerTitle ? undefined : chosen?.name}>
               <Swap id={chosen?.id ?? "none"}>{chosen?.name ?? labels.choose}</Swap>
             </span>
             {/* Kettu: a switch's icon unfolds like the bulb while it is on */}
