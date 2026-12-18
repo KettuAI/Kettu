@@ -809,6 +809,7 @@ export function AddProviderDialog({
         <ProviderMark
           id={preset.icon || preset.id}
           name={preset.name}
+          iconSvg={preset.iconSvg}
           isLocal={preset.category === 'local'}
           size={18}
           boxSize={18}
@@ -1061,6 +1062,7 @@ export function AddProviderDialog({
                                 <ProviderMark
                                   id={preset.icon || preset.id}
                                   name={preset.name}
+                                  iconSvg={preset.iconSvg}
                                   size={28}
                                   boxSize={28}
                                 />
@@ -1145,6 +1147,7 @@ export function AddProviderDialog({
                         : 'custom'
                   }
                   name={resolvedName}
+                  iconSvg={screen.kind === 'preset' ? screen.preset.iconSvg : undefined}
                   isLocal={isLocalTarget}
                   size={36}
                   boxSize={36}

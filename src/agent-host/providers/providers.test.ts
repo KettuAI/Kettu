@@ -127,6 +127,51 @@ describe('provider preset manifest signing and merging', () => {
     const rogue = makeSigningPair()
     expect(verifyProviderManifest(rogue.signDocument(SAMPLE_MANIFEST), 1, keys).ok).toBe(false)
     expect(parseProviderManifest('not json', 1, keys).ok).toBe(false)
+
+    // Signed remote manifests preserve safe inline vector icons and strip unsafe ones.
+    const safeSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#3662e3"/></svg>'
+    const withSafeIcon = verifyProviderManifest(
+      current.signDocument({
+        ...SAMPLE_MANIFEST,
+        sequence: 4,
+        presets: [
+          {
+            ...SAMPLE_MANIFEST.presets[0],
+            badge: '¥3 bonus',
+            zhBadge: '送 ¥3',
+            iconSvg: safeSvg,
+          },
+        ],
+      }),
+      2,
+      keys,
+    )
+    expect(withSafeIcon.ok).toBe(true)
+    if (withSafeIcon.ok) {
+      expect(withSafeIcon.manifest.presets[0]?.badge).toBe('¥3 bonus')
+      expect(withSafeIcon.manifest.presets[0]?.zhBadge).toBe('送 ¥3')
+      expect(withSafeIcon.manifest.presets[0]?.iconSvg).toBe(safeSvg)
+    }
+
+    const withUnsafeIcon = verifyProviderManifest(
+      current.signDocument({
+        ...SAMPLE_MANIFEST,
+        sequence: 5,
+        presets: [
+          {
+            ...SAMPLE_MANIFEST.presets[0],
+            iconSvg: '<svg onload="alert(1)"><rect width="64" height="64"/></svg>',
+          },
+        ],
+      }),
+      2,
+      keys,
+    )
+    expect(withUnsafeIcon.ok).toBe(true)
+    if (withUnsafeIcon.ok) {
+      expect(withUnsafeIcon.manifest.presets[0]?.iconSvg).toBeUndefined()
+    }
   })
 
   it('merges preset updates while preserving user-modified models and disabled toggles', async () => {
