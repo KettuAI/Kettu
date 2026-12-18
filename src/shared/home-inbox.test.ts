@@ -8,13 +8,16 @@ import {
   applyAgentInboxEvent,
   applyAgentInboxList,
   applyAgentInboxMarkAllRead,
+  applyOverviewUndoResult,
   blockingTagToneOf,
   buildRunningNowTasks,
   classifyOverviewDecisionGroup,
   countBlockingHomeBadge,
   countUnreadOpenMessages,
   createEmptyAgentInboxState,
+  dedupeOverviewUndoTargets,
   formatHomeBadgeCount,
+  formatOverviewUndoFailures,
   groupOverviewDecisions,
   homeMessageViewModeOf,
   isPendingBotWorktreeDelivery,
@@ -37,8 +40,11 @@ import {
   selectOverviewSignInAgents,
   selectPendingBotWorktreeDeliveries,
   summarizeOverviewRefresh,
+  undoOverviewSessions,
   type HomeKeyInput,
   type OverviewDecisionSource,
+  type OverviewUndoableHold,
+  type OverviewUndoTarget,
 } from './home-inbox'
 import enOverview from './locales/en/overview.json'
 import zhOverview from './locales/zh-CN/overview.json'
@@ -1481,5 +1487,221 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
       expect(zhTopbar[key].trim().length).toBeGreaterThan(0)
     }
     expect(enTopbar.refreshPartialHostsToast_one.trim().length).toBeGreaterThan(0)
+  })
+
+  it('tracks partial and full batch undo failures and retains only failed sessions for retry (#6907)', async () => {
+    const localSession: OverviewUndoTarget = {
+      sessionId: 'ses-local',
+      sessionTitle: 'Fix lint',
+      hostId: null,
+    }
+    const remoteSessionA: OverviewUndoTarget = {
+      sessionId: 'ses-remote-a',
+      sessionTitle: 'Deploy worker',
+      hostId: 'host-b',
+    }
+    const remoteSessionB: OverviewUndoTarget = {
+      sessionId: 'ses-remote-b',
+      sessionTitle: 'Run migrations',
+      hostId: 'host-c',
+    }
+
+    // 1. All targets succeed -> status ok, hold cleared.
+    const allOkSummary = await undoOverviewSessions([localSession, remoteSessionA], async () => {})
+    expect(allOkSummary).toEqual({
+      status: 'ok',
+      total: 2,
+      succeeded: [localSession, remoteSessionA],
+      failed: [],
+      remainingTargets: [],
+    })
+    expect(
+      applyOverviewUndoResult(
+        { key: 'batch', targets: [localSession, remoteSessionA], nextKey: 'next-1' },
+        allOkSummary,
+      ),
+    ).toBeNull()
+
+    // 2. Multi-step partial failure and retry only targets remaining failed sessions.
+    const calls: string[] = []
+    let failRemoteA = true
+    let failRemoteB = true
+    const sendPrompt = async (sessionId: string) => {
+      calls.push(sessionId)
+      if (sessionId === 'ses-remote-a' && failRemoteA) {
+        throw new Error('Host disconnected')
+      }
+      if (sessionId === 'ses-remote-b' && failRemoteB) {
+        throw new Error('Session is read-only')
+      }
+    }
+
+    const initialHold: OverviewUndoableHold & { key: string; nextKey: string | null } = {
+      key: 'batch',
+      nextKey: 'item-next',
+      targets: [localSession, remoteSessionA, remoteSessionB],
+      initialTargetCount: 3,
+      notifiedSessionIds: [],
+      undoFailure: null,
+    }
+
+    // Attempt 1: local succeeds, both remote sessions fail -> partial, never ok.
+    const attempt1 = await undoOverviewSessions(initialHold.targets, sendPrompt)
+    expect(attempt1.status).toBe('partial')
+    expect(attempt1.total).toBe(3)
+    expect(attempt1.succeeded).toEqual([localSession])
+    expect(attempt1.failed).toEqual([
+      { target: remoteSessionA, error: 'Host disconnected' },
+      { target: remoteSessionB, error: 'Session is read-only' },
+    ])
+    expect(attempt1.remainingTargets).toEqual([remoteSessionA, remoteSessionB])
+
+    const holdAfter1 = applyOverviewUndoResult(initialHold, attempt1)
+    expect(holdAfter1).not.toBeNull()
+    expect(holdAfter1!.targets).toEqual([remoteSessionA, remoteSessionB])
+    expect(holdAfter1!.notifiedSessionIds).toEqual(['ses-local'])
+    expect(holdAfter1!.undoFailure).toEqual({
+      status: 'partial',
+      failed: attempt1.failed,
+      notifiedCount: 1,
+      totalCount: 3,
+    })
+
+    // Attempt 2: remote A recovers while remote B still fails -> local is NOT re-notified.
+    failRemoteA = false
+    const attempt2 = await undoOverviewSessions(holdAfter1!.targets, sendPrompt)
+    expect(attempt2.status).toBe('partial')
+    expect(attempt2.total).toBe(2)
+    expect(attempt2.succeeded).toEqual([remoteSessionA])
+    expect(attempt2.failed).toEqual([{ target: remoteSessionB, error: 'Session is read-only' }])
+
+    const holdAfter2 = applyOverviewUndoResult(holdAfter1!, attempt2)
+    expect(holdAfter2).not.toBeNull()
+    expect(holdAfter2!.targets).toEqual([remoteSessionB])
+    expect(holdAfter2!.notifiedSessionIds).toEqual(['ses-local', 'ses-remote-a'])
+    expect(holdAfter2!.undoFailure).toEqual({
+      status: 'partial',
+      failed: attempt2.failed,
+      notifiedCount: 2,
+      totalCount: 3,
+    })
+
+    // Attempt 3: remaining remote B still fails -> attempt status is failed, hold retains remote B.
+    const attempt3 = await undoOverviewSessions(holdAfter2!.targets, sendPrompt)
+    expect(attempt3.status).toBe('failed')
+    expect(attempt3.succeeded).toEqual([])
+    expect(attempt3.remainingTargets).toEqual([remoteSessionB])
+
+    const holdAfter3 = applyOverviewUndoResult(holdAfter2!, attempt3)
+    expect(holdAfter3).not.toBeNull()
+    expect(holdAfter3!.targets).toEqual([remoteSessionB])
+    expect(holdAfter3!.undoFailure?.status).toBe('partial')
+    expect(holdAfter3!.undoFailure?.notifiedCount).toBe(2)
+    expect(holdAfter3!.undoFailure?.totalCount).toBe(3)
+
+    // Attempt 4: remote B recovers -> status ok, hold finally clears.
+    failRemoteB = false
+    const attempt4 = await undoOverviewSessions(holdAfter3!.targets, sendPrompt)
+    expect(attempt4.status).toBe('ok')
+    expect(applyOverviewUndoResult(holdAfter3!, attempt4)).toBeNull()
+
+    expect(calls).toEqual([
+      'ses-local',
+      'ses-remote-a',
+      'ses-remote-b',
+      'ses-remote-a',
+      'ses-remote-b',
+      'ses-remote-b',
+      'ses-remote-b',
+    ])
+
+    // 3. Initial full failure retains all targets with undoFailure.status === 'failed'.
+    const fullFail = await undoOverviewSessions([localSession, remoteSessionA], async () => {
+      throw new Error('Offline')
+    })
+    expect(fullFail.status).toBe('failed')
+    const retainedFullFail = applyOverviewUndoResult(
+      { key: 'batch', targets: [localSession, remoteSessionA] },
+      fullFail,
+    )
+    expect(retainedFullFail).not.toBeNull()
+    expect(retainedFullFail!.targets).toEqual([localSession, remoteSessionA])
+    expect(retainedFullFail!.undoFailure?.status).toBe('failed')
+    expect(retainedFullFail!.undoFailure?.notifiedCount).toBe(0)
+    expect(retainedFullFail!.undoFailure?.totalCount).toBe(2)
+
+    // 4. Deduplicates duplicate sessionIds and captures synchronous throws without aborting siblings.
+    expect(
+      dedupeOverviewUndoTargets([localSession, { ...localSession }, remoteSessionA]).map(
+        (target) => target.sessionId,
+      ),
+    ).toEqual(['ses-local', 'ses-remote-a'])
+    const syncCalls: string[] = []
+    const syncThrowSummary = await undoOverviewSessions(
+      [localSession, { ...localSession }, remoteSessionA],
+      (sessionId) => {
+        syncCalls.push(sessionId)
+        if (sessionId === 'ses-local') {
+          throw new Error('Sync failure')
+        }
+        return Promise.resolve()
+      },
+    )
+    expect(syncCalls).toEqual(['ses-local', 'ses-remote-a'])
+    expect(syncThrowSummary.status).toBe('partial')
+    expect(syncThrowSummary.succeeded).toEqual([remoteSessionA])
+    expect(syncThrowSummary.failed).toEqual([{ target: localSession, error: 'Sync failure' }])
+
+    // 5. Empty targets -> status failed and applyOverviewUndoResult clears hold rather than sticking.
+    const emptySummary = await undoOverviewSessions([], async () => {})
+    expect(emptySummary.status).toBe('failed')
+    expect(emptySummary.total).toBe(0)
+    expect(applyOverviewUndoResult({ key: 'batch', targets: [] }, emptySummary)).toBeNull()
+
+    // 6. Failure list formatting for single (with/without error) and multiple failed targets.
+    const labelOf = (target: OverviewUndoTarget) =>
+      target.hostId ? `${target.sessionTitle} (${target.hostId})` : target.sessionTitle
+    expect(formatOverviewUndoFailures([], labelOf, ' · ')).toBe('')
+    expect(
+      formatOverviewUndoFailures(
+        [{ target: remoteSessionA, error: 'Host disconnected' }],
+        labelOf,
+        ' · ',
+      ),
+    ).toBe('Deploy worker (host-b) · Host disconnected')
+    expect(
+      formatOverviewUndoFailures([{ target: remoteSessionA, error: '   ' }], labelOf, ' · '),
+    ).toBe('Deploy worker (host-b)')
+    expect(
+      formatOverviewUndoFailures(
+        [
+          { target: remoteSessionA, error: 'Host disconnected' },
+          { target: remoteSessionB, error: 'Read-only' },
+        ],
+        labelOf,
+        ' · ',
+      ),
+    ).toBe('Deploy worker (host-b) · Run migrations (host-c)')
+  })
+
+  it('defines Overview batch undo partial and retry copy in en and zh-CN locales (#6907)', () => {
+    const enAnswered = enOverview.inbox.answered
+    const zhAnswered = zhOverview.inbox.answered
+    for (const key of [
+      'undo',
+      'undoRetry',
+      'undoDismiss',
+      'undoSessionOnHost',
+      'undoneToast',
+      'undoPartialToast_other',
+      'undoFailed',
+      'undoFailedSessions_other',
+      'undoFailedDetail',
+    ] as const) {
+      expect(enAnswered[key].trim().length).toBeGreaterThan(0)
+      expect(zhAnswered[key].trim().length).toBeGreaterThan(0)
+    }
+    expect(enAnswered.undoPartialToast_one.trim().length).toBeGreaterThan(0)
+    expect(enAnswered.undoFailedSessions_one.trim().length).toBeGreaterThan(0)
   })
 })
