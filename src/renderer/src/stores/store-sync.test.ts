@@ -49,6 +49,15 @@ vi.mock('@renderer/lib/host', () => ({
   learnSessionHosts: () => {},
   routineHost: () => null,
   learnRoutineHost: () => true,
+  learnAgentInboxHost: () => {},
+  botHost: () => null,
+  botKey: (hostId: string | null, rawId: string) =>
+    hostId ? `kettu-host:${hostId}:${rawId}` : rawId,
+  forgetBotHost: () => {},
+  fromHost: (_hostId: string | null, value: string) => value,
+  hasBotOnHost: () => false,
+  hostOfBotKey: () => null,
+  learnBotHost: () => true,
   attachmentHost: (id: string) => attachmentHosts.get(id) ?? null,
   learnAttachmentHost: (id: string, hostId: string | null) => {
     if (hostId === null) attachmentHosts.delete(id)
@@ -5919,6 +5928,119 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(agentDock).toMatchObject([
         { key: 'terminal:password:t-allowed', kind: 'terminal-password', priority: 1 },
       ])
+    })
+  })
+
+  describe('overview manual refresh store load outcomes (#6894)', () => {
+    const REMOTE_HOST = '0123456789abcdef0123456789abcdef'
+
+    it('propagates local and remote store load failures to refreshOverviewHosts instead of masking them', async () => {
+      const [{ refreshOverviewHosts }, agentInboxMod, routinesMod, botsMod] = await Promise.all([
+        import('@shared/home-inbox'),
+        import('./agent-inbox'),
+        import('./routines'),
+        import('./bots'),
+      ])
+
+      // Reset store error slices.
+      agentInboxMod.useAgentInboxStore.setState({ error: null, remoteErrors: {} })
+      routinesMod.useRoutinesStore.setState({ error: null, others: {} })
+      botsMod.useBotsStore.setState({ error: null, remoteErrors: {} })
+
+      // 1. Local succeeds; remote fails agentInbox (real disconnect) and bots, while routines succeeds.
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'agentInbox.list') {
+          if (hostId === REMOTE_HOST) return Promise.reject(new Error('Host disconnected'))
+          return Promise.resolve({ items: [] })
+        }
+        if (method === 'routines.list') {
+          return Promise.resolve({ routines: [], problem: null, timeZone: 'UTC' })
+        }
+        if (method === 'bots.list') {
+          if (hostId === REMOTE_HOST) return Promise.reject(new Error('Request timed out'))
+          return Promise.resolve({ bots: [], requests: [], channels: [] })
+        }
+        return Promise.resolve({})
+      })
+
+      const partial = await refreshOverviewHosts([null, REMOTE_HOST], {
+        loadAgentInbox: (hostId) => agentInboxMod.useAgentInboxStore.getState().load(hostId),
+        loadRoutines: (hostId) => routinesMod.useRoutinesStore.getState().load(hostId),
+        loadBots: (hostId) => botsMod.useBotsStore.getState().load(hostId),
+      })
+
+      expect(partial.status).toBe('partial')
+      expect(partial.succeededHosts).toEqual([null])
+      expect(partial.failedHosts).toEqual([
+        {
+          hostId: REMOTE_HOST,
+          sources: ['agentInbox', 'bots'],
+          errors: ['Host disconnected', 'Request timed out'],
+        },
+      ])
+      expect(agentInboxMod.useAgentInboxStore.getState().remoteErrors[REMOTE_HOST]).toBe(
+        'Host disconnected',
+      )
+      expect(botsMod.useBotsStore.getState().remoteErrors[REMOTE_HOST]).toBe('Request timed out')
+
+      // 2. Older remote host returning unknown_method for agentInbox.list does not fail refresh.
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'agentInbox.list' && hostId === REMOTE_HOST) {
+          return Promise.reject(
+            Object.assign(new Error('Unknown method "agentInbox.list"'), {
+              code: 'unknown_method',
+            }),
+          )
+        }
+        if (method === 'agentInbox.list') return Promise.resolve({ items: [] })
+        if (method === 'routines.list') {
+          return Promise.resolve({ routines: [], problem: null, timeZone: 'UTC' })
+        }
+        if (method === 'bots.list') {
+          return Promise.resolve({ bots: [], requests: [], channels: [] })
+        }
+        return Promise.resolve({})
+      })
+
+      const recovered = await refreshOverviewHosts([null, REMOTE_HOST], {
+        loadAgentInbox: (hostId) => agentInboxMod.useAgentInboxStore.getState().load(hostId),
+        loadRoutines: (hostId) => routinesMod.useRoutinesStore.getState().load(hostId),
+        loadBots: (hostId) => botsMod.useBotsStore.getState().load(hostId),
+      })
+
+      expect(recovered.status).toBe('ok')
+      expect(recovered.failedHosts).toEqual([])
+      expect(agentInboxMod.useAgentInboxStore.getState().remoteErrors[REMOTE_HOST]).toBeUndefined()
+      expect(botsMod.useBotsStore.getState().remoteErrors[REMOTE_HOST]).toBeUndefined()
+
+      // 3. All target hosts fail all three loads -> status failed, local & remote errors recorded.
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'agentInbox.list' || method === 'routines.list' || method === 'bots.list') {
+          return Promise.reject(new Error('Connection closed'))
+        }
+        return Promise.resolve({})
+      })
+
+      const failed = await refreshOverviewHosts([null, REMOTE_HOST], {
+        loadAgentInbox: (hostId) => agentInboxMod.useAgentInboxStore.getState().load(hostId),
+        loadRoutines: (hostId) => routinesMod.useRoutinesStore.getState().load(hostId),
+        loadBots: (hostId) => botsMod.useBotsStore.getState().load(hostId),
+      })
+
+      expect(failed.status).toBe('failed')
+      expect(failed.succeededChecks).toBe(0)
+      expect(failed.failedChecks).toBe(6)
+      expect(agentInboxMod.useAgentInboxStore.getState().error).toBe('Connection closed')
+      expect(routinesMod.useRoutinesStore.getState().error).toBe('Connection closed')
+      expect(routinesMod.useRoutinesStore.getState().others[REMOTE_HOST]?.error).toBe(
+        'Connection closed',
+      )
+      expect(botsMod.useBotsStore.getState().error).toBe('Connection closed')
+      expect(botsMod.useBotsStore.getState().remoteErrors[REMOTE_HOST]).toBe('Connection closed')
+
+      // Closing remote host clears its cached remoteErrors in agentInbox store.
+      agentInboxMod.useAgentInboxStore.getState().hostClosed(REMOTE_HOST)
+      expect(agentInboxMod.useAgentInboxStore.getState().remoteErrors[REMOTE_HOST]).toBeUndefined()
     })
   })
 })

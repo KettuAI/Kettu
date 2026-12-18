@@ -37,7 +37,14 @@
       "archiveReportsHint": "Archive all open report notices",
       "archivedReportsToast": "Archived {{count}} notices",
       "refresh": "Refresh overview",
-      "refreshedToast": "Overview refreshed"
+      "refreshedToast": "Overview refreshed",
+      "refreshPartialToast": "Overview partially refreshed; some data failed to load",
+      "refreshPartialHostToast": "Partially refreshed · {{host}} failed to load",
+      "refreshPartialHostsToast_one": "Partially refreshed · {{count}} computer failed to load",
+      "refreshPartialHostsToast_other": "Partially refreshed · {{count}} computers failed to load",
+      "refreshFailedToast": "Failed to refresh overview",
+      "refreshFailedHostToast": "Failed to refresh {{host}}",
+      "refreshHostOfflineDetail": "This computer is offline."
     },
     "alerts": {
       "signInOne": "{{name}} needs you to sign in again",

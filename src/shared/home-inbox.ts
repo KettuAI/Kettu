@@ -960,6 +960,159 @@ export function resolveOverviewRefreshHosts(
   return targets
 }
 
+/** Result of loading a single Overview data source on one host. */
+export type OverviewLoadResult = { ok: true } | { ok: false; error: string }
+
+/** Data sources refreshed together by Overview's manual refresh action. */
+export type OverviewRefreshSource = 'agentInbox' | 'routines' | 'bots'
+
+/** Settled outcome of refreshing one `(hostId, source)` pair. */
+export interface OverviewRefreshCheck {
+  hostId: string | null
+  source: OverviewRefreshSource
+  result: OverviewLoadResult
+}
+
+/** Aggregated refresh failures for a single host (`null` = local host). */
+export interface OverviewHostRefreshFailure {
+  hostId: string | null
+  sources: OverviewRefreshSource[]
+  errors: string[]
+}
+
+/** Overall outcome of an Overview manual refresh across target hosts. */
+export type OverviewRefreshStatus = 'ok' | 'partial' | 'failed'
+
+export interface OverviewRefreshSummary {
+  status: OverviewRefreshStatus
+  totalHosts: number
+  succeededHosts: Array<string | null>
+  failedHosts: OverviewHostRefreshFailure[]
+  totalChecks: number
+  succeededChecks: number
+  failedChecks: number
+}
+
+export interface OverviewRefreshLoaders {
+  loadAgentInbox(hostId: string | null): Promise<OverviewLoadResult>
+  loadRoutines(hostId: string | null): Promise<OverviewLoadResult>
+  loadBots(hostId: string | null): Promise<OverviewLoadResult>
+}
+
+/** Error thrown inside `useRefresh().run()` when Overview refresh fails partially or completely. */
+export class OverviewRefreshError extends Error {
+  readonly summary: OverviewRefreshSummary
+
+  constructor(summary: OverviewRefreshSummary) {
+    super(`Overview refresh ${summary.status}`)
+    this.name = 'OverviewRefreshError'
+    this.summary = summary
+  }
+}
+
+/**
+ * Aggregates per-(host, source) load outcomes from an Overview manual refresh into `'ok'`,
+ * `'partial'`, or `'failed'`, preserving host order and deduplicating per-host error messages.
+ */
+export function summarizeOverviewRefresh(
+  checks: readonly OverviewRefreshCheck[],
+): OverviewRefreshSummary {
+  const perHost = new Map<string | null, { sources: OverviewRefreshSource[]; errors: string[] }>()
+  let succeededChecks = 0
+  let failedChecks = 0
+
+  for (const check of checks) {
+    let record = perHost.get(check.hostId)
+    if (!record) {
+      record = { sources: [], errors: [] }
+      perHost.set(check.hostId, record)
+    }
+    if (check.result.ok) {
+      succeededChecks += 1
+      continue
+    }
+    failedChecks += 1
+    if (!record.sources.includes(check.source)) {
+      record.sources.push(check.source)
+    }
+    const message = check.result.error.trim()
+    if (message && !record.errors.includes(message)) {
+      record.errors.push(message)
+    }
+  }
+
+  const succeededHosts: Array<string | null> = []
+  const failedHosts: OverviewHostRefreshFailure[] = []
+  for (const [hostId, record] of perHost) {
+    if (record.sources.length === 0) {
+      succeededHosts.push(hostId)
+    } else {
+      failedHosts.push({
+        hostId,
+        sources: record.sources,
+        errors: record.errors,
+      })
+    }
+  }
+
+  const totalChecks = succeededChecks + failedChecks
+  const status: OverviewRefreshStatus =
+    totalChecks === 0
+      ? 'failed'
+      : failedChecks === 0
+        ? 'ok'
+        : succeededChecks === 0
+          ? 'failed'
+          : 'partial'
+
+  return {
+    status,
+    totalHosts: perHost.size,
+    succeededHosts,
+    failedHosts,
+    totalChecks,
+    succeededChecks,
+    failedChecks,
+  }
+}
+
+/**
+ * Refreshes Agent Inbox, Routines, and Bots across every host in `targetHosts` and aggregates
+ * both structured `{ ok: false }` store results and unexpected rejections.
+ */
+export async function refreshOverviewHosts(
+  targetHosts: readonly (string | null)[],
+  loaders: OverviewRefreshLoaders,
+  formatError: (error: unknown) => string = (error) =>
+    error instanceof Error ? error.message : String(error),
+): Promise<OverviewRefreshSummary> {
+  if (targetHosts.length === 0) {
+    return summarizeOverviewRefresh([])
+  }
+  const tasks: Array<{
+    hostId: string | null
+    source: OverviewRefreshSource
+    promise: Promise<OverviewLoadResult>
+  }> = []
+  for (const hostId of targetHosts) {
+    tasks.push(
+      { hostId, source: 'agentInbox', promise: loaders.loadAgentInbox(hostId) },
+      { hostId, source: 'routines', promise: loaders.loadRoutines(hostId) },
+      { hostId, source: 'bots', promise: loaders.loadBots(hostId) },
+    )
+  }
+  const settled = await Promise.allSettled(tasks.map((task) => task.promise))
+  const checks: OverviewRefreshCheck[] = settled.map((outcome, index) => {
+    const task = tasks[index]!
+    const result: OverviewLoadResult =
+      outcome.status === 'fulfilled'
+        ? outcome.value
+        : { ok: false, error: formatError(outcome.reason) }
+    return { hostId: task.hostId, source: task.source, result }
+  })
+  return summarizeOverviewRefresh(checks)
+}
+
 export interface OverviewSignInAgent<T = { id: string }> {
   hostId: string | null
   agent: T
