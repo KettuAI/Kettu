@@ -2453,6 +2453,7 @@ export class Hosts {
       case 'remote-host:client-tunnels-list':
       case 'remote-host:client-ports-result':
       case 'remote-host:file-transfer-event':
+      case 'remote-host:file-transfer-probe-result':
         break
       case 'remote-host:admin-call':
         void this.answerAdmin(message)

@@ -491,6 +491,7 @@
       "retry": "Retry download",
       "openWebsite": "Download from website",
       "downloadFailedTitle": "Download failed",
+      "missingPackageError": "This release does not include a package for {{target}} yet.",
       "verifiedTitle": "Downloaded and verified with SHA-256",
       "downloadedTitle": "Extension package downloaded",
       "revealMac": "Show in Finder",

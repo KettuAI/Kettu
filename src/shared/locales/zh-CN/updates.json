@@ -450,6 +450,7 @@
       "retry": "重试下载",
       "openWebsite": "前往官网下载",
       "downloadFailedTitle": "下载更新包失败",
+      "missingPackageError": "当前版本暂未提供 {{target}} 的扩展包。",
       "verifiedTitle": "已下载并完成 SHA-256 校验",
       "downloadedTitle": "已下载扩展更新包",
       "revealMac": "在访达中显示",

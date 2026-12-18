@@ -406,8 +406,16 @@ export function cancelWebTransfer(transferId: string): void {
   activeWebTransfers.get(transferId)?.abort()
 }
 
+function remoteArchiveBaseName(raw?: string): string {
+  if (!raw) return ''
+  const trimmed = raw.trim().replace(/[\\/]+$/, '')
+  const last = trimmed.split(/[\\/]/).pop() ?? ''
+  return last === '.' || last === '..' ? '' : last
+}
+
 /**
  * Streams any remote file to the browser's downloads using `file.read`:
+ * - When the target is a directory, automatically delegates to `downloadRemoteArchiveWeb`.
  * - When the Service Worker is active, hands the browser a streaming `/media/<token>/<name>?save`
  *   URL backed by 1 MiB `file.read` range chunks (zero RAM bloat).
  * - Otherwise (e.g. plain HTTP), streams chunks sequentially into a Blob and triggers download.
@@ -428,14 +436,26 @@ export async function downloadRemoteFileWeb(
     offset: 0,
     length: 0,
   })) as FileBytesResult
-  if (about.kind !== 'granted') {
-    throw new Error(
-      about.kind === 'is_directory'
-        ? 'Target is a directory'
-        : about.kind === 'forbidden'
-          ? 'Permission denied'
-          : 'File not found on host',
+  if (about.kind === 'is_directory') {
+    const base =
+      remoteArchiveBaseName(params.suggestedName) ||
+      remoteArchiveBaseName(params.path) ||
+      remoteArchiveBaseName(params.projectPath) ||
+      'archive'
+    const archiveName = base.toLowerCase().endsWith('.zip') ? base : `${base}.zip`
+    return downloadRemoteArchiveWeb(
+      link,
+      {
+        hostId: params.hostId,
+        paths: [params.path],
+        ...(params.projectPath ? { projectPath: params.projectPath } : {}),
+        archiveName,
+      },
+      onEvent,
     )
+  }
+  if (about.kind !== 'granted') {
+    throw new Error(about.kind === 'forbidden' ? 'Permission denied' : 'File not found on host')
   }
   const name = params.suggestedName?.trim() || about.name
   const size = about.size

@@ -1355,6 +1355,13 @@ export type MainToRemoteHost =
             name: string
           }
     }
+  | {
+      type: 'remote-host:file-transfer-probe'
+      requestId: number
+      hostId: string
+      path: string
+      projectPath?: string
+    }
   | { type: 'remote-host:file-transfer-cancel'; transferId: string }
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
@@ -1606,6 +1613,12 @@ export type RemoteHostToMain =
     }
   // 内置文件/目录传输的实时进度与终态事件。
   | { type: 'remote-host:file-transfer-event'; item: RemoteTransferItem }
+  // Result of probing whether a remote download target is a file or directory.
+  | {
+      type: 'remote-host:file-transfer-probe-result'
+      requestId: number
+      kind: 'file' | 'directory' | 'unknown'
+    }
   // 收件箱成功校验并原子落盘一个新文件后上报给主进程。
   | { type: 'remote-host:inbox-received'; item: InboxRecentItem }
   // 收到同账号其他在线配对主机推送的配置同步变更通知。

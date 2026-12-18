@@ -624,6 +624,27 @@ export class RemoteHost {
     return answer.ports ?? []
   }
 
+  /** Probes whether a remote transfer target is a file or directory before choosing a save path. */
+  async probeFileTransferTarget(params: {
+    hostId: string
+    path: string
+    projectPath?: string
+  }): Promise<'file' | 'directory' | 'unknown'> {
+    if (!this.host) return 'unknown'
+    const answer = await this.request(
+      (requestId) => ({
+        type: 'remote-host:file-transfer-probe',
+        requestId,
+        hostId: params.hostId,
+        path: params.path,
+        ...(params.projectPath ? { projectPath: params.projectPath } : {}),
+      }),
+      15_000,
+    )
+    if (answer?.type !== 'remote-host:file-transfer-probe-result') return 'unknown'
+    return answer.kind
+  }
+
   /** 启动一条内置文件/目录流式传输任务（结果与进度通过 `fileTransferEvent` 推送）。 */
   startFileTransfer(
     message: Omit<Extract<MainToRemoteHost, { type: 'remote-host:file-transfer-start' }>, 'type'>,
@@ -2147,6 +2168,7 @@ export class RemoteHost {
       case 'remote-host:client-tunnel-result':
       case 'remote-host:client-tunnels-list':
       case 'remote-host:client-ports-result':
+      case 'remote-host:file-transfer-probe-result':
       case 'remote-host:sync-handoff-result':
       case 'remote-host:plugin-remote-result':
         if (this.host === host) this.requests.get(message.requestId)?.(message)
