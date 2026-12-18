@@ -15,7 +15,6 @@ import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import {
-  PLUGIN_ID,
   checkSetting,
   effectiveSetting,
   pluginItemId,
@@ -92,6 +91,8 @@ import {
 } from './package'
 import {
   emptyPluginsFile,
+  parsePendingRemoval,
+  sanitizePendingRemovals,
   type PluginAccessDigests,
   type PluginRecord,
   type PluginsFile,
@@ -1085,7 +1086,7 @@ export class PluginsService {
     await this.removePluginFolderLocked(id, file)
   }
 
-  /** Retries removing plugin folders whose deletion failed during an earlier uninstall. */
+  /** Retries removing plugin or stale version folders whose deletion failed earlier. */
   cleanupPendingRemovals(): Promise<void> {
     return this.queued(async () => {
       const file = await this.load()
@@ -1095,16 +1096,34 @@ export class PluginsService {
         return
       }
       const remaining: string[] = []
-      for (const id of pending) {
-        if (file.plugins[id]) continue
+      for (const entry of pending) {
+        const target = parsePendingRemoval(entry)
+        if (!target) continue
+        if (target.kind === 'plugin') {
+          if (file.plugins[target.id]) continue
+          try {
+            await this.removeDir(this.folderOf(target.id))
+          } catch (error) {
+            this.deps.log(
+              'warn',
+              `Retry removing folder for uninstalled plugin ${target.id} failed: ${logText(error)}`,
+            )
+            remaining.push(entry)
+          }
+          continue
+        }
+        const record = file.plugins[target.id]
+        if (record && (record.dir === target.dir || record.previous?.dir === target.dir)) {
+          continue
+        }
         try {
-          await this.removeDir(this.folderOf(id))
+          await this.removeDir(this.packageDir({ id: target.id, dir: target.dir }))
         } catch (error) {
           this.deps.log(
             'warn',
-            `Retry removing folder for uninstalled plugin ${id} failed: ${logText(error)}`,
+            `Retry removing old version folder ${target.dir} for plugin ${target.id} failed: ${logText(error)}`,
           )
-          remaining.push(id)
+          remaining.push(entry)
         }
       }
       this.setPendingRemovals(file, remaining)
@@ -1128,8 +1147,8 @@ export class PluginsService {
     }
   }
 
-  private setPendingRemovals(file: PluginsFile, ids: readonly string[]): boolean {
-    const next = [...new Set(ids.filter((item) => PLUGIN_ID.test(item) && !(item in file.plugins)))]
+  private setPendingRemovals(file: PluginsFile, entries: readonly string[]): boolean {
+    const next = sanitizePendingRemovals(entries, file.plugins)
     const prev = file.pendingRemovals ?? []
     if (next.length === prev.length && next.every((item, index) => item === prev[index])) {
       return false
@@ -1147,10 +1166,11 @@ export class PluginsService {
   private async removePluginFolderLocked(id: string, file: PluginsFile): Promise<void> {
     try {
       await this.removeDir(this.folderOf(id))
-      if (file.pendingRemovals?.includes(id)) {
+      const matchesPlugin = (item: string): boolean => item === id || item.startsWith(`${id}/`)
+      if (file.pendingRemovals?.some(matchesPlugin)) {
         this.setPendingRemovals(
           file,
-          file.pendingRemovals.filter((item) => item !== id),
+          file.pendingRemovals.filter((item) => !matchesPlugin(item)),
         )
       }
     } catch (error) {
@@ -1159,6 +1179,27 @@ export class PluginsService {
         `Could not remove folder for uninstalled plugin ${id}; will retry later: ${logText(error)}`,
       )
       this.setPendingRemovals(file, [...(file.pendingRemovals ?? []), id])
+      this.pendingRemovalAttempts = 0
+      this.schedulePendingRemovalRetry()
+    }
+  }
+
+  private async removePackageDirLocked(id: string, dir: string, file: PluginsFile): Promise<void> {
+    const entry = `${id}/${dir}`
+    try {
+      await this.removeDir(this.packageDir({ id, dir }))
+      if (file.pendingRemovals?.includes(entry)) {
+        this.setPendingRemovals(
+          file,
+          file.pendingRemovals.filter((item) => item !== entry),
+        )
+      }
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not remove old version folder ${dir} for plugin ${id}; will retry later: ${logText(error)}`,
+      )
+      this.setPendingRemovals(file, [...(file.pendingRemovals ?? []), entry])
       this.pendingRemovalAttempts = 0
       this.schedulePendingRemovalRetry()
     }
@@ -1471,6 +1512,7 @@ export class PluginsService {
   /** Goes back to the version before the last update, which no check then installs again. */
   rollBack(id: string): Promise<InstalledKettuPlugin> {
     return this.queued(async () => {
+      const file = await this.load()
       const record = await this.record(id)
       const { previous } = record
       if (!previous) throw new HostError('conflict', t('plugins.noPrevious'))
@@ -1485,7 +1527,7 @@ export class PluginsService {
       record.availableUpdate = null
       this.touch(record)
       this.save()
-      await rm(this.packageDir({ id, dir: left.dir }), RM_DIR)
+      await this.removePackageDirLocked(id, left.dir, file)
       return this.installed(record)
     })
   }
@@ -1676,8 +1718,8 @@ export class PluginsService {
     if (before) this.touch(record)
     else record.updatedAt = this.now()
     file.plugins[id] = record
-    if (file.pendingRemovals?.includes(id)) {
-      const nextPending = file.pendingRemovals.filter((item) => item !== id)
+    if (file.pendingRemovals) {
+      const nextPending = sanitizePendingRemovals(file.pendingRemovals, file.plugins)
       if (nextPending.length === 0) {
         delete file.pendingRemovals
         this.clearPendingRemovalTimer()
@@ -1688,7 +1730,7 @@ export class PluginsService {
     this.save()
     for (const gone of [stale, record.previous ? undefined : old?.dir]) {
       if (gone && gone !== dir) {
-        await rm(this.packageDir({ id, dir: gone }), RM_DIR)
+        await this.removePackageDirLocked(id, gone, file)
       }
     }
     return record
