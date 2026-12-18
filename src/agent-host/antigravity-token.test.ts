@@ -1,6 +1,6 @@
 // Google Antigravity 隔离环境净化、版本门禁、只读本地令牌摘要、目录探测、日志身份识别与错误分类单元测试。
 
-import { mkdir, stat, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
@@ -11,6 +11,7 @@ import {
   AGY_TOKEN_FILENAME,
   AGY_UNIFIED_SESSION_FILENAME,
   AGY_UNIFIED_TOKEN_FILENAME,
+  AgyLocalSignInRemovalError,
   antigravityTokenFile,
   antigravityUnifiedTokenFile,
   antigravityUsageProbeHome,
@@ -400,6 +401,109 @@ describe('antigravity probe, log parsing, auth error classification and local si
       hasToken: false,
       usable: false,
     })
+  })
+
+  it('ignores ENOENT but throws AgyLocalSignInRemovalError on non-ENOENT local removal failures (#7319)', async () => {
+    const dir = await tempFolder('kettu-agy-remove-errors-')
+    const platform = process.platform as 'darwin' | 'linux' | 'win32'
+    const unifiedPath = antigravityUnifiedTokenFile(dir, platform)
+    const legacyPath = antigravityTokenFile(dir, platform)
+    const probeHome = antigravityUsageProbeHome(dir, platform)
+
+    // Missing directory / files must resolve cleanly (ENOENT ignored).
+    await expect(removeAgyLocalSignIn(dir, platform)).resolves.toBeUndefined()
+
+    // Explicit ENOENT thrown by rm must also be ignored.
+    await expect(
+      removeAgyLocalSignIn(dir, platform, {
+        rm: async () => {
+          throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' })
+        },
+      }),
+    ).resolves.toBeUndefined()
+
+    // Non-ENOENT failure (e.g. EBUSY / EACCES / EPERM) must NOT be swallowed, while other
+    // targets still settle before throwing.
+    await writeAgyTokenFile(dir, makeStoredTokenJson(), platform, AGY_TOKEN_FILENAME)
+    await writeAgyTokenFile(dir, makeStoredTokenJson(), platform, AGY_UNIFIED_TOKEN_FILENAME)
+    await mkdir(probeHome, { recursive: true })
+    await writeFile(path.join(probeHome, 'cached.log'), 'probe', 'utf8')
+
+    let err: unknown
+    try {
+      await removeAgyLocalSignIn(dir, platform, {
+        rm: async (target, opts) => {
+          const targetPath = String(target)
+          if (targetPath === unifiedPath) {
+            throw Object.assign(
+              new Error(`EBUSY: resource busy or locked, unlink '${targetPath}'`),
+              {
+                code: 'EBUSY',
+              },
+            )
+          }
+          if (targetPath === probeHome) {
+            throw Object.assign(new Error(`EPERM: operation not permitted, rm '${targetPath}'`), {
+              code: 'EPERM',
+            })
+          }
+          await rm(target, opts)
+        },
+      })
+    } catch (caught) {
+      err = caught
+    }
+
+    expect(err).toBeInstanceOf(AgyLocalSignInRemovalError)
+    const removalErr = err as AgyLocalSignInRemovalError
+    expect(removalErr.failures.map((f) => ({ path: f.path, code: f.code }))).toEqual([
+      { path: unifiedPath, code: 'EBUSY' },
+      { path: probeHome, code: 'EPERM' },
+    ])
+    expect(removalErr.message).toContain(unifiedPath)
+    expect(removalErr.message).toContain('EBUSY')
+    expect(removalErr.message).toContain(probeHome)
+    expect(removalErr.message).toContain('EPERM')
+    // Sibling removable token file was still deleted during the same settled pass.
+    await expect(stat(legacyPath)).rejects.toThrow()
+    // Locked token file remains on disk.
+    expect((await stat(unifiedPath)).isFile()).toBe(true)
+
+    // Real filesystem failure on every platform (directory at token path -> ERR_FS_EISDIR).
+    const eisdirDir = await tempFolder('kettu-agy-remove-eisdir-')
+    const dirTokenPath = antigravityTokenFile(eisdirDir, platform)
+    await mkdir(dirTokenPath, { recursive: true })
+    await expect(removeAgyLocalSignIn(eisdirDir, platform)).rejects.toThrow(
+      AgyLocalSignInRemovalError,
+    )
+
+    // Real filesystem EACCES on POSIX non-root when parent directory is non-writable (0o500).
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const roDir = await tempFolder('kettu-agy-remove-eacces-')
+      const lockedToken = await writeAgyTokenFile(
+        roDir,
+        makeStoredTokenJson(),
+        platform,
+        AGY_TOKEN_FILENAME,
+      )
+      const cliDir = path.dirname(lockedToken)
+      await chmod(cliDir, 0o500)
+      try {
+        let fsErr: unknown
+        try {
+          await removeAgyLocalSignIn(roDir, platform)
+        } catch (caught) {
+          fsErr = caught
+        }
+        expect(fsErr).toBeInstanceOf(AgyLocalSignInRemovalError)
+        expect((fsErr as AgyLocalSignInRemovalError).failures).toEqual(
+          expect.arrayContaining([expect.objectContaining({ path: lockedToken, code: 'EACCES' })]),
+        )
+        expect((await stat(lockedToken)).isFile()).toBe(true)
+      } finally {
+        await chmod(cliDir, 0o700)
+      }
+    }
   })
 
   it('classifies OAuth refresh failures vs transient network errors accurately', () => {
