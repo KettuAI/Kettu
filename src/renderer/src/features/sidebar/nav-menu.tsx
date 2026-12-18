@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { SlidersHorizontalIcon, Tick02Icon, ViewOffSlashIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SidebarPage } from '@shared/settings'
@@ -16,16 +16,32 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { MarketplaceSignalMark } from './nav-ends'
 import { customizeSidebar, hidePage, OPEN_PAGE, PAGE_ICON } from './sidebar-pages'
 
 /** A row's menu: Hide from sidebar for a page, then Customize sidebar, which opens its settings. */
-export function NavMenu({ row, page }: { row: ReactElement; page?: SidebarPage }) {
+export function NavMenu({
+  row,
+  page,
+  tooltip,
+}: {
+  row: ReactElement
+  page?: SidebarPage
+  tooltip?: ReactNode
+}) {
   const { t } = useTranslation('sidebar')
   return (
     <ContextMenu>
-      <ContextMenuTrigger render={row} />
+      {tooltip ? (
+        <Tooltip>
+          <TooltipTrigger render={<ContextMenuTrigger render={row} />} delay={700} />
+          <TooltipContent side="right">{tooltip}</TooltipContent>
+        </Tooltip>
+      ) : (
+        <ContextMenuTrigger render={row} />
+      )}
       <ContextMenuContent>
         {page && (
           <ContextMenuItem onClick={() => hidePage(page)}>

@@ -20,9 +20,40 @@ export function isNewSessionDraft(id: string): boolean {
   return id === NEW_SESSION_DRAFT || id.startsWith(NEW_SESSION_DRAFT_PREFIX)
 }
 
+const NEW_SESSION_PROJECT_PREFIX = `${NEW_SESSION_DRAFT_PREFIX}project:`
+const NEW_SESSION_SCRATCH_PREFIX = `${NEW_SESSION_DRAFT_PREFIX}scratch:`
+const NEW_SESSION_SUB_PREFIX = `${NEW_SESSION_DRAFT_PREFIX}sub:`
+
+/**
+ * Whether `id` is a trackable New session draft key (`new`, `new:project:<path>`,
+ * `new:scratch:<host|local>`, or `new:sub:<parentId>`).
+ */
+export function isTrackableNewSessionDraftId(id: string): boolean {
+  if (id === NEW_SESSION_DRAFT) return true
+  if (id.startsWith(NEW_SESSION_PROJECT_PREFIX)) {
+    return id.length > NEW_SESSION_PROJECT_PREFIX.length
+  }
+  if (id.startsWith(NEW_SESSION_SCRATCH_PREFIX)) {
+    return id.length > NEW_SESSION_SCRATCH_PREFIX.length
+  }
+  if (id.startsWith(NEW_SESSION_SUB_PREFIX)) {
+    return id.length > NEW_SESSION_SUB_PREFIX.length
+  }
+  return false
+}
+
 /** Whether `id` refers to a real session draft tracked by the sidebar (excluding `new` and `bot:`). */
 export function isTrackableSessionDraftId(id: string): boolean {
   return id.length > 0 && !isNewSessionDraft(id) && !id.startsWith(BOT_DRAFT_PREFIX)
+}
+
+/**
+ * Whether `id` is tracked in the live reactive sidebar draft set: real sessions plus scoped or
+ * fallback New session drafts (`new`, `new:project:<path>`, `new:scratch:<host|local>`,
+ * `new:sub:<parentId>`), excluding `bot:` and empty or malformed keys.
+ */
+export function isTrackableDraftId(id: string): boolean {
+  return isTrackableSessionDraftId(id) || isTrackableNewSessionDraftId(id)
 }
 
 /** Minimal composer draft fields checked to determine whether a session holds an unsent draft. */
@@ -86,7 +117,7 @@ export function createDraftedSessionTracker(options?: {
     const next = new Set<string>()
     if (!options?.hydrate) return next
     for (const id of options.hydrate()) {
-      if (isTrackableSessionDraftId(id)) next.add(id)
+      if (isTrackableDraftId(id)) next.add(id)
     }
     return next
   }
@@ -113,7 +144,7 @@ export function createDraftedSessionTracker(options?: {
       }
     },
     setDrafted(sessionId, drafted) {
-      if (!isTrackableSessionDraftId(sessionId)) return false
+      if (!isTrackableDraftId(sessionId)) return false
       ensureHydrated()
       if (current.has(sessionId) === drafted) return false
       const next = new Set(current)
@@ -240,7 +271,10 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
   const draftedSessions = (): string[] =>
     draftIds().filter((id) => isTrackableSessionDraftId(id) && hasDraftContent(read(id)))
 
-  const tracker = createDraftedSessionTracker({ hydrate: draftedSessions })
+  const trackedDrafts = (): string[] =>
+    draftIds().filter((id) => isTrackableDraftId(id) && hasDraftContent(read(id)))
+
+  const tracker = createDraftedSessionTracker({ hydrate: trackedDrafts })
 
   const flush = (sessionId: string): void => {
     const timer = timers.get(sessionId)
@@ -315,12 +349,12 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
     if (dirty.has(sessionId)) return
     if (newValue === null) {
       memory.delete(sessionId)
-      if (isTrackableSessionDraftId(sessionId)) tracker.setDrafted(sessionId, false)
+      if (isTrackableDraftId(sessionId)) tracker.setDrafted(sessionId, false)
       return
     }
     const parsed = options.parse(newValue)
     memory.set(sessionId, parsed)
-    if (!isTrackableSessionDraftId(sessionId)) return
+    if (!isTrackableDraftId(sessionId)) return
     tracker.setDrafted(sessionId, hasDraftContent(parsed))
   }
 

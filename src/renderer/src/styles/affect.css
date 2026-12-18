@@ -1102,6 +1102,7 @@
   .ui-as-chat-folder-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
     .kettu-row-end {
     opacity: 0;
+    pointer-events: none;
     transition: none;
   }
   .ui-as.ui-as .ui-as-chat-folder-row[data-sticky] > .ui-as-chat-row__tools {
@@ -1178,6 +1179,7 @@
       .kettu-row-time
     ) {
     opacity: 0;
+    pointer-events: none;
     transition: none;
   }
   /* The tools go in the frame the row is left, so no tool shows over the title coming back. */
@@ -1187,6 +1189,26 @@
   .ui-as-chat-row:is(:hover, :has(:focus-visible), [data-menu]) > .ui-as-chat-row__tools {
     transition: opacity var(--duration-fast) ease;
   }
+}
+.kettu-draft-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-size: var(--text-caption);
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-draft-tag[data-surface] {
+  background: var(--bg-surface);
+}
+.kettu-draft-tag--interactive {
+  cursor: pointer;
 }
 .kettu-project-pin-mark {
   color: var(--faint);
@@ -1683,6 +1705,7 @@ li[data-row-exit='dust'] > * {
 .ui-as-app[data-collapsed] .kettu-projects-sort,
 .ui-as-app[data-collapsed] .kettu-projects-toggle-all,
 .ui-as-app[data-collapsed] .kettu-folder-show-less,
+.ui-as-app[data-collapsed] .kettu-draft-tag,
 .ui-as-app[data-collapsed] .kettu-bot-size-tool,
 .ui-as-app[data-collapsed] .kettu-bot-section-running,
 .ui-as-app[data-collapsed] .kettu-bot-row__expand,

@@ -170,7 +170,11 @@ import { dismissSignIn } from '@renderer/stores/sign-in-notice'
 import { StarCard } from '@renderer/features/github-star/star-prompts'
 import { IdleBotsCard } from '@renderer/features/bots/idle-bots-card'
 import { useIdleBots } from '@renderer/features/bots/use-idle-bots'
-import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
+import {
+  newSessionDraftId,
+  useDraftedSelector,
+  useHasSessionDraft,
+} from '@renderer/features/session/composer/drafts'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { ActivityView } from './activity-view'
 import { AddProjectButton } from './add-project'
@@ -579,6 +583,18 @@ function useHasNoProjectSessions(hostId: string | null): boolean {
   return useSessionsStore((s) => hasNoProjectSessions(s.byId, hostId))
 }
 
+/** Whether `hostId` has an unsent New session draft targeting No project. */
+function useHasNoProjectDraft(hostId: string | null): boolean {
+  return useHasSessionDraft(newSessionDraftId({ noProject: true, hostId }))
+}
+
+/** Whether `hostId` should display the No project group (has sessions or an unsent scratch draft). */
+function useHasNoProjectRow(hostId: string | null): boolean {
+  const hasSessions = useHasNoProjectSessions(hostId)
+  const hasDraft = useHasNoProjectDraft(hostId)
+  return hasSessions || hasDraft
+}
+
 /** `hosts` with the one at `from` moved to `to`, kept as this window's order. */
 function moveHost(hosts: readonly (string | null)[], from: number, to: number): void {
   const order = reorderHostOrder(useViewStore.getState().hostOrder, hosts, from, to)
@@ -789,6 +805,7 @@ const ActivityHostProjectList = memo(function ActivityHostProjectList({
     (s) => s.noProjects[noProjectKey(hostId)]?.lastActivityAt,
   )
   const tasks = useTasksStore((s) => s.summaries)
+  const hasNoProjectDraft = useHasNoProjectDraft(hostId)
   const orderTokens = useSessionsStore(
     useShallow((s) =>
       encodeHostSidebarOrder(
@@ -804,6 +821,7 @@ const ActivityHostProjectList = memo(function ActivityHostProjectList({
           byId: s.byId,
           tasks,
           shownBotIds,
+          hasNoProjectDraft,
         }),
       ),
     ),
@@ -916,7 +934,7 @@ const ProjectList = memo(function ProjectList({
   away?: boolean
 }) {
   const groups = useProjectsStore((s) => hostProjectGroups(s.projectGroups, hostId))
-  const scratch = useHasNoProjectSessions(hostId)
+  const scratch = useHasNoProjectRow(hostId)
   const shown = useMemo(() => projects.filter((project) => project.pinnedAt == null), [projects])
   const renderGroupedProject = useCallback(
     (project: Project, handleRef: (element: Element | null) => void) => (
@@ -1079,7 +1097,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
   const [sortOpen, setSortOpen] = useState(false)
   const [labelMenuOpen, setLabelMenuOpen] = useState(false)
   const [labelMenuMounted, setLabelMenuMounted] = useState(false)
-  const scratch = useHasNoProjectSessions(hostId)
+  const scratch = useHasNoProjectRow(hostId)
   const pinned = useProjectsStore((s) => noProjectPinned(s.noProjects, hostId))
   const {
     scope: groupScope,
@@ -1256,7 +1274,7 @@ const HostSection = memo(function HostSection({
     canSortPinnedSessions(s.noProjects[noProjectKey(null)]),
   )
   const projectSort = useViewStore((s) => s.projectSort)
-  const scratch = useHasNoProjectSessions(hostId)
+  const scratch = useHasNoProjectRow(hostId)
   const pinned = useProjectsStore((s) => noProjectPinned(s.noProjects, hostId))
   const pinnedRows = useSessionsStore((s) =>
     pinnedSummaries(s.byId).some(
@@ -1763,6 +1781,18 @@ const ProjectGroup = memo(function ProjectGroup({
     [tree, tasks, sortMode, customOrder],
   )
   const projectDraftKey = useDraftedSelector((ids) => draftedIdsKeyForRows(baseRows, ids), '')
+  const draftProjectPath = useDraftedSelector(
+    (ids) =>
+      project
+        ? (folders.find((folder) => ids.has(newSessionDraftId({ projectPath: folder }))) ?? null)
+        : null,
+    null,
+  )
+  const hasNoProjectDraft = useDraftedSelector(
+    (ids) => !project && ids.has(newSessionDraftId({ noProject: true, hostId })),
+    false,
+  )
+  const hasNewSessionDraft = project ? draftProjectPath !== null : hasNoProjectDraft
   const projectDraftedIds = useMemo(
     () => (projectDraftKey ? new Set(projectDraftKey.split('\0')) : EMPTY_DRAFTED_IDS),
     [projectDraftKey],
@@ -1920,12 +1950,20 @@ const ProjectGroup = memo(function ProjectGroup({
     [open, rows, projectDraftedIds],
   )
   const hasHiddenDraft = hiddenDraftCount > 0
+  const showDraftPill = hasNewSessionDraft || hasHiddenDraft
   const folderLabel = useMemo(() => {
     const statusText = folderSummary ? folderStatusText(t, folderSummary.counts) : null
-    if (!hasHiddenDraft) return statusText ?? undefined
-    if (!statusText) return t('folderStatus.draft', { count: hiddenDraftCount })
-    return `${statusText}${t('folderStatus.separator')}${t('folderStatus.short.draft', { count: hiddenDraftCount })}`
-  }, [folderSummary, hasHiddenDraft, hiddenDraftCount, t])
+    const draftText = hasHiddenDraft
+      ? statusText
+        ? t('folderStatus.short.draft', { count: hiddenDraftCount })
+        : t('folderStatus.draft', { count: hiddenDraftCount })
+      : hasNewSessionDraft
+        ? t('row.draftTooltip')
+        : null
+    if (!draftText) return statusText ?? undefined
+    if (!statusText) return draftText
+    return `${statusText}${t('folderStatus.separator')}${draftText}`
+  }, [folderSummary, hasHiddenDraft, hasNewSessionDraft, hiddenDraftCount, t])
   const { limited, collapsible } = useMemo(() => {
     const keepRow = (row: SidebarRow) => rowInSight(row, shownRowIdInTail, projectDraftedIds)
     const next = limitRows(rows, allShown, keepRow)
@@ -1964,12 +2002,12 @@ const ProjectGroup = memo(function ProjectGroup({
       folderRow.removeAttribute('data-stuck')
     }
   }, [showingAllRows])
-  if (!project && tree.length === 0) return null
+  if (!project && tree.length === 0 && !hasNewSessionDraft) return null
   const toggle = () => toggleGroup(key)
   const newLabel = project ? t('project.newSessionIn', { name }) : t('project.newSessionNoProject')
   const canStart = !project?.missing && !away
   const hasEndContent =
-    hasHiddenDraft ||
+    showDraftPill ||
     Boolean(remoteHostPill) ||
     (multiRepo && Boolean(project)) ||
     Boolean(folderSummary)
@@ -2024,14 +2062,34 @@ const ProjectGroup = memo(function ProjectGroup({
         <Glyph icon={ArrowRight01Icon} size={13} />
       </span>
       <RowEnd empty={!hasEndContent}>
-        {hasHiddenDraft && (
-          <span
-            data-folder-draft-cue=""
-            className="shrink-0 text-caption leading-none text-(--faint)"
-          >
-            {t('row.draft')}
-          </span>
-        )}
+        {showDraftPill &&
+          (hasNewSessionDraft && canStart ? (
+            <span
+              role="button"
+              tabIndex={-1}
+              data-folder-draft-cue=""
+              data-new-session-draft-cue=""
+              aria-label={newLabel}
+              title={t('row.draftTooltip')}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation()
+                newSession(draftProjectPath ?? projectPath, !project, hostId)
+              }}
+              className="kettu-draft-tag kettu-draft-tag--interactive"
+            >
+              {t('row.draft')}
+            </span>
+          ) : (
+            <span
+              data-folder-draft-cue=""
+              data-new-session-draft-cue={hasNewSessionDraft ? '' : undefined}
+              title={t('row.draftTooltip')}
+              className="kettu-draft-tag"
+            >
+              {t('row.draft')}
+            </span>
+          ))}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {multiRepo && project && <ProjectRepoSummaryBadge project={project} />}
         {folderSummary && (
@@ -2039,7 +2097,7 @@ const ProjectGroup = memo(function ProjectGroup({
             folder={folderSummary}
             label={folderLabel}
             collapseEmpty={
-              hasHiddenDraft || Boolean(remoteHostPill) || (multiRepo && Boolean(project))
+              showDraftPill || Boolean(remoteHostPill) || (multiRepo && Boolean(project))
             }
           />
         )}
@@ -2250,7 +2308,7 @@ const ProjectGroup = memo(function ProjectGroup({
               tabIndex={-1}
               aria-label={newLabel}
               title={newLabel}
-              onClick={() => newSession(projectPath, !project, hostId)}
+              onClick={() => newSession(draftProjectPath ?? projectPath, !project, hostId)}
               className="ui-as-chat-row__tool"
             >
               <Glyph icon={Add01Icon} size={14} />
@@ -2479,17 +2537,28 @@ const PinnedGroup = memo(function PinnedGroup({
     return () => registerSidebarSortGroup(groupKey, null)
   }, [groupKey, open, canSort, rows.length, handlePinnedReorder])
 
-  // A No project group shows only while it has sessions, pinned or not.
+  // A No project group shows while it has sessions or an unsent scratch draft, pinned or not.
+  const pinnedHostScope = hosts ?? [null]
   const scratchHosts = useSessionsStore(
-    useShallow((s) => hostsWithNoProjectSessions(s.byId, hosts ?? [null])),
+    useShallow((s) => hostsWithNoProjectSessions(s.byId, pinnedHostScope)),
   )
-  const folders = useMemo(
-    () =>
-      pinnedFolders(projects, noProjects, hosts).filter(
-        (folder) => folder.project || scratchHosts.includes(folder.hostId),
-      ),
-    [projects, noProjects, hosts, scratchHosts],
+  const scratchDraftHostsKey = useDraftedSelector(
+    (ids) =>
+      pinnedHostScope
+        .filter((h) => ids.has(newSessionDraftId({ noProject: true, hostId: h })))
+        .map((h) => h ?? 'local')
+        .join('\0'),
+    '',
   )
+  const folders = useMemo(() => {
+    const draftedHostKeys = scratchDraftHostsKey ? new Set(scratchDraftHostsKey.split('\0')) : null
+    return pinnedFolders(projects, noProjects, hosts).filter(
+      (folder) =>
+        folder.project ||
+        scratchHosts.includes(folder.hostId) ||
+        Boolean(draftedHostKeys?.has(folder.hostId ?? 'local')),
+    )
+  }, [projects, noProjects, hosts, scratchHosts, scratchDraftHostsKey])
   const canReorderFolders = canReorderPinnedProjects(localNoProject) && folders.length > 1
   const handlePinnedFolderMove = useCallback(
     (from: number, to: number) => {

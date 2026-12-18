@@ -1,11 +1,11 @@
-import type { ReactElement, ReactNode } from 'react'
+import { useMemo, type ReactElement, type ReactNode } from 'react'
 import { MoreHorizontalIcon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SidebarPage } from '@shared/settings'
 import { deriveSidebarMarketplaceSignal } from '@shared/marketplace-updates'
 import { isHiddenSidebarPageActive, partitionSidebarPages } from '@shared/sidebar-nav-hidden'
-import { newSession } from '@renderer/app/actions'
+import { newSession, resolveCurrentNewSessionDraft } from '@renderer/app/actions'
 import type { AppShellProps, ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useLocalMarketplaceSummary } from '@renderer/features/marketplace/hooks'
 import { useOverviewBadge } from '@renderer/features/overview/use-overview'
@@ -16,12 +16,16 @@ import {
   signalText,
 } from '@renderer/features/routines/model'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
+import { useHasSessionDraft } from '@renderer/features/session/composer/drafts'
+import { formatShortcut } from '@renderer/lib/platform'
 import { usePendingSession } from '@renderer/stores/pending-sessions'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openMarketplace, useViewStore } from '@renderer/stores/view'
 import {
   MarketplaceSignalMark,
+  NavDraftPill,
   NavShortcut,
   OverviewBadge,
   RemoteDesktopSignalMark,
@@ -122,12 +126,25 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   )
   const activeSidebarPage: SidebarPage | null = active && active !== 'newSession' ? active : null
   const moreActive = isHiddenSidebarPageActive(activeSidebarPage, hiddenPages)
+  const newSessionDraftKey = useCurrentNewSessionDraftKey()
+  const hasNewSessionDraft = useHasSessionDraft(newSessionDraftKey)
+  const newSessionTooltip = hasNewSessionDraft ? (
+    <>
+      <span>{t('row.draftTooltip')}</span>
+      <span className="shrink-0 whitespace-pre opacity-60">{` ${formatShortcut('Mod+N')}`}</span>
+    </>
+  ) : undefined
   const nav: ShellNavItem[] = [
     {
       label: labels.newSession,
       icon: PencilEdit02Icon,
-      end: <NavShortcut keys="Mod+N" />,
-      wrap: (row) => <NavMenu row={row} />,
+      end: hasNewSessionDraft ? (
+        <NavDraftPill active={active === 'newSession'} />
+      ) : (
+        <NavShortcut keys="Mod+N" />
+      ),
+      ariaLabel: hasNewSessionDraft ? `${labels.newSession} — ${t('row.draftTooltip')}` : undefined,
+      wrap: (row) => <NavMenu row={row} tooltip={newSessionTooltip} />,
     },
     ...visiblePages.map((page) => ({
       label: labels[page],
@@ -171,6 +188,22 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       OPEN_PAGE[page]()
     },
   }
+}
+
+/** Reactive draft key matching `currentNewSessionDraft()` for the global New session nav row. */
+function useCurrentNewSessionDraftKey(): string {
+  const { main, newSessionDraft, projectPath } = useViewStore(
+    useShallow((s) => ({
+      main: s.main.kind === 'new' ? s.main : null,
+      newSessionDraft: s.newSessionDraft,
+      projectPath: s.projectPath,
+    })),
+  )
+  const projects = useProjectsStore((s) => s.projects)
+  return useMemo(
+    () => resolveCurrentNewSessionDraft({ main, newSessionDraft, projectPath }, projects),
+    [main, newSessionDraft, projectPath, projects],
+  )
 }
 
 /** Whether the main area shows a session a routine ran, which the Routines row stands for. */
