@@ -19020,11 +19020,24 @@ export class SessionManager {
     const held = slot.next ?? (slot.stale ? null : slot.current)
     if (!params.replace && held?.prepared?.key === key) {
       await held.prepared.opening
-      if (params.options && held.prepared && held.connection) {
-        const options = params.options
+      if (
+        params.options &&
+        Object.keys(resolved.options).length > 0 &&
+        held.prepared &&
+        held.connection
+      ) {
+        const options = resolved.options
         await this.serializeConfig(held.id, async () => {
           if (!held.prepared || !held.connection || held.closing) return
-          await this.applyStartOptions(held, held.connection, options)
+          const skipRemember = held.record.provider
+            ? this.modelOptionIdsOf(held.record.agentId, held.thread.session.config)
+            : undefined
+          await this.applyStartOptions(
+            held,
+            held.connection,
+            options,
+            skipRemember ? { skipRemember } : undefined,
+          )
           const cleared = new Set<string>()
           for (const key of Object.keys(options)) {
             cleared.add(key)
@@ -27733,14 +27746,61 @@ export class SessionManager {
           // Role changes invalidate every prior native session's system prompt, so none may resume.
           acpSessionId: isRoleHandoff ? '' : record.acpSessionId,
           ...(record.configDir && !isRoleHandoff ? { configDir: record.configDir } : {}),
+          provider: record.provider ? { ...record.provider } : null,
           endedAt: entryId,
         })
       }
+      let nextProvider: SessionProviderView | null
+      let nextExplicitOfficial: boolean
+      if (provider !== undefined) {
+        if (provider === null) {
+          nextProvider = null
+          nextExplicitOfficial =
+            harnessOf(agentId) === 'codex'
+              ? this.isCodexExplicitOfficialAllowed(agentId)
+              : this.shouldIsolateOfficial(agentId)
+          effectiveValues = this.resolveInitialProvider(agentId, null, effectiveValues).options
+        } else {
+          const resolved = this.resolveInitialProvider(agentId, provider, effectiveValues)
+          nextProvider = resolved.provider ?? { ...provider }
+          effectiveValues = resolved.options
+          if (from === agentId && nextProvider.model?.trim()) {
+            for (const option of prevConfig) {
+              if (option.category === 'model' && option.id in effectiveValues) {
+                delete effectiveValues[option.id]
+              }
+            }
+          }
+          nextExplicitOfficial = false
+        }
+      } else if (from !== agentId) {
+        const def = this.resolveInitialProvider(agentId, undefined, effectiveValues)
+        effectiveValues = def.options
+        nextProvider = def.provider
+        nextExplicitOfficial = def.provider ? false : def.explicitOfficial
+      } else {
+        nextProvider = record.provider ?? null
+        nextExplicitOfficial = record.explicitOfficial === true
+      }
+      const targetProviderId = nextProvider?.providerId ?? null
+      const defaultProviderId =
+        isProviderHandoff || isRoleHandoff
+          ? null
+          : (this.resolveInitialProvider(agentId, undefined).provider?.providerId ?? null)
       // Cross-protocol, provider, and role handoffs always start a fresh native session.
+      // An earlier native session may only resume when it ran under the same provider; legacy
+      // entries without a recorded provider resume only when the target is the agent's default.
       const back =
         isProviderHandoff || isRoleHandoff
           ? undefined
-          : earlier.findLast((item) => item.agentId === agentId && item.acpSessionId !== '')
+          : earlier.findLast(
+              (item) =>
+                item.agentId === agentId &&
+                item.acpSessionId !== '' &&
+                (item.provider === undefined
+                  ? targetProviderId === defaultProviderId
+                  : (item.provider?.providerId ?? null) === targetProviderId),
+            )
       let fromTurn = 1
       if (back) {
         fromTurn = turnsBefore(live.thread, back.endedAt) + 1
@@ -27771,43 +27831,13 @@ export class SessionManager {
           if (keptTools) record.commandTools = keptTools
         }
       }
-      if (provider !== undefined) {
-        if (provider === null) {
-          delete record.provider
-          const explicitOfficial =
-            harnessOf(agentId) === 'codex'
-              ? this.isCodexExplicitOfficialAllowed(agentId)
-              : this.shouldIsolateOfficial(agentId)
-          if (explicitOfficial) {
-            record.explicitOfficial = true
-          } else {
-            delete record.explicitOfficial
-          }
-          effectiveValues = this.resolveInitialProvider(agentId, null, effectiveValues).options
-        } else {
-          const resolved = this.resolveInitialProvider(agentId, provider, effectiveValues)
-          record.provider = resolved.provider ?? { ...provider }
-          effectiveValues = resolved.options
-          if (from === agentId && record.provider.model?.trim()) {
-            for (const option of prevConfig) {
-              if (option.category === 'model' && option.id in effectiveValues) {
-                delete effectiveValues[option.id]
-              }
-            }
-          }
-          delete record.explicitOfficial
-        }
-      } else if (from !== agentId) {
-        const def = this.resolveInitialProvider(agentId, undefined, effectiveValues)
-        effectiveValues = def.options
-        if (def.provider) {
-          record.provider = def.provider
-          delete record.explicitOfficial
-        } else {
-          delete record.provider
-          if (def.explicitOfficial) record.explicitOfficial = true
-          else delete record.explicitOfficial
-        }
+      if (nextProvider) {
+        record.provider = nextProvider
+        delete record.explicitOfficial
+      } else {
+        delete record.provider
+        if (nextExplicitOfficial) record.explicitOfficial = true
+        else delete record.explicitOfficial
       }
       delete record.suggestRoute
       if (earlier.length > 0) record.earlier = earlier
