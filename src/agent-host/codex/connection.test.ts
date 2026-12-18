@@ -5900,6 +5900,151 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     await until(() => codexCredits.length === 2)
     expect(codexCredits).toEqual(['available', 'unavailable'])
   })
+
+  it('ignores live account/rateLimits/updated during third-party Model API turns and routes official updates only to official targets (#6983)', async () => {
+    const { server, connection, accounts, balances, codexCredits } = await connect()
+    server.on('account/read', () => ({
+      account: { type: 'chatgpt', email: 'user@example.com', planType: 'plus' },
+      requiresOpenaiAuth: true,
+    }))
+    await connection.readAuthStatus()
+    expect(accounts.at(-1)).toMatchObject({ kind: 'account', label: 'ChatGPT Plus' })
+
+    let seq = 0
+    server.on('thread/start', (params) => {
+      const id = `thread-6983-${++seq}`
+      const modelProvider = (params.modelProvider as string | undefined) ?? 'openai'
+      return {
+        ...threadResponse(id),
+        modelProvider,
+        thread: { ...threadResponse(id).thread, modelProvider },
+      }
+    })
+
+    // 1. Third-party session open alone (idle and active): live rateLimits updates are ignored.
+    const custom = await connection.newSession('/project', {
+      providerLaunch: {
+        env: {},
+        codexThreadConfig: {
+          modelProvider: 'kettu_relay',
+          model: 'gpt-5-relay',
+          config: { model_provider: 'kettu_relay' },
+        },
+      },
+    })
+    const customTarget = threadTarget()
+    connection.register(custom.sessionId, customTarget.target)
+
+    const customTurn = connection.prompt(custom.sessionId, [{ type: 'text', text: 'via relay' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: custom.sessionId, turn: turn('turn-1') })
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'pro',
+        primary: { usedPercent: 88, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: null,
+        credits: { hasCredits: true, unlimited: false, balance: '99.00' },
+      },
+    })
+    await tick()
+    server.notify('turn/completed', {
+      threadId: custom.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await customTurn
+
+    // Also ignored while idle when only custom-provider sessions are open.
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'pro',
+        primary: { usedPercent: 77, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: null,
+        credits: { hasCredits: false, unlimited: false, balance: '0' },
+      },
+    })
+    await tick()
+    expect(accounts.at(-1)?.label).toBe('ChatGPT Plus')
+    expect(balances).toEqual([])
+    expect(codexCredits).toEqual([])
+    expect(customTarget.effects.some((effect) => effect.kind === 'limit')).toBe(false)
+
+    // 2. Official session also open: while third-party turn runs, live updates must not pollute
+    // official limits or fall back onto the idle official target.
+    const official = await connection.newSession('/project')
+    const officialTarget = threadTarget()
+    connection.register(official.sessionId, officialTarget.target)
+
+    const customTurn2 = connection.prompt(custom.sessionId, [{ type: 'text', text: 'relay 2' }])
+    await until(() => server.sent('turn/start').length === 2)
+    server.notify('turn/started', { threadId: custom.sessionId, turn: turn('turn-2') })
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'enterprise',
+        primary: { usedPercent: 95, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: null,
+        credits: { hasCredits: false, unlimited: false, balance: '0' },
+      },
+    })
+    await tick()
+    expect(accounts.at(-1)?.label).toBe('ChatGPT Plus')
+    expect(balances).toEqual([])
+    expect(codexCredits).toEqual([])
+    expect(officialTarget.effects.some((effect) => effect.kind === 'limit')).toBe(false)
+
+    // Concurrent official + custom turns: still ignored while custom turn is active.
+    const officialTurn = connection.prompt(official.sessionId, [{ type: 'text', text: 'official' }])
+    await until(() => server.sent('turn/start').length === 3)
+    server.notify('turn/started', { threadId: official.sessionId, turn: turn('turn-3') })
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'enterprise',
+        primary: { usedPercent: 91, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: null,
+      },
+    })
+    await tick()
+    expect(officialTarget.effects.some((effect) => effect.kind === 'limit')).toBe(false)
+
+    // Finish custom turn; now only the official turn is active, so live updates apply to official.
+    server.notify('turn/completed', {
+      threadId: custom.sessionId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await customTurn2
+
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'plus',
+        primary: { usedPercent: 31, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: null,
+        credits: { hasCredits: true, unlimited: false, balance: '12.50' },
+      },
+    })
+    await until(() => officialTarget.effects.some((effect) => effect.kind === 'limit'))
+    expect(officialTarget.effects).toContainEqual({
+      kind: 'limit',
+      limit: expect.objectContaining({ window: 'five_hour', usedPercent: 31 }),
+    })
+    expect(customTarget.effects.some((effect) => effect.kind === 'limit')).toBe(false)
+    expect(balances).toEqual([[{ label: 'Balance', amount: 12.5, currency: 'credits' }]])
+    expect(codexCredits).toEqual(['available'])
+
+    server.notify('turn/completed', {
+      threadId: official.sessionId,
+      turn: turn('turn-3', 'completed'),
+    })
+    await officialTurn
+  })
 })
 
 describe('inter-session notifications', () => {
@@ -6281,6 +6426,39 @@ describe('inter-session notifications', () => {
       'persistent',
     ])
     expect(opened.modelLevels?.[ultraModel.id]?.choices?.map((c) => c.value)).toEqual(['low'])
+
+    // When config.toml sets service_tier = "priority", newSession reflects priority across all
+    // fast-capable models in modelSpeeds, and explicit fast-mode=false sends serviceTier="default".
+    server.on('thread/start', () =>
+      threadResponse('thread-priority-default', {
+        model: fastOnlyModel.id,
+        serviceTier: 'priority',
+      }),
+    )
+    const priorityOpened = await connection.newSession('/project')
+    expect(priorityOpened.config.find((o) => o.id === 'fast-mode')?.value).toBe(true)
+    expect(priorityOpened.modelSpeeds?.[fastOnlyModel.id]).toMatchObject({
+      id: 'fast-mode',
+      type: 'boolean',
+      value: true,
+    })
+    expect(priorityOpened.modelSpeeds?.[ultraModel.id]).toMatchObject({
+      id: 'service-tier',
+      type: 'select',
+      value: 'priority',
+    })
+    expect(priorityOpened.modelSpeeds?.[noSpeedModel.id]).toBeNull()
+
+    const afterOff = await connection.setConfigOption(priorityOpened.sessionId, 'fast-mode', false)
+    expect(afterOff.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+    const p = connection.prompt(priorityOpened.sessionId, [{ type: 'text', text: 'standard tier' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({ serviceTier: 'default' })
+    server.notify('turn/completed', {
+      threadId: priorityOpened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await p
   })
 
   it('calibrates session context usage from the rollout for historical reasoning and unreported tool outputs (#3315)', async () => {

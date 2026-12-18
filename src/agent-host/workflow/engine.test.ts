@@ -6855,6 +6855,54 @@ steps:
       reasoning_effort: 'high',
     })
     h.engine.close()
+
+    // With remembered fast-mode: false on Codex (even when config.toml defaults to priority),
+    // a legacy/unpinned step receives explicit fast-mode: false while an explicit fast: true pin wins.
+    const rememberedOffOpts = { ...codexOpts, remembered: { 'fast-mode': false } }
+    const h2 = await harness({
+      workflows: { three: THREE_STEPS },
+      agents: [agent('codex', ['6-luna'])],
+      optionsOf: (pick) => optionsOfPick(pick.agentId === 'codex' ? rememberedOffOpts : null, pick),
+      pickOf: (agentId, values) =>
+        pickOfOptions(agentId === 'codex' ? rememberedOffOpts : null, agentId, values),
+    })
+    const [wf2] = await h2.library.list()
+    await h2.library.setPin(wf2!.id, 'first', {
+      agentId: 'codex',
+      model: '6-luna',
+      effort: 'high',
+    })
+    await h2.library.setPin(wf2!.id, 'second', {
+      agentId: 'codex',
+      model: '6-luna',
+      effort: 'high',
+      fast: true,
+    })
+    const task2 = await h2.engine.start({
+      projectPath: '/repo',
+      workflowId: wf2!.id,
+      text: 'Honor remembered fast-mode false on legacy pins',
+      agentId: 'codex',
+      options: { model: '6-luna', reasoning_effort: 'high' },
+    })
+    await h2.settle()
+    expect(h2.created.find((c) => c.task.stepId === 'first')?.options).toEqual({
+      model: '6-luna',
+      reasoning_effort: 'high',
+      'fast-mode': false,
+    })
+    await h2.engine.report(h2.sessionOf(task2.id, 'first'), {
+      outcome: 'Next',
+      note: 'done first',
+      artifactId: null,
+    })
+    await h2.settle()
+    expect(h2.created.find((c) => c.task.stepId === 'second')?.options).toEqual({
+      model: '6-luna',
+      reasoning_effort: 'high',
+      'fast-mode': true,
+    })
+    h2.engine.close()
   })
 })
 

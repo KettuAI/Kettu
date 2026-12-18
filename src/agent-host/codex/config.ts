@@ -545,10 +545,13 @@ export function buildModelLevels(models: readonly Model[]): Record<string, Confi
 }
 
 /** Pre-computed speed options (`fast-mode` / `service-tier`) for every model in Codex's catalog (`null` when a model has no speed tiers). */
-export function buildModelSpeeds(models: readonly Model[]): Record<string, ConfigOption | null> {
+export function buildModelSpeeds(
+  models: readonly Model[],
+  defaultServiceTier: string | null = null,
+): Record<string, ConfigOption | null> {
   const result: Record<string, ConfigOption | null> = {}
   for (const model of models) {
-    result[model.id] = buildSpeedOption(model, null)
+    result[model.id] = buildSpeedOption(model, defaultServiceTier)
   }
   return result
 }

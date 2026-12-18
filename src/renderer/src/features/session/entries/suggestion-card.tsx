@@ -26,6 +26,12 @@ import {
 } from '@shared/agent-providers'
 import { harnessOf, isFullAccessMode } from '@shared/agents'
 import { modelHasNoLevels } from '@shared/effort'
+import { isSpeedOption } from '@shared/speed-option'
+import {
+  explicitFastFromValues,
+  fallbackFastOptionId,
+  fastValueFromConfig,
+} from '@shared/workflow-fast'
 import {
   CODEX_COLLABORATION_OPTION_ID,
   effectiveModeOf,
@@ -74,6 +80,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { ConnectButton } from '@renderer/features/marketplace/connect'
 import { useConnection } from '@renderer/features/marketplace/hooks'
 import { InstallButton } from '@renderer/features/marketplace/install'
+import { pinOf, pinValues } from '@renderer/features/marketplace/workflow-model'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '../turn-dots'
 import { usePane } from '@renderer/features/split/pane-context'
@@ -107,7 +114,12 @@ import { MODE_GLYPH, modeLook } from '../composer/modes'
 import { AgentMenu } from '../new-session/agent-menu'
 import { openTask, openWorkflowMarketplace } from '../new-session/open-task'
 import { readFirstOptions } from '../new-session/prepared'
-import { applyMenuModelChoice, menuAgents, startValues } from '../new-session/start-options'
+import {
+  applyMenuModelChoice,
+  menuAgents,
+  startConfig,
+  startValues,
+} from '../new-session/start-options'
 import { AutoModelPoolPicker } from '../new-session/workflow-auto-pool-picker'
 import {
   listOf,
@@ -302,20 +314,10 @@ function levelOption(
 
 /** 从静态 AgentOptions 或发起会话实时配置还原出 AgentMenu 使用的 OptionValues。 */
 function valuesFromPick(entry: AgentOptions | undefined, pick: StepPick): OptionValues {
-  const values: OptionValues = {}
-  const model = modelOption(entry)
-  const modelId = model?.id ?? 'model'
-  if (pick.model !== null) values[modelId] = pick.model
-  const isProviderModel = Boolean(pick.model && decodeProviderModelChoice(pick.model))
-  const effortId =
-    (isProviderModel ? providerEffortOptionId(harnessOf(pick.agentId)) : null) ??
-    levelOption(entry, pick.model)?.id ??
-    providerEffortOptionId(harnessOf(pick.agentId))
-  if (effortId && pick.effort !== null) values[effortId] = pick.effort
-  return values
+  return pinValues(entry, pick)
 }
 
-/** 从发起会话的实时 ConfigOption 提取模型与思考层级选项值。 */
+/** 从发起会话的实时 ConfigOption 提取模型、思考层级与速度选项值。 */
 function valuesFromConfig(config: readonly ConfigOption[] | undefined): OptionValues {
   const values: OptionValues = {}
   if (!config) return values
@@ -324,6 +326,11 @@ function valuesFromConfig(config: readonly ConfigOption[] | undefined): OptionVa
       (opt.category === 'model' || opt.category === 'thought_level') &&
       typeof opt.value === 'string' &&
       opt.value.trim() !== ''
+    ) {
+      values[opt.id] = opt.value
+    } else if (
+      isSpeedOption(opt) &&
+      (typeof opt.value === 'boolean' || (typeof opt.value === 'string' && opt.value.trim() !== ''))
     ) {
       values[opt.id] = opt.value
     }
@@ -379,10 +386,24 @@ function resolveLockedPick(params: {
       : typeof levelOpt?.value === 'string'
         ? levelOpt.value
         : null
+  const fast = isProviderModel
+    ? undefined
+    : entry
+      ? fastValueFromConfig(
+          startConfig(
+            entry,
+            modelValue !== null && values[modelId] !== modelValue
+              ? { ...values, [modelId]: modelValue }
+              : values,
+          ),
+        )
+      : (explicitFastFromValues(values, liveConfig, fallbackFastOptionId(harnessOf(agentId))) ??
+        (liveConfig ? fastValueFromConfig(liveConfig) : undefined))
   return {
     agentId,
     model: modelValue,
     effort: effortValue,
+    ...(fast !== undefined ? { fast } : {}),
   }
 }
 
@@ -1369,13 +1390,14 @@ function StepModelPicker({
         : entry
           ? startValues(entry, baseValues)
           : baseValues
+    const nextValues = entry ? valuesFromPick(entry, pinOf(entry, seedAgentId, settled)) : settled
     void readFirstOptions(hostId, seedAgentId)
     onChange({
       mode: 'locked',
       touched: true,
       poolOverride: value.poolOverride,
       agentId: seedAgentId,
-      values: settled,
+      values: nextValues,
       customModel: '',
     })
   }
@@ -1490,16 +1512,17 @@ function StepModelPicker({
                 triggerClassName="w-full justify-between px-2"
                 onChoose={(id, model) => {
                   const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[id]
-                  const seed = {
-                    ...(picksOf(useAgentOptionsStore.getState(), hostId, id) ?? {}),
-                  }
+                  const seed =
+                    id === value.agentId
+                      ? { ...value.values }
+                      : { ...(picksOf(useAgentOptionsStore.getState(), hostId, id) ?? {}) }
                   const settled = applyMenuModelChoice(entry, id, seed, model)
                   onChange({
                     mode: 'locked',
                     touched: true,
                     poolOverride: value.poolOverride,
                     agentId: id,
-                    values: settled,
+                    values: valuesFromPick(entry, pinOf(entry, id, settled, model)),
                     customModel: '',
                   })
                 }}

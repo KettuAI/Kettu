@@ -360,6 +360,26 @@ describe('codex speed tiers config', () => {
       'ultrafast',
     ])
     expect(speeds[NO_SPEED_MODEL.id]).toBeNull()
+
+    // Non-standard default serviceTier (e.g. config.toml service_tier = "priority") propagates to
+    // every compatible model in buildModelSpeeds without marking incompatible models.
+    const prioritySpeeds = buildModelSpeeds(MODELS, 'priority')
+    expect(prioritySpeeds[FAST_ONLY_MODEL.id]).toMatchObject({
+      id: FAST_ID,
+      type: 'boolean',
+      value: true,
+    })
+    expect(prioritySpeeds[MULTI_TIER_MODEL.id]).toMatchObject({
+      id: SERVICE_TIER_ID,
+      type: 'select',
+      value: 'priority',
+    })
+    expect(prioritySpeeds[ULTRAFAST_ONLY_MODEL.id]).toMatchObject({
+      id: SERVICE_TIER_ID,
+      type: 'select',
+      value: STANDARD_SERVICE_TIER,
+    })
+    expect(prioritySpeeds[NO_SPEED_MODEL.id]).toBeNull()
   })
 
   it('caches per-model speeds and noSpeeds in AgentOptionsStore and resolves per-model serviceTier in pickedValues', () => {

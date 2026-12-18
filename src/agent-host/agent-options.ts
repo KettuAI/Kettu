@@ -510,13 +510,29 @@ function withModelLevels<T extends Pick<AgentOptions, 'levels' | 'noLevels'>>(
   return next
 }
 
-/** 根据最新会话配置（及可选按模型预上报的速度选项映射）同步更新每个模型的速度选项缓存与无速度选项列表。 */
+function preserveCachedSpeedValue(
+  existing: ConfigOption | undefined,
+  incoming: ConfigOption,
+): ConfigOption {
+  if (
+    existing &&
+    existing.id === incoming.id &&
+    existing.type === incoming.type &&
+    isValueOf(incoming, existing.value)
+  ) {
+    return { ...incoming, value: existing.value }
+  }
+  return incoming
+}
+
+/** Updates per-model speed options and no-speed lists from session config and optional catalog map. */
 function updateModelSpeeds(
   speeds: Readonly<Record<string, ConfigOption>> | undefined,
   noSpeeds: readonly string[] | undefined,
   config: readonly ConfigOption[],
   modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
   trackAbsence = false,
+  preserveExistingValues = false,
 ): { speeds: Record<string, ConfigOption>; noSpeeds: string[] } {
   const nextSpeeds: Record<string, ConfigOption> = speeds ? { ...speeds } : {}
   let nextNoSpeeds = noSpeeds ? [...noSpeeds] : []
@@ -524,8 +540,11 @@ function updateModelSpeeds(
   if (modelSpeeds) {
     for (const [modelValue, option] of Object.entries(modelSpeeds)) {
       if (option) {
+        const existing = preserveExistingValues ? nextSpeeds[modelValue] : undefined
         delete nextSpeeds[modelValue]
-        nextSpeeds[modelValue] = option
+        nextSpeeds[modelValue] = preserveExistingValues
+          ? preserveCachedSpeedValue(existing, option)
+          : option
         nextNoSpeeds = nextNoSpeeds.filter((m) => m !== modelValue)
       } else {
         delete nextSpeeds[modelValue]
@@ -538,8 +557,11 @@ function updateModelSpeeds(
   if (model && typeof model.value === 'string') {
     const speed = findSpeedOption(config)
     if (speed) {
+      const existing = preserveExistingValues ? nextSpeeds[model.value] : undefined
       delete nextSpeeds[model.value]
-      nextSpeeds[model.value] = speed
+      nextSpeeds[model.value] = preserveExistingValues
+        ? preserveCachedSpeedValue(existing, speed)
+        : speed
       nextNoSpeeds = nextNoSpeeds.filter((m) => m !== model.value)
     } else if (Object.keys(nextSpeeds).length > 0 || trackAbsence) {
       delete nextSpeeds[model.value]
@@ -555,12 +577,13 @@ function updateModelSpeeds(
   }
 }
 
-/** 将 `config` 的模型速度档位观测结果写入选项条目（无记录时删除 `speeds` / `noSpeeds` 字段）。 */
+/** Writes per-model speed observations onto an AgentOptions entry. */
 function withModelSpeeds<T extends Pick<AgentOptions, 'speeds' | 'noSpeeds'>>(
   entry: T,
   config: readonly ConfigOption[],
   modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
   trackAbsence = false,
+  preserveExistingValues = false,
 ): T {
   const { speeds, noSpeeds } = updateModelSpeeds(
     entry.speeds,
@@ -568,6 +591,7 @@ function withModelSpeeds<T extends Pick<AgentOptions, 'speeds' | 'noSpeeds'>>(
     config,
     modelSpeeds,
     trackAbsence,
+    preserveExistingValues,
   )
   const next = { ...entry }
   if (Object.keys(speeds).length > 0) next.speeds = speeds
@@ -789,6 +813,7 @@ export class AgentOptionsStore {
           config,
           modelSpeeds,
           hadSpeed,
+          true,
         ),
       )
       return
@@ -853,6 +878,7 @@ export class AgentOptionsStore {
       config,
       undefined,
       hadSpeed,
+      true,
     )
     const model = option.category === 'model' ? modelInUse(config) : null
     this.put(model ? withRecent(next, model) : next)
@@ -922,7 +948,7 @@ export class AgentOptionsStore {
     const current = this.byAgent.get(agentId)
     if (current) {
       const hadSpeed = Boolean(findSpeedOption(current.config))
-      this.put(withModelSpeeds(withModelLevels(current, config), config, undefined, hadSpeed))
+      this.put(withModelSpeeds(withModelLevels(current, config), config, undefined, hadSpeed, true))
     }
   }
 

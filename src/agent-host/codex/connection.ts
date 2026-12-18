@@ -744,6 +744,8 @@ interface ThreadRecord {
   customProvider: boolean
   /** Model provider key reported by Codex for this thread (for example `'openai'` or `'kettu_<id>'`). */
   modelProvider: string | null
+  /** Count of in-flight `thread/sample` requests on this thread. */
+  sampling: number
   /** Tunable effort levels from a third-party provider model when absent from Codex's catalog. */
   customEffortLevels?: readonly string[]
 }
@@ -795,6 +797,7 @@ function threadRecord(
     lastCompletedTurnId: null,
     customProvider: false,
     modelProvider: null,
+    sampling: 0,
   }
 }
 
@@ -1501,7 +1504,10 @@ export class CodexConnection implements AgentConnection {
     return record
   }
 
-  private async setup(record: ThreadRecord): Promise<SessionSetup> {
+  private async setup(
+    record: ThreadRecord,
+    defaultSpeedTier: string | null = null,
+  ): Promise<SessionSetup> {
     const models = await this.listModels()
     const config = buildConfig(record.settings, models, record.customEffortLevels)
     record.configKey = JSON.stringify(config)
@@ -1511,7 +1517,7 @@ export class CodexConnection implements AgentConnection {
       ...(models.length > 0
         ? {
             modelLevels: buildModelLevels(models),
-            modelSpeeds: buildModelSpeeds(models),
+            modelSpeeds: buildModelSpeeds(models, defaultSpeedTier),
           }
         : {}),
     }
@@ -1565,7 +1571,9 @@ export class CodexConnection implements AgentConnection {
       undefined,
       options.additionalDirectories ?? [],
       Boolean(codexProvider) ||
-        isCustomModelProvider(response.modelProvider ?? response.thread.modelProvider),
+        isCustomModelProvider(
+          response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
+        ),
       options.providerLaunch?.effortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
@@ -1576,7 +1584,10 @@ export class CodexConnection implements AgentConnection {
         this.deliver(record.id, { method: 'configWarning', params: warning })
       }
     }
-    return { sessionId: record.id, ...(await this.setup(record)) }
+    return {
+      sessionId: record.id,
+      ...(await this.setup(record, codexProvider ? null : record.settings.serviceTier)),
+    }
   }
 
   private async resume(
@@ -1638,7 +1649,9 @@ export class CodexConnection implements AgentConnection {
       baseSettings,
       options.additionalDirectories ?? [],
       Boolean(codexProvider) ||
-        isCustomModelProvider(response.modelProvider ?? response.thread.modelProvider),
+        isCustomModelProvider(
+          response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
+        ),
       options.providerLaunch?.effortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
@@ -1994,7 +2007,9 @@ export class CodexConnection implements AgentConnection {
       source,
       options.additionalDirectories ?? [],
       Boolean(options.providerLaunch?.codexThreadConfig) ||
-        isCustomModelProvider(response.modelProvider ?? response.thread.modelProvider) ||
+        isCustomModelProvider(
+          response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
+        ) ||
         (from?.customProvider ?? false),
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
@@ -2256,8 +2271,10 @@ export class CodexConnection implements AgentConnection {
       source,
       [],
       Boolean(codexProvider) ||
-        isCustomModelProvider(response.modelProvider) ||
-        isCustomModelProvider(explicitProvider),
+        isCustomModelProvider(
+          response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
+        ) ||
+        parent.customProvider,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
     if (ask.lightweight) {
@@ -2408,6 +2425,7 @@ export class CodexConnection implements AgentConnection {
     // Suppress unhandled rejection if abort wins the race before the RPC settles.
     pending.catch(() => {})
     let onAbort: (() => void) | null = null
+    record.sampling++
     try {
       const response = await Promise.race([
         pending,
@@ -2451,6 +2469,7 @@ export class CodexConnection implements AgentConnection {
       }
       throw mapped
     } finally {
+      record.sampling = Math.max(0, record.sampling - 1)
       if (onAbort) signal.removeEventListener('abort', onAbort)
     }
   }
@@ -2705,7 +2724,11 @@ export class CodexConnection implements AgentConnection {
         this.subagentTitles.has(childId),
       ),
     })
-    if (from) record.dynamicMcpServers = from.dynamicMcpServers
+    if (from) {
+      record.dynamicMcpServers = from.dynamicMcpServers
+      record.customProvider = from.customProvider
+      record.modelProvider = from.modelProvider
+    }
     this.threads.set(id, record)
     return record
   }
@@ -2952,7 +2975,10 @@ export class CodexConnection implements AgentConnection {
         void this.readModels({ force: true })
         return
       case 'account/rateLimits/updated':
-        this.pushLimits(p.rateLimits as RateLimitSnapshot)
+        this.pushLimits(
+          p.rateLimits as RateLimitSnapshot,
+          typeof p.threadId === 'string' ? p.threadId : null,
+        )
         return
       case 'thread/started':
         this.threadStarted(p.thread as Thread)
@@ -3084,9 +3110,47 @@ export class CodexConnection implements AgentConnection {
   }
 
   private isCustomProviderThread(threadId: string): boolean {
-    if (this.threads.get(threadId)?.customProvider) return true
-    const root = this.rootOf(threadId)
-    return root !== threadId && this.threads.get(root)?.customProvider === true
+    const record = this.threads.get(threadId)
+    if (record?.customProvider || isCustomModelProvider(record?.modelProvider)) return true
+    const root = this.rootThreadId(threadId)
+    if (root !== threadId) {
+      const rootRecord = this.threads.get(root)
+      if (rootRecord?.customProvider || isCustomModelProvider(rootRecord?.modelProvider)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private hasActiveTurn(record: ThreadRecord): boolean {
+    return (
+      record.running !== null ||
+      record.prompting !== null ||
+      record.agentTurnId !== null ||
+      record.sampling > 0
+    )
+  }
+
+  /**
+   * Ignores live `account/rateLimits/updated` pushes that may originate from a third-party Model
+   * API provider (whose response headers can carry upstream rate-limit values) so they never
+   * overwrite the official ChatGPT account's plan, balances, credits, or plan limits.
+   */
+  private shouldIgnoreLiveLimits(notificationThreadId: string | null): boolean {
+    if (notificationThreadId !== null) {
+      return this.isCustomProviderThread(notificationThreadId)
+    }
+    const active = [...this.threads.values()].filter((record) => this.hasActiveTurn(record))
+    if (active.length > 0) {
+      return active.some((record) => this.isCustomProviderThread(record.id))
+    }
+    if (this.targets.size > 0) {
+      return [...this.targets.keys()].every((id) => this.isCustomProviderThread(id))
+    }
+    if (this.threads.size > 0) {
+      return [...this.threads.values()].every((record) => this.isCustomProviderThread(record.id))
+    }
+    return false
   }
 
   private isDynamicMcpServer(threadId: string, serverName: string): boolean {
@@ -3403,8 +3467,12 @@ export class CodexConnection implements AgentConnection {
     })
   }
 
-  private pushLimits(snapshot: RateLimitSnapshot | undefined): void {
+  private pushLimits(
+    snapshot: RateLimitSnapshot | undefined,
+    notificationThreadId: string | null = null,
+  ): void {
     if (!snapshot) return
+    if (this.shouldIgnoreLiveLimits(notificationThreadId)) return
     this.syncPlanFromLimits(snapshot.planType)
     const now = Date.now()
     const mapped = mapRateLimitsSnapshot(snapshot, now)
@@ -3417,10 +3485,21 @@ export class CodexConnection implements AgentConnection {
       this.hooks.codexCredits?.('available', now)
     }
     if (mapped.limits.length === 0) return
-    // The limits are the account's, so any session can carry them; one with a turn first.
+    // The limits are the official account's, so route them only to an official session target.
+    const officialTargets = [...this.targets.keys()].filter(
+      (id) => !this.isCustomProviderThread(id),
+    )
     const threadId =
-      [...this.targets.keys()].find((id) => this.threads.get(id)?.running) ??
-      this.targets.keys().next().value
+      (notificationThreadId &&
+      this.targets.has(notificationThreadId) &&
+      !this.isCustomProviderThread(notificationThreadId)
+        ? notificationThreadId
+        : undefined) ??
+      officialTargets.find((id) => {
+        const record = this.threads.get(id)
+        return record ? this.hasActiveTurn(record) : false
+      }) ??
+      officialTargets[0]
     const target = threadId ? this.targets.get(threadId) : undefined
     if (!target) return
     target.apply({

@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
-import { harnessOf } from '@shared/agents'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import {
   isWorkflowPermissionMode,
   WORKFLOW_PERMISSION_MODES,
@@ -10,6 +9,7 @@ import {
 import { isLocalHostAlias, type StepPick, type TaskView } from '@shared/workflow'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
+import { pinOf, pinValues } from '@renderer/features/marketplace/workflow-model'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { applyMenuModelChoice } from '@renderer/features/session/new-session/start-options'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -21,7 +21,6 @@ import {
   type OptionValues,
 } from '@renderer/stores/agent-options'
 import type { AgentOptions } from '@shared/agent-host'
-import { modelHasNoLevels } from '@shared/effort'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -33,49 +32,14 @@ function modelOption(entry: AgentOptions | undefined): ConfigOption | undefined 
   return entry?.config.find((o) => o.category === 'model' && o.type === 'select')
 }
 
-function levelOption(entry: AgentOptions | undefined, model: string | null) {
-  if (modelHasNoLevels(entry?.noLevels, model)) return undefined
-  return (
-    (model === null ? undefined : entry?.levels[model]) ??
-    entry?.config.find((o) => o.category === 'thought_level' && o.type === 'select')
-  )
-}
-
-/** The agent's options as a pick: its model and effort among `values`, or its own. */
+/** The agent's options as a pick: its model, effort and fast mode among `values`, or its own. */
 function pickOf(entry: AgentOptions | undefined, agentId: AgentId, values: OptionValues): StepPick {
-  const model = modelOption(entry)
-  const modelId = model?.id ?? 'model'
-  const chosen = values[modelId] ?? (modelId !== 'model' ? values.model : undefined)
-  const modelValue =
-    typeof chosen === 'string' ? chosen : typeof model?.value === 'string' ? model.value : null
-  const isProviderModel = Boolean(modelValue && decodeProviderModelChoice(modelValue))
-  const level = isProviderModel ? undefined : levelOption(entry, modelValue)
-  const effortId =
-    (isProviderModel ? providerEffortOptionId(harnessOf(agentId)) : null) ??
-    level?.id ??
-    providerEffortOptionId(harnessOf(agentId))
-  const effort = effortId ? values[effortId] : undefined
-  return {
-    agentId,
-    model: modelValue,
-    effort:
-      typeof effort === 'string' ? effort : typeof level?.value === 'string' ? level.value : null,
-  }
+  return pinOf(entry, agentId, values)
 }
 
 /** A pick as the option values the agent menu shows. */
 function valuesOf(entry: AgentOptions | undefined, pick: StepPick): OptionValues {
-  const values: OptionValues = {}
-  const model = modelOption(entry)
-  const modelId = model?.id ?? 'model'
-  if (pick.model !== null) values[modelId] = pick.model
-  const isProviderModel = Boolean(pick.model && decodeProviderModelChoice(pick.model))
-  const effortId =
-    (isProviderModel ? providerEffortOptionId(harnessOf(pick.agentId)) : null) ??
-    levelOption(entry, pick.model)?.id ??
-    providerEffortOptionId(harnessOf(pick.agentId))
-  if (effortId && pick.effort !== null) values[effortId] = pick.effort
-  return values
+  return pinValues(entry, pick)
 }
 
 /**
@@ -265,10 +229,12 @@ export function PinEditor({
               setError(null)
               setNotYet(null)
               const entry = entryOf(id)
-              const seed = {
-                ...(picksOf(useAgentOptionsStore.getState(), effectiveHostId, id) ?? {}),
-              }
-              setValues(applyMenuModelChoice(entry, id, seed, model))
+              const seed =
+                id === agentId
+                  ? { ...values }
+                  : { ...(picksOf(useAgentOptionsStore.getState(), effectiveHostId, id) ?? {}) }
+              const settled = applyMenuModelChoice(entry, id, seed, model)
+              setValues(valuesOf(entry, pinOf(entry, id, settled, model)))
             }}
             onValues={(optionId, value) =>
               setValues((current) => ({ ...current, [optionId]: value }))
