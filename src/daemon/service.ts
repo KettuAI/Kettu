@@ -3,7 +3,8 @@
 // again whenever it exits.
 
 import { execFile } from 'node:child_process'
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DATA_ENV, logPath } from './paths'
 
@@ -13,7 +14,12 @@ const DEFAULT_LINGER_DIR = '/var/lib/systemd/linger'
 
 // launchd kills an agent 5 s after SIGTERM unless told otherwise; the daemon may take 6 s for a
 // host to stop and 2 s more to kill it, then lets the control socket go.
-const EXIT_TIMEOUT_S = 20
+export const LAUNCHD_EXIT_TIMEOUT_S = 20
+// Covers LAUNCHD_EXIT_TIMEOUT_S plus teardown headroom after `launchctl bootout` returns early.
+export const LAUNCHD_BOOTSTRAP_RETRY_DELAYS_MS = [
+  500, 1000, 1500, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000,
+] as const
+const LAUNCHD_SHORT_BOOTSTRAP_RETRY_DELAYS_MS = [500, 1000, 1500, 2000] as const
 // systemd defaults to 90 s; 45 s gives a busy daemon and its cgroup time to stop cleanly without
 // stalling an upgrade for a minute and a half if a child wedges.
 export const SYSTEMD_STOP_TIMEOUT_S = 45
@@ -117,6 +123,8 @@ export interface ServiceDeps {
   runtimeRoot?: string
   /** Base folder for systemd linger marker files (/var/lib/systemd/linger by default), for tests. */
   lingerDir?: string
+  /** Delay helper for launchd bootstrap retries (setTimeout by default), for tests. */
+  sleep?(ms: number): Promise<void>
 }
 
 export class ServiceError extends Error {
@@ -220,7 +228,7 @@ ${env}
 \t<key>KeepAlive</key>
 \t<true/>
 \t<key>ExitTimeOut</key>
-\t<integer>${EXIT_TIMEOUT_S}</integer>
+\t<integer>${LAUNCHD_EXIT_TIMEOUT_S}</integer>
 \t<key>StandardOutPath</key>
 \t<string>${xml(log)}</string>
 \t<key>StandardErrorPath</key>
@@ -278,6 +286,33 @@ async function readOptionalFile(file: string): Promise<string | null> {
     return await readFile(file, 'utf8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
+async function readOptionalBuffer(file: string): Promise<Buffer | null> {
+  try {
+    return await readFile(file)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
+function stagedTempPath(file: string): string {
+  return path.join(
+    path.dirname(file),
+    `.${path.basename(file)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
+  )
+}
+
+async function writeFileAtomic(file: string, content: string | Buffer): Promise<void> {
+  const tmp = stagedTempPath(file)
+  try {
+    await writeFile(tmp, content, { mode: 0o644 })
+    await rename(tmp, file)
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {})
     throw error
   }
 }
@@ -795,6 +830,47 @@ export async function inspectSystemdService(
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
+function isAcceptableBootoutResult(result: CommandResult): boolean {
+  if (result.timedOut || result.signal) return false
+  // 0: unloaded, 3/113: not loaded, 36 (EINPROGRESS): teardown accepted and still draining.
+  return result.code === 0 || result.code === 3 || result.code === 36 || result.code === 113
+}
+
+function isRetryableLaunchctlBootstrapFailure(result: CommandResult): boolean {
+  if (result.timedOut || result.signal) return false
+  // 112: domain not found, 125: domain does not support action, 126/127: exec error / not found.
+  if (
+    result.code === null ||
+    result.code === 112 ||
+    result.code === 125 ||
+    result.code === 126 ||
+    result.code === 127
+  ) {
+    return false
+  }
+  return true
+}
+
+async function isLaunchAgentLoaded(deps: ServiceDeps, target: string): Promise<boolean> {
+  return (await deps.run('launchctl', ['print', target])).code === 0
+}
+
+async function bootstrapLaunchAgent(
+  deps: ServiceDeps,
+  domain: string,
+  file: string,
+  retryDelaysMs: readonly number[],
+): Promise<CommandResult> {
+  const sleep = deps.sleep ?? delay
+  let result = await deps.run('launchctl', ['bootstrap', domain, file])
+  for (const waitMs of retryDelaysMs) {
+    if (result.code === 0 || !isRetryableLaunchctlBootstrapFailure(result)) break
+    await sleep(waitMs)
+    result = await deps.run('launchctl', ['bootstrap', domain, file])
+  }
+  return result
+}
+
 export interface Installed {
   file: string
   /** Where the daemon's output goes; journald's on Linux. */
@@ -822,19 +898,67 @@ export async function installService(
     const log = logPath(dataPath)
     await mkdir(path.dirname(log), { recursive: true, mode: 0o700 })
     await mkdir(path.dirname(file), { recursive: true })
-    await writeFile(file, launchAgent(command, log))
     const target = `${domain}/${LAUNCH_AGENT_LABEL}`
-    // A service already running stops first, so it starts from the file just written.
-    await deps.run('launchctl', ['bootout', target], { timeoutMs: SERVICE_STOP_TIMEOUT_MS })
-    await must(deps, 'launchctl', ['enable', target])
-    // bootout can return before the old process is gone, which fails bootstrap for a moment.
-    let result = await deps.run('launchctl', ['bootstrap', domain, file])
-    for (let attempt = 1; result.code !== 0 && attempt < 5; attempt++) {
-      await delay(attempt * 500)
-      result = await deps.run('launchctl', ['bootstrap', domain, file])
+    const previousPlist = await readOptionalBuffer(file)
+    const wasLoaded = await isLaunchAgentLoaded(deps, target)
+    const stagedFile = stagedTempPath(file)
+    let stagedReplaced = false
+    let bootoutAttempted = false
+    let bootoutSucceeded = false
+    try {
+      await writeFile(stagedFile, launchAgent(command, log), { mode: 0o644 })
+      const lint = await deps.run('plutil', ['-lint', stagedFile])
+      if (lint.code !== 0 && lint.code !== 127) {
+        throw failure(`plutil -lint ${stagedFile}`, lint)
+      }
+      await must(deps, 'launchctl', ['enable', target])
+      if (wasLoaded) {
+        bootoutAttempted = true
+        // A service already running stops first, so it starts from the file just written.
+        const bootout = await deps.run('launchctl', ['bootout', target], {
+          timeoutMs: SERVICE_STOP_TIMEOUT_MS,
+        })
+        if (!isAcceptableBootoutResult(bootout)) {
+          throw failure(`launchctl bootout ${target}`, bootout)
+        }
+        bootoutSucceeded = true
+      }
+      await rename(stagedFile, file)
+      stagedReplaced = true
+      // bootout can return before the old process is gone, which fails bootstrap until it exits.
+      const retryDelays = wasLoaded
+        ? LAUNCHD_BOOTSTRAP_RETRY_DELAYS_MS
+        : LAUNCHD_SHORT_BOOTSTRAP_RETRY_DELAYS_MS
+      const result = await bootstrapLaunchAgent(deps, domain, file, retryDelays)
+      if (result.code !== 0) throw failure(`launchctl bootstrap ${domain} ${file}`, result)
+      return { file, log, warning: null }
+    } catch (error) {
+      // Restore the previous plist and LaunchAgent state if replacement failed after mutating
+      // disk or unloading the old service.
+      try {
+        if (stagedReplaced) {
+          if (previousPlist === null) {
+            await rm(file, { force: true })
+          } else {
+            await writeFileAtomic(file, previousPlist)
+          }
+        }
+        if (
+          wasLoaded &&
+          previousPlist !== null &&
+          (bootoutSucceeded || (bootoutAttempted && !(await isLaunchAgentLoaded(deps, target))))
+        ) {
+          await bootstrapLaunchAgent(deps, domain, file, LAUNCHD_SHORT_BOOTSTRAP_RETRY_DELAYS_MS)
+        }
+      } catch {
+        // Preserve the original launchd or filesystem failure.
+      }
+      throw error
+    } finally {
+      if (!stagedReplaced) {
+        await rm(stagedFile, { force: true }).catch(() => {})
+      }
     }
-    if (result.code !== 0) throw failure(`launchctl bootstrap ${domain} ${file}`, result)
-    return { file, log, warning: null }
   }
 
   const systemctl = await createSystemctlRunner(deps)
