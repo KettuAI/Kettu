@@ -1328,7 +1328,9 @@ export function registerIpcHandlers({
   handle('editors:open-default', 1, ({ window }, target) => editors.openDefault(window, target))
   handle('editors:choose', 1, ({ window }, target) => editors.choose(window, target))
 
-  handle('media:copy-image', 1, (_, source) => copyImage(source, mediaGrants, hostMedia))
+  handle('media:copy-image', 2, (_, source, options) =>
+    copyImage(source, mediaGrants, hostMedia, options),
+  )
   handle('media:save-as', 1, ({ window }, source) =>
     saveMediaAs(window, source, mediaGrants, hostMedia),
   )

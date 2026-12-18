@@ -864,11 +864,40 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     },
     media: {
       copyImage: async (source) => {
-        const blob =
-          typeof source === 'string'
-            ? await (await fetch(source)).blob()
-            : new Blob([source.bytes as Uint8Array<ArrayBuffer>], { type: source.mimeType })
-        await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
+        let blob: Blob
+        if (typeof source === 'string') {
+          const response = await fetch(source)
+          if (!response.ok) throw new Error(`Could not read image (${response.status})`)
+          blob = await response.blob()
+        } else {
+          blob = new Blob([source.bytes as Uint8Array<ArrayBuffer>], { type: source.mimeType })
+        }
+        const mimeType = (blob.type.split(';')[0] ?? '').trim().toLowerCase()
+        if (mimeType === 'image/svg+xml') {
+          const text = await blob.text()
+          const supportsSvg =
+            typeof ClipboardItem !== 'undefined' &&
+            typeof ClipboardItem.supports === 'function' &&
+            ClipboardItem.supports('image/svg+xml')
+          if (supportsSvg) {
+            try {
+              await navigator.clipboard.write([
+                new ClipboardItem({
+                  'image/svg+xml': new Blob([text], { type: 'image/svg+xml' }),
+                  'text/plain': new Blob([text], { type: 'text/plain' }),
+                }),
+              ])
+              return
+            } catch {
+              // Fall back to plain SVG text if the browser refuses the SVG clipboard item.
+            }
+          }
+          await navigator.clipboard.writeText(text)
+          return
+        }
+        const type = mimeType || blob.type
+        const itemBlob = blob.type === type ? blob : new Blob([await blob.arrayBuffer()], { type })
+        await navigator.clipboard.write([new ClipboardItem({ [type]: itemBlob })])
       },
       saveAs: async (source) => {
         if (typeof source === 'string') {
