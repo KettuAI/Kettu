@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
+import { createImeCompositionGuard, resolveCollaborationStreamFieldKey } from "@shared/ime-guard";
 
 /*
  * Collaboration Stream – what agents actually say to each other, in a single self-contained file.
@@ -579,32 +580,33 @@ export function CollaborationStream({
     setQuery(null);
     setPick(false);
   };
+  const [fieldIme] = useState(createImeCompositionGuard);
   const onFieldKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (menu) {
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault();
-        setHit((h) => (h + (e.key === "ArrowDown" ? 1 : hits.length - 1)) % hits.length);
-        return;
-      }
-      if (e.key === "Enter" || e.key === "Tab") {
-        e.preventDefault();
-        mention(hits[hit]);
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setQuery(null);
-        setPick(false);
-        return;
-      }
+    const action = resolveCollaborationStreamFieldKey(e, {
+      menuOpen: menu,
+      hasReply: Boolean(reply),
+      imeGuard: fieldIme,
+    });
+    if (action === "none") return;
+    e.preventDefault();
+    if (action === "menu_next" || action === "menu_prev") {
+      setHit((h) => (h + (action === "menu_next" ? 1 : hits.length - 1)) % hits.length);
+      return;
     }
-    if (e.key === "Escape" && reply) {
-      e.preventDefault();
+    if (action === "menu_select") {
+      mention(hits[hit]);
+      return;
+    }
+    if (action === "menu_close") {
+      setQuery(null);
+      setPick(false);
+      return;
+    }
+    if (action === "clear_reply") {
       setReply(null);
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
+    if (action === "send") {
       send();
     }
   };
@@ -956,7 +958,12 @@ export function CollaborationStream({
                 setPick(false);
                 readQuery(e.target);
               }}
-              onBlur={() => setPick(false)}
+              onBlur={() => {
+                fieldIme.reset();
+                setPick(false);
+              }}
+              onCompositionStart={() => fieldIme.onCompositionStart()}
+              onCompositionEnd={() => fieldIme.onCompositionEnd()}
               onSelect={(e) => readQuery(e.currentTarget)}
               onKeyDown={onFieldKey}
             />
