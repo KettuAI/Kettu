@@ -4,6 +4,7 @@ import {
   isGloballyPinned,
   isProjectPinned,
   mergePinnedSessionOrder,
+  reorderPinnedProjectOrder,
   reorderSectionRowIds,
   sessionPinScope,
   supportsProjectPin,
@@ -202,5 +203,69 @@ describe('mergePinnedSessionOrder', () => {
         reordered: ['A2', 'A1', 'B1'],
       }),
     ).toEqual(['A2', 'C1', 'A1', 'B1'])
+  })
+})
+
+describe('reorderPinnedProjectOrder', () => {
+  it('seeds from the global order across all hosts when no custom order exists yet', () => {
+    expect(reorderPinnedProjectOrder(null, ['A1', 'A2'], 1, 0, ['A1', 'B1', 'A2', 'B2'])).toEqual([
+      'A2',
+      'B1',
+      'A1',
+      'B2',
+    ])
+
+    expect(reorderPinnedProjectOrder([], ['B1', 'B2'], 0, 1, ['A1', 'B1', 'A2', 'B2'])).toEqual([
+      'A1',
+      'B2',
+      'A2',
+      'B1',
+    ])
+  })
+
+  it('keeps other hosts pinned projects in their existing global slots when reordering under one host', () => {
+    const current = ['A1', 'B1', 'A2', 'B2']
+    expect(reorderPinnedProjectOrder(current, ['A1', 'A2'], 1, 0, current)).toEqual([
+      'A2',
+      'B1',
+      'A1',
+      'B2',
+    ])
+    expect(reorderPinnedProjectOrder(current, ['A1', 'A2'], 0, 1, current)).toEqual([
+      'A2',
+      'B1',
+      'A1',
+      'B2',
+    ])
+  })
+
+  it('preserves offline host entries and newly pinned projects from other hosts', () => {
+    expect(
+      reorderPinnedProjectOrder(['A1', 'C1', 'B1', 'A2'], ['A1', 'A2', 'A3'], 2, 0, [
+        'A1',
+        'B1',
+        'A2',
+        'A3',
+        'B2',
+      ]),
+    ).toEqual(['A3', 'C1', 'B1', 'A1', 'A2', 'B2'])
+  })
+
+  it('keeps hidden or offline entries in place when reordering in the combined view', () => {
+    expect(
+      reorderPinnedProjectOrder(
+        ['A1', 'no-project:offline', 'B1', 'A2'],
+        ['A1', 'B1', 'A2'],
+        2,
+        0,
+        ['A1', 'B1', 'A2'],
+      ),
+    ).toEqual(['A2', 'no-project:offline', 'A1', 'B1'])
+  })
+
+  it('returns null for no-op or out-of-range moves', () => {
+    expect(reorderPinnedProjectOrder(null, ['A1', 'A2'], 0, 0, ['A1', 'A2'])).toBeNull()
+    expect(reorderPinnedProjectOrder(null, ['A1', 'A2'], -1, 1, ['A1', 'A2'])).toBeNull()
+    expect(reorderPinnedProjectOrder(null, ['A1', 'A2'], 0, 2, ['A1', 'A2'])).toBeNull()
   })
 })

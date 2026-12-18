@@ -272,9 +272,11 @@ function AntigravityLoginDialogBody({
                         <span className="k-agy-slot__title">
                           {t('agents.antigravity.loginDialog.starting')}
                         </span>
-                        <span className="k-agy-slot__sub">
-                          {t('agents.antigravity.loginDialog.startingHint')}
-                        </span>
+                        {isIsolated && (
+                          <span className="k-agy-slot__sub">
+                            {t('agents.antigravity.loginDialog.startingHint')}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
