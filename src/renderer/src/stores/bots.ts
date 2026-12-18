@@ -47,6 +47,7 @@ import {
 } from '@shared/bots'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
 import type { BotDeliveryAction } from '@shared/bot-delivery'
+import type { OverviewLoadResult } from '@shared/home-inbox'
 import {
   botEmptyPromptStashScopeKey,
   planBotPromptStashReconciliation,
@@ -337,9 +338,11 @@ interface BotsStore {
   /** This computer's read, as the rest of the window waits for it. */
   loaded: boolean
   error: string | null
+  /** Last load error per remote host id (cleared on list receipt or host close). */
+  remoteErrors: Record<string, string>
 
   /** Reads the Bots of the host named, null being this computer. */
-  load(hostId?: string | null): Promise<void>
+  load(hostId?: string | null): Promise<OverviewLoadResult>
   /** Reads the computers a Bot can work on, as the home host named sees them. */
   refreshTargets(home?: string | null, options?: { force?: boolean }): Promise<BotHostTarget[]>
   /** Updates cached target display names in place when the matching home host's names change. */
@@ -883,13 +886,23 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   chatShown: {},
   loaded: false,
   error: null,
+  remoteErrors: {},
 
   async load(hostId = null) {
     try {
       const list = await hostAt(hostId, 'bots.list', undefined)
       get().receiveBotList(list, hostId)
+      return { ok: true }
     } catch (error) {
-      if (hostId === null) set({ error: errorMessage(error), loaded: true })
+      const message = errorMessage(error)
+      if (hostId === null) {
+        set({ error: message, loaded: true })
+      } else {
+        set((state) => ({
+          remoteErrors: { ...state.remoteErrors, [hostId]: message },
+        }))
+      }
+      return { ok: false, error: message }
     }
   },
 
@@ -952,23 +965,28 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         }
       }
       const syncedAt = { ...state.syncedAt, [hostId ?? '']: Date.now() }
-      return hostId === null
-        ? {
-            byId,
-            homes,
-            requestsById,
-            syncedAt,
-            ...(emptyStartChanged ? { emptyStart } : {}),
-            loaded: true,
-            error: null,
-          }
-        : {
-            byId,
-            homes,
-            requestsById,
-            syncedAt,
-            ...(emptyStartChanged ? { emptyStart } : {}),
-          }
+      if (hostId === null) {
+        return {
+          byId,
+          homes,
+          requestsById,
+          syncedAt,
+          ...(emptyStartChanged ? { emptyStart } : {}),
+          loaded: true,
+          error: null,
+        }
+      }
+      const hasRemoteError = hostId in state.remoteErrors
+      const remoteErrors = hasRemoteError ? { ...state.remoteErrors } : state.remoteErrors
+      if (hasRemoteError) delete remoteErrors[hostId]
+      return {
+        byId,
+        homes,
+        requestsById,
+        syncedAt,
+        ...(hasRemoteError ? { remoteErrors } : {}),
+        ...(emptyStartChanged ? { emptyStart } : {}),
+      }
     })
     for (const id of droppedIds) {
       forgetBotHost(id, hostId)
@@ -1965,7 +1983,8 @@ export function botsHostClosed(hostId: string): void {
     const gone = new Set(Object.keys(state.homes).filter((id) => state.homes[id] === hostId))
     const hasChannels = hostId in state.remoteChannels
     const hasSynced = hostId in state.syncedAt
-    if (gone.size === 0 && !hasChannels && !hasSynced) return state
+    const hasRemoteError = hostId in state.remoteErrors
+    if (gone.size === 0 && !hasChannels && !hasSynced && !hasRemoteError) return state
     const byId = { ...state.byId }
     const homes = { ...state.homes }
     const pendingMain = { ...state.pendingMain }
@@ -1990,6 +2009,8 @@ export function botsHostClosed(hostId: string): void {
     if (hasChannels) delete remoteChannels[hostId]
     const syncedAt = hasSynced ? { ...state.syncedAt } : state.syncedAt
     if (hasSynced) delete syncedAt[hostId]
+    const remoteErrors = hasRemoteError ? { ...state.remoteErrors } : state.remoteErrors
+    if (hasRemoteError) delete remoteErrors[hostId]
     return {
       byId,
       homes,
@@ -1998,6 +2019,7 @@ export function botsHostClosed(hostId: string): void {
       requestsById,
       ...(hasChannels ? { remoteChannels } : {}),
       ...(hasSynced ? { syncedAt } : {}),
+      ...(hasRemoteError ? { remoteErrors } : {}),
       ...(emptyStartChanged ? { emptyStart } : {}),
     }
   })

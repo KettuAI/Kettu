@@ -4,6 +4,7 @@
 
 import { create } from 'zustand'
 import type { RoutineList } from '@shared/agent-host'
+import type { OverviewLoadResult } from '@shared/home-inbox'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   isActiveRun,
@@ -102,7 +103,7 @@ interface RoutinesStore {
   /** 已有例程详情页未失焦保存的临时编辑草稿。 */
   editingDrafts: Record<string, RoutineEditingDraft>
   /** Reads the routines of the host named, null being this computer. */
-  load(hostId?: string | null): Promise<void>
+  load(hostId?: string | null): Promise<OverviewLoadResult>
   receive(routine: RoutineView, hostId?: string | null): void
   removed(routineId: string, hostId?: string | null): void
   receiveRun(run: RoutineRun, hostId?: string | null): void
@@ -194,6 +195,7 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
         }
         return { ...lists, others: { ...state.others, [hostId]: read } }
       })
+      return { ok: true }
     } catch (error) {
       const message = errorMessage(error)
       if (hostId === null) set({ loaded: true, error: message })
@@ -205,6 +207,7 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
           },
         }))
       }
+      return { ok: false, error: message }
     }
   },
 

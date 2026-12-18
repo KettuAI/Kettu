@@ -21,8 +21,10 @@ import {
   matchesOverviewHostFilter,
   messageTagToneOf,
   OVERVIEW_THIS_COMPUTER,
+  OverviewRefreshError,
   orderBlockingItems,
   overviewHostFilterTarget,
+  refreshOverviewHosts,
   removeAgentInboxHost,
   resolveDefaultOverviewTab,
   resolveHomeKeyAction,
@@ -34,9 +36,12 @@ import {
   selectOpenAgentInboxItems,
   selectOverviewSignInAgents,
   selectPendingBotWorktreeDeliveries,
+  summarizeOverviewRefresh,
   type HomeKeyInput,
   type OverviewDecisionSource,
 } from './home-inbox'
+import enOverview from './locales/en/overview.json'
+import zhOverview from './locales/zh-CN/overview.json'
 import type { RoutineView } from './routines'
 import type { TaskSummary } from './workflow'
 
@@ -1365,5 +1370,116 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
       [null, 'codex'],
       ['host-b', 'claude-code'],
     ])
+  })
+
+  it('aggregates Overview manual refresh outcomes across ok, partial, and full failure (#6894)', async () => {
+    // 1. All target hosts and all three sources succeed -> status ok.
+    const allOk = await refreshOverviewHosts([null, 'host-b'], {
+      loadAgentInbox: async () => ({ ok: true }),
+      loadRoutines: async () => ({ ok: true }),
+      loadBots: async () => ({ ok: true }),
+    })
+    expect(allOk).toEqual({
+      status: 'ok',
+      totalHosts: 2,
+      succeededHosts: [null, 'host-b'],
+      failedHosts: [],
+      totalChecks: 6,
+      succeededChecks: 6,
+      failedChecks: 0,
+    })
+
+    // 2. Local succeeds while remote host fails all three with the same error -> partial + deduped error.
+    const remoteDown = await refreshOverviewHosts([null, 'host-b'], {
+      loadAgentInbox: async (hostId) =>
+        hostId === 'host-b' ? { ok: false, error: 'Host disconnected' } : { ok: true },
+      loadRoutines: async (hostId) =>
+        hostId === 'host-b' ? { ok: false, error: 'Host disconnected' } : { ok: true },
+      loadBots: async (hostId) =>
+        hostId === 'host-b' ? { ok: false, error: 'Host disconnected' } : { ok: true },
+    })
+    expect(remoteDown).toEqual({
+      status: 'partial',
+      totalHosts: 2,
+      succeededHosts: [null],
+      failedHosts: [
+        {
+          hostId: 'host-b',
+          sources: ['agentInbox', 'routines', 'bots'],
+          errors: ['Host disconnected'],
+        },
+      ],
+      totalChecks: 6,
+      succeededChecks: 3,
+      failedChecks: 3,
+    })
+
+    // 3. Single host has 2 sources succeed and 1 fail -> partial (not ok, not full fail).
+    const singleHostPartial = await refreshOverviewHosts([null], {
+      loadAgentInbox: async () => ({ ok: true }),
+      loadRoutines: async () => ({ ok: false, error: 'IPC timed out' }),
+      loadBots: async () => ({ ok: true }),
+    })
+    expect(singleHostPartial.status).toBe('partial')
+    expect(singleHostPartial.succeededHosts).toEqual([])
+    expect(singleHostPartial.failedHosts).toEqual([
+      { hostId: null, sources: ['routines'], errors: ['IPC timed out'] },
+    ])
+
+    // 4. Every source on every host fails (including an unexpected rejection) -> failed.
+    const allFailed = await refreshOverviewHosts([null, 'host-b'], {
+      loadAgentInbox: async () => ({ ok: false, error: 'inbox failed' }),
+      loadRoutines: async () => Promise.reject(new Error('routines crashed')),
+      loadBots: async () => ({ ok: false, error: 'bots failed' }),
+    })
+    expect(allFailed.status).toBe('failed')
+    expect(allFailed.succeededHosts).toEqual([])
+    expect(allFailed.succeededChecks).toBe(0)
+    expect(allFailed.failedChecks).toBe(6)
+    expect(allFailed.failedHosts.map((h) => h.hostId)).toEqual([null, 'host-b'])
+    expect(allFailed.failedHosts[0]?.errors).toEqual([
+      'inbox failed',
+      'routines crashed',
+      'bots failed',
+    ])
+
+    // 5. Empty target host list (filtered to an offline host) -> failed, never ok.
+    const emptyTargets = await refreshOverviewHosts([], {
+      loadAgentInbox: async () => ({ ok: true }),
+      loadRoutines: async () => ({ ok: true }),
+      loadBots: async () => ({ ok: true }),
+    })
+    expect(emptyTargets.status).toBe('failed')
+    expect(emptyTargets.totalHosts).toBe(0)
+    expect(emptyTargets.totalChecks).toBe(0)
+
+    // 6. OverviewRefreshError carries summary; direct summarizeOverviewRefresh ignores empty errors.
+    const direct = summarizeOverviewRefresh([
+      { hostId: 'host-b', source: 'bots', result: { ok: false, error: '   ' } },
+      { hostId: 'host-b', source: 'routines', result: { ok: true } },
+    ])
+    expect(direct.status).toBe('partial')
+    expect(direct.failedHosts).toEqual([{ hostId: 'host-b', sources: ['bots'], errors: [] }])
+    const err = new OverviewRefreshError(direct)
+    expect(err.summary).toBe(direct)
+    expect(err.name).toBe('OverviewRefreshError')
+  })
+
+  it('defines Overview manual refresh partial and failure copy in en and zh-CN locales (#6894)', () => {
+    const enTopbar = enOverview.workbench.topbar
+    const zhTopbar = zhOverview.workbench.topbar
+    for (const key of [
+      'refreshedToast',
+      'refreshPartialToast',
+      'refreshPartialHostToast',
+      'refreshPartialHostsToast_other',
+      'refreshFailedToast',
+      'refreshFailedHostToast',
+      'refreshHostOfflineDetail',
+    ] as const) {
+      expect(enTopbar[key].trim().length).toBeGreaterThan(0)
+      expect(zhTopbar[key].trim().length).toBeGreaterThan(0)
+    }
+    expect(enTopbar.refreshPartialHostsToast_one.trim().length).toBeGreaterThan(0)
   })
 })

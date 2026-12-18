@@ -47,7 +47,9 @@ import {
   homeMessageViewModeOf,
   messageTagToneOf,
   orderBlockingItems,
+  OverviewRefreshError,
   overviewHostFilterTarget,
+  refreshOverviewHosts,
   resolveDefaultOverviewTab,
   resolveHomeKeyAction,
   resolveHomeMessagePrimary,
@@ -1066,25 +1068,97 @@ export default function OverviewPage() {
       effectiveHostFilter,
       remotes.map((remote) => ({ id: remote.id, online: isHostOnline(remote.connection) })),
     )
+    if (targetHosts.length === 0) {
+      if (effectiveHostFilter && effectiveHostFilter !== THIS_COMPUTER) {
+        toast(
+          t('workbench.topbar.refreshFailedHostToast', { host: hostName(effectiveHostFilter) }),
+          undefined,
+          {
+            tone: 'warning',
+            description: t('workbench.topbar.refreshHostOfflineDetail'),
+          },
+        )
+      } else {
+        toast(t('workbench.topbar.refreshFailedToast'), undefined, { tone: 'warning' })
+      }
+      return
+    }
     void refresh
       .run(async () => {
         for (const hostId of targetHosts) {
           refreshHostArtifacts(hostId)
         }
-        if (targetHosts.length > 0) {
-          refreshOpenCodeLimits({ force: true, hostIds: targetHosts })
-        }
-        await Promise.allSettled(
-          targetHosts.flatMap((hostId) => [
-            useAgentInboxStore.getState().load(hostId),
-            useRoutinesStore.getState().load(hostId),
-            useBotsStore.getState().load(hostId),
-          ]),
+        refreshOpenCodeLimits({ force: true, hostIds: targetHosts })
+        const summary = await refreshOverviewHosts(
+          targetHosts,
+          {
+            loadAgentInbox: (hostId) => useAgentInboxStore.getState().load(hostId),
+            loadRoutines: (hostId) => useRoutinesStore.getState().load(hostId),
+            loadBots: (hostId) => useBotsStore.getState().load(hostId),
+          },
+          errorMessage,
         )
+        if (summary.status !== 'ok') {
+          throw new OverviewRefreshError(summary)
+        }
+        return summary
       })
-      .then(() => toast(t('workbench.topbar.refreshedToast')))
-      .catch(() => {})
-  }, [effectiveHostFilter, remotes, refresh, t])
+      .then(() => {
+        toast(t('workbench.topbar.refreshedToast'))
+      })
+      .catch((caught: unknown) => {
+        if (caught instanceof OverviewRefreshError) {
+          const { summary } = caught
+          const failed = summary.failedHosts
+          if (summary.status === 'partial') {
+            if (failed.length === 1) {
+              const only = failed[0]!
+              const title =
+                namesHosts || only.hostId !== null
+                  ? t('workbench.topbar.refreshPartialHostToast', { host: hostName(only.hostId) })
+                  : t('workbench.topbar.refreshPartialToast')
+              toast(title, undefined, {
+                tone: 'warning',
+                ...(only.errors[0] ? { description: only.errors[0] } : {}),
+              })
+            } else {
+              toast(
+                t('workbench.topbar.refreshPartialHostsToast', { count: failed.length }),
+                undefined,
+                {
+                  tone: 'warning',
+                  description: failed.map((item) => hostName(item.hostId)).join(t('separator')),
+                },
+              )
+            }
+            return
+          }
+          if (failed.length === 1) {
+            const only = failed[0]!
+            const title =
+              namesHosts || only.hostId !== null
+                ? t('workbench.topbar.refreshFailedHostToast', { host: hostName(only.hostId) })
+                : t('workbench.topbar.refreshFailedToast')
+            toast(title, undefined, {
+              tone: 'warning',
+              ...(only.errors[0] ? { description: only.errors[0] } : {}),
+            })
+          } else {
+            toast(t('workbench.topbar.refreshFailedToast'), undefined, {
+              tone: 'warning',
+              ...(failed.length > 0
+                ? { description: failed.map((item) => hostName(item.hostId)).join(t('separator')) }
+                : {}),
+            })
+          }
+          return
+        }
+        toast(t('workbench.topbar.refreshFailedToast'), undefined, {
+          tone: 'warning',
+          description: errorMessage(caught),
+        })
+      })
+  }, [effectiveHostFilter, hostName, namesHosts, remotes, refresh, t])
 
   // ---- Batch safe permissions handlers ----
   const toggleBatchKey = useCallback(
