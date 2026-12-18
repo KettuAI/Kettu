@@ -653,7 +653,13 @@ export class McpTerminal {
     targetId: McpTerminalTarget,
     target: Target,
     reason: McpTerminalBackup['reason'],
-    writes: { path: string; before: string; existed: boolean; text: string; claude: boolean }[],
+    writes: {
+      path: string
+      before: string
+      existed: boolean
+      text: string | null
+      claude: boolean
+    }[],
     next: Target,
     lockedClaudePath: string | null = null,
   ): Promise<void> {
@@ -680,7 +686,8 @@ export class McpTerminal {
       try {
         const locked = lockedClaudePath ? path.resolve(lockedClaudePath) : null
         for (const item of writes) {
-          const put = () => writeInPlace(item.path, item.text)
+          const put = () =>
+            item.text === null ? rm(item.path, { force: true }) : writeInPlace(item.path, item.text)
           const needsLock = item.claude && (locked === null || path.resolve(item.path) !== locked)
           await (needsLock ? withClaudeLock(item.path, put) : put())
         }
@@ -1247,7 +1254,7 @@ export class McpTerminal {
         const writes: Parameters<McpTerminal['write']>[3] = []
         for (const file of backup.files) {
           const now = await readTextIfExists(file.path)
-          const text = file.blob ? await this.unsealText(file.blob) : ''
+          const text = file.blob !== null ? await this.unsealText(file.blob) : null
           writes.push({
             path: file.path,
             before: now ?? '',

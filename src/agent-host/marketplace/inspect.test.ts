@@ -1,9 +1,12 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { chmod, mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { gzipSync } from 'node:zlib'
+import { crc32, deflateRawSync, gzipSync } from 'node:zlib'
 import JSZip from 'jszip'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import { COMMIT, tarball } from '../testing/tarball'
 import {
   extractGithubThemeFiles,
@@ -84,6 +87,52 @@ function fakeGithubFetch(gz: Buffer): typeof fetch {
     })) as unknown as typeof fetch
 }
 
+const pako = createRequire(createRequire(import.meta.url).resolve('jszip'))('pako') as {
+  Inflate: { prototype: { push(...args: unknown[]): boolean } }
+}
+
+function rawZip(entries: { name: string; data: Buffer; size?: number; crc?: number }[]): Buffer {
+  const locals: Buffer[] = []
+  const centrals: Buffer[] = []
+  let offset = 0
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name)
+    const packed = deflateRawSync(entry.data)
+    const crc = entry.crc ?? crc32(entry.data)
+    const size = entry.size ?? entry.data.byteLength
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(8, 8)
+    local.writeUInt32LE(crc >>> 0, 14)
+    local.writeUInt32LE(packed.byteLength, 18)
+    local.writeUInt32LE(size, 22)
+    local.writeUInt16LE(name.byteLength, 26)
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE((3 << 8) | 20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(8, 10)
+    central.writeUInt32LE(crc >>> 0, 16)
+    central.writeUInt32LE(packed.byteLength, 20)
+    central.writeUInt32LE(size, 24)
+    central.writeUInt16LE(name.byteLength, 28)
+    central.writeUInt32LE((0o100644 << 16) >>> 0, 38)
+    central.writeUInt32LE(offset, 42)
+    locals.push(local, name, packed)
+    centrals.push(central, name)
+    offset += local.byteLength + name.byteLength + packed.byteLength
+  }
+  const directory = Buffer.concat(centrals)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(entries.length, 8)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(directory.byteLength, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, directory, end])
+}
+
 let root: string
 
 beforeEach(async () => {
@@ -91,6 +140,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await rm(root, { recursive: true, force: true })
 })
 
@@ -308,5 +358,83 @@ describe('inspectLocalPath & readSafeZipFiles', () => {
     symlinkZip.file('assets/link.png', '/etc/passwd', { unixPermissions: 0o120777 })
     const symlinkBuf = await symlinkZip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' })
     await expect(readSafeZipFiles(symlinkBuf)).rejects.toThrow(/symlink/i)
+  })
+
+  it('rejects oversized declared entries without inflating and aborts mid-stream on forged sizes', async () => {
+    // Declared uncompressed size over maxBytes fails before any decompression runs.
+    const declaredSpy = vi.spyOn(pako.Inflate.prototype, 'push')
+    const declaredBomb = rawZip([
+      { name: 'theme.json', data: Buffer.from(VALID_THEME_JSON) },
+      { name: 'big.bin', data: Buffer.alloc(2 * 1024 * 1024) },
+    ])
+    await expect(
+      readSafeZipFiles(declaredBomb, { maxBytes: 1024 * 1024, maxFiles: 10 }),
+    ).rejects.toThrow(/Unpacked archive exceeds/)
+    expect(declaredSpy).not.toHaveBeenCalled()
+    declaredSpy.mockRestore()
+
+    // Forged small uncompressedSize is caught while streaming before the full entry is inflated.
+    // Interleave 16 KiB random slices with 112 KiB zero runs so compressed bytes stay under 1 MB
+    // while uncompressed output reaches 4 MB across ~32 compressed chunks.
+    const compressibleBomb = (blocks: number): Buffer =>
+      Buffer.concat(
+        Array.from({ length: blocks }, () =>
+          Buffer.concat([randomBytes(16 * 1024), Buffer.alloc(112 * 1024)]),
+        ),
+      )
+
+    const streamSpy = vi.spyOn(pako.Inflate.prototype, 'push')
+    const forgedBomb = rawZip([
+      { name: 'theme.json', data: Buffer.from(VALID_THEME_JSON) },
+      { name: 'bomb.bin', data: compressibleBomb(32), size: 100 },
+    ])
+    expect(forgedBomb.byteLength).toBeLessThan(1024 * 1024)
+    const chunks = Math.ceil(forgedBomb.byteLength / (16 * 1024))
+    expect(chunks).toBeGreaterThan(20)
+    await expect(
+      readSafeZipFiles(forgedBomb, { maxBytes: 1024 * 1024, maxFiles: 10 }),
+    ).rejects.toThrow(/Unpacked archive exceeds/)
+    expect(streamSpy.mock.calls.length).toBeGreaterThan(0)
+    expect(streamSpy.mock.calls.length).toBeLessThan(chunks / 2)
+    streamSpy.mockRestore()
+
+    // Running total is enforced across multiple entries as soon as the second entry overflows it.
+    const runningSpy = vi.spyOn(pako.Inflate.prototype, 'push')
+    const multiEntryBomb = rawZip([
+      { name: 'first.bin', data: Buffer.alloc(600 * 1024) },
+      { name: 'second.bin', data: compressibleBomb(24), size: 100 },
+    ])
+    expect(multiEntryBomb.byteLength).toBeLessThan(1024 * 1024)
+    const totalChunks = Math.ceil(multiEntryBomb.byteLength / (16 * 1024))
+    expect(totalChunks).toBeGreaterThan(15)
+    await expect(
+      readSafeZipFiles(multiEntryBomb, { maxBytes: 1024 * 1024, maxFiles: 10 }),
+    ).rejects.toThrow(/Unpacked archive exceeds/)
+    expect(runningSpy.mock.calls.length).toBeGreaterThan(0)
+    expect(runningSpy.mock.calls.length).toBeLessThan(totalChunks / 2)
+    runningSpy.mockRestore()
+
+    // Corrupted CRC32 is rejected, while legitimate 0-byte files still unpack cleanly.
+    const badCrc = rawZip([{ name: 'theme.json', data: Buffer.from(VALID_THEME_JSON), crc: 1234 }])
+    await expect(readSafeZipFiles(badCrc)).rejects.toThrow(/Not a valid \.zip archive/)
+
+    const emptyEntryZip = new JSZip()
+    emptyEntryZip.file('theme.json', VALID_THEME_JSON)
+    emptyEntryZip.file('assets/.gitkeep', '')
+    const emptyBuf = await emptyEntryZip.generateAsync({ type: 'nodebuffer' })
+    const unpacked = await readSafeZipFiles(emptyBuf)
+    expect(unpacked.find((file) => file.path === 'assets/.gitkeep')?.data.byteLength).toBe(0)
+  })
+
+  it('rejects oversized local .zip files before reading them into memory', async () => {
+    const bigZip = path.join(root, 'oversized.zip')
+    await writeFile(bigZip, Buffer.alloc(0))
+    await truncate(bigZip, THEME_PACKAGE_MAX_BYTES + 1)
+    if (process.platform !== 'win32') await chmod(bigZip, 0o000)
+    try {
+      await expect(inspectLocalPath(bigZip, APP)).rejects.toThrow(/Archive exceeds/)
+    } finally {
+      if (process.platform !== 'win32') await chmod(bigZip, 0o600)
+    }
   })
 })
