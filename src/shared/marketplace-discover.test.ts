@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest'
+import {
+  formatCatalogPublisher,
+  inferSkillScenario,
+  scoreSearchCandidate,
+  splitHighlightSegments,
+} from './marketplace-discover'
+
+describe('formatCatalogPublisher', () => {
+  it('maps raw registry publisher tokens and domains to human display names', () => {
+    expect(formatCatalogPublisher('getsentry')).toBe('Sentry')
+    expect(formatCatalogPublisher('github')).toBe('GitHub')
+    expect(formatCatalogPublisher('microsoft')).toBe('Microsoft')
+    expect(formatCatalogPublisher('ChromeDevTools')).toBe('Google')
+    expect(formatCatalogPublisher('linear.app')).toBe('Linear')
+    expect(formatCatalogPublisher('www.notion.so')).toBe('Notion')
+    expect(formatCatalogPublisher('stripe.com')).toBe('Stripe')
+    expect(formatCatalogPublisher('upstash')).toBe('Upstash')
+  })
+
+  it('falls back to github owner from server id when publisher is blank', () => {
+    expect(formatCatalogPublisher('', 'io.github.getsentry/sentry-mcp')).toBe('Sentry')
+    expect(formatCatalogPublisher('', 'io.github.acme/custom-mcp')).toBe('acme')
+  })
+
+  it('preserves unknown publisher names verbatim', () => {
+    expect(formatCatalogPublisher('Acme Labs')).toBe('Acme Labs')
+  })
+})
+
+describe('inferSkillScenario', () => {
+  it('classifies skills across the six Discover scenarios', () => {
+    expect(inferSkillScenario({ name: 'pdf', category: 'documents' })).toBe('docs')
+    expect(inferSkillScenario({ name: 'brand-guidelines', description: 'Brand guide' })).toBe('docs')
+    expect(inferSkillScenario({ name: 'frontend-design', category: 'design' })).toBe('frontend')
+    expect(inferSkillScenario({ name: 'cf-cli', description: 'Cloudflare Workers CLI' })).toBe(
+      'backend',
+    )
+    expect(inferSkillScenario({ name: 'swiftui-layouts', description: 'iOS SwiftUI guide' })).toBe(
+      'mobile',
+    )
+    expect(inferSkillScenario({ name: 'codeql-audit', description: 'Security vulnerability scan' })).toBe(
+      'security',
+    )
+    expect(inferSkillScenario({ name: 'webapp-testing', category: 'development' })).toBe('dev')
+  })
+})
+
+describe('scoreSearchCandidate', () => {
+  it('ranks exact and prefix title matches ahead of description-only matches', () => {
+    const githubMcp = scoreSearchCandidate(
+      { title: 'GitHub', slug: 'io.github.github/github-mcp-server', publisher: 'GitHub', official: true },
+      'github',
+    )
+    const githubIssues = scoreSearchCandidate(
+      { title: 'GitHub Issues', slug: 'github-issues', publisher: 'Kettu', official: true },
+      'github',
+    )
+    const descOnly = scoreSearchCandidate(
+      {
+        title: 'Release helper',
+        slug: 'release-helper',
+        publisher: 'Kettu',
+        description: 'Publishes release notes to GitHub automatically',
+        official: true,
+      },
+      'github',
+    )
+    const unreviewedFork = scoreSearchCandidate(
+      {
+        title: 'github-enterprise-mcp',
+        slug: 'io.github.dev/github-enterprise-mcp',
+        publisher: 'dev',
+        official: false,
+      },
+      'github',
+    )
+
+    expect(githubMcp).toBeGreaterThan(githubIssues)
+    expect(githubIssues).toBeGreaterThan(unreviewedFork)
+    expect(githubIssues).toBeGreaterThan(descOnly)
+  })
+
+  it('gives official tie-breaker boost without letting description-only official beat exact community title', () => {
+    const exactCommunity = scoreSearchCandidate(
+      { title: 'Sentry', slug: 'sentry', publisher: '@alice', official: false },
+      'sentry',
+    )
+    const descOfficial = scoreSearchCandidate(
+      {
+        title: 'Incident workflow',
+        description: 'Pulls stack traces from Sentry',
+        publisher: 'Kettu',
+        official: true,
+      },
+      'sentry',
+    )
+    expect(exactCommunity).toBeGreaterThan(descOfficial)
+  })
+})
+
+describe('splitHighlightSegments', () => {
+  it('highlights case-insensitive matches and preserves original casing', () => {
+    expect(splitHighlightSegments('GitHub Issues', 'github')).toEqual([
+      { text: 'GitHub', match: true },
+      { text: ' Issues', match: false },
+    ])
+  })
+
+  it('escapes regex metacharacters safely', () => {
+    expect(splitHighlightSegments('Use ASP.NET (core)', 'asp.net')).toEqual([
+      { text: 'Use ', match: false },
+      { text: 'ASP.NET', match: true },
+      { text: ' (core)', match: false },
+    ])
+  })
+
+  it('returns plain text when query is empty', () => {
+    expect(splitHighlightSegments('GitHub', '   ')).toEqual([{ text: 'GitHub', match: false }])
+  })
+})
