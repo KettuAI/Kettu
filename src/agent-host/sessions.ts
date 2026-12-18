@@ -41560,8 +41560,10 @@ export class SessionManager {
   }
 
   /**
-   * Archives every idle/finished direct sub-session started by `parentId` without touching
-   * running sub-sessions, sessions with active background work, or unrelated user sessions.
+   * Archives every idle/finished sub-session under `parentId` without touching running
+   * sub-sessions, sessions with active background work, excluded sessions (or their ancestors),
+   * or unrelated user sessions. When `options.by` is set (agent tool caller), scope stays
+   * restricted to direct `startedBy` children.
    */
   async archiveCompletedSubsessions(
     parentId: string,
@@ -41570,7 +41572,8 @@ export class SessionManager {
     archived: Array<{ id: string; title: string }>
     skipped: Array<{ id: string; title: string; reason: string }>
   }> {
-    this.assertRegistered(parentId)
+    const rootRecord = this.recordOf(parentId)
+    if (options.by) this.assertRegistered(parentId)
     const includeFailed = options.includeFailed ?? true
     const excluded = new Set(options.excludeIds ?? [])
     const working: ReadonlySet<SessionStatus> = new Set([
@@ -41578,52 +41581,154 @@ export class SessionManager {
       'running',
       'awaiting_permission',
     ])
-    const children = this.startedBy(parentId).filter(
-      (child) => child.startedBy === parentId && child.origin !== 'subagent' && !child.archived,
-    )
     const archived: Array<{ id: string; title: string }> = []
     const skipped: Array<{ id: string; title: string; reason: string }> = []
 
-    for (const child of children) {
-      const title = child.title ?? 'Untitled session'
-      if (excluded.has(child.id)) {
-        skipped.push({ id: child.id, title, reason: 'excluded' })
-        continue
-      }
-      if (child.origin === 'bot_main') {
-        skipped.push({ id: child.id, title, reason: 'bot main conversation' })
-        continue
-      }
-      if (working.has(child.status)) {
-        skipped.push({ id: child.id, title, reason: `still running (${child.status})` })
-        continue
-      }
-      if (!includeFailed && (child.status === 'failed' || child.status === 'auth_required')) {
-        skipped.push({ id: child.id, title, reason: 'failed' })
-        continue
-      }
-      const running = this.runningWork([child.id])
-      if (running.length > 0) {
-        skipped.push({ id: child.id, title, reason: 'has running background work' })
-        continue
-      }
-      try {
-        if (options.by) {
+    if (options.by) {
+      const children = this.startedBy(parentId).filter(
+        (child) => child.startedBy === parentId && child.origin !== 'subagent' && !child.archived,
+      )
+      for (const child of children) {
+        const title = child.title ?? 'Untitled session'
+        if (excluded.has(child.id)) {
+          skipped.push({ id: child.id, title, reason: 'excluded' })
+          continue
+        }
+        if (child.origin === 'bot_main') {
+          skipped.push({ id: child.id, title, reason: 'bot main conversation' })
+          continue
+        }
+        if (working.has(child.status)) {
+          skipped.push({ id: child.id, title, reason: `still running (${child.status})` })
+          continue
+        }
+        if (!includeFailed && (child.status === 'failed' || child.status === 'auth_required')) {
+          skipped.push({ id: child.id, title, reason: 'failed' })
+          continue
+        }
+        const running = this.runningWork([child.id])
+        if (running.length > 0) {
+          skipped.push({ id: child.id, title, reason: 'has running background work' })
+          continue
+        }
+        try {
           await this.archiveStarted(child.id, options.by)
-        } else {
+          archived.push({ id: child.id, title })
+        } catch (error) {
+          skipped.push({
+            id: child.id,
+            title,
+            reason: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
+      return { archived, skipped }
+    }
+
+    if (this.isArchived(rootRecord)) {
+      return { archived, skipped }
+    }
+
+    const hasWaiting = (rec: SessionRecord): boolean => {
+      const live = this.live.get(rec.id)
+      const persisted =
+        !live && rec.archivedAt === undefined ? (rec.waitingDecisions?.length ?? 0) : 0
+      const cards = this.deps.cards?.waiting(rec.id) ?? 0
+      return (live ? this.waitingCountOf(live, this.now()) : persisted) + cards > 0
+    }
+
+    const visited = new Set<string>([parentId])
+    const collectDirectRecords = (nodeId: string, includeStarted: boolean): SessionRecord[] => {
+      const out: SessionRecord[] = []
+      const seen = new Set<string>()
+      for (const record of this.children(nodeId)) {
+        if (seen.has(record.id)) continue
+        seen.add(record.id)
+        out.push(record)
+      }
+      if (includeStarted) {
+        for (const started of this.startedBy(nodeId)) {
+          if (seen.has(started.id)) continue
+          const record = this.live.get(started.id)?.record ?? this.records.get(started.id)
+          if (!record) continue
+          seen.add(record.id)
+          out.push(record)
+        }
+      }
+      return out
+    }
+
+    const visit = async (nodeId: string, includeStarted: boolean): Promise<void> => {
+      for (const record of collectDirectRecords(nodeId, includeStarted)) {
+        if (visited.has(record.id)) continue
+        visited.add(record.id)
+        if (record.archivedAt !== undefined || this.live.get(record.id)?.prepared) continue
+        if (record.origin === 'subagent') {
+          await visit(record.id, false)
+          continue
+        }
+
+        const child = this.toolSession(record)
+        const title = child.title ?? 'Untitled session'
+        if (excluded.has(child.id)) {
+          skipped.push({ id: child.id, title, reason: 'excluded' })
+          await visit(child.id, false)
+          continue
+        }
+        if (child.origin === 'bot_main') {
+          skipped.push({ id: child.id, title, reason: 'bot main conversation' })
+          await visit(child.id, false)
+          continue
+        }
+        if (working.has(child.status) || hasWaiting(record)) {
+          const reason = working.has(child.status) ? child.status : 'awaiting_permission'
+          skipped.push({ id: child.id, title, reason: `still running (${reason})` })
+          await visit(child.id, false)
+          continue
+        }
+        if (!includeFailed && (child.status === 'failed' || child.status === 'auth_required')) {
+          skipped.push({ id: child.id, title, reason: 'failed' })
+          await visit(child.id, false)
+          continue
+        }
+        const descendants = this.descendants(child.id)
+        if (descendants.some((desc) => excluded.has(desc.id))) {
+          skipped.push({ id: child.id, title, reason: 'excluded' })
+          await visit(child.id, false)
+          continue
+        }
+        if (
+          descendants.some(
+            (desc) =>
+              desc.archivedAt === undefined &&
+              (working.has(this.toolSession(desc).status) || hasWaiting(desc)),
+          )
+        ) {
+          skipped.push({ id: child.id, title, reason: 'still running (descendant)' })
+          await visit(child.id, false)
+          continue
+        }
+        const running = this.runningWork([child.id])
+        if (running.length > 0) {
+          skipped.push({ id: child.id, title, reason: 'has running background work' })
+          await visit(child.id, false)
+          continue
+        }
+        try {
           await this.archive(child.id, true)
           this.dropPendingReports(parentId, new Set([child.id]), null)
+          archived.push({ id: child.id, title })
+        } catch (error) {
+          skipped.push({
+            id: child.id,
+            title,
+            reason: error instanceof Error ? error.message : String(error),
+          })
         }
-        archived.push({ id: child.id, title })
-      } catch (error) {
-        skipped.push({
-          id: child.id,
-          title,
-          reason: error instanceof Error ? error.message : String(error),
-        })
       }
     }
 
+    await visit(parentId, true)
     return { archived, skipped }
   }
 

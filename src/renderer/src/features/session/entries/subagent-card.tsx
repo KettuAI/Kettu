@@ -24,8 +24,9 @@ import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/
 import { openSession } from '@renderer/stores/view'
 import { useRevealRequest, useRevealScroll } from '../reveal-subagent'
 import { SUBAGENT_ICON } from '../subagent/icon'
+import { subagentModelName } from '../subagent/model'
 import { useLoadSubagent, useProgressOf, useSubagentDigest } from '../subagent/progress'
-import { useEntry, useEntryAnimation } from '../use-thread'
+import { useEntry, useEntryAnimation, useSessionView } from '../use-thread'
 import type { EntryProps } from './basic'
 
 // How long a block brought into view stays marked.
@@ -48,6 +49,7 @@ export const SubagentCard = memo(function SubagentCard({ sessionId, entryId }: E
   return (
     <SubagentBlock
       entryId={entryId}
+      parentId={sessionId}
       childId={entry.sessionId}
       child={child}
       className={animation}
@@ -57,11 +59,13 @@ export const SubagentCard = memo(function SubagentCard({ sessionId, entryId }: E
 
 function SubagentBlock({
   entryId,
+  parentId,
   childId,
   child,
   className,
 }: {
   entryId: string
+  parentId: string
   childId: string
   child: SessionSummary | undefined
   className?: string
@@ -82,6 +86,8 @@ function SubagentBlock({
   useLoadSubagent(child, visible)
   const digest = useSubagentDigest(childId)
   const progress = useProgressOf(child, digest)
+  const parentConfig = useSessionView(child?.parentId ?? parentId)?.config
+  const model = subagentModelName(parentConfig, digest?.model)
   const rename = useRenaming(() => header.current)
 
   const { scrollToMessage } = useMessageScroller()
@@ -105,6 +111,7 @@ function SubagentBlock({
   const meta = waiting
     ? t('status.needsApproval')
     : [
+        model,
         cancelled ? t('status.cancelled') : null,
         progress.tools === null ? null : t('subagent.tools', { count: progress.tools }),
         progress.elapsedMs === null ? null : duration(progress.elapsedMs),

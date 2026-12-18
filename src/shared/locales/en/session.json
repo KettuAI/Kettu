@@ -800,12 +800,16 @@
       "idle": "Idle"
     },
     "finished": {
-      "title": "Finished sub-agents",
-      "listLabel": "Finished sub-agents",
-      "filterPlaceholder": "Filter finished sub-agents…",
-      "filterLabel": "Filter finished sub-agents",
+      "title": "Finished",
+      "listLabel": "Finished sessions",
+      "archiveAll": "Archive all",
+      "archived_one": "Archived {{count}} finished session",
+      "archived_other": "Archived {{count}} finished sessions",
+      "undo": "Undo",
+      "filterPlaceholder": "Filter finished sessions…",
+      "filterLabel": "Filter finished sessions",
       "clearFilter": "Clear filter",
-      "noMatches": "No matching finished sub-agents",
+      "noMatches": "No matching finished sessions",
       "showMore": "Show more ({{count}} older)"
     },
     "usage": {

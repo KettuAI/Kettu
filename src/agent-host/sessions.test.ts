@@ -36008,6 +36008,158 @@ describe('multi-compaction forkCut and empty-answer request_user_input reconcili
     finishBusy()
     await sessions.shutdown()
   })
+
+  it('archiveCompletedSubsessions archives user-created and failed sub-sessions while preserving excluded and running children (#3999)', async () => {
+    let finishBusy: () => void = () => {}
+    let nextId = 0
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      close: () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: vi.fn(async () => ({
+        sessionId: `acp-3999-${++nextId}`,
+        config: [],
+      })),
+      setConfigOption: async () => [],
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      cancel: async () => {},
+      prompt: vi.fn(async (_acpId: string, content: { type: string; text?: string }[]) => {
+        const text = content.find((c) => c.type === 'text')?.text ?? ''
+        if (text.includes('stay-busy')) {
+          await new Promise<void>((resolve) => {
+            finishBusy = resolve
+          })
+        }
+        if (text.includes('fail-turn')) {
+          throw new Error('boom')
+        }
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      }),
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: false,
+      init: {
+        name: 'Codex',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: false,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    }
+    let agentRegistered = true
+    const agents = {
+      has: () => agentRegistered,
+      assertEnabled: () => {},
+      name: () => 'Codex',
+      isDisabled: () => !agentRegistered,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+
+    const root = await sessions.create({ agentId: 'codex', projectPath: '/repo', title: 'Root' })
+    const userChild = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      parentId: root.id,
+      title: 'User sub-session',
+    })
+    const currentChild = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      parentId: root.id,
+      title: 'Current sub-session',
+    })
+    const failedChild = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      parentId: root.id,
+      title: 'Failed sub-session',
+    })
+    const runningChild = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      parentId: root.id,
+      title: 'Running sub-session',
+    })
+    await sessions.prompt(failedChild.id, [{ type: 'text', text: 'fail-turn' }]).catch(() => {})
+    void sessions.prompt(runningChild.id, [{ type: 'text', text: 'stay-busy' }])
+
+    await vi.waitFor(() => {
+      expect(sessions.summary(failedChild.id).attention).toBe('error')
+      expect(sessions.summary(runningChild.id).status).toBe('running')
+    })
+
+    const res = await sessions.archiveCompletedSubsessions(root.id, {
+      includeFailed: true,
+      excludeIds: [currentChild.id, root.id],
+    })
+
+    expect(res.archived.map((item) => item.id).sort()).toEqual(
+      [failedChild.id, userChild.id].sort(),
+    )
+    expect(sessions.summary(userChild.id).archivedAt).not.toBeNull()
+    expect(sessions.summary(failedChild.id).archivedAt).not.toBeNull()
+    expect(sessions.summary(currentChild.id).archivedAt).toBeNull()
+    expect(sessions.summary(runningChild.id).archivedAt).toBeNull()
+    expect(sessions.summary(root.id).archivedAt).toBeNull()
+
+    finishBusy()
+    await vi.waitFor(() => {
+      expect(sessions.summary(runningChild.id).status).toBe('ready')
+    })
+
+    // User-triggered Archive all still works when the parent session's agent was later removed.
+    agentRegistered = false
+    const afterAgentRemoved = await sessions.archiveCompletedSubsessions(root.id, {
+      includeFailed: true,
+      excludeIds: [currentChild.id, root.id],
+    })
+    expect(afterAgentRemoved.archived).toEqual([
+      { id: runningChild.id, title: 'Running sub-session' },
+    ])
+    expect(sessions.summary(runningChild.id).archivedAt).not.toBeNull()
+    expect(sessions.summary(currentChild.id).archivedAt).toBeNull()
+
+    // Archiving completed subsessions under an already-archived root is a safe no-op.
+    await sessions.archive(root.id, true)
+    const afterRootArchive = await sessions.archiveCompletedSubsessions(root.id, {
+      includeFailed: true,
+    })
+    expect(afterRootArchive.archived).toEqual([])
+    expect(sessions.summary(currentChild.id).archivedAt).toBeNull()
+
+    await sessions.shutdown()
+  })
 })
 
 describe('Bot host inbox suppression, local worktree diff, and inter-session wake (#6062, #6052, #6051)', () => {

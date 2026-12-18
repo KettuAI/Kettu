@@ -46,7 +46,10 @@ import {
 import { SessionHeaderOverflow } from './session-header-overflow'
 import { SessionWorkspaceChip, SessionWorkspacePopover } from './session-workspace-chip'
 import { SUBAGENT_ICON } from './subagent/icon'
+import { normalizeSubagentModel, subagentModelName } from './subagent/model'
+import { useSubagentDigest } from './subagent/progress'
 import { TurnDots } from './turn-dots'
+import { useSessionView } from './use-thread'
 import { useSessionViewers } from './use-session-viewers'
 import { ViewersChip } from './viewers-chip'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
@@ -176,6 +179,21 @@ export const SessionHeader = memo(function SessionHeader({
     summary.origin === 'subagent' ? summary.agentId : null,
     sessionHostId,
   )
+  const parentConfig = useSessionView(
+    summary.origin === 'subagent' ? (summary.parentId ?? '') : '',
+  )?.config
+  const ownSubagentModel =
+    summary.origin === 'subagent' ? normalizeSubagentModel(session?.subagent?.model) : null
+  const subagentDigest = useSubagentDigest(
+    summary.origin === 'subagent' && !ownSubagentModel ? summary.id : undefined,
+  )
+  const subagentModel =
+    summary.origin === 'subagent'
+      ? subagentModelName(parentConfig, ownSubagentModel ?? subagentDigest?.model)
+      : null
+  const titleDescription = [agentName(summary.agentId, sessionHostId), subagentModel]
+    .filter(Boolean)
+    .join(' · ')
   const familyMembers = useSessionsStore(
     useShallow((s) => selectSessionFamilyMembers(s.byId, summary.id)),
   )
@@ -454,7 +472,7 @@ export const SessionHeader = memo(function SessionHeader({
             sessionId={summary.id}
             title={title}
             regenerating={regeneratingTitle}
-            description={agentName(summary.agentId, hostOfSession(summary))}
+            description={titleDescription}
             focused={pane?.focused ?? true}
             onRename={
               botWork
