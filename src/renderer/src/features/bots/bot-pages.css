@@ -3672,7 +3672,12 @@ button.kbs-crumb:hover {
   color: var(--text-tertiary);
 }
 
-/* Compact one-line identity revealed when scrolled past the full header. */
+/*
+ * Compact one-line identity revealed when scrolled past the full header. It follows the scroll
+ * position (--kbp-y, --kbp-th, written on it by the column) instead of a toggled class: its opaque
+ * band covers the profile as soon as the profile reaches it, and its content fades in over the
+ * last 24px before the threshold, on a band that is already opaque.
+ */
 .kbp-mini {
   position: absolute;
   top: 0;
@@ -3684,16 +3689,23 @@ button.kbs-crumb:hover {
   gap: var(--space-2);
   height: var(--top-bar, 52px);
   padding: 0 96px 0 20px;
-  background: var(--bg-app);
   font-size: var(--text-subheading, calc(15px * var(--type-scale-heading)));
   font-weight: var(--weight-semibold);
   color: var(--fill-ink);
-  opacity: 0;
   pointer-events: none;
-  transition: opacity var(--duration-fast) ease;
+}
+.kbp-mini::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--bg-app);
+  opacity: clamp(0, calc(var(--kbp-y, 0) / 26), 1);
+}
+.kbp-mini > * {
+  opacity: clamp(0, calc((var(--kbp-y, 0) - var(--kbp-th, 1000) + 24) / 24), 1);
 }
 .kbp-mini[data-shown] {
-  opacity: 1;
   pointer-events: auto;
 }
 .kbp-mini__name {
@@ -3715,19 +3727,29 @@ button.kbs-crumb:hover {
   white-space: nowrap;
 }
 
-/* SegmentedControl container (12px outer margin, sticky below the 52px compact bar). */
+/*
+ * SegmentedControl container (12px outer margin, sticky below the 52px compact bar). Its box
+ * never changes with the scroll: it sticks 2px higher so its top padding tucks under the bar,
+ * and only the hairline under it fades in once it is stuck.
+ */
 .kbp-seg {
   position: sticky;
-  top: var(--top-bar, 52px);
+  top: calc(var(--top-bar, 52px) - 2px);
   z-index: 2;
   flex: none;
   padding: 2px 12px 14px;
   background: var(--bg-app);
 }
-.kbp-seg--sticky {
-  padding-top: 0;
-  padding-bottom: 12px;
-  box-shadow: 0 1px 0 var(--border-subtle);
+.kbp-seg::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 1px;
+  background: var(--border-subtle);
+  opacity: clamp(0, calc((var(--kbp-y, 0) - var(--kbp-th, 1000) - 2) / 4), 1);
+  pointer-events: none;
 }
 .kbp-seg .ui-segc__count,
 .kbp-seg .ui-segc__opt[data-active] .ui-segc__count {
