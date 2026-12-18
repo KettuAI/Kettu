@@ -58,7 +58,7 @@ import { resetSidebarScrollForHostFilter } from '@shared/sidebar-glide'
 import { resolveSidebarPinsPlacement } from '@shared/sidebar-pins'
 import { computeManualProjectMove } from '@shared/sidebar-sortable'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
-import { archiveSession, newSession, unarchiveSession } from '@renderer/app/actions'
+import { newSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import { RemoteDesktopMenuItem } from '@renderer/features/remote-desktop/remote-desktop-entry'
 import {
@@ -184,9 +184,11 @@ import {
   useActiveSessionLocateState,
   useAutoFollowActiveSession,
 } from './reveal-session'
+import { archiveFinishedSessions } from './archive-finished'
 import { ArchiveProjectDialog } from './archive-project'
 import { EditProjectDialog } from './edit-project'
 import { BotsGroup, HostBots } from './bot-group'
+import { BotWorkGroupRow } from './bot-work-group-row'
 import { HostEmpty, HostHeading, HostStateText, NeedsYouGroup } from './host-groups'
 import { useHostLabel } from './host-label'
 import { RemoteHostPill } from './host-pill'
@@ -1777,8 +1779,8 @@ const ProjectGroup = memo(function ProjectGroup({
   )
   const tasks = useTasksStore(useShallow((s) => (project ? listedTasks(s.summaries, folders) : [])))
   const baseRows = useMemo(
-    () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top'),
-    [tree, tasks, sortMode, customOrder],
+    () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top', undefined, key),
+    [tree, tasks, sortMode, customOrder, key],
   )
   const projectDraftKey = useDraftedSelector((ids) => draftedIdsKeyForRows(baseRows, ids), '')
   const draftProjectPath = useDraftedSelector(
@@ -1811,6 +1813,14 @@ const ProjectGroup = memo(function ProjectGroup({
       const r = rows[i]!
       if (r.kind === 'session') {
         if (r.node.summary.id === id || r.node.children.some((c) => c.summary.id === id)) {
+          return id
+        }
+      } else if (r.kind === 'bot-work') {
+        if (
+          r.nodes.some(
+            (node) => node.summary.id === id || node.children.some((c) => c.summary.id === id),
+          )
+        ) {
           return id
         }
       } else {
@@ -1846,40 +1856,10 @@ const ProjectGroup = memo(function ProjectGroup({
     return collectFinishedArchivableIds(tree, { isActiveBotWork: (id) => activeSet.has(id) })
   }, [tree, activeBotWorkIds])
 
-  const handleArchiveFinished = useCallback(() => {
-    if (finishedIds.length === 0) return
-    const targets = [...finishedIds]
-    void Promise.allSettled(targets.map((id) => archiveSession(id, true))).then((results) => {
-      const done: string[] = []
-      let firstError: string | null = null
-      results.forEach((res, idx) => {
-        if (res.status === 'fulfilled') done.push(targets[idx]!)
-        else if (firstError === null) firstError = errorMessage(res.reason)
-      })
-      if (done.length === 0) {
-        if (firstError) toast(firstError, undefined, { tone: 'warning' })
-        return
-      }
-      const message = firstError
-        ? t('row.archivedSome', { done: done.length, total: targets.length, error: firstError })
-        : t('project.archivedFinished', { count: done.length })
-      toast(
-        message,
-        {
-          label: t('project.archivedFinishedUndo'),
-          onClick: () => {
-            void Promise.allSettled(done.map((id) => unarchiveSession(id))).then((undoRes) => {
-              const failed = undoRes.find(
-                (item): item is PromiseRejectedResult => item.status === 'rejected',
-              )
-              if (failed) toast(errorMessage(failed.reason), undefined, { tone: 'warning' })
-            })
-          },
-        },
-        firstError ? { tone: 'warning' } : undefined,
-      )
-    })
-  }, [finishedIds, t])
+  const handleArchiveFinished = useCallback(
+    () => archiveFinishedSessions(finishedIds, t),
+    [finishedIds, t],
+  )
 
   const persistSort = useCallback(
     (nextSort: SessionSortMode, order?: readonly string[]) => {
@@ -2382,9 +2362,15 @@ const GroupRow = memo(function GroupRow({
   showHost?: boolean
   sortGroupKey?: string
 }) {
-  return row.kind === 'session' ? (
-    <SessionRow node={row.node} indent={indent} showHost={showHost} sortGroupKey={sortGroupKey} />
-  ) : (
+  if (row.kind === 'session') {
+    return (
+      <SessionRow node={row.node} indent={indent} showHost={showHost} sortGroupKey={sortGroupKey} />
+    )
+  }
+  if (row.kind === 'bot-work') {
+    return <BotWorkGroupRow groupKey={row.id} botId={row.botId} nodes={row.nodes} />
+  }
+  return (
     <TaskRow
       task={row.task}
       origin={row.origin}

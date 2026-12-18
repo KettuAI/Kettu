@@ -1181,15 +1181,9 @@
     .kettu-row-body {
     mask-image: linear-gradient(to right, black calc(100% - 40px), transparent calc(100% - 24px));
   }
-  /* 悬停普通行出现工具按钮时，行尾远端主机轻胶囊与低调 Bot 徽标直接隐去，避免被 50px 渐变遮罩截出残缺左半截。 */
+  /* Under the hover tools the host pill, draft tag, pin mark and time hide at once, not half-cut by the 50 px fade. */
   .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
-    :is(
-      .kettu-host-pill,
-      .kettu-bot-tag,
-      .kettu-draft-tag,
-      .kettu-project-pin-mark,
-      .kettu-row-time
-    ) {
+    :is(.kettu-host-pill, .kettu-draft-tag, .kettu-project-pin-mark, .kettu-row-time) {
     opacity: 0;
     pointer-events: none;
     transition: none;
@@ -1245,7 +1239,6 @@
   .ui-as-chat-folder-row .ui-as-chat-row__tool,
   .ui-as-chat-folder__arrow,
   .kettu-host-pill,
-  .kettu-bot-tag,
   .kettu-draft-tag,
   .kettu-bot-section-running,
   .kettu-bot-size-tool,
@@ -1275,7 +1268,6 @@
     .ui-as-chat-folder-row .ui-as-chat-row__tool,
     .ui-as-chat-folder__arrow,
     .kettu-host-pill,
-    .kettu-bot-tag,
     .kettu-draft-tag,
     .kettu-bot-section-running,
     .kettu-bot-size-tool,
@@ -1797,6 +1789,8 @@ li[data-row-exit='dust'] > * {
 .kettu-bot-list {
   --bot-pad-y: 8px;
   --bot-avatar-col: 38px;
+  /* The avatar's centre: 6 px row padding and half the avatar, where the chats' tree line hangs. */
+  --bot-tree-x: calc(6px + var(--bot-avatar-col) / 2);
   --bot-line-gap: 2px;
   --bot-name-size: 13.5px;
   --bot-name-lh: 19px;
@@ -2030,11 +2024,11 @@ li[data-row-exit='dust'] > * {
 .kettu-bot-row__expand[aria-expanded='true'] svg {
   transform: rotate(90deg);
 }
-/* A Bot's chats hang from its name's column like a project's sessions, without a guide line. */
+/* A Bot's chats span the row on a tree line from its avatar, as a session's sub-sessions do. */
 .kettu-bot-subchats {
   display: flex;
   flex-direction: column;
-  margin: 2px 0 4px calc(6px + var(--bot-avatar-col) + 10px - 7px);
+  margin: 2px 0 4px;
 }
 .kettu-bot-subchat-row {
   position: relative;
@@ -2049,7 +2043,8 @@ li[data-row-exit='dust'] > * {
   width: 100%;
   min-width: 0;
   height: var(--sidebar-row-height);
-  padding: 0 7px;
+  /* The content starts 6 px after the tick, which is 9 px wide. */
+  padding: 0 7px 0 calc(var(--bot-tree-x) + 15px);
   border-radius: calc(var(--radius) * 4 / 3);
   font-size: var(--ui-size);
   color: var(--shell-row);

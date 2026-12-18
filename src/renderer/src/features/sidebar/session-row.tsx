@@ -14,7 +14,6 @@ import {
   MoreHorizontalIcon,
   PinIcon,
   PinOffIcon,
-  RoboticIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -128,7 +127,7 @@ const BADGE_PR = 2
 const BADGE_SUBAGENT = 4
 
 // Isolated leaf component so the shared 30 s clock tick never re-renders the whole session row.
-const SessionRowTime = memo(function SessionRowTime({ updatedAt }: { updatedAt: number }) {
+export const SessionRowTime = memo(function SessionRowTime({ updatedAt }: { updatedAt: number }) {
   useTranslation('common')
   const now = useNow()
   return (
@@ -527,14 +526,12 @@ export const SessionRow = memo(function SessionRow({
             running: baseStatus.running || baseStatus.waiting > 0,
           }
         : baseStatus
-  const showBotBadge = !context && !asBot && summary.origin === 'bot_work'
-  const botOwner = useBotsStore((s) =>
-    summary.bot && (asBot || showBotBadge) ? s.byId[summary.bot.botId] : undefined,
+  // A Bot's work session that stands alone in a project, not under its Bot's folded row, leads with
+  // the Bot's avatar, as it does in Needs you; under that row the agent's mark does.
+  const soloBotWork = !context && !asBot && !branch && summary.origin === 'bot_work'
+  const owner = useBotsStore((s) =>
+    summary.bot && (asBot || soloBotWork) ? s.byId[summary.bot.botId] : undefined,
   )
-  const owner = asBot ? botOwner : undefined
-  const botBadgeLabel = showBotBadge
-    ? botOwner?.name?.trim() || summary.bot?.botName?.trim() || t('row.botBadgeFallback')
-    : null
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[summary.id]))
   const stepTitleParts = useStepTitleParts({
     density: 'flat',
@@ -596,7 +593,6 @@ export const SessionRow = memo(function SessionRow({
   })
   const hasEndContent =
     hasDraft ||
-    Boolean(botBadgeLabel) ||
     Boolean(dirTag) ||
     Boolean(remoteHostPill) ||
     showProjectPinMark ||
@@ -763,19 +759,6 @@ export const SessionRow = memo(function SessionRow({
         />
       )}
       <RowEnd empty={!hasEndContent}>
-        {botBadgeLabel && (
-          <span
-            data-session-bot-tag=""
-            title={t('row.botWorkTooltip', { bot: botBadgeLabel })}
-            className={cn(
-              'kettu-bot-tag inline-flex h-4.25 max-w-20 shrink-0 items-center gap-0.75 rounded px-1.25 text-caption leading-none text-tertiary',
-              current ? 'bg-surface' : 'bg-subtle',
-            )}
-          >
-            <Glyph icon={RoboticIcon} size={10} className="shrink-0 opacity-75" />
-            <span className="truncate">{botBadgeLabel}</span>
-          </span>
-        )}
         {dirTag && (
           <span
             data-session-dir-tag=""

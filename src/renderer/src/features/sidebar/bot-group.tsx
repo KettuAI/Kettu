@@ -15,7 +15,6 @@ import {
   Add01Icon,
   Archive01Icon,
   ArrowRight01Icon,
-  BubbleChatIcon,
   Home01Icon,
   MoreHorizontalIcon,
   SquareLock01Icon,
@@ -43,6 +42,7 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
+import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   ContextMenu,
@@ -121,9 +121,13 @@ import {
 import { hasSessionIndicator } from './row-status'
 import { RowEnd, SessionIndicator } from './session-indicator'
 import { SortableGroup, SortableList } from './sortable-list'
+import { TreeLine } from './tree-line'
 
-/** 侧边栏单 Bot 展开后最多展示的对话条数，超出部分通过底行直达全部。 */
+/** The most chats an open Bot lists, the main chat among them; a last row links to the rest. */
 const MAX_EXPANDED_CHATS = 6
+
+/** The chats' tree line hangs from the avatar's centre, which the stylesheet sets per density. */
+const CHATS_TREE_LEFT = 'var(--bot-tree-x)'
 
 /** 各行尺寸档位下与两行文字总高度严格对齐的头像边长（S 32 / M 38 / L 44）。 */
 const DENSITY_AVATAR_SIZE: Record<BotSidebarDensity, BotAvatarSize> = {
@@ -819,6 +823,7 @@ const BotRow = memo(function BotRow({
       {showSubchats && (
         <BotSubChats
           bot={bot}
+          home={home}
           away={away}
           openChats={openChats}
           ordered={orderedChats}
@@ -1013,9 +1018,13 @@ function BotRowSub({
   )
 }
 
-/** 单 Bot 展开后的子对话快捷树：每条对话独立展示状态标，并支持右键与悬浮 `...` 统一菜单。 */
+/**
+ * A Bot's chats on a tree line from its avatar, the main chat first: each shows its own status,
+ * and has the same context and hover `...` menu.
+ */
 function BotSubChats({
   bot,
+  home,
   away,
   openChats,
   ordered,
@@ -1027,6 +1036,7 @@ function BotSubChats({
   unreadChatIds,
 }: {
   bot: BotView
+  home: string | null
   away: boolean
   openChats: readonly BotChat[]
   ordered: readonly BotChat[]
@@ -1114,10 +1124,11 @@ function BotSubChats({
   return (
     <>
       <div className="kettu-bot-subchats" role="group" aria-label={t('chats.strip')}>
-        {visible.map((chat) => {
+        {visible.map((chat, index) => {
           const summary = chat.sessionId ? chatSummaries[chat.sessionId] : undefined
-          const title = titleOf(chat)
           const isDefault = defaultChat?.id === chat.id
+          // The main chat goes by its role unless it was given a name.
+          const title = isDefault ? chat.title || t('chats.main') : titleOf(chat)
           const selected = viewing && activeChatId === chat.id
           const isWaiting = (summary?.permissionCount ?? 0) > 0 || chatReqState.waiting.has(chat.id)
           const isPending = Boolean(pendingChat?.[chat.id]) || (isDefault && pendingMain)
@@ -1137,9 +1148,12 @@ function BotSubChats({
             <BotSubChatRow
               key={chat.id}
               botId={bot.id}
+              agentId={bot.agentId}
+              hostId={home}
               chat={chat}
               title={title}
               isDefault={isDefault}
+              last={index === visible.length - 1 && hiddenCount === 0}
               openChatCount={openChats.length}
               away={away}
               selected={selected}
@@ -1157,16 +1171,19 @@ function BotSubChats({
           )
         })}
         {hiddenCount > 0 && (
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={() => openBot(bot.id)}
-            className="kettu-bot-subchat kettu-bot-subchat--more"
-          >
-            <span className="kettu-bot-subchat__title">
-              {t('sidebar.moreChats', { count: hiddenCount })}
-            </span>
-          </button>
+          <div className="kettu-bot-subchat-row">
+            <TreeLine last left={CHATS_TREE_LEFT} />
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={() => openBot(bot.id)}
+              className="kettu-bot-subchat kettu-bot-subchat--more"
+            >
+              <span className="kettu-bot-subchat__title">
+                {t('sidebar.moreChats', { count: hiddenCount })}
+              </span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -1185,12 +1202,15 @@ function BotSubChats({
   )
 }
 
-/** 展开子对话树的单行：对齐普通会话行，支持右键菜单与悬停 `...` 菜单。 */
+/** One chat on the Bot's tree line, aligned with session rows, with context and hover menus. */
 function BotSubChatRow({
   botId,
+  agentId,
+  hostId,
   chat,
   title,
   isDefault,
+  last,
   openChatCount,
   away,
   selected,
@@ -1206,9 +1226,13 @@ function BotSubChatRow({
   onRequestDelete,
 }: {
   botId: string
+  agentId: AgentId
+  hostId: string | null
   chat: BotChat
   title: string
   isDefault: boolean
+  /** The tree line turns here and stops: the last row of the list. */
+  last: boolean
   openChatCount: number
   away: boolean
   selected: boolean
@@ -1265,8 +1289,10 @@ function BotSubChatRow({
       <span className="kettu-bot-subchat__icon" aria-hidden>
         {chat.channel ? (
           <ChannelMark channel={channelView} size={13} />
+        ) : isDefault ? (
+          <Glyph icon={Home01Icon} size={13} />
         ) : (
-          <Glyph icon={isDefault ? Home01Icon : BubbleChatIcon} size={13} />
+          <AgentMark agent={agentId} hostId={hostId} size={13} />
         )}
       </span>
       <span className="kettu-bot-subchat__title">{title}</span>
@@ -1286,6 +1312,7 @@ function BotSubChatRow({
 
   return (
     <div className="kettu-bot-subchat-row" data-menu={moreOpen || menuOpen || undefined}>
+      <TreeLine last={last} left={CHATS_TREE_LEFT} />
       <ContextMenu
         onOpenChange={(next) => {
           setMenuOpen(next)

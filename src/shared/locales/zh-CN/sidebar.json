@@ -475,6 +475,16 @@
     "draft": "草稿",
     "draftTooltip": "有未发送的草稿"
   },
+  "botWork": {
+    "groupTitle_other": "{{bot}} 在这个项目里开的 {{count}} 段会话",
+    "open": "打开 {{bot}}",
+    "expand": "展开这 {{count}} 段",
+    "collapse": "收起",
+    "archiveFinished": "归档做完的 {{count}} 段",
+    "moveAllPrivate": "全部收回 Bot 私有",
+    "movedAllPrivate_other": "已把 {{count}} 段会话收回 Bot 私有",
+    "movedSomePrivate": "{{total}} 段中已收回 {{done}} 段。{{error}}"
+  },
   "export": {
     "menu": "导出对话…",
     "exporting": "正在导出“{{title}}”…",
