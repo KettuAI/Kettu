@@ -1,5 +1,5 @@
 {
-  "sequence": 10,
+  "sequence": 11,
   "updatedAt": "2026-12-18T00:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
@@ -415,6 +415,74 @@
           "contextWindow": 131072,
           "reasoning": true,
           "price": { "currency": "USD", "input": 0.3, "output": 1.2 }
+        }
+      ]
+    },
+    {
+      "id": "codecat",
+      "name": "Codecat",
+      "zhName": "Codecat",
+      "icon": "codecat",
+      "category": "partner",
+      "catalogGroup": "partner",
+      "badge": "Up to ¥6 Free",
+      "zhBadge": "最高送 ¥6",
+      "description": "Claude Code & Codex · Enterprise APIs",
+      "zhDescription": "Claude Code / Codex 企业级专线",
+      "currency": "CNY",
+      "keyUrl": "https://www.kettu.sh/go/codecat/app-provider",
+      "consoleName": "Codecat",
+      "zhConsoleName": "Codecat",
+      "dashboardUrl": "https://www.kettu.sh/go/codecat/app-provider",
+      "endpoints": {
+        "anthropic": "https://api.codecat.fun",
+        "chat": "https://api.codecat.fun/v1",
+        "responses": "https://api.codecat.fun/v1",
+        "gemini": "https://api.codecat.fun/v1beta"
+      },
+      "authKind": "bearer",
+      "balance": {
+        "reader": "sub2api"
+      },
+      "modelKeywords": ["claude", "gpt", "codex", "gemini"],
+      "servedModelCounts": {
+        "claude": 2,
+        "gpt": 2,
+        "gemini": 1
+      },
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "contextWindow": 200000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        },
+        {
+          "id": "gpt-6.2-sol",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        },
+        {
+          "id": "gpt-6.3-astra",
+          "contextWindow": 400000,
+          "reasoning": true,
+          "price": null
+        },
+        {
+          "id": "gemini-4-carbon",
+          "contextWindow": 1000000,
+          "reasoning": true,
+          "price": null
         }
       ]
     },

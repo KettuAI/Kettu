@@ -162,6 +162,39 @@ const SPONSORS = [
         '  </svg>',
       ].join('\n'),
   },
+  {
+    slug: 'codecat',
+    name: { zh: 'Codecat', en: 'Codecat' },
+    tag: { zh: '企业级 · 最高送 ¥6', en: 'Up to ¥6 Free' },
+    line1: {
+      zh: '满血 Claude / GPT / Gemini，高效少返工',
+      en: 'Claude, GPT & Gemini Coding APIs',
+    },
+    line2: {
+      zh: '企业级编程专线 · 按量计费 · 最高送 ¥6',
+      en: 'Enterprise PAYG · Reliable · Up to ¥6',
+    },
+    icon: (idSuffix) =>
+      [
+        '  <svg x="12" y="12" width="24" height="24" viewBox="0 0 64 64">',
+        '    <defs>',
+        `      <linearGradient id="cc_night_${idSuffix}" x1="8" y1="0" x2="56" y2="64" gradientUnits="userSpaceOnUse">`,
+        '        <stop stop-color="#2A2150"/>',
+        '        <stop offset="1" stop-color="#0C0B14"/>',
+        '      </linearGradient>',
+        `      <radialGradient id="cc_moon_${idSuffix}" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(40 18) rotate(90) scale(18)">`,
+        '        <stop stop-color="#F4F1FF"/>',
+        '        <stop offset="1" stop-color="#B7A6F2"/>',
+        '      </radialGradient>',
+        '    </defs>',
+        `    <rect width="64" height="64" rx="16" fill="url(#cc_night_${idSuffix})"/>`,
+        `    <circle cx="41" cy="20" r="15" fill="url(#cc_moon_${idSuffix})"/>`,
+        '    <path d="M14.5 55.5C11 52 10.5 46.5 10.8 40.5L12.6 19.2c.1-1.2 1.5-1.8 2.5-1.1l9.6 7.1c2.4-.6 4.8-.9 7.3-.9s4.9.3 7.3.9l9.6-7.1c1-.7 2.4-.1 2.5 1.1l1.8 21.3c.3 6-.2 11.5-3.7 15C46.3 59 39.9 60.6 32 60.6S17.7 59 14.5 55.5Z" fill="#0A0910" stroke="#9D86F0" stroke-opacity=".55" stroke-width="1.2"/>',
+        '    <path d="M20.5 36.5 26.5 41l-6 4.5" fill="none" stroke="#D2F55A" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>',
+        '    <rect x="33" y="43.6" width="10.5" height="3.2" rx="1.6" fill="#D2F55A"/>',
+        '  </svg>',
+      ].join('\n'),
+  },
 ]
 
 /** @param {string} value */

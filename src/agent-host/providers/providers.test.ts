@@ -826,10 +826,10 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
   })
 })
 
-describe('bundled 47-provider catalog, single-address detection, and protocol error kinds', () => {
-  it('loads the bundled 47-entry catalog across all five groups including partner and local loopback presets', () => {
+describe('bundled 48-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 48-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
-    expect(manifest.presets.length).toBe(47)
+    expect(manifest.presets.length).toBe(48)
     const yuyu = manifest.presets.find((p) => p.id === 'yuyu')
     expect(yuyu?.category).toBe('partner')
     expect(yuyu?.badge).toBe('Dual-route')
@@ -896,6 +896,27 @@ describe('bundled 47-provider catalog, single-address detection, and protocol er
       { id: 'default', chat: 'https://www.apophiscode.com/v1' },
       { id: 'asia', chat: 'https://speed.apophiscode.com/v1' },
       { id: 'hk', chat: 'https://hk.apophiscode.com/v1' },
+    ])
+    const codecat = manifest.presets.find((p) => p.id === 'codecat')
+    expect(codecat?.category).toBe('partner')
+    expect(codecat?.badge).toBe('Up to ¥6 Free')
+    expect(codecat?.zhBadge).toBe('最高送 ¥6')
+    expect(codecat?.currency).toBe('CNY')
+    expect(codecat?.balance).toEqual({ reader: 'sub2api' })
+    expect(codecat?.keyUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
+    expect(codecat?.dashboardUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
+    expect(codecat?.endpoints).toEqual({
+      anthropic: 'https://api.codecat.fun',
+      chat: 'https://api.codecat.fun/v1',
+      responses: 'https://api.codecat.fun/v1',
+      gemini: 'https://api.codecat.fun/v1beta',
+    })
+    expect(codecat?.models.map((m) => m.id)).toEqual([
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+      'gpt-6.2-sol',
+      'gpt-6.3-astra',
+      'gemini-4-carbon',
     ])
     const locals = manifest.presets.filter((p) => p.category === 'local')
     expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])
