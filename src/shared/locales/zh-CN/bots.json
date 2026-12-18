@@ -782,7 +782,12 @@
     "create": "创建",
     "missingName": "先起个名字",
     "badHandle": "代号只能用小写字母、数字、- 和 _",
-    "noAgent": "这台电脑上没有能跑 Bot 的智能体"
+    "noAgent": "这台电脑上没有能跑 Bot 的智能体",
+    "avatarUploadFailed": "已创建「{{name}}」，但自定义头像上传失败",
+    "avatarRetryFailed": "「{{name}}」的自定义头像仍未上传成功",
+    "retryingAvatar": "正在为「{{name}}」上传头像…",
+    "avatarRetryDone": "已为「{{name}}」上传头像",
+    "retryAvatar": "重试上传"
   },
   "manage": {
     "title": "{{name}} 的设置",
