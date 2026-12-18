@@ -69,6 +69,8 @@
   },
   "row": {
     "install": "安装",
+    "installing": "正在安装",
+    "updating": "正在更新",
     "manage": "管理 {{name}}",
     "manageTitle": "已安装，点开管理",
     "setUp": "设置",
@@ -95,7 +97,12 @@
   "search": {
     "noneTitle": "没有找到",
     "none": "没有结果匹配“{{query}}”。",
-    "failedTitle": "无法搜索 MCP Registry"
+    "failedTitle": "无法搜索 MCP Registry",
+    "bestMatches": "最佳匹配",
+    "registryNote": "来自官方 MCP Registry · 由个人发布，未经 Kettu 审核",
+    "showAllCount": "查看全部 {{count}}",
+    "tailNote": "没找到？可通过地址或命令添加 MCP 服务器，或从 GitHub 仓库添加技能、插件或工作流。",
+    "addFromGithub": "从 GitHub 添加"
   },
   "install": {
     "title": "安装 {{name}}",
@@ -322,11 +329,87 @@
     }
   },
   "kind": {
-    "mcp": "MCP",
+    "mcp": "MCP 服务器",
     "plugin": "插件",
     "skill": "技能",
     "workflow": "工作流",
     "theme": "主题"
+  },
+  "toolbar": {
+    "search": "搜索",
+    "filterInstalled": "筛选已安装"
+  },
+  "discover": {
+    "communityLabel": "社区"
+  },
+  "addMenu": {
+    "githubTitle": "从 GitHub 仓库…",
+    "githubDesc": "插件、技能、主题、工作流或 MCP 服务器",
+    "localTitle": "从文件夹或文件…",
+    "localDesc": "这台电脑上的文件夹、.zip 或 .mcpb",
+    "mcpTitle": "通过地址或命令添加 MCP 服务器…",
+    "mcpDesc": "粘贴地址、命令或 mcpServers JSON",
+    "importTitle": "从你的智能体导入…",
+    "importFound": "发现 {{count}} 项",
+    "publishTitle": "发布到市场…"
+  },
+  "accountMenu": {
+    "yourListings": "你发布的项目",
+    "needsYou": "{{count}} 项需要处理",
+    "publicProfile": "公开主页",
+    "publish": "发布…",
+    "signOut": "退出 Kettu 登录"
+  },
+  "publishGate": {
+    "title": "登录后即可发布",
+    "subtitle": "浏览和安装永远不需要账号。",
+    "shareTitle": "面向所有人公开",
+    "shareDesc": "以你的名字展示在发现页。Kettu 会先做审核，通常在一天内完成。",
+    "privateTitle": "或仅自己可见",
+    "privateDesc": "私有项目会同步到你的其他电脑，其他人看不到。",
+    "statsTitle": "查看使用情况",
+    "statsDesc": "按天和按版本统计安装量，绝不记录是谁安装的。",
+    "notNow": "暂不",
+    "signIn": "登录"
+  },
+  "featuredWhy": {
+    "oauth": "一次登录，所有智能体共用",
+    "mcpRemote": "通过 HTTPS 连接 · 无需本地配置",
+    "mcpLocal": "在这台电脑上为所有智能体运行",
+    "workflowWithApproval": "{{steps}} 个步骤 · 关键节点等你确认",
+    "workflowSteps": "{{steps}} 个步骤",
+    "workflowGeneric": "以分步工作流引导完成",
+    "pluginSandbox": "沙盒隔离 · 按声明权限运行",
+    "pluginLocal": "在这台电脑上运行",
+    "skill": "适用于你的所有智能体",
+    "theme": "包含浅色与深色配色"
+  },
+  "skillsPage": {
+    "intro": "智能体在任务需要时读取的指导说明。技能本身不执行代码，在真正用到前几乎不占上下文。",
+    "publisherLabel": "发布者",
+    "sortLabel": "排序",
+    "scenariosLabel": "按场景筛选技能",
+    "allSkillsHeading": "全部技能",
+    "showMore": "再显示 {{count}} 项",
+    "sort": {
+      "popular": "热门",
+      "official": "官方优先",
+      "az": "名称 A–Z"
+    },
+    "scenarios": {
+      "all": "全部",
+      "docs": "文档与办公",
+      "frontend": "前端与设计",
+      "backend": "后端与云",
+      "mobile": "移动端",
+      "dev": "开发工程",
+      "security": "安全"
+    }
+  },
+  "kindIntro": {
+    "plugins": "为你的所有智能体增加消息频道、工具与集成能力的扩展。",
+    "mcp": "将你的智能体连接到外部工具、数据库和在线服务的服务器。",
+    "themes": "为浅色与深色模式精心调校的配色与排版方案。"
   },
   "notes": {
     "agentPlugins": "无法读取 {{agent}} 的插件：{{error}}",
@@ -2136,10 +2219,10 @@
       "development": "开发",
       "design": "设计",
       "documents": "文档与数据",
-      "bots": "Bot 与提醒",
+      "bots": "Bot 与通知",
       "botsSub": "从你常用的聊天工具联系你的 Bot",
       "community": "来自社区",
-      "communitySub": "由 Kettu 用户发布",
+      "communitySub": "由 Kettu 用户发布 · 未经 Kettu 审核",
       "seeAll": "查看全部"
     },
     "workflows": {
@@ -2148,8 +2231,9 @@
       "fromCommunity": "来自社区"
     },
     "toast": {
-      "installedAll": "{{name}} 已安装 · 所有智能体均可使用",
-      "changeAgents": "更改智能体"
+      "installedAll": "{{name}} 已为全部智能体就绪",
+      "changeAgents": "更改智能体",
+      "undo": "撤销"
     },
     "install": {
       "whoCanUse": "哪些智能体可以使用",
