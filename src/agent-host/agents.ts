@@ -1424,6 +1424,32 @@ type Move = NonNullable<NonNullable<AgentStatus['automatic']>['moved']>
 const sameVersion = (a: string, b: string | null | undefined): boolean =>
   !!b && compareVersions(a, b) === 0
 
+/** Whether `command` names the Node.js binary itself (bare name or full path). */
+function isNodeBinary(command: string, platform: Platform): boolean {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const normalized = p.basename(command.trim()).toLowerCase()
+  return normalized === 'node' || normalized === 'nodejs' || normalized === 'node.exe'
+}
+
+/** Whether two executable or script paths normalize to the same path on `platform`. */
+function sameCommandPath(a: string, b: string, platform: Platform): boolean {
+  const trimmedA = a.trim()
+  const trimmedB = b.trim()
+  if (trimmedA === trimmedB) return true
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const normA = p.isAbsolute(trimmedA) ? p.resolve(trimmedA) : p.normalize(trimmedA)
+  const normB = p.isAbsolute(trimmedB) ? p.resolve(trimmedB) : p.normalize(trimmedB)
+  return platform === 'win32' ? normA.toLowerCase() === normB.toLowerCase() : normA === normB
+}
+
+/** Whether `arg` is already a script path or inline eval flag passed to Node.js. */
+function isNodeScriptArg(arg: string, platform: Platform): boolean {
+  const trimmed = arg.trim()
+  if (trimmed === '-e' || trimmed === '--eval') return true
+  const p = platform === 'win32' ? path.win32 : path.posix
+  return p.isAbsolute(trimmed) && /\.[cm]?js$/i.test(trimmed)
+}
+
 // npm's and pnpm's shims are under 1 KB; a larger file is not one of them.
 const SHIM_LIMIT = 64 * 1024
 
@@ -12306,6 +12332,38 @@ export class AgentManager {
     return shellKindForPath(configured, platform)
   }
 
+  /**
+   * Launch args with trailing ACP launch flags (and any per-session router prefix) removed,
+   * leaving only the runner/entry script arguments for invoking subcommands such as `login`.
+   */
+  private launchBaseArgs(slot: Slot, display: CommandWords): string[] {
+    const { launch } = slot.def
+    const launched =
+      launch.kind === 'package'
+        ? (launch.args ?? [])
+        : launch.kind === 'binary' || launch.kind === 'uvx'
+          ? launch.args
+          : []
+    let args = [...display.args]
+    if (
+      launched.length > 0 &&
+      args.length >= launched.length &&
+      launched.every((word, index) => args[args.length - launched.length + index] === word)
+    ) {
+      args = args.slice(0, args.length - launched.length)
+    }
+    if (
+      launch.kind === 'package' &&
+      launch.perSession &&
+      this.deps.sessionRouterPath &&
+      args[0] === this.deps.sessionRouterPath
+    ) {
+      // Router prefix is `[sessionRouterPath, ...sessionFlagArgs, node]` followed by the entry.
+      args = args.length > 1 ? [args[args.length - 1]!] : []
+    }
+    return args
+  }
+
   private signInCommand(
     slot: Slot,
     display: CommandWords,
@@ -12336,9 +12394,37 @@ export class AgentManager {
       )
     }
     if (method.command) {
+      const { platform } = this.deps
+      const baseArgs = this.launchBaseArgs(slot, display)
+      const reportsBareNode =
+        isNodeBinary(method.command, platform) ||
+        (slot.def.launch.kind === 'package' &&
+          baseArgs.length > 0 &&
+          sameCommandPath(method.command, display.command, platform))
+      if (reportsBareNode) {
+        const firstArg = method.args[0]
+        const entry = baseArgs.at(-1)
+        const alreadyHasScript = Boolean(
+          firstArg &&
+          ((entry && sameCommandPath(firstArg, entry, platform)) ||
+            isNodeScriptArg(firstArg, platform)),
+        )
+        // Package harnesses launched via Node may report `process.execPath` (node) in
+        // `_meta["terminal-auth"]`, dropping their entry script; fall back to launch command + script.
+        if (
+          !alreadyHasScript &&
+          !(isNodeBinary(display.command, platform) && baseArgs.length === 0)
+        ) {
+          return formatCommand(
+            { command: display.command, args: [...baseArgs, ...method.args], env },
+            platform,
+            terminalShell,
+          )
+        }
+      }
       return formatCommand(
         { command: method.command, args: method.args, env },
-        this.deps.platform,
+        platform,
         terminalShell,
       )
     }

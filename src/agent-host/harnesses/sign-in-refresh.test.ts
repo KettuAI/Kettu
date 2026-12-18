@@ -4,6 +4,7 @@ import { mkdir, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { ModelProvider } from '@shared/agent-host'
+import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
@@ -16,6 +17,7 @@ import { KIMI } from '../agents/kimi'
 import { MISTRAL_VIBE } from '../agents/mistral-vibe'
 import { PI } from '../agents/pi'
 import { PI_SIGN_IN_METHOD } from '../pi/connection'
+import { QODER } from '../agents/qoder'
 import { ZCODE } from '../agents/zcode'
 import { codebuddyCredentialFile, codebuddyLogoutMarkerFile } from '../codebuddy/credentials'
 import {
@@ -92,6 +94,8 @@ interface MockConnectionControl {
 async function createTestHarness(options: {
   def: AgentDefinition
   version: string
+  platform?: Platform
+  sessionRouterPath?: string | null
   addedAgents?: HostSettings['addedAgents']
   env?: Record<string, string>
   display?: { command: string; args: string[]; env: Record<string, string> }
@@ -99,7 +103,8 @@ async function createTestHarness(options: {
   createConnection: (hooks: ConnectionHooks, startIndex: number) => AgentConnection
 }) {
   const root = await tempFolder(`kettu-signin-${options.def.id}-`)
-  const platform = process.platform === 'win32' ? 'win32' : process.platform
+  const platform: Platform =
+    options.platform ?? (process.platform === 'win32' ? 'win32' : process.platform)
   const nodeRuntime = { command: process.execPath, env: {} }
   const baseEnv: Record<string, string> = {
     PATH: '',
@@ -194,6 +199,9 @@ async function createTestHarness(options: {
     settings: () => settings,
     reportsDir: path.join(root, 'reports'),
     adaptersDir: path.join(root, 'adapters'),
+    ...(options.sessionRouterPath !== undefined
+      ? { sessionRouterPath: options.sessionRouterPath }
+      : {}),
     homeDir: root,
     bundled: {
       registry: parseRegistry({ agents: [] })!,
@@ -1312,5 +1320,223 @@ process.stdin.on('data', (chunk) => {
     await agents.refreshAccount('zcode~work', { force: true })
     expect(agents.status('zcode~work').signIn).toBe('required')
     expect(agents.status('zcode~work').account).toBeNull()
+  })
+
+  it('falls back to launch command and script when terminal-auth reports the bare Node binary (#6981)', async () => {
+    const entry =
+      '/Users/tester/Library/Application Support/Kettu/agents/qoder/1.1.91/node_modules/@qoder-ai/qodercli/bin/qodercli.js'
+    const { agents, authCommands } = await createTestHarness({
+      def: QODER,
+      version: '1.1.91',
+      platform: 'darwin',
+      display: {
+        command: '/usr/local/bin/node',
+        args: [entry, '--acp'],
+        env: {},
+      },
+      createConnection: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => ({
+            name: 'Qoder CLI',
+            version: '1.1.91',
+            capabilities: BASE_CAPS,
+            authMethods: [
+              {
+                id: 'qoder-login',
+                name: 'Sign in with Qoder',
+                type: 'terminal',
+                command: '/usr/local/bin/node',
+                args: ['login'],
+                env: {},
+              },
+            ],
+            raw: {},
+          }),
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+
+    await agents.ensureReady('qoder')
+    const expected = `/usr/local/bin/node '${entry}' login`
+    expect(agents.status('qoder').authMethods[0]?.command).toBe(expected)
+    expect(authCommands()).toContain(expected)
+  })
+
+  it('handles Windows node.exe, user-installed CLI scripts, existing script args, and per-session routers in terminal-auth (#6981)', async () => {
+    // 1. Windows managed install reporting C:\Program Files\nodejs\node.exe + ['login'].
+    const winEntry =
+      'C:\\Users\\tester\\AppData\\Roaming\\Kettu\\agents\\qoder\\1.1.91\\node_modules\\@qoder-ai\\qodercli\\bin\\qodercli.js'
+    const winHarness = await createTestHarness({
+      def: QODER,
+      version: '1.1.91',
+      platform: 'win32',
+      display: {
+        command: 'C:\\Program Files\\nodejs\\node.exe',
+        args: [winEntry, '--acp'],
+        env: {},
+      },
+      createConnection: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => ({
+            name: 'Qoder CLI',
+            version: '1.1.91',
+            capabilities: BASE_CAPS,
+            authMethods: [
+              {
+                id: 'qoder-login',
+                name: 'Sign in with Qoder',
+                type: 'terminal',
+                command: 'C:\\Program Files\\nodejs\\node.exe',
+                args: ['login'],
+                env: {},
+              },
+            ],
+            raw: {},
+          }),
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+    await winHarness.agents.ensureReady('qoder')
+    expect(winHarness.agents.status('qoder').authMethods[0]?.command).toBe(
+      `& 'C:\\Program Files\\nodejs\\node.exe' '${winEntry}' login`,
+    )
+
+    // 2. Globally installed JS CLI wrapper (#!/usr/bin/env node) reporting /opt/homebrew/bin/node.
+    const globalHarness = await createTestHarness({
+      def: QODER,
+      version: '1.1.91',
+      platform: 'darwin',
+      display: {
+        command: '/opt/homebrew/bin/qodercli',
+        args: ['--acp'],
+        env: {},
+      },
+      createConnection: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => ({
+            name: 'Qoder CLI',
+            version: '1.1.91',
+            capabilities: BASE_CAPS,
+            authMethods: [
+              {
+                id: 'qoder-login',
+                name: 'Sign in with Qoder',
+                type: 'terminal',
+                command: '/opt/homebrew/bin/node',
+                args: ['login'],
+                env: {},
+              },
+            ],
+            raw: {},
+          }),
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+    await globalHarness.agents.ensureReady('qoder')
+    expect(globalHarness.agents.status('qoder').authMethods[0]?.command).toBe(
+      '/opt/homebrew/bin/qodercli login',
+    )
+
+    // 3. Agent that already includes its entry script after node must not duplicate it.
+    const scriptEntry = '/app/adapters/qoder/bin/qodercli.js'
+    const explicitHarness = await createTestHarness({
+      def: QODER,
+      version: '1.1.91',
+      platform: 'darwin',
+      display: {
+        command: '/usr/local/bin/node',
+        args: [scriptEntry, '--acp'],
+        env: {},
+      },
+      createConnection: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => ({
+            name: 'Qoder CLI',
+            version: '1.1.91',
+            capabilities: BASE_CAPS,
+            authMethods: [
+              {
+                id: 'qoder-login',
+                name: 'Sign in with Qoder',
+                type: 'terminal',
+                command: '/usr/local/bin/node',
+                args: [scriptEntry, 'login'],
+                env: {},
+              },
+            ],
+            raw: {},
+          }),
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+    await explicitHarness.agents.ensureReady('qoder')
+    expect(explicitHarness.agents.status('qoder').authMethods[0]?.command).toBe(
+      `/usr/local/bin/node ${scriptEntry} login`,
+    )
+
+    // 4. Per-session package harness strips the session-router prefix when falling back.
+    const routerPath = '/app/out/session-router.mjs'
+    const codebuddyEntry = '/app/adapters/codebuddy/cli.js'
+    const routerHarness = await createTestHarness({
+      def: CODEBUDDY,
+      version: '2.0.0',
+      platform: 'darwin',
+      sessionRouterPath: routerPath,
+      display: {
+        command: '/usr/local/bin/node',
+        args: [
+          routerPath,
+          '--session-flag=--no-session-persistence',
+          '/usr/local/bin/node',
+          codebuddyEntry,
+          '--acp',
+        ],
+        env: {},
+      },
+      createConnection: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => ({
+            name: 'Codebuddy Code',
+            version: '2.0.0',
+            capabilities: BASE_CAPS,
+            authMethods: [
+              {
+                id: 'codebuddy-login',
+                name: 'Sign in',
+                type: 'terminal',
+                command: '/usr/local/bin/node',
+                args: ['login'],
+                env: {},
+              },
+            ],
+            raw: {},
+          }),
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+    await routerHarness.agents.ensureReady('codebuddy')
+    expect(routerHarness.agents.status('codebuddy').authMethods[0]?.command).toBe(
+      `/usr/local/bin/node ${codebuddyEntry} login`,
+    )
   })
 })

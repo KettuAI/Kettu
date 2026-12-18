@@ -131,4 +131,147 @@ describe('AntigravityLoginManager', () => {
     expect(child.killed).toBe(true)
     await expect(manager.finish('antigravity~work', 'late')).rejects.toThrow(/expired/)
   })
+
+  it('falls back to `agy login --no-browser` when `agy acp --login` reports an active unified Google session', async () => {
+    const first = new FakeChild()
+    const second = new FakeChild()
+    const spawned: Array<{
+      command: string
+      args: readonly string[]
+      env: Record<string, string | undefined>
+    }> = []
+
+    const manager = new AntigravityLoginManager()
+    const startPromise = manager.start({
+      agentId: 'antigravity',
+      program: '/usr/local/bin/agy',
+      geminiDir: null,
+      env: { HOME: '/Users/demo' },
+      platform: 'darwin',
+      spawnFn: ((command: string, args: readonly string[], opts?: { env?: NodeJS.ProcessEnv }) => {
+        spawned.push({ command, args, env: { ...(opts?.env ?? {}) } })
+        return (spawned.length === 1 ? first : second) as unknown as ChildProcess
+      }) as unknown as typeof spawn,
+    })
+
+    await new Promise((r) => setTimeout(r, 20))
+    first.stderr.write("unified Google session is active; run 'agy login' to sign in again\n")
+    first.emit('close', 1)
+
+    await new Promise((r) => setTimeout(r, 20))
+    expect(spawned).toHaveLength(2)
+    expect(spawned[0]).toMatchObject({ command: '/usr/local/bin/agy', args: ['acp', '--login'] })
+    expect(spawned[1]).toMatchObject({
+      command: '/usr/local/bin/agy',
+      args: ['login', '--no-browser'],
+      env: { HOME: '/Users/demo' },
+    })
+
+    const oauthUrl = 'https://accounts.google.com/o/oauth2/auth?client_id=unified&state=xyz'
+    second.stdout.write(`Open this URL in a browser to sign in with Google:\n\n  ${oauthUrl}\n`)
+    await expect(startPromise).resolves.toEqual({ url: oauthUrl })
+
+    const finishPromise = manager.finish('antigravity', '4/unified-code')
+    await new Promise((r) => setTimeout(r, 10))
+    expect(second.received).toBe('4/unified-code\n')
+    second.emit('close', 0)
+    await expect(finishPromise).resolves.toBeUndefined()
+  })
+
+  it('scopes `agy login --no-browser` fallback to isolated HOME/USERPROFILE and file token storage', async () => {
+    const dir = await tempFolder('kettu-agy-unified-isolated-')
+    const geminiDir = path.join(dir, '.gemini')
+    const first = new FakeChild()
+    const second = new FakeChild()
+    const spawned: Array<{
+      args: readonly string[]
+      env: Record<string, string | undefined>
+    }> = []
+
+    const manager = new AntigravityLoginManager()
+    const startPromise = manager.start({
+      agentId: 'antigravity~work',
+      program: 'agy',
+      geminiDir,
+      env: { HOME: '/Users/real', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+      platform: 'darwin',
+      spawnFn: ((_command: string, args: readonly string[], opts?: { env?: NodeJS.ProcessEnv }) => {
+        spawned.push({ args, env: { ...(opts?.env ?? {}) } })
+        return (spawned.length === 1 ? first : second) as unknown as ChildProcess
+      }) as unknown as typeof spawn,
+    })
+
+    await new Promise((r) => setTimeout(r, 20))
+    first.stderr.write("unified Google session is active; run 'agy login' to sign in again\n")
+    first.emit('close', 1)
+
+    await new Promise((r) => setTimeout(r, 20))
+    expect(spawned).toHaveLength(2)
+    expect(spawned[1]?.args).toEqual(['login', '--no-browser'])
+    expect(spawned[1]?.env.HOME).toBe(dir)
+    expect(spawned[1]?.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
+
+    const oauthUrl = 'https://accounts.google.com/o/oauth2/auth?client_id=iso'
+    second.stdout.write(`${oauthUrl}\n`)
+    await expect(startPromise).resolves.toEqual({ url: oauthUrl })
+    manager.cancel('antigravity~work')
+  })
+
+  it('returns an actionable message when unified-session fallback `agy login --no-browser` also exits early', async () => {
+    const first = new FakeChild()
+    const second = new FakeChild()
+    let calls = 0
+
+    const manager = new AntigravityLoginManager()
+    const startPromise = manager.start({
+      agentId: 'antigravity',
+      program: 'agy',
+      geminiDir: null,
+      env: {},
+      platform: 'win32',
+      spawnFn: (() => {
+        calls++
+        return (calls === 1 ? first : second) as unknown as ChildProcess
+      }) as unknown as typeof spawn,
+    })
+
+    await new Promise((r) => setTimeout(r, 20))
+    first.stderr.write("unified Google session is active; run 'agy login' to sign in again\n")
+    first.emit('close', 1)
+
+    await new Promise((r) => setTimeout(r, 20))
+    second.stderr.write('unknown flag: --no-browser\n')
+    second.emit('close', 2)
+
+    await expect(startPromise).rejects.toThrow(
+      /unified Google session.*agy login --no-browser.*unknown flag: --no-browser.*agy login/i,
+    )
+  })
+
+  it('does not spawn the unified-session fallback if cancelled while `agy acp --login` is exiting', async () => {
+    const first = new FakeChild()
+    let calls = 0
+
+    const manager = new AntigravityLoginManager()
+    const startPromise = manager.start({
+      agentId: 'antigravity',
+      program: 'agy',
+      geminiDir: null,
+      env: {},
+      platform: 'darwin',
+      spawnFn: (() => {
+        calls++
+        return first as unknown as ChildProcess
+      }) as unknown as typeof spawn,
+    })
+
+    await new Promise((r) => setTimeout(r, 20))
+    manager.cancel('antigravity')
+    first.stderr.write("unified Google session is active; run 'agy login' to sign in again\n")
+    first.emit('close', 1)
+
+    await expect(startPromise).rejects.toThrow(/cancelled/i)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(calls).toBe(1)
+  })
 })
