@@ -5474,7 +5474,10 @@
       "ownRelayStorageDescStateful": "端到端加密库固定绑定在「{{relay}}」，中继优先级调整或故障切换不会迁移或漂移同步库。",
       "ownRelayStatefulNote": "配置同步是有状态的加密存储库，将固定绑定在你选定的自建中继上，不会随中继故障切换自动漂移。",
       "syncSupportedBadge": "支持同步",
-      "syncUnsupportedBadge": "暂不支持同步"
+      "syncUnsupportedBadge": "暂不支持同步",
+      "pluginUnavailableBadge": "插件不可用",
+      "pluginUnavailableDesc": "当前配置的存储后端插件已禁用或卸载。请更换其他存储后端，或重新启用该插件。",
+      "selectBackendPlaceholder": "选择存储后端"
     },
     "danger": {
       "group": "危险操作",

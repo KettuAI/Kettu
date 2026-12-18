@@ -5558,7 +5558,10 @@
       "ownRelayStorageDescStateful": "Encrypted vault is bound to {{relay}}. Changing relay routing order or failing over never moves your sync vault.",
       "ownRelayStatefulNote": "E2EE Cloud Sync stays bound to the specific self-hosted relay you choose and will not drift automatically during relay failover.",
       "syncSupportedBadge": "Sync supported",
-      "syncUnsupportedBadge": "Sync unavailable"
+      "syncUnsupportedBadge": "Sync unavailable",
+      "pluginUnavailableBadge": "Plugin unavailable",
+      "pluginUnavailableDesc": "The configured storage backend plugin is no longer installed or enabled. Choose another backend or re-enable the plugin.",
+      "selectBackendPlaceholder": "Choose a backend"
     },
     "danger": {
       "group": "Danger zone",

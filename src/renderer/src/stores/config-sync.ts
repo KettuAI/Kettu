@@ -16,6 +16,7 @@ import { formatStorageBytes } from './remote-data-services'
 
 export {
   buildSyncBackendOptions,
+  isConfiguredSyncBackendAvailable,
   isOwnRelaySyncBackendId,
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,

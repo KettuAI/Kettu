@@ -185,5 +185,20 @@ describe('kettu sync CLI report formatting', () => {
     )
     expect(mismatchReport).toContain('Cloud sync: on (generation_mismatch)')
     expect(mismatchReport).toContain('kettu sync now --accept-reset')
+
+    const missingPluginReport = syncStatusReport(
+      makeState({
+        enabled: false,
+        status: 'error',
+        backendId: 'plugin:p112233445566:webdav',
+        availableBackends: [
+          { id: 'kettu-cloud', name: 'Kettu Cloud', kind: 'official', requiresPro: false },
+        ],
+        error: 'Sync backend plugin "plugin:p112233445566:webdav" is not installed or enabled',
+      }),
+    )
+    expect(missingPluginReport).toContain('Cloud sync: off (error)')
+    expect(missingPluginReport).toContain('Backend:    plugin:p112233445566:webdav (unavailable)')
+    expect(missingPluginReport).toContain('kettu sync backend <id>')
   })
 })

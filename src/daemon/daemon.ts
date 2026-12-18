@@ -78,7 +78,7 @@ import { findAccounts } from '../main/sharing/cloudflare'
 import { SharingStore } from '../main/sharing/store'
 import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
-import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
+import { createInstalledPluginSyncBackend } from '../main/sync/plugin-backend'
 import { ConfigSyncService, resolveOwnRelaySyncConfigs } from '../main/sync/service'
 import {
   readPluginThemes,
@@ -1444,8 +1444,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           })
         }
         if (parsePluginSyncBackendId(backendId)) {
-          return new PluginSyncStorageBackend({
+          return createInstalledPluginSyncBackend({
             backendId,
+            availableBackends: running.listPluginSyncBackends(),
             invoke: (call) => running.invokePluginSyncBackend(call),
           })
         }
