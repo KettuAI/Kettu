@@ -19,9 +19,11 @@ import {
   describeAgeBucket,
   formatKeyFingerprint,
   formatQuotaSummary,
+  isConfiguredSyncBackendAvailable,
   isOwnRelaySyncBackendId,
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
+  OFFICIAL_SYNC_BACKEND_ID,
   resolveFreePluginBackendRowState,
   summarizePendingApprovals,
   useConfigSyncStore,
@@ -68,6 +70,7 @@ export function SyncMasterStatusRow() {
             ? t('sync.age.daysAgo', { count: bucket.count })
             : t('sync.status.neverSynced')
 
+  const backendAvailable = isConfiguredSyncBackendAvailable(state)
   const isSyncing = state.status === 'syncing' || busy === 'sync-now'
   const isError = state.status === 'error'
   const dotTone = isError ? 'danger' : isSyncing ? 'info' : state.enabled ? 'ok' : undefined
@@ -100,6 +103,7 @@ export function SyncMasterStatusRow() {
             variant="secondary"
             size="sm"
             loading={isSyncing}
+            disabled={isSyncing || !backendAvailable}
             icon={<Icon icon={RefreshIcon} size={14} />}
             onClick={() => void syncNow().catch(() => {})}
           >
@@ -108,7 +112,7 @@ export function SyncMasterStatusRow() {
           <SettingSwitch
             label={t('sync.status.masterName')}
             checked={state.enabled}
-            disabled={busy === 'set-enabled'}
+            disabled={busy === 'set-enabled' || !backendAvailable}
             onChange={(next) => void setEnabled(next).catch(() => {})}
           />
         </span>
@@ -403,6 +407,11 @@ export function SyncBackendRow() {
   const ownRelayUnavailableHints = ownRelayUnavailableHintMap(t)
   const usingPlugin = isUsingPluginSyncBackend(state)
   const usingOwnRelay = isUsingOwnRelaySyncBackend(state)
+  const backendAvailable = isConfiguredSyncBackendAvailable(state)
+  const missingPluginBackend =
+    !backendAvailable &&
+    state.backendId !== OFFICIAL_SYNC_BACKEND_ID &&
+    !isOwnRelaySyncBackendId(state.backendId)
   const ownRelayBackends = state.availableBackends.filter((item) => item.kind === 'own-relay')
   const selectedOwnRelayBackend = isOwnRelaySyncBackendId(state.backendId)
     ? (ownRelayBackends.find((item) => item.id === state.backendId) ?? ownRelayBackends[0] ?? null)
@@ -437,17 +446,22 @@ export function SyncBackendRow() {
                 )}
               </Pill>
             )}
+            {missingPluginBackend && (
+              <Pill className="ks-badge-warn">{t('sync.backend.pluginUnavailableBadge')}</Pill>
+            )}
           </b>
           <small>
             {selectedOwnRelayUnavailable
               ? selectedOwnRelayUnavailable
-              : usingOwnRelay
-                ? t('sync.backend.ownRelayStorageDescStateful', {
-                    relay: selectedOwnRelayBackend?.name ?? t('sync.backend.ownRelayOption'),
-                  })
-                : usingPlugin
-                  ? t('sync.backend.pluginStorageDesc')
-                  : t('sync.backend.storageDesc')}
+              : missingPluginBackend
+                ? t('sync.backend.pluginUnavailableDesc')
+                : usingOwnRelay
+                  ? t('sync.backend.ownRelayStorageDescStateful', {
+                      relay: selectedOwnRelayBackend?.name ?? t('sync.backend.ownRelayOption'),
+                    })
+                  : usingPlugin
+                    ? t('sync.backend.pluginStorageDesc')
+                    : t('sync.backend.storageDesc')}
           </small>
         </span>
         <span className="ui-sg-control">
@@ -455,7 +469,7 @@ export function SyncBackendRow() {
             <SettingSelect
               label={t('sync.backend.storageName')}
               value={activeValue}
-              placeholder={t('sync.free.selectPluginBackend')}
+              placeholder={t('sync.backend.selectBackendPlaceholder')}
               disabled={busy === 'set-backend'}
               options={options}
               onChange={(next) => void setBackend(next).catch(() => {})}
@@ -505,7 +519,9 @@ export function SyncRelayPushRow() {
 /** 危险操作 —— 重置云端加密库行。 */
 export function SyncResetVaultRow() {
   const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
   const openReset = useSyncDialogStore((s) => s.openReset)
+  const backendAvailable = state ? isConfiguredSyncBackendAvailable(state) : true
 
   return (
     <div className="ui-sg-row">
@@ -514,7 +530,9 @@ export function SyncResetVaultRow() {
         <small>{t('sync.danger.resetDesc')}</small>
       </span>
       <span className="ui-sg-control">
-        <DangerButton onClick={openReset}>{t('sync.danger.resetButton')}</DangerButton>
+        <DangerButton disabled={!backendAvailable} onClick={openReset}>
+          {t('sync.danger.resetButton')}
+        </DangerButton>
       </span>
     </div>
   )
@@ -523,10 +541,12 @@ export function SyncResetVaultRow() {
 /** Pro 首次引导主卡片（三动作按钮 + 双栏同步边界清单）。 */
 export function SyncOnboardingHeroCard() {
   const { t } = useTranslation('settings')
+  const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
   const actionError = useConfigSyncStore((s) => s.actionError)
   const enableFresh = useConfigSyncStore((s) => s.enableFresh)
   const openKey = useSyncDialogStore((s) => s.openKey)
+  const backendAvailable = state ? isConfiguredSyncBackendAvailable(state) : true
 
   const handleEnableFresh = async () => {
     try {
@@ -555,6 +575,7 @@ export function SyncOnboardingHeroCard() {
               variant="primary"
               size="md"
               loading={busy === 'enable-fresh'}
+              disabled={!backendAvailable || busy === 'enable-fresh'}
               icon={<Icon icon={Key01Icon} size={14} />}
               onClick={() => void handleEnableFresh()}
             >
@@ -564,13 +585,19 @@ export function SyncOnboardingHeroCard() {
           <SetButton
             variant={isWeb ? 'primary' : 'secondary'}
             size="md"
+            disabled={!backendAvailable}
             icon={<Icon icon={ComputerPhoneSyncIcon} size={14} />}
             onClick={() => openKey('handoff')}
           >
             {t('sync.onboarding.handoffFromPeer')}
           </SetButton>
           {!isWeb && (
-            <SetButton variant="ghost" size="md" onClick={() => openKey('restore')}>
+            <SetButton
+              variant="ghost"
+              size="md"
+              disabled={!backendAvailable}
+              onClick={() => openKey('restore')}
+            >
               {t('sync.onboarding.restoreWithCode')}
             </SetButton>
           )}

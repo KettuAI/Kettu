@@ -232,9 +232,9 @@ import { SshVault, sshVaultFile } from './ssh-vault'
 import { formatDisplayInboxDir } from '../remote-host/plugin-remote'
 import {
   ConfigSyncService,
+  createInstalledPluginSyncBackend,
   DesktopLocalSyncAdapter,
   KettuCloudSyncBackend,
-  PluginSyncStorageBackend,
   resolveOwnRelaySyncConfigs,
 } from './sync'
 import { installDiscoveredMcp } from './mcp-install'
@@ -2613,8 +2613,9 @@ async function start(): Promise<void> {
         })
       }
       if (parsePluginSyncBackendId(backendId)) {
-        return new PluginSyncStorageBackend({
+        return createInstalledPluginSyncBackend({
           backendId,
+          availableBackends: agentHost.listPluginSyncBackends(),
           invoke: (call) => agentHost.invokePluginSyncBackend(call),
         })
       }

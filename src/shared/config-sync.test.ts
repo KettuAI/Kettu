@@ -8,6 +8,7 @@ import {
   CONFIG_SYNC_DOMAINS,
   decodeSyncItemId,
   encodeSyncItemId,
+  isConfiguredSyncBackendAvailable,
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
   isValidSyncItemId,
@@ -161,13 +162,43 @@ describe('配置云同步设置页三态推导与多后端选择（Free/Pro 全�
     // 未登录态卸载插件后干净回退到 free（登录/选后端引导）态
     const uninstalledPlugin = makeState({
       plan: 'signedOut',
-      enabled: true,
+      enabled: false,
+      status: 'error',
+      error: 'Sync backend plugin "plugin-s3" is not installed or enabled',
       keyInitialized: true,
       backendId: PLUGIN_S3.id,
       availableBackends: [OFFICIAL_BACKEND, PLUGIN_WEBDAV],
     })
     expect(isUsingPluginSyncBackend(uninstalledPlugin)).toBe(false)
+    expect(isConfiguredSyncBackendAvailable(uninstalledPlugin)).toBe(false)
     expect(resolveSyncPageMode(uninstalledPlugin)).toBe('free')
+
+    // Signed-in accounts keep the status and backend picker view accessible when the selected
+    // plugin backend disappears so users see the error and can pick a replacement backend.
+    const signedInRemovedPlugin = makeState({
+      plan: 'free',
+      enabled: false,
+      status: 'error',
+      error: 'Sync backend plugin "plugin-s3" is not installed or enabled',
+      keyInitialized: true,
+      backendId: PLUGIN_S3.id,
+      availableBackends: [OFFICIAL_BACKEND],
+    })
+    expect(isConfiguredSyncBackendAvailable(signedInRemovedPlugin)).toBe(false)
+    expect(resolveSyncPageMode(signedInRemovedPlugin)).toBe('active')
+    expect(shouldShowOnboardingBackendRow(signedInRemovedPlugin)).toBe(true)
+
+    // Disabled plugin entries also count as unavailable.
+    const disabledPlugin = makeState({
+      plan: 'signedOut',
+      enabled: false,
+      keyInitialized: false,
+      backendId: PLUGIN_S3.id,
+      availableBackends: [OFFICIAL_BACKEND, { ...PLUGIN_S3, disabled: true }],
+    })
+    expect(isUsingPluginSyncBackend(disabledPlugin)).toBe(false)
+    expect(isConfiguredSyncBackendAvailable(disabledPlugin)).toBe(false)
+    expect(resolveSyncPageMode(disabledPlugin)).toBe('free')
   })
 
   it('能正确构建官方、自建 Relay 与插件后端选项，不再附加任何 Pro 付费墙提示', () => {

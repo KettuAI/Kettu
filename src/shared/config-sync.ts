@@ -764,8 +764,18 @@ export function isUsingPluginSyncBackend(state: ConfigSyncState | null): boolean
   return (
     state.backendId !== OFFICIAL_SYNC_BACKEND_ID &&
     !isOwnRelaySyncBackendId(state.backendId) &&
-    state.availableBackends.some((item) => item.id === state.backendId && item.kind === 'plugin')
+    state.availableBackends.some(
+      (item) => item.id === state.backendId && item.kind === 'plugin' && !item.disabled,
+    )
   )
+}
+
+/** Returns whether the state's currently configured `backendId` is installed and available. */
+export function isConfiguredSyncBackendAvailable(state: ConfigSyncState | null): boolean {
+  if (!state) return false
+  if (state.backendId === OFFICIAL_SYNC_BACKEND_ID) return true
+  if (isOwnRelaySyncBackendId(state.backendId)) return isUsingOwnRelaySyncBackend(state)
+  return isUsingPluginSyncBackend(state)
 }
 
 /** Returns whether an available self-hosted relay sync backend (`'own-relay'` or `'own-relay:<id>'`) is active. */
@@ -798,7 +808,9 @@ export function resolveSyncPageMode(state: ConfigSyncState | null): SyncPageMode
     isUsingOwnRelaySyncBackend(state) ||
     isUsingPluginSyncBackend(state)
   ) {
-    return state.enabled && state.keyInitialized ? 'active' : 'onboarding'
+    return (state.enabled || state.status === 'error') && state.keyInitialized
+      ? 'active'
+      : 'onboarding'
   }
   return 'free'
 }
@@ -819,7 +831,10 @@ export function resolveFreePluginBackendRowState(
 /** 判断引导态是否应展示存储后端选择行（存在自建 Relay 或第三方插件后端时展示）。 */
 export function shouldShowOnboardingBackendRow(state: ConfigSyncState | null): boolean {
   if (!state) return false
-  return state.availableBackends.some((item) => item.id !== OFFICIAL_SYNC_BACKEND_ID)
+  return (
+    state.backendId !== OFFICIAL_SYNC_BACKEND_ID ||
+    state.availableBackends.some((item) => item.id !== OFFICIAL_SYNC_BACKEND_ID)
+  )
 }
 
 /** 构造存储后端下拉选择控件的选项列表（支持全部后端或仅第三方插件后端）。 */
