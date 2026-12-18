@@ -344,11 +344,9 @@ export const TaskRow = memo(function TaskRow({
         {hasDraft && (
           <span
             data-session-draft-tag=""
+            data-surface={current ? '' : undefined}
             title={t('sidebar:row.draftTooltip')}
-            className={cn(
-              'kettu-draft-tag inline-flex h-4.25 shrink-0 items-center rounded px-1.25 text-caption leading-none text-tertiary',
-              current ? 'bg-surface' : 'bg-subtle',
-            )}
+            className="kettu-draft-tag"
           >
             {t('sidebar:row.draft')}
           </span>
@@ -691,11 +689,9 @@ const OriginRowItem = memo(function OriginRowItem({
                 {hasDraft && (
                   <span
                     data-session-draft-tag=""
+                    data-surface={current ? '' : undefined}
                     title={t('sidebar:row.draftTooltip')}
-                    className={cn(
-                      'kettu-draft-tag inline-flex h-4.25 shrink-0 items-center rounded px-1.25 text-caption leading-none text-tertiary',
-                      current ? 'bg-surface' : 'bg-subtle',
-                    )}
+                    className="kettu-draft-tag"
                   >
                     {t('sidebar:row.draft')}
                   </span>
@@ -893,11 +889,9 @@ const StepRowItem = memo(function StepRowItem({
                 {hasDraft && (
                   <span
                     data-session-draft-tag=""
+                    data-surface={current ? '' : undefined}
                     title={t('sidebar:row.draftTooltip')}
-                    className={cn(
-                      'kettu-draft-tag inline-flex h-4.25 shrink-0 items-center rounded px-1.25 text-caption leading-none text-tertiary',
-                      current ? 'bg-surface' : 'bg-subtle',
-                    )}
+                    className="kettu-draft-tag"
                   >
                     {t('sidebar:row.draft')}
                   </span>

@@ -71,8 +71,8 @@ import { allPanes, paneWithSession } from '@renderer/features/split/layout'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openSession, useViewStore } from '@renderer/stores/view'
-import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
+import { openNewSubSession, openSession, useViewStore } from '@renderer/stores/view'
+import { newSessionDraftId, useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { shownBotChatSessionId } from './activity-sessions'
 import { RemoteHostPill } from './host-pill'
@@ -571,7 +571,12 @@ export const SessionRow = memo(function SessionRow({
   const projectPinned = pinScope === 'project'
   const projectPinnable = supportsProjectPin(summary)
   const showProjectPinMark = Boolean(indent) && !context && !branch && projectPinned
-  const hasDraft = useDraftedSelector(
+  const subDraftKey = newSessionDraftId({ parentId: summary.id })
+  const hasSubDraft = useDraftedSelector(
+    (ids) => summary.archivedAt == null && ids.has(subDraftKey),
+    false,
+  )
+  const hasSessionDraft = useDraftedSelector(
     (ids) =>
       summary.archivedAt == null &&
       (ids.has(summary.id) ||
@@ -580,6 +585,7 @@ export const SessionRow = memo(function SessionRow({
           children.some((child) => child.summary.archivedAt == null && ids.has(child.summary.id)))),
     false,
   )
+  const hasDraft = hasSessionDraft || hasSubDraft
   const showSidebarActivityTime = useSettingsStore((s) => s.settings.appearance.sidebarActivityTime)
   const hasIndicator = !away && hasSessionIndicator(status, expiring)
   const showActivityTime = shouldShowSessionRowTime({
@@ -782,18 +788,40 @@ export const SessionRow = memo(function SessionRow({
             <span className="truncate">{dirTag.label}</span>
           </span>
         )}
-        {hasDraft && (
-          <span
-            data-session-draft-tag=""
-            title={t('row.draftTooltip')}
-            className={cn(
-              'kettu-draft-tag inline-flex h-4.25 shrink-0 items-center rounded px-1.25 text-caption leading-none text-tertiary',
-              current ? 'bg-surface' : 'bg-subtle',
-            )}
-          >
-            {t('row.draft')}
-          </span>
-        )}
+        {hasDraft &&
+          (hasSubDraft && !away ? (
+            <span
+              role="button"
+              tabIndex={-1}
+              data-session-draft-tag=""
+              data-sub-session-draft-cue=""
+              data-surface={current ? '' : undefined}
+              aria-label={`${t('row.newSubSession')} — ${t('row.draftTooltip')}`}
+              title={t('row.draftTooltip')}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation()
+                outputsPrefetch.cancel()
+                cancelCardTimers()
+                setCardOpen(false)
+                openNewSubSession(summary, summary.agentId)
+              }}
+              onDoubleClick={(event) => event.stopPropagation()}
+              className="kettu-draft-tag kettu-draft-tag--interactive"
+            >
+              {t('row.draft')}
+            </span>
+          ) : (
+            <span
+              data-session-draft-tag=""
+              data-sub-session-draft-cue={hasSubDraft ? '' : undefined}
+              data-surface={current ? '' : undefined}
+              title={t('row.draftTooltip')}
+              className="kettu-draft-tag"
+            >
+              {t('row.draft')}
+            </span>
+          ))}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {showProjectPinMark && (
           <span

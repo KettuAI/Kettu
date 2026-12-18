@@ -294,13 +294,29 @@ function newSessionStart(
 const promptText = (content: readonly UserContent[]): string =>
   content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n\n')
 
+/** Resolves the draft key for the currently shown or remembered New session target. */
+export function resolveCurrentNewSessionDraft(
+  state: {
+    main: { kind: string } | null
+    newSessionDraft: Parameters<typeof newSessionPaneDraft>[0] | null
+    projectPath: string | null
+  },
+  projects: Parameters<typeof newSessionPaneDraft>[2],
+): string {
+  const { main, newSessionDraft, projectPath } = state
+  const view =
+    main && main.kind === 'new'
+      ? { ...(main as Parameters<typeof newSessionPaneDraft>[0]), projectPath }
+      : newSessionDraft
+  if (view?.kind === 'new') return newSessionPaneDraft(view, projectPath, projects)
+  return newSessionDraftId({ projectPath })
+}
+
 /** Draft key for the currently shown or remembered New session target. */
 export function currentNewSessionDraft(): string {
   const { main, newSessionDraft, projectPath } = useViewStore.getState()
   const projects = useProjectsStore.getState().projects
-  const view = main.kind === 'new' ? { ...main, projectPath } : newSessionDraft
-  if (view?.kind === 'new') return newSessionPaneDraft(view, projectPath, projects)
-  return newSessionDraftId({ projectPath })
+  return resolveCurrentNewSessionDraft({ main, newSessionDraft, projectPath }, projects)
 }
 
 /**
