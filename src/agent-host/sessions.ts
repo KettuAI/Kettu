@@ -38288,6 +38288,46 @@ export class SessionManager {
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
+    const gateEntry = live.thread.byId[request.toolEntryId]
+    const isPlainToolGate =
+      request.plan === undefined &&
+      !request.elicitation &&
+      !request.questions &&
+      !request.nonBlocking &&
+      !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
+    // Full access auto-approves every plain tool permission request across all harnesses without
+    // blocking on risk/destructive heuristics (questions, plans, and MCP elicitations still wait).
+    if (isPlainToolGate && this.surfaceAccessOf(live.id).fullAccess) {
+      const allowOption =
+        request.options.find((option) => option.kind === 'allow_once') ??
+        request.options.find((option) => option.kind === 'allow_always')
+      if (allowOption) {
+        const by =
+          live.record.origin === 'routine'
+            ? 'routine'
+            : live.record.origin === 'bot_work' || live.record.origin === 'bot_main' || live.botTurn
+              ? 'bot'
+              : live.record.origin === 'task'
+                ? 'task'
+                : undefined
+        this.emit(live, [
+          {
+            op: 'entry.update',
+            id: request.toolEntryId,
+            changes: {
+              permission: null,
+              permissionResult: {
+                optionId: allowOption.id,
+                kind: allowOption.kind,
+                ...(by ? { by } : {}),
+              },
+            },
+          },
+        ])
+        this.touch(live.id)
+        return Promise.resolve({ optionId: allowOption.id })
+      }
+    }
     // Scoped sessions (a Routine's first turn, a Bot's sessions, a task's) answer within their
     // scope; anything outside it waits for the user.
     const scopeActive =
@@ -38441,16 +38481,9 @@ export class SessionManager {
     // Session-scoped auto-allow for Kettu-gated Pi workflow step and full-access routine sessions
     // (enabled via Full access or clicking "Always allow in this session"). Never auto-approves
     // plans, questions, MCP elicitations, non-blocking cards, or destructive requests.
-    const gateEntry = live.thread.byId[request.toolEntryId]
     const isBotSession = Boolean(
       live.record.bot && (live.record.origin === 'bot_main' || live.record.origin === 'bot_work'),
     )
-    const isPlainToolGate =
-      request.plan === undefined &&
-      !request.elicitation &&
-      !request.questions &&
-      !request.nonBlocking &&
-      !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
     // Bot-level persistent MCP tool grant check (#4605): checks live Bot grants before prompting
     // across open/new sessions and agent switches. Elicitations, opaque code-exec, and destructive
     // requests are never auto-approved.
@@ -41171,7 +41204,13 @@ export class SessionManager {
     if (effective?.planning) return { mode: 'plan', unattended, agentName }
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
     const liveRank =
-      isRanked(harness) && effective !== null ? starterRank(harness, effective.value, false) : null
+      effective !== null
+        ? isRanked(harness)
+          ? starterRank(harness, effective.value, false)
+          : isFullAccessMode(effective.value)
+            ? FULL_ACCESS_RANK
+            : null
+        : null
     const rank: ModeRank | null =
       liveRank ?? (policy?.level ? workflowPermissionRank(policy.level) : null)
     const mode: SshSessionMode =
@@ -41198,12 +41237,23 @@ export class SessionManager {
     const effective = effectiveModeOf(record.agentId, config)
     const planning = effective?.planning === true
     if (planning) return { fullAccess: false, planning: true }
-    if (isRanked(harness) && effective !== null) {
-      const rank = starterRank(harness, effective.value, false)
-      return { fullAccess: rank === 4, planning: false }
+    if (effective !== null) {
+      if (isRanked(harness)) {
+        const rank = starterRank(harness, effective.value, false)
+        return { fullAccess: rank === 4, planning: false }
+      }
+      if (isFullAccessMode(effective.value)) {
+        return { fullAccess: true, planning: false }
+      }
     }
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
     return { fullAccess: policy?.level === 'full-access', planning: false }
+  }
+
+  /** Whether `sessionId` is currently running in Full access mode (never throws for unknown ids). */
+  isSessionFullAccess(sessionId: string): boolean {
+    if (!this.live.has(sessionId) && !this.records.has(sessionId)) return false
+    return this.surfaceAccessOf(sessionId).fullAccess
   }
 
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */

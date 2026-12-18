@@ -4801,9 +4801,9 @@
     },
     "tier": {
       "standard": "Standard",
-      "standardDesc": "Dev, test, or staging. Small batches (≤3) can run under an exec lease in Auto / Full Access.",
+      "standardDesc": "Dev, test, or staging. Small batches (≤3) run directly under an exec lease in Auto; Full access runs everything directly.",
       "production": "Production",
-      "productionDesc": "Always requires explicit command approval — even in Full Access mode — with canary rollout support."
+      "productionDesc": "Requires explicit command approval with canary rollout support outside Full access mode."
     },
     "fields": {
       "alias": "Alias",

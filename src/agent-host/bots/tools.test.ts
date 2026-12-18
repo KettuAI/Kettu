@@ -2193,4 +2193,81 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(properties.steps?.description).toMatch(/automated git delivery steps/i)
     expect(properties.steps?.description).toMatch(/Leave empty when rule is null/i)
   })
+
+  it('applies delete_bot and unregister_project directly without confirmation cards in Full access', async () => {
+    const h = createHarness()
+    const recordedBotChanges: Array<{ action: string; outcome: string }> = []
+    const recordedTargetAccess: Array<{ decision: string; unregisteredProjects?: boolean }> = []
+    const applyUnregisterSpy = vi.fn(async () => ({
+      hostName: 'This Mac',
+      removedProjects: [{ path: '/Users/dev/old-project', name: 'old-project' }],
+      alreadyGone: [],
+      removedGrantCount: 1,
+    }))
+    const askTargetSpy = vi.fn()
+    const askSpy = vi.fn()
+
+    const tools = new BotTools({
+      ...h.deps,
+      botIdOfSession: () => 'bot-dev-1',
+      fullAccess: () => true,
+      canAutoApplyBotChange: () => false,
+      canAutoApproveTargetAccess: () => false,
+      ask: askSpy,
+      askTargetAccess: askTargetSpy,
+      recordApplied: (_sid, ask, outcome) => {
+        recordedBotChanges.push({ action: ask.action, outcome: outcome.kind })
+      },
+      recordTargetAccessApplied: (_sid, _ask, outcome) => {
+        if ('decision' in outcome) {
+          recordedTargetAccess.push({
+            decision: outcome.decision,
+            ...('unregisteredProjects' in outcome && outcome.unregisteredProjects
+              ? { unregisteredProjects: true }
+              : {}),
+          })
+        }
+      },
+      inspectUnregisterProjects: async () => ({
+        kind: 'ask',
+        notRegistered: [],
+        card: {
+          botId: 'bot-dev-1',
+          botName: 'Dev Bot',
+          botHandle: 'dev',
+          hostId: null,
+          hostName: 'This Mac',
+          platform: 'darwin',
+          online: true,
+          alreadyAuthorizedHost: true,
+          requestedProjectPath: '/Users/dev/old-project',
+          requestedProjectName: 'old-project',
+          availableProjects: [{ path: '/Users/dev/old-project', name: 'old-project' }],
+          existingProjects: [],
+          unregisterProjects: true as const,
+          cleanupGrants: true,
+          reason: 'Remove archived project',
+        },
+      }),
+      applyUnregisterProjects: applyUnregisterSpy,
+    })
+
+    const unregRes = await tools.call({ sessionId: 'main-1', project: '' }, UNREGISTER_PROJECT, {
+      path: '/Users/dev/old-project',
+      reason: 'Remove archived project',
+    })
+    expect(unregRes.isError).toBeUndefined()
+    expect(askTargetSpy).not.toHaveBeenCalled()
+    expect(applyUnregisterSpy).toHaveBeenCalledTimes(1)
+    expect(recordedTargetAccess).toEqual([
+      { decision: 'allow_permanent', unregisteredProjects: true },
+    ])
+
+    const deleteRes = await tools.call({ sessionId: 'main-1', project: '' }, DELETE_BOT, {
+      bot: 'dev',
+    })
+    expect(deleteRes.isError).toBeUndefined()
+    expect(askSpy).not.toHaveBeenCalled()
+    expect(recordedBotChanges).toEqual([{ action: 'delete', outcome: 'done' }])
+  })
 })

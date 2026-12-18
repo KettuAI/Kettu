@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { BrowserCallAnswer, BrowserCallResult } from '@shared/browser'
 import { BrowserTools } from './browser-tools'
 
@@ -124,5 +124,64 @@ describe('BrowserTools browser_take_screenshot MIME type emission', () => {
       data: OPAQUE_BASE64,
       mimeType: 'image/png',
     })
+  })
+
+  it('bypasses upload approval card in Full access (isFullAccess) while keeping it in relaxed non-Full-access mode', async () => {
+    const uploadRequest = {
+      id: 'up-1',
+      site: 'example.com',
+      url: 'https://example.com/upload',
+      files: [{ path: '/repo/report.pdf', name: 'report.pdf', size: 123 }],
+    }
+    const callMock = vi.fn(async (req: { allowUpload?: string }): Promise<BrowserCallAnswer> =>
+      req.allowUpload === 'up-1'
+        ? { result: { text: 'Uploaded 1 file.', value: { uploaded: 1 } } }
+        : { error: { code: 'needs_allow', message: 'needs upload allow', upload: uploadRequest } },
+    )
+    const askUploadFull = vi.fn(async () => 'deny' as const)
+    const usedFull = vi.fn()
+    const fullTools = new BrowserTools({
+      call: callMock,
+      pageOf: (sessionId) => sessionId,
+      projectOf: () => '/repo',
+      access: {
+        fullAccess: () => true,
+        isFullAccess: () => true,
+        ask: async () => 'deny',
+        askUpload: askUploadFull,
+        used: usedFull,
+        shared: () => false,
+      },
+    })
+
+    const fullRes = await fullTools.call(CALLER, 'browser_upload_file', {
+      ref: 'e1',
+      paths: ['/repo/report.pdf'],
+    })
+    expect(fullRes.isError).toBeUndefined()
+    expect(askUploadFull).not.toHaveBeenCalled()
+    expect(usedFull).toHaveBeenCalledWith('s1', 'example.com')
+
+    const askUploadRelaxed = vi.fn(async () => 'deny' as const)
+    const relaxedTools = new BrowserTools({
+      call: callMock,
+      pageOf: (sessionId) => sessionId,
+      projectOf: () => '/repo',
+      access: {
+        fullAccess: () => true,
+        isFullAccess: () => false,
+        ask: async () => 'deny',
+        askUpload: askUploadRelaxed,
+        used: () => {},
+        shared: () => false,
+      },
+    })
+
+    const relaxedRes = await relaxedTools.call(CALLER, 'browser_upload_file', {
+      ref: 'e1',
+      paths: ['/repo/report.pdf'],
+    })
+    expect(relaxedRes.isError).toBe(true)
+    expect(askUploadRelaxed).toHaveBeenCalledTimes(1)
   })
 })

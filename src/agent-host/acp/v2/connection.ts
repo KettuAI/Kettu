@@ -25,6 +25,7 @@ import {
   type McpServer as AcpV2McpServer,
   type Stream,
 } from '@agentclientprotocol/sdk/experimental/v2/unstable'
+import { isFullAccessMode } from '@shared/agents'
 import { clampConfigThoughtLevel } from '@shared/effort'
 import {
   harnessOf,
@@ -535,6 +536,7 @@ export class AcpV2Connection implements AgentConnection {
   private version: string | null = null
   private canCloseSession = false
   private fullAccess = false
+  private readonly fullAccessSessions = new Set<string>()
   private codebuddyNoPersist = false
   private agyAppDataDirRouting = false
   readonly offersFullAccess?: () => boolean
@@ -658,6 +660,33 @@ export class AcpV2Connection implements AgentConnection {
           terminals: this.terminals,
           echoedUserMessages: run.echoedUserMessages,
         })
+        if (this.isSessionFullAccess(ctx.params.sessionId, target)) {
+          const allowOption =
+            mapped.options.find((option) => option.kind === 'allow_once') ??
+            mapped.options.find((option) => option.kind === 'allow_always')
+          if (allowOption) {
+            // Respect PLUG-7: permission plugins may still deny before auto-allowing.
+            if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+              const denied = await target.checkPermissionPlugin(
+                {
+                  toolCallId: mapped.toolCallId,
+                  toolEntryId: mapped.entryId,
+                  output: mapped.output,
+                  options: mapped.options,
+                  ...(mapped.reason ? { reason: mapped.reason } : {}),
+                },
+                ctx.signal,
+              )
+              if (denied !== null) {
+                const picked = optionAnswer(denied)
+                return picked === 'cancelled'
+                  ? { outcome: { outcome: 'cancelled' as const } }
+                  : { outcome: { outcome: 'selected' as const, optionId: picked.optionId } }
+              }
+            }
+            return { outcome: { outcome: 'selected' as const, optionId: allowOption.id } }
+          }
+        }
         let answer: PermissionAnswer
         try {
           answer = await target.requestPermission(
@@ -2008,7 +2037,10 @@ export class AcpV2Connection implements AgentConnection {
         requireModelOption: !options.hidden,
       },
     )
-    if (!options.hidden) this.rememberAgyMode(response.sessionId, config)
+    if (!options.hidden) {
+      this.rememberAgyMode(response.sessionId, config)
+      this.syncFullAccessState(response.sessionId, config, options.fullAccess === true)
+    }
     this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
     return {
       sessionId: response.sessionId,
@@ -2059,7 +2091,10 @@ export class AcpV2Connection implements AgentConnection {
       this.mapConfig(response.configOptions),
       { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
     )
-    if (!options.hidden) this.rememberAgyMode(sessionId, config)
+    if (!options.hidden) {
+      this.rememberAgyMode(sessionId, config)
+      this.syncFullAccessState(sessionId, config, options.fullAccess === true)
+    }
     this.noteCodebuddyUnsyncedModel(sessionId, config, options)
     return { config }
   }
@@ -2098,7 +2133,10 @@ export class AcpV2Connection implements AgentConnection {
         preferredModel: previousModel,
       },
     )
-    if (!options.hidden) this.rememberAgyMode(sessionId, config)
+    if (!options.hidden) {
+      this.rememberAgyMode(sessionId, config)
+      this.syncFullAccessState(sessionId, config, options.fullAccess === true)
+    }
     this.noteCodebuddyUnsyncedModel(sessionId, config, options)
     return { config }
   }
@@ -2223,7 +2261,10 @@ export class AcpV2Connection implements AgentConnection {
         config = [...config, { ...sourceMode, value: HELD_MODE, pending: undefined }]
       }
     }
-    if (!options.hidden) this.rememberAgyMode(response.sessionId, config)
+    if (!options.hidden) {
+      this.rememberAgyMode(response.sessionId, config)
+      this.syncFullAccessState(response.sessionId, config, options.fullAccess === true)
+    }
     this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
     return {
       sessionId: response.sessionId,
@@ -2313,6 +2354,7 @@ export class AcpV2Connection implements AgentConnection {
     this.sessionProcesses.delete(sessionId)
     this.unprompted.delete(sessionId)
     this.agyHidden.delete(sessionId)
+    this.fullAccessSessions.delete(sessionId)
     this.agyDirtyHidden.delete(sessionId)
     this.agyAppDataDirs.delete(sessionId)
     this.agyModes.delete(sessionId)
@@ -2866,7 +2908,38 @@ export class AcpV2Connection implements AgentConnection {
         this.agyPoisonedSessions.delete(sessionId)
       }
     }
+    this.syncFullAccessState(
+      sessionId,
+      mapped,
+      typeof value === 'string' && isFullAccessMode(value),
+    )
     return mapped
+  }
+
+  private syncFullAccessState(
+    sessionId: string,
+    config: readonly ConfigOption[],
+    explicitFullAccess: boolean,
+  ): void {
+    const modeOption = config.find(
+      (option) => option.category === 'mode' && option.type === 'select',
+    )
+    if (modeOption && typeof modeOption.value === 'string') {
+      if (isFullAccessMode(modeOption.value)) this.fullAccessSessions.add(sessionId)
+      else this.fullAccessSessions.delete(sessionId)
+      return
+    }
+    if (explicitFullAccess) this.fullAccessSessions.add(sessionId)
+  }
+
+  private isSessionFullAccess(sessionId: string, target: SessionTarget): boolean {
+    const rootId = this.rootOf(sessionId)
+    if (this.fullAccessSessions.has(sessionId) || this.fullAccessSessions.has(rootId)) return true
+    const config = target.context().thread.session.config
+    const modeOption = config.find(
+      (option) => option.category === 'mode' && option.type === 'select',
+    )
+    return typeof modeOption?.value === 'string' && isFullAccessMode(modeOption.value)
   }
 
   isAgySessionPoisoned(sessionId: string): boolean {

@@ -2824,6 +2824,85 @@ function evaluateGitCloneCommand(
   return SAFE_VERDICT
 }
 
+const GIT_CONFIG_WRITE_FLAGS = new Set([
+  '--add',
+  '--unset',
+  '--unset-all',
+  '--replace-all',
+  '--rename-section',
+  '--remove-section',
+  '--edit',
+  '-e',
+  '--comment',
+])
+
+const GIT_CONFIG_READ_FLAGS = new Set([
+  '--get',
+  '--get-all',
+  '--get-regexp',
+  '--get-urlmatch',
+  '--list',
+  '-l',
+])
+
+const GIT_CONFIG_VALUE_FLAGS = new Set([
+  '-f',
+  '--file',
+  '--blob',
+  '--type',
+  '--default',
+  '--value',
+  '--fixed-value',
+])
+
+const GIT_CONFIG_READ_SUBCOMMANDS = new Set(['get', 'list'])
+const GIT_CONFIG_WRITE_SUBCOMMANDS = new Set([
+  'set',
+  'unset',
+  'rename-section',
+  'remove-section',
+  'edit',
+])
+
+function isGitConfigReadOnly(rest: readonly string[]): boolean {
+  let hasExplicitReadFlag = false
+  let positionalCount = 0
+  let firstPositional: string | null = null
+  let expectFlagValue = false
+  let afterDoubleDash = false
+
+  for (const arg of rest) {
+    if (expectFlagValue) {
+      expectFlagValue = false
+      continue
+    }
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true
+      continue
+    }
+    if (!afterDoubleDash && arg.startsWith('-')) {
+      const flag = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
+      if (GIT_CONFIG_WRITE_FLAGS.has(flag)) return false
+      if (GIT_CONFIG_READ_FLAGS.has(flag)) hasExplicitReadFlag = true
+      if (!arg.includes('=') && GIT_CONFIG_VALUE_FLAGS.has(flag)) {
+        expectFlagValue = true
+      }
+      continue
+    }
+    positionalCount++
+    if (firstPositional === null) firstPositional = arg
+  }
+
+  if (firstPositional !== null && GIT_CONFIG_WRITE_SUBCOMMANDS.has(firstPositional)) {
+    return false
+  }
+  if (firstPositional !== null && GIT_CONFIG_READ_SUBCOMMANDS.has(firstPositional)) {
+    return true
+  }
+  if (hasExplicitReadFlag) return true
+  return positionalCount === 1
+}
+
 function evaluateGitCommand(args: readonly string[], ctx: AgyEvalContext): CommandVerdict {
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
@@ -2966,10 +3045,7 @@ function evaluateGitCommand(args: readonly string[], ctx: AgyEvalContext): Comma
     }
   }
   if (sub === 'config') {
-    const readOnly = rest.some((a) =>
-      ['--get', '--get-all', '--list', '-l', '--show-origin'].includes(a),
-    )
-    return readOnly
+    return isGitConfigReadOnly(rest)
       ? SAFE_VERDICT
       : {
           safe: false,
