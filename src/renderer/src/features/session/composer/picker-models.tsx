@@ -1,10 +1,12 @@
 import type { TFunction } from 'i18next'
+import { resolveModelDisambiguators } from '@shared/provider-model-display'
 import type { AgentId } from '@shared/thread'
 import type { PickerModel } from '@renderer/components/affect/model-picker'
 import {
   MAIN_MODELS,
   defaultUses,
   moreInOrder,
+  rawChoiceModelId,
   splitQualifier,
   visibleMainModels,
   type ModelLists,
@@ -25,6 +27,15 @@ export function pickerModels(
   limit: number = MAIN_MODELS,
 ): { models: PickerModel[]; more: PickerModel[]; byValue: Map<string, ModelRead> } {
   const cap = Math.max(1, limit)
+  const disambiguators = resolveModelDisambiguators(
+    lists.all.map((read) => ({
+      key: read.value,
+      displayName: read.name,
+      modelId: rawChoiceModelId(read.choice),
+      sourceId: read.provider,
+      sourceName: read.provider,
+    })),
+  )
   const row = (read: ModelRead): PickerModel => {
     const uses = read.isDefault ? defaultUses(read, lists.all) : null
     // A row's name keeps the model alone, so a long one is not cut; its qualifier leads the line under it.
@@ -37,6 +48,13 @@ export function pickerModels(
       ]
         .filter(Boolean)
         .join(' · ') || undefined
+    const rawId = rawChoiceModelId(read.choice)
+    const flyCaption =
+      rawId && !read.isDefault
+        ? description && description.toLowerCase().includes(rawId.toLowerCase())
+          ? description
+          : [rawId, description].filter(Boolean).join(' · ')
+        : undefined
     // The agent's Default takes the bars of the model it runs, when the agent says which.
     const runs = read.choice.modelId
     const rating = read.isDefault
@@ -49,6 +67,7 @@ export function pickerModels(
       name: read.name,
       ...(short !== read.name ? { short } : {}),
       ...(description ? { description } : {}),
+      ...(flyCaption ? { flyCaption } : {}),
       icon: <ModelMark read={read} agentId={agentId} />,
       ...(rating ?? {}),
     }
@@ -59,10 +78,15 @@ export function pickerModels(
     models: shown.map((read) =>
       read === extra ? { ...row(read), tag: t('controls.currentTag'), separated: true } : row(read),
     ),
-    more: moreInOrder(left).map((read): PickerModel => ({
-      ...row(read),
-      ...(lists.several && read.provider ? { group: read.provider } : {}),
-    })),
+    more: moreInOrder(left).map((read): PickerModel => {
+      const group = lists.several && read.provider ? read.provider : undefined
+      const detail = disambiguators.get(read.value)
+      return {
+        ...row(read),
+        ...(group ? { group } : {}),
+        ...(detail && detail !== group ? { flyDetail: detail } : {}),
+      }
+    }),
     byValue: new Map(lists.all.map((read) => [read.value, read])),
   }
 }
