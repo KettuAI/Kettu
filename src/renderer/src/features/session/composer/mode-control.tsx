@@ -19,7 +19,6 @@ export type ModeControlProps = Pick<
   ChatComposerProps,
   | 'approval'
   | 'approvalModes'
-  | 'approvalWidth'
   | 'approvalMinWidth'
   | 'approvalHead'
   | 'approvalFoot'
@@ -29,7 +28,8 @@ export type ModeControlProps = Pick<
 
 /**
  * The permission mode as the Chat Composer's approval button and menu: each mode with its icon and
- * what it does, Full access in red, the number keys and the note that Shift+Tab cycles them.
+ * name, an inline pending-switch note when queued, Full access in red, the number keys and the note
+ * that Shift+Tab cycles them.
  */
 export function useModeControl(
   option: SelectOption | undefined,
@@ -68,9 +68,8 @@ export function useModeControl(
     return {
       id: choice.value,
       label: choice.name,
-      ...(choice.description ? { tooltip: choice.description } : {}),
-      ...(note ? { note } : {}),
       icon: <Glyph icon={MODE_GLYPH[look]} />,
+      ...(note ? { note } : {}),
       ...(look === 'full' ? { tone: 'alert' as const } : {}),
       ...(disabled ? { disabled: true } : index < 9 ? { shortcut: String(index + 1) } : {}),
     }
@@ -99,7 +98,6 @@ export function useModeControl(
   return {
     approval: value,
     approvalModes,
-    approvalWidth: 'auto',
     approvalMinWidth: 240,
     approvalHead: (
       <>
