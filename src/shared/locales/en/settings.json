@@ -621,6 +621,11 @@
       "description": "Reveal and scroll to the active session in the sidebar when switching via search, history, or links. Turn off to keep your sidebar scroll and fold state.",
       "keywords": "sidebar auto follow reveal locate active session scroll expand sync"
     },
+    "sidebarActivityTime": {
+      "name": "Show last activity time on session rows",
+      "description": "Show compact times like 5m or 2h at the end of idle session rows; hidden when a status mark is shown.",
+      "keywords": "sidebar session last activity time relative timestamp compact ago row"
+    },
     "closeSidePanelWithLastTab": {
       "name": "Close the side panel with its last tab",
       "description": "Closing the last tab in the side panel collapses it instead of showing the panel list.",

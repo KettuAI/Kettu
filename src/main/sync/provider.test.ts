@@ -142,6 +142,7 @@ describe('sync provider whitelist & sanitization', () => {
         codeBlockWrap: true,
         codeBlockExpand: false,
         zoom: 1.1,
+        sidebarActivityTime: false,
         sidebarOrder: [
           'overview',
           'marketplace',
@@ -201,6 +202,7 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['appearance.theme']).toBe('dark')
     expect(portable['appearance.colorTheme']).toBe('nord')
     expect(portable['appearance.zoom']).toBe(1.1)
+    expect(portable['appearance.sidebarActivityTime']).toBe(false)
     expect(portable['thread.promptCacheExpiryNotice']).toBe(false)
     expect(portable['terminal.fontSize']).toBe(13)
     expect(portable['git.backgroundFetch']).toBe(true)
@@ -236,7 +238,7 @@ describe('sync provider whitelist & sanitization', () => {
     // Applying portable settings must not overwrite target machine paths, ports, or update channel.
     const targetMachine = {
       general: { scratchRoot: '/home/bob/scratch' },
-      appearance: { theme: 'light', colorTheme: 'kettu' },
+      appearance: { theme: 'light', colorTheme: 'kettu', sidebarActivityTime: true },
       thread: { promptCacheExpiryNotice: true },
       git: { worktreeRoot: '/home/bob/wt', backgroundFetch: false, newSessionWorkspace: 'local' },
       terminal: { shellPath: '/usr/bin/fish', fontSize: 12 },
@@ -253,6 +255,7 @@ describe('sync provider whitelist & sanitization', () => {
     })
     expect(merged.general.scratchRoot).toBe('/home/bob/scratch')
     expect(merged.appearance.theme).toBe('dark')
+    expect(merged.appearance.sidebarActivityTime).toBe(false)
     expect(merged.thread.promptCacheExpiryNotice).toBe(false)
     expect(merged.git.worktreeRoot).toBe('/home/bob/wt')
     expect(merged.git.newSessionWorkspace).toBe('worktree')
@@ -722,7 +725,7 @@ describe('sync provider whitelist & sanitization', () => {
     const exported = exportPortableWorkspace({
       settings: {
         general: { language: 'zh-CN', defaultAgent: 'codex', sendKey: 'enter' },
-        appearance: { theme: 'dark', zoom: 1 },
+        appearance: { theme: 'dark', zoom: 1, sidebarActivityTime: false },
       },
       memories: [
         {
@@ -797,6 +800,7 @@ describe('sync provider whitelist & sanitization', () => {
       fields: {
         'general.language': 'zh-CN',
         'appearance.theme': 'dark',
+        'appearance.sidebarActivityTime': false,
       },
     })
 

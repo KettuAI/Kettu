@@ -61,7 +61,7 @@ import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { shortAgo } from '@renderer/lib/format'
+import { compactAgo, shortAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -417,9 +417,10 @@ const BotRowTime = memo(function BotRowTime({
   away: boolean
   lastActivityAt: number | null
 }) {
+  useTranslation('common')
   const now = useNow()
   if (away || !lastActivityAt) return null
-  return <span className="kettu-bot-row__time">{shortAgo(lastActivityAt, now)}</span>
+  return <span className="kettu-bot-row__time">{compactAgo(lastActivityAt, now)}</span>
 })
 
 /**
