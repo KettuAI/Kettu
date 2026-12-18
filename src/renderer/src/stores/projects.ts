@@ -13,6 +13,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { dissolveProjectGroup, normalizeReorderedGroups } from '@shared/project-groups'
+import { reorderPinnedProjectOrder } from '@shared/session-pin'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { mergeStructural } from './settings-store'
@@ -308,78 +309,48 @@ export function pinnedProjectOrder(
   return order && order.length > 0 ? order : undefined
 }
 
-/**
- * Computes the next persisted `pinnedProjectOrder` after moving the visible pinned folder at
- * `from` to `to`, keeping any hidden entries (such as filtered hosts or an empty pinned No project
- * group) in place relative to their neighbors.
- */
-export function reorderPinnedProjectOrder(
-  currentOrder: readonly string[] | null | undefined,
-  visibleKeys: readonly string[],
-  from: number,
-  to: number,
-): string[] | null {
-  if (from === to || from < 0 || to < 0 || from >= visibleKeys.length || to >= visibleKeys.length) {
-    return null
-  }
-  const nextVisible = [...visibleKeys]
-  const [moved] = nextVisible.splice(from, 1)
-  if (!moved) return null
-  nextVisible.splice(to, 0, moved)
-
-  const base: string[] = []
-  const seen = new Set<string>()
-  for (const key of currentOrder ?? []) {
-    if (!seen.has(key)) {
-      seen.add(key)
-      base.push(key)
-    }
-  }
-  for (const key of visibleKeys) {
-    if (!seen.has(key)) {
-      seen.add(key)
-      base.push(key)
-    }
-  }
-
-  const rest = base.filter((key) => key !== moved)
-  const beforeKey = nextVisible[to + 1]
-  if (beforeKey !== undefined) {
-    const at = rest.indexOf(beforeKey)
-    rest.splice(at < 0 ? rest.length : at, 0, moved)
-  } else {
-    const afterKey = nextVisible[to - 1]
-    const at = afterKey !== undefined ? rest.indexOf(afterKey) : -1
-    rest.splice(at < 0 ? rest.length : at + 1, 0, moved)
-  }
-  return rest
-}
+export { reorderPinnedProjectOrder }
 
 /**
- * The pinned projects and No project groups of `hosts`, in the user's custom pinned order once
- * reordered (with newly pinned or unlisted folders after them, in the order they were pinned).
+ * The pinned projects and No project groups of `hosts` (or of every host when `hosts` is null),
+ * in the user's custom pinned order once reordered (with newly pinned or unlisted folders after
+ * them, in the order they were pinned).
  */
 export function pinnedFolders(
   projects: readonly Project[],
   noProjects: Readonly<Record<string, NoProject>>,
-  hosts: readonly (string | null)[] = [null],
+  hosts: readonly (string | null)[] | null = [null],
 ): PinnedFolder[] {
   const folders: PinnedFolder[] = []
   for (const project of projects) {
     const hostId = hostOfPath(project.path)
-    if (project.pinnedAt != null && !isProjectArchived(project) && hosts.includes(hostId)) {
+    if (
+      project.pinnedAt != null &&
+      !isProjectArchived(project) &&
+      (hosts === null || hosts.includes(hostId))
+    ) {
       folders.push({ project, hostId, pinnedAt: project.pinnedAt })
     }
   }
-  for (const hostId of hosts) {
-    const pinnedAt = noProjects[noProjectKey(hostId)]?.pinnedAt
-    if (pinnedAt != null) folders.push({ project: null, hostId, pinnedAt })
+  if (hosts === null) {
+    for (const [key, entry] of Object.entries(noProjects)) {
+      if (entry.pinnedAt != null) {
+        folders.push({ project: null, hostId: key === '' ? null : key, pinnedAt: entry.pinnedAt })
+      }
+    }
+  } else {
+    for (const hostId of hosts) {
+      const pinnedAt = noProjects[noProjectKey(hostId)]?.pinnedAt
+      if (pinnedAt != null) folders.push({ project: null, hostId, pinnedAt })
+    }
   }
   const order = pinnedProjectOrder(noProjects)
   if (!order) {
     return folders.sort(
       (a, b) =>
-        a.pinnedAt - b.pinnedAt || (a.project?.path ?? '').localeCompare(b.project?.path ?? ''),
+        a.pinnedAt - b.pinnedAt ||
+        (a.project?.path ?? '').localeCompare(b.project?.path ?? '') ||
+        (a.hostId ?? '').localeCompare(b.hostId ?? ''),
     )
   }
   const rank = new Map<string, number>()
@@ -390,7 +361,11 @@ export function pinnedFolders(
     const rankA = rank.get(pinnedFolderKey(a)) ?? Number.POSITIVE_INFINITY
     const rankB = rank.get(pinnedFolderKey(b)) ?? Number.POSITIVE_INFINITY
     if (rankA !== rankB) return rankA - rankB
-    return a.pinnedAt - b.pinnedAt || (a.project?.path ?? '').localeCompare(b.project?.path ?? '')
+    return (
+      a.pinnedAt - b.pinnedAt ||
+      (a.project?.path ?? '').localeCompare(b.project?.path ?? '') ||
+      (a.hostId ?? '').localeCompare(b.hostId ?? '')
+    )
   })
 }
 

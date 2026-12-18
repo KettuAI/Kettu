@@ -192,3 +192,55 @@ export function mergePinnedSessionOrder(params: {
   let cursor = 0
   return baseOrder.map((id) => (own.has(id) ? uniqueReordered[cursor++]! : id))
 }
+
+/**
+ * Computes the next persisted `pinnedProjectOrder` after moving the visible pinned folder at
+ * `from` to `to`, keeping other hosts' pins and hidden entries (such as offline hosts or an empty
+ * pinned No project group) in their existing global slots while updating only the visible subset
+ * in place.
+ *
+ * When no custom order exists yet, `globalOrder` seeds the base order across every host in its
+ * current displayed order so a per-host reorder never pushes other hosts' pins to the end.
+ */
+export function reorderPinnedProjectOrder(
+  currentOrder: readonly string[] | null | undefined,
+  visibleKeys: readonly string[],
+  from: number,
+  to: number,
+  globalOrder?: readonly string[],
+): string[] | null {
+  if (from === to || from < 0 || to < 0 || from >= visibleKeys.length || to >= visibleKeys.length) {
+    return null
+  }
+  const nextVisible = [...visibleKeys]
+  const [moved] = nextVisible.splice(from, 1)
+  if (!moved) return null
+  nextVisible.splice(to, 0, moved)
+
+  const uniqueReordered: string[] = []
+  const own = new Set<string>()
+  for (const key of nextVisible) {
+    if (!own.has(key)) {
+      own.add(key)
+      uniqueReordered.push(key)
+    }
+  }
+
+  const baseOrder: string[] = []
+  const seen = new Set<string>()
+  const append = (list: readonly string[] | null | undefined) => {
+    if (!list) return
+    for (const key of list) {
+      if (!seen.has(key)) {
+        seen.add(key)
+        baseOrder.push(key)
+      }
+    }
+  }
+  append(currentOrder)
+  append(globalOrder)
+  append(uniqueReordered)
+
+  let cursor = 0
+  return baseOrder.map((key) => (own.has(key) ? uniqueReordered[cursor++]! : key))
+}

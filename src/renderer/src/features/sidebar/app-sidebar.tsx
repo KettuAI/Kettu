@@ -2258,11 +2258,14 @@ const PinnedGroup = memo(function PinnedGroup({
   const canReorderFolders = canReorderPinnedProjects(localNoProject) && folders.length > 1
   const handlePinnedFolderMove = useCallback(
     (from: number, to: number) => {
+      const { projects: allHostProjects, noProjects: allNoProjects } = useProjectsStore.getState()
+      const globalOrder = pinnedFolders(allHostProjects, allNoProjects, null).map(pinnedFolderKey)
       const nextOrder = reorderPinnedProjectOrder(
         localNoProject?.pinnedProjectOrder,
         folders.map(pinnedFolderKey),
         from,
         to,
+        globalOrder,
       )
       if (!nextOrder) return
       useProjectsStore

@@ -582,4 +582,125 @@ describe('webApi avatars and resync recovery', () => {
     const [pngBatch] = write.mock.calls.at(-1)! as unknown as [FakeClipboardItem[]]
     expect(Object.keys(pngBatch[0]!.items)).toEqual(['image/png'])
   })
+
+  it('converts non-PNG raster images (JPEG/WebP) to image/png before writing to the clipboard', async () => {
+    const write = vi.fn(async () => {})
+    stubBrowserGlobals()
+    vi.stubGlobal('navigator', {
+      platform: 'MacIntel',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0',
+      languages: ['en-US'],
+      clipboard: { write, writeText: vi.fn(async () => {}) },
+    })
+
+    class FakeClipboardItem {
+      constructor(public readonly items: Record<string, Blob>) {}
+    }
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem)
+
+    const encodedPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const bitmapClose = vi.fn()
+    const createBitmap = vi.fn(async () => ({ width: 320, height: 240, close: bitmapClose }))
+    const drawImage = vi.fn()
+    const convertToBlob = vi.fn(async () => new Blob([encodedPng], { type: 'image/png' }))
+    class FakeOffscreenCanvas {
+      constructor(
+        public readonly width: number,
+        public readonly height: number,
+      ) {}
+      getContext(kind: string) {
+        return kind === '2d' ? { drawImage } : null
+      }
+      convertToBlob = convertToBlob
+    }
+    vi.stubGlobal('createImageBitmap', createBitmap)
+    vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas)
+
+    const { webApi } = await import('./api')
+    const { link } = createFakeLink(async () => null)
+    const api = webApi(link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+
+    // Carried JPEG bytes convert to PNG before writing ClipboardItem.
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0])
+    await api.media.copyImage({ bytes: jpegBytes, mimeType: 'image/jpeg', name: 'photo.jpg' })
+    expect(createBitmap).toHaveBeenCalledTimes(1)
+    expect(drawImage).toHaveBeenCalledTimes(1)
+    expect(convertToBlob).toHaveBeenCalledWith({ type: 'image/png' })
+    expect(bitmapClose).toHaveBeenCalledTimes(1)
+    const [jpegBatch] = write.mock.calls[0]! as unknown as [FakeClipboardItem[]]
+    expect(Object.keys(jpegBatch[0]!.items)).toEqual(['image/png'])
+    expect(jpegBatch[0]!.items['image/png']!.type).toBe('image/png')
+    expect(new Uint8Array(await jpegBatch[0]!.items['image/png']!.arrayBuffer())).toEqual(
+      encodedPng,
+    )
+
+    // Fetched JPEG URLs also convert to PNG before writing ClipboardItem.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(jpegBytes, { headers: { 'Content-Type': 'image/jpeg' } })),
+    )
+    await api.media.copyImage('/media/token/photo.jpg')
+    expect(createBitmap).toHaveBeenCalledTimes(2)
+    expect(bitmapClose).toHaveBeenCalledTimes(2)
+    const [fetchedBatch] = write.mock.calls[1]! as unknown as [FakeClipboardItem[]]
+    expect(Object.keys(fetchedBatch[0]!.items)).toEqual(['image/png'])
+
+    // PNG writes directly without canvas re-encoding.
+    const rawPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+    await api.media.copyImage({ bytes: rawPng, mimeType: 'image/png', name: 'shot.png' })
+    expect(createBitmap).toHaveBeenCalledTimes(2)
+
+    // Fallback path when createImageBitmap and OffscreenCanvas are unavailable (Image + <canvas>).
+    vi.stubGlobal('createImageBitmap', undefined)
+    vi.stubGlobal('OffscreenCanvas', undefined)
+    const htmlDraw = vi.fn()
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-webp')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    class FakeImage {
+      crossOrigin = ''
+      src = ''
+      naturalWidth = 100
+      naturalHeight = 50
+      decode = vi.fn(async () => {})
+    }
+    vi.stubGlobal('Image', FakeImage)
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      title: 'Kettu',
+      hasFocus: () => true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      createElement: (tag: string) => {
+        if (tag !== 'canvas') throw new Error(`Unexpected tag ${tag}`)
+        return {
+          width: 0,
+          height: 0,
+          getContext: (kind: string) => (kind === '2d' ? { drawImage: htmlDraw } : null),
+          toBlob: (cb: (blob: Blob | null) => void) =>
+            cb(new Blob([encodedPng], { type: 'image/png' })),
+        }
+      },
+    })
+
+    try {
+      await api.media.copyImage({
+        bytes: new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+        mimeType: 'image/webp',
+        name: 'pic.webp',
+      })
+      expect(htmlDraw).toHaveBeenCalledTimes(1)
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-webp')
+      const [webpBatch] = write.mock.calls.at(-1)! as unknown as [FakeClipboardItem[]]
+      expect(Object.keys(webpBatch[0]!.items)).toEqual(['image/png'])
+    } finally {
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+    }
+  })
 })

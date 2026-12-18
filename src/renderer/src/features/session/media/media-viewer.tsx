@@ -527,7 +527,8 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
                 height: Math.max(1, Math.round(view.pixels.height * view.zoom.fit)),
               }
             : null
-        if (MAIN_DECODES.has(ready.mimeType) || (!isWeb && isSvg)) {
+        const mimeType = (ready.mimeType.split(';')[0] ?? '').trim().toLowerCase()
+        if (mimeType === 'image/png' || (!isWeb && (MAIN_DECODES.has(mimeType) || isSvg))) {
           await window.kettu.media.copyImage(media, fitted ? { size: fitted } : undefined)
         } else {
           const source =
