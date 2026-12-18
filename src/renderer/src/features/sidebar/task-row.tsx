@@ -629,7 +629,7 @@ const OriginRowItem = memo(function OriginRowItem({
   const cache = useSessionCache(summary)
   const gone = useGoneLabel(cache)
   const expiring = cache?.state === 'ending' ? cache.cache : null
-  const status = rowStatus(node, true)
+  const status = rowStatus(node, false)
   const hasDraft = useHasSessionDraft(summary.id)
   const hasEndContent = hasDraft || (!away && hasSessionIndicator(status, expiring))
   const open = () => openSession(summary.id, summary.projectPath)
