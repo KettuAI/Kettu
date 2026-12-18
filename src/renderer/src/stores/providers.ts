@@ -3,18 +3,19 @@
 import { useCallback, useMemo } from 'react'
 import { create } from 'zustand'
 import type { ProviderImportLink } from '@shared/provider-links'
-import type {
-  ModelProvider,
-  ProviderBalance,
-  ProviderCreateInput,
-  ProviderPresetsState,
-  ProviderRefreshModelsInput,
-  ProviderRefreshModelsResult,
-  ProviderSyncApplyInput,
-  ProviderSyncModelsResult,
-  ProviderTestInput,
-  ProviderTestResult,
-  ProviderUpdatePatch,
+import {
+  presetIconSvgDataUrl,
+  type ModelProvider,
+  type ProviderBalance,
+  type ProviderCreateInput,
+  type ProviderPresetsState,
+  type ProviderRefreshModelsInput,
+  type ProviderRefreshModelsResult,
+  type ProviderSyncApplyInput,
+  type ProviderSyncModelsResult,
+  type ProviderTestInput,
+  type ProviderTestResult,
+  type ProviderUpdatePatch,
 } from '@shared/providers'
 import { errorMessage, host, hostAt, isWindowRevokedError } from '@renderer/lib/host'
 import { useHostScope, type HostScope } from './host-scope'
@@ -44,6 +45,8 @@ export interface PendingProviderImport {
 
 interface ProvidersStore {
   byHost: Record<string, HostProvidersState>
+  /** Normalized preset/icon keys mapped to isolated `data:image/svg+xml` URLs from signed manifests. */
+  dynamicIcons: Record<string, string>
   /** Pending deep-link import targeting this computer's provider library. */
   pendingImport: PendingProviderImport | null
 }
@@ -52,6 +55,7 @@ let nextImportNonce = 1
 
 export const useProvidersStore = create<ProvidersStore>()(() => ({
   byHost: {},
+  dynamicIcons: {},
   pendingImport: null,
 }))
 
@@ -76,17 +80,46 @@ function hostKey(hostId: string | null): string {
   return hostId ?? ''
 }
 
+function mergeDynamicIcons(
+  prev: Record<string, string>,
+  presetsState: ProviderPresetsState | null,
+): Record<string, string> {
+  if (!presetsState) return prev
+  let next: Record<string, string> | null = null
+  for (const preset of presetsState.presets) {
+    if (!preset.iconSvg) continue
+    const dataUrl = presetIconSvgDataUrl(preset.iconSvg)
+    if (!dataUrl) continue
+    for (const rawKey of [preset.icon, preset.id]) {
+      const k = rawKey.trim().toLowerCase()
+      if (!k || (next ?? prev)[k] === dataUrl) continue
+      if (!next) next = { ...prev }
+      next[k] = dataUrl
+    }
+  }
+  return next ?? prev
+}
+
 function patchHost(
   hostId: string | null,
   updater: (prev: HostProvidersState) => HostProvidersState,
 ): void {
   const key = hostKey(hostId)
-  useProvidersStore.setState((s) => ({
-    byHost: {
-      ...s.byHost,
-      [key]: updater(s.byHost[key] ?? EMPTY_HOST_PROVIDERS),
-    },
-  }))
+  useProvidersStore.setState((s) => {
+    const prevEntry = s.byHost[key] ?? EMPTY_HOST_PROVIDERS
+    const nextEntry = updater(prevEntry)
+    const dynamicIcons =
+      nextEntry.presets !== prevEntry.presets
+        ? mergeDynamicIcons(s.dynamicIcons, nextEntry.presets)
+        : s.dynamicIcons
+    return {
+      byHost: {
+        ...s.byHost,
+        [key]: nextEntry,
+      },
+      dynamicIcons,
+    }
+  })
 }
 
 function upsertProvider(list: readonly ModelProvider[], next: ModelProvider): ModelProvider[] {

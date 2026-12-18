@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
+  PRESET_ICON_SVG_MAX_LENGTH,
   isLocalEndpoints,
   isLoopbackHost,
   isLoopbackUrl,
   maskKeyLast4,
   modelProtocols,
   presetBaseAddress,
+  presetIconSvgDataUrl,
   providerProtocols,
   rewritePresetEndpointsBaseUrl,
+  sanitizePresetIconSvg,
   sharedEndpointsBaseAddress,
 } from './providers'
 
@@ -141,5 +144,22 @@ describe('provider shared helpers', () => {
       anthropic: 'http://127.0.0.1:8080/anthropic',
       chat: 'http://127.0.0.1:8080/v1',
     })
+  })
+
+  it('accepts static self-contained preset icon SVGs and rejects scripts, events, and external URLs', () => {
+    const valid =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g"><stop offset="0" stop-color="#9731d0"/></linearGradient></defs><rect width="64" height="64" fill="url(#g)"/></svg>'
+    expect(sanitizePresetIconSvg(`  ${valid}  `)).toBe(valid)
+    expect(presetIconSvgDataUrl(valid)).toMatch(/^data:image\/svg\+xml;charset=utf-8,/)
+
+    expect(sanitizePresetIconSvg('<svg><script>alert(1)</script></svg>')).toBeNull()
+    expect(sanitizePresetIconSvg('<svg onload="alert(1)"><rect/></svg>')).toBeNull()
+    expect(sanitizePresetIconSvg('<svg><foreignObject><div/></foreignObject></svg>')).toBeNull()
+    expect(sanitizePresetIconSvg('<svg><image href="https://evil.test/x.png"/></svg>')).toBeNull()
+    expect(sanitizePresetIconSvg('<svg><rect fill="url(https://evil.test/g)"/></svg>')).toBeNull()
+    expect(sanitizePresetIconSvg('<svg><style>*{fill:red}</style></svg>')).toBeNull()
+    expect(sanitizePresetIconSvg('<svg></svg><svg></svg>')).toBeNull()
+    expect(sanitizePresetIconSvg(`<svg>${'a'.repeat(PRESET_ICON_SVG_MAX_LENGTH)}</svg>`)).toBeNull()
+    expect(presetIconSvgDataUrl('<svg onload="x"></svg>')).toBeNull()
   })
 })

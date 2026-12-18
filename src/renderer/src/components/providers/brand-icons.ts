@@ -125,6 +125,7 @@ import zenmuxSvg from '@lobehub/icons-static-svg/icons/zenmux.svg?raw'
 import yiSvg from '@lobehub/icons-static-svg/icons/zeroone-color.svg?raw'
 import zhipuUrl from '@lobehub/icons-static-svg/icons/zhipu-color.svg'
 import type { HarnessId } from '@shared/thread'
+import apophiscodeUrl from '@renderer/assets/providers/apophiscode.svg'
 import hrouterUrl from '@renderer/assets/providers/hrouter.svg'
 import infistarUrl from '@renderer/assets/providers/infistar.svg'
 import yuyuUrl from '@renderer/assets/providers/yuyu.svg'
@@ -143,6 +144,7 @@ const BRAND_ASSETS: Readonly<Record<string, BrandAsset>> = {
   alibaba: { kind: 'img', src: alibabaUrl },
   anthropic: { kind: 'inline', svg: anthropicSvg },
   antigravity: { kind: 'agent', agent: 'antigravity' },
+  apophiscode: { kind: 'img', src: apophiscodeUrl, tile: true },
   arcee: { kind: 'img', src: arceeUrl },
   ark: { kind: 'img', src: arkUrl },
   azure: { kind: 'img', src: azureUrl },
@@ -289,6 +291,7 @@ const BRAND_ALIASES: Readonly<Record<string, string>> = {
   allenai: 'ai2',
   amazon: 'bedrock',
   antgroup: 'ling',
+  'apophiscode-com': 'apophiscode',
   'arcee-ai': 'arcee',
   'ark-coding': 'ark',
   aws: 'bedrock',
