@@ -2289,9 +2289,11 @@ export class BotManager {
     if (this.disposed) return prev.catch(() => {})
     const next = prev.then(write, write)
     this.botWrites.set(botId, next)
-    void next.finally(() => {
-      if (this.botWrites.get(botId) === next) this.botWrites.delete(botId)
-    })
+    void next
+      .finally(() => {
+        if (this.botWrites.get(botId) === next) this.botWrites.delete(botId)
+      })
+      .catch(() => {})
     return next
   }
 
@@ -7349,6 +7351,7 @@ export class BotManager {
     botId: string
     paths: readonly string[]
     reason: string
+    cleanupGrants?: boolean
   }): Promise<
     | { kind: 'denied'; reason: string }
     | { kind: 'not_registered'; missingPaths: string[] }
@@ -7413,19 +7416,44 @@ export class BotManager {
       }
     }
 
+    const staleGrantByKey = new Map<string, { path: string; name: string }>()
+    if (params.cleanupGrants !== false) {
+      for (const grant of bot.grants) {
+        if (grant.kind !== 'project' || grant.hostId !== null) continue
+        const target = {
+          path: grant.path,
+          name: grant.name?.trim() || path.basename(grant.path) || grant.path,
+        }
+        for (const candidatePath of await this.targetPaths(null, grant.path)) {
+          const key = normalizeBotProjectPath(candidatePath, platform)
+          if (key && !staleGrantByKey.has(key)) {
+            staleGrantByKey.set(key, target)
+          }
+        }
+      }
+    }
+
     const matched: { path: string; name: string }[] = []
     const matchedKeys = new Set<string>()
     const notRegistered: string[] = []
     const seenMissing = new Set<string>()
     for (const { raw, expanded } of candidates) {
       const directKey = normalizeBotProjectPath(expanded, platform)
-      let found = directKey ? registeredByKey.get(directKey) : undefined
+      let canonicalKey = ''
+      let found: { path: string; name: string } | undefined = directKey
+        ? registeredByKey.get(directKey)
+        : undefined
       if (!found) {
         const canonical = await realpath(expanded).catch(() => null)
         if (canonical) {
-          const canonicalKey = normalizeBotProjectPath(canonical, platform)
+          canonicalKey = normalizeBotProjectPath(canonical, platform)
           if (canonicalKey) found = registeredByKey.get(canonicalKey)
         }
+      }
+      if (!found && staleGrantByKey.size > 0) {
+        found =
+          (directKey ? staleGrantByKey.get(directKey) : undefined) ??
+          (canonicalKey ? staleGrantByKey.get(canonicalKey) : undefined)
       }
       if (found) {
         const key = normalizeBotProjectPath(found.path, platform)
@@ -7521,23 +7549,46 @@ export class BotManager {
 
     const removedProjects: { path: string; name: string }[] = []
     const alreadyGone: string[] = []
-    const removedKeys = new Set<string>()
+    const cleanupKeys = new Set<string>()
     const handledKeys = new Set<string>()
 
     for (const raw of params.projectPaths) {
       const directKey = normalizeBotProjectPath(raw, platform)
+      let canonicalKey = ''
       let found = directKey ? registeredByKey.get(directKey) : undefined
       if (!found) {
         const canonical = await realpath(raw).catch(() => null)
         if (canonical) {
-          const canonicalKey = normalizeBotProjectPath(canonical, platform)
+          canonicalKey = normalizeBotProjectPath(canonical, platform)
           if (canonicalKey) found = registeredByKey.get(canonicalKey)
         }
       }
       if (!found) {
-        if (directKey && !handledKeys.has(directKey)) {
-          handledKeys.add(directKey)
+        const trimmed = raw.trim()
+        const isSafeAbs =
+          trimmed.length > 0 &&
+          !trimmed.includes('\0') &&
+          !trimmed.split(/[/\\]+/).some((segment) => segment === '..') &&
+          (platform === 'win32'
+            ? /^[a-zA-Z]:[\\/]/.test(trimmed) || /^\\\\[^\\]+\\[^\\]+/.test(trimmed)
+            : trimmed.startsWith('/'))
+        const dedupeKey = canonicalKey || directKey
+        if (dedupeKey && !handledKeys.has(dedupeKey)) {
+          handledKeys.add(dedupeKey)
+          if (directKey) handledKeys.add(directKey)
           alreadyGone.push(raw)
+          // Retry after a failed grant write still cleans up grants for confirmed paths.
+          if (isSafeAbs) {
+            if (directKey) cleanupKeys.add(directKey)
+            if (canonicalKey) cleanupKeys.add(canonicalKey)
+            for (const p of await this.targetPaths(null, trimmed)) {
+              const key = normalizeBotProjectPath(p, platform)
+              if (key) {
+                handledKeys.add(key)
+                cleanupKeys.add(key)
+              }
+            }
+          }
         }
         continue
       }
@@ -7551,15 +7602,15 @@ export class BotManager {
       const removed = await this.deps.removeProject(found.path)
       if (removed) {
         removedProjects.push({ path: found.path, name: found.name })
-        if (primaryKey) removedKeys.add(primaryKey)
-        for (const k of pathKeys) removedKeys.add(k)
       } else {
         alreadyGone.push(found.path)
       }
+      if (primaryKey) cleanupKeys.add(primaryKey)
+      for (const k of pathKeys) cleanupKeys.add(k)
     }
 
     let removedGrantCount = 0
-    if (params.cleanupGrants !== false && removedKeys.size > 0) {
+    if (params.cleanupGrants !== false && cleanupKeys.size > 0) {
       let nextBot: Bot | null = null
       await this.writeBot(bot.id, async () => {
         const current = this.bots.get(bot.id) ?? bot
@@ -7569,7 +7620,7 @@ export class BotManager {
             const grantKeys = (await this.targetPaths(null, grant.path))
               .map((p) => normalizeBotProjectPath(p, platform))
               .filter((k) => k.length > 0)
-            if (grantKeys.some((k) => removedKeys.has(k))) {
+            if (grantKeys.some((k) => cleanupKeys.has(k))) {
               removedGrantCount++
               continue
             }

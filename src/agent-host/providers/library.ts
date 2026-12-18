@@ -436,6 +436,8 @@ export class ProviderLibrary implements ProviderLibraryService {
     string,
     { generation: number; promise: Promise<boolean> }
   >()
+  private readonly inFlightRemovals = new Map<string, Promise<void>>()
+  private readonly pendingRemovalNotify = new Set<string>()
   private secretKeysHydrated = false
   private keysPlainText = false
   private readonly listeners = new Set<() => void>()
@@ -546,6 +548,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       this.configGeneration.clear()
       this.modelsCheckedAt.clear()
       this.inFlightModelRefresh.clear()
+      this.pendingRemovalNotify.clear()
       for (const item of parsed.providers) {
         const sanitized = this.sanitizeStored(item)
         if (sanitized && !this.entries.has(sanitized.id)) {
@@ -989,6 +992,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     try {
       this.entries.set(id, stored)
+      this.pendingRemovalNotify.delete(id)
       this.bumpConfigGeneration(id)
       await this.persist()
     } catch (error) {
@@ -1146,18 +1150,47 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   async remove(providerId: string): Promise<void> {
-    const existed = this.entries.delete(providerId)
-    const prevSecret = this.secretKeys.get(providerId)
-    this.secretKeys.delete(providerId)
-    this.modelsCheckedAt.delete(providerId)
-    this.inFlightModelRefresh.delete(providerId)
-    this.configGeneration.delete(providerId)
-    if (prevSecret) removeLogSecret(prevSecret)
+    const prev = this.inFlightRemovals.get(providerId)
+    const run = (prev ? prev.catch(() => {}) : Promise.resolve()).then(() =>
+      this.removeOnce(providerId),
+    )
+    this.inFlightRemovals.set(providerId, run)
+    try {
+      await run
+    } finally {
+      if (this.inFlightRemovals.get(providerId) === run) {
+        this.inFlightRemovals.delete(providerId)
+      }
+    }
+  }
+
+  private async removeOnce(providerId: string): Promise<void> {
+    const existing = this.entries.get(providerId)
+    if (existing) {
+      this.entries.delete(providerId)
+      try {
+        await this.persist()
+      } catch (error) {
+        if (!this.entries.has(providerId)) {
+          this.entries.set(providerId, existing)
+        }
+        throw error
+      }
+      this.modelsCheckedAt.delete(providerId)
+      this.inFlightModelRefresh.delete(providerId)
+      this.configGeneration.delete(providerId)
+      this.pendingRemovalNotify.add(providerId)
+    }
+
     // Always clear any stored secret even if metadata was already missing.
     await this.deps.saveSecretKey(providerId, null)
-    if (!existed) return
-    await this.persist()
-    this.notify()
+    const prevSecret = this.secretKeys.get(providerId)
+    this.secretKeys.delete(providerId)
+    if (prevSecret) removeLogSecret(prevSecret)
+
+    if (this.pendingRemovalNotify.delete(providerId)) {
+      this.notify()
+    }
   }
 
   /**
@@ -1322,6 +1355,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       updatedAt: now,
     }
     this.entries.set(item.id, created)
+    this.pendingRemovalNotify.delete(item.id)
     this.bumpConfigGeneration(item.id)
     await this.persist()
     this.notify()
@@ -1330,7 +1364,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   /** 移除远端同步删除的模型服务商结构，并按安全规范清理对应孤儿密钥与广播刷新。 */
   async syncRemoveStructure(providerId: string): Promise<boolean> {
-    if (!this.entries.has(providerId)) return false
+    if (!this.entries.has(providerId) && !this.pendingRemovalNotify.has(providerId)) return false
     await this.remove(providerId)
     return true
   }
