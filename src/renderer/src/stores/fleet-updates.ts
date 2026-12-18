@@ -2140,16 +2140,20 @@ export async function cancelFleetNode(hostId: string | null): Promise<void> {
   }
 }
 
-/** Skips a single host for the remainder of the current batch (e.g. unsaved files or failures). */
-export async function skipFleetNode(hostId: string | null): Promise<void> {
+/**
+ * Skips a single host for the remainder of the current batch (e.g. unsaved files or failures).
+ * Returns true when skipped, or false if cancelling a pending remote confirmation failed.
+ */
+export async function skipFleetNode(hostId: string | null): Promise<boolean> {
   const key = hostKey(hostId)
   if (hostId !== null) {
-    immediateRestartHosts.delete(hostId)
-    stalledRestartSignatures.delete(hostId)
     const status = useFleetUpdatesStore.getState().remoteStatuses[hostId]
     if (status?.confirmation) {
-      await confirmFleetNode(hostId, status.confirmation.requestId, 'cancel')
+      const settled = await confirmFleetNode(hostId, status.confirmation.requestId, 'cancel')
+      if (!settled) return false
     }
+    immediateRestartHosts.delete(hostId)
+    stalledRestartSignatures.delete(hostId)
   }
   useFleetUpdatesStore.setState((s) => {
     const nextErrors = { ...s.localErrors }
@@ -2167,6 +2171,7 @@ export async function skipFleetNode(hostId: string | null): Promise<void> {
       ...(restartsChanged ? { restartSessions: nextRestarts } : {}),
     }
   })
+  return true
 }
 
 /** Cancels every non-restarting client node and active harness update in the current batch. */

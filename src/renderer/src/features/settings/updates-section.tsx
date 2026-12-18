@@ -359,8 +359,8 @@ function InlineTaskDrawer({
 
   const handleSkip = async (): Promise<void> => {
     if (!node.id) return
-    await skipFleetNode(node.id)
-    onCollapse()
+    const skipped = await skipFleetNode(node.id)
+    if (skipped) onCollapse()
   }
 
   return (

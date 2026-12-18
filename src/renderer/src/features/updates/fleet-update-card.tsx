@@ -927,8 +927,8 @@ export function FleetTaskDialog({
 
   const handleSkip = async (): Promise<void> => {
     if (!node.id) return
-    await skipFleetNode(node.id)
-    onClose()
+    const skipped = await skipFleetNode(node.id)
+    if (skipped) onClose()
   }
 
   return (

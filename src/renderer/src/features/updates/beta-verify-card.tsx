@@ -38,7 +38,7 @@ export function BetaVerifyCard({ onHoldChange }: { onHoldChange?: (holding: bool
   const [phase, setPhase] = useState<CardPhase>('prompt')
   const [trackedVersion, setTrackedVersion] = useState<string | null>(beta?.version ?? null)
   const [reason, setReason] = useState('')
-  const [submitting, setSubmitting] = useState<BetaVerdict | 'snooze' | null>(null)
+  const [submitting, setSubmitting] = useState<BetaVerdict | 'snooze' | 'dismiss' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [thanksMeta, setThanksMeta] = useState<{ verdict: BetaVerdict; points: number } | null>(
     null,
@@ -86,12 +86,21 @@ export function BetaVerifyCard({ onHoldChange }: { onHoldChange?: (holding: bool
   const approvePoints = status?.rewards.approveAccuratePoints ?? 2
   const blockPoints = status?.rewards.blockAccuratePoints ?? 3
   const maxPoints = Math.max(approvePoints, blockPoints)
-  const canSnooze = beta?.snoozedUntilMinutes == null
+  const canSnooze = beta?.snoozedUntilMinutes == null || activeMinutes >= beta.snoozedUntilMinutes
 
-  const handleDismiss = (): void => {
-    setPhase('closed')
-    void dismissBetaPrompt()
-    toast(t('updates:beta.dismissedToast'), undefined, { tone: 'info' })
+  const handleDismiss = async (): Promise<void> => {
+    if (submitting) return
+    setError(null)
+    setSubmitting('dismiss')
+    try {
+      await dismissBetaPrompt()
+      setPhase('closed')
+      toast(t('updates:beta.dismissedToast'), undefined, { tone: 'info' })
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setSubmitting(null)
+    }
   }
 
   const handleSnooze = async (): Promise<void> => {
@@ -180,8 +189,9 @@ export function BetaVerifyCard({ onHoldChange }: { onHoldChange?: (holding: bool
                 <button
                   type="button"
                   aria-label={t('updates:close')}
-                  onClick={handleDismiss}
-                  className="absolute top-1.75 right-1.75 grid size-5 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-(--shell-faint) transition-colors duration-(--duration-fast) hover:bg-(--shell-hover) hover:text-(--shell-ink) focus-visible:focus-ring"
+                  disabled={submitting !== null}
+                  onClick={() => void handleDismiss()}
+                  className="absolute top-1.75 right-1.75 grid size-5 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-(--shell-faint) transition-colors duration-(--duration-fast) hover:bg-(--shell-hover) hover:text-(--shell-ink) focus-visible:focus-ring disabled:opacity-50"
                 />
               }
             >
@@ -248,7 +258,11 @@ export function BetaVerifyCard({ onHoldChange }: { onHoldChange?: (holding: bool
                   if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                     event.preventDefault()
                     void handleSubmitReport()
-                  } else if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                  } else if (
+                    event.key === 'Escape' &&
+                    !event.nativeEvent.isComposing &&
+                    !submitting
+                  ) {
                     event.preventDefault()
                     setError(null)
                     setPhase('prompt')
