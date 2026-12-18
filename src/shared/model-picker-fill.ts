@@ -8,6 +8,11 @@ export interface ModelPickerFillState {
   sig: string
   count: number
   phase: ModelPickerFillPhase
+  /**
+   * Adaptive popover height target (px) when eliminating leftover space smaller than one row.
+   * Omitted or null keeps the popover's default CSS height.
+   */
+  targetHeight?: number | null
 }
 
 export interface ModelPickerFillStepInput {
@@ -21,14 +26,42 @@ export interface ModelPickerFillStepInput {
   popHeight: number
   baselineHeight: number
   cardOverflow: boolean
+  /** Measured overflow (px) of the list/card beyond its current box when cardOverflow is true. */
+  overflowHeight?: number
   /** Measured height (px) of one rendered option row; promotes floor(spare / rowHeight) in one step. */
   rowHeight?: number
   /** Upper bound on promotions per cycle to stay strictly below React's nested update limit. */
   maxPromotions?: number
+  /**
+   * When true, eliminate leftover space smaller than one row while models remain under More models
+   * by either promoting one more row and growing targetHeight or shrinking targetHeight by leftover.
+   */
+  adaptHeight?: boolean
+  /** Maximum popover height (px) allowed by available room (--ui-mdpc-room). */
+  maxHeight?: number
+  /** Minimum popover height (px) required by the rail's own items so icons never overlap or clip. */
+  minHeight?: number
 }
 
 export const MODEL_PICKER_MIN_SPARE_PX = 24
 export const MODEL_PICKER_MAX_PROMOTIONS = 20
+
+function isPositiveFinite(n: number | undefined): n is number {
+  return n !== undefined && Number.isFinite(n) && n > 0
+}
+
+function makeState(
+  sig: string,
+  count: number,
+  phase: ModelPickerFillPhase,
+  adaptHeight: boolean,
+  targetHeight?: number | null,
+): ModelPickerFillState {
+  if (!adaptHeight) {
+    return { sig, count, phase }
+  }
+  return { sig, count, phase, targetHeight: targetHeight ?? null }
+}
 
 function growStep(
   spareHeight: number,
@@ -39,8 +72,8 @@ function growStep(
 ): number {
   const limit = Math.min(remainingMoreCount, budget)
   if (limit <= 0) return 0
-  const hasRowHeight = rowHeight !== undefined && Number.isFinite(rowHeight) && rowHeight > 0
-  const reclaim = moreHeight > 0 && Number.isFinite(moreHeight) ? moreHeight : 0
+  const hasRowHeight = isPositiveFinite(rowHeight)
+  const reclaim = isPositiveFinite(moreHeight) ? moreHeight : 0
   if (hasRowHeight) {
     // Reclaim the More models row height when doing so lets every remaining model fit directly.
     if (
@@ -58,17 +91,59 @@ function growStep(
   return 1
 }
 
-function shrinkStep(
-  promoted: number,
-  popHeight: number,
-  baselineHeight: number,
-  rowHeight?: number,
-): number {
-  const excess = popHeight - baselineHeight
-  if (excess > 0 && rowHeight !== undefined && Number.isFinite(rowHeight) && rowHeight > 0) {
+function shrinkStep(promoted: number, excess: number, rowHeight?: number): number {
+  if (excess > 0 && isPositiveFinite(rowHeight)) {
     return Math.min(promoted, Math.max(1, Math.floor(excess / rowHeight)))
   }
   return Math.min(promoted, 1)
+}
+
+function adaptLeftoverStep(params: {
+  sig: string
+  promoted: number
+  remainingMoreCount: number
+  budget: number
+  spareHeight: number
+  moreHeight: number
+  popHeight: number
+  baselineHeight: number
+  rowHeight: number
+  maxHeight?: number
+  minHeight?: number
+}): ModelPickerFillState {
+  const {
+    sig,
+    promoted,
+    remainingMoreCount,
+    budget,
+    spareHeight,
+    moreHeight,
+    popHeight,
+    baselineHeight,
+    rowHeight,
+    maxHeight,
+    minHeight,
+  } = params
+
+  const contentHeight = Math.max(0, Math.floor(popHeight - spareHeight))
+  const railFloor = isPositiveFinite(minHeight) ? Math.min(minHeight, baselineHeight) : 0
+  const roomLimit = isPositiveFinite(maxHeight) ? maxHeight : Infinity
+  const reclaim = isPositiveFinite(moreHeight) ? moreHeight : 0
+
+  // Promoting the last remaining model removes the More models row, reclaiming its height too.
+  const missing =
+    remainingMoreCount === 1
+      ? Math.max(0, Math.ceil(rowHeight - (spareHeight + reclaim)))
+      : Math.max(0, Math.ceil(rowHeight - spareHeight))
+  const grownHeight = Math.max(railFloor, Math.ceil(popHeight + missing))
+  const hasRoomToGrow = grownHeight <= roomLimit
+  const needsRailHeight = contentHeight < railFloor
+
+  if (budget >= 1 && hasRoomToGrow && (spareHeight >= rowHeight / 2 || needsRailHeight)) {
+    return makeState(sig, promoted + 1, 'grow', true, grownHeight)
+  }
+
+  return makeState(sig, promoted, 'done', true, contentHeight > 0 ? contentHeight : null)
 }
 
 /**
@@ -88,7 +163,11 @@ export function nextModelPickerFillState(
     popHeight,
     baselineHeight,
     cardOverflow,
+    overflowHeight,
     rowHeight,
+    adaptHeight = false,
+    maxHeight,
+    minHeight,
   } = input
   const maxPromotions = input.maxPromotions ?? MODEL_PICKER_MAX_PROMOTIONS
 
@@ -96,36 +175,162 @@ export function nextModelPickerFillState(
     if (!cardOverflow) {
       const step = growStep(spareHeight, moreHeight, remainingMoreCount, maxPromotions, rowHeight)
       if (step > 0) {
-        return { sig, count: step, phase: 'grow' }
+        return makeState(sig, step, 'grow', adaptHeight, null)
+      }
+      if (
+        adaptHeight &&
+        remainingMoreCount > 0 &&
+        spareHeight > 0 &&
+        isPositiveFinite(rowHeight) &&
+        spareHeight < rowHeight
+      ) {
+        return adaptLeftoverStep({
+          sig,
+          promoted: 0,
+          remainingMoreCount,
+          budget: maxPromotions,
+          spareHeight,
+          moreHeight,
+          popHeight,
+          baselineHeight,
+          rowHeight,
+          maxHeight,
+          minHeight,
+        })
       }
     }
-    return { sig, count: 0, phase: 'done' }
+    return makeState(sig, 0, 'done', adaptHeight, null)
   }
 
   if (state.phase === 'done') {
     if (cardOverflow && promoted > 0) {
-      return { sig, count: promoted - 1, phase: promoted <= 1 ? 'done' : 'shrink' }
+      const nextCount = promoted - 1
+      return makeState(
+        sig,
+        nextCount,
+        nextCount <= 0 && !adaptHeight ? 'done' : 'shrink',
+        adaptHeight,
+        null,
+      )
     }
     return null
   }
 
-  const exceeded = popHeight > baselineHeight || cardOverflow
+  const effectiveBaseline = state.targetHeight ?? baselineHeight
+  const overflow = isPositiveFinite(overflowHeight) ? overflowHeight : 0
+  const excess = Math.max(0, popHeight - effectiveBaseline, overflow)
+  const exceeded = popHeight > effectiveBaseline || cardOverflow
 
   if (state.phase === 'shrink') {
     if (exceeded && promoted > 0) {
-      const drop = shrinkStep(promoted, popHeight, baselineHeight, rowHeight)
+      if (
+        adaptHeight &&
+        state.targetHeight == null &&
+        remainingMoreCount > 0 &&
+        isPositiveFinite(rowHeight) &&
+        excess > 0 &&
+        excess < rowHeight
+      ) {
+        const neededHeight = Math.ceil(popHeight + overflow)
+        const spareIfDropped = rowHeight - excess
+        const contentIfDropped = effectiveBaseline - spareIfDropped
+        const railFloor = isPositiveFinite(minHeight) ? Math.min(minHeight, baselineHeight) : 0
+        const roomLimit = isPositiveFinite(maxHeight) ? maxHeight : Infinity
+        if (
+          neededHeight <= roomLimit &&
+          (spareIfDropped >= rowHeight / 2 || contentIfDropped < railFloor)
+        ) {
+          return makeState(sig, promoted, 'shrink', true, neededHeight)
+        }
+      }
+      const drop = shrinkStep(promoted, excess, rowHeight)
       const nextCount = Math.max(0, promoted - drop)
-      return { sig, count: nextCount, phase: nextCount <= 0 ? 'done' : 'shrink' }
+      return makeState(
+        sig,
+        nextCount,
+        nextCount <= 0 && !adaptHeight ? 'done' : 'shrink',
+        adaptHeight,
+        null,
+      )
     }
-    return { sig, count: promoted, phase: 'done' }
+    if (adaptHeight && remainingMoreCount > 0 && spareHeight > 0) {
+      const contentHeight = Math.max(0, Math.floor(popHeight - spareHeight))
+      return makeState(sig, promoted, 'done', true, contentHeight > 0 ? contentHeight : null)
+    }
+    return makeState(sig, promoted, 'done', adaptHeight, state.targetHeight ?? null)
   }
 
   // phase === 'grow'
   if (exceeded) {
-    const drop = shrinkStep(promoted, popHeight, baselineHeight, rowHeight)
+    if (adaptHeight && isPositiveFinite(rowHeight) && excess > 0) {
+      const neededHeight = Math.ceil(popHeight + overflow)
+      const roomLimit = isPositiveFinite(maxHeight) ? maxHeight : Infinity
+      if (state.targetHeight == null && remainingMoreCount > 0 && excess < rowHeight) {
+        const spareIfDropped = rowHeight - excess
+        const contentIfDropped = effectiveBaseline - spareIfDropped
+        const railFloor = isPositiveFinite(minHeight) ? Math.min(minHeight, baselineHeight) : 0
+        if (
+          neededHeight <= roomLimit &&
+          (spareIfDropped >= rowHeight / 2 || contentIfDropped < railFloor)
+        ) {
+          return makeState(sig, promoted, 'shrink', true, neededHeight)
+        }
+      } else if (
+        state.targetHeight != null &&
+        neededHeight <= roomLimit &&
+        neededHeight - baselineHeight <= rowHeight
+      ) {
+        return makeState(sig, promoted, 'shrink', true, neededHeight)
+      }
+    }
+    const drop = shrinkStep(promoted, excess, rowHeight)
     const nextCount = Math.max(0, promoted - drop)
-    return { sig, count: nextCount, phase: nextCount <= 0 ? 'done' : 'shrink' }
+    return makeState(
+      sig,
+      nextCount,
+      nextCount <= 0 && !adaptHeight ? 'done' : 'shrink',
+      adaptHeight,
+      null,
+    )
   }
+
+  if (adaptHeight && state.targetHeight != null) {
+    if (remainingMoreCount === 0) {
+      if (spareHeight > 0) {
+        const tightened = Math.max(0, Math.floor(popHeight - spareHeight))
+        return makeState(
+          sig,
+          promoted,
+          'done',
+          true,
+          tightened <= baselineHeight ? null : tightened,
+        )
+      }
+      return makeState(sig, promoted, 'done', true, state.targetHeight)
+    }
+    if (spareHeight > 0) {
+      const contentHeight = Math.max(0, Math.floor(popHeight - spareHeight))
+      const railFloor = isPositiveFinite(minHeight) ? Math.min(minHeight, baselineHeight) : 0
+      if (contentHeight < railFloor && isPositiveFinite(rowHeight)) {
+        return adaptLeftoverStep({
+          sig,
+          promoted,
+          remainingMoreCount,
+          budget: maxPromotions - promoted,
+          spareHeight,
+          moreHeight,
+          popHeight,
+          baselineHeight,
+          rowHeight,
+          maxHeight,
+          minHeight,
+        })
+      }
+      return makeState(sig, promoted, 'done', true, contentHeight > 0 ? contentHeight : null)
+    }
+    return makeState(sig, promoted, 'done', true, state.targetHeight)
+  }
+
   const step = growStep(
     spareHeight,
     moreHeight,
@@ -134,7 +339,28 @@ export function nextModelPickerFillState(
     rowHeight,
   )
   if (step > 0) {
-    return { sig, count: promoted + step, phase: 'grow' }
+    return makeState(sig, promoted + step, 'grow', adaptHeight, null)
   }
-  return { sig, count: promoted, phase: 'done' }
+  if (
+    adaptHeight &&
+    remainingMoreCount > 0 &&
+    spareHeight > 0 &&
+    isPositiveFinite(rowHeight) &&
+    spareHeight < rowHeight
+  ) {
+    return adaptLeftoverStep({
+      sig,
+      promoted,
+      remainingMoreCount,
+      budget: maxPromotions - promoted,
+      spareHeight,
+      moreHeight,
+      popHeight,
+      baselineHeight,
+      rowHeight,
+      maxHeight,
+      minHeight,
+    })
+  }
+  return makeState(sig, promoted, 'done', adaptHeight, null)
 }

@@ -439,6 +439,74 @@ function flySideFor(menuLeft: number, menuRight: number, start: number, end: num
   return right >= width || right >= left ? "right" : "left";
 }
 
+/** Measures the height (px) a vertical flex/block container's in-flow items require without flex stretch. */
+function measureFlowColumnContentHeight(el: HTMLElement): number {
+  const style = getComputedStyle(el);
+  const padTop = Number.parseFloat(style.paddingTop) || 0;
+  const padBottom = Number.parseFloat(style.paddingBottom) || 0;
+  const borderTop = Number.parseFloat(style.borderTopWidth) || 0;
+  const borderBottom = Number.parseFloat(style.borderBottomWidth) || 0;
+  const rowGap = Number.parseFloat(style.rowGap) || 0;
+
+  let content = 0;
+  let inFlowCount = 0;
+  for (let child = el.firstElementChild; child; child = child.nextElementSibling) {
+    if (!(child instanceof HTMLElement)) continue;
+    const childStyle = getComputedStyle(child);
+    if (
+      childStyle.display === "none" ||
+      childStyle.position === "absolute" ||
+      childStyle.position === "fixed"
+    ) {
+      continue;
+    }
+    const marginTop = Number.parseFloat(childStyle.marginTop) || 0;
+    const marginBottom = Number.parseFloat(childStyle.marginBottom) || 0;
+    const flexGrow = Number.parseFloat(childStyle.flexGrow) || 0;
+    const childHeight =
+      flexGrow > 0 && child.children.length > 0
+        ? measureFlowColumnContentHeight(child)
+        : child.offsetHeight;
+    content += marginTop + childHeight + marginBottom;
+    inFlowCount += 1;
+  }
+  if (inFlowCount > 1) content += rowGap * (inFlowCount - 1);
+  return Math.ceil(borderTop + padTop + content + padBottom + borderBottom);
+}
+
+/** Measures the minimum height (px) required by the rail's own items so icons never overlap or clip. */
+function measureRailMinHeight(
+  pop: HTMLElement | null,
+  card: HTMLElement | null,
+  hasRail: boolean,
+): number | undefined {
+  if (!hasRail || !pop) return undefined;
+  const first = pop.firstElementChild;
+  if (
+    !(first instanceof HTMLElement) ||
+    first === card ||
+    first.classList.contains("ui-mdpc__glow") ||
+    first.classList.contains("ui-mdpc__foot")
+  ) {
+    return undefined;
+  }
+  const h = measureFlowColumnContentHeight(first);
+  return h > 0 ? h : undefined;
+}
+
+/** Measures the spring spacer height in unscaled layout pixels, rounding down to avoid subpixel list overflow. */
+function measureSpringHeight(pop: HTMLElement | null, spring: HTMLElement | null): number {
+  if (!spring) return 0;
+  const offset = spring.offsetHeight;
+  if (!pop || pop.offsetHeight <= 0) return offset;
+  const popRect = pop.getBoundingClientRect();
+  if (popRect.height <= 0) return offset;
+  const scale = popRect.height / pop.offsetHeight;
+  if (!Number.isFinite(scale) || scale <= 0) return offset;
+  const unscaled = spring.getBoundingClientRect().height / scale;
+  return Number.isFinite(unscaled) ? Math.max(0, Math.floor(unscaled + 1e-3)) : offset;
+}
+
 /** Measures card chrome height excluding the dynamic list, More row, and spring spacer. */
 function measureCardChromeHeight(
   card: HTMLElement | null,
@@ -811,6 +879,10 @@ export function ModelPicker({
     fillList && isOpen && !busy && !cardBody && fillState.sig === fillSig
       ? Math.min(fillState.count, more.length)
       : 0;
+  const adaptiveHeight =
+    fillList && isOpen && !busy && !cardBody && more.length > 0 && fillState.sig === fillSig
+      ? (fillState.targetHeight ?? null)
+      : null;
   const place = order ? new Map(order.map((id, i) => [id, i])) : null;
   const inOrder = (list: PickerModel[]) =>
     place ? [...list].sort((a, b) => (place.get(a.id) ?? place.size) - (place.get(b.id) ?? place.size)) : list;
@@ -989,13 +1061,20 @@ export function ModelPicker({
       const limit = pop?.style.getPropertyValue("--ui-mdpc-room") ?? "";
       pop?.style.removeProperty("--ui-mdpc-room");
       const height = pop?.offsetHeight ?? 0;
+      const adapted = pop?.style.height ?? "";
+      let baseHeight = height;
+      if (adapted && pop) {
+        pop.style.removeProperty("height");
+        baseHeight = pop.offsetHeight;
+        pop.style.setProperty("height", adapted);
+      }
       if (limit) pop?.style.setProperty("--ui-mdpc-room", limit);
       const above = trigger.top - ceiling - 6 - margin;
       const below = floor - trigger.bottom - 6 - margin;
       // A menu a little taller than the room reaches into the margin rather than flip, staying 2px off the
       // edge so it adds no scroll to a scroller it sits in
       const reach = margin - 2;
-      const fits = (side === "top" ? above : below) + reach >= height;
+      const fits = (side === "top" ? above : below) + reach >= baseHeight;
       const placed = fits ? side : side === "top" ? (below > above ? "bottom" : "top") : above > below ? "top" : "bottom";
       const avail = (placed === "top" ? above : below) + reach;
       // Taller still, it slides towards its trigger to stay whole; only a view too short for all of it scrolls it
@@ -1003,7 +1082,7 @@ export function ModelPicker({
       const over = height > avail ? Math.min(height, span) - avail : 0;
       setPlacedSide(placed);
       setLift(placed === "top" ? over : -over);
-      setRoom(height > span ? Math.max(200, span) : null);
+      setRoom(Math.max(baseHeight, height) > span ? Math.max(200, span) : null);
       const next =
         left < start + margin
           ? start + margin - left
@@ -1057,9 +1136,9 @@ export function ModelPicker({
       window.removeEventListener("resize", scheduleMeasure);
       if (useTopLayer) window.removeEventListener("scroll", onScroll, true);
     };
-  }, [isOpen, useTopLayer, align, side, levelIds, cardKey, busy, cardBody, modelIds]);
+  }, [isOpen, useTopLayer, align, side, levelIds, cardKey, busy, cardBody, modelIds, adaptiveHeight]);
 
-  // Kettu: grow-only popover height while open + fill-the-list-first promotion from More models
+  // Kettu: adaptive popover height + fill-the-list-first promotion from More models
   const hasRail = Boolean(rail);
   const nextOverflowModel = remainingMore[0];
   useLayoutEffect(() => {
@@ -1075,10 +1154,10 @@ export function ModelPicker({
     if (!pop) return;
     const card = cardRef.current;
     const list = listRef.current;
-    const cardOverflow = Boolean(
-      (card && card.scrollHeight > card.clientHeight + 1) ||
-        (list && list.scrollHeight > list.clientHeight + 1),
-    );
+    const listOverflow = list ? Math.max(0, list.scrollHeight - list.clientHeight) : 0;
+    const cardSelfOverflow = card ? Math.max(0, card.scrollHeight - card.clientHeight) : 0;
+    const cardOverflow = listOverflow > 1 || cardSelfOverflow > 1;
+    const overflowHeight = cardOverflow ? listOverflow + cardSelfOverflow : 0;
 
     if (!fillList || busy || cardBody || more.length === 0) {
       settledBudgetRef.current = null;
@@ -1091,6 +1170,8 @@ export function ModelPicker({
       return;
     }
 
+    if (pop.offsetHeight <= 0) return;
+
     if (fillState.sig !== fillSig) {
       settledBudgetRef.current = null;
       const base = Math.max(openMinHeightRef.current, pop.offsetHeight);
@@ -1102,8 +1183,11 @@ export function ModelPicker({
     }
 
     const rowHeight = measureFillRowHeight(list, nextOverflowModel, anyRated);
-    const springHeight = springRef.current?.offsetHeight ?? 0;
+    const springHeight = measureSpringHeight(pop, springRef.current);
     const moreHeight = moreRef.current?.offsetHeight ?? 0;
+    const bounds = shownBounds(rootRef.current);
+    const maxHeight = room ?? Math.max(200, Math.floor(bounds.bottom - bounds.top - 4));
+    const minHeight = measureRailMinHeight(pop, card, hasRail);
 
     const next = nextModelPickerFillState({
       state: fillState,
@@ -1115,9 +1199,19 @@ export function ModelPicker({
       popHeight: pop.offsetHeight,
       baselineHeight: baselineHeightRef.current,
       cardOverflow,
+      overflowHeight,
       rowHeight,
+      adaptHeight: true,
+      maxHeight,
+      minHeight,
     });
     if (next) {
+      if (next.targetHeight != null) {
+        pop.style.minHeight = "";
+      } else if (hasRail && openMinHeightRef.current > 0) {
+        const keep = openMinHeightRef.current;
+        pop.style.minHeight = `min(${keep}px, var(--ui-mdpc-room, ${keep}px))`;
+      }
       fillPhaseRef.current = next.phase;
       setFillState(next);
       return;
@@ -1128,7 +1222,9 @@ export function ModelPicker({
       card: card?.clientHeight ?? 0,
       chrome: measureCardChromeHeight(card, list, moreRef.current, springRef.current),
     };
-    if (hasRail) {
+    if (adaptiveHeight != null) {
+      pop.style.minHeight = "";
+    } else if (hasRail) {
       const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
       openMinHeightRef.current = nextMin;
       pop.style.minHeight = `min(${nextMin}px, var(--ui-mdpc-room, ${nextMin}px))`;
@@ -1140,9 +1236,11 @@ export function ModelPicker({
     busy,
     cardBody,
     more.length,
+    room,
     fillSig,
     fillState,
     promoted,
+    adaptiveHeight,
     remainingMore.length,
     anyRated,
     nextOverflowModel,
@@ -1775,11 +1873,12 @@ export function ModelPicker({
         data-overlay-layer={isOpen ? "" : undefined}
         data-tight={room ? "" : undefined}
         style={
-          (useTopLayer && anchorPos) || shift || lift || room
+          (useTopLayer && anchorPos) || shift || lift || room || adaptiveHeight
             ? ({
                 ...(useTopLayer && anchorPos ? anchorPos : {}),
                 ...(shift || lift ? { translate: `${shift}px ${lift}px` } : {}),
                 ...(room ? { "--ui-mdpc-room": `${room}px` } : {}),
+                ...(adaptiveHeight ? { height: `${adaptiveHeight}px` } : {}),
               } as CSSProperties)
             : undefined
         }
