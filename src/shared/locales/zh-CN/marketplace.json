@@ -1739,6 +1739,9 @@
       "searchCalls": "按工具搜索",
       "noCalls": "这段时间没有调用。",
       "noFailed": "这段时间没有失败的调用。",
+      "callsLoadFailed": "无法加载调用记录。",
+      "callsRefreshFailed": "刷新调用记录失败，当前显示的为上次加载的内容，可能已过期。",
+      "retry": "重试",
       "col": {
         "time": "时间",
         "tool": "工具",
@@ -1771,6 +1774,8 @@
       "openInSession": "在会话里打开",
       "callsKept": "调用记录留 30 天。发了什么、回了什么留在会话里。",
       "noLogs": "还没有日志。每个进程启动后，这里留它最后 1 MB。",
+      "logsLoadFailed": "无法加载日志。",
+      "logsRefreshFailed": "刷新日志失败，当前显示的为上次加载的内容，可能已过期。",
       "instance": "进程",
       "live": "运行中",
       "ended": "已结束",

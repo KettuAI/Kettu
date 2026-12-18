@@ -1775,6 +1775,9 @@
       "searchCalls": "Search by tool",
       "noCalls": "No calls in this time.",
       "noFailed": "No failed calls in this time.",
+      "callsLoadFailed": "Couldn't load calls.",
+      "callsRefreshFailed": "Couldn't refresh calls. Showing the last loaded records, which may be out of date.",
+      "retry": "Try again",
       "col": {
         "time": "Time",
         "tool": "Tool",
@@ -1807,6 +1810,8 @@
       "openInSession": "Open in session",
       "callsKept": "Calls are kept for 30 days. What was sent and returned stays in the session.",
       "noLogs": "No logs yet. Each process keeps its last 1 MB here once it starts.",
+      "logsLoadFailed": "Couldn't load logs.",
+      "logsRefreshFailed": "Couldn't refresh logs. Showing the last loaded logs, which may be out of date.",
       "instance": "Process",
       "live": "running",
       "ended": "ended",
