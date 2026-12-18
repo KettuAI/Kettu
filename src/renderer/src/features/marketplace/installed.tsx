@@ -2360,6 +2360,11 @@ function InstalledSkillCard({ skill, pinHost = false }: { skill: MarketSkill; pi
       ? updateCommunitySkill(scope, skill)
       : updateManagedSkill(scope, skill))
 
+  const prefixParts: string[] = []
+  if (community) prefixParts.push(t('discover.communityLabel'))
+  prefixParts.push(publisher)
+  const prefix = prefixParts.join(' · ')
+
   return (
     <div
       className="mx-ic"
@@ -2373,26 +2378,23 @@ function InstalledSkillCard({ skill, pinHost = false }: { skill: MarketSkill; pi
       <div className="mx-ic__t">
         <div className="mx-ic__n">{title}</div>
         <div className="mx-ic__s">
-          {community && (
-            <>
-              <span>{t('discover.communityLabel')}</span>
-              <span aria-hidden="true">·</span>
-            </>
-          )}
-          <span>{publisher}</span>
-          <span aria-hidden="true">·</span>
           {busy ? (
             <span>
-              {communityVer
-                ? t('installedView.updatingTo', { version: communityVer })
-                : t('installedView.updating')}
+              {`${prefix} · ${
+                communityVer
+                  ? t('installedView.updatingTo', { version: communityVer })
+                  : t('installedView.updating')
+              }`}
             </span>
           ) : !skill.on ? (
-            <span>{t('installedView.off')}</span>
+            <span>{`${prefix} · ${t('installedView.off')}`}</span>
           ) : restricted ? (
-            <InlineScopeFragment agents={skill.agents} />
+            <>
+              <span>{`${prefix} ·`}</span>
+              <InlineScopeFragment agents={skill.agents} />
+            </>
           ) : (
-            <span>{shortDesc ?? t('kind.skill')}</span>
+            <span>{`${prefix} · ${shortDesc ?? t('kind.skill')}`}</span>
           )}
         </div>
       </div>
@@ -2491,15 +2493,15 @@ function InstalledWorkflowCard({
       <div className="mx-ic__t">
         <div className="mx-ic__n">{name}</div>
         <div className="mx-ic__s">
-          <span>{publisher}</span>
-          <span aria-hidden="true">·</span>
-          {isOff ? (
-            <span>{t('installedView.off')}</span>
-          ) : stepCount > 0 ? (
-            <span>{t('installedView.workflowSteps', { count: stepCount })}</span>
-          ) : (
-            <span>{t('redesign.installed.workflowMenu')}</span>
-          )}
+          <span>
+            {`${publisher} · ${
+              isOff
+                ? t('installedView.off')
+                : stepCount > 0
+                  ? t('installedView.workflowSteps', { count: stepCount })
+                  : t('redesign.installed.workflowMenu')
+            }`}
+          </span>
         </div>
       </div>
       <div
