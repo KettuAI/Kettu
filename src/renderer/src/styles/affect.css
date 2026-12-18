@@ -1297,6 +1297,9 @@ li[data-row-exit='dust'] > * {
 .kettu-tree-line:not([data-last])::before {
   top: calc(15px + var(--kettu-side-row-gap, 0px));
 }
+.kettu-row-fold-toggle:focus:not(:focus-visible) {
+  outline: none;
+}
 /* 侧边栏跨主机列表行尾的远端主机轻胶囊（方案 A：本机免标，仅远端展示 OS 图标 + 机器名）。 */
 .kettu-host-pill {
   display: inline-flex;
