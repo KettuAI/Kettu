@@ -493,6 +493,25 @@ describe('upstream English title localization setting (#3630)', () => {
     delete olderPart.general.localizeUpstreamTitles
     expect(withHostSettings(next, olderPart).general.localizeUpstreamTitles).toBe(true)
   })
+
+  it('preserves stored localizeUpstreamTitles value when toggling sessionTitles off and back on (#6630)', async () => {
+    const store = await SettingsStore.load(dir)
+    await store.update({ general: { sessionTitles: true, localizeUpstreamTitles: true } })
+    await store.update({ general: { sessionTitles: false } })
+    expect(store.get().general.sessionTitles).toBe(false)
+    expect(store.get().general.localizeUpstreamTitles).toBe(true)
+
+    await store.update({ general: { sessionTitles: true } })
+    expect(store.get().general.sessionTitles).toBe(true)
+    expect(store.get().general.localizeUpstreamTitles).toBe(true)
+
+    await store.update({ general: { localizeUpstreamTitles: false } })
+    await store.update({ general: { sessionTitles: false } })
+    expect(store.get().general.localizeUpstreamTitles).toBe(false)
+
+    await store.update({ general: { sessionTitles: true } })
+    expect(store.get().general.localizeUpstreamTitles).toBe(false)
+  })
 })
 
 describe('autoArchiveFinishedSessions setting', () => {
