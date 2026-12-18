@@ -40800,6 +40800,418 @@ describe('server-side unranked mode ceiling and Pi enforcedPermissionMode (#6374
       await sessions.flush()
     }
   })
+
+  it('backfills legacy startedBy Pi permissionPolicy from same-scope parents, fails closed otherwise, and offers safe session allow when restricted (#7281)', async () => {
+    const repo = path.join(dir, 'repo-pi-legacy-7281')
+    await mkdir(repo, { recursive: true })
+
+    const piResumeCalls: Array<{ acpId: string; opts: SessionOptions }> = []
+    const piTargets = new Map<string, SessionTarget>()
+    const promptHold: { target: string | null; release: (() => void) | null } = {
+      target: null,
+      release: null,
+    }
+
+    const makeAgents = () => {
+      const piRuntime = {
+        agentId: 'pi' as const,
+        init: {
+          capabilities: {
+            loadSession: true,
+            resumeSession: true,
+            closeSession: true,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+        },
+        connection: {
+          isClosed: false,
+          closed: new Promise<void>(() => {}),
+          register: (acpId: string, target: SessionTarget) => {
+            piTargets.set(acpId, target)
+          },
+          unregister: () => {},
+          reopen: () => {},
+          newSession: async () => ({ sessionId: 'acp-pi-unused', config: [], commands: [] }),
+          resumeSession: async (acpId: string, _cwd: string, opts: SessionOptions = {}) => {
+            piResumeCalls.push({ acpId, opts })
+            return { config: [], commands: [] }
+          },
+          loadSession: async (acpId: string, _cwd: string, opts: SessionOptions = {}) => {
+            piResumeCalls.push({ acpId, opts })
+            return { config: [], commands: [] }
+          },
+          setConfigOption: async () => [],
+          prompt: async (acpId: string) => {
+            if (promptHold.target === acpId) {
+              await new Promise<void>((resolve) => {
+                promptHold.release = resolve
+              })
+            }
+            return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+          },
+          cancel: async () => {},
+          closeSession: async () => {},
+        },
+      }
+      return {
+        has: (id: string) => id === 'pi' || id === 'antigravity' || id === 'claude-code',
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: ConfigOption[]) => config,
+        offersFullAccess: () => true,
+        status: () => ({ capabilities: piRuntime.init.capabilities, limits: [] }),
+        whileOpening: (_id: string, p: Promise<unknown>) => p,
+        runtime: () => piRuntime,
+        ensureReady: async () => piRuntime,
+        name: (id: string) => (id === 'pi' ? 'Pi' : 'Agent'),
+        signedIn: () => {},
+        authRequired: () => {},
+        hasContext: () => false,
+        refreshLimits: async () => {},
+      } as unknown as Record<string, unknown>
+    }
+
+    const baseRecord = (
+      overrides: Partial<SessionRecord> & Pick<SessionRecord, 'id' | 'agentId' | 'acpSessionId'>,
+    ): SessionRecord => ({
+      projectPath: repo,
+      title: overrides.id,
+      createdAt: 100,
+      updatedAt: 200,
+      lastViewedAt: null,
+      parentId: null,
+      origin: 'user',
+      description: null,
+      branch: null,
+      ...overrides,
+    })
+
+    const storedRecords: SessionRecord[] = [
+      // Cold Antigravity Full access parent (v0.1.77 state).
+      baseRecord({
+        id: 'parent-agy-full',
+        agentId: 'antigravity',
+        acpSessionId: 'acp-parent-agy-full',
+        config: { mode: 'dangerously-skip-permissions' },
+      }),
+      // Cold Claude Code Auto parent.
+      baseRecord({
+        id: 'parent-claude-auto',
+        agentId: 'claude-code',
+        acpSessionId: 'acp-parent-claude-auto',
+        config: { mode: 'auto' },
+      }),
+      // External channel bot_main (cross-scope).
+      baseRecord({
+        id: 'parent-channel-bot',
+        agentId: 'claude-code',
+        acpSessionId: 'acp-parent-channel-bot',
+        origin: 'bot_main',
+        bot: {
+          botId: 'bot-ext',
+          botName: 'Ext Bot',
+          role: 'main',
+          sourceKind: 'channel',
+        },
+        config: { mode: 'bypassPermissions' },
+      }),
+      // Nested derived user session (cross-scope).
+      baseRecord({
+        id: 'parent-nested-child',
+        agentId: 'claude-code',
+        acpSessionId: 'acp-parent-nested',
+        parentId: 'parent-agy-full',
+        startedBy: 'parent-agy-full',
+        config: { mode: 'bypassPermissions' },
+      }),
+      // 1. Legacy Pi child of Full access parent (no permissionPolicy).
+      baseRecord({
+        id: 'pi-legacy-full',
+        agentId: 'pi',
+        acpSessionId: 'acp-pi-legacy-full',
+        parentId: 'parent-agy-full',
+        startedBy: 'parent-agy-full',
+        config: { model: 'anthropic/claude-sonnet-4-5', thought_level: 'medium' },
+      }),
+      // 2. Legacy Pi child of Auto parent (no permissionPolicy).
+      baseRecord({
+        id: 'pi-legacy-auto',
+        agentId: 'pi',
+        acpSessionId: 'acp-pi-legacy-auto',
+        parentId: 'parent-claude-auto',
+        startedBy: 'parent-claude-auto',
+      }),
+      // 3. Legacy Pi child whose parent was deleted (no permissionPolicy).
+      baseRecord({
+        id: 'pi-legacy-orphan',
+        agentId: 'pi',
+        acpSessionId: 'acp-pi-legacy-orphan',
+        parentId: 'deleted-parent',
+        startedBy: 'deleted-parent',
+      }),
+      // 4. Legacy Pi child of cross-scope channel bot_main (no permissionPolicy).
+      baseRecord({
+        id: 'pi-legacy-channel',
+        agentId: 'pi',
+        acpSessionId: 'acp-pi-legacy-channel',
+        parentId: 'parent-channel-bot',
+        startedBy: 'parent-channel-bot',
+      }),
+      // 5. Legacy Pi child of nested derived parent (no permissionPolicy).
+      baseRecord({
+        id: 'pi-legacy-nested',
+        agentId: 'pi',
+        acpSessionId: 'acp-pi-legacy-nested',
+        parentId: 'parent-nested-child',
+        startedBy: 'parent-nested-child',
+      }),
+      // 6. Modern v0.1.78+ Pi child with persisted 'ask' policy despite parent now being Full access.
+      baseRecord({
+        id: 'pi-persisted-ask',
+        agentId: 'pi',
+        acpSessionId: 'acp-pi-persisted-ask',
+        parentId: 'parent-agy-full',
+        startedBy: 'parent-agy-full',
+        permissionPolicy: { source: 'inherited', level: 'ask' },
+      }),
+    ]
+
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: storedRecords })
+    await store.flush()
+
+    const { sessions } = manager({}, { agents: makeAgents() })
+    await sessions.load()
+    try {
+      // 1. Same-scope Full access parent -> derives 'full-access' and backfills permissionPolicy.
+      await sessions.open('pi-legacy-full')
+      expect(piResumeCalls.find((c) => c.acpId === 'acp-pi-legacy-full')?.opts).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'full-access',
+        enforcedSessionGrants: true,
+      })
+      expect(sessions.surfaceAccessOf('pi-legacy-full').fullAccess).toBe(true)
+
+      // 2. Same-scope Auto parent -> derives 'auto' (never escalates).
+      await sessions.open('pi-legacy-auto')
+      expect(piResumeCalls.find((c) => c.acpId === 'acp-pi-legacy-auto')?.opts).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'auto',
+        enforcedSessionGrants: true,
+      })
+
+      // 3-5. Deleted parent, external channel bot_main, and nested derived parent all fail closed to 'ask'.
+      await sessions.open('pi-legacy-orphan')
+      expect(piResumeCalls.find((c) => c.acpId === 'acp-pi-legacy-orphan')?.opts).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'ask',
+        enforcedSessionGrants: true,
+      })
+      await sessions.open('pi-legacy-channel')
+      expect(piResumeCalls.find((c) => c.acpId === 'acp-pi-legacy-channel')?.opts).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'ask',
+        enforcedSessionGrants: true,
+      })
+      await sessions.open('pi-legacy-nested')
+      expect(piResumeCalls.find((c) => c.acpId === 'acp-pi-legacy-nested')?.opts).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'ask',
+        enforcedSessionGrants: true,
+      })
+
+      // 6. Existing persisted 'ask' policy is never widened even when the parent is Full access.
+      await sessions.open('pi-persisted-ask')
+      expect(piResumeCalls.find((c) => c.acpId === 'acp-pi-persisted-ask')?.opts).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'ask',
+        enforcedSessionGrants: true,
+      })
+
+      // 7. Restricted Pi user sub-session (piPermissionModes OFF, no mode option) offers
+      //    KETTU_ALLOW_SESSION_OPTION_ID on safe prompts, settles queued safe prompts on click,
+      //    keeps risky/destructive prompts guarded, and persists sessionAlwaysAllow across reload.
+      const orphanTarget = piTargets.get('acp-pi-legacy-orphan')!
+      expect(orphanTarget).toBeDefined()
+      promptHold.target = 'acp-pi-legacy-orphan'
+      const activeTurn = sessions.prompt('pi-legacy-orphan', [{ type: 'text', text: 'Work' }])
+      await vi.waitFor(() => expect(promptHold.release).not.toBeNull())
+      const makeGateReq = (
+        id: string,
+        toolKind: 'edit' | 'execute' | 'read',
+        risk: 'safe' | 'risky' | 'destructive',
+        rawInput?: string,
+      ) => ({
+        toolCallId: `tc-${id}`,
+        toolEntryId: id,
+        output: {
+          patches: [
+            {
+              op: 'entry.add' as const,
+              entry: {
+                kind: 'tool' as const,
+                id,
+                title: rawInput ?? id,
+                toolKind,
+                status: 'pending' as const,
+                content: [],
+                locations: [],
+                ...(rawInput ? { rawInput } : {}),
+                permission: null,
+                permissionResult: null,
+              },
+            },
+          ],
+          effects: [],
+        },
+        options: [
+          { id: 'allow', name: 'Allow once', kind: 'allow_once' as const },
+          { id: 'reject', name: 'Reject', kind: 'reject_once' as const },
+        ],
+        risk,
+      })
+
+      const safe1 = orphanTarget.requestPermission(
+        makeGateReq('safe-edit-1', 'edit', 'safe'),
+        new AbortController().signal,
+      )
+      const safe2 = orphanTarget.requestPermission(
+        makeGateReq('safe-bash-2', 'execute', 'safe', 'git status'),
+        new AbortController().signal,
+      )
+      const riskyRead = orphanTarget.requestPermission(
+        makeGateReq('risky-read-3', 'read', 'risky'),
+        new AbortController().signal,
+      )
+      const snapBefore = await sessions.snapshot('pi-legacy-orphan')
+      const safe1Entry = snapBefore.entries.find((e) => e.id === 'safe-edit-1')
+      const riskyEntry = snapBefore.entries.find((e) => e.id === 'risky-read-3')
+      expect(safe1Entry?.kind).toBe('tool')
+      expect(riskyEntry?.kind).toBe('tool')
+      if (safe1Entry?.kind !== 'tool' || riskyEntry?.kind !== 'tool')
+        throw new Error('Expected tool')
+      expect(
+        safe1Entry.permission?.options.some((o) => o.id === KETTU_ALLOW_SESSION_OPTION_ID),
+      ).toBe(true)
+      expect(
+        riskyEntry.permission?.options.some((o) => o.id === KETTU_ALLOW_SESSION_OPTION_ID),
+      ).toBe(false)
+
+      await sessions.respond('pi-legacy-orphan', safe1Entry.permission!.requestId, {
+        optionId: KETTU_ALLOW_SESSION_OPTION_ID,
+      })
+      expect(await safe1).toEqual({ optionId: 'allow' })
+      expect(await safe2).toEqual({ optionId: 'allow' })
+
+      // Queued risky read stays waiting until answered explicitly.
+      const snapMid = await sessions.snapshot('pi-legacy-orphan')
+      const stillRisky = snapMid.entries.find((e) => e.id === 'risky-read-3')
+      expect(stillRisky?.kind === 'tool' && stillRisky.permission !== null).toBe(true)
+      await sessions.respond('pi-legacy-orphan', riskyEntry.permission!.requestId, {
+        optionId: 'reject',
+      })
+      expect(await riskyRead).toEqual({ optionId: 'reject' })
+
+      // Subsequent safe requests auto-approve, while destructive requests still prompt without session allow.
+      expect(
+        await orphanTarget.requestPermission(
+          makeGateReq('safe-bash-4', 'execute', 'safe', 'wc -l src/index.ts'),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow' })
+
+      const destructiveReq = orphanTarget.requestPermission(
+        makeGateReq('dest-bash-5', 'execute', 'destructive', 'rm -rf src'),
+        new AbortController().signal,
+      )
+      const snapDest = await sessions.snapshot('pi-legacy-orphan')
+      const destEntry = snapDest.entries.find((e) => e.id === 'dest-bash-5')
+      expect(destEntry?.kind).toBe('tool')
+      if (destEntry?.kind !== 'tool') throw new Error('Expected destructive tool')
+      expect(
+        destEntry.permission?.options.some((o) => o.id === KETTU_ALLOW_SESSION_OPTION_ID),
+      ).toBe(false)
+      await sessions.respond('pi-legacy-orphan', destEntry.permission!.requestId, {
+        optionId: 'reject',
+      })
+      expect(await destructiveReq).toEqual({ optionId: 'reject' })
+      promptHold.release?.()
+      await activeTurn
+      promptHold.target = null
+      promptHold.release = null
+    } finally {
+      sessions.shutdown()
+      await sessions.flush()
+    }
+
+    // Reload after persisting: backfilled permissionPolicy survives even if the parent is later deleted,
+    // and sessionAlwaysAllow survives on the orphan sub-session.
+    const persisted = await sessionsFile(dir, log).load()
+    const withoutFullParent = persisted.sessions.filter((r) => r.id !== 'parent-agy-full')
+    expect(withoutFullParent.find((r) => r.id === 'pi-legacy-full')?.permissionPolicy).toEqual({
+      source: 'inherited',
+      level: 'full-access',
+    })
+    expect(withoutFullParent.find((r) => r.id === 'pi-legacy-orphan')?.sessionAlwaysAllow).toBe(
+      true,
+    )
+    const store2 = sessionsFile(dir, log)
+    store2.save({ version: 1, sessions: withoutFullParent })
+    await store2.flush()
+
+    piResumeCalls.length = 0
+    piTargets.clear()
+    const { sessions: reloaded } = manager({}, { agents: makeAgents() })
+    await reloaded.load()
+    try {
+      await reloaded.open('pi-legacy-full')
+      expect(piResumeCalls.find((c) => c.acpId === 'acp-pi-legacy-full')?.opts).toMatchObject({
+        enforcePermissions: true,
+        enforcedPermissionMode: 'full-access',
+      })
+      await reloaded.open('pi-legacy-orphan')
+      const revivedOrphanTarget = piTargets.get('acp-pi-legacy-orphan')!
+      expect(
+        await revivedOrphanTarget.requestPermission(
+          {
+            toolCallId: 'tc-after-reload',
+            toolEntryId: 'safe-after-reload',
+            output: {
+              patches: [
+                {
+                  op: 'entry.add',
+                  entry: {
+                    kind: 'tool',
+                    id: 'safe-after-reload',
+                    title: 'git status',
+                    toolKind: 'execute',
+                    status: 'pending',
+                    content: [],
+                    locations: [],
+                    rawInput: 'git status',
+                    permission: null,
+                    permissionResult: null,
+                  },
+                },
+              ],
+              effects: [],
+            },
+            options: [
+              { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+              { id: 'reject', name: 'Reject', kind: 'reject_once' },
+            ],
+            risk: 'safe',
+          },
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow' })
+    } finally {
+      reloaded.shutdown()
+      await reloaded.flush()
+    }
+  })
 })
 
 describe('control_ask immediate settlement and duplicate-click guard (#6421)', () => {

@@ -473,7 +473,7 @@ import {
   withOmpMode,
 } from './acp/omp-access'
 import { parseOmpModelRestoreError } from './omp/session-restore'
-import { CONFIG as PI_CONFIG } from './pi/options'
+import { CONFIG as PI_CONFIG, isPiMode } from './pi/options'
 import { parseContextReport } from './acp/claude-reports'
 import { workflowToolStructured } from './workflow/tools'
 import {
@@ -15105,9 +15105,17 @@ export class SessionManager {
       record.startedBy !== undefined ||
       record.remoteStartedBy !== undefined ||
       (liveForPerms?.routineScope ?? null) !== null
+    if (enforcePermissions) {
+      await this.backfillLegacyPiStartedPolicy(liveForPerms, record)
+    }
     const enforcedPermissionMode = enforcePermissions
       ? this.enforcedPermissionModeOf(liveForPerms, record)
       : undefined
+    const enforcedSessionGrants =
+      enforcePermissions &&
+      enforcedPermissionMode !== undefined &&
+      record.origin === 'user' &&
+      (liveForPerms?.routineScope ?? null) === null
     return {
       mcpServers: [...own, ...library],
       ...skills,
@@ -15135,6 +15143,115 @@ export class SessionManager {
       ...(officialProviderIsolation ? { officialProviderIsolation: true } : {}),
       ...(enforcePermissions ? { enforcePermissions: true } : {}),
       ...(enforcedPermissionMode ? { enforcedPermissionMode } : {}),
+      ...(enforcedSessionGrants ? { enforcedSessionGrants: true } : {}),
+    }
+  }
+
+  /**
+   * Computes the authoritative workflow permission tier from a resolved `StartedModeHold` for a
+   * ranked target harness.
+   */
+  private enforcedModeFromStartedHold(
+    record: SessionRecord,
+    hold: StartedModeHold,
+  ): WorkflowPermissionMode {
+    const harness = harnessOf(record.agentId)
+    if (!isRanked(harness)) return 'ask'
+    const allowFullAccess = this.allowsAgentFullAccess(record.agentId)
+    const configured = startModeIn(this.deps.settings(), record.agentId)
+    const rememberedRaw = this.deps.options?.rememberedOf(record.agentId)?.[
+      modeOptionId(record.agentId) ?? ''
+    ]
+    const agentMode =
+      hold.scope === 'same-scope' && hold.starter === null
+        ? harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
+          ? (configured ?? hold.wanted ?? 'full-access')
+          : (configured ??
+            (typeof rememberedRaw === 'string' ? rememberedRaw : null) ??
+            defaultMode(harness))
+        : (configured ?? defaultMode(harness))
+    const ceiling = hold.ceiling ?? startedCeiling(hold.starter, harness, agentMode, hold.scope)
+    const inherits = hold.scope === 'same-scope' && hold.starter !== null
+    const fallback = inherits ? inheritedMode(harness, ceiling, { allowFullAccess }) : agentMode
+    const effective = startedMode(harness, hold.wanted ?? fallback, ceiling, { allowFullAccess })
+    return workflowPermissionForRank(modeRank(harness, effective) ?? 1)
+  }
+
+  /**
+   * Resolves a same-scope `StartedModeHold` for a legacy pre-v0.1.78 `startedBy` Pi user
+   * sub-session that lacks a persisted `permissionPolicy`. Returns `null` (fail-closed to `'ask'`)
+   * whenever the starter session is missing, non-local, mismatched, or cross-scope.
+   */
+  private resolveLegacyPiStartedHold(
+    record: SessionRecord,
+  ): { starterRecord: SessionRecord; hold: StartedModeHold } | null {
+    if (
+      harnessOf(record.agentId) !== 'pi' ||
+      record.origin !== 'user' ||
+      record.startedBy === undefined ||
+      record.permissionPolicy !== undefined
+    ) {
+      return null
+    }
+    const starterId = record.startedBy
+    if (isPluginStarter(starterId) || isExternalStarter(starterId)) return null
+    const starterRecord = this.live.get(starterId)?.record ?? this.records.get(starterId)
+    if (!starterRecord) return null
+    const modeId = modeOptionId(record.agentId) ?? PI_CONFIG.mode
+    const rawSavedMode = record.config?.[modeId]
+    const savedMode =
+      typeof rawSavedMode === 'string' && isPiMode(rawSavedMode) ? rawSavedMode : null
+    const hold = this.resolveStartedHold(
+      {
+        agentId: record.agentId,
+        ...(record.parentId !== null ? { parentId: record.parentId } : {}),
+        startedBy: starterId,
+        startedMode: { starter: null, wanted: savedMode },
+      },
+      record.projectPath,
+    )
+    if (hold.scope !== 'same-scope') return null
+    return { starterRecord, hold }
+  }
+
+  /**
+   * Lazily backfills `permissionPolicy` on reload for legacy pre-v0.1.78 `startedBy` Pi user
+   * sub-sessions whose same-scope parent still exists locally, checking the parent's stored thread
+   * config when its index record lacks a saved mode. Fails closed without widening when the parent
+   * is gone or cross-scope.
+   */
+  private async backfillLegacyPiStartedPolicy(
+    live: Live | undefined,
+    record: SessionRecord,
+  ): Promise<void> {
+    if ((live?.routineScope ?? null) !== null || live?.startedMode) return
+    if ((live?.taskPermission ?? record.permissionPolicy ?? null) !== null) return
+    const resolved = this.resolveLegacyPiStartedHold(record)
+    if (!resolved) return
+    let { hold } = resolved
+    const { starterRecord } = resolved
+    const starterHarness = harnessOf(starterRecord.agentId)
+    const starterPiNative =
+      starterHarness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
+    if (
+      !this.live.has(starterRecord.id) &&
+      isRanked(starterHarness) &&
+      !starterPiNative &&
+      !this.savedModeRankOfRecord(starterRecord).hasMode &&
+      (starterRecord.origin === 'user' ||
+        (starterRecord.origin === 'bot_main' && starterRecord.botModeChosen))
+    ) {
+      const storedConfig = await this.toolConfig(starterRecord)
+      if (effectiveModeOf(starterRecord.agentId, storedConfig) !== null) {
+        hold = { ...hold, starter: this.starterRankFromConfig(starterRecord.agentId, storedConfig) }
+      }
+    }
+    const level = this.enforcedModeFromStartedHold(record, hold)
+    const policy: TaskPermissionPolicy = { source: 'inherited', level }
+    record.permissionPolicy = policy
+    if (live) live.taskPermission = { ...policy }
+    if (this.records.get(record.id) === record) {
+      this.saveIndex(record.id)
     }
   }
 
@@ -15151,28 +15268,12 @@ export class SessionManager {
     if ((live?.routineScope ?? null) !== null) return undefined
     const harness = harnessOf(record.agentId)
     if (live?.startedMode && isRanked(harness)) {
-      const hold = live.startedMode
-      const allowFullAccess = this.allowsAgentFullAccess(record.agentId)
-      const configured = startModeIn(this.deps.settings(), record.agentId)
-      const rememberedRaw = this.deps.options?.rememberedOf(record.agentId)?.[
-        modeOptionId(record.agentId) ?? ''
-      ]
-      const agentMode =
-        hold.scope === 'same-scope' && hold.starter === null
-          ? harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
-            ? (configured ?? hold.wanted ?? 'full-access')
-            : (configured ??
-              (typeof rememberedRaw === 'string' ? rememberedRaw : null) ??
-              defaultMode(harness))
-          : (configured ?? defaultMode(harness))
-      const ceiling = hold.ceiling ?? startedCeiling(hold.starter, harness, agentMode, hold.scope)
-      const inherits = hold.scope === 'same-scope' && hold.starter !== null
-      const fallback = inherits ? inheritedMode(harness, ceiling, { allowFullAccess }) : agentMode
-      const effective = startedMode(harness, hold.wanted ?? fallback, ceiling, { allowFullAccess })
-      return workflowPermissionForRank(modeRank(harness, effective) ?? 1)
+      return this.enforcedModeFromStartedHold(record, live.startedMode)
     }
     const policy = live?.taskPermission ?? record.permissionPolicy ?? null
     if (policy?.level) return policy.level
+    const legacy = this.resolveLegacyPiStartedHold(record)
+    if (legacy) return this.enforcedModeFromStartedHold(record, legacy.hold)
     if (record.startedBy !== undefined || record.remoteStartedBy !== undefined) return 'ask'
     return undefined
   }
@@ -38569,19 +38670,32 @@ export class SessionManager {
         return Promise.resolve({ optionId: allowOnce.id })
       }
     }
+    const isEnforcedPiUserSubsession =
+      harnessOf(live.record.agentId) === 'pi' &&
+      live.record.origin === 'user' &&
+      (live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined)
+    const userGateRiskSafe =
+      !isEnforcedPiUserSubsession ||
+      (request.risk !== 'risky' &&
+        !(
+          gateEntry?.kind === 'tool' &&
+          riskyRequest(gateEntry.toolKind, gateEntry.rawInput, request.shell)
+        ))
     if (
       live.sessionAlwaysAllow &&
       live.routineScope === null &&
       (live.record.origin === 'task' ||
         live.record.origin === 'bot_work' ||
         live.record.origin === 'bot_main' ||
+        (isEnforcedPiUserSubsession && !this.isReadOnlyOrPlanMode(live.id)) ||
         (live.record.origin === 'routine' && !live.routineTurnEnded)) &&
       request.plan === undefined &&
       !request.elicitation &&
       !request.questions &&
       !request.nonBlocking &&
       !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined) &&
-      request.risk !== 'destructive'
+      request.risk !== 'destructive' &&
+      userGateRiskSafe
     ) {
       const allowOnce = request.options.find((option) => option.kind === 'allow_once')
       if (allowOnce) {
@@ -38590,14 +38704,20 @@ export class SessionManager {
             ? 'routine'
             : live.record.origin === 'bot_work' || live.record.origin === 'bot_main'
               ? 'bot'
-              : 'task'
+              : live.record.origin === 'task'
+                ? 'task'
+                : undefined
         this.emit(live, [
           {
             op: 'entry.update',
             id: request.toolEntryId,
             changes: {
               permission: null,
-              permissionResult: { optionId: allowOnce.id, kind: 'allow_once', by },
+              permissionResult: {
+                optionId: allowOnce.id,
+                kind: 'allow_once',
+                ...(by ? { by } : {}),
+              },
             },
           },
         ])
@@ -38651,6 +38771,7 @@ export class SessionManager {
       heuristicRisky,
       options: request.options,
       allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
+      ...(isEnforcedPiUserSubsession ? { hasEnforcedGate: true } : {}),
     })
     const allowOnceForSession = sessionAllowAction
       ? (request.options.find((option) => option.kind === 'allow_once') ?? null)
@@ -40010,9 +40131,14 @@ export class SessionManager {
             this.deps.options?.chose(live.record.agentId, appliedOption, rememberedValue, next)
           }
         }
-        // Keep workflow step permission policy synchronized when the user switches mode directly.
+        // Keep persisted permissionPolicy synchronized when the user switches mode directly on a
+        // workflow step or an enforced Pi delegated user sub-session.
+        const isEnforcedPiUser =
+          harnessOf(live.record.agentId) === 'pi' &&
+          live.record.origin === 'user' &&
+          (live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined)
         if (
-          live.record.origin === 'task' &&
+          (live.record.origin === 'task' || isEnforcedPiUser) &&
           option.category === 'mode' &&
           typeof value === 'string'
         ) {
@@ -40330,11 +40456,29 @@ export class SessionManager {
    * 跳过提问、计划、MCP 表单/链接、非阻塞、回合外以及 `destructive` / 启发式高危卡片。
    */
   private allowPendingForSessionGate(live: Live): void {
+    const by =
+      live.record.origin === 'routine'
+        ? 'routine'
+        : live.record.origin === 'bot_work' || live.record.origin === 'bot_main'
+          ? 'bot'
+          : live.record.origin === 'task'
+            ? 'task'
+            : undefined
     let changed = false
     for (const [requestId, pending] of [...live.permissions]) {
+      if (live.record.origin === 'user') {
+        const entry = live.thread.byId[pending.toolEntryId]
+        if (entry?.kind === 'tool' && entry.permission?.risk && entry.permission.risk !== 'safe') {
+          continue
+        }
+      }
       const allow = this.autoAllowOptionForFullAccess(live, pending)
       if (!allow) continue
-      this.settlePermission(live, requestId, { optionId: allow.id, kind: allow.kind, by: 'task' })
+      this.settlePermission(live, requestId, {
+        optionId: allow.id,
+        kind: allow.kind,
+        ...(by ? { by } : {}),
+      })
       pending.answer({ optionId: allow.id })
       changed = true
     }
