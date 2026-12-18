@@ -54,6 +54,7 @@ import {
   type SkillScenario,
   type SkillSort,
 } from './discover-model'
+import { summarizeListDescription } from '@shared/marketplace-discover'
 import {
   useBusy,
   useConnectFlow,
@@ -236,13 +237,14 @@ function EntryPresentationFrame({
   publisher,
   kindLabel,
   installsText,
-  description,
+  description: rawDescription,
   whyText,
   query,
   first,
   action,
   onOpen,
 }: PresentationFrameProps) {
+  const description = summarizeListDescription(rawDescription)
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return
     if (event.key === 'Enter' || event.key === ' ') {

@@ -4,6 +4,7 @@ import {
   inferSkillScenario,
   scoreSearchCandidate,
   splitHighlightSegments,
+  summarizeListDescription,
 } from './marketplace-discover'
 
 describe('formatCatalogPublisher', () => {
@@ -83,7 +84,18 @@ describe('scoreSearchCandidate', () => {
       'github',
     )
 
+    const unreviewedExact = scoreSearchCandidate(
+      {
+        title: 'github',
+        slug: 'io.github.mcparmory/github',
+        publisher: 'mcparmory',
+        official: false,
+      },
+      'github',
+    )
+
     expect(githubMcp).toBeGreaterThan(githubIssues)
+    expect(githubIssues).toBeGreaterThan(unreviewedExact)
     expect(githubIssues).toBeGreaterThan(unreviewedFork)
     expect(githubIssues).toBeGreaterThan(descOnly)
   })
@@ -124,5 +136,30 @@ describe('splitHighlightSegments', () => {
 
   it('returns plain text when query is empty', () => {
     expect(splitHighlightSegments('GitHub', '   ')).toEqual([{ text: 'GitHub', match: false }])
+  })
+})
+
+describe('summarizeListDescription', () => {
+  it('keeps short descriptions verbatim', () => {
+    expect(summarizeListDescription('Connect AI assistants to GitHub.')).toBe(
+      'Connect AI assistants to GitHub.',
+    )
+  })
+
+  it('extracts the complete opening sentence of long multi-sentence skill prompts without ellipsis', () => {
+    const longPrompt =
+      'Use this skill whenever the user wants to do anything with PDF files. This includes reading or extracting text/tables from PDFs, combining or merging multiple PDFs into one, splitting PDFs apart, rotating pages, adding watermarks, creating new PDFs, filling PDF forms, and OCR.'
+    const summary = summarizeListDescription(longPrompt)
+    expect(summary).toBe('Use this skill whenever the user wants to do anything with PDF files.')
+    expect(summary).not.toContain('…')
+    expect(summary).not.toContain('...')
+  })
+
+  it('does not split inside ASP.NET product names', () => {
+    const text =
+      'Build, review, refactor, or architect ASP.NET Core web applications using current official guidance. Use when working on Blazor Web Apps, Razor Pages, MVC, Minimal APIs, controller-based Web APIs, SignalR, gRPC, and upgrades.'
+    expect(summarizeListDescription(text)).toBe(
+      'Build, review, refactor, or architect ASP.NET Core web applications using current official guidance.',
+    )
   })
 })

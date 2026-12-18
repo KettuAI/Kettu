@@ -113,15 +113,13 @@ function AddMenu({
             variant="secondary"
             disabled={disabled}
             icon={<Icon icon={Add01Icon} size={14} />}
+            iconRight={<Icon icon={ArrowDown01Icon} size={14} />}
             className="mx-add-btn"
             aria-expanded={open}
           />
         }
       >
-        <span>{t('add.button')}</span>
-        <span className="mx-add-btn__chev" aria-hidden="true">
-          <Icon icon={ArrowDown01Icon} size={14} />
-        </span>
+        {t('add.button')}
       </PopoverTrigger>
       <PopoverContent align="end" sideOffset={6} className="mx-menu">
         <div role="menu" aria-label={t('add.button')}>
@@ -237,7 +235,7 @@ function AccountMenuButton({
       <Button
         size="sm"
         variant="ghost"
-        className="mx-signin"
+        className="mx-signin-btn"
         onMouseEnter={onPrefetch}
         onFocus={onPrefetch}
         onClick={onSignIn}

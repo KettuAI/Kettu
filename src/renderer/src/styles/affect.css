@@ -94,6 +94,18 @@
   --ui-ts-danger: var(--danger);
   --ui-ts-focus: color-mix(in srgb, var(--focus) 50%, transparent);
 }
+.ui-ts.ui-ts:has([data-multi-action]) {
+  --ui-ts-width: 560px;
+  width: min(560px, calc(100% - 2 * var(--ui-ts-offset)));
+}
+.ui-ts .ui-ts__toast:has([data-multi-action]) .ui-ts__content {
+  align-items: center;
+}
+.ui-ts .ui-ts__toast:has([data-multi-action]) .ui-ts__title {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
 .ui-ts .ui-ts__action {
   display: inline-flex;
   align-items: center;

@@ -193,27 +193,32 @@ export function scoreSearchCandidate(candidate: SearchScoreCandidate, query: str
   const tags = (candidate.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean)
 
   let score = 0
+  let titleMatched = false
 
   // Whole-query title scoring
   if (title === q) {
     score += 1000
+    titleMatched = true
   } else if (title.startsWith(q)) {
     score += hasWordMatch(title, q) ? 720 : 620
+    titleMatched = true
   } else if (hasWordMatch(title, q)) {
     score += 460
+    titleMatched = true
   } else if (title.includes(q)) {
     score += 280
+    titleMatched = true
   }
 
   // Slug / id scoring
   if (slug) {
     const tail = slug.split('/').pop() ?? slug
     if (slug === q || tail === q) {
-      score += 260
-    } else if (tail.startsWith(q) || hasWordMatch(tail, q)) {
       score += 180
+    } else if (tail.startsWith(q) || hasWordMatch(tail, q)) {
+      score += 140
     } else if (slug.includes(q)) {
-      score += 90
+      score += 70
     }
   }
 
@@ -262,12 +267,40 @@ export function scoreSearchCandidate(candidate: SearchScoreCandidate, query: str
     if (anyHits === tokens.length) score += 100
   }
 
-  // Verified/official boost acts as a strong tie-breaker without overriding much stronger title matches.
+  // Official/verified boost prefers official title matches over unreviewed same-name forks,
+  // while keeping description-only official matches below exact community title matches.
   if (score > 0 && candidate.official) {
-    score += 140
+    score += titleMatched ? 360 : 140
   }
 
   return score
+}
+
+/**
+ * Keeps Discover row/card descriptions crisp without cutting mid-sentence or adding ellipses:
+ * short descriptions stay verbatim; multi-paragraph agent trigger prompts (such as SKILL.md
+ * frontmatter) keep their complete opening sentence (full text stays on the item's detail page).
+ */
+export function summarizeListDescription(text: string | null | undefined): string | null {
+  const cleaned = (text ?? '').replace(/\s+/g, ' ').trim()
+  if (!cleaned) return null
+  if (cleaned.length <= 160) return cleaned
+
+  // Find a complete sentence terminator (. ! ? 。) followed by whitespace or end-of-string.
+  // Skip dot-separated product names like "ASP.NET" or ".pdf" by requiring whitespace after ASCII punctuation.
+  const re = /(?:[.!?](?=\s|$)|。)/g
+  let best: number | null = null
+  for (const match of cleaned.matchAll(re)) {
+    const end = (match.index ?? 0) + match[0].length
+    if (end >= 32 && end <= 260) {
+      best = end
+      break
+    }
+  }
+  if (best !== null) {
+    return cleaned.slice(0, best).trim()
+  }
+  return cleaned
 }
 
 export interface HighlightSegment {

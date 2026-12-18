@@ -46,15 +46,11 @@
 }
 
 .mx-add-btn {
-  gap: 5px;
-}
-.mx-add-btn__chev {
-  display: inline-flex;
-  color: var(--thread-muted);
-  margin-right: -2px;
+  flex: none;
 }
 
-.mx-signin {
+.mx-signin-btn {
+  flex: none;
   color: var(--fill-ink);
 }
 
@@ -802,10 +798,7 @@
   gap: 1px;
 }
 .mx-drow__name {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
+  display: block;
   min-width: 0;
   font-size: 13.5px;
   line-height: 18px;

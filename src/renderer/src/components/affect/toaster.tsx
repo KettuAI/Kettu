@@ -865,9 +865,13 @@ export const css = /* css */ `
 .ui-ts__icon[data-type="info"] .ui-ts__info { opacity: 1; }
 
 .ui-ts:has([data-multi-action]) {
-  width: max-content;
-  min-width: var(--ui-ts-width);
-  max-width: min(640px, calc(100% - 2 * var(--ui-ts-offset)));
+  --ui-ts-width: 540px;
+  width: min(540px, calc(100% - 2 * var(--ui-ts-offset)));
+}
+.ui-ts__toast:has([data-multi-action]) .ui-ts__title {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
 }
 .ui-ts__actions {
   display: inline-flex;
