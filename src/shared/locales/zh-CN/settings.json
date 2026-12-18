@@ -141,6 +141,7 @@
     "localizeUpstreamTitles": {
       "name": "自动本地化上游英文标题",
       "description": "中文界面下，对 Antigravity / Claude Code / OpenCode 等推送的英文会话标题按需调用轻量模型本地化，不覆盖用户手动重命名。",
+      "descriptionDisabled": "仅在上方开启「为新会话生成标题」时生效。",
       "keywords": "标题 本地化 翻译 英文 上游 会话 轻量模型 Antigravity Claude Code OpenCode title localize translate upstream English session"
     },
     "sessionTitleConstraints": {

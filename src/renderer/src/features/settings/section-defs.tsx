@@ -27,6 +27,7 @@ import { isActionableManualSkipReason } from '@shared/fleet-updates'
 import { isHarnessInstalled } from '@shared/harness-install-state'
 import { matchesHarnessQuery, sortHarnessesByName } from '@shared/harness-list'
 import { hostDisplayName } from '@shared/remote/hosts'
+import { localizeUpstreamTitlesState, orderAgentSessionRows } from '@shared/session-title-settings'
 import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
@@ -1058,7 +1059,10 @@ export function useUsageSection(): SectionDef {
 export function useAgentsSection(): SectionDef {
   const { t } = useTranslation('settings')
   const onHost = useHostContext()
-  const { useAgentsStore } = useHostScope()
+  const { useAgentsStore, useSettingsStore } = useHostScope()
+  const sessionTitles = useSettingsStore(
+    (s) => s.settings.general.sessionTitles ?? DEFAULT_SETTINGS.general.sessionTitles,
+  )
   const agentMetaKey = useAgentsStore((s) =>
     usableAgents(s.order, s.byId)
       .map(
@@ -1088,14 +1092,15 @@ export function useAgentsSection(): SectionDef {
         })
       : []
     const sessions = group('sessions', t('agents.groups.sessions'))
-    const sessionRows: RowDef[] = [
-      {
+    const localizeUpstreamTitles = localizeUpstreamTitlesState({ sessionTitles })
+    const sessionRows: RowDef[] = orderAgentSessionRows<RowDef>({
+      'default-agent': {
         id: 'default-agent',
         setting: 'general.default-agent',
         group: sessions,
         render: () => <DefaultAgent />,
       },
-      {
+      'session-titles': {
         id: 'session-titles',
         setting: 'general.session-titles',
         group: sessions,
@@ -1103,7 +1108,22 @@ export function useAgentsSection(): SectionDef {
           <GeneralSwitch field="sessionTitles" label={t('general.sessionTitles.name')} />
         ),
       },
-      {
+      'localize-upstream-titles': {
+        id: 'localize-upstream-titles',
+        setting: 'general.localize-upstream-titles',
+        description: localizeUpstreamTitles.descriptionKey
+          ? t(localizeUpstreamTitles.descriptionKey)
+          : undefined,
+        group: sessions,
+        render: () => (
+          <GeneralSwitch
+            field="localizeUpstreamTitles"
+            label={t('general.localizeUpstreamTitles.name')}
+            disabled={localizeUpstreamTitles.disabled}
+          />
+        ),
+      },
+      'continue-after-limit': {
         id: 'continue-after-limit',
         setting: 'general.continue-after-limit',
         group: sessions,
@@ -1111,7 +1131,7 @@ export function useAgentsSection(): SectionDef {
           <GeneralSwitch field="continueAfterLimit" label={t('general.continueAfterLimit.name')} />
         ),
       },
-      {
+      'prompt-suggestions': {
         id: 'prompt-suggestions',
         setting: 'general.prompt-suggestions',
         group: sessions,
@@ -1119,7 +1139,7 @@ export function useAgentsSection(): SectionDef {
           <GeneralSwitch field="promptSuggestions" label={t('general.promptSuggestions.name')} />
         ),
       },
-      {
+      'strict-permissions': {
         id: 'strict-permissions',
         setting: 'general.strict-permissions',
         group: sessions,
@@ -1127,7 +1147,7 @@ export function useAgentsSection(): SectionDef {
           <GeneralSwitch field="strictPermissions" label={t('general.strictPermissions.name')} />
         ),
       },
-      {
+      'agent-passwords': {
         id: 'agent-passwords',
         setting: 'general.agent-passwords',
         group: sessions,
@@ -1135,24 +1155,13 @@ export function useAgentsSection(): SectionDef {
           <GeneralSwitch field="agentPasswords" label={t('general.agentPasswords.name')} />
         ),
       },
-      {
+      'light-model': {
         id: 'light-model',
         setting: 'general.light-model',
         group: sessions,
         render: () => <LightModelChoice label={t('general.lightModel.name')} />,
       },
-      {
-        id: 'localize-upstream-titles',
-        setting: 'general.localize-upstream-titles',
-        group: sessions,
-        render: () => (
-          <GeneralSwitch
-            field="localizeUpstreamTitles"
-            label={t('general.localizeUpstreamTitles.name')}
-          />
-        ),
-      },
-      {
+      'session-title-constraints': {
         id: 'session-title-constraints',
         setting: 'general.session-title-constraints',
         group: sessions,
@@ -1164,7 +1173,7 @@ export function useAgentsSection(): SectionDef {
           />
         ),
       },
-      {
+      'thinking-translation-model': {
         id: 'thinking-translation-model',
         setting: 'general.thinking-translation-model',
         group: sessions,
@@ -1172,7 +1181,7 @@ export function useAgentsSection(): SectionDef {
           <ThinkingTranslationModelChoice label={t('general.thinkingTranslationModel.name')} />
         ),
       },
-    ]
+    })
     // The footer goes under the list, so the workflow groups after it keep their own notes.
     const list: GroupDef =
       agentMeta.length === 0
@@ -1241,7 +1250,17 @@ export function useAgentsSection(): SectionDef {
       ],
       itemPage: (agentId) => <AgentPage agentId={agentId as AgentId} />,
     }
-  }, [agentMetaKey, t, onHost, idleRows, startedRows, workflowRows, botRows, userCommandsRolesRows])
+  }, [
+    agentMetaKey,
+    t,
+    onHost,
+    sessionTitles,
+    idleRows,
+    startedRows,
+    workflowRows,
+    botRows,
+    userCommandsRolesRows,
+  ])
 }
 
 export function useHarnessesSection(): SectionDef {
