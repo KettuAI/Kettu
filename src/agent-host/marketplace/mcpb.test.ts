@@ -250,6 +250,48 @@ describe('unpackBundle', () => {
     ])
     await expect(unpackBundle(data)).rejects.toThrow(/zip/)
   })
+
+  it('accepts 0-byte file entries while keeping size and CRC checks for non-empty files', async () => {
+    const fromJsZip = await zip({
+      'manifest.json': JSON.stringify(MANIFEST),
+      'server/index.js': 'console.log(1)',
+      '.gitkeep': '',
+      'server/__init__.py': '',
+      LICENSE: '',
+    })
+    const unpacked = await unpackBundle(fromJsZip)
+    expect(unpacked.manifest.name).toBe('echo')
+    const byPath = new Map(unpacked.files.map((file) => [file.path, file.data]))
+    expect(byPath.get('.gitkeep')).toEqual(Buffer.alloc(0))
+    expect(byPath.get('server/__init__.py')).toEqual(Buffer.alloc(0))
+    expect(byPath.get('LICENSE')).toEqual(Buffer.alloc(0))
+    expect(byPath.get('server/index.js')?.toString('utf8')).toBe('console.log(1)')
+
+    // Deflated 0-byte entry built directly also unpacks cleanly.
+    const fromRaw = rawZip([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(MANIFEST)) },
+      { name: 'server/__init__.py', data: Buffer.alloc(0) },
+    ])
+    const rawUnpacked = await unpackBundle(fromRaw)
+    expect(rawUnpacked.files.find((f) => f.path === 'server/__init__.py')?.data).toEqual(
+      Buffer.alloc(0),
+    )
+
+    // Existing unpacked size and CRC limits still apply when empty files are present.
+    const tooLarge = rawZip([
+      { name: 'manifest.json', data: Buffer.from('{}') },
+      { name: '.gitkeep', data: Buffer.alloc(0) },
+      { name: 'big.bin', data: Buffer.alloc(2048) },
+    ])
+    await expect(unpackBundle(tooLarge, { entries: 10, unpacked: 1024 })).rejects.toThrow(/larger/)
+
+    const badCrc = rawZip([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(MANIFEST)) },
+      { name: '.gitkeep', data: Buffer.alloc(0) },
+      { name: 'server/index.js', data: Buffer.from('console.log(1)'), crc: 1234 },
+    ])
+    await expect(unpackBundle(badCrc)).rejects.toThrow(/zip/)
+  })
 })
 
 describe('readManifest', () => {
