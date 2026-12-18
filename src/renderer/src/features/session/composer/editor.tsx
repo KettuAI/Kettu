@@ -21,6 +21,7 @@ import {
   type Extension,
 } from '@codemirror/state'
 import { EditorView, keymap, placeholder as placeholderText } from '@codemirror/view'
+import { COMPOSER_PLACEHOLDER_THEME } from '@shared/composer-placeholder-style'
 import { composerBoxHeightStyle, useComposerHeight } from '@renderer/stores/composer-height'
 import { cjkWordKeymap, cjkWordMouseSelection } from './cjk-words'
 import { ARTIFACT_DRAG_TYPE } from './artifact-attachments'
@@ -155,43 +156,7 @@ const theme = EditorView.theme({
     width: '100%',
   },
   '.cm-line': { padding: '0' },
-  // Cap wrapped empty-box suggestions to 4 lines so an unusually long guess never blows out the
-  // composer height while the inline placeholder keeps the empty editor's caret one line tall.
-  '.cm-line:has(.cm-suggestion)': {
-    display: '-webkit-box',
-    WebkitBoxOrient: 'vertical',
-    WebkitLineClamp: '4',
-    overflow: 'hidden',
-  },
-  // One line, cut with an ellipsis, so a long placeholder does not make the caret two lines tall.
-  '.cm-placeholder': {
-    maxWidth: '100%',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-    color: 'var(--text-placeholder)',
-    // Let right-clicks on the placeholder hit the editable `.cm-content` underneath so an empty
-    // composer stays editable for the native context menu.
-    pointerEvents: 'none',
-  },
-  // Inline flow lets long Tab suggestions wrap naturally across lines with the Tab keycap trailing
-  // at the end of the text, without making the placeholder an inline-block box that stretches the
-  // empty editor's native caret to multiple lines tall.
-  '.cm-placeholder:has(.cm-suggestion)': {
-    display: 'inline',
-    overflow: 'visible',
-    textOverflow: 'clip',
-    whiteSpace: 'normal',
-    overflowWrap: 'anywhere',
-  },
-  '.cm-suggestion': {
-    display: 'inline',
-  },
-  '.cm-suggestion-text': {
-    display: 'inline',
-    whiteSpace: 'pre-wrap',
-    overflowWrap: 'anywhere',
-  },
+  ...COMPOSER_PLACEHOLDER_THEME,
   // The command as marks, colored text as a sent message shows it, so the caret moves through it.
   '.cm-chip-command': { color: 'var(--control-on)', fontWeight: 'var(--font-weight-medium)' },
   '.cm-chip-slash': { color: 'color-mix(in srgb, var(--control-on) 55%, transparent)' },

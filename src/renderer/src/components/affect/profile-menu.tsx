@@ -2,6 +2,7 @@
 "use client";
 
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { profileMenuKeepsEnd, profileMenuRowEndSlot } from "@shared/profile-menu-end";
 import { attachGlideFill, supportsFineHover } from "@renderer/lib/glide-fill";
 import { activeElementInRoot } from "../../lib/affect-popover";
 
@@ -217,12 +218,17 @@ export function ProfileMenu({
     window.addEventListener("resize", clamp);
     return () => window.removeEventListener("resize", clamp);
   }, [sub]);
-  // When any row of a list carries a check or a submenu arrow, every row keeps that column, so shortcuts line up
-  const keepsEnd = (rows: ProfileMenuItem[], nested: boolean) =>
-    rows.some((r) => !r.heading && !r.control && (r.checked !== undefined || (!nested && !!r.submenu?.length)));
+  // When any row of a list carries a check or a submenu arrow, non-shortcut rows keep that column
+  const keepsEnd = (rows: ProfileMenuItem[], nested: boolean) => profileMenuKeepsEnd(rows, nested);
 
   const row = (item: ProfileMenuItem, i: number, nested: boolean, end: boolean) => {
     const opens = !nested && !!item.submenu?.length;
+    const endSlot = profileMenuRowEndSlot({
+      opens,
+      checked: item.checked,
+      end,
+      shortcut: item.shortcut,
+    });
     return (
       <Fragment key={`${item.id}-${i}`}>
         {item.divider && <span className="ui-pmc__divider" role="separator" />}
@@ -267,7 +273,13 @@ export function ProfileMenu({
               </span>
             )}
             {item.shortcut && <kbd className="ui-pmc__kbd">{item.shortcut}</kbd>}
-            {opens ? <ChevronIcon /> : item.checked ? <CheckIcon /> : end && <span className="ui-pmc__end" aria-hidden="true" />}
+            {endSlot === "chevron" ? (
+              <ChevronIcon />
+            ) : endSlot === "check" ? (
+              <CheckIcon />
+            ) : (
+              endSlot === "blank" && <span className="ui-pmc__end" aria-hidden="true" />
+            )}
           </button>
         )}
       </Fragment>
