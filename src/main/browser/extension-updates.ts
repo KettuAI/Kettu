@@ -478,7 +478,7 @@ export class BrowserExtensionUpdater {
       return this.getStatus()
     }
 
-    const asset = release.assets[target] ?? release.assets.chrome ?? release.assets.edge
+    const asset = release.assets[target]
     if (!asset || !isSafeExtensionAssetName(asset.name)) {
       this.download = {
         state: 'error',
@@ -488,7 +488,7 @@ export class BrowserExtensionUpdater {
         filePath: null,
         sha256Verified: false,
         source: null,
-        error: 'No compatible browser extension package found for this release',
+        error: `No compatible ${target === 'edge' ? 'Microsoft Edge' : 'Chrome'} extension package found for this release`,
       }
       this.emit()
       return this.getStatus()
