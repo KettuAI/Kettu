@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { PortRequestError } from './port-rpc'
 import {
   aggregateProjectGroupStatus,
+  createProjectGroupFlow,
   dissolveProjectGroup,
   isValidProjectGroupId,
   MAX_PROJECT_GROUP_ID,
@@ -394,5 +396,306 @@ describe('project-groups collapsed status aggregation', () => {
     expect(aggregateProjectGroupStatus([zeroCounts({ waiting: 1, failed: 2 })])?.kind).toBe(
       'waiting',
     )
+  })
+})
+
+describe('createProjectGroupFlow rollback & idempotent retry', () => {
+  const portErr = (code: 'host_offline' | 'not_found' | 'internal', message: string) =>
+    new PortRequestError({ code, message })
+
+  function makeHarness() {
+    let nextId = 1
+    const groups = new Map<string, ProjectGroup>()
+    const assigned: Array<{ groupId: string }> = []
+
+    const createGroup = vi.fn(async (name: string): Promise<ProjectGroup> => {
+      const group: ProjectGroup = {
+        id: `grp-${nextId++}`,
+        name: name.trim(),
+        order: groups.size,
+      }
+      groups.set(group.id, group)
+      return { ...group }
+    })
+
+    const renameGroup = vi.fn(async (id: string, name: string): Promise<ProjectGroup> => {
+      const existing = groups.get(id)
+      if (!existing) throw portErr('not_found', 'Project group not found')
+      const updated: ProjectGroup = { ...existing, name: name.trim() }
+      groups.set(id, updated)
+      return { ...updated }
+    })
+
+    const deleteGroup = vi.fn(async (id: string): Promise<void> => {
+      if (!groups.has(id)) throw portErr('not_found', 'Project group not found')
+      groups.delete(id)
+    })
+
+    const assignProject = vi.fn(async (groupId: string): Promise<void> => {
+      if (!groups.has(groupId)) throw portErr('not_found', 'Project group not found')
+      assigned.push({ groupId })
+    })
+
+    return { groups, assigned, createGroup, renameGroup, deleteGroup, assignProject }
+  }
+
+  it('rolls back the newly created empty group immediately when move fails while host is reachable', async () => {
+    const h = makeHarness()
+    h.assignProject.mockRejectedValueOnce(portErr('internal', 'Failed to update project'))
+
+    const flow = createProjectGroupFlow({
+      createGroup: h.createGroup,
+      renameGroup: h.renameGroup,
+      deleteGroup: h.deleteGroup,
+      assignProject: h.assignProject,
+    })
+
+    await expect(flow.submit('AI Tools')).rejects.toThrow('Failed to update project')
+    expect(h.createGroup).toHaveBeenCalledTimes(1)
+    expect(h.deleteGroup).toHaveBeenCalledWith('grp-1')
+    expect(h.groups.size).toBe(0)
+    expect(flow.pendingGroup()).toBeNull()
+
+    // Retrying creates cleanly and assigns without leaving duplicates.
+    const created = await flow.submit('AI Tools')
+    expect(created).toEqual({ id: 'grp-2', name: 'AI Tools', order: 0 })
+    expect(h.groups.size).toBe(1)
+    expect(h.assigned).toEqual([{ groupId: 'grp-2' }])
+    expect(flow.pendingGroup()).toBeNull()
+  })
+
+  it('reuses the pending group ID on retry when both move and rollback fail (host disconnect)', async () => {
+    const h = makeHarness()
+    h.assignProject.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+    h.deleteGroup.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+
+    const flow = createProjectGroupFlow({
+      createGroup: h.createGroup,
+      renameGroup: h.renameGroup,
+      deleteGroup: h.deleteGroup,
+      assignProject: h.assignProject,
+    })
+
+    // First attempt: create succeeds, then host disconnects before move & rollback.
+    await expect(flow.submit('AI Tools')).rejects.toThrow('Host disconnected')
+    expect(h.createGroup).toHaveBeenCalledTimes(1)
+    expect(h.deleteGroup).toHaveBeenCalledTimes(1)
+    expect(flow.pendingGroup()).toEqual({ id: 'grp-1', name: 'AI Tools', order: 0 })
+    expect(h.groups.size).toBe(1)
+
+    // Host reconnects; retrying with the same name reuses grp-1 without calling createGroup again.
+    const result = await flow.submit('AI Tools')
+    expect(result).toEqual({ id: 'grp-1', name: 'AI Tools', order: 0 })
+    expect(h.createGroup).toHaveBeenCalledTimes(1)
+    expect(h.renameGroup).not.toHaveBeenCalled()
+    expect(h.groups.size).toBe(1)
+    expect(h.assigned).toEqual([{ groupId: 'grp-1' }])
+    expect(flow.pendingGroup()).toBeNull()
+  })
+
+  it('renames the pending group in place when the user edits the name before retrying', async () => {
+    const h = makeHarness()
+    h.assignProject.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+    h.deleteGroup.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+
+    const flow = createProjectGroupFlow({
+      createGroup: h.createGroup,
+      renameGroup: h.renameGroup,
+      deleteGroup: h.deleteGroup,
+      assignProject: h.assignProject,
+    })
+
+    await expect(flow.submit('Draft Group')).rejects.toThrow('Host disconnected')
+    expect(flow.pendingGroup()?.name).toBe('Draft Group')
+
+    // User renames to "Final Group" and retries: renames grp-1 instead of creating a second group.
+    const result = await flow.submit('Final Group')
+    expect(result).toEqual({ id: 'grp-1', name: 'Final Group', order: 0 })
+    expect(h.createGroup).toHaveBeenCalledTimes(1)
+    expect(h.renameGroup).toHaveBeenCalledWith('grp-1', 'Final Group')
+    expect([...h.groups.values()]).toEqual([{ id: 'grp-1', name: 'Final Group', order: 0 }])
+    expect(h.assigned).toEqual([{ groupId: 'grp-1' }])
+    expect(flow.pendingGroup()).toBeNull()
+  })
+
+  it('cleans up an unrolled-back empty pending group on cancel and is idempotent', async () => {
+    const h = makeHarness()
+    h.assignProject.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+    h.deleteGroup.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+
+    const flow = createProjectGroupFlow({
+      createGroup: h.createGroup,
+      renameGroup: h.renameGroup,
+      deleteGroup: h.deleteGroup,
+      assignProject: h.assignProject,
+    })
+
+    await expect(flow.submit('Orphan')).rejects.toThrow('Host disconnected')
+    expect(h.groups.size).toBe(1)
+
+    // Host reconnects and user cancels the dialog -> pending empty group is removed.
+    await flow.cancel()
+    await flow.cancel()
+    expect(h.deleteGroup).toHaveBeenCalledTimes(2)
+    expect(h.groups.size).toBe(0)
+    expect(flow.pendingGroup()).toBeNull()
+  })
+
+  it('does not delete the pending group on cancel if another project already entered it', async () => {
+    const h = makeHarness()
+    h.assignProject.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+    h.deleteGroup.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+    let empty = true
+
+    const flow = createProjectGroupFlow({
+      createGroup: h.createGroup,
+      renameGroup: h.renameGroup,
+      deleteGroup: h.deleteGroup,
+      assignProject: h.assignProject,
+      isGroupEmpty: () => empty,
+    })
+
+    await expect(flow.submit('Shared')).rejects.toThrow('Host disconnected')
+    empty = false
+    await flow.cancel()
+    expect(h.deleteGroup).toHaveBeenCalledTimes(1)
+    expect(h.groups.size).toBe(1)
+    expect(flow.pendingGroup()).toBeNull()
+  })
+
+  it('recreates the group cleanly when the pending group was deleted externally before retry', async () => {
+    const h = makeHarness()
+    h.assignProject.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+    h.deleteGroup.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+
+    const flow = createProjectGroupFlow({
+      createGroup: h.createGroup,
+      renameGroup: h.renameGroup,
+      deleteGroup: h.deleteGroup,
+      assignProject: h.assignProject,
+    })
+
+    await expect(flow.submit('AI Tools')).rejects.toThrow('Host disconnected')
+    // Another client deleted grp-1 while the dialog stayed open.
+    h.groups.delete('grp-1')
+
+    const result = await flow.submit('AI Tools')
+    expect(result).toEqual({ id: 'grp-2', name: 'AI Tools', order: 0 })
+    expect(h.createGroup).toHaveBeenCalledTimes(2)
+    expect(h.groups.size).toBe(1)
+    expect(h.assigned).toEqual([{ groupId: 'grp-2' }])
+    expect(flow.pendingGroup()).toBeNull()
+  })
+
+  it('rolls back instead of recreating when assignProject fails with not_found because the project is missing', async () => {
+    const h = makeHarness()
+    h.assignProject.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+    h.deleteGroup.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+    h.assignProject.mockRejectedValueOnce(portErr('not_found', 'Project not found'))
+
+    const flow = createProjectGroupFlow({
+      createGroup: h.createGroup,
+      renameGroup: h.renameGroup,
+      deleteGroup: h.deleteGroup,
+      assignProject: h.assignProject,
+    })
+
+    await expect(flow.submit('AI Tools')).rejects.toThrow('Host disconnected')
+    await expect(flow.submit('AI Tools')).rejects.toThrow('Project not found')
+    // Probe saw grp-1 still exists, so it rolled back grp-1 and never created grp-2.
+    expect(h.createGroup).toHaveBeenCalledTimes(1)
+    expect(h.renameGroup).toHaveBeenCalledWith('grp-1', 'AI Tools')
+    expect(h.groups.size).toBe(0)
+    expect(flow.pendingGroup()).toBeNull()
+  })
+
+  it('recreates on rename when the pending group disappeared externally', async () => {
+    const h = makeHarness()
+    h.assignProject.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+    h.deleteGroup.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+
+    const flow = createProjectGroupFlow({
+      createGroup: h.createGroup,
+      renameGroup: h.renameGroup,
+      deleteGroup: h.deleteGroup,
+      assignProject: h.assignProject,
+    })
+
+    await expect(flow.submit('Old Name')).rejects.toThrow('Host disconnected')
+    h.groups.delete('grp-1')
+
+    const result = await flow.submit('New Name')
+    expect(result).toEqual({ id: 'grp-2', name: 'New Name', order: 0 })
+    expect(h.createGroup).toHaveBeenCalledTimes(2)
+    expect(h.groups.size).toBe(1)
+    expect(h.assigned).toEqual([{ groupId: 'grp-2' }])
+  })
+
+  it('drops stale pending group immediately when local cache reports groupExists=false', async () => {
+    const h = makeHarness()
+    h.assignProject.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+    h.deleteGroup.mockRejectedValueOnce(portErr('host_offline', 'Host disconnected'))
+
+    const flow = createProjectGroupFlow({
+      createGroup: h.createGroup,
+      renameGroup: h.renameGroup,
+      deleteGroup: h.deleteGroup,
+      assignProject: h.assignProject,
+      groupExists: (id) => h.groups.has(id),
+    })
+
+    await expect(flow.submit('Cached')).rejects.toThrow('Host disconnected')
+    h.groups.delete('grp-1')
+
+    const result = await flow.submit('Cached')
+    expect(result).toEqual({ id: 'grp-2', name: 'Cached', order: 0 })
+    expect(h.renameGroup).not.toHaveBeenCalled()
+    expect(h.createGroup).toHaveBeenCalledTimes(2)
+  })
+
+  it('rolls back without assigning if cancelled while createGroup is in flight', async () => {
+    const h = makeHarness()
+    let resolveCreate!: (group: ProjectGroup) => void
+    h.createGroup.mockImplementationOnce(
+      () =>
+        new Promise<ProjectGroup>((resolve) => {
+          resolveCreate = resolve
+        }),
+    )
+
+    const flow = createProjectGroupFlow({
+      createGroup: h.createGroup,
+      renameGroup: h.renameGroup,
+      deleteGroup: h.deleteGroup,
+      assignProject: h.assignProject,
+    })
+
+    const submitPromise = flow.submit('In Flight')
+    await flow.cancel()
+
+    const created: ProjectGroup = { id: 'grp-1', name: 'In Flight', order: 0 }
+    h.groups.set(created.id, created)
+    resolveCreate(created)
+
+    await expect(submitPromise).rejects.toThrow('Project group creation was cancelled')
+    expect(h.assignProject).not.toHaveBeenCalled()
+    expect(h.deleteGroup).toHaveBeenCalledWith('grp-1')
+    expect(h.groups.size).toBe(0)
+    expect(flow.pendingGroup()).toBeNull()
+  })
+
+  it('creates a group directly without assignment or rollback when assignProject is omitted', async () => {
+    const h = makeHarness()
+    const flow = createProjectGroupFlow({
+      createGroup: h.createGroup,
+      renameGroup: h.renameGroup,
+      deleteGroup: h.deleteGroup,
+    })
+
+    const created = await flow.submit('Standalone')
+    expect(created).toEqual({ id: 'grp-1', name: 'Standalone', order: 0 })
+    expect(h.assignProject).not.toHaveBeenCalled()
+    expect(h.deleteGroup).not.toHaveBeenCalled()
+    expect(flow.pendingGroup()).toBeNull()
   })
 })
