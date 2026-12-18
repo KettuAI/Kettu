@@ -636,6 +636,78 @@ describe('McpTerminal restore removes files that did not exist before takeover',
     expect(await fileExists(claudeFile)).toBe(false)
     expect(await fileExists(settingsFile)).toBe(false)
   })
+
+  it('deletes a same-file OpenCode config on restore when it was absent before a tool-settings sync', async () => {
+    const dir = await makeTempDir()
+    const dataPath = path.join(dir, 'data')
+    const opencodeFile = path.join(dir, 'opencode.json')
+    const key = randomBytes(32)
+    const library: MarketServer[] = [
+      {
+        id: 'manual:sample',
+        name: 'sample',
+        title: 'sample',
+        source: 'manual',
+        version: null,
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: 'https://example.com/mcp',
+          headers: [],
+        },
+        agents: ['opencode'],
+        on: true,
+      },
+    ]
+    const logs: { level: string; message: string }[] = []
+    const owner: TerminalOwner = { id: 'opencode', harness: 'opencode', app: null, folder: null }
+    const log = (level: 'debug' | 'info' | 'warn' | 'error', message: string): void => {
+      logs.push({ level, message })
+    }
+
+    const terminal = new McpTerminal({
+      dataPath,
+      log,
+      ledger: terminalLedgerFile(dataPath, log),
+      library: () => library,
+      owners: async () => [owner],
+      files: () => [{ path: opencodeFile, layout: 'opencode', agentId: 'opencode' }],
+      claudeSettings: () => path.join(dir, 'settings.json'),
+      launch: () => ({ command: '/usr/local/bin/kettu', args: ['mcp', 'connect'] }),
+      dataArg: () => null,
+      key: () => key,
+      importOwn: async () => {},
+      giveTo: async () => {},
+      changed: () => {},
+    })
+
+    const plan = await terminal.plan('opencode')
+    await terminal.turnOn('opencode', plan.id)
+    expect(await fileExists(opencodeFile)).toBe(true)
+
+    // Delete the shared config file, then change disabled tools so sync recreates only tool settings.
+    await rm(opencodeFile)
+    expect(await fileExists(opencodeFile)).toBe(false)
+
+    library[0] = { ...library[0]!, toolsOff: ['danger'] }
+    await terminal.sync()
+    expect(logs).toEqual([])
+    expect(await fileExists(opencodeFile)).toBe(true)
+    const recreated = JSON.parse(await readFile(opencodeFile, 'utf8')) as {
+      mcp?: Record<string, unknown>
+      tools?: Record<string, unknown>
+    }
+    expect(recreated.mcp).toBeUndefined()
+    expect(recreated.tools).toEqual({ sample_danger: false })
+
+    // Restoring the sync backup deletes the file instead of writing an empty 0-byte config.
+    const updateBackup = (await terminal.backups('opencode')).find(
+      (backup) => backup.reason === 'update',
+    )
+    expect(updateBackup).toBeDefined()
+    await terminal.restore('opencode', updateBackup!.id)
+    expect(await fileExists(opencodeFile)).toBe(false)
+  })
 })
 
 describe('McpTerminal turnOn avoids creating empty config files when there are no edits', () => {

@@ -756,7 +756,15 @@ export class McpTerminal {
           const edit = await this.toolEdit(setting, target.tools, ours, same ? text : undefined)
           if (edit) {
             if (same && writes[0]) writes[0].text = edit.text
-            else writes.push({ path: setting.file, ...edit, claude: false })
+            else if (same) {
+              writes.push({
+                path: reading.file.path,
+                before: reading.text,
+                existed: reading.existed,
+                text: edit.text,
+                claude: reading.file.layout === 'claude',
+              })
+            } else writes.push({ path: setting.file, ...edit, claude: false })
           }
           tools = ours
         }
