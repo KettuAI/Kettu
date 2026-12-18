@@ -1392,8 +1392,9 @@ span[data-slot='spinner'] {
       transparent
     );
   }
-  /* Weighted tables receive explicit colgroup pixel widths sized to content without stretching
-     narrow tables across spare room. */
+  /* Weighted tables receive explicit colgroup pixel widths sized to content; min-width: 100%
+     fills any wider themed or wrapped frame via table-layout: fixed while keeping default
+     fit-content frames unchanged. */
   & [data-streamdown='table'] {
     margin: 0;
     border: 0;
@@ -1401,6 +1402,7 @@ span[data-slot='spinner'] {
     font-variant-numeric: tabular-nums;
   }
   & [data-streamdown='table'][data-weighted] {
+    min-width: 100%;
     table-layout: fixed;
   }
   & [data-streamdown='table']:not([data-weighted]) {
