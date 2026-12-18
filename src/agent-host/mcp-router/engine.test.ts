@@ -1479,3 +1479,380 @@ describe('2026-07-28 payload conformance and version negotiation (#6820)', () =>
     })
   })
 })
+
+describe('server cancellation, inputRequired disconnect and progressToken cleanup (#6880)', () => {
+  const tokenCount = (instance: Instance): number =>
+    (instance as unknown as { tokens: Map<string, unknown> }).tokens.size
+  const forwardedCount = (instance: Instance): number =>
+    (instance as unknown as { forwarded: Map<unknown, unknown> }).forwarded.size
+
+  it('forwards server notifications/cancelled to the link, settles the pending ask, and ignores late client replies', async () => {
+    const { opened, link } = setup({
+      handler: legacyServer((message, server) => {
+        if ('method' in message && message.method === 'tools/call' && 'id' in message) {
+          server.emit({
+            jsonrpc: '2.0',
+            id: 'srv-sampling-1',
+            method: 'sampling/createMessage',
+            params: { messages: [] },
+          })
+          return true
+        }
+        return false
+      }),
+    })
+    const { client, link: clientLink } = link()
+    client.deliver(initialize())
+    client.deliver(call(10))
+    await settle()
+
+    const ask = client.got.find(
+      (m): m is Request => 'method' in m && m.method === 'sampling/createMessage',
+    )
+    expect(ask).toBeDefined()
+    expect(clientLink.asking()).toBe(1)
+
+    opened[0]!.emit({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: 'srv-sampling-1', reason: 'Timed out' },
+    })
+    await settle()
+
+    expect(clientLink.asking()).toBe(0)
+    expect(client.got).toContainEqual({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: ask!.id, reason: 'Timed out' },
+    })
+    expect(
+      opened[0]!.seen.some((m) => !('method' in m) && 'id' in m && m.id === 'srv-sampling-1'),
+    ).toBe(false)
+
+    // A late client response arriving after cancellation must not be forwarded upstream.
+    client.deliver({
+      jsonrpc: '2.0',
+      id: ask!.id,
+      result: { model: 'late', role: 'assistant', content: { type: 'text', text: 'late' } },
+    })
+    await settle()
+    expect(
+      opened[0]!.seen.some((m) => !('method' in m) && 'id' in m && m.id === 'srv-sampling-1'),
+    ).toBe(false)
+  })
+
+  it('aborts inputRequired without continuing or re-forwarding when the client disconnects', async () => {
+    const { instance, opened, link } = setup({
+      sharing: 'folder',
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        const reply = (result: Record<string, unknown>) =>
+          server.emit({ jsonrpc: '2.0', id: message.id, result })
+        if (message.method === 'initialize') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: {
+              code: -32022,
+              message: 'Unsupported protocol version',
+              data: { supported: [MODERN_VERSION] },
+            },
+          })
+          return
+        }
+        if (message.method === 'server/discover') {
+          return reply({
+            resultType: 'complete',
+            supportedVersions: [MODERN_VERSION],
+            capabilities: { tools: {} },
+          })
+        }
+        if (message.method === 'tools/call') {
+          if (
+            message.params?.name === 'needs-input' &&
+            message.params?.inputResponses === undefined
+          ) {
+            return reply({
+              resultType: 'input_required',
+              inputRequests: {
+                first: { method: 'elicitation/create', params: { message: 'Step 1?' } },
+                second: { method: 'elicitation/create', params: { message: 'Step 2?' } },
+              },
+              requestState: 'state-1',
+            })
+          }
+          return reply({ resultType: 'complete', content: [{ type: 'text', text: 'ok' }] })
+        }
+      },
+    })
+    const a = link()
+    const b = link()
+    a.client.deliver(initialize(1))
+    b.client.deliver(initialize(1))
+    await settle()
+
+    a.client.deliver(call(2, 'needs-input', { _meta: { progressToken: 'tok-a' } }))
+    await settle()
+
+    const asksBeforeClose = a.client.got.filter(
+      (m) => 'method' in m && m.method === 'elicitation/create',
+    )
+    expect(asksBeforeClose).toHaveLength(1)
+    expect(asksBeforeClose[0]).toMatchObject({ params: { message: 'Step 1?' } })
+
+    // Disconnect client `a` while the shared instance stays running for peer `b`.
+    a.link.close()
+    await settle()
+
+    expect(instance.running).toBe(true)
+    expect(
+      a.client.got.filter((m) => 'method' in m && m.method === 'elicitation/create'),
+    ).toHaveLength(1)
+    expect(opened[0]!.requests('tools/call')).toHaveLength(1)
+    expect(forwardedCount(instance)).toBe(0)
+    expect(tokenCount(instance)).toBe(0)
+
+    // Peer `b` continues working normally on the shared instance.
+    b.client.deliver(call(3, 'other'))
+    await settle()
+    expect(b.client.answer(3)).toMatchObject({ result: { content: [{ text: 'ok' }] } })
+  })
+
+  it('aborts inputRequired when the client cancels the parent request', async () => {
+    const { instance, opened, link } = setup({
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        const reply = (result: Record<string, unknown>) =>
+          server.emit({ jsonrpc: '2.0', id: message.id, result })
+        if (message.method === 'initialize') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: {
+              code: -32022,
+              message: 'Unsupported protocol version',
+              data: { supported: [MODERN_VERSION] },
+            },
+          })
+          return
+        }
+        if (message.method === 'server/discover') {
+          return reply({
+            resultType: 'complete',
+            supportedVersions: [MODERN_VERSION],
+            capabilities: { tools: {} },
+          })
+        }
+        if (message.method === 'tools/call') {
+          return reply({
+            resultType: 'input_required',
+            inputRequests: {
+              first: { method: 'elicitation/create', params: { message: 'Step 1?' } },
+              second: { method: 'elicitation/create', params: { message: 'Step 2?' } },
+            },
+            requestState: 'state-cancel',
+          })
+        }
+      },
+    })
+    const { client, link: clientLink } = link()
+    client.deliver(initialize(1))
+    await settle()
+    client.deliver(call(2, 'needs-input'))
+    await settle()
+
+    const ask = client.got.find(
+      (m): m is Request => 'method' in m && m.method === 'elicitation/create',
+    )
+    expect(ask).toBeDefined()
+    expect(clientLink.asking()).toBe(1)
+
+    client.deliver({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: 2 },
+    })
+    await settle()
+
+    expect(clientLink.asking()).toBe(0)
+    expect(client.got).toContainEqual({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: ask!.id, reason: 'The parent request was cancelled' },
+    })
+    expect(
+      client.got.filter((m) => 'method' in m && m.method === 'elicitation/create'),
+    ).toHaveLength(1)
+    expect(opened[0]!.requests('tools/call')).toHaveLength(1)
+    expect(forwardedCount(instance)).toBe(0)
+  })
+
+  it('releases progressToken entries on completion, send failure, cancellation and inputRequired retry', async () => {
+    const upstreamTokens: string[] = []
+    let holdCall = false
+    const { instance, opened, link } = setup({
+      handler: legacyServer((message, server) => {
+        if (!('id' in message) || !('method' in message) || message.method !== 'tools/call') {
+          return false
+        }
+        const token = (message.params?._meta as { progressToken?: string } | undefined)
+          ?.progressToken
+        if (token) upstreamTokens.push(token)
+        if (holdCall) return true
+        if (token) {
+          server.emit({
+            jsonrpc: '2.0',
+            method: 'notifications/progress',
+            params: { progressToken: token, progress: 1 },
+          })
+        }
+        server.emit({ jsonrpc: '2.0', id: message.id, result: { content: [] } })
+        return true
+      }),
+    })
+    const { client } = link()
+    client.deliver(initialize(1))
+    await settle()
+
+    // 100 consecutive requests with progressToken should leave zero leaked tokens.
+    for (let i = 0; i < 100; i++) {
+      client.deliver(call(100 + i, 'live', { _meta: { progressToken: `tok-${i}` } }))
+    }
+    await settle()
+    expect(upstreamTokens).toHaveLength(100)
+    expect(tokenCount(instance)).toBe(0)
+
+    const beforeLate = client.got.filter(
+      (m) => 'method' in m && m.method === 'notifications/progress',
+    ).length
+    expect(beforeLate).toBe(100)
+
+    // Late progress notifications for completed requests must be dropped.
+    for (const token of upstreamTokens.slice(0, 5)) {
+      opened[0]!.emit({
+        jsonrpc: '2.0',
+        method: 'notifications/progress',
+        params: { progressToken: token, progress: 2 },
+      })
+    }
+    await settle()
+    expect(
+      client.got.filter((m) => 'method' in m && m.method === 'notifications/progress'),
+    ).toHaveLength(100)
+
+    // Client cancellation must also delete the progress token.
+    holdCall = true
+    client.deliver(call(500, 'live', { _meta: { progressToken: 'cancel-tok' } }))
+    await settle()
+    expect(tokenCount(instance)).toBe(1)
+    const cancelledToken = upstreamTokens.at(-1)!
+    client.deliver({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: 500 },
+    })
+    await settle()
+    expect(tokenCount(instance)).toBe(0)
+    opened[0]!.emit({
+      jsonrpc: '2.0',
+      method: 'notifications/progress',
+      params: { progressToken: cancelledToken, progress: 9 },
+    })
+    await settle()
+    expect(
+      client.got.filter((m) => 'method' in m && m.method === 'notifications/progress'),
+    ).toHaveLength(100)
+
+    // Transport send failure must release the progress token.
+    const server = opened[0]!
+    const origSend = server.send.bind(server)
+    server.send = async (message: JSONRPCMessage) => {
+      if ('method' in message && message.method === 'tools/call') {
+        throw new Error('broken pipe')
+      }
+      return origSend(message)
+    }
+    client.deliver(call(501, 'live', { _meta: { progressToken: 'fail-tok' } }))
+    await settle()
+    expect(client.answer(501)).toMatchObject({ error: { message: 'broken pipe' } })
+    expect(tokenCount(instance)).toBe(0)
+  })
+
+  it('replaces and cleans up progressToken across an inputRequired retry', async () => {
+    const seenTokens: string[] = []
+    const { instance, link } = setup({
+      handler: (message, server) => {
+        if (!('id' in message) || !('method' in message)) return
+        const reply = (result: Record<string, unknown>) =>
+          server.emit({ jsonrpc: '2.0', id: message.id, result })
+        if (message.method === 'initialize') {
+          server.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: {
+              code: -32022,
+              message: 'Unsupported protocol version',
+              data: { supported: [MODERN_VERSION] },
+            },
+          })
+          return
+        }
+        if (message.method === 'server/discover') {
+          return reply({
+            resultType: 'complete',
+            supportedVersions: [MODERN_VERSION],
+            capabilities: { tools: {} },
+          })
+        }
+        if (message.method === 'tools/call') {
+          const token = (message.params?._meta as { progressToken?: string } | undefined)
+            ?.progressToken
+          if (token) seenTokens.push(token)
+          if (message.params?.inputResponses === undefined) {
+            return reply({
+              resultType: 'input_required',
+              inputRequests: {
+                confirm: { method: 'elicitation/create', params: { message: 'Proceed?' } },
+              },
+              requestState: 'r1',
+            })
+          }
+          if (token) {
+            server.emit({
+              jsonrpc: '2.0',
+              method: 'notifications/progress',
+              params: { progressToken: token, progress: 50 },
+            })
+          }
+          return reply({ resultType: 'complete', content: [{ type: 'text', text: 'done' }] })
+        }
+      },
+    })
+    const { client } = link()
+    client.deliver(initialize(1))
+    await settle()
+    client.deliver(call(2, 'live', { _meta: { progressToken: 'retry-tok' } }))
+    await settle()
+
+    // First round completed with input_required, so its progress token is already released.
+    expect(seenTokens).toHaveLength(1)
+    expect(tokenCount(instance)).toBe(0)
+
+    const ask = client.got.find(
+      (m): m is Request => 'method' in m && m.method === 'elicitation/create',
+    )
+    expect(ask).toBeDefined()
+    client.deliver({ jsonrpc: '2.0', id: ask!.id, result: { action: 'accept' } })
+    await settle()
+
+    expect(seenTokens).toHaveLength(2)
+    expect(seenTokens[1]).not.toBe(seenTokens[0])
+    expect(client.got).toContainEqual({
+      jsonrpc: '2.0',
+      method: 'notifications/progress',
+      params: { progressToken: 'retry-tok', progress: 50 },
+    })
+    expect(client.answer(2)).toMatchObject({ result: { content: [{ text: 'done' }] } })
+    expect(tokenCount(instance)).toBe(0)
+  })
+})
