@@ -244,12 +244,6 @@ export interface ConfigSyncServiceDeps {
   /** 本机工作区同步读写适配器。 */
   adapter: LocalSyncAdapter & {
     setBotSyncContext?: (context: DesktopBotSyncContext) => void
-    writeConflictBothCopy?: (params: {
-      domain: 'commands-roles' | 'workflows'
-      itemId: string
-      remoteValue: unknown
-      remoteDeviceLabel: string
-    }) => Promise<void>
   }
   /** 可选：自定义后端工厂（测试或第三方插件存储后端注入）。 */
   createBackend?: (backendId: string, accountId: string) => SyncStorageBackend
@@ -1092,25 +1086,7 @@ export class ConfigSyncService {
   async resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState> {
     await this.ensureLoaded()
     const manager = await this.requireManager()
-    if (input.strategy === 'both') {
-      const conflicts = await manager.listConflicts()
-      const target = conflicts.find((item) => item.id === input.id)
-      if (!target) throw new Error(`Sync conflict not found: ${input.id}`)
-      if (
-        (target.domain === 'commands-roles' || target.domain === 'workflows') &&
-        this.deps.adapter.writeConflictBothCopy
-      ) {
-        await this.deps.adapter.writeConflictBothCopy({
-          domain: target.domain,
-          itemId: target.itemId,
-          remoteValue: target.remoteValue,
-          remoteDeviceLabel: target.remoteDeviceId ?? 'remote',
-        })
-      }
-      await manager.resolveConflict(input.id, 'local')
-    } else {
-      await manager.resolveConflict(input.id, input.strategy)
-    }
+    await manager.resolveConflict(input.id, input.strategy)
     return this.emitChanged()
   }
 

@@ -2125,16 +2125,29 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
       expect((await commandsB.list()).map((c) => c.name)).toContain('deploy-check')
       expect((await rolesB.list()).map((r) => r.ref)).toContain('reviewer')
 
-      // 冲突双副本同样写入 marketplace/ 子目录
-      await adapterB.writeConflictBothCopy({
-        domain: 'commands-roles',
-        itemId: 'command:deploy-check',
-        remoteValue: { kind: 'command', name: 'deploy-check', content: commandMd },
-        remoteDeviceLabel: 'Other Mac',
-      })
-      expect(
-        existsSync(path.join(dirB, USER_COMMANDS_DIR, 'deploy-check-conflict-Other-Mac.md')),
-      ).toBe(true)
+      // Conflict "both" copy also writes into marketplace/ commands subdirectory.
+      await writeFile(
+        path.join(dirA, USER_COMMANDS_DIR, 'deploy-check.md'),
+        `${commandMd}\nRemote edit on A\n`,
+        'utf8',
+      )
+      expect((await serviceA.syncNow()).error).toBeNull()
+      await writeFile(
+        path.join(dirB, USER_COMMANDS_DIR, 'deploy-check.md'),
+        `${commandMd}\nLocal edit on B\n`,
+        'utf8',
+      )
+      const conflictState = await serviceB.syncNow()
+      const deployConflict = conflictState.conflicts.find(
+        (c) => c.domain === 'commands-roles' && c.itemId === 'command:deploy-check',
+      )
+      expect(deployConflict).toBeDefined()
+      await serviceB.resolveConflict({ id: deployConflict!.id, strategy: 'both' })
+      expect(existsSync(path.join(dirB, USER_COMMANDS_DIR, 'deploy-check-conflict-cmd-a.md'))).toBe(
+        true,
+      )
+      expect((await serviceB.syncNow()).error).toBeNull()
+      expect((await serviceA.syncNow()).error).toBeNull()
 
       // 删除同步正确清理 marketplace/commands 与 marketplace/roles
       await rm(path.join(dirA, USER_COMMANDS_DIR, 'deploy-check.md'))
@@ -3771,6 +3784,161 @@ describe('Single-host cross-device Bot sync (#6194)', () => {
     } finally {
       await devA.dispose()
       await devB.dispose()
+    }
+  })
+
+  it('#7110: Keep both on workflow conflict gates remote YAML on disk until approved and removes it on reject', async () => {
+    const dirA = path.join(root, 'wf-gate-a')
+    const dirB = path.join(root, 'wf-gate-b')
+    const vault = new FakeSyncVaultServer()
+    await mkdir(path.join(dirA, 'workflows'), { recursive: true })
+    await mkdir(path.join(dirB, 'workflows'), { recursive: true })
+
+    await writeFile(
+      path.join(dirA, 'workflows', 'deploy.yaml'),
+      'name: deploy\nsteps:\n  - base\n',
+      'utf8',
+    )
+    await writeFile(
+      path.join(dirA, 'workflows', 'cleanup.yaml'),
+      'name: cleanup\nsteps:\n  - base\n',
+      'utf8',
+    )
+
+    const refreshCallsB: boolean[] = []
+    const hostBridgeB: HostConfigSyncBridge = {
+      readSnapshot: async () => ({
+        plugins: [],
+        pluginWorkflowIds: [],
+        customSkills: [],
+        botPersonas: [],
+        routines: [],
+        modelProviders: [],
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async (req) => {
+        if (req.refreshWorkflows) refreshCallsB.push(true)
+        return { appliedCustomSkills: [], warnings: [] }
+      },
+    }
+
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+    const adapterA = new DesktopLocalSyncAdapter({ userDataPath: dirA, settings: settingsA })
+    const adapterB = new DesktopLocalSyncAdapter({
+      userDataPath: dirB,
+      settings: settingsB,
+      agentHost: hostBridgeB,
+    })
+
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'wf-a',
+      getDeviceName: () => 'Workflow A',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'token',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterA,
+      createBackend: () => vault,
+    })
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'wf-b',
+      getDeviceName: () => 'Workflow B',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'token',
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: adapterB,
+      createBackend: () => vault,
+    })
+
+    try {
+      await serviceA.start()
+      await serviceB.start()
+      const { recovery } = await serviceA.enableFresh()
+      await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
+      await serviceB.setRequireExecutableGate(true)
+
+      await writeFile(
+        path.join(dirA, 'workflows', 'deploy.yaml'),
+        'name: deploy\nsteps:\n  - remote-exec\n',
+        'utf8',
+      )
+      await writeFile(
+        path.join(dirA, 'workflows', 'cleanup.yaml'),
+        'name: cleanup\nsteps:\n  - remote-evil\n',
+        'utf8',
+      )
+      expect((await serviceA.syncNow()).error).toBeNull()
+
+      await writeFile(
+        path.join(dirB, 'workflows', 'deploy.yaml'),
+        'name: deploy\nsteps:\n  - local-safe\n',
+        'utf8',
+      )
+      await writeFile(
+        path.join(dirB, 'workflows', 'cleanup.yaml'),
+        'name: cleanup\nsteps:\n  - local-cleanup\n',
+        'utf8',
+      )
+      const withConflicts = await serviceB.syncNow()
+      const deployConflict = withConflicts.conflicts.find(
+        (c) => c.domain === 'workflows' && c.itemId === 'deploy',
+      )!
+      const cleanupConflict = withConflicts.conflicts.find(
+        (c) => c.domain === 'workflows' && c.itemId === 'cleanup',
+      )!
+      expect(deployConflict).toBeDefined()
+      expect(cleanupConflict).toBeDefined()
+
+      const deployCopyPath = path.join(dirB, 'workflows', 'deploy-conflict-wf-a.yaml')
+      const cleanupCopyPath = path.join(dirB, 'workflows', 'cleanup-conflict-wf-a.yaml')
+
+      // Keep both on deploy: remote copy must remain absent from disk while pending.
+      const pendingDeployState = await serviceB.resolveConflict({
+        id: deployConflict.id,
+        strategy: 'both',
+      })
+      expect(existsSync(deployCopyPath)).toBe(false)
+      expect(await readFile(path.join(dirB, 'workflows', 'deploy.yaml'), 'utf8')).toContain(
+        'local-safe',
+      )
+      expect(pendingDeployState.pendingApprovals).toHaveLength(1)
+      expect(pendingDeployState.pendingApprovals[0]?.itemId).toBe('deploy-conflict-wf-a')
+
+      // Approving writes the conflict copy to disk and refreshes workflows.
+      refreshCallsB.length = 0
+      const approvedState = await serviceB.resolveGateItems({
+        approveIds: [pendingDeployState.pendingApprovals[0]!.id],
+        rejectIds: [],
+      })
+      expect(approvedState.pendingApprovals).toHaveLength(0)
+      expect(existsSync(deployCopyPath)).toBe(true)
+      expect(await readFile(deployCopyPath, 'utf8')).toContain('remote-exec')
+      expect(refreshCallsB).toEqual([true])
+
+      // Keep both on cleanup, then reject: file is never created and refresh is not triggered.
+      const pendingCleanupState = await serviceB.resolveConflict({
+        id: cleanupConflict.id,
+        strategy: 'both',
+      })
+      expect(existsSync(cleanupCopyPath)).toBe(false)
+      expect(pendingCleanupState.pendingApprovals).toHaveLength(1)
+
+      refreshCallsB.length = 0
+      const rejectedState = await serviceB.resolveGateItems({
+        approveIds: [],
+        rejectIds: [pendingCleanupState.pendingApprovals[0]!.id],
+      })
+      expect(rejectedState.pendingApprovals).toHaveLength(0)
+      expect(existsSync(cleanupCopyPath)).toBe(false)
+      expect(refreshCallsB).toHaveLength(0)
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
     }
   })
 })

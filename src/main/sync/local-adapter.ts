@@ -2181,39 +2181,4 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     await this.applyRemoteChanges(batch)
   }
-
-  /**
-   * 文本并发冲突选择「两份都保留」时，将远端版本另存为带冲突副本后缀的同目录文件，
-   * 确保本机与远端版本均完整保留。
-   */
-  async writeConflictBothCopy(params: {
-    domain: 'commands-roles' | 'workflows'
-    itemId: string
-    remoteValue: unknown
-    remoteDeviceLabel: string
-  }): Promise<void> {
-    const logicalItemId = decodeSyncItemId(params.itemId) ?? params.itemId
-    const suffix = sanitizeFileStem(`conflict-${params.remoteDeviceLabel || 'remote'}`).slice(0, 32)
-    if (params.domain === 'commands-roles') {
-      const item = params.remoteValue as Partial<PortableCommandRoleItem> | null
-      if (!item || typeof item.content !== 'string') return
-      const dir = item.kind === 'role' ? this.rolesDir : this.commandsDir
-      const base = sanitizeFileStem(item.name || logicalItemId.replace(/^(?:command|role):/, ''))
-      await mkdir(dir, { recursive: true })
-      await writeFileAtomic(join(dir, `${base}-${suffix}.md`), item.content, FILE_MODE)
-      return
-    }
-    if (params.domain === 'workflows') {
-      const wf = params.remoteValue as Partial<PortableWorkflowItem> | null
-      if (!wf || typeof wf.content !== 'string') return
-      const base = sanitizeFileStem(wf.id || wf.name || logicalItemId)
-      await mkdir(this.workflowsDir, { recursive: true })
-      await writeFileAtomic(
-        join(this.workflowsDir, `${base}-${suffix}.yaml`),
-        wf.content,
-        FILE_MODE,
-      )
-      await this.deps.agentHost?.applyChanges({ refreshWorkflows: true }).catch(() => {})
-    }
-  }
 }
