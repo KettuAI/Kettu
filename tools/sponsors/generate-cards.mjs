@@ -168,11 +168,11 @@ const SPONSORS = [
     tag: { zh: '企业级 · 最高送 ¥6', en: 'Up to ¥6 Free' },
     line1: {
       zh: '满血 Claude / GPT / Gemini，高效少返工',
-      en: 'Full-power Claude, GPT & Gemini · Code faster',
+      en: 'Claude, GPT & Gemini Coding APIs',
     },
     line2: {
-      zh: '企业级编程专线 · 按量计费 · 注册最高送 ¥6',
-      en: 'Enterprise-grade · PAYG · Up to ¥6 Free',
+      zh: '企业级编程专线 · 按量计费 · 最高送 ¥6',
+      en: 'Enterprise PAYG · Reliable · Up to ¥6',
     },
     icon: (idSuffix) =>
       [

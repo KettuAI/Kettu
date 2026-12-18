@@ -37,7 +37,7 @@
   <a href="https://www.kettu.sh/go/infistar/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/infistar-card-en-dark.svg"><img src="./assets/sponsors/infistar-card-en-light.svg" alt="Infistar.cc — 200+ official Claude, GPT &amp; Gemini APIs" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/hrouter/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/hrouter-card-en-dark.svg"><img src="./assets/sponsors/hrouter-card-en-light.svg" alt="HRouter — One PAYG Key for Claude, GPT &amp; Codex" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/apophiscode/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/apophiscode-card-en-dark.svg"><img src="./assets/sponsors/apophiscode-card-en-light.svg" alt="ApophisCode — Unified access to all major models" width="270"></picture></a>
-  <a href="https://www.kettu.sh/go/codecat/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/codecat-card-en-dark.svg"><img src="./assets/sponsors/codecat-card-en-light.svg" alt="Codecat — Full-power Claude, GPT &amp; Gemini APIs" width="270"></picture></a>
+  <a href="https://www.kettu.sh/go/codecat/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/codecat-card-en-dark.svg"><img src="./assets/sponsors/codecat-card-en-light.svg" alt="Codecat — Claude, GPT &amp; Gemini Coding APIs" width="270"></picture></a>
 </p>
 
 </div>

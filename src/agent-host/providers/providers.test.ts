@@ -899,7 +899,7 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     ])
     const codecat = manifest.presets.find((p) => p.id === 'codecat')
     expect(codecat?.category).toBe('partner')
-    expect(codecat?.badge).toBe('Up to ¥6')
+    expect(codecat?.badge).toBe('Up to ¥6 Free')
     expect(codecat?.zhBadge).toBe('最高送 ¥6')
     expect(codecat?.currency).toBe('CNY')
     expect(codecat?.balance).toEqual({ reader: 'sub2api' })
