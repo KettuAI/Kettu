@@ -239,6 +239,90 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     expect(JSON.parse(afterRemove).providers).toEqual([])
   })
 
+  it('retains state on remove() write failure and completes persistence on retry (#7005)', async () => {
+    const dir = await makeTempDir()
+    const secret = 'sk-remove-retry-secret-9e4b'
+    const persistedKeys = new Map<string, string>()
+    let failSecretDelete = false
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async (id, key) => {
+        if (key === null) {
+          if (failSecretDelete) throw new Error('keychain unavailable')
+          persistedKeys.delete(id)
+        } else {
+          persistedKeys.set(id, key)
+        }
+      },
+    })
+    await library.load()
+
+    const created = await library.create({
+      name: 'Retry Provider',
+      endpoints: { chat: 'https://api.example.com/v1' },
+      apiKey: secret,
+    })
+    const providersFile = path.join(dir, 'state', 'providers.json')
+    const originalJson = await readFile(providersFile, 'utf8')
+
+    let changeEvents = 0
+    library.onChange(() => {
+      changeEvents++
+    })
+
+    // 1. Disk write fails on first remove(): entry and secret stay intact; retry persists cleanly.
+    await rm(providersFile)
+    await mkdir(providersFile)
+    try {
+      await expect(library.remove(created.id)).rejects.toThrow()
+      expect(library.list().map((p) => p.id)).toEqual([created.id])
+      expect(library.getSecretKey(created.id)).toBe(secret)
+      expect(persistedKeys.get(created.id)).toBe(secret)
+      expect(changeEvents).toBe(0)
+    } finally {
+      await rm(providersFile, { recursive: true, force: true })
+      await writeFile(providersFile, originalJson, 'utf8')
+    }
+
+    await library.remove(created.id)
+    expect(library.list()).toEqual([])
+    expect(library.getSecretKey(created.id)).toBeNull()
+    expect(persistedKeys.has(created.id)).toBe(false)
+    expect(changeEvents).toBe(1)
+    expect(JSON.parse(await readFile(providersFile, 'utf8')).providers).toEqual([])
+
+    const restarted = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+    })
+    await restarted.load()
+    expect(restarted.list()).toEqual([])
+
+    // 2. Disk write succeeds but secret deletion fails: retry clears secret and notifies once.
+    const secondSecret = 'sk-remove-secret-fail-1a2c'
+    const second = await library.create({
+      name: 'Keychain Retry Provider',
+      endpoints: { chat: 'https://api2.example.com/v1' },
+      apiKey: secondSecret,
+    })
+    changeEvents = 0
+    failSecretDelete = true
+    await expect(library.remove(second.id)).rejects.toThrow(/keychain unavailable/)
+    expect(library.list()).toEqual([])
+    expect(library.getSecretKey(second.id)).toBe(secondSecret)
+    expect(persistedKeys.get(second.id)).toBe(secondSecret)
+    expect(redactLogText(`leak ${secondSecret}`)).not.toContain(secondSecret)
+    expect(changeEvents).toBe(0)
+    expect(JSON.parse(await readFile(providersFile, 'utf8')).providers).toEqual([])
+
+    failSecretDelete = false
+    await library.remove(second.id)
+    expect(library.getSecretKey(second.id)).toBeNull()
+    expect(persistedKeys.has(second.id)).toBe(false)
+    expect(changeEvents).toBe(1)
+  })
+
   it('treats loopback endpoints as local gateways (no key, no balance, unreachable state)', async () => {
     const dir = await makeTempDir()
     let fetchCalled = false

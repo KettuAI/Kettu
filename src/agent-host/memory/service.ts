@@ -278,12 +278,12 @@ export class MemoryService {
     return path.join(this.deps.root, 'settings.json')
   }
 
-  private async persistSettings(): Promise<void> {
+  private async persistSettings(next?: { enabled?: boolean; botEnabled?: boolean }): Promise<void> {
     const cleanProviders = cloneProvidersConfig(this.providers)
     const payload = {
       version: SETTINGS_VERSION,
-      enabled: this.on,
-      botEnabled: this.botOn,
+      enabled: next?.enabled ?? this.on,
+      botEnabled: next?.botEnabled ?? this.botOn,
       defaultBackend: cleanProviders.defaultBackend,
       ...(cleanProviders.layerOverrides ? { layerOverrides: cleanProviders.layerOverrides } : {}),
     }
@@ -376,16 +376,16 @@ export class MemoryService {
 
   setEnabled(on: boolean): Promise<void> {
     return this.exclusive(async () => {
+      await this.persistSettings({ enabled: on })
       this.on = on
-      await this.persistSettings()
       this.changed()
     })
   }
 
   setBotEnabled(on: boolean): Promise<void> {
     return this.exclusive(async () => {
+      await this.persistSettings({ botEnabled: on })
       this.botOn = on
-      await this.persistSettings()
       this.changed()
     })
   }

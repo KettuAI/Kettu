@@ -924,6 +924,7 @@ export interface BotToolsDeps {
     botId: string
     paths: readonly string[]
     reason: string
+    cleanupGrants?: boolean
   }): Promise<
     | { kind: 'denied'; reason: string }
     | { kind: 'not_registered'; missingPaths: string[] }
@@ -2303,6 +2304,7 @@ export class BotTools {
       botId,
       paths: rawPaths,
       reason,
+      cleanupGrants,
     })
     if (inspected.kind === 'denied') {
       throw new Refusal(inspected.reason)
