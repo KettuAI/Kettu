@@ -445,4 +445,54 @@ describe('start option normalization, wanted deduplication, and pre-start valida
       preValidateStartValues('claude-code', 'Claude Code', { model: 'anything' }, null),
     ).toBeNull()
   })
+
+  it('preserves started default speed values in speeds map across chose, seen, and opened (#6953)', async () => {
+    const root = await tempFolder('kettu-agent-options-speed-')
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {},
+      now: () => 1_700_000_000_000,
+    })
+
+    const modelOpt: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gpt-5.4',
+      choices: [
+        { value: 'gpt-5.4', name: '5.4' },
+        { value: 'gpt-6.3-astra', name: '6.3 Astra' },
+      ],
+    }
+    const fastOn: ConfigOption = {
+      id: 'fast-mode',
+      name: 'Fast mode',
+      category: 'model_config',
+      type: 'boolean',
+      value: true,
+    }
+    const fastOff: ConfigOption = { ...fastOn, value: false }
+
+    store.started('codex', [modelOpt, fastOn], '/repo', undefined, {
+      'gpt-5.4': fastOn,
+      'gpt-6.3-astra': fastOn,
+    })
+    expect(store.get('codex')?.speeds?.['gpt-6.3-astra']?.value).toBe(true)
+
+    // Choosing fast-mode=false in a session remembers false without overwriting cached default.
+    store.chose('codex', fastOn, false, [{ ...modelOpt, value: 'gpt-6.3-astra' }, fastOff])
+    expect(store.rememberedOf('codex')).toEqual({ 'fast-mode': false })
+    expect(store.get('codex')?.speeds?.['gpt-6.3-astra']?.value).toBe(true)
+
+    // seen() and opened() from a session with fast-mode=false keep the started default intact.
+    store.seen('codex', [{ ...modelOpt, value: 'gpt-6.3-astra' }, fastOff])
+    expect(store.get('codex')?.speeds?.['gpt-6.3-astra']?.value).toBe(true)
+    store.opened('codex', [{ ...modelOpt, value: 'gpt-6.3-astra' }, fastOff], undefined, {
+      'gpt-5.4': fastOff,
+      'gpt-6.3-astra': fastOff,
+    })
+    expect(store.get('codex')?.speeds?.['gpt-5.4']?.value).toBe(true)
+    expect(store.get('codex')?.speeds?.['gpt-6.3-astra']?.value).toBe(true)
+  })
 })

@@ -48,6 +48,7 @@ import {
   type Workflow,
   type WireWorkflowEntry,
 } from '@shared/workflow'
+import { fastValueFromConfig } from '@shared/workflow-fast'
 import {
   isWorktreeEligible,
   normalizeProjectNewSessionWorkspace,
@@ -957,12 +958,14 @@ function DraftComposer({
     const effortVal =
       effort?.pending?.value ??
       (typeof effort?.value === 'string' && effort.value ? effort.value : null)
+    const fastVal = !displayProvider && config ? fastValueFromConfig(config) : undefined
     return {
       agentId,
       model: modelVal ? String(modelVal) : null,
       effort: effortVal ? String(effortVal) : null,
+      ...(fastVal !== undefined ? { fast: fastVal } : {}),
     }
-  }, [agentId, model, effort])
+  }, [agentId, model, effort, displayProvider, config])
   // A used-up window of another model does not hold the picked one back. Select only the reached
   // limit index and formatted reset time from the 30 s clock so idle DraftComposer never re-renders.
   const reachedLimitKey = useClock((now) => {

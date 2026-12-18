@@ -17027,13 +17027,13 @@ export class SessionManager {
         this.deps.artifactWrite?.(live.record.id, effect)
         break
       case 'limit':
-        this.deps.agents.setLimit(agentId, effect.limit)
+        if (!live.record.provider) this.deps.agents.setLimit(agentId, effect.limit)
         break
       case 'limits-allowed':
-        this.deps.agents.allowLimits(agentId)
+        if (!live.record.provider) this.deps.agents.allowLimits(agentId)
         break
       case 'extra-usage':
-        this.deps.agents.setExtraUsage(agentId, effect.inUse)
+        if (!live.record.provider) this.deps.agents.setExtraUsage(agentId, effect.inUse)
         break
       case 'title': {
         if (
@@ -19384,12 +19384,13 @@ export class SessionManager {
       live.record.parentId !== null
         ? await this.inheritedParentModeOf(live.record.parentId, agentId, own)
         : {}
-    const wanted: Record<string, string | boolean> = {
-      ...remembered,
-      ...startMode,
-      ...inherited,
-      ...picks,
-    }
+    const wanted: Record<string, string | boolean> = mergeStartValues(
+      own,
+      remembered,
+      startMode,
+      inherited,
+      picks,
+    )
     const modeIds = this.modeOptionIdsOf(agentId, own)
     const skipRemember = new Set<string>()
     if (live.record.provider) {
@@ -19399,6 +19400,7 @@ export class SessionManager {
     }
     for (const id of Object.keys(remembered)) {
       if (modeIds.has(id) && !(id in startMode) && !(id in inherited) && !(id in picks)) {
+        if (wanted[id] === undefined) continue
         const opt = own.find((o) => o.id === id)
         if (!opt || !isValueOf(opt, wanted[id]!)) {
           delete wanted[id]

@@ -17,8 +17,14 @@ import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
 import type { ModelProvider } from '@shared/providers'
+import { findSpeedOption, modelHasNoSpeeds, speedValueForOption } from '@shared/speed-option'
 import type { CustomModelTier, StepPick } from '@shared/workflow'
-import { applyFastOption, explicitFastFromValues } from '@shared/workflow-fast'
+import {
+  applyFastOption,
+  explicitFastFromValues,
+  fallbackFastOptionId,
+  fastValueFromConfig,
+} from '@shared/workflow-fast'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { modelNoteOf, type AgentDefinition } from '../catalog'
 import type { WorkflowAgent, WorkflowModel } from './picks'
@@ -29,16 +35,18 @@ export function fallbackOptionIds(agentId: AgentId): {
   level: string | null
   fast: string | null
 } {
-  switch (harnessOf(agentId)) {
+  const harness = harnessOf(agentId)
+  const fast = fallbackFastOptionId(harness)
+  switch (harness) {
     case 'claude-code':
-      return { model: 'model', level: 'effort', fast: 'fast' }
+      return { model: 'model', level: 'effort', fast }
     case 'codex':
-      return { model: 'model', level: 'reasoning_effort', fast: 'fast-mode' }
+      return { model: 'model', level: 'reasoning_effort', fast }
     case 'pi':
     case 'antigravity':
-      return { model: 'model', level: 'thought_level', fast: null }
+      return { model: 'model', level: 'thought_level', fast }
     default:
-      return { model: 'model', level: null, fast: null }
+      return { model: 'model', level: null, fast }
   }
 }
 
@@ -280,10 +288,43 @@ export function workflowAgents(sources: WorkflowAgentSources): WorkflowAgent[] {
     })
 }
 
-/** Valid remembered model and effort options for `agentId`, used as safe fallback when omitted. */
-function configuredFallbackOptions(options: AgentOptions | null): Record<string, string> {
+function ownSpeedOption(
+  options: AgentOptions | null,
+  model: string | null,
+): ConfigOption | undefined {
+  if (!options) return undefined
+  if (model !== null && modelHasNoSpeeds(options.noSpeeds, model)) return undefined
+  return (model !== null ? options.speeds?.[model] : undefined) ?? findSpeedOption(options.config)
+}
+
+function applyRememberedSpeedOption(
+  out: Record<string, string | boolean>,
+  options: AgentOptions | null,
+  targetModel: string | null,
+  fallbackFast: string | null,
+): void {
+  if (!options) return
+  if (targetModel !== null && decodeProviderModelChoice(targetModel) !== null) return
+  if (targetModel !== null && modelHasNoSpeeds(options.noSpeeds, targetModel)) return
+  const speedOpt = ownSpeedOption(options, targetModel)
+  if (speedOpt) {
+    const remembered = speedValueForOption(speedOpt, options.remembered)
+    if (remembered !== null) out[speedOpt.id] = remembered
+    return
+  }
+  const rememberedFast = explicitFastFromValues(options.remembered, options.config, fallbackFast)
+  if (rememberedFast !== undefined) {
+    applyFastOption(out, options.config, rememberedFast, fallbackFast)
+  }
+}
+
+/** Valid remembered model, effort and speed options for `agentId`, used as safe fallback when omitted. */
+function configuredFallbackOptions(
+  options: AgentOptions | null,
+  fallbackFast: string | null = null,
+): Record<string, string | boolean> {
   if (!options) return {}
-  const out: Record<string, string> = {}
+  const out: Record<string, string | boolean> = {}
   const model = modelOption(options)
   const rememberedModel = model ? options.remembered[model.id] : undefined
   const validRememberedModel =
@@ -299,13 +340,17 @@ function configuredFallbackOptions(options: AgentOptions | null): Record<string,
     const carried = carriedLevel(level, rememberedLevel)
     if (carried !== null) out[level.id] = carried
   }
+  applyRememberedSpeedOption(out, options, effectiveModel, fallbackFast)
   return out
 }
 
 /**
  * The option values that start the agent with the pick's model, effort and optional fast mode.
  * When `pick.model` is null, falls back to the agent's valid remembered model/effort if any,
- * leaving them unset otherwise so the agent's own default applies.
+ * leaving them unset otherwise so the agent's own default applies. When `pick.fast` is omitted
+ * (`undefined`), honors any remembered speed preference on the agent (such as `fast-mode: false`)
+ * so an unpinned step never silently inherits a faster external default while the panel shows off;
+ * `pick.fast: null` explicitly leaves the agent's own default untouched.
  */
 export function optionsOfPick(
   options: AgentOptions | null,
@@ -317,12 +362,12 @@ export function optionsOfPick(
   if (pick.model !== null) {
     out[model?.id ?? fallback.model] = pick.model
   } else {
-    Object.assign(out, configuredFallbackOptions(options))
+    Object.assign(out, configuredFallbackOptions(options, fallback.fast))
   }
+  const outModel = model ? out[model.id] : out[fallback.model]
+  const targetModel = pick.model ?? (typeof outModel === 'string' ? outModel : null)
+  const isProviderModel = targetModel !== null && decodeProviderModelChoice(targetModel) !== null
   if (pick.effort !== null) {
-    const outModel = model ? out[model.id] : out[fallback.model]
-    const targetModel = pick.model ?? (typeof outModel === 'string' ? outModel : null)
-    const isProviderModel = targetModel !== null && decodeProviderModelChoice(targetModel) !== null
     if (isProviderModel) {
       const levelId =
         providerEffortOptionId(harnessOf(pick.agentId)) ??
@@ -339,7 +384,17 @@ export function optionsOfPick(
       }
     }
   }
-  applyFastOption(out, options?.config, pick.fast, fallback.fast)
+  if (typeof pick.fast === 'boolean') {
+    const speedOpt = isProviderModel ? undefined : ownSpeedOption(options, targetModel)
+    const speedConfig = speedOpt ? [speedOpt] : options?.config
+    // Clear any peer speed key copied by configuredFallbackOptions before writing the explicit pin.
+    for (const key of ['fast-mode', 'service-tier', 'fast'] as const) delete out[key]
+    applyFastOption(out, speedConfig, pick.fast, fallback.fast)
+  } else if (pick.fast === null) {
+    for (const key of ['fast-mode', 'service-tier', 'fast'] as const) delete out[key]
+  } else if (pick.model !== null) {
+    applyRememberedSpeedOption(out, options, targetModel, fallback.fast)
+  }
   return out
 }
 
@@ -431,6 +486,7 @@ export function workflowOptionsFromConfig(
   const sourceEffort = typeof sourceLevelOpt?.value === 'string' ? sourceLevelOpt.value : null
 
   const targetModelOpt = modelOption(targetOptions)
+  const targetFallback = fallbackOptionIds(targetAgentId)
 
   if (targetAgentId === sourceAgentId) {
     const isProviderSource = sourceModel !== null && decodeProviderModelChoice(sourceModel) !== null
@@ -441,12 +497,11 @@ export function workflowOptionsFromConfig(
       targetModelOpt.choices.length > 0 &&
       !targetModelOpt.choices.some((choice) => choice.value === sourceModel)
     ) {
-      return configuredFallbackOptions(targetOptions)
+      return configuredFallbackOptions(targetOptions, targetFallback.fast)
     }
     const out: Record<string, string | boolean> = {}
-    const fallback = fallbackOptionIds(targetAgentId)
     if (sourceModel !== null) {
-      const modelId = sourceModelOpt?.id ?? targetModelOpt?.id ?? fallback.model
+      const modelId = sourceModelOpt?.id ?? targetModelOpt?.id ?? targetFallback.model
       out[modelId] = sourceModel
     }
     if (sourceEffort !== null) {
@@ -468,6 +523,18 @@ export function workflowOptionsFromConfig(
         }
       }
     }
+    if (!isProviderSource) {
+      const sourceFast = fastValueFromConfig(sourceConfig)
+      if (sourceFast !== undefined) {
+        const targetSpeed = ownSpeedOption(targetOptions, sourceModel)
+        applyFastOption(
+          out,
+          targetSpeed ? [targetSpeed] : (targetOptions?.config ?? sourceConfig),
+          sourceFast,
+          targetFallback.fast,
+        )
+      }
+    }
     return out
   }
 
@@ -484,8 +551,9 @@ export function workflowOptionsFromConfig(
       const carried = carriedLevel(targetLevel, sourceEffort)
       if (targetLevel && carried !== null) out[targetLevel.id] = carried
     }
+    applyRememberedSpeedOption(out, targetOptions, sourceModel, targetFallback.fast)
     return out
   }
 
-  return configuredFallbackOptions(targetOptions)
+  return configuredFallbackOptions(targetOptions, targetFallback.fast)
 }

@@ -1,7 +1,14 @@
-import { booleanConfigValue, type ConfigOption } from './thread'
+import { booleanConfigValue, type ConfigOption, type HarnessId } from './thread'
 
 const STANDARD_SPEED_VALUES = new Set(['default', 'standard', 'off', 'normal'])
 const FAST_SPEED_VALUES = new Set(['fast', 'priority'])
+
+/** Default boolean fast-mode option id for `harness` when AgentOptions are not cached yet. */
+export function fallbackFastOptionId(harness: HarnessId): string | null {
+  if (harness === 'claude-code') return 'fast'
+  if (harness === 'codex') return 'fast-mode'
+  return null
+}
 
 /** Whether `option` is a boolean fast-mode toggle (e.g. Codex `fast-mode` or Claude `fast`). */
 export function isFastBooleanOption(option: ConfigOption): boolean {
