@@ -7,7 +7,7 @@ export interface ImageJob {
 }
 
 export interface PreparedImage {
-  /** The 224 px WebP thumbnail, as a data URL. */
+  /** The 448 px (2×) WebP thumbnail, as a data URL. */
   thumb: string
   width: number
   height: number
