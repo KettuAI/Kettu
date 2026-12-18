@@ -69,7 +69,6 @@ import {
 import { buildDiscoverAllSections } from './discover-model'
 import {
   useAgentName,
-  useAttentionSummary,
   useBusy,
   useChoosableAgents,
   useKeptServers,
@@ -250,6 +249,7 @@ export interface InstalledViewProps {
   onOpenImport: (hostId?: string | null) => void
   onOpenDiscover: () => void
   onPublishPath?: (path: string) => void
+  updateCheckBar?: ReactNode
 }
 
 export function InstalledView(props: InstalledViewProps) {
@@ -270,98 +270,15 @@ function MultiHostInstalledView({
   onOpenImport,
   onOpenDiscover,
   onPublishPath,
+  updateCheckBar,
 }: InstalledViewProps) {
   const { t } = useTranslation(['marketplace', 'common'])
   const { targetHosts } = useMarketplaceScopeInfo()
-  const filter = subtabToFilter(subtab)
-  const { byHost, totals } = useMultiHostInstalledCounts(true)
-  const hasLocal = targetHosts.some((host) => host.id === null)
-  const themesChipCount = totals.themes + (hasLocal ? 1 : 0)
-
-  const chips: {
-    id: InstalledKindFilter
-    label: string
-    count: number
-    targetSubtab: MarketplaceInstalledTab
-  }[] = [
-    {
-      id: 'all',
-      label: t('marketplace:page.tabs.all'),
-      count: totals.all,
-      targetSubtab: 'overview',
-    },
-    {
-      id: 'plugins',
-      label: t('marketplace:page.tabs.plugins'),
-      count: totals.plugins,
-      targetSubtab: 'plugins',
-    },
-    {
-      id: 'skills',
-      label: t('marketplace:page.tabs.skills'),
-      count: totals.skills,
-      targetSubtab: 'skills',
-    },
-    {
-      id: 'mcp',
-      label: t('marketplace:redesign.adds.servers'),
-      count: totals.mcp,
-      targetSubtab: 'mcp',
-    },
-    {
-      id: 'workflows',
-      label: t('marketplace:page.tabs.workflow'),
-      count: totals.workflows,
-      targetSubtab: 'workflows',
-    },
-    {
-      id: 'themes',
-      label: t('marketplace:page.tabs.themes'),
-      count: themesChipCount,
-      targetSubtab: 'themes',
-    },
-  ]
+  const { byHost } = useMultiHostInstalledCounts(true)
 
   return (
     <div className="mx-installed">
-      <div
-        className="mx-chips mx-chips--installed"
-        role="group"
-        aria-label={t('marketplace:v2.installedFilter')}
-      >
-        {chips.map((chip) => {
-          const kindStats = chip.id !== 'all' ? totals.attentionByKind[chip.id] : null
-          const dotTone =
-            kindStats && kindStats.attention > 0
-              ? 'attention'
-              : kindStats && kindStats.updates > 0
-                ? 'updates'
-                : null
-          return (
-            <button
-              key={chip.id}
-              type="button"
-              className="mx-chip"
-              aria-pressed={filter === chip.id}
-              disabled={chip.id !== 'all' && chip.count === 0}
-              onClick={() => onSubtabChange(chip.targetSubtab)}
-            >
-              {dotTone && (
-                <span
-                  className={
-                    dotTone === 'attention'
-                      ? 'mx-chip__dot mx-chip__dot--attention'
-                      : 'mx-chip__dot mx-chip__dot--updates'
-                  }
-                  aria-hidden="true"
-                />
-              )}
-              <span>{chip.label}</span>
-              <small>{chip.count}</small>
-            </button>
-          )
-        })}
-      </div>
+      {updateCheckBar}
 
       <div className="mx-host-groups">
         {targetHosts.map((host) => {
@@ -438,10 +355,10 @@ function MultiHostInstalledView({
 function HostInstalledView({
   query,
   subtab,
-  onSubtabChange,
   onOpenImport,
   onOpenDiscover,
   onPublishPath,
+  updateCheckBar,
   embeddedHost = false,
   hostAway = false,
 }: InstalledViewProps & {
@@ -511,7 +428,6 @@ function HostInstalledView({
   const communityPages = useMarketplaceStore((s) => s.communityPages)
   const communityInstalled = useMarketplaceStore((s) => s.communityInstalled)
   const workflowUpdateRisks = useMarketplaceStore((s) => s.workflowUpdateRisks)
-  const attentionSummary = useAttentionSummary()
   const updatesPulse = useViewStore((s) => s.marketplaceUpdatesPulse)
   const updatesStripRef = useRef<HTMLDivElement>(null)
   const lastPulseRef = useRef(0)
@@ -1307,25 +1223,7 @@ function HostInstalledView({
   if (!embeddedHost && filter !== 'themes' && totalCount === 0 && !query.trim()) {
     return (
       <div className="mx-installed">
-        <div
-          className="mx-chips mx-chips--installed"
-          role="group"
-          aria-label={t('marketplace:v2.installedFilter')}
-        >
-          {chips.map((chip) => (
-            <button
-              key={chip.id}
-              type="button"
-              className="mx-chip"
-              aria-pressed={filter === chip.id}
-              disabled={chip.id !== 'all' && chip.count === 0}
-              onClick={() => onSubtabChange(chip.targetSubtab)}
-            >
-              <span>{chip.label}</span>
-              <small>{chip.count}</small>
-            </button>
-          ))}
-        </div>
+        {updateCheckBar}
 
         <div className="mx-empty">
           <Icon icon={PackageIcon} size={28} />
@@ -1409,6 +1307,7 @@ function HostInstalledView({
 
   return (
     <div className="mx-installed">
+      {!embeddedHost && updateCheckBar}
       {attentionRows.length > 0 && (
         <section className="mx-group mx-group--first">
           <h3>
@@ -1491,47 +1390,6 @@ function HostInstalledView({
           <Button size="sm" variant="secondary" onClick={() => onOpenImport(scope.hostId)}>
             {t('marketplace:mcp.review')}
           </Button>
-        </div>
-      )}
-
-      {!embeddedHost && (
-        <div
-          className="mx-chips mx-chips--installed"
-          role="group"
-          aria-label={t('marketplace:v2.installedFilter')}
-        >
-          {chips.map((chip) => {
-            const kindStats = chip.id !== 'all' ? attentionSummary.byKind[chip.id] : null
-            const dotTone =
-              kindStats && kindStats.attention > 0
-                ? 'attention'
-                : kindStats && kindStats.updates > 0
-                  ? 'updates'
-                  : null
-            return (
-              <button
-                key={chip.id}
-                type="button"
-                className="mx-chip"
-                aria-pressed={filter === chip.id}
-                disabled={chip.id !== 'all' && chip.count === 0}
-                onClick={() => onSubtabChange(chip.targetSubtab)}
-              >
-                {dotTone && (
-                  <span
-                    className={
-                      dotTone === 'attention'
-                        ? 'mx-chip__dot mx-chip__dot--attention'
-                        : 'mx-chip__dot mx-chip__dot--updates'
-                    }
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{chip.label}</span>
-                <small>{chip.count}</small>
-              </button>
-            )
-          })}
         </div>
       )}
 
