@@ -340,6 +340,18 @@ export interface NativeProcessGuardOptions {
   quitWaitMs?: number
 }
 
+export interface NativeProcessStartOptions {
+  throwOnLaunchError?: boolean
+}
+
+type LaunchOutcome = { ok: true } | { ok: false; error: unknown }
+
+interface PendingLaunch {
+  gen: number
+  binaryPath: string
+  promise: Promise<LaunchOutcome>
+}
+
 /**
  * 通用客户端原生插件子进程守护：
  * - 注入最小净化环境变量，严禁泄露用户/Agent 凭据；
@@ -351,9 +363,12 @@ export class NativeProcessGuard {
   private state: NativePluginRunState = { state: 'off' }
   private proc: ManagedNativeProcess | null = null
   private procCleanup: (() => Promise<void> | void) | null = null
+  private stopping: Promise<void> | null = null
   private stoppingProc: ManagedNativeProcess | null = null
   private stoppingCleanup: (() => Promise<void> | void) | null = null
   private stoppingResolve: (() => void) | null = null
+  private launching: PendingLaunch | null = null
+  private launchGen = 0
   private binaryPath: string | null = null
   private wanted = false
   private crashes: number[] = []
@@ -380,19 +395,40 @@ export class NativeProcessGuard {
   }
 
   /** 启动并托管指定路径的受管原生二进制。 */
-  async start(binaryPath: string): Promise<void> {
+  async start(binaryPath: string, options?: NativeProcessStartOptions): Promise<void> {
     this.wanted = true
-    this.binaryPath = binaryPath
-    if (this.proc && (this.state.state === 'starting' || this.state.state === 'running')) return
     this.clearRestartTimer()
-    await this.launch(binaryPath)
+
+    if (
+      this.proc &&
+      this.binaryPath === binaryPath &&
+      (this.state.state === 'starting' || this.state.state === 'running')
+    ) {
+      return
+    }
+
+    if (this.launching && this.launching.binaryPath === binaryPath) {
+      const outcome = await this.launching.promise
+      if (!outcome.ok && options?.throwOnLaunchError) throw outcome.error
+      return
+    }
+
+    this.binaryPath = binaryPath
+    if (this.proc) {
+      this.beginStoppingCurrentProc()
+    }
+
+    const pending = this.beginLaunch(binaryPath)
+    const outcome = await pending.promise
+    if (!outcome.ok && options?.throwOnLaunchError) throw outcome.error
   }
 
   /** 清除崩溃计数并重新拉起子进程。 */
   async restart(binaryPath: string): Promise<void> {
     this.crashes = []
-    await this.stop()
-    await this.start(binaryPath)
+    const stopGen = await this.stopInternal()
+    if (stopGen !== this.launchGen) return
+    await this.start(binaryPath, { throwOnLaunchError: true })
   }
 
   /** 向受管子进程发送一条受限 JSON 行消息。 */
@@ -410,29 +446,55 @@ export class NativeProcessGuard {
 
   /** 优雅停止子进程（先发 quit 帧，等待最多 1 秒，超时强杀），返回退出完成 Promise。 */
   async stop(): Promise<void> {
+    await this.stopInternal()
+  }
+
+  private async stopInternal(): Promise<number> {
     this.wanted = false
+    const gen = ++this.launchGen
+    this.launching = null
     this.clearRestartTimer()
+    if (this.state.state !== 'failed') {
+      this.setState({ state: 'off' })
+    }
+    if (this.proc) {
+      this.beginStoppingCurrentProc()
+    }
+    if (this.stopping) {
+      await this.stopping
+    }
+    return gen
+  }
+
+  private beginStoppingCurrentProc(): void {
     const proc = this.proc
     const cleanup = this.procCleanup
     this.proc = null
     this.procCleanup = null
-    if (this.state.state !== 'failed') {
-      this.setState({ state: 'off' })
-    }
     if (!proc) {
-      await this.runCleanup(cleanup)
+      void this.runCleanup(cleanup)
       return
     }
 
+    let resolveStop!: () => void
+    const stopPromise = new Promise<void>((resolve) => {
+      resolveStop = resolve
+    })
+    this.stopping = stopPromise
     this.stoppingProc = proc
     this.stoppingCleanup = cleanup
-    await new Promise<void>((resolve) => {
-      this.stoppingResolve = resolve
-      try {
-        proc.write(`${JSON.stringify({ type: 'quit' })}\n`)
-      } catch {
-        // 输入流已关闭时由下方兜底强杀。
-      }
+    this.stoppingResolve = () => {
+      if (this.stopping === stopPromise) this.stopping = null
+      resolveStop()
+    }
+
+    try {
+      proc.write(`${JSON.stringify({ type: 'quit' })}\n`)
+    } catch {
+      // Stdin is already closed; the fallback timer below will force kill.
+    }
+
+    if (this.stoppingProc === proc) {
       this.quitTimer = setTimeout(() => {
         this.quitTimer = null
         if (this.stoppingProc === proc) {
@@ -440,55 +502,91 @@ export class NativeProcessGuard {
           this.finishStopping(proc)
         }
       }, this.quitWaitMs)
-    })
+    }
   }
 
-  private async launch(binaryPath: string): Promise<void> {
+  private beginLaunch(binaryPath: string): PendingLaunch {
+    const gen = ++this.launchGen
+    let resolveLaunch!: (outcome: LaunchOutcome) => void
+    const promise = new Promise<LaunchOutcome>((resolve) => {
+      resolveLaunch = resolve
+    })
+    const pending: PendingLaunch = { gen, binaryPath, promise }
+    this.launching = pending
+    void this.launch(binaryPath, gen).then(resolveLaunch)
+    return pending
+  }
+
+  private isCurrentLaunch(gen: number): boolean {
+    return this.wanted && gen === this.launchGen
+  }
+
+  private async launch(binaryPath: string, gen: number): Promise<LaunchOutcome> {
     this.setState({ state: 'starting' })
     let prep: NativePluginLaunchPrep | null = null
     let proc: ManagedNativeProcess
     try {
-      if (this.options.prepareLaunch) {
-        prep = await this.options.prepareLaunch()
+      if (this.stopping) {
+        await this.stopping
       }
-      if (!this.wanted) {
+      if (!this.isCurrentLaunch(gen)) {
+        return { ok: true }
+      }
+      try {
+        if (this.options.prepareLaunch) {
+          prep = await this.options.prepareLaunch()
+        }
+        if (!this.isCurrentLaunch(gen)) {
+          await this.runCleanup(prep?.cleanup ?? null)
+          return { ok: true }
+        }
+        const env = sanitizedNativeEnv({ platform: this.options.platform })
+        proc = await this.spawnProcess(binaryPath, env)
+      } catch (error) {
         await this.runCleanup(prep?.cleanup ?? null)
-        return
+        if (!this.isCurrentLaunch(gen)) {
+          return { ok: true }
+        }
+        const detail = error instanceof Error ? error.message : String(error)
+        this.log.error(`原生插件 ${this.options.id} 启动失败: ${detail}`)
+        this.recordCrash(detail)
+        return { ok: false, error }
       }
-      const env = sanitizedNativeEnv({ platform: this.options.platform })
-      proc = await this.spawnProcess(binaryPath, env)
-    } catch (error) {
-      await this.runCleanup(prep?.cleanup ?? null)
-      const detail = error instanceof Error ? error.message : String(error)
-      this.log.error(`原生插件 ${this.options.id} 启动失败: ${detail}`)
-      this.recordCrash(detail)
-      return
-    }
-    if (!this.wanted) {
-      proc.kill('SIGKILL')
-      await this.runCleanup(prep?.cleanup ?? null)
-      return
-    }
-    this.proc = proc
-    this.procCleanup = prep?.cleanup ?? null
-    this.badLines = 0
-    const reader = new NativeLineBuffer(
-      (line) => this.handleLine(proc, line),
-      (reason) => this.handleBadLine(proc, reason),
-    )
-    proc.onStdout((chunk) => reader.push(chunk))
-    proc.onStderr((text) => {
-      for (const line of text.split('\n')) {
-        if (line.trim()) this.log.info(`[native:${this.options.id}] ${line}`)
+      if (!this.isCurrentLaunch(gen)) {
+        try {
+          proc.kill('SIGKILL')
+        } catch {
+          // Ignore kill failures for superseded processes; still clean up launch resources.
+        }
+        await this.runCleanup(prep?.cleanup ?? null)
+        return { ok: true }
       }
-    })
-    proc.onExit((code, signal) => this.handleExit(proc, code, signal))
-    this.setState({ state: 'running' })
-    if (prep?.handshake) {
-      // 仅通过初始 stdio JSON 握手帧下发协议与本地套接字会话令牌，严禁暴露给 env/argv。
-      const sent = this.send(prep.handshake as Record<string, unknown>)
-      if (!sent) {
-        this.log.warn(`原生插件 ${this.options.id} 初始握手帧写入失败`)
+      this.proc = proc
+      this.procCleanup = prep?.cleanup ?? null
+      this.badLines = 0
+      const reader = new NativeLineBuffer(
+        (line) => this.handleLine(proc, line),
+        (reason) => this.handleBadLine(proc, reason),
+      )
+      proc.onStdout((chunk) => reader.push(chunk))
+      proc.onStderr((text) => {
+        for (const line of text.split('\n')) {
+          if (line.trim()) this.log.info(`[native:${this.options.id}] ${line}`)
+        }
+      })
+      proc.onExit((code, signal) => this.handleExit(proc, code, signal))
+      this.setState({ state: 'running' })
+      if (prep?.handshake) {
+        // 仅通过初始 stdio JSON 握手帧下发协议与本地套接字会话令牌，严禁暴露给 env/argv。
+        const sent = this.send(prep.handshake as Record<string, unknown>)
+        if (!sent) {
+          this.log.warn(`原生插件 ${this.options.id} 初始握手帧写入失败`)
+        }
+      }
+      return { ok: true }
+    } finally {
+      if (this.launching?.gen === gen) {
+        this.launching = null
       }
     }
   }
@@ -542,9 +640,12 @@ export class NativeProcessGuard {
     this.setState({ state: 'off' })
     if (!this.wanted || !this.binaryPath) return
     const target = this.binaryPath
+    const scheduledGen = this.launchGen
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null
-      if (this.wanted) void this.launch(target)
+      if (!this.wanted || scheduledGen !== this.launchGen) return
+      if (this.proc || this.launching) return
+      void this.beginLaunch(target).promise
     }, this.restartDelayMs)
   }
 
