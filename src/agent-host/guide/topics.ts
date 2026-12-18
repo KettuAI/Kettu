@@ -923,8 +923,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '- Creating a Bot (`create_bot`): propose a Bot ONLY when the user explicitly asks for one, ' +
       'for a recurring role. Run one-off work in a work session (`start_session`) instead of ' +
       'creating a Bot. `create_bot` works only in a turn started by the user’s own message in a ' +
-      "Bot's main chat or a top-level user session; routines, webhooks, external messages, " +
-      'handed-off work and work sessions cannot call it. New Bots start with every entry off.\n' +
+      "Bot's main chat or a user session (including sub-sessions and derived conversations, " +
+      'which always show a confirmation card); routines, webhooks, external messages, handed-off ' +
+      'work and work sessions cannot call it. New Bots start with every entry off.\n' +
       '- Splitting into a sibling chat (`open_bot_chat`): during a user-initiated turn in a ' +
       'personal Bot chat, call `open_bot_chat` with `title`, `brief`, and optional `start_turn` ' +
       '(default `false` pre-seeds the brief without spending a turn; `true` starts the opening ' +

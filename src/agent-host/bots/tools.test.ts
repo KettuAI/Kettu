@@ -711,10 +711,27 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
 
     expect(isBotToolAllowedForRole(CREATE_BOT, { origin: 'routine', isDerived: false })).toBe(false)
     expect(isBotToolAllowedForRole(CREATE_BOT, { origin: 'subagent', isDerived: true })).toBe(false)
+    expect(isBotToolAllowedForRole(CREATE_BOT, { origin: 'task', isDerived: false })).toBe(false)
     expect(isBotToolAllowedForRole(CREATE_BOT, { origin: 'user', isDerived: false })).toBe(true)
     expect(isBotToolAllowedForRole(HANDOFF_TO_BOT, { origin: 'bot_main', isDerived: false })).toBe(
       true,
     )
+
+    // Derived and child user sessions expose only create_bot (never update_bot/delete_bot/handoff_to_bot).
+    const derivedUserNames = botToolsForRole({ origin: 'user', isDerived: true }).map((t) => t.name)
+    expect(derivedUserNames).toEqual([CREATE_BOT])
+    const subsessionUserNames = botToolsForRole({
+      origin: 'user',
+      isDerived: false,
+      isSubsession: true,
+    }).map((t) => t.name)
+    expect(subsessionUserNames).toEqual([CREATE_BOT])
+    for (const blocked of [UPDATE_BOT, DELETE_BOT, HANDOFF_TO_BOT, LIST_BOTS, GET_BOT]) {
+      expect(isBotToolAllowedForRole(blocked, { origin: 'user', isDerived: true })).toBe(false)
+      expect(
+        isBotToolAllowedForRole(blocked, { origin: 'user', isDerived: false, isSubsession: true }),
+      ).toBe(false)
+    }
   })
 
   it('refuses self-handoff when a Bot tries to hand off work to itself', async () => {
@@ -2269,5 +2286,48 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(deleteRes.isError).toBeUndefined()
     expect(askSpy).not.toHaveBeenCalled()
     expect(recordedBotChanges).toEqual([{ action: 'delete', outcome: 'done' }])
+  })
+
+  it('always shows a create_bot confirmation card when mustConfirmCreateBot is true, even with Strict permissions off or Full access (#5226)', async () => {
+    const h = createHarness()
+    const createSpy = vi.fn(async (draft: BotDraft) =>
+      makeBotView({ id: 'bot-created-5226', name: draft.name, handle: draft.handle }),
+    )
+    const asks: BotAsk[] = []
+    let answerCard!: (answer: BotAnswer) => void
+    const tools = new BotTools({
+      ...h.deps,
+      create: createSpy,
+      canCreateBot: () => true,
+      mustConfirmCreateBot: () => true,
+      fullAccess: () => true,
+      canAutoApplyBotChange: () => true,
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: 'card-5226',
+          answer: new Promise<BotAnswer>((resolve) => {
+            answerCard = resolve
+          }),
+        }
+      },
+    })
+
+    const pending = tools.call({ sessionId: 'derived-1', project: '/tmp/ws' }, CREATE_BOT, {
+      name: 'Release Helper',
+      handle: 'release-helper',
+      roleMarkdown: 'Coordinate release checklists.',
+    })
+
+    await vi.waitFor(() => expect(asks).toHaveLength(1))
+    expect(asks[0]?.action).toBe('create')
+    expect(asks[0]?.bot.name).toBe('Release Helper')
+    expect(createSpy).not.toHaveBeenCalled()
+
+    answerCard({ decision: 'confirm' })
+    const res = await pending
+    expect(res.isError).toBeUndefined()
+    expect(createSpy).toHaveBeenCalledTimes(1)
+    expect(res.structuredContent).toMatchObject({ outcome: 'done' })
   })
 })

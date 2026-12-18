@@ -11859,17 +11859,28 @@ export class SessionManager {
 
   /**
    * Whether `sessionId` is currently running a turn started by the user's own message in a
-   * top-level user session or a Bot main chat (never a work session, routine, subagent, task,
-   * report, Kettu internal prompt, or Bot-sent turn).
+   * user session (top-level, sub-session, or derived) or a personal Bot main chat (never a
+   * work session, routine, subagent, task, report, Kettu internal prompt, channel message,
+   * or agent-dispatched/inter-session turn).
    */
   isUserMessageTurn(sessionId: string): boolean {
     const live = this.live.get(sessionId)
-    if (!live || !live.userTurn) return false
-    const { origin, parentId, startedBy } = live.record
+    if (!live || !live.userTurn || live.channelTurn) return false
+    const { origin } = live.record
     // A group's chat holds someone else's text, however its turn started.
     if (origin === 'bot_main') return live.record.bot?.sourceKind !== 'channel'
-    if (origin === 'user' && !parentId && !startedBy) return true
+    if (origin === 'user') return true
     return false
+  }
+
+  /**
+   * Whether `sessionId` is a child sub-session (`parentId`) or an agent-derived session
+   * (`startedBy` / `remoteStartedBy`).
+   */
+  isSubOrDerivedSession(sessionId: string): boolean {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record) return false
+    return record.parentId != null || record.startedBy != null || record.remoteStartedBy != null
   }
 
   /**
@@ -16547,9 +16558,9 @@ export class SessionManager {
     isUserMessage: boolean,
   ): string[] | null {
     if (!this.deps.botMentionTargets || !isUserMessage) return null
-    const { origin, parentId, startedBy } = live.record
+    const { origin, parentId, startedBy, remoteStartedBy } = live.record
     // 仅针对普通顶层用户会话；bot_main/bot_work/routine/task/subagent 及派生子会话不注入。
-    if (origin !== 'user' || parentId || startedBy) return null
+    if (origin !== 'user' || parentId || startedBy || remoteStartedBy) return null
     const text = shown.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
     const handles = extractBotMentionHandles(text)
     return handles.length > 0 ? handles : null
@@ -30764,6 +30775,7 @@ export class SessionManager {
           ...sourceRecordSnapshot,
           ...(sourceRecordSnapshot.folders ? { folders: [...sourceRecordSnapshot.folders] } : {}),
           origin: 'user',
+          parentId: null,
           id: forkId,
           acpSessionId: setup.sessionId,
           title,
@@ -30911,7 +30923,7 @@ export class SessionManager {
     source: Live,
     runtime: AgentRuntime,
   ): Promise<SessionOptions> {
-    const forkRecord: SessionRecord = { ...source.record, origin: 'user' }
+    const forkRecord: SessionRecord = { ...source.record, origin: 'user', parentId: null }
     delete forkRecord.bot
     delete forkRecord.botDelivery
     delete forkRecord.startedBy
@@ -31049,6 +31061,7 @@ export class SessionManager {
       ...source.record,
       ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
       origin: 'user',
+      parentId: null,
       id: forkId,
       acpSessionId: '',
       title,
@@ -31161,6 +31174,7 @@ export class SessionManager {
     const record: SessionRecord = {
       ...source.record,
       origin: 'user',
+      parentId: null,
       id: randomUUID(),
       agentId,
       acpSessionId: '',
@@ -41169,7 +41183,11 @@ export class SessionManager {
     const record = live?.record ?? this.records.get(sessionId)
     if (!record) return false
     const allowed =
-      (record.origin === 'user' && !record.startedBy) || this.isOwnerDirectBotMain(sessionId)
+      (record.origin === 'user' &&
+        !record.parentId &&
+        !record.startedBy &&
+        !record.remoteStartedBy) ||
+      this.isOwnerDirectBotMain(sessionId)
     if (!allowed) return false
     if (live?.channelTurn || live?.turn?.interSession) return false
     return !this.isReadOnlyOrPlanMode(sessionId)

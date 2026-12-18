@@ -23907,11 +23907,31 @@ describe('Antigravity duplicated/forked session approval & config mutations (#42
       })
       expect(fx.sessions.sessionInfo(derived.id)?.startedBy).toBe(parent.id)
 
-      // Forking a derived session produces a top-level user session with startedBy cleared.
+      // Forking a derived session produces a top-level user session with parentId and startedBy cleared.
       const forked = await fx.sessions.fork(derived.id)
       const forkedInfo = fx.sessions.sessionInfo(forked.id)
+      expect(forked.parentId).toBeNull()
       expect(forkedInfo?.origin).toBe('user')
+      expect(forkedInfo?.parentId).toBeNull()
       expect(forkedInfo?.startedBy).toBeNull()
+      expect(fx.sessions.isSubOrDerivedSession(forked.id)).toBe(false)
+
+      // Forking a manual child sub-session also resets parentId to null (#5226).
+      const manualChild = await fx.sessions.create({
+        agentId: 'antigravity',
+        projectPath: fx.repo,
+        parentId: parent.id,
+        title: 'Manual Child',
+        prompt: [{ type: 'text', text: 'manual child turn' }],
+      })
+      await vi.waitFor(async () => {
+        expect((await fx.sessions.snapshot(manualChild.id)).session.status).toBe('ready')
+      })
+      expect(fx.sessions.sessionInfo(manualChild.id)?.parentId).toBe(parent.id)
+      const forkedManual = await fx.sessions.fork(manualChild.id)
+      expect(forkedManual.parentId).toBeNull()
+      expect(fx.sessions.sessionInfo(forkedManual.id)?.parentId).toBeNull()
+      expect(fx.sessions.isSubOrDerivedSession(forkedManual.id)).toBe(false)
 
       // Fork sets customTitle from source, yet rename_session on the forked own session still updates it.
       const tools = new SessionTools({
@@ -30833,6 +30853,7 @@ describe('message & external ID isolation across carried forks, boundaries, and 
 
     // Fork at the first reply -> triggers forkAntigravityCarried since forkAtMessage is false.
     const forked = await sessions.fork(created.id, firstReply.id, 'same')
+    expect(forked.parentId).toBeNull()
     const forkedBeforePrompt = await sessions.snapshot(forked.id)
     // Copied external m:step-0 must be remapped to a host e:<n> ID.
     expect(forkedBeforePrompt.entries.some((e) => e.id.startsWith('m:'))).toBe(false)

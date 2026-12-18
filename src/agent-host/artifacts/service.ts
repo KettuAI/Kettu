@@ -1550,6 +1550,7 @@ export class ArtifactService {
   private sessionRoleOf(sessionId: string | null): {
     origin: ToolSessionOrigin | null
     isDerived: boolean
+    isSubsession?: boolean
     hasWorktree?: boolean
     routineAllowSubsessions?: boolean
     isBotRoutine?: boolean
@@ -1560,7 +1561,8 @@ export class ArtifactService {
     if (!info) return { origin: null, isDerived: false }
     return {
       origin: info.origin ?? 'user',
-      isDerived: info.startedBy !== null,
+      isDerived: info.startedBy != null,
+      ...(info.parentId != null ? { isSubsession: true } : {}),
       ...(info.origin === 'bot_work'
         ? { hasWorktree: typeof info.worktreePath === 'string' && info.worktreePath !== '' }
         : {}),
