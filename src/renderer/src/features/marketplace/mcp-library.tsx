@@ -130,10 +130,11 @@ export function McpSignIn({ server }: { server: MarketServer }) {
         toast(t('mcp.agentSignIn'), undefined, { tone: 'warning' })
         return false
       }
-      await changeServer(scope, server.id, (current) =>
-        current.spec.type === 'http' ? { ...current, spec: { ...current.spec, oauth } } : current,
-      )
-      return true
+      return (
+        await changeServer(scope, server.id, (current) =>
+          current.spec.type === 'http' ? { ...current, spec: { ...current.spec, oauth } } : current,
+        )
+      ).ok
     } catch {
       toast(t('mcp.signInFailed'), undefined, { tone: 'warning' })
       return false
