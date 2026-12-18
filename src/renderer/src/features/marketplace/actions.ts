@@ -500,6 +500,15 @@ export async function importExternalSkillAction(
   }
 }
 
+function clearSkillUpdate(market: HostScope['useMarketplaceStore'], skillId: string): void {
+  market.setState((s) => {
+    if (!(skillId in s.skillUpdates)) return s
+    const next = { ...s.skillUpdates }
+    delete next[skillId]
+    return { skillUpdates: next }
+  })
+}
+
 /** 将 catalog 或 github 来源的技能更新至上游最新版本，保留既有开关与 Agent 分配。 */
 export async function updateManagedSkill(
   scope: HostScope,
@@ -526,19 +535,11 @@ export async function updateManagedSkill(
     const fresh = await scope.request('market.addSkill', { source })
     const current = keptSkills(scope).find((s) => s.id === kept.id)
     if (!current) {
-      market.setState((s) => {
-        const next = { ...s.skillUpdates }
-        delete next[kept.id]
-        return { skillUpdates: next }
-      })
+      clearSkillUpdate(market, kept.id)
       return 'skipped'
     }
     await editSkills(scope, { put: [{ ...fresh, agents: current.agents, on: current.on }] })
-    market.setState((s) => {
-      const next = { ...s.skillUpdates }
-      delete next[kept.id]
-      return { skillUpdates: next }
-    })
+    clearSkillUpdate(market, kept.id)
     if (!options?.silentSuccess) {
       toast(
         t('toast.updated', { name: fresh.name, version: fresh.version?.slice(0, 7) ?? '' }),
@@ -808,18 +809,23 @@ export async function updateCommunitySkill(
 ): Promise<ItemUpdateOutcome> {
   const listing = listingIdOf(kept.id)
   if (!listing) return 'skipped'
-  const busy = busyKey('community', listing)
+  const communityBusy = busyKey('community', listing)
+  const skillBusy = busyKey('skill', kept.id)
   const market = scope.useMarketplaceStore
-  if (market.getState().busy.includes(busy)) return 'skipped'
-  setBusy(market, busy, true)
+  const activeBusy = market.getState().busy
+  if (activeBusy.includes(communityBusy) || activeBusy.includes(skillBusy)) return 'skipped'
+  setBusy(market, communityBusy, true)
+  setBusy(market, skillBusy, true)
   try {
     const skill = await scope.request('market.addSkill', { source: { kind: 'kettu', id: listing } })
     const current = keptSkills(scope).find((s) => s.id === kept.id)
     if (!current) {
+      clearSkillUpdate(market, kept.id)
       communityChanged(scope)
       return 'skipped'
     }
     await editSkills(scope, { put: [{ ...skill, agents: current.agents, on: current.on }] })
+    clearSkillUpdate(market, kept.id)
     communityChanged(scope)
     if (!options?.silentSuccess) {
       toast(t('toast.updated', { name: skill.name, version: skill.version ?? '' }), undefined, {
@@ -834,7 +840,8 @@ export async function updateCommunitySkill(
     )
     return 'failed'
   } finally {
-    setBusy(market, busy, false)
+    setBusy(market, communityBusy, false)
+    setBusy(market, skillBusy, false)
   }
 }
 
