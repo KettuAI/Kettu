@@ -608,13 +608,13 @@ describe('a device moving its session between paths', () => {
             allowed: (urls) => urls,
           },
         },
-        // Accelerated two-tier timings: 60ms quiet -> ping -> +50ms early compare -> +1500ms hard drop.
+        // Accelerated two-tier timings: 60ms quiet -> ping -> +50ms early compare -> +10s hard drop.
         keepalive: {
           quietMs: 60_000,
           answerMs: 60_000,
           waitingQuietMs: 60,
           waitingEarlyCompareMs: 50,
-          waitingAnswerMs: 1_500,
+          waitingAnswerMs: 10_000,
         },
         timeoutMs: 5_000,
         networkCheckMs: null,
@@ -743,7 +743,7 @@ describe("the web client's link moving between relay regions", () => {
 
   it(
     'compares once for pings that keep coming back slow, and at once when woken',
-    { timeout: 30_000 },
+    { timeout: 60_000 },
     async () => {
       const hostDir = tempDir()
       const hostKey = await generateKeyPair()
@@ -773,19 +773,24 @@ describe("the web client's link moving between relay regions", () => {
       })
       cleanups.push(() => server.stop('stopping'))
 
-      // Once jittering, every other message the host hears comes 150 ms late, in order, so the
-      // route's median stays low and each of those pings is far slower than it.
-      const jitter = { on: false, heard: 0, slow: 0 }
+      // Once jittering, every other message the host hears comes 120 ms late, in order, so the
+      // route's median stays low and each of those pings is far slower than it while remaining
+      // well under the 500 ms keepalive answerMs budget.
+      const jitter = { on: false, baseline: 0, heard: 0, slow: 0, slowDone: 0 }
       const jittery = (transport: Transport): Transport => ({
         ...transport,
         onMessage: (listener) => {
           let queue = Promise.resolve()
           return transport.onMessage((message) => {
-            const wait = jitter.on && ++jitter.heard % 2 === 0 ? 80 : 0
+            const wait = jitter.on && ++jitter.heard % 2 === 0 ? 120 : 0
             if (wait > 0) jitter.slow++
+            else if (!jitter.on) jitter.baseline++
             queue = queue
               .then(() => new Promise<void>((done) => setTimeout(done, wait)))
-              .then(() => listener(message))
+              .then(() => {
+                if (wait > 0) jitter.slowDone++
+                listener(message)
+              })
           })
         },
       })
@@ -819,7 +824,7 @@ describe("the web client's link moving between relay regions", () => {
         hostKey: hostKey.publicKey,
         key: browserKey,
         hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
-        keepalive: { quietMs: 20, answerMs: 300 },
+        keepalive: { quietMs: 25, answerMs: 500 },
       })
       cleanups.push(() => link.stop())
       link.start()
@@ -827,24 +832,28 @@ describe("the web client's link moving between relay regions", () => {
       const dialed = tries.other
       const compared = (): number => tries.other - dialed
       // A few quick pings first, so the route has a median to be slower than.
-      await new Promise((done) => setTimeout(done, 320))
+      await expect.poll(() => jitter.baseline, { timeout: 15_000 }).toBeGreaterThanOrEqual(5)
 
       // However many come back slow, the routes are compared once within the gap.
       jitter.on = true
-      await expect.poll(() => jitter.slow, { timeout: 15_000 }).toBeGreaterThanOrEqual(5)
-      await new Promise((done) => setTimeout(done, 150))
+      await expect.poll(() => jitter.slowDone, { timeout: 25_000 }).toBeGreaterThanOrEqual(5)
+      await expect.poll(compared, { timeout: 15_000 }).toBe(1)
+      const slowAfterFirstCompare = jitter.slowDone
+      await expect
+        .poll(() => jitter.slowDone, { timeout: 15_000 })
+        .toBeGreaterThanOrEqual(slowAfterFirstCompare + 2)
       expect(compared()).toBe(1)
 
       // Coming to the front compares at once, however soon after the last comparison.
       link.wake()
-      await expect.poll(compared, { timeout: 5_000 }).toBe(2)
+      await expect.poll(compared, { timeout: 15_000 }).toBe(2)
       expect(link.state.kind).toBe('connected')
 
       // So does the route failing: it drains, and with nowhere to move the link leaves it.
       let left = false
       link.drained('relay here', () => (left = true))
-      await expect.poll(compared, { timeout: 5_000 }).toBe(3)
-      await expect.poll(() => left, { timeout: 5_000 }).toBe(true)
+      await expect.poll(compared, { timeout: 15_000 }).toBe(3)
+      await expect.poll(() => left, { timeout: 15_000 }).toBe(true)
     },
   )
 })

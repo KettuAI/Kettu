@@ -311,7 +311,7 @@ async function setupMultiRelay(
       regions: clientRegions,
     },
     relayPreference: options.initialPreference,
-    timeoutMs: 5_000,
+    timeoutMs: 15_000,
     networkCheckMs: null,
   })
   cleanups.push(() => client.stop())
@@ -433,8 +433,9 @@ describe('HostClient relay preference routing and credential isolation', () => {
     async () => {
       const t = await setupMultiRelay({
         initialPreference: 'official:main',
-        // Make MAIN slow (90 ms) and HK fast (0 ms) so automatic comparison would eagerly switch away.
-        latencyMs: { [MAIN]: 90, [HK]: 0, [SH]: 80, [OWN]: 0 },
+        // Make MAIN (260 ms) and SH (250 ms) decisively slower than HK/OWN/LAN (0 ms) so their
+        // composite scores clear MIN_MOVE_GAIN (25) with wide headroom under CI load.
+        latencyMs: { [MAIN]: 260, [HK]: 0, [SH]: 250, [OWN]: 0 },
       })
 
       t.client.start()
@@ -536,7 +537,7 @@ describe('shared HostLink manual relay preference locking', () => {
       }
 
       const routes: LinkRoute[] = [
-        { key: `relay ${MAIN}`, relay: true, dial: dialRoute(90) },
+        { key: `relay ${MAIN}`, relay: true, dial: dialRoute(260) },
         { key: `relay ${HK}`, relay: true, dial: dialRoute(0) },
       ]
       let preferred: string | null = `relay ${MAIN}`
@@ -778,7 +779,7 @@ describe('RemoteRegions own-relay RTT probing isolation', () => {
             server.accept(
               socket.url.startsWith(GZ.replace('https', 'wss'))
                 ? transport
-                : delayTransport(transport, 100),
+                : delayTransport(transport, 260),
               'official-relay',
             ),
           ),
@@ -895,7 +896,7 @@ describe('RemoteRegions own-relay RTT probing isolation', () => {
           regions: clientRegions,
         },
         compareAfterMs: 50,
-        timeoutMs: 5_000,
+        timeoutMs: 15_000,
         networkCheckMs: null,
       })
       cleanups.push(() => client.stop())

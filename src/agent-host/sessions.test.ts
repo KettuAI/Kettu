@@ -126,6 +126,7 @@ const log = () => {}
 function manager(
   projects: Partial<Projects> = {},
   extra: {
+    dataDir?: string
     platform?: Platform
     appVersion?: string
     hostId?: string
@@ -180,6 +181,7 @@ function manager(
   } = {},
 ) {
   const added: string[] = []
+  const rootDir = extra.dataDir ?? dir
   const deps = {
     platform: extra.platform ?? 'darwin',
     ...(extra.appVersion !== undefined ? { appVersion: extra.appVersion } : {}),
@@ -207,15 +209,15 @@ function manager(
           ...projects,
         }) as unknown as Projects,
     scratch: extra.scratch ?? ({ contains: () => false } as unknown as ScratchFolders),
-    file: sessionsFile(dir, log),
+    file: sessionsFile(rootDir, log),
     ...(extra.runningSessions ? { runningSessions: extra.runningSessions } : {}),
-    returned: returnedFile(dir, log),
+    returned: returnedFile(rootDir, log),
     portOpen: () => false,
     ...(extra.portDevice ? { portDevice: extra.portDevice } : {}),
     ...(extra.hasLocalPort ? { hasLocalPort: extra.hasLocalPort } : {}),
     ...(extra.computerUseEnabled ? { computerUseEnabled: extra.computerUseEnabled } : {}),
     threads: (extra.threads ?? null) as ThreadStore | null,
-    reportsDir: path.join(dir, 'reports'),
+    reportsDir: path.join(rootDir, 'reports'),
     diagnostics: extra.diagnostics ?? new Diagnostics(),
     git: extra.git ?? (() => null),
     ...(extra.agentInbox ? { agentInbox: extra.agentInbox } : {}),
@@ -38038,16 +38040,19 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
 
   it('preserves cached OMP history on detached deleted-model fallback and renews cleanly on follow-up prompt (#6242)', async () => {
     for (const mode of ['resume', 'load'] as const) {
-      const db = ThreadDb.open(path.join(dir, `threads-6242-${mode}.db`), log)
+      const modeDir = path.join(dir, `omp-6242-${mode}`)
+      await mkdir(modeDir, { recursive: true })
+      const db = ThreadDb.open(path.join(modeDir, `threads-6242-${mode}.db`), log)
       const diagLogs: string[] = []
       const renewedSessions: string[] = []
       const prompted: Array<{ acpSessionId: string; text: string; model: string }> = []
       const sessionModels = new Map<string, string>()
       const targets = new Map<string, SessionTarget>()
       let renewSeq = 0
+      let activeSessions: SessionManager | null = null
 
       try {
-        const repo = path.join(dir, `omp-fallback-${mode}`)
+        const repo = path.join(modeDir, `omp-fallback-${mode}`)
         await mkdir(repo, { recursive: true })
         const sessionId = `omp-detached-${mode}`
         const oldAcpId = `omp-acp-old-${mode}`
@@ -38067,7 +38072,7 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
           ],
         })
 
-        const store = sessionsFile(dir, log)
+        const store = sessionsFile(modeDir, log)
         store.save({
           version: 1,
           sessions: [
@@ -38216,6 +38221,7 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
         const { sessions } = manager(
           {},
           {
+            dataDir: modeDir,
             threads: makeThreadStore(db),
             diagnostics,
             agents: {
@@ -38229,6 +38235,7 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
             },
           },
         )
+        activeSessions = sessions
         await sessions.load()
 
         // 1. Opening renders cached SQLite history without logging the empty-replay warning.
@@ -38253,8 +38260,10 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
           })
         }
         await sessions.queue(sessionId, [{ type: 'text', text: 'Follow-up after model deletion' }])
-        await vi.waitFor(() => expect(prompted).toHaveLength(1))
-        await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+        await vi.waitFor(() => expect(prompted).toHaveLength(1), { timeout: 5_000 })
+        await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'), {
+          timeout: 5_000,
+        })
 
         const expectedModel = altModel
         expect(prompted[0]!.acpSessionId).toBe(renewedSessions[0])
@@ -38276,9 +38285,12 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
         // 3. Cold open of an uncached OMP session whose replay returns detached with 0 entries
         //    skips the empty-replay warning, switches off the deleted model, and accepts a prompt.
         if (mode === 'resume') {
+          const coldDir = path.join(modeDir, 'cold')
+          await mkdir(coldDir, { recursive: true })
           const coldId = 'omp-cold-detached'
           const coldAcpId = oldAcpId
-          store.save({
+          const coldStore = sessionsFile(coldDir, log)
+          coldStore.save({
             version: 1,
             sessions: [
               {
@@ -38299,10 +38311,11 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
               },
             ],
           })
-          await store.flush()
+          await coldStore.flush()
           const coldMgr = manager(
             {},
             {
+              dataDir: coldDir,
               threads: makeThreadStore(db),
               diagnostics,
               agents: {
@@ -38316,27 +38329,37 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
               },
             },
           )
-          await coldMgr.sessions.load()
-          const coldSnap = await coldMgr.sessions.open(coldId)
-          expect(coldSnap.session.status).toBe('closed')
-          expect(coldSnap.session.error).toBeNull()
-          expect(coldSnap.session.config.find((o) => o.category === 'model')?.value).toBe(
-            defaultModel,
-          )
-          expect(diagLogs.some((line) => line.includes('skipping empty thread cache'))).toBe(false)
+          try {
+            await coldMgr.sessions.load()
+            const coldSnap = await coldMgr.sessions.open(coldId)
+            expect(coldSnap.session.status).toBe('closed')
+            expect(coldSnap.session.error).toBeNull()
+            expect(coldSnap.session.config.find((o) => o.category === 'model')?.value).toBe(
+              defaultModel,
+            )
+            expect(diagLogs.some((line) => line.includes('skipping empty thread cache'))).toBe(
+              false,
+            )
 
-          await coldMgr.sessions.queue(coldId, [
-            { type: 'text', text: 'First turn after cold open' },
-          ])
-          await vi.waitFor(() => expect(prompted).toHaveLength(2))
-          await vi.waitFor(() => expect(coldMgr.sessions.summary(coldId).status).toBe('ready'))
-          expect(prompted[1]!.model).toBe(defaultModel)
-          expect(prompted[1]!.text).toContain('First turn after cold open')
-          await coldMgr.sessions.shutdown()
+            await coldMgr.sessions.queue(coldId, [
+              { type: 'text', text: 'First turn after cold open' },
+            ])
+            await vi.waitFor(() => expect(prompted).toHaveLength(2), { timeout: 5_000 })
+            await vi.waitFor(() => expect(coldMgr.sessions.summary(coldId).status).toBe('ready'), {
+              timeout: 5_000,
+            })
+            expect(prompted[1]!.model).toBe(defaultModel)
+            expect(prompted[1]!.text).toContain('First turn after cold open')
+          } finally {
+            coldMgr.sessions.shutdown()
+            await coldMgr.sessions.flush()
+          }
         }
-
-        await sessions.shutdown()
       } finally {
+        if (activeSessions) {
+          activeSessions.shutdown()
+          await activeSessions.flush()
+        }
         db.close()
       }
     }

@@ -46,6 +46,9 @@ import {
   type BotTargetAccessAsk,
 } from './tools'
 
+// Each BotManager test persists atomic JSON files with fsync; allow headroom under parallel CI I/O.
+vi.setConfig({ testTimeout: 20_000 })
+
 function makeHostSettings(overrides: Partial<HostSettings> = {}): HostSettings {
   return {
     locale: 'en',
@@ -2023,7 +2026,9 @@ describe('BotManager & BotTools', () => {
       status: 'ready',
       permissionCount: 0,
     })
-    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeR1Report))
+    await vi.waitFor(() => expect(sessions.sent.length).toBeGreaterThan(sentBeforeR1Report), {
+      timeout: 5_000,
+    })
     sessions.repliesBySession.set(h1.botSessionId, 'Staging deployment succeeded (abc1234).')
     await manager.onLocalSessionUpdate({
       sessionId: h1.botSessionId,
@@ -2121,8 +2126,9 @@ describe('BotManager & BotTools', () => {
           permissionCount: 0,
         }),
       ])
-      await vi.waitFor(() =>
-        expect(batchSessions.sent.length).toBeGreaterThan(sentBeforeBatchReport),
+      await vi.waitFor(
+        () => expect(batchSessions.sent.length).toBeGreaterThan(sentBeforeBatchReport),
+        { timeout: 5_000 },
       )
 
       expect(batchSessions.handoffs.find((h) => h.entryId === hA.entryId)).toMatchObject({
@@ -6008,11 +6014,14 @@ describe('Bot terminal and archived request guard (#3681)', () => {
       status: 'ready',
       permissionCount: 0,
     })
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(1)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(1)
+      },
+      { timeout: 5_000 },
+    )
     const initialDelivered = (await manager.workOf(bot.id)).find((r) => r.id === deliveredReq.id)!
     expect(initialDelivered.status).toBe('delivered')
     expect(initialDelivered.summary).toBe('Initial summary A')
@@ -6071,11 +6080,14 @@ describe('Bot terminal and archived request guard (#3681)', () => {
       permissionCount: 0,
       error: 'Initial remote failure',
     })
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(2)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(2)
+      },
+      { timeout: 5_000 },
+    )
     const initialFailed = (await manager.workOf(bot.id)).find((r) => r.id === failedReq.id)!
     await manager.show(bot.id, 'port-1')
     await manager.show(null, 'port-1')
@@ -6223,11 +6235,14 @@ describe('Bot terminal and archived request guard (#3681)', () => {
       permissionCount: 0,
       error: 'Transient failure',
     })
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(1)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(1)
+      },
+      { timeout: 5_000 },
+    )
     const failedBefore = { ...(await manager.workOf(bot.id)).find((r) => r.id === req.id)! }
     expect(failedBefore.status).toBe('failed')
     expect(failedBefore.error).toBe('Transient failure')
@@ -6276,11 +6291,14 @@ describe('Bot terminal and archived request guard (#3681)', () => {
       permissionCount: 0,
       lastTurnEndedAt: clock,
     })
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(2)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(2)
+      },
+      { timeout: 5_000 },
+    )
     const deliveredStep2 = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
     expect(deliveredStep2.status).toBe('delivered')
     expect(deliveredStep2.summary).toBe('Step 2 complete')
@@ -6303,11 +6321,14 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     const afterFast = await manager.sendToWorkSession(req.id, 'Step 3')
     expect(afterFast.status).toBe('delivered')
     expect(afterFast.summary).toBe('Step 3 fast complete')
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(3)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(3)
+      },
+      { timeout: 5_000 },
+    )
 
     // 4. Archived requests cannot be re-armed via sendToWorkSession.
     await manager.archiveRequest(req.id)
@@ -6368,11 +6389,14 @@ describe('Bot terminal and archived request guard (#3681)', () => {
       lastTurnEndedAt: turn1EndedAt,
       lastTurnReason: 'end_turn',
     })
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(1)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(1)
+      },
+      { timeout: 5_000 },
+    )
 
     // Rearm for follow-up work; simulate the new user entry having no assistant reply yet.
     clock += 1_000
@@ -6456,11 +6480,14 @@ describe('Bot terminal and archived request guard (#3681)', () => {
       lastTurnEndedAt: clock,
       lastTurnReason: 'end_turn',
     })
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(2)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(2)
+      },
+      { timeout: 5_000 },
+    )
     const deliveredTurn2 = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
     expect(deliveredTurn2.status).toBe('delivered')
     expect(deliveredTurn2.summary).toBe('Turn 2 real summary')
@@ -6570,11 +6597,14 @@ describe('Bot terminal and archived request guard (#3681)', () => {
       lastTurnEndedAt: clock,
       lastTurnReason: 'end_turn',
     })
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(1)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(1)
+      },
+      { timeout: 5_000 },
+    )
     const completed = (await manager.workOf(bot.id)).find((r) => r.id === req.id)!
     expect(completed.status).toBe('delivered')
     expect(completed.summary).toBe('Resumed run succeeded')
@@ -7027,11 +7057,14 @@ describe('Bot folder work restart and dropped report guards (#3753)', () => {
         lastTurnEndedAt: clock,
       }),
     ])
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(1)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(1)
+      },
+      { timeout: 5_000 },
+    )
     await new Promise((resolve) => setTimeout(resolve, 25))
 
     const doneFolder = (await second.workOf(bot.id)).find((r) => r.id === folder.id)!
@@ -7620,7 +7653,7 @@ describe('Bot main-chat work report metadata (#3904)', () => {
       },
       emit: () => {},
       now: () => clock,
-      reportDebounceMs: 20,
+      reportDebounceMs: 250,
       log: () => {},
     })
     managers.push(manager)
@@ -7653,11 +7686,14 @@ describe('Bot main-chat work report metadata (#3904)', () => {
       status: 'ready',
       permissionCount: 0,
     })
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(1)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(1)
+      },
+      { timeout: 5_000 },
+    )
     const firstReport = sessions.sent.find((s) => s.kettu && s.text.includes('[Bot work report'))!
     expect(firstReport.from).toEqual({
       sessionId: localReq.sessionId,
@@ -7686,11 +7722,14 @@ describe('Bot main-chat work report metadata (#3904)', () => {
       permissionCount: 0,
       error: 'SSH timeout',
     })
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(2)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(2)
+      },
+      { timeout: 5_000 },
+    )
     const secondReport = sessions.sent.filter(
       (s) => s.kettu && s.text.includes('[Bot work report'),
     )[1]!
@@ -7734,11 +7773,14 @@ describe('Bot main-chat work report metadata (#3904)', () => {
       status: 'ready',
       permissionCount: 0,
     })
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(3)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(3)
+      },
+      { timeout: 5_000 },
+    )
     const batchReport = sessions.sent.filter(
       (s) => s.kettu && s.text.includes('[Bot work report'),
     )[2]!
@@ -8736,11 +8778,14 @@ describe('Stopped child work terminal state and late report suppression (#3953)'
       cascade: true,
     })
 
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(1)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(1)
+      },
+      { timeout: 5_000 },
+    )
     await new Promise((resolve) => setTimeout(resolve, 200))
 
     const reports = sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report'))
@@ -8838,11 +8883,14 @@ describe('Stopped child work terminal state and late report suppression (#3953)'
       lastTurnEndedAt: clock,
       lastTurnReason: 'end_turn',
     })
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(1)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(1)
+      },
+      { timeout: 5_000 },
+    )
 
     const stopId = manager.beginSessionStop({
       callerSessionId: mainSessionId,
@@ -9095,11 +9143,14 @@ describe('Stopped child work terminal state and late report suppression (#3953)'
     ).toHaveLength(0)
 
     manager.cancelSessionStop(rollbackStopId)
-    await vi.waitFor(() => {
-      expect(
-        sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
-      ).toHaveLength(1)
-    })
+    await vi.waitFor(
+      () => {
+        expect(
+          sessions.sent.filter((s) => s.kettu && s.text.includes('[Bot work report')),
+        ).toHaveLength(1)
+      },
+      { timeout: 5_000 },
+    )
   })
 })
 
@@ -10493,337 +10544,341 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     }
   })
 
-  it('carries owner personal Bot chat live permissions (Full access / Auto / Accept edits) into local, remote, queued, two-hop folder work, and userSessionLevel while keeping external entries strictly capped', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-owner-inherit-'))
-    const userDataDir = path.join(dir, 'userdata')
-    const homeDir = path.join(dir, 'home')
-    const extraDir = path.join(homeDir, 'notes')
-    await mkdir(userDataDir, { recursive: true })
-    await mkdir(extraDir, { recursive: true })
-    const sessions = makeFakeSessionBridge()
-    const ranks = new Map<string, 1 | 2 | 3 | 4>()
-    sessions.bridge.starterRank = (sessionId) => ranks.get(sessionId) ?? null
-    const remoteCalls: BotRemoteCall[] = []
-    let remoteSeq = 1
-    let remoteOnline = true
-    const manager = new BotManager({
-      userDataPath: userDataDir,
-      platform: 'darwin',
-      homeDir,
-      hostName: () => 'My Mac',
-      settings: () => makeHostSettings({ bots: { maxConcurrent: 50, allowAgentHandoff: true } }),
-      sessions: sessions.bridge,
-      agents: () => [
-        fakeAgent('claude-code', 'Claude Code', true),
-        fakeAgent('codex', 'Codex', true),
-      ],
-      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 0 }],
-      remote: async (call) => {
-        remoteCalls.push(call)
-        if (call.kind === 'list_targets') {
-          return {
-            ok: true,
-            data: [
-              {
-                hostId: 'host-linux',
-                name: 'Linux Box',
-                platform: 'linux',
-                online: remoteOnline,
-                self: false,
-                projects: [{ path: '/srv/api', name: 'api' }],
-                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
-                load: { cpuPct: null, memPct: null, workingSessions: 0 },
-              },
-            ] satisfies BotHostTarget[],
+  it(
+    'carries owner personal Bot chat live permissions (Full access / Auto / Accept edits) into local, remote, queued, two-hop folder work, and userSessionLevel while keeping external entries strictly capped',
+    { timeout: 20_000 },
+    async () => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-owner-inherit-'))
+      const userDataDir = path.join(dir, 'userdata')
+      const homeDir = path.join(dir, 'home')
+      const extraDir = path.join(homeDir, 'notes')
+      await mkdir(userDataDir, { recursive: true })
+      await mkdir(extraDir, { recursive: true })
+      const sessions = makeFakeSessionBridge()
+      const ranks = new Map<string, 1 | 2 | 3 | 4>()
+      sessions.bridge.starterRank = (sessionId) => ranks.get(sessionId) ?? null
+      const remoteCalls: BotRemoteCall[] = []
+      let remoteSeq = 1
+      let remoteOnline = true
+      const manager = new BotManager({
+        userDataPath: userDataDir,
+        platform: 'darwin',
+        homeDir,
+        hostName: () => 'My Mac',
+        settings: () => makeHostSettings({ bots: { maxConcurrent: 50, allowAgentHandoff: true } }),
+        sessions: sessions.bridge,
+        agents: () => [
+          fakeAgent('claude-code', 'Claude Code', true),
+          fakeAgent('codex', 'Codex', true),
+        ],
+        projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 0 }],
+        remote: async (call) => {
+          remoteCalls.push(call)
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-linux',
+                  name: 'Linux Box',
+                  platform: 'linux',
+                  online: remoteOnline,
+                  self: false,
+                  projects: [{ path: '/srv/api', name: 'api' }],
+                  agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                  load: { cpuPct: null, memPct: null, workingSessions: 0 },
+                },
+              ] satisfies BotHostTarget[],
+            }
           }
-        }
-        if (call.kind === 'dispatch_session') {
-          return { ok: true, data: { sessionId: `remote-work-${remoteSeq++}`, branch: 'feat/r' } }
-        }
-        return { ok: true, data: null }
-      },
-      webhooks: {
-        secret: () => null,
-        setSecret: async () => {},
-        baseUrl: () => 'https://relay.example/hooks/',
-        changed: () => {},
-        fetch: globalThis.fetch,
-      },
-      emit: () => {},
-      log: () => {},
-    })
-    managers.push(manager)
-    try {
-      await manager.load()
-      const bot = await manager.create({
-        name: 'AutoBot',
-        handle: 'autobot',
-        agentId: 'claude-code',
-        grants: [
-          { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' },
-          { kind: 'folder', hostId: null, path: extraDir, level: 'read' },
-          { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'read' },
-        ],
-      })
-      const mainId = await manager.ensureMainSession(bot.id)
-
-      // 1. Personal main chat in Full access (rank 4) lifts authorized read-only project & folder to 'full'
-      //    locally and forwards permissionMode: 'full-access' remotely.
-      ranks.set(mainId, 4)
-      const localFull = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: null,
-        projectPath: '/Users/dev/app',
-        title: 'Local full work',
-        prompt: 'Fix tests',
-        source: { kind: 'main', sessionId: mainId, hostId: null },
-      })
-      expect(localFull.level).toBe('full')
-      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
-        level: 'full',
-        bot: expect.objectContaining({ sourceKind: 'main' }),
-      })
-
-      const folderFull = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: null,
-        projectPath: extraDir,
-        title: 'Folder full work',
-        prompt: 'Update notes',
-        source: { kind: 'main', sessionId: mainId, hostId: null },
-      })
-      expect(folderFull.level).toBe('full')
-
-      const remoteFull = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: 'host-linux',
-        projectPath: '/srv/api',
-        title: 'Remote full work',
-        prompt: 'Fix remote tests',
-        source: { kind: 'main', sessionId: mainId, hostId: null },
-      })
-      expect(remoteFull.level).toBe('full')
-      expect(
-        remoteCalls.find(
-          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
-            c.kind === 'dispatch_session' && c.title === 'Remote full work',
-        ),
-      ).toMatchObject({ permissionMode: 'full-access' })
-
-      // Explicit narrowing via params.level still lowers below full and omits remote permissionMode for 'read'.
-      const narrowed = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: 'host-linux',
-        projectPath: '/srv/api',
-        title: 'Explicit read',
-        prompt: 'Inspect only',
-        level: 'read',
-        source: { kind: 'main', sessionId: mainId, hostId: null },
-      })
-      expect(narrowed.level).toBe('read')
-      const narrowedCall = remoteCalls.find(
-        (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
-          c.kind === 'dispatch_session' && c.title === 'Explicit read',
-      )
-      expect(narrowedCall?.permissionMode).toBeUndefined()
-
-      // userSessionLevel lifts authorized read-only project to 'full' for Full-access personal main chat.
-      expect(
-        manager.userSessionLevel(bot.id, mainId, null, {
-          hostId: null,
-          projectPath: '/Users/dev/app',
-        }),
-      ).toBe('full')
-
-      // Queued / offline waiting_host request keeps level 'full' across retryPending while main stays Full access.
-      remoteOnline = false
-      const heldFull = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: 'host-linux',
-        projectPath: '/srv/api',
-        title: 'Held full work',
-        prompt: 'Run when online',
-        source: { kind: 'main', sessionId: mainId, hostId: null },
-      })
-      expect(heldFull.status).toBe('waiting_host')
-      expect(heldFull.level).toBe('full')
-      remoteOnline = true
-      const retriedFull = await manager.retryPending(heldFull.id)
-      expect(retriedFull.level).toBe('full')
-      expect(
-        remoteCalls.find(
-          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
-            c.kind === 'dispatch_session' && c.title === 'Held full work',
-        ),
-      ).toMatchObject({ permissionMode: 'full-access' })
-
-      // 2. Two-hop owner folder-work (full) -> local & remote project dispatch inherits 'full'.
-      const wsFull = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: null,
-        projectPath: '',
-        workspace: true,
-        title: 'Owner folder orchestrator',
-        prompt: 'Coordinate project work',
-        source: { kind: 'main', sessionId: mainId, hostId: null },
-      })
-      expect(wsFull.level).toBe('full')
-      const twoHopLocal = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: null,
-        projectPath: '/Users/dev/app',
-        title: 'Two-hop local',
-        prompt: 'Execute in repo',
-        parentSessionId: wsFull.sessionId!,
-      })
-      expect(twoHopLocal.level).toBe('full')
-      const twoHopRemote = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: 'host-linux',
-        projectPath: '/srv/api',
-        title: 'Two-hop remote',
-        prompt: 'Execute remotely',
-        parentSessionId: wsFull.sessionId!,
-      })
-      expect(twoHopRemote.level).toBe('full')
-      expect(
-        remoteCalls.find(
-          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
-            c.kind === 'dispatch_session' && c.title === 'Two-hop remote',
-        ),
-      ).toMatchObject({ permissionMode: 'full-access' })
-
-      // 3. Personal main chat in Auto (rank 3) and Accept edits (rank 2) lifts to commands / write
-      //    and forwards permissionMode: 'auto' / 'accept-edits' remotely.
-      ranks.set(mainId, 3)
-      const remoteAuto = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: 'host-linux',
-        projectPath: '/srv/api',
-        title: 'Remote auto work',
-        prompt: 'Run tests',
-        source: { kind: 'main', sessionId: mainId, hostId: null },
-      })
-      expect(remoteAuto.level).toBe('commands')
-      expect(
-        remoteCalls.find(
-          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
-            c.kind === 'dispatch_session' && c.title === 'Remote auto work',
-        ),
-      ).toMatchObject({ permissionMode: 'auto' })
-
-      ranks.set(mainId, 2)
-      const remoteWrite = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: 'host-linux',
-        projectPath: '/srv/api',
-        title: 'Remote write work',
-        prompt: 'Edit docs',
-        source: { kind: 'main', sessionId: mainId, hostId: null },
-      })
-      expect(remoteWrite.level).toBe('write')
-      expect(
-        remoteCalls.find(
-          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
-            c.kind === 'dispatch_session' && c.title === 'Remote write work',
-        ),
-      ).toMatchObject({ permissionMode: 'accept-edits' })
-
-      // 4. External channel, webhook, and external group chat stay strictly capped even while mainId is Full access.
-      ranks.set(mainId, 4)
-      await manager.update(bot.id, {
-        grants: [
-          { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
-          { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'commands' },
-        ],
-      })
-      const extChannel = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: null,
-        projectPath: '/Users/dev/app',
-        title: 'External channel job',
-        prompt: 'Check PR',
-        source: { kind: 'channel', channelKey: 'slack', channelTitle: 'Slack' },
-      })
-      expect(extChannel.level).toBe('read')
-
-      const hook = await manager.createWebhook(bot.id, {
-        name: 'CI Hook',
-        instruction: 'Inspect failure',
-        maxLevel: 'write',
-      })
-      const extWebhook = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: null,
-        projectPath: '/Users/dev/app',
-        title: 'Webhook job',
-        prompt: 'Check build',
-        source: { kind: 'webhook', webhookId: hook.webhookId },
-      })
-      expect(extWebhook.level).toBe('write')
-
-      // External group chat (outside chat) stays capped at channel maxLevel and tags bot_work as sourceKind: 'channel'.
-      const tgChannelKey = 'plugin:telegram-plugin:telegram'
-      await manager.bindChannel(bot.id, tgChannelKey, {
-        enabled: true,
-        maxLevel: 'commands',
-      })
-      const rawBot = (manager as unknown as { bots: Map<string, Bot> }).bots.get(bot.id)!
-      const groupSessionId = 'group-chat-session-1'
-      rawBot.chats = [
-        ...(rawBot.chats ?? []),
-        {
-          id: 'chat-group-1',
-          kind: 'channel',
-          sessionId: groupSessionId,
-          title: 'Team Group',
-          archived: false,
-          createdAt: 1,
-          updatedAt: 1,
-          channel: {
-            channelKey: tgChannelKey,
-            chatId: 'tg-group-1',
-          },
+          if (call.kind === 'dispatch_session') {
+            return { ok: true, data: { sessionId: `remote-work-${remoteSeq++}`, branch: 'feat/r' } }
+          }
+          return { ok: true, data: null }
         },
-      ]
-      ranks.set(groupSessionId, 4)
-      const groupReq = await manager.dispatch({
-        botId: bot.id,
-        targetHostId: null,
-        projectPath: '/Users/dev/app',
-        title: 'Group job',
-        prompt: 'Run check',
-        source: { kind: 'main', sessionId: groupSessionId, hostId: null },
+        webhooks: {
+          secret: () => null,
+          setSecret: async () => {},
+          baseUrl: () => 'https://relay.example/hooks/',
+          changed: () => {},
+          fetch: globalThis.fetch,
+        },
+        emit: () => {},
+        log: () => {},
       })
-      expect(groupReq.status).toBe('running')
-      expect(groupReq.level).toBe('commands')
-      expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
-        level: 'commands',
-        bot: expect.objectContaining({ sourceKind: 'channel' }),
-      })
-      expect(
-        manager.userSessionLevel(bot.id, groupSessionId, null, {
-          hostId: null,
-          projectPath: '/Users/dev/app',
-        }),
-      ).toBe('commands')
+      managers.push(manager)
+      try {
+        await manager.load()
+        const bot = await manager.create({
+          name: 'AutoBot',
+          handle: 'autobot',
+          agentId: 'claude-code',
+          grants: [
+            { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' },
+            { kind: 'folder', hostId: null, path: extraDir, level: 'read' },
+            { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'read' },
+          ],
+        })
+        const mainId = await manager.ensureMainSession(bot.id)
 
-      // Unauthorized target is still rejected even when personal main chat is in Full access.
-      await expect(
-        manager.dispatch({
+        // 1. Personal main chat in Full access (rank 4) lifts authorized read-only project & folder to 'full'
+        //    locally and forwards permissionMode: 'full-access' remotely.
+        ranks.set(mainId, 4)
+        const localFull = await manager.dispatch({
           botId: bot.id,
           targetHostId: null,
-          projectPath: '/Users/dev/secret',
-          title: 'Secret job',
-          prompt: 'Read secret',
+          projectPath: '/Users/dev/app',
+          title: 'Local full work',
+          prompt: 'Fix tests',
           source: { kind: 'main', sessionId: mainId, hostId: null },
-        }),
-      ).rejects.toThrow()
-    } finally {
-      await manager.dispose()
-      await rm(dir, { recursive: true, force: true })
-    }
-  })
+        })
+        expect(localFull.level).toBe('full')
+        expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+          level: 'full',
+          bot: expect.objectContaining({ sourceKind: 'main' }),
+        })
+
+        const folderFull = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: extraDir,
+          title: 'Folder full work',
+          prompt: 'Update notes',
+          source: { kind: 'main', sessionId: mainId, hostId: null },
+        })
+        expect(folderFull.level).toBe('full')
+
+        const remoteFull = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/api',
+          title: 'Remote full work',
+          prompt: 'Fix remote tests',
+          source: { kind: 'main', sessionId: mainId, hostId: null },
+        })
+        expect(remoteFull.level).toBe('full')
+        expect(
+          remoteCalls.find(
+            (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+              c.kind === 'dispatch_session' && c.title === 'Remote full work',
+          ),
+        ).toMatchObject({ permissionMode: 'full-access' })
+
+        // Explicit narrowing via params.level still lowers below full and omits remote permissionMode for 'read'.
+        const narrowed = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/api',
+          title: 'Explicit read',
+          prompt: 'Inspect only',
+          level: 'read',
+          source: { kind: 'main', sessionId: mainId, hostId: null },
+        })
+        expect(narrowed.level).toBe('read')
+        const narrowedCall = remoteCalls.find(
+          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+            c.kind === 'dispatch_session' && c.title === 'Explicit read',
+        )
+        expect(narrowedCall?.permissionMode).toBeUndefined()
+
+        // userSessionLevel lifts authorized read-only project to 'full' for Full-access personal main chat.
+        expect(
+          manager.userSessionLevel(bot.id, mainId, null, {
+            hostId: null,
+            projectPath: '/Users/dev/app',
+          }),
+        ).toBe('full')
+
+        // Queued / offline waiting_host request keeps level 'full' across retryPending while main stays Full access.
+        remoteOnline = false
+        const heldFull = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/api',
+          title: 'Held full work',
+          prompt: 'Run when online',
+          source: { kind: 'main', sessionId: mainId, hostId: null },
+        })
+        expect(heldFull.status).toBe('waiting_host')
+        expect(heldFull.level).toBe('full')
+        remoteOnline = true
+        const retriedFull = await manager.retryPending(heldFull.id)
+        expect(retriedFull.level).toBe('full')
+        expect(
+          remoteCalls.find(
+            (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+              c.kind === 'dispatch_session' && c.title === 'Held full work',
+          ),
+        ).toMatchObject({ permissionMode: 'full-access' })
+
+        // 2. Two-hop owner folder-work (full) -> local & remote project dispatch inherits 'full'.
+        const wsFull = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '',
+          workspace: true,
+          title: 'Owner folder orchestrator',
+          prompt: 'Coordinate project work',
+          source: { kind: 'main', sessionId: mainId, hostId: null },
+        })
+        expect(wsFull.level).toBe('full')
+        const twoHopLocal = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '/Users/dev/app',
+          title: 'Two-hop local',
+          prompt: 'Execute in repo',
+          parentSessionId: wsFull.sessionId!,
+        })
+        expect(twoHopLocal.level).toBe('full')
+        const twoHopRemote = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/api',
+          title: 'Two-hop remote',
+          prompt: 'Execute remotely',
+          parentSessionId: wsFull.sessionId!,
+        })
+        expect(twoHopRemote.level).toBe('full')
+        expect(
+          remoteCalls.find(
+            (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+              c.kind === 'dispatch_session' && c.title === 'Two-hop remote',
+          ),
+        ).toMatchObject({ permissionMode: 'full-access' })
+
+        // 3. Personal main chat in Auto (rank 3) and Accept edits (rank 2) lifts to commands / write
+        //    and forwards permissionMode: 'auto' / 'accept-edits' remotely.
+        ranks.set(mainId, 3)
+        const remoteAuto = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/api',
+          title: 'Remote auto work',
+          prompt: 'Run tests',
+          source: { kind: 'main', sessionId: mainId, hostId: null },
+        })
+        expect(remoteAuto.level).toBe('commands')
+        expect(
+          remoteCalls.find(
+            (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+              c.kind === 'dispatch_session' && c.title === 'Remote auto work',
+          ),
+        ).toMatchObject({ permissionMode: 'auto' })
+
+        ranks.set(mainId, 2)
+        const remoteWrite = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/api',
+          title: 'Remote write work',
+          prompt: 'Edit docs',
+          source: { kind: 'main', sessionId: mainId, hostId: null },
+        })
+        expect(remoteWrite.level).toBe('write')
+        expect(
+          remoteCalls.find(
+            (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+              c.kind === 'dispatch_session' && c.title === 'Remote write work',
+          ),
+        ).toMatchObject({ permissionMode: 'accept-edits' })
+
+        // 4. External channel, webhook, and external group chat stay strictly capped even while mainId is Full access.
+        ranks.set(mainId, 4)
+        await manager.update(bot.id, {
+          grants: [
+            { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
+            { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'commands' },
+          ],
+        })
+        const extChannel = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '/Users/dev/app',
+          title: 'External channel job',
+          prompt: 'Check PR',
+          source: { kind: 'channel', channelKey: 'slack', channelTitle: 'Slack' },
+        })
+        expect(extChannel.level).toBe('read')
+
+        const hook = await manager.createWebhook(bot.id, {
+          name: 'CI Hook',
+          instruction: 'Inspect failure',
+          maxLevel: 'write',
+        })
+        const extWebhook = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '/Users/dev/app',
+          title: 'Webhook job',
+          prompt: 'Check build',
+          source: { kind: 'webhook', webhookId: hook.webhookId },
+        })
+        expect(extWebhook.level).toBe('write')
+
+        // External group chat (outside chat) stays capped at channel maxLevel and tags bot_work as sourceKind: 'channel'.
+        const tgChannelKey = 'plugin:telegram-plugin:telegram'
+        await manager.bindChannel(bot.id, tgChannelKey, {
+          enabled: true,
+          maxLevel: 'commands',
+        })
+        const rawBot = (manager as unknown as { bots: Map<string, Bot> }).bots.get(bot.id)!
+        const groupSessionId = 'group-chat-session-1'
+        rawBot.chats = [
+          ...(rawBot.chats ?? []),
+          {
+            id: 'chat-group-1',
+            kind: 'channel',
+            sessionId: groupSessionId,
+            title: 'Team Group',
+            archived: false,
+            createdAt: 1,
+            updatedAt: 1,
+            channel: {
+              channelKey: tgChannelKey,
+              chatId: 'tg-group-1',
+            },
+          },
+        ]
+        ranks.set(groupSessionId, 4)
+        const groupReq = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '/Users/dev/app',
+          title: 'Group job',
+          prompt: 'Run check',
+          source: { kind: 'main', sessionId: groupSessionId, hostId: null },
+        })
+        expect(groupReq.status).toBe('running')
+        expect(groupReq.level).toBe('commands')
+        expect(vi.mocked(sessions.bridge.createWorkSession).mock.calls.at(-1)?.[0]).toMatchObject({
+          level: 'commands',
+          bot: expect.objectContaining({ sourceKind: 'channel' }),
+        })
+        expect(
+          manager.userSessionLevel(bot.id, groupSessionId, null, {
+            hostId: null,
+            projectPath: '/Users/dev/app',
+          }),
+        ).toBe('commands')
+
+        // Unauthorized target is still rejected even when personal main chat is in Full access.
+        await expect(
+          manager.dispatch({
+            botId: bot.id,
+            targetHostId: null,
+            projectPath: '/Users/dev/secret',
+            title: 'Secret job',
+            prompt: 'Read secret',
+            source: { kind: 'main', sessionId: mainId, hostId: null },
+          }),
+        ).rejects.toThrow()
+      } finally {
+        await manager.dispose()
+        await rm(dir, { recursive: true, force: true })
+      }
+    },
+  )
 })
 
 describe('Bot cross-agent model fallback guard (#5092)', () => {

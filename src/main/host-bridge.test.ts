@@ -607,6 +607,7 @@ describe('main host-bridge', () => {
       for (const reject of lateRejectors) reject(new Error('late timeout rejection'))
       await Promise.resolve()
     } finally {
+      vi.clearAllTimers()
       vi.useRealTimers()
     }
   })
@@ -651,6 +652,7 @@ describe('main host-bridge', () => {
         load: null,
       })
     } finally {
+      vi.clearAllTimers()
       vi.useRealTimers()
     }
   })

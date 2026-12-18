@@ -8,7 +8,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BaseUpdater, CancellationToken } from 'electron-updater'
 import type { DownloadUpdateOptions } from 'electron-updater/out/AppUpdater'
 import { GenericDifferentialDownloader } from 'electron-updater/out/differentialDownloader/GenericDifferentialDownloader'
@@ -295,8 +295,13 @@ describe('guardUpdaterHttpExecutor', () => {
     )
 
     // Wait until response has started streaming and stalled.
-    await new Promise((done) => setTimeout(done, 10))
-    expect(executor.requests).toHaveLength(1)
+    await vi.waitFor(
+      () => {
+        expect(executor.requests).toHaveLength(1)
+        expect(activeResponse).not.toBeNull()
+      },
+      { timeout: 5_000 },
+    )
     const request = executor.requests[0]!
 
     token.cancel()
@@ -346,8 +351,13 @@ describe('guardUpdaterHttpExecutor', () => {
     const attempt = new CancellationToken()
     const download = updater.downloadUpdate!(attempt)
 
-    await new Promise((done) => setTimeout(done, 10))
-    expect(executor.requests).toHaveLength(1)
+    await vi.waitFor(
+      () => {
+        expect(executor.requests).toHaveLength(1)
+        expect(activeResponse).not.toBeNull()
+      },
+      { timeout: 5_000 },
+    )
     const request = executor.requests[0]!
 
     attempt.cancel()
@@ -389,8 +399,7 @@ describe('guardUpdaterHttpExecutor', () => {
     const errors: Error[] = []
     const request = executor.createRequest({ hostname: 'download.kettu.sh', path: '/b' }, () => {})
     executor.addErrorAndTimeoutHandlers(request, (err) => errors.push(err))
-    await new Promise((done) => setTimeout(done, 10))
-    expect(errors).toHaveLength(1)
+    await vi.waitFor(() => expect(errors).toHaveLength(1), { timeout: 5_000 })
     expect(errors[0]!.message).toBe('net::ERR_CONNECTION_RESET')
   })
 
@@ -529,8 +538,7 @@ describe('guardUpdaterHttpExecutor', () => {
     const token = new CancellationToken()
     const download = updater.downloadUpdate!(token)
 
-    await new Promise((done) => setTimeout(done, 10))
-    expect(activeResponse).not.toBeNull()
+    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 5_000 })
 
     // Even after request closed, a mid-stream network switch error must reject instead of hanging.
     activeResponse!.emit('error', new Error('net::ERR_NETWORK_CHANGED'))
@@ -540,6 +548,7 @@ describe('guardUpdaterHttpExecutor', () => {
   it('aborts and destroys a streaming response on cancellation even after ClientRequest emitted close', async () => {
     const fixture = await buildDifferentialFixture()
     let activeResponse: FakeIncomingMessage | null = null
+    let requestClosed = false
     const executor = new TestElectronHttpExecutor((request) => {
       queueMicrotask(() => {
         const response = new FakeIncomingMessage(206, {
@@ -549,6 +558,7 @@ describe('guardUpdaterHttpExecutor', () => {
         request.respond(response)
         response.write('--KETTU_BOUNDARY\r\nContent-Range: bytes 0-15/64\r\n\r\nNEW_')
         request.emit('close')
+        requestClosed = true
       })
     })
     const updater: GuardableUpdater = {
@@ -572,7 +582,13 @@ describe('guardUpdaterHttpExecutor', () => {
     const token = new CancellationToken()
     const download = updater.downloadUpdate!(token)
 
-    await new Promise((done) => setTimeout(done, 10))
+    await vi.waitFor(
+      () => {
+        expect(activeResponse).not.toBeNull()
+        expect(requestClosed).toBe(true)
+      },
+      { timeout: 5_000 },
+    )
     token.cancel()
 
     await expect(download).rejects.toThrow(/cancel/i)
@@ -597,7 +613,7 @@ describe('guardUpdaterHttpExecutor', () => {
       { cancellationToken: token },
     )
 
-    await new Promise((done) => setTimeout(done, 10))
+    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 5_000 })
     activeResponse!.emit('aborted')
 
     await expect(download).rejects.toThrow(/abort/i)
@@ -624,8 +640,7 @@ describe('guardUpdaterHttpExecutor', () => {
       new URL('https://download.kettu.sh/download/v0.1.82/update.zip'),
       { cancellationToken: token1 },
     )
-    await new Promise((done) => setTimeout(done, 15))
-    expect(activeResponse).not.toBeNull()
+    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 5_000 })
 
     token1.cancel()
     const cancelErr = await download1.catch((err: unknown) => err)
@@ -682,9 +697,13 @@ describe('guardUpdaterHttpExecutor', () => {
       { cancellationToken: token },
     )
 
-    await new Promise((done) => setTimeout(done, 30))
-    expect(executor.requests).toHaveLength(2)
-    expect(redirectedResponse).not.toBeNull()
+    await vi.waitFor(
+      () => {
+        expect(executor.requests).toHaveLength(2)
+        expect(redirectedResponse).not.toBeNull()
+      },
+      { timeout: 5_000 },
+    )
 
     token.cancel()
     const err = await download.catch((e: unknown) => e)
@@ -726,10 +745,16 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     await rm(workDir, { recursive: true, force: true })
   })
 
-  function sendPartialThenDrop(res: http.ServerResponse, chunk: Buffer): void {
+  function sendPartialThenDrop(
+    res: http.ServerResponse,
+    chunk: Buffer,
+    readyToDrop: Promise<void>,
+  ): void {
     res.flushHeaders()
     res.write(chunk, () => {
-      setTimeout(() => res.destroy(), 25)
+      void readyToDrop.then(() => {
+        if (!res.destroyed) res.destroy()
+      })
     })
   }
 
@@ -765,162 +790,184 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     return executor
   }
 
-  it('resumes desktop installer via 206 Partial Content across retries and verifies SHA-512', async () => {
-    const splitAt = Math.floor(payload.byteLength * 0.35)
-    const etag = '"desktop-0.2.0"'
-    const srv = await startServer((req, res, count) => {
-      if (count === 1) {
-        res.writeHead(200, { 'Content-Length': String(payload.byteLength), ETag: etag })
-        sendPartialThenDrop(res, payload.subarray(0, splitAt))
-        return
-      }
-      const match = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
-      const start = match ? Number(match[1]) : 0
-      const tail = payload.subarray(start)
-      res.writeHead(206, {
-        'Content-Range': `bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}`,
-        'Content-Length': String(tail.byteLength),
-        ETag: etag,
+  it(
+    'resumes desktop installer via 206 Partial Content across retries and verifies SHA-512',
+    { timeout: 15_000 },
+    async () => {
+      const splitAt = Math.floor(payload.byteLength * 0.35)
+      const etag = '"desktop-0.2.0"'
+      let resolveDrop!: () => void
+      const dropReady = new Promise<void>((resolve) => {
+        resolveDrop = resolve
       })
-      res.end(tail)
-    })
-
-    const executor = makeExecutor()
-    const url = new URL(`${srv.baseUrl}/download/v0.2.0/Kettu-0.2.0-arm64-mac.zip`)
-    const dest = join(workDir, 'pending', 'temp-Kettu-0.2.0-arm64-mac.zip')
-
-    await expect(
-      executor.download(url, dest, {
-        cancellationToken: new CancellationToken(),
-        sha512: payloadSha512,
-      }),
-    ).rejects.toThrow()
-
-    const progresses: UpdaterDownloadProgress[] = []
-    await executor.download(url, dest, {
-      cancellationToken: new CancellationToken(),
-      sha512: payloadSha512,
-      onProgress: (p) => progresses.push(p),
-    })
-
-    expect(srv.requests).toHaveLength(2)
-    expect(srv.requests[1]!.range).toBe(`bytes=${splitAt}-`)
-    expect(srv.requests[1]!.ifRange).toBe(etag)
-    expect((await readFile(dest)).equals(payload)).toBe(true)
-    expect(progresses[0]!.transferred).toBe(splitAt)
-    expect(progresses.at(-1)!.percent).toBe(100)
-  })
-
-  it('handles 200 OK fallback, 416 fallback, Content-Range mismatch, cross-source resume, and SHA-256 corrupt .part recovery', async () => {
-    const splitAt = 1024
-    const fileName = 'Kettu-0.2.0-x64-setup.exe'
-
-    // 1) Cross-source resume: Source A drops mid-stream -> Source B resumes without Source A's ETag.
-    const sourceA = await startServer((_req, res) => {
-      res.writeHead(200, { 'Content-Length': String(payload.byteLength), ETag: '"etag-a"' })
-      sendPartialThenDrop(res, payload.subarray(0, splitAt))
-    })
-    const sourceB = await startServer((req, res) => {
-      const match = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
-      const start = match ? Number(match[1]) : 0
-      const tail = payload.subarray(start)
-      res.writeHead(206, {
-        'Content-Range': `bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}`,
-        'Content-Length': String(tail.byteLength),
-      })
-      res.end(tail)
-    })
-
-    const executor = makeExecutor()
-    const dest1 = join(workDir, 'pending', `temp-${fileName}`)
-    await expect(
-      executor.download(new URL(`${sourceA.baseUrl}/download/v0.2.0/${fileName}`), dest1, {
-        cancellationToken: new CancellationToken(),
-        sha2: payloadSha256,
-      }),
-    ).rejects.toThrow()
-    await executor.download(new URL(`${sourceB.baseUrl}/download/v0.2.0/${fileName}`), dest1, {
-      cancellationToken: new CancellationToken(),
-      sha2: payloadSha256,
-    })
-    expect(sourceB.requests[0]!.range).toBe(`bytes=${splitAt}-`)
-    expect(sourceB.requests[0]!.ifRange).toBeUndefined()
-    expect((await readFile(dest1)).equals(payload)).toBe(true)
-
-    // 2) 416 Range Not Satisfiable & Content-Range mismatch & corrupted .part SHA-256 recovery.
-    const scenarios: Array<'200' | '416' | 'mismatch' | 'corrupt'> = [
-      '200',
-      '416',
-      'mismatch',
-      'corrupt',
-    ]
-    for (const mode of scenarios) {
-      const targetName = `Kettu-0.2.1-${mode}.dmg`
-      const { partPath, metaPath } = partFilePaths(resumeDir, {
-        version: '0.2.1',
-        fileName: targetName,
-        expectedHash: payloadSha256,
-      })
-      await writeFile(
-        partPath,
-        mode === 'corrupt' ? Buffer.alloc(splitAt, 0x42) : payload.subarray(0, splitAt),
-      )
-      await writePartMeta(metaPath, {
-        version: '0.2.1',
-        fileName: targetName,
-        expectedHash: payloadSha256,
-        hashAlgorithm: 'sha256',
-        hashEncoding: 'hex',
-        totalLength: payload.byteLength,
-        etag: null,
-        sourceUrl: null,
-        updatedAt: Date.now(),
-      })
-
-      const srv = await startServer((req, res) => {
-        if (req.headers.range) {
-          if (mode === '200') {
-            res.writeHead(200, { 'Content-Length': String(payload.byteLength) })
-            res.end(payload)
-            return
-          }
-          if (mode === '416') {
-            res.writeHead(416, { 'Content-Range': `bytes */${payload.byteLength}` })
-            res.end()
-            return
-          }
-          if (mode === 'mismatch') {
-            const wrong = payload.subarray(splitAt - 16)
-            res.writeHead(206, {
-              'Content-Range': `bytes ${splitAt - 16}-${payload.byteLength - 1}/${payload.byteLength}`,
-              'Content-Length': String(wrong.byteLength),
-            })
-            res.end(wrong)
-            return
-          }
-          const tail = payload.subarray(splitAt)
-          res.writeHead(206, {
-            'Content-Range': `bytes ${splitAt}-${payload.byteLength - 1}/${payload.byteLength}`,
-            'Content-Length': String(tail.byteLength),
-          })
-          res.end(tail)
+      const srv = await startServer((req, res, count) => {
+        if (count === 1) {
+          res.writeHead(200, { 'Content-Length': String(payload.byteLength), ETag: etag })
+          sendPartialThenDrop(res, payload.subarray(0, splitAt), dropReady)
           return
         }
-        res.writeHead(200, { 'Content-Length': String(payload.byteLength) })
-        res.end(payload)
+        const match = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
+        const start = match ? Number(match[1]) : 0
+        const tail = payload.subarray(start)
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}`,
+          'Content-Length': String(tail.byteLength),
+          ETag: etag,
+        })
+        res.end(tail)
       })
 
-      const dest = join(workDir, 'updates', `${targetName}.part`)
-      await executor.download(new URL(`${srv.baseUrl}/download/v0.2.1/${targetName}`), dest, {
+      const executor = makeExecutor()
+      const url = new URL(`${srv.baseUrl}/download/v0.2.0/Kettu-0.2.0-arm64-mac.zip`)
+      const dest = join(workDir, 'pending', 'temp-Kettu-0.2.0-arm64-mac.zip')
+
+      await expect(
+        executor.download(url, dest, {
+          cancellationToken: new CancellationToken(),
+          sha512: payloadSha512,
+          onProgress: (p) => {
+            if (p.transferred >= splitAt) resolveDrop()
+          },
+        }),
+      ).rejects.toThrow()
+
+      const progresses: UpdaterDownloadProgress[] = []
+      await executor.download(url, dest, {
+        cancellationToken: new CancellationToken(),
+        sha512: payloadSha512,
+        onProgress: (p) => progresses.push(p),
+      })
+
+      expect(srv.requests).toHaveLength(2)
+      expect(srv.requests[1]!.range).toBe(`bytes=${splitAt}-`)
+      expect(srv.requests[1]!.ifRange).toBe(etag)
+      expect((await readFile(dest)).equals(payload)).toBe(true)
+      expect(progresses[0]!.transferred).toBe(splitAt)
+      expect(progresses.at(-1)!.percent).toBe(100)
+    },
+  )
+
+  it(
+    'handles 200 OK fallback, 416 fallback, Content-Range mismatch, cross-source resume, and SHA-256 corrupt .part recovery',
+    { timeout: 15_000 },
+    async () => {
+      const splitAt = 1024
+      const fileName = 'Kettu-0.2.0-x64-setup.exe'
+
+      // 1) Cross-source resume: Source A drops mid-stream -> Source B resumes without Source A's ETag.
+      let resolveSourceADrop!: () => void
+      const sourceADropReady = new Promise<void>((resolve) => {
+        resolveSourceADrop = resolve
+      })
+      const sourceA = await startServer((_req, res) => {
+        res.writeHead(200, { 'Content-Length': String(payload.byteLength), ETag: '"etag-a"' })
+        sendPartialThenDrop(res, payload.subarray(0, splitAt), sourceADropReady)
+      })
+      const sourceB = await startServer((req, res) => {
+        const match = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
+        const start = match ? Number(match[1]) : 0
+        const tail = payload.subarray(start)
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}`,
+          'Content-Length': String(tail.byteLength),
+        })
+        res.end(tail)
+      })
+
+      const executor = makeExecutor()
+      const dest1 = join(workDir, 'pending', `temp-${fileName}`)
+      await expect(
+        executor.download(new URL(`${sourceA.baseUrl}/download/v0.2.0/${fileName}`), dest1, {
+          cancellationToken: new CancellationToken(),
+          sha2: payloadSha256,
+          onProgress: (p) => {
+            if (p.transferred >= splitAt) resolveSourceADrop()
+          },
+        }),
+      ).rejects.toThrow()
+      await executor.download(new URL(`${sourceB.baseUrl}/download/v0.2.0/${fileName}`), dest1, {
         cancellationToken: new CancellationToken(),
         sha2: payloadSha256,
       })
-      expect((await readFile(dest)).equals(payload)).toBe(true)
-      expect(existsSync(partPath)).toBe(false)
-      expect(existsSync(metaPath)).toBe(false)
-      expect(srv.requests.length).toBe(mode === '200' ? 1 : 2)
-    }
-  })
+      expect(sourceB.requests[0]!.range).toBe(`bytes=${splitAt}-`)
+      expect(sourceB.requests[0]!.ifRange).toBeUndefined()
+      expect((await readFile(dest1)).equals(payload)).toBe(true)
+
+      // 2) 416 Range Not Satisfiable & Content-Range mismatch & corrupted .part SHA-256 recovery.
+      const scenarios: Array<'200' | '416' | 'mismatch' | 'corrupt'> = [
+        '200',
+        '416',
+        'mismatch',
+        'corrupt',
+      ]
+      for (const mode of scenarios) {
+        const targetName = `Kettu-0.2.1-${mode}.dmg`
+        const { partPath, metaPath } = partFilePaths(resumeDir, {
+          version: '0.2.1',
+          fileName: targetName,
+          expectedHash: payloadSha256,
+        })
+        await writeFile(
+          partPath,
+          mode === 'corrupt' ? Buffer.alloc(splitAt, 0x42) : payload.subarray(0, splitAt),
+        )
+        await writePartMeta(metaPath, {
+          version: '0.2.1',
+          fileName: targetName,
+          expectedHash: payloadSha256,
+          hashAlgorithm: 'sha256',
+          hashEncoding: 'hex',
+          totalLength: payload.byteLength,
+          etag: null,
+          sourceUrl: null,
+          updatedAt: Date.now(),
+        })
+
+        const srv = await startServer((req, res) => {
+          if (req.headers.range) {
+            if (mode === '200') {
+              res.writeHead(200, { 'Content-Length': String(payload.byteLength) })
+              res.end(payload)
+              return
+            }
+            if (mode === '416') {
+              res.writeHead(416, { 'Content-Range': `bytes */${payload.byteLength}` })
+              res.end()
+              return
+            }
+            if (mode === 'mismatch') {
+              const wrong = payload.subarray(splitAt - 16)
+              res.writeHead(206, {
+                'Content-Range': `bytes ${splitAt - 16}-${payload.byteLength - 1}/${payload.byteLength}`,
+                'Content-Length': String(wrong.byteLength),
+              })
+              res.end(wrong)
+              return
+            }
+            const tail = payload.subarray(splitAt)
+            res.writeHead(206, {
+              'Content-Range': `bytes ${splitAt}-${payload.byteLength - 1}/${payload.byteLength}`,
+              'Content-Length': String(tail.byteLength),
+            })
+            res.end(tail)
+            return
+          }
+          res.writeHead(200, { 'Content-Length': String(payload.byteLength) })
+          res.end(payload)
+        })
+
+        const dest = join(workDir, 'updates', `${targetName}.part`)
+        await executor.download(new URL(`${srv.baseUrl}/download/v0.2.1/${targetName}`), dest, {
+          cancellationToken: new CancellationToken(),
+          sha2: payloadSha256,
+        })
+        expect((await readFile(dest)).equals(payload)).toBe(true)
+        expect(existsSync(partPath)).toBe(false)
+        expect(existsSync(metaPath)).toBe(false)
+        expect(srv.requests.length).toBe(mode === '200' ? 1 : 2)
+      }
+    },
+  )
 
   it('settles resumable desktop downloads immediately with CancellationError on stall and after redirects (#6780)', async () => {
     const runOutsideAls = AsyncLocalStorage.snapshot()
@@ -959,16 +1006,28 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
 
     const dest = join(workDir, 'pending', `temp-${fileName}`)
     const token = new CancellationToken()
+    let transferred = 0
     const download = executor.download(
       new URL(`https://github.com/KettuAI/Kettu/releases/download/v0.1.82/${fileName}`),
       dest,
-      { cancellationToken: token, sha512: payloadSha512 },
+      {
+        cancellationToken: token,
+        sha512: payloadSha512,
+        onProgress: (p) => {
+          transferred = p.transferred
+        },
+      },
     )
 
-    // Wait until redirected response wrote the first chunk and stalled.
-    await new Promise((done) => setTimeout(done, 40))
-    expect(executor.requests).toHaveLength(2)
-    expect(activeResponse).not.toBeNull()
+    // Wait until redirected response wrote the first chunk to .part and stalled.
+    await vi.waitFor(
+      () => {
+        expect(executor.requests).toHaveLength(2)
+        expect(activeResponse).not.toBeNull()
+        expect(transferred).toBe(splitAt)
+      },
+      { timeout: 5_000 },
+    )
 
     token.cancel()
     const err = await download.catch((e: unknown) => e)
@@ -1030,20 +1089,39 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
 
     const dest = join(workDir, 'pending', `temp-${fileName}`)
     const token1 = new CancellationToken()
+    let firstTransferred = 0
     const firstDownload = executor.download(
       new URL(`https://download.kettu.sh/download/v0.1.82/${fileName}`),
       dest,
-      { cancellationToken: token1, sha512: payloadSha512 },
+      {
+        cancellationToken: token1,
+        sha512: payloadSha512,
+        onProgress: (p) => {
+          firstTransferred = p.transferred
+        },
+      },
     )
-    await new Promise((done) => setTimeout(done, 30))
-    expect(firstResponse).not.toBeNull()
+    await vi.waitFor(
+      () => {
+        expect(firstResponse).not.toBeNull()
+        expect(firstTransferred).toBe(splitAt)
+      },
+      { timeout: 5_000 },
+    )
 
     // Start Source B while Source A is still in flight (without cancelling token1 first).
     const token2 = new CancellationToken()
+    let secondTransferred = 0
     const secondDownload = executor.download(
       new URL(`https://github.com/KettuAI/Kettu/releases/download/v0.1.82/${fileName}`),
       dest,
-      { cancellationToken: token2, sha512: payloadSha512 },
+      {
+        cancellationToken: token2,
+        sha512: payloadSha512,
+        onProgress: (p) => {
+          secondTransferred = p.transferred
+        },
+      },
     )
 
     // Source A is immediately superseded with CancellationError without touching Source B's metadata.
@@ -1054,8 +1132,13 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
 
     // Late error from Source A must not clobber Source B's metadata or part file.
     firstResponse!.emit('error', new Error('net::ERR_QUIC_PROTOCOL_ERROR'))
-    await new Promise((done) => setTimeout(done, 30))
-    expect(secondResponse).not.toBeNull()
+    await vi.waitFor(
+      () => {
+        expect(secondResponse).not.toBeNull()
+        expect(secondTransferred).toBe(splitAt + 512)
+      },
+      { timeout: 5_000 },
+    )
 
     const { metaPath } = partFilePaths(resumeDir, {
       version: '0.1.82',
@@ -1079,6 +1162,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     class TestBaseUpdater extends BaseUpdater {
       mode: 'stall-cancel' | 'hang-then-error' | 'complete' = 'stall-cancel'
       releaseHungAttempt: ((action: 'error' | 'resolve') => void) | null = null
+      lastHungTempFile: string | null = null
 
       constructor(executor: TestElectronHttpExecutor) {
         super(undefined, {
@@ -1136,6 +1220,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
           downloadUpdateOptions,
           task: async (destinationFile, downloadOptions) => {
             if (currentMode === 'hang-then-error') {
+              this.lastHungTempFile = destinationFile
               await writeFile(destinationFile, Buffer.from('partial-zombie-temp'))
               await new Promise<void>((resolve, reject) => {
                 this.releaseHungAttempt = (action) => {
@@ -1157,6 +1242,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
       }
     }
 
+    let firstChunkWritten = false
     const executor = new TestElectronHttpExecutor((request) => {
       queueMicrotask(() => {
         const response = new FakeIncomingMessage(200, {
@@ -1167,6 +1253,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
           response.end(payload)
         } else {
           response.write(payload.subarray(0, 512))
+          firstChunkWritten = true
         }
       })
     })
@@ -1185,7 +1272,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     // 1. Normal stall cancellation throws CancellationError without dispatching 'error'.
     const cancelToken = new CancellationToken()
     const firstTry = updater.downloadUpdate(cancelToken)
-    await new Promise((done) => setTimeout(done, 25))
+    await vi.waitFor(() => expect(firstChunkWritten).toBe(true), { timeout: 5_000 })
     cancelToken.cancel()
     const cancelErr = await firstTry.catch((e: unknown) => e)
     expect(cancelErr).toBeInstanceOf(CancellationError)
@@ -1194,12 +1281,14 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
 
     // 2. Abandoned hung attempt fails AFTER fallback source completes: must not unlink pending file or emit error.
     updater.mode = 'hang-then-error'
+    updater.lastHungTempFile = null
     const hungToken = new CancellationToken()
     const hungPromise = updater.downloadUpdate(hungToken)
     void hungPromise.catch(() => {})
-    await new Promise((done) => setTimeout(done, 25))
-    expect(updater.releaseHungAttempt).not.toBeNull()
+    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 5_000 })
     const releaseZombie = updater.releaseHungAttempt!
+    const zombieTempFile = updater.lastHungTempFile!
+    expect(existsSync(zombieTempFile)).toBe(true)
 
     // Simulate CANCEL_SETTLE_GRACE_MS abandoning the hung attempt and starting the fallback source.
     hungToken.cancel()
@@ -1213,9 +1302,10 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     expect((await readFile(pendingInstaller)).equals(payload)).toBe(true)
     expect(downloadedEvents).toHaveLength(1)
 
-    // Release the abandoned zombie attempt with a late QUIC error.
+    // Release the abandoned zombie attempt with a late QUIC error; abandoned attempts intentionally
+    // remove only their own temp file and never settle into AppUpdater cleanup.
     releaseZombie('error')
-    await new Promise((done) => setTimeout(done, 30))
+    await vi.waitFor(() => expect(existsSync(zombieTempFile)).toBe(false), { timeout: 5_000 })
 
     expect(existsSync(pendingInstaller)).toBe(true)
     expect((await readFile(pendingInstaller)).equals(payload)).toBe(true)
@@ -1228,13 +1318,15 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     await updater.clearStaged()
     downloadedEvents.length = 0
     updater.releaseHungAttempt = null
+    updater.lastHungTempFile = null
     updater.mode = 'hang-then-error'
     const hungToken2 = new CancellationToken()
     const hungPromise2 = updater.downloadUpdate(hungToken2)
     void hungPromise2.catch(() => {})
-    await new Promise((done) => setTimeout(done, 25))
-    expect(updater.releaseHungAttempt).not.toBeNull()
+    await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 5_000 })
     const releaseLateSuccess = updater.releaseHungAttempt!
+    const lateTempFile = updater.lastHungTempFile!
+    expect(existsSync(lateTempFile)).toBe(true)
 
     hungToken2.cancel()
     abandonUpdaterDownloadAttempt(updater)
@@ -1247,7 +1339,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     expect(downloadedEvents).toHaveLength(1)
 
     releaseLateSuccess('resolve')
-    await new Promise((done) => setTimeout(done, 30))
+    await vi.waitFor(() => expect(existsSync(lateTempFile)).toBe(false), { timeout: 5_000 })
 
     expect((await readFile(pendingInstaller2)).equals(payload)).toBe(true)
     expect(updater.getStagedFile()).toBe(pendingInstaller2)
@@ -1293,9 +1385,13 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
       { cancellationToken: token, sha512: payloadSha512 },
     )
 
-    await new Promise((done) => setTimeout(done, 40))
-    expect(executor.requests).toHaveLength(2)
-    expect(redirectedResponse).not.toBeNull()
+    await vi.waitFor(
+      () => {
+        expect(executor.requests).toHaveLength(2)
+        expect(redirectedResponse).not.toBeNull()
+      },
+      { timeout: 5_000 },
+    )
 
     token.cancel()
     const err = await download.catch((e: unknown) => e)
