@@ -5258,6 +5258,10 @@
       "disableOfficialSignedOutDesc": "Official account is not signed in. Hides all official native models and runs only with Model APIs (your terminal sign-in stays intact and can be turned back on anytime).",
       "disableNativeDesc": "Hide all CLI native models and run only with Model APIs. Your terminal configuration stays intact and can be turned back on anytime.",
       "submitNamed": "Add {{name}}",
+      "retryBind": "Retry binding",
+      "bindFailed": "{{provider}} was created, but binding it to {{agent}} failed: {{error}}. Click Retry binding to finish without creating a duplicate.",
+      "disableOfficialFailed": "{{provider}} was created and enabled for {{agent}}, but turning off {{agent}}’s official account failed: {{error}}. Retry or close this dialog.",
+      "disableNativeFailed": "{{provider}} was created and enabled for {{agent}}, but turning off {{agent}}’s CLI native models failed: {{error}}. Retry or close this dialog.",
       "importLink": {
         "placeholder": "Paste a kettu://provider/import?... link",
         "action": "Import",
