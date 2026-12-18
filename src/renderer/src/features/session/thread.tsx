@@ -98,12 +98,14 @@ import {
   expandWindowForScroll,
   findVisibleIndexRange,
   windowConfigForPanes,
+  type IndexRange,
 } from './thread-window'
 
-// 长会话仅按视口附近按需渲染，并在滚动停止后将远离视口的项回收为精确高度占位符。
+// Long threads render near the viewport and evict far off-screen items to measured placeholders.
 const FIRST_ITEMS = 12
 const MAX_INITIAL_ITEMS = 32
 const MORE_ITEMS = 16
+const URGENT_VIEWPORT_BUFFER = 4
 const WIDTH_BUCKET_PX = 16
 const MAX_WIDTH_BUCKETS = 4
 
@@ -1049,10 +1051,21 @@ export const Thread = memo(function Thread({
     heights: ReadonlyMap<string, number>
   } | null>(null)
   const windowStateRef = useRef(windowState)
+  const pendingWindowRef = useRef<IndexRange | null>(null)
   const itemsRef = useRef(items)
   const shownFromRef = useRef(shownFrom)
   const pinnedKeyRef = useRef(pinnedKey)
   const pinTailRef = useRef(windowConfig.pinTail)
+  const heightAt = useCallback(
+    (index: number): number => {
+      const item = itemsRef.current[index]
+      if (!item) return 1
+      const measured = measuredHeights.current.get(item.key)
+      if (measured !== undefined) return measured
+      return estimateOf(item, useThreadsStore.getState().replicas[sessionId]?.state?.byId)
+    },
+    [sessionId],
+  )
   useLayoutEffect(() => {
     itemsRef.current = items
     shownFromRef.current = shownFrom
@@ -1061,6 +1074,7 @@ export const Thread = memo(function Thread({
   }, [items, shownFrom, pinnedKey, windowConfig.pinTail])
   useLayoutEffect(() => {
     windowStateRef.current = windowState
+    pendingWindowRef.current = null
     const anchor = pendingScrollAnchor.current
     if (!anchor) return
     const keepForGap = anchor.forGapBeforeId !== undefined && anchor.forGapBeforeId === gapBeforeId
@@ -1107,6 +1121,7 @@ export const Thread = memo(function Thread({
       return
     }
     if (shownFrom > index) {
+      pendingWindowRef.current = null
       setWindowState(null)
       revealFrom(index)
       return
@@ -1116,6 +1131,7 @@ export const Thread = memo(function Thread({
       return
     }
     if (windowState !== null && (index < windowState.start || index > windowState.end)) {
+      pendingWindowRef.current = null
       setWindowState(null)
       return
     }
@@ -1203,7 +1219,10 @@ export const Thread = memo(function Thread({
             forGapBeforeId: beforeId,
             skipHistoryGap: true,
           })
-          if (windowStateRef.current !== null) setWindowState(null)
+          if (windowStateRef.current !== null) {
+            pendingWindowRef.current = null
+            setWindowState(null)
+          }
           if (captured) {
             void started.then((ok) => {
               const currentGapBeforeId =
@@ -1334,6 +1353,7 @@ export const Thread = memo(function Thread({
     if (renderedCount <= windowConfig.windowThreshold) {
       if (windowStateRef.current !== null) {
         captureScrollAnchor(viewport.current, content.current)
+        pendingWindowRef.current = null
         setWindowState(null)
       }
       return
@@ -1346,6 +1366,7 @@ export const Thread = memo(function Thread({
 
     const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
       allowHitTest: true,
+      heightAt,
     })
     if (!visible) return
 
@@ -1361,12 +1382,13 @@ export const Thread = memo(function Thread({
     if (next.start <= shownFrom && next.end >= items.length - 1 - windowConfig.pinTail) {
       if (windowStateRef.current !== null) {
         captureScrollAnchor(view, column)
+        pendingWindowRef.current = null
         startTransition(() => setWindowState(null))
       }
       return
     }
 
-    // 当 gap 仍打开且滚动已离开旧区域时，交由双向虚拟化窗口接管占位，释放离屏项。
+    // Hand off an open placeholder gap to bidirectional windowing once enough items sit above it.
     if (gapOpenRef.current) {
       const mountedAboveGap = Math.max(0, gapBoundsRef.current.start - shownFrom)
       if (mountedAboveGap <= windowConfig.windowThreshold) return
@@ -1374,6 +1396,7 @@ export const Thread = memo(function Thread({
       const heights = measuredHeights.current
       const widthBucket = activeWidthBucket.current
       captureScrollAnchor(view, column)
+      pendingWindowRef.current = next
       startTransition(() => {
         setGap(null)
         setWindowState({ start: next.start, end: next.end, widthBucket, heights })
@@ -1385,6 +1408,7 @@ export const Thread = memo(function Thread({
     const heights = measuredHeights.current
     const widthBucket = activeWidthBucket.current
     captureScrollAnchor(view, column)
+    pendingWindowRef.current = next
     startTransition(() =>
       setWindowState({ start: next.start, end: next.end, widthBucket, heights }),
     )
@@ -1396,6 +1420,7 @@ export const Thread = memo(function Thread({
     held,
     keyToIndex,
     windowConfig,
+    heightAt,
     measureBeforeEvict,
     captureScrollAnchor,
   ])
@@ -1467,11 +1492,14 @@ export const Thread = memo(function Thread({
     const column = content.current
     if (!view || !column || view.clientHeight <= 0) return
 
-    // 滚动靠近或跨入离屏占位区间（gap）时按视口按需展开，不再无条件后台全量挂载。
+    // Expand a return/jump placeholder gap on demand as the viewport approaches or enters it.
     if (gapOpenRef.current && returnPositioned && !held && revealing.current === null) {
       const { gap: curGap, start: gStart, end: gEnd } = gapBoundsRef.current
       if (curGap && gStart >= 0 && gStart < gEnd) {
-        const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length)
+        const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
+          allowHitTest: true,
+          heightAt,
+        })
         if (visible) {
           const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
           const decision = advanceGapForViewport(
@@ -1483,17 +1511,23 @@ export const Thread = memo(function Thread({
             windowConfig,
             windowEnd(items, gStart, gEnd, byId),
           )
+          const visibleInGap = visible.end >= gStart && visible.start < gEnd
+          const commitGap = (update: () => void): void => {
+            if (visibleInGap) update()
+            else startTransition(update)
+          }
           if (decision.kind === 'advance') {
-            startTransition(() =>
-              setGap({ start: items[decision.nextStart]!.key, end: curGap.end }),
-            )
+            commitGap(() => setGap({ start: items[decision.nextStart]!.key, end: curGap.end }))
           } else if (decision.kind === 'clear') {
-            startTransition(() => setGap(null))
+            commitGap(() => setGap(null))
           } else if (decision.kind === 'window') {
             const heights = measuredHeights.current
             const widthBucket = activeWidthBucket.current
             captureScrollAnchor(view, column)
-            startTransition(() => {
+            pendingWindowRef.current = visibleInGap
+              ? null
+              : { start: decision.start, end: decision.end }
+            commitGap(() => {
               setGap(null)
               setWindowState({ start: decision.start, end: decision.end, widthBucket, heights })
             })
@@ -1508,6 +1542,7 @@ export const Thread = memo(function Thread({
     if (renderedCount <= windowConfig.windowThreshold) {
       if (windowStateRef.current !== null) {
         captureScrollAnchor(view, column)
+        pendingWindowRef.current = null
         setWindowState(null)
       }
       return
@@ -1516,22 +1551,61 @@ export const Thread = memo(function Thread({
 
     const prev = windowStateRef.current
     if (prev !== null) {
-      const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length)
+      const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
+        allowHitTest: true,
+        heightAt,
+      })
       if (visible) {
-        const next = expandWindowForScroll(prev, visible, shownFrom, items.length, windowConfig)
-        if (next) {
-          // 仅当安全上限确实裁剪了远端时才测量即将离开的项。
-          if (next.start > prev.start || next.end < prev.end) {
-            measureBeforeEvict(column, next.start, next.end, prev)
+        const tailCutoff = items.length - windowConfig.pinTail
+        const hasUnpinnedVisible = visible.start < tailCutoff
+        const visibleEndUnpinned = Math.min(visible.end, tailCutoff - 1)
+        const hasUnmountedVisible =
+          hasUnpinnedVisible && (visible.start < prev.start || visibleEndUnpinned > prev.end)
+
+        if (hasUnmountedVisible) {
+          // Placeholders are already in view: mount a tight band urgently so continuous fast
+          // scrolling never starves behind interrupted transitions.
+          const urgentConfig =
+            windowConfig.expandBufferItems > URGENT_VIEWPORT_BUFFER
+              ? { ...windowConfig, expandBufferItems: URGENT_VIEWPORT_BUFFER }
+              : windowConfig
+          const next = expandWindowForScroll(prev, visible, shownFrom, items.length, urgentConfig)
+          if (next) {
+            if (next.start > prev.start || next.end < prev.end) {
+              measureBeforeEvict(column, next.start, next.end, prev)
+            }
+            if (next.start !== prev.start || visible.start > prev.end + 1) {
+              captureScrollAnchor(view, column)
+            }
+            const heights = measuredHeights.current
+            const widthBucket = activeWidthBucket.current
+            pendingWindowRef.current = null
+            setWindowState({ start: next.start, end: next.end, widthBucket, heights })
           }
-          if (next.start !== prev.start) {
-            captureScrollAnchor(view, column)
+        } else {
+          const pending = pendingWindowRef.current
+          if (
+            pending === null ||
+            (hasUnpinnedVisible &&
+              (visible.start < pending.start || visibleEndUnpinned > pending.end))
+          ) {
+            const base = pending ?? prev
+            const next = expandWindowForScroll(base, visible, shownFrom, items.length, windowConfig)
+            if (next) {
+              if (next.start > prev.start || next.end < prev.end) {
+                measureBeforeEvict(column, next.start, next.end, prev)
+              }
+              if (next.start !== prev.start || visible.start > prev.end + 1) {
+                captureScrollAnchor(view, column)
+              }
+              const heights = measuredHeights.current
+              const widthBucket = activeWidthBucket.current
+              pendingWindowRef.current = next
+              startTransition(() =>
+                setWindowState({ start: next.start, end: next.end, widthBucket, heights }),
+              )
+            }
           }
-          const heights = measuredHeights.current
-          const widthBucket = activeWidthBucket.current
-          startTransition(() =>
-            setWindowState({ start: next.start, end: next.end, widthBucket, heights }),
-          )
         }
       }
     }
@@ -1546,6 +1620,7 @@ export const Thread = memo(function Thread({
     held,
     keyToIndex,
     windowConfig,
+    heightAt,
     measureBeforeEvict,
     captureScrollAnchor,
     scheduleIdleEvict,
@@ -1813,6 +1888,7 @@ export const Thread = memo(function Thread({
     () => () => {
       pendingCheckStart.current = false
       pendingScrollAnchor.current = null
+      pendingWindowRef.current = null
       if (windowFrame.current !== 0) {
         cancelAnimationFrame(windowFrame.current)
         windowFrame.current = 0
