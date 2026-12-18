@@ -281,7 +281,7 @@ export interface AgentModelPickerProps {
   className?: string
   /** Show warning dot and label on trigger when current model is out of credit. */
   outOfCredit?: boolean
-  /** Tint trigger model name in accent color while an agent switch is pending. */
+  /** Whether an agent switch is pending (drives the "stay on X" caption for the original agent). */
   pendingSwitch?: boolean
   /** Session's original agent while a pending switch is active (for "stay on X" caption). */
   originalAgentId?: AgentId | null
@@ -2248,7 +2248,6 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           order={useGroupedMenu ? groupedSplit.order : undefined}
           allowReselect={isRolesView}
           triggerMorphKey={triggerMorphKey}
-          triggerPending={pendingSwitch}
           focusListToken={focusListToken}
           onFocusRail={focusRail}
           triggerLead={outOfCredit ? <span aria-hidden className="kettu-model-warn" /> : undefined}
@@ -2281,7 +2280,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                     {activeProviderRecord?.name ?? effectiveActiveProvider.providerId}
                   </span>
                 )}
-                <span className="ui-mdpc__name">
+                <span className="ui-mdpc__name" data-accent={outOfCredit ? undefined : ''}>
                   <Swap id={`${activeAgentId}:${triggerModelName}`}>{triggerModelName}</Swap>
                 </span>
                 {triggerFlags.map((flag) => (

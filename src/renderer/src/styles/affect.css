@@ -13250,6 +13250,11 @@ button.kettu-ctx__part-row:focus-visible {
   width: 14px;
   height: 14px;
 }
+/* Keep the active model name tinted in every trigger state (idle, hover, open, pending);
+   empty ("Choose agent") and out-of-credit states omit data-accent to keep their neutral color. */
+.kettu-agent-picker .ui-mdpc__trigger .ui-mdpc__name[data-accent] {
+  color: var(--ui-mdpc-accent);
+}
 /* The Model Picker 40px wider than its own, so a model's name fits beside the bars. */
 .kettu-model-picker .ui-mdpc__pop {
   width: min(360px, calc(100vw - 32px));
