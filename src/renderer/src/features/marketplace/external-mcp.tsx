@@ -56,7 +56,13 @@ function maskToken(token: string): string {
   return `${token.slice(0, 12)}••••••••••••${token.slice(-4)}`
 }
 
-export function ExternalMcpSection({ status }: { status?: ExternalMcpStatus }) {
+export function ExternalMcpSection({
+  status,
+  embedded = false,
+}: {
+  status?: ExternalMcpStatus
+  embedded?: boolean
+}) {
   const { t } = useTranslation('marketplace')
   const { useSettingsStore, useMcpStore } = useHostScope()
   const externalSetting = useSettingsStore((s) => s.settings.mcp.kettu.external)
@@ -156,10 +162,9 @@ export function ExternalMcpSection({ status }: { status?: ExternalMcpStatus }) {
   const httpJson = httpUrl && httpToken ? buildHttpConfigJson(httpUrl, httpToken) : null
   const portDirty = portInput.trim() !== savedPortText
 
-  return (
-    <section className="k-ext-mcp">
-      <h3>{t('builtin.external.title')}</h3>
-      <div className="k-ext-mcp__card">
+  const body = (
+    <div className={embedded ? 'k-ext-mcp__card k-ext-mcp__card--embedded' : 'k-ext-mcp__card'}>
+      {!embedded && (
         <div className="k-ext-mcp__head">
           <div className="k-ext-mcp__head-text">
             <b>{t('builtin.external.enableTitle')}</b>
@@ -172,14 +177,15 @@ export function ExternalMcpSection({ status }: { status?: ExternalMcpStatus }) {
             onChange={(next) => void applyPatch({ enabled: next })}
           />
         </div>
+      )}
 
-        {error && (
-          <p role="alert" className="k-mkt-error k-ext-mcp__error">
-            {error}
-          </p>
-        )}
+      {error && (
+        <p role="alert" className="k-mkt-error k-ext-mcp__error">
+          {error}
+        </p>
+      )}
 
-        {enabled && (
+      {enabled && (
           <div className="k-ext-mcp__body">
             {status && (
               <div className="k-ext-mcp__meta">
@@ -344,10 +350,18 @@ export function ExternalMcpSection({ status }: { status?: ExternalMcpStatus }) {
               )}
             </div>
 
-            <p className="k-ext-mcp__note">{t('builtin.external.boundaryNote')}</p>
-          </div>
-        )}
-      </div>
+          <p className="k-ext-mcp__note">{t('builtin.external.boundaryNote')}</p>
+        </div>
+      )}
+    </div>
+  )
+
+  if (embedded) return body
+
+  return (
+    <section className="k-ext-mcp">
+      <h3>{t('builtin.external.title')}</h3>
+      {body}
     </section>
   )
 }

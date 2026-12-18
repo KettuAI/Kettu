@@ -578,6 +578,12 @@
 }
 
 /* ── Built into Kettu page (plain-words tool groups, preset menu, context card) ── */
+.k-mkt-listing .mx-hero .k-mkt-kettu-tile {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+}
+
 .mx-bi-drop {
   display: inline-flex;
   align-items: center;
