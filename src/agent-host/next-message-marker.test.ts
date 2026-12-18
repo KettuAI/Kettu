@@ -276,4 +276,118 @@ describe('AgySuggestionStripper and stripSuggestionMarker (#6141)', () => {
       marker: { status: 'hit', suggestion: 'Run lint' },
     })
   })
+
+  it('strips well-formed markers and keeps trailing text when text follows --> on the same line (#7021)', () => {
+    const cases: Array<{
+      input: string
+      expected: { text: string; suggestion: string | null; status: string }
+    }> = [
+      {
+        input: 'All done.\n<!--kettu-next: Check gallery v3-->tracer',
+        expected: { text: 'All done.\ntracer', suggestion: 'Check gallery v3', status: 'hit' },
+      },
+      {
+        input: 'All done.\n<!--kettu-next: Run unit tests-->  tracer',
+        expected: { text: 'All done.\ntracer', suggestion: 'Run unit tests', status: 'hit' },
+      },
+      {
+        input: '<!--kettu-next: Open the PR-->tracer',
+        expected: { text: 'tracer', suggestion: 'Open the PR', status: 'hit' },
+      },
+      {
+        input: 'All done.\r\n<!--kettu-next: Ship it-->tracer',
+        expected: { text: 'All done.\r\ntracer', suggestion: 'Ship it', status: 'hit' },
+      },
+      {
+        input: 'All done.\n<!--kettu-next: NONE-->tracer',
+        expected: { text: 'All done.\ntracer', suggestion: null, status: 'miss' },
+      },
+      {
+        input: 'All done.\n<!--kettu-next:   -->tracer',
+        expected: { text: 'All done.\ntracer', suggestion: null, status: 'malformed' },
+      },
+      {
+        input: 'All done.\n<!--kettu-next: First--><!--kettu-next: Second-->',
+        expected: { text: 'All done.', suggestion: 'Second', status: 'hit' },
+      },
+      {
+        input: 'All done.\n<!--kettu-next: First-->tracer\n<!--kettu-next: Second-->',
+        expected: { text: 'All done.\ntracer', suggestion: 'Second', status: 'hit' },
+      },
+      {
+        input: 'All done.\n<!--kettu-next: Review diff--><details>info</details>',
+        expected: {
+          text: 'All done.\n<details>info</details>',
+          suggestion: 'Review diff',
+          status: 'hit',
+        },
+      },
+      {
+        input: 'All done.\n<!--kettu-next: Mid-reply suggestion-->\nMore prose.',
+        expected: {
+          text: 'All done.\nMore prose.',
+          suggestion: 'Mid-reply suggestion',
+          status: 'hit',
+        },
+      },
+      {
+        input: 'All done.\n\n  <!--kettu-next: Mid-reply suggestion-->\nMore prose.',
+        expected: {
+          text: 'All done.\n\nMore prose.',
+          suggestion: 'Mid-reply suggestion',
+          status: 'hit',
+        },
+      },
+      {
+        input: '<!--kettu-next: Leading suggestion-->\nMore prose.',
+        expected: {
+          text: 'More prose.',
+          suggestion: 'Leading suggestion',
+          status: 'hit',
+        },
+      },
+    ]
+
+    for (const { input, expected } of cases) {
+      expect(stripSuggestionMarker(input)).toEqual(expected)
+      for (const size of [1, 2, 5, 17]) {
+        const streamed = streamChunks(input, size, (soFar) => {
+          expect(soFar).not.toContain('<!--')
+          expect(soFar).not.toContain('kettu-next')
+        })
+        expect(streamed).toEqual(expected)
+      }
+    }
+
+    // Balanced code fence containing a marker followed by text on the same line stays verbatim.
+    const fenced = ['```html', '<!--kettu-next: Inside fence--> trailing', '```'].join('\n')
+    expect(stripSuggestionMarker(fenced)).toEqual({
+      text: fenced,
+      suggestion: null,
+      status: 'miss',
+    })
+    for (const size of [1, 3, 13]) {
+      expect(streamChunks(fenced, size)).toEqual({
+        text: fenced,
+        suggestion: null,
+        status: 'miss',
+      })
+    }
+
+    // flushBoundary(), finish('abort'), and finish('replay') keep trailing text clean.
+    const boundary = new AgySuggestionStripper()
+    expect(boundary.push('All done.\n<!--kettu-next: Run tests-->tracer')).toBe('All done.\ntracer')
+    expect(boundary.flushBoundary()).toEqual({
+      text: '',
+      marker: { status: 'hit', suggestion: 'Run tests' },
+    })
+
+    const aborted = new AgySuggestionStripper()
+    expect(aborted.push('All done.\n<!--kettu-next: Run tests-->tracer')).toBe('All done.\ntracer')
+    expect(aborted.finish('abort')).toEqual({ text: '', suggestion: null, status: 'ignored' })
+
+    const replayed = new AgySuggestionStripper()
+    expect(replayed.push('All done.\n<!--kettu-next: Run tests-->tracer')).toBe('All done.\ntracer')
+    expect(replayed.finish('replay')).toEqual({ text: '', suggestion: null, status: 'ignored' })
+  })
 })
