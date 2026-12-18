@@ -338,6 +338,13 @@ export function useHostModelProviders(hostId: string | null): HostProviderState 
   return slice
 }
 
+export function getAgentProviderConfig(
+  hostId: string | null,
+  agentId: AgentId,
+): AgentProvidersConfig {
+  return useAgentProvidersStore.getState().byHost[hostKey(hostId)]?.configs[agentId] ?? EMPTY_CONFIG
+}
+
 export function useAgentProviderConfig(
   hostId: string | null,
   agentId: AgentId | null,

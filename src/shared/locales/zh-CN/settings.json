@@ -5175,6 +5175,10 @@
       "disableOfficialSignedOutDesc": "当前官方账号未登录；勾选后将隐藏全部官方原生模型，仅使用模型 API 运行（不清除终端登录，可随时在详情页重新开启）。",
       "disableNativeDesc": "隐藏全部 CLI 原生模型，仅使用模型 API 运行（不清除终端配置，可随时在详情页重新开启）。",
       "submitNamed": "添加 {{name}}",
+      "retryBind": "重试绑定",
+      "bindFailed": "{{provider}} 已创建，但绑定到 {{agent}} 失败：{{error}}。点击「重试绑定」可继续绑定，不会重复创建。",
+      "disableOfficialFailed": "{{provider}} 已创建并绑定到 {{agent}}，但关闭 {{agent}} 的官方账号失败：{{error}}。可重试或关闭弹窗。",
+      "disableNativeFailed": "{{provider}} 已创建并绑定到 {{agent}}，但关闭 {{agent}} 的 CLI 原生模型失败：{{error}}。可重试或关闭弹窗。",
       "importLink": {
         "placeholder": "粘贴 kettu://provider/import?... 链接",
         "action": "导入",
