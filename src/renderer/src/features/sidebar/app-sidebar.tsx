@@ -218,7 +218,7 @@ import {
   type FolderIndicatorKind,
   type FolderStatus,
 } from './folder-status'
-import { limitRows, rowInSight, ROWS_SHOWN } from './row-limit'
+import { MIN_HIDDEN_ROWS, resolveGroupRows, ROWS_SHOWN } from './row-limit'
 import { CollapsedFolderIndicator, RowEnd } from './session-indicator'
 import { SessionRow } from './session-row'
 import { useSidebarGlide } from './sidebar-glide'
@@ -1803,7 +1803,7 @@ const ProjectGroup = memo(function ProjectGroup({
   )
   // Only re-render when the active session/task falls into the truncated tail past ROWS_SHOWN.
   const shownRowIdInTail = useViewStore((s) => {
-    if (!open || rows.length <= ROWS_SHOWN) return null
+    if (!open || rows.length < ROWS_SHOWN + MIN_HIDDEN_ROWS) return null
     const id =
       s.main.kind === 'session' ? s.main.sessionId : s.main.kind === 'task' ? s.main.taskId : null
     if (!id) return null
@@ -1964,13 +1964,30 @@ const ProjectGroup = memo(function ProjectGroup({
     if (!statusText) return draftText
     return `${statusText}${t('folderStatus.separator')}${draftText}`
   }, [folderSummary, hasHiddenDraft, hasNewSessionDraft, hiddenDraftCount, t])
+  const [collapsedOverShownId, setCollapsedOverShownId] = useState<string | null>(null)
+  if (collapsedOverShownId !== null && (allShown || collapsedOverShownId !== shownRowIdInTail)) {
+    setCollapsedOverShownId(null)
+  }
+  const activeShownId =
+    !allShown && shownRowIdInTail !== null && collapsedOverShownId === shownRowIdInTail
+      ? null
+      : shownRowIdInTail
   const { limited, collapsible } = useMemo(() => {
-    const keepRow = (row: SidebarRow) => rowInSight(row, shownRowIdInTail, projectDraftedIds)
-    const next = limitRows(rows, allShown, keepRow)
-    const canCollapse = allShown ? limitRows(rows, false, keepRow).hidden > 0 : next.hidden > 0
-    return { limited: next, collapsible: canCollapse }
-  }, [rows, allShown, shownRowIdInTail, projectDraftedIds])
-  const showingAllRows = open && allShown && collapsible && rows.length > ROWS_SHOWN
+    const resolved = resolveGroupRows(rows, {
+      allShown,
+      shownId: activeShownId,
+      draftedIds: projectDraftedIds,
+    })
+    return {
+      limited: { rows: resolved.rows, hidden: resolved.hidden },
+      collapsible: resolved.collapsible,
+    }
+  }, [rows, allShown, activeShownId, projectDraftedIds])
+  const toggleShowAll = (nextShown: boolean) => {
+    setCollapsedOverShownId(nextShown ? null : shownRowIdInTail)
+    showAllRows(key, nextShown)
+  }
+  const showingAllRows = open && allShown && collapsible
   const folderRowRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const folderRow = folderRowRef.current
@@ -2272,7 +2289,7 @@ const ProjectGroup = memo(function ProjectGroup({
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
               event.stopPropagation()
-              showAllRows(key, false)
+              toggleShowAll(false)
             }}
             className="kettu-folder-show-less"
           >
@@ -2330,14 +2347,14 @@ const ProjectGroup = memo(function ProjectGroup({
               ))}
             </AnimatePresence>
           </RenameScope>
-          {collapsible && rows.length > ROWS_SHOWN && (
+          {collapsible && (
             <li className="flex">
               <button
                 type="button"
                 data-kettu-slot="sidebar-item"
                 data-sidebar-row=""
                 tabIndex={-1}
-                onClick={() => showAllRows(key, !allShown)}
+                onClick={() => toggleShowAll(!allShown)}
                 className="ui-as-side__item kettu-side-more"
               >
                 <span className="ui-as-side__text">

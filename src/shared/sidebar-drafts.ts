@@ -2,7 +2,7 @@
 
 import type { PinnedSessionSortMode, SessionSummary } from './agent-host'
 import { isProjectPinned } from './session-pin'
-import { SIDEBAR_ROWS_SHOWN } from './sidebar-reveal'
+import { SIDEBAR_MIN_HIDDEN_ROWS, SIDEBAR_ROWS_SHOWN } from './sidebar-reveal'
 import type { TaskSummary } from './workflow'
 import { allTaskStepSessionIds } from './workflow-step-rows'
 
@@ -505,17 +505,54 @@ export function prioritizeDraftRows<
 
 /**
  * A group's rows: the first `rowsShown`, and past them any that must stay in sight (pinned,
- * waiting, running, active, or holding an unsent draft); every row once the group shows them all.
+ * waiting, running, active, or holding an unsent draft); every row once the group shows them all
+ * or when fewer than `minHidden` rows would actually be hidden.
  */
 export function limitSidebarRows<T>(
   tree: readonly T[],
   all: boolean,
   keep: (row: T) => boolean,
   rowsShown: number = SIDEBAR_ROWS_SHOWN,
+  minHidden: number = SIDEBAR_MIN_HIDDEN_ROWS,
 ): { rows: T[]; hidden: number } {
-  if (all || tree.length <= rowsShown) return { rows: [...tree], hidden: 0 }
+  if (all || tree.length < rowsShown + minHidden) return { rows: [...tree], hidden: 0 }
   const rows = tree.filter((node, i) => i < rowsShown || keep(node))
-  return { rows, hidden: tree.length - rows.length }
+  const hidden = tree.length - rows.length
+  if (hidden < minHidden) return { rows: [...tree], hidden: 0 }
+  return { rows, hidden }
+}
+
+/**
+ * Computes the visible rows and whether the group's "Show N more" / "Show less" toggle should
+ * appear. When `allShown` is true, collapsibility checks persistent keep-in-sight rows only
+ * (ignoring `shownId`) so selecting a tail row never hides "Show less"; once the user explicitly
+ * collapses while `shownId` is in the tail, pass `shownId: null` so the group actually collapses.
+ */
+export function resolveSidebarGroupRows<T extends SightSidebarRow>(
+  rows: readonly T[],
+  options: {
+    allShown: boolean
+    shownId: string | null
+    draftedIds?: ReadonlySet<string>
+    rowsShown?: number
+    minHidden?: number
+  },
+): { rows: T[]; hidden: number; collapsible: boolean } {
+  const {
+    allShown,
+    shownId,
+    draftedIds,
+    rowsShown = SIDEBAR_ROWS_SHOWN,
+    minHidden = SIDEBAR_MIN_HIDDEN_ROWS,
+  } = options
+  const keepRow = (row: T) => rowInSight(row, shownId, draftedIds)
+  const limited = limitSidebarRows(rows, allShown, keepRow, rowsShown, minHidden)
+  if (!allShown) {
+    return { ...limited, collapsible: limited.hidden > 0 }
+  }
+  const keepPersistent = (row: T) => rowInSight(row, null, draftedIds)
+  const collapsible = limitSidebarRows(rows, false, keepPersistent, rowsShown, minHidden).hidden > 0
+  return { ...limited, collapsible }
 }
 
 /**
