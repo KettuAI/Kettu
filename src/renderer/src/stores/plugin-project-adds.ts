@@ -67,7 +67,7 @@ export function clearHostPluginProjectAdds(hostId: string | null): void {
   })
 }
 
-/** Optimistically removes a single card after this window submits an answer. */
+/** Removes a single card after this window's answer settles or the host reports it is gone. */
 export function removePluginProjectAdd(hostId: string | null, requestId: string): void {
   const target = { hostId, requestId }
   usePluginProjectAddsStore.setState((state) => {

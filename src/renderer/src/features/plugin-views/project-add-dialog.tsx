@@ -26,31 +26,36 @@ export function PluginProjectAddDialog() {
   const asks = usePluginProjectAddsStore((s) => s.asks)
   const ask = asks[0] ?? null
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const popup = useRef<HTMLDivElement>(null)
   const { t } = useTranslation(['plugin-views', 'bots', 'session'])
 
   const answer = useCallback(
     async (allow: boolean) => {
-      if (!ask || busy) return
+      if (!ask || busyRef.current) return
+      busyRef.current = true
       setBusy(true)
       try {
         await hostAt(ask.hostId, 'plugins.answerProjectAdd', {
           requestId: ask.requestId,
           allow,
         })
+        removePluginProjectAdd(ask.hostId, ask.requestId)
       } catch (error) {
-        // Answered elsewhere first or expired; the settled event removes it cleanly.
-        if (errorCode(error) !== 'not_found') {
+        // Answered elsewhere first or expired; remove locally if the settled event has not yet.
+        if (errorCode(error) === 'not_found') {
+          removePluginProjectAdd(ask.hostId, ask.requestId)
+        } else {
           toast(t('plugin-views:projectAdd.failed', { error: errorMessage(error) }), undefined, {
             tone: 'warning',
           })
         }
       } finally {
-        removePluginProjectAdd(ask.hostId, ask.requestId)
+        busyRef.current = false
         setBusy(false)
       }
     },
-    [ask, busy, t],
+    [ask, t],
   )
 
   return (

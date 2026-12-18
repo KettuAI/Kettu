@@ -45,6 +45,18 @@ interface Shown {
   state: Exclude<ViewState, { status: 'loading' }>
 }
 
+interface ViewStack {
+  entries: ViewEntry[]
+  /** Increments on every push or pop so late async results from an older stack state are ignored. */
+  version: number
+}
+
+interface BusyAction {
+  key: string
+  token: number
+  version: number
+}
+
 /**
  * A view of a plugin as its host gives it: the data of the view on top of a stack that an action
  * that opens another view pushes onto, a refresh, and the actions that run the plugin's script.
@@ -61,15 +73,20 @@ export function usePluginView(
   useEffect(() => {
     requestRef.current = request
   })
-  const [stack, setStack] = useState<ViewEntry[]>([first])
+  const [nav, setNav] = useState<ViewStack>(() => ({ entries: [first], version: 0 }))
+  const stack = nav.entries
   const entry = stack[stack.length - 1]!
+  const navVersion = nav.version
   const [shown, setShown] = useState<Shown | null>(null)
   const [refreshing, setRefreshing] = useState(false)
-  const [busy, setBusy] = useState<string | null>(null)
+  const [busyAction, setBusyAction] = useState<BusyAction | null>(null)
   // Only the newest read counts, so an answer that comes late never replaces a newer one.
   const newest = useRef(0)
   const mounted = useRef(true)
   const lastRevision = useRef(revision)
+  const depthRef = useRef(1)
+  const versionRef = useRef(0)
+  const actionSeq = useRef(0)
 
   useEffect(() => {
     mounted.current = true
@@ -79,7 +96,7 @@ export function usePluginView(
   }, [])
 
   const read = useCallback(
-    async (target: ViewEntry) => {
+    async (target: ViewEntry, targetVersion: number) => {
       const mine = ++newest.current
       let result: PluginViewResult
       try {
@@ -91,7 +108,9 @@ export function usePluginView(
       } catch (error) {
         result = { ok: false, error: { code: 'request_failed', detail: errorMessage(error) } }
       }
-      if (!mounted.current || mine !== newest.current) return
+      if (!mounted.current || mine !== newest.current || versionRef.current !== targetVersion) {
+        return
+      }
       setRefreshing(false)
       setShown({
         entry: target,
@@ -108,21 +127,42 @@ export function usePluginView(
       lastRevision.current = revision
       setRefreshing(true)
     }
-    void read(entry)
-  }, [read, entry, revision])
+    void read(entry, navVersion)
+  }, [read, entry, navVersion, revision])
 
   const state: ViewState = shown?.entry === entry ? shown.state : { status: 'loading' }
+  const busy = busyAction !== null && busyAction.version === navVersion ? busyAction.key : null
 
-  const open = useCallback((target: ViewEntry) => setStack((s) => [...s, target]), [])
-  const back = useCallback(() => setStack((s) => (s.length > 1 ? s.slice(0, -1) : s)), [])
+  const open = useCallback((target: ViewEntry) => {
+    depthRef.current += 1
+    const nextVersion = ++versionRef.current
+    setRefreshing(false)
+    setNav((current) => ({ entries: [...current.entries, target], version: nextVersion }))
+  }, [])
+
+  const back = useCallback(() => {
+    if (depthRef.current <= 1) return
+    depthRef.current -= 1
+    const nextVersion = ++versionRef.current
+    setRefreshing(false)
+    setNav((current) =>
+      current.entries.length > 1
+        ? { entries: current.entries.slice(0, -1), version: nextVersion }
+        : current,
+    )
+  }, [])
+
   const reload = useCallback(() => {
+    if (versionRef.current !== navVersion) return
     setRefreshing(true)
-    void read(entry)
-  }, [read, entry])
+    void read(entry, navVersion)
+  }, [read, entry, navVersion])
 
   const execute = useCallback(
     async (action: PluginViewAction, extra: ActionExtra) => {
-      setBusy(busyKey(action, extra))
+      if (versionRef.current !== navVersion) return
+      const myAction = ++actionSeq.current
+      setBusyAction({ key: busyKey(action, extra), token: myAction, version: navVersion })
       const failed = (text: string) => toast(text, undefined, { tone: 'warning' })
       try {
         const result = await requestRef.current('plugins.viewAction', {
@@ -138,18 +178,22 @@ export function usePluginView(
           failed(detail ? `${text}: ${detail}` : text)
         } else {
           if (result.notice) toast(result.notice, undefined, { tone: 'success' })
-          if (result.open) open({ view: result.open.view, params: result.open.params ?? {} })
-          else reload()
+          if (mounted.current && versionRef.current === navVersion) {
+            if (result.open) open({ view: result.open.view, params: result.open.params ?? {} })
+            else reload()
+          }
         }
       } catch (error) {
         failed(
           `${t('actionError.request_failed', { label: action.label })}: ${errorMessage(error)}`,
         )
       } finally {
-        setBusy(null)
+        if (mounted.current) {
+          setBusyAction((current) => (current?.token === myAction ? null : current))
+        }
       }
     },
-    [pluginId, entry, open, reload, t],
+    [pluginId, entry, navVersion, open, reload, t],
   )
 
   return { entry, depth: stack.length, state, refreshing, busy, open, back, reload, execute }

@@ -164,7 +164,11 @@ function OpenView({
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              onClick={() => confirming && void execute(confirming.action, confirming.extra)}
+              onClick={() => {
+                if (!asking) return
+                setAsking(false)
+                if (confirming) void execute(confirming.action, confirming.extra)
+              }}
             >
               {confirming?.action.label}
             </AlertDialogAction>
