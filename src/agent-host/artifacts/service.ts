@@ -2210,6 +2210,7 @@ export class ArtifactService {
     agent: string | null,
     cwd: string | null,
   ): Promise<void> {
+    let cleanup: (() => void) | null = null
     try {
       this.sdk ??= loadSdk().catch((error: unknown) => {
         this.sdk = null
@@ -2222,7 +2223,6 @@ export class ArtifactService {
       }
       const connId = `${EXTERNAL_MCP_CONN_PREFIX}${randomUUID()}`
       const context = this.resolveExternalContext(cwd)
-      this.externalContexts.set(connId, context)
       const label = agent && agent.trim() !== '' ? agent.trim() : 'External MCP'
       const caller: Caller = {
         sessionId: connId,
@@ -2237,15 +2237,17 @@ export class ArtifactService {
       const transport = new LineTransport(socket)
       const server = this.externalMcpServer(sdk, caller)
       const connection: ExternalBridgeConnection = { connId, server, transport }
-      this.externalBridges.set(connId, connection)
       let cleaned = false
-      const cleanup = (): void => {
+      cleanup = (): void => {
         if (cleaned) return
         cleaned = true
         this.externalBridges.delete(connId)
+        void transport.close().catch(() => {})
         void server.close().catch(() => {})
         this.cleanupExternalConnection(connId)
       }
+      this.externalContexts.set(connId, context)
+      this.externalBridges.set(connId, connection)
       transport.onclose = cleanup
       transport.onerror = (error) => {
         this.deps.log('warn', `External MCP bridge stream error: ${error.message}`)
@@ -2256,6 +2258,7 @@ export class ArtifactService {
       )
       transport.push(head)
     } catch (error) {
+      cleanup?.()
       this.deps.log('error', `External MCP bridge failed: ${(error as Error).message}`)
       if (!socket.destroyed) socket.destroy()
     }
@@ -2347,10 +2350,9 @@ export class ArtifactService {
       await this.openExternalHttpSession(sdk, req, res, rawProject, clientLabel, parsed)
       return
     }
-    // 无状态单次 POST 回退（不持久化连接上下文，完成后自动清理）。
+    // Stateless single-POST fallback; does not persist session state and cleans up when done.
     const connId = `${EXTERNAL_MCP_CONN_PREFIX}${randomUUID()}`
     const context = this.resolveExternalContext(rawProject)
-    this.externalContexts.set(connId, context)
     const caller: Caller = {
       sessionId: connId,
       project: context.project,
@@ -2372,25 +2374,25 @@ export class ArtifactService {
     const finishStateless = () => {
       if (finished) return
       finished = true
-      this.externalContexts.delete(connId)
-      this.tools.forget(connId)
-      this.dataTools?.forget(connId)
-      this.deviceTools?.forget(connId)
+      this.cleanupExternalConnection(connId)
       void transport.close().catch(() => {})
       void server.close().catch(() => {})
     }
-    res.once('close', () => {
+    const onClose = () => {
       if (!res.writableEnded && !httpAbort.signal.aborted) {
         httpAbort.abort(new Error('HTTP client disconnected'))
       }
       finishStateless()
-    })
-    await server.connect(transport)
+    }
+    this.externalContexts.set(connId, context)
+    res.once('close', onClose)
     try {
+      await server.connect(transport)
       await this.requestAbortStorage.run(httpAbort.signal, () =>
         transport.handleRequest(req, res, parsed),
       )
     } finally {
+      res.off('close', onClose)
       finishStateless()
     }
   }
@@ -2415,7 +2417,6 @@ export class ArtifactService {
     }
     const connId = `${EXTERNAL_MCP_CONN_PREFIX}${randomUUID()}`
     const context = this.resolveExternalContext(rawProject)
-    this.externalContexts.set(connId, context)
     const caller: Caller = {
       sessionId: connId,
       project: context.project,
@@ -2428,6 +2429,7 @@ export class ArtifactService {
     }
     let opened: string | null = null
     let cleaned = false
+    const server = this.externalMcpServer(sdk, caller)
     const cleanup = (): void => {
       if (cleaned) return
       cleaned = true
@@ -2435,7 +2437,6 @@ export class ArtifactService {
       void server.close().catch(() => {})
       this.cleanupExternalConnection(connId)
     }
-    const server = this.externalMcpServer(sdk, caller)
     const transport = new sdk.StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       enableJsonResponse: true,
@@ -2456,8 +2457,15 @@ export class ArtifactService {
       },
     })
     transport.onclose = cleanup
-    await server.connect(transport)
-    await transport.handleRequest(req, res, parsed)
+    this.externalContexts.set(connId, context)
+    try {
+      await server.connect(transport)
+      await transport.handleRequest(req, res, parsed)
+    } catch (error) {
+      await transport.close().catch(() => {})
+      cleanup()
+      throw error
+    }
     if (opened === null) {
       await transport.close().catch(() => {})
       cleanup()

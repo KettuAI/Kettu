@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { RUNTIME_VERSION } from '../artifact-capabilities'
-import { DOC_DIAGRAM_CHARS, DOC_TEXT_CHARS } from './document-sheet'
+import {
+  applyDocKept,
+  DOC_DIAGRAM_CHARS,
+  DOC_KEPT_CHARS,
+  DOC_TEXT_CHARS,
+  docKeptOf,
+} from './document-sheet'
+import { DECK_NOTES_CHARS, mergeDeckKept, resolveDeckKept } from './deck-sheet'
 import { BOOK_KEPT_CHARS } from './workbook-sheet'
 import { MAX_MULTI_SELECT, SNIPPET_CHARS, parseSelectMessage } from './page-messages'
 
@@ -390,5 +397,151 @@ describe('sheet viewer save reports with kept spans', () => {
         )?.book,
       ).toEqual({ t: 'save', state: 'editing', version: null, undo: false, kept: null })
     }
+  })
+})
+
+describe('document and deck kept-edit protocol and reconciliation', () => {
+  it('accepts document save kept spans with optional version, hash, and autoSave and drops malformed ones', () => {
+    const kept = docKeptOf('# Title\n\nOld text\n', '# Title\n\nNew text\n', 2, true)!
+    expect(kept.version).toBe(2)
+    expect(kept.autoSave).toBe(true)
+    expect(kept.hash).toMatch(/^[0-9a-f]{16}$/)
+
+    expect(
+      parseSelectMessage(
+        keyMessage({
+          doc: { t: 'save', state: 'editing', version: 2, undo: true, kept },
+        }),
+      )?.doc,
+    ).toEqual({ t: 'save', state: 'editing', version: 2, undo: true, kept })
+
+    // Legacy kept payloads without version/hash/autoSave remain valid.
+    expect(
+      parseSelectMessage(
+        keyMessage({
+          doc: {
+            t: 'save',
+            state: 'failed',
+            version: null,
+            undo: false,
+            kept: { at: 0, was: 'a', now: 'b' },
+          },
+        }),
+      )?.doc,
+    ).toEqual({
+      t: 'save',
+      state: 'failed',
+      version: null,
+      undo: false,
+      kept: { at: 0, was: 'a', now: 'b' },
+    })
+
+    for (const bad of [
+      { ...kept, version: 0 },
+      { ...kept, hash: 'bad-hash' },
+      { ...kept, autoSave: 'yes' },
+      { ...kept, now: 'x'.repeat(DOC_KEPT_CHARS + 1) },
+    ]) {
+      expect(
+        parseSelectMessage(
+          keyMessage({
+            doc: { t: 'save', state: 'editing', version: 2, undo: true, kept: bad },
+          }),
+        )?.doc,
+      ).toEqual({ t: 'save', state: 'editing', version: 2, undo: true, kept: null })
+    }
+  })
+
+  it('reconciles document kept spans across already-saved, patchable, and diverged versions', () => {
+    const base = '# Spec\n\nOriginal paragraph.\n'
+    const edited = '# Spec\n\nUpdated paragraph.\n'
+    const kept = docKeptOf(base, edited, 3, true)!
+
+    expect(applyDocKept({ version: 4, text: edited }, kept)).toEqual({ kind: 'already-saved' })
+    expect(applyDocKept({ version: 3, text: base }, kept)).toEqual({
+      kind: 'patched',
+      text: edited,
+    })
+    expect(applyDocKept({ version: 4, text: '# Spec\n\nAgent rewrite.\n' }, kept)).toEqual({
+      kind: 'conflict',
+    })
+    // Same base text at a newer version after another change must not silently auto-overwrite.
+    expect(applyDocKept({ version: 4, text: base }, kept)).toEqual({ kind: 'conflict' })
+  })
+
+  it('parses deck kept entries with version/autoSave and reconciles speaker notes cleanly', () => {
+    const noteKept = {
+      path: ['slides', 0, 'notes'] as (string | number)[],
+      text: 'Remember Q4 metrics',
+      version: 2,
+      autoSave: true,
+    }
+    expect(
+      parseSelectMessage(
+        keyMessage({
+          deck: { t: 'save', state: 'editing', version: 2, undo: false, kept: [noteKept] },
+        }),
+      )?.deck,
+    ).toEqual({ t: 'save', state: 'editing', version: 2, undo: false, kept: [noteKept] })
+
+    // Malformed version/autoSave or oversized text entries are dropped from the kept list.
+    expect(
+      parseSelectMessage(
+        keyMessage({
+          deck: {
+            t: 'save',
+            state: 'editing',
+            version: 2,
+            undo: false,
+            kept: [
+              { ...noteKept, version: 0 },
+              { ...noteKept, autoSave: 'true' },
+              { ...noteKept, text: 'x'.repeat(DECK_NOTES_CHARS + 1) },
+            ],
+          },
+        }),
+      )?.deck,
+    ).toEqual({ t: 'save', state: 'editing', version: 2, undo: false, kept: [] })
+
+    const readNotes = (notes: string | undefined) => (path: readonly (string | number)[]) => {
+      if (path.length === 3 && path[0] === 'slides' && path[1] === 0 && path[2] === 'notes') {
+        return { exists: true, text: notes ?? '' }
+      }
+      return { exists: false, text: '' }
+    }
+
+    // Unmount flush already landed on version 3.
+    expect(resolveDeckKept(3, readNotes('Remember Q4 metrics'), [noteKept])).toEqual({
+      kind: 'already-saved',
+    })
+    // Clearing notes matches undefined/empty notes after flush.
+    const clearedNote = { path: ['slides', 0, 'notes'], text: '   ', version: 2, autoSave: true }
+    expect(resolveDeckKept(3, readNotes(undefined), [clearedNote])).toEqual({
+      kind: 'already-saved',
+    })
+    // Flush did not land yet: still on version 2, applies with autoSave.
+    expect(resolveDeckKept(2, readNotes('Old notes'), [noteKept])).toEqual({
+      kind: 'apply',
+      items: [noteKept],
+      autoSave: true,
+    })
+    // Newer version diverged with different notes: report conflict rather than overwriting.
+    expect(resolveDeckKept(3, readNotes('Agent edited notes'), [noteKept])).toEqual({
+      kind: 'conflict',
+      items: [{ ...noteKept, autoSave: false }],
+    })
+
+    // Merging host-side speaker notes replaces an older entry for the same path.
+    const merged = mergeDeckKept(
+      [
+        { path: ['slides', 0, 'title'], text: 'Intro', version: 2, autoSave: true },
+        { path: ['slides', 0, 'notes'], text: 'Draft 1', version: 2, autoSave: true },
+      ],
+      noteKept,
+    )
+    expect(merged).toEqual([
+      { path: ['slides', 0, 'title'], text: 'Intro', version: 2, autoSave: true },
+      noteKept,
+    ])
   })
 })

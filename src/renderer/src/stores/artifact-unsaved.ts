@@ -56,17 +56,30 @@ interface ArtifactUnsavedStore {
   /** By artifact, then by slot. Kept in memory only: it is gone when the window closes. */
   byId: Record<string, Record<string, UnsavedChange>>
   /**
-   * Unmount-flushed sheet diffs held as a safety net while a background flush may still be in
-   * flight; kept separate from `byId` so clean switches do not trigger failed-save prompts.
+   * Unmount-flushed diffs held as a safety net while a background flush may still be in flight;
+   * kept separate from `byId` so clean switches do not trigger failed-save prompts.
    */
   pendingSheets: Record<string, BookKept>
+  pendingDocuments: Record<string, DocKept>
+  pendingDecks: Record<string, readonly DeckKept[]>
 }
 
-const MAX_PENDING_SHEETS = 64
+const MAX_PENDING_ENTRIES = 64
+
+function putPending<T>(map: Record<string, T>, id: string, value: T): Record<string, T> {
+  const next = { ...map, [id]: value }
+  const keys = Object.keys(next)
+  if (keys.length > MAX_PENDING_ENTRIES) {
+    for (const stale of keys.slice(0, keys.length - MAX_PENDING_ENTRIES)) delete next[stale]
+  }
+  return next
+}
 
 export const useArtifactUnsavedStore = create<ArtifactUnsavedStore>()(() => ({
   byId: {},
   pendingSheets: {},
+  pendingDocuments: {},
+  pendingDecks: {},
 }))
 
 export function keepUnsaved(id: string, change: UnsavedChange): void {
@@ -79,8 +92,18 @@ export function keepUnsaved(id: string, change: UnsavedChange): void {
 export function dropUnsaved(id: string, slot?: string): void {
   useArtifactUnsavedStore.setState((s) => {
     const was = s.byId[id]
-    const dropPending = (slot === undefined || slot === 'sheet') && id in s.pendingSheets
-    if ((!was || (slot !== undefined && !(slot in was))) && !dropPending) return s
+    const dropPendingSheetEntry = (slot === undefined || slot === 'sheet') && id in s.pendingSheets
+    const dropPendingDocEntry =
+      (slot === undefined || slot === 'document') && id in s.pendingDocuments
+    const dropPendingDeckEntry = (slot === undefined || slot === 'slides') && id in s.pendingDecks
+    if (
+      (!was || (slot !== undefined && !(slot in was))) &&
+      !dropPendingSheetEntry &&
+      !dropPendingDocEntry &&
+      !dropPendingDeckEntry
+    ) {
+      return s
+    }
     let byId = s.byId
     if (was && (slot === undefined || slot in was)) {
       byId = { ...s.byId }
@@ -90,23 +113,28 @@ export function dropUnsaved(id: string, slot?: string): void {
       else byId[id] = left
     }
     let pendingSheets = s.pendingSheets
-    if (dropPending) {
+    if (dropPendingSheetEntry) {
       pendingSheets = { ...s.pendingSheets }
       delete pendingSheets[id]
     }
-    return { byId, pendingSheets }
+    let pendingDocuments = s.pendingDocuments
+    if (dropPendingDocEntry) {
+      pendingDocuments = { ...s.pendingDocuments }
+      delete pendingDocuments[id]
+    }
+    let pendingDecks = s.pendingDecks
+    if (dropPendingDeckEntry) {
+      pendingDecks = { ...s.pendingDecks }
+      delete pendingDecks[id]
+    }
+    return { byId, pendingSheets, pendingDocuments, pendingDecks }
   })
 }
 
 export function keepPendingSheet(id: string, kept: BookKept): void {
-  useArtifactUnsavedStore.setState((s) => {
-    const next = { ...s.pendingSheets, [id]: kept }
-    const keys = Object.keys(next)
-    if (keys.length > MAX_PENDING_SHEETS) {
-      for (const stale of keys.slice(0, keys.length - MAX_PENDING_SHEETS)) delete next[stale]
-    }
-    return { pendingSheets: next }
-  })
+  useArtifactUnsavedStore.setState((s) => ({
+    pendingSheets: putPending(s.pendingSheets, id, kept),
+  }))
 }
 
 export function dropPendingSheet(id: string): void {
@@ -120,6 +148,37 @@ export function dropPendingSheet(id: string): void {
 
 export function pendingSheetOf(id: string): BookKept | null {
   return useArtifactUnsavedStore.getState().pendingSheets[id] ?? null
+}
+
+export function keepPendingDocument(id: string, kept: DocKept): void {
+  useArtifactUnsavedStore.setState((s) => ({
+    pendingDocuments: putPending(s.pendingDocuments, id, kept),
+  }))
+}
+
+export function dropPendingDocument(id: string): void {
+  useArtifactUnsavedStore.setState((s) => {
+    if (!(id in s.pendingDocuments)) return s
+    const pendingDocuments = { ...s.pendingDocuments }
+    delete pendingDocuments[id]
+    return { pendingDocuments }
+  })
+}
+
+export function keepPendingDeck(id: string, kept: readonly DeckKept[]): void {
+  if (kept.length === 0) return
+  useArtifactUnsavedStore.setState((s) => ({
+    pendingDecks: putPending(s.pendingDecks, id, kept),
+  }))
+}
+
+export function dropPendingDeck(id: string): void {
+  useArtifactUnsavedStore.setState((s) => {
+    if (!(id in s.pendingDecks)) return s
+    const pendingDecks = { ...s.pendingDecks }
+    delete pendingDecks[id]
+    return { pendingDecks }
+  })
 }
 
 export function unsavedAt(id: string, slot: string): UnsavedChange | null {
