@@ -127,3 +127,171 @@ export function shouldRememberWorkspaceChoice({
     normalizeNewSessionWorkspace(globalPolicy) === 'remember'
   )
 }
+
+/** Minimal `git.status` fields needed to distinguish real non-Git / unborn repos from probe errors. */
+export interface WorktreeGitStatusSnapshot {
+  repo: { root: string; gitDir: string } | null
+  head: { oid: string | null }
+  stale: boolean
+  error?: string
+}
+
+export type WorktreeGitStatusKind = 'eligible' | 'not-repo' | 'unborn' | 'probe-failed' | 'unknown'
+
+/** Confirmed reasons a desired worktree session safely falls back to the local project folder. */
+export type WorktreeFallbackReason = 'not-repo' | 'unborn'
+
+/**
+ * Classifies a `git.status` snapshot for new-session worktree eligibility, distinguishing a
+ * confirmed non-Git folder or unborn repository from a failed or unread probe.
+ */
+export function classifyWorktreeGitStatus(
+  status: WorktreeGitStatusSnapshot | null | undefined,
+): WorktreeGitStatusKind {
+  if (!status) return 'unknown'
+  if (status.repo && status.head.oid) return 'eligible'
+  if (status.stale) return 'probe-failed'
+  if (!status.repo) return 'not-repo'
+  return 'unborn'
+}
+
+export interface MultiRepoWorktreeEntrySnapshot {
+  live?: WorktreeGitStatusSnapshot | null
+  summary?: { failed?: boolean; unborn?: boolean } | null
+}
+
+/**
+ * Classifies a multi-repo project whose eligible candidate list is currently empty, distinguishing
+ * confirmed non-Git / unborn repositories from failed repository probes.
+ */
+export function classifyEmptyMultiRepoWorktree(
+  gitEntries: readonly MultiRepoWorktreeEntrySnapshot[],
+): WorktreeFallbackReason | 'probe-failed' {
+  if (gitEntries.length === 0) return 'not-repo'
+  let hasUnborn = false
+  for (const entry of gitEntries) {
+    const liveKind = classifyWorktreeGitStatus(entry.live)
+    if (liveKind === 'unborn') {
+      hasUnborn = true
+      continue
+    }
+    if (liveKind === 'not-repo') continue
+    if (entry.summary && !entry.summary.failed && entry.summary.unborn) {
+      hasUnborn = true
+      continue
+    }
+    // Fail closed: any failed, stale, or unresolved repository probe refuses silent local fallback.
+    return 'probe-failed'
+  }
+  return hasUnborn ? 'unborn' : 'not-repo'
+}
+
+export interface ResolveNewSessionWorkspaceForSendInput<
+  TStatus extends WorktreeGitStatusSnapshot = WorktreeGitStatusSnapshot,
+> {
+  /** True when the session cannot use worktrees structurally (scratch, sub-session, workflow, no path). */
+  structurallyIneligible: boolean
+  /** Desired workspace from manual choice, project override, global policy, or remembered choice. */
+  desiredWhere: WorkspaceWhere
+  /** True when eligibility is already confirmed before sending. */
+  alreadyEligible: boolean
+  /** True when host repository discovery already confirmed there are no Git repositories. */
+  knownNonGit: boolean
+  /** Latest cached raw `git.status` for the target path, including `repo: null` and `stale: true`. */
+  cachedStatus: TStatus | null | undefined
+  /** Live `git.status` probe invoked only when eligibility is unknown or previously failed. */
+  probeStatus: () => Promise<TStatus>
+  /** Optional callback invoked with a live `git.status` response before classification. */
+  onLiveStatus?: (status: TStatus) => void
+  /** Formats a rejected probe error into a user-facing string. */
+  formatError?: (error: unknown) => string
+}
+
+export type ResolveNewSessionWorkspaceForSendResult<
+  TStatus extends WorktreeGitStatusSnapshot = WorktreeGitStatusSnapshot,
+> =
+  | {
+      kind: 'start'
+      where: 'worktree'
+      status: TStatus | null
+      fallbackReason: null
+    }
+  | {
+      kind: 'start'
+      where: 'local'
+      status: null
+      fallbackReason: WorktreeFallbackReason | null
+    }
+  | {
+      kind: 'probe-failed'
+      error: string | null
+    }
+
+/**
+ * Resolves the concrete workspace when sending a new session. Only host-confirmed non-Git folders
+ * or unborn repositories fall back to `'local'`; RPC errors, timeouts, and stale host probes return
+ * `{ kind: 'probe-failed' }` so the caller keeps the draft and worktree choice intact for retry.
+ */
+export async function resolveNewSessionWorkspaceForSend<
+  TStatus extends WorktreeGitStatusSnapshot = WorktreeGitStatusSnapshot,
+>({
+  structurallyIneligible,
+  desiredWhere,
+  alreadyEligible,
+  knownNonGit,
+  cachedStatus,
+  probeStatus,
+  onLiveStatus,
+  formatError,
+}: ResolveNewSessionWorkspaceForSendInput<TStatus>): Promise<
+  ResolveNewSessionWorkspaceForSendResult<TStatus>
+> {
+  if (structurallyIneligible || desiredWhere !== 'worktree') {
+    return { kind: 'start', where: 'local', status: null, fallbackReason: null }
+  }
+  const cachedKind = classifyWorktreeGitStatus(cachedStatus)
+  if (alreadyEligible || cachedKind === 'eligible') {
+    return {
+      kind: 'start',
+      where: 'worktree',
+      status: cachedKind === 'eligible' ? cachedStatus! : null,
+      fallbackReason: null,
+    }
+  }
+  if (cachedKind === 'not-repo') {
+    return { kind: 'start', where: 'local', status: null, fallbackReason: 'not-repo' }
+  }
+  if (cachedKind === 'unborn') {
+    return { kind: 'start', where: 'local', status: null, fallbackReason: 'unborn' }
+  }
+  if (cachedKind === 'unknown' && knownNonGit) {
+    return { kind: 'start', where: 'local', status: null, fallbackReason: 'not-repo' }
+  }
+
+  let live: TStatus
+  try {
+    live = await probeStatus()
+  } catch (error) {
+    const raw = formatError
+      ? formatError(error)
+      : error instanceof Error
+        ? error.message
+        : String(error)
+    const detail = raw.trim()
+    return { kind: 'probe-failed', error: detail || null }
+  }
+
+  if (live) onLiveStatus?.(live)
+  const liveKind = classifyWorktreeGitStatus(live)
+  if (liveKind === 'eligible') {
+    return { kind: 'start', where: 'worktree', status: live, fallbackReason: null }
+  }
+  if (liveKind === 'not-repo') {
+    return { kind: 'start', where: 'local', status: null, fallbackReason: 'not-repo' }
+  }
+  if (liveKind === 'unborn') {
+    return { kind: 'start', where: 'local', status: null, fallbackReason: 'unborn' }
+  }
+  const detail = live?.error?.trim() ?? ''
+  return { kind: 'probe-failed', error: detail || null }
+}
