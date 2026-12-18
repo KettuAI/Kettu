@@ -15,6 +15,7 @@ import {
   isMarkdownPath,
   isMarkdownRendered,
   nextFilesDrawerOpenOnWidthChange,
+  resolveOpenFileTarget,
   shouldReloadHostBrowserDir,
   type FileContent,
   type HostFsEntry,
@@ -839,5 +840,81 @@ describe('host file browser unsaved guard & normalized dirty state (#6202)', () 
     expect(isHostFilePreviewDirty(state)).toBe(false)
     expect(closeDialog).toHaveBeenCalledTimes(1)
     expect(ctrl.hasDirty('settings')).toBe(false)
+  })
+})
+
+describe('resolveOpenFileTarget (#7326)', () => {
+  const primaryWin = 'remote:win-host:C:\\workspace\\project-a'
+  const attachedWin = 'remote:win-host:C:\\workspace\\folder-b'
+
+  it('keeps the primary project root and relative path for primary-root files', () => {
+    expect(resolveOpenFileTarget(primaryWin, { path: 'docs/large.docx' })).toEqual({
+      root: primaryWin,
+      path: 'docs/large.docx',
+      isAgent: false,
+    })
+  })
+
+  it('unwraps attached-folder root and relative path instead of primary root or NUL tab id', () => {
+    const resolved = resolveOpenFileTarget(primaryWin, {
+      path: `${attachedWin}\0docs/large.docx`,
+      root: attachedWin,
+      relativePath: 'docs/large.docx',
+    })
+    expect(resolved).toEqual({
+      root: attachedWin,
+      path: 'docs/large.docx',
+      isAgent: false,
+    })
+    expect(resolved.path).not.toContain('\0')
+
+    // Root-level file inside an attached folder.
+    expect(
+      resolveOpenFileTarget(primaryWin, {
+        path: `${attachedWin}\0oversized.docx`,
+        root: attachedWin,
+        relativePath: 'oversized.docx',
+      }),
+    ).toEqual({
+      root: attachedWin,
+      path: 'oversized.docx',
+      isAgent: false,
+    })
+  })
+
+  it('falls back to parsing NUL-encoded tab ids when root or relativePath is omitted', () => {
+    expect(
+      resolveOpenFileTarget(primaryWin, {
+        path: `${attachedWin}\0media/clip.mp4`,
+      }),
+    ).toEqual({
+      root: attachedWin,
+      path: 'media/clip.mp4',
+      isAgent: false,
+    })
+
+    expect(
+      resolveOpenFileTarget(primaryWin, {
+        path: `${attachedWin}\0media/clip.mp4`,
+        root: attachedWin,
+      }),
+    ).toEqual({
+      root: attachedWin,
+      path: 'media/clip.mp4',
+      isAgent: false,
+    })
+  })
+
+  it('preserves agent files with isAgent true and their absolute host path', () => {
+    expect(
+      resolveOpenFileTarget(primaryWin, {
+        path: 'C:\\Users\\dev\\.claude\\plans\\plan.md',
+        agent: { sessionId: 's1', agentId: 'claude' },
+      }),
+    ).toEqual({
+      root: primaryWin,
+      path: 'C:\\Users\\dev\\.claude\\plans\\plan.md',
+      isAgent: true,
+    })
   })
 })
