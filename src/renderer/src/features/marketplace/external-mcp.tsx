@@ -186,169 +186,169 @@ export function ExternalMcpSection({
       )}
 
       {enabled && (
-          <div className="k-ext-mcp__body">
-            {status && (
-              <div className="k-ext-mcp__meta">
-                <span>{t('builtin.external.exposedTools', { count: status.toolCount })}</span>
-                <span>·</span>
-                <span>
-                  {t('builtin.external.activeConnections', { count: status.activeConnections })}
-                </span>
-              </div>
-            )}
+        <div className="k-ext-mcp__body">
+          {status && (
+            <div className="k-ext-mcp__meta">
+              <span>{t('builtin.external.exposedTools', { count: status.toolCount })}</span>
+              <span>·</span>
+              <span>
+                {t('builtin.external.activeConnections', { count: status.activeConnections })}
+              </span>
+            </div>
+          )}
 
-            <div className="k-ext-mcp__block">
-              <div className="k-ext-mcp__block-head">
-                <div>
-                  <b>{t('builtin.external.stdioTitle')}</b>
-                  <small>{t('builtin.external.stdioDesc')}</small>
-                </div>
-                <div className="k-ext-mcp__actions">
-                  <button
-                    type="button"
-                    className="k-ext-mcp__btn"
-                    onClick={() => copyText('stdio-cmd', bridgeLine)}
-                  >
-                    {copied === 'stdio-cmd'
-                      ? t('builtin.external.copied')
-                      : t('builtin.external.copyCommand')}
-                  </button>
-                  <button
-                    type="button"
-                    className="k-ext-mcp__btn"
-                    onClick={() => copyText('stdio-json', stdioJson)}
-                  >
-                    {copied === 'stdio-json'
-                      ? t('builtin.external.copied')
-                      : t('builtin.external.copyJson')}
-                  </button>
-                </div>
+          <div className="k-ext-mcp__block">
+            <div className="k-ext-mcp__block-head">
+              <div>
+                <b>{t('builtin.external.stdioTitle')}</b>
+                <small>{t('builtin.external.stdioDesc')}</small>
               </div>
-              <code className="k-ext-mcp__code k-mkt-mono" data-selectable="">
-                {bridgeLine}
-              </code>
+              <div className="k-ext-mcp__actions">
+                <button
+                  type="button"
+                  className="k-ext-mcp__btn"
+                  onClick={() => copyText('stdio-cmd', bridgeLine)}
+                >
+                  {copied === 'stdio-cmd'
+                    ? t('builtin.external.copied')
+                    : t('builtin.external.copyCommand')}
+                </button>
+                <button
+                  type="button"
+                  className="k-ext-mcp__btn"
+                  onClick={() => copyText('stdio-json', stdioJson)}
+                >
+                  {copied === 'stdio-json'
+                    ? t('builtin.external.copied')
+                    : t('builtin.external.copyJson')}
+                </button>
+              </div>
+            </div>
+            <code className="k-ext-mcp__code k-mkt-mono" data-selectable="">
+              {bridgeLine}
+            </code>
+          </div>
+
+          <div className="k-ext-mcp__block">
+            <div className="k-ext-mcp__block-head">
+              <div>
+                <b>{t('builtin.external.httpTitle')}</b>
+                <small>{t('builtin.external.httpDesc')}</small>
+              </div>
+              <SettingSwitch
+                label={t('builtin.external.httpTitle')}
+                checked={httpEnabled}
+                disabled={busy}
+                onChange={(next) => void applyPatch({ httpEnabled: next })}
+              />
             </div>
 
-            <div className="k-ext-mcp__block">
-              <div className="k-ext-mcp__block-head">
-                <div>
-                  <b>{t('builtin.external.httpTitle')}</b>
-                  <small>{t('builtin.external.httpDesc')}</small>
+            {httpEnabled && (
+              <div className="k-ext-mcp__http">
+                <div className="k-ext-mcp__port-row">
+                  <label htmlFor="k-ext-mcp-port">{t('builtin.external.portLabel')}</label>
+                  <input
+                    id="k-ext-mcp-port"
+                    type="text"
+                    inputMode="numeric"
+                    className="k-ext-mcp__input k-mkt-mono"
+                    value={portInput}
+                    placeholder={t('builtin.external.portAuto')}
+                    disabled={busy}
+                    onChange={(e) => setPortDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && portDirty) void savePort()
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="k-ext-mcp__btn"
+                    disabled={busy || !portDirty}
+                    onClick={() => void savePort()}
+                  >
+                    {t('builtin.external.savePort')}
+                  </button>
                 </div>
-                <SettingSwitch
-                  label={t('builtin.external.httpTitle')}
-                  checked={httpEnabled}
-                  disabled={busy}
-                  onChange={(next) => void applyPatch({ httpEnabled: next })}
-                />
-              </div>
 
-              {httpEnabled && (
-                <div className="k-ext-mcp__http">
-                  <div className="k-ext-mcp__port-row">
-                    <label htmlFor="k-ext-mcp-port">{t('builtin.external.portLabel')}</label>
-                    <input
-                      id="k-ext-mcp-port"
-                      type="text"
-                      inputMode="numeric"
-                      className="k-ext-mcp__input k-mkt-mono"
-                      value={portInput}
-                      placeholder={t('builtin.external.portAuto')}
-                      disabled={busy}
-                      onChange={(e) => setPortDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && portDirty) void savePort()
-                      }}
-                    />
+                {status?.httpError && (
+                  <p role="alert" className="k-mkt-error k-ext-mcp__error">
+                    {status.httpError}
+                  </p>
+                )}
+
+                {httpUrl && (
+                  <div className="k-ext-mcp__kv">
+                    <span>{t('builtin.external.endpointLabel')}</span>
+                    <code className="k-mkt-mono" data-selectable="">
+                      {httpUrl}
+                    </code>
                     <button
                       type="button"
                       className="k-ext-mcp__btn"
-                      disabled={busy || !portDirty}
-                      onClick={() => void savePort()}
+                      onClick={() => copyText('http-url', httpUrl)}
                     >
-                      {t('builtin.external.savePort')}
+                      {copied === 'http-url'
+                        ? t('builtin.external.copied')
+                        : t('builtin.external.copy')}
                     </button>
                   </div>
+                )}
 
-                  {status?.httpError && (
-                    <p role="alert" className="k-mkt-error k-ext-mcp__error">
-                      {status.httpError}
-                    </p>
-                  )}
-
-                  {httpUrl && (
-                    <div className="k-ext-mcp__kv">
-                      <span>{t('builtin.external.endpointLabel')}</span>
-                      <code className="k-mkt-mono" data-selectable="">
-                        {httpUrl}
-                      </code>
+                {httpToken && (
+                  <div className="k-ext-mcp__kv">
+                    <span>{t('builtin.external.tokenLabel')}</span>
+                    <code className="k-mkt-mono" data-selectable="">
+                      {showToken ? httpToken : maskToken(httpToken)}
+                    </code>
+                    <div className="k-ext-mcp__actions">
                       <button
                         type="button"
                         className="k-ext-mcp__btn"
-                        onClick={() => copyText('http-url', httpUrl)}
+                        onClick={() => setShowToken((prev) => !prev)}
                       >
-                        {copied === 'http-url'
+                        {showToken
+                          ? t('builtin.external.hideToken')
+                          : t('builtin.external.showToken')}
+                      </button>
+                      <button
+                        type="button"
+                        className="k-ext-mcp__btn"
+                        onClick={() => copyText('http-token', httpToken)}
+                      >
+                        {copied === 'http-token'
                           ? t('builtin.external.copied')
                           : t('builtin.external.copy')}
                       </button>
-                    </div>
-                  )}
-
-                  {httpToken && (
-                    <div className="k-ext-mcp__kv">
-                      <span>{t('builtin.external.tokenLabel')}</span>
-                      <code className="k-mkt-mono" data-selectable="">
-                        {showToken ? httpToken : maskToken(httpToken)}
-                      </code>
-                      <div className="k-ext-mcp__actions">
-                        <button
-                          type="button"
-                          className="k-ext-mcp__btn"
-                          onClick={() => setShowToken((prev) => !prev)}
-                        >
-                          {showToken
-                            ? t('builtin.external.hideToken')
-                            : t('builtin.external.showToken')}
-                        </button>
-                        <button
-                          type="button"
-                          className="k-ext-mcp__btn"
-                          onClick={() => copyText('http-token', httpToken)}
-                        >
-                          {copied === 'http-token'
-                            ? t('builtin.external.copied')
-                            : t('builtin.external.copy')}
-                        </button>
-                        <button
-                          type="button"
-                          className="k-ext-mcp__btn"
-                          disabled={rotating || busy}
-                          onClick={() => void handleRotate()}
-                        >
-                          {rotating
-                            ? t('builtin.external.rotating')
-                            : t('builtin.external.rotateToken')}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {httpJson && (
-                    <div className="k-ext-mcp__http-footer">
                       <button
                         type="button"
                         className="k-ext-mcp__btn"
-                        onClick={() => copyText('http-json', httpJson)}
+                        disabled={rotating || busy}
+                        onClick={() => void handleRotate()}
                       >
-                        {copied === 'http-json'
-                          ? t('builtin.external.copied')
-                          : t('builtin.external.copyHttpJson')}
+                        {rotating
+                          ? t('builtin.external.rotating')
+                          : t('builtin.external.rotateToken')}
                       </button>
                     </div>
-                  )}
-                </div>
-              )}
-            </div>
+                  </div>
+                )}
+
+                {httpJson && (
+                  <div className="k-ext-mcp__http-footer">
+                    <button
+                      type="button"
+                      className="k-ext-mcp__btn"
+                      onClick={() => copyText('http-json', httpJson)}
+                    >
+                      {copied === 'http-json'
+                        ? t('builtin.external.copied')
+                        : t('builtin.external.copyHttpJson')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           <p className="k-ext-mcp__note">{t('builtin.external.boundaryNote')}</p>
         </div>

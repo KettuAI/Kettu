@@ -145,12 +145,7 @@ import {
   useWorkflowStanding,
   type InspectedWorkflowUpdate,
 } from './workflow-actions'
-import {
-  listingOrigin,
-  workflowMatches,
-  workflowName,
-  workflowState,
-} from './workflow-model'
+import { listingOrigin, workflowMatches, workflowName, workflowState } from './workflow-model'
 
 function subtabToFilter(subtab: MarketplaceInstalledTab): InstalledKindFilter {
   if (
@@ -494,9 +489,7 @@ function HostInstalledView({
   const nativeAll = useNativePlugins()
   const allNativeInstalled = useMemo(
     () =>
-      localDesktop
-        ? nativeAll.plugins.filter((item) => item.installState !== 'not-installed')
-        : [],
+      localDesktop ? nativeAll.plugins.filter((item) => item.installState !== 'not-installed') : [],
     [localDesktop, nativeAll.plugins],
   )
   const filteredNative = useMemo(
@@ -1365,8 +1358,7 @@ function HostInstalledView({
     )
   }
 
-  const showThemesSection =
-    filter === 'themes' || (filter === 'all' && counts.showThemesInAll)
+  const showThemesSection = filter === 'themes' || (filter === 'all' && counts.showThemesInAll)
 
   const hasVisibleContent =
     visibleNeedsYou.length > 0 ||
@@ -1810,9 +1802,7 @@ function RemoteInstalledThemesSection({
                   )
                 }
               })
-              .catch((error: unknown) =>
-                toast(errorMessage(error), undefined, { tone: 'warning' }),
-              )
+              .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
               .finally(() => setBusyId(null))
           }
           return (
@@ -1843,7 +1833,8 @@ function BuiltIntoKettuSection({ pinHost = false }: { pinHost?: boolean }) {
   const { agents, off } = useKettuSwitches()
 
   const server = mcpStatus?.servers.find((s) => s.builtIn) ?? null
-  const toolCount = server?.tools.filter((tool) => !tool.locked && tool.group !== 'plugins').length ?? 0
+  const toolCount =
+    server?.tools.filter((tool) => !tool.locked && tool.group !== 'plugins').length ?? 0
   const skillCount = builtInSkills?.length ?? 0
   const enabledAgents = agents.filter((a) => !off.includes(a.id)).length
   const allAgentsOff = agents.length > 0 && enabledAgents === 0
@@ -2298,9 +2289,11 @@ function InstalledMcpCard({
   )
 }
 
-function skillPublisherInfo(
-  skill: MarketSkill,
-): { community: boolean; publisher: string | null; fallbackKey: 'kind.skill' | 'kind.plugin' | 'skill.source.local' } {
+function skillPublisherInfo(skill: MarketSkill): {
+  community: boolean
+  publisher: string | null
+  fallbackKey: 'kind.skill' | 'kind.plugin' | 'skill.source.local'
+} {
   if (skill.source === 'catalog') {
     const parsed = catalogSkillId(skill.id)
     const owner = parsed?.repository.split('/')[0] ?? ''
@@ -2319,7 +2312,11 @@ function skillPublisherInfo(
   if (skill.source === 'github') {
     const match = /github\.com\/([^/]+)/i.exec(skill.origin)
     const owner = match?.[1] ?? ''
-    return { community: false, publisher: formatCatalogPublisher(owner) || 'GitHub', fallbackKey: 'kind.skill' }
+    return {
+      community: false,
+      publisher: formatCatalogPublisher(owner) || 'GitHub',
+      fallbackKey: 'kind.skill',
+    }
   }
   if (skill.source === 'plugin') {
     return { community: false, publisher: skill.origin || null, fallbackKey: 'kind.plugin' }
@@ -2327,13 +2324,7 @@ function skillPublisherInfo(
   return { community: false, publisher: null, fallbackKey: 'skill.source.local' }
 }
 
-function InstalledSkillCard({
-  skill,
-  pinHost = false,
-}: {
-  skill: MarketSkill
-  pinHost?: boolean
-}) {
+function InstalledSkillCard({ skill, pinHost = false }: { skill: MarketSkill; pinHost?: boolean }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const pluginOff = usePluginItemOff(skill.id)

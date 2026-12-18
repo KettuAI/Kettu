@@ -111,7 +111,9 @@ export function ThemeMiniPreview({ theme }: { theme: Theme | null }) {
 }
 
 /** Returns the i18n suffix describing whether a theme supports light, dark, or both modes. */
-export function themeModeKey(theme: Theme | null): 'themeLightAndDark' | 'themeLightOnly' | 'themeDarkOnly' {
+function themeModeKey(
+  theme: Theme | null,
+): 'themeLightAndDark' | 'themeLightOnly' | 'themeDarkOnly' {
   if (!theme) return 'themeLightAndDark'
   const hasLight = theme.light !== undefined
   const hasDark = theme.dark !== undefined

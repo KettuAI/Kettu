@@ -137,9 +137,7 @@ export function countInstalledOnComputer(input: InstalledCountInput): InstalledC
     input.plugins + input.nativePlugins + input.skills + input.mcp + input.workflows
   const userInstalled = extensions + input.userThemes
   const showThemesInAll = input.userThemes > 0
-  const themesShown = showThemesInAll
-    ? input.userThemes + (input.hasBuiltInTheme ? 1 : 0)
-    : 0
+  const themesShown = showThemesInAll ? input.userThemes + (input.hasBuiltInTheme ? 1 : 0) : 0
   return {
     userInstalled,
     summaryTotal: extensions + themesShown,

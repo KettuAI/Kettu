@@ -32,10 +32,7 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
-import {
-  resolveExternalMcpSettings,
-  type ExternalMcpStatus,
-} from '@shared/external-mcp'
+import { resolveExternalMcpSettings, type ExternalMcpStatus } from '@shared/external-mcp'
 import {
   BUILTIN_GROUP_SKILL,
   isBuiltinToolDisabled,
@@ -227,7 +224,8 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
 
     const onTokens = tokensOf(onBytes)
     const upfrontRaw = Math.max(tokensOf(eagerOnBytes), tokensOf(coreOnBytes))
-    const upfrontTokens = upfrontRaw > 0 ? Math.min(onTokens, upfrontRaw) : Math.round(onTokens * 0.24)
+    const upfrontTokens =
+      upfrontRaw > 0 ? Math.min(onTokens, upfrontRaw) : Math.round(onTokens * 0.24)
 
     return summarizeBuiltinContext({
       groupsOn,
@@ -408,11 +406,7 @@ export function BuiltinServerPage({ back }: { tab: MarketplaceTab; back: () => v
                 <Popover open={presetOpen} onOpenChange={setPresetOpen}>
                   <PopoverTrigger
                     render={
-                      <button
-                        type="button"
-                        className="mx-bi-drop"
-                        aria-expanded={presetOpen}
-                      />
+                      <button type="button" className="mx-bi-drop" aria-expanded={presetOpen} />
                     }
                   >
                     <span>{t('builtinPage.presetLabel')}</span>
@@ -709,11 +703,7 @@ function WhoCanUseRail({
   )
 }
 
-function ContextRail({
-  summary,
-}: {
-  summary: ReturnType<typeof summarizeBuiltinContext>
-}) {
+function ContextRail({ summary }: { summary: ReturnType<typeof summarizeBuiltinContext> }) {
   const { t } = useTranslation('marketplace')
   const tokenUnit = useTokenUnit()
   const upfrontShort = tokens(summary.upfrontTokens, tokenUnit)
