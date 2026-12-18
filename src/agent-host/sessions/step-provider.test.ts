@@ -2690,4 +2690,324 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
     expect(encodedSecond.model).toBe('gpt-6.3-astra')
     expect(optionsStore.rememberedOf('codex').model).toBeUndefined()
   })
+
+  it('implicitly adopting an in-flight prepared session in create() applies resolved options without remembering provider models (#7211)', async () => {
+    const providerB = makeProvider({
+      id: 'prov-b',
+      name: 'Provider B',
+      endpoints: { responses: 'https://prov-b.example.com/v1' },
+      models: [
+        {
+          id: 'gpt-6.3-astra',
+          name: 'GPT-6.3 Astra',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+      ],
+    })
+
+    const dir = await makeTempDir('kettu-7211-')
+    const repoDir = path.join(dir, 'repo')
+    await mkdir(repoDir, { recursive: true })
+    const agentIds: AgentId[] = ['codex']
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      codex: {
+        bindings: [{ providerId: 'prov-b', mainModel: 'gpt-6.3-astra' }],
+      },
+    }
+    const key = randomBytes(32)
+    const agentProviders = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' ? 'codex' : null),
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => agentIds,
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: dir,
+      port: {
+        listProviders: async () => [providerB],
+        getProvider: async (id) => (id === providerB.id ? providerB : null),
+        getProviderSync: (id) => (id === providerB.id ? providerB : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-7211-secret',
+        importProvider: async () => providerB,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(dir, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(dir, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    const codexConfig = (activeModel: string, effort = 'medium'): ConfigOption[] => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'agent',
+        choices: [{ value: 'agent', name: 'Agent' }],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: activeModel,
+        choices: [
+          { value: 'gpt-6.1-terra', name: 'GPT-6.1 Terra' },
+          { value: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' },
+        ],
+      },
+      {
+        id: 'reasoning_effort',
+        name: 'Reasoning effort',
+        category: 'thought_level',
+        type: 'select',
+        value: effort,
+        choices: [
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+    ]
+
+    const newSessionCalls: SessionOptions[] = []
+    const setConfigCalls: { optionId: string; value: string | boolean }[] = []
+    const promptCalls: string[] = []
+    let activeModel = 'gpt-6.1-terra'
+    let activeEffort = 'medium'
+    let initialModelOverride: string | null = null
+    let pendingGate: { entered: () => void; release: Promise<void> } | null = null
+
+    const armGate = (): { entered: Promise<void>; release: () => void } => {
+      let entered!: () => void
+      let release!: () => void
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      const releasePromise = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      pendingGate = { entered, release: releasePromise }
+      return { entered: enteredPromise, release }
+    }
+
+    const codexConnection: Partial<AgentConnection> = {
+      isClosed: false,
+      newSession: async (_cwd, opts) => {
+        newSessionCalls.push(opts ?? {})
+        if (pendingGate) {
+          const gate = pendingGate
+          pendingGate = null
+          gate.entered()
+          await gate.release
+        }
+        activeModel =
+          initialModelOverride ?? opts?.providerLaunch?.codexThreadConfig?.model ?? 'gpt-6.1-terra'
+        activeEffort = 'medium'
+        return {
+          sessionId: `acp-codex-adopt-${newSessionCalls.length}`,
+          config: codexConfig(activeModel, activeEffort),
+        }
+      },
+      setConfigOption: async (_sid, optionId, value) => {
+        setConfigCalls.push({ optionId, value })
+        if (optionId === 'model') activeModel = String(value)
+        if (optionId === 'reasoning_effort') activeEffort = String(value)
+        return codexConfig(activeModel, activeEffort)
+      },
+      prompt: async (sessionId) => {
+        promptCalls.push(sessionId)
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      cancel: async () => {},
+      register: () => {},
+      unregister: () => {},
+      closeSession: async () => {},
+    }
+
+    const codexRuntime = {
+      init: {
+        capabilities: {
+          loadSession: true,
+          closeSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: codexConnection,
+    }
+
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, () => {}),
+      changed: () => {},
+    })
+    await optionsStore.load()
+    optionsStore.started('codex', codexConfig('gpt-6.1-terra'), repoDir)
+
+    const diagnostics = new Diagnostics()
+    const warnings: string[] = []
+    const baseLog = diagnostics.log.bind(diagnostics)
+    diagnostics.log = (level, message) => {
+      if (level === 'warn') warnings.push(message)
+      baseLog(level, message)
+    }
+
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        ids: () => agentIds,
+        has: (id: AgentId) => agentIds.includes(id),
+        name: () => 'Codex',
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: unknown[]) => config,
+        status: () => ({
+          id: 'codex' as AgentId,
+          isDefault: true,
+          registered: true,
+          uninstalled: false,
+          hidden: false,
+          state: 'ready',
+          capabilities: codexRuntime.init.capabilities,
+          limits: [],
+          signIn: 'signed-in',
+          account: { kind: 'account', label: 'Pro', email: 'dev@example.com' },
+        }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => codexRuntime,
+        ensureReady: async () => codexRuntime,
+        authRequired: () => {},
+        signedIn: () => {},
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      agentProviders,
+      options: optionsStore,
+      projects: {
+        list: () => [],
+        find: () => null,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false, create: async () => dir } as unknown as ScratchFolders,
+      file: sessionsFile(dir, () => {}),
+      returned: returnedFile(dir, () => {}),
+      portOpen: () => true,
+      threads: null,
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics,
+      git: () => null,
+      events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+      settings: () =>
+        ({
+          startModes: {},
+          sessionTitles: false,
+          lightModel: { mode: 'small' },
+        }) as never,
+    })
+    managers.push(sessions)
+
+    // 1) Explicit provider + stale bare model key on first send while prepare() is in-flight:
+    //    implicit adoption must strip the stale bare model and keep the provider model intact.
+    const gate1 = armGate()
+    const preparePromise1 = sessions.prepare(
+      {
+        agentId: 'codex',
+        projectPath: repoDir,
+        provider: { providerId: 'prov-b', model: 'gpt-6.3-astra' },
+        options: { model: 'gpt-6.1-terra', reasoning_effort: 'high' },
+      },
+      'win-1',
+    )
+    await gate1.entered
+
+    const createPromise1 = sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: repoDir,
+        provider: { providerId: 'prov-b', model: 'gpt-6.3-astra' },
+        options: { model: 'gpt-6.1-terra', reasoning_effort: 'medium' },
+        prompt: [{ type: 'text', text: 'Send before prepare answers' }],
+      },
+      'win-1',
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    gate1.release()
+
+    const [prepared1, created1] = await Promise.all([preparePromise1, createPromise1])
+    await vi.waitFor(() => expect(sessions.summary(created1.id).status).toBe('ready'))
+
+    expect(created1.id).toBe(prepared1.id)
+    expect(newSessionCalls).toHaveLength(1)
+    expect(setConfigCalls).toEqual([
+      { optionId: 'reasoning_effort', value: 'high' },
+      { optionId: 'reasoning_effort', value: 'medium' },
+    ])
+    expect(created1.provider).toMatchObject({ providerId: 'prov-b', model: 'gpt-6.3-astra' })
+    expect(sessions.summary(created1.id).model).toBe('gpt-6.3-astra')
+    expect(promptCalls).toHaveLength(1)
+    expect(optionsStore.rememberedOf('codex').model).toBeUndefined()
+
+    // 2) Encoded provider/model choice on implicit adoption when adopt() applies the decoded model:
+    //    must pass the decoded model id, emit no encoded-token warning, and never remember it.
+    setConfigCalls.length = 0
+    warnings.length = 0
+    initialModelOverride = 'gpt-6.1-terra'
+    const gate2 = armGate()
+    const preparePromise2 = sessions.prepare(
+      {
+        agentId: 'codex',
+        projectPath: repoDir,
+        provider: { providerId: 'prov-b', model: 'gpt-6.3-astra' },
+        options: { reasoning_effort: 'high' },
+      },
+      'win-2',
+    )
+    await gate2.entered
+
+    const createPromise2 = sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: repoDir,
+        options: {
+          model: encodeProviderModelChoice('prov-b', 'gpt-6.3-astra'),
+          reasoning_effort: 'medium',
+        },
+        prompt: [{ type: 'text', text: 'Send encoded choice before prepare answers' }],
+      },
+      'win-2',
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    gate2.release()
+
+    const [prepared2, created2] = await Promise.all([preparePromise2, createPromise2])
+    await vi.waitFor(() => expect(sessions.summary(created2.id).status).toBe('ready'))
+
+    expect(created2.id).toBe(prepared2.id)
+    expect(newSessionCalls).toHaveLength(2)
+    expect(setConfigCalls).toEqual([
+      { optionId: 'reasoning_effort', value: 'high' },
+      { optionId: 'model', value: 'gpt-6.3-astra' },
+      { optionId: 'reasoning_effort', value: 'medium' },
+    ])
+    expect(warnings.some((msg) => msg.includes('kettu-provider:'))).toBe(false)
+    expect(created2.provider).toMatchObject({ providerId: 'prov-b', model: 'gpt-6.3-astra' })
+    expect(sessions.summary(created2.id).model).toBe('gpt-6.3-astra')
+    expect(promptCalls).toHaveLength(2)
+    expect(optionsStore.rememberedOf('codex').model).toBeUndefined()
+  })
 })

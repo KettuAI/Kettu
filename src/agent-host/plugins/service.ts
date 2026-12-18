@@ -1989,7 +1989,14 @@ export class PluginsService {
       }
       await renameWithRetry(partial, dir)
     } catch (error) {
-      await rm(partial, RM_DIR)
+      try {
+        await this.removeDir(partial)
+      } catch (cleanupError) {
+        this.deps.log(
+          'warn',
+          `Could not remove partial plugin folder ${path.basename(partial)}: ${logText(cleanupError)}`,
+        )
+      }
       throw error
     }
   }

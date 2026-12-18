@@ -562,6 +562,42 @@ describe('installing a plugin', () => {
       h.plugins.stop()
     }
   })
+
+  it('logs partial-directory cleanup failure and rethrows the original write error', async () => {
+    const warnings: string[] = []
+    const removedDirs: string[] = []
+    const h = await host(emptyPluginsFile(), {
+      onLog: (level, message) => {
+        if (level === 'warn') warnings.push(message)
+      },
+      removeDir: async (dir) => {
+        removedDirs.push(dir)
+        throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+      },
+    })
+    try {
+      h.market.files = packageFiles({
+        conflict: 'file blocking child directory',
+        'conflict/child.txt': 'unreachable child file',
+      })
+      const plan = await h.plugins.inspect(fromMarket)
+      let caught: unknown
+      try {
+        await h.plugins.install(plan.token)
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(Error)
+      const code = (caught as NodeJS.ErrnoException).code
+      expect(code).not.toBe('EBUSY')
+      expect(['EEXIST', 'ENOTDIR']).toContain(code)
+      expect(removedDirs.some((dir) => path.basename(dir).startsWith('.partial-'))).toBe(true)
+      expect(warnings.some((msg) => msg.includes('.partial-') && msg.includes('EBUSY'))).toBe(true)
+      expect(await h.plugins.list()).toEqual([])
+    } finally {
+      h.plugins.stop()
+    }
+  })
 })
 
 describe('updating a plugin', () => {
