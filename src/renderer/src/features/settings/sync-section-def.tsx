@@ -317,7 +317,7 @@ export function useSyncSection(): SectionDef {
           label={t(`sync.core.${item.i18nKey}.name`)}
           checked={state?.coreDomains[item.key] ?? true}
           disabled={busy === `domain:${item.key}`}
-          onChange={(next) => void setDomainEnabled(item.key, next)}
+          onChange={(next) => void setDomainEnabled(item.key, next).catch(() => {})}
         />
       ),
     })),
@@ -331,7 +331,7 @@ export function useSyncSection(): SectionDef {
             label={t(`sync.optional.${item.i18nKey}.name`)}
             checked={state?.optionalDomains[item.key] ?? false}
             disabled={busy === `domain:${item.key}`}
-            onChange={(next) => void setDomainEnabled(item.key, next)}
+            onChange={(next) => void setDomainEnabled(item.key, next).catch(() => {})}
           />
         ),
       }
@@ -349,7 +349,7 @@ export function useSyncSection(): SectionDef {
               label={t('sync.optional.botPersonasBackupOnly.name')}
               checked={state?.botPersonasBackupOnly ?? false}
               disabled={busy === 'bot-personas-backup-only'}
-              onChange={(next) => void setBotPersonasBackupOnly(next)}
+              onChange={(next) => void setBotPersonasBackupOnly(next).catch(() => {})}
             />
           ),
         },

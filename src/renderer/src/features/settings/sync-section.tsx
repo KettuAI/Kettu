@@ -101,7 +101,7 @@ export function SyncMasterStatusRow() {
             size="sm"
             loading={isSyncing}
             icon={<Icon icon={RefreshIcon} size={14} />}
-            onClick={() => void syncNow()}
+            onClick={() => void syncNow().catch(() => {})}
           >
             {t('sync.status.syncNow')}
           </SetButton>
@@ -109,7 +109,7 @@ export function SyncMasterStatusRow() {
             label={t('sync.status.masterName')}
             checked={state.enabled}
             disabled={busy === 'set-enabled'}
-            onChange={(next) => void setEnabled(next)}
+            onChange={(next) => void setEnabled(next).catch(() => {})}
           />
         </span>
       </span>
@@ -328,7 +328,7 @@ export function SyncAutoTrustHandoffRow() {
           label={t('sync.crypto.autoTrustHandoffName')}
           checked={state.autoTrustPairedKeyHandoff}
           disabled={busy === 'auto-trust-handoff'}
-          onChange={(next) => void setAutoTrustKeyHandoff(next)}
+          onChange={(next) => void setAutoTrustKeyHandoff(next).catch(() => {})}
         />
       </span>
     </div>
@@ -354,7 +354,7 @@ export function SyncExecutableGateRow() {
           label={t('sync.crypto.executableGateName')}
           checked={state.requireExecutableGate}
           disabled={busy === 'require-executable-gate'}
-          onChange={(next) => void setRequireExecutableGate(next)}
+          onChange={(next) => void setRequireExecutableGate(next).catch(() => {})}
         />
       </span>
     </div>
@@ -458,7 +458,7 @@ export function SyncBackendRow() {
               placeholder={t('sync.free.selectPluginBackend')}
               disabled={busy === 'set-backend'}
               options={options}
-              onChange={(next) => void setBackend(next)}
+              onChange={(next) => void setBackend(next).catch(() => {})}
             />
             <SetButton variant="ghost" size="sm" onClick={() => openSettings('remote')}>
               {t('sync.backend.manageRelay')}
@@ -495,7 +495,7 @@ export function SyncRelayPushRow() {
           label={t('sync.backend.relayPushName')}
           checked={state.relayPushEnabled}
           disabled={busy === 'relay-push'}
-          onChange={(next) => void setRelayPushEnabled(next)}
+          onChange={(next) => void setRelayPushEnabled(next).catch(() => {})}
         />
       </span>
     </div>
@@ -640,7 +640,7 @@ export function SyncFreeHeroCard() {
               size="md"
               disabled={ownRelayBackend.disabled}
               loading={busy === 'set-backend'}
-              onClick={() => void setBackend(ownRelayBackend.id)}
+              onClick={() => void setBackend(ownRelayBackend.id).catch(() => {})}
             >
               {ownRelayBackends.length > 1
                 ? t('sync.free.useOwnRelayNamed', { relay: ownRelayBackend.name })
@@ -682,7 +682,7 @@ export function SyncFreeRelayRow() {
           label={t('sync.free.relaySyncName')}
           checked={state?.relayPushEnabled ?? true}
           disabled={busy === 'relay-push'}
-          onChange={(next) => void setRelayPushEnabled(next)}
+          onChange={(next) => void setRelayPushEnabled(next).catch(() => {})}
         />
       </span>
     </div>
@@ -737,7 +737,7 @@ export function SyncFreePluginBackendRow() {
             placeholder={t('sync.free.selectPluginBackend')}
             disabled={busy === 'set-backend'}
             options={pluginOptions}
-            onChange={(next) => void setBackend(next)}
+            onChange={(next) => void setBackend(next).catch(() => {})}
           />
           <SetButton variant="ghost" size="sm" onClick={openSyncPluginsInMarketplace}>
             {t('sync.free.openMarketplace')}
