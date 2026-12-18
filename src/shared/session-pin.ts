@@ -143,3 +143,52 @@ export function reorderSectionRowIds(
   if (next.length === currentIds.length && next.every((id, i) => id === currentIds[i])) return null
   return next
 }
+
+/**
+ * Merges a subset reorder (`reordered`) into the shared global pinned session order, keeping every
+ * item outside `reordered` at its existing slot and updating `reordered` in place within the slots
+ * those items already occupied.
+ *
+ * In `custom` sort mode, `customOrder` anchors the base order (preserving pins on currently hidden
+ * or disconnected hosts) with any newly pinned items from `globalOrder` appended. When switching
+ * into `custom` sort from another mode, `globalOrder` seeds the base order so other hosts' pins
+ * keep their displayed positions instead of being dropped or reshuffled by a stale custom order.
+ */
+export function mergePinnedSessionOrder(params: {
+  sortMode: PinnedSessionSortMode
+  customOrder?: readonly string[] | null
+  globalOrder: readonly string[]
+  reordered: readonly string[]
+}): string[] {
+  const uniqueReordered: string[] = []
+  const own = new Set<string>()
+  for (const id of params.reordered) {
+    if (!own.has(id)) {
+      own.add(id)
+      uniqueReordered.push(id)
+    }
+  }
+
+  const baseOrder: string[] = []
+  const seen = new Set<string>()
+  const append = (list: readonly string[] | null | undefined) => {
+    if (!list) return
+    for (const id of list) {
+      if (!seen.has(id)) {
+        seen.add(id)
+        baseOrder.push(id)
+      }
+    }
+  }
+  if (params.sortMode === 'custom') {
+    append(params.customOrder)
+    append(params.globalOrder)
+  } else {
+    append(params.globalOrder)
+    append(params.customOrder)
+  }
+  append(uniqueReordered)
+
+  let cursor = 0
+  return baseOrder.map((id) => (own.has(id) ? uniqueReordered[cursor++]! : id))
+}

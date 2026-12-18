@@ -3,6 +3,7 @@ import {
   compareSortableSidebarRows,
   isGloballyPinned,
   isProjectPinned,
+  mergePinnedSessionOrder,
   reorderSectionRowIds,
   sessionPinScope,
   supportsProjectPin,
@@ -135,5 +136,71 @@ describe('reorderSectionRowIds', () => {
     expect(reorderSectionRowIds(rows, 'p1', 'u2', 'after')).toBeNull()
     expect(reorderSectionRowIds(rows, 'u1', 'u1', 'before')).toBeNull()
     expect(reorderSectionRowIds(rows, 'p1', 'p2', 'before')).toBeNull()
+  })
+})
+
+describe('mergePinnedSessionOrder', () => {
+  it('reorders one host in place inside an interleaved custom order without moving other hosts', () => {
+    expect(
+      mergePinnedSessionOrder({
+        sortMode: 'custom',
+        customOrder: ['A1', 'B1', 'A2', 'B2'],
+        globalOrder: ['A1', 'B1', 'A2', 'B2'],
+        reordered: ['A2', 'A1'],
+      }),
+    ).toEqual(['A2', 'B1', 'A1', 'B2'])
+  })
+
+  it('seeds from the full displayed global order when customOrder is absent', () => {
+    expect(
+      mergePinnedSessionOrder({
+        sortMode: 'pin',
+        customOrder: undefined,
+        globalOrder: ['A1', 'B1', 'A2', 'B2'],
+        reordered: ['A2', 'A1'],
+      }),
+    ).toEqual(['A2', 'B1', 'A1', 'B2'])
+
+    expect(
+      mergePinnedSessionOrder({
+        sortMode: 'custom',
+        customOrder: [],
+        globalOrder: ['A1', 'B1', 'A2', 'B2'],
+        reordered: ['B2', 'B1'],
+      }),
+    ).toEqual(['A1', 'B2', 'A2', 'B1'])
+  })
+
+  it('preserves displayed global positions when switching from non-custom mode with a stale customOrder', () => {
+    expect(
+      mergePinnedSessionOrder({
+        sortMode: 'activity',
+        customOrder: ['B2', 'C1', 'A2', 'B1', 'A1'],
+        globalOrder: ['A1', 'B1', 'A2', 'B2'],
+        reordered: ['A2', 'A1'],
+      }),
+    ).toEqual(['A2', 'B1', 'A1', 'B2', 'C1'])
+  })
+
+  it('preserves offline host entries and newly pinned items in custom mode', () => {
+    expect(
+      mergePinnedSessionOrder({
+        sortMode: 'custom',
+        customOrder: ['A1', 'C1', 'B1', 'A2', 'B2'],
+        globalOrder: ['A1', 'B1', 'A2', 'B2', 'A3'],
+        reordered: ['A3', 'A1', 'A2'],
+      }),
+    ).toEqual(['A3', 'C1', 'B1', 'A1', 'B2', 'A2'])
+  })
+
+  it('keeps offline host entries in place when reordering in global view', () => {
+    expect(
+      mergePinnedSessionOrder({
+        sortMode: 'custom',
+        customOrder: ['A1', 'C1', 'B1', 'A2'],
+        globalOrder: ['A1', 'B1', 'A2'],
+        reordered: ['A2', 'A1', 'B1'],
+      }),
+    ).toEqual(['A2', 'C1', 'A1', 'B1'])
   })
 })
