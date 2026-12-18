@@ -1613,6 +1613,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async uploadAvatar(botId, mimeType, dataBase64, crop) {
     const home = get().homes[botId] ?? botHost(botId)
+    if (home !== null && !hasBotOnHost(botId, home)) learnBotHost(botId, home)
     const bot = scopeBotView(
       home,
       await hostAt(home, 'bots.uploadAvatar', { botId, mimeType, dataBase64, crop }),
