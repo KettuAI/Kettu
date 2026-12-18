@@ -19,6 +19,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/agents'
 import { formatMcpCommand, splitCommand } from '@shared/mcp-command'
+import { submitMcpServerEndpoint } from '@shared/mcp-server-edit'
 import { listingIdOf } from '@shared/market-community'
 import {
   specInputs,
@@ -277,9 +278,14 @@ export function McpInstalledPage({
     if (!hasTerminalTakeover) {
       if (next) {
         if (server.terminal === false) {
-          void changeServer(scope, server.id, (current) => ({ ...current, terminal: true }))
+          void changeServer(scope, server.id, (current) => ({ ...current, terminal: true })).then(
+            (result) => {
+              if (result.ok) setTerminalOpen(true)
+            },
+          )
+        } else {
+          setTerminalOpen(true)
         }
-        setTerminalOpen(true)
       }
       return
     }
@@ -921,6 +927,7 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
       : []
   const [headers, setHeaders] = useState<{ name: string; value: string }[]>(initialStaticHeaders)
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   let replacement: McpSpec | null = null
   if (spec.type === 'stdio') {
@@ -953,16 +960,29 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!valid || !replacement) return
+    if (!valid || !replacement || busy) return
     const next = replacement
     setBusy(true)
     try {
-      await changeServer(scope, server.id, (current) => ({
-        ...current,
-        spec: next,
-      }))
-      void scope.request('market.checkMcp', { serverId: server.id }).catch(() => {})
-      toast(t('mcp.save'), undefined, { tone: 'success' })
+      await submitMcpServerEndpoint({
+        persist: () =>
+          changeServer(scope, server.id, (current) => ({
+            ...current,
+            spec: next,
+          })),
+        onCheck: () => {
+          void scope.request('market.checkMcp', { serverId: server.id }).catch(() => {})
+        },
+        onSaved: () => {
+          toast(t('mcp.save'), undefined, { tone: 'success' })
+        },
+        onError: setError,
+        formatFailure: (message) => t('toast.changeFailed', { name: server.title, error: message }),
+        missingError: t('toast.changeFailed', {
+          name: server.title,
+          error: t('listing.missingText'),
+        }),
+      })
     } finally {
       setBusy(false)
     }
@@ -973,7 +993,10 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
       <TextField
         label={t(spec.type === 'stdio' ? 'mcp.command' : 'mcp.address')}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => {
+          setText(event.target.value)
+          setError(null)
+        }}
         spellCheck={false}
         readOnly={spec.type === 'http' && !canEditHttp}
       />
@@ -985,7 +1008,10 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
               size="sm"
               variant="ghost"
               type="button"
-              onClick={() => setHeaders((list) => [...list, { name: '', value: '' }])}
+              onClick={() => {
+                setHeaders((list) => [...list, { name: '', value: '' }])
+                setError(null)
+              }}
             >
               {t('mcp.addHeader')}
             </Button>
@@ -999,32 +1025,37 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
                     className="k-mkt-mono"
                     placeholder={t('mcp.headerNamePlaceholder')}
                     value={header.name}
-                    onChange={(e) =>
+                    onChange={(e) => {
                       setHeaders((list) =>
                         list.map((item, i) =>
                           i === idx ? { ...item, name: e.target.value } : item,
                         ),
                       )
-                    }
+                      setError(null)
+                    }}
                   />
                   <input
                     type="text"
                     className="k-mkt-mono"
                     placeholder={t('mcp.headerValuePlaceholder')}
                     value={header.value}
-                    onChange={(e) =>
+                    onChange={(e) => {
                       setHeaders((list) =>
                         list.map((item, i) =>
                           i === idx ? { ...item, value: e.target.value } : item,
                         ),
                       )
-                    }
+                      setError(null)
+                    }}
                   />
                   <Button
                     size="sm"
                     variant="ghost"
                     type="button"
-                    onClick={() => setHeaders((list) => list.filter((_, i) => i !== idx))}
+                    onClick={() => {
+                      setHeaders((list) => list.filter((_, i) => i !== idx))
+                      setError(null)
+                    }}
                   >
                     {t('mcp.removeHeader')}
                   </Button>
@@ -1033,6 +1064,11 @@ function McpServerEndpointForm({ server }: { server: MarketServer }) {
             </ul>
           )}
         </div>
+      )}
+      {error && (
+        <p role="alert" className="k-mkt-error" data-selectable="">
+          {error}
+        </p>
       )}
       <div className="k-mcp-settings-actions">
         <Button size="sm" type="submit" disabled={!valid || !changed || busy} loading={busy}>

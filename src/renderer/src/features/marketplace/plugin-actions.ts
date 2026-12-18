@@ -99,17 +99,19 @@ export function setPluginOn(
   )
 }
 
-/** Picks the agents the plugin's tools go to; a failure shows as a toast. */
+/** Picks the agents the plugin's tools go to; a failure shows as a toast and returns false. */
 export async function setPluginToolAgents(
   scope: HostScope,
   plugin: InstalledKettuPlugin,
   agents: AgentId[] | 'all',
-): Promise<void> {
-  await change(
-    scope,
-    plugin,
-    () => scope.request('plugins.setToolAgents', { pluginId: plugin.id, agents }),
-    'toast.changeFailed',
+): Promise<boolean> {
+  return (
+    (await change(
+      scope,
+      plugin,
+      () => scope.request('plugins.setToolAgents', { pluginId: plugin.id, agents }),
+      'toast.changeFailed',
+    )) !== null
   )
 }
 

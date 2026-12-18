@@ -27,6 +27,7 @@ import {
 import type { AgentId } from '@shared/thread'
 import { listingIdOf } from '@shared/market-community'
 import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
+import { applyMarketServerChange, type MarketServerChangeResult } from '@shared/mcp-server-edit'
 import { applyListEdit, type ListEdit } from '@shared/settings'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
@@ -222,43 +223,55 @@ export async function installServer(
   }
 }
 
-/** Changes one server Kettu keeps; a failure shows as a toast. */
-export async function changeServer(
+/**
+ * Changes one server Kettu keeps; a failure shows as a warning toast and returns `{ ok: false }`
+ * so callers never treat a failed or missing write as saved.
+ */
+export function changeServer(
   scope: HostScope,
   id: string,
   change: (server: MarketServer) => MarketServer,
-): Promise<void> {
-  const server = keptServers(scope).find((s) => s.id === id)
-  if (!server) return
-  try {
-    await editServers(scope, { put: [change(server)] })
-  } catch (e) {
-    toast(t('toast.changeFailed', { name: server.title, error: errorMessage(e) }), undefined, {
-      tone: 'warning',
-    })
-  }
+): Promise<MarketServerChangeResult> {
+  return applyMarketServerChange({
+    servers: keptServers(scope),
+    id,
+    change,
+    write: (next) => editServers(scope, { put: [next] }),
+    formatError: errorMessage,
+    onFailure: (server, error) => {
+      toast(t('toast.changeFailed', { name: server.title, error }), undefined, {
+        tone: 'warning',
+      })
+    },
+  })
 }
 
-export function setServerOn(scope: HostScope, id: string, on: boolean): Promise<void> {
-  return changeServer(scope, id, (server) => ({ ...server, on }))
+export async function setServerOn(scope: HostScope, id: string, on: boolean): Promise<boolean> {
+  return (await changeServer(scope, id, (server) => ({ ...server, on }))).ok
 }
 
 /** How Kettu runs the server; a setting back at its default is dropped. */
-export function setServerRun(scope: HostScope, id: string, run: McpRun): Promise<void> {
+export async function setServerRun(scope: HostScope, id: string, run: McpRun): Promise<boolean> {
   const kept = Object.fromEntries(
     Object.entries(run).filter(
       ([key, value]) => value !== MCP_RUN_DEFAULTS[key as keyof typeof MCP_RUN_DEFAULTS],
     ),
   )
-  return changeServer(scope, id, (server) => {
-    const next: MarketServer = { ...server, run: kept }
-    if (Object.keys(kept).length === 0) delete next.run
-    return next
-  })
+  return (
+    await changeServer(scope, id, (server) => {
+      const next: MarketServer = { ...server, run: kept }
+      if (Object.keys(kept).length === 0) delete next.run
+      return next
+    })
+  ).ok
 }
 
-export function setServerAgents(scope: HostScope, id: string, agents: AgentChoice): Promise<void> {
-  return changeServer(scope, id, (server) => ({ ...server, agents }))
+export async function setServerAgents(
+  scope: HostScope,
+  id: string,
+  agents: AgentChoice,
+): Promise<boolean> {
+  return (await changeServer(scope, id, (server) => ({ ...server, agents }))).ok
 }
 
 /** Removes a server Kettu keeps; main clears its keys with it. Throws when it could not. */
@@ -324,26 +337,32 @@ export async function installSkill(
   }
 }
 
-/** Changes one skill Kettu keeps; a failure shows as a toast. */
+/** Changes one skill Kettu keeps; a failure shows as a toast and returns false. */
 async function changeSkill(
   scope: HostScope,
   id: string,
   change: (skill: MarketSkill) => MarketSkill,
-): Promise<void> {
+): Promise<boolean> {
   const skill = keptSkills(scope).find((s) => s.id === id)
-  if (!skill) return
+  if (!skill) return false
   try {
     await editSkills(scope, { put: [change(skill)] })
+    return true
   } catch (e) {
     warn(t('toast.changeFailed', { name: skill.name, error: errorMessage(e) }))
+    return false
   }
 }
 
-export function setSkillOn(scope: HostScope, id: string, on: boolean): Promise<void> {
+export function setSkillOn(scope: HostScope, id: string, on: boolean): Promise<boolean> {
   return changeSkill(scope, id, (skill) => ({ ...skill, on }))
 }
 
-export function setSkillAgents(scope: HostScope, id: string, agents: AgentChoice): Promise<void> {
+export function setSkillAgents(
+  scope: HostScope,
+  id: string,
+  agents: AgentChoice,
+): Promise<boolean> {
   return changeSkill(scope, id, (skill) => ({ ...skill, agents }))
 }
 
