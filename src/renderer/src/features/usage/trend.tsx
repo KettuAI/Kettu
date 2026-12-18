@@ -1,10 +1,17 @@
-import { useMemo, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useLayoutEffect, useMemo, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { sortAgentIds, type AgentId } from '@shared/thread'
+import {
+  Y_AXIS_LABEL_GAP,
+  computeYAxisPadLeft,
+  estimateAxisTextWidth,
+  placeNowLabel,
+  placePeakLabel,
+} from '@shared/usage-trend-layout'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { useClock } from '@renderer/lib/use-now'
-import { tokens, usd } from '@renderer/lib/format'
+import { tokens, usd, usdAxis } from '@renderer/lib/format'
 import { ChartTip, TipRow } from './chart'
 import {
   activeAverage,
@@ -47,7 +54,6 @@ const TITLE = {
   },
 } as const satisfies Record<MetricKind, Record<TrendUnit, string>>
 
-const PAD_LEFT = 40
 const PAD_TOP = 22
 const PAD_BOTTOM = 20
 /** The least room between two of the axis's dates. */
@@ -96,6 +102,7 @@ export function TrendCard({
   const color = useAgentColor()
   const text = useMetricText(kind)
   const format = kind === 'cost' ? usd : (value: number) => tokens(value, tokenUnit)
+  const axisFormat = kind === 'cost' ? usdAxis : (value: number) => tokens(value, tokenUnit)
   const labels = usePeriodText(unit, bars, zoned)
   const [plot, size] = useSize<HTMLDivElement>()
   const series = useMemo(
@@ -149,18 +156,63 @@ export function TrendCard({
   // The scale holds every agent's part and the averages, so hiding one moves nothing else.
   const width = size.width
   const height = size.height
-  const plotW = Math.max(0, width - PAD_LEFT)
   const plotH = Math.max(0, height - PAD_TOP - PAD_BOTTOM)
   const top = Math.max(...bars.map((bar) => bar.total), ...(hourAverage ?? []), average ?? 0, 0)
   const step = niceStep(top / 2)
   const yMax = top > 0 ? Math.ceil(top / step) * step : 1
   const y = (value: number) => PAD_TOP + plotH - (value / yMax) * plotH
   const n = bars.length
+  const stackTop = (bar: TrendBar) => shown.reduce((sum, id) => sum + (bar.byAgent[id] ?? 0), 0)
+
+  const ticks: number[] = []
+  for (let value = 0; value <= yMax + step / 1000; value += step) ticks.push(value)
+  const tickLabels = ticks.map((value) => (value === 0 ? '0' : axisFormat(value)))
+  const nowIndex = begun === null ? -1 : bars.findIndex((bar) => bar.from <= now && now < bar.to)
+  const peak = busiest && !later(busiest) ? bars.indexOf(busiest) : -1
+  const peakText = peak >= 0 ? format(stackTop(bars[peak]!)) : ''
+  const nowText = nowIndex >= 0 ? t('trend.now') : ''
+  const measureKey = `${tickLabels.join('\0')}\n${peakText}\n${nowText}`
+  const [measured, setMeasured] = useState<{
+    key: string
+    tickMax: number
+    peak: number
+    now: number
+  }>({ key: '', tickMax: 0, peak: 0, now: 0 })
+
+  useLayoutEffect(() => {
+    const svg = plot.current?.querySelector('svg')
+    if (!svg) return
+    const textWidth = (el: SVGTextElement | null) => {
+      if (!el || typeof el.getComputedTextLength !== 'function') return 0
+      const len = el.getComputedTextLength()
+      return Number.isFinite(len) ? Math.ceil(len) : 0
+    }
+    let tickMax = 0
+    for (const el of svg.querySelectorAll<SVGTextElement>('.k-u-plot__label[data-axis="y"]')) {
+      const w = textWidth(el)
+      if (w > tickMax) tickMax = w
+    }
+    const peakWidth = textWidth(svg.querySelector<SVGTextElement>('.k-u-plot__peak'))
+    const nowWidth = textWidth(svg.querySelector<SVGTextElement>('.k-u-plot__now text'))
+    setMeasured((prev) =>
+      prev.key === measureKey &&
+      prev.tickMax === tickMax &&
+      prev.peak === peakWidth &&
+      prev.now === nowWidth
+        ? prev
+        : { key: measureKey, tickMax, peak: peakWidth, now: nowWidth },
+    )
+  }, [plot, measureKey, width, height])
+
+  const activeMeasured = measured.key === measureKey ? measured : null
+  const padLeft = computeYAxisPadLeft(tickLabels, {
+    measuredMaxWidth: activeMeasured?.tickMax ?? 0,
+  })
+  const plotW = Math.max(0, width - padLeft)
   const slot = n > 0 ? plotW / n : 0
   const barW = Math.max(1, Math.min(22, slot * (unit === 'hour' ? 0.64 : 0.7)))
-  const xOf = (i: number) => PAD_LEFT + slot * i
+  const xOf = (i: number) => padLeft + slot * i
 
-  const stackTop = (bar: TrendBar) => shown.reduce((sum, id) => sum + (bar.byAgent[id] ?? 0), 0)
   const point = (index: number, target: SVGSVGElement | null) => {
     setChosen(index)
     if (!target || index < 0) return setTip(null)
@@ -170,8 +222,9 @@ export function TrendCard({
   }
   const svgOf = () => plot.current?.querySelector('svg') ?? null
   const onPointer = (event: PointerEvent<SVGSVGElement>) => {
+    if (slot <= 0) return
     const box = event.currentTarget.getBoundingClientRect()
-    const index = Math.floor((event.clientX - box.left - PAD_LEFT) / slot)
+    const index = Math.floor((event.clientX - box.left - padLeft) / slot)
     if (index < 0 || index >= n) {
       setChosen(null)
       return setTip(null)
@@ -196,16 +249,30 @@ export function TrendCard({
     point(Math.min(n - 1, Math.max(0, next)), svgOf())
   }
 
-  const ticks: number[] = []
-  for (let value = 0; value <= yMax + step / 1000; value += step) ticks.push(value)
   const axis = axisLabels(unit, bars, labels.short, slot, today, firstDay)
-  const nowIndex = begun === null ? -1 : bars.findIndex((bar) => bar.from <= now && now < bar.to)
   const nowX =
     nowIndex < 0
       ? null
       : xOf(nowIndex) +
         slot * ((now - bars[nowIndex]!.from) / (bars[nowIndex]!.to - bars[nowIndex]!.from))
-  const peak = busiest && !later(busiest) ? bars.indexOf(busiest) : -1
+  const nowPos =
+    nowX !== null
+      ? placeNowLabel({
+          nowX,
+          labelWidth: activeMeasured?.now || estimateAxisTextWidth(nowText),
+          minX: padLeft,
+          maxX: width,
+        })
+      : null
+  const peakPos =
+    peak >= 0
+      ? placePeakLabel({
+          centerX: xOf(peak) + slot / 2,
+          labelWidth: activeMeasured?.peak || estimateAxisTextWidth(peakText),
+          minX: padLeft,
+          maxX: width,
+        })
+      : null
   const title = t(TITLE[kind][unit])
   const chosenBar = chosen === null ? null : bars[chosen]
 
@@ -304,22 +371,23 @@ export function TrendCard({
                     />
                   ) : null
                 })}
-              {ticks.map((value) => (
+              {ticks.map((value, idx) => (
                 <g key={value}>
                   <line
                     className={value === 0 ? 'k-u-plot__base' : 'k-u-plot__grid'}
-                    x1={PAD_LEFT}
+                    x1={padLeft}
                     x2={width}
                     y1={y(value)}
                     y2={y(value)}
                   />
                   <text
                     className="k-u-plot__label"
-                    x={PAD_LEFT - 8}
+                    data-axis="y"
+                    x={padLeft - Y_AXIS_LABEL_GAP}
                     y={y(value) + 3.5}
                     textAnchor="end"
                   >
-                    {value === 0 ? '0' : format(value)}
+                    {tickLabels[idx]}
                   </text>
                 </g>
               ))}
@@ -377,29 +445,29 @@ export function TrendCard({
                   <line
                     className="k-u-plot__avg"
                     data-dashed=""
-                    x1={PAD_LEFT}
+                    x1={padLeft}
                     x2={width}
                     y1={y(average)}
                     y2={y(average)}
                   />
                 )
               )}
-              {nowX !== null && (
+              {nowX !== null && nowPos && (
                 <g className="k-u-plot__now">
                   <line x1={nowX} x2={nowX} y1={PAD_TOP - 4} y2={y(0)} />
-                  <text x={nowX - 5} y={PAD_TOP + 2} textAnchor="end">
-                    {t('trend.now')}
+                  <text x={nowPos.x} y={PAD_TOP + 2} textAnchor={nowPos.textAnchor}>
+                    {nowText}
                   </text>
                 </g>
               )}
-              {peak >= 0 && (
+              {peak >= 0 && peakPos && (
                 <text
                   className="k-u-plot__peak"
-                  x={xOf(peak) + slot / 2}
+                  x={peakPos.x}
                   y={y(stackTop(bars[peak]!)) - 7}
-                  textAnchor="middle"
+                  textAnchor={peakPos.textAnchor}
                 >
-                  {format(stackTop(bars[peak]!))}
+                  {peakText}
                 </text>
               )}
               {axis.map(({ index, text: label, end }) => (

@@ -7,6 +7,7 @@ import {
   type WindowParts,
 } from '@shared/plan-limits'
 import type { TokenUnit } from '@shared/settings'
+import { formatCostAxis } from '@shared/usage-trend-layout'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { currentLocale, i18n } from './i18n'
 import { hostPath } from './host-paths'
@@ -370,6 +371,11 @@ export function tokens(n: number, unit: TokenUnit = currentTokenUnit()): string 
 /** US dollars, with cents under $100: "$4.20", "$1,234". */
 export function usd(amount: number): string {
   return (amount < 100 ? format().usdCents : format().usdWhole).format(amount)
+}
+
+/** Axis-only USD formatter with narrow currency symbol and trimmed trailing zeros: "$10", "$2.5", "$0.05". */
+export function usdAxis(amount: number): string {
+  return formatCostAxis(amount, currentLocale())
 }
 
 /**
