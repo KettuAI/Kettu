@@ -21,7 +21,7 @@ import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { emitAppEvent } from '@renderer/app/events'
 import { minutesLabel, scheduleWords } from '@renderer/features/routines/model'
 import { basename } from '@renderer/lib/format'
-import { host } from '@renderer/lib/host'
+import { botKey, host } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -109,7 +109,7 @@ function useWords(hostId: string | null) {
   const botsById = useBotsStore((s) => s.byId)
   const botDisplay = (routine: RoutineCardFields): { label: string; name: string } | null => {
     if (!routine.botId) return null
-    const live = hostId === null ? botsById[routine.botId] : undefined
+    const live = botsById[botKey(hostId, routine.botId)]
     const name = routine.botName ?? live?.name ?? routine.botId
     const handle = routine.botHandle ?? live?.handle ?? null
     return { name, label: handle ? `${name} (@${handle})` : name }
