@@ -434,4 +434,86 @@ describe('webApi avatars and resync recovery', () => {
     await Promise.resolve()
     expect(observed.at(-1)).toBe('Fourth Name')
   })
+
+  it('routes Web remote.downloadFile to file.archive ZIP when the target is a directory (#6961)', async () => {
+    const clicked: { download: string; href: string }[] = []
+    stubBrowserGlobals()
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      title: 'Kettu',
+      hasFocus: () => true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      createElement: () => {
+        const el = {
+          href: '',
+          download: '',
+          rel: '',
+          click: () => clicked.push({ download: el.download, href: el.href }),
+          remove: vi.fn(),
+        }
+        return el
+      },
+      body: { append: vi.fn() },
+    })
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-zip')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+    const zipPayload = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4]).buffer
+    const fake = createFakeLink(async (method, params) => {
+      if (method === 'file.read') {
+        expect(params).toEqual({
+          path: 'docs',
+          projectPath: '/workspace/proj',
+          offset: 0,
+          length: 0,
+        })
+        return { kind: 'is_directory' }
+      }
+      if (method === 'file.archive') {
+        expect(params).toEqual({
+          paths: ['docs'],
+          projectPath: '/workspace/proj',
+          archiveName: 'docs.zip',
+        })
+        return { kind: 'granted', archiveName: 'docs.zip', entryCount: 2, bytes: zipPayload }
+      }
+      return null
+    })
+
+    const { webApi } = await import('./api')
+    const api = webApi(fake.link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Remote Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+
+    const events: { kind: string; name: string; state: string }[] = []
+    api.remote.onTransferEvent((item) => {
+      events.push({ kind: item.kind, name: item.name, state: item.state })
+    })
+
+    const result = await api.remote.downloadFile({
+      hostId: 'host-1',
+      path: 'docs',
+      projectPath: '/workspace/proj',
+      suggestedName: 'docs',
+    })
+    expect(result?.transferId).toMatch(/^web-zip-/)
+
+    await vi.waitFor(() => {
+      expect(events.at(-1)).toEqual({ kind: 'archive', name: 'docs.zip', state: 'done' })
+    })
+    expect(clicked).toEqual([{ download: 'docs.zip', href: 'blob:mock-zip' }])
+    expect(fake.request).toHaveBeenCalledWith(
+      'file.archive',
+      { paths: ['docs'], projectPath: '/workspace/proj', archiveName: 'docs.zip' },
+      expect.any(AbortSignal),
+    )
+
+    createObjectURL.mockRestore()
+    revokeObjectURL.mockRestore()
+  })
 })

@@ -5,6 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
+import { isDirectoryReadError } from '@shared/files'
+import { PortRequestError } from '@shared/port-rpc'
 import { generateKeyPair } from '@shared/remote/noise'
 import { StreamMux, type MuxStream, type StreamMuxTransport } from '@shared/remote/stream-mux'
 import { DEFAULT_INBOX_MIN_FREE_BYTES, type RemoteInboxSettings } from '@shared/settings'
@@ -14,6 +16,8 @@ import { DataLaneRouter } from './data-lane'
 import { DeviceStore } from './devices'
 import {
   HostFileTransferService,
+  isPullFileDirectoryError,
+  probeRemoteFileTarget,
   pullRemoteArchiveToPath,
   pullRemoteFileToPath,
   pushLocalFileToRemote,
@@ -785,6 +789,137 @@ describe('HostFileTransferService (core:file-transfer)', () => {
     ).rejects.toThrow(/missing valid length/i)
     await expect(stat(destBad)).rejects.toThrow()
     expect(await readdir(outDir)).toEqual(['keep.txt'])
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+  })
+
+  it('tags directory pull-file rejections and probes folders vs regular files cleanly (#6961)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-probe-'))
+    const outDir = path.join(dir, 'out')
+    const folder = path.join(dir, 'my-folder')
+    const regularFile = path.join(dir, 'notes.txt')
+    const emptyFile = path.join(dir, 'empty.txt')
+    await mkdir(outDir, { recursive: true })
+    await mkdir(folder, { recursive: true })
+    await writeFile(path.join(folder, 'inside.txt'), 'folder content', 'utf8')
+    await writeFile(regularFile, 'regular file content', 'utf8')
+    await writeFile(emptyFile, '', 'utf8')
+
+    const inboxConfig: RemoteInboxSettings = {
+      dir,
+      requireConfirm: false,
+      minFreeBytes: DEFAULT_INBOX_MIN_FREE_BYTES,
+    }
+    const router = new DataLaneRouter()
+    const service = new HostFileTransferService({ getInboxConfig: () => inboxConfig })
+    service.register(router)
+
+    const makeTransport = (peer: () => StreamMux): StreamMuxTransport => ({
+      sendJson: async (value) => {
+        queueMicrotask(() => peer().handleMessage({ kind: 'json', value }))
+      },
+      sendBytes: async (stream, data) => {
+        const copy = data.slice()
+        queueMicrotask(() => peer().handleMessage({ kind: 'bytes', stream, data: copy }))
+      },
+    })
+    const clientMux: StreamMux = new StreamMux({
+      role: 'initiator',
+      transport: makeTransport(() => hostMux),
+    })
+    const hostMux: StreamMux = new StreamMux({
+      role: 'responder',
+      transport: makeTransport(() => clientMux),
+      onIncoming: (req) =>
+        router.dispatch({
+          streamId: req.streamId,
+          device: {
+            id: 'dev-1',
+            publicKey: '',
+            name: 'Test',
+            kind: 'desktop',
+            platform: 'macOS',
+            model: '',
+            addedAt: 0,
+            lastConnectedAt: null,
+            account: null,
+          },
+          via: 'direct',
+          target: req.target,
+          initWindow: req.initWindow,
+          ...(req.meta !== undefined ? { meta: req.meta } : {}),
+          accept: (opts) => req.accept(opts),
+          reject: (err) => req.reject(err),
+        }),
+    })
+    cleanups.push(async () => {
+      clientMux.close()
+      hostMux.close()
+      await rm(dir, { recursive: true, force: true })
+    })
+
+    const openDataStream = (
+      _hostId: string,
+      target: Parameters<HostClient['openDataStream']>[1],
+      meta?: Record<string, unknown>,
+      options?: Parameters<HostClient['openDataStream']>[3],
+    ): Promise<MuxStream> => clientMux.openStream(target, { ...options, meta })
+
+    // Direct pull-file on a folder rejects with structured is_directory metadata.
+    let dirError: unknown = null
+    try {
+      await pullRemoteFileToPath(openDataStream, 'host-1', {
+        path: folder,
+        destPath: path.join(outDir, 'should-not-exist'),
+      })
+    } catch (err) {
+      dirError = err
+    }
+    expect(isDirectoryReadError(dirError)).toBe(true)
+    expect(isPullFileDirectoryError(dirError)).toBe(true)
+
+    // Probe detects directory, regular file, 0-byte file, and missing path without leaking streams.
+    await expect(probeRemoteFileTarget(openDataStream, 'host-1', { path: folder })).resolves.toBe(
+      'directory',
+    )
+    await expect(
+      probeRemoteFileTarget(openDataStream, 'host-1', { path: regularFile }),
+    ).resolves.toBe('file')
+    await expect(
+      probeRemoteFileTarget(openDataStream, 'host-1', { path: emptyFile }),
+    ).resolves.toBe('file')
+    await expect(
+      probeRemoteFileTarget(openDataStream, 'host-1', { path: path.join(dir, 'missing') }),
+    ).resolves.toBe('unknown')
+
+    // Legacy host rejection without `data.reason` is still recognized as a directory.
+    await expect(
+      probeRemoteFileTarget(
+        async () => {
+          throw new PortRequestError({
+            code: 'invalid_params',
+            message: 'Target path is not a regular file',
+          })
+        },
+        'host-legacy',
+        { path: folder },
+      ),
+    ).resolves.toBe('directory')
+    expect(
+      isPullFileDirectoryError(
+        new PortRequestError({ code: 'not_found', message: 'File not found' }),
+      ),
+    ).toBe(false)
+
+    // After detecting a directory, pullRemoteArchiveToPath streams it cleanly as a ZIP.
+    const zipDest = path.join(outDir, 'my-folder.zip')
+    const archived = await pullRemoteArchiveToPath(openDataStream, 'host-1', {
+      paths: [folder],
+      destPath: zipDest,
+    })
+    expect(archived.archiveName).toBe('my-folder.zip')
+    expect(archived.entryCount).toBe(1)
+    expect((await readFile(zipDest)).subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
     await expect.poll(() => clientMux.activeCount).toBe(0)
     await expect.poll(() => hostMux.activeCount).toBe(0)
   })

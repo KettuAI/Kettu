@@ -844,4 +844,67 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
     // Internal queue remains settled so a follow-up stop() does not replay the old failure.
     await expect(host.stop()).resolves.toBeUndefined()
   })
+
+  it('probes remote file transfer targets via remote-host IPC and falls back to unknown when stopped (#6961)', async () => {
+    const host = new RemoteHost({
+      userDataPath: '/tmp/kettu-test',
+      appVersion: '0.1.82',
+      relayUrl: 'https://relay.kettu.test',
+      pushUrl: 'https://push.kettu.test',
+      identity: vi.fn(async () => ({ privateKey: 'host-key', plainText: false })),
+      newIdentity: vi.fn(async () => {}),
+      relayKey: vi.fn(async () => ({ privateKey: 'relay-key', plainText: false })),
+      newRelayKey: vi.fn(async () => {}),
+      deviceKey: vi.fn(async () => ({
+        privateKey: Buffer.alloc(32, 7).toString('base64'),
+        plainText: false,
+      })),
+      devicePlatform: vi.fn(async () => 'macOS 27.0'),
+      hostsKnown: vi.fn(async () => false),
+      hostName: () => 'Test Host',
+      devices: vi.fn(async () => ({
+        list: () => [],
+        remove: async () => false,
+        rename: async () => false,
+        activity: () => [],
+        flush: async () => {},
+      })),
+      direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
+      terminal: () => true,
+      relay: () => ({ enabled: true, own: null }) as never,
+      useOwnRelay: vi.fn(),
+      discoverable: () => false,
+      openPort: () => null,
+      openTerminalPort: () => null,
+    })
+
+    // Returns unknown immediately when the remote-host process is not running.
+    await expect(
+      host.probeFileTransferTarget({ hostId: 'h1', path: 'docs', projectPath: '/proj' }),
+    ).resolves.toBe('unknown')
+
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    const probe = host.probeFileTransferTarget({
+      hostId: 'h1',
+      path: 'docs',
+      projectPath: '/proj',
+    })
+    const sent = child.posted.find((m) => m.type === 'remote-host:file-transfer-probe')
+    expect(sent).toMatchObject({
+      type: 'remote-host:file-transfer-probe',
+      hostId: 'h1',
+      path: 'docs',
+      projectPath: '/proj',
+    })
+    if (sent?.type === 'remote-host:file-transfer-probe') {
+      child.emit({
+        type: 'remote-host:file-transfer-probe-result',
+        requestId: sent.requestId,
+        kind: 'directory',
+      })
+    }
+    await expect(probe).resolves.toBe('directory')
+    await host.stop()
+  })
 })
