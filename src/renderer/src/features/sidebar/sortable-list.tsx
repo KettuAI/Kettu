@@ -12,6 +12,7 @@ import { DragDropProvider, type DragEndEvent, type DragOverEvent } from '@dnd-ki
 import { isSortable, useSortable, type UseSortableInput } from '@dnd-kit/react/sortable'
 import {
   isPointWithinSortableDropBounds,
+  isSortableGroupLifted,
   resolveVerticalSortableCollision,
 } from '@shared/sidebar-sortable'
 import { tabSensors } from '@renderer/components/tab-sensors'
@@ -305,18 +306,19 @@ function SortableBridge({ entry }: { entry: SortableEntry }) {
     entry.getProps,
     entry.getProps,
   )
-  const { ref, handleRef, isDragging } = useSortable({
+  const { ref, handleRef, isDragging, isDropping } = useSortable({
     id,
     index,
     disabled,
     collisionDetector: verticalSortableCollisionDetector,
   })
+  const lifted = isSortableGroupLifted({ isDragging, isDropping })
 
   useLayoutEffect(() => entry.bind(ref, handleRef), [entry, ref, handleRef])
 
   useLayoutEffect(() => {
-    entry.setDragging(isDragging)
-  }, [entry, isDragging])
+    entry.setDragging(lifted)
+  }, [entry, lifted])
 
   useLayoutEffect(() => () => entry.setDragging(false), [entry])
 
