@@ -1230,28 +1230,78 @@ export class ConfigSyncManager {
           }
         } else {
           const prev = this.state.items[key]
-          const chosenChecksum = computeSyncChecksum(chosenValue)
-          batch.upserts.push({
+          let effectiveValue: unknown = chosenValue
+          if (choice === 'remote') {
+            const sanitizedRemote = this.sanitizeIncomingItem(
+              conflict.domain,
+              chosenValue,
+              conflict.remoteDeviceId || 'remote',
+            )
+            if (sanitizedRemote === null || sanitizedRemote === undefined) {
+              throw new Error(
+                `Remote conflict value failed validation for ${conflict.domain}/${conflict.itemId}`,
+              )
+            }
+            effectiveValue = sanitizedRemote
+          }
+          const chosenChecksum = computeSyncChecksum(effectiveValue)
+          const nextRecord = createActiveRecord({
             domain: conflict.domain,
             itemId: conflict.itemId,
-            value: structuredClone(chosenValue),
+            value: effectiveValue,
+            lamport: nextLamport,
+            updatedAt: now,
+            deviceId: this.options.deviceId,
+            baseChecksum:
+              choice === 'remote' ? chosenChecksum : (prev?.record.baseChecksum ?? null),
           })
-          nextItemState = {
-            etag: prev?.etag ?? null,
-            revision: prev?.revision ?? 0,
-            ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
-            ...(stillConflicted ? { conflictHold: true } : {}),
-            ...(choice !== 'remote' ? { pendingUpload: true } : {}),
-            record: createActiveRecord({
+          const gateAllowed =
+            choice === 'remote'
+              ? await this.evaluateIncomingExecutableGate({
+                  domain: conflict.domain,
+                  itemId: conflict.itemId,
+                  value: effectiveValue,
+                  sourceDeviceId: conflict.remoteDeviceId || null,
+                  record: nextRecord,
+                  state: this.state,
+                })
+              : true
+          if (!gateAllowed) {
+            nextItemState = {
+              etag: prev?.etag ?? null,
+              revision: prev?.revision ?? 0,
+              ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
+              ...(stillConflicted ? { conflictHold: true } : {}),
+              gated: true,
+              record: prev?.record ?? nextRecord,
+            }
+          } else {
+            if (choice === 'remote' && conflict.domain !== 'secrets') {
+              const rawBefore = await this.options.adapter.readLocalInput()
+              const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
+              await this.backupStore.createBackup({
+                reason: 'pre-sync-apply',
+                domains: [conflict.domain],
+                optionalDomains: { ...this.optionalDomains },
+                itemCount: 1,
+                state: this.sanitizeBackupState(snapshotBefore),
+                now,
+              })
+            }
+            batch.upserts.push({
               domain: conflict.domain,
               itemId: conflict.itemId,
-              value: chosenValue,
-              lamport: nextLamport,
-              updatedAt: now,
-              deviceId: this.options.deviceId,
-              baseChecksum:
-                choice === 'remote' ? chosenChecksum : (prev?.record.baseChecksum ?? null),
-            }),
+              value: structuredClone(effectiveValue),
+            })
+            nextItemState = {
+              etag: prev?.etag ?? null,
+              revision: prev?.revision ?? 0,
+              ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
+              ...(stillConflicted ? { conflictHold: true } : {}),
+              ...(choice !== 'remote' ? { pendingUpload: true } : {}),
+              gated: false,
+              record: nextRecord,
+            }
           }
         }
         const applyResult =
@@ -1857,40 +1907,26 @@ export class ConfigSyncManager {
             existingState.record.deleted ||
             existingState.record.checksum !== mergeRes.record.checksum
 
-          const candidate =
-            this.requireExecutableGate && decrypted.deviceId !== this.options.deviceId
-              ? inspectExecutableCandidate(
-                  meta.domain,
-                  logicalItemId,
-                  sanitizedRemoteValue,
-                  decrypted.deviceId,
-                )
-              : null
-
-          if (candidate) {
-            const evalRes = await this.gate.evaluate(candidate)
-            if (!evalRes.allowed) {
-              // 可执行资产未获本机批准：暂存不落盘、不激活，且标记 gated 避免误删云端
-              draftState.items[key] = {
-                etag: fetched.etag,
-                revision: fetched.revision,
-                remoteItemId: meta.itemId,
-                gated: true,
-                record: existingState?.record ?? mergeRes.record,
-              }
-              if (evalRes.approval.status === 'pending') {
-                draftState.stagedExecutables[evalRes.approval.id] = {
-                  approvalId: evalRes.approval.id,
-                  domain: meta.domain,
-                  itemId: logicalItemId,
-                  value: structuredClone(sanitizedRemoteValue),
-                  record: mergeRes.record,
-                }
-              }
-              dirtyItemKeys.delete(key)
-              pulledCount += 1
-              continue
+          const gateAllowed = await this.evaluateIncomingExecutableGate({
+            domain: meta.domain,
+            itemId: logicalItemId,
+            value: sanitizedRemoteValue,
+            sourceDeviceId: decrypted.deviceId,
+            record: mergeRes.record,
+            state: draftState,
+          })
+          if (!gateAllowed) {
+            // Unapproved executable: keep staged and mark gated so local state never uploads a delete.
+            draftState.items[key] = {
+              etag: fetched.etag,
+              revision: fetched.revision,
+              remoteItemId: meta.itemId,
+              gated: true,
+              record: existingState?.record ?? mergeRes.record,
             }
+            dirtyItemKeys.delete(key)
+            pulledCount += 1
+            continue
           }
 
           draftState.items[key] = {
@@ -2347,6 +2383,8 @@ export class ConfigSyncManager {
         } else if (pushRes.status === 'pushed') {
           pushedCount += 1
           peerChanges.push(pushRes.peerEntry)
+        } else if (pushRes.status === 'skipped' && pushRes.backupCreated) {
+          backupCreated = pushRes.backupCreated
         }
       }
 
@@ -2600,6 +2638,38 @@ export class ConfigSyncManager {
     return dirtyKeys
   }
 
+  private async evaluateIncomingExecutableGate(params: {
+    domain: Exclude<ConfigSyncDomain, 'settings'>
+    itemId: string
+    value: unknown
+    sourceDeviceId: string | null
+    record: CollectionItemRecord
+    state: PersistedSyncState
+  }): Promise<boolean> {
+    if (!this.requireExecutableGate || params.sourceDeviceId === this.options.deviceId) {
+      return true
+    }
+    const candidate = inspectExecutableCandidate(
+      params.domain,
+      params.itemId,
+      params.value,
+      params.sourceDeviceId,
+    )
+    if (!candidate) return true
+    const evalRes = await this.gate.evaluate(candidate)
+    if (evalRes.allowed) return true
+    if (evalRes.approval.status === 'pending') {
+      params.state.stagedExecutables[evalRes.approval.id] = {
+        approvalId: evalRes.approval.id,
+        domain: params.domain,
+        itemId: params.itemId,
+        value: structuredClone(params.value),
+        record: structuredClone(params.record),
+      }
+    }
+    return false
+  }
+
   private sanitizeIncomingItem(
     domain: Exclude<ConfigSyncDomain, 'settings'>,
     value: unknown,
@@ -2796,7 +2866,7 @@ export class ConfigSyncManager {
     | { status: 'conflict'; conflict: SyncConflictCopy }
     | { status: 'pro_required' }
     | { status: 'generation_mismatch'; serverGeneration: number }
-    | { status: 'skipped' }
+    | { status: 'skipped'; backupCreated?: SyncBackupSnapshot | null }
   > {
     for (let attempt = 0; attempt <= this.maxConflictRetries; attempt++) {
       const entry = this.state.items[key]
@@ -2871,7 +2941,8 @@ export class ConfigSyncManager {
         return { status: 'generation_mismatch', serverGeneration: putRes.serverGeneration }
       }
       if (putRes.reason === 'etag_mismatch') {
-        // 412 乐观锁冲突：拉取远端最新版本执行三方合并后再决定重试或保留冲突副本
+        // 412 optimistic lock conflict: route remote data through the same validation,
+        // sanitization, executable gate, and pre-sync backup pipeline as pull.
         const latest = await this.options.backend.get(domain, wireItemId)
         if (!latest || latest.deleted) {
           entry.etag = null
@@ -2886,40 +2957,108 @@ export class ConfigSyncManager {
           itemId: wireItemId,
           ciphertext: latest.ciphertext,
         })
+        const payloadItemId =
+          typeof remotePayload.itemId === 'string' && remotePayload.itemId.length > 0
+            ? remotePayload.itemId
+            : null
+        if (payloadItemId !== null && payloadItemId !== itemId && payloadItemId !== wireItemId) {
+          return { status: 'skipped' }
+        }
+        const sanitizedRemoteValue = this.sanitizeIncomingItem(
+          domain,
+          remotePayload.value,
+          remotePayload.deviceId,
+        )
+        if (sanitizedRemoteValue === null) {
+          return { status: 'skipped' }
+        }
+        if (!this.isItemEnabled(domain, itemId, sanitizedRemoteValue)) {
+          return { status: 'skipped' }
+        }
         const remoteRecord = createActiveRecord({
           domain,
           itemId,
-          value: remotePayload.value,
+          value: sanitizedRemoteValue,
           lamport: remotePayload.lamport,
           updatedAt: remotePayload.updatedAt,
           deviceId: remotePayload.deviceId,
           baseChecksum: remotePayload.baseChecksum,
         })
+        this.state.lamport = Math.max(this.state.lamport, remoteRecord.lamport)
         const merged = mergeCollectionItem(entry.record, remoteRecord, { now })
-        entry.etag = latest.etag
-        entry.revision = latest.revision
-        entry.remoteItemId = wireItemId
-        entry.record = merged.record
         if (merged.conflict) {
+          entry.etag = latest.etag
+          entry.revision = latest.revision
+          entry.remoteItemId = wireItemId
+          entry.record = merged.record
           delete entry.pendingUpload
           entry.conflictHold = true
           this.state.conflicts.push(merged.conflict)
           return { status: 'conflict', conflict: merged.conflict }
         }
         if (merged.winner === 'remote') {
-          delete entry.pendingUpload
-          entry.pendingApply = 'failed'
-          const remoteUpserts: SyncApplyBatch['upserts'] = [
-            { domain, itemId, value: structuredClone(remoteRecord.value) },
-          ]
-          const applyResult = await this.options.adapter.applyRemoteChanges({
-            settings: {},
-            upserts: remoteUpserts,
-            deletes: [],
+          const contentChanged =
+            entry.gated === true ||
+            entry.pendingApply !== undefined ||
+            entry.record.deleted ||
+            entry.record.checksum !== merged.record.checksum
+          const gateAllowed = await this.evaluateIncomingExecutableGate({
+            domain,
+            itemId,
+            value: sanitizedRemoteValue,
+            sourceDeviceId: remotePayload.deviceId,
+            record: merged.record,
+            state: this.state,
           })
-          this.recordApplyOutcomes(remoteUpserts, applyResult)
-          return { status: 'skipped' }
+          if (!gateAllowed) {
+            entry.etag = latest.etag
+            entry.revision = latest.revision
+            entry.remoteItemId = wireItemId
+            entry.gated = true
+            delete entry.pendingUpload
+            return { status: 'skipped' }
+          }
+          let backupCreated: SyncBackupSnapshot | null = null
+          if (contentChanged) {
+            if (domain !== 'secrets') {
+              if (this.disposed) return { status: 'skipped' }
+              const rawBefore = await this.options.adapter.readLocalInput()
+              const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
+              backupCreated = await this.backupStore.createBackup({
+                reason: 'pre-sync-apply',
+                domains: [domain],
+                optionalDomains: { ...this.optionalDomains },
+                itemCount: 1,
+                state: this.sanitizeBackupState(snapshotBefore),
+                now,
+              })
+            }
+            if (this.disposed) return { status: 'skipped' }
+          }
+          entry.etag = latest.etag
+          entry.revision = latest.revision
+          entry.remoteItemId = wireItemId
+          entry.gated = false
+          delete entry.pendingUpload
+          entry.record = merged.record
+          if (contentChanged) {
+            entry.pendingApply = 'failed'
+            const remoteUpserts: SyncApplyBatch['upserts'] = [
+              { domain, itemId, value: structuredClone(sanitizedRemoteValue) },
+            ]
+            const applyResult = await this.options.adapter.applyRemoteChanges({
+              settings: {},
+              upserts: remoteUpserts,
+              deletes: [],
+            })
+            this.recordApplyOutcomes(remoteUpserts, applyResult)
+          }
+          return { status: 'skipped', backupCreated }
         }
+        entry.etag = latest.etag
+        entry.revision = latest.revision
+        entry.remoteItemId = wireItemId
+        entry.record = merged.record
         entry.pendingUpload = true
         continue
       }
