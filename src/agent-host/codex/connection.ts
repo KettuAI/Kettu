@@ -97,6 +97,7 @@ import {
   fastTier,
   findModel,
   initialServiceTier,
+  isStandardTier,
   MODE_ID,
   modeFromPolicy,
   modeOf,
@@ -498,6 +499,39 @@ function extractConfiguredMcp(
 }
 
 /**
+ * Extracts the effective `service_tier` from `config/read`, honoring `projectTrusted` so
+ * untrusted project layers cannot override the user's configured tier.
+ */
+function extractConfiguredServiceTier(
+  response: ConfigReadResponse,
+  projectTrusted: boolean,
+): string | null {
+  const readTier = (value: unknown): string | null => {
+    if (!isRecord(value)) return null
+    const raw = typeof value.service_tier === 'string' ? value.service_tier : value.serviceTier
+    if (typeof raw !== 'string') return null
+    const trimmed = raw.trim()
+    return trimmed === '' ? null : trimmed
+  }
+  if (Array.isArray(response.layers) && response.layers.length > 0) {
+    let tier: string | null = null
+    let ignoredProjectTier = false
+    for (const layer of [...response.layers].reverse()) {
+      const layerTier = readTier(layer.config)
+      if (layerTier === null) continue
+      const active = projectTrusted || layer.name?.type !== 'project'
+      if (!active) {
+        ignoredProjectTier = true
+        continue
+      }
+      tier = layerTier
+    }
+    if (tier !== null || ignoredProjectTier) return tier
+  }
+  return readTier(response.config)
+}
+
+/**
  * Per-session config Codex takes at start: the folder trusted only once the user let its own
  * `.codex` settings apply, and otherwise untrusted, which loads none of them and keeps app-server
  * from writing the folder as trusted into the user's own `config.toml`; Kettu's MCP, with the
@@ -510,6 +544,8 @@ interface BuiltSessionConfig {
   config: Record<string, JsonValue>
   /** MCP server keys injected dynamically for this thread only (absent from `config.toml`). */
   dynamicMcpServers: ReadonlySet<string>
+  /** `config/read` response reused when checking Codex's configured `service_tier`. */
+  configResponse?: ConfigReadResponse | null
 }
 
 function sessionConfig(
@@ -1381,30 +1417,61 @@ export class CodexConnection implements AgentConnection {
     return [...new Set([...dirs, ...all.flat()])]
   }
 
+  private async readConfigForSession(cwd: string): Promise<ConfigReadResponse | null> {
+    try {
+      return await this.call<ConfigReadResponse>('config/read', {
+        includeLayers: true,
+        cwd,
+      })
+    } catch (error) {
+      if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
+        throw error
+      }
+      // Older Codex releases without `config/read` fall back cleanly.
+      return null
+    }
+  }
+
   private async configuredMcpServers(
     cwd: string,
     options: SessionOptions,
-  ): Promise<ConfiguredMcpServers | null> {
+  ): Promise<{ mcp: ConfiguredMcpServers | null; response: ConfigReadResponse | null }> {
     if (
       (options.mcpServers?.length ?? 0) === 0 &&
       (options.projectServers?.length ?? 0) === 0 &&
       !options.disableNativeComputerUse
     ) {
-      return null
+      return { mcp: null, response: null }
     }
-    try {
-      const response = await this.call<ConfigReadResponse>('config/read', {
-        includeLayers: true,
-        cwd,
-      })
-      return extractConfiguredMcp(response, options.projectTrusted === true)
-    } catch (error) {
-      if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
-        throw error
-      }
-      // Older Codex releases without `config/read` fall back to disk-based collision detection.
-      return null
+    const response = await this.readConfigForSession(cwd)
+    return {
+      mcp: response ? extractConfiguredMcp(response, options.projectTrusted === true) : null,
+      response,
     }
+  }
+
+  /**
+   * Resolves Codex's configured `service_tier` when `thread/start` or `thread/resume` returned
+   * `serviceTier: null` because the thread's initial model does not advertise that tier. Trusts
+   * `null` when the initial model does advertise the configured tier (e.g. account/policy disabled).
+   */
+  private async configuredServiceTierFallback(
+    cwd: string,
+    options: SessionOptions,
+    modelId: string,
+    cachedResponse?: ConfigReadResponse | null,
+  ): Promise<string | null> {
+    const response =
+      cachedResponse !== undefined && cachedResponse !== null
+        ? cachedResponse
+        : await this.readConfigForSession(cwd)
+    if (!response) return null
+    const raw = extractConfiguredServiceTier(response, options.projectTrusted === true)
+    if (isStandardTier(raw)) return null
+    const models = await this.listModels()
+    const model = findModel(models, modelId)
+    if (resolveServiceTier(raw, model) !== null) return null
+    return initialServiceTier(raw, undefined)
   }
 
   private async buildSessionConfig(
@@ -1415,12 +1482,13 @@ export class CodexConnection implements AgentConnection {
       this.trustRoots(cwd, options),
       this.configuredMcpServers(cwd, options),
     ])
-    const built = sessionConfig(cwd, options, folders, configured)
+    const built = sessionConfig(cwd, options, folders, configured.mcp)
     const providerConfig = options.providerLaunch?.codexThreadConfig?.config
     if (providerConfig) {
       return {
         config: { ...built.config, ...(providerConfig as Record<string, JsonValue>) },
         dynamicMcpServers: built.dynamicMcpServers,
+        configResponse: configured.response,
       }
     }
     const explicitProvider = explicitCodexModelProvider(options)
@@ -1428,9 +1496,10 @@ export class CodexConnection implements AgentConnection {
       return {
         config: { ...built.config, model_provider: explicitProvider },
         dynamicMcpServers: built.dynamicMcpServers,
+        configResponse: configured.response,
       }
     }
-    return built
+    return { ...built, configResponse: configured.response }
   }
 
   private async record(
@@ -1577,6 +1646,17 @@ export class CodexConnection implements AgentConnection {
       options.providerLaunch?.effortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
+    if (!codexProvider && !record.customProvider && effectiveResponse.serviceTier === null) {
+      const configuredTier = await this.configuredServiceTierFallback(
+        cwd,
+        options,
+        record.settings.model,
+        builtConfig.configResponse,
+      )
+      if (configuredTier !== null) {
+        record.settings = { ...record.settings, serviceTier: configuredTier }
+      }
+    }
     record.settings = { ...record.settings, mode: initialMode }
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     if (!hidden && this.startupConfigWarnings.size > 0) {
@@ -1586,7 +1666,10 @@ export class CodexConnection implements AgentConnection {
     }
     return {
       sessionId: record.id,
-      ...(await this.setup(record, codexProvider ? null : record.settings.serviceTier)),
+      ...(await this.setup(
+        record,
+        codexProvider || record.customProvider ? null : record.settings.serviceTier,
+      )),
     }
   }
 
@@ -1655,6 +1738,22 @@ export class CodexConnection implements AgentConnection {
       options.providerLaunch?.effortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
+    if (
+      !known &&
+      !codexProvider &&
+      !record.customProvider &&
+      effectiveResponse.serviceTier === null
+    ) {
+      const configuredTier = await this.configuredServiceTierFallback(
+        cwd,
+        options,
+        record.settings.model,
+        builtConfig.configResponse,
+      )
+      if (configuredTier !== null) {
+        record.settings = { ...record.settings, serviceTier: configuredTier }
+      }
+    }
     if (initialFullAccess) {
       record.settings = { ...record.settings, mode: 'agent-full-access' }
     }
@@ -1751,7 +1850,7 @@ export class CodexConnection implements AgentConnection {
   ): Promise<SessionSetup> {
     const record = await this.resume(sessionId, cwd, options)
     this.scheduleContextSync(record.id)
-    return this.setup(record)
+    return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
   }
 
   async readSessionProvider(
@@ -1815,7 +1914,7 @@ export class CodexConnection implements AgentConnection {
       }
     }
     this.scheduleContextSync(record.id)
-    return this.setup(record)
+    return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
   }
 
   /** The thread's history, oldest first, each item with its turn. */
@@ -2018,7 +2117,10 @@ export class CodexConnection implements AgentConnection {
     }
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     record.prompted = true
-    return { sessionId: record.id, ...(await this.setup(record)) }
+    return {
+      sessionId: record.id,
+      ...(await this.setup(record, record.customProvider ? null : record.settings.serviceTier)),
+    }
   }
 
   /**

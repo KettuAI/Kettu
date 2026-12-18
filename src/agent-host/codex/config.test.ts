@@ -215,14 +215,15 @@ describe('codex speed tiers config', () => {
     ).toThrow(ConfigValueError)
   })
 
-  it('omits serviceTierParam when unsupported and sends default/exact tier when supported', () => {
+  it('omits serviceTierParam for models without speed tiers and sends default/exact tier when supported', () => {
     expect(serviceTierParam({ serviceTier: null }, NO_SPEED_MODEL)).toBeUndefined()
     expect(serviceTierParam({ serviceTier: 'priority' }, NO_SPEED_MODEL)).toBeUndefined()
     expect(serviceTierParam({ serviceTier: null }, MULTI_TIER_MODEL)).toBe('default')
     expect(serviceTierParam({ serviceTier: 'fast' }, MULTI_TIER_MODEL)).toBe('priority')
     expect(serviceTierParam({ serviceTier: 'ultrafast' }, MULTI_TIER_MODEL)).toBe('ultrafast')
-    // Ultrafast is unsupported on a Fast-only model, so omit instead of sending an invalid tier.
-    expect(serviceTierParam({ serviceTier: 'ultrafast' }, FAST_ONLY_MODEL)).toBeUndefined()
+    // Ultrafast is unsupported on a Fast-only model, so UI displays Off and turns send "default"
+    // rather than omitting serviceTier and letting config.toml apply fast silently.
+    expect(serviceTierParam({ serviceTier: 'ultrafast' }, FAST_ONLY_MODEL)).toBe('default')
   })
 
   it('matches models by id or underlying model slug and resolves cross-form speed options', () => {

@@ -5224,13 +5224,14 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     const opened = await connection.newSession('/project')
     await connection.setConfigOption(opened.sessionId, 'service-tier', 'ultrafast')
 
-    // Switch to Fast-only model: ultrafast is unsupported, so fast-mode shows false and turn omits serviceTier.
+    // Switch to Fast-only model: ultrafast is unsupported, so fast-mode shows false and turn sends
+    // explicit serviceTier="default" so config.toml cannot silently run fast.
     const onFastOnly = await connection.setConfigOption(opened.sessionId, 'model', 'gpt-6.1-sol')
     expect(onFastOnly.find((o) => o.id === 'service-tier')).toBeUndefined()
     expect(onFastOnly.find((o) => o.id === 'fast-mode')?.value).toBe(false)
     const p1 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'on sol' }])
     await until(() => server.sent('turn/start').length === 1)
-    expect(server.sent('turn/start')[0]).not.toHaveProperty('serviceTier')
+    expect(server.sent('turn/start')[0]).toMatchObject({ serviceTier: 'default' })
     server.notify('turn/completed', {
       threadId: opened.sessionId,
       turn: turn('turn-1', 'completed'),
@@ -6459,6 +6460,120 @@ describe('inter-session notifications', () => {
       turn: turn('turn-1', 'completed'),
     })
     await p
+  })
+
+  it('propagates configured service_tier across modelSpeeds on no-speed default models and on resume/load/fork (#7270)', async () => {
+    const fastOnlyModel = {
+      id: 'gpt-6.3-astra',
+      displayName: 'gpt-6.3-astra',
+      description: 'Fast-only model',
+      supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: 'Balanced' }],
+      defaultReasoningEffort: 'medium',
+      serviceTiers: [{ id: 'priority', name: 'Fast', description: '1.5x speed' }],
+      isDefault: false,
+    }
+    const ultraModel = {
+      id: 'gpt-6.2-sol',
+      displayName: 'gpt-6.2-sol',
+      description: 'Multi-tier model',
+      supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: 'Balanced' }],
+      defaultReasoningEffort: 'medium',
+      serviceTiers: [
+        { id: 'priority', name: 'Fast', description: '1.5x speed' },
+        { id: 'ultrafast', name: 'Ultrafast', description: 'Fastest' },
+      ],
+      isDefault: false,
+    }
+    const noSpeedModel = {
+      id: 'gpt-6-luna',
+      displayName: 'gpt-6-luna',
+      description: 'No speed tiers',
+      supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'Quick' }],
+      defaultReasoningEffort: 'low',
+      serviceTiers: [],
+      isDefault: true,
+    }
+
+    const { server, connection } = await connect()
+    server.on('model/list', () => ({
+      data: [noSpeedModel, fastOnlyModel, ultraModel],
+      nextCursor: null,
+    }))
+    server.on('config/read', () => ({
+      config: { service_tier: 'fast' },
+      layers: [{ name: { type: 'user' }, config: { service_tier: 'fast' } }],
+    }))
+    // Codex 0.178.0 returns serviceTier: null on thread/start when the default model has no speed tiers.
+    server.on('thread/start', () =>
+      threadResponse('thread-nospeed-default', {
+        model: noSpeedModel.id,
+        serviceTier: null,
+      }),
+    )
+
+    const opened = await connection.newSession('/project')
+    expect(opened.config.find((o) => o.id === 'fast-mode')).toBeUndefined()
+    expect(opened.modelSpeeds?.[fastOnlyModel.id]).toMatchObject({
+      id: 'fast-mode',
+      type: 'boolean',
+      value: true,
+    })
+    expect(opened.modelSpeeds?.[ultraModel.id]).toMatchObject({
+      id: 'service-tier',
+      type: 'select',
+      value: 'priority',
+    })
+    expect(opened.modelSpeeds?.[noSpeedModel.id]).toBeNull()
+
+    // Switching from the no-speed default model to a fast-capable model shows Fast on and runs priority.
+    const switched = await connection.setConfigOption(opened.sessionId, 'model', fastOnlyModel.id)
+    expect(switched.find((o) => o.id === 'fast-mode')?.value).toBe(true)
+    const p1 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'fast turn' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({ serviceTier: 'priority' })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await p1
+
+    // When thread/start explicitly returns serviceTier: null for a model that DOES support fast,
+    // trust thread/start rather than overriding it from config/read.
+    server.on('thread/start', () =>
+      threadResponse('thread-explicit-null', {
+        model: fastOnlyModel.id,
+        serviceTier: null,
+      }),
+    )
+    const nullOnFastModel = await connection.newSession('/project')
+    expect(nullOnFastModel.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+    expect(nullOnFastModel.modelSpeeds?.[fastOnlyModel.id]?.value).toBe(false)
+
+    // Resumed, loaded, and forked fast threads populate modelSpeeds with their active speed tier.
+    server.on('thread/resume', (params) =>
+      threadResponse(params.threadId as string, {
+        model: fastOnlyModel.id,
+        serviceTier: 'priority',
+      }),
+    )
+    const resumed = await connection.resumeSession('thread-resume-fast', '/project')
+    expect(resumed.modelSpeeds?.[fastOnlyModel.id]?.value).toBe(true)
+    expect(resumed.modelSpeeds?.[ultraModel.id]?.value).toBe('priority')
+
+    server.on('thread/items/list', () => ({ data: [], nextCursor: null }))
+    const loaded = await connection.loadSession('thread-load-fast', '/project')
+    expect(loaded.modelSpeeds?.[fastOnlyModel.id]?.value).toBe(true)
+    expect(loaded.modelSpeeds?.[ultraModel.id]?.value).toBe('priority')
+
+    server.on('thread/fork', () =>
+      threadResponse('thread-fork-fast', {
+        model: fastOnlyModel.id,
+        serviceTier: 'priority',
+      }),
+    )
+    const forked = await connection.forkSession('thread-resume-fast', '/project')
+    expect(forked.modelSpeeds?.[fastOnlyModel.id]?.value).toBe(true)
+    expect(forked.modelSpeeds?.[ultraModel.id]?.value).toBe('priority')
   })
 
   it('calibrates session context usage from the rollout for historical reasoning and unreported tool outputs (#3315)', async () => {

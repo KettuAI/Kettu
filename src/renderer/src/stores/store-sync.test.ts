@@ -2406,6 +2406,134 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       preparedMod.clearOptionRefused(null, 'pi', 'thought_level')
       await expect(preparedMod.settleOptions(null, 'pi')).resolves.toBeUndefined()
     })
+
+    it('keeps unpicked Codex speed defaults out of startValues and picks while preserving explicit picks (#7270)', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const startOptionsMod = await import('@renderer/features/session/new-session/start-options')
+
+      const fastOff: ConfigOption = {
+        id: 'fast-mode',
+        name: 'Fast mode',
+        category: 'model_config',
+        type: 'boolean',
+        value: false,
+      }
+      const fastOn: ConfigOption = { ...fastOff, value: true }
+      const speedStd: ConfigOption = {
+        id: 'service-tier',
+        name: 'Speed',
+        category: 'model_config',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Standard' },
+          { value: 'priority', name: 'Fast' },
+          { value: 'ultrafast', name: 'Ultrafast' },
+        ],
+      }
+      const codexModel: ConfigOption = {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gpt-6-luna',
+        choices: [
+          { value: 'gpt-6-luna', name: '6 Luna' },
+          { value: 'gpt-6.3-astra', name: '6.3 Astra' },
+          { value: 'gpt-6.2-sol', name: '6.2 Sol' },
+        ],
+      }
+
+      const entry = {
+        agentId: 'codex' as const,
+        config: [codexModel],
+        levels: {},
+        speeds: {
+          'gpt-6.3-astra': fastOff,
+          'gpt-6.2-sol': speedStd,
+        },
+        noSpeeds: ['gpt-6-luna'],
+        remembered: {},
+        observedAt: 1,
+        pinned: [],
+        recent: [],
+      }
+
+      // 1. Switching to a speed-capable model without picking speed omits the default speed so it
+      // does not pollute remembered choices or override a changed config.toml.
+      expect(startOptionsMod.startValues(entry, { model: 'gpt-6.2-sol' })).toEqual({
+        model: 'gpt-6.2-sol',
+      })
+      expect(startOptionsMod.startValues(entry, { model: 'gpt-6.3-astra' })).toEqual({
+        model: 'gpt-6.3-astra',
+      })
+
+      // 2. An explicit speed pick is always sent even when it equals the cached default.
+      expect(
+        startOptionsMod.startValues(entry, { model: 'gpt-6.3-astra', 'fast-mode': false }),
+      ).toEqual({
+        model: 'gpt-6.3-astra',
+        'fast-mode': false,
+      })
+
+      // 3. Switching models on a prepared session carries the live speed across model representations
+      // instead of reverting to stale cached entry.speeds values.
+      const carried = startOptionsMod.preparedConfig(
+        [{ ...codexModel, value: 'gpt-6.3-astra' }, fastOn],
+        {},
+        { model: 'gpt-6.2-sol' },
+        undefined,
+        entry.speeds,
+        entry.noSpeeds,
+      )
+      expect(carried.find((o) => o.id === 'service-tier')?.value).toBe('priority')
+
+      // 4. Discarding or recreating a prepared session does not turn untouched fast-mode=false into
+      // an explicit pick, while still keeping options the user actually changed via setOption.
+      const prepConfig: ConfigOption[] = [{ ...codexModel, value: 'gpt-6.3-astra' }, fastOff]
+      optionsMod.useAgentOptionsStore.setState({
+        loaded: true,
+        byId: { codex: entry },
+        picks: {},
+        prepared: null,
+      })
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.prepare') {
+          return Promise.resolve(makePreparedSummary('prep-codex-1', 'codex', prepConfig))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await preparedMod.prepare({
+        hostId: null,
+        agentId: 'codex',
+        projectPath: '/project',
+        parentId: null,
+      })
+      // User never touched fast-mode; host drops the prepared session (e.g. after config.toml edit).
+      expect(preparedMod.preparedRemoved('prep-codex-1')).toBe(true)
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toBeUndefined()
+
+      // When the user explicitly sets fast-mode=false on a prepared session, discarding keeps it.
+      await preparedMod.prepare({
+        hostId: null,
+        agentId: 'codex',
+        projectPath: '/project',
+        parentId: null,
+      })
+      preparedMod.setOption(null, 'codex', 'fast-mode', false)
+      await preparedMod.settleOptions(null, 'codex')
+      preparedMod.discardPrepared()
+      expect(optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex')).toEqual(
+        {
+          'fast-mode': false,
+        },
+      )
+      preparedMod.sessionStarted(null, 'codex', 'final-session')
+    })
   })
 
   describe('files store missing & changedOnDisk recovery (#6482)', () => {

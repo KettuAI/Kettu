@@ -178,6 +178,14 @@ export interface CodexCatalogSnapshot {
   catalogPath: string | null
 }
 
+function configuredServiceTier(config: Record<string, unknown>): string | null {
+  const profileName = nonEmptyString(config.profile)
+  const profiles = isObject(config.profiles) ? config.profiles : null
+  const activeProfile =
+    profileName && profiles && isObject(profiles[profileName]) ? profiles[profileName] : null
+  return nonEmptyString(activeProfile?.service_tier) ?? nonEmptyString(config.service_tier)
+}
+
 function configuredCatalogPath(
   config: Record<string, unknown>,
   codexHome: string,
@@ -219,10 +227,12 @@ export async function fingerprintCodexCatalog(
   const configStat = await statOrNull(configPath)
   const config = configStat?.isFile() ? await readCodexConfig(configPath) : {}
   const catalogPath = configuredCatalogPath(config, codexHome, platform)
+  const serviceTier = configuredServiceTier(config)
   const catalogStat = catalogPath ? await statOrNull(catalogPath) : null
 
   const hash = createHash('sha256')
   hash.update(`home:${pathKey(codexHome, platform)}\n`)
+  hash.update(`service_tier:${serviceTier ?? 'none'}\n`)
 
   let latestMtimeMs = 0
   let exists = false

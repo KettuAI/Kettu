@@ -1691,6 +1691,8 @@ interface Prepared {
   scratch: boolean
   /** Whether `newSession` was launched with the harness full-access flag. */
   fullAccess: boolean
+  /** Whether an external config file change triggered a refresh right before this prepare opened. */
+  externalConfigChanged?: boolean
   /** Resolves once an in-flight `adopt` either claims this session or declines it. */
   adopting: Promise<void> | null
   unwatch: (() => void) | null
@@ -1956,6 +1958,10 @@ interface Live {
   listedTitleTimer: ReturnType<typeof setTimeout> | null
   /** The values New session chose, set once `session/new` answers, also after a sign-in. */
   startValues: Record<string, string | boolean>
+  /** Option ids explicitly provided by the caller on `sessions.create` (not from remembered defaults). */
+  explicitStartKeys?: Set<string>
+  /** Whether an external config file change was observed right before this session started. */
+  externalConfigChanged?: boolean
   /** Categories explicitly configured by a Bot so external folder default changes never strip them. */
   explicitStartCategories?: Set<ConfigOption['category']>
   /** Option ids in `startValues` that came from defaults/inheritance and must not be remembered. */
@@ -18300,8 +18306,13 @@ export class SessionManager {
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
     const options = resolvedProvider.options
-    await agents.syncExternalConfig?.(params.agentId, projectPath)
+    const externalConfigChanged =
+      (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
     const live = this.makeLive(record, false, 'starting')
+    if (externalConfigChanged) live.externalConfigChanged = true
+    if (Object.keys(options).length > 0) {
+      live.explicitStartKeys = new Set(Object.keys(options))
+    }
     live.unread = false
     live.used = true
     if (params.language !== undefined) live.titleLanguage = params.language
@@ -19016,7 +19027,9 @@ export class SessionManager {
       params.projectPath === null
         ? undefined
         : await this.deps.projects.resolveDirectory(params.projectPath).catch(() => undefined)
-    if (await this.deps.agents.syncExternalConfig?.(params.agentId, configFolder)) {
+    const externalConfigChanged =
+      (await this.deps.agents.syncExternalConfig?.(params.agentId, configFolder)) === true
+    if (externalConfigChanged) {
       slot.stale = true
     }
     const held = slot.next ?? (slot.stale ? null : slot.current)
@@ -19052,7 +19065,7 @@ export class SessionManager {
       }
       return this.summary(held.id)
     }
-    const live = await this.openPrepared(params, portId, key)
+    const live = await this.openPrepared(params, portId, key, externalConfigChanged)
     if (slot.next && slot.next !== live) void this.dropPrepared(slot.next)
     slot.next = live
     try {
@@ -19111,6 +19124,7 @@ export class SessionManager {
     params: PrepareParams & { options?: Record<string, string | boolean> },
     portId: string,
     key: string,
+    externalConfigChanged = false,
   ): Promise<Live> {
     const { projects, scratch } = this.deps
     let projectPath: string
@@ -19189,6 +19203,7 @@ export class SessionManager {
       opening: Promise.resolve(),
       scratch: params.projectPath === null && params.parentId === undefined,
       fullAccess: false,
+      ...(externalConfigChanged ? { externalConfigChanged: true } : {}),
       adopting: null,
       unwatch: null,
     }
@@ -19385,6 +19400,7 @@ export class SessionManager {
           pathKey(live.record.projectPath, this.deps.platform),
           setup.modelLevels,
           setup.modelSpeeds,
+          live.prepared?.externalConfigChanged ? { externalConfigChanged: true } : undefined,
         ) ?? [])
     if (own.length > 0 && !poisonedAgyNew)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
@@ -20083,6 +20099,7 @@ export class SessionManager {
           pathKey(live.record.projectPath, this.deps.platform),
           setup.modelLevels,
           setup.modelSpeeds,
+          live.externalConfigChanged ? { externalConfigChanged: true } : undefined,
         ) ?? [])
     if (own.length > 0 && !poisonedAgyNew)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
@@ -20096,8 +20113,19 @@ export class SessionManager {
       live.record.remoteStartedBy === undefined
     ) {
       const isBotSession = live.record.origin === 'bot_main' || live.record.origin === 'bot_work'
-      for (const { option, wanted } of replaced) {
+      for (const { option, wanted, rememberedId } of replaced) {
         if (isBotSession && live.explicitStartCategories?.has(option.category)) continue
+        const keysToCheck =
+          rememberedId && rememberedId !== option.id ? [rememberedId, option.id] : [option.id]
+        const explicitlyPicked = keysToCheck.some((k) => {
+          if (live.explicitStartKeys?.has(k)) return true
+          const peer = peerSpeedOptionId(k)
+          return peer !== null && Boolean(live.explicitStartKeys?.has(peer))
+        })
+        if (explicitlyPicked) continue
+        if (rememberedId && rememberedId !== option.id && rememberedId in live.startValues) {
+          delete live.startValues[rememberedId]
+        }
         if (live.startValues[option.id] === wanted) delete live.startValues[option.id]
       }
     }
