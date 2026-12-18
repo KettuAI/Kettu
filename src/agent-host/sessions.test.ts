@@ -20600,6 +20600,344 @@ describe('implicit adoption of in-flight prepared sessions (#3736)', () => {
     expect(newSession).toHaveBeenCalledTimes(2)
     expect(created.id).not.toBe(prep.id)
   })
+
+  it('adopts a full-access prepared Antigravity session on model-only implicit create while blocking explicit ordinary mode (#6999)', async () => {
+    const repo = path.join(dir, 'repo-6999-agy')
+    await mkdir(repo, { recursive: true })
+
+    const sent: { method: string; params: Record<string, unknown> }[] = []
+    const sessionState = new Map<string, { model: string; mode: string; fullFlag: boolean }>()
+    let nextSessionNum = 0
+    const optionsFor = (s: { model: string; mode: string }) => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        currentValue: s.model,
+        options: [
+          { value: 'gemini-default', name: 'Gemini Default' },
+          { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+        ],
+      },
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode' as const,
+        type: 'select' as const,
+        currentValue: s.mode,
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ]
+
+    const app = agent({ name: 'agy-6999' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.0' },
+        authMethods: [],
+        _meta: { 'sh.kettu/session-flag': '--dangerously-skip-permissions' },
+      }))
+      .onRequest(methods.agent.session.new, (ctx) => {
+        sent.push({ method: 'new', params: ctx.params as never })
+        const sessionId = `agy-${++nextSessionNum}`
+        const meta = ctx.params._meta as Record<string, unknown> | undefined
+        const state = {
+          model: 'gemini-default',
+          mode: 'default',
+          fullFlag: meta?.['sh.kettu/session-flag'] === true,
+        }
+        sessionState.set(sessionId, state)
+        return { sessionId, configOptions: optionsFor(state) }
+      })
+      .onRequest(methods.agent.session.close, (ctx) => {
+        sent.push({ method: 'close', params: ctx.params as never })
+        return {}
+      })
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        const { sessionId, configId, value } = ctx.params as {
+          sessionId: string
+          configId: 'model' | 'mode'
+          value: string
+        }
+        sent.push({ method: `set ${configId}=${value}`, params: ctx.params as never })
+        const state = sessionState.get(sessionId)!
+        state[configId] = value
+        return { configOptions: optionsFor(state) }
+      })
+      .onRequest(methods.agent.session.prompt, (ctx) => {
+        sent.push({ method: 'prompt', params: ctx.params as never })
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+    })
+    const init = await connection.initialize('1.0.0')
+    const runtime = { agentId: 'antigravity', init, connection }
+    const agents = {
+      name: () => 'Google Antigravity',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => connection.offersFullAccess?.() === true,
+      status: () => ({ capabilities: init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        settings: { startModes: { antigravity: 'dangerously-skip-permissions' } },
+      },
+    )
+    await sessions.load()
+
+    try {
+      // 1. Model-only implicit create adopts the full-access prepared session (same Kettu & ACP ID).
+      const prep = await sessions.prepare(
+        {
+          agentId: 'antigravity',
+          projectPath: repo,
+          options: { model: 'gemini-4-hydrogen' },
+        },
+        'win-1',
+      )
+      expect(prep.acpSessionId).toBe('agy-1')
+      expect(sessionState.get('agy-1')?.fullFlag).toBe(true)
+
+      sent.length = 0
+      const created = await sessions.create(
+        {
+          agentId: 'antigravity',
+          projectPath: repo,
+          options: { model: 'gemini-4-hydrogen' },
+          prompt: [{ type: 'text', text: 'first send' }],
+        },
+        'win-1',
+      )
+      await vi.waitFor(() => expect(sent.some((item) => item.method === 'prompt')).toBe(true))
+      expect(created.id).toBe(prep.id)
+      expect(created.acpSessionId).toBe('agy-1')
+      expect(sent.map((item) => item.method)).toEqual(['prompt'])
+      expect(sent[0]!.params.sessionId).toBe('agy-1')
+
+      // 2. Explicit switch to ordinary permissions must still decline reuse of a full-access prepared session.
+      const prep2 = await sessions.prepare(
+        {
+          agentId: 'antigravity',
+          projectPath: repo,
+          options: { model: 'gemini-4-hydrogen' },
+        },
+        'win-1',
+      )
+      expect(prep2.acpSessionId).toBe('agy-2')
+      expect(sessionState.get('agy-2')?.fullFlag).toBe(true)
+
+      sent.length = 0
+      const ordinary = await sessions.create(
+        {
+          agentId: 'antigravity',
+          projectPath: repo,
+          options: { model: 'gemini-4-hydrogen', mode: 'auto' },
+          prompt: [{ type: 'text', text: 'must stay ordinary' }],
+        },
+        'win-1',
+      )
+      await vi.waitFor(() => expect(sent.some((item) => item.method === 'prompt')).toBe(true))
+      expect(ordinary.id).not.toBe(prep2.id)
+      expect(ordinary.acpSessionId).toBe('agy-3')
+      expect(sessionState.get('agy-3')?.fullFlag).toBe(false)
+      await sessions.discard(prep2.id)
+    } finally {
+      connection.close()
+      await sessions.flush()
+    }
+  })
+
+  it('uses remembered and inherited full-access options in implicit adopt while honoring explicit ordinary overrides (#6999)', async () => {
+    const repo = path.join(dir, 'repo-6999-remembered-inherited')
+    await mkdir(repo, { recursive: true })
+
+    let sessionSeq = 0
+    const newCalls: Array<{ fullAccess?: boolean }> = []
+    const makeConfig = (fullAccess?: boolean) => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        value: 'sonnet',
+        choices: [
+          { value: 'sonnet', name: 'Sonnet' },
+          { value: 'opus', name: 'Opus' },
+        ],
+      },
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode' as const,
+        type: 'select' as const,
+        value: fullAccess ? 'bypassPermissions' : 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+    ]
+    const newSession = vi.fn(async (_cwd: string, options?: { fullAccess?: boolean }) => {
+      sessionSeq += 1
+      newCalls.push({ fullAccess: options?.fullAccess })
+      return { sessionId: `acp-6999-${sessionSeq}`, config: makeConfig(options?.fullAccess) }
+    })
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession,
+      setConfigOption: vi.fn(async (_sid: string, id: string, value: string | boolean) =>
+        makeConfig(id === 'mode' ? value === 'bypassPermissions' : true).map((opt) =>
+          opt.id === id ? { ...opt, value: String(value) } : opt,
+        ),
+      ),
+      deleteSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'claude-code' as const,
+      init: {
+        capabilities: {
+          deleteSession: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    // 1. Remembered full-access mode (no settings.startModes): model-only implicit adopt reuses prepared session.
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+    const fullConfig = makeConfig(true)
+    optionsStore.opened('claude-code', fullConfig)
+    optionsStore.chose('claude-code', fullConfig[1]!, 'bypassPermissions', fullConfig)
+    const { sessions: rememberedSessions } = manager({}, { agents, options: optionsStore })
+    await rememberedSessions.load()
+
+    try {
+      const prepRemembered = await rememberedSessions.prepare(
+        { agentId: 'claude-code', projectPath: repo },
+        'win-rem',
+      )
+      expect(newCalls.at(-1)?.fullAccess).toBe(true)
+
+      const adoptedRemembered = await rememberedSessions.create(
+        {
+          agentId: 'claude-code',
+          projectPath: repo,
+          options: { model: 'opus' },
+        },
+        'win-rem',
+      )
+      expect(adoptedRemembered.id).toBe(prepRemembered.id)
+      expect(newSession).toHaveBeenCalledTimes(1)
+
+      // Explicit ordinary mode still blocks reuse even when remembered mode is full access.
+      const prepRemembered2 = await rememberedSessions.prepare(
+        { agentId: 'claude-code', projectPath: repo },
+        'win-rem',
+      )
+      const ordinaryRemembered = await rememberedSessions.create(
+        {
+          agentId: 'claude-code',
+          projectPath: repo,
+          options: { model: 'opus', mode: 'default' },
+        },
+        'win-rem',
+      )
+      expect(ordinaryRemembered.id).not.toBe(prepRemembered2.id)
+      expect(newCalls.at(-1)?.fullAccess).toBeUndefined()
+      await rememberedSessions.discard(prepRemembered2.id)
+    } finally {
+      await rememberedSessions.flush()
+      await optionsStore.flush()
+    }
+
+    // 2. Child sub-session inheriting full-access from parent: model-only implicit adopt reuses prepared child,
+    // while explicit ordinary mode still blocks reuse.
+    const { sessions: childSessions } = manager({}, { agents })
+    await childSessions.load()
+
+    try {
+      const parent = await childSessions.create(
+        {
+          agentId: 'claude-code',
+          projectPath: repo,
+          options: { mode: 'bypassPermissions' },
+        },
+        'win-parent',
+      )
+      const beforeChildPrepare = newSession.mock.calls.length
+      const childPrep = await childSessions.prepare(
+        { agentId: 'claude-code', projectPath: repo, parentId: parent.id },
+        'win-child',
+      )
+      expect(newCalls.at(-1)?.fullAccess).toBe(true)
+
+      const adoptedChild = await childSessions.create(
+        {
+          agentId: 'claude-code',
+          projectPath: repo,
+          parentId: parent.id,
+          options: { model: 'opus' },
+        },
+        'win-child',
+      )
+      expect(adoptedChild.id).toBe(childPrep.id)
+      expect(newSession).toHaveBeenCalledTimes(beforeChildPrepare + 1)
+
+      const childPrep2 = await childSessions.prepare(
+        { agentId: 'claude-code', projectPath: repo, parentId: parent.id },
+        'win-child',
+      )
+      const ordinaryChild = await childSessions.create(
+        {
+          agentId: 'claude-code',
+          projectPath: repo,
+          parentId: parent.id,
+          options: { model: 'opus', mode: 'default' },
+        },
+        'win-child',
+      )
+      expect(ordinaryChild.id).not.toBe(childPrep2.id)
+      expect(newCalls.at(-1)?.fullAccess).toBeUndefined()
+      await childSessions.discard(childPrep2.id)
+    } finally {
+      await childSessions.flush()
+    }
+  })
 })
 
 describe('persisted output speed and lastRequest (#3850)', () => {

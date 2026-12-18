@@ -3,6 +3,7 @@
 import {
   agent,
   methods,
+  RequestError,
   type AnyMessage,
   type SessionUpdate,
 } from '@agentclientprotocol/sdk/unstable'
@@ -1187,6 +1188,158 @@ describe('CodeBuddy initial runtime model sync (#6629)', () => {
       expect(otherSetCalls).toEqual([])
     } finally {
       otherConn.close()
+    }
+  })
+
+  it('retries transient CodeBuddy model sync once, fails prompt with retryable error on persistent RPC error, and proceeds on -32601 (#6970)', async () => {
+    const makeConfig = (value: string) => [
+      {
+        type: 'select' as const,
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        currentValue: value,
+        options: [
+          { value: 'hy4std', name: 'Hy4' },
+          { value: 'hy4flash-free', name: 'Hy4 Flash' },
+        ],
+      },
+    ]
+
+    // 1. Transient failure succeeds on automatic single retry before sending first prompt.
+    {
+      let setAttempts = 0
+      const runtimeModels = new Map<string, string>()
+      const prompts: string[] = []
+      const app = agent({ name: 'codebuddy-retry-once' })
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: {} }))
+        .onRequest(methods.agent.session.new, () => ({
+          sessionId: 'cb-retry-1',
+          configOptions: makeConfig('hy4std'),
+        }))
+        .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+          setAttempts++
+          if (setAttempts === 1) {
+            throw new RequestError(-32603, 'transient model sync failure')
+          }
+          runtimeModels.set(ctx.params.sessionId, String(ctx.params.value))
+          return { configOptions: makeConfig(String(ctx.params.value)) }
+        })
+        .onRequest(methods.agent.session.prompt, (ctx) => {
+          prompts.push(runtimeModels.get(ctx.params.sessionId) ?? 'hy4flash-free')
+          return { stopReason: 'end_turn' as const }
+        })
+
+      const conn = AcpConnection.connect(inProcessTransport(app), {
+        agentId: 'codebuddy',
+        name: 'Codebuddy Code',
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      })
+      try {
+        await conn.initialize('0.1.83')
+        const opened = await conn.newSession('/repo')
+        const result = await conn.prompt(opened.sessionId, [{ type: 'text', text: 'first' }])
+        expect(result.stopReason).toBe('end_turn')
+        expect(setAttempts).toBe(2)
+        expect(prompts).toEqual(['hy4std'])
+      } finally {
+        conn.close()
+      }
+    }
+
+    // 2. Persistent RPC failure blocks first prompt after one retry without calling session/prompt;
+    // a subsequent manual retry syncs and sends the prompt with Hy4.
+    {
+      let setAttempts = 0
+      const runtimeModels = new Map<string, string>()
+      const prompts: string[] = []
+      const app = agent({ name: 'codebuddy-fail-prompt' })
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: {} }))
+        .onRequest(methods.agent.session.new, () => ({
+          sessionId: 'cb-fail-1',
+          configOptions: makeConfig('hy4std'),
+        }))
+        .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+          setAttempts++
+          if (setAttempts <= 2) {
+            throw new RequestError(-32603, 'upstream model sync failed')
+          }
+          runtimeModels.set(ctx.params.sessionId, String(ctx.params.value))
+          return { configOptions: makeConfig(String(ctx.params.value)) }
+        })
+        .onRequest(methods.agent.session.prompt, (ctx) => {
+          prompts.push(runtimeModels.get(ctx.params.sessionId) ?? 'hy4flash-free')
+          return { stopReason: 'end_turn' as const }
+        })
+
+      const conn = AcpConnection.connect(inProcessTransport(app), {
+        agentId: 'codebuddy',
+        name: 'Codebuddy Code',
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      })
+      try {
+        await conn.initialize('0.1.83')
+        const opened = await conn.newSession('/repo')
+        await expect(
+          conn.prompt(opened.sessionId, [{ type: 'text', text: 'first' }]),
+        ).rejects.toMatchObject({
+          kind: 'agent_error',
+          message: expect.stringContaining('hy4std'),
+        })
+        expect(setAttempts).toBe(2)
+        expect(prompts).toEqual([])
+
+        // Manual retry now succeeds on attempt 3 and sends prompt with synced model.
+        const retried = await conn.prompt(opened.sessionId, [{ type: 'text', text: 'first' }])
+        expect(retried.stopReason).toBe('end_turn')
+        expect(setAttempts).toBe(3)
+        expect(prompts).toEqual(['hy4std'])
+      } finally {
+        conn.close()
+      }
+    }
+
+    // 3. Method not found (-32601) is treated as unsupported without retrying and lets prompts proceed.
+    {
+      const calls: string[] = []
+      const transport = rawJsonRpcTransport((method) => {
+        calls.push(method)
+        if (method === 'initialize') return { protocolVersion: 1, agentCapabilities: {} }
+        if (method === 'session/new') {
+          return { sessionId: 'cb-unsupported-1', configOptions: makeConfig('hy4std') }
+        }
+        if (method === 'session/prompt') return { stopReason: 'end_turn' }
+        throw { code: -32601, message: `Method not found: ${method}` }
+      })
+      const conn = AcpConnection.connect(transport, {
+        agentId: 'codebuddy',
+        name: 'Codebuddy Code',
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      })
+      try {
+        await conn.initialize('0.1.83')
+        const opened = await conn.newSession('/repo')
+        calls.length = 0
+        await conn.prompt(opened.sessionId, [{ type: 'text', text: 'first' }])
+        await conn.prompt(opened.sessionId, [{ type: 'text', text: 'second' }])
+        expect(calls).toEqual([
+          'session/set_config_option',
+          'session/set_model',
+          'session/prompt',
+          'session/prompt',
+        ])
+      } finally {
+        conn.close()
+      }
     }
   })
 })

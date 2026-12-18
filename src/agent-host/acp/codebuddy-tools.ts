@@ -157,6 +157,12 @@ export interface CodebuddyInitialModel {
   readonly value: string
 }
 
+/** Outcome of explicitly syncing CodeBuddy's reported initial model before the first prompt. */
+export type CodebuddyModelSyncResult =
+  | { status: 'synced'; config: ConfigOption[] | null }
+  | { status: 'unsupported' }
+  | { status: 'failed'; model: string; error: unknown }
+
 /** Extracts the selectable model option and non-empty current value from a CodeBuddy session config. */
 export function codebuddyModelSelection(
   config: readonly ConfigOption[],
