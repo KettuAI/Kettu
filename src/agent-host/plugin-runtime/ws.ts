@@ -28,6 +28,8 @@ import {
 
 const MAX_HEADERS = 32
 const HEADER_NAME = /^[A-Za-z0-9-]{1,100}$/
+// RFC 6455 / RFC 7230 token characters accepted in Sec-WebSocket-Protocol.
+const PROTOCOL_TOKEN = /^[!#$%&'*+\-.0-9A-Z^_`|a-z~]+$/
 const FORBIDDEN_HEADERS = new Set([
   'host',
   'connection',
@@ -131,16 +133,21 @@ export class PluginWebSockets {
       if (
         !Array.isArray(rawOptions.protocols) ||
         rawOptions.protocols.length > 8 ||
-        !rawOptions.protocols.every((p) => typeof p === 'string' && p.length > 0 && p.length <= 128)
+        !rawOptions.protocols.every(
+          (p) => typeof p === 'string' && p.length > 0 && p.length <= 128 && PROTOCOL_TOKEN.test(p),
+        )
       ) {
-        throw new Error('protocols must be an array of at most 8 non-empty strings')
+        throw new Error('protocols must be an array of at most 8 valid subprotocol tokens')
       }
-      protocols = rawOptions.protocols as string[]
+      const uniqueProtocols = new Set(rawOptions.protocols as string[])
+      if (uniqueProtocols.size !== rawOptions.protocols.length) {
+        throw new Error('protocols must not contain duplicates')
+      }
+      protocols = [...uniqueProtocols]
     }
 
     const id = `ws_${randomUUID().replace(/-/g, '').slice(0, 12)}`
     const managed: ManagedSocket = { id, pluginId, ws: null, agent: null, closed: false }
-    this.sockets.set(id, managed)
 
     const httpEquivalent = new URL(url.toString().replace(/^ws/, 'http'))
     const env = this.deps.env ? this.deps.env() : {}
@@ -148,16 +155,36 @@ export class PluginWebSockets {
 
     if (resolved.url !== null || bypassedByNoProxy || !this.deps.resolveSystemProxy) {
       this.attachSocket(managed, url, httpEquivalent, custom, headers, protocols, resolved)
+      this.sockets.set(id, managed)
     } else {
-      void resolveProxyForUrl(
-        httpEquivalent,
-        env,
-        this.platform,
-        this.deps.resolveSystemProxy,
-      ).then((asyncResolved) => {
-        if (managed.closed || !this.sockets.has(id)) return
-        this.attachSocket(managed, url, httpEquivalent, custom, headers, protocols, asyncResolved)
-      })
+      // Reserve the slot while system proxy resolution is in flight so maxSockets and close() work.
+      this.sockets.set(id, managed)
+      let asyncResolved: ResolvedProxy = { url: null, source: 'direct' }
+      void resolveProxyForUrl(httpEquivalent, env, this.platform, this.deps.resolveSystemProxy)
+        .then((proxy) => {
+          asyncResolved = proxy
+          if (managed.closed || !this.sockets.has(id)) return
+          this.attachSocket(managed, url, httpEquivalent, custom, headers, protocols, proxy)
+        })
+        .catch((error: unknown) => {
+          const removed = this.sockets.get(id)
+          const wasOpen = removed !== undefined && !removed.closed
+          managed.closed = true
+          this.sockets.delete(id)
+          managed.agent?.destroy()
+          managed.agent = null
+          if (!wasOpen) return
+          const formatted = formatPluginNetworkError(error, httpEquivalent, asyncResolved)
+          this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.error, {
+            id,
+            message: formatted.message.slice(0, 500),
+          })
+          this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.close, {
+            id,
+            code: 1006,
+            reason: formatted.message.slice(0, 200),
+          })
+        })
     }
 
     return { id }
@@ -179,7 +206,6 @@ export class PluginWebSockets {
           ...(this.deps.ca !== undefined ? { ca: this.deps.ca } : {}),
         })
       : null
-    managed.agent = agent
 
     const clientOptions: WebSocket.ClientOptions = {
       headers,
@@ -190,12 +216,19 @@ export class PluginWebSockets {
       ...(isSecure && this.deps.ca !== undefined ? { ca: this.deps.ca } : {}),
     }
 
-    const ws = this.deps.createSocket
-      ? this.deps.createSocket(url.toString(), protocols, clientOptions)
-      : protocols
-        ? new WebSocket(url.toString(), protocols, clientOptions)
-        : new WebSocket(url.toString(), clientOptions)
+    let ws: WebSocket
+    try {
+      ws = this.deps.createSocket
+        ? this.deps.createSocket(url.toString(), protocols, clientOptions)
+        : protocols
+          ? new WebSocket(url.toString(), protocols, clientOptions)
+          : new WebSocket(url.toString(), clientOptions)
+    } catch (error) {
+      agent?.destroy()
+      throw error
+    }
 
+    managed.agent = agent
     managed.ws = ws
 
     ws.on('open', () => {

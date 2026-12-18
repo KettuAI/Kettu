@@ -97,10 +97,17 @@ export class PluginFiles {
   claimFiles(pluginId: string, message: unknown): unknown {
     if (!isRecord(message) || !Array.isArray(message.files)) return message
     const items: unknown[] = message.files
+    const seen = new Set<string>()
     for (const item of items) {
-      if (isRecord(item) && item.handle !== undefined && !this.has(pluginId, item.handle)) {
+      if (!isRecord(item) || item.handle === undefined) continue
+      if (
+        typeof item.handle !== 'string' ||
+        seen.has(item.handle) ||
+        !this.has(pluginId, item.handle)
+      ) {
         throw new Error('A file handle is unknown, already used or expired')
       }
+      seen.add(item.handle)
     }
     const files = items.map((item) =>
       isRecord(item) && item.handle !== undefined
