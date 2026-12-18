@@ -4,7 +4,12 @@ import { execFile, type ChildProcess, type ExecFileException } from 'node:child_
 import { stat } from 'node:fs/promises'
 import type { Platform } from '@shared/platform'
 import { t, tEnglish } from '../i18n'
-import { descendantsOf, processControl, type ProcessControl } from '../process-tree'
+import {
+  descendantsOf,
+  processControl,
+  type ProcessControl,
+  type ToolOptions,
+} from '../process-tree'
 import { findWindowsExecutable } from './executable'
 
 export type ExecFailure =
@@ -47,8 +52,8 @@ export type Exec = (
 
 export interface ExecRunner {
   exec: Exec
-  /** Terminates every running child and makes later results report `killed`. */
-  killAll(): void
+  /** Terminates every running child tree and makes later results report `killed`. */
+  killAll(): Promise<void>
 }
 
 // No locale: the few human-readable outputs that are matched (shortstat, error
@@ -141,18 +146,39 @@ export interface CreateExecOptions {
 }
 
 /**
- * Ends a command that ran out of time and what it started, such as the git push under
+ * Ends one or more commands and everything they started, such as the git push under
  * `gh repo create --push`, which would otherwise run on: `taskkill /T` on Windows; elsewhere
- * its descendants, listed while it still runs, since its children lose it as their parent once
- * it is gone. They share the agent host's process group, so the group is not signalled.
+ * their descendants, listed while they still run, since children lose their parent once it is
+ * gone. They share the agent host's process group, so the group is not signalled.
  */
-async function stopTree(control: ProcessControl, pid: number): Promise<void> {
+async function stopTree(
+  control: ProcessControl,
+  pids: number | readonly number[],
+  tools?: ToolOptions,
+): Promise<void> {
+  const roots = typeof pids === 'number' ? [pids] : pids
+  if (roots.length === 0) return
   if (control.platform === 'win32') {
-    await control.taskkill([pid]).catch(() => {})
-    return
+    try {
+      await control.taskkill([...roots], tools)
+      return
+    } catch {
+      for (const pid of roots) {
+        try {
+          control.kill(pid, 'SIGKILL')
+        } catch {
+          // Already gone.
+        }
+      }
+      return
+    }
   }
-  const rows = await control.list().catch(() => [])
-  for (const target of [pid, ...descendantsOf(rows, pid).map((row) => row.pid)]) {
+  const rows = await control.list(tools).catch(() => [])
+  const targets = new Set<number>(roots)
+  for (const pid of roots) {
+    for (const row of descendantsOf(rows, pid)) targets.add(row.pid)
+  }
+  for (const target of targets) {
     try {
       control.kill(target, 'SIGKILL')
     } catch {
@@ -178,6 +204,7 @@ export function createExec(
   const children = new Set<ChildProcess>()
   const resolved = new Map<string, string>()
   let stopped = false
+  let stopping: Promise<void> | null = null
 
   interface SlotWaiter {
     priority: ExecPriority
@@ -410,6 +437,17 @@ export function createExec(
                 })
                 return
               }
+              if (stopped) {
+                resolve({
+                  code: null,
+                  stdout,
+                  stderr,
+                  failure: 'killed',
+                  message: 'The git service was disposed',
+                  durationMs,
+                })
+                return
+              }
               if (!error) {
                 resolve({ code: 0, stdout, stderr, failure: null, message: '', durationMs })
                 return
@@ -478,8 +516,16 @@ export function createExec(
           waiter.cancel(failed('killed', 'The git service was disposed'))
         }
       }
-      for (const child of children) child.kill()
+      const pids: number[] = []
+      for (const child of children) {
+        if (child.pid !== undefined) pids.push(child.pid)
+        else child.kill()
+      }
       children.clear()
+      if (pids.length === 0) return stopping ?? Promise.resolve()
+      const current = stopTree(control, pids, { quitting: true })
+      stopping = stopping ? Promise.all([stopping, current]).then(() => undefined) : current
+      return stopping
     },
   }
 }

@@ -295,7 +295,119 @@ describe('createExec dedicated git status pool, queue budget, and priority', () 
     expect(order[2]).toBe('fg-urgent')
     expect(order.slice(3)).toEqual(['bg-1', 'bg-2'])
 
-    runner.killAll()
+    await runner.killAll()
+  })
+
+  it('killAll() terminates descendant processes on POSIX and reports killed (#6923)', async () => {
+    const childPid = 41_001
+    const grandchildPid = 41_002
+    const killed: Array<{ target: number; signal: NodeJS.Signals | 0 }> = []
+    let listOptions: { quitting?: boolean } | undefined
+    let finishChild:
+      ((error: ExecFileException | null, stdout: string, stderr: string) => void) | null = null
+
+    const control: ProcessControl = {
+      platform: 'darwin',
+      async list(options) {
+        listOptions = options
+        return [
+          { pid: childPid, ppid: process.pid, pgid: process.pid, startedAt: 1_000 },
+          { pid: grandchildPid, ppid: childPid, pgid: process.pid, startedAt: 1_100 },
+        ]
+      },
+      kill(target, signal) {
+        killed.push({ target, signal })
+        if (target === childPid) {
+          finishChild?.(
+            Object.assign(new Error('killed'), {
+              killed: false,
+              signal: 'SIGKILL',
+            }) as ExecFileException,
+            '',
+            '',
+          )
+        }
+      },
+      async taskkill() {},
+      async delay() {},
+    }
+
+    const runFile: ExecFileFn = (_file, _args, _options, callback) => {
+      finishChild = callback
+      return {
+        pid: childPid,
+        kill: () => {
+          throw new Error('direct child.kill() should not be used when pid is present')
+        },
+        stdin: null,
+      } as unknown as ChildProcess
+    }
+
+    const runner = createExec(() => ({}), { platform: 'darwin', control, runFile })
+    const running = runner.exec('gh', ['repo', 'create', '--push'], { timeoutMs: 120_000 })
+    await vi.waitFor(() => expect(finishChild).not.toBeNull())
+
+    await runner.killAll()
+    const result = await running
+
+    expect(listOptions).toEqual({ quitting: true })
+    expect(killed).toEqual([
+      { target: childPid, signal: 'SIGKILL' },
+      { target: grandchildPid, signal: 'SIGKILL' },
+    ])
+    expect(result.failure).toBe('killed')
+    expect(result.message).toBe('The git service was disposed')
+  })
+
+  it('killAll() terminates process trees via taskkill on Windows and reports killed (#6923)', async () => {
+    const childPid = 52_001
+    const taskkillCalls: Array<{ pids: number[]; options: { quitting?: boolean } | undefined }> = []
+    let finishChild:
+      ((error: ExecFileException | null, stdout: string, stderr: string) => void) | null = null
+
+    const control: ProcessControl = {
+      platform: 'win32',
+      async list() {
+        return []
+      },
+      kill() {},
+      async taskkill(pids, options) {
+        taskkillCalls.push({ pids, options })
+        finishChild?.(
+          Object.assign(new Error('terminated'), { code: 1, killed: false }) as ExecFileException,
+          '',
+          '',
+        )
+      },
+      async delay() {},
+    }
+
+    const runFile: ExecFileFn = (_file, _args, _options, callback) => {
+      finishChild = callback
+      return {
+        pid: childPid,
+        kill: () => {
+          throw new Error('direct child.kill() should not be used when pid is present')
+        },
+        stdin: null,
+      } as unknown as ChildProcess
+    }
+
+    const runner = createExec(() => ({}), {
+      platform: 'win32',
+      find: async () => 'C:\\Program Files\\GitHub CLI\\gh.exe',
+      control,
+      runFile,
+    })
+    const running = runner.exec('gh', ['repo', 'create', '--push'], { timeoutMs: 120_000 })
+    await vi.waitFor(() => expect(finishChild).not.toBeNull())
+
+    await runner.killAll()
+    const result = await running
+
+    expect(taskkillCalls).toEqual([{ pids: [childPid], options: { quitting: true } }])
+    expect(result.failure).toBe('killed')
+    expect(result.message).toBe('The git service was disposed')
   })
 })
 
@@ -591,6 +703,74 @@ describe('createRepositorySummaries concurrency, adaptive TTL, config cache, and
     const second = await summaries(target)
     expect(statusCalls).toBe(2)
     expect(second[0]?.branch).toBe('new-branch')
+    clock += 1
+  })
+
+  it('starts a fresh read when called immediately after invalidate() while a prior read is still in flight (#7004)', async () => {
+    let clock = 10_000
+    let statusCalls = 0
+    let releaseFirst: (() => void) | null = null
+    let releaseSecond: (() => void) | null = null
+
+    const exec: Exec = async (_file, args) => {
+      if (args[0] === 'status') {
+        statusCalls += 1
+        if (statusCalls === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve
+          })
+          return ok(
+            porcelainOutput({
+              branch: 'old-branch',
+              entries: ['1 M. N... 100644 100644 100644 a b old.ts'],
+            }),
+            25,
+          )
+        }
+        await new Promise<void>((resolve) => {
+          releaseSecond = resolve
+        })
+        return ok(porcelainOutput({ branch: 'new-branch', entries: [] }), 25)
+      }
+      return ok('', 5)
+    }
+
+    const summaries = createRepositorySummaries(
+      exec,
+      () => clock,
+      (root) => root,
+      undefined,
+      { fs: createFakeFs(new Map()) },
+    )
+    const target = [{ root: '/in-flight-repo', name: 'race', source: 'root' as const }]
+
+    const firstPromise = summaries(target)
+    await vi.waitFor(() => expect(releaseFirst).not.toBeNull())
+
+    // Invalidate while the first read is still running, then immediately request again.
+    summaries.invalidate('/in-flight-repo')
+    const secondPromise = summaries(target)
+    const thirdPromise = summaries(target)
+
+    // Release the pre-invalidation read first; post-invalidation callers must NOT receive it.
+    releaseFirst!()
+    const first = await firstPromise
+    expect(first[0]?.branch).toBe('old-branch')
+    expect(first[0]?.changed).toBe(1)
+
+    await vi.waitFor(() => expect(releaseSecond).not.toBeNull())
+    releaseSecond!()
+
+    const [second, third] = await Promise.all([secondPromise, thirdPromise])
+    expect(statusCalls).toBe(2)
+    expect(second[0]?.branch).toBe('new-branch')
+    expect(second[0]?.changed).toBe(0)
+    expect(third[0]?.branch).toBe('new-branch')
+
+    // Cache now holds the fresh post-invalidation summary.
+    const cached = await summaries(target)
+    expect(statusCalls).toBe(2)
+    expect(cached[0]?.branch).toBe('new-branch')
     clock += 1
   })
 
