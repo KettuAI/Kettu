@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   ArrowLeft01Icon,
   ArrowUpRight01Icon,
@@ -12,6 +20,12 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import {
+  canSubmitBotMemory,
+  isBotMemoryDraftDirty,
+  isBotMemoryDraftEqual,
+  validateBotMemoryDraft,
+} from '@shared/bot-memory-draft'
 import {
   MEMORY_BODY_CHARS,
   MEMORY_DESCRIPTION_CHARS,
@@ -49,6 +63,11 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ALL_MEMORY_PROJECTS, chooseMemoryProject, getMemoryProject } from '@renderer/stores/memory'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  guardSettingsNavigation,
+  runWithoutUnsavedGuard,
+  useUnsavedGuard,
+} from '@renderer/stores/unsaved-guard'
 import { openSession, openSettingsItem } from '@renderer/stores/view'
 import { CONFIRM, ControlError, Pill, SetButton, Skel } from './controls'
 import { useMemoryEntry, useMemoryOverview, useProjectName, writerName } from './memory-data'
@@ -128,7 +147,7 @@ export function MemoryEntryPage({ item }: { item: string }) {
     }
     return (
       <Page item={item} scope={parsed.scope} layerStatus={layerStatus} backends={backends}>
-        <Editor scope={parsed.scope} entry={null} onDone={back} />
+        <Editor key={item} scope={parsed.scope} entry={null} onDone={back} />
       </Page>
     )
   }
@@ -376,7 +395,7 @@ function EntryPage({
       actions={actions}
     >
       {editing && canEdit ? (
-        <Editor scope={scope} entry={entry} onDone={() => setEditing(false)} />
+        <Editor key={entry.id} scope={scope} entry={entry} onDone={() => setEditing(false)} />
       ) : (
         <>
           <h1 className="k-mem__title">{entry.title}</h1>
@@ -502,48 +521,179 @@ function Editor({
   entry: MemoryEntry | null
   onDone: () => void
 }) {
-  const { t } = useTranslation(['settings', 'common'])
+  const { t } = useTranslation(['settings', 'common', 'bots'])
   const { request } = useHostScope()
+  const [savedEntry, setSavedEntry] = useState<MemoryEntry | null>(entry)
   const [title, setTitle] = useState(entry?.title ?? '')
   const [description, setDescription] = useState(entry?.description ?? '')
   const [body, setBody] = useState(entry?.body ?? '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const changed =
-    entry === null ||
-    title !== entry.title ||
-    description !== entry.description ||
-    body !== entry.body
-  const ready = title.trim() !== '' && changed
-  const save = async (): Promise<void> => {
-    if (!ready || busy) return
-    setBusy(true)
-    setError(null)
-    try {
-      const saved = await request('memory.save', {
-        scope,
-        id: entry?.id ?? null,
-        draft: { title, description, body },
-      })
-      if (entry === null) openSettingsItem('memory', memoryItemKey(scope, saved.id))
-      else onDone()
-    } catch (failure) {
-      setError(memoryErrorText(failure))
-      setBusy(false)
+
+  const activeEntry = savedEntry ?? entry
+  const activeEntryId = activeEntry?.id ?? null
+  const effectiveMode: 'create' | 'edit' = activeEntryId !== null ? 'edit' : 'create'
+
+  const draft = useMemo(() => ({ title, description, body }), [title, description, body])
+  const draftRef = useRef({
+    title: entry?.title ?? '',
+    description: entry?.description ?? '',
+    body: entry?.body ?? '',
+  })
+  const baselineRef = useRef<{ mode: 'create' | 'edit'; entry: MemoryEntry | null }>({
+    mode: effectiveMode,
+    entry: activeEntry,
+  })
+  const mountedRef = useRef(true)
+  const submittingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
     }
-  }
+  }, [])
+
+  useLayoutEffect(() => {
+    draftRef.current = draft
+  }, [draft])
+
+  useLayoutEffect(() => {
+    baselineRef.current = {
+      mode: effectiveMode,
+      entry: activeEntry,
+    }
+  }, [effectiveMode, activeEntry])
+
+  const isLiveDirty = useCallback(
+    () =>
+      isBotMemoryDraftDirty({
+        mode: baselineRef.current.mode,
+        loadedEntry: baselineRef.current.entry !== null,
+        entry: baselineRef.current.entry,
+        draft: draftRef.current,
+        isReadOnly: false,
+        degraded: false,
+      }),
+    [],
+  )
+
+  const dirty = useMemo(
+    () =>
+      isBotMemoryDraftDirty({
+        mode: effectiveMode,
+        loadedEntry: activeEntry !== null,
+        entry: activeEntry,
+        draft,
+        isReadOnly: false,
+        degraded: false,
+      }),
+    [effectiveMode, activeEntry, draft],
+  )
+  const validationErrorCode = validateBotMemoryDraft(draft)
+  const validationError = validationErrorCode ? t(`bots:memory.${validationErrorCode}`) : null
+  const ready = canSubmitBotMemory({
+    mode: effectiveMode,
+    loadedEntry: activeEntry !== null,
+    entry: activeEntry,
+    draft,
+    isReadOnly: false,
+    degraded: false,
+    busy,
+  })
+
+  const save = useCallback(
+    async ({ exitOnSuccess = true }: { exitOnSuccess?: boolean } = {}): Promise<boolean> => {
+      if (submittingRef.current || !ready || busy) return false
+      submittingRef.current = true
+      setBusy(true)
+      setError(null)
+      const savedSnapshot = {
+        title: draftRef.current.title,
+        description: draftRef.current.description,
+        body: draftRef.current.body,
+      }
+      try {
+        const saved = await request('memory.save', {
+          scope,
+          id: activeEntryId,
+          draft: savedSnapshot,
+        })
+        if (!mountedRef.current) return false
+        const savedBaseline: MemoryEntry = {
+          ...saved,
+          title: savedSnapshot.title,
+          description: savedSnapshot.description,
+          body: savedSnapshot.body,
+        }
+        setSavedEntry(savedBaseline)
+        baselineRef.current = {
+          mode: 'edit',
+          entry: savedBaseline,
+        }
+        // Compare the live draft to the saved snapshot so edits typed during save are never lost.
+        const stillDirty = !isBotMemoryDraftEqual(draftRef.current, savedSnapshot)
+        if (exitOnSuccess && !stillDirty) {
+          if (entry === null) {
+            runWithoutUnsavedGuard(() => openSettingsItem('memory', memoryItemKey(scope, saved.id)))
+          } else {
+            runWithoutUnsavedGuard(onDone)
+          }
+        } else {
+          setBusy(false)
+        }
+        return !stillDirty
+      } catch (failure) {
+        if (mountedRef.current) {
+          setError(memoryErrorText(failure))
+          setBusy(false)
+        }
+        return false
+      } finally {
+        submittingRef.current = false
+      }
+    },
+    [activeEntryId, busy, entry, onDone, ready, request, scope],
+  )
+
+  const requestClose = useCallback(() => {
+    if (submittingRef.current || busy) return
+    guardSettingsNavigation(() => onDone())
+  }, [busy, onDone])
+
+  const promptName =
+    title.trim() ||
+    activeEntry?.title.trim() ||
+    (effectiveMode === 'edit' ? t('bots:memory.editingTitle') : t('bots:memory.newTitle'))
+
+  useUnsavedGuard({
+    scope: 'settings',
+    dirty,
+    isDirty: isLiveDirty,
+    name: promptName,
+    validationError,
+    onSave: () => save({ exitOnSuccess: false }),
+  })
+
   return (
     <div
       className="k-mem__edit"
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return
         if (event.key === 'Escape') {
-          event.stopPropagation()
-          onDone()
-        }
-        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
           event.preventDefault()
-          void save()
+          event.stopPropagation()
+          requestClose()
+          return
+        }
+        if (
+          (event.metaKey || event.ctrlKey) &&
+          !event.altKey &&
+          !event.shiftKey &&
+          (event.key === 'Enter' || event.key.toLowerCase() === 's')
+        ) {
+          event.preventDefault()
+          void save({ exitOnSuccess: true })
         }
       }}
     >
@@ -555,7 +705,12 @@ function Editor({
         placeholder={t('memory.editor.titlePlaceholder')}
         maxLength={MEMORY_TITLE_CHARS}
         className="k-mem__title k-mem__field"
-        onChange={(event) => setTitle(event.target.value)}
+        onChange={(event) => {
+          const next = event.target.value
+          draftRef.current = { ...draftRef.current, title: next }
+          setTitle(next)
+          if (error) setError(null)
+        }}
       />
       <textarea
         value={description}
@@ -565,7 +720,12 @@ function Editor({
         maxLength={MEMORY_DESCRIPTION_CHARS}
         className="k-mem__summary k-mem__field k-mem__field--grow"
         // The summary is one line in the index agents read, so a pasted break becomes a space.
-        onChange={(event) => setDescription(event.target.value.replace(/\s*\n\s*/g, ' '))}
+        onChange={(event) => {
+          const next = event.target.value.replace(/\s*\n\s*/g, ' ')
+          draftRef.current = { ...draftRef.current, description: next }
+          setDescription(next)
+          if (error) setError(null)
+        }}
       />
       <div className="k-mem__body k-mem__body--edit">
         <span className="k-mem__hint" aria-hidden>
@@ -577,13 +737,18 @@ function Editor({
           placeholder={t('memory.editor.bodyPlaceholder')}
           maxLength={MEMORY_BODY_CHARS}
           className="k-mem__source"
-          onChange={(event) => setBody(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value
+            draftRef.current = { ...draftRef.current, body: next }
+            setBody(next)
+            if (error) setError(null)
+          }}
         />
       </div>
       <div className="k-mem__savebar">
         <span className="k-mem__keys">{t('memory.editor.keys', { mod: modLabel })}</span>
         <ControlError error={error} />
-        <SetButton size="md" variant="ghost" onClick={onDone}>
+        <SetButton size="md" variant="ghost" disabled={busy} onClick={requestClose}>
           {t('common:actions.cancel')}
         </SetButton>
         <SetButton
@@ -591,9 +756,9 @@ function Editor({
           variant="primary"
           loading={busy}
           disabled={!ready}
-          onClick={() => void save()}
+          onClick={() => void save({ exitOnSuccess: true })}
         >
-          {entry ? t('memory.editor.save') : t('memory.add')}
+          {activeEntry ? t('memory.editor.save') : t('memory.add')}
         </SetButton>
       </div>
     </div>

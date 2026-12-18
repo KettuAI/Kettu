@@ -1484,6 +1484,86 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
       ),
     ).toBe('invalid')
   })
+
+  it('keeps memory routing unchanged when persisting settings fails in setProviders, syncApplyProviders, and onPluginUninstalled (#7123)', async () => {
+    const storeA = makeBackendStore(PLUGIN_A, 'mem0')
+    const storeB = makeBackendStore(PLUGIN_B, 'readonly-kb')
+    const { memory } = serviceWithPlugins([storeA, storeB])
+
+    const initialConfig = {
+      defaultBackend: 'builtin' as const,
+      layerOverrides: { global: BACKEND_A },
+    }
+    await memory.setProviders(initialConfig)
+
+    let changes = 0
+    memory.onChange(() => changes++)
+
+    const settingsTmp = path.join(root, 'settings.json.tmp')
+    await mkdir(settingsTmp, { recursive: true })
+    try {
+      await expect(
+        memory.setProviders({
+          defaultBackend: BACKEND_B,
+          layerOverrides: { project: BACKEND_A },
+        }),
+      ).rejects.toThrow()
+      expect(memory.providersConfig()).toEqual(initialConfig)
+      expect(memory.layerStatus('global').backendId).toBe(BACKEND_A)
+      expect(memory.layerStatus('project').backendId).toBe('builtin')
+      expect(changes).toBe(0)
+
+      await expect(memory.syncApplyProviders({ defaultBackend: BACKEND_B })).rejects.toThrow()
+      expect(memory.providersConfig()).toEqual(initialConfig)
+      expect(changes).toBe(0)
+
+      await expect(memory.onPluginUninstalled(PLUGIN_A)).rejects.toThrow()
+      expect(memory.providersConfig()).toEqual(initialConfig)
+      expect(changes).toBe(0)
+    } finally {
+      await rm(settingsTmp, { recursive: true, force: true })
+    }
+
+    // A later successful settings write must not leak any earlier failed routing mutation.
+    await memory.setEnabled(false)
+    expect(changes).toBe(1)
+    expect(memory.providersConfig()).toEqual(initialConfig)
+    expect(JSON.parse(await readFile(path.join(root, 'settings.json'), 'utf8'))).toMatchObject({
+      enabled: false,
+      defaultBackend: 'builtin',
+      layerOverrides: { global: BACKEND_A },
+    })
+
+    // Retrying syncApplyProviders now persists instead of short-circuiting as equal.
+    await memory.syncApplyProviders({ defaultBackend: BACKEND_B })
+    expect(changes).toBe(2)
+    expect(memory.providersConfig()).toEqual({ defaultBackend: BACKEND_B })
+    expect(JSON.parse(await readFile(path.join(root, 'settings.json'), 'utf8'))).toMatchObject({
+      defaultBackend: BACKEND_B,
+    })
+
+    // Retrying setProviders and onPluginUninstalled now persist and notify cleanly.
+    await memory.setProviders({
+      defaultBackend: BACKEND_A,
+      layerOverrides: { project: BACKEND_B },
+    })
+    expect(changes).toBe(3)
+    expect(memory.providersConfig()).toEqual({
+      defaultBackend: BACKEND_A,
+      layerOverrides: { project: BACKEND_B },
+    })
+
+    expect(await memory.onPluginUninstalled(PLUGIN_A)).toBe(true)
+    expect(changes).toBe(4)
+    expect(memory.providersConfig()).toEqual({
+      defaultBackend: 'builtin',
+      layerOverrides: { project: BACKEND_B },
+    })
+    expect(JSON.parse(await readFile(path.join(root, 'settings.json'), 'utf8'))).toMatchObject({
+      defaultBackend: 'builtin',
+      layerOverrides: { project: BACKEND_B },
+    })
+  })
 })
 
 describe('MemoryTools independent Bot memory enablement (#6496)', () => {

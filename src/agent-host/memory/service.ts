@@ -278,8 +278,12 @@ export class MemoryService {
     return path.join(this.deps.root, 'settings.json')
   }
 
-  private async persistSettings(next?: { enabled?: boolean; botEnabled?: boolean }): Promise<void> {
-    const cleanProviders = cloneProvidersConfig(this.providers)
+  private async persistSettings(next?: {
+    enabled?: boolean
+    botEnabled?: boolean
+    providers?: MemoryProvidersConfig
+  }): Promise<void> {
+    const cleanProviders = cloneProvidersConfig(next?.providers ?? this.providers)
     const payload = {
       version: SETTINGS_VERSION,
       enabled: next?.enabled ?? this.on,
@@ -433,8 +437,8 @@ export class MemoryService {
         Object.keys(overrides).length > 0
           ? { defaultBackend: input.defaultBackend, layerOverrides: overrides }
           : { defaultBackend: input.defaultBackend }
+      await this.persistSettings({ providers: next })
       this.providers = next
-      await this.persistSettings()
       this.deps.log('info', `Memory routing updated: default=${next.defaultBackend}`)
       this.changed()
       return cloneProvidersConfig(this.providers)
@@ -446,8 +450,8 @@ export class MemoryService {
     return this.exclusive(async () => {
       const normalized = normalizeMemoryProvidersConfig(input)
       if (providersEqual(this.providers, normalized)) return
+      await this.persistSettings({ providers: normalized })
       this.providers = normalized
-      await this.persistSettings()
       this.changed()
     })
   }
@@ -479,11 +483,12 @@ export class MemoryService {
       }
 
       if (!modified) return false
-      this.providers =
+      const next: MemoryProvidersConfig =
         Object.keys(nextOverrides).length > 0
           ? { defaultBackend: nextDefault, layerOverrides: nextOverrides }
           : { defaultBackend: nextDefault }
-      await this.persistSettings()
+      await this.persistSettings({ providers: next })
+      this.providers = next
       this.deps.log(
         'info',
         `Memory routing reset layers from uninstalled plugin ${pluginId} back to builtin`,
