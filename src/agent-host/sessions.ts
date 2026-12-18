@@ -5398,6 +5398,7 @@ export class SessionManager {
 
   private workOpen(live: Live, ownTurn: boolean): boolean {
     if (ownTurn && (isWorkingSessionStatus(live.thread.session.status) || live.turn)) return true
+    if (live.first !== null || live.heldFirst !== null) return true
     if (live.pendingInterSession.length > 0 || live.deliveringInterSession) return true
     if (live.agentTurn) return true
     if (this.hasActiveBackgroundWork(live)) return true
@@ -20206,8 +20207,9 @@ export class SessionManager {
       return
     }
     if (this.waitsForWorktree(live)) {
-      // 工作树初始化已失败，清理待发首条消息占位并重新评估空闲释放，避免会话永久滞留。
+      // Worktree setup already failed; clear the pending first prompt and re-evaluate idle release.
       this.refreshRelease(live)
+      this.touch(live.id)
       return
     }
     // The first message never goes out with a value the user did not choose. Per-model capability
@@ -20272,6 +20274,7 @@ export class SessionManager {
     })
     this.persist(live)
     this.refreshRelease(live)
+    if (live.record.bot) this.touch(live.id)
   }
 
   /** Whether `record` belongs to a headless background session with no interactive composer. */

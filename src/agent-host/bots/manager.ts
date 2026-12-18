@@ -16652,6 +16652,10 @@ export class BotManager {
             request.error = 'Work session closed before finishing.'
             request.summary = null
             request.endedAt = this.now()
+          } else if (update.status === 'ready' && update.lastTurnEndedAt === null) {
+            // Session became ready before completing any turn (for example during initial setup
+            // before the first prompt runs); keep running until a turn finishes.
+            request.status = 'running'
           } else {
             request.status = 'delivered'
             request.error = null

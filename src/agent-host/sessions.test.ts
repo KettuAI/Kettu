@@ -36590,6 +36590,146 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
 
     await sessions.shutdown()
   })
+
+  it('createRun for a Bot-bound routine does not emit ready with workPending=false before its first prompt runs (#6943)', async () => {
+    const repo = path.join(dir, 'repo-routine-6943')
+    await mkdir(repo, { recursive: true })
+
+    let releaseTurn!: () => void
+    const turnGate = new Promise<void>((resolve) => {
+      releaseTurn = resolve
+    })
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-routine-6943', config: [] }),
+      setConfigOption: async () => [],
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      cancel: async () => {},
+      prompt: async () => {
+        await turnGate
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: false,
+      init: {
+        name: 'Codex',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: false,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    }
+    const agents = {
+      name: () => 'Codex',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const snapshots: Array<{
+      status: string
+      workPending: boolean
+      lastTurnEndedAt: number | null
+    }> = []
+    let createdSessionId: string | null = null
+    const { sessions } = manager(
+      {},
+      {
+        agents,
+        routine: {
+          current: {
+            sessionCreated: (sessionId) => {
+              createdSessionId = sessionId
+            },
+            turnStarted: () => {},
+            waiting: () => {},
+            turnEnded: () => {},
+            sessionGone: () => {},
+          },
+        },
+        events: {
+          summary: (summary, portIds) => {
+            if (!portIds && createdSessionId && summary.id === createdSessionId) {
+              snapshots.push({
+                status: summary.status,
+                workPending: summary.workPending === true,
+                lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+              })
+            }
+          },
+        },
+      },
+    )
+    await sessions.load()
+
+    const summary = await sessions.createRun({
+      agentId: 'codex',
+      projectPath: repo,
+      options: {},
+      prompt: 'Run scheduled digest',
+      routine: {
+        routineId: 'r-000000006943',
+        runId: 'run-6943',
+        trigger: 'schedule',
+        scheduledFor: Date.now(),
+      },
+      scope: { level: 'read', web: false },
+      mode: null,
+      worktree: false,
+      bot: {
+        botId: 'bot-routine',
+        role: 'work',
+        homeHostId: null,
+        requestId: 'req-routine-6943',
+      },
+    })
+
+    await vi.waitFor(() => {
+      expect(snapshots.some((s) => s.status === 'running')).toBe(true)
+    })
+    const firstRunningIdx = snapshots.findIndex((s) => s.status === 'running')
+    const beforeRunning = snapshots.slice(0, firstRunningIdx)
+    // During openNew(), any ready broadcast before startFirst() must carry workPending: true.
+    expect(beforeRunning.filter((s) => s.status === 'ready' && !s.workPending)).toEqual([])
+
+    releaseTurn()
+    await vi.waitFor(() => {
+      const settled = sessions.summary(summary.id)
+      expect(settled.status).toBe('ready')
+      expect(settled.workPending).toBeUndefined()
+      expect(settled.lastTurn?.endedAt).not.toBeNull()
+    })
+
+    await sessions.shutdown()
+  })
 })
 
 describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
