@@ -910,6 +910,11 @@
     "unknownTool": "Unknown tool content",
     "toolCall": "Tool call"
   },
+  "codebuddy": {
+    "model": {
+      "syncFailed": "Could not sync the selected model ({{model}}) with {{agent}} before sending ({{error}}). Try sending again."
+    }
+  },
   "antigravity": {
     "model": {
       "invalid": "Invalid model \"{{model}}\" for Google Antigravity: empty or unresolved placeholder model IDs cannot be used.",

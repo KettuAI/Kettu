@@ -19222,16 +19222,7 @@ export class SessionManager {
     if (gone()) throw removedWhileStarting()
     const openPrepareOnce = async (currentRuntime: AgentRuntime) => {
       let nextAttach = await this.attachOptions(live.id, live.record, currentRuntime)
-      const initialInherited =
-        live.record.parentId !== null
-          ? await this.inheritedParentModeOf(live.record.parentId, agentId)
-          : {}
-      const initialWanted = {
-        ...this.deps.options?.rememberedOf(agentId),
-        ...this.startModeOf(agentId),
-        ...initialInherited,
-        ...picks,
-      }
+      const initialWanted = await this.effectivePrepareOptions(live, picks)
       const startsFullAccess = this.startsInFullAccess(live, initialWanted)
       if (live.prepared) live.prepared.fullAccess = startsFullAccess
       if (startsFullAccess) {
@@ -19678,11 +19669,23 @@ export class SessionManager {
       if (!live.prepared || this.live.get(live.id) !== live || !live.connection) return null
       if (live.thread.session.status !== 'ready') return null
       const requestedOptions = params.options ?? {}
-      if (
-        Object.keys(requestedOptions).length > 0 &&
-        this.startsInFullAccess(live, requestedOptions) !== live.prepared.fullAccess
-      ) {
-        return null
+      if (Object.keys(requestedOptions).length > 0) {
+        const effectiveOptions = await this.effectivePrepareOptions(
+          live,
+          requestedOptions,
+          live.thread.session.config,
+        )
+        if (
+          !live.prepared ||
+          this.live.get(live.id) !== live ||
+          !live.connection ||
+          live.thread.session.status !== 'ready'
+        ) {
+          return null
+        }
+        if (this.startsInFullAccess(live, effectiveOptions) !== live.prepared.fullAccess) {
+          return null
+        }
       }
       if (live.record.parentId !== null) {
         const parent =
@@ -22594,6 +22597,28 @@ export class SessionManager {
         })
       }
     }
+  }
+
+  /**
+   * Effective option values used to decide whether a prepared session opens or can be adopted
+   * in full access: remembered options, configured start mode, inherited parent mode, then picks.
+   */
+  private async effectivePrepareOptions(
+    live: Live,
+    picks: Readonly<Record<string, string | boolean>>,
+    targetConfig?: readonly ConfigOption[],
+  ): Promise<Record<string, string | boolean>> {
+    const { agentId, parentId } = live.record
+    const inherited =
+      parentId !== null ? await this.inheritedParentModeOf(parentId, agentId, targetConfig) : {}
+    const knownOptions = targetConfig ?? this.knownOptionsOf(agentId)
+    return mergeStartValues(
+      knownOptions,
+      this.deps.options?.rememberedOf(agentId),
+      this.startModeOf(agentId),
+      inherited,
+      picks,
+    )
   }
 
   /**

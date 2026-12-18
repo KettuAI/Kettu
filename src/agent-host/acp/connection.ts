@@ -330,6 +330,7 @@ import {
   isCodebuddyModelDependentOption,
   parseCodebuddyContextBreakdown,
   type CodebuddyInitialModel,
+  type CodebuddyModelSyncResult,
 } from './codebuddy-tools'
 import {
   CURSOR_PARAMETERIZED_MODEL_PICKER_META,
@@ -5852,44 +5853,96 @@ export class AcpConnection implements AgentConnection {
     this.codebuddyUnsyncedModels.delete(sessionId)
   }
 
-  private async syncCodebuddyModel(sessionId: string): Promise<ConfigOption[] | null> {
-    if (!this.codebuddy || this.isClosed) return null
+  private async syncCodebuddyModel(sessionId: string): Promise<CodebuddyModelSyncResult> {
+    if (!this.codebuddy || this.isClosed) return { status: 'synced', config: null }
     const pending = this.codebuddyUnsyncedModels.get(sessionId)
-    if (!pending) return null
+    if (!pending) return { status: 'synced', config: null }
     try {
-      return await this.requestConfig(sessionId, pending.optionId, pending.value)
+      const updated = await this.requestConfig(sessionId, pending.optionId, pending.value)
+      return { status: 'synced', config: updated }
     } catch (error) {
-      if (this.isClosed) return null
+      if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
+        return { status: 'synced', config: null }
+      }
       if (error instanceof AgentRequestError && error.code === -32601) {
         this.markCodebuddyModelSynced(sessionId)
+        this.hooks.log(
+          'warn',
+          `CodeBuddy session ${sessionId} does not support syncing initial model ${pending.value}: ${error.message}`,
+        )
+        return { status: 'unsupported' }
       }
       this.hooks.log(
         'warn',
         `CodeBuddy session ${sessionId} failed to sync initial model ${pending.value}: ${(error as Error).message}`,
       )
-      return null
+      return { status: 'failed', model: pending.value, error }
     }
+  }
+
+  private codebuddySyncError(model: string, error: unknown): AgentRequestError {
+    if (
+      error instanceof AgentRequestError &&
+      (error.kind === 'closed' || error.kind === 'auth_required')
+    ) {
+      return error
+    }
+    const detail = error instanceof Error ? error.message : String(error)
+    return new AgentRequestError(
+      'agent_error',
+      t('codebuddy.model.syncFailed', {
+        agent: this.hooks.name ?? 'Codebuddy Code',
+        model,
+        error: detail,
+      }),
+      error instanceof AgentRequestError ? error.code : null,
+      error instanceof AgentRequestError ? error.data : undefined,
+    )
   }
 
   private async ensureCodebuddyModelBeforePrompt(sessionId: string): Promise<boolean> {
     if (!this.codebuddy || !this.codebuddyUnsyncedModels.has(sessionId)) return true
-    // Queue the initial model sync on the per-session config tail so prompt cancellation interrupts
-    // waiting via `waitForPendingConfig` and concurrent config calls stay strictly ordered.
-    void this.serializeConfig(sessionId, async () => {
-      const updated = await this.syncCodebuddyModel(sessionId)
-      if (!updated || updated.length === 0 || this.isClosed) return
-      const target = this.targets.get(sessionId)
-      if (!target) return
-      const current = target.context().thread.session.config
-      const merged = mergeConfig(current, updated)
-      if (JSON.stringify(current) !== JSON.stringify(merged)) {
-        target.apply({
-          patches: [{ op: 'session.update', changes: { config: merged } }],
-          effects: [],
-        })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!this.codebuddyUnsyncedModels.has(sessionId)) return true
+      const box: { result: CodebuddyModelSyncResult | null } = { result: null }
+      // Queue each attempt on the per-session config tail so prompt cancellation interrupts
+      // waiting via `waitForPendingConfig` and concurrent config calls stay strictly ordered.
+      void this.serializeConfig(sessionId, async () => {
+        const outcome = await this.syncCodebuddyModel(sessionId)
+        box.result = outcome
+        if (
+          outcome.status !== 'synced' ||
+          !outcome.config ||
+          outcome.config.length === 0 ||
+          this.isClosed
+        ) {
+          return
+        }
+        const target = this.targets.get(sessionId)
+        if (!target) return
+        const current = target.context().thread.session.config
+        const merged = mergeConfig(current, outcome.config)
+        if (JSON.stringify(current) !== JSON.stringify(merged)) {
+          target.apply({
+            patches: [{ op: 'session.update', changes: { config: merged } }],
+            effects: [],
+          })
+        }
+      })
+      if (!(await this.waitForPendingConfig(sessionId))) return false
+      if (this.isClosed) return true
+      if (!this.codebuddyUnsyncedModels.has(sessionId)) return true
+      const settled = box.result
+      if (!settled || settled.status === 'synced' || settled.status === 'unsupported') return true
+      if (
+        attempt === 0 &&
+        !(settled.error instanceof AgentRequestError && settled.error.kind === 'auth_required')
+      ) {
+        continue
       }
-    })
-    return this.waitForPendingConfig(sessionId)
+      throw this.codebuddySyncError(settled.model, settled.error)
+    }
+    return true
   }
 
   /**

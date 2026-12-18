@@ -7461,4 +7461,108 @@ describe('the connection', () => {
       else process.env.CLAUDE_CONFIG_DIR = original
     }
   })
+
+  it('aborts pending prompt when cancelled during ready() reopen or choice restoration without sending input (#6925)', async () => {
+    const s = await setup()
+    try {
+      const opened = await s.connection.newSession('/repo')
+      // Switch model so reopen must restore choices after `open(..., { resume: true })`.
+      await s.connection.setConfigOption(opened.sessionId, 'model', 'haiku')
+      expect(s.sdk.queries).toHaveLength(1)
+
+      // End the initial query so the next prompt enters `ready()` -> `open(..., { resume: true })`.
+      s.sdk.queries[0]!.close()
+      await settle()
+
+      // 1. Cancel while `initializationResult()` is in flight on the reopened query.
+      let enteredInit!: () => void
+      const initEntered = new Promise<void>((resolve) => {
+        enteredInit = resolve
+      })
+      let releaseInit!: () => void
+      const initGate = new Promise<void>((resolve) => {
+        releaseInit = resolve
+      })
+      const origQuery = s.sdk.query.bind(s.sdk)
+      let gateNextInit = true
+      s.sdk.query = (args) => {
+        const q = origQuery(args)
+        if (gateNextInit) {
+          gateNextInit = false
+          const origInit = q.initializationResult.bind(q)
+          q.initializationResult = async () => {
+            enteredInit()
+            await initGate
+            return origInit()
+          }
+        }
+        return q
+      }
+
+      const sentRefs: string[] = []
+      const firstPrompt = s.connection.prompt(
+        opened.sessionId,
+        [{ type: 'text', text: 'cancelled during reopen' }],
+        (ref) => sentRefs.push(ref),
+      )
+      await initEntered
+      await s.connection.cancel(opened.sessionId)
+      expect(await firstPrompt).toEqual({ stopReason: 'cancelled', tokens: null, models: [] })
+      expect(sentRefs).toEqual([])
+
+      // A follow-up prompt sent while the same reopen is still finishing shares it without spawning a duplicate.
+      const followUp = s.connection.prompt(opened.sessionId, [
+        { type: 'text', text: 'sent after reopen' },
+      ])
+      releaseInit()
+      await vi.waitFor(() => expect(s.sdk.queries[1]?.inputs.length).toBe(1))
+      expect(s.sdk.queries).toHaveLength(2)
+      expect(s.sdk.queries[1]!.inputs).toHaveLength(1)
+      expect(s.sdk.queries[1]!.inputs[0]!.message.content).toEqual([
+        { type: 'text', text: 'sent after reopen' },
+      ])
+      s.sdk.queries[1]!.finish()
+      expect((await followUp).stopReason).toBe('end_turn')
+
+      // 2. Cancel during `restoreChoices()` after `open()` has already replaced the Session object in `this.sessions`.
+      s.sdk.queries[1]!.close()
+      await settle()
+      let enteredRestore!: () => void
+      const restoreEntered = new Promise<void>((resolve) => {
+        enteredRestore = resolve
+      })
+      let releaseRestore!: () => void
+      const restoreGate = new Promise<void>((resolve) => {
+        releaseRestore = resolve
+      })
+      let gateNextRestore = true
+      s.sdk.query = (args) => {
+        const q = origQuery(args)
+        if (gateNextRestore) {
+          gateNextRestore = false
+          const origSetModel = q.setModel.bind(q)
+          q.setModel = async (model) => {
+            enteredRestore()
+            await restoreGate
+            return origSetModel(model)
+          }
+        }
+        return q
+      }
+
+      const secondCancel = s.connection.prompt(opened.sessionId, [
+        { type: 'text', text: 'cancelled during restoreChoices' },
+      ])
+      await restoreEntered
+      await s.connection.cancel(opened.sessionId)
+      expect(await secondCancel).toEqual({ stopReason: 'cancelled', tokens: null, models: [] })
+
+      releaseRestore()
+      await settle()
+      expect(s.sdk.queries).toHaveLength(3)
+      expect(s.sdk.queries[2]!.inputs).toEqual([])
+    } finally {
+      s.connection.close()
+    }
+  })
 })
