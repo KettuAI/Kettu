@@ -257,8 +257,6 @@ export type ModelPickerProps = {
   cardBody?: ReactNode;
   /** Kettu: morph trigger width when this key changes after a pick */
   triggerMorphKey?: string;
-  /** Kettu: tint trigger label while an agent switch is pending */
-  triggerPending?: boolean;
   /** Kettu: invoke onChange even when clicking the already-selected row */
   allowReselect?: boolean;
   /** Kettu: increment to move keyboard focus into the model list */
@@ -815,7 +813,6 @@ export function ModelPicker({
   cardEnter,
   cardBody,
   triggerMorphKey,
-  triggerPending = false,
   allowReselect = false,
   focusListToken,
   onFocusRail,
@@ -1776,7 +1773,6 @@ export function ModelPicker({
         ref={triggerRef}
         type="button"
         className="ui-mdpc__trigger"
-        data-pending={triggerPending ? "" : undefined}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-controls={`${uid}-menu`}
@@ -2535,9 +2531,8 @@ const css = /* css */ `
 /* Side-by-side switches when an agent has two or more toggles */
 .ui-mdpc__toggle-row { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .ui-mdpc__toggle-row .ui-mdpc__toggle { min-width: 0; gap: 8px; }
-/* Trigger width morph & pending switch tint */
+/* Trigger width morph */
 .ui-mdpc__trigger[data-morph] { transition: width 260ms var(--ui-mdpc-glide), background-color 160ms ease, color 160ms ease; overflow: hidden; }
-.ui-mdpc__trigger[data-pending] .ui-mdpc__name { color: var(--ui-mdpc-accent); }
 /* Card directional entrance when switching agents on the rail */
 .ui-mdpc__card[data-enter] { animation: ui-mdpc-card-in 240ms var(--ui-mdpc-glide) both; }
 .ui-mdpc__card[data-enter="up"] { --ui-mdpc-from: -6px; }
