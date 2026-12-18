@@ -153,6 +153,8 @@ export interface MultiOwnRelayDeps {
   }): OwnRelayConfig
   /** Removes a relay entry from settings; returns the removed entry or null. */
   remove(id: string): OwnRelayConfig | null
+  /** Flushes pending settings writes to disk before reporting completion. */
+  flush?(): Promise<void>
   /** Notifies remote host / agent host / sync after key-only mutations. */
   changed(): void
   /** Probes connectivity and verifies the access key against the target relay. */
@@ -301,10 +303,30 @@ export async function updateOwnRelay(
   return { ...checked, id: updated.id, url: updated.url, pin: updated.pin }
 }
 
-/** Removes a saved self-hosted relay entry and immediately purges its access key from memory & disk. */
+/**
+ * Removes a saved self-hosted relay entry and immediately purges its access key from memory & disk.
+ * Purges the key before mutating settings so a key-store failure leaves the relay configuration
+ * intact and retryable, with no orphaned credential left on disk.
+ */
 export async function removeOwnRelay(id: string, deps: MultiOwnRelayDeps): Promise<boolean> {
-  const removed = deps.remove(id)
+  const previousKey = deps.keyOf(id)
   await deps.deleteKeyFor(id)
-  if (removed) deps.changed()
+  let removed: OwnRelayConfig | null
+  try {
+    removed = deps.remove(id)
+  } catch (error) {
+    if (previousKey !== null) {
+      try {
+        await deps.saveKeyFor(id, previousKey)
+      } catch {
+        // Best-effort restore so the intact relay keeps its key; surface the primary error.
+      }
+    }
+    throw error
+  }
+  if (removed) {
+    await deps.flush?.()
+    deps.changed()
+  }
   return removed !== null
 }

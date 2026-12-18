@@ -335,3 +335,202 @@ describe('per-ID isolated own-relay key storage and lifecycle (#5930)', () => {
     })
   })
 })
+
+describe('atomic own-relay deletion and failure recovery (#7310)', () => {
+  it('leaves settings, listeners, and keys intact when key-store decrypt or rewrite fails, and succeeds on retry', async () => {
+    const dir = await makeTempDir('kettu-own-relay-delete-fail-')
+    const store = await SettingsStore.load(dir)
+    let keys: Record<string, string> = {}
+    let failEncrypt = false
+    let changedCount = 0
+
+    const flakyCipher: IdentityCipher = {
+      available: async () => true,
+      encrypt: async (text) => {
+        if (failEncrypt) throw new Error('keystore write unavailable')
+        return fakeEncryptedCipher.encrypt(text)
+      },
+      decrypt: (buf) => fakeEncryptedCipher.decrypt(buf),
+      plainText: () => false,
+    }
+
+    const deps = {
+      list: () => store.get().remote.ownRelays,
+      keyOf: (id: string) => keys[id] ?? null,
+      saveKeyFor: async (id: string, key: string) => {
+        keys = await setAccessKeyFor(dir, flakyCipher, id, key)
+      },
+      deleteKeyFor: async (id: string) => {
+        keys = await deleteAccessKeyFor(dir, flakyCipher, id)
+      },
+      add: (entry: Parameters<typeof store.addOwnRelay>[0]) => store.addOwnRelay(entry),
+      update: (patch: Parameters<typeof store.updateOwnRelay>[0]) => store.updateOwnRelay(patch),
+      remove: (id: string) => store.removeOwnRelay(id),
+      flush: () => store.flush(),
+      changed: () => {
+        changedCount += 1
+      },
+      check: vi.fn(async (opts: { url: string; pin: string | null }) => ({
+        ok: true as const,
+        url: opts.url,
+        pin: opts.pin,
+        version: '0.2.0',
+      })),
+    }
+
+    const keyA = 'krk_relay_alpha_key_0123456789ab'
+    const keyB = 'krk_relay_beta_key_fedcba9876543'
+    const addedA = await addOwnRelay(
+      { url: 'https://alpha.example.com', key: keyA, pin: null, name: 'Alpha' },
+      deps,
+    )
+    const addedB = await addOwnRelay(
+      { url: 'https://beta.example.com', key: keyB, pin: null, name: 'Beta' },
+      deps,
+    )
+    expect(addedA.ok && addedB.ok).toBe(true)
+    if (!addedA.ok || !addedB.ok) return
+    const idA = addedA.id!
+    const idB = addedB.id!
+    await store.flush()
+
+    const onChangeSpy = vi.fn()
+    const unsubscribe = store.onChange(onChangeSpy)
+    const changedBefore = changedCount
+
+    // Case 1: Re-encrypt/write failure during deleteAccessKeyFor keeps settings & keys intact.
+    failEncrypt = true
+    await expect(removeOwnRelay(idA, deps)).rejects.toThrow('keystore write unavailable')
+    expect(store.get().remote.ownRelays.map((entry) => entry.id)).toEqual([idA, idB])
+    expect(store.get().remote.relayOrder).toContain(`own:${idA}`)
+    expect(onChangeSpy).not.toHaveBeenCalled()
+    expect(changedCount).toBe(changedBefore)
+    expect(keys[idA]).toBe(keyA)
+    expect(await loadAccessKeys(dir, fakeEncryptedCipher)).toEqual({ [idA]: keyA, [idB]: keyB })
+
+    // Case 2: Corrupt encrypted key payload throws on loadAccessKeys without mutating settings.
+    failEncrypt = false
+    const keyFile = path.join(dir, 'remote', 'relay-access-key.json')
+    const validKeyFileRaw = await readFile(keyFile, 'utf8')
+    await writeFile(
+      keyFile,
+      JSON.stringify({
+        version: 2,
+        keys: Buffer.from('CORRUPT', 'utf8').toString('base64'),
+        encrypted: true,
+        plainText: false,
+      }),
+    )
+    await expect(removeOwnRelay(idA, deps)).rejects.toThrow('bad ciphertext')
+    expect(store.get().remote.ownRelays.map((entry) => entry.id)).toEqual([idA, idB])
+    expect(onChangeSpy).not.toHaveBeenCalled()
+    expect(changedCount).toBe(changedBefore)
+    expect(keys[idA]).toBe(keyA)
+
+    // Retry succeeds cleanly once storage recovers, and persists both key purge and settings removal.
+    await writeFile(keyFile, validKeyFileRaw)
+    expect(await removeOwnRelay(idA, deps)).toBe(true)
+    expect(store.get().remote.ownRelays.map((entry) => entry.id)).toEqual([idB])
+    expect(store.get().remote.relayOrder).not.toContain(`own:${idA}`)
+    expect(onChangeSpy).toHaveBeenCalledTimes(1)
+    expect(changedCount).toBe(changedBefore + 1)
+    expect(keys).toEqual({ [idB]: keyB })
+    expect(await loadAccessKeys(dir, fakeEncryptedCipher)).toEqual({ [idB]: keyB })
+
+    // Settings were flushed before removeOwnRelay resolved, so reloading sees the removal too.
+    const reloaded = await SettingsStore.load(dir)
+    expect(reloaded.get().remote.ownRelays.map((entry) => entry.id)).toEqual([idB])
+    unsubscribe()
+  })
+
+  it('restores the deleted access key if removing the relay from settings throws', async () => {
+    const dir = await makeTempDir('kettu-own-relay-remove-rollback-')
+    const store = await SettingsStore.load(dir)
+    let keys: Record<string, string> = {}
+    let shouldFailRemove = false
+    let changedCount = 0
+    const flushSpy = vi.fn(async () => store.flush())
+
+    const deps = {
+      list: () => store.get().remote.ownRelays,
+      keyOf: (id: string) => keys[id] ?? null,
+      saveKeyFor: async (id: string, key: string) => {
+        keys = await setAccessKeyFor(dir, plainCipher, id, key)
+      },
+      deleteKeyFor: async (id: string) => {
+        keys = await deleteAccessKeyFor(dir, plainCipher, id)
+      },
+      add: (entry: Parameters<typeof store.addOwnRelay>[0]) => store.addOwnRelay(entry),
+      update: (patch: Parameters<typeof store.updateOwnRelay>[0]) => store.updateOwnRelay(patch),
+      remove: (id: string) => {
+        if (shouldFailRemove) throw new Error('settings mutation failed')
+        return store.removeOwnRelay(id)
+      },
+      flush: flushSpy,
+      changed: () => {
+        changedCount += 1
+      },
+      check: vi.fn(async (opts: { url: string; pin: string | null }) => ({
+        ok: true as const,
+        url: opts.url,
+        pin: opts.pin,
+        version: '0.2.0',
+      })),
+    }
+
+    const keyA = 'krk_rollback_relay_key_012345678'
+    const added = await addOwnRelay(
+      { url: 'https://rollback.example.com', key: keyA, pin: null, name: 'Rollback' },
+      deps,
+    )
+    expect(added.ok).toBe(true)
+    if (!added.ok) return
+    const id = added.id!
+    const changedBefore = changedCount
+
+    shouldFailRemove = true
+    await expect(removeOwnRelay(id, deps)).rejects.toThrow('settings mutation failed')
+    expect(store.get().remote.ownRelays.map((entry) => entry.id)).toEqual([id])
+    expect(keys[id]).toBe(keyA)
+    expect(await loadAccessKeys(dir, plainCipher)).toEqual({ [id]: keyA })
+    expect(flushSpy).not.toHaveBeenCalled()
+    expect(changedCount).toBe(changedBefore)
+  })
+
+  it('purges an orphaned key when removing a missing relay ID without notifying listeners', async () => {
+    const dir = await makeTempDir('kettu-own-relay-orphan-')
+    const store = await SettingsStore.load(dir)
+    const orphanKey = 'krk_orphan_relay_key_0123456789a'
+    let keys = await setAccessKeyFor(dir, plainCipher, 'orphan', orphanKey)
+    const flushSpy = vi.fn(async () => store.flush())
+    const changedSpy = vi.fn()
+
+    const removed = await removeOwnRelay('orphan', {
+      list: () => store.get().remote.ownRelays,
+      keyOf: (id) => keys[id] ?? null,
+      saveKeyFor: async (id, key) => {
+        keys = await setAccessKeyFor(dir, plainCipher, id, key)
+      },
+      deleteKeyFor: async (id) => {
+        keys = await deleteAccessKeyFor(dir, plainCipher, id)
+      },
+      add: (entry) => store.addOwnRelay(entry),
+      update: (patch) => store.updateOwnRelay(patch),
+      remove: (id) => store.removeOwnRelay(id),
+      flush: flushSpy,
+      changed: changedSpy,
+      check: vi.fn(async (opts) => ({
+        ok: true as const,
+        url: opts.url,
+        pin: opts.pin,
+        version: '0.2.0',
+      })),
+    })
+
+    expect(removed).toBe(false)
+    expect(keys).toEqual({})
+    expect(await loadAccessKeys(dir, plainCipher)).toEqual({})
+    expect(flushSpy).not.toHaveBeenCalled()
+    expect(changedSpy).not.toHaveBeenCalled()
+  })
+})
