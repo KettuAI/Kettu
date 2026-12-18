@@ -826,6 +826,12 @@ export interface AgentConnection {
   defaultMode?(cwd: string): Promise<string>
   /** Whether this live connection currently supports Full access mode. */
   offersFullAccess?(): boolean
+  /**
+   * How an open session titles itself, when a specific session differs from the connection-wide
+   * `capabilities.ownTitles` (for example, a Claude Code session on a custom gateway whose model
+   * cannot run `generate_session_title`). Returns `undefined` when the session is not open.
+   */
+  ownTitlesFor?(sessionId: string): OwnTitles | null | undefined
 
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */
