@@ -2212,6 +2212,7 @@ async function start(): Promise<void> {
     update: (patch: Parameters<typeof settings.updateOwnRelay>[0]) =>
       settings.updateOwnRelay(patch),
     remove: (id: string) => settings.removeOwnRelay(id),
+    flush: () => settings.flush(),
     changed: notifyOwnRelaysChanged,
     check: async (opts: Parameters<typeof checkRelayHere>[0]) => {
       const checked = await checkRelayHere(opts)

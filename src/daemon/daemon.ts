@@ -1160,6 +1160,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       update: (patch: Parameters<typeof settings.updateOwnRelay>[0]) =>
         settings.updateOwnRelay(patch),
       remove: (id: string) => settings.removeOwnRelay(id),
+      flush: () => settings.flush(),
       changed: () => running.relayChanged(),
       check: async (opts: Parameters<typeof checkRelayHere>[0]) => {
         const checked = await checkRelayHere(opts)
