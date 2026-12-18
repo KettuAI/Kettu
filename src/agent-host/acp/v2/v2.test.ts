@@ -1993,8 +1993,15 @@ describe('DualAcpConnection protocol negotiation', () => {
     conn.close()
   })
 
-  it('advertises elicitation.form in v2ClientCapabilities for antigravity and omp profiles only (#6419)', () => {
-    for (const id of ['antigravity', 'antigravity~work', 'omp', 'omp~work'] as const) {
+  it('advertises elicitation.form in v2ClientCapabilities for antigravity, omp, and droid profiles only (#6419)', () => {
+    for (const id of [
+      'antigravity',
+      'antigravity~work',
+      'omp',
+      'omp~work',
+      'droid',
+      'droid~work',
+    ] as const) {
       expect(v2ClientCapabilities(id)).toMatchObject({
         elicitation: { form: {}, url: {} },
       })

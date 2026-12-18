@@ -280,6 +280,7 @@ import {
   describeAgyForm,
   OpenAsks,
 } from './agy-questions'
+import { DROID_ELICITATION, askDroidInCard, describeDroidForm } from './droid-questions'
 import {
   AgySubagents,
   agyStore,
@@ -596,6 +597,7 @@ export function v1ClientCapabilities(agentId?: AgentId): Record<string, unknown>
   const harness = agentId ? harnessOf(agentId) : undefined
   if (harness === 'antigravity') return { ...CLIENT_CAPABILITIES, elicitation: AGY_ELICITATION }
   if (harness === 'omp') return { ...CLIENT_CAPABILITIES, elicitation: OMP_ELICITATION }
+  if (harness === 'droid') return { ...CLIENT_CAPABILITIES, elicitation: DROID_ELICITATION }
   if (harness === 'goose') return GOOSE_CLIENT_CAPABILITIES
   if (harness === 'cursor') return CURSOR_CLIENT_CAPABILITIES
   return CLIENT_CAPABILITIES
@@ -1032,6 +1034,8 @@ export class AcpConnection implements AgentConnection {
   private readonly ompAccess = new Map<string, OmpAccess>()
   /** Monotonic counter for synthetic tool call IDs on OMP form elicitations. */
   private ompElicitationSeq = 0
+  /** Monotonic counter for synthetic tool call IDs on Factory Droid form elicitations. */
+  private droidElicitationSeq = 0
   /** Cursor 被规范化为布尔开关的字符串下拉选项编码表，供 `setConfigOption` 还原线上字符串值。 */
   private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
   /** Sessions whose model selector came from legacy ACP `models` (`SessionModelState`) or Hermes config fallback. */
@@ -1571,6 +1575,29 @@ export class AcpConnection implements AgentConnection {
             throw RequestError.invalidParams(undefined, detail)
           }
         }
+        if (this.droid && asked && typeof sessionId === 'string') {
+          const answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
+            askDroidInCard(ctx.params, {
+              fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
+              target: asked,
+              signal,
+              agentName: this.hooks.name,
+              log: (message) => hooks.log('info', message, { sessionId }),
+            }),
+          )
+          if (answer) return answer
+          if (ctx.params.mode === 'form') {
+            const info = describeDroidForm(ctx.params)
+            const detail = `unrecognized droid form elicitation (toolCallId=${info.toolCallId ?? 'none'}, keys=${info.keys.join(',') || 'none'})`
+            hooks.ignored(sessionId, detail)
+            hooks.log('warn', detail, {
+              sessionId,
+              toolCallId: info.toolCallId,
+              keys: info.keys,
+            })
+            return { action: 'decline' }
+          }
+        }
         // Otherwise only a sign-in's page is taken, on the client that asked for that sign-in.
         const page = requestUrlElicitation(ctx.params)
         const signIn = page ? this.signInRequests.get(page.requestId) : undefined
@@ -2024,6 +2051,11 @@ export class AcpConnection implements AgentConnection {
 
   private get omp(): boolean {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'omp'
+  }
+
+  /** Whether this connection belongs to Factory Droid, including its added agents. */
+  private get droid(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'droid'
   }
 
   private get grok(): boolean {
