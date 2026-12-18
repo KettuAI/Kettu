@@ -2982,11 +2982,11 @@ export function openArtifact(
 
 /** The viewer's Back: to what the main area showed before the artifact. */
 export function closeArtifact(): void {
-  let restoredBack: ArtifactsSectionView | null = null
+  let restoredBack: PageView | null = null
   useViewStore.setState((s) => {
     if (s.main.kind !== 'artifact') return s
+    restoredBack = s.main.back
     if (isArtifactsSection(s.main.back)) {
-      restoredBack = s.main.back
       return { main: s.main.back, lastArtifactsView: s.main.back }
     }
     return { main: s.main.back }
