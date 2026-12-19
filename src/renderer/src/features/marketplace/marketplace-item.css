@@ -1379,7 +1379,7 @@
 }
 
 /* ── Ready stage (after sign-in or key install) ───────────────────── */
-.mx-done {
+.mx-install-done {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1388,23 +1388,23 @@
   padding: 26px 24px 8px;
 }
 
-.mx-done__tile {
+.mx-install-done__tile {
   position: relative;
   margin-bottom: 8px;
 }
 
-.mx-done__tile .k-mkt-tile {
+.mx-install-done__tile .k-mkt-tile {
   width: 56px;
   height: 56px;
   border-radius: 14px;
 }
 
-.mx-done__tile .k-mkt-tile svg {
+.mx-install-done__tile .k-mkt-tile svg {
   width: 30px;
   height: 30px;
 }
 
-.mx-done__ok {
+.mx-install-done__ok {
   position: absolute;
   right: -6px;
   bottom: -6px;
@@ -1418,7 +1418,7 @@
   box-shadow: 0 0 0 3px var(--shell-card);
 }
 
-.mx-done h2 {
+.mx-install-done h2 {
   margin: 0;
   font-size: 16px;
   line-height: 22px;
@@ -1426,7 +1426,7 @@
   color: var(--fill-ink);
 }
 
-.mx-done p {
+.mx-install-done p {
   margin: 0;
   max-width: 360px;
   font-size: 13px;
@@ -1434,7 +1434,7 @@
   color: var(--text-secondary);
 }
 
-.mx-done__try {
+.mx-install-done__try {
   padding: 12px 20px 6px;
 }
 

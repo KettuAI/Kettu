@@ -261,8 +261,8 @@ function ReadySheetView({
 
   return (
     <>
-      <div className="mx-done">
-        <div className="mx-done__tile">
+      <div className="mx-install-done">
+        <div className="mx-install-done__tile">
           <ItemTile
             subject={serverSubject({
               id: server.id,
@@ -273,20 +273,20 @@ function ReadySheetView({
             })}
             size="big"
           />
-          <span className="mx-done__ok" aria-hidden="true">
+          <span className="mx-install-done__ok" aria-hidden="true">
             <Icon icon={Tick02Icon} size={13} />
           </span>
         </div>
         <h2>{t('redesign.ready.title', { name: server.title })}</h2>
         <p>{bodyText}</p>
         {several && several.failed.length > 0 && (
-          <p className="mx-done__warn">
+          <p className="mx-install-done__warn">
             {t('computers.sheet.notOn', { hosts: formatHostList(several.failed) })}
           </p>
         )}
       </div>
       {samplePrompt && (
-        <div className="mx-done__try">
+        <div className="mx-install-done__try">
           <div className="mx-sheet-lbl">
             <span>{t('itemPage.tryIt')}</span>
           </div>
