@@ -96,7 +96,7 @@
       "offline": "{{host}} offline",
       "private": "Private · only you",
       "roleTag": "Role",
-      "emptyHint": "@{{handle}} · Ready to chat",
+      "readyHint": "· Ready to chat",
       "idle": "Idle"
     }
   },

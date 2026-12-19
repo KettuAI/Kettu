@@ -61,7 +61,7 @@ import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { compactAgo, shortAgo } from '@renderer/lib/format'
+import { compactAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -891,6 +891,8 @@ function BotRowSub({
   }
 
   let content: ReactNode
+  // The ready hint after the handle drops as a whole when line 2 is too narrow for it.
+  let fit = false
   switch (line.kind) {
     case 'needs':
       content = (
@@ -1001,10 +1003,12 @@ function BotRowSub({
           content = <span className="kettu-bot-row__summary">{t('sidebar.line.private')}</span>
           break
         case 'empty':
+          fit = true
           content = (
-            <span className="kettu-bot-row__summary">
-              {t('sidebar.line.emptyHint', { handle: idleSummary.handle })}
-            </span>
+            <>
+              <span className="kettu-bot-row__summary">@{idleSummary.handle}</span>
+              <span className="kettu-bot-row__summary">{t('sidebar.line.readyHint')}</span>
+            </>
           )
           break
       }
@@ -1012,7 +1016,11 @@ function BotRowSub({
   }
 
   return (
-    <span className="kettu-bot-row__sub" data-unread={unread ? '' : undefined}>
+    <span
+      className="kettu-bot-row__sub"
+      data-unread={unread ? '' : undefined}
+      data-fit={fit ? '' : undefined}
+    >
       {content}
     </span>
   )
@@ -1304,7 +1312,7 @@ function BotSubChatRow({
         ) : isUnread ? (
           <span className="kettu-bot-subchat__dot kettu-bot-subchat__dot--unread" />
         ) : at > 0 ? (
-          <span className="kettu-bot-subchat__time">{shortAgo(at, now)}</span>
+          <span className="kettu-bot-subchat__time">{compactAgo(at, now)}</span>
         ) : null}
       </span>
     </button>
