@@ -386,7 +386,13 @@ export type SyncPutResult =
   | { ok: false; reason: 'etag_mismatch'; currentEtag?: string | null }
   | { ok: false; reason: 'vault_generation_mismatch'; serverGeneration: number }
   | { ok: false; reason: 'pro_required' }
-  | { ok: false; reason: 'quota_exceeded'; usedBytes?: number; quotaBytes?: number | null }
+  | {
+      ok: false
+      reason: 'quota_exceeded'
+      usedBytes?: number
+      quotaBytes?: number | null
+      message?: string
+    }
 
 /** 远端条件删除结果。 */
 export type SyncDeleteResult =

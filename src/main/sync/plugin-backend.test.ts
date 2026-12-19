@@ -15,6 +15,7 @@ import type { AccountStatus } from '@shared/account'
 import {
   isConfiguredSyncBackendAvailable,
   resolveFreePluginBackendRowState,
+  resolveSyncMasterStatusRowView,
   resolveSyncPageMode,
   shouldShowOnboardingBackendRow,
   type ConfigSyncBackendOption,
@@ -41,6 +42,7 @@ import {
   type ExportedSyncItems,
   type LocalCommandRoleInput,
   type LocalSyncInput,
+  type LocalThemeTweakInput,
 } from './provider'
 import { ConfigSyncService } from './service'
 
@@ -92,11 +94,13 @@ class MemoryLocalAdapter implements LocalSyncAdapter {
       },
     ],
   ])
+  themeTweaks: LocalThemeTweakInput[] = []
 
   async readLocalInput(): Promise<LocalSyncInput> {
     return {
       settings: structuredClone(this.settings),
       commandsRoles: [...this.commandsRoles.values()].map((item) => structuredClone(item)),
+      themeTweaks: structuredClone(this.themeTweaks),
       mcp: { servers: [] },
       workflows: [],
     }
@@ -869,6 +873,139 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
       } finally {
         restarted.stop()
       }
+    } finally {
+      service.stop()
+      manager.clear()
+    }
+  })
+
+  it('surfaces quota_exceeded through ConfigSyncService when an item exceeds the plugin backend ciphertext limit (#7673)', async () => {
+    const pluginId = 'p5566778899aa'
+    const backendId = pluginSyncBackendId(pluginId, 'webdav')
+    const { manager, dispatcher } = createSandboxDispatcher({
+      [pluginId]: {
+        decl: { id: 'webdav', title: { en: 'WebDAV Vault' } },
+        source: MOCK_WEBDAV_PLUGIN_SCRIPT,
+      },
+    })
+
+    const putActions: PluginSyncBackendCall[] = []
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-sync-plugin-quota-'))
+    tempDirs.push(dir)
+    const keyStore = new InMemorySyncKeyStore()
+    const adapter = new MemoryLocalAdapter()
+    let clock = 1_706_400_000_000
+
+    const service = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-plugin-quota',
+      getDeviceName: () => 'MacBook Quota',
+      getAccountStatus: () => makeFreeAccount(),
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'free-token',
+      keyStore,
+      adapter,
+      now: () => (clock += 100),
+      listPluginBackends: () => [
+        {
+          id: backendId,
+          name: 'WebDAV Vault',
+          kind: 'plugin',
+          pluginId,
+          description: 'Zero-knowledge WebDAV backend',
+          requiresPro: false,
+        },
+      ],
+      createBackend: (id) => {
+        if (id === 'kettu-cloud') {
+          return {
+            id: 'kettu-cloud',
+            status: async () => ({
+              enabled: false,
+              vaultGeneration: 1,
+              cursor: 0,
+              usedBytes: 0,
+              quotaBytes: 0,
+            }),
+            list: async () => ({ vaultGeneration: 1, nextCursor: 0, items: [] }),
+            get: async () => null,
+            put: async () => ({
+              ok: false,
+              reason: 'vault_generation_mismatch',
+              serverGeneration: 1,
+            }),
+            delete: async () => ({
+              ok: false,
+              reason: 'vault_generation_mismatch',
+              serverGeneration: 1,
+            }),
+            reset: async () => ({ vaultGeneration: 1, usedBytes: 0 }),
+          }
+        }
+        if (id !== backendId) throw new Error(`Unexpected backend ${id}`)
+        return new PluginSyncStorageBackend({
+          backendId: id,
+          invoke: (call) => {
+            if (call.action === 'putItem') putActions.push(call)
+            return dispatcher.invoke(call)
+          },
+        })
+      },
+    })
+
+    try {
+      await service.start()
+      await service.setBackend(backendId)
+      const { state: initial } = await service.enableFresh()
+      expect(initial.status).toBe('idle')
+      expect(initial.error).toBeNull()
+      expect(initial.lastSyncAt).not.toBeNull()
+      const baselineLastSyncAt = initial.lastSyncAt!
+
+      // Add a theme tweak with a 1.3 MB PNG asset whose encrypted Base64 payload exceeds
+      // PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes (2 MiB).
+      const oversizedPng = Buffer.alloc(1_300_000)
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(oversizedPng, 0)
+      adapter.themeTweaks = [
+        {
+          themeId: 'kettu',
+          tweak: { version: 1 },
+          cssText: 'body { background-image: url("assets/tweaks/bg.png"); }',
+          assets: [{ path: 'assets/tweaks/bg.png', dataBase64: oversizedPng.toString('base64') }],
+        },
+      ]
+      putActions.length = 0
+
+      const failedState = await service.syncNow()
+      expect(putActions).toHaveLength(0)
+      expect(failedState.status).toBe('error')
+      expect(failedState.error).toContain('quota exceeded')
+      expect(failedState.error).toContain('themes/tweak:kettu')
+      expect(failedState.error).toContain('2.0 MB')
+      expect(failedState.error).toContain('plugin sync backend size limit')
+      expect(failedState.lastSyncAt).toBe(baselineLastSyncAt)
+      expect(failedState.quotaBytes).toBe(PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes)
+      expect(resolveSyncMasterStatusRowView(failedState)).toMatchObject({
+        dotTone: 'danger',
+        headline: 'error',
+      })
+
+      // Shrinking the item below the limit allows the pending upload to succeed cleanly.
+      adapter.themeTweaks = [
+        {
+          themeId: 'kettu',
+          tweak: { version: 1 },
+          cssText: '/* trimmed tweak */',
+        },
+      ]
+      const recoveredState = await service.syncNow()
+      expect(putActions).toHaveLength(1)
+      expect(recoveredState.status).toBe('idle')
+      expect(recoveredState.error).toBeNull()
+      expect(recoveredState.lastSyncAt).toBeGreaterThan(baselineLastSyncAt)
+      expect(resolveSyncMasterStatusRowView(recoveredState)).toMatchObject({
+        dotTone: 'ok',
+      })
     } finally {
       service.stop()
       manager.clear()
