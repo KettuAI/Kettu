@@ -1109,6 +1109,7 @@ export class ClientNativePluginHost {
   private readonly installStates = new Map<NativePluginId, NativePluginInstallState>()
   private readonly installProgress = new Map<NativePluginId, NativePluginInstallProgress>()
   private readonly installErrors = new Map<NativePluginId, string>()
+  private readonly updateErrors = new Map<NativePluginId, string>()
   private readonly inflightInstalls = new Map<NativePluginId, InflightPluginOperation>()
   private readonly inflightUninstalls = new Map<NativePluginId, Promise<NativePluginRecord>>()
   /** 单插件单调递增操作世代号，用于隔离被卸载/替换的过期 install/update/rollback。 */
@@ -1248,6 +1249,9 @@ export class ClientNativePluginHost {
           throw this.abortErrorForOperation(targetId, signal)
         }
         try {
+          const prevLatest = this.signedEntries.has(targetId)
+            ? (this.catalog.get(targetId)?.version ?? null)
+            : null
           if (this.channelPluginIds.has(targetId)) {
             const { manifest } = await fetchSignedChannelManifest({
               pluginId: targetId,
@@ -1270,6 +1274,20 @@ export class ClientNativePluginHost {
               throw this.abortErrorForOperation(targetId, signal)
             }
             this.lastCheckedAtMap.set(targetId, this.now())
+          }
+          const nextEntry = this.catalog.get(targetId)
+          const nextLatest =
+            nextEntry && this.signedEntries.has(targetId) ? nextEntry.version : null
+          const installedVersion = this.isInstalledOnDisk(targetId)
+            ? (this.stored.get(targetId)?.version ?? null)
+            : null
+          const stillHasUpdate = Boolean(
+            installedVersion &&
+            nextLatest &&
+            compareNativePluginVersions(nextLatest, installedVersion) > 0,
+          )
+          if (!stillHasUpdate || nextLatest !== prevLatest) {
+            this.updateErrors.delete(targetId)
           }
         } catch (error) {
           if (signal?.aborted) {
@@ -1531,6 +1549,7 @@ export class ClientNativePluginHost {
     this.installStates.set(id, 'not-installed')
     this.installProgress.delete(id)
     this.installErrors.delete(id)
+    this.updateErrors.delete(id)
     this.deferredUpdates.delete(id)
 
     // 先停止驱动或通用子进程，确保卸载时不会残留孤儿进程或文件句柄。
@@ -1561,6 +1580,7 @@ export class ClientNativePluginHost {
       this.installStates.set(id, 'not-installed')
       this.installProgress.delete(id)
       this.installErrors.delete(id)
+      this.updateErrors.delete(id)
       this.deferredUpdates.delete(id)
       await this.saveRegistry()
     })
@@ -1682,6 +1702,10 @@ export class ClientNativePluginHost {
       current.previousSha256 = oldCurrentSha
       current.previousSizeBytes = oldCurrentSize
       current.updatedAt = this.now()
+      this.installStates.set(id, 'installed')
+      this.installProgress.delete(id)
+      this.installErrors.delete(id)
+      this.updateErrors.delete(id)
       this.deferredUpdates.delete(id)
       shouldRestart = current.enabled
       await this.saveRegistry()
@@ -1847,6 +1871,7 @@ export class ClientNativePluginHost {
 
     this.installStates.set(id, 'downloading')
     this.installErrors.delete(id)
+    this.updateErrors.delete(id)
     const initialProgress: NativePluginInstallProgress = {
       id,
       stage: 'downloading',
@@ -1998,6 +2023,7 @@ export class ClientNativePluginHost {
         this.installStates.set(id, 'installed')
         this.installProgress.delete(id)
         this.installErrors.delete(id)
+        this.updateErrors.delete(id)
         await this.saveRegistry()
       })
 
@@ -2045,33 +2071,40 @@ export class ClientNativePluginHost {
       return this.runInstall(id, gen, signal, onProgress)
     }
 
-    // 若尚未获取签名频道清单，先拉取最新频道清单以拿到真实摘要与新版本号。
-    if (!this.signedEntries.has(id) || entry.sha256 === PLACEHOLDER_SHA256) {
-      await this.checkForUpdates(id, signal)
-      this.assertOperationCurrent(id, gen, signal)
-      entry = this.requireCompatibleEntry(id)
-    }
-
-    if (compareNativePluginVersions(entry.version, prev.version) <= 0) {
-      this.deferredUpdates.delete(id)
-      return this.buildRecord(entry)
-    }
-
-    this.deferredUpdates.delete(id)
-    this.installStates.set(id, 'downloading')
-    this.installErrors.delete(id)
-    const initialProgress: NativePluginInstallProgress = {
-      id,
-      stage: 'downloading',
-      receivedBytes: 0,
-      totalBytes: entry.sizeBytes,
-      percent: 0,
-    }
-    this.installProgress.set(id, initialProgress)
-    onProgress?.(initialProgress)
-    this.emitChanged(initialProgress)
-
     try {
+      // 若尚未获取签名频道清单，先拉取最新频道清单以拿到真实摘要与新版本号。
+      if (!this.signedEntries.has(id) || entry.sha256 === PLACEHOLDER_SHA256) {
+        await this.checkForUpdates(id, signal)
+        this.assertOperationCurrent(id, gen, signal)
+        entry = this.requireCompatibleEntry(id)
+      }
+
+      if (compareNativePluginVersions(entry.version, prev.version) <= 0) {
+        this.deferredUpdates.delete(id)
+        this.installErrors.delete(id)
+        this.updateErrors.delete(id)
+        if (this.installStates.get(id) === 'error') {
+          this.installStates.delete(id)
+        }
+        this.emitChanged()
+        return this.buildRecord(entry)
+      }
+
+      this.deferredUpdates.delete(id)
+      this.installStates.set(id, 'downloading')
+      this.installErrors.delete(id)
+      this.updateErrors.delete(id)
+      const initialProgress: NativePluginInstallProgress = {
+        id,
+        stage: 'downloading',
+        receivedBytes: 0,
+        totalBytes: entry.sizeBytes,
+        percent: 0,
+      }
+      this.installProgress.set(id, initialProgress)
+      onProgress?.(initialProgress)
+      this.emitChanged(initialProgress)
+
       const installed = await installNativePluginBinary(entry, {
         baseDir: this.deps.baseDir,
         route: this.deps.route(),
@@ -2131,6 +2164,7 @@ export class ClientNativePluginHost {
         this.installStates.set(id, 'installed')
         this.installProgress.delete(id)
         this.installErrors.delete(id)
+        this.updateErrors.delete(id)
         await this.saveRegistry()
       })
 
@@ -2170,7 +2204,7 @@ export class ClientNativePluginHost {
         throw isAbortError(error) ? error : this.abortErrorForOperation(id, signal)
       }
       const message = error instanceof Error ? error.message : String(error)
-      this.markInstallError(id, message)
+      this.markUpdateError(id, message)
       throw error
     }
   }
@@ -2323,6 +2357,8 @@ export class ClientNativePluginHost {
         }
         this.stored.set(entry.id, next)
         this.installStates.set(entry.id, 'installed')
+        this.installErrors.delete(entry.id)
+        this.updateErrors.delete(entry.id)
         await this.saveRegistry()
         this.log.info(
           `已随应用版本同步受管原生插件 ${entry.id}: ${state.version ?? 'unknown'} -> ${installed.version}`,
@@ -2436,10 +2472,35 @@ export class ClientNativePluginHost {
     })
   }
 
+  private isInstalledOnDisk(id: NativePluginId): boolean {
+    const state = this.stored.get(id)
+    return Boolean(state?.installed && this.getInstalledBinaryPath(id))
+  }
+
   private markInstallError(id: NativePluginId, message: string): void {
-    this.installStates.set(id, 'error')
     this.installProgress.delete(id)
+    this.updateErrors.delete(id)
+    // Preserve installed state when a valid binary already exists on disk.
+    if (this.isInstalledOnDisk(id)) {
+      this.installStates.delete(id)
+    } else {
+      this.installStates.set(id, 'error')
+    }
     this.installErrors.set(id, message)
+    this.emitChanged()
+  }
+
+  private markUpdateError(id: NativePluginId, message: string): void {
+    this.installProgress.delete(id)
+    if (this.isInstalledOnDisk(id)) {
+      this.installStates.delete(id)
+      this.installErrors.delete(id)
+      this.updateErrors.set(id, message)
+    } else {
+      this.installStates.set(id, 'error')
+      this.updateErrors.delete(id)
+      this.installErrors.set(id, message)
+    }
     this.emitChanged()
   }
 
@@ -2467,10 +2528,12 @@ export class ClientNativePluginHost {
     const transient = this.installStates.get(entry.id)
 
     let installState: NativePluginInstallState
-    if (transient === 'downloading' || transient === 'verifying' || transient === 'error') {
+    if (transient === 'downloading' || transient === 'verifying') {
       installState = transient
     } else if (isInstalledOnDisk) {
       installState = 'installed'
+    } else if (transient === 'error') {
+      installState = 'error'
     } else {
       installState = 'not-installed'
     }
@@ -2541,6 +2604,7 @@ export class ClientNativePluginHost {
       updateNotes: updateAvailable ? (entry.releaseNotes ?? null) : null,
       checkingUpdate: this.checkingUpdates.has(entry.id),
       updateDeferred: updateAvailable && this.deferredUpdates.has(entry.id),
+      updateError: isInstalledOnDisk ? (this.updateErrors.get(entry.id) ?? null) : null,
       activeSessionCount,
       activeSessionLabel,
       lastCheckedAt: this.lastCheckedAtMap.get(entry.id) ?? null,

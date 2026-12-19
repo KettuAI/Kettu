@@ -2105,7 +2105,8 @@
       "missingBody": "磁盘上未找到该插件文件，重新安装即可恢复；在此期间系统通知照常生效。",
       "untrustedTitle": "签名或完整性校验未通过",
       "untrustedBody": "该插件未通过签名或完整性校验，Kettu 已拒绝运行。",
-      "installErrorTitle": "安装失败"
+      "installErrorTitle": "安装失败",
+      "updateErrorTitle": "更新失败"
     },
     "permissionsFallbackTitle": "仅限受控权限运行",
     "sections": {

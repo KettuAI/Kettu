@@ -234,6 +234,8 @@ export interface NativePluginRecord {
   checkingUpdate?: boolean
   /** True when an update is queued to run automatically once active sessions end. */
   updateDeferred?: boolean
+  /** Error from the most recent failed update attempt while keeping the installed version active. */
+  updateError?: string | null
   /** Number of live sessions currently using this native plugin (e.g. Remote Desktop viewers). */
   activeSessionCount?: number
   /** Human-readable label for the active session (e.g. connected device name), when any. */
