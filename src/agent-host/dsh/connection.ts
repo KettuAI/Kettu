@@ -45,6 +45,7 @@ import {
   parseQueryCommand,
   queryContentBlocks,
   scanDshSkills,
+  supportsDshQuery,
   type DshCommand,
   type DshSkill,
 } from './commands'
@@ -121,6 +122,7 @@ async function removeStaleListings(): Promise<void> {
   }
 }
 const NOT_FOUND = /not found/i
+const UNKNOWN_METHOD_RE = /\b(?:unknown|unsupported)\b[^:\r\n]*\bmethod\b/i
 const AUTH_CODES = new Set([
   'AUTH',
   'UNAUTHORIZED',
@@ -216,6 +218,16 @@ type Deferred = (ctx: MapperContext) => MapperOutput | null
 interface Child {
   rootId: string
   mapper: SessionMapper
+}
+
+/** Whether a JSON-RPC error reports that the SDK runtime lacks `method` (e.g. pre-0.2.2 `dsh`). */
+function isUnknownMethodError(error: unknown, method: string): error is RpcError {
+  if (!(error instanceof RpcError)) return false
+  if (error.code === -32601) return true
+  return (
+    UNKNOWN_METHOD_RE.test(error.message) &&
+    error.message.toLowerCase().includes(method.toLowerCase())
+  )
 }
 
 /** A dsh failure as Kettu's error: a sign-in it needs, or the provider's own refusal. */
@@ -530,6 +542,12 @@ export class DshConnection implements AgentConnection {
   private resolveClosed!: () => void
   private done = false
   private version: string | null = null
+  /**
+   * Whether the runtime supports `session/query` (introduced in `0.2.2-alpha.3`). Starts from the
+   * detected version (optimistic when unknown) and latches false if `session/query` is rejected as
+   * an unknown runtime method.
+   */
+  private querySupported = true
   private readonly sessions = new Map<string, Session>()
   private readonly children = new Map<string, Child>()
   private readonly targets = new Map<string, SessionTarget>()
@@ -553,10 +571,17 @@ export class DshConnection implements AgentConnection {
 
   constructor(private readonly context: HostedContext) {
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve))
+    this.version = context.cliVersion ?? null
+    this.querySupported = supportsDshQuery(this.version)
   }
 
   get isClosed(): boolean {
     return this.done
+  }
+
+  /** Whether the runtime supports native `/compact` via `session/query`. */
+  get supportsCompact(): boolean {
+    return this.querySupported
   }
 
   get hiddenSessions(): boolean {
@@ -607,11 +632,12 @@ export class DshConnection implements AgentConnection {
         const manifest = JSON.parse(
           await readFile(path.join(path.dirname(entry), '..', 'package.json'), 'utf8'),
         ) as { version?: unknown }
-        this.version = typeof manifest.version === 'string' ? manifest.version : null
+        if (typeof manifest.version === 'string') this.version = manifest.version
       } catch {
         // The version is only shown.
       }
     }
+    this.querySupported = supportsDshQuery(this.version)
     await this.refresh()
     return {
       name: 'DeepSeek Harness',
@@ -862,6 +888,7 @@ export class DshConnection implements AgentConnection {
       session.diskSkills,
       session.catalogSkills,
       session.nonUserInvocable,
+      this.querySupported,
     )
     const key = JSON.stringify(commands)
     if (!force && session.commandsKey === key) return
@@ -870,6 +897,43 @@ export class DshConnection implements AgentConnection {
       patches: [{ op: 'session.update', changes: { commands } }],
       effects: [],
     })
+  }
+
+  private disableQuery(session: Session, error: RpcError): void {
+    if (!this.querySupported) return
+    this.querySupported = false
+    this.hooks.log(
+      'warn',
+      `DeepSeek Harness runtime does not support session/query (${error.message}); disabling query commands for ${session.id}`,
+    )
+    for (const open of this.sessions.values()) {
+      this.announceCommands(open)
+    }
+  }
+
+  private queryUnsupportedError(command: string): AgentRequestError {
+    return new AgentRequestError('agent_error', t('dsh.queryUnsupported', { command }))
+  }
+
+  /**
+   * When `session/query` is unavailable, allows `/plan` or `/goal` to fall through to
+   * `session/prompt` only if the user explicitly invoked an identically named skill.
+   */
+  private canRunAsSkill(
+    session: Session,
+    prompt: readonly PromptBlock[],
+    command: DshCommand,
+  ): boolean {
+    if (command === 'compact' || command === 'permission') return false
+    const first = prompt[0]
+    if (!first || first.type !== 'text') return false
+    const token = first.text.trim().slice(1).split(/\s/u, 1)[0]
+    if (token !== command) return false
+    return (
+      session.diskSkills.some((skill) => skill.name === command) ||
+      (!session.nonUserInvocable.has(command) &&
+        session.catalogSkills.some((skill) => skill.name === command))
+    )
   }
 
   private async loadSkillsAndAnnounce(session: Session, force = false): Promise<void> {
@@ -1017,6 +1081,14 @@ export class DshConnection implements AgentConnection {
     if (session.turn || session.pendingPrompt) {
       throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
+    const parsedCommand = parseQueryCommand(prompt)
+    if (
+      !this.querySupported &&
+      parsedCommand !== null &&
+      !this.canRunAsSkill(session, prompt, parsedCommand)
+    ) {
+      throw this.queryUnsupportedError(`/${parsedCommand}`)
+    }
     const { pending, cancelled } = this.beginPendingPrompt(session)
     let proc: Proc | null
     try {
@@ -1039,8 +1111,15 @@ export class DshConnection implements AgentConnection {
     }
     // Hand off synchronously to `session.turn` with no await gap so `cancel()` always sees one.
     if (session.pendingPrompt === pending) session.pendingPrompt = null
+    if (
+      !this.querySupported &&
+      parsedCommand !== null &&
+      !this.canRunAsSkill(session, prompt, parsedCommand)
+    ) {
+      throw this.queryUnsupportedError(`/${parsedCommand}`)
+    }
     proc.cancelling = false
-    const command = parseQueryCommand(prompt)
+    const command = this.querySupported ? parsedCommand : null
     let resolveTurn!: (result: PromptResult) => void
     let rejectTurn!: (error: Error) => void
     const result = new Promise<PromptResult>((resolve, reject) => {
@@ -1061,10 +1140,27 @@ export class DshConnection implements AgentConnection {
     session.turn = turn
     try {
       if (command) {
-        const response = await proc.rpc.request<QueryResult | undefined>('session/query', {
-          sessionId,
-          contentBlocks: queryContentBlocks(promptContent(prompt)),
-        })
+        let response: QueryResult | undefined
+        try {
+          response = await proc.rpc.request<QueryResult | undefined>('session/query', {
+            sessionId,
+            contentBlocks: queryContentBlocks(promptContent(prompt)),
+          })
+        } catch (error) {
+          if (!isUnknownMethodError(error, 'session/query')) throw error
+          this.disableQuery(session, error)
+          if (proc.stopping || session.turn !== turn) return result
+          if (this.canRunAsSkill(session, prompt, command)) {
+            turn.command = undefined
+            await proc.rpc.request('session/prompt', {
+              sessionId,
+              contentBlocks: promptContent(prompt),
+            })
+            session.persisted = true
+            return result
+          }
+          throw this.queryUnsupportedError(`/${command}`)
+        }
         session.persisted = true
         if (response?.kind === 'command' && response.execution) {
           const { commandId, result: cmdResult } = response.execution
@@ -1317,13 +1413,16 @@ export class DshConnection implements AgentConnection {
       case CONFIG.mode: {
         if (!isMode(value))
           throw new AgentRequestError('agent_error', t('agentRun.noMode', { value }))
+        if (value === 'plan' && !this.querySupported) {
+          throw this.queryUnsupportedError('/plan')
+        }
         const from = { preset: session.preset, plan: session.plan }
         if (value === 'plan') session.plan = true
         else {
           session.plan = false
           session.preset = value
         }
-        if (session.proc && !session.proc.stopping) {
+        if (session.proc && !session.proc.stopping && this.querySupported) {
           const commands = modeCommands(from, session)
           const sendCommands = async (): Promise<void> => {
             for (const command of commands) await this.command(session, command)
@@ -1344,6 +1443,11 @@ export class DshConnection implements AgentConnection {
             })
           } else {
             await sendCommands()
+            if (value === 'plan' && !this.querySupported) {
+              session.preset = from.preset
+              session.plan = from.plan
+              throw this.queryUnsupportedError('/plan')
+            }
           }
         }
         break
@@ -1355,15 +1459,25 @@ export class DshConnection implements AgentConnection {
   }
 
   private async command(session: Session, text: string): Promise<void> {
+    if (!this.querySupported) return
     const proc = await this.ready(session)
-    const response = await proc.rpc.request<QueryResult | undefined>('session/query', {
-      sessionId: session.id,
-      contentBlocks: [{ type: 'text', text }],
-    })
-    if (response?.kind === 'command' && response.execution?.commandId) {
-      proc.completedQueries.delete(response.execution.commandId)
+    if (!this.querySupported) return
+    try {
+      const response = await proc.rpc.request<QueryResult | undefined>('session/query', {
+        sessionId: session.id,
+        contentBlocks: [{ type: 'text', text }],
+      })
+      if (response?.kind === 'command' && response.execution?.commandId) {
+        proc.completedQueries.delete(response.execution.commandId)
+      }
+      session.persisted = true
+    } catch (error) {
+      if (isUnknownMethodError(error, 'session/query')) {
+        this.disableQuery(session, error)
+        return
+      }
+      throw this.requestError(error)
     }
-    session.persisted = true
   }
 
   // The process.
@@ -1565,6 +1679,14 @@ export class DshConnection implements AgentConnection {
         session.persisted = false
       }
     }
+    if (!this.querySupported) {
+      if (session.plan) {
+        session.plan = false
+        this.config(session)
+        throw this.queryUnsupportedError('/plan')
+      }
+      return
+    }
     // A resumed session keeps the mode dsh stored, which a change while it had no process missed.
     const commands = session.persisted
       ? [`/permission ${session.preset}`, session.plan ? '/plan' : '/plan off']
@@ -1572,12 +1694,25 @@ export class DshConnection implements AgentConnection {
         ? ['/plan']
         : []
     for (const text of commands) {
-      const response = await proc.rpc.request<QueryResult | undefined>('session/query', {
-        sessionId: session.id,
-        contentBlocks: [{ type: 'text', text }],
-      })
-      if (response?.kind === 'command' && response.execution?.commandId) {
-        proc.completedQueries.delete(response.execution.commandId)
+      try {
+        const response = await proc.rpc.request<QueryResult | undefined>('session/query', {
+          sessionId: session.id,
+          contentBlocks: [{ type: 'text', text }],
+        })
+        if (response?.kind === 'command' && response.execution?.commandId) {
+          proc.completedQueries.delete(response.execution.commandId)
+        }
+      } catch (error) {
+        if (isUnknownMethodError(error, 'session/query')) {
+          this.disableQuery(session, error)
+          if (session.plan) {
+            session.plan = false
+            this.config(session)
+            throw this.queryUnsupportedError('/plan')
+          }
+          break
+        }
+        throw error
       }
     }
   }

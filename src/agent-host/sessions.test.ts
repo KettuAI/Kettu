@@ -30864,6 +30864,101 @@ describe('toolSkills and dsh slash commands', () => {
     }
   })
 
+  it('skips DeepSeek auto-compact on context overflow once the connection reports supportsCompact=false (#7733)', async () => {
+    const repo = path.join(dir, 'repo-dsh-no-compact')
+    await mkdir(repo, { recursive: true })
+    const sentPrompts: string[] = []
+    const noCompactConnection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: false,
+      unpromptedSessions: true,
+      supportsCompact: false,
+      newSession: async () => ({ sessionId: 'dsh-no-compact-1', config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      loadSession: async () => ({ config: [] }),
+      forkSession: async () => ({ sessionId: 'dsh-no-compact-fork', config: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async (_id: string, blocks: readonly PromptBlock[]) => {
+        const text = blocks.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('')
+        sentPrompts.push(text)
+        throw new AgentRequestError('agent_error', 'context_length_exceeded')
+      },
+      collect: async () => [],
+      steer: async () => 'promptRequired' as const,
+      injectHistory: async () => false,
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      authenticate: async () => {},
+      logout: async () => {},
+      close: () => {},
+    } as unknown as AgentConnection
+    const runtime = {
+      connection: noCompactConnection,
+      init: {
+        name: 'DeepSeek Harness',
+        version: null,
+        capabilities: {
+          loadSession: false,
+          listSessions: false,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [],
+        raw: {},
+      },
+      kettu: true,
+    } as unknown as AgentRuntime
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          ensureReady: async () => runtime,
+          start: async () => runtime,
+          runtime: () => runtime,
+          name: () => 'DeepSeek Harness',
+          signedIn: () => {},
+          status: () => ({ capabilities: runtime.init.capabilities }),
+        },
+      },
+    )
+    try {
+      await sessions.load()
+      const created = await sessions.create({
+        agentId: 'deepseek',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'long message' }],
+      })
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(created.id)
+        expect(snap.session.status).toBe('ready')
+        expect(snap.entries.some((entry) => entry.kind === 'notice')).toBe(true)
+      })
+      expect(sentPrompts).toEqual(['long message'])
+    } finally {
+      sessions.shutdown()
+      await sessions.flush()
+    }
+  })
+
   it('seeds Kettu toolSkills on attach even when a connection never emits a commands update', async () => {
     const repo = path.join(dir, 'repo-silent-commands')
     await mkdir(repo, { recursive: true })

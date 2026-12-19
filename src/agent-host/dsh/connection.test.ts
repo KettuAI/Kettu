@@ -1474,6 +1474,501 @@ describe('dsh slash commands, skills, and session/query routing', () => {
 
     connection.close()
   })
+
+  function fakeLegacyDsh(errorCode: -32603 | -32601 = -32603) {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const rawChild = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr: new PassThrough(),
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill: () => {
+        if (rawChild.exitCode === null && rawChild.signalCode === null) {
+          rawChild.exitCode = 0
+          stdout.end()
+          rawChild.emit('exit', 0, null)
+        }
+        return true
+      },
+    })
+    const child = rawChild as unknown as ChildProcess
+    const received: { id?: number; method?: string; params?: unknown }[] = []
+    const notify = (method: string, params: unknown): void => {
+      stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
+    }
+    const exit = (code = 0): void => {
+      if (rawChild.exitCode !== null || rawChild.signalCode !== null) return
+      rawChild.exitCode = code
+      stdout.end()
+      rawChild.emit('exit', code, null)
+    }
+    let buf = ''
+    stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString()
+      let nl: number
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (!line) continue
+        const msg = JSON.parse(line) as { id?: number; method?: string; params?: unknown }
+        received.push(msg)
+        if (msg.id !== undefined && msg.method !== undefined) {
+          if (msg.method === 'session/query') {
+            stdout.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                error: {
+                  code: errorCode,
+                  message:
+                    errorCode === -32601
+                      ? 'Method not found'
+                      : 'unknown DeepSeek Harness SDK runtime method: session/query',
+                },
+              })}\n`,
+            )
+            continue
+          }
+          const result =
+            msg.method === 'initialize'
+              ? { serverInfo: { name: 'deepseek-harness-sdk-runtime', version: '0.0.1' } }
+              : msg.method === 'session/prompt'
+                ? { messageId: 'm-1' }
+                : {}
+          stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result })}\n`)
+        }
+      }
+    })
+    return { child, received, notify, exit }
+  }
+
+  it('recovers across multi-turn restarts when the runtime rejects session/query as an unknown method (#7733)', async () => {
+    const root = await makeTempDir('kettu-dsh-legacy-resume-')
+    const repo = path.join(root, 'repo')
+    const dshHome = path.join(root, 'dsh-home')
+    const agentsHome = path.join(root, 'agents-home')
+    await mkdir(path.join(repo, '.dsh', 'skills', 'deploy'), { recursive: true })
+    await writeFile(
+      path.join(repo, '.dsh', 'skills', 'deploy', 'SKILL.md'),
+      '---\nname: deploy\ndescription: Deploy service\n---\n',
+      'utf8',
+    )
+
+    const procs: ReturnType<typeof fakeLegacyDsh>[] = []
+    const logs: string[] = []
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => {
+        const p = fakeLegacyDsh(-32603)
+        procs.push(p)
+        return p.child
+      },
+      hooks: {
+        log: (_level, message) => logs.push(message),
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      },
+    })
+
+    try {
+      const opened = await connection.newSession(repo, {
+        providerLaunch: {
+          env: {},
+          dshProvider: {
+            providerKey: 'kettu_custom',
+            displayName: 'Custom',
+            api: 'openai-completions',
+            baseUrl: 'https://example.com/v1',
+            model: 'deepseek-chat',
+            authKind: 'bearer',
+            apiKey: 'sk-test',
+            models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text'] }],
+          },
+        },
+      })
+      const { target, state } = makeThreadTarget(repo, opened.sessionId)
+      connection.register(opened.sessionId, target)
+
+      expect(connection.supportsCompact).toBe(true)
+      expect(state().session.commands.map((c) => c.name)).toEqual([
+        'compact',
+        'plan',
+        'goal',
+        'permission',
+        'deploy',
+      ])
+
+      // Round 1 works on a fresh session without touching session/query.
+      const turn1 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'round 1' }])
+      await vi.waitFor(() =>
+        expect(procs[0]?.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      procs[0]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 1,
+          time: 1,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await turn1).stopReason).toBe('end_turn')
+      expect(procs[0]!.received.some((m) => m.method === 'session/query')).toBe(false)
+
+      // Process exits between rounds (e.g. idle recycle or crash); round 2 resumes persisted session.
+      procs[0]!.exit(0)
+      const turn2 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'round 2' }])
+      await vi.waitFor(() => expect(procs).toHaveLength(2))
+      await vi.waitFor(() =>
+        expect(procs[1]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      // Handshake hit session/query once, disabled it, and still proceeded cleanly to session/prompt.
+      expect(procs[1]!.received.filter((m) => m.method === 'session/query')).toHaveLength(1)
+      expect(procs[1]!.received.some((m) => m.method === 'session/resume')).toBe(true)
+      procs[1]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 2,
+          time: 2,
+          data: { turn: 2, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await turn2).stopReason).toBe('end_turn')
+
+      // Built-in query commands are withdrawn (skills stay) and supportsCompact flips false.
+      expect(connection.supportsCompact).toBe(false)
+      expect(state().session.commands.map((c) => c.name)).toEqual(['deploy'])
+      expect(logs.some((msg) => msg.includes('session/query'))).toBe(true)
+
+      // Round 3 after another restart skips session/query completely.
+      procs[1]!.exit(0)
+      const turn3 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'round 3' }])
+      await vi.waitFor(() => expect(procs).toHaveLength(3))
+      await vi.waitFor(() =>
+        expect(procs[2]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      expect(procs[2]!.received.some((m) => m.method === 'session/query')).toBe(false)
+      procs[2]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 3,
+          time: 3,
+          data: { turn: 3, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await turn3).stopReason).toBe('end_turn')
+
+      // Switching permission preset does not call session/query; switching to plan rejects cleanly.
+      const updated = await connection.setConfigOption(
+        opened.sessionId,
+        'mode',
+        'danger-full-access',
+      )
+      expect(updated.find((opt) => opt.id === 'mode')?.value).toBe('danger-full-access')
+      expect(procs[2]!.received.some((m) => m.method === 'session/query')).toBe(false)
+
+      await expect(connection.setConfigOption(opened.sessionId, 'mode', 'plan')).rejects.toThrow(
+        /session\/query/i,
+      )
+
+      // /compact rejects with an actionable error instead of forwarding literal "/compact" to the model.
+      const promptsBefore = procs[2]!.received.filter((m) => m.method === 'session/prompt').length
+      await expect(
+        connection.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }]),
+      ).rejects.toThrow(/\/compact/)
+      expect(procs[2]!.received.filter((m) => m.method === 'session/prompt')).toHaveLength(
+        promptsBefore,
+      )
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('disables session/query up front for known pre-0.2.2 runtimes and allows matching skills over session/prompt (#7733)', async () => {
+    const root = await makeTempDir('kettu-dsh-old-version-')
+    const repo = path.join(root, 'repo')
+    const dshHome = path.join(root, 'dsh-home')
+    const agentsHome = path.join(root, 'agents-home')
+    await mkdir(path.join(repo, '.dsh', 'skills', 'goal'), { recursive: true })
+    await writeFile(
+      path.join(repo, '.dsh', 'skills', 'goal', 'SKILL.md'),
+      '---\nname: goal\ndescription: Custom goal skill\n---\n',
+      'utf8',
+    )
+
+    const procs: ReturnType<typeof fakeLegacyDsh>[] = []
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      cliVersion: '0.2.1-rc.5',
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => {
+        const p = fakeLegacyDsh(-32603)
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    try {
+      const opened = await connection.newSession(repo, {
+        providerLaunch: {
+          env: {},
+          dshProvider: {
+            providerKey: 'kettu_custom',
+            displayName: 'Custom',
+            api: 'openai-completions',
+            baseUrl: 'https://example.com/v1',
+            model: 'deepseek-chat',
+            authKind: 'bearer',
+            apiKey: 'sk-test',
+            models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text'] }],
+          },
+        },
+      })
+      const { target, state } = makeThreadTarget(repo, opened.sessionId)
+      connection.register(opened.sessionId, target)
+
+      expect(connection.supportsCompact).toBe(false)
+      expect(state().session.commands).toEqual([
+        { name: 'goal', description: 'Custom goal skill', kind: 'skill' },
+      ])
+
+      // Rejects /compact before even spawning a process.
+      await expect(
+        connection.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }]),
+      ).rejects.toThrow(/\/compact/)
+      expect(procs).toHaveLength(0)
+
+      // A skill named `goal` still runs via session/prompt when built-ins are disabled.
+      const skillTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: '/goal ship' }])
+      await vi.waitFor(() =>
+        expect(procs[0]?.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      expect(procs[0]!.received.some((m) => m.method === 'session/query')).toBe(false)
+      procs[0]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 1,
+          time: 1,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await skillTurn).stopReason).toBe('end_turn')
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('handles first-time session/query rejection during /compact, live mode switches, and plan handshakes (#7733)', async () => {
+    const root = await makeTempDir('kettu-dsh-query-discover-')
+    const dshHome = path.join(root, 'dsh-home')
+    const agentsHome = path.join(root, 'agents-home')
+    const providerLaunch = {
+      env: {},
+      dshProvider: {
+        providerKey: 'kettu_custom',
+        displayName: 'Custom',
+        api: 'openai-completions' as const,
+        baseUrl: 'https://example.com/v1',
+        model: 'deepseek-chat',
+        authKind: 'bearer' as const,
+        apiKey: 'sk-test',
+        models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text' as const] }],
+      },
+    }
+
+    // 1. Runtime discovery during /compact (e.g. auto-compact after several turns).
+    const compactProc = fakeLegacyDsh(-32603)
+    const connCompact = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => compactProc.child,
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+    try {
+      const opened = await connCompact.newSession(root, { providerLaunch })
+      const { target, state } = makeThreadTarget(root, opened.sessionId)
+      connCompact.register(opened.sessionId, target)
+
+      await expect(
+        connCompact.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }]),
+      ).rejects.toThrow(/\/compact/)
+      expect(connCompact.supportsCompact).toBe(false)
+      expect(state().session.commands).toEqual([])
+      expect(compactProc.received.some((m) => m.method === 'session/prompt')).toBe(false)
+    } finally {
+      connCompact.close()
+    }
+
+    // 2. Runtime discovery during live mode switch with -32601: non-plan succeeds, plan reverts & rejects.
+    const modeProc = fakeLegacyDsh(-32601)
+    const connMode = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => modeProc.child,
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+    try {
+      const opened = await connMode.newSession(root, { providerLaunch })
+      const t1 = connMode.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }])
+      await vi.waitFor(() =>
+        expect(modeProc.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      modeProc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 1,
+          time: 1,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      await t1
+
+      const afterMode = await connMode.setConfigOption(opened.sessionId, 'mode', 'read-only')
+      expect(afterMode.find((opt) => opt.id === 'mode')?.value).toBe('read-only')
+      expect(connMode.supportsCompact).toBe(false)
+    } finally {
+      connMode.close()
+    }
+
+    // 3. Runtime discovery when entering plan mode on a live process reverts mode and rejects cleanly.
+    const planLiveProc = fakeLegacyDsh(-32603)
+    const connPlanLive = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => planLiveProc.child,
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+    try {
+      const opened = await connPlanLive.newSession(root, { providerLaunch })
+      const t1 = connPlanLive.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }])
+      await vi.waitFor(() =>
+        expect(planLiveProc.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      planLiveProc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 1,
+          time: 1,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      await t1
+
+      await expect(connPlanLive.setConfigOption(opened.sessionId, 'mode', 'plan')).rejects.toThrow(
+        /\/plan/,
+      )
+      expect(connPlanLive.supportsCompact).toBe(false)
+      // Mode reverted to workspace-write rather than remaining stuck in plan.
+      const settled = await connPlanLive.setConfigOption(
+        opened.sessionId,
+        'mode',
+        'workspace-write',
+      )
+      expect(settled.find((opt) => opt.id === 'mode')?.value).toBe('workspace-write')
+    } finally {
+      connPlanLive.close()
+    }
+
+    // 4. Pre-spawn plan mode hitting unknown session/query in handshake resets plan mode and emits config.
+    const planHandshakeProcs: ReturnType<typeof fakeLegacyDsh>[] = []
+    const connPlanHandshake = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => {
+        const p = fakeLegacyDsh(-32603)
+        planHandshakeProcs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+    try {
+      const opened = await connPlanHandshake.newSession(root, { providerLaunch })
+      const { target, state } = makeThreadTarget(root, opened.sessionId)
+      connPlanHandshake.register(opened.sessionId, target)
+
+      await connPlanHandshake.setConfigOption(opened.sessionId, 'mode', 'plan')
+      await expect(
+        connPlanHandshake.prompt(opened.sessionId, [{ type: 'text', text: 'plan task' }]),
+      ).rejects.toThrow(/\/plan/)
+      expect(connPlanHandshake.supportsCompact).toBe(false)
+      expect(state().session.config.find((opt) => opt.id === 'mode')?.value).toBe('workspace-write')
+
+      // Subsequent normal turn succeeds without calling session/query.
+      const normalTurn = connPlanHandshake.prompt(opened.sessionId, [
+        { type: 'text', text: 'normal task' },
+      ])
+      await vi.waitFor(() =>
+        expect(planHandshakeProcs[1]?.received.some((m) => m.method === 'session/prompt')).toBe(
+          true,
+        ),
+      )
+      expect(planHandshakeProcs[1]!.received.some((m) => m.method === 'session/query')).toBe(false)
+      planHandshakeProcs[1]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 1,
+          time: 1,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await normalTurn).stopReason).toBe('end_turn')
+    } finally {
+      connPlanHandshake.close()
+    }
+  })
 })
 
 describe('dsh process lifecycle races (#6336)', () => {
