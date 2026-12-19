@@ -27,6 +27,7 @@ import {
 import type { HostedContext } from '../driver'
 import { deleteEnv, getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
+import { createPrivateRun, PRIVATE_DIR_TOKEN, type PrivateRun } from '../providers/private-run'
 import {
   formatZCodeError,
   isZCodeAuthError,
@@ -43,8 +44,15 @@ import {
   resolveZCodeConfigEnv,
   zcodeAccountCacheFile,
   zcodeCredentialsFile,
+  ZCODE_BUILTIN_PROVIDER_CONFIG_VAR,
+  ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
 } from './credentials'
 import { ZCodeTurnMapper } from './mapper'
+import {
+  renderZCodeProviderFile,
+  ZCODE_PROVIDER_FILE,
+  type ZCodeProviderPayload,
+} from './provider-file'
 
 const ZCODE_MODES = ['build', 'edit', 'plan', 'guarded', 'yolo'] as const
 type ZCodeMode = (typeof ZCODE_MODES)[number]
@@ -65,6 +73,18 @@ interface SessionState {
   mode: ZCodeMode
   activeTurn: AbortController | null
   hidden: boolean
+  /**
+   * The model API the session runs on: ZCode reads its endpoint, key and model from a file in a
+   * folder of the session's own, which every turn's process is pointed at.
+   */
+  provider: ProviderRun | null
+}
+
+interface ProviderRun {
+  payload: ZCodeProviderPayload
+  /** The model the file starts the next turn on. */
+  model: string
+  run: PrivateRun
 }
 
 function isZCodeMode(value: string): value is ZCodeMode {
@@ -94,6 +114,25 @@ function modeConfigOption(current: ZCodeMode): ConfigOption {
       { value: 'yolo', name: t('zcode.mode.yolo'), description: t('zcode.mode.yoloDescription') },
     ],
   }
+}
+
+/** The options of a session on a model API: its mode, and the models its provider offers. */
+function providerConfigOptions(provider: ProviderRun, mode: ZCodeMode): ConfigOption[] {
+  const { models } = provider.payload
+  const offered = models.some((item) => item.id === provider.model)
+    ? models
+    : [{ id: provider.model, name: provider.model }, ...models]
+  return [
+    modeConfigOption(mode),
+    {
+      id: 'model',
+      name: t('zcode.model.name'),
+      category: 'model',
+      type: 'select',
+      value: provider.model,
+      choices: offered.map((item) => ({ value: item.id, name: item.name, modelId: item.id })),
+    },
+  ]
 }
 
 /** Builds ZCode's mode option and active default model option directly from `provider_config.json`. */
@@ -236,7 +275,7 @@ export class ZCodeConnection implements AgentConnection {
    * `ELECTRON_RUN_AS_NODE=1` 与内置/个人 provider config 路径）和实例自身 `context.env`，
    * 同时确保多账号隔离实例不串用默认主目录的 `provider_config.json`。
    */
-  private launchEnv(): Env {
+  private launchEnv(session?: SessionState): Env {
     const specEnv = this.context.spec.env ?? {}
     const merged = resolveZCodeConfigEnv({
       env: this.context.env,
@@ -250,16 +289,61 @@ export class ZCodeConnection implements AgentConnection {
       deleteEnv(merged, 'ELECTRON_RUN_AS_NODE', this.platform)
       merged.ELECTRON_RUN_AS_NODE = specElectronAsNode
     }
-    return applyZCodeEnvCompat(merged, this.platform)
+    const env = applyZCodeEnvCompat(merged, this.platform)
+    // A session on a model API reads its file in place of the user's own personal provider file.
+    const run = session?.provider?.run
+    const file = run?.env[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]
+    if (file) {
+      deleteEnv(env, ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, this.platform)
+      env[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] = file
+    }
+    return env
   }
 
-  private buildConfig(mode: ZCodeMode): Promise<ConfigOption[]> {
+  private buildConfig(mode: ZCodeMode, session?: SessionState): Promise<ConfigOption[]> {
+    if (session?.provider) return Promise.resolve(providerConfigOptions(session.provider, mode))
     return buildZCodeConfigOptions({
       env: this.launchEnv(),
       home: this.home,
       platform: this.platform,
       mode,
     })
+  }
+
+  /**
+   * Gives the session the model API its launch names, or takes it away when the session goes back
+   * to the user's own account. ZCode reads the file at every turn's start, so a file written
+   * before the turn is what the turn runs on.
+   */
+  private async useProvider(
+    session: SessionState,
+    payload: ZCodeProviderPayload | null,
+    model: string = payload?.model ?? '',
+  ): Promise<void> {
+    const before = session.provider
+    if (!payload) {
+      session.provider = null
+      await before?.run.remove()
+      return
+    }
+    if (!this.context.providerRuns) {
+      throw new AgentRequestError(
+        'agent_error',
+        'This host has no folder for the files of a session on a model API',
+      )
+    }
+    // ZCode refuses a personal provider file without its built-in one beside it.
+    if (!getEnv(this.launchEnv(), ZCODE_BUILTIN_PROVIDER_CONFIG_VAR, this.platform)?.trim()) {
+      throw new AgentRequestError('agent_error', t('zcode.provider.noBuiltIn'))
+    }
+    const run = await createPrivateRun(this.context.providerRuns, {
+      files: { [ZCODE_PROVIDER_FILE]: renderZCodeProviderFile(payload, model) },
+      env: { [ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]: `${PRIVATE_DIR_TOKEN}/${ZCODE_PROVIDER_FILE}` },
+      args: [],
+      platform: this.platform,
+    })
+    session.provider = { payload, model, run }
+    await before?.run.remove()
   }
 
   async initialize(): Promise<AgentInit> {

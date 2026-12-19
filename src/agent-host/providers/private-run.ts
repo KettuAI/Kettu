@@ -5,7 +5,18 @@
 // folder from one place also gets a mirror of the user's own in it (`mirrors`), so the folder it
 // is pointed at still holds its sign-in, sessions and settings.
 
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { mirrorFolder, removeLinks, type MirrorOptions, type SymlinkFn } from './mirrored-home'
 
@@ -50,6 +61,8 @@ export interface PrivateRun {
   env: Record<string, string>
   argsBefore: string[]
   args: string[]
+  /** Replaces a file of the run, by path relative to its folder, as private as the first. */
+  write(relative: string, content: string): Promise<void>
   /** Removes the folder and its files; a second call does nothing. */
   remove(): Promise<void>
 }
@@ -140,12 +153,28 @@ export async function createPrivateRun(root: string, input: PrivateRunInput): Pr
     await remove().catch(() => {})
     throw error
   }
+  const write = async (relative: string, content: string): Promise<void> => {
+    if (!withinFolder(relative)) {
+      throw new Error(`Provider run file path is not allowed: ${relative}`)
+    }
+    const file = path.join(dir, relative)
+    // Written beside the file and moved over it, so a process that reads it never sees half of it.
+    const staged = `${file}.${randomBytes(4).toString('hex')}.tmp`
+    await writeFile(staged, content, { mode: 0o600, flag: 'wx' })
+    try {
+      await rename(staged, file)
+    } catch (error) {
+      await rm(staged, { force: true })
+      throw error
+    }
+  }
   return {
     env: Object.fromEntries(
       Object.entries(input.env).map(([name, value]) => [name, substitute(value, dir)]),
     ),
     argsBefore: (input.argsBefore ?? []).map((arg) => substitute(arg, dir)),
     args: input.args.map((arg) => substitute(arg, dir)),
+    write,
     remove,
   }
 }
