@@ -2523,4 +2523,175 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     expect(clearUpdateResume).toHaveBeenCalled()
     expect(mockState.relaunch).not.toHaveBeenCalled()
   })
+
+  it('rolls back acceptedPhase and reports restart_failed when restartConfirmed() is rejected by an active quit dialog (#7607)', async () => {
+    const win = makeFakeWindow({ id: 251 })
+    mockState.currentWindow = win
+    mockState.allWindows = [win]
+    mockState.appWindows = [win]
+
+    const h = createHarness({ sessions: [BUSY_SESSION] })
+    await makeUpdateReady(h.updater)
+
+    // Open a normal quit confirmation dialog so QuitFlow is busy (phase !== 'idle')
+    // while Updater has no update confirmation of its own.
+    expect(h.quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+    const quitPrompt = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number; reason: string } | undefined
+    expect(quitPrompt?.reason).toBe('quit')
+    expect(h.updater.getStatus().confirmation).toBeNull()
+
+    // Clicking "Restart now" in the update dialog calls restartConfirmed(); QuitFlow rejects it.
+    // Updater must roll back acceptedPhase and report restart_failed rather than sticking in accepted.
+    h.updater.restartConfirmed()
+    const failed = h.updater.getStatus()
+    expect(failed.state.kind).toBe('ready')
+    expect(failed.phase).toBe('failed')
+    expect(failed.outcome).toMatchObject({
+      kind: 'failed',
+      code: 'restart_failed',
+      message: 'Another quit or restart is already in progress',
+      requestId: failed.requestId,
+      by: 'host',
+    })
+    expect(failed.initiator).toEqual({ kind: 'local', deviceId: null, deviceName: null })
+
+    // Cancelling the normal quit dialog leaves QuitFlow idle without stalling the update state.
+    h.quit.respond(quitPrompt!.id, false)
+    await flushMicrotasks()
+    expect(h.shutDown).not.toHaveBeenCalled()
+    expect(h.updater.getStatus().phase).toBe('failed')
+    expect(h.updater.getStatus().state.kind).toBe('ready')
+
+    // Retrying restartConfirmed() once QuitFlow is idle succeeds cleanly.
+    h.updater.restartConfirmed()
+    await flushMicrotasks()
+    expect(h.captureUpdateResume).toHaveBeenCalledTimes(1)
+    expect(h.shutDown).toHaveBeenCalledTimes(1)
+    expect(mockState.autoUpdater!.quitAndInstall).toHaveBeenCalledWith(true, true)
+  })
+
+  it('guards restartConfirmed() and restart() during active accepted and timing confirmation phases (#7607)', async () => {
+    const h = createHarness({ sessions: [BUSY_SESSION] })
+    await makeUpdateReady(h.updater)
+    const requestSpy = vi.spyOn(h.quit, 'request')
+
+    const remoteRestart = h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+    expect(h.updater.getStatus().phase).toBe('accepted')
+    const acceptedRequestId = h.updater.getStatus().requestId
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+
+    // Calling restartConfirmed() or restart() during acceptedPhase must be a no-op
+    // and preserve the in-flight request without emitting a spurious restart_failed.
+    h.updater.restartConfirmed()
+    h.updater.restart()
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+    expect(h.updater.getStatus().phase).toBe('accepted')
+    expect(h.updater.getStatus().requestId).toBe(acceptedRequestId)
+    expect(h.updater.getStatus().initiator).toEqual({
+      kind: 'remote',
+      deviceId: DEVICE_A,
+      deviceName: 'iPhone A',
+    })
+    expect(h.updater.getStatus().outcome).toBeNull()
+
+    await remoteRestart
+    await flushMicrotasks()
+    const awaiting = h.updater.getStatus()
+    expect(awaiting.phase).toBe('awaiting_confirmation')
+    expect(awaiting.confirmation?.requestId).toBe(acceptedRequestId)
+
+    // Calling restartConfirmed() while timing confirmation is active must be a no-op.
+    h.updater.restartConfirmed()
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+    expect(h.updater.getStatus().phase).toBe('awaiting_confirmation')
+    expect(h.updater.getStatus().confirmation?.requestId).toBe(acceptedRequestId)
+    expect(h.updater.getStatus().initiator).toEqual({
+      kind: 'remote',
+      deviceId: DEVICE_A,
+      deviceName: 'iPhone A',
+    })
+    expect(h.updater.getStatus().outcome).toBeNull()
+
+    // Cancelling the pending remote confirmation still works cleanly afterward.
+    await h.admin.answer(DEVICE_A, 'updates.confirm', {
+      requestId: acceptedRequestId!,
+      action: 'cancel',
+    })
+    await flushMicrotasks()
+    expect(h.updater.getStatus().phase).toBe('cancelled')
+  })
+
+  it('guards restartConfirmed() during active Windows hostConfirmation phase (#7607)', async () => {
+    let finishUac!: (result: WindowsInstallResult) => void
+    const h = createHarness({
+      platform: 'win32',
+      confirmQuitWhileRunning: false,
+      runWindowsInstaller: vi.fn(async (opts: WindowsInstallOptions) => {
+        await opts.onAwaitingHostConfirmation?.()
+        return new Promise<WindowsInstallResult>((resolve) => {
+          finishUac = resolve
+        })
+      }),
+    })
+    await makeUpdateReady(h.updater)
+    mockState.autoUpdater!.installerPath = 'C:\\Temp\\Kettu-0.1.29-x64-setup.exe'
+    mockState.autoUpdater!.downloadedUpdateHelper = {
+      file: mockState.autoUpdater!.installerPath,
+      downloadedFileInfo: { isAdminRightsRequired: true },
+    }
+    const requestSpy = vi.spyOn(h.quit, 'request')
+
+    await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+    await flushMicrotasks()
+    const hostAwaiting = h.updater.getStatus()
+    expect(hostAwaiting.phase).toBe('awaiting_host_confirmation')
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+
+    h.updater.restartConfirmed()
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+    expect(h.updater.getStatus().phase).toBe('awaiting_host_confirmation')
+    expect(h.updater.getStatus().requestId).toBe(hostAwaiting.requestId)
+    expect(h.updater.getStatus().outcome).toBeNull()
+
+    finishUac({
+      kind: 'cancelled',
+      code: 'host_confirmation_cancelled',
+      exitCode: 1223,
+      message: 'Windows system confirmation was cancelled on the host',
+    })
+    await flushMicrotasks()
+    expect(h.updater.getStatus().phase).toBe('cancelled')
+  })
+
+  it('guards restartConfirmed() during active restarting phase (#7607)', async () => {
+    let finishShutdown!: () => void
+    const h = createHarness({ confirmQuitWhileRunning: false })
+    h.shutDown.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishShutdown = resolve
+        }),
+    )
+    await makeUpdateReady(h.updater)
+    const requestSpy = vi.spyOn(h.quit, 'request')
+
+    h.updater.restartConfirmed()
+    await flushMicrotasks()
+    const restarting = h.updater.getStatus()
+    expect(restarting.phase).toBe('restarting')
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+
+    h.updater.restartConfirmed()
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+    expect(h.updater.getStatus().phase).toBe('restarting')
+    expect(h.updater.getStatus().requestId).toBe(restarting.requestId)
+    expect(h.updater.getStatus().outcome).toBeNull()
+
+    finishShutdown()
+    await flushMicrotasks()
+    expect(mockState.autoUpdater!.quitAndInstall).toHaveBeenCalledWith(true, true)
+  })
 })

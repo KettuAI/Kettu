@@ -745,8 +745,12 @@ export class Updater {
   }
 
   restart(initiator: UpdateInitiator = LOCAL_UPDATE_INITIATOR): UpdateStatus {
+    return this.requestUpdateRestart(false, initiator)
+  }
+
+  private requestUpdateRestart(confirmed: boolean, initiator: UpdateInitiator): UpdateStatus {
     if (this.status.state.kind !== 'ready') throw new Error(t('updater.nothingReady'))
-    if (this.confirmation || this.hostConfirmation || this.restartingPhase) {
+    if (this.acceptedPhase || this.confirmation || this.hostConfirmation || this.restartingPhase) {
       return this.status
     }
     this.stopWaiting(false)
@@ -758,8 +762,8 @@ export class Updater {
     this.publish()
     const started =
       initiator.kind === 'remote'
-        ? this.deps.requestRestart(false, true, { initiator, requestId })
-        : this.deps.requestRestart(false, true)
+        ? this.deps.requestRestart(confirmed, true, { initiator, requestId })
+        : this.deps.requestRestart(confirmed, true)
     if (!started) {
       this.acceptedPhase = false
       this.outcome = {
@@ -1074,14 +1078,7 @@ export class Updater {
 
   /** Restart now, from the update dialog, which already showed the work it stops. */
   restartConfirmed(): void {
-    if (this.status.state.kind !== 'ready') throw new Error(t('updater.nothingReady'))
-    this.stopWaiting(false)
-    this.activeRequestId = randomUUID()
-    this.activeInitiator = LOCAL_UPDATE_INITIATOR
-    this.outcome = null
-    this.acceptedPhase = true
-    this.publish()
-    this.deps.requestRestart(true, true)
+    this.requestUpdateRestart(true, LOCAL_UPDATE_INITIATOR)
   }
 
   /**
