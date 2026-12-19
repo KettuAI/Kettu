@@ -162,7 +162,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   private readonly on = new Map<string, C>()
   /** The connections that each run one session on a model provider. */
   private readonly own = new Set<C>()
-  /** Own connections closed on purpose, whose end does not end the others. */
+  /** Own connections being closed on purpose, whose process signal aborts and mappings clear on close. */
   private readonly ending = new Set<C>()
   /** Sessions on an own connection the host just let go, stopped unless it takes them back. */
   private readonly leaving = new Map<string, C>()
@@ -251,6 +251,8 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
       if (this.stops.has(pending)) this.stopOwn(pending)
       else if (!pending.isClosed) pending.close()
     }
+    this.on.clear()
+    this.leaving.clear()
     if (this.open && !this.open.isClosed) this.open.close()
     if (!this.held.isClosed) this.held.close()
   }
@@ -360,9 +362,21 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     this.own.add(own)
     void own.closed.then(() => {
       this.own.delete(own)
+      const expected = this.ending.delete(own)
+      const stop = this.stops.get(own)
       this.stops.delete(own)
-      // One that ends by itself ends the sessions, as the second one's end does.
-      if (!this.ending.delete(own)) this.close()
+      // An own connection serves a single provider session, so its exit stays isolated from
+      // held, trusted, and other provider sessions.
+      if (expected) {
+        stop?.abort()
+        for (const [id, on] of this.on) if (on === own) this.on.delete(id)
+      }
+      for (const [id, left] of this.leaving) {
+        if (left === own) {
+          this.leaving.delete(id)
+          if (this.on.get(id) === own) this.on.delete(id)
+        }
+      }
     })
     return own
   }
@@ -373,13 +387,19 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     this.stops.delete(own)
   }
 
+  private ownsOtherSession(connection: C): boolean {
+    for (const on of this.on.values()) if (on === connection) return true
+    return false
+  }
+
   /** Stops an own connection once its session is gone; the shared ones keep running. */
   private release(connection: C): void {
-    if (!this.own.has(connection)) return
-    this.own.delete(connection)
-    this.ending.add(connection)
+    if (connection === this.held || connection === this.open) return
+    const had = this.own.delete(connection)
+    if (had) this.ending.add(connection)
     for (const [id, on] of this.on) if (on === connection) this.on.delete(id)
-    this.stopOwn(connection)
+    for (const [id, left] of this.leaving) if (left === connection) this.leaving.delete(id)
+    if (had || this.stops.has(connection)) this.stopOwn(connection)
   }
 
   protected of(sessionId: string): C {
@@ -477,28 +497,38 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return opened
   }
 
-  async closeSession(sessionId: string): Promise<void> {
+  private async finishSession(
+    sessionId: string,
+    run: (connection: C) => Promise<void>,
+    options?: { fallbackClosedOwnToHeld?: boolean },
+  ): Promise<void> {
     const connection = this.of(sessionId)
     this.on.delete(sessionId)
+    this.leaving.delete(sessionId)
+    const releaseOwn =
+      connection !== this.held && connection !== this.open && !this.ownsOtherSession(connection)
+    if (releaseOwn && this.own.has(connection)) this.ending.add(connection)
+    const target =
+      options?.fallbackClosedOwnToHeld && releaseOwn && connection.isClosed ? this.held : connection
     try {
-      return await connection.closeSession(sessionId)
+      return await run(target)
     } finally {
-      this.release(connection)
+      if (releaseOwn) this.release(connection)
     }
   }
 
-  async deleteSession(sessionId: string): Promise<void> {
-    const connection = this.of(sessionId)
-    this.on.delete(sessionId)
-    try {
-      return await connection.deleteSession(sessionId)
-    } finally {
-      this.release(connection)
-    }
+  closeSession(sessionId: string): Promise<void> {
+    return this.finishSession(sessionId, (connection) => connection.closeSession(sessionId))
+  }
+
+  deleteSession(sessionId: string): Promise<void> {
+    return this.finishSession(sessionId, (connection) => connection.deleteSession(sessionId), {
+      fallbackClosedOwnToHeld: true,
+    })
   }
 
   removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {
-    return this.of(sessionId).removeHidden(sessionId, log)
+    return this.finishSession(sessionId, (connection) => connection.removeHidden(sessionId, log))
   }
 
   listSessions(
@@ -524,7 +554,13 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     this.open?.unregister(sessionId, target, options)
     for (const own of this.own) own.unregister(sessionId, target, options)
     const connection = this.on.get(sessionId)
-    if (!current || !connection || !this.own.has(connection)) return
+    if (!current || !connection) return
+    if (connection !== this.held && connection !== this.open && !this.own.has(connection)) {
+      connection.unregister(sessionId, target, options)
+      this.on.delete(sessionId)
+      return
+    }
+    if (!this.own.has(connection)) return
     // The host lets a session go without session/close when the harness has none; a quiet load
     // unregisters its replay and reopens the session in the same step, so wait for that.
     this.leaving.set(sessionId, connection)

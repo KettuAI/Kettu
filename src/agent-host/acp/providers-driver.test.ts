@@ -66,11 +66,13 @@ afterEach(async () => {
 })
 
 /** An ACP agent over a pair of streams, which answers what a session needs to open. */
-function fakeProcess(announce: string): { child: ChildProcess; end(): void } {
+function fakeProcess(
+  announce: string,
+  nextSessionId: () => string,
+): { child: ChildProcess; end(): void } {
   const stdin = new PassThrough()
   const stdout = new PassThrough()
   let buffer = ''
-  let sessions = 0
   let currentModel = 'default'
   const modelConfig = (value: string) => [
     {
@@ -112,7 +114,7 @@ function fakeProcess(announce: string): { child: ChildProcess; end(): void } {
         send({
           jsonrpc: '2.0',
           id: message.id,
-          result: { sessionId: `session-${++sessions}`, configOptions: modelConfig(currentModel) },
+          result: { sessionId: nextSessionId(), configOptions: modelConfig(currentModel) },
         })
       } else if (message.method === 'session/set_config_option') {
         currentModel = String(message.params?.value ?? currentModel)
@@ -143,6 +145,8 @@ function setup(
 ) {
   const spawned: Spawned[] = []
   const accounts: string[] = []
+  let sessions = 0
+  const nextSessionId = () => `session-${++sessions}`
   const spec: LaunchSpec = {
     command: '/opt/agent/bin/agent',
     args: ['acp', '-x'],
@@ -163,7 +167,7 @@ function setup(
     platform: process.platform === 'win32' ? 'win32' : 'darwin',
     ...(options.providerRuns ? { providerRuns: options.providerRuns } : {}),
     spawn: (spawnOptions) => {
-      const fake = fakeProcess(spawned.length === 0 ? 'official' : 'provider')
+      const fake = fakeProcess(spawned.length === 0 ? 'official' : 'provider', nextSessionId)
       spawnOptions.signal?.addEventListener('abort', () => fake.end(), { once: true })
       spawned.push({ options: spawnOptions, end: fake.end })
       return fake.child
@@ -249,6 +253,57 @@ describe('ACP_PROVIDERS_DRIVER', () => {
     await connection.closeSession(sessionId)
     await until(async () => (await readdir(root)).length === 0)
     expect(own.signal?.aborted).toBe(true)
+  })
+
+  it('releases the provider process and private run folder on removeHidden() and isolates unexpected exit', async () => {
+    const root = path.join(await tempDir(), 'runs')
+    const { connection, spawned } = setup(FAST_AGENT, {
+      providerRuns: root,
+    })
+    await connection.initialize('1.0.0')
+    const launch = buildAcpProviderLaunch({
+      harnessId: 'fast-agent',
+      protocol: 'chat',
+      baseUrl: 'https://api.example.com/v1',
+      token: 'sk-provider-secret',
+      model: 'example-model',
+      headers: {},
+      modelIds: [],
+      maxOutputTokens: null,
+      contextWindow: null,
+    })!
+
+    const active = await connection.newSession('/work')
+    const hidden = await connection.newSession('/work', {
+      hidden: 'titles',
+      providerLaunch: launch,
+    })
+    expect(spawned).toHaveLength(2)
+    expect(await readdir(root)).toHaveLength(1)
+
+    await connection.removeHidden(hidden.sessionId, () => {})
+    await until(async () => (await readdir(root)).length === 0)
+    expect(spawned[1]!.options.signal?.aborted).toBe(true)
+    expect(connection.isClosed).toBe(false)
+
+    // An unexpected exit of another provider process cleans up its private run folder without closing the shared process.
+    const doomed = await connection.newSession('/work', {
+      hidden: 'titles',
+      providerLaunch: launch,
+    })
+    expect(spawned).toHaveLength(3)
+    expect(await readdir(root)).toHaveLength(1)
+
+    spawned[2]!.end()
+    await until(async () => (await readdir(root)).length === 0)
+    expect(connection.isClosed).toBe(false)
+    await connection.removeHidden(doomed.sessionId, () => {})
+    expect(connection.isClosed).toBe(false)
+
+    // The active shared session remains open and functional.
+    await expect(connection.setConfigOption(active.sessionId, 'model', 'next')).resolves.toEqual([
+      expect.objectContaining({ id: 'model', value: 'next' }),
+    ])
   })
 
   it('keeps what the process of a provider says of an account out of the account of the agent', async () => {
