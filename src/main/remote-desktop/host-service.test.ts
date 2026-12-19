@@ -141,7 +141,12 @@ class MockPluginBridge implements RemoteDesktopPluginBridge {
     return structuredClone(this.state)
   }
 
-  async openViewerStreams(params: { viewerId: string }): Promise<RemoteDesktopPluginViewerStreams> {
+  async openViewerStreams(params: {
+    viewerId: string
+    peerDeviceId: string
+    peerDeviceName: string
+    via: 'direct' | 'relay' | 'local'
+  }): Promise<RemoteDesktopPluginViewerStreams> {
     const controlListeners = new Set<(msg: RemoteDesktopPluginToHostControl) => void>()
     const videoListeners = new Set<(bytes: Uint8Array) => void>()
     const closeListeners = new Set<(err?: PortError) => void>()
@@ -3648,5 +3653,586 @@ describe('Remote Desktop Data Lane disconnect during async handleOpen handshake 
 
     offLane()
     await service.dispose()
+  })
+})
+
+describe('Remote Desktop handleAgentCall concurrent open coalescing and TOCTOU mutex guards (#7592)', () => {
+  const AGENT_CALLER_A = {
+    sourceHostName: 'Office Mac',
+    sourceSessionId: 'sess-concurrent-a',
+    agentId: 'claude-code',
+    agentName: 'Claude Code',
+    sessionTitle: 'Parallel Screen Ops',
+  }
+
+  const AGENT_CALLER_B = {
+    sourceHostName: 'Travel Mac',
+    sourceSessionId: 'sess-concurrent-b',
+    agentId: 'codex',
+    agentName: 'Codex',
+    sessionTitle: 'Competing Agent',
+  }
+
+  function createDeferred() {
+    let resolve!: () => void
+    const promise = new Promise<void>((res) => {
+      resolve = res
+    })
+    return { promise, resolve }
+  }
+
+  function attachAutoJpeg(handle: MockViewerHandle) {
+    let seq = 1
+    const origSend = handle.sendControl
+    handle.sendControl = async (msg) => {
+      await origSend(msg)
+      if (msg.type === 'video.requestKeyframe') {
+        const frameSeq = seq++
+        const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9])
+        const packet = encodeRemoteDesktopVideoFrame({
+          kind: 'jpeg',
+          displayIndex: 0,
+          cursorIncluded: true,
+          hardwareEncoded: false,
+          seq: frameSeq,
+          timestampUs: frameSeq * 16_000,
+          width: 1280,
+          height: 800,
+          payload: jpeg,
+        })
+        queueMicrotask(() => handle.emitVideo(packet))
+      }
+    }
+  }
+
+  function createConcurrentAgentHarness(opts?: {
+    idleMs?: number
+    computerHold?: ComputerHold | null
+  }) {
+    const bridge = new MockPluginBridge()
+    const settings: RemoteDesktopSettings = {
+      ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+      enabled: true,
+      autoLockOnDisconnect: true,
+    }
+    let computerHold: ComputerHold | null = opts?.computerHold ?? null
+    const lockScreen = vi.fn(async () => true)
+    let nextBlockerId = 1
+    const activeBlockers = new Set<number>()
+
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getComputerUseEnabled: () => true,
+      getAllowRemoteAgentAutomation: () => true,
+      getHostName: () => 'Studio Mac',
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      getComputerHold: () => computerHold,
+      displaySleepBlocker: {
+        start: () => {
+          const id = nextBlockerId++
+          activeBlockers.add(id)
+          return id
+        },
+        stop: (id: number) => {
+          activeBlockers.delete(id)
+        },
+        isStarted: (id: number) => activeBlockers.has(id),
+      },
+      lockScreen,
+      bridge,
+      agentFrameTimeoutMs: 2_000,
+      agentIdleReleaseMs: opts?.idleMs ?? 60_000,
+    })
+
+    return {
+      bridge,
+      service,
+      settings,
+      lockScreen,
+      activeBlockers,
+      setComputerHold: (hold: ComputerHold | null) => {
+        computerHold = hold
+      },
+    }
+  }
+
+  it('coalesces parallel same-key handleAgentCall opens without leaking orphan viewers, streams, or timers', async () => {
+    const h = createConcurrentAgentHarness({ idleMs: 60_000 })
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    const openGate = createDeferred()
+    let openCalls = 0
+    h.bridge.openViewerStreams = async (params) => {
+      openCalls++
+      const handle = (await origOpen(params)) as MockViewerHandle
+      attachAutoJpeg(handle)
+      await openGate.promise
+      return handle
+    }
+
+    const snap1Promise = h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER_A,
+      'computer_screen_snapshot',
+      {},
+    )
+    const snap2Promise = h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER_A,
+      'computer_screen_snapshot',
+      {},
+    )
+
+    await vi.waitFor(() => expect(openCalls).toBe(1))
+    openGate.resolve()
+
+    const [snap1, snap2] = await Promise.all([snap1Promise, snap2Promise])
+    expect(snap1.isError).toBeUndefined()
+    expect(snap2.isError).toBeUndefined()
+    expect(openCalls).toBe(1)
+    expect(h.bridge.viewerHandles.size).toBe(1)
+    expect(h.service.getStatus().viewerCount).toBe(1)
+    expect(h.activeBlockers.size).toBe(0)
+
+    const [onlyViewerId, onlyHandle] = [...h.bridge.viewerHandles.entries()][0]!
+    expect(h.service.getStatus().activeController?.viewerId).toBe(onlyViewerId)
+    expect(onlyHandle.sentControls.filter((c) => c.type === 'session.start')).toHaveLength(1)
+    expect(onlyHandle.sentControls[0]?.type).toBe('session.start')
+    const pauseEvents = onlyHandle.sentControls.filter(
+      (c): c is Extract<RemoteDesktopHostToPluginControl, { type: 'video.pause' }> =>
+        c.type === 'video.pause',
+    )
+    expect(pauseEvents.at(-1)?.paused).toBe(true)
+
+    h.service.handleAgentControl('dev-office', AGENT_CALLER_A.sourceSessionId, 'release')
+    await vi.waitFor(() => expect(onlyHandle.closeCalls).toBe(1))
+    expect(h.service.getStatus().viewerCount).toBe(0)
+    expect(h.service.getStatus().activeController).toBeNull()
+    expect(h.lockScreen).not.toHaveBeenCalled()
+
+    await h.service.dispose()
+
+    // Also verify parallel snapshot + act on the same key waits for session.start and initial
+    // video.pause(true) to finish before dispatching input or keyframe requests.
+    const h2 = createConcurrentAgentHarness({ idleMs: 60_000 })
+    const origOpen2 = h2.bridge.openViewerStreams.bind(h2.bridge)
+    const startGate2 = createDeferred()
+    let openCalls2 = 0
+    let startEntered = false
+    h2.bridge.openViewerStreams = async (params) => {
+      openCalls2++
+      const handle = (await origOpen2(params)) as MockViewerHandle
+      attachAutoJpeg(handle)
+      const wrappedSend = handle.sendControl
+      handle.sendControl = async (msg) => {
+        if (msg.type === 'session.start') {
+          startEntered = true
+          await startGate2.promise
+        }
+        await wrappedSend(msg)
+      }
+      return handle
+    }
+
+    const parallelSnap = h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER_A,
+      'computer_screen_snapshot',
+      {},
+    )
+    await vi.waitFor(() => expect(startEntered).toBe(true))
+
+    const parallelAct = h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER_A,
+      'computer_screen_act',
+      { action: 'click', x: 0.25, y: 0.75 },
+    )
+    // Give parallelAct enough microtasks to reach ensureAgentVisionSession while session.start is pending.
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+    const [singleId, singleHandle] = [...h2.bridge.viewerHandles.entries()][0]!
+    expect(singleHandle.sentControls).toEqual([])
+
+    startGate2.resolve()
+
+    const [resSnap, resAct] = await Promise.all([parallelSnap, parallelAct])
+    expect(resSnap.isError).toBeUndefined()
+    expect(resAct.isError).toBeUndefined()
+    expect(openCalls2).toBe(1)
+    expect(h2.bridge.viewerHandles.size).toBe(1)
+    expect(h2.service.getStatus().viewerCount).toBe(1)
+    expect(h2.service.getStatus().activeController?.viewerId).toBe(singleId)
+    expect(singleHandle.sentControls[0]?.type).toBe('session.start')
+    expect(singleHandle.sentControls[1]).toEqual({ type: 'video.pause', paused: true })
+    expect(singleHandle.sentControls).toContainEqual({
+      type: 'input',
+      event: { kind: 'mouseButton', button: 'left', action: 'click', x: 0.25, y: 0.75 },
+    })
+
+    await h2.service.dispose()
+  })
+
+  it('aborts and closes new Agent streams with busy when a human acquires control during openViewerStreams', async () => {
+    const h = createConcurrentAgentHarness()
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    const agentOpenGate = createDeferred()
+    let agentOpenCalls = 0
+    let agentViewerId: string | null = null
+
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      if (params.viewerId.startsWith('rd_agent_')) {
+        agentOpenCalls++
+        agentViewerId = params.viewerId
+        attachAutoJpeg(handle)
+        await agentOpenGate.promise
+      }
+      return handle
+    }
+
+    // Two coalesced Agent calls race with a human viewer acquiring control mid-open.
+    const agentCall1 = h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER_A,
+      'computer_screen_snapshot',
+      {},
+    )
+    const agentCall2 = h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER_A,
+      'computer_screen_act',
+      { action: 'click', x: 0.5, y: 0.5 },
+    )
+
+    await vi.waitFor(() => expect(agentOpenCalls).toBe(1))
+
+    const humanPort = createMemoryPortPair()
+    h.service.connectRemotePort(
+      { deviceId: 'dev-human', deviceName: 'iPad Pro', via: 'direct', role: 'owner' },
+      humanPort.host,
+    )
+    const humanOpen = (await humanPort.rpc('remoteDesktop.open', {
+      mode: 'control',
+      codec: 'jpeg',
+      quality: 'auto',
+    })) as { viewerId: string; mode: string }
+    expect(humanOpen.mode).toBe('control')
+    expect(h.service.getStatus().activeController?.viewerId).toBe(humanOpen.viewerId)
+
+    // Unblock Agent's in-flight openViewerStreams after the human already owns control.
+    agentOpenGate.resolve()
+    const [res1, res2] = await Promise.all([agentCall1, agentCall2])
+
+    for (const res of [res1, res2]) {
+      expect(res.isError).toBe(true)
+      expect(res.structuredContent?.code).toBe('busy')
+      expect(String(res.structuredContent?.message ?? '')).toContain('iPad Pro')
+    }
+
+    expect(agentOpenCalls).toBe(1)
+    const agentHandle = h.bridge.viewerHandles.get(agentViewerId!)!
+    expect(agentHandle.closeCalls).toBe(1)
+    expect(agentHandle.sentControls).toEqual([])
+    expect(h.bridge.disconnectAllCalls).toBe(0)
+
+    // Human viewer stays the sole active controller and is never demoted.
+    expect(h.service.getStatus().viewerCount).toBe(1)
+    expect(h.service.getStatus().activeController?.viewerId).toBe(humanOpen.viewerId)
+    expect(humanPort.clientEvents.filter((e) => e.type === 'remoteDesktop.modeChanged')).toEqual([])
+
+    const humanHandle = h.bridge.viewerHandles.get(humanOpen.viewerId)!
+    await humanPort.rpc('remoteDesktop.input', {
+      viewerId: humanOpen.viewerId,
+      event: { kind: 'mouseButton', button: 'left', action: 'click', x: 0.2, y: 0.3 },
+    })
+    expect(humanHandle.sentControls).toContainEqual({
+      type: 'input',
+      event: { kind: 'mouseButton', button: 'left', action: 'click', x: 0.2, y: 0.3 },
+    })
+    expect(h.lockScreen).not.toHaveBeenCalled()
+
+    await h.service.dispose()
+  })
+
+  it('enforces single-controller mutex across competing Agents and concurrent local Computer Use holds', async () => {
+    const h = createConcurrentAgentHarness()
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    const gatesByDevice = new Map<string, ReturnType<typeof createDeferred>>()
+    const viewerByDevice = new Map<string, string>()
+
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      attachAutoJpeg(handle)
+      viewerByDevice.set(params.peerDeviceId, params.viewerId)
+      const gate = createDeferred()
+      gatesByDevice.set(params.peerDeviceId, gate)
+      await gate.promise
+      return handle
+    }
+
+    const callA = h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER_A,
+      'computer_screen_snapshot',
+      {},
+    )
+    const callB = h.service.handleAgentCall(
+      'dev-travel',
+      AGENT_CALLER_B,
+      'computer_screen_snapshot',
+      {},
+    )
+
+    await vi.waitFor(() => {
+      expect(gatesByDevice.has('dev-office')).toBe(true)
+      expect(gatesByDevice.has('dev-travel')).toBe(true)
+    })
+
+    // Agent A completes openViewerStreams first and claims activeControllerId.
+    gatesByDevice.get('dev-office')!.resolve()
+    const resA = await callA
+    expect(resA.isError).toBeUndefined()
+    const viewerAId = viewerByDevice.get('dev-office')!
+    expect(h.service.getStatus().activeController?.viewerId).toBe(viewerAId)
+
+    // Agent B completes second -> must immediately close its stream and return busy.
+    gatesByDevice.get('dev-travel')!.resolve()
+    const resB = await callB
+    expect(resB.isError).toBe(true)
+    expect(resB.structuredContent?.code).toBe('busy')
+    expect(String(resB.structuredContent?.message ?? '')).toContain('Claude Code')
+
+    const viewerBId = viewerByDevice.get('dev-travel')!
+    const handleB = h.bridge.viewerHandles.get(viewerBId)!
+    expect(handleB.closeCalls).toBe(1)
+    expect(handleB.sentControls).toEqual([])
+    expect(h.bridge.disconnectAllCalls).toBe(0)
+    expect(h.service.getStatus().viewerCount).toBe(1)
+    expect(h.service.getStatus().activeController?.viewerId).toBe(viewerAId)
+
+    await h.service.dispose()
+
+    // Local window-level Computer Use hold starting while Agent openViewerStreams is in flight.
+    const h2 = createConcurrentAgentHarness()
+    const origOpen2 = h2.bridge.openViewerStreams.bind(h2.bridge)
+    const openGate = createDeferred()
+    let orphanViewerId: string | null = null
+    h2.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen2(params)) as MockViewerHandle
+      orphanViewerId = params.viewerId
+      await openGate.promise
+      return handle
+    }
+
+    const pendingAgent = h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER_A,
+      'computer_screen_snapshot',
+      {},
+    )
+    await vi.waitFor(() => expect(orphanViewerId).not.toBeNull())
+
+    h2.setComputerHold({
+      sessionId: 'local-cu-session',
+      agentId: 'codex',
+      agentName: 'Codex',
+      app: 'Xcode',
+      appPath: null,
+      control: 'agent',
+      act: null,
+      window: null,
+    })
+    openGate.resolve()
+
+    const cuBlocked = await pendingAgent
+    expect(cuBlocked.isError).toBe(true)
+    expect(cuBlocked.structuredContent?.code).toBe('busy')
+    expect(String(cuBlocked.structuredContent?.message ?? '')).toContain('Codex')
+    expect(h2.bridge.viewerHandles.get(orphanViewerId!)!.closeCalls).toBe(1)
+    expect(h2.bridge.disconnectAllCalls).toBe(1)
+    expect(h2.service.getStatus().viewerCount).toBe(0)
+    expect(h2.service.getStatus().activeController).toBeNull()
+
+    await h2.service.dispose()
+  })
+
+  it('tracks openingViewers across human disconnects and cleans up cleanly on release or start error', async () => {
+    // 1. Human read-only viewer disconnects while Agent openViewerStreams is in flight:
+    //    openingViewers > 0 prevents premature bridge.disconnectAll() (#7591 compatibility).
+    const h = createConcurrentAgentHarness()
+    const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+    const agentGate = createDeferred()
+    let agentViewerId: string | null = null
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen(params)) as MockViewerHandle
+      if (params.viewerId.startsWith('rd_agent_')) {
+        agentViewerId = params.viewerId
+        attachAutoJpeg(handle)
+        await agentGate.promise
+      }
+      return handle
+    }
+
+    const humanPort = createMemoryPortPair()
+    h.service.connectRemotePort(
+      { deviceId: 'dev-human-view', deviceName: 'iPad View', via: 'direct', role: 'owner' },
+      humanPort.host,
+    )
+    const viewOpen = (await humanPort.rpc('remoteDesktop.open', {
+      mode: 'view',
+      codec: 'jpeg',
+      quality: 'auto',
+    })) as { viewerId: string; mode: string }
+    expect(viewOpen.mode).toBe('view')
+
+    const agentSnap = h.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER_A,
+      'computer_screen_snapshot',
+      {},
+    )
+    await vi.waitFor(() => expect(agentViewerId).not.toBeNull())
+
+    await humanPort.rpc('remoteDesktop.close', { viewerId: viewOpen.viewerId })
+    expect(h.bridge.disconnectAllCalls).toBe(0)
+
+    agentGate.resolve()
+    const snapRes = await agentSnap
+    expect(snapRes.isError).toBeUndefined()
+    expect(h.service.getStatus().viewerCount).toBe(1)
+    expect(h.service.getStatus().activeController?.viewerId).toBe(agentViewerId)
+    await h.service.dispose()
+
+    // 2. Peer disconnect (releaseAgentDevice) during in-flight openViewerStreams aborts cleanly.
+    const h2 = createConcurrentAgentHarness()
+    const origOpen2 = h2.bridge.openViewerStreams.bind(h2.bridge)
+    const releaseGate = createDeferred()
+    let releasedViewerId: string | null = null
+    h2.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen2(params)) as MockViewerHandle
+      releasedViewerId = params.viewerId
+      await releaseGate.promise
+      return handle
+    }
+
+    const callDuringDisconnect = h2.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER_A,
+      'computer_screen_snapshot',
+      {},
+    )
+    await vi.waitFor(() => expect(releasedViewerId).not.toBeNull())
+    h2.service.releaseAgentDevice('dev-office')
+    releaseGate.resolve()
+
+    const releasedRes = await callDuringDisconnect
+    expect(releasedRes.isError).toBe(true)
+    expect(releasedRes.structuredContent?.code).toBe('unavailable')
+    expect(h2.bridge.viewerHandles.get(releasedViewerId!)!.closeCalls).toBe(1)
+    expect(h2.bridge.disconnectAllCalls).toBe(1)
+    expect(h2.service.getStatus().viewerCount).toBe(0)
+    expect(h2.service.getStatus().activeController).toBeNull()
+    expect(h2.service.getIndicatorState()).toBeNull()
+    await h2.service.dispose()
+
+    // 3. Failure during session.start rolls back viewer, controller mutex, and plugin stream.
+    const h3 = createConcurrentAgentHarness()
+    const origOpen3 = h3.bridge.openViewerStreams.bind(h3.bridge)
+    let failedStartViewerId: string | null = null
+    h3.bridge.openViewerStreams = async (params) => {
+      const handle = (await origOpen3(params)) as MockViewerHandle
+      failedStartViewerId = params.viewerId
+      handle.sendControl = async (msg) => {
+        if (msg.type === 'session.start') {
+          throw new Error('session.start write failed')
+        }
+      }
+      return handle
+    }
+
+    const failedStartRes = await h3.service.handleAgentCall(
+      'dev-office',
+      AGENT_CALLER_A,
+      'computer_screen_snapshot',
+      {},
+    )
+    expect(failedStartRes.isError).toBe(true)
+    expect(failedStartRes.structuredContent?.code).toBe('failed')
+    expect(h3.bridge.viewerHandles.get(failedStartViewerId!)!.closeCalls).toBe(1)
+    expect(h3.bridge.disconnectAllCalls).toBe(1)
+    expect(h3.service.getStatus().viewerCount).toBe(0)
+    expect(h3.service.getStatus().activeController).toBeNull()
+    await h3.service.dispose()
+  })
+
+  it('never allows a released session finally-block idle timer to kill a newly reopened session', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = createConcurrentAgentHarness({ idleMs: 5_000 })
+      const origOpen = h.bridge.openViewerStreams.bind(h.bridge)
+      const firstFrameGate = createDeferred()
+      let openIndex = 0
+      h.bridge.openViewerStreams = async (params) => {
+        const idx = ++openIndex
+        const handle = (await origOpen(params)) as MockViewerHandle
+        if (idx === 1) {
+          const origSend = handle.sendControl
+          handle.sendControl = async (msg) => {
+            await origSend(msg)
+            if (msg.type === 'video.requestKeyframe') {
+              await firstFrameGate.promise
+            }
+          }
+        } else {
+          attachAutoJpeg(handle)
+        }
+        return handle
+      }
+
+      const firstSnap = h.service.handleAgentCall(
+        'dev-office',
+        AGENT_CALLER_A,
+        'computer_screen_snapshot',
+        {},
+      )
+      for (let i = 0; i < 8; i++) await Promise.resolve()
+      expect(h.bridge.viewerHandles.size).toBe(1)
+
+      // Release session 1 while its snapshot is still waiting, then reopen session 2.
+      h.service.handleAgentControl('dev-office', AGENT_CALLER_A.sourceSessionId, 'release')
+      const secondSnap = await h.service.handleAgentCall(
+        'dev-office',
+        AGENT_CALLER_A,
+        'computer_screen_snapshot',
+        {},
+      )
+      expect(secondSnap.isError).toBeUndefined()
+      const secondViewerId = h.service.getStatus().activeController?.viewerId
+      expect(secondViewerId).toBeTruthy()
+
+      // Let firstSnap's finally run while session 2 is live.
+      firstFrameGate.resolve()
+      const firstRes = await firstSnap
+      expect(firstRes.isError).toBe(true)
+
+      // Advance halfway, refresh session 2's idle timer, then advance past session 1's window.
+      await vi.advanceTimersByTimeAsync(3_000)
+      const refreshSnap = await h.service.handleAgentCall(
+        'dev-office',
+        AGENT_CALLER_A,
+        'computer_screen_snapshot',
+        {},
+      )
+      expect(refreshSnap.isError).toBeUndefined()
+
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(h.service.getStatus().viewerCount).toBe(1)
+      expect(h.service.getStatus().activeController?.viewerId).toBe(secondViewerId)
+
+      await h.service.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
