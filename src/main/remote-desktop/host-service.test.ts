@@ -44,7 +44,11 @@ import {
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { DataLaneRouter } from '../../remote-host/data-lane'
 import { spawnManagedNativeProcess, type ManagedNativeProcess } from '../native-plugins/host'
-import { RemoteDesktopHostService, type RemoteDesktopCaller } from './host-service'
+import {
+  RemoteDesktopHostService,
+  type RemoteDesktopCaller,
+  type RemoteDesktopLanePortMessage,
+} from './host-service'
 import {
   LocalRemoteDesktopPluginBridge,
   type RemoteDesktopPluginBridge,
@@ -87,6 +91,7 @@ const TEST_DISPLAYS: RemoteDesktopDisplay[] = [
 
 interface MockViewerHandle extends RemoteDesktopPluginViewerStreams {
   sentControls: RemoteDesktopHostToPluginControl[]
+  closeCalls: number
   emitControl(msg: RemoteDesktopPluginToHostControl): void
   emitVideo(bytes: Uint8Array): void
   emitClose(): void
@@ -144,6 +149,7 @@ class MockPluginBridge implements RemoteDesktopPluginBridge {
 
     const handle: MockViewerHandle = {
       sentControls,
+      closeCalls: 0,
       sendControl: async (msg) => {
         sentControls.push(msg)
       },
@@ -159,7 +165,9 @@ class MockPluginBridge implements RemoteDesktopPluginBridge {
         closeListeners.add(listener)
         return () => closeListeners.delete(listener)
       },
-      close: async () => {},
+      close: async () => {
+        handle.closeCalls++
+      },
       emitControl: (msg) => {
         for (const l of controlListeners) l(msg)
       },
@@ -3172,6 +3180,473 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
     })
     expect(handle.sentControls).toHaveLength(beforeCount)
 
+    await service.dispose()
+  })
+})
+
+describe('Remote Desktop Data Lane disconnect during async handleOpen handshake (#7591)', () => {
+  function createDeferred() {
+    let resolve!: () => void
+    const promise = new Promise<void>((res) => {
+      resolve = res
+    })
+    return { promise, resolve }
+  }
+
+  function makeBlockerTracker() {
+    let nextId = 1
+    const active = new Set<number>()
+    const started: number[] = []
+    const stopped: number[] = []
+    return {
+      blocker: {
+        start: () => {
+          const id = nextId++
+          active.add(id)
+          started.push(id)
+          return id
+        },
+        stop: (id: number) => {
+          active.delete(id)
+          stopped.push(id)
+        },
+        isStarted: (id: number) => active.has(id),
+      },
+      active,
+      started,
+      stopped,
+    }
+  }
+
+  function createLanePortHarness(opts?: { alreadyClosed?: boolean }) {
+    const sent: RemoteDesktopLanePortMessage[] = []
+    let onMessageCb: ((msg: RemoteDesktopLanePortMessage) => void) | null = null
+    let onCloseCb: (() => void) | null = null
+    let closed = opts?.alreadyClosed === true
+
+    const port: PortChannel<RemoteDesktopLanePortMessage> = {
+      send: (msg) => {
+        if (!closed) sent.push(msg)
+      },
+      onMessage: (cb) => {
+        onMessageCb = cb
+      },
+      onClose: (cb) => {
+        onCloseCb = cb
+        if (closed) cb()
+      },
+      close: () => {
+        if (closed) return
+        closed = true
+        onCloseCb?.()
+      },
+    }
+
+    return {
+      port,
+      sent,
+      deliverFromRemote: (msg: RemoteDesktopLanePortMessage) => {
+        onMessageCb?.(msg)
+      },
+      disconnectFromRemote: () => {
+        if (closed) return
+        closed = true
+        onCloseCb?.()
+      },
+    }
+  }
+
+  async function flushAsync(ticks = 6): Promise<void> {
+    for (let i = 0; i < ticks; i++) {
+      await Promise.resolve()
+    }
+    await new Promise((r) => setTimeout(r, 15))
+  }
+
+  it('cleans up controller, display-sleep blocker, indicator, and capture stream when connectDataLanePort closes during handleOpen', async () => {
+    const bridge = new MockPluginBridge()
+    const origEnsureStarted = bridge.ensureStarted.bind(bridge)
+    const origOpenStreams = bridge.openViewerStreams.bind(bridge)
+
+    let ensureGate: ReturnType<typeof createDeferred> | null = null
+    let openStreamsGate: ReturnType<typeof createDeferred> | null = null
+    let pauseGate: ReturnType<typeof createDeferred> | null = null
+
+    bridge.ensureStarted = async () => {
+      if (ensureGate) await ensureGate.promise
+      return origEnsureStarted()
+    }
+    bridge.openViewerStreams = async (params) => {
+      const handle = await origOpenStreams(params)
+      if (openStreamsGate) await openStreamsGate.promise
+      return handle
+    }
+
+    let computerHold: ComputerHold | null = null
+    const settings: RemoteDesktopSettings = {
+      ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+      enabled: true,
+      autoLockOnDisconnect: true,
+    }
+    const blockerTracker = makeBlockerTracker()
+    const lockScreen = vi.fn(async () => true)
+    let onIndicatorHook: ((indicator: RemoteDesktopIndicatorState | null) => void) | null = null
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      getComputerHold: () => computerHold,
+      pauseComputerUse: async () => {
+        if (pauseGate) await pauseGate.promise
+      },
+      onIndicatorChange: (ind) => onIndicatorHook?.(ind),
+      displaySleepBlocker: blockerTracker.blocker,
+      lockScreen,
+      bridge,
+    })
+
+    // 1. Port closes while ensurePluginStarted is still in flight.
+    ensureGate = createDeferred()
+    const port1 = createLanePortHarness()
+    service.connectDataLanePort(
+      { deviceId: 'dev-drop-1', deviceName: 'Laptop 1', via: 'p2p', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId: 'rd_drop_ensure', mode: 'control' },
+      port1.port,
+    )
+    port1.disconnectFromRemote()
+    ensureGate.resolve()
+    ensureGate = null
+    await flushAsync()
+
+    expect(port1.sent).toEqual([])
+    expect(bridge.viewerHandles.has('rd_drop_ensure')).toBe(false)
+    expect(service.getStatus().viewerCount).toBe(0)
+    expect(service.getStatus().activeController).toBeNull()
+    expect(blockerTracker.active.size).toBe(0)
+    expect(service.getIndicatorState()).toBeNull()
+    expect(lockScreen).not.toHaveBeenCalled()
+
+    // 2. Remote sends `lane.close` while bridge.openViewerStreams is in flight.
+    openStreamsGate = createDeferred()
+    const port2 = createLanePortHarness()
+    service.connectDataLanePort(
+      { deviceId: 'dev-drop-2', deviceName: 'Laptop 2', via: 'p2p', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId: 'rd_drop_streams', mode: 'control' },
+      port2.port,
+    )
+    await flushAsync()
+    expect(bridge.viewerHandles.has('rd_drop_streams')).toBe(true)
+    port2.deliverFromRemote({ type: 'lane.close' })
+    openStreamsGate.resolve()
+    openStreamsGate = null
+    await flushAsync()
+
+    const droppedStreamHandle = bridge.viewerHandles.get('rd_drop_streams')!
+    expect(droppedStreamHandle.closeCalls).toBe(1)
+    expect(droppedStreamHandle.sentControls).toEqual([])
+    expect(bridge.disconnectAllCalls).toBeGreaterThanOrEqual(1)
+    expect(port2.sent).toEqual([])
+    expect(service.getStatus().viewerCount).toBe(0)
+    expect(service.getStatus().activeController).toBeNull()
+    expect(blockerTracker.active.size).toBe(0)
+    expect(service.getIndicatorState()).toBeNull()
+    expect(lockScreen).not.toHaveBeenCalled()
+
+    // 3. Port closes AFTER handleOpen inserted ViewerRecord and acquired display-sleep blocker
+    // (while awaiting pauseComputerUse).
+    computerHold = {
+      sessionId: 'sess-cu-1',
+      agentId: 'claude-code',
+      agentName: 'Claude Code',
+      app: 'Terminal',
+      appPath: null,
+      window: null,
+      control: 'agent',
+      act: null,
+    }
+    pauseGate = createDeferred()
+    const port3 = createLanePortHarness()
+    service.connectDataLanePort(
+      { deviceId: 'dev-drop-3', deviceName: 'Laptop 3', via: 'p2p', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId: 'rd_drop_pause', mode: 'control' },
+      port3.port,
+    )
+    await flushAsync()
+    // Blocker and activeController are temporarily held mid-handleOpen before pauseComputerUse resolves.
+    expect(blockerTracker.active.size).toBe(1)
+    expect(service.getStatus().activeController?.viewerId).toBe('rd_drop_pause')
+
+    port3.disconnectFromRemote()
+    pauseGate.resolve()
+    pauseGate = null
+    computerHold = null
+    await flushAsync()
+
+    const droppedPauseHandle = bridge.viewerHandles.get('rd_drop_pause')!
+    expect(droppedPauseHandle.closeCalls).toBe(1)
+    expect(droppedPauseHandle.sentControls).toEqual([])
+    expect(port3.sent).toEqual([])
+    expect(service.getStatus().viewerCount).toBe(0)
+    expect(service.getStatus().activeController).toBeNull()
+    expect(blockerTracker.active.size).toBe(0)
+    expect(service.getIndicatorState()).toBeNull()
+    expect(lockScreen).not.toHaveBeenCalled()
+
+    // 3b. Port closes right as handleOpen returns (inside syncIndicator), exercising
+    // attachDataLane's post-handleOpen rollback path without sending session.start or lane.ack.
+    const port3b = createLanePortHarness()
+    onIndicatorHook = (ind) => {
+      if (ind !== null) {
+        onIndicatorHook = null
+        port3b.disconnectFromRemote()
+      }
+    }
+    service.connectDataLanePort(
+      { deviceId: 'dev-drop-3b', deviceName: 'Laptop 3b', via: 'p2p', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId: 'rd_drop_after_open', mode: 'control' },
+      port3b.port,
+    )
+    await flushAsync()
+
+    const droppedAfterOpenHandle = bridge.viewerHandles.get('rd_drop_after_open')!
+    expect(droppedAfterOpenHandle.closeCalls).toBe(1)
+    expect(droppedAfterOpenHandle.sentControls).toEqual([])
+    expect(port3b.sent).toEqual([])
+    expect(service.getStatus().viewerCount).toBe(0)
+    expect(service.getStatus().activeController).toBeNull()
+    expect(blockerTracker.active.size).toBe(0)
+    expect(service.getIndicatorState()).toBeNull()
+    expect(lockScreen).not.toHaveBeenCalled()
+
+    // 4. Subsequent device connects cleanly without needing takeOver, acquires control + blocker,
+    // and an aborted takeOver challenger mid-handshake does not demote or disrupt it.
+    const port4 = createLanePortHarness()
+    service.connectDataLanePort(
+      { deviceId: 'dev-healthy', deviceName: 'Healthy Client', via: 'p2p', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId: 'rd_healthy', mode: 'control' },
+      port4.port,
+    )
+    await flushAsync()
+
+    expect(port4.sent.some((m) => m.type === 'lane.ack' && m.ok === true)).toBe(true)
+    expect(service.getStatus().viewerCount).toBe(1)
+    expect(service.getStatus().activeController?.viewerId).toBe('rd_healthy')
+    expect(blockerTracker.active.size).toBe(1)
+    expect(service.getIndicatorState()).not.toBeNull()
+
+    const disconnectAllBeforeChallenger = bridge.disconnectAllCalls
+    openStreamsGate = createDeferred()
+    const challengerPort = createLanePortHarness()
+    service.connectDataLanePort(
+      { deviceId: 'dev-challenger', deviceName: 'Challenger', via: 'p2p', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId: 'rd_challenger', mode: 'control', takeOver: true },
+      challengerPort.port,
+    )
+    await flushAsync()
+    challengerPort.disconnectFromRemote()
+    openStreamsGate.resolve()
+    openStreamsGate = null
+    await flushAsync()
+
+    expect(bridge.viewerHandles.get('rd_challenger')!.closeCalls).toBe(1)
+    expect(bridge.disconnectAllCalls).toBe(disconnectAllBeforeChallenger)
+    expect(service.getStatus().viewerCount).toBe(1)
+    expect(service.getStatus().activeController?.viewerId).toBe('rd_healthy')
+    expect(blockerTracker.active.size).toBe(1)
+
+    // Normal post-handshake disconnect of the active controller still triggers cleanup + autoLock.
+    port4.disconnectFromRemote()
+    await flushAsync()
+
+    expect(bridge.viewerHandles.get('rd_healthy')!.closeCalls).toBe(1)
+    expect(service.getStatus().viewerCount).toBe(0)
+    expect(service.getStatus().activeController).toBeNull()
+    expect(blockerTracker.active.size).toBe(0)
+    expect(service.getIndicatorState()).toBeNull()
+    expect(lockScreen).toHaveBeenCalledTimes(1)
+
+    await service.dispose()
+  })
+
+  it('aborts cleanly when connectDataLanePort receives lane.end during macOS display wake or arrives already closed', async () => {
+    const bridge = new MockPluginBridge()
+    bridge.state = {
+      ...bridge.state,
+      displays: [],
+    }
+    let awake = false
+    const wakeGate = createDeferred()
+    bridge.probe = async () => {
+      bridge.state = {
+        ...bridge.state,
+        displays: awake ? structuredClone(TEST_DISPLAYS) : [],
+      }
+      return structuredClone(bridge.state)
+    }
+
+    const blockerTracker = makeBlockerTracker()
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      wakeDisplay: async () => {
+        await wakeGate.promise
+        awake = true
+        return true
+      },
+      inspectDisplayState: async () => (awake ? 'active' : 'asleep'),
+      displaySleepBlocker: blockerTracker.blocker,
+      wakeRetryDelaysMs: [0],
+      bridge,
+    })
+
+    // 1. Disconnect via `lane.end` while macOS display wake is in flight.
+    const wakePort = createLanePortHarness()
+    service.connectDataLanePort(
+      { deviceId: 'dev-wake', deviceName: 'Wake Client', via: 'direct', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId: 'rd_drop_wake', mode: 'control' },
+      wakePort.port,
+    )
+    await flushAsync()
+    wakePort.deliverFromRemote({ type: 'lane.end' })
+    wakeGate.resolve()
+    await flushAsync()
+
+    expect(wakePort.sent).toEqual([])
+    expect(bridge.viewerHandles.has('rd_drop_wake')).toBe(false)
+    expect(service.getStatus().viewerCount).toBe(0)
+    expect(service.getStatus().activeController).toBeNull()
+    expect(blockerTracker.active.size).toBe(0)
+    expect(service.getIndicatorState()).toBeNull()
+
+    // 2. Port already closed when onClose is registered -> immediately triggers close guard.
+    const closedPort = createLanePortHarness({ alreadyClosed: true })
+    service.connectDataLanePort(
+      { deviceId: 'dev-already-closed', deviceName: 'Closed Client', via: 'p2p', role: 'owner' },
+      REMOTE_DESKTOP_CONTROL_CHANNEL,
+      { viewerId: 'rd_already_closed', mode: 'control' },
+      closedPort.port,
+    )
+    await flushAsync()
+
+    expect(closedPort.sent).toEqual([])
+    expect(bridge.viewerHandles.has('rd_already_closed')).toBe(false)
+    expect(service.getStatus().viewerCount).toBe(0)
+    expect(service.getStatus().activeController).toBeNull()
+    expect(blockerTracker.active.size).toBe(0)
+
+    await service.dispose()
+  })
+
+  it('rolls back viewer, controller, sleep blocker, and capture stream when DataLaneRouter stream cancels before accept', async () => {
+    const bridge = new MockPluginBridge()
+    const blockerTracker = makeBlockerTracker()
+    const lockScreen = vi.fn(async () => true)
+    const settings: RemoteDesktopSettings = {
+      ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+      enabled: true,
+      autoLockOnDisconnect: true,
+    }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      displaySleepBlocker: blockerTracker.blocker,
+      lockScreen,
+      bridge,
+    })
+
+    const router = new DataLaneRouter()
+    const offLane = service.registerDataLane(router)
+    const device: PairedDevice = {
+      id: '99999999999999999999999999999999',
+      publicKey: '',
+      name: 'Cancelled Stream Client',
+      kind: 'desktop',
+      platform: 'darwin',
+      model: '',
+      addedAt: 0,
+      lastConnectedAt: Date.now(),
+      account: null,
+    }
+    const ctrlTarget: LaneTarget = {
+      kind: 'plugin',
+      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
+    }
+
+    // Simulate StreamMux returning an already-closed MuxStream because the peer cancelled
+    // `lane.open` while `handleOpen` was awaiting.
+    const alreadyClosedStream: MuxStream = {
+      id: 1,
+      target: ctrlTarget,
+      sendCredit: 262_144,
+      receiveWindow: 262_144,
+      localEnded: false,
+      remoteEnded: false,
+      closed: true,
+      done: Promise.resolve(),
+      write: async () => {},
+      end: async () => {},
+      cancel: async () => {},
+      consume: () => {},
+      grantCredit: () => {},
+      onData: () => () => {},
+      onEnd: () => () => {},
+      onClose: () => () => {},
+    }
+
+    await router.dispatch({
+      streamId: 1,
+      device,
+      via: 'direct',
+      acceptVia: 'p2p',
+      viaMainRelay: false,
+      viaOfficialRelay: false,
+      target: ctrlTarget,
+      meta: { viewerId: 'rd_mux_cancelled', mode: 'control' },
+      initWindow: 262_144,
+      accept: () => alreadyClosedStream,
+      reject: (err) => {
+        throw new Error(`Unexpected reject: ${err?.message ?? 'unknown'}`)
+      },
+    })
+    await flushAsync()
+
+    const handle = bridge.viewerHandles.get('rd_mux_cancelled')!
+    expect(handle.closeCalls).toBe(1)
+    expect(bridge.disconnectAllCalls).toBeGreaterThanOrEqual(1)
+    expect(service.getStatus().viewerCount).toBe(0)
+    expect(service.getStatus().activeController).toBeNull()
+    expect(blockerTracker.active.size).toBe(0)
+    expect(service.getIndicatorState()).toBeNull()
+    expect(lockScreen).not.toHaveBeenCalled()
+
+    // Another viewer can immediately acquire control without takeOver.
+    const pair = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: 'dev-next', deviceName: 'Next Viewer', via: 'direct' },
+      pair.host,
+    )
+    const opened = (await pair.rpc('remoteDesktop.open', { mode: 'control' })) as {
+      viewerId: string
+      mode: string
+    }
+    expect(opened.mode).toBe('control')
+    expect(service.getStatus().activeController?.viewerId).toBe(opened.viewerId)
+
+    offLane()
     await service.dispose()
   })
 })
