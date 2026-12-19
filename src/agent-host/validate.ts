@@ -7129,19 +7129,27 @@ export function createValidators(platform: Platform): Validators {
     },
     'ssh.revokeLease': (params) => {
       const o = fields(params)
+      const leaseId = o.leaseId
+      const all = o.all
       if (
-        o.leaseId !== undefined &&
-        (typeof o.leaseId !== 'string' || o.leaseId.length > ID_CHARS)
+        leaseId !== undefined &&
+        (typeof leaseId !== 'string' || leaseId.trim().length === 0 || leaseId.length > ID_CHARS)
       ) {
         throw invalidParams('leaseId must be a valid string')
       }
-      if (o.all !== undefined && typeof o.all !== 'boolean') {
+      if (all !== undefined && typeof all !== 'boolean') {
         throw invalidParams('all must be a boolean')
       }
-      return {
-        ...(o.leaseId === undefined ? {} : { leaseId: o.leaseId }),
-        ...(o.all === undefined ? {} : { all: o.all }),
+      if (all === true) {
+        if (leaseId !== undefined) {
+          throw invalidParams('leaseId must be omitted when all is true')
+        }
+        return { all: true }
       }
+      if (leaseId === undefined) {
+        throw invalidParams('leaseId or all: true is required')
+      }
+      return all === false ? { leaseId, all: false } : { leaseId }
     },
     'ssh.listForwards': (params) => {
       if (params === undefined) return undefined

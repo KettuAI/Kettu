@@ -5,6 +5,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
+import { buildSshRevokeLeaseParams, type SshRevokeLeaseParams } from '@shared/ssh-vault'
 import { startTestHost, type TestHost, TestPort } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 import { CLINE } from '../agents/cline'
@@ -1007,5 +1008,39 @@ describe('tool-output-append', () => {
         }),
       ])
     })
+  })
+})
+
+describe('ssh.revokeLease', () => {
+  const hosts: TestHost[] = []
+
+  afterEach(async () => {
+    for (const host of hosts.splice(0)) await host.stop()
+  })
+
+  it('rejects empty or ambiguous payloads with invalid_params instead of returning revoked: 0', async () => {
+    const host = await startTestHost()
+    hosts.push(host)
+    const port = host.connect()
+
+    await expect(
+      port.request('ssh.revokeLease', {} as unknown as SshRevokeLeaseParams),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(
+      port.request('ssh.revokeLease', { all: false } as unknown as SshRevokeLeaseParams),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(
+      port.request('ssh.revokeLease', {
+        all: true,
+        leaseId: 'lease-1',
+      } as unknown as SshRevokeLeaseParams),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+
+    await expect(port.request('ssh.revokeLease', buildSshRevokeLeaseParams())).resolves.toEqual({
+      revoked: 0,
+    })
+    await expect(
+      port.request('ssh.revokeLease', buildSshRevokeLeaseParams({ id: 'missing-lease' })),
+    ).resolves.toEqual({ revoked: 0 })
   })
 })

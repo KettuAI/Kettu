@@ -4,6 +4,7 @@ import {
   REMOVED_PLUGIN_METHODS,
   THOUGHT_TRANSLATE_MAX_CHARS,
 } from '@shared/agent-host'
+import { buildSshRevokeLeaseParams } from '@shared/ssh-vault'
 import { createValidators, promptContent } from './validate'
 
 const posix = createValidators('darwin')
@@ -5818,5 +5819,26 @@ describe('static model provider requests', () => {
     rejects(() => win({ sessionId: 'sess-1', before: -1, from: 0 }))
     rejects(() => win({ sessionId: 'sess-1', before: 100, from: -1 }))
     rejects(() => win({ sessionId: 'sess-1', before: 100, from: 0, alignTurn: 'yes' }))
+  })
+
+  it('validates ssh.revokeLease and rejects empty or ambiguous payloads', () => {
+    const revoke = posix['ssh.revokeLease']
+    expect(revoke(buildSshRevokeLeaseParams())).toEqual({ all: true })
+    expect(revoke({ all: true, extra: 'ignored' })).toEqual({ all: true })
+    expect(revoke(buildSshRevokeLeaseParams({ id: 'lease-1' }))).toEqual({ leaseId: 'lease-1' })
+    expect(revoke({ leaseId: 'lease-1', all: false })).toEqual({ leaseId: 'lease-1', all: false })
+
+    rejects(() => revoke({}))
+    rejects(() => revoke({ all: false }))
+    rejects(() => revoke({ leaseId: '' }))
+    rejects(() => revoke({ leaseId: '   ' }))
+    rejects(() => revoke({ leaseId: 123 }))
+    rejects(() => revoke({ leaseId: 'x'.repeat(1_025) }))
+    rejects(() => revoke({ all: 'true' }))
+    rejects(() => revoke({ all: 1 }))
+    rejects(() => revoke({ all: null }))
+    rejects(() => revoke({ all: true, leaseId: 'lease-1' }))
+    rejects(() => revoke(undefined))
+    rejects(() => revoke(null))
   })
 })
