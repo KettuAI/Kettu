@@ -96,10 +96,24 @@ export interface TransferErrorFrame {
   message?: string
 }
 
+export interface TransferWriteHandle {
+  write(
+    buffer: Uint8Array,
+    offset?: number,
+    length?: number,
+    position?: number | null,
+  ): Promise<{ bytesWritten: number }>
+  sync(): Promise<void>
+  stat(): Promise<{ size: number }>
+  close(): Promise<void>
+}
+
 export interface HostFileTransferServiceOptions {
   getInboxConfig: () => RemoteInboxSettings
   defaultInboxDir?: () => string
   log?: LogFn
+  /** Wraps the temporary `.part` FileHandle opened for incoming uploads, for tests. */
+  wrapPartHandle?: (handle: FileHandle, partPath: string) => TransferWriteHandle
 }
 
 const defaultInboxDir = (): string => path.join(os.homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
@@ -412,18 +426,25 @@ export class HostFileTransferService {
 
     const partPath = path.join(targetRoot, `.kettu-upload-${transferId}.part`)
     const stream = request.accept()
-    let handle: FileHandle | null = null
+    let handle: TransferWriteHandle | null = null
     const hasher = createHash('sha256')
     let bytesWritten = 0
     let writeError: Error | null = null
     let aborted = false
     let writeChain: Promise<void> = Promise.resolve()
 
+    const closeHandle = async (): Promise<void> => {
+      const active = handle
+      handle = null
+      await active?.close().catch(() => {})
+    }
+
     try {
-      handle = await open(
+      handle = await openPartHandle(
         partPath,
         fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC,
         0o600,
+        this.options.wrapPartHandle,
       )
       await stream.write(encodeNdjson({ ok: true, resumeOffset: 0 } satisfies PushFileAck))
 
@@ -440,9 +461,9 @@ export class HostFileTransferService {
                 writeError = new Error('Received more bytes than declared sizeBytes')
                 return
               }
-              await handle.write(chunk)
+              const written = await writeAll(handle, chunk, bytesWritten)
               hasher.update(chunk)
-              bytesWritten += chunk.byteLength
+              bytesWritten += written
             } catch (err) {
               writeError = err instanceof Error ? err : new Error(String(err))
             } finally {
@@ -458,15 +479,15 @@ export class HostFileTransferService {
       })
 
       await writeChain
-      await handle.close()
-      handle = null
 
       if (aborted) {
+        await closeHandle()
         await rm(partPath, { force: true }).catch(() => {})
         return
       }
       const failedWrite = writeError as Error | null
       if (failedWrite) {
+        await closeHandle()
         await rm(partPath, { force: true }).catch(() => {})
         await stream.write(
           encodeNdjson({ done: false, error: 'io_error', message: failedWrite.message }),
@@ -475,6 +496,7 @@ export class HostFileTransferService {
         return
       }
       if (bytesWritten !== sizeBytes) {
+        await closeHandle()
         await rm(partPath, { force: true }).catch(() => {})
         await stream.write(
           encodeNdjson({ done: false, error: 'size_mismatch', message: 'Incomplete file upload' }),
@@ -484,9 +506,27 @@ export class HostFileTransferService {
       }
       const actualSha = hasher.digest('hex')
       if (expectedSha256 && actualSha !== expectedSha256) {
+        await closeHandle()
         await rm(partPath, { force: true }).catch(() => {})
         await stream.write(
           encodeNdjson({ done: false, error: 'checksum_mismatch', message: 'SHA-256 mismatch' }),
+        )
+        await stream.end()
+        return
+      }
+
+      try {
+        const activeHandle = handle
+        handle = null
+        await finalizePartHandle(activeHandle, sizeBytes)
+      } catch (err) {
+        await rm(partPath, { force: true }).catch(() => {})
+        await stream.write(
+          encodeNdjson({
+            done: false,
+            error: 'io_error',
+            message: err instanceof Error ? err.message : 'Failed to persist uploaded file',
+          }),
         )
         await stream.end()
         return
@@ -504,7 +544,7 @@ export class HostFileTransferService {
       )
       await stream.end()
     } catch (error) {
-      await handle?.close().catch(() => {})
+      await closeHandle()
       await rm(partPath, { force: true }).catch(() => {})
       if (!stream.closed) {
         void stream.cancel({
@@ -546,6 +586,81 @@ function transferCancelledError(signal?: AbortSignal): Error {
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw transferCancelledError(signal)
+}
+
+/** Writes all bytes of `data`, looping across short writes and failing on zero progress or invalid counts. */
+export async function writeAll(
+  handle: Pick<TransferWriteHandle, 'write'>,
+  data: Uint8Array,
+  startOffset?: number,
+  signal?: AbortSignal,
+): Promise<number> {
+  if (startOffset !== undefined && (!Number.isSafeInteger(startOffset) || startOffset < 0)) {
+    throw new RangeError(`Invalid write start offset: ${startOffset}`)
+  }
+  let written = 0
+  while (written < data.byteLength) {
+    throwIfAborted(signal)
+    const remaining = data.byteLength - written
+    const slice = written === 0 ? data : data.subarray(written)
+    const result =
+      startOffset !== undefined
+        ? await handle.write(slice, 0, remaining, startOffset + written)
+        : await handle.write(slice, 0, remaining)
+    const bytesWritten = result?.bytesWritten
+    if (!Number.isInteger(bytesWritten) || bytesWritten <= 0 || bytesWritten > remaining) {
+      throw new Error(
+        bytesWritten === 0
+          ? `Short write made no progress (${written} of ${data.byteLength} bytes written)`
+          : `Invalid bytesWritten (${bytesWritten}) while writing ${remaining} remaining bytes`,
+      )
+    }
+    written += bytesWritten
+  }
+  return written
+}
+
+async function openPartHandle(
+  partPath: string,
+  flags: string | number,
+  mode: number,
+  wrapPartHandle?: (handle: FileHandle, partPath: string) => TransferWriteHandle,
+): Promise<TransferWriteHandle> {
+  const rawHandle = await open(partPath, flags, mode)
+  if (!wrapPartHandle) return rawHandle
+  try {
+    return wrapPartHandle(rawHandle, partPath)
+  } catch (err) {
+    await rawHandle.close().catch(() => {})
+    throw err
+  }
+}
+
+/** Flushes a temporary `.part` handle, verifies its on-disk byte length, and closes it. */
+async function finalizePartHandle(
+  handle: TransferWriteHandle,
+  expectedBytes: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  let closed = false
+  try {
+    throwIfAborted(signal)
+    await handle.sync()
+    throwIfAborted(signal)
+    const { size: diskBytes } = await handle.stat()
+    if (diskBytes !== expectedBytes) {
+      throw new Error(
+        `Persisted file size mismatch: expected ${expectedBytes} bytes on disk, found ${diskBytes}`,
+      )
+    }
+    throwIfAborted(signal)
+    closed = true
+    await handle.close()
+  } finally {
+    if (!closed) {
+      await handle.close().catch(() => {})
+    }
+  }
 }
 
 async function openTransferStream(
@@ -807,7 +922,12 @@ export async function pullRemoteFileToPath(
   openDataStream: FileTransferOpenStreamFn,
   hostId: string,
   params: { path: string; projectPath?: string; destPath: string },
-  options?: { signal?: AbortSignal; onProgress?: (progress: PullTransferProgress) => void },
+  options?: {
+    signal?: AbortSignal
+    onProgress?: (progress: PullTransferProgress) => void
+    /** Wraps the temporary `.part` FileHandle opened for downloads, for tests. */
+    wrapPartHandle?: (handle: FileHandle, partPath: string) => TransferWriteHandle
+  },
 ): Promise<{ filename: string; bytesWritten: number; sha256: string }> {
   const signal = options?.signal
   const stream = await openTransferStream(
@@ -828,13 +948,13 @@ export async function pullRemoteFileToPath(
   signal?.addEventListener('abort', onAbortSignal, { once: true })
 
   const partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
-  let handle: FileHandle | null = null
+  let handle: TransferWriteHandle | null = null
   let renamed = false
   try {
     throwIfAborted(signal)
     await mkdir(path.dirname(params.destPath), { recursive: true })
     throwIfAborted(signal)
-    handle = await open(partPath, 'w', 0o644)
+    handle = await openPartHandle(partPath, 'w', 0o644, options?.wrapPartHandle)
     throwIfAborted(signal)
 
     const hasher = createHash('sha256')
@@ -860,9 +980,9 @@ export async function pullRemoteFileToPath(
         if (expectedLength !== null && bytesWritten + chunk.byteLength > expectedLength) {
           throw new Error(`Remote file download exceeded declared length (${expectedLength} bytes)`)
         }
-        await handle!.write(chunk)
+        const written = await writeAll(handle!, chunk, bytesWritten, signal)
         hasher.update(chunk)
-        bytesWritten += chunk.byteLength
+        bytesWritten += written
         options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes: expectedLength })
       },
       () => doneResolve(),
@@ -876,11 +996,11 @@ export async function pullRemoteFileToPath(
         `Incomplete remote file download: received ${bytesWritten} of ${ack.length} bytes`,
       )
     }
+    const activeHandle = handle
+    handle = null
+    await finalizePartHandle(activeHandle, ack.length, signal)
     // Half-close local sending direction so both endpoints release the logical stream slot.
     await stream.end()
-    throwIfAborted(signal)
-    await handle.close()
-    handle = null
     throwIfAborted(signal)
     await rename(partPath, params.destPath)
     renamed = true
@@ -908,7 +1028,12 @@ export async function pullRemoteArchiveToPath(
   openDataStream: FileTransferOpenStreamFn,
   hostId: string,
   params: { paths: string[]; projectPath?: string; archiveName?: string; destPath: string },
-  options?: { signal?: AbortSignal; onProgress?: (progress: PullTransferProgress) => void },
+  options?: {
+    signal?: AbortSignal
+    onProgress?: (progress: PullTransferProgress) => void
+    /** Wraps the temporary `.part` FileHandle opened for archive downloads, for tests. */
+    wrapPartHandle?: (handle: FileHandle, partPath: string) => TransferWriteHandle
+  },
 ): Promise<{ archiveName: string; entryCount: number; bytesWritten: number }> {
   const signal = options?.signal
   const stream = await openTransferStream(
@@ -931,13 +1056,13 @@ export async function pullRemoteArchiveToPath(
   signal?.addEventListener('abort', onAbortSignal, { once: true })
 
   const partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
-  let handle: FileHandle | null = null
+  let handle: TransferWriteHandle | null = null
   let renamed = false
   try {
     throwIfAborted(signal)
     await mkdir(path.dirname(params.destPath), { recursive: true })
     throwIfAborted(signal)
-    handle = await open(partPath, 'w', 0o644)
+    handle = await openPartHandle(partPath, 'w', 0o644, options?.wrapPartHandle)
     throwIfAborted(signal)
 
     let bytesWritten = 0
@@ -963,8 +1088,8 @@ export async function pullRemoteArchiveToPath(
       },
       async (chunk) => {
         throwIfAborted(signal)
-        await handle!.write(chunk)
-        bytesWritten += chunk.byteLength
+        const written = await writeAll(handle!, chunk, bytesWritten, signal)
+        bytesWritten += written
         options?.onProgress?.({ bytesReceived: bytesWritten, totalBytes: null })
       },
       () => doneResolve(),
@@ -972,11 +1097,11 @@ export async function pullRemoteArchiveToPath(
     )
     await finished
     throwIfAborted(signal)
+    const activeHandle = handle
+    handle = null
+    await finalizePartHandle(activeHandle, bytesWritten, signal)
     // Half-close local sending direction so both endpoints release the logical stream slot.
     await stream.end()
-    throwIfAborted(signal)
-    await handle.close()
-    handle = null
     throwIfAborted(signal)
     await rename(partPath, params.destPath)
     renamed = true
