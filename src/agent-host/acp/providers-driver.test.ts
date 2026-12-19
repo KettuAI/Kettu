@@ -40,7 +40,8 @@ import type { AgentConnection } from '../connection'
 import type { HostedContext, HostedDriver, HostedSpawnOptions } from '../driver'
 import { buildAcpProviderLaunch } from '../providers/acp-launch'
 import { buildSessionProviderLaunch } from '../providers/adapters'
-import { ACP_FOLDERS_DRIVER, ACP_PROVIDERS_DRIVER } from './driver'
+import { createPrivateRun } from '../providers/private-run'
+import { ACP_FOLDERS_DRIVER, ACP_PROVIDERS_DRIVER, startOnRun } from './driver'
 
 interface Rpc {
   id?: number | string
@@ -606,5 +607,236 @@ describe('a session on a model provider and one off it, per harness', () => {
     } finally {
       persisted.close()
     }
+  })
+})
+
+describe('private run cleanup lifecycle', () => {
+  it('waits for child exit before deleting a private run folder holding plaintext API keys', async () => {
+    const root = path.join(await tempDir(), 'runs')
+    const userHome = path.join(await tempDir(), 'dimcode-user')
+    const spawnedChildren: Array<{
+      options: HostedSpawnOptions
+      finishExit: () => void
+    }> = []
+    let sessions = 0
+    const context: HostedContext = {
+      def: DIMCODE,
+      hooks: {
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      },
+      spec: {
+        command: '/opt/dimcode/bin/dimcode',
+        args: ['acp'],
+        env: {},
+        shell: false,
+        display: { command: 'dimcode', args: ['acp'], env: {} },
+      },
+      env: { PATH: '/usr/bin', HOME: userHome },
+      home: userHome,
+      platform: 'win32',
+      providerRuns: root,
+      spawn: (spawnOptions) => {
+        const fake = fakeProcess('dimcode', () => `dim-${++sessions}`)
+        const emitter = Object.assign(new EventEmitter(), {
+          stdin: fake.child.stdin,
+          stdout: fake.child.stdout,
+          pid: 5100 + spawnedChildren.length,
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+        })
+        const finishExit = () => {
+          emitter.exitCode = 0
+          emitter.emit('exit', 0, null)
+          emitter.emit('close', 0, null)
+        }
+        spawnOptions.signal?.addEventListener('abort', () => fake.end(), { once: true })
+        spawnedChildren.push({ options: spawnOptions, finishExit })
+        return emitter as unknown as ChildProcess
+      },
+    }
+    const connection = ACP_PROVIDERS_DRIVER.connect(context)
+    connections.push(connection)
+    await connection.initialize('1.0.0')
+
+    const launch = buildAcpProviderLaunch({
+      harnessId: 'dimcode',
+      protocol: 'chat',
+      baseUrl: 'https://api.example.com/v1',
+      token: 'sk-dimcode-plaintext',
+      model: 'example-model',
+      headers: {},
+      modelIds: [],
+      maxOutputTokens: null,
+      contextWindow: null,
+      user: { home: userHome, env: {}, platform: 'win32', configDir: null },
+    })!
+
+    const { sessionId } = await connection.newSession('/work', { providerLaunch: launch })
+    expect(spawnedChildren).toHaveLength(2)
+    expect(await filesHolding(root, 'sk-dimcode-plaintext')).toHaveLength(1)
+
+    // Closing the session resolves connection.closed immediately while the child is still exiting.
+    await connection.closeSession(sessionId)
+    await settle()
+    expect(await readdir(root)).toHaveLength(1)
+
+    // Once the child process exits, the private run directory and API key file are removed.
+    spawnedChildren[1]!.finishExit()
+    await until(async () => (await readdir(root)).length === 0)
+  })
+
+  it('catches persistent EBUSY cleanup failures without unhandled rejections and scrubs secret files', async () => {
+    const root = path.join(await tempDir(), 'runs')
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const logs: Array<{ level: string; message: string }> = []
+      let resolveClosed!: () => void
+      const closed = new Promise<void>((resolve) => {
+        resolveClosed = resolve
+      })
+      const child = Object.assign(new EventEmitter(), {
+        pid: 5200,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+      })
+      let runDir = ''
+      let removeAttempts = 0
+
+      await startOnRun(
+        root,
+        {
+          files: { 'providers.json': '{"apiKey":"sk-sensitive-key"}' },
+          env: { CONFIG_DIR: '<kettu-private-dir>' },
+          args: [],
+        },
+        'win32',
+        (_resolved, onSpawn) => {
+          onSpawn(child as unknown as ChildProcess)
+          return { closed }
+        },
+        {
+          log: (level, message) => logs.push({ level, message }),
+          createRun: async (runsRoot, input) => {
+            const run = await createPrivateRun(runsRoot, {
+              ...input,
+              cleanup: {
+                retryDelaysMs: [0, 0],
+                removeDir: async () => {
+                  removeAttempts++
+                  throw Object.assign(new Error('EBUSY: resource busy or locked, rmdir'), {
+                    code: 'EBUSY',
+                  })
+                },
+              },
+            })
+            runDir = run.dir
+            return run
+          },
+        },
+      )
+
+      resolveClosed()
+      await settle()
+      // Must not attempt removal while the child is still running.
+      expect(removeAttempts).toBe(0)
+
+      child.exitCode = 0
+      child.emit('exit', 0, null)
+      await until(() => logs.length > 0)
+      await settle()
+
+      expect(removeAttempts).toBe(3)
+      expect(unhandled).toEqual([])
+      expect(logs).toEqual([
+        expect.objectContaining({
+          level: 'warn',
+          message: expect.stringContaining('EBUSY'),
+        }),
+      ])
+      expect(logs[0]!.message).not.toContain('sk-sensitive-key')
+      // Even though directory rmdir failed with EBUSY, the unlocked API key file was scrubbed.
+      await expect(lstat(path.join(runDir, 'providers.json'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      })
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('cleans up after childExitTimeoutMs if a child process hangs without exiting', async () => {
+    const root = path.join(await tempDir(), 'runs')
+    let resolveClosed!: () => void
+    const closed = new Promise<void>((resolve) => {
+      resolveClosed = resolve
+    })
+    const child = Object.assign(new EventEmitter(), {
+      pid: 5300,
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+    })
+
+    await startOnRun(
+      root,
+      {
+        files: { 'providers.json': '{"apiKey":"sk-hung-child"}' },
+        env: {},
+        args: [],
+      },
+      'win32',
+      (_resolved, onSpawn) => {
+        onSpawn(child as unknown as ChildProcess)
+        return { closed }
+      },
+      { childExitTimeoutMs: 40 },
+    )
+
+    expect(await readdir(root)).toHaveLength(1)
+    resolveClosed()
+    await until(async () => (await readdir(root)).length === 0)
+    expect(child.listenerCount('exit')).toBe(0)
+    expect(child.listenerCount('close')).toBe(0)
+    expect(child.listenerCount('error')).toBe(0)
+  })
+
+  it('does not stall on childExitTimeoutMs when spawn emits an error without a pid', async () => {
+    const root = path.join(await tempDir(), 'runs')
+    let resolveClosed!: () => void
+    const closed = new Promise<void>((resolve) => {
+      resolveClosed = resolve
+    })
+    const child = Object.assign(new EventEmitter(), {
+      pid: undefined as number | undefined,
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+    })
+
+    await startOnRun(
+      root,
+      {
+        files: { 'providers.json': '{"apiKey":"sk-spawn-failed"}' },
+        env: {},
+        args: [],
+      },
+      'win32',
+      (_resolved, onSpawn) => {
+        onSpawn(child as unknown as ChildProcess)
+        // Spawn failed before connection.closed resolved.
+        child.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
+        return { closed }
+      },
+      { childExitTimeoutMs: 5_000 },
+    )
+
+    const startedAt = Date.now()
+    resolveClosed()
+    await until(async () => (await readdir(root)).length === 0)
+    expect(Date.now() - startedAt).toBeLessThan(1_000)
   })
 })

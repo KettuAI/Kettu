@@ -7,6 +7,7 @@ import {
   rm,
   stat,
   symlink,
+  unlink,
   writeFile,
 } from 'node:fs/promises'
 import os from 'node:os'
@@ -305,4 +306,77 @@ describe('removeLinks', () => {
     expect(await readFile(path.join(user, 'auth.json'), 'utf8')).toBe('{"token":"secret"}')
     expect(await readFile(path.join(user, 'sessions', 'one.jsonl'), 'utf8')).toBe('turn')
   })
+
+  it('isolates per-entry unlink, lstat, and readdir failures so remaining links are still unlinked', async () => {
+    const unlinked: string[] = []
+    const root = path.join(os.tmpdir(), 'virtual-mirror')
+    const tree: Record<string, string[]> = {
+      [root]: ['locked-link', 'broken-entry', 'unreadable-dir', 'nested', 'good-link'],
+      [path.join(root, 'nested')]: ['nested-link'],
+    }
+    const links = new Set([
+      path.join(root, 'locked-link'),
+      path.join(root, 'good-link'),
+      path.join(root, 'nested', 'nested-link'),
+    ])
+    const dirsSet = new Set([path.join(root, 'unreadable-dir'), path.join(root, 'nested')])
+
+    await expect(
+      removeLinks(root, {
+        readdir: async (dir) => {
+          if (dir === path.join(root, 'unreadable-dir')) {
+            throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+          }
+          return tree[dir] ?? []
+        },
+        lstat: async (entry) => {
+          if (entry === path.join(root, 'broken-entry')) {
+            throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+          }
+          return {
+            isSymbolicLink: () => links.has(entry),
+            isDirectory: () => dirsSet.has(entry),
+          }
+        },
+        unlink: async (entry) => {
+          if (entry === path.join(root, 'locked-link')) {
+            throw Object.assign(new Error('resource busy'), { code: 'EBUSY' })
+          }
+          unlinked.push(entry)
+        },
+      }),
+    ).resolves.toBeUndefined()
+
+    expect(unlinked).toEqual([
+      path.join(root, 'nested', 'nested-link'),
+      path.join(root, 'good-link'),
+    ])
+  })
+
+  it.skipIf(!posix)(
+    'continues removing real sibling symlinks when one symlink fails to unlink with EBUSY',
+    async () => {
+      const user = await userFolder()
+      const parent = await tempDir()
+      const target = path.join(parent, 'mirror')
+      await mirrorFolder(user, target, {
+        overlay: { 'settings.json': '{}' },
+      })
+      const blocked = path.join(target, 'auth.json')
+
+      await removeLinks(target, {
+        unlink: async (entry) => {
+          if (entry === blocked) {
+            throw Object.assign(new Error('resource busy'), { code: 'EBUSY' })
+          }
+          await unlink(entry)
+        },
+      })
+
+      // The failing link remains, while sibling links were still removed.
+      expect(await exists(blocked)).toBe(true)
+      expect(await exists(path.join(target, 'sessions'))).toBe(false)
+      expect(await readFile(path.join(user, 'sessions', 'one.jsonl'), 'utf8')).toBe('turn')
+    },
+  )
 })
