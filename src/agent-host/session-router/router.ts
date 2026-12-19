@@ -1052,7 +1052,7 @@ export class SessionRouter {
           message: 'session/new answered with no session id',
         })
       }
-      if (host.gone) {
+      if (host.ending || host.gone) {
         return this.sendError(id, {
           code: INTERNAL_ERROR,
           message: 'The agent process exited',
@@ -1087,7 +1087,7 @@ export class SessionRouter {
     try {
       const answer = await this.request(host, method, params)
       if (answer.error) return this.sendError(id, answer.error)
-      if (!host.gone) this.guests.set(sessionId, host)
+      if (!host.ending && !host.gone) this.guests.set(sessionId, host)
       this.sendResult(id, withSessionProcess(answer.result, host))
     } catch (error) {
       this.sendError(id, failureOf(error))
@@ -1103,13 +1103,18 @@ export class SessionRouter {
       this.guests.delete(sessionId)
       const shouldForwardClose = this.closeableGuests.delete(sessionId)
       if (shouldForwardClose && host && !host.ending && !host.gone) {
-        await Promise.race([
-          this.request(host, 'session/close', cleanParams).catch(() => {}),
-          new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, Math.min(CLOSE_KILL_MS, 2_000))
-            timer.unref?.()
-          }),
-        ])
+        let timer: ReturnType<typeof setTimeout> | null = null
+        try {
+          await Promise.race([
+            this.request(host, 'session/close', cleanParams).catch(() => {}),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, Math.min(CLOSE_KILL_MS, 2_000))
+              timer.unref?.()
+            }),
+          ])
+        } finally {
+          if (timer) clearTimeout(timer)
+        }
       }
       return this.sendResult(id, {})
     }
@@ -1117,15 +1122,22 @@ export class SessionRouter {
     if (sessionId !== null && child) {
       this.sessions.delete(sessionId)
       this.dropGuests(child)
+      // Mark before sending v2 session/close so an adapter exiting on close is not treated as a crash.
+      child.ending = true
       if (this.protocolVersion >= 2 && !child.gone) {
         // In v2, let the child emit final updates and idle `cancelled` state before shutting down.
-        await Promise.race([
-          this.request(child, 'session/close', cleanParams).catch(() => {}),
-          new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, CLOSE_KILL_MS)
-            timer.unref?.()
-          }),
-        ])
+        let timer: ReturnType<typeof setTimeout> | null = null
+        try {
+          await Promise.race([
+            this.request(child, 'session/close', cleanParams).catch(() => {}),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, CLOSE_KILL_MS)
+              timer.unref?.()
+            }),
+          ])
+        } finally {
+          if (timer) clearTimeout(timer)
+        }
       }
       if (waitExit) {
         // 等待子进程彻底退出，避免后续外部清理撞上活跃会话锁或未落盘状态。
