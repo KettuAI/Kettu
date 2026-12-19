@@ -6,6 +6,8 @@ interface Fake {
   connection: AgentConnection
   close: ReturnType<typeof vi.fn>
   prompt: ReturnType<typeof vi.fn>
+  /** What the connection was asked, in order. */
+  calls: string[]
 }
 
 function fakeConnection(): Fake {
@@ -20,6 +22,7 @@ function fakeConnection(): Fake {
   })
   const prompt = vi.fn(() => Promise.resolve({ stopReason: 'end_turn' }))
   let next = 0
+  const calls: string[] = []
   const connection = {
     closed,
     get isClosed() {
@@ -27,8 +30,18 @@ function fakeConnection(): Fake {
     },
     close,
     prompt,
-    initialize: () => Promise.resolve({ capabilities: {} }),
-    newSession: () => Promise.resolve({ sessionId: `s${++next}`, config: [] }),
+    initialize: () => {
+      calls.push('initialize')
+      return Promise.resolve({ capabilities: {} })
+    },
+    authenticate: (method: string) => {
+      calls.push(`authenticate:${method}`)
+      return Promise.resolve()
+    },
+    newSession: () => {
+      calls.push('newSession')
+      return Promise.resolve({ sessionId: `s${++next}`, config: [] })
+    },
     loadSession: () => Promise.resolve({ config: [] }),
     closeSession: () => Promise.resolve(),
     register: () => {},
@@ -36,7 +49,7 @@ function fakeConnection(): Fake {
     reopen: () => {},
     rootOf: (id: string) => id,
   } as unknown as AgentConnection
-  return { connection, close, prompt }
+  return { connection, close, prompt, calls }
 }
 
 function setup() {
@@ -174,6 +187,18 @@ describe('FolderConnections with a shared process', () => {
     expect(own[0]!.files).toEqual({ 'config.toml': 'x = 1' })
     expect(own[0]!.fake.prompt).toHaveBeenCalledOnce()
     expect(held.prompt).not.toHaveBeenCalled()
+  })
+
+  it('signs the process of a provider session in before it opens the session, and no other', async () => {
+    const { folders, held, own } = sharedSetup()
+    const withKey = {
+      providerLaunch: { env: { KEY: 'x' }, acpAuthMethod: 'gemini-api-key' },
+    } as unknown as SessionOptions
+    await folders.newSession('/work', withKey)
+    await folders.newSession('/other')
+
+    expect(own[0]!.fake.calls).toEqual(['initialize', 'authenticate:gemini-api-key', 'newSession'])
+    expect(held.calls).toEqual(['newSession'])
   })
 
   it('does not start a process for a launch that carries nothing', async () => {

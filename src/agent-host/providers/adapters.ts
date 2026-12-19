@@ -61,9 +61,9 @@ import {
 } from './backup'
 import { buildAcpProviderLaunch, type ProviderUserContext } from './acp-launch'
 import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
-import type { ClineModelApi } from '../cline/protocol'
+import type { ClineApiProvider, ClineModelApi } from '../cline/protocol'
 import { zcodeApiType, type ZCodeProviderPayload } from '../zcode/provider-file'
-import { KEYLESS } from './acp-launch-common'
+import { KEYLESS, withVersion } from './acp-launch-common'
 import {
   PROVIDER_EXTENSION_FILE,
   PROVIDER_EXTENSION_SOURCE,
@@ -186,6 +186,8 @@ export interface SessionProviderLaunchSpec {
   checks?: PrivateRunCheck[]
   /** The model to select over ACP once a session opens, for a harness whose launch cannot name it. */
   acpModel?: string
+  /** An ACP sign-in method the session's own process is authenticated with before the session opens. */
+  acpAuthMethod?: string
   /** Claude Code `--settings` 标志级环境变量覆盖（优先级高于用户 settings.json）。 */
   claudeFlagEnv?: Record<string, string>
   /** Codex `thread/start` / `thread/resume` 的 `config` 覆盖与 provider 标识。 */
@@ -1027,6 +1029,69 @@ export function buildSessionProviderLaunch(
           ...(headers ? { GEMINI_CLI_CUSTOM_HEADERS: headers } : {}),
         },
         ...(trimmedModel ? { args: ['--model', trimmedModel] } : {}),
+      }
+    }
+
+    case 'cline': {
+      const headers: Record<string, string> = { ...customHeaders }
+      let providerId: ClineApiProvider
+      let url = baseUrl
+      switch (input.protocol) {
+        case 'chat':
+          providerId = 'openai-compatible'
+          break
+        case 'responses':
+          providerId = 'openai-native'
+          break
+        case 'anthropic':
+          providerId = 'anthropic'
+          // The SDK joins `/messages` to the base as it is.
+          url = withVersion(baseUrl)
+          break
+        case 'gemini': {
+          const { base, version } = splitGeminiEndpoint(baseUrl)
+          providerId = 'gemini'
+          url = `${base}/${version}`
+          break
+        }
+      }
+      // The SDK sends its key as a bearer token, `x-api-key` for Anthropic and `x-goog-api-key` for
+      // Gemini, and refuses to start without one, so a placeholder stands in for a missing key.
+      if (token && providerId === 'anthropic' && input.provider.authKind === 'bearer') {
+        if (!findHeaderInsensitive(headers, 'authorization')) {
+          headers.Authorization = `Bearer ${token}`
+        }
+      } else if (
+        token &&
+        providerId !== 'anthropic' &&
+        providerId !== 'gemini' &&
+        input.provider.authKind === 'x-api-key' &&
+        !findHeaderInsensitive(headers, 'x-api-key')
+      ) {
+        headers['x-api-key'] = token
+      }
+      const listed = input.provider.models.filter((m) => m.enabled || m.id === model)
+      return {
+        env: {},
+        clineProvider: {
+          providerId,
+          name: input.provider.name.trim() || providerKey,
+          baseUrl: url,
+          apiKey: token ?? KEYLESS,
+          headers,
+          model,
+          models: listed.map((m) => {
+            const window = m.id === model && contextWindow ? contextWindow : m.contextWindow
+            return {
+              id: m.id,
+              name: m.name?.trim() || m.id,
+              ...(window ? { contextWindow: window } : {}),
+              ...(m.maxOutputTokens ? { maxTokens: m.maxOutputTokens } : {}),
+              reasoning: m.reasoning === true,
+              images: true,
+            }
+          }),
+        },
       }
     }
 

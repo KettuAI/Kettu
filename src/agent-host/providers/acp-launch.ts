@@ -61,6 +61,8 @@ export interface AcpProviderLaunch {
   checks?: PrivateRunCheck[]
   /** The model to select over ACP once a session opens, when the launch cannot name it. */
   acpModel?: string
+  /** The ACP sign-in method the process is authenticated with once it has initialized. */
+  acpAuthMethod?: string
 }
 
 /** The host and the path in front of an endpoint's version, which Goose joins its own paths to. */

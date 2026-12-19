@@ -150,6 +150,8 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     trae: ['chat', 'responses', 'anthropic', 'gemini'],
     // It has no Gemini endpoint of its own; a Gemini provider reaches it through the bridge.
     zcode: ['chat', 'responses', 'anthropic'],
+    // The SDK has a provider for each protocol; its ACP fallback cannot take a model API.
+    cline: ['chat', 'responses', 'anthropic', 'gemini'],
   }
 
 /** What a harness can send on one protocol on its own, from its own settings. */
