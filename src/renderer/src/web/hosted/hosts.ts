@@ -98,6 +98,27 @@ export function namedRelays(relay: HostRelay): string[] {
 }
 
 /**
+ * Wraps `regions` so endpoints explicitly confirmed to host the target (such as live `/v1/hosts`
+ * discovery results or a fresh pairing code) are dialed before speculative cold-start regions,
+ * while preserving relative ordering within each group and keeping all fallback endpoints.
+ */
+export function prioritizeRelays(regions: DialRegions, confirmed: readonly string[]): DialRegions {
+  if (confirmed.length === 0) return regions
+  const known = new Set(confirmed)
+  return {
+    endpoints: (hostId, named) => {
+      const all = regions.endpoints(hostId, named)
+      const primary = all.filter((endpoint) => known.has(endpoint.url))
+      if (primary.length === 0 || primary.length === all.length) return all
+      const fallback = all.filter((endpoint) => !known.has(endpoint.url))
+      return [...primary, ...fallback]
+    },
+    dialed: (url, outcome) => regions.dialed(url, outcome),
+    drained: (url, leave) => regions.drained(url, leave),
+  }
+}
+
+/**
  * Dials the host through its relays, the project's main one included, with the token `token`
  * gives; `missed` hears why a try did not join. `regions` says which relays that token may go to,
  * the host's regions first in the order of the whole path.

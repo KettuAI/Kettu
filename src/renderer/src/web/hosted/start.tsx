@@ -37,6 +37,7 @@ import {
   foldedHosted,
   loadHosts,
   namedRelays,
+  prioritizeRelays,
   relayDial,
   RelayMiss,
   saveHosts,
@@ -268,13 +269,14 @@ async function showPairing(
     }
     const key = await deviceKey()
     if (signal?.aborted) return false
+    const relays = relaysOf(account)
     const paired = await pair(
       {
         dial: relayDial(
           code.relay,
-          () => relaysOf(account).token(),
+          () => relays.token(),
           () => {},
-          relaysOf(account),
+          prioritizeRelays(relays, code.relay.urls),
           signal,
         ),
         payload: code,
@@ -326,7 +328,7 @@ async function showPairing(
               hostRelay,
               () => relays.token(),
               () => {},
-              relays,
+              prioritizeRelays(relays, target.relays),
               signal,
             )(),
           key,

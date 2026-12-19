@@ -415,6 +415,55 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     ])
   })
 
+  it('scores named non-main relays with measured RTT instead of leaving them unmeasured on cold start', async () => {
+    const C1 = 'https://c1.o.relay.kettu.sh:24443'
+    const C2 = 'https://c2.o.relay.kettu.sh:24443'
+    const C3 = 'https://c3.o.relay.kettu.sh:24443'
+    const NAMED = 'https://hz-2.cn.relay.kettu.sh:24443'
+    const key = await importRelayKey(decodeRelayBytes(vectors.regions.key.seed)!)
+    const payload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({
+          v: 1,
+          serial: 3,
+          issuedAt: Date.now(),
+          place: { country: 'CN', asn: 4134 },
+          regions: [
+            { id: 'c1', name: 'C1', url: C1, group: 'community', state: 'active' },
+            { id: 'c2', name: 'C2', url: C2, group: 'community', state: 'active' },
+            { id: 'c3', name: 'C3', url: C3, group: 'community', state: 'active' },
+            { id: 'hz-2', name: 'HZ2', url: NAMED, group: 'community', state: 'active' },
+            { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+          ],
+          stun: [],
+        }),
+      ),
+    )
+    const sig = encodeRelayBytes(
+      await key.sign(new TextEncoder().encode(`${vectors.regions.context}${payload}`)),
+    )
+    const signedRegions = { key: vectors.regions.key.id, payload, signature: sig }
+
+    mockNetwork({
+      signedRegions,
+      pingDelays: { [C1]: 30, [C2]: 40, [C3]: 50, [NAMED]: 0 },
+    })
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    expect(await relay.token()).toBe('relay-token')
+    await relay.refreshSpeeds()
+    // Simulate a fast named relay whose RTT was measured directly even if cold-start community cap skipped it.
+    vi.spyOn(relay.times, 'rtt').mockImplementation((region) => {
+      if (region.url === NAMED) return 5
+      if (region.url === C1) return 80
+      if (region.url === C2) return 90
+      if (region.url === C3) return 100
+      return null
+    })
+
+    const endpoints = relay.endpoints('host-named-fast', [NAMED, MAIN]).map((e) => e.url)
+    expect(endpoints[0]).toBe(NAMED)
+  })
+
   it('propagates relayGroups from /api/v1/relay/token response and kr1 g claim back to HostedAccount', async () => {
     const kr1ProPayload = encodeRelayBytes(
       new TextEncoder().encode(
