@@ -154,13 +154,20 @@ function createFakeBridge(options?: {
   port?: number
   failStartup?: boolean
   failDownload?: string
+  onSpawn?: (port: number, attempt: number, helper: FakeBridgeHelper) => void
 }) {
   const helpers: FakeBridgeHelper[] = []
-  const spawnHelper = vi.fn(async () => {
+  const requestedPorts: number[] = []
+  const spawnHelper = vi.fn(async (port: number) => {
+    requestedPorts.push(port)
     if (options?.failStartup) return null
     const helper = new FakeBridgeHelper()
     helpers.push(helper)
-    helper.emit({ type: 'ready', host: '127.0.0.1', port: options?.port ?? 48123 })
+    if (options?.onSpawn) {
+      options.onSpawn(port, helpers.length, helper)
+    } else {
+      helper.emit({ type: 'ready', host: '127.0.0.1', port: options?.port ?? 48123 })
+    }
     return helper
   })
   const supervisor = new ProtocolBridgeSupervisor({
@@ -173,7 +180,7 @@ function createFakeBridge(options?: {
     restartDelaysMs: [10],
   })
   supervisors.push(supervisor)
-  return { supervisor, helpers, spawnHelper }
+  return { supervisor, helpers, spawnHelper, requestedPorts }
 }
 
 describe('AgentProviderManager protocol conversion routing and lease issuance', () => {
@@ -363,6 +370,115 @@ describe('AgentProviderManager protocol conversion routing and lease issuance', 
     claudeLoopback.launch.bridgeLease!.release()
     expect(supervisor.activeLeaseCount()).toBe(0)
   })
+
+  it('updates live lease origin/baseUrl and notifies listeners when EADDRINUSE forces a new bridge port', async () => {
+    const root = await makeTempDir('kettu-bridge-origin-')
+    const { supervisor, helpers, requestedPorts } = createFakeBridge({
+      onSpawn: (port, attempt, helper) => {
+        if (attempt === 1) {
+          queueMicrotask(() => helper.emit({ type: 'ready', host: '127.0.0.1', port: 48301 }))
+        } else if (attempt === 2) {
+          queueMicrotask(() => {
+            helper.emit({ type: 'port_in_use', port, error: 'EADDRINUSE' })
+            helper.exit(3, null)
+          })
+        } else {
+          queueMicrotask(() => helper.emit({ type: 'ready', host: '127.0.0.1', port: 48302 }))
+        }
+      },
+    })
+
+    const chatOnly = makeProvider({
+      id: 'deepseek-chat-only',
+      name: 'DeepSeek Chat Only',
+      endpoints: { chat: 'https://api.deepseek.com/v1' },
+    })
+    const providers = [chatOnly]
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      codex: { bindings: [{ providerId: 'deepseek-chat-only', mainModel: 'deepseek-chat' }] },
+      'claude-code': {
+        bindings: [{ providerId: 'deepseek-chat-only', mainModel: 'deepseek-chat' }],
+      },
+    }
+    const backupKey = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'codex' || id === 'claude-code' ? (id as HarnessId) : null),
+        nameOf: (id) => id,
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex', 'claude-code'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => providers,
+        getProvider: async (id) => providers.find((p) => p.id === id) ?? null,
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-real-secret',
+        importProvider: async () => chatOnly,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => backupKey,
+      }),
+      bridge: supervisor,
+    })
+
+    const codexPrepared = await manager.prepareSessionLaunch({
+      agentId: 'codex',
+      providerId: 'deepseek-chat-only',
+      model: 'deepseek-chat',
+    })
+    const claudePrepared = await manager.prepareSessionLaunch({
+      agentId: 'claude-code',
+      providerId: 'deepseek-chat-only',
+      model: 'deepseek-chat',
+    })
+
+    const codexLease = codexPrepared.launch.bridgeLease!
+    const claudeLease = claudePrepared.launch.bridgeLease!
+    expect(codexLease.launchOrigin).toBe('http://127.0.0.1:48301')
+    expect(codexLease.origin).toBe('http://127.0.0.1:48301')
+    expect(codexLease.baseUrl).toBe('http://127.0.0.1:48301/v1')
+    expect(claudeLease.launchOrigin).toBe('http://127.0.0.1:48301')
+    expect(claudeLease.origin).toBe('http://127.0.0.1:48301')
+    expect(claudeLease.baseUrl).toBe('http://127.0.0.1:48301')
+
+    const codexEvents: { next: string; prev: string }[] = []
+    const claudeEvents: { next: string; prev: string }[] = []
+    codexLease.onOriginChange?.((next, prev) => codexEvents.push({ next, prev }))
+    claudeLease.onOriginChange?.((next, prev) => claudeEvents.push({ next, prev }))
+
+    // Crash bridge; port 48301 reports EADDRINUSE so supervisor falls back to 48302.
+    helpers[0]!.exit(1, null)
+
+    await vi.waitFor(() => expect(supervisor.currentOrigin()).toBe('http://127.0.0.1:48302'))
+    expect(requestedPorts).toEqual([0, 48301, 0])
+    expect(codexLease.origin).toBe('http://127.0.0.1:48302')
+    expect(codexLease.baseUrl).toBe('http://127.0.0.1:48302/v1')
+    expect(claudeLease.origin).toBe('http://127.0.0.1:48302')
+    expect(claudeLease.baseUrl).toBe('http://127.0.0.1:48302')
+    expect(codexEvents).toEqual([
+      { prev: 'http://127.0.0.1:48301', next: 'http://127.0.0.1:48302' },
+    ])
+    expect(claudeEvents).toEqual([
+      { prev: 'http://127.0.0.1:48301', next: 'http://127.0.0.1:48302' },
+    ])
+
+    codexLease.release()
+    claudeLease.release()
+    manager.dispose()
+  })
 })
 
 describe('SessionManager protocol bridge lifecycle and conversion error handling', () => {
@@ -370,6 +486,7 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
     agentId?: AgentId
     failBridgeStartup?: boolean
     failBridgeDownload?: string
+    onBridgeSpawn?: (port: number, attempt: number, helper: FakeBridgeHelper) => void
     promptImpl?: (acpId: string, activeLaunch: SessionOptions | undefined) => Promise<PromptResult>
   }) {
     const agentId: AgentId = options?.agentId ?? 'claude-code'
@@ -397,10 +514,11 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
       },
     }
 
-    const { supervisor, helpers } = createFakeBridge({
+    const { supervisor, helpers, requestedPorts } = createFakeBridge({
       port: 48209,
       failStartup: options?.failBridgeStartup,
       failDownload: options?.failBridgeDownload,
+      onSpawn: options?.onBridgeSpawn,
     })
     const backupKey = randomBytes(32)
     const agentProviders = new AgentProviderManager({
@@ -437,6 +555,7 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
     })
 
     const launchHistory: SessionOptions[] = []
+    const sessionAttachHistory: { kind: 'new' | 'resume'; opts: SessionOptions }[] = []
     let activeLaunch: SessionOptions | undefined
     const targets = new Map<string, SessionTarget>()
     const authRequired = vi.fn()
@@ -454,11 +573,13 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
       newSession: async (_cwd, opts) => {
         activeLaunch = opts
         launchHistory.push(opts ?? {})
+        sessionAttachHistory.push({ kind: 'new', opts: opts ?? {} })
         return { sessionId: `acp-${launchHistory.length}`, config: [modelOption] }
       },
       resumeSession: async (acpId, _cwd, opts) => {
         activeLaunch = opts
         launchHistory.push(opts ?? {})
+        sessionAttachHistory.push({ kind: 'resume', opts: opts ?? {} })
         return { sessionId: acpId, config: [modelOption] }
       },
       readContext: async (_acpId, _cwd, opts) => {
@@ -483,7 +604,7 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
       register: (acpId, target) => targets.set(acpId, target),
       unregister: (acpId) => targets.delete(acpId),
       reopen: () => {},
-      closeSession: async () => {},
+      closeSession: vi.fn(async () => {}),
     }
 
     const optionsStore = new AgentOptionsStore({
@@ -548,8 +669,11 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
       repoDir,
       supervisor,
       helpers,
+      requestedPorts,
       launchHistory,
+      sessionAttachHistory,
       authRequired,
+      closeSession: connection.closeSession as ReturnType<typeof vi.fn>,
     }
   }
 
@@ -787,5 +911,103 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
       })
     })
     expect(h.authRequired).not.toHaveBeenCalled()
+  })
+
+  it('refreshes an active session onto the new bridge origin after an unavoidable EADDRINUSE fallback', async () => {
+    const promptBaseUrls: string[] = []
+    const h = await createSessionHarness({
+      agentId: 'codex',
+      onBridgeSpawn: (port, attempt, helper) => {
+        if (attempt === 1) {
+          queueMicrotask(() => helper.emit({ type: 'ready', host: '127.0.0.1', port: 48401 }))
+        } else if (attempt === 2) {
+          queueMicrotask(() => {
+            helper.emit({ type: 'port_in_use', port, error: 'EADDRINUSE' })
+            helper.exit(3, null)
+          })
+        } else {
+          queueMicrotask(() => helper.emit({ type: 'ready', host: '127.0.0.1', port: 48402 }))
+        }
+      },
+      promptImpl: async (_acpId, activeLaunch) => {
+        const providers = activeLaunch?.providerLaunch?.codexThreadConfig?.config
+          .model_providers as Record<string, { base_url?: string }> | undefined
+        const baseUrl = providers?.['kettu_deepseek-chat']?.base_url ?? ''
+        promptBaseUrls.push(baseUrl)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+
+    const prepared = await h.sessions.prepare(
+      {
+        agentId: 'codex',
+        projectPath: h.repoDir,
+        provider: { providerId: 'deepseek-chat', model: 'deepseek-chat' },
+      },
+      'win-1',
+    )
+    expect(h.launchHistory).toHaveLength(1)
+    expect(h.launchHistory[0]!.providerLaunch?.bridgeLease?.origin).toBe('http://127.0.0.1:48401')
+
+    // Crash bridge and force port 48401 to fail with EADDRINUSE so fallback binds 48402.
+    h.helpers[0]!.exit(1, null)
+
+    await vi.waitFor(() => expect(h.supervisor.currentOrigin()).toBe('http://127.0.0.1:48402'))
+    await vi.waitFor(() => expect(h.closeSession).toHaveBeenCalledTimes(1))
+    expect(h.requestedPorts).toEqual([0, 48401, 0])
+
+    // Next turn automatically re-attaches with the new bridge origin instead of sticking to 48401.
+    await h.sessions.queue(prepared.id, [{ type: 'text', text: 'hello after fallback' }], 'win-1')
+    await vi.waitFor(() => expect(promptBaseUrls).toEqual(['http://127.0.0.1:48402/v1']))
+    expect(h.sessionAttachHistory.map((item) => item.kind)).toEqual(['new', 'resume'])
+    expect(h.sessionAttachHistory[1]!.opts.providerLaunch?.bridgeLease?.origin).toBe(
+      'http://127.0.0.1:48402',
+    )
+  })
+
+  it('keeps an active session connected without detach when transient restart failure recovers on the same port', async () => {
+    const promptBaseUrls: string[] = []
+    const h = await createSessionHarness({
+      agentId: 'codex',
+      onBridgeSpawn: (port, attempt, helper) => {
+        if (attempt === 1) {
+          queueMicrotask(() => helper.emit({ type: 'ready', host: '127.0.0.1', port: 48501 }))
+        } else if (attempt === 2) {
+          // Transient crash before ready (no EADDRINUSE / EACCES).
+          queueMicrotask(() => helper.exit(1, null))
+        } else {
+          queueMicrotask(() =>
+            helper.emit({ type: 'ready', host: '127.0.0.1', port: port || 48501 }),
+          )
+        }
+      },
+      promptImpl: async (_acpId, activeLaunch) => {
+        const providers = activeLaunch?.providerLaunch?.codexThreadConfig?.config
+          .model_providers as Record<string, { base_url?: string }> | undefined
+        const baseUrl = providers?.['kettu_deepseek-chat']?.base_url ?? ''
+        promptBaseUrls.push(baseUrl)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+
+    const prepared = await h.sessions.prepare(
+      {
+        agentId: 'codex',
+        projectPath: h.repoDir,
+        provider: { providerId: 'deepseek-chat', model: 'deepseek-chat' },
+      },
+      'win-1',
+    )
+    h.helpers[0]!.exit(1, null)
+
+    await vi.waitFor(() => expect(h.helpers).toHaveLength(3))
+    await vi.waitFor(() => expect(h.supervisor.isRunning()).toBe(true))
+    expect(h.requestedPorts).toEqual([0, 48501, 48501])
+    expect(h.supervisor.currentOrigin()).toBe('http://127.0.0.1:48501')
+    expect(h.closeSession).not.toHaveBeenCalled()
+
+    await h.sessions.queue(prepared.id, [{ type: 'text', text: 'hello same port' }], 'win-1')
+    await vi.waitFor(() => expect(promptBaseUrls).toEqual(['http://127.0.0.1:48501/v1']))
+    expect(h.sessionAttachHistory.map((item) => item.kind)).toEqual(['new'])
   })
 })

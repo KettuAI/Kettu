@@ -1816,6 +1816,8 @@ interface Live {
   connectionAgentId: AgentId | null
   /** Active per-process token lease held against the local protocol bridge, when converted. */
   bridgeLease: SessionBridgeLease | null
+  /** Unsubscribe handle for unavoidable bridge origin changes on `bridgeLease`. */
+  bridgeOriginUnsub: (() => void) | null
   /** Last bridge lease token attached to this session, kept for post-exit conversion error lookup. */
   lastBridgeToken: string | null
   target: SessionTarget
@@ -2117,6 +2119,7 @@ interface KettuQueuedMeta {
 const TITLE_LENGTH = 60
 /** Release reason logged when an agent's sign-in or account changes. */
 const ACCOUNT_CHANGED_REASON = 'account changed'
+const BRIDGE_ORIGIN_CHANGED_REASON = 'protocol bridge origin changed'
 const PI_PERMISSION_MODES_CHANGED_REASON = 'pi permission modes changed'
 const PROJECT_ALLOWED_REASON = "the folder's own settings allowed"
 const GEMINI_FOLDER_TRUSTED_REASON = 'the folder was trusted in Gemini CLI'
@@ -14827,6 +14830,7 @@ export class SessionManager {
       connection: null,
       connectionAgentId: null,
       bridgeLease: null,
+      bridgeOriginUnsub: null,
       lastBridgeToken: null,
       target,
       opening: null,
@@ -24620,7 +24624,11 @@ export class SessionManager {
     if (this.releasing.has(live.id)) return
     const cleanIdle = this.holdReason(live) === null
     live.releaseAfterIdle = null
-    if (harnessOf(live.record.agentId) === 'claude-code' && why !== ACCOUNT_CHANGED_REASON) {
+    if (
+      harnessOf(live.record.agentId) === 'claude-code' &&
+      why !== ACCOUNT_CHANGED_REASON &&
+      why !== BRIDGE_ORIGIN_CHANGED_REASON
+    ) {
       this.idleReleased.add(live.id)
     }
     if (cleanIdle) {
@@ -28204,14 +28212,60 @@ export class SessionManager {
   private adoptBridgeLease(live: Live, launch?: SessionProviderLaunchSpec): void {
     const nextLease = launch?.bridgeLease ?? null
     if (live.bridgeLease && live.bridgeLease.token !== nextLease?.token) {
+      live.bridgeOriginUnsub?.()
+      live.bridgeOriginUnsub = null
       live.bridgeLease.release()
     }
     live.bridgeLease = nextLease
     live.lastBridgeToken = nextLease?.token ?? null
+    if (!nextLease) {
+      live.bridgeOriginUnsub?.()
+      live.bridgeOriginUnsub = null
+      return
+    }
+    live.bridgeOriginUnsub?.()
+    live.bridgeOriginUnsub =
+      nextLease.onOriginChange?.((nextOrigin, previousOrigin) => {
+        this.handleBridgeOriginChanged(live, nextOrigin, previousOrigin)
+      }) ?? null
+    if (nextLease.launchOrigin && nextLease.origin && nextLease.origin !== nextLease.launchOrigin) {
+      this.handleBridgeOriginChanged(live, nextLease.origin, nextLease.launchOrigin)
+    }
+  }
+
+  /** Refreshes a live session whose active bridge lease moved to a new loopback origin. */
+  private handleBridgeOriginChanged(live: Live, nextOrigin: string, previousOrigin: string): void {
+    if (live.closing || live.removing || this.live.get(live.id) !== live) return
+    if (!live.connection && !live.opening && !live.attaching && !live.bridgeLease) return
+    if (!this.canReopen(live)) return
+    this.deps.diagnostics.log(
+      'info',
+      `Session ${live.id} (${live.record.agentId}): protocol bridge origin changed from ${previousOrigin} to ${nextOrigin}; refreshing session connection`,
+    )
+    const canDetachNow =
+      !live.turn &&
+      !live.agentTurn &&
+      !live.opening &&
+      !live.attaching &&
+      !live.rewinding &&
+      !live.handoff &&
+      !live.background &&
+      live.scheduled === 0 &&
+      live.promptSubmitHolds === 0 &&
+      this.waitingCountOf(live) === 0 &&
+      this.workingSubagents(live).length === 0 &&
+      !live.prepared?.adopting
+    if (canDetachNow && live.connection) {
+      void this.detachStale(live)
+      return
+    }
+    live.releaseAfterIdle = BRIDGE_ORIGIN_CHANGED_REASON
   }
 
   /** Releases the live session's active bridge token lease while keeping lastBridgeToken for error lookup. */
   private releaseLiveBridgeLease(live: Live): void {
+    live.bridgeOriginUnsub?.()
+    live.bridgeOriginUnsub = null
     if (!live.bridgeLease) return
     live.bridgeLease.release()
     live.bridgeLease = null

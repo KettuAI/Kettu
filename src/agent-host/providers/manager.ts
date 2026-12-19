@@ -39,6 +39,7 @@ import {
   scanDiscoveredProvidersWithSecrets,
   writeTerminalProviderConfig,
   type ClaudeNativeEndpointInfo,
+  type SessionBridgeLease,
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
 } from './adapters'
@@ -105,6 +106,14 @@ interface OpenCodeCachedEntry {
   config: Record<string, unknown>
 }
 
+function formatBridgeBaseUrl(origin: string, agentProtocol: ProviderProtocol): string {
+  return agentProtocol === 'responses' || agentProtocol === 'chat'
+    ? `${origin}/v1`
+    : agentProtocol === 'gemini'
+      ? `${origin}/v1beta`
+      : origin
+}
+
 export class AgentProviderManager {
   private port: ProviderLibraryPort
   private unsubProviders: (() => void) | null = null
@@ -117,6 +126,8 @@ export class AgentProviderManager {
   private readonly openCodeDigest = new Map<AgentId, string>()
   /** Serializes managed config.toml syncs per added Codex instance. */
   private readonly codexConfigSync = new Map<AgentId, Promise<void>>()
+  /** Unsubscribe handles for active lease origin-change subscriptions owned by this manager. */
+  private readonly activeBridgeUnsubs = new Set<() => void>()
 
   constructor(private readonly deps: AgentProviderManagerDeps) {
     this.port = deps.port
@@ -147,6 +158,8 @@ export class AgentProviderManager {
   dispose(): void {
     this.unsubProviders?.()
     this.unsubProviders = null
+    for (const unsub of this.activeBridgeUnsubs) unsub()
+    this.activeBridgeUnsubs.clear()
     this.changeListeners.clear()
   }
 
@@ -1232,12 +1245,8 @@ export class AgentProviderManager {
       headers: provider.headers,
     })
 
-    const bridgeBaseUrl =
-      route.agentProtocol === 'responses' || route.agentProtocol === 'chat'
-        ? `${lease.origin}/v1`
-        : route.agentProtocol === 'gemini'
-          ? `${lease.origin}/v1beta`
-          : lease.origin
+    const launchOrigin = lease.origin
+    const bridgeBaseUrl = formatBridgeBaseUrl(launchOrigin, route.agentProtocol)
     // Agent talks to the local sidecar with its per-process bearer token; the real key and
     // upstream custom headers stay inside the sidecar's memory.
     const bridgeProviderView: ModelProvider = {
@@ -1267,21 +1276,71 @@ export class AgentProviderManager {
       throw error
     }
 
+    let unsubOpenCodeOrigin: (() => void) | null = null
     if (harnessId === 'opencode' && launch.opencodeProviderEntry) {
       await this.upsertOpenCodeEntry(params.agentId, {
         providerKey: launch.opencodeProviderEntry.providerKey,
         config: launch.opencodeProviderEntry.config,
       })
+      const refreshOpenCodeOrigin = (nextOrigin: string): void => {
+        try {
+          const rebuilt = buildOpenCodeProviderEntry({
+            provider: bridgeProviderView,
+            binding,
+            protocol: route.agentProtocol,
+            baseUrl: formatBridgeBaseUrl(nextOrigin, route.agentProtocol),
+            apiKey: lease.token,
+            model: resolvedModel,
+          })
+          void this.upsertOpenCodeEntry(params.agentId, {
+            providerKey: rebuilt.providerKey,
+            config: rebuilt.config,
+          }).catch((error: unknown) => {
+            this.deps.log?.(
+              'warn',
+              `Could not refresh OpenCode bridge origin for ${params.agentId}: ${(error as Error).message}`,
+            )
+          })
+        } catch (error) {
+          this.deps.log?.(
+            'warn',
+            `Could not rebuild OpenCode bridge entry for ${params.agentId}: ${(error as Error).message}`,
+          )
+        }
+      }
+      const unsub = lease.onOriginChange((nextOrigin) => refreshOpenCodeOrigin(nextOrigin))
+      this.activeBridgeUnsubs.add(unsub)
+      unsubOpenCodeOrigin = () => {
+        this.activeBridgeUnsubs.delete(unsub)
+        unsub()
+      }
+      if (lease.origin !== launchOrigin) {
+        refreshOpenCodeOrigin(lease.origin)
+      }
+    }
+
+    const bridgeLease: SessionBridgeLease = {
+      token: lease.token,
+      upstreamProtocol: route.upstreamProtocol,
+      launchOrigin,
+      get origin() {
+        return lease.origin
+      },
+      get baseUrl() {
+        return formatBridgeBaseUrl(lease.origin, route.agentProtocol)
+      },
+      onOriginChange: (listener) => lease.onOriginChange(listener),
+      release: () => {
+        unsubOpenCodeOrigin?.()
+        unsubOpenCodeOrigin = null
+        lease.release()
+      },
     }
 
     return {
       launch: {
         ...launch,
-        bridgeLease: {
-          token: lease.token,
-          upstreamProtocol: route.upstreamProtocol,
-          release: () => lease.release(),
-        },
+        bridgeLease,
       },
       providerId: params.providerId,
       protocol: route.upstreamProtocol,
