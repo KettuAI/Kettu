@@ -643,6 +643,172 @@ describe('MemoryService undo', () => {
     await memory.save(scopeOf(), null, draft('New'), BY)
     expect(await memory.undo(old.undo)).toBe('gone')
   })
+
+  it('keeps entry intact when deleting fails to write MEMORY.md and allows clean retry with undo (#7562)', async () => {
+    const memory = service()
+    await memory.save(GLOBAL, null, draft('Keep', 'stay here'), USER)
+    const saved = await memory.save(
+      GLOBAL,
+      null,
+      { title: 'Delete', description: 'removable note', body: 'my notes' },
+      USER,
+    )
+    const globalDir = path.join(root, 'global')
+    const deleteFile = path.join(globalDir, 'delete.md')
+    const originalRaw = await readFile(deleteFile, 'utf8')
+    const undoDir = path.join(root, 'undo')
+    const undoFilesBefore = (await readdir(undoDir)).sort()
+
+    const driver = new BuiltinMarkdownDriver({
+      root,
+      log: () => {},
+      projects: () => projects,
+      now: () => now,
+    })
+    const globalLayer = driver.globalLayer()
+
+    const observed: Array<MemoryScope | undefined> = []
+    memory.onChange((scope) => observed.push(scope))
+
+    const indexTmp = path.join(globalDir, 'MEMORY.md.tmp')
+    await mkdir(indexTmp, { recursive: true })
+    try {
+      // 1. Direct BuiltinMarkdownDriver.removeWithRaw fails with EISDIR without deleting delete.md.
+      await expect(driver.removeWithRaw(globalLayer, 'delete')).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await driver.readEntry(globalLayer, 'delete'))?.body).toBe('my notes')
+      expect(await readFile(deleteFile, 'utf8')).toBe(originalRaw)
+      expect(await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')).toContain('(delete.md)')
+
+      // 2. Direct BuiltinMarkdownDriver.delete also keeps delete.md intact on index failure.
+      await expect(driver.delete({ layer: 'global' }, 'delete')).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await driver.readEntry(globalLayer, 'delete'))?.body).toBe('my notes')
+
+      // 3. MemoryService.remove rejects without losing data, emitting onChange, or adding an undo record.
+      await expect(memory.remove(GLOBAL, 'delete', USER)).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await memory.get(GLOBAL, 'delete'))?.body).toBe('my notes')
+      expect(observed).toEqual([])
+      expect((await readdir(undoDir)).sort()).toEqual(undoFilesBefore)
+
+      // 4. MemoryService.syncDelete also keeps delete.md intact when index writing fails.
+      await expect(memory.syncDelete(GLOBAL, 'delete')).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await memory.get(GLOBAL, 'delete'))?.body).toBe('my notes')
+      expect(observed).toEqual([])
+
+      // 5. Undoing a create (which removes the file) keeps both entry and undo record intact.
+      await expect(memory.undo(saved.undo)).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await memory.get(GLOBAL, 'delete'))?.body).toBe('my notes')
+      expect((await readdir(undoDir)).sort()).toEqual(undoFilesBefore)
+      expect(observed).toEqual([])
+    } finally {
+      await rm(indexTmp, { recursive: true, force: true })
+    }
+
+    // 6. Once MEMORY.md is writable again, remove succeeds with a working undo token.
+    const removed = await memory.remove(GLOBAL, 'delete', USER)
+    expect(removed.title).toBe('Delete')
+    expect(removed.undo).toMatch(/^[0-9a-z]{9}-[0-9a-f]{8}$/)
+    expect(await memory.get(GLOBAL, 'delete')).toBeNull()
+    expect(await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')).not.toContain('(delete.md)')
+    expect(observed).toEqual([GLOBAL])
+
+    // Undoing the removal restores the entry and index cleanly.
+    expect(await memory.undo(removed.undo)).toBe('undone')
+    expect((await memory.get(GLOBAL, 'delete'))?.body).toBe('my notes')
+    expect(await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')).toContain('(delete.md)')
+
+    // 7. Retrying the earlier create-undo also works cleanly after clearing the index blocker.
+    expect(await memory.undo(saved.undo)).toBe('undone')
+    expect(await memory.get(GLOBAL, 'delete')).toBeNull()
+
+    // 8. Builtin -> builtin moveToGlobal rolls back target and keeps project entry intact on source index failure.
+    const projSaved = await memory.save(scopeOf(), null, draft('Project note', 'Stay safe.'), BY)
+    const projDir = path.join(root, 'projects', projectDirName(project))
+    const projIndexTmp = path.join(projDir, 'MEMORY.md.tmp')
+    observed.length = 0
+    await mkdir(projIndexTmp, { recursive: true })
+    try {
+      await expect(memory.moveToGlobal(project, projSaved.entry.id)).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await memory.get(scopeOf(), projSaved.entry.id))?.body).toBe('Stay safe.')
+      expect(await memory.get(GLOBAL, projSaved.entry.id)).toBeNull()
+      expect(await readFile(path.join(projDir, 'MEMORY.md'), 'utf8')).toContain(
+        `(${projSaved.entry.id}.md)`,
+      )
+      expect(observed).toEqual([])
+    } finally {
+      await rm(projIndexTmp, { recursive: true, force: true })
+    }
+
+    const moved = await memory.moveToGlobal(project, projSaved.entry.id)
+    expect(moved.id).toBe(projSaved.entry.id)
+    expect(await memory.get(scopeOf(), projSaved.entry.id)).toBeNull()
+    expect((await memory.get(GLOBAL, moved.id))?.body).toBe('Stay safe.')
+  })
+
+  it('rolls back MEMORY.md when unlinking an entry file fails after index update (#7562)', async () => {
+    const memory = service()
+    await memory.save(GLOBAL, null, draft('Keep', 'Still here.'), USER)
+    await memory.save(GLOBAL, null, draft('Delete', 'my notes'), USER)
+
+    const globalDir = path.join(root, 'global')
+    const logs: Array<{ level: string; message: string }> = []
+    let failMode: 'unlink_only' | 'unlink_and_rollback' = 'unlink_only'
+    const indexTmp = path.join(globalDir, 'MEMORY.md.tmp')
+
+    const driver = new BuiltinMarkdownDriver({
+      root,
+      log: (level, message) => logs.push({ level, message }),
+      projects: () => projects,
+      now: () => now,
+      removeFile: async () => {
+        if (failMode === 'unlink_and_rollback') {
+          await mkdir(indexTmp, { recursive: true })
+        }
+        const err = new Error('operation not permitted') as NodeJS.ErrnoException
+        err.code = 'EPERM'
+        throw err
+      },
+    })
+    const globalLayer = driver.globalLayer()
+
+    // 1. Unlink fails after MEMORY.md was updated -> MEMORY.md is restored with both entries.
+    await expect(driver.removeWithRaw(globalLayer, 'delete')).rejects.toMatchObject({
+      code: 'EPERM',
+    })
+    expect((await driver.readEntry(globalLayer, 'delete'))?.body).toBe('my notes')
+    const restoredIndex = await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')
+    expect(restoredIndex).toContain('(delete.md)')
+    expect(restoredIndex).toContain('(keep.md)')
+    expect(logs).toEqual([])
+
+    // 2. If index rollback also fails, the original unlink error propagates and a warning is logged.
+    failMode = 'unlink_and_rollback'
+    try {
+      await expect(driver.delete({ layer: 'global' }, 'delete')).rejects.toMatchObject({
+        code: 'EPERM',
+      })
+      expect((await driver.readEntry(globalLayer, 'delete'))?.body).toBe('my notes')
+      expect(
+        logs.some(
+          (entry) =>
+            entry.level === 'warn' && entry.message.includes('Failed to roll back memory index'),
+        ),
+      ).toBe(true)
+    } finally {
+      await rm(indexTmp, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('MemoryService index', () => {
@@ -1494,6 +1660,31 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
     await memory.save(GLOBAL, movedDuplicate.id, draft('Prefer tabs', 'Edited second copy.'), USER)
     expect((await memory.get(GLOBAL, movedToBuiltin.id))?.body).toBe('Edited first copy.')
     expect((await memory.get(GLOBAL, movedDuplicate.id))?.body).toBe('Edited second copy.')
+
+    // Builtin project -> Plugin global rolls back plugin entry and keeps builtin source on source index failure (#7562).
+    await memory.setProviders({ defaultBackend: 'builtin', layerOverrides: { global: BACKEND_A } })
+    const rollbackProj = await memory.save(
+      scopeOf(),
+      null,
+      draft('Safe project note', 'Do not lose me.'),
+      USER,
+    )
+    const projDir = path.join(root, 'projects', projectDirName(project))
+    const projIndexTmp = path.join(projDir, 'MEMORY.md.tmp')
+    let moveChanges = 0
+    const unsub = memory.onChange(() => moveChanges++)
+    await mkdir(projIndexTmp, { recursive: true })
+    try {
+      await expect(memory.moveToGlobal(project, rollbackProj.entry.id)).rejects.toMatchObject({
+        code: 'EISDIR',
+      })
+      expect((await memory.get(scopeOf(), rollbackProj.entry.id))?.body).toBe('Do not lose me.')
+      expect(store.entries.size).toBe(0)
+      expect(moveChanges).toBe(0)
+    } finally {
+      unsub()
+      await rm(projIndexTmp, { recursive: true, force: true })
+    }
   })
 
   it('supports reverse Undo for external backends and omits undo when reverse capability is unsupported', async () => {
