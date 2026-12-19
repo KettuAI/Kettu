@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AlertDialog,
@@ -12,37 +13,54 @@ import {
 import type { WorkItem } from '@renderer/features/sidebar/running-work'
 import { RunningWorkList } from '@renderer/features/sidebar/running-work-list'
 
+export interface SwitchWorkCheck {
+  items: WorkItem[]
+  unverified: boolean
+}
+
 /**
  * Asks before a message hands the session to another agent while its own still runs background
- * work, which stops with the agent's session. Cancel leaves the message in the composer.
+ * work (or could not be verified), which stops with the agent's session. Cancel leaves the message
+ * in the composer.
  */
 export function SwitchConfirm({
-  items,
+  work,
   agentName,
   currentName,
   onAnswer,
 }: {
-  /** What stops; null while nothing is asked. */
-  items: WorkItem[] | null
+  /** What stops or whether the check failed; null while nothing is asked. */
+  work: SwitchWorkCheck | null
   agentName: string
   currentName: string
   onAnswer: (go: boolean) => void
 }) {
   const { t } = useTranslation(['composer', 'common'])
+  // Keep the last prompt drawn while the dialog closes.
+  const [shown, setShown] = useState<SwitchWorkCheck | null>(null)
+  if (work && work !== shown) setShown(work)
+  const items = shown?.items ?? []
+  const unknownOnly = (shown?.unverified ?? false) && items.length === 0
   return (
-    <AlertDialog open={items !== null} onOpenChange={(open) => !open && onAnswer(false)}>
+    <AlertDialog open={work !== null} onOpenChange={(open) => !open && onAnswer(false)}>
       <AlertDialogContent className="gap-0 px-5.5 pt-5 pb-4.5 data-[size=default]:sm:max-w-[440px]">
         <AlertDialogHeader>
-          <AlertDialogTitle>{t('switchAgent.stopTitle', { agent: agentName })}</AlertDialogTitle>
+          <AlertDialogTitle>
+            {unknownOnly
+              ? t('switchAgent.stopUnknownTitle', { agent: agentName })
+              : t('switchAgent.stopTitle', { agent: agentName })}
+          </AlertDialogTitle>
           <AlertDialogDescription>
-            {t('switchAgent.stopBody', { current: currentName })}
+            {unknownOnly
+              ? t('switchAgent.stopUnknownBody', { current: currentName })
+              : t('switchAgent.stopBody', { current: currentName })}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <RunningWorkList items={items ?? []} className="mt-3.5" />
+        {items.length > 0 && <RunningWorkList items={items} className="mt-3.5" />}
         <AlertDialogFooter className="mt-4.5">
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => onAnswer(true)}>
-            {t('switchAgent.stopConfirm')}
+            {unknownOnly ? t('switchAgent.stopUnknownConfirm') : t('switchAgent.stopConfirm')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

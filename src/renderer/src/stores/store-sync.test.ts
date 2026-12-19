@@ -29,6 +29,7 @@ const terminalsAtMock = vi.fn()
 const notifyTerminalMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
+const sessionHosts = new Map<string, string>()
 
 vi.mock('@renderer/lib/host', () => ({
   host: (method: string, params?: unknown) => hostMock(method, params),
@@ -45,7 +46,7 @@ vi.mock('@renderer/lib/host', () => ({
       : undefined,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
   isWindowRevokedError: () => false,
-  sessionHost: () => null,
+  sessionHost: (id: string) => sessionHosts.get(id) ?? null,
   learnSessionHosts: () => {},
   routineHost: () => null,
   learnRoutineHost: () => true,
@@ -197,6 +198,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     notifyTerminalMock.mockReset()
     attachmentHosts.clear()
     terminalHosts.clear()
+    sessionHosts.clear()
     setUnsavedMock = vi.fn()
     kettuClient = 'desktop'
     vi.stubGlobal('localStorage', createMemoryStorage())
@@ -6542,6 +6544,346 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       } finally {
         archiveMod.resetArchiveConfirmState()
       }
+    })
+  })
+
+  describe('fail-closed running-work checks for archive and delete (#6911)', () => {
+    const makeSummary = (id: string, parentId: string | null = null): SessionSummary => ({
+      id,
+      agentId: 'claude-code',
+      projectPath: '/project',
+      scratch: false,
+      acpSessionId: null,
+      status: 'ready',
+      title: `Session ${id}`,
+      createdAt: 100,
+      updatedAt: 200,
+      parentId,
+      origin: 'user',
+      attention: 'none',
+      permissionCount: 0,
+      archivedAt: null,
+      pinnedAt: null,
+      routine: null,
+      description: null,
+      missing: false,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: null,
+    })
+
+    it('fails closed in runningWorkOf and workAtStake on RPC errors, timeouts, unsupported hosts, malformed replies, partial host failures, and terminal list errors', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(false)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const runningWorkMod = await import('@renderer/features/sidebar/running-work')
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-local': makeSummary('s-local'),
+          's-remote': makeSummary('s-remote'),
+          's-remote-child': makeSummary('s-remote-child', 's-remote'),
+          's-legacy': makeSummary('s-legacy'),
+          's-bad': makeSummary('s-bad'),
+        },
+      })
+      sessionHosts.set('s-remote', 'host-2')
+      sessionHosts.set('s-remote-child', 'host-2')
+      sessionHosts.set('s-legacy', 'host-old')
+      sessionHosts.set('s-bad', 'host-bad')
+
+      // 1. Explicit empty list from host is verified idle.
+      hostAtMock.mockResolvedValueOnce({ sessions: [] })
+      const empty = await runningWorkMod.workAtStake(['s-local'])
+      expect(empty).toEqual({
+        items: [],
+        failedHosts: [],
+        unverifiedSessionIds: [],
+        unverified: false,
+      })
+
+      // 2. Single-host RPC failure (timeout / network error) marks session and its descendants unverified.
+      const timeoutError = new Error('request timed out')
+      hostAtMock.mockRejectedValueOnce(timeoutError)
+      const failed = await runningWorkMod.workAtStake(['s-remote'])
+      expect(failed.unverified).toBe(true)
+      expect(failed.items).toEqual([])
+      expect(failed.failedHosts).toEqual([
+        { hostId: 'host-2', sessionIds: ['s-remote'], error: timeoutError },
+      ])
+      expect(failed.unverifiedSessionIds).toEqual(['s-remote', 's-remote-child'])
+
+      // 3. Old host without sessions.runningWork (method-not-found rejection) also fails closed.
+      const unsupportedError = Object.assign(new Error('Unknown method: sessions.runningWork'), {
+        code: 'METHOD_NOT_FOUND',
+      })
+      hostAtMock.mockRejectedValueOnce(unsupportedError)
+      const legacy = await runningWorkMod.runningWorkOf(['s-legacy'])
+      expect(legacy.sessions).toEqual([])
+      expect(legacy.failures).toEqual([
+        { hostId: 'host-old', sessionIds: ['s-legacy'], error: unsupportedError },
+      ])
+
+      // 4. Malformed / missing `sessions` payload is treated as a failure, never as idle.
+      hostAtMock.mockResolvedValueOnce({})
+      const malformed = await runningWorkMod.runningWorkOf(['s-bad'])
+      expect(malformed.sessions).toEqual([])
+      expect(malformed.failures).toHaveLength(1)
+      expect(malformed.failures[0]!.hostId).toBe('host-bad')
+      expect(malformed.failures[0]!.sessionIds).toEqual(['s-bad'])
+
+      // 5. Partial multi-host failure preserves confirmed work from healthy hosts AND marks unverified.
+      const disconnectError = new Error('host-2 disconnected')
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+        if (hostId === null) {
+          return Promise.resolve({
+            sessions: [
+              {
+                sessionId: 's-local',
+                agentId: 'claude-code',
+                title: 'Local',
+                turn: false,
+                waiting: 0,
+                commands: ['pnpm dev'],
+                tasks: [],
+                subagents: [],
+                scheduled: 0,
+                unnamed: false,
+              },
+            ],
+          })
+        }
+        return Promise.reject(disconnectError)
+      })
+      const partial = await runningWorkMod.workAtStake(['s-local', 's-remote'])
+      expect(partial.unverified).toBe(true)
+      expect(partial.items.map((item) => item.name)).toEqual(['pnpm dev'])
+      expect(partial.failedHosts).toEqual([
+        { hostId: 'host-2', sessionIds: ['s-remote'], error: disconnectError },
+      ])
+      expect(partial.unverifiedSessionIds).toEqual(['s-remote', 's-remote-child'])
+
+      // 6. Terminal list RPC failure marks affected sessions unverified even when agent work is empty.
+      terminalsRunning.mockResolvedValue(true)
+      terminalsMock.mockRejectedValueOnce(new Error('terminal list failed'))
+      hostAtMock.mockResolvedValueOnce({ sessions: [] })
+      const terminalFailed = await runningWorkMod.workAtStake(['s-local'])
+      expect(terminalFailed.unverified).toBe(true)
+      expect(terminalFailed.items).toEqual([])
+      expect(terminalFailed.failedHosts).toEqual([])
+      expect(terminalFailed.unverifiedSessionIds).toEqual(['s-local'])
+    })
+
+    it('requires confirmation in confirmArchive when runningWork fails or partially fails across hosts and sub-session choices', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(false)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const archiveMod = await import('@renderer/features/sidebar/archive-confirm-model')
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-local': { ...makeSummary('s-local'), projectPath: '/repo-a' },
+          's-remote': { ...makeSummary('s-remote'), projectPath: '/repo-b' },
+          's-parent': { ...makeSummary('s-parent'), projectPath: '/repo-parent' },
+          's-child': { ...makeSummary('s-child', 's-parent'), projectPath: '/repo-child' },
+        },
+      })
+      sessionHosts.set('s-remote', 'host-2')
+
+      try {
+        // 1. Single session RPC failure must NOT auto-approve; it opens running/unverified dialog.
+        hostAtMock.mockRejectedValueOnce(new Error('RPC timeout'))
+        const failedFlow = archiveMod.confirmArchive(['s-remote'])
+        await vi.advanceTimersByTimeAsync(0)
+        const failedQ = archiveMod.useArchiveQuestion.getState().question
+        expect(failedQ?.kind).toBe('running')
+        if (failedQ?.kind === 'running') {
+          expect(failedQ.items).toEqual([])
+          expect(failedQ.unverified).toBe(true)
+          expect(failedQ.decided).toEqual({ subSessions: true })
+        }
+        // Cancelling returns null.
+        failedQ!.answer(null)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await failedFlow).toBeNull()
+
+        // Confirming explicitly returns the decided archive answer.
+        hostAtMock.mockRejectedValueOnce(new Error('Unknown method: sessions.runningWork'))
+        const confirmFlow = archiveMod.confirmArchive(['s-remote'])
+        await vi.advanceTimersByTimeAsync(0)
+        const confirmQ = archiveMod.useArchiveQuestion.getState().question
+        expect(confirmQ?.kind).toBe('running')
+        confirmQ!.answer({ subSessions: true })
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await confirmFlow).toEqual({ subSessions: true })
+
+        // 2. Partial host failure (local idle + remote failed) still requires confirmation.
+        hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+          if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+          if (hostId === null) return Promise.resolve({ sessions: [] })
+          return Promise.reject(new Error('host-2 unreachable'))
+        })
+        const partialFlow = archiveMod.confirmArchive(['s-local', 's-remote'])
+        await vi.advanceTimersByTimeAsync(0)
+        const partialQ = archiveMod.useArchiveQuestion.getState().question
+        expect(partialQ?.kind).toBe('running')
+        if (partialQ?.kind === 'running') {
+          expect(partialQ.items).toEqual([])
+          expect(partialQ.unverified).toBe(true)
+        }
+        partialQ!.answer(null)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await partialFlow).toBeNull()
+
+        // 3. Session with sub-sessions + subSessions: true (quick archive / Archive all) must NOT
+        // bypass confirmation when runningWork fails.
+        hostAtMock.mockRejectedValueOnce(new Error('host disconnected'))
+        const allFailedFlow = archiveMod.confirmArchive(['s-parent'], true)
+        await vi.advanceTimersByTimeAsync(0)
+        const allFailedQ = archiveMod.useArchiveQuestion.getState().question
+        expect(allFailedQ?.kind).toBe('subSessions')
+        if (allFailedQ?.kind === 'subSessions') {
+          expect(allFailedQ.stops).toEqual({ all: false, alone: false })
+          expect(allFailedQ.unverified).toEqual({ all: true, alone: true })
+          expect(allFailedQ.subSessions).toHaveLength(1)
+          expect(allFailedQ.subSessions[0]!.work).toBeNull()
+          expect(allFailedQ.subSessions[0]!.unverified).toBe(true)
+        }
+        allFailedQ!.answer(null)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await allFailedFlow).toBeNull()
+
+        // 4. Session with sub-sessions + subSessions: false ("Archive only this") also fails closed.
+        hostAtMock.mockRejectedValueOnce(new Error('host disconnected'))
+        const aloneFailedFlow = archiveMod.confirmArchive(['s-parent'], false)
+        await vi.advanceTimersByTimeAsync(0)
+        const aloneFailedQ = archiveMod.useArchiveQuestion.getState().question
+        expect(aloneFailedQ?.kind).toBe('running')
+        if (aloneFailedQ?.kind === 'running') {
+          expect(aloneFailedQ.items).toEqual([])
+          expect(aloneFailedQ.unverified).toBe(true)
+          expect(aloneFailedQ.decided).toEqual({ subSessions: false })
+        }
+        aloneFailedQ!.answer(null)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await aloneFailedFlow).toBeNull()
+
+        // 5. Only child's project terminal list fails: archiving parent alone stays verified idle,
+        // while archiving all (subSessions: true) requires confirmation with unverified.alone = false.
+        terminalsRunning.mockResolvedValue(true)
+        hostAtMock.mockResolvedValue({ sessions: [] })
+        terminalsMock.mockImplementation((_method: string, params: { projectPath?: string }) => {
+          if (params?.projectPath === '/repo-child') {
+            return Promise.reject(new Error('child terminal list failed'))
+          }
+          return Promise.resolve([])
+        })
+        expect(await archiveMod.confirmArchive(['s-parent'], false)).toEqual({ subSessions: false })
+
+        const childTermFlow = archiveMod.confirmArchive(['s-parent'], true)
+        await vi.advanceTimersByTimeAsync(0)
+        const childTermQ = archiveMod.useArchiveQuestion.getState().question
+        expect(childTermQ?.kind).toBe('subSessions')
+        if (childTermQ?.kind === 'subSessions') {
+          expect(childTermQ.stops).toEqual({ all: false, alone: false })
+          expect(childTermQ.unverified).toEqual({ all: true, alone: false })
+          expect(childTermQ.subSessions[0]!.unverified).toBe(true)
+        }
+        childTermQ!.answer(null)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await childTermFlow).toBeNull()
+      } finally {
+        archiveMod.resetArchiveConfirmState()
+      }
+    })
+
+    it('blocks the delete fast path (canDeleteAtOnce) whenever running work is present, unverified, or failed', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(false)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const runningWorkMod = await import('@renderer/features/sidebar/running-work')
+      const menuModelMod = await import('@renderer/features/sidebar/session-menu-model')
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-local': makeSummary('s-local'),
+          's-remote': makeSummary('s-remote'),
+        },
+      })
+      sessionHosts.set('s-remote', 'host-2')
+
+      // Confirmed empty work + clean folder + no children allows quick delete.
+      hostAtMock.mockResolvedValueOnce({ sessions: [] })
+      const confirmedEmpty = await runningWorkMod.workAtStake(['s-local'])
+      expect(menuModelMod.canDeleteAtOnce([0], false, confirmedEmpty)).toBe(true)
+
+      // RPC failure / timeout / unsupported host blocks quick delete even with clean folders.
+      hostAtMock.mockRejectedValueOnce(new Error('sessions.runningWork failed'))
+      const failedWork = await runningWorkMod.workAtStake(['s-remote'])
+      expect(failedWork.items).toEqual([])
+      expect(failedWork.unverified).toBe(true)
+      expect(menuModelMod.canDeleteAtOnce([0], false, failedWork)).toBe(false)
+
+      // Partial host failure (local idle + remote failed) blocks quick delete.
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+        if (hostId === null) return Promise.resolve({ sessions: [] })
+        return Promise.reject(new Error('remote timeout'))
+      })
+      const partialWork = await runningWorkMod.workAtStake(['s-local', 's-remote'])
+      expect(partialWork.unverified).toBe(true)
+      expect(menuModelMod.canDeleteAtOnce([0, 0], false, partialWork)).toBe(false)
+
+      // Confirmed running work blocks quick delete.
+      hostAtMock.mockResolvedValueOnce({
+        sessions: [
+          {
+            sessionId: 's-local',
+            agentId: 'claude-code',
+            title: 'Local',
+            turn: true,
+            waiting: 0,
+            commands: [],
+            tasks: [],
+            subagents: [],
+            scheduled: 0,
+            unnamed: false,
+          },
+        ],
+      })
+      const busyWork = await runningWorkMod.workAtStake(['s-local'])
+      expect(menuModelMod.canDeleteAtOnce([0], false, busyWork)).toBe(false)
+
+      // Null fallback when workAtStake rejects unexpectedly also blocks quick delete.
+      expect(menuModelMod.canDeleteAtOnce([0], false, null)).toBe(false)
+
+      // Terminal list failure blocks quick delete even when agent runningWork succeeded empty.
+      terminalsRunning.mockResolvedValue(true)
+      hostAtMock.mockResolvedValueOnce({ sessions: [] })
+      terminalsMock.mockRejectedValueOnce(new Error('terminal host unreachable'))
+      const terminalFailed = await runningWorkMod.workAtStake(['s-local'])
+      expect(terminalFailed.unverified).toBe(true)
+      expect(menuModelMod.canDeleteAtOnce([0], false, terminalFailed)).toBe(false)
     })
   })
 })

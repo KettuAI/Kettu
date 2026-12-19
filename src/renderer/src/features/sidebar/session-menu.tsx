@@ -1,5 +1,6 @@
 import { type CSSProperties, Fragment, useEffect, useRef, useState } from 'react'
 import {
+  AlertCircleIcon,
   Archive01Icon,
   ArrowMoveDownRightIcon,
   Cancel01Icon,
@@ -149,7 +150,7 @@ import {
   useArchivePending,
 } from './archive-confirm-model'
 import { archiveWithUndo } from './archive-with-undo'
-import { workAtStake, type WorkItem } from './running-work'
+import { workAtStake, type WorkAtStake } from './running-work'
 import { RunningWorkList } from './running-work-list'
 import { dissolveRows } from './row-dust'
 import { markReturning } from './row-exit'
@@ -1270,18 +1271,33 @@ function useAtStake(paths: readonly string[], open: boolean): Map<string, AtStak
 }
 
 /** What deleting the sessions would stop, read each time the dialog opens. */
-function useWorkAtStake(ids: readonly string[], open: boolean): WorkItem[] | null {
+function useWorkAtStake(ids: readonly string[], open: boolean): WorkAtStake | null {
   const key = ids.join('\n')
-  const [read, setRead] = useState<{ key: string; items: WorkItem[] } | null>(null)
+  const [read, setRead] = useState<{ key: string; stake: WorkAtStake } | null>(null)
   useEffect(() => {
-    if (!open) return
+    if (!open || !key) return
     let cancelled = false
-    void workAtStake(key.split('\n')).then((items) => !cancelled && setRead({ key, items }))
+    const targetIds = key.split('\n')
+    void workAtStake(targetIds)
+      .then((stake) => !cancelled && setRead({ key, stake }))
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setRead({
+            key,
+            stake: {
+              items: [],
+              failedHosts: [{ hostId: null, sessionIds: targetIds, error }],
+              unverifiedSessionIds: targetIds,
+              unverified: true,
+            },
+          })
+        }
+      })
     return () => {
       cancelled = true
     }
   }, [key, open])
-  return open && read?.key === key ? read.items : null
+  return open && read?.key === key ? read.stake : null
 }
 
 async function deleteAll(ids: readonly string[]): Promise<void> {
@@ -1321,11 +1337,11 @@ async function deleteUnlessAtStake(
   const paths = [...new Set(summaries.flatMap((s) => stakeFolder(s) ?? []))]
   const [stakes, work] = await Promise.all([
     Promise.all(paths.map(readAtStake)),
-    workAtStake(summaries.map((s) => s.id)),
+    workAtStake(summaries.map((s) => s.id)).catch(() => null),
   ])
   const files = stakes.map((stake) => stake.files)
   const withChildren = summaries.some((s) => descendantCount(s.id) > 0)
-  if (work.length > 0 || !canDeleteAtOnce(files, withChildren)) return confirm()
+  if (!canDeleteAtOnce(files, withChildren, work)) return confirm()
   clearSelection()
   try {
     await deleteAll(summaries.map((summary) => summary.id))
@@ -1463,10 +1479,24 @@ function DeleteSessionDialogInner({
                 </span>
               </div>
             ))}
-        {work && work.length > 0 && (
+        {work && work.items.length > 0 && (
           <div className="text-control leading-normal text-secondary">
             {t('row.deleteStops')}
-            <RunningWorkList items={work} className="mt-1.5" />
+            <RunningWorkList items={work.items} className="mt-1.5" />
+          </div>
+        )}
+        {work?.unverified && (
+          <div className="flex gap-2.5 rounded-[10px] bg-(--shell-chip) px-3 py-2.5 text-control leading-normal text-secondary">
+            <Glyph
+              icon={AlertCircleIcon}
+              size={15}
+              className="mt-0.5 size-3.75 shrink-0 text-warning"
+            />
+            <span>
+              {work.items.length > 0
+                ? t('row.deleteWorkPartialUnknown')
+                : t('row.deleteWorkUnknown')}
+            </span>
           </div>
         )}
         <AlertDialogDescription className="text-small text-tertiary">

@@ -11,6 +11,7 @@ import {
   rootSessionIds,
 } from '@shared/session-archive'
 import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
+import type { WorkAtStake } from './running-work'
 
 export {
   archiveWavesForAlone,
@@ -428,11 +429,16 @@ export async function settle(
 }
 
 /**
- * Whether the Delete item's second key deletes at once: no sub-session goes with them and their
- * folders hold no uncommitted file. A folder the host could not read (null) is not known to hold
- * none.
+ * Whether the Delete item's second key deletes at once: no sub-session goes with them, their
+ * folders hold no uncommitted file, and every host confirmed no running work. A folder the host
+ * could not read (`null`) or an unverified running-work check blocks quick delete.
  */
-export function canDeleteAtOnce(files: readonly (number | null)[], withChildren: boolean): boolean {
+export function canDeleteAtOnce(
+  files: readonly (number | null)[],
+  withChildren: boolean,
+  work: Pick<WorkAtStake, 'items' | 'unverified'> | null,
+): boolean {
+  if (!work || work.unverified || work.items.length > 0) return false
   return !withChildren && files.every((count) => count === 0)
 }
 

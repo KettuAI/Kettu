@@ -30,20 +30,36 @@ function SubSessionList({ rows }: { rows: SubSessionsQuestion['subSessions'] }) 
   const { t } = useTranslation('sidebar')
   return (
     <ul className="mt-3 flex max-h-37 flex-col overflow-y-auto rounded-[9px] bg-subtle p-0.75 text-ui">
-      {rows.map(({ summary, work }) => (
+      {rows.map(({ summary, work, unverified }) => (
         <li key={summary.id} className="flex h-7 shrink-0 items-center gap-2 rounded-md px-2">
           <AgentMark agent={summary.agentId} hostId={hostOfSession(summary)} size={15} />
           <span className="min-w-0 flex-1 truncate">{sessionTitle(summary)}</span>
-          {work && (
+          {work ? (
             <span className="flex shrink-0 items-center gap-1.5 text-small text-tertiary">
               {work.kind === 'turn' && <RingSpinner aria-hidden />}
               {t(`work.${work.kind}`, { count: work.count })}
             </span>
-          )}
+          ) : unverified ? (
+            <span className="flex shrink-0 items-center gap-1.5 text-small text-warning">
+              {t('work.unknown')}
+            </span>
+          ) : null}
         </li>
       ))}
     </ul>
   )
+}
+
+function subSessionsWarningKey(question: SubSessionsQuestion) {
+  const { stops, unverified } = question
+  if (stops.alone) {
+    return unverified.all ? 'row.archiveStopsBothAndUnknown' : 'row.archiveStopsBoth'
+  }
+  if (stops.all) {
+    return unverified.all ? 'row.archiveStopsAllAndUnknown' : 'row.archiveStopsAll'
+  }
+  if (unverified.alone) return 'row.archiveUnknownBoth'
+  return 'row.archiveUnknownAll'
 }
 
 /**
@@ -60,6 +76,9 @@ export function ArchiveConfirmDialog() {
     question?.answer(value)
     useArchiveQuestion.setState({ question: null })
   }
+  const runningItems = shown?.kind === 'running' ? shown.items : []
+  const runningUnverified = shown?.kind === 'running' ? shown.unverified : false
+  const runningUnknownOnly = runningUnverified && runningItems.length === 0
   return (
     <AlertDialog open={!!question} onOpenChange={(open) => !open && answer(null)}>
       <AlertDialogContent className="gap-0 px-5.5 pt-5 pb-4.5 data-[size=default]:sm:max-w-[440px]">
@@ -78,10 +97,13 @@ export function ArchiveConfirmDialog() {
               </AlertDialogDescription>
             </AlertDialogHeader>
             <SubSessionList rows={shown.subSessions} />
-            {(shown.stops.alone || shown.stops.all) && (
+            {(shown.stops.alone ||
+              shown.stops.all ||
+              shown.unverified.alone ||
+              shown.unverified.all) && (
               <p className="mt-2.5 flex gap-1.75 text-hint text-pretty text-(--shell-muted)">
-                <Glyph icon={AlertCircleIcon} size={14} className="mt-0.5 text-warning" />
-                {shown.stops.alone ? t('row.archiveStopsBoth') : t('row.archiveStopsAll')}
+                <Glyph icon={AlertCircleIcon} size={14} className="mt-0.5 shrink-0 text-warning" />
+                {t(subSessionsWarningKey(shown))}
               </p>
             )}
             <AlertDialogFooter className="mt-4.5">
@@ -96,27 +118,43 @@ export function ArchiveConfirmDialog() {
                 {t('row.archiveAloneButton')}
               </Button>
               <AlertDialogAction
-                variant={shown.stops.all ? 'destructive' : 'default'}
+                variant={shown.stops.all || shown.unverified.all ? 'destructive' : 'default'}
                 onClick={() => answer({ subSessions: true })}
               >
-                {shown.stops.all ? t('row.archiveAllStop') : t('row.archiveAll')}
+                {shown.stops.all
+                  ? t('row.archiveAllStop')
+                  : shown.unverified.all
+                    ? t('row.archiveAllAnyway')
+                    : t('row.archiveAll')}
               </AlertDialogAction>
             </AlertDialogFooter>
           </>
         ) : (
           <>
             <AlertDialogHeader>
-              <AlertDialogTitle>{t('row.archiveRunningTitle')}</AlertDialogTitle>
-              <AlertDialogDescription>{t('row.archiveRunningBody')}</AlertDialogDescription>
+              <AlertDialogTitle>
+                {runningUnknownOnly ? t('row.archiveUnknownTitle') : t('row.archiveRunningTitle')}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {runningUnknownOnly ? t('row.archiveUnknownBody') : t('row.archiveRunningBody')}
+              </AlertDialogDescription>
             </AlertDialogHeader>
-            <RunningWorkList items={shown?.items ?? []} className="mt-3.5" />
+            {runningItems.length > 0 && <RunningWorkList items={runningItems} className="mt-3.5" />}
+            {runningUnverified && runningItems.length > 0 && (
+              <p className="mt-2.5 flex gap-1.75 text-hint text-pretty text-(--shell-muted)">
+                <Glyph icon={AlertCircleIcon} size={14} className="mt-0.5 shrink-0 text-warning" />
+                {t('row.archivePartialUnknown')}
+              </p>
+            )}
             <AlertDialogFooter className="mt-4.5">
               <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
               <AlertDialogAction
                 variant="destructive"
                 onClick={() => shown && answer(shown.decided)}
               >
-                {t('row.archiveRunningConfirm')}
+                {runningUnknownOnly
+                  ? t('row.archiveUnknownConfirm')
+                  : t('row.archiveRunningConfirm')}
               </AlertDialogAction>
             </AlertDialogFooter>
           </>
