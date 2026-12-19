@@ -3179,6 +3179,74 @@ function sessionPullRequests(
   })
 }
 
+/**
+ * Manager-wide map scoped by `(sessionId, entryId)` so per-session entry ids (e.g. `e:1`)
+ * from different sessions can never overwrite or settle each other.
+ */
+class SessionEntryMap<V> {
+  private readonly bySession = new Map<string, Map<string, V>>()
+
+  get size(): number {
+    let total = 0
+    for (const entries of this.bySession.values()) total += entries.size
+    return total
+  }
+
+  has(sessionId: string, entryId: string): boolean {
+    return this.bySession.get(sessionId)?.has(entryId) ?? false
+  }
+
+  get(sessionId: string, entryId: string): V | undefined {
+    return this.bySession.get(sessionId)?.get(entryId)
+  }
+
+  set(sessionId: string, entryId: string, value: V): void {
+    let entries = this.bySession.get(sessionId)
+    if (!entries) {
+      entries = new Map()
+      this.bySession.set(sessionId, entries)
+    }
+    entries.set(entryId, value)
+  }
+
+  delete(sessionId: string, entryId: string): boolean {
+    const entries = this.bySession.get(sessionId)
+    if (!entries) return false
+    const deleted = entries.delete(entryId)
+    if (entries.size === 0) this.bySession.delete(sessionId)
+    return deleted
+  }
+
+  take(sessionId: string, entryId: string): V | undefined {
+    const entries = this.bySession.get(sessionId)
+    if (!entries || !entries.has(entryId)) return undefined
+    const value = entries.get(entryId)
+    entries.delete(entryId)
+    if (entries.size === 0) this.bySession.delete(sessionId)
+    return value
+  }
+
+  takeSession(sessionId: string): [string, V][] {
+    const entries = this.bySession.get(sessionId)
+    if (!entries) return []
+    this.bySession.delete(sessionId)
+    return [...entries]
+  }
+
+  takeAll(): V[] {
+    const all: V[] = []
+    for (const entries of this.bySession.values()) {
+      for (const value of entries.values()) all.push(value)
+    }
+    this.bySession.clear()
+    return all
+  }
+
+  clear(): void {
+    this.bySession.clear()
+  }
+}
+
 export class SessionManager {
   private readonly records = new Map<string, SessionRecord>()
   /** 按会话 ID 缓存单条记录的紧凑 JSON，避免大索引每次落盘对数千条记录重复 JSON.stringify。 */
@@ -3208,23 +3276,23 @@ export class SessionManager {
   private readonly shown = new Map<string, Set<string>>()
   /** Each waiting new origin's session and entry, by `originKey`. */
   private readonly originRequests = new Map<string, OriginRequest>()
-  /** Each device card's answer, by its entry id, which the waiting tool call takes. */
-  private readonly deviceWaits = new Map<string, (answer: DeviceAccessAnswer) => void>()
-  private readonly surfaceWaits = new Map<string, (answer: SurfaceAccessAnswer) => void>()
-  /** Marketplace cards that wait for the user, by entry id. */
-  private readonly marketWaits = new Map<string, (answer: MarketAnswer) => void>()
+  /** Each device card's answer, scoped by `(sessionId, entryId)`, which the waiting tool call takes. */
+  private readonly deviceWaits = new SessionEntryMap<(answer: DeviceAccessAnswer) => void>()
+  private readonly surfaceWaits = new SessionEntryMap<(answer: SurfaceAccessAnswer) => void>()
+  /** Marketplace cards that wait for the user, scoped by `(sessionId, entryId)`. */
+  private readonly marketWaits = new SessionEntryMap<(answer: MarketAnswer) => void>()
   /** Cards whose Publish is setting the account's publisher name, which a second answer waits out. */
-  private readonly marketAnswering = new Set<string>()
-  /** Settings cards that wait for the user, by entry id. */
-  private readonly settingsWaits = new Map<string, (answer: SettingsAnswer) => void>()
-  /** Routine cards that wait for the user, by entry id. */
-  private readonly routineWaits = new Map<string, (answer: RoutineAnswer) => void>()
-  /** MCP library cards that wait for the user, by entry id. */
-  private readonly mcpWaits = new Map<string, (answer: McpAnswer) => void>()
-  /** Extension install/switch cards that wait for the user, by entry id. */
-  private readonly extensionWaits = new Map<string, (answer: ExtensionAnswer) => void>()
-  /** Pending Bot create/update/delete confirmation cards, indexed by entry id. */
-  private readonly botWaits = new Map<string, (answer: BotAnswer) => void>()
+  private readonly marketAnswering = new SessionEntryMap<true>()
+  /** Settings cards that wait for the user, scoped by `(sessionId, entryId)`. */
+  private readonly settingsWaits = new SessionEntryMap<(answer: SettingsAnswer) => void>()
+  /** Routine cards that wait for the user, scoped by `(sessionId, entryId)`. */
+  private readonly routineWaits = new SessionEntryMap<(answer: RoutineAnswer) => void>()
+  /** MCP library cards that wait for the user, scoped by `(sessionId, entryId)`. */
+  private readonly mcpWaits = new SessionEntryMap<(answer: McpAnswer) => void>()
+  /** Extension install/switch cards that wait for the user, scoped by `(sessionId, entryId)`. */
+  private readonly extensionWaits = new SessionEntryMap<(answer: ExtensionAnswer) => void>()
+  /** Pending Bot create/update/delete confirmation cards, scoped by `(sessionId, entryId)`. */
+  private readonly botWaits = new SessionEntryMap<(answer: BotAnswer) => void>()
   /** 同会话并发 `sessions.outputs` 请求单飞去重表，避免短时间内重复穿透全表扫描。 */
   private readonly outputsInFlight = new Map<string, Promise<SessionOutputs>>()
   /** 待决的 Bot 目标授权卡片等待者，按 `${sessionId}\n${entryId}` 索引避免跨会话冲突。 */
@@ -3233,8 +3301,8 @@ export class SessionManager {
   private readonly settlingStoredBotTargets = new Map<string, Promise<void>>()
   /** 已排期异步收敛僵尸 `bot_target_access` 卡片的会话集合，避免在 summary 热路径中同步重入。 */
   private readonly staleBotTargetReconciles = new Set<string>()
-  /** A Bot's SSH server asks that wait for the user, by entry id. */
-  private readonly botSshWaits = new Map<string, (answer: BotSshAnswer) => void>()
+  /** A Bot's SSH server asks that wait for the user, scoped by `(sessionId, entryId)`. */
+  private readonly botSshWaits = new SessionEntryMap<(answer: BotSshAnswer) => void>()
   /** Pending Managed SSH access lease cards, indexed by entry id. */
   private readonly sshAccessWaits = new Map<string, (answer: SshAccessAnswer) => void>()
   /** Pending Managed SSH command execution cards, indexed by entry id. */
@@ -3252,18 +3320,16 @@ export class SessionManager {
   private readonly autoFixSessions = new Set<string>()
   /** Bot main sessions whose role/target config changed and need refreshed hidden wire context once. */
   private readonly dirtyBotContextSessions = new Set<string>()
-  /** Blocking GenUI cards waiting for a user submission or dismissal, indexed by entry id. */
-  private readonly genuiWaits = new Map<string, (answer: GenUiAnswer) => void>()
-  private readonly decisionWaits = new Map<string, (outcome: DecisionWaitOutcome) => void>()
-  private readonly decisionDispatches = new Map<
-    string,
-    {
-      timer: ReturnType<typeof setTimeout>
-      answer: DecisionAnswer
-      portId?: string
-      device?: FromDevice
-    }
-  >()
+  /** Blocking GenUI cards waiting for a user submission or dismissal, scoped by `(sessionId, entryId)`. */
+  private readonly genuiWaits = new SessionEntryMap<(answer: GenUiAnswer) => void>()
+  /** Blocking decision cards waiting for an answer, withdrawal, or expiry, scoped by `(sessionId, entryId)`. */
+  private readonly decisionWaits = new SessionEntryMap<(outcome: DecisionWaitOutcome) => void>()
+  private readonly decisionDispatches = new SessionEntryMap<{
+    timer: ReturnType<typeof setTimeout>
+    answer: DecisionAnswer
+    portId?: string
+    device?: FromDevice
+  }>()
   /** Each first use of an app that waits, by the computer use service's request id. */
   private readonly appRequests = new Map<number, AppRequest>()
   /** Each session's card holding its folder's own servers and settings while it waits. */
@@ -6463,7 +6529,7 @@ export class SessionManager {
         () => this.settleDeviceAccess(sessionId, entry.id, 'timeout'),
         waitMs,
       )
-      this.deviceWaits.set(entry.id, (answer) => {
+      this.deviceWaits.set(sessionId, entry.id, (answer) => {
         clearTimeout(timer)
         resolve(answer)
       })
@@ -6533,7 +6599,7 @@ export class SessionManager {
         () => this.settleSurfaceAccess(sessionId, entry.id, 'timeout'),
         waitMs,
       )
-      this.surfaceWaits.set(entry.id, (answer) => {
+      this.surfaceWaits.set(sessionId, entry.id, (answer) => {
         clearTimeout(timer)
         resolve(answer)
       })
@@ -6552,7 +6618,7 @@ export class SessionManager {
     const entry = live?.thread.byId[entryId]
     if (!live || entry?.kind !== 'surface_access')
       throw notFound(t('session.waiting.terminal.gone'))
-    if (entry.decision !== null || !this.surfaceWaits.has(entryId)) {
+    if (entry.decision !== null || !this.surfaceWaits.has(sessionId, entryId)) {
       throw new HostError('not_found', t('session.waiting.terminal.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
@@ -6593,8 +6659,7 @@ export class SessionManager {
     decision: SurfaceAccessAnswer,
     device?: FromDevice,
   ): void {
-    const resolve = this.surfaceWaits.get(entryId)
-    this.surfaceWaits.delete(entryId)
+    const resolve = this.surfaceWaits.take(sessionId, entryId)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`surface:${entryId}`)
@@ -6622,7 +6687,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const entry = live?.thread.byId[entryId]
     if (!live || entry?.kind !== 'device_access') throw notFound(t('session.waiting.device.gone'))
-    if (entry.decision !== null || !this.deviceWaits.has(entryId)) {
+    if (entry.decision !== null || !this.deviceWaits.has(sessionId, entryId)) {
       throw new HostError('not_found', t('session.waiting.device.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
@@ -6658,8 +6723,7 @@ export class SessionManager {
     decision: DeviceAccessAnswer,
     device?: FromDevice,
   ): void {
-    const resolve = this.deviceWaits.get(entryId)
-    this.deviceWaits.delete(entryId)
+    const resolve = this.deviceWaits.take(sessionId, entryId)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`device:${entryId}`)
@@ -6717,7 +6781,7 @@ export class SessionManager {
         () => this.settleMarket(sessionId, entry.id, { decision: 'expired' }),
         waitMs,
       )
-      this.marketWaits.set(entry.id, (given) => {
+      this.marketWaits.set(sessionId, entry.id, (given) => {
         clearTimeout(timer)
         resolve(given)
       })
@@ -6753,19 +6817,19 @@ export class SessionManager {
       })
     if (
       entry.outcome !== null ||
-      !this.marketWaits.has(entryId) ||
-      this.marketAnswering.has(entryId)
+      !this.marketWaits.has(sessionId, entryId) ||
+      this.marketAnswering.has(sessionId, entryId)
     )
       throw answered()
     if (given.decision === 'confirm' && entry.action === 'publish' && entry.publisher) {
       if (!given.handle) throw invalidParams(t('session.publisherName'))
-      this.marketAnswering.add(entryId)
+      this.marketAnswering.set(sessionId, entryId, true)
       try {
         await setPublisher(given.handle)
       } finally {
-        this.marketAnswering.delete(entryId)
+        this.marketAnswering.delete(sessionId, entryId)
       }
-      if (!this.marketWaits.has(entryId)) throw answered()
+      if (!this.marketWaits.has(sessionId, entryId)) throw answered()
     }
     const notes = given.notes === undefined ? entry.notes : given.notes.trim() || null
     this.settleMarket(
@@ -6791,8 +6855,7 @@ export class SessionManager {
     answer: MarketAnswer,
     device?: FromDevice,
   ): void {
-    const resolve = this.marketWaits.get(entryId)
-    this.marketWaits.delete(entryId)
+    const resolve = this.marketWaits.take(sessionId, entryId)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`market:${entryId}`)
@@ -6867,7 +6930,7 @@ export class SessionManager {
         () => this.settleSettings(sessionId, entry.id, { decision: 'expired' }),
         waitMs,
       )
-      this.settingsWaits.set(entry.id, (given) => {
+      this.settingsWaits.set(sessionId, entry.id, (given) => {
         clearTimeout(timer)
         resolve(given)
       })
@@ -6944,7 +7007,7 @@ export class SessionManager {
     const entry = live?.thread.byId[entryId]
     if (!live || entry?.kind !== 'settings_change')
       throw notFound(t('session.waiting.settings.gone'))
-    if (entry.outcome !== null || !this.settingsWaits.has(entryId)) {
+    if (entry.outcome !== null || !this.settingsWaits.has(sessionId, entryId)) {
       throw new HostError('not_found', t('session.waiting.settings.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
@@ -7044,11 +7107,10 @@ export class SessionManager {
     ])
 
     let answer: Promise<GenUiAnswer> | undefined
-    if (nextStatus === 'waiting' && !this.genuiWaits.has(entryId)) {
+    if (nextStatus === 'waiting' && !this.genuiWaits.has(sessionId, entryId)) {
       answer = this.armGenUiWait(live, entryId, nextTitle, waitMs)
-    } else if (nextStatus !== 'waiting' && this.genuiWaits.has(entryId)) {
-      const resolve = this.genuiWaits.get(entryId)
-      this.genuiWaits.delete(entryId)
+    } else if (nextStatus !== 'waiting' && this.genuiWaits.has(sessionId, entryId)) {
+      const resolve = this.genuiWaits.take(sessionId, entryId)
       live.origins.delete(`genui:${entryId}`)
       this.stopWaiting(live)
       this.updateBadge()
@@ -7109,7 +7171,7 @@ export class SessionManager {
     }
 
     if (entry.status === 'waiting') {
-      if (!this.genuiWaits.has(params.entryId)) {
+      if (!this.genuiWaits.has(params.sessionId, params.entryId)) {
         throw new HostError('not_found', t('session.waiting.genui.answered'), {
           reason: ALREADY_ANSWERED,
           device: entry.device ?? null,
@@ -7245,7 +7307,7 @@ export class SessionManager {
         () => this.settleGenUi(live.id, entryId, { kind: 'expired' }),
         waitMs,
       )
-      this.genuiWaits.set(entryId, (given) => {
+      this.genuiWaits.set(live.id, entryId, (given) => {
         clearTimeout(timer)
         resolve(given)
       })
@@ -7258,8 +7320,7 @@ export class SessionManager {
     answer: GenUiAnswer,
     device?: FromDevice,
   ): void {
-    const resolve = this.genuiWaits.get(entryId)
-    this.genuiWaits.delete(entryId)
+    const resolve = this.genuiWaits.take(sessionId, entryId)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`genui:${entryId}`)
@@ -7408,9 +7469,8 @@ export class SessionManager {
     const nextContext = req.context ?? current.context
 
     // Settle any prior blocking waiter before re-arming or switching to non-blocking.
-    const priorWait = this.decisionWaits.get(entryId)
+    const priorWait = this.decisionWaits.take(sessionId, entryId)
     if (priorWait) {
-      this.decisionWaits.delete(entryId)
       priorWait({ kind: 'withdrawn' })
     }
 
@@ -7616,7 +7676,7 @@ export class SessionManager {
     if (entry?.kind !== 'decision') return null
     this.cancelDecisionDispatch(sessionId, entryId)
     this.dropQueuedDecisionEvents(live, new Set([entryId]))
-    if (this.decisionWaits.has(entryId)) {
+    if (this.decisionWaits.has(sessionId, entryId)) {
       this.settleDecisionWait(sessionId, entryId, { kind: 'withdrawn' })
     } else {
       live.origins.delete(`decision:${entryId}`)
@@ -7712,13 +7772,25 @@ export class SessionManager {
     this.touch(live.id)
     this.updateBadge()
 
-    const key = this.decisionDispatchKey(params.sessionId, params.entryId)
     this.cancelDecisionDispatch(params.sessionId, params.entryId)
-    const timer = setTimeout(() => {
-      this.decisionDispatches.delete(key)
+    const pending: {
+      timer: ReturnType<typeof setTimeout>
+      answer: DecisionAnswer
+      portId?: string
+      device?: FromDevice
+    } = {
+      timer: undefined as unknown as ReturnType<typeof setTimeout>,
+      answer,
+      portId,
+      device,
+    }
+    pending.timer = setTimeout(() => {
+      if (this.decisionDispatches.get(params.sessionId, params.entryId) === pending) {
+        this.decisionDispatches.delete(params.sessionId, params.entryId)
+      }
       void this.commitDecisionAnswer(params.sessionId, params.entryId, answer, portId, device)
     }, graceMs)
-    this.decisionDispatches.set(key, { timer, answer, portId, device })
+    this.decisionDispatches.set(params.sessionId, params.entryId, pending)
     return { answeredAt, undoUntil }
   }
 
@@ -7740,8 +7812,7 @@ export class SessionManager {
       throw new HostError('conflict', t('session.waiting.decision.cannotUndo'))
     }
 
-    const key = this.decisionDispatchKey(sessionId, entryId)
-    const pending = this.decisionDispatches.get(key)
+    const pending = this.decisionDispatches.take(sessionId, entryId)
     const fallbackMarkdown = buildDecisionFallbackMarkdown(
       entry.title,
       entry.context,
@@ -7751,8 +7822,7 @@ export class SessionManager {
 
     if (pending) {
       clearTimeout(pending.timer)
-      this.decisionDispatches.delete(key)
-      const stillBlocking = entry.blocking && this.decisionWaits.has(entryId)
+      const stillBlocking = entry.blocking && this.decisionWaits.has(sessionId, entryId)
       this.emit(live, [
         {
           op: 'entry.update',
@@ -7820,16 +7890,10 @@ export class SessionManager {
     return { dispatched: true }
   }
 
-  private decisionDispatchKey(sessionId: string, entryId: string): string {
-    return `${sessionId}:${entryId}`
-  }
-
   private cancelDecisionDispatch(sessionId: string, entryId: string): void {
-    const key = this.decisionDispatchKey(sessionId, entryId)
-    const pending = this.decisionDispatches.get(key)
+    const pending = this.decisionDispatches.take(sessionId, entryId)
     if (!pending) return
     clearTimeout(pending.timer)
-    this.decisionDispatches.delete(key)
   }
 
   /** Drops queued `decision_answer` / `decision_undo` prompts targeting any of `entryIds`. */
@@ -7882,7 +7946,7 @@ export class SessionManager {
       withdrawnIds.add(entryId)
       changed = true
       this.cancelDecisionDispatch(live.id, entryId)
-      if (this.decisionWaits.has(entryId)) {
+      if (this.decisionWaits.has(live.id, entryId)) {
         this.settleDecisionWait(live.id, entryId, { kind: 'withdrawn' })
         return
       }
@@ -7899,7 +7963,7 @@ export class SessionManager {
     for (const id of live.thread.order) {
       const entry = live.thread.byId[id]
       if (entry?.kind !== 'decision' || entry.status !== 'waiting') continue
-      const isBlocking = this.decisionWaits.has(entry.id) || entry.blocking
+      const isBlocking = this.decisionWaits.has(live.id, entry.id) || entry.blocking
       if (!includeNonBlocking && !isBlocking) continue
       withdrawOne(entry.id)
     }
@@ -7908,7 +7972,7 @@ export class SessionManager {
       if (!requestId.startsWith('decision:') || withdrawnIds.has(entryId)) continue
       const entry = live.thread.byId[entryId]
       const isBlocking =
-        this.decisionWaits.has(entryId) || (entry?.kind === 'decision' && entry.blocking)
+        this.decisionWaits.has(live.id, entryId) || (entry?.kind === 'decision' && entry.blocking)
       if (!includeNonBlocking && !isBlocking) continue
       withdrawOne(entryId)
     }
@@ -7964,9 +8028,8 @@ export class SessionManager {
     ])
     this.persist(live)
 
-    const waitResolve = this.decisionWaits.get(entryId)
+    const waitResolve = this.decisionWaits.take(sessionId, entryId)
     if (waitResolve) {
-      this.decisionWaits.delete(entryId)
       const picked =
         committedAnswer.kind === 'pick'
           ? entry.options.find((opt) => opt.id === committedAnswer.optionId)
@@ -8028,7 +8091,7 @@ export class SessionManager {
         () => this.settleDecisionWait(live.id, entryId, { kind: 'expired' }),
         waitMs,
       )
-      this.decisionWaits.set(entryId, (outcome) => {
+      this.decisionWaits.set(live.id, entryId, (outcome) => {
         clearTimeout(timer)
         resolve(outcome)
       })
@@ -8040,8 +8103,7 @@ export class SessionManager {
     entryId: string,
     outcome: DecisionWaitOutcome,
   ): void {
-    const resolve = this.decisionWaits.get(entryId)
-    this.decisionWaits.delete(entryId)
+    const resolve = this.decisionWaits.take(sessionId, entryId)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`decision:${entryId}`)
@@ -8086,11 +8148,8 @@ export class SessionManager {
 
   /** Withdraws all waiting decision cards of a session (used on archive and delete). */
   private async withdrawSessionDecisions(sessionId: string): Promise<void> {
-    const prefix = `${sessionId}:`
-    for (const [key, pending] of [...this.decisionDispatches]) {
-      if (!key.startsWith(prefix)) continue
+    for (const [, pending] of this.decisionDispatches.takeSession(sessionId)) {
       clearTimeout(pending.timer)
-      this.decisionDispatches.delete(key)
     }
 
     const record = this.records.get(sessionId)
@@ -8103,7 +8162,7 @@ export class SessionManager {
         if (entry?.kind !== 'decision' || entry.status !== 'waiting') continue
         withdrawnIds.add(entry.id)
         changed = true
-        if (this.decisionWaits.has(entry.id)) {
+        if (this.decisionWaits.has(live.id, entry.id)) {
           this.settleDecisionWait(live.id, entry.id, { kind: 'withdrawn' })
         } else {
           live.origins.delete(`decision:${entry.id}`)
@@ -8112,6 +8171,13 @@ export class SessionManager {
             { op: 'entry.update', id: entry.id, changes: { status: 'withdrawn', blocking: false } },
           ])
         }
+      }
+      // Settle any remaining blocking waiter for this session (e.g. answered inside the undo
+      // grace window whose dispatch timer was just cancelled above).
+      for (const [entryId, resolve] of this.decisionWaits.takeSession(live.id)) {
+        live.origins.delete(`decision:${entryId}`)
+        live.lateCards.delete(entryId)
+        resolve({ kind: 'withdrawn' })
       }
       if (withdrawnIds.size > 0 && this.dropQueuedDecisionEvents(live, withdrawnIds)) {
         changed = true
@@ -8127,6 +8193,10 @@ export class SessionManager {
         this.updateBadge()
       }
       return
+    }
+
+    for (const [, resolve] of this.decisionWaits.takeSession(sessionId)) {
+      resolve({ kind: 'withdrawn' })
     }
 
     if (!record?.waitingDecisions?.length) return
@@ -8222,7 +8292,7 @@ export class SessionManager {
         () => this.settleMcp(sessionId, entry.id, { decision: 'expired' }),
         waitMs,
       )
-      this.mcpWaits.set(entry.id, (given) => {
+      this.mcpWaits.set(sessionId, entry.id, (given) => {
         clearTimeout(timer)
         resolve(given)
       })
@@ -8262,7 +8332,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const entry = live?.thread.byId[entryId]
     if (!live || entry?.kind !== 'mcp_change') throw notFound(t('session.waiting.mcpChange.gone'))
-    if (entry.outcome !== null || !this.mcpWaits.has(entryId)) {
+    if (entry.outcome !== null || !this.mcpWaits.has(sessionId, entryId)) {
       throw new HostError('not_found', t('session.waiting.mcpChange.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
@@ -8312,8 +8382,7 @@ export class SessionManager {
     answer: McpAnswer,
     device?: FromDevice,
   ): void {
-    const resolve = this.mcpWaits.get(entryId)
-    this.mcpWaits.delete(entryId)
+    const resolve = this.mcpWaits.take(sessionId, entryId)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`mcp:${entryId}`)
@@ -8387,7 +8456,7 @@ export class SessionManager {
         () => this.settleExtension(sessionId, entry.id, { decision: 'expired' }),
         waitMs,
       )
-      this.extensionWaits.set(entry.id, (given) => {
+      this.extensionWaits.set(sessionId, entry.id, (given) => {
         clearTimeout(timer)
         resolve(given)
       })
@@ -8430,7 +8499,7 @@ export class SessionManager {
     if (!live || entry?.kind !== 'extension_change') {
       throw notFound(t('session.waiting.extensionChange.gone'))
     }
-    if (entry.outcome !== null || !this.extensionWaits.has(entryId)) {
+    if (entry.outcome !== null || !this.extensionWaits.has(sessionId, entryId)) {
       throw new HostError('not_found', t('session.waiting.extensionChange.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
@@ -8489,8 +8558,7 @@ export class SessionManager {
     answer: ExtensionAnswer,
     device?: FromDevice,
   ): void {
-    const resolve = this.extensionWaits.get(entryId)
-    this.extensionWaits.delete(entryId)
+    const resolve = this.extensionWaits.take(sessionId, entryId)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`extension:${entryId}`)
@@ -8538,8 +8606,7 @@ export class SessionManager {
     answer: SettingsAnswer,
     device?: FromDevice,
   ): void {
-    const resolve = this.settingsWaits.get(entryId)
-    this.settingsWaits.delete(entryId)
+    const resolve = this.settingsWaits.take(sessionId, entryId)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`settings:${entryId}`)
@@ -8606,7 +8673,7 @@ export class SessionManager {
         () => this.settleRoutine(sessionId, entry.id, { decision: 'expired' }),
         waitMs,
       )
-      this.routineWaits.set(entry.id, (given) => {
+      this.routineWaits.set(sessionId, entry.id, (given) => {
         clearTimeout(timer)
         resolve(given)
       })
@@ -8625,7 +8692,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const entry = live?.thread.byId[entryId]
     if (!live || entry?.kind !== 'routine_change') throw notFound(t('session.waiting.routine.gone'))
-    if (entry.outcome !== null || !this.routineWaits.has(entryId)) {
+    if (entry.outcome !== null || !this.routineWaits.has(sessionId, entryId)) {
       throw new HostError('not_found', t('session.waiting.routine.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
@@ -8665,8 +8732,7 @@ export class SessionManager {
     answer: RoutineAnswer,
     device?: FromDevice,
   ): void {
-    const resolve = this.routineWaits.get(entryId)
-    this.routineWaits.delete(entryId)
+    const resolve = this.routineWaits.take(sessionId, entryId)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`routine:${entryId}`)
@@ -8729,7 +8795,7 @@ export class SessionManager {
         () => this.settleBot(sessionId, entry.id, { decision: 'expired' }),
         waitMs,
       )
-      this.botWaits.set(entry.id, (given) => {
+      this.botWaits.set(sessionId, entry.id, (given) => {
         clearTimeout(timer)
         resolve(given)
       })
@@ -8750,7 +8816,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const entry = live?.thread.byId[entryId]
     if (!live || entry?.kind !== 'bot_change') throw notFound(t('session.waiting.bot.gone'))
-    if (entry.outcome !== null || !this.botWaits.has(entryId)) {
+    if (entry.outcome !== null || !this.botWaits.has(sessionId, entryId)) {
       throw new HostError('not_found', t('session.waiting.bot.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
@@ -8801,8 +8867,7 @@ export class SessionManager {
     answer: BotAnswer,
     device?: FromDevice,
   ): void {
-    const resolve = this.botWaits.get(entryId)
-    this.botWaits.delete(entryId)
+    const resolve = this.botWaits.take(sessionId, entryId)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`bot:${entryId}`)
@@ -9366,7 +9431,7 @@ export class SessionManager {
       for (const id of live.thread.order) {
         const entry = live.thread.byId[id]
         if (entry?.kind !== 'bot_ssh_access' || entry.botId !== botId) continue
-        if (entry.outcome !== null || !this.botSshWaits.has(entry.id)) continue
+        if (entry.outcome !== null || !this.botSshWaits.has(live.id, entry.id)) continue
         asks.push({
           sessionId: live.id,
           entryId: entry.id,
@@ -9482,7 +9547,7 @@ export class SessionManager {
         () => this.settleBotSshAccess(sessionId, entry.id, { decision: 'expired' }),
         waitMs,
       )
-      this.botSshWaits.set(entry.id, (given) => {
+      this.botSshWaits.set(sessionId, entry.id, (given) => {
         clearTimeout(timer)
         resolve(given)
       })
@@ -9504,7 +9569,7 @@ export class SessionManager {
     if (!live || entry?.kind !== 'bot_ssh_access') {
       throw notFound(t('session.waiting.botTarget.gone'))
     }
-    if (entry.outcome !== null || !this.botSshWaits.has(entryId)) {
+    if (entry.outcome !== null || !this.botSshWaits.has(sessionId, entryId)) {
       throw new HostError('not_found', t('session.waiting.botTarget.answered'), {
         reason: ALREADY_ANSWERED,
         device: entry.device ?? null,
@@ -9525,8 +9590,7 @@ export class SessionManager {
     outcome: BotSshAccessOutcome,
     device?: FromDevice,
   ): void {
-    const resolve = this.botSshWaits.get(entryId)
-    this.botSshWaits.delete(entryId)
+    const resolve = this.botSshWaits.take(sessionId, entryId)
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`bot-ssh:${entryId}`)
@@ -16720,6 +16784,11 @@ export class SessionManager {
     this.stopSuggesting(live.id)
     // 兜底结算并清理任何残留的 Bot 目标授权卡片与定时器，防止绕过 closeOne 的路径遗留未决状态。
     this.reconcileBotTargetAccess(live, { force: 'ended', notify: false, persistNow: false })
+    if (!options?.unload) {
+      for (const [, resolve] of this.decisionWaits.takeSession(live.id)) {
+        resolve({ kind: 'ended' })
+      }
+    }
     // A card still waiting goes unanswered; the session's next start asks again.
     const card = this.projectCards.get(live.id)
     const waiting = card ? live.thread.byId[card.entryId] : undefined
@@ -39147,7 +39216,7 @@ export class SessionManager {
       if (requestId.startsWith('bot:')) {
         const entry = live.thread.byId[entryId]
         const expired = entry?.kind === 'bot_change' && this.now() >= entry.expiresAt
-        if (keepNonBlocking && this.botWaits.has(entryId) && !expired) {
+        if (keepNonBlocking && this.botWaits.has(live.id, entryId) && !expired) {
           live.lateCards.add(entryId)
         } else {
           this.settleBot(live.id, entryId, { decision: expired ? 'expired' : 'ended' })
@@ -39184,7 +39253,7 @@ export class SessionManager {
       if (requestId.startsWith('decision:')) {
         const entry = live.thread.byId[entryId]
         const isBlocking =
-          this.decisionWaits.has(entryId) || (entry?.kind === 'decision' && entry.blocking)
+          this.decisionWaits.has(live.id, entryId) || (entry?.kind === 'decision' && entry.blocking)
         if (isBlocking) {
           this.settleDecisionWait(live.id, entryId, { kind: 'ended' })
         }
@@ -39276,6 +39345,9 @@ export class SessionManager {
       if (entry?.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null) {
         this.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome: 'declined' } }])
       }
+    }
+    for (const [, resolve] of this.decisionWaits.takeSession(live.id)) {
+      resolve({ kind: 'ended' })
     }
     if (!keepNonBlocking) {
       // 兜底收敛未在 origins 中登记的孤儿 bot_target_access 卡片。
@@ -47572,6 +47644,19 @@ export class SessionManager {
     this.sshExecWaits.clear()
     for (const resolve of this.sshRolloutWaits.values()) resolve({ decision: 'ended' })
     this.sshRolloutWaits.clear()
+    for (const pending of this.decisionDispatches.takeAll()) clearTimeout(pending.timer)
+    for (const resolve of this.decisionWaits.takeAll()) resolve({ kind: 'ended' })
+    for (const resolve of this.genuiWaits.takeAll()) resolve({ kind: 'ended' })
+    for (const resolve of this.deviceWaits.takeAll()) resolve('timeout')
+    for (const resolve of this.surfaceWaits.takeAll()) resolve('timeout')
+    for (const resolve of this.marketWaits.takeAll()) resolve({ decision: 'ended' })
+    this.marketAnswering.clear()
+    for (const resolve of this.settingsWaits.takeAll()) resolve({ decision: 'ended' })
+    for (const resolve of this.routineWaits.takeAll()) resolve({ decision: 'ended' })
+    for (const resolve of this.mcpWaits.takeAll()) resolve({ decision: 'ended' })
+    for (const resolve of this.extensionWaits.takeAll()) resolve({ decision: 'ended' })
+    for (const resolve of this.botWaits.takeAll()) resolve({ decision: 'ended' })
+    for (const resolve of this.botSshWaits.takeAll()) resolve({ decision: 'ended' })
     for (const timer of this.autoFixTurnTimers.values()) clearTimeout(timer)
     this.autoFixTurnTimers.clear()
     for (const resolve of this.autoFixTurnWaits.values()) {
