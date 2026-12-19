@@ -842,11 +842,7 @@ export function dismissConnect(scope: HostScope, serverId: string): void {
 export async function disconnectServer(scope: HostScope, server: MarketServer): Promise<void> {
   try {
     await scope.request('market.disconnect', { serverId: server.id })
-    scope.useMarketplaceStore.setState((s) =>
-      s.connections
-        ? { connections: { ...s.connections, [server.id]: { state: 'disconnected' } } }
-        : s,
-    )
+    scope.useMarketplaceStore.getState().putConnection(server.id, { state: 'disconnected' })
     toast(t('toast.disconnected', { name: server.title }), undefined, { tone: 'success' })
   } catch (e) {
     warn(t('toast.disconnectFailed', { name: server.title, error: errorMessage(e) }))

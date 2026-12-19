@@ -15,6 +15,7 @@ import {
   type CommandsAndRolesResult,
   type ConnectStart,
   type MarketCatalog,
+  type MarketConnection,
   type MarketConnections,
   type MarketKeyState,
   type MarketKeysPatch,
@@ -144,8 +145,10 @@ export interface MarketplaceStore {
   /** Which inputs of the servers Kettu keeps have a value; null until read. */
   keys: MarketKeyState | null
   keysError: string | null
-  /** Where each OAuth server Kettu keeps stands with its sign-in; null until read. */
+  /** Where each OAuth server Kettu keeps stands with its sign-in; null until read or pushed. */
   connections: MarketConnections | null
+  /** True once a full `market.connections` snapshot has loaded from the host. */
+  connectionsLoaded: boolean
   connectionsError: string | null
   /** By server id. */
   connecting: Record<string, ConnectFlow>
@@ -210,6 +213,8 @@ export interface MarketplaceStore {
   loadKeys(): Promise<void>
   setKeys(patch: MarketKeysPatch): Promise<void>
   loadConnections(): Promise<void>
+  /** Applies one server's sign-in change without marking the full connections snapshot loaded. */
+  putConnection(serverId: string, connection: MarketConnection): void
   loadOwnPlugins(refresh?: boolean): Promise<void>
   loadPlugins(): Promise<void>
   /** A plugin as the host just changed it, in place of the one shown. */
@@ -279,6 +284,10 @@ export function createMarketplaceStore(
   let skillTerminalRead = 0
   let checkRevision = 0
   let connectionsRead = 0
+  let connectionVersion = 0
+  // Tracks the latest push version per server so an in-flight loadConnections() started earlier
+  // never overwrites a newer market.connectionChanged or disconnect update.
+  const connectionPushedAt = new Map<string, number>()
   let ownPluginsRead = 0
   let pluginsRead = 0
   let skillsRead = 0
@@ -302,19 +311,20 @@ export function createMarketplaceStore(
     | 'mcpChecks'
     | 'mcpToolChanges'
     | 'commandsAndRoles'
-  const auxReadAt: Record<AuxKind, number> = {
-    keys: 0,
-    connections: 0,
-    discovery: 0,
-    terminal: 0,
-    skillTerminal: 0,
-    mcpChecks: 0,
-    mcpToolChanges: 0,
-    commandsAndRoles: 0,
+  const auxReadAt: Record<AuxKind, number | null> = {
+    keys: null,
+    connections: null,
+    discovery: null,
+    terminal: null,
+    skillTerminal: null,
+    mcpChecks: null,
+    mcpToolChanges: null,
+    commandsAndRoles: null,
   }
   const auxInFlight = new Set<AuxKind>()
   const auxStale = (kind: AuxKind): boolean =>
-    !auxInFlight.has(kind) && Date.now() - auxReadAt[kind] >= AUX_FRESH_MS
+    !auxInFlight.has(kind) &&
+    (auxReadAt[kind] === null || Date.now() - auxReadAt[kind] >= AUX_FRESH_MS)
   const params = (refresh: boolean, cached: boolean) =>
     refresh ? { refresh } : cached ? { cached } : {}
   const old = (kind: keyof typeof readAt) => Date.now() - readAt[kind] >= MARKET_KEPT_MS[kind]
@@ -429,6 +439,7 @@ export function createMarketplaceStore(
     keys: null,
     keysError: null,
     connections: null,
+    connectionsLoaded: false,
     connectionsError: null,
     connecting: {},
     plugins: null,
@@ -557,19 +568,45 @@ export function createMarketplaceStore(
     },
     async loadConnections() {
       const id = ++connectionsRead
+      const startedAtVersion = connectionVersion
       auxInFlight.add('connections')
       if (get().connectionsError !== null) set({ connectionsError: null })
       try {
-        const connections = await request('market.connections', undefined)
+        const fetched = await request('market.connections', undefined)
         if (id === connectionsRead) {
+          const settledVersion = connectionVersion
           auxReadAt.connections = Date.now()
-          set({ connections, connectionsError: null })
+          set((s) => {
+            const merged: MarketConnections = { ...fetched }
+            if (s.connections) {
+              for (const [serverId, ver] of connectionPushedAt) {
+                if (ver > startedAtVersion && serverId in s.connections) {
+                  merged[serverId] = s.connections[serverId]!
+                }
+              }
+            }
+            return {
+              connections: merged,
+              connectionsLoaded: true,
+              connectionsError: null,
+            }
+          })
+          for (const [serverId, ver] of connectionPushedAt) {
+            if (ver <= settledVersion) connectionPushedAt.delete(serverId)
+          }
         }
       } catch (e) {
         if (id === connectionsRead) set({ connectionsError: errorMessage(e) })
       } finally {
         if (id === connectionsRead) auxInFlight.delete('connections')
       }
+    },
+    putConnection(serverId, connection) {
+      connectionVersion++
+      connectionPushedAt.set(serverId, connectionVersion)
+      set((s) => ({
+        connections: { ...(s.connections ?? {}), [serverId]: connection },
+      }))
     },
     async loadOwnPlugins(refresh = false) {
       const id = ++ownPluginsRead
@@ -941,9 +978,7 @@ export function marketConnectionChanged(
   event: ConnectionEvent,
   store: MarketplaceStoreHook = useMarketplaceStore,
 ): void {
-  store.setState((s) =>
-    s.connections ? { connections: { ...s.connections, [event.serverId]: event.connection } } : s,
-  )
+  store.getState().putConnection(event.serverId, event.connection)
   if (!event.loginId) return
   const waiter = loginWaiters.get(event.loginId)
   if (waiter) return waiter(event)

@@ -7096,4 +7096,523 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(syncMod.useConfigSyncStore.getState().actionError).toBe('Network offline')
     })
   })
+
+  describe('marketplace connections null-state push and OAuth install flow (#7554)', () => {
+    const makeOAuthCatalogServer = (
+      id = 'io.github.github/github-mcp-server',
+    ): import('@shared/marketplace').CatalogServer => ({
+      id,
+      title: 'GitHub',
+      publisher: 'github',
+      official: true,
+      description: 'GitHub MCP server',
+      version: '1.0.0',
+      updated: null,
+      repository: null,
+      website: 'https://github.com',
+      brand: 'github',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://api.githubcopilot.com/mcp/',
+        headers: [],
+        oauth: { flow: 'browser' },
+      },
+    })
+
+    it('initializes connections on marketConnectionChanged when null without marking connectionsLoaded and keeps visitAuxiliary eligible', async () => {
+      vi.setSystemTime(0)
+      const marketMod = await import('./marketplace')
+
+      const snapshot = deferred<import('@shared/marketplace').MarketConnections>()
+      const calls: string[] = []
+      const remoteRequest = vi.fn((method: string) => {
+        calls.push(method)
+        if (method === 'market.connections') return snapshot.promise
+        if (method === 'market.mcpChecks') return Promise.resolve({})
+        if (method === 'market.mcpToolChanges') return Promise.resolve([])
+        if (method === 'market.discoverMcp') return Promise.resolve({ servers: [], agents: [] })
+        if (method === 'market.mcpTerminal') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+      const remoteStore = marketMod.createMarketplaceStore(
+        remoteRequest as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      expect(remoteStore.getState().connections).toBeNull()
+      expect(remoteStore.getState().connectionsLoaded).toBe(false)
+
+      marketMod.marketConnectionChanged(
+        {
+          type: 'market.connectionChanged',
+          serverId: 'io.github.github/github-mcp-server',
+          connection: { state: 'connected', account: 'octocat' },
+          loginId: 'login-null-init',
+        },
+        remoteStore,
+      )
+
+      // The pushed server state is visible immediately, while full snapshot load remains pending.
+      expect(remoteStore.getState().connections).toEqual({
+        'io.github.github/github-mcp-server': { state: 'connected', account: 'octocat' },
+      })
+      expect(remoteStore.getState().connectionsLoaded).toBe(false)
+
+      // visitAuxiliary still fetches market.connections even when Date.now() is 0.
+      remoteStore.getState().visitAuxiliary()
+      expect(calls).toContain('market.connections')
+
+      snapshot.resolve({
+        'io.github.github/github-mcp-server': { state: 'connected', account: 'octocat' },
+        'app.linear/mcp': { state: 'disconnected' },
+      })
+      await flushMicrotasks()
+
+      expect(remoteStore.getState().connectionsLoaded).toBe(true)
+      expect(remoteStore.getState().connectionsError).toBeNull()
+      expect(remoteStore.getState().connections).toEqual({
+        'io.github.github/github-mcp-server': { state: 'connected', account: 'octocat' },
+        'app.linear/mcp': { state: 'disconnected' },
+      })
+    })
+
+    it('preserves newer pushed connection updates over an in-flight loadConnections snapshot and keeps them on load error', async () => {
+      const marketMod = await import('./marketplace')
+
+      const read1 = deferred<import('@shared/marketplace').MarketConnections>()
+      const read2 = deferred<import('@shared/marketplace').MarketConnections>()
+      const read3 = deferred<import('@shared/marketplace').MarketConnections>()
+      let readCount = 0
+
+      const remoteRequest = vi.fn((method: string) => {
+        if (method === 'market.connections') {
+          readCount++
+          if (readCount === 1) return read1.promise
+          if (readCount === 2) return read2.promise
+          return read3.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      const remoteStore = marketMod.createMarketplaceStore(
+        remoteRequest as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // Start read1 while connections is still null, then receive newer pushes mid-flight.
+      const pendingRead1 = remoteStore.getState().loadConnections()
+      marketMod.marketConnectionChanged(
+        {
+          type: 'market.connectionChanged',
+          serverId: 'server-a',
+          connection: { state: 'connected', account: 'alice' },
+        },
+        remoteStore,
+      )
+      remoteStore.getState().putConnection('server-b', { state: 'disconnected' })
+
+      // Stale snapshot must not overwrite server-a or server-b, while still adding server-c.
+      read1.resolve({
+        'server-a': { state: 'disconnected' },
+        'server-b': { state: 'connected', account: 'stale-bob' },
+        'server-c': { state: 'connected', account: 'carol' },
+      })
+      await pendingRead1
+
+      expect(remoteStore.getState().connectionsLoaded).toBe(true)
+      expect(remoteStore.getState().connections).toEqual({
+        'server-a': { state: 'connected', account: 'alice' },
+        'server-b': { state: 'disconnected' },
+        'server-c': { state: 'connected', account: 'carol' },
+      })
+
+      // A later snapshot started after those pushes is authoritative (uninstalled server-a is dropped).
+      const pendingRead2 = remoteStore.getState().loadConnections()
+      read2.resolve({
+        'server-b': { state: 'disconnected' },
+        'server-c': { state: 'connected', account: 'carol' },
+      })
+      await pendingRead2
+
+      expect(remoteStore.getState().connections).toEqual({
+        'server-b': { state: 'disconnected' },
+        'server-c': { state: 'connected', account: 'carol' },
+      })
+
+      // A failing read on a fresh store keeps pushed connection entries and leaves connectionsLoaded false.
+      const freshStore = marketMod.createMarketplaceStore(
+        vi.fn().mockImplementation((method: string) => {
+          if (method === 'market.connections') return read3.promise
+          return Promise.resolve(undefined)
+        }) as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+      freshStore.getState().putConnection('server-z', { state: 'connected', account: 'zoe' })
+      const pendingRead3 = freshStore.getState().loadConnections()
+      read3.reject(new Error('host offline'))
+      await pendingRead3
+
+      expect(freshStore.getState().connectionsLoaded).toBe(false)
+      expect(freshStore.getState().connectionsError).toBe('host offline')
+      expect(freshStore.getState().connections).toEqual({
+        'server-z': { state: 'connected', account: 'zoe' },
+      })
+    })
+
+    it('advances single-host remote OAuth install from Connecting… to ready when connections starts null and pins submittedHostId', async () => {
+      vi.doMock('@renderer/components/ui/toast', () => ({ toast: vi.fn() }))
+      try {
+        const { create } = await import('zustand')
+        const { DEFAULT_SETTINGS, applyListEdit } = await import('@shared/settings')
+        const marketMod = await import('./marketplace')
+        const actionsMod = await import('@renderer/features/marketplace/actions')
+        const dialogStateMod = await import('@renderer/features/marketplace/install-dialog-state')
+
+        const server = makeOAuthCatalogServer()
+        const connectDeferred = deferred<import('@shared/marketplace').ConnectStart>()
+        const connectParams: unknown[] = []
+        const remoteRequest = vi.fn((method: string, params?: unknown) => {
+          if (method === 'market.connect') {
+            connectParams.push(params)
+            return connectDeferred.promise
+          }
+          if (method === 'market.checkMcp' || method === 'market.disconnect') {
+            return Promise.resolve(undefined)
+          }
+          return Promise.resolve(undefined)
+        })
+        const remoteMarketStore = marketMod.createMarketplaceStore(
+          remoteRequest as unknown as import('@renderer/lib/host').HostRequest,
+          vi.fn().mockResolvedValue({}),
+        )
+        const remoteSettingsStore = create<import('./settings').SettingsStore>()((set, get) => ({
+          settings: structuredClone(DEFAULT_SETTINGS),
+          loaded: true,
+          load: vi.fn().mockResolvedValue(undefined),
+          update: vi.fn(async (patch: import('@shared/settings').SettingsPatch) => {
+            const edit = patch.marketplace?.mcpEdit
+            if (edit) {
+              const current = get().settings
+              set({
+                settings: {
+                  ...current,
+                  marketplace: {
+                    ...current.marketplace,
+                    mcp: applyListEdit(current.marketplace.mcp, edit),
+                  },
+                },
+              })
+            }
+          }),
+        }))
+        const remoteScope = {
+          hostId: 'remote-7554',
+          request: remoteRequest,
+          useMarketplaceStore: remoteMarketStore,
+          useSettingsStore: remoteSettingsStore,
+        } as unknown as import('./host-scope').HostScope
+
+        // Submit single-host OAuth install on remote-7554 while connections is still null.
+        const submittedHostId = 'remote-7554'
+        const connectPromise = actionsMod.connectServer(remoteScope, server, 'all')
+
+        // Before market.connect returns, flow is starting -> Connecting... fallback while stage stays oauth.
+        const startingFlow = remoteMarketStore.getState().connecting[server.id] ?? null
+        expect(startingFlow?.phase).toBe('starting')
+        expect(dialogStateMod.resolveMcpInstallOAuthView(startingFlow)).toBe('connecting')
+        expect(
+          dialogStateMod.resolveMcpInstallEffectiveStage({
+            stage: 'oauth',
+            signIn: null,
+            signInReady: false,
+            flow: startingFlow,
+            connection: remoteMarketStore.getState().connections?.[server.id] ?? null,
+          }),
+        ).toBe('oauth')
+
+        await flushMicrotasks()
+        // editServers added the server to remote-7554, which drops it from multi-host `targets` ([]).
+        // Pinning submittedHostId keeps targetHostId on remote-7554 instead of flipping to local (null).
+        expect(remoteSettingsStore.getState().settings.marketplace.mcp.map((s) => s.id)).toEqual([
+          server.id,
+        ])
+        expect(
+          dialogStateMod.resolveMcpInstallTargetHostId({
+            signIn: null,
+            nowId: undefined,
+            submittedHostId,
+            targets: [],
+          }),
+        ).toBe('remote-7554')
+        expect(connectParams).toEqual([{ serverId: server.id, openOnHost: true }])
+
+        // Host starts browser OAuth -> dialog shows browser waiting view.
+        connectDeferred.resolve({
+          loginId: 'login-remote-ok',
+          kind: 'browser',
+          url: 'https://github.com/login/oauth/authorize?state=ok',
+          openedOnHost: true,
+        })
+        await flushMicrotasks()
+        const waitingFlow = remoteMarketStore.getState().connecting[server.id] ?? null
+        expect(waitingFlow?.phase).toBe('waiting')
+        expect(dialogStateMod.resolveMcpInstallOAuthView(waitingFlow)).toBe('browser')
+
+        // Browser OAuth completes on remote host while connections was still null.
+        marketMod.marketConnectionChanged(
+          {
+            type: 'market.connectionChanged',
+            serverId: server.id,
+            loginId: 'login-remote-ok',
+            connection: { state: 'connected', account: 'octocat' },
+          },
+          remoteMarketStore,
+        )
+
+        expect(await connectPromise).toBe(true)
+        const settledFlow = remoteMarketStore.getState().connecting[server.id] ?? null
+        const settledConnection = remoteMarketStore.getState().connections?.[server.id] ?? null
+        expect(settledFlow).toBeNull()
+        expect(settledConnection).toEqual({ state: 'connected', account: 'octocat' })
+        expect(remoteMarketStore.getState().connectionsLoaded).toBe(false)
+
+        // Dialog advances to Ready instead of stalling on Connecting...
+        expect(
+          dialogStateMod.resolveMcpInstallEffectiveStage({
+            stage: 'oauth',
+            signIn: null,
+            signInReady: false,
+            flow: settledFlow,
+            connection: settledConnection,
+          }),
+        ).toBe('ready')
+
+        // Disconnecting from a store whose connections starts null also records disconnected without
+        // claiming the full connections snapshot was loaded.
+        const freshDisconnectStore = marketMod.createMarketplaceStore(
+          remoteRequest as unknown as import('@renderer/lib/host').HostRequest,
+          vi.fn().mockResolvedValue({}),
+        )
+        const disconnectScope = {
+          ...remoteScope,
+          useMarketplaceStore: freshDisconnectStore,
+        } as unknown as import('./host-scope').HostScope
+        await actionsMod.disconnectServer(
+          disconnectScope,
+          remoteSettingsStore.getState().settings.marketplace.mcp[0]!,
+        )
+        expect(freshDisconnectStore.getState().connections).toEqual({
+          [server.id]: { state: 'disconnected' },
+        })
+        expect(freshDisconnectStore.getState().connectionsLoaded).toBe(false)
+      } finally {
+        vi.doUnmock('@renderer/components/ui/toast')
+      }
+    })
+
+    it('rolls back fresh server and enters failed state on OAuth error, needs-reconnect, or timeout from connections === null', async () => {
+      vi.doMock('@renderer/components/ui/toast', () => ({ toast: vi.fn() }))
+      try {
+        const { create } = await import('zustand')
+        const { DEFAULT_SETTINGS, applyListEdit } = await import('@shared/settings')
+        const marketMod = await import('./marketplace')
+        const actionsMod = await import('@renderer/features/marketplace/actions')
+        const dialogStateMod = await import('@renderer/features/marketplace/install-dialog-state')
+
+        const server = makeOAuthCatalogServer('app.linear/mcp')
+        const cancelledLogins: string[] = []
+        let attempt = 0
+        const remoteRequest = vi.fn((method: string, params?: Record<string, unknown>) => {
+          if (method === 'market.connect') {
+            attempt++
+            return Promise.resolve({
+              loginId: `login-fail-${attempt}`,
+              kind: 'browser',
+              url: `https://linear.app/oauth/${attempt}`,
+              openedOnHost: true,
+            })
+          }
+          if (method === 'market.cancelConnect') {
+            cancelledLogins.push(String(params?.loginId))
+            return Promise.resolve(undefined)
+          }
+          return Promise.resolve(undefined)
+        })
+        const remoteMarketStore = marketMod.createMarketplaceStore(
+          remoteRequest as unknown as import('@renderer/lib/host').HostRequest,
+          vi.fn().mockResolvedValue({}),
+        )
+        const remoteSettingsStore = create<import('./settings').SettingsStore>()((set, get) => ({
+          settings: structuredClone(DEFAULT_SETTINGS),
+          loaded: true,
+          load: vi.fn().mockResolvedValue(undefined),
+          update: vi.fn(async (patch: import('@shared/settings').SettingsPatch) => {
+            const edit = patch.marketplace?.mcpEdit
+            if (edit) {
+              const current = get().settings
+              set({
+                settings: {
+                  ...current,
+                  marketplace: {
+                    ...current.marketplace,
+                    mcp: applyListEdit(current.marketplace.mcp, edit),
+                  },
+                },
+              })
+            }
+          }),
+        }))
+        const remoteScope = {
+          hostId: 'remote-err',
+          request: remoteRequest,
+          useMarketplaceStore: remoteMarketStore,
+          useSettingsStore: remoteSettingsStore,
+        } as unknown as import('./host-scope').HostScope
+
+        // 1. OAuth error event while connections is null.
+        const errRun = actionsMod.connectServer(remoteScope, server, 'all')
+        await flushMicrotasks()
+        expect(remoteSettingsStore.getState().settings.marketplace.mcp).toHaveLength(1)
+
+        marketMod.marketConnectionChanged(
+          {
+            type: 'market.connectionChanged',
+            serverId: server.id,
+            loginId: 'login-fail-1',
+            connection: { state: 'error', message: 'Access denied' },
+            error: 'Access denied',
+          },
+          remoteMarketStore,
+        )
+        expect(await errRun).toBe(false)
+        // Fresh server is removed again, connection records the error, and dialog shows failed view.
+        expect(remoteSettingsStore.getState().settings.marketplace.mcp).toEqual([])
+        expect(remoteMarketStore.getState().connections).toEqual({
+          [server.id]: { state: 'error', message: 'Access denied' },
+        })
+        const failedFlow = remoteMarketStore.getState().connecting[server.id] ?? null
+        expect(failedFlow).toMatchObject({ phase: 'failed', error: 'Access denied', fresh: false })
+        expect(dialogStateMod.resolveMcpInstallOAuthView(failedFlow)).toBe('failed')
+        expect(
+          dialogStateMod.resolveMcpInstallEffectiveStage({
+            stage: 'oauth',
+            signIn: null,
+            signInReady: false,
+            flow: failedFlow,
+            connection: remoteMarketStore.getState().connections?.[server.id] ?? null,
+          }),
+        ).toBe('oauth')
+
+        // 2. Retry hits needs-reconnect without an explicit event.error -> falls back to connection reason.
+        const reconnectRun = actionsMod.connectServer(remoteScope, server, 'all')
+        await flushMicrotasks()
+        marketMod.marketConnectionChanged(
+          {
+            type: 'market.connectionChanged',
+            serverId: server.id,
+            loginId: 'login-fail-2',
+            connection: { state: 'needs-reconnect', reason: 'Token revoked' },
+          },
+          remoteMarketStore,
+        )
+        expect(await reconnectRun).toBe(false)
+        expect(remoteSettingsStore.getState().settings.marketplace.mcp).toEqual([])
+        expect(remoteMarketStore.getState().connecting[server.id]).toMatchObject({
+          phase: 'failed',
+          error: 'Token revoked',
+        })
+
+        // 3. Retry times out after 5 minutes -> cancels login on host, drops fresh server, shows failed.
+        const timeoutRun = actionsMod.connectServer(remoteScope, server, 'all')
+        await flushMicrotasks()
+        await vi.advanceTimersByTimeAsync(5 * 60_000)
+        expect(await timeoutRun).toBe(false)
+        expect(cancelledLogins).toEqual(['login-fail-3'])
+        expect(remoteSettingsStore.getState().settings.marketplace.mcp).toEqual([])
+        const timedOutFlow = remoteMarketStore.getState().connecting[server.id] ?? null
+        expect(timedOutFlow?.phase).toBe('failed')
+        expect(timedOutFlow?.error).toBeTruthy()
+        expect(dialogStateMod.resolveMcpInstallOAuthView(timedOutFlow)).toBe('failed')
+        expect(
+          dialogStateMod.resolveMcpInstallEffectiveStage({
+            stage: 'oauth',
+            signIn: null,
+            signInReady: false,
+            flow: timedOutFlow,
+            connection: remoteMarketStore.getState().connections?.[server.id] ?? null,
+          }),
+        ).toBe('oauth')
+
+        // Multi-host state helpers keep agents at 'all' after the first host installs and pick the right ready host.
+        const multiSignIn: import('@renderer/features/marketplace/install-dialog-state').McpInstallSignInState =
+          {
+            order: ['remote-a', 'remote-b'],
+            outcome: { 'remote-a': 'done' },
+          }
+        expect(
+          dialogStateMod.resolveMcpInstallAgents({
+            several: false,
+            signIn: multiSignIn,
+            batchReady: false,
+            chosenAgents: ['claude-code'],
+          }),
+        ).toBe('all')
+        expect(
+          dialogStateMod.resolveMcpInstallTargetHostId({
+            signIn: multiSignIn,
+            nowId: 'remote-b',
+            submittedHostId: undefined,
+            targets: ['remote-b'],
+          }),
+        ).toBe('remote-b')
+        expect(dialogStateMod.resolveMcpInstallReadyHostId(['remote-a', 'remote-b'])).toBe(
+          'remote-a',
+        )
+        expect(dialogStateMod.resolveMcpInstallReadyHostId(['remote-a', null])).toBeNull()
+        expect(
+          dialogStateMod.resolveMcpInstallEffectiveStage({
+            stage: 'oauth',
+            signIn: multiSignIn,
+            signInReady: true,
+            flow: null,
+            connection: null,
+          }),
+        ).toBe('ready')
+      } finally {
+        vi.doUnmock('@renderer/components/ui/toast')
+      }
+    })
+
+    it('routes remote hostScopeEvent market.connectionChanged into that remote store without touching LOCAL_SCOPE', async () => {
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          hosts: {
+            request: vi.fn().mockResolvedValue({}),
+          },
+        },
+      })
+      hostAtMock.mockResolvedValue({ plugins: [] })
+
+      const hostScopeMod = await import('./host-scope')
+      const remoteScope = hostScopeMod.hostScope('remote-scope-7554')
+
+      expect(remoteScope.useMarketplaceStore.getState().connections).toBeNull()
+      expect(hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.getState().connections).toBeNull()
+
+      hostScopeMod.hostScopeEvent('remote-scope-7554', {
+        type: 'market.connectionChanged',
+        serverId: 'io.github.github/github-mcp-server',
+        loginId: 'login-scope-1',
+        connection: { state: 'connected', account: 'remote-octocat' },
+      })
+
+      expect(remoteScope.useMarketplaceStore.getState().connections).toEqual({
+        'io.github.github/github-mcp-server': { state: 'connected', account: 'remote-octocat' },
+      })
+      expect(remoteScope.useMarketplaceStore.getState().connectionsLoaded).toBe(false)
+      expect(hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.getState().connections).toBeNull()
+    })
+  })
 })
