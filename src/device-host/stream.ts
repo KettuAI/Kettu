@@ -23,7 +23,7 @@ interface Watcher {
 }
 
 /** A group of pictures longer than this is not replayed to a new port; it waits for a keyframe. */
-const MAX_REPLAY_FRAMES = 240
+export const MAX_REPLAY_FRAMES = 240
 
 export class FrameFanout {
   private readonly watchers = new Map<string, Watcher>()
@@ -41,6 +41,11 @@ export class FrameFanout {
 
   get watching(): number {
     return this.watchers.size
+  }
+
+  /** Number of frames currently buffered for replaying the active group of pictures. */
+  get buffered(): number {
+    return this.group.length
   }
 
   /** Whether a port that could take frames again still waits for a keyframe. */
@@ -89,7 +94,12 @@ export class FrameFanout {
     } else if (kind === 'key') {
       this.group = [frame]
     } else if (this.group.length > 0) {
-      this.group.push(frame)
+      if (this.group.length >= MAX_REPLAY_FRAMES) {
+        // Past the replay cap no joining port will replay this group; drop it until the next keyframe.
+        this.group = []
+      } else {
+        this.group.push(frame)
+      }
     }
     let behind = false
     for (const [port, watcher] of this.watchers) {
