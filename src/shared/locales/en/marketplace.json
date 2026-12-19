@@ -2147,7 +2147,8 @@
       "missingBody": "The plugin files could not be found on disk. Reinstall to restore them; system notifications remain active.",
       "untrustedTitle": "Signature verification failed",
       "untrustedBody": "Kettu refused to run this plugin because its signature or integrity check could not be verified.",
-      "installErrorTitle": "Installation failed"
+      "installErrorTitle": "Installation failed",
+      "updateErrorTitle": "Update failed"
     },
     "permissionsFallbackTitle": "Runs with restricted access",
     "sections": {

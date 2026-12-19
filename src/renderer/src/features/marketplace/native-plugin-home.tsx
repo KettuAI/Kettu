@@ -509,7 +509,15 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
     )
   }
 
-  const { manifest, installState, installProgress, installError, runState, permissions } = plugin
+  const {
+    manifest,
+    installState,
+    installProgress,
+    installError,
+    updateError,
+    runState,
+    permissions,
+  } = plugin
   const texts = nativePluginLocaleText(manifest, locale)
   const title = texts.title
   const summary = texts.summary ?? texts.description
@@ -757,7 +765,21 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
                 ? () => void handleRestart()
                 : () => void handleInstall(),
           }
-        : null
+        : installed && updateError
+          ? {
+              title: t('nativePlugins.failure.updateErrorTitle'),
+              body: updateError,
+              actionLabel: t('nativePlugins.retry'),
+              onAction: () => void handleUpdate(),
+            }
+          : installed && installError
+            ? {
+                title: t('nativePlugins.failure.installErrorTitle'),
+                body: installError,
+                actionLabel: t('nativePlugins.retry'),
+                onAction: () => void handleInstall(),
+              }
+            : null
 
   return (
     <ListingFrame
