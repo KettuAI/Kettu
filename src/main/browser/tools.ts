@@ -185,18 +185,18 @@ export class BrowserTools {
   }
 
   /** Take over, from the label, the pill or the bubble: the page is the user's until Hand back. */
-  takeOver(sessionId: string): void {
-    this.controls.takeOver(sessionId)
+  takeOver(sessionId: string): boolean {
+    return this.controls.takeOver(sessionId)
   }
 
   /** Hand back: the agent goes on, and its waiting calls with it. */
-  handBack(sessionId: string): void {
-    this.controls.handBack(sessionId)
+  handBack(sessionId: string): boolean {
+    return this.controls.handBack(sessionId)
   }
 
   /** Done or Skip on the step the agent asked for, from the label, the pill or the thread. */
-  answerAsk(sessionId: string, outcome: ControlOutcome): void {
-    this.controls.answer(sessionId, outcome)
+  answerAsk(sessionId: string, outcome: ControlOutcome): boolean {
+    return this.controls.answer(sessionId, outcome)
   }
 
   /** The turn that used the session's page ended: the page is nobody's, and waiting calls end. */
