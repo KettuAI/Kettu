@@ -18,6 +18,7 @@ import { readPairingLink } from '../pairing-controller'
 import type { DiscoveryPairController, OwnRelayPairing, PairingNotice } from '../pairing-page'
 import type { WebSettings } from '../settings'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from '../storage'
+import { registerWebTeardown } from '../lock-lifecycle'
 import {
   pairDiscoveredHost,
   type DiscoveryPairProgress,
@@ -152,6 +153,7 @@ async function showPairing(
   await initSettings()
   const name = deviceName(base.browser)
   const page = createRoot(base.root)
+  const stopTeardown = registerWebTeardown(() => page.unmount())
   const openPaired = async (
     key: WebDevice['key'],
     hostKey: Uint8Array,
@@ -171,6 +173,7 @@ async function showPairing(
     void keepStorage()
     // The code is spent; the address alone opens the app from now on.
     history.replaceState(null, '', '/')
+    stopTeardown()
     page.unmount()
     await showApp(base, kept, next, added, paired)
   }
@@ -214,6 +217,7 @@ async function showPairing(
           existingHost && device
             ? () => {
                 history.replaceState(null, '', '/')
+                stopTeardown()
                 page.unmount()
                 void showApp(base, device, hosts, existingHost, null)
               }

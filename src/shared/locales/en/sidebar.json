@@ -794,6 +794,8 @@
     "remote_other": "Remote access: {{count}} devices",
     "settings": "Settings",
     "settingsAttention": "Settings: something needs you",
+    "lockWeb": "Lock Kettu",
+    "lockWebWithShortcut": "Lock Kettu ({{shortcut}})",
     "controls": "This window controls",
     "hostLine_one": "{{route}} · {{count}} session",
     "hostLine_other": "{{route}} · {{count}} sessions",

@@ -9,6 +9,7 @@ import type { Hello } from '@shared/remote/protocol'
 import { hello, HostLink } from '@shared/remote/link'
 import { unsubscribePush } from '../push'
 import { clearPushStore } from '../push-store'
+import { setActiveLockKey } from '../lock-session'
 import { clearAll } from '../storage'
 import type { HostedAccount } from './account'
 import { relayDial, type HostedHost } from './hosts'
@@ -79,6 +80,7 @@ export async function clearBrowser(options: ClearOptions): Promise<void> {
   })
   await Promise.all([...(options.link ? [removeOver(options.link, REMOVE_MS)] : []), ...others])
   await account.signOut()
+  setActiveLockKey(null)
   // The hosts forgot the subscription with the device; the browser forgets it too.
   await unsubscribePush()
   await Promise.all([clearAll(), clearPushStore()]).catch((error: unknown) =>

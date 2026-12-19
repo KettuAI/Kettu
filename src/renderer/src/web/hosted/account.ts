@@ -27,6 +27,7 @@ import {
 } from '@shared/account-api'
 import { encodeRelayBytes, parseAccountRelayGroups, type RelayGroup } from '@shared/remote/relay'
 import { HOSTED_STORE, run } from '../storage'
+import { openIfLocked, sealIfLocked } from '../lock-session'
 
 const RECORD = 'account'
 const PENDING_KEY = 'kettu.signin'
@@ -89,9 +90,13 @@ function browserEnv(accountUrl: string): AccountEnv {
   return {
     api: new AccountApi(accountUrl, (url, init) => fetch(url, init)),
     record: {
-      get: () => run('readonly', (store) => store.get(RECORD), HOSTED_STORE),
+      get: async () => {
+        const raw = await run('readonly', (store) => store.get(RECORD), HOSTED_STORE)
+        return openIfLocked(raw)
+      },
       put: async (value) => {
-        await run('readwrite', (store) => store.put(value, RECORD), HOSTED_STORE)
+        const stored = await sealIfLocked(value)
+        await run('readwrite', (store) => store.put(stored, RECORD), HOSTED_STORE)
       },
       remove: async () => {
         await run('readwrite', (store) => store.delete(RECORD), HOSTED_STORE)
