@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer, type AddressInfo } from 'node:net'
+import { connect as netConnect, createServer, type AddressInfo, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgentProtocol, Server as SshServer, utils as sshUtils, type ParsedKey } from 'ssh2'
@@ -24,6 +24,7 @@ import {
 import { evaluateSshExecPolicy } from './policy'
 import {
   SSH_EXEC,
+  SSH_FORWARD_PORT,
   SSH_LIST_SERVERS,
   SSH_READ_FILE,
   SSH_REQUEST_ACCESS,
@@ -38,6 +39,7 @@ interface MockSshd {
   port: number
   fingerprint: string
   algorithm: string
+  activeConnectionCount(): number
   close(): Promise<void>
 }
 
@@ -78,6 +80,12 @@ async function startMockSshd(options: {
   maxAuthTries?: number
   onAuthAttempt?: (method: string, username: string) => void
   onPublicKeyAttempt?: () => void
+  onAuthGate?: (
+    ctx: { method: string; username: string; client: import('ssh2').Connection },
+    proceed: () => void,
+  ) => boolean
+  onClientClose?: (client: import('ssh2').Connection) => void
+  allowTcpipForward?: boolean
   authDelayMs?: number
   execHandler: (command: string) => { code: number; stdout?: string; stderr?: string }
   execStreamHandler?: (
@@ -102,16 +110,23 @@ async function startMockSshd(options: {
   const algorithm = parsedHost.type
 
   const connections = new Set<import('ssh2').Connection>()
+  const forwardedSockets = new Set<Socket>()
   const server = new SshServer({ hostKeys: [options.hostKeyPem] }, (client) => {
     connections.add(client)
     client.once('close', () => {
       connections.delete(client)
+      options.onClientClose?.(client)
     })
     let attempts = 0
     client.on('error', () => {})
     client.on('authentication', (ctx) => {
       options.onAuthAttempt?.(ctx.method, ctx.username)
+      let closed = false
+      client.once('close', () => {
+        closed = true
+      })
       const handle = () => {
+        if (closed) return
         if (options.allowedPassword !== undefined) {
           if (
             ctx.username === options.allowedUser &&
@@ -154,6 +169,9 @@ async function startMockSshd(options: {
           ctx.reject()
         }
       }
+      if (options.onAuthGate?.({ method: ctx.method, username: ctx.username, client }, handle)) {
+        return
+      }
       if (options.authDelayMs) {
         setTimeout(handle, options.authDelayMs)
       } else {
@@ -161,6 +179,36 @@ async function startMockSshd(options: {
       }
     })
     client.on('ready', () => {
+      if (options.allowTcpipForward) {
+        client.on('tcpip', (accept, reject, info) => {
+          const upstream = netConnect({ host: info.destIP, port: info.destPort })
+          forwardedSockets.add(upstream)
+          let accepted = false
+          const cleanupUpstream = (): void => {
+            forwardedSockets.delete(upstream)
+          }
+          upstream.once('close', cleanupUpstream)
+          upstream.once('connect', () => {
+            accepted = true
+            const channel = accept()
+            channel.pipe(upstream).pipe(channel)
+            channel.on('error', () => upstream.destroy())
+            upstream.on('error', () => channel.destroy())
+            channel.once('close', () => upstream.destroy())
+            upstream.once('close', () => channel.destroy())
+          })
+          upstream.on('error', () => {
+            cleanupUpstream()
+            if (!accepted) {
+              try {
+                reject()
+              } catch {
+                // Ignore reject errors.
+              }
+            }
+          })
+        })
+      }
       client.on('session', (accept) => {
         const session = accept()
         session.on('exec', (acceptExec, rejectExec, info) => {
@@ -240,9 +288,17 @@ async function startMockSshd(options: {
     port,
     fingerprint,
     algorithm,
+    activeConnectionCount: () => connections.size,
     close: () =>
       new Promise((resolve) => {
         server.close(() => resolve())
+        for (const sock of forwardedSockets) {
+          try {
+            sock.destroy()
+          } catch {
+            // Ignore teardown errors.
+          }
+        }
         for (const conn of connections) {
           try {
             conn.end()
@@ -1871,4 +1927,748 @@ describe('Managed SSH tools in a Bot session', () => {
       await node.close()
     }
   }, 15_000)
+})
+
+describe('SshClientPool in-flight handshake cancellation', () => {
+  const closers: (() => Promise<void>)[] = []
+
+  afterEach(async () => {
+    while (closers.length > 0) {
+      await closers.pop()!()
+    }
+  })
+
+  it('cancels matching in-flight handshakes across non-global disconnect scopes without leaking or clobbering newer handshakes', async () => {
+    const clientKey = generateEd25519Key()
+    const hostKeyA = generateEd25519Key()
+    const hostKeyB = generateEd25519Key()
+    const execCommandsA: string[] = []
+    const execCommandsB: string[] = []
+
+    const authGatesA: Array<{
+      proceed: () => void
+      closed: Promise<void>
+    }> = []
+    const authWaitersA: Array<() => void> = []
+    const waitForAuthA = (index: number): Promise<void> => {
+      if (authGatesA.length > index) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        authWaitersA[index] = resolve
+      })
+    }
+
+    const authGatesB: Array<{ proceed: () => void }> = []
+    const authWaitersB: Array<() => void> = []
+    const waitForAuthB = (index: number): Promise<void> => {
+      if (authGatesB.length > index) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        authWaitersB[index] = resolve
+      })
+    }
+
+    let pauseAuthA = true
+    let pauseAuthB = true
+
+    const nodeA = await startMockSshd({
+      hostKeyPem: hostKeyA.pair.private,
+      allowedUser: 'deploy',
+      allowedPassword: 'pw',
+      onAuthGate: ({ method, client }, proceed) => {
+        if (!pauseAuthA || method !== 'password') return false
+        const idx = authGatesA.length
+        let markClosed!: () => void
+        const closed = new Promise<void>((resolve) => {
+          markClosed = resolve
+        })
+        client.once('close', () => markClosed())
+        authGatesA.push({ proceed, closed })
+        authWaitersA[idx]?.()
+        return true
+      },
+      execHandler: (command) => {
+        execCommandsA.push(command)
+        return { code: 0, stdout: `A:${command}\n` }
+      },
+      files: { '/etc/motd': 'motd-a\n' },
+    })
+    closers.push(() => nodeA.close())
+
+    const nodeB = await startMockSshd({
+      hostKeyPem: hostKeyB.pair.private,
+      allowedUser: 'deploy',
+      allowedPassword: 'pw',
+      onAuthGate: ({ method }, proceed) => {
+        if (!pauseAuthB || method !== 'password') return false
+        const idx = authGatesB.length
+        authGatesB.push({ proceed })
+        authWaitersB[idx]?.()
+        return true
+      },
+      execHandler: (command) => {
+        execCommandsB.push(command)
+        return { code: 0, stdout: `B:${command}\n` }
+      },
+    })
+    closers.push(() => nodeB.close())
+
+    const serverA: ManagedSshServer = {
+      id: 'srv-inflight-a',
+      alias: 'node-a',
+      host: '127.0.0.1',
+      port: nodeA.port,
+      username: 'deploy',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      credentialId: 'cred-pw',
+      hostKey: { algorithm: nodeA.algorithm, fingerprint: nodeA.fingerprint, verifiedAt: 1 },
+      updatedAt: 1,
+    }
+    const serverB: ManagedSshServer = {
+      id: 'srv-inflight-b',
+      alias: 'node-b',
+      host: '127.0.0.1',
+      port: nodeB.port,
+      username: 'deploy',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      credentialId: 'cred-pw',
+      hostKey: { algorithm: nodeB.algorithm, fingerprint: nodeB.fingerprint, verifiedAt: 1 },
+      updatedAt: 1,
+    }
+    const credentials: SshCredentialMeta[] = [
+      { id: 'cred-pw', name: 'pw', authType: 'managed_password', updatedAt: 1 },
+      { id: 'cred-key', name: 'key', authType: 'managed_key', updatedAt: 1 },
+    ]
+    const secrets: SshSecretsPush = {
+      byId: {
+        'cred-pw': { password: 'pw' },
+        'cred-key': { privateKey: clientKey.pair.private },
+      },
+      plainText: false,
+    }
+
+    const scopes: Array<{
+      name: string
+      affectsUnrelated: boolean
+      trigger: (pool: SshClientPool) => number
+    }> = [
+      {
+        name: 'lease-revoke',
+        affectsUnrelated: false,
+        trigger: (pool) => pool.disconnectServers('sess-rev', [serverA.id]),
+      },
+      {
+        name: 'session-stop',
+        affectsUnrelated: false,
+        trigger: (pool) => pool.disconnectSession('sess-rev'),
+      },
+      {
+        name: 'turn-end-unheld',
+        affectsUnrelated: false,
+        trigger: (pool) => pool.disconnectSession('sess-rev', { keepHeld: true }),
+      },
+      {
+        name: 'fingerprint-reset',
+        affectsUnrelated: false,
+        trigger: (pool) => pool.disconnectServersAcrossSessions([serverA.id]),
+      },
+      {
+        name: 'global-disconnect',
+        affectsUnrelated: true,
+        trigger: (pool) => pool.disconnectAll(),
+      },
+    ]
+
+    for (const scope of scopes) {
+      authGatesA.length = 0
+      authWaitersA.length = 0
+      authGatesB.length = 0
+      authWaitersB.length = 0
+      execCommandsA.length = 0
+      execCommandsB.length = 0
+      pauseAuthA = true
+      pauseAuthB = true
+
+      const pool = new SshClientPool()
+      const internal = pool as unknown as {
+        connections: Map<string, unknown>
+        connecting: Map<string, unknown>
+      }
+
+      try {
+        // Start two concurrent callers sharing the same in-flight handshake on (sess-rev, serverA),
+        // plus an unrelated in-flight handshake on (sess-other, serverB).
+        const execA = pool
+          .exec({
+            sessionId: 'sess-rev',
+            server: serverA,
+            allServers: [serverA, serverB],
+            credentials,
+            secrets,
+            command: `blocked-${scope.name}`,
+          })
+          .catch((err: unknown) => err)
+        const readA = pool
+          .readFile({
+            sessionId: 'sess-rev',
+            server: serverA,
+            allServers: [serverA, serverB],
+            credentials,
+            secrets,
+            remotePath: '/etc/motd',
+          })
+          .catch((err: unknown) => err)
+        const execB = pool
+          .exec({
+            sessionId: 'sess-other',
+            server: serverB,
+            allServers: [serverA, serverB],
+            credentials,
+            secrets,
+            command: `unrelated-${scope.name}`,
+          })
+          .catch((err: unknown) => err)
+
+        await Promise.all([waitForAuthA(0), waitForAuthB(0)])
+        expect(internal.connecting.size).toBe(2)
+
+        // Disconnect must cancel matching in-flight handshake immediately without waiting for auth.
+        const closed = scope.trigger(pool)
+        expect(closed).toBe(scope.affectsUnrelated ? 2 : 1)
+        expect(internal.connecting.size).toBe(scope.affectsUnrelated ? 0 : 1)
+
+        // Wait for the cancelled socket to close on the server before releasing auth gate.
+        await authGatesA[0]!.closed
+
+        const [execAErr, readAErr] = await Promise.all([execA, readA])
+        expect(execAErr).toBeInstanceOf(SshExecAbortedError)
+        expect((execAErr as SshExecAbortedError).remoteStarted).toBe(false)
+        expect(readAErr).toBeInstanceOf(Error)
+        expect((readAErr as Error).message).toMatch(/cancelled during disconnect/i)
+
+        // A brand-new handshake for the same (sess-rev, serverA) can start immediately and succeed.
+        const retryExecA = pool.exec({
+          sessionId: 'sess-rev',
+          server: serverA,
+          allServers: [serverA, serverB],
+          credentials,
+          secrets,
+          command: `retry-${scope.name}`,
+        })
+        await waitForAuthA(1)
+
+        // Releasing the old gate (no-op on closed client) and the new gate must keep retry healthy.
+        authGatesA[0]!.proceed()
+        authGatesA[1]!.proceed()
+        const retryOut = await retryExecA
+        expect(retryOut.exitCode).toBe(0)
+        expect(retryOut.stdout).toBe(`A:retry-${scope.name}\n`)
+        expect(execCommandsA).toEqual([`retry-${scope.name}`])
+
+        if (scope.affectsUnrelated) {
+          const execBErr = await execB
+          expect(execBErr).toBeInstanceOf(SshExecAbortedError)
+          expect((execBErr as SshExecAbortedError).remoteStarted).toBe(false)
+          expect(execCommandsB).toEqual([])
+        } else {
+          authGatesB[0]!.proceed()
+          const outB = await execB
+          expect(outB).not.toBeInstanceOf(Error)
+          expect((outB as { exitCode: number | null; stdout: string }).exitCode).toBe(0)
+          expect((outB as { exitCode: number | null; stdout: string }).stdout).toBe(
+            `B:unrelated-${scope.name}\n`,
+          )
+          expect(execCommandsB).toEqual([`unrelated-${scope.name}`])
+        }
+      } finally {
+        pool.disconnectAll()
+      }
+      await vi.waitFor(() => {
+        expect(nodeA.activeConnectionCount()).toBe(0)
+        expect(nodeB.activeConnectionCount()).toBe(0)
+      })
+    }
+  }, 20_000)
+
+  it('preserves held in-flight handshakes across keepHeld turn end, cancels them on lease/session/fingerprint revoke, and aborts jump-hop and SSH-agent handshakes without leaks', async () => {
+    const clientKey = generateEd25519Key()
+    const jumpHostKey = generateEd25519Key()
+    const targetHostKey = generateEd25519Key()
+    const targetExecCommands: string[] = []
+
+    const targetGates: Array<{ proceed: () => void; closed: Promise<void> }> = []
+    const targetWaiters: Array<() => void> = []
+    const waitForTargetAuth = (index: number): Promise<void> => {
+      if (targetGates.length > index) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        targetWaiters[index] = resolve
+      })
+    }
+
+    const jumpNode = await startMockSshd({
+      hostKeyPem: jumpHostKey.pair.private,
+      allowedUser: 'jump',
+      allowedPassword: 'jpw',
+      allowTcpipForward: true,
+      execHandler: () => ({ code: 0 }),
+    })
+    closers.push(() => jumpNode.close())
+
+    const targetNode = await startMockSshd({
+      hostKeyPem: targetHostKey.pair.private,
+      allowedUser: 'deploy',
+      allowedPassword: 'tpw',
+      onAuthGate: ({ method, client }, proceed) => {
+        if (method !== 'password') return false
+        const idx = targetGates.length
+        let markClosed!: () => void
+        const closed = new Promise<void>((resolve) => {
+          markClosed = resolve
+        })
+        client.once('close', () => markClosed())
+        targetGates.push({ proceed, closed })
+        targetWaiters[idx]?.()
+        return true
+      },
+      execHandler: (command) => {
+        targetExecCommands.push(command)
+        return { code: 0, stdout: `T:${command}\n` }
+      },
+    })
+    closers.push(() => targetNode.close())
+
+    const jumpServer: ManagedSshServer = {
+      id: 'jump-cancel-1',
+      alias: 'bastion',
+      host: '127.0.0.1',
+      port: jumpNode.port,
+      username: 'jump',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      credentialId: 'cred-jump',
+      hostKey: {
+        algorithm: jumpNode.algorithm,
+        fingerprint: jumpNode.fingerprint,
+        verifiedAt: 1,
+      },
+      updatedAt: 1,
+    }
+    const targetServer: ManagedSshServer = {
+      id: 'target-cancel-1',
+      alias: 'app-behind-jump',
+      host: '127.0.0.1',
+      port: targetNode.port,
+      username: 'deploy',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      jumpServerId: jumpServer.id,
+      credentialId: 'cred-target',
+      hostKey: {
+        algorithm: targetNode.algorithm,
+        fingerprint: targetNode.fingerprint,
+        verifiedAt: 1,
+      },
+      updatedAt: 1,
+    }
+    const directTarget: ManagedSshServer = {
+      ...targetServer,
+      id: 'target-direct-1',
+      alias: 'app-direct',
+      jumpServerId: undefined,
+    }
+    const credentials: SshCredentialMeta[] = [
+      { id: 'cred-jump', name: 'jump', authType: 'managed_password', updatedAt: 1 },
+      { id: 'cred-target', name: 'target', authType: 'managed_password', updatedAt: 1 },
+    ]
+    const secrets: SshSecretsPush = {
+      byId: {
+        'cred-jump': { password: 'jpw' },
+        'cred-target': { password: 'tpw' },
+      },
+      plainText: false,
+    }
+
+    const pool = new SshClientPool()
+    const internal = pool as unknown as {
+      connections: Map<string, unknown>
+      connecting: Map<string, unknown>
+    }
+
+    try {
+      // 1. surviveTurnEnd in-flight handshake survives disconnectSession({ keepHeld: true }),
+      //    and completes cleanly once auth finishes.
+      const keptExec = pool.exec({
+        sessionId: 'sess-keep',
+        server: directTarget,
+        allServers: [directTarget],
+        credentials,
+        secrets,
+        command: 'kept-cmd',
+        surviveTurnEnd: true,
+      })
+      await waitForTargetAuth(0)
+      expect(pool.disconnectSession('sess-keep', { keepHeld: true })).toBe(0)
+      expect(internal.connecting.size).toBe(1)
+      targetGates[0]!.proceed()
+      const keptOut = await keptExec
+      expect(keptOut.exitCode).toBe(0)
+      expect(keptOut.stdout).toBe('T:kept-cmd\n')
+      pool.disconnectSession('sess-keep')
+
+      // 2. Lease revocation cancels even held in-flight handshakes (surviveTurnEnd + acquireForForward).
+      const heldExec = pool
+        .exec({
+          sessionId: 'sess-held-rev',
+          server: directTarget,
+          allServers: [directTarget],
+          credentials,
+          secrets,
+          command: 'must-not-run-held',
+          surviveTurnEnd: true,
+        })
+        .catch((err: unknown) => err)
+      const heldFwd = pool
+        .acquireForForward({
+          sessionId: 'sess-held-rev',
+          server: directTarget,
+          allServers: [directTarget],
+          credentials,
+          secrets,
+        })
+        .catch((err: unknown) => err)
+      await waitForTargetAuth(1)
+      expect(pool.disconnectServers('sess-held-rev', [directTarget.id])).toBe(1)
+      await targetGates[1]!.closed
+      const [heldExecErr, heldFwdErr] = await Promise.all([heldExec, heldFwd])
+      expect(heldExecErr).toBeInstanceOf(SshExecAbortedError)
+      expect((heldExecErr as SshExecAbortedError).remoteStarted).toBe(false)
+      expect(heldFwdErr).toBeInstanceOf(Error)
+      expect(internal.connections.size).toBe(0)
+      expect(internal.connecting.size).toBe(0)
+
+      // 3. Invalidating the jump host (e.g. jump fingerprint reset) cancels an in-flight
+      //    multi-hop handshake to the target and closes BOTH bastion and target sockets.
+      const jumpExec = pool
+        .exec({
+          sessionId: 'sess-jump',
+          server: targetServer,
+          allServers: [jumpServer, targetServer],
+          credentials,
+          secrets,
+          command: 'must-not-run-jump',
+        })
+        .catch((err: unknown) => err)
+      await waitForTargetAuth(2)
+      expect(jumpNode.activeConnectionCount()).toBe(1)
+      expect(targetNode.activeConnectionCount()).toBe(1)
+      expect(pool.disconnectServersAcrossSessions([jumpServer.id])).toBe(1)
+      await targetGates[2]!.closed
+      await vi.waitFor(() => {
+        expect(jumpNode.activeConnectionCount()).toBe(0)
+        expect(targetNode.activeConnectionCount()).toBe(0)
+      })
+      const jumpErr = await jumpExec
+      expect(jumpErr).toBeInstanceOf(SshExecAbortedError)
+      expect((jumpErr as SshExecAbortedError).remoteStarted).toBe(false)
+      expect(internal.connections.size).toBe(0)
+      expect(internal.connecting.size).toBe(0)
+      expect(targetExecCommands).toEqual(['kept-cmd'])
+
+      // 4. Aborting a lone caller's AbortSignal during handshake closes the underlying socket
+      //    instead of leaking a connection into the pool.
+      const loneAc = new AbortController()
+      const loneExec = pool
+        .exec({
+          sessionId: 'sess-lone-abort',
+          server: directTarget,
+          allServers: [directTarget],
+          credentials,
+          secrets,
+          command: 'must-not-run-abort',
+          signal: loneAc.signal,
+        })
+        .catch((err: unknown) => err)
+      await waitForTargetAuth(3)
+      loneAc.abort()
+      await targetGates[3]!.closed
+      const loneErr = await loneExec
+      expect(loneErr).toBeInstanceOf(SshExecAbortedError)
+      expect((loneErr as SshExecAbortedError).remoteStarted).toBe(false)
+      expect(internal.connections.size).toBe(0)
+      expect(internal.connecting.size).toBe(0)
+      expect(targetExecCommands).toEqual(['kept-cmd'])
+
+      // 5. SSH-agent handshake stalled on signing (e.g. biometric prompt) closes both the SSH
+      //    socket and the agent socket immediately on lease revocation.
+      const agentDir = await mkdtemp(join(tmpdir(), 'kettu-agent-cancel-'))
+      closers.push(() => rm(agentDir, { recursive: true, force: true }))
+      const agentSocketPath =
+        process.platform === 'win32'
+          ? String.raw`\\.\pipe\kettu-cancel-${randomUUID()}`
+          : join(agentDir, 'agent.sock')
+
+      let signStartedResolve!: () => void
+      const signStarted = new Promise<void>((resolve) => {
+        signStartedResolve = resolve
+      })
+      let activeAgentSockets = 0
+      const agentSockets = new Set<Socket>()
+      const agentServer = createServer((sock) => {
+        activeAgentSockets++
+        agentSockets.add(sock)
+        sock.once('close', () => {
+          activeAgentSockets--
+          agentSockets.delete(sock)
+        })
+        const proto = new AgentProtocol(false)
+        sock.pipe(proto).pipe(sock)
+        proto.on('identities', (req) => {
+          proto.getIdentitiesReply(req, [clientKey.key])
+        })
+        proto.on('sign', () => {
+          // Hold signing open indefinitely until client disconnects.
+          signStartedResolve()
+        })
+      })
+      await new Promise<void>((resolve) => agentServer.listen(agentSocketPath, resolve))
+      closers.push(
+        () =>
+          new Promise<void>((resolve) => {
+            agentServer.close(() => resolve())
+            for (const sock of agentSockets) {
+              sock.destroy()
+            }
+          }),
+      )
+
+      const agentNode = await startMockSshd({
+        hostKeyPem: targetHostKey.pair.private,
+        allowedUser: 'deploy',
+        allowedKey: clientKey.key,
+        execHandler: (command) => {
+          targetExecCommands.push(command)
+          return { code: 0, stdout: 'should-never-run\n' }
+        },
+      })
+      closers.push(() => agentNode.close())
+
+      const agentServerCfg: ManagedSshServer = {
+        id: 'agent-cancel-1',
+        alias: 'agent-box',
+        host: '127.0.0.1',
+        port: agentNode.port,
+        username: 'deploy',
+        groups: [],
+        tier: 'standard',
+        note: '',
+        credentialId: 'cred-agent-cancel',
+        hostKey: {
+          algorithm: agentNode.algorithm,
+          fingerprint: agentNode.fingerprint,
+          verifiedAt: 1,
+        },
+        updatedAt: 1,
+      }
+      const agentCreds: SshCredentialMeta[] = [
+        {
+          id: 'cred-agent-cancel',
+          name: 'agent',
+          authType: 'ssh_agent',
+          agentProvider: 'custom',
+          agentSocketPath,
+          updatedAt: 1,
+        },
+      ]
+
+      const agentExec = pool
+        .exec({
+          sessionId: 'sess-agent-rev',
+          server: agentServerCfg,
+          allServers: [agentServerCfg],
+          credentials: agentCreds,
+          secrets: { byId: {}, plainText: false },
+          command: 'must-not-run-agent',
+        })
+        .catch((err: unknown) => err)
+      await signStarted
+      expect(pool.disconnectServers('sess-agent-rev', [agentServerCfg.id])).toBe(1)
+      const agentErr = await agentExec
+      expect(agentErr).toBeInstanceOf(SshExecAbortedError)
+      expect((agentErr as SshExecAbortedError).remoteStarted).toBe(false)
+      await vi.waitFor(() => {
+        expect(agentNode.activeConnectionCount()).toBe(0)
+        expect(activeAgentSockets).toBe(0)
+      })
+      expect(internal.connections.size).toBe(0)
+      expect(internal.connecting.size).toBe(0)
+      expect(targetExecCommands).toEqual(['kept-cmd'])
+    } finally {
+      pool.disconnectAll()
+    }
+  }, 20_000)
+
+  it('aborts in-flight ssh_exec, ssh_read_file, and ssh_forward_port through SshTools on lease revoke, session cleanup, and fingerprint invalidation', async () => {
+    const hostKey = generateEd25519Key()
+    const ranCommands: string[] = []
+    const gates: Array<{ proceed: () => void; closed: Promise<void> }> = []
+    const waiters: Array<() => void> = []
+    const waitForAuth = (index: number): Promise<void> => {
+      if (gates.length > index) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        waiters[index] = resolve
+      })
+    }
+
+    const node = await startMockSshd({
+      hostKeyPem: hostKey.pair.private,
+      allowedUser: 'ops',
+      allowedPassword: 'pw',
+      onAuthGate: ({ method, client }, proceed) => {
+        if (method !== 'password') return false
+        const idx = gates.length
+        let markClosed!: () => void
+        const closed = new Promise<void>((resolve) => {
+          markClosed = resolve
+        })
+        client.once('close', () => markClosed())
+        gates.push({ proceed, closed })
+        waiters[idx]?.()
+        return true
+      },
+      execHandler: (command) => {
+        ranCommands.push(command)
+        return { code: 0, stdout: `ran:${command}\n` }
+      },
+      files: { '/var/log/app.log': 'secret-line\n' },
+    })
+    closers.push(() => node.close())
+
+    const server: ManagedSshServer = {
+      id: 'tools-cancel-1',
+      alias: 'tools-node',
+      host: '127.0.0.1',
+      port: node.port,
+      username: 'ops',
+      credentialId: 'cred-tools-pw',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      hostKey: { algorithm: node.algorithm, fingerprint: node.fingerprint, verifiedAt: 1 },
+      updatedAt: 1,
+    }
+    const vault: SshVaultSnapshot = {
+      enabled: true,
+      plainTextSecrets: false,
+      servers: [server],
+      credentials: [
+        { id: 'cred-tools-pw', name: 'pw', authType: 'managed_password', updatedAt: 1 },
+      ],
+    }
+    const secrets: SshSecretsPush = {
+      byId: { 'cred-tools-pw': { password: 'pw' } },
+      plainText: false,
+    }
+    const audits: SshAuditRecord[] = []
+    const tools = new SshTools({
+      hostName: () => 'Test Mac',
+      vault: () => vault,
+      secrets: () => secrets,
+      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'Claude Code' }),
+      askAccess: () => ({
+        entryId: 'a',
+        answer: Promise.resolve({ decision: 'deny' as const, durationMinutes: 30 as const }),
+      }),
+      settleAccess: () => {},
+      askExec: () => ({
+        entryId: 'e',
+        answer: Promise.resolve({ decision: 'deny' as const }),
+      }),
+      recordExecDirect: () => 'direct-1',
+      updateExec: () => {},
+      askRollout: () => Promise.resolve({ decision: 'stop' }),
+      recordAlert: () => {},
+      audit: (rec) => audits.push(rec),
+    })
+
+    const internalPool = tools.pool as unknown as {
+      connections: Map<string, unknown>
+      connecting: Map<string, unknown>
+    }
+
+    try {
+      // 1. Lease revocation during in-flight ssh_exec cancels handshake and prevents command execution.
+      const lease1 = tools.leases.grant({
+        sessionId: 'sess-t1',
+        agentName: 'Claude Code',
+        servers: [server],
+        level: 'exec',
+        durationMinutes: 30,
+        approvedByDevice: 'Test Mac',
+      })
+      const execCall = tools.call(SSH_EXEC, { servers: [server.alias], command: 'uptime' }, {
+        sessionId: 'sess-t1',
+      } as never)
+      await waitForAuth(0)
+      expect(tools.revokeLeasesFromUi({ leaseId: lease1.id })).toBe(1)
+      await gates[0]!.closed
+      const execRes = await execCall
+      expect(JSON.stringify(execRes.structuredContent)).toContain('"status":"cancelled"')
+      expect(ranCommands).toEqual([])
+      expect(internalPool.connections.size).toBe(0)
+      expect(
+        audits.some((a) => a.action === 'revoke' && a.summary.includes('1 connections closed')),
+      ).toBe(true)
+
+      // 2. Session termination (cleanupSession) during in-flight ssh_read_file cancels handshake.
+      tools.leases.grant({
+        sessionId: 'sess-t2',
+        agentName: 'Claude Code',
+        servers: [server],
+        level: 'read',
+        durationMinutes: 30,
+        approvedByDevice: 'Test Mac',
+      })
+      const readCall = tools.call(
+        SSH_READ_FILE,
+        { server: server.alias, path: '/var/log/app.log' },
+        { sessionId: 'sess-t2' } as never,
+      )
+      await waitForAuth(1)
+      tools.cleanupSession('sess-t2')
+      await gates[1]!.closed
+      const readRes = await readCall
+      expect(readRes.isError).toBe(true)
+      expect((readRes.content[0] as { text: string }).text).toMatch(/cancelled during disconnect/i)
+      expect(internalPool.connections.size).toBe(0)
+
+      // 3. Vault invalidation (fingerprint reset) during in-flight ssh_forward_port cancels handshake
+      //    and never binds a local port forward.
+      tools.leases.grant({
+        sessionId: 'sess-t3',
+        agentName: 'Claude Code',
+        servers: [server],
+        level: 'read',
+        durationMinutes: 30,
+        approvedByDevice: 'Test Mac',
+      })
+      const fwdCall = tools.call(SSH_FORWARD_PORT, { server: server.alias, remotePort: 8080 }, {
+        sessionId: 'sess-t3',
+      } as never)
+      await waitForAuth(2)
+      tools.onVaultServersInvalidated([server.id])
+      await gates[2]!.closed
+      const fwdRes = await fwdCall
+      expect(fwdRes.isError).toBe(true)
+      expect((fwdRes.content[0] as { text: string }).text).toMatch(/cancelled during disconnect/i)
+      expect(tools.portForwards.list()).toEqual([])
+      expect(internalPool.connections.size).toBe(0)
+      expect(internalPool.connecting.size).toBe(0)
+    } finally {
+      tools.disconnectAll()
+    }
+  }, 20_000)
 })
