@@ -122,6 +122,9 @@ const SESSION_ANSWERS = [
   'isAgySessionPoisoned',
 ]
 
+/** The members whose second argument is the session the connection that runs it answers for. */
+const PARENT_ANSWERS = ['ensureSubagentLoaded']
+
 export class FolderConnections<C extends AgentConnection> implements AgentConnection {
   readonly closed: Promise<void>
   // What the held connection offers, read as it is asked, since one that negotiates its protocol
@@ -146,6 +149,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   declare readContext?: Optional<'readContext'>
   declare readContextEstimates?: Optional<'readContextEstimates'>
   declare isAgySessionPoisoned?: Optional<'isAgySessionPoisoned'>
+  declare ensureSubagentLoaded?: Optional<'ensureSubagentLoaded'>
   protected readonly held: C
   protected open: C | null = null
   private opening: Promise<C> | null = null
@@ -173,23 +177,25 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
       this.close()
     })
     // What the process answers for itself, outside any session, comes from the held one.
-    for (const name of HELD_ANSWERS) this.forward(name, false)
+    for (const name of HELD_ANSWERS) this.forward(name, null)
     // What a session asks goes to the connection that runs it.
-    for (const name of SESSION_ANSWERS) this.forward(name, true)
+    for (const name of SESSION_ANSWERS) this.forward(name, 0)
+    for (const name of PARENT_ANSWERS) this.forward(name, 1)
   }
 
   /**
    * Makes `name` answer as the connection it stands for does, when that has it: for a session's
-   * question the connection that runs the session, else the held one.
+   * question the connection that runs the session, named by the argument at `sessionAt`, else the
+   * held one.
    */
-  private forward(name: string, bySession: boolean): void {
+  private forward(name: string, sessionAt: number | null): void {
     Object.defineProperty(this, name, {
       configurable: true,
       enumerable: true,
       get: (): ((...args: unknown[]) => unknown) | undefined => {
         if (typeof (this.held as unknown as Members)[name] !== 'function') return undefined
         return (...args: unknown[]) => {
-          const target: C = bySession ? this.of(String(args[0])) : this.held
+          const target: C = sessionAt === null ? this.held : this.of(String(args[sessionAt]))
           return (target as unknown as Members)[name]?.(...args)
         }
       },
