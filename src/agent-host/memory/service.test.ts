@@ -11,11 +11,15 @@ import {
 } from '@shared/memory'
 import {
   pluginMemoryBackendId,
+  type PluginMemoryBackendAnswer,
   type PluginMemoryBackendDecl,
   type PluginMemoryBackendInfo,
   type PluginMemoryBackendState,
   type PluginMemoryCapabilities,
+  type PluginMemoryCreateRequest,
   type PluginMemoryEntry,
+  type PluginMemoryListRequest,
+  type PluginMemoryListResult,
   type PluginMemoryScope,
 } from '@shared/plugin-memory'
 import type { InstalledMemoryBackend } from '../plugins/service'
@@ -1319,6 +1323,36 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
     failDeleteOnce?: boolean
     returnFalseDeleteOnce?: boolean
     beforeCreate?: () => Promise<void>
+    /** When true, partitions stored entries by PluginMemoryScope instead of one flat map. */
+    isolateScopes?: boolean
+    scopedEntries?: Map<string, Map<string, PluginMemoryEntry>>
+    listOverride?: (
+      payload: PluginMemoryListRequest,
+    ) => Promise<PluginMemoryBackendAnswer<PluginMemoryListResult> | null>
+    createOverride?: (
+      payload: PluginMemoryCreateRequest,
+    ) => Promise<PluginMemoryBackendAnswer<PluginMemoryEntry> | null>
+  }
+
+  function pluginScopeKey(scope: PluginMemoryScope): string {
+    if (scope.layer === 'global') return 'global'
+    if (scope.layer === 'project') return `project:${scope.projectKey}`
+    return `bot:${scope.botId}`
+  }
+
+  function entriesForScope(
+    store: FakeBackendStore,
+    scope: PluginMemoryScope,
+  ): Map<string, PluginMemoryEntry> {
+    if (!store.isolateScopes) return store.entries
+    const key = pluginScopeKey(scope)
+    let map = store.scopedEntries?.get(key)
+    if (!map) {
+      map = new Map()
+      store.scopedEntries ??= new Map()
+      store.scopedEntries.set(key, map)
+    }
+    return map
   }
 
   function makeBackendStore(
@@ -1413,7 +1447,11 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
         list: async (backendId, payload) => {
           const s = byFullId.get(backendId)!
           s.scopesSeen.push(payload.scope)
-          const all = [...s.entries.values()]
+          if (s.listOverride) {
+            const custom = await s.listOverride(payload)
+            if (custom !== null) return custom
+          }
+          const all = [...entriesForScope(s, payload.scope).values()]
           const filtered = payload.query
             ? all.filter((e) =>
                 `${e.title} ${e.description} ${e.body}`
@@ -1435,13 +1473,17 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
         get: async (backendId, payload) => {
           const s = byFullId.get(backendId)!
           s.scopesSeen.push(payload.scope)
-          return { ok: true, result: s.entries.get(payload.id) ?? null }
+          return { ok: true, result: entriesForScope(s, payload.scope).get(payload.id) ?? null }
         },
         create: async (backendId, payload) => {
           const s = byFullId.get(backendId)!
           if (s.beforeCreate) await s.beforeCreate()
           s.scopesSeen.push(payload.scope)
           s.createCalls++
+          if (s.createOverride) {
+            const custom = await s.createOverride(payload)
+            if (custom !== null) return custom
+          }
           const entry: PluginMemoryEntry = {
             id: `Mem0:item_${nextId++}`,
             title: payload.draft.title,
@@ -1452,7 +1494,7 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
             source: payload.source,
             externalUrl: `https://app.mem0.ai/memories/${nextId - 1}`,
           }
-          s.entries.set(entry.id, entry)
+          entriesForScope(s, payload.scope).set(entry.id, entry)
           return { ok: true, result: entry }
         },
         update: async (backendId, payload) => {
@@ -2369,6 +2411,329 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
       (entry) => entry.level === 'warn' && entry.message.includes('Could not record memory undo'),
     )
     expect(undoWarns).toHaveLength(6)
+  })
+
+  async function seedClaudeMemories(
+    files: Record<string, string>,
+    targetProject = project,
+  ): Promise<void> {
+    const folder = claudeMemoryDir(claudeDir, targetProject)
+    await mkdir(folder, { recursive: true })
+    for (const [name, text] of Object.entries(files)) {
+      await writeFile(path.join(folder, name), text)
+    }
+  }
+
+  it('routes importScan and import to the active external plugin backend without writing to builtin (#7771)', async () => {
+    await seedClaudeMemories({
+      'MEMORY.md':
+        '- [Use pnpm](use-pnpm.md) - the package manager\n- [Short replies](short-replies.md) - tone\n',
+      'use-pnpm.md':
+        '---\nname: use-pnpm\ndescription: The project uses pnpm\ntype: project\n---\n\nAlways pnpm.\n',
+      'short-replies.md':
+        '---\nname: short-replies\ndescription: Keep replies short\ntype: user\n---\n\nShort.\n',
+      'leaked.md': `---\nname: leaked\ndescription: A token\n---\n\nghp_${'a1'.repeat(18)}\n`,
+    })
+
+    const store = makeBackendStore(PLUGIN_A, 'mem0')
+    store.isolateScopes = true
+    const { memory } = serviceWithPlugins([store])
+
+    // Pre-seed builtin with one matching entry to prove active plugin scan/import ignores inactive builtin.
+    await memory.save(scopeOf(), null, { ...draft('Use pnpm'), body: 'Always pnpm.' }, USER)
+    const builtinProjDir = path.join(root, 'projects', projectDirName(project))
+    const builtinProjFilesBefore = (await readdir(builtinProjDir)).sort()
+
+    // Switch defaultBackend to the external plugin.
+    await memory.setProviders({ defaultBackend: BACKEND_A })
+
+    const scan = await memory.importScan()
+    expect(scan.sources).toHaveLength(1)
+    expect(scan.sources[0]!.entries.map((entry) => entry.title).sort()).toEqual([
+      'Short replies',
+      'Use pnpm',
+    ])
+    expect((await memory.overview()).importable).toBe(2)
+
+    const short = scan.sources[0]!.entries.find((entry) => entry.title === 'Short replies')!
+    const result = await memory.import([{ agentId: AGENT, project }], [short.key])
+    expect(result).toEqual({ imported: 2, skipped: 0, global: 1 })
+    expect(store.createCalls).toBe(2)
+
+    // Entries exist in the active external plugin under their respective scopes, with portable projectKey.
+    expect(await memory.list(scopeOf())).toMatchObject([
+      {
+        title: 'Use pnpm',
+        body: 'Always pnpm.',
+        source: { agentId: AGENT, sessionId: null },
+      },
+    ])
+    expect(await memory.list(GLOBAL)).toMatchObject([
+      {
+        title: 'Short replies',
+        body: 'Short.',
+        source: { agentId: AGENT, sessionId: null },
+      },
+    ])
+    const projectScopes = store.scopesSeen.filter((s) => s.layer === 'project')
+    expect(projectScopes.length).toBeGreaterThan(0)
+    for (const ps of projectScopes) {
+      expect(ps.projectKey).not.toContain(dir)
+      expect(ps.projectKey).not.toMatch(/^[\\/~]|^[A-Za-z]:/)
+      expect(ps.projectName).toBe('Shop')
+    }
+
+    // Builtin storage MUST remain untouched (no global folder created, no extra project files written).
+    expect(await readdir(path.join(root, 'global')).catch(() => [])).toEqual([])
+    expect((await readdir(builtinProjDir)).sort()).toEqual(builtinProjFilesBefore)
+
+    // Deduplication now reflects the active external plugin backend.
+    expect((await memory.importScan()).sources).toEqual([])
+    const overviewAfter = await memory.overview()
+    expect(overviewAfter.importable).toBe(0)
+    expect(overviewAfter.global).toMatchObject([{ title: 'Short replies', body: 'Short.' }])
+
+    // Re-importing skips both entries without calling create again.
+    expect(await memory.import([{ agentId: AGENT, project }], [short.key])).toEqual({
+      imported: 0,
+      skipped: 2,
+      global: 0,
+    })
+    expect(store.createCalls).toBe(2)
+
+    // Switching back to builtin confirms builtin global still has 0 entries and builtin project still has only Use pnpm.
+    await memory.setProviders({ defaultBackend: 'builtin' })
+    expect(await memory.list(GLOBAL)).toEqual([])
+    expect((await memory.list(scopeOf())).map((entry) => entry.title)).toEqual(['Use pnpm'])
+    expect((await memory.overview()).importable).toBe(1)
+  })
+
+  it('supports mixed per-layer routing during importScan and import (#7771)', async () => {
+    await seedClaudeMemories({
+      'MEMORY.md': '- [Use pnpm](use-pnpm.md) - pkg\n- [Short replies](short-replies.md) - tone\n',
+      'use-pnpm.md':
+        '---\nname: use-pnpm\ndescription: Use pnpm\ntype: project\n---\n\nAlways pnpm.\n',
+      'short-replies.md':
+        '---\nname: short-replies\ndescription: Short tone\ntype: user\n---\n\nShort.\n',
+    })
+
+    const store = makeBackendStore(PLUGIN_A, 'mem0')
+    store.isolateScopes = true
+    const { memory } = serviceWithPlugins([store])
+
+    // Global -> plugin A, Project -> builtin.
+    await memory.setProviders({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: BACKEND_A },
+    })
+
+    const scan = await memory.importScan()
+    const short = scan.sources[0]!.entries.find((entry) => entry.title === 'Short replies')!
+    expect(await memory.import([{ agentId: AGENT, project }], [short.key])).toEqual({
+      imported: 2,
+      skipped: 0,
+      global: 1,
+    })
+
+    // Global entry went to plugin A (not builtin global), project entry went to builtin project (not plugin A).
+    expect(store.createCalls).toBe(1)
+    expect(await memory.list(GLOBAL)).toMatchObject([{ title: 'Short replies', body: 'Short.' }])
+    expect(await readdir(path.join(root, 'global')).catch(() => [])).toEqual([])
+    expect(await memory.list(scopeOf())).toMatchObject([{ id: 'use-pnpm', title: 'Use pnpm' }])
+    expect(store.scopesSeen.some((s) => s.layer === 'project')).toBe(false)
+    expect((await memory.importScan()).sources).toEqual([])
+    expect((await memory.overview()).importable).toBe(0)
+
+    // Reverse split: Project -> plugin A, Global -> builtin.
+    await memory.setProviders({
+      defaultBackend: 'builtin',
+      layerOverrides: { project: BACKEND_A },
+    })
+    const reverseScan = await memory.importScan()
+    expect(reverseScan.sources[0]?.entries.map((entry) => entry.title).sort()).toEqual([
+      'Short replies',
+      'Use pnpm',
+    ])
+    const reverseShort = reverseScan.sources[0]!.entries.find(
+      (entry) => entry.title === 'Short replies',
+    )!
+    expect(await memory.import([{ agentId: AGENT, project }], [reverseShort.key])).toEqual({
+      imported: 2,
+      skipped: 0,
+      global: 1,
+    })
+    expect(store.createCalls).toBe(2)
+    expect(await memory.list(scopeOf())).toMatchObject([
+      { title: 'Use pnpm', body: 'Always pnpm.' },
+    ])
+    expect(await memory.list(GLOBAL)).toMatchObject([{ id: 'short-replies', body: 'Short.' }])
+    expect((await memory.importScan()).sources).toEqual([])
+    expect((await memory.overview()).importable).toBe(0)
+  })
+
+  it('refuses import to degraded or read-only external backends without touching builtin and allows targeting healthy layers (#7771)', async () => {
+    await seedClaudeMemories({
+      'MEMORY.md': '- [Use pnpm](use-pnpm.md) - pkg\n- [Short replies](short-replies.md) - tone\n',
+      'use-pnpm.md':
+        '---\nname: use-pnpm\ndescription: Use pnpm\ntype: project\n---\n\nAlways pnpm.\n',
+      'short-replies.md':
+        '---\nname: short-replies\ndescription: Short tone\ntype: user\n---\n\nShort.\n',
+    })
+
+    const needsSetupStore = makeBackendStore(
+      PLUGIN_A,
+      'mem0',
+      {},
+      ['global', 'project', 'bot'],
+      'needs_setup',
+    )
+    const readOnlyStore = makeBackendStore(PLUGIN_B, 'readonly-kb', {
+      write: false,
+      update: false,
+      delete: false,
+    })
+    readOnlyStore.isolateScopes = true
+    const { memory } = serviceWithPlugins([needsSetupStore, readOnlyStore])
+
+    // 1. Degraded default backend (needs_setup): overview reports degraded state, import rejects with unavailable, builtin stays empty.
+    await memory.setProviders({ defaultBackend: BACKEND_A })
+    const degradedOverview = await memory.overview()
+    expect(degradedOverview.layers?.global.state).toBe('needs_setup')
+    expect(degradedOverview.layers?.project.state).toBe('needs_setup')
+    expect(degradedOverview.importable).toBe(2)
+
+    try {
+      await memory.import([{ agentId: AGENT, project }], [])
+      expect.unreachable('expected unavailable error')
+    } catch (error) {
+      expect(error).toBeInstanceOf(MemoryError)
+      expect((error as MemoryError).code).toBe('unavailable')
+      expect((error as MemoryError).pluginCode).toBe('needs_setup')
+    }
+    expect(await readdir(path.join(root, 'global')).catch(() => [])).toEqual([])
+    expect(await readdir(path.join(root, 'projects')).catch(() => [])).toEqual([])
+
+    // 2. Read-only default backend: import rejects with read_only and never writes to builtin.
+    await memory.setProviders({ defaultBackend: BACKEND_B })
+    const roOverview = await memory.overview()
+    expect(roOverview.layers?.global.capabilities?.write).toBe(false)
+    expect(roOverview.layers?.project.capabilities?.write).toBe(false)
+    expect(await code(memory.import([{ agentId: AGENT, project }], []))).toBe('read_only')
+    expect(await readdir(path.join(root, 'global')).catch(() => [])).toEqual([])
+    expect(await readdir(path.join(root, 'projects')).catch(() => [])).toEqual([])
+
+    // 3. Mixed read-only global + writable builtin project:
+    //    - Targeting global fails atomically before writing project.
+    //    - Importing with global: [] succeeds into project without failing on read-only global.
+    await memory.setProviders({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: BACKEND_B },
+    })
+    const scan = await memory.importScan()
+    const short = scan.sources[0]!.entries.find((entry) => entry.title === 'Short replies')!
+    expect(await code(memory.import([{ agentId: AGENT, project }], [short.key]))).toBe('read_only')
+    expect(await memory.list(scopeOf())).toEqual([])
+
+    expect(await memory.import([{ agentId: AGENT, project }], [])).toEqual({
+      imported: 2,
+      skipped: 0,
+      global: 0,
+    })
+    expect((await memory.list(scopeOf())).map((e) => e.title).sort()).toEqual([
+      'Short replies',
+      'Use pnpm',
+    ])
+    expect(await readdir(path.join(root, 'global')).catch(() => [])).toEqual([])
+  })
+
+  it('paginates external list for dedup, skips plugin duplicate responses, fails open in scan, and invalidates on partial create error (#7771)', async () => {
+    await seedClaudeMemories({
+      'MEMORY.md': '- [Use pnpm](use-pnpm.md) - pkg\n- [Short replies](short-replies.md) - tone\n',
+      'use-pnpm.md':
+        '---\nname: use-pnpm\ndescription: Use pnpm\ntype: project\n---\n\nAlways pnpm.\n',
+      'short-replies.md':
+        '---\nname: short-replies\ndescription: Short tone\ntype: user\n---\n\nShort.\n',
+    })
+
+    const store = makeBackendStore(PLUGIN_A, 'mem0')
+    store.isolateScopes = true
+    const { memory, logs } = serviceWithPlugins([store])
+    await memory.setProviders({ defaultBackend: BACKEND_A })
+
+    // 1. Paginate past 100 entries on external backend so an entry on page 2 is still deduplicated.
+    const page2Entries: PluginMemoryEntry[] = Array.from({ length: 105 }, (_, i) => ({
+      id: `Mem0:seed_${i}`,
+      title: i === 103 ? 'Use pnpm' : `Seed ${i}`,
+      description: `Seed desc ${i}`,
+      body: i === 103 ? 'Always pnpm.\r\n' : `Seed body ${i}`,
+      createdAt: now,
+      updatedAt: now,
+    }))
+    store.listOverride = async (payload) => {
+      if (payload.scope.layer !== 'project') return null
+      const items = page2Entries.slice(payload.offset, payload.offset + payload.limit)
+      return {
+        ok: true,
+        result: {
+          items,
+          hasMore: payload.offset + items.length < page2Entries.length,
+          total: page2Entries.length,
+          mode: 'keyword',
+        },
+      }
+    }
+
+    const pagedScan = await memory.importScan()
+    expect(pagedScan.sources[0]?.entries.map((e) => e.title)).toEqual(['Short replies'])
+    expect((await memory.overview()).importable).toBe(1)
+
+    // 2. Runtime list() failure fails open in overview() / importScan(), while import() rejects cleanly.
+    store.listOverride = async () => ({
+      ok: false,
+      code: 'auth_failed',
+      message: 'API key rejected',
+    })
+    now += 60_000
+    const failedScan = await memory.importScan()
+    expect(failedScan.sources[0]?.entries).toHaveLength(2)
+    expect(
+      logs.some((entry) => entry.level === 'warn' && entry.message.includes('import scan')),
+    ).toBe(true)
+    const failedOverview = await memory.overview()
+    expect(failedOverview.layers?.global.state).toBe('error')
+    expect(await code(memory.import([{ agentId: AGENT, project }], []))).toBe('unavailable')
+
+    // 3. Server-side `duplicate` error on create() counts as skipped without failing the batch.
+    store.listOverride = undefined
+    store.createOverride = async (payload) => {
+      if (payload.draft.title === 'Use pnpm') {
+        return { ok: false, code: 'duplicate', message: 'Already exists remotely' }
+      }
+      return null
+    }
+    expect(await memory.import([{ agentId: AGENT, project }], [])).toEqual({
+      imported: 1,
+      skipped: 1,
+      global: 0,
+    })
+    expect((await memory.list(scopeOf())).map((e) => e.title)).toEqual(['Short replies'])
+
+    // 4. Mid-batch create() failure after >= 1 write still notifies onChange so cache invalidates.
+    await seedClaudeMemories({
+      'third.md': '---\nname: third\ndescription: Third\ntype: project\n---\n\nThird note.\n',
+    })
+    let createAttempt = 0
+    store.createOverride = async () => {
+      createAttempt++
+      if (createAttempt === 2) {
+        return { ok: false, code: 'rate_limited', message: 'Too many requests' }
+      }
+      return null
+    }
+    let changes = 0
+    memory.onChange(() => changes++)
+    expect(await code(memory.import([{ agentId: AGENT, project }], []))).toBe('unavailable')
+    expect(changes).toBe(1)
   })
 })
 
