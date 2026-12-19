@@ -60,6 +60,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import { RingSpinner } from '@renderer/components/ui/spinner'
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -145,7 +146,13 @@ import {
   type SessionMenuItem,
   type SessionMenuPlace,
 } from './session-menu-model'
-import { confirmArchive } from './archive-confirm-model'
+import {
+  confirmArchive,
+  useAnyArchiveChecking,
+  useAnyArchivePending,
+  useArchiveChecking,
+  useArchivePending,
+} from './archive-confirm-model'
 import { workAtStake, type WorkItem } from './running-work'
 import { RunningWorkList } from './running-work-list'
 import { dissolveRows } from './row-dust'
@@ -193,9 +200,14 @@ function useInFront(sessionId: string): boolean {
  * left; the toast names the failure when some did not, since a second toast would replace it.
  */
 function archiveWithUndo(ids: readonly string[], title: string, subSessions?: boolean): void {
-  void confirmArchive(ids, subSessions).then((answer) => {
-    if (answer) archiveNow(ids, title, answer.subSessions)
-  })
+  void confirmArchive(ids, subSessions).then(
+    (answer) => {
+      if (answer) archiveNow(ids, title, answer.subSessions)
+    },
+    (error: unknown) => {
+      toast(errorMessage(error))
+    },
+  )
 }
 
 /** How many unselected sub-sessions in the list these sessions have, which archiving alone leaves there. */
@@ -332,6 +344,8 @@ export function SessionMenuItems({
   const resume = resumeCommand(summary, hostPath(sessionFolder(summary)))
   const { id } = summary
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[id]))
+  const archiveChecking = useArchiveChecking(id)
+  const archivePending = useArchivePending(id)
   const terminalCount = useTerminalsStore((s) => (terminal ? terminalsOf(s.byId, id).length : 0))
   const subSessions = useListedSubSessions([id])
   const showFinished = useViewStore((s) => s.showFinishedSubagents)
@@ -754,10 +768,20 @@ export function SessionMenuItems({
           )
         }
         const title = t('row.archived', { title: sessionTitle(summary) })
+        const archiveIcon = archivePending ? (
+          <RingSpinner aria-hidden className="size-3.5" />
+        ) : (
+          <MenuGlyph icon={Archive01Icon} />
+        )
         if (subSessions === 0) {
           return (
-            <DropdownMenuItem key={name} {...props} onClick={() => archiveWithUndo([id], title)}>
-              <MenuGlyph icon={Archive01Icon} />
+            <DropdownMenuItem
+              key={name}
+              {...props}
+              disabled={archiveChecking}
+              onClick={() => archiveWithUndo([id], title)}
+            >
+              {archiveIcon}
               {t('row.archive')}
               {shortcut}
             </DropdownMenuItem>
@@ -765,16 +789,21 @@ export function SessionMenuItems({
         }
         return (
           <Fragment key={name}>
-            <DropdownMenuItem {...props} onClick={() => archiveWithUndo([id], title, true)}>
-              <MenuGlyph icon={Archive01Icon} />
+            <DropdownMenuItem
+              {...props}
+              disabled={archiveChecking}
+              onClick={() => archiveWithUndo([id], title, true)}
+            >
+              {archiveIcon}
               {t('row.archiveAll')}
               {shortcut}
             </DropdownMenuItem>
             <DropdownMenuItem
               data-accelerator={ARCHIVE_ALONE}
+              disabled={archiveChecking}
               onClick={() => archiveWithUndo([id], title, false)}
             >
-              <MenuGlyph icon={Archive01Icon} />
+              {archiveIcon}
               {t('row.archiveAlone')}
               <DropdownMenuShortcut>{shortcutLabel(ARCHIVE_ALONE)}</DropdownMenuShortcut>
             </DropdownMenuItem>
@@ -963,6 +992,8 @@ export function MultiSessionMenuItems({
   )
   const listed = summaries.map((s) => s.id)
   const subSessions = useListedSubSessions(listed)
+  const archiveChecking = useAnyArchiveChecking(listed)
+  const archivePending = useAnyArchivePending(listed)
   const groups = multiSessionMenuGroups(
     summaries,
     (index) => front[index] ?? false,
@@ -1058,10 +1089,20 @@ export function MultiSessionMenuItems({
                   clearSelection()
                   archiveWithUndo(listed, t('row.archivedCount', { count }), subSessions)
                 }
+                const archiveIcon = archivePending ? (
+                  <RingSpinner aria-hidden className="size-3.5" />
+                ) : (
+                  <MenuGlyph icon={Archive01Icon} />
+                )
                 if (subSessions === 0) {
                   return (
-                    <DropdownMenuItem key={name} {...props} onClick={archive()}>
-                      <MenuGlyph icon={Archive01Icon} />
+                    <DropdownMenuItem
+                      key={name}
+                      {...props}
+                      disabled={archiveChecking}
+                      onClick={archive()}
+                    >
+                      {archiveIcon}
                       {t('row.archiveCount', { count })}
                       {shortcut(accelerator)}
                     </DropdownMenuItem>
@@ -1069,13 +1110,17 @@ export function MultiSessionMenuItems({
                 }
                 return (
                   <Fragment key={name}>
-                    <DropdownMenuItem {...props} onClick={archive(true)}>
-                      <MenuGlyph icon={Archive01Icon} />
+                    <DropdownMenuItem {...props} disabled={archiveChecking} onClick={archive(true)}>
+                      {archiveIcon}
                       {t('row.archiveAll')}
                       {shortcut(accelerator)}
                     </DropdownMenuItem>
-                    <DropdownMenuItem data-accelerator={ARCHIVE_ALONE} onClick={archive(false)}>
-                      <MenuGlyph icon={Archive01Icon} />
+                    <DropdownMenuItem
+                      data-accelerator={ARCHIVE_ALONE}
+                      disabled={archiveChecking}
+                      onClick={archive(false)}
+                    >
+                      {archiveIcon}
                       {t('row.archiveAloneCount', { count })}
                       {shortcut(ARCHIVE_ALONE)}
                     </DropdownMenuItem>
@@ -1421,7 +1466,10 @@ function DeleteSessionDialogInner({
         .find((status) => status?.sharesSignIn)?.harnessName ?? null,
   )
   // Archive keeps what it archives for every session that supports archiving.
+  const targetIds = targets.map((s) => s.id)
   const canArchive = targets.length > 0 && targets.every(canArchiveSession)
+  const archiveChecking = useAnyArchiveChecking(targetIds)
+  const archivePending = useAnyArchivePending(targetIds)
   const remove = async () => {
     // Closed first: the rows turn to dust once nothing covers them.
     onOpenChange(false)
@@ -1501,17 +1549,19 @@ function DeleteSessionDialogInner({
               variant="outline"
               size="dialog"
               className="sm:mr-auto"
+              disabled={archiveChecking}
               onClick={() => {
                 onOpenChange(false)
                 clearSelection()
                 archiveWithUndo(
-                  targets.map((s) => s.id),
+                  targetIds,
                   several
                     ? t('row.archivedCount', { count: targets.length })
                     : t('row.archived', { title }),
                 )
               }}
             >
+              {archivePending && <RingSpinner aria-hidden />}
               {t('row.archiveInstead')}
             </Button>
           )}

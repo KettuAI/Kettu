@@ -6300,4 +6300,248 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toBeNull()
     })
   })
+
+  describe('focus media cooldown and sidebar archive confirmation guard (#7136)', () => {
+    const makeSummary = (id: string, parentId: string | null = null): SessionSummary => ({
+      id,
+      agentId: 'claude-code',
+      projectPath: '/project',
+      scratch: false,
+      acpSessionId: null,
+      status: 'ready',
+      title: `Session ${id}`,
+      createdAt: 100,
+      updatedAt: 200,
+      parentId,
+      origin: 'user',
+      attention: 'none',
+      permissionCount: 0,
+      archivedAt: null,
+      pinnedAt: null,
+      routine: null,
+      description: null,
+      missing: false,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: null,
+    })
+
+    it('throttles refreshWatchedFiles media invalidation on brief focus switches while rewatchFiles invalidates immediately', async () => {
+      vi.setSystemTime(300_000)
+      const filesMod = await import('./files')
+      const grantsMod = await import('@renderer/features/session/media/grants')
+
+      let mediaCalls = 0
+      hostMock.mockImplementation(async (method: string) => {
+        if (method === 'media.open') {
+          mediaCalls++
+          return {
+            kind: 'granted',
+            grant: {
+              url: `kettu-media://tok-${mediaCalls}/shot.png?v=${mediaCalls}`,
+              kind: 'image',
+              mimeType: 'image/png',
+              size: 100 + mediaCalls,
+              mtimeMs: mediaCalls,
+              version: `${100 + mediaCalls}:${mediaCalls}:${mediaCalls}:h${mediaCalls}`,
+            },
+          }
+        }
+        return undefined
+      })
+
+      const unsub = grantsMod.subscribeMedia('/project', 'shot.png', 's-focus-files', () => {})
+      try {
+        await grantsMod.openMedia('/project', 'shot.png', 's-focus-files')
+        expect(mediaCalls).toBe(1)
+
+        // Brief focus switch right after load does not revalidate media.
+        await vi.advanceTimersByTimeAsync(250)
+        filesMod.refreshWatchedFiles()
+        await vi.advanceTimersByTimeAsync(200)
+        expect(mediaCalls).toBe(1)
+
+        // Explicit reconnect via rewatchFiles always invalidates immediately.
+        filesMod.rewatchFiles(null)
+        await vi.advanceTimersByTimeAsync(150)
+        expect(mediaCalls).toBe(2)
+
+        // Focus switch shortly after reconnect stays within cooldown.
+        await vi.advanceTimersByTimeAsync(1_000)
+        filesMod.refreshWatchedFiles()
+        await vi.advanceTimersByTimeAsync(150)
+        expect(mediaCalls).toBe(2)
+
+        // Focus switch after cooldown elapses refreshes mounted media.
+        await vi.advanceTimersByTimeAsync(grantsMod.FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS)
+        filesMod.refreshWatchedFiles()
+        await vi.advanceTimersByTimeAsync(150)
+        expect(mediaCalls).toBe(3)
+      } finally {
+        unsub()
+        grantsMod.clearMediaGrantCache()
+      }
+    })
+
+    it('guards in-flight confirmArchive calls against duplicate RPCs, overlapping batches, and stacked dialogs', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(false)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const archiveMod = await import('@renderer/features/sidebar/archive-confirm-model')
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-a': makeSummary('s-a'),
+          's-b': makeSummary('s-b'),
+          's-c': makeSummary('s-c'),
+          's-parent': makeSummary('s-parent'),
+          's-child': makeSummary('s-child', 's-parent'),
+        },
+      })
+
+      const firstWork = deferred<{ sessions: import('@shared/agent-host').RunningWork[] }>()
+      const runningWorkCalls: string[][] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
+        if (method === 'sessions.runningWork') {
+          const ids = (params as { sessionIds: string[] }).sessionIds
+          runningWorkCalls.push(ids)
+          if (ids.includes('s-b')) return firstWork.promise
+          return Promise.resolve({ sessions: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      try {
+        // First archive click on s-b starts one sessions.runningWork call.
+        const first = archiveMod.confirmArchive(['s-b'])
+        await flushMicrotasks()
+        expect(runningWorkCalls).toEqual([['s-b']])
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.has('s-b')).toBe(true)
+        // Before the pending threshold, pendingIds stays empty (no spinner flash on fast responses).
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.size).toBe(0)
+
+        // Repeated clicks on s-b and overlapping batches containing s-b return null with zero extra RPCs.
+        expect(await archiveMod.confirmArchive(['s-b'])).toBeNull()
+        expect(await archiveMod.confirmArchive(['s-a', 's-b'])).toBeNull()
+        expect(runningWorkCalls).toEqual([['s-b']])
+
+        // Advancing past ARCHIVE_PENDING_DELAY_MS surfaces pending feedback for s-b.
+        await vi.advanceTimersByTimeAsync(archiveMod.ARCHIVE_PENDING_DELAY_MS)
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.has('s-b')).toBe(true)
+
+        // Disjoint session s-c can still check independently and completes quickly without pending flash.
+        const disjoint = await archiveMod.confirmArchive(['s-c'])
+        expect(disjoint).toEqual({ subSessions: true })
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.has('s-c')).toBe(false)
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.has('s-c')).toBe(false)
+
+        // Resolving s-b's runningWork opens the confirmation dialog and immediately clears pendingIds,
+        // while keeping checkingIds active until the dialog settles.
+        firstWork.resolve({
+          sessions: [
+            {
+              sessionId: 's-b',
+              agentId: 'claude-code',
+              title: 'Session s-b',
+              turn: false,
+              waiting: 0,
+              commands: ['npm run dev'],
+              tasks: [],
+              subagents: [],
+              scheduled: 0,
+              unnamed: false,
+            },
+          ],
+        })
+        await vi.advanceTimersByTimeAsync(0)
+
+        const openQuestion = archiveMod.useArchiveQuestion.getState().question
+        expect(openQuestion?.kind).toBe('running')
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.size).toBe(0)
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.has('s-b')).toBe(true)
+
+        // Another click on s-b while its dialog is open must not overwrite the dialog or re-query.
+        expect(await archiveMod.confirmArchive(['s-b'])).toBeNull()
+        expect(archiveMod.useArchiveQuestion.getState().question).toBe(openQuestion)
+        expect(runningWorkCalls).toHaveLength(2)
+
+        // Cancelling the dialog resolves null and clears checkingIds cleanly.
+        openQuestion!.answer(null)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await first).toBeNull()
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.size).toBe(0)
+
+        // Parent + listed child overlap when archiving all, but disjoint subSessions: false is allowed.
+        const parentWork = deferred<{ sessions: import('@shared/agent-host').RunningWork[] }>()
+        hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
+          if (method === 'sessions.runningWork') {
+            const ids = (params as { sessionIds: string[] }).sessionIds
+            if (ids.includes('s-parent')) return parentWork.promise
+            return Promise.resolve({ sessions: [] })
+          }
+          return Promise.resolve(undefined)
+        })
+
+        const parentFlow = archiveMod.confirmArchive(['s-parent'])
+        await flushMicrotasks()
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.has('s-child')).toBe(true)
+        expect(await archiveMod.confirmArchive(['s-child'])).toBeNull()
+        parentWork.resolve({ sessions: [] })
+        await vi.advanceTimersByTimeAsync(0)
+        const subQuestion = archiveMod.useArchiveQuestion.getState().question
+        expect(subQuestion?.kind).toBe('subSessions')
+        subQuestion!.answer({ subSessions: true })
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await parentFlow).toEqual({ subSessions: true })
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+      } finally {
+        archiveMod.resetArchiveConfirmState()
+      }
+    })
+
+    it('clears pending timers and in-flight archive state when workAtStake rejects', async () => {
+      const terminalsGate = deferred<boolean>()
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: vi.fn(() => terminalsGate.promise) },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const archiveMod = await import('@renderer/features/sidebar/archive-confirm-model')
+      sessionsMod.useSessionsStore.setState({
+        byId: { 's-err': makeSummary('s-err') },
+      })
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'sessions.runningWork') return Promise.resolve({ sessions: [] })
+        return Promise.resolve(undefined)
+      })
+
+      try {
+        const pending = archiveMod.confirmArchive(['s-err'])
+        await flushMicrotasks()
+        await vi.advanceTimersByTimeAsync(archiveMod.ARCHIVE_PENDING_DELAY_MS)
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.has('s-err')).toBe(true)
+
+        terminalsGate.reject(new Error('terminal host down'))
+        await expect(pending).rejects.toThrow('terminal host down')
+
+        // Both checkingIds and pendingIds must be completely cleared so future attempts work.
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.size).toBe(0)
+      } finally {
+        archiveMod.resetArchiveConfirmState()
+      }
+    })
+  })
 })

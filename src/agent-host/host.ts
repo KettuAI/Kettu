@@ -9458,6 +9458,7 @@ export class AgentHost {
   private async assertOpenFolder(canonical: string): Promise<void> {
     if (
       this.scratch.contains(canonical) ||
+      this.projects.find(canonical) !== undefined ||
       this.sessions.isSessionWorktree(canonical) ||
       this.sessions.isSessionProjectPath(canonical)
     ) {
