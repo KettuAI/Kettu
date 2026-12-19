@@ -2937,11 +2937,13 @@ export class AgentManager {
     }
     const run = new HostedRun(this.deps.platform, this.hostedHooks(slot))
     slot.launched = run
+    // A harness that takes its folder with a flag gets it on every process a driver starts.
+    const folder = this.folderArgs(slot)
     let connection: AgentConnection
     try {
       connection = driver.connect({
         ...context,
-        spec,
+        spec: folder.length > 0 ? { ...spec, args: [...spec.args, ...folder] } : spec,
         env,
         platform: this.deps.platform,
         spawn: run.spawn,

@@ -10,6 +10,10 @@ export const ANTIGRAVITY: AgentDefinition = {
   id: 'antigravity',
   name: 'Google Antigravity',
   registryId: 'antigravity-acp',
+  // One process serves every session on the user's own Google sign-in, as before; a session on a
+  // model API gets a process of its own with a private Gemini folder, so that the API-key sign-in
+  // it needs never changes the user's own.
+  protocol: 'acp-providers',
   launch: {
     kind: 'binary',
     command: 'agy',
