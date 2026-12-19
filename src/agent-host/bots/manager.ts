@@ -2172,6 +2172,7 @@ export class BotManager {
     this.mainTurnQueues.clear()
     this.mainTurnArmed.clear()
     this.shownBots.clear()
+    this.shownChats.clear()
     this.stoppingSessions.clear()
     this.activeStops.clear()
     this.readingWorkReply.clear()
@@ -2219,9 +2220,13 @@ export class BotManager {
       return
     }
     this.shownBots.set(portId, botId)
-    if (chatSessionId) this.shownChats.set(portId, chatSessionId)
+    const expectedChat = chatSessionId || undefined
+    if (expectedChat) this.shownChats.set(portId, expectedChat)
     else this.shownChats.delete(portId)
     await this.load()
+    if (this.shownBots.get(portId) !== botId || this.shownChats.get(portId) !== expectedChat) {
+      return
+    }
     const shown = this.shownSessionOf(portId)
     if (previous && previous !== shown) this.deps.sessions.shownChanged?.(previous)
     const bot = this.bots.get(botId)
@@ -2237,13 +2242,57 @@ export class BotManager {
     void this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false }).catch(() => {})
   }
 
-  /** The chat session a port shows: the chat it named while open, else the main chat. */
+  /** The chat session a port shows: the chat it named while open, else the first open chat / main. */
   private shownSessionOf(portId: string): string | null {
     const botId = this.shownBots.get(portId)
     const bot = botId ? this.bots.get(botId) : undefined
     if (!bot) return null
+    return this.shownSessionForBot(bot, portId)
+  }
+
+  private shownSessionForBot(bot: Bot, portId: string): string | null {
     const chat = this.shownChats.get(portId)
-    return chat && this.openChatOf(bot, chat) ? chat : bot.mainSessionId
+    if (chat && this.openChatOf(bot, chat)) return chat
+    const open = botChats(bot).find((item) => !item.archived)
+    return open ? open.sessionId : bot.mainSessionId
+  }
+
+  /** Aligns a port already showing `botId` onto `sessionId` when that port sends into the chat. */
+  private bindShownChatForPort(botId: string, portId: string | undefined, sessionId: string): void {
+    if (!portId || this.shownBots.get(portId) !== botId) return
+    const previous = this.shownSessionOf(portId)
+    this.shownChats.set(portId, sessionId)
+    if (previous && previous !== sessionId) this.deps.sessions.shownChanged?.(previous)
+    if (previous !== sessionId) this.deps.sessions.shownChanged?.(sessionId)
+  }
+
+  /** Captures the currently resolved shown chat session for every port viewing `botId`. */
+  private snapshotShownSessionsForBot(botId: string): Map<string, string | null> {
+    const snapshot = new Map<string, string | null>()
+    for (const [portId, shownId] of this.shownBots.entries()) {
+      if (shownId === botId) snapshot.set(portId, this.shownSessionOf(portId))
+    }
+    return snapshot
+  }
+
+  /** Notifies SessionManager for every session whose showing port set changed for `botId`. */
+  private notifyShownSessionsDiff(
+    before: ReadonlyMap<string, string | null>,
+    extraSessions: readonly (string | null | undefined)[] = [],
+  ): void {
+    const changed = new Set<string>()
+    for (const sid of extraSessions) {
+      if (sid) changed.add(sid)
+    }
+    for (const [portId, prev] of before) {
+      const next = this.shownSessionOf(portId)
+      if (prev === next) continue
+      if (prev) changed.add(prev)
+      if (next) changed.add(next)
+    }
+    for (const sid of changed) {
+      this.deps.sessions.shownChanged?.(sid)
+    }
   }
 
   /** Drops active Bot view tracking for a disconnected client port. */
@@ -5123,15 +5172,17 @@ export class BotManager {
       for (const hook of bot.webhooks) this.forgetWebhookSecret(hook.id)
     }
     this.webhookDeliveries.delete(botId)
-    let hadShownPort = false
+    const previousShown = new Set<string>()
     for (const [portId, shownId] of this.shownBots.entries()) {
       if (shownId === botId) {
+        const shown = this.shownSessionForBot(bot, portId)
+        if (shown) previousShown.add(shown)
         this.shownBots.delete(portId)
-        hadShownPort = true
+        this.shownChats.delete(portId)
       }
     }
-    if (hadShownPort && bot.mainSessionId) {
-      this.deps.sessions.shownChanged?.(bot.mainSessionId)
+    for (const sid of previousShown) {
+      this.deps.sessions.shownChanged?.(sid)
     }
     await this.botWrites.get(botId)?.catch(() => {})
     await this.channels.removeBot(botId)
@@ -8598,8 +8649,8 @@ export class BotManager {
         })
         this.bots.set(botId, updated)
         let hasShownPort = false
-        for (const shownId of this.shownBots.values()) {
-          if (shownId === botId) {
+        for (const [portId, shownId] of this.shownBots.entries()) {
+          if (shownId === botId && this.shownSessionOf(portId) === sessionId) {
             hasShownPort = true
             break
           }
@@ -8696,10 +8747,16 @@ export class BotManager {
     }
     updated.mainSessionId = null
     delete updated.unread
-    this.bots.set(botId, this.capChats(updated))
+    const beforeShown = this.snapshotShownSessionsForBot(botId)
     if (previousMainSessionId) {
-      this.deps.sessions.shownChanged?.(previousMainSessionId)
+      for (const [portId, shownId] of this.shownBots.entries()) {
+        if (shownId === botId && this.shownChats.get(portId) === previousMainSessionId) {
+          this.shownChats.delete(portId)
+        }
+      }
     }
+    this.bots.set(botId, this.capChats(updated))
+    this.notifyShownSessionsDiff(beforeShown, [previousMainSessionId])
     await this.persistBot(botId)
     this.unattendedRounds.delete(botId)
     this.unattendedLimitNoticed.delete(botId)
@@ -8843,6 +8900,16 @@ export class BotManager {
         })
         updated.updatedAt = now
         this.bots.set(botId, updated)
+        let hasShownPort = false
+        for (const [portId, shownId] of this.shownBots.entries()) {
+          if (shownId === botId && this.shownSessionOf(portId) === sessionId) {
+            hasShownPort = true
+            break
+          }
+        }
+        if (hasShownPort) {
+          this.deps.sessions.shownChanged?.(sessionId)
+        }
         await this.persistBot(botId)
         return sessionId
       } catch (error) {
@@ -8893,6 +8960,7 @@ export class BotManager {
       openingText,
       params.start,
     )
+    this.bindShownChatForPort(bot.id, sender?.portId, sessionId)
     this.unattendedRounds.set(bot.id, 0)
     this.unattendedLimitNoticed.delete(bot.id)
     this.siblingOpeningTurns.delete(sessionId)
@@ -8972,6 +9040,14 @@ export class BotManager {
       this.unattendedRounds.delete(botId)
       this.unattendedLimitNoticed.delete(botId)
     }
+    const beforeShown = this.snapshotShownSessionsForBot(botId)
+    if (sessionId) {
+      for (const [portId, shownId] of this.shownBots.entries()) {
+        if (shownId === botId && this.shownChats.get(portId) === sessionId) {
+          this.shownChats.delete(portId)
+        }
+      }
+    }
     this.bots.set(botId, next)
     await this.persistBot(botId)
     if (sessionId) {
@@ -8979,9 +9055,11 @@ export class BotManager {
       this.siblingOpeningTurns.delete(sessionId)
       if (empty) this.siblingBriefs.delete(sessionId)
       await this.retireMainSession(sessionId)
-      this.deps.sessions.shownChanged?.(sessionId)
+      this.notifyShownSessionsDiff(beforeShown, [sessionId])
       await this.moveChatCardsToMain(botId, sessionId)
       await this.dropChannelReplies(botId, sessionId)
+    } else {
+      this.notifyShownSessionsDiff(beforeShown)
     }
     return this.emitBotChanged(this.bots.get(botId) ?? next)
   }
@@ -9012,6 +9090,14 @@ export class BotManager {
       this.unattendedRounds.delete(botId)
       this.unattendedLimitNoticed.delete(botId)
     }
+    const beforeShown = this.snapshotShownSessionsForBot(botId)
+    if (sessionId) {
+      for (const [portId, shownId] of this.shownBots.entries()) {
+        if (shownId === botId && this.shownChats.get(portId) === sessionId) {
+          this.shownChats.delete(portId)
+        }
+      }
+    }
     this.bots.set(botId, next)
     await this.persistBot(botId)
     if (sessionId) {
@@ -9021,7 +9107,9 @@ export class BotManager {
       await this.moveChatCardsToMain(botId, sessionId)
       await this.dropChannelReplies(botId, sessionId)
       await this.deps.sessions.deleteSession(sessionId).catch(() => {})
-      this.deps.sessions.shownChanged?.(sessionId)
+      this.notifyShownSessionsDiff(beforeShown, [sessionId])
+    } else {
+      this.notifyShownSessionsDiff(beforeShown)
     }
     return this.emitBotChanged(this.bots.get(botId) ?? next)
   }
@@ -9285,7 +9373,9 @@ export class BotManager {
       mainSessionId: chat.sessionId,
       updatedAt: now,
     })
+    const beforeShown = this.snapshotShownSessionsForBot(botId)
     this.bots.set(botId, next)
+    this.notifyShownSessionsDiff(beforeShown)
     await this.persistBot(botId)
     return this.emitBotChanged(next)
   }
@@ -9350,7 +9440,9 @@ export class BotManager {
     }
     const next = this.syncDefaultChat(withRestored, { dropEmptyMain: promote })
     next.updatedAt = now
+    const beforeShown = this.snapshotShownSessionsForBot(botId)
     this.bots.set(botId, next)
+    this.notifyShownSessionsDiff(beforeShown)
     await this.persistBot(botId)
     return this.emitBotChanged(next)
   }
@@ -9527,6 +9619,7 @@ export class BotManager {
       emit: false,
       ...(options.start ? { start: options.start } : {}),
     })
+    this.bindShownChatForPort(bot.id, options.sender?.portId, sessionId)
     this.unattendedRounds.set(bot.id, 0)
     this.unattendedLimitNoticed.delete(bot.id)
     this.siblingOpeningTurns.delete(sessionId)

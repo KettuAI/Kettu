@@ -23,6 +23,8 @@ export interface WindowVisibilityDeps<W extends TrackedWindow> {
   sendCommand(window: W, command: WindowVisibilityCommand): void
   /** 当窗口或应用级可见性发生变化时通知外部（例如同步流式节拍与设备可见态）。 */
   onVisibilityChanged?: () => void
+  /** Optional override checking OS focus including attached child WebContentsViews. */
+  isWindowFocused?(window: W): boolean
   /** Delay in milliseconds after blur before treating the window as away from front. */
   blurGraceMs?: number
 }
@@ -98,7 +100,7 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
     if (window.isDestroyed() || this.awaitingFirstShow.has(window)) return
     this.lastSentHidden.set(window, false)
     this.syncWindow(window)
-    if (!this.isWindowHidden(window) && window.isFocused?.() === false) {
+    if (!this.isWindowHidden(window) && this.hasWindowFocus(window) === false) {
       this.scheduleBlurGrace(window)
     }
   }
@@ -152,11 +154,25 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
    */
   onWindowBlur(window: W): void {
     if (window.isDestroyed() || this.awaitingFirstShow.has(window)) return
+    if (this.hasWindowFocus(window) === true) {
+      this.clearBlurState(window)
+      return
+    }
     if (this.isWindowHidden(window)) {
       this.clearBlurTimer(window)
       return
     }
     this.scheduleBlurGrace(window)
+  }
+
+  /** Child WebContentsView (built-in browser or docked DevTools) gained focus inside `window`. */
+  onChildViewFocus(window: W): void {
+    this.onWindowFocus(window)
+  }
+
+  /** Child WebContentsView lost focus; starts blur grace only if `window` no longer holds focus. */
+  onChildViewBlur(window: W): void {
+    this.onWindowBlur(window)
   }
 
   /** 主窗口获得焦点：兜底恢复因平台事件遗漏或失焦超时而进入的隐藏态。 */
@@ -193,7 +209,7 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   onAppShow(): void {
     this.appHidden = false
     for (const window of this.deps.getWindows()) {
-      if (window.isFocused?.() === true) this.clearBlurState(window)
+      if (this.hasWindowFocus(window) === true) this.clearBlurState(window)
     }
     this.syncAllWindows(false)
     this.deps.onVisibilityChanged?.()
@@ -213,7 +229,7 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   onAppBecomeActive(): void {
     this.appHidden = this.deps.isAppHidden()
     for (const window of this.deps.getWindows()) {
-      if (window.isFocused?.() === true) this.clearBlurState(window)
+      if (this.hasWindowFocus(window) === true) this.clearBlurState(window)
     }
     this.syncAllWindows()
     this.deps.onVisibilityChanged?.()
@@ -257,7 +273,7 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
     }
     const timer = setTimeout(() => {
       this.blurTimers.delete(window)
-      if (window.isDestroyed() || window.isFocused?.() === true) return
+      if (window.isDestroyed() || this.hasWindowFocus(window) === true) return
       this.markBlurredAway(window)
     }, graceMs)
     timer.unref?.()
@@ -269,6 +285,11 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
     this.blurredAway.add(window)
     this.syncWindow(window)
     this.deps.onVisibilityChanged?.()
+  }
+
+  private hasWindowFocus(window: W): boolean | undefined {
+    if (this.deps.isWindowFocused) return this.deps.isWindowFocused(window)
+    return window.isFocused?.()
   }
 
   private clearBlurTimer(window: W): void {

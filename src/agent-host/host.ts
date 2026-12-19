@@ -6347,7 +6347,13 @@ export class AgentHost {
    * computer's windows. False when no such window shows it.
    */
   private openSettings(sessionId: string, target: SettingsTarget): boolean {
-    const ports = this.sessions.showing(sessionId).filter((portId) => {
+    const page = this.sessions.browserSession(sessionId)
+    const candidates = new Set(this.sessions.showing(sessionId))
+    if (candidates.size === 0 && page && page !== sessionId) {
+      for (const portId of this.sessions.showing(page)) candidates.add(portId)
+    }
+    const ports = [...candidates].filter((portId) => {
+      if (!this.hub.isInteractivePort(portId)) return false
       const device = this.hub.deviceOf(portId)
       return device === null || (!target.desktop && device.browser === true)
     })
