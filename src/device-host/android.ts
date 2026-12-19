@@ -63,10 +63,26 @@ const BUTTON_KEYCODE: Partial<Record<string, number>> = {
 function connectOnce(port: number): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const socket = connect(port, '127.0.0.1')
-    socket.once('connect', () => resolve(socket))
-    socket.once('error', reject)
+    const onConnect = (): void => {
+      socket.off('error', onError)
+      resolve(socket)
+    }
+    const onError = (error: Error): void => {
+      socket.off('connect', onConnect)
+      socket.destroy()
+      reject(error)
+    }
+    socket.once('connect', onConnect)
+    socket.once('error', onError)
   })
 }
+
+type VideoWaitOutcome =
+  | { kind: 'ready' }
+  | { kind: 'retry' }
+  | { kind: 'timeout' }
+  | { kind: 'stopped' }
+  | { kind: 'protocol'; error: DriverError }
 
 export interface AndroidDriverDeps {
   helperPath?: typeof helperPath
@@ -85,6 +101,7 @@ export class AndroidDriver implements DeviceDriver {
   private control: Socket | null = null
   private port = 0
   private removingForward: Promise<void> | null = null
+  private abortConnect: (() => void) | null = null
   private events: DriverEvents | null = null
   private size: { width: number; height: number } | null = null
   private codec: string | null = null
@@ -271,45 +288,151 @@ export class AndroidDriver implements DeviceDriver {
           socket.destroy()
           throw new DriverError('stopped', 'Stopped')
         }
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) {
+          socket.destroy()
+          throw new DriverError('connect', t('devices.androidStreamSlow'))
+        }
         this.video = socket
         const reader = new ScrcpyVideoReader()
         const converter = new AnnexBToAvcc()
-        const ready = await new Promise<boolean>((resolve) => {
-          let first = true
-          socket.on('data', (chunk: Buffer) => {
-            if (first) {
-              first = false
-              resolve(true)
-            }
-            this.onVideo(reader.push(new Uint8Array(chunk)), converter)
-          })
-          socket.once('close', () => {
-            if (first) resolve(false)
-            else if (!this.stopped) this.end(t('devices.androidVideoStopped'))
-          })
-          socket.once('error', () => undefined)
-        })
-        if (ready) {
+        const outcome = await this.awaitVideoSocket(socket, reader, converter, remaining)
+        if (outcome.kind === 'ready') {
           if (this.stopped) {
-            socket.destroy()
+            if (!socket.destroyed) socket.destroy()
             if (this.video === socket) this.video = null
             throw new DriverError('stopped', 'Stopped')
           }
           return socket
         }
-        socket.destroy()
+        if (!socket.destroyed) socket.destroy()
         if (this.video === socket) this.video = null
+        if (outcome.kind === 'stopped') throw new DriverError('stopped', 'Stopped')
+        if (outcome.kind === 'timeout') {
+          throw new DriverError('connect', t('devices.androidStreamSlow'))
+        }
+        if (outcome.kind === 'protocol') throw outcome.error
       } catch (error) {
-        if (error instanceof DriverError && error.code === 'stopped') throw error
+        if (error instanceof DriverError) throw error
         // Not listening yet.
       }
-      if (Date.now() > deadline) throw new DriverError('connect', t('devices.androidStreamSlow'))
-      await new Promise((resolve) => setTimeout(resolve, retryMs))
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw new DriverError('connect', t('devices.androidStreamSlow'))
+      await this.sleepConnectRetry(Math.min(retryMs, Math.max(1, remaining)))
     }
+  }
+
+  private awaitVideoSocket(
+    socket: Socket,
+    reader: ScrcpyVideoReader,
+    converter: AnnexBToAvcc,
+    waitMs: number,
+  ): Promise<VideoWaitOutcome> {
+    return new Promise((resolve) => {
+      let phase: 'waiting' | 'ready' | 'failed' = 'waiting'
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const abort = (): void => {
+        settle({ kind: 'stopped' })
+      }
+      const settle = (outcome: VideoWaitOutcome): void => {
+        if (phase !== 'waiting') return
+        phase = outcome.kind === 'ready' ? 'ready' : 'failed'
+        if (timer !== null) {
+          clearTimeout(timer)
+          timer = null
+        }
+        if (this.abortConnect === abort) this.abortConnect = null
+        resolve(outcome)
+      }
+      this.abortConnect = abort
+      timer = setTimeout(
+        () => {
+          settle({ kind: 'timeout' })
+          if (this.video === socket) this.video = null
+          if (!socket.destroyed) socket.destroy()
+        },
+        Math.max(1, waitMs),
+      )
+
+      socket.on('data', (chunk: Buffer) => {
+        if (this.stopped || phase === 'failed' || chunk.length === 0) return
+        try {
+          const videoEvents = reader.push(new Uint8Array(chunk))
+          if (phase === 'waiting') {
+            this.onVideo(videoEvents, converter)
+            if (this.stopped) {
+              settle({ kind: 'stopped' })
+              return
+            }
+            settle({ kind: 'ready' })
+            return
+          }
+          this.onVideo(videoEvents, converter)
+        } catch (error) {
+          const message =
+            (error instanceof Error ? error.message || error.name : String(error)) ||
+            t('devices.androidVideoStopped')
+          this.log(`Video stream error: ${message}`)
+          if (phase === 'waiting') {
+            settle({ kind: 'protocol', error: new DriverError('protocol', message) })
+            if (this.video === socket) this.video = null
+            if (!socket.destroyed) socket.destroy()
+            return
+          }
+          phase = 'failed'
+          this.end(message)
+          if (!socket.destroyed) socket.destroy()
+        }
+      })
+
+      socket.once('close', () => {
+        if (phase === 'waiting') {
+          if (this.video === socket) this.video = null
+          settle({ kind: 'retry' })
+          return
+        }
+        if (phase === 'ready' && !this.stopped) {
+          phase = 'failed'
+          this.end(t('devices.androidVideoStopped'))
+        }
+      })
+
+      socket.on('error', (error: Error) => {
+        if (phase === 'waiting') {
+          settle({ kind: 'retry' })
+          if (this.video === socket) this.video = null
+          if (!socket.destroyed) socket.destroy()
+          return
+        }
+        if (phase === 'ready' && !this.stopped) {
+          phase = 'failed'
+          const message = error.message || error.name || t('devices.androidVideoStopped')
+          this.log(`Video socket: ${message}`)
+          this.end(message)
+          if (!socket.destroyed) socket.destroy()
+        }
+      })
+    })
+  }
+
+  private sleepConnectRetry(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      let done = false
+      const finish = (): void => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        if (this.abortConnect === finish) this.abortConnect = null
+        resolve()
+      }
+      const timer = setTimeout(finish, ms)
+      this.abortConnect = finish
+    })
   }
 
   private onVideo(events: ReturnType<ScrcpyVideoReader['push']>, converter: AnnexBToAvcc): void {
     for (const event of events) {
+      if (this.stopped) return
       if (event.type === 'codec' && event.codec !== SCRCPY_CODEC_H264) {
         this.end(t('devices.noH264'))
       } else if (event.type === 'disabled') {
@@ -343,6 +466,9 @@ export class AndroidDriver implements DeviceDriver {
   }
 
   private teardown(): void {
+    const abort = this.abortConnect
+    this.abortConnect = null
+    abort?.()
     this.video?.destroy()
     this.video = null
     this.control?.destroy()
