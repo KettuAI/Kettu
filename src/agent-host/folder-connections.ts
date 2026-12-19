@@ -7,23 +7,47 @@
 // A harness with no switch for folder config, which still takes its endpoint for the whole
 // process, runs the one for every session but those on a model provider (`shared`).
 
-import type {
-  AgentConnection,
-  AgentInit,
-  CollectedTurn,
-  CollectOptions,
-  ForkPoint,
-  ListedSession,
-  OpenedSession,
-  PromptBlock,
-  PromptOptions,
-  PromptResult,
-  SessionOptions,
-  SessionSetup,
-  SessionTarget,
-  SignInClient,
+import {
+  AgentRequestError,
+  type AgentConnection,
+  type AgentInit,
+  type CollectedTurn,
+  type CollectOptions,
+  type ForkPoint,
+  type ListedSession,
+  type OpenedSession,
+  type PromptBlock,
+  type PromptOptions,
+  type PromptResult,
+  type SessionOptions,
+  type SessionSetup,
+  type SessionTarget,
+  type SignInClient,
 } from './connection'
 import type { ConfigOption } from '@shared/thread'
+
+function abortReasonError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason
+  const error = new Error(
+    typeof signal.reason === 'string' && signal.reason !== '' ? signal.reason : 'Aborted',
+  )
+  error.name = 'AbortError'
+  return error
+}
+
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(abortReasonError(signal))
+  let onAbort: (() => void) | null = null
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(abortReasonError(signal))
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  aborted.catch(() => {})
+  return Promise.race([promise, aborted]).finally(() => {
+    if (onAbort) signal.removeEventListener('abort', onAbort)
+  })
+}
 
 export interface FolderConnectionsOptions<C extends AgentConnection> {
   /** A connection that loads no folder's own config (`held`), or one that does. */
@@ -77,6 +101,9 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   protected readonly held: C
   protected open: C | null = null
   private opening: Promise<C> | null = null
+  private readonly starting = new Set<C>()
+  private readonly closing = new AbortController()
+  private closedSelf = false
   private appVersion = ''
   /** Which connection runs each session the host opened through this one. */
   private readonly on = new Map<string, C>()
@@ -94,6 +121,9 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     const held = options.make(true)
     this.held = held
     this.closed = held.closed
+    void held.closed.then(() => {
+      this.close()
+    })
     if (held.ownInstructions !== undefined) this.ownInstructions = held.ownInstructions
     if (held.systemPromptAppend !== undefined) this.systemPromptAppend = held.systemPromptAppend
     if (held.reportsBack !== undefined) this.reportsBack = held.reportsBack
@@ -143,9 +173,17 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   }
 
   close(): void {
+    if (this.closedSelf) return
+    this.closedSelf = true
+    this.closing.abort(new AgentRequestError('closed', 'Connection closed'))
     for (const own of [...this.own]) this.release(own)
-    this.open?.close()
-    this.held.close()
+    for (const pending of [...this.starting]) {
+      this.starting.delete(pending)
+      if (this.stops.has(pending)) this.stopOwn(pending)
+      else if (!pending.isClosed) pending.close()
+    }
+    if (this.open && !this.open.isClosed) this.open.close()
+    if (!this.held.isClosed) this.held.close()
   }
 
   initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
@@ -166,6 +204,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
    * the second once the folder may load.
    */
   private async connectionFor(options: SessionOptions | undefined, cwd: string): Promise<C> {
+    if (options?.signal?.aborted) throw abortReasonError(options.signal)
     const launch = options?.providerLaunch
     if (
       launch &&
@@ -174,6 +213,9 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
         (launch.args?.length ?? 0) > 0 ||
         Object.keys(launch.files ?? {}).length > 0)
     ) {
+      if (this.isClosed || this.closing.signal.aborted) {
+        throw new AgentRequestError('closed', 'Connection closed')
+      }
       const stop = new AbortController()
       let own: C
       try {
@@ -190,37 +232,73 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
         throw error
       }
       this.stops.set(own, stop)
-      return this.startOwn(own)
+      return this.startOwn(own, options?.signal)
     }
     if (this.options.shared || !options?.projectTrusted) return this.held
     if (this.open && !this.open.isClosed) return this.open
-    this.opening ??= (async () => {
-      const open = this.options.make(false)
-      try {
-        await open.initialize(this.appVersion)
-      } catch (error) {
-        open.close()
-        throw error
-      }
-      for (const [id, target] of this.targets) open.register(id, target)
-      // Its sessions end with it, as they do when the first one stops.
-      void open.closed.then(() => {
-        if (this.open === open) this.close()
+    if (this.isClosed || this.closing.signal.aborted) {
+      throw new AgentRequestError('closed', 'Connection closed')
+    }
+    if (!this.opening) {
+      const opening: Promise<C> = (async () => {
+        const open = this.options.make(false)
+        this.starting.add(open)
+        try {
+          const initializing = open.initialize(this.appVersion, this.closing.signal)
+          initializing.catch(() => {})
+          await raceAbort(initializing, this.closing.signal)
+          if (this.isClosed || this.closing.signal.aborted || open.isClosed) {
+            if (!open.isClosed) open.close()
+            throw new AgentRequestError('closed', 'Connection closed')
+          }
+        } catch (error) {
+          if (!open.isClosed) open.close()
+          throw error
+        } finally {
+          this.starting.delete(open)
+        }
+        for (const [id, target] of this.targets) open.register(id, target)
+        // Its sessions end with it, as they do when the first one stops.
+        void open.closed.then(() => {
+          if (this.open === open) this.close()
+        })
+        this.open = open
+        return open
+      })().finally(() => {
+        if (this.opening === opening) this.opening = null
       })
-      this.open = open
-      return open
-    })().finally(() => {
-      this.opening = null
-    })
-    return this.opening
+      // Avoid unhandled rejections if every caller aborts before the shared open settles.
+      opening.catch(() => {})
+      this.opening = opening
+    }
+    return raceAbort(this.opening, options?.signal)
   }
 
-  private async startOwn(own: C): Promise<C> {
+  private async startOwn(own: C, signal?: AbortSignal): Promise<C> {
+    if (this.isClosed || this.closing.signal.aborted) {
+      this.stopOwn(own)
+      throw new AgentRequestError('closed', 'Connection closed')
+    }
+    if (signal?.aborted) {
+      this.stopOwn(own)
+      throw abortReasonError(signal)
+    }
+    const initSignal = signal ? AbortSignal.any([this.closing.signal, signal]) : this.closing.signal
+    this.starting.add(own)
     try {
-      await own.initialize(this.appVersion)
+      const initializing = own.initialize(this.appVersion, initSignal)
+      initializing.catch(() => {})
+      await raceAbort(initializing, initSignal)
+      if (this.isClosed || this.closing.signal.aborted || signal?.aborted || own.isClosed) {
+        this.stopOwn(own)
+        if (signal?.aborted) throw abortReasonError(signal)
+        throw new AgentRequestError('closed', 'Connection closed')
+      }
     } catch (error) {
       this.stopOwn(own)
       throw error
+    } finally {
+      this.starting.delete(own)
     }
     for (const [id, target] of this.targets) own.register(id, target)
     this.own.add(own)
@@ -234,7 +312,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   }
 
   private stopOwn(own: C): void {
-    own.close()
+    if (!own.isClosed) own.close()
     this.stops.get(own)?.abort()
     this.stops.delete(own)
   }
