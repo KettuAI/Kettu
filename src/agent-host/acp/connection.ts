@@ -6089,6 +6089,11 @@ export class AcpConnection implements AgentConnection {
     const isModelOption = (option: ConfigOption): boolean =>
       option.type === 'select' && (option.category === 'model' || option.id === 'model')
     const modelOption = config.find(isModelOption)
+    // agy answers a gateway it cannot use, with a mistyped address for one, with a session that
+    // has no model at all, which only fails its first prompt.
+    if (!modelOption && this.agy && required) {
+      throw new Error(providerModelRefusal(wanted, null))
+    }
     if (!modelOption || modelOption.value === wanted) return config
     let merged: ConfigOption[]
     try {

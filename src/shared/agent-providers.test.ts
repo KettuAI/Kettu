@@ -838,7 +838,7 @@ describe('hasUsableBoundProvider', () => {
       hasUsableBoundProvider('claude-code', { bindings: [{ providerId: 'missing' }] }, []),
     ).toBe(false)
     expect(
-      hasUsableBoundProvider('antigravity', { bindings: [{ providerId: 'p-anth' }] }, [
+      hasUsableBoundProvider('cursor', { bindings: [{ providerId: 'p-anth' }] }, [
         anthropicProvider,
       ]),
     ).toBe(false)

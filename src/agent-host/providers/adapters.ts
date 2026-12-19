@@ -186,8 +186,6 @@ export interface SessionProviderLaunchSpec {
   checks?: PrivateRunCheck[]
   /** The model to select over ACP once a session opens, for a harness whose launch cannot name it. */
   acpModel?: string
-  /** An ACP sign-in method the session's own process is authenticated with before the session opens. */
-  acpAuthMethod?: string
   /** Claude Code `--settings` 标志级环境变量覆盖（优先级高于用户 settings.json）。 */
   claudeFlagEnv?: Record<string, string>
   /** Codex `thread/start` / `thread/resume` 的 `config` 覆盖与 provider 标识。 */

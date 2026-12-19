@@ -509,6 +509,8 @@ export class Host {
   ): Record<string, unknown> {
     const api = session.modelApi
     if (api) {
+      const models = apiModels(api, model)
+      const info = knownModel(models.find((item) => item.id === model) ?? models[0]!)
       return {
         providerId: api.providerId,
         modelId: model,
@@ -517,9 +519,14 @@ export class Host {
         // Given even when empty: headers saved in Cline's settings for this provider would
         // otherwise be sent to this endpoint.
         headers: api.headers,
-        knownModels: Object.fromEntries(
-          apiModels(api, model).map((item) => [item.id, knownModel(item)]),
-        ),
+        knownModels: Object.fromEntries(models.map((item) => [item.id, knownModel(item)])),
+        // A window or output cap saved for the same provider id would win over knownModels.
+        providerConfig: {
+          providerId: api.providerId,
+          modelId: model,
+          maxInputTokens: info.contextWindow,
+          maxOutputTokens: info.maxTokens,
+        },
       }
     }
     const saved = this.settings.getProviderSettings(provider)

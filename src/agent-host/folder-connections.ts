@@ -39,8 +39,6 @@ export interface ProviderProcessLaunch {
   mirrors?: readonly PrivateRunMirror[]
   /** Files of the user's the start is refused over. */
   checks?: readonly PrivateRunCheck[]
-  /** An ACP sign-in method the process is authenticated with once it has initialized, before any session. */
-  acpAuthMethod?: string
 }
 
 function carriesLaunch(launch: ProviderProcessLaunch): boolean {
@@ -287,7 +285,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
         throw error
       }
       this.stops.set(own, stop)
-      return this.startOwn(own, options?.signal, launch.acpAuthMethod)
+      return this.startOwn(own, options?.signal)
     }
     if (this.options.shared || !options?.projectTrusted) return this.held
     if (this.open && !this.open.isClosed) return this.open
@@ -329,7 +327,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return raceAbort(this.opening, options?.signal)
   }
 
-  private async startOwn(own: C, signal?: AbortSignal, authMethod?: string): Promise<C> {
+  private async startOwn(own: C, signal?: AbortSignal): Promise<C> {
     if (this.isClosed || this.closing.signal.aborted) {
       this.stopOwn(own)
       throw new AgentRequestError('closed', 'Connection closed')
@@ -344,11 +342,6 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
       const initializing = own.initialize(this.appVersion, initSignal)
       initializing.catch(() => {})
       await raceAbort(initializing, initSignal)
-      if (authMethod) {
-        const authenticating = own.authenticate(authMethod)
-        authenticating.catch(() => {})
-        await raceAbort(authenticating, initSignal)
-      }
       if (this.isClosed || this.closing.signal.aborted || signal?.aborted || own.isClosed) {
         this.stopOwn(own)
         if (signal?.aborted) throw abortReasonError(signal)

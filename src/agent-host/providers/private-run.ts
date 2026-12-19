@@ -24,7 +24,7 @@ import { mirrorFolder, removeLinks, type MirrorOptions, type SymlinkFn } from '.
 export const PRIVATE_DIR_TOKEN = '<kettu-private-dir>'
 
 /** A folder of the run that mirrors one of the user's own. */
-export interface PrivateRunMirror extends Pick<MirrorOptions, 'overlay' | 'keepOut'> {
+export interface PrivateRunMirror extends Pick<MirrorOptions, 'overlay' | 'keepOut' | 'onlyIn'> {
   /** The user's folder it stands in for; it need not exist. */
   source: string
   /** Where the mirror goes, by path relative to the run's folder. */
@@ -145,6 +145,7 @@ export async function createPrivateRun(root: string, input: PrivateRunInput): Pr
       await mirrorFolder(mirror.source, path.join(dir, mirror.at), {
         overlay: mirror.overlay,
         ...(mirror.keepOut ? { keepOut: mirror.keepOut } : {}),
+        ...(mirror.onlyIn ? { onlyIn: mirror.onlyIn } : {}),
         ...(input.platform ? { platform: input.platform } : {}),
         ...(input.createSymlink ? { createSymlink: input.createSymlink } : {}),
       })

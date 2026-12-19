@@ -117,12 +117,26 @@ function modeConfigOption(current: ZCodeMode): ConfigOption {
   }
 }
 
-/** The options of a session on a model API: its mode, and the models its provider offers. */
-function providerConfigOptions(provider: ProviderRun, mode: ZCodeMode): ConfigOption[] {
+/**
+ * The options of a session on a model API: its mode, and the models its provider offers. A
+ * resumed ZCode conversation keeps the model it began on, so once it has begun only that one is.
+ */
+function providerConfigOptions(
+  provider: ProviderRun,
+  mode: ZCodeMode,
+  begun: boolean,
+): ConfigOption[] {
   const { models } = provider.payload
-  const offered = models.some((item) => item.id === provider.model)
-    ? models
-    : [{ id: provider.model, name: provider.model }, ...models]
+  const offered = begun
+    ? [
+        models.find((item) => item.id === provider.model) ?? {
+          id: provider.model,
+          name: provider.model,
+        },
+      ]
+    : models.some((item) => item.id === provider.model)
+      ? models
+      : [{ id: provider.model, name: provider.model }, ...models]
   return [
     modeConfigOption(mode),
     {
@@ -312,7 +326,11 @@ export class ZCodeConnection implements AgentConnection {
   }
 
   private buildConfig(mode: ZCodeMode, session?: SessionState): Promise<ConfigOption[]> {
-    if (session?.provider) return Promise.resolve(providerConfigOptions(session.provider, mode))
+    if (session?.provider) {
+      return Promise.resolve(
+        providerConfigOptions(session.provider, mode, session.remoteSessionId !== null),
+      )
+    }
     return buildZCodeConfigOptions({
       env: this.launchEnv(),
       home: this.home,
@@ -883,6 +901,9 @@ export class ZCodeConnection implements AgentConnection {
     if (optionId === 'model' && session.provider) {
       if (typeof value !== 'string' || value.trim() === '') {
         throw new AgentRequestError('agent_error', `Unsupported ZCode model: ${String(value)}`)
+      }
+      if (session.remoteSessionId && value !== session.provider.model) {
+        throw new AgentRequestError('agent_error', t('zcode.provider.modelFixed'))
       }
       // ZCode reads its file as a turn starts, so the model of the next turn is what the file names.
       const { payload, run } = session.provider

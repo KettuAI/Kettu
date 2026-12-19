@@ -1436,7 +1436,8 @@
       "name": "Model"
     },
     "provider": {
-      "noBuiltIn": "ZCode can run on a model API only with the built-in provider file of ZCode Desktop beside it. Install ZCode Desktop or choose its CLI in Settings › Harnesses."
+      "noBuiltIn": "ZCode can run on a model API only with the built-in provider file of ZCode Desktop beside it. Install ZCode Desktop or choose its CLI in Settings › Harnesses.",
+      "modelFixed": "ZCode keeps the model a conversation began on. Start a new session to use another model."
     },
     "loginFailed": "ZCode sign-in failed.",
     "loginCancelled": "ZCode sign-in was cancelled.",

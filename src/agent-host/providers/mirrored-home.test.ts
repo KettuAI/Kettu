@@ -137,6 +137,28 @@ describe('mirrorFolder', () => {
     expect(await exists(user)).toBe(false)
   })
 
+  it('links only the named entries of a folder, so what the harness adds there later stays out', async () => {
+    const user = await tempDir()
+    await mkdir(path.join(user, 'cli', 'history'), { recursive: true })
+    await writeFile(path.join(user, 'cli', 'history', 'one'), 'turn')
+    await writeFile(path.join(user, 'cli', 'oauth-token'), 'secret')
+    await mkdir(path.join(user, 'config'), { recursive: true })
+    await writeFile(path.join(user, 'config', 'mcp.json'), '{}')
+    const target = path.join(await tempDir(), 'mirror')
+    await mirrorFolder(user, target, { overlay: {}, onlyIn: { cli: ['history'] } })
+
+    expect(await readFile(path.join(target, 'cli', 'history', 'one'), 'utf8')).toBe('turn')
+    expect(await readFile(path.join(target, 'config', 'mcp.json'), 'utf8')).toBe('{}')
+    expect(await exists(path.join(target, 'cli', 'oauth-token'))).toBe(false)
+    if (!posix) return
+    // The folder is the mirror's own, and what is linked is the user's folder itself.
+    expect((await lstat(path.join(target, 'cli'))).isSymbolicLink()).toBe(false)
+    expect((await lstat(path.join(target, 'cli', 'history'))).isSymbolicLink()).toBe(true)
+    // A sign-in the harness writes in its folder never reaches the user's.
+    await writeFile(path.join(target, 'cli', 'oauth-token'), 'fresh')
+    expect(await readFile(path.join(user, 'cli', 'oauth-token'), 'utf8')).toBe('secret')
+  })
+
   it('refuses a mirror inside the folder it mirrors and a path outside the folder', async () => {
     const user = await userFolder()
     await expect(

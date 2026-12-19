@@ -119,6 +119,12 @@ export interface MirrorOptions {
   overlay: Readonly<Record<string, string | ((current: string | null) => string)>>
   /** What the mirror leaves out, by path relative to the folder with `/` between names. */
   keepOut?: readonly string[]
+  /**
+   * Folders of the mirror, by path relative to it (`''` for the mirror itself), that link only the
+   * entries named here, so that a file the harness adds to the user's folder later, such as a
+   * sign-in, is never reached through the mirror. Such a folder is a real one, not a link.
+   */
+  onlyIn?: Readonly<Record<string, readonly string[]>>
 }
 
 /** A path as its names, or null when it names something outside its folder. */
@@ -167,12 +173,20 @@ export async function mirrorFolder(
     for (let end = 1; end < parts.length; end++) real.add(parts.slice(0, end).join('/'))
   }
   for (const relative of Object.keys(options.overlay)) overlaid.add(relative)
+  for (const folder of Object.keys(options.onlyIn ?? {})) {
+    if (folder === '') continue
+    const parts = names(folder)
+    if (!parts) throw new Error(`Mirrored folder path is not allowed: ${folder}`)
+    for (let end = 1; end <= parts.length; end++) real.add(parts.slice(0, end).join('/'))
+  }
 
   const build = async (relative: string): Promise<void> => {
     const from = relative === '' ? source : path.join(source, ...relative.split('/'))
     const to = relative === '' ? target : path.join(target, ...relative.split('/'))
     await mkdir(to, { recursive: true, mode: 0o700 })
+    const only = options.onlyIn?.[relative]
     for (const name of await readEntries(from)) {
+      if (only && !only.includes(name)) continue
       const entry = relative === '' ? name : `${relative}/${name}`
       if (left.has(entry) || overlaid.has(entry)) continue
       if (real.has(entry)) {

@@ -6,8 +6,8 @@ interface Fake {
   connection: AgentConnection
   close: ReturnType<typeof vi.fn>
   prompt: ReturnType<typeof vi.fn>
-  /** What the connection was asked, in order. */
-  calls: string[]
+  /** The subagents it was asked to load, with the parent session of each. */
+  loaded: [string, string][]
 }
 
 function fakeConnection(): Fake {
@@ -22,7 +22,7 @@ function fakeConnection(): Fake {
   })
   const prompt = vi.fn(() => Promise.resolve({ stopReason: 'end_turn' }))
   let next = 0
-  const calls: string[] = []
+  const loaded: [string, string][] = []
   const connection = {
     closed,
     get isClosed() {
@@ -30,26 +30,20 @@ function fakeConnection(): Fake {
     },
     close,
     prompt,
-    initialize: () => {
-      calls.push('initialize')
-      return Promise.resolve({ capabilities: {} })
-    },
-    authenticate: (method: string) => {
-      calls.push(`authenticate:${method}`)
-      return Promise.resolve()
-    },
-    newSession: () => {
-      calls.push('newSession')
-      return Promise.resolve({ sessionId: `s${++next}`, config: [] })
-    },
+    initialize: () => Promise.resolve({ capabilities: {} }),
+    newSession: () => Promise.resolve({ sessionId: `s${++next}`, config: [] }),
     loadSession: () => Promise.resolve({ config: [] }),
     closeSession: () => Promise.resolve(),
+    ensureSubagentLoaded: (childId: string, parentId: string) => {
+      loaded.push([childId, parentId])
+      return Promise.resolve()
+    },
     register: () => {},
     unregister: () => {},
     reopen: () => {},
     rootOf: (id: string) => id,
   } as unknown as AgentConnection
-  return { connection, close, prompt, calls }
+  return { connection, close, prompt, loaded }
 }
 
 function setup() {
@@ -93,6 +87,20 @@ describe('FolderConnections on a model provider', () => {
     expect(own[0]!.cwd).toBe('/work')
     expect(own[0]!.fake.prompt).toHaveBeenCalledOnce()
     expect(held.prompt).not.toHaveBeenCalled()
+  })
+
+  it('asks the process that runs the parent session to load a subagent', async () => {
+    const { folders, held, own } = setup()
+    // Each fake numbers its own sessions from s1, so the shared one is taken past the process's.
+    await folders.newSession('/other')
+    const off = await folders.newSession('/other')
+    const on = await folders.newSession('/work', onProvider)
+
+    await folders.ensureSubagentLoaded!('child-1', on.sessionId)
+    await folders.ensureSubagentLoaded!('child-2', off.sessionId)
+
+    expect(own[0]!.fake.loaded).toEqual([['child-1', on.sessionId]])
+    expect(held.loaded).toEqual([['child-2', off.sessionId]])
   })
 
   it('stops that process once the host lets the session go without closing it', async () => {
@@ -187,18 +195,6 @@ describe('FolderConnections with a shared process', () => {
     expect(own[0]!.files).toEqual({ 'config.toml': 'x = 1' })
     expect(own[0]!.fake.prompt).toHaveBeenCalledOnce()
     expect(held.prompt).not.toHaveBeenCalled()
-  })
-
-  it('signs the process of a provider session in before it opens the session, and no other', async () => {
-    const { folders, held, own } = sharedSetup()
-    const withKey = {
-      providerLaunch: { env: { KEY: 'x' }, acpAuthMethod: 'gemini-api-key' },
-    } as unknown as SessionOptions
-    await folders.newSession('/work', withKey)
-    await folders.newSession('/other')
-
-    expect(own[0]!.fake.calls).toEqual(['initialize', 'authenticate:gemini-api-key', 'newSession'])
-    expect(held.calls).toEqual(['newSession'])
   })
 
   it('does not start a process for a launch that carries nothing', async () => {

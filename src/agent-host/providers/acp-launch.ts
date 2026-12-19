@@ -15,6 +15,7 @@ import {
 } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import type { Env } from '../find-command'
+import { antigravity } from './acp-launch-antigravity'
 import { KEYLESS, unsupported } from './acp-launch-common'
 import { buildConfigLaunch } from './acp-launch-configs'
 import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
@@ -61,8 +62,6 @@ export interface AcpProviderLaunch {
   checks?: PrivateRunCheck[]
   /** The model to select over ACP once a session opens, when the launch cannot name it. */
   acpModel?: string
-  /** The ACP sign-in method the process is authenticated with once it has initialized. */
-  acpAuthMethod?: string
 }
 
 /** The host and the path in front of an endpoint's version, which Goose joins its own paths to. */
@@ -297,6 +296,8 @@ export function buildAcpProviderLaunch(input: AcpProviderLaunchInput): AcpProvid
       return glm(input)
     case 'deepagents':
       return deepagents(input)
+    case 'antigravity':
+      return antigravity(input)
     default:
       return buildConfigLaunch(input)
   }

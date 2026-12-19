@@ -217,16 +217,28 @@ describe('a ZCode session on a model API', () => {
     expect(model?.choices?.map((choice) => choice.value)).toEqual(['model-a', 'model-b'])
   })
 
-  it('moves to another model by rewriting the file before its next turn', async () => {
+  it('moves to another model by rewriting the file before the conversation has begun', async () => {
     const { connection, files } = await rig()
     const { sessionId } = await connection.newSession('/repo', launch())
-    await connection.prompt(sessionId, turn)
     const options = await connection.setConfigOption(sessionId, 'model', 'model-b')
     await connection.prompt(sessionId, turn)
 
     expect(options.find((option) => option.id === 'model')?.value).toBe('model-b')
-    expect(JSON.parse(files[0]!).config.defaultModelSelection.modelId).toBe('model-a')
-    expect(JSON.parse(files[1]!).config.defaultModelSelection.modelId).toBe('model-b')
+    expect(JSON.parse(files[0]!).config.defaultModelSelection.modelId).toBe('model-b')
+  })
+
+  it('keeps the model of a conversation that has begun, which ZCode would not change on resume', async () => {
+    const { connection, files } = await rig()
+    const { sessionId } = await connection.newSession('/repo', launch())
+    await connection.prompt(sessionId, turn)
+
+    await expect(connection.setConfigOption(sessionId, 'model', 'model-b')).rejects.toMatchObject({
+      kind: 'agent_error',
+    })
+    const options = await connection.setConfigOption(sessionId, 'model', 'model-a')
+    expect(options.find((option) => option.id === 'model')?.choices).toHaveLength(1)
+    await connection.prompt(sessionId, turn)
+    expect(JSON.parse(files[1]!).config.defaultModelSelection.modelId).toBe('model-a')
   })
 
   it('takes its folder away when the session ends or the connection closes', async () => {
