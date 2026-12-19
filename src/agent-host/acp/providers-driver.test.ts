@@ -5,7 +5,7 @@ import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
-import type { ProviderProtocol } from '@shared/providers'
+import type { ModelProvider, ProviderProtocol } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import { CODEBUDDY } from '../agents/codebuddy'
 import { CODEWHALE } from '../agents/codewhale'
@@ -18,6 +18,7 @@ import { KIMCHI } from '../agents/kimchi'
 import { MINION } from '../agents/minion'
 import { MISTRAL_VIBE } from '../agents/mistral-vibe'
 import { MUSE } from '../agents/muse'
+import { OMP } from '../agents/omp'
 import { TRAE } from '../agents/trae'
 import { POOLSIDE } from '../agents/poolside'
 import { QODER } from '../agents/qoder'
@@ -27,6 +28,7 @@ import type { AgentDefinition, LaunchSpec } from '../catalog'
 import type { AgentConnection } from '../connection'
 import type { HostedContext, HostedSpawnOptions } from '../driver'
 import { buildAcpProviderLaunch } from '../providers/acp-launch'
+import { buildSessionProviderLaunch } from '../providers/adapters'
 import { ACP_PROVIDERS_DRIVER } from './driver'
 
 interface Rpc {
@@ -328,4 +330,58 @@ describe('a session on a model provider and one off it, per harness', () => {
       expect(JSON.stringify(spawned[1]!.options.args)).not.toContain('sk-provider-secret')
     },
   )
+  it('omp never lets its provider extension reach a session off the provider', async () => {
+    const root = path.join(await tempDir(), 'runs')
+    const { connection, spawned } = setup(OMP, { providerRuns: root })
+    await connection.initialize('1.0.0')
+    const provider: ModelProvider = {
+      id: 'relay',
+      name: 'Relay',
+      icon: 'x',
+      kind: 'custom',
+      presetId: null,
+      followPresetUpdates: false,
+      endpoints: { chat: 'https://api.example.com/v1' },
+      authKind: 'bearer',
+      headers: {},
+      isLocal: false,
+      key: { set: true, last4: '1234' },
+      currency: null,
+      balanceSpec: null,
+      balance: null,
+      budget: null,
+      models: [
+        {
+          id: 'example-model',
+          name: 'example-model',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+      status: { state: 'connected', checkedAt: 1, latencyMs: 1, error: null },
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const launch = buildSessionProviderLaunch({
+      harnessId: 'omp',
+      provider,
+      binding: { providerId: 'relay', mainModel: 'example-model' },
+      protocol: 'chat',
+      model: 'example-model',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-provider-secret',
+    })
+
+    await connection.newSession('/work', { providerLaunch: launch })
+    await connection.newSession('/work')
+
+    expect(spawned).toHaveLength(2)
+    expect(JSON.stringify(spawned[0]!.options.env)).not.toContain('sk-provider-secret')
+    expect(JSON.stringify(spawned[0]!.options.env)).not.toContain('KETTU_MODEL_PROVIDERS')
+    expect(JSON.stringify(spawned[0]!.options.args)).not.toContain('kettu-provider')
+    expect(Object.values(spawned[1]!.options.env)).toContain('sk-provider-secret')
+    expect(JSON.stringify(spawned[1]!.options.args)).not.toContain('sk-provider-secret')
+  })
 })
