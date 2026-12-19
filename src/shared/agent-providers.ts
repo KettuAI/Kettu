@@ -155,6 +155,15 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     cline: ['chat', 'responses', 'anthropic', 'gemini'],
     // Its gateway settings take a Gemini or an OpenAI chat endpoint; others go through the bridge.
     antigravity: ['gemini', 'chat'],
+    copilot: ['chat', 'responses', 'anthropic'],
+    qwen: ['chat', 'responses', 'anthropic', 'gemini'],
+    // Its Responses wire is reached only on the vendor's own endpoints, and a Gemini key goes in
+    // the address instead of a header.
+    stakpak: ['anthropic', 'chat'],
+    grok: ['chat', 'responses', 'anthropic'],
+    minimax: ['anthropic', 'chat', 'responses', 'gemini'],
+    kimi: ['anthropic', 'chat', 'responses', 'gemini'],
+    droid: ['anthropic', 'responses', 'chat'],
   }
 
 /** What a harness can send on one protocol on its own, from its own settings. */
@@ -219,6 +228,18 @@ export function agyTakesGateway(url: string): boolean {
   } catch {
     return false
   }
+}
+
+/** Copilot takes its headers from one variable with a header on each line, and sets the authorization itself. */
+function copilotHeaders(headers: Readonly<Record<string, string>>): boolean {
+  return (
+    lineHeaders(headers) && Object.keys(headers).every((name) => name.toLowerCase() !== 'x-api-key')
+  )
+}
+
+/** Qwen Code expands `$NAME` and `${NAME}` in a header's value from its environment. */
+function noDollar(headers: Readonly<Record<string, string>>): boolean {
+  return Object.values(headers).every((value) => !value.includes('$'))
 }
 
 /**
@@ -333,6 +354,62 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
   'crow-cli': { chat: { auth: BEARER, headers: false } },
   // Minion's OpenAI client has no setting for headers.
   minion: { chat: { auth: BEARER, headers: false } },
+  // Copilot sends a bearer key or the header a provider names on the OpenAI protocols, and
+  // `x-api-key` or a bearer token on Anthropic's.
+  copilot: {
+    chat: { auth: ANY_AUTH, headers: copilotHeaders },
+    responses: { auth: ANY_AUTH, headers: copilotHeaders },
+    anthropic: { auth: ANY_AUTH, headers: copilotHeaders },
+  },
+  // Qwen Code sends a bearer key, with the header a provider names added to it.
+  qwen: {
+    chat: { auth: ANY_AUTH, headers: noDollar },
+    responses: { auth: ANY_AUTH, headers: noDollar },
+    anthropic: { auth: ANY_AUTH, headers: noDollar },
+    gemini: {
+      auth: ANY_AUTH,
+      headers: noDollar,
+      // It joins the version to the host itself.
+      endpoint: (url) => splitGeminiEndpoint(url).version.toLowerCase() === 'v1beta',
+    },
+  },
+  // Grok sends a bearer key, and the header a provider names as well, on every backend.
+  grok: {
+    chat: { auth: ANY_AUTH, headers: true },
+    responses: { auth: ANY_AUTH, headers: true },
+    anthropic: { auth: ANY_AUTH, headers: true },
+  },
+  // MiniMax Code sends a bearer key on the OpenAI protocols and its own header on the others.
+  minimax: {
+    chat: { auth: BEARER, headers: true },
+    responses: { auth: BEARER, headers: true },
+    anthropic: { auth: X_API_KEY, headers: true },
+    gemini: { auth: ANY_AUTH, headers: true },
+  },
+  // Kimi Code takes its headers from one variable with a header on each line, never the
+  // authorization, and adds the version of a Gemini endpoint itself.
+  kimi: {
+    chat: { auth: BEARER, headers: lineHeaders },
+    responses: { auth: BEARER, headers: lineHeaders },
+    anthropic: { auth: X_API_KEY, headers: lineHeaders },
+    gemini: {
+      auth: ANY_AUTH,
+      headers: lineHeaders,
+      endpoint: (url) => splitGeminiEndpoint(url).version.toLowerCase() === 'v1beta',
+    },
+  },
+  // Factory Droid sends a bearer key on the OpenAI protocols and its own header, or a bearer token,
+  // on Anthropic's, and expands `${NAME}` in a header's value.
+  droid: {
+    chat: { auth: BEARER, headers: noReferences },
+    responses: { auth: BEARER, headers: noReferences },
+    anthropic: { auth: ANY_AUTH, headers: noReferences },
+  },
+  // Stakpak's providers send their own scheme and have no setting for headers.
+  stakpak: {
+    anthropic: { auth: X_API_KEY, headers: false },
+    chat: { auth: BEARER, headers: false },
+  },
   poolside: { chat: { auth: BEARER, headers: false } },
   dirac: { chat: { auth: BEARER, headers: false } },
   sigit: { chat: { auth: BEARER, headers: false } },
@@ -354,6 +431,42 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
 
 /** Harnesses that reach every provider through the protocol bridge, never directly. */
 export const BRIDGED_HARNESSES: ReadonlySet<HarnessId> = new Set<HarnessId>(['glm'])
+
+/**
+ * Stakpak picks the provider of a request from the model's name, byte for byte and in this order,
+ * and any name that matches none of them goes to its own service, so a provider's model is only
+ * reachable on the protocol its name selects.
+ */
+function stakpakWire(modelId: string): ProviderProtocol | null {
+  if (modelId.startsWith('anthropic/') || modelId.includes('claude')) return 'anthropic'
+  if (modelId.startsWith('openai/') || modelId.includes('gpt')) return 'chat'
+  return null
+}
+
+/**
+ * Harnesses that run a model on the protocol its name selects, not the one a provider offers:
+ * they hold only the models that name can reach on the protocol. A model outside them is not
+ * offered, and is reached on the one protocol its name selects, through the bridge when the
+ * provider does not speak it.
+ */
+const HARNESS_MODEL_WIRES: Partial<
+  Record<HarnessId, (modelId: string) => ProviderProtocol | null>
+> = { stakpak: stakpakWire }
+
+/**
+ * The protocols `harnessId` takes `modelId` on: all of its own, or, for a harness that routes a
+ * model by its name, the one that name selects (none when it selects none it speaks).
+ */
+export function protocolsForModel(
+  harnessId: HarnessId,
+  modelId?: string | null,
+): readonly ProviderProtocol[] {
+  const supported = supportedProtocolsForHarness(harnessId)
+  const wire = HARNESS_MODEL_WIRES[harnessId]
+  if (!wire || !modelId) return supported
+  const selected = wire(modelId)
+  return selected && supported.includes(selected) ? [selected] : []
+}
 
 /** Harnesses that never convert protocols: a provider must offer one of their own. */
 const DIRECT_ONLY_HARNESSES: ReadonlySet<HarnessId> = new Set<HarnessId>([
@@ -476,6 +589,18 @@ export function isProviderConversionEnabled(
 export type ProviderRouteUnavailableReason =
   'unsupported-agent' | 'no-endpoints' | 'conversion-disabled' | 'no-compatible-protocol'
 
+/** What a route is resolved for beside the harness: a model, whose protocols and name may narrow it. */
+export type RouteModel = Pick<ProviderModel, 'protocols'> & Partial<Pick<ProviderModel, 'id'>>
+
+/** The model to resolve a route for: its entry, or only its name when the provider's list lacks it. */
+export function routeModelOf(
+  provider: Pick<ModelProvider, 'models'>,
+  modelId: string | null | undefined,
+): RouteModel | null {
+  if (!modelId) return null
+  return provider.models.find((model) => model.id === modelId) ?? { id: modelId }
+}
+
 export type ProviderRoute =
   | {
       kind: 'direct'
@@ -554,16 +679,16 @@ export function resolveProviderRoute(
       status?: Pick<ProviderStatus, 'protocols'> | null
     },
   binding?: Pick<AgentProviderBinding, 'convert'> | null,
-  model?: Pick<ProviderModel, 'protocols'> | null,
+  model?: RouteModel | null,
 ): ProviderRoute {
   const harnessId = harnessOf(agent)
-  const supported = supportedProtocolsForHarness(harnessId)
+  const supported = protocolsForModel(harnessId, model?.id)
   const available = usableProviderProtocols(provider, model)
 
   if (supported.length === 0) {
     return {
       kind: 'unavailable',
-      reason: 'unsupported-agent',
+      reason: supportsModelProviders(harnessId) ? 'no-compatible-protocol' : 'unsupported-agent',
       availableProtocols: available,
       supportedProtocols: supported,
     }
@@ -852,6 +977,9 @@ const CODEBUDDY_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'hi
 const QODER_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
 const QODER_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const DIMCODE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+const THREE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+const GROK_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh']
+const GROK_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const KIMCHI_EFFORT_LEVELS: readonly string[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
 const KIMCHI_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const VIBE_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'max']
@@ -887,6 +1015,14 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
       return 'thought_level'
     case 'qoder':
     case 'qoder-cn':
+    case 'qwen':
+    case 'grok':
+      return 'reasoning_effort'
+    case 'minimax':
+      return 'thinkingEffort'
+    case 'kimi':
+      return 'thinking'
+    case 'droid':
       return 'reasoning_effort'
     case 'dimcode':
       return 'thought_level'
@@ -991,7 +1127,8 @@ export function providerModelEffortLevels(
       return []
     }
     case 'qoder':
-    case 'qoder-cn': {
+    case 'qoder-cn':
+    case 'qwen': {
       if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
         const levels = normalize(model.reasoningLevels, QODER_EFFORT_LEVELS)
         if (levels.length > 0) return levels
@@ -1013,6 +1150,24 @@ export function providerModelEffortLevels(
         if (levels.length > 0) return levels
       }
       if (model?.reasoning === true) return [...DIMCODE_EFFORT_LEVELS]
+      return []
+    }
+    case 'grok': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, GROK_EFFORT_LEVELS)
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...GROK_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
+    case 'minimax':
+    case 'kimi':
+    case 'droid': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, THREE_EFFORT_LEVELS)
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...THREE_EFFORT_LEVELS]
       return []
     }
     case 'mistral-vibe': {

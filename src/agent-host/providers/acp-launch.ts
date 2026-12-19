@@ -18,6 +18,8 @@ import type { Env } from '../find-command'
 import { antigravity } from './acp-launch-antigravity'
 import { KEYLESS, unsupported } from './acp-launch-common'
 import { buildConfigLaunch } from './acp-launch-configs'
+import { buildHomeLaunch } from './acp-launch-homes'
+import { buildSettingsLaunch } from './acp-launch-settings'
 import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
 
 /** What a builder needs to find the user's own folders of a harness that is given a mirror of one. */
@@ -299,6 +301,6 @@ export function buildAcpProviderLaunch(input: AcpProviderLaunchInput): AcpProvid
     case 'antigravity':
       return antigravity(input)
     default:
-      return buildConfigLaunch(input)
+      return buildConfigLaunch(input) ?? buildSettingsLaunch(input) ?? buildHomeLaunch(input)
   }
 }

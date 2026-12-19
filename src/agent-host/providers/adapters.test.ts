@@ -1600,7 +1600,7 @@ describe('buildSessionProviderLaunch on plain ACP harnesses', () => {
   it('adds nothing for a harness that takes no provider', () => {
     expect(
       buildSessionProviderLaunch({
-        harnessId: 'qwen',
+        harnessId: 'kiro',
         provider: makeProvider(),
         binding,
         protocol: 'chat',

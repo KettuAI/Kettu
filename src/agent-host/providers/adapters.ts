@@ -17,6 +17,7 @@ import type {
   AgentProviderBinding,
   DiscoveredConfigProvider,
   ProviderRoute,
+  RouteModel,
 } from '@shared/agent-providers'
 import {
   checkHarnessProviderCompatibility,
@@ -2025,7 +2026,7 @@ export function resolveRequiredProviderRoute(
   harnessId: HarnessId,
   provider: ModelProvider,
   binding?: Pick<AgentProviderBinding, 'convert'> | null,
-  model?: Pick<ProviderModel, 'protocols'> | null,
+  model?: RouteModel | null,
 ): Exclude<ProviderRoute, { kind: 'unavailable' }> {
   const route = resolveProviderRoute(harnessId, provider, binding, model)
   if (route.kind === 'unavailable') {

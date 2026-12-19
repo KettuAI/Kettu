@@ -9,6 +9,7 @@ import {
   isProviderConversionEnabled,
   isProviderKeyQuota,
   providerEffortOptionId,
+  protocolsForModel,
   providerModelEffortLevels,
   resolveAgentDefaultProviderView,
   resolveBotActiveProvider,
@@ -169,7 +170,7 @@ describe('resolveProviderRoute', () => {
     })
 
     expect(
-      resolveProviderRoute('qwen', { endpoints: { chat: 'https://api.example.com/v1' } }),
+      resolveProviderRoute('kiro', { endpoints: { chat: 'https://api.example.com/v1' } }),
     ).toMatchObject({
       kind: 'unavailable',
       reason: 'unsupported-agent',
@@ -1759,5 +1760,188 @@ describe('provider effort on harnesses that take a private config', () => {
       expect(providerModelEffortLevels(harness, { id: 'm', reasoning: false })).toEqual([])
     }
     expect(providerModelEffortLevels('junie', { id: 'm' })).toEqual([])
+  })
+})
+
+describe('resolveProviderRoute on Copilot, Qwen Code, Grok, Factory Droid, MiniMax and Kimi', () => {
+  const chat = 'https://api.example.com/v1'
+  const anthropic = 'https://api.example.com'
+  const gemini = 'https://api.example.com/v1beta'
+  const convert = (agentProtocol: string, upstreamProtocol: string) => ({
+    kind: 'convert',
+    agentProtocol,
+    upstreamProtocol,
+  })
+
+  it('has Copilot send either scheme on its three protocols, and convert a header it cannot carry', () => {
+    expect(
+      resolveProviderRoute('copilot', {
+        endpoints: { anthropic },
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+    expect(
+      resolveProviderRoute('copilot', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'x-api-key': 'a' },
+      }),
+    ).toEqual(convert('chat', 'chat'))
+    expect(resolveProviderRoute('copilot', { endpoints: { gemini } })).toEqual(
+      convert('chat', 'gemini'),
+    )
+  })
+
+  it('has Qwen Code take a Gemini endpoint only on the version it adds, and no header with a $', () => {
+    expect(resolveProviderRoute('qwen', { endpoints: { gemini } })).toEqual({
+      kind: 'direct',
+      protocol: 'gemini',
+    })
+    expect(
+      resolveProviderRoute('qwen', { endpoints: { gemini: 'https://api.example.com/v1' } }),
+    ).toEqual(convert('gemini', 'gemini'))
+    expect(
+      resolveProviderRoute('qwen', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'X-Ref': '$HOME' },
+      }),
+    ).toEqual(convert('chat', 'chat'))
+  })
+
+  it('has Grok and MiniMax Code send the scheme of each protocol', () => {
+    expect(
+      resolveProviderRoute('grok', { endpoints: { anthropic }, authKind: 'x-api-key' }),
+    ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+    expect(resolveProviderRoute('grok', { endpoints: { gemini } })).toEqual(
+      convert('chat', 'gemini'),
+    )
+    expect(resolveProviderRoute('minimax', { endpoints: { chat }, authKind: 'x-api-key' })).toEqual(
+      convert('chat', 'chat'),
+    )
+    expect(
+      resolveProviderRoute('minimax', { endpoints: { anthropic }, authKind: 'x-api-key' }),
+    ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+  })
+
+  it('has Kimi Code take its headers one to a line, never the authorization', () => {
+    expect(
+      resolveProviderRoute('kimi', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { Authorization: 'Bearer x' },
+      }),
+    ).toEqual(convert('chat', 'chat'))
+    expect(
+      resolveProviderRoute('kimi', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'chat' })
+  })
+
+  it('has Factory Droid send a bearer key on the OpenAI protocols and expand no reference', () => {
+    expect(resolveProviderRoute('droid', { endpoints: { chat }, authKind: 'x-api-key' })).toEqual(
+      convert('chat', 'chat'),
+    )
+    expect(
+      resolveProviderRoute('droid', {
+        endpoints: { anthropic },
+        authKind: 'x-api-key',
+        headers: { 'X-Ref': '${HOME}' },
+      }),
+    ).toEqual(convert('anthropic', 'anthropic'))
+    expect(resolveProviderRoute('droid', { endpoints: { anthropic }, authKind: 'bearer' })).toEqual(
+      {
+        kind: 'direct',
+        protocol: 'anthropic',
+      },
+    )
+  })
+
+  it('maps their reasoning options', () => {
+    expect(providerEffortOptionId('qwen')).toBe('reasoning_effort')
+    expect(providerEffortOptionId('grok')).toBe('reasoning_effort')
+    expect(providerEffortOptionId('minimax')).toBe('thinkingEffort')
+    expect(providerEffortOptionId('kimi')).toBe('thinking')
+    expect(providerEffortOptionId('droid')).toBe('reasoning_effort')
+    expect(providerEffortOptionId('copilot')).toBeNull()
+    expect(providerModelEffortLevels('kimi', { id: 'm', reasoning: true })).toEqual([
+      'low',
+      'medium',
+      'high',
+    ])
+    expect(
+      providerModelEffortLevels('grok', { id: 'm', reasoningLevels: ['high', 'max'] }),
+    ).toEqual(['high'])
+    expect(providerModelEffortLevels('copilot', { id: 'm', reasoning: true })).toEqual([])
+  })
+})
+
+describe('a harness that routes a model by its name (Stakpak)', () => {
+  const chat = 'https://api.example.com/v1'
+  const anthropic = 'https://api.example.com'
+
+  it.each([
+    ['claude-sonnet-4', ['anthropic']],
+    ['anthropic/foo', ['anthropic']],
+    ['my-claude-model', ['anthropic']],
+    ['gpt-4o', ['chat']],
+    ['openai/x', ['chat']],
+    // The first of its rules that matches wins, in this order.
+    ['openai/claude-3', ['anthropic']],
+    ['gemini-gpt', ['chat']],
+  ] as const)('takes %s on the one protocol its name selects', (model, protocols) => {
+    expect(protocolsForModel('stakpak', model)).toEqual(protocols)
+  })
+
+  it.each(['deepseek-chat', 'qwen3-coder', 'o3', 'kimi-k2', 'Claude-3', 'GPT-4o', 'gemini-2'])(
+    'takes no protocol for %s, which its service would receive instead',
+    (model) => {
+      expect(protocolsForModel('stakpak', model)).toEqual([])
+    },
+  )
+
+  it('leaves every other harness all of its protocols, and a model without a name too', () => {
+    expect(protocolsForModel('kimi', 'deepseek-chat')).toEqual(
+      expect.arrayContaining(['chat', 'anthropic']),
+    )
+    expect(protocolsForModel('stakpak', undefined)).toEqual(['anthropic', 'chat'])
+  })
+
+  it('offers a model on the protocol its name selects, through the bridge when the provider lacks it', () => {
+    const model = (id: string) => ({ id })
+    expect(
+      resolveProviderRoute(
+        'stakpak',
+        { endpoints: { anthropic }, authKind: 'x-api-key' },
+        null,
+        model('claude-x'),
+      ),
+    ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+    expect(
+      resolveProviderRoute(
+        'stakpak',
+        { endpoints: { chat }, authKind: 'bearer' },
+        null,
+        model('claude-x'),
+      ),
+    ).toEqual({ kind: 'convert', agentProtocol: 'anthropic', upstreamProtocol: 'chat' })
+    expect(
+      resolveProviderRoute(
+        'stakpak',
+        { endpoints: { chat }, authKind: 'bearer' },
+        null,
+        model('deepseek-chat'),
+      ),
+    ).toMatchObject({ kind: 'unavailable', reason: 'no-compatible-protocol' })
+  })
+
+  it('sends the name of no model to a harness that cannot take a model API', () => {
+    expect(
+      resolveProviderRoute('kiro', { endpoints: { chat } }, null, { id: 'gpt-4o' }),
+    ).toMatchObject({ kind: 'unavailable', reason: 'unsupported-agent' })
   })
 })
