@@ -90,6 +90,7 @@ import { InstalledComputersView } from './installed-computers'
 import { InstalledThemesSection, ThemeCard } from './installed-themes'
 import { InstalledAvatarPacksSection } from './avatar-packs-ui'
 import { collectUpdateCandidates, runUpdates, type UpdateCandidate } from './installed-updates'
+import { MarketPageHead } from './market-rail'
 import { McpSignIn } from './mcp-library'
 import { DriftDialog } from './mcp-terminal'
 import { McpToolChangesDialog } from './mcp-tool-changes'
@@ -941,11 +942,66 @@ function HostInstalledView({
       query,
     )
 
+  const installedCountLabel =
+    scope.hostId === null
+      ? t('marketplace:installedView.onThisComputer', { count: counts.summaryTotal })
+      : t('marketplace:installedView.onComputer', {
+          count: counts.summaryTotal,
+          host: hostName(scope.hostId),
+        })
+
+  const headSubtitle = (() => {
+    const parts: string[] = [installedCountLabel]
+    if (checkingUpdates) {
+      parts.push(t('marketplace:updates.checking'))
+    } else if (latestCheckedAt) {
+      parts.push(t('marketplace:installedView.checkedAgo', { time: mediumAgo(latestCheckedAt) }))
+    }
+    return parts.join(' · ')
+  })()
+
+  const headEnd = (
+    <>
+      {onCheckAllUpdates && (
+        <button
+          type="button"
+          className="mk4-iconbtn"
+          disabled={checkingUpdates || checkUpdatesDisabled}
+          title={t('marketplace:installedView.checkNow')}
+          aria-label={t('marketplace:installedView.checkNow')}
+          onClick={onCheckAllUpdates}
+        >
+          <span className={checkingUpdates ? 'mx-spin inline-flex' : 'inline-flex'}>
+            <Icon icon={RefreshIcon} size={16} />
+          </span>
+        </button>
+      )}
+      {visibleUpdates.length > 0 && (
+        <Button
+          size="md"
+          variant="secondary"
+          loading={updatingScope === `summary:${filter}`}
+          disabled={updatingScope !== null}
+          onClick={() => void runBatchUpdates(visibleUpdates, `summary:${filter}`)}
+        >
+          {t('marketplace:redesign.installed.updateAll')}
+        </Button>
+      )}
+    </>
+  )
+
   // Compact empty state when nothing is installed on this computer yet.
   if (filter !== 'themes' && counts.userInstalled === 0 && !query.trim()) {
     return (
       <div className="mx-installed">
-        <div className="mx-iempty">
+        <MarketPageHead
+          title={t('marketplace:v2.spaces.installed')}
+          subtitle={headSubtitle}
+          showScope
+          end={headEnd}
+        />
+
+        <div className="mx-iempty" style={{ marginTop: 18 }}>
           <span className="mx-iempty__ic" aria-hidden="true">
             <Icon icon={PackageIcon} size={22} />
           </span>
@@ -992,13 +1048,18 @@ function HostInstalledView({
     showThemesSection ||
     showBuiltIn
 
-  const installedCountLabel =
-    scope.hostId === null
-      ? t('marketplace:installedView.onThisComputer', { count: counts.summaryTotal })
-      : t('marketplace:installedView.onComputer', {
-          count: counts.summaryTotal,
-          host: hostName(scope.hostId),
-        })
+  const subtabLabel =
+    filter === 'plugins'
+      ? t('marketplace:page.tabs.plugins')
+      : filter === 'mcp'
+        ? t('marketplace:sections.mcp')
+        : filter === 'skills'
+          ? t('marketplace:page.tabs.skills')
+          : filter === 'workflows'
+            ? t('marketplace:page.tabs.workflow')
+            : filter === 'themes'
+              ? t('marketplace:page.tabs.themes')
+              : null
 
   const importSources = formatSourceList(importSummary.sourceNames, locale)
   const importCountParts: string[] = []
@@ -1019,52 +1080,27 @@ function HostInstalledView({
 
   return (
     <div className="mx-installed">
-      <div className="mx-isum">
-        <span>{installedCountLabel}</span>
-        <span className="mx-isum__sp" />
-        {visibleUpdates.length > 0 && (
-          <span className="mx-isum__up">
-            <i className="mx-isum__up-dot" aria-hidden="true" />
-            {t('marketplace:redesign.installed.updatesCount', { count: visibleUpdates.length })}
-          </span>
-        )}
-        {checkingUpdates ? (
-          <span className="mx-isum__dim">
-            {visibleUpdates.length > 0 ? '· ' : ''}
-            {t('marketplace:updates.checking')}
-          </span>
-        ) : latestCheckedAt ? (
-          <span className="mx-isum__dim">
-            {visibleUpdates.length > 0 ? '· ' : ''}
-            {t('marketplace:installedView.checkedAgo', { time: mediumAgo(latestCheckedAt) })}
-          </span>
-        ) : null}
-        {onCheckAllUpdates && (
+      <MarketPageHead
+        title={t('marketplace:v2.spaces.installed')}
+        subtitle={headSubtitle}
+        showScope
+        end={headEnd}
+      />
+
+      {subtabLabel && (
+        <div className="mk4-subtab-bar">
           <button
             type="button"
-            className="mx-isum__refresh"
-            disabled={checkingUpdates || checkUpdatesDisabled}
-            title={t('marketplace:installedView.checkNow')}
-            aria-label={t('marketplace:installedView.checkNow')}
-            onClick={onCheckAllUpdates}
+            className="mx-fchip"
+            aria-pressed="true"
+            aria-label={t('marketplace:rail.clearKindFilter')}
+            onClick={() => onSubtabChange('overview')}
           >
-            <span className={checkingUpdates ? 'mx-spin inline-flex' : 'inline-flex'}>
-              <Icon icon={RefreshIcon} size={14} />
-            </span>
+            <span>{subtabLabel}</span>
+            <Icon icon={Cancel01Icon} size={12} />
           </button>
-        )}
-        {visibleUpdates.length > 0 && (
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={updatingScope === `summary:${filter}`}
-            disabled={updatingScope !== null}
-            onClick={() => void runBatchUpdates(visibleUpdates, `summary:${filter}`)}
-          >
-            {t('marketplace:redesign.installed.updateAll')}
-          </Button>
-        )}
-      </div>
+        </div>
+      )}
 
       {visibleNeedsYou.length > 0 && (
         <section className="mx-igroup">

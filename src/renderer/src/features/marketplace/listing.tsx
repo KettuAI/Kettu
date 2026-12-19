@@ -153,7 +153,7 @@ export function ListingPage({
   const pubHandle = publisherHandleOf(item)
   if (pubHandle) return <PublisherPage handle={pubHandle} tab={tab} back={back} />
   const nativeId = parseNativePluginItemKey(item)
-  if (nativeId) return <NativePluginHome id={nativeId} back={back} />
+  if (nativeId) return <NativePluginHome id={nativeId} tab={tab} back={back} />
   if (ref?.kind === 'plugin') {
     return from ? (
       <PluginHome
@@ -222,15 +222,9 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   }
 
   const isInstalled = Boolean(server && !installing?.fresh)
-  const mcpCrumb = t('sections.mcp')
-  const openMcpCrumb = () =>
-    openMarketplace({
-      tab: tab === 'installed' ? 'installed' : 'mcp',
-      ...(tab === 'installed' ? { subtab: 'mcp' as const } : {}),
-    })
   if (isInstalled && server && !showMultiHost) {
     return (
-      <ListingFrame back={back} label={backLabel} crumb={mcpCrumb} onCrumb={openMcpCrumb} rise>
+      <ListingFrame back={back} label={backLabel} crumb={listing.title} rise>
         <McpInstalledPage server={server} listing={listing} back={back} />
       </ListingFrame>
     )
@@ -332,7 +326,7 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
   ]
 
   return (
-    <ListingFrame back={back} label={backLabel} crumb={mcpCrumb} onCrumb={openMcpCrumb} rise>
+    <ListingFrame back={back} label={backLabel} crumb={listing.title} rise>
       <ItemHero
         tile={<ItemTile subject={serverSubject(listing)} size="big" />}
         name={listing.title}

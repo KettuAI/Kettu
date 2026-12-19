@@ -367,7 +367,7 @@ export function PublishReviewPage({ id, back }: { id: string; back: () => void }
 function ClosedFlow({ back }: { back: () => void }) {
   const { t } = useTranslation('marketplace')
   return (
-    <ListingFrame back={back} label={t('publishFlow.review.back')} rise>
+    <ListingFrame back={back} label={t('publishFlow.review.back')} preserveLabel rise>
       <div className="pf-closed">
         <b>{t('publishFlow.review.closedTitle')}</b>
         <span>{t('publishFlow.review.closedText')}</span>
@@ -690,7 +690,13 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       : t('marketplace:publishFlow.review.scanPublic')
 
   return (
-    <ListingFrame back={leave} label={t('marketplace:publishFlow.review.back')} crumb={crumb} rise>
+    <ListingFrame
+      back={leave}
+      label={t('marketplace:publishFlow.review.back')}
+      crumb={crumb}
+      preserveLabel
+      rise
+    >
       <header className="mx-hero pf-hero">
         <ItemTile
           subject={listingSubject(

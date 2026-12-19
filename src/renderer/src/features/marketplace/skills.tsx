@@ -275,7 +275,15 @@ const EMPTY_DISABLED_MCP_GROUPS: readonly KettuBuiltinGroup[] = []
 const EMPTY_BUILTIN_SKILLS: readonly BuiltinSkill[] = []
 
 /** 内置 kettu-* 技能专属详情页：可浏览 SKILL.md 与文件树，并可独立开关（#3002）及与内置 MCP 能力组联动。 */
-function BuiltinSkillListing({ name, back }: { name: string; back: () => void }) {
+function BuiltinSkillListing({
+  name,
+  tab,
+  back,
+}: {
+  name: string
+  tab: MarketplaceTab
+  back: () => void
+}) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const disabledList = scope.useSettingsStore(
@@ -292,8 +300,9 @@ function BuiltinSkillListing({ name, back }: { name: string; back: () => void })
   const enabled = !disabledByGroup && !disabledList.includes(name)
   const allAgents = useChoosableAgents()
 
+  const backLabel = backLabelForTab(tab, t)
   return (
-    <ListingFrame back={back} rise>
+    <ListingFrame back={back} label={backLabel} crumb={displayTitle(name)} rise>
       <header className="k-mkt-head">
         <ItemTile subject={skillSubject(name)} size="big" />
         <span className="k-mkt-head__title">
@@ -379,7 +388,9 @@ export function SkillListing({
   back: () => void
 }) {
   if (id.startsWith(BUILTIN_SKILL_PREFIX)) {
-    return <BuiltinSkillListing name={id.slice(BUILTIN_SKILL_PREFIX.length)} back={back} />
+    return (
+      <BuiltinSkillListing name={id.slice(BUILTIN_SKILL_PREFIX.length)} tab={tab} back={back} />
+    )
   }
   return <ManagedSkillListing id={id} tab={tab} back={back} />
 }
@@ -548,16 +559,9 @@ function ManagedSkillListing({
   const busy = useBusy(busyKey('skill', id))
   const backLabel = backLabelForTab(tab, t)
 
-  const skillsCrumb = t('page.tabs.skills')
-  const openSkillsCrumb = () =>
-    openMarketplace({
-      tab: tab === 'installed' ? 'installed' : 'skills',
-      ...(tab === 'installed' ? { subtab: 'skills' as const } : {}),
-    })
-
   if (!entry && !kept) {
     return (
-      <ListingFrame back={back} label={backLabel} crumb={skillsCrumb} onCrumb={openSkillsCrumb}>
+      <ListingFrame back={back} label={backLabel}>
         {loading || !loaded ? <ListingSkeleton /> : <Missing back={back} />}
       </ListingFrame>
     )
@@ -668,7 +672,7 @@ function ManagedSkillListing({
   }
 
   return (
-    <ListingFrame back={back} label={backLabel} crumb={skillsCrumb} onCrumb={openSkillsCrumb} rise>
+    <ListingFrame back={back} label={backLabel} crumb={title} rise>
       <ItemHero
         tile={<ItemTile subject={skillSubject(name)} size="big" />}
         name={title}

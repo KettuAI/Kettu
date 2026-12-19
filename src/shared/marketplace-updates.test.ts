@@ -357,6 +357,9 @@ describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () =
 
     expect(summary.attentionCount).toBe(4)
     expect(summary.updateCount).toBe(1)
+    expect(summary.pluginsHeld).toBe(1)
+    expect(summary.workflowsHeld).toBe(1)
+    expect(summary.readyUpdateCount).toBe(3)
     expect(summary.byKind.plugins).toEqual({ attention: 2, updates: 1 })
     expect(summary.byKind.workflows).toEqual({ attention: 2, updates: 0 })
     expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'attention', count: 4 })

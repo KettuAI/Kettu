@@ -1,0 +1,951 @@
+/* Marketplace section rail, page frame, page headers, installed search rows, and responsive modes.
+   Every color uses app theme tokens so light and dark themes follow automatically.
+   No text is truncated with an ellipsis; longer copy wraps cleanly. */
+
+/* ── Outer shell: persistent left rail + independent scrolling page ───── */
+.k-mkt-shell {
+  position: relative;
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg-app);
+  color: var(--text-primary);
+}
+
+.k-mkt-shell > .k-mkt-drag {
+  position: absolute;
+  z-index: 0;
+  inset: 0 0 auto;
+  height: 40px;
+}
+
+.k-mkt-shell > .k-mkt-scroll {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: none;
+  container: ui-as-main / inline-size;
+}
+
+/* ── Section rail (mirrors Settings navigation 1:1) ───────────────────── */
+.mk4-rail {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 224px;
+  height: 100%;
+  padding: 16px 10px 12px 12px;
+  background: var(--frame);
+  box-shadow: inset -0.5px 0 0 var(--line);
+  overflow: hidden;
+}
+
+.mk4-rail__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0 12px 6px;
+}
+
+.mk4-rail__title {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: var(--weight-semibold);
+  color: var(--ink);
+}
+
+.mk4-rail__add {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.mk4-rail__add:hover,
+.mk4-rail__add[data-open] {
+  background: var(--select);
+  color: var(--ink);
+}
+
+.mk4-rail__add:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Settings-style search card */
+.mk4-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: 32px;
+  margin-bottom: 10px;
+  padding: 0 8px 0 10px;
+  border-radius: calc(var(--radius) * 1.5);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  color: var(--muted);
+  transition: box-shadow var(--duration-sm) ease;
+}
+
+.mk4-search:focus-within,
+.mk4-search[data-filled] {
+  box-shadow:
+    var(--card-shadow),
+    0 0 0 3px var(--accent-soft);
+}
+
+.mk4-search > svg {
+  flex: none;
+}
+
+.mk4-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--ui-size);
+  color: var(--ink);
+}
+
+.mk4-search input::placeholder {
+  color: var(--faint);
+}
+
+.mk4-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.mk4-search kbd {
+  flex: none;
+  font: inherit;
+  font-size: calc(11.5px * var(--type-scale-caption));
+  color: var(--faint);
+}
+
+.mk4-search__clear {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--chip);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.mk4-search__clear::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+
+.mk4-search__clear:hover {
+  color: var(--ink);
+}
+
+.mk4-rail__list {
+  position: relative;
+  isolation: isolate;
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  margin: 0 -4px;
+  padding: 0 4px;
+}
+
+.mk4-rail__groups {
+  display: flex;
+  flex-direction: column;
+}
+
+.mk4-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.mk4-group + .mk4-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+
+/* Override shell sidebar collapsed width: fit-content and match Settings 30px rows */
+.k-mkt-shell .mk4-rail .ui-as-side__item {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--sidebar-item-radius);
+  background: none;
+  color: var(--sidebar-item-fg);
+  font: 400 var(--ui-size) / 20px var(--font);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-sm) ease,
+    color var(--duration-sm) ease;
+}
+
+.k-mkt-shell .mk4-rail .ui-as-side__item:hover {
+  background: var(--select);
+  color: var(--ink);
+}
+
+.k-mkt-shell .mk4-rail .ui-as-side__item[data-glide-covered]:hover {
+  background: none;
+}
+
+.k-mkt-shell .mk4-rail .ui-as-side__item[aria-current='page'] {
+  background: var(--select);
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+.k-mkt-shell .mk4-rail .ui-as-side__item > svg,
+.k-mkt-shell .mk4-rail .ui-as-side__item > .mk4-rail__ic {
+  flex: none;
+  color: var(--muted);
+}
+
+.k-mkt-shell .mk4-rail .ui-as-side__item:hover > svg,
+.k-mkt-shell .mk4-rail .ui-as-side__item[aria-current='page'] > svg {
+  color: var(--ink);
+}
+
+.mk4-rail__ic {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+
+.mk4-rail__fox {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+
+.k-mkt-shell .mk4-rail .ui-as-side__text {
+  flex: 1;
+  min-width: 0;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
+.mk4-count {
+  flex: none;
+  margin: 0 4px 0 auto;
+  font-size: var(--text-small);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.mk4-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin: 0 2px 0 auto;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  background: var(--accent-soft);
+  color: var(--control-on);
+}
+
+.mk4-badge[data-tone='attention'] {
+  background: color-mix(in srgb, var(--attention-dot) 16%, transparent);
+  color: var(--attention);
+}
+
+.mk4-rail__foot {
+  flex: none;
+  margin-top: auto;
+  padding-top: 12px;
+}
+
+.mk4-signin {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+
+.mk4-signin b {
+  font-size: var(--ui-size);
+  line-height: 18px;
+  font-weight: var(--weight-medium);
+  color: var(--ink);
+}
+
+.mk4-signin p {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: 17px;
+  color: var(--muted);
+}
+
+/* ── Compact icon rail (900 px .. 1319 px) ────────────────────────────── */
+.mk4-rail[data-compact] {
+  width: 56px;
+  padding: 14px 8px 12px;
+  align-items: center;
+}
+
+.mk4-rail__compact-top {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+
+.mk4-railbtn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 34px;
+  margin-bottom: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease,
+    box-shadow var(--duration-xs) ease;
+}
+
+.mk4-railbtn:hover,
+.mk4-railbtn[data-open] {
+  background: var(--select);
+  color: var(--ink);
+}
+
+.mk4-railbtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.mk4-railbtn[data-card] {
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+
+.mk4-railbtn[data-card]:hover {
+  background: var(--card);
+  color: var(--ink);
+}
+
+.mk4-railbtn[data-filled] {
+  box-shadow:
+    var(--card-shadow),
+    0 0 0 2px var(--accent-soft);
+  color: var(--control-on);
+}
+
+.mk4-rail[data-compact] .mk4-rail__list {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+.mk4-rail[data-compact] .mk4-group {
+  align-items: center;
+  width: 100%;
+}
+
+.k-mkt-shell .mk4-rail[data-compact] .ui-as-side__item {
+  width: 38px;
+  height: 34px;
+  padding: 0;
+  justify-content: center;
+}
+
+.k-mkt-shell .mk4-rail[data-compact] .ui-as-side__text,
+.k-mkt-shell .mk4-rail[data-compact] .mk4-count {
+  display: none;
+}
+
+.k-mkt-shell .mk4-rail[data-compact] .mk4-badge {
+  position: absolute;
+  top: 2px;
+  right: 1px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  margin: 0;
+  font-size: 10px;
+}
+
+.mk4-rail[data-compact] .mk4-rail__foot {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.mk4-rail[data-compact] .mk4-rail__foot .mk4-railbtn {
+  margin-bottom: 0;
+}
+
+/* Search popover launched from the compact 56px rail (rendered in a top-layer portal) */
+.mk4-search-pop[data-slot='popover-content'] {
+  width: 252px;
+  padding: 6px;
+  gap: 0;
+  border-radius: 12px;
+  background: var(--bg-raised);
+  box-shadow:
+    0 0 0 1px var(--border-default),
+    var(--elevation-popover);
+}
+
+.mk4-search-pop .mk4-search {
+  height: 32px;
+  margin-bottom: 0;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  color: var(--thread-muted);
+}
+
+.mk4-search-pop .mk4-search:focus-within,
+.mk4-search-pop .mk4-search[data-filled] {
+  background: var(--bg-app);
+  box-shadow:
+    inset 0 0 0 1px var(--border-strong),
+    0 0 0 3px color-mix(in srgb, var(--control-on) 16%, transparent);
+}
+
+.mk4-search-pop .mk4-search input {
+  color: var(--fill-ink);
+}
+
+.mk4-search-pop .mk4-search input::placeholder {
+  color: var(--text-placeholder);
+}
+
+/* ── Hidden rail (< 900 px): overlay drawer + toggle button ───────────── */
+.k-mkt-shell[data-rail-mode='hidden'] > .mk4-rail:not([data-overlay]) {
+  display: none;
+}
+
+.mk4-rail-toggle {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.mk4-rail-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.mk4-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+}
+
+.mk4-overlay__scrim {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--fill-ink) 22%, transparent);
+}
+
+.mk4-overlay__sheet {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  background: var(--bg-sidebar);
+  box-shadow: var(--elevation-popover);
+}
+
+.mk4-rail[data-overlay] {
+  background: var(--bg-sidebar);
+}
+
+/* ── Centered page column inside the scrolling right pane ─────────────── */
+.k-mkt-page {
+  position: relative;
+  z-index: 1;
+  width: min(888px, calc(100% - 88px));
+  margin: 0 auto;
+  padding: 30px 0 72px;
+}
+
+.k-mkt-page[data-width='list'] {
+  width: min(760px, calc(100% - 88px));
+}
+
+@container ui-as-main (max-width: 600px) {
+  .k-mkt-page,
+  .k-mkt-page[data-width='list'] {
+    width: calc(100% - 40px);
+    padding: 24px 0 56px;
+  }
+}
+
+/* macOS top-left corner controls clearance when the app sidebar is collapsed or narrow */
+.ui-as-app[data-chrome='mac'][data-collapsed] .mk4-rail,
+.ui-as-app[data-chrome='mac'][data-collapsed] .mk4-rail[data-compact] {
+  padding-top: 56px;
+}
+
+@container ui-as (max-width: 759px) {
+  .ui-as-app[data-chrome='mac'] .k-mkt-shell .mk4-rail[data-overlay] {
+    padding-top: 56px;
+  }
+  .ui-as-app[data-chrome='mac'] .k-mkt-shell .k-mkt-page,
+  .ui-as-app[data-chrome='mac'] .k-mkt-shell .k-mkt-page[data-width='list'] {
+    padding-top: 58px;
+  }
+}
+
+/* Reset legacy v3 page-level wrappers inside .k-mkt-page so there is no double width/padding */
+.k-mkt-page > .ui-as-integrations.k-mkt,
+.k-mkt-page > .ui-as-integrations.k-mkt-listing {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+/* ── Page header (Discover, kind pages, Installed, Updates, Listings, Search) ── */
+.mk4-head {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+
+.mk4-head__main {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.mk4-head__title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mk4-head .ui-as-page-title {
+  margin: 0;
+  font-size: calc(22px * var(--type-scale-display));
+  line-height: 28px;
+}
+
+.mk4-head .mx-where {
+  margin-left: 2px;
+}
+
+.mk4-head .ui-as-page-sub {
+  margin: 4px 0 0;
+  max-width: 600px;
+  font-size: var(--ui-size);
+  line-height: 19px;
+  color: var(--text-secondary);
+}
+
+.mk4-head__end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.mk4-iconbtn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--thread-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+
+.mk4-iconbtn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--fill-ink);
+}
+
+.mk4-iconbtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.mk4-iconbtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* ── Grouped card rows (Search Installed section, Updates page) ───────── */
+.mk4-gh {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 2px 8px;
+}
+
+.mk4-gh h2 {
+  margin: 0;
+  font-size: var(--ui-size);
+  line-height: 18px;
+  font-weight: var(--weight-semibold);
+  color: var(--fill-ink);
+}
+
+.mk4-gh__n {
+  font-size: calc(12.5px * var(--type-scale-small));
+  color: var(--thread-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.mk4-gh[data-tone='attention'] h2 {
+  color: var(--attention);
+}
+
+.mk4-card {
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+}
+
+.mk4-r {
+  position: relative;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 58px;
+  padding: 10px 12px 10px 14px;
+  cursor: pointer;
+  transition: background-color var(--duration-xs) ease;
+}
+
+.mk4-r + .mk4-r::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 58px;
+  right: 0;
+  height: 1px;
+  background: var(--border-subtle);
+  transition: opacity var(--duration-xs) ease;
+}
+
+.mk4-r:hover {
+  background: var(--bg-hover);
+}
+
+.mk4-r:hover::before,
+.mk4-r:hover + .mk4-r::before {
+  opacity: 0;
+}
+
+.mk4-r:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.mk4-r .k-mkt-tile:not([data-size]),
+.mk4-r .k-native-tile,
+.mk4-r .k-mkt-kettu-tile {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+}
+
+.mk4-r .k-mkt-tile:not([data-size]) svg {
+  width: 18px;
+  height: 18px;
+}
+
+.mk4-r[data-off] > :not(.mk4-r__end) {
+  opacity: 0.55;
+}
+
+.mk4-r__body {
+  min-width: 0;
+}
+
+.mk4-r__n {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--ui-size);
+  line-height: 18px;
+  font-weight: var(--weight-medium);
+  color: var(--fill-ink);
+  overflow-wrap: break-word;
+}
+
+.mk4-r__s {
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  row-gap: 2px;
+  font-size: calc(12.5px * var(--type-scale-small));
+  line-height: 17px;
+  color: var(--thread-muted);
+}
+
+.mk4-r__ok {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+
+.mk4-r__warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--attention);
+  font-weight: var(--weight-medium);
+}
+
+.mk4-r__w {
+  margin-top: 3px;
+  font-size: calc(12.5px * var(--type-scale-small));
+  line-height: 17px;
+  color: var(--text-secondary);
+}
+
+.mk4-r__end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+}
+
+.mk4-r__chev {
+  display: inline-grid;
+  color: var(--thread-faint);
+}
+
+.mk4-diff {
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-muted);
+}
+
+.mk4-diff b {
+  font-weight: var(--weight-medium);
+  color: var(--fill-ink);
+}
+
+.mk4-diff__arrow {
+  color: var(--thread-faint);
+}
+
+.mk4-inuse {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: calc(12.5px * var(--type-scale-small));
+  font-weight: var(--weight-medium);
+  color: var(--thread-muted);
+  white-space: nowrap;
+}
+
+.mk4-note {
+  margin: 14px 4px 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--text-small);
+  line-height: 17px;
+  color: var(--thread-muted);
+}
+
+.mk4-note > svg {
+  flex: none;
+}
+
+.mk4-note__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--control-on);
+  cursor: pointer;
+}
+
+.mk4-note__link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Search kind filter bar */
+.mk4-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 18px;
+}
+
+.mk4-sec {
+  margin-top: 26px;
+}
+
+/* Never truncate "Works with" agent labels with an ellipsis inside Marketplace */
+.k-mkt-shell .mx-who__text {
+  text-overflow: clip;
+  overflow: visible;
+  white-space: normal;
+}
+
+.mk4-head + .mk4-sec {
+  margin-top: 22px;
+}
+
+/* Subtab clear pill when deep-linked into an Installed kind before tabs arrive */
+.mk4-subtab-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+/* Breadcrumb row with narrow rail toggle */
+.mx-crumb-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Narrower item page right rail so 888px content column keeps generous reading width */
+.k-mkt-page .k-mkt-listing .mx-cols {
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 32px;
+}
+
+@container ui-as-main (max-width: 780px) {
+  .k-mkt-page .k-mkt-listing .mx-cols {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+}
+
+.k-mkt-page .k-mkt-listing .mx-hero {
+  margin-top: 14px;
+}
+
+/* Standalone Built into Kettu page (no breadcrumb above hero) */
+.k-mkt-page .k-mkt-listing[data-standalone] .mx-hero {
+  margin-top: 0;
+}
+
+.k-mkt-page .k-mkt-listing[data-standalone] .mx-crumb-row {
+  margin-bottom: 10px;
+}
+
+.mk4-builtin-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+/* Updates empty card */
+.mk4-updates-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 36px 24px;
+  text-align: center;
+}
+
+.mk4-updates-empty__ic {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  color: var(--success);
+  margin-bottom: 4px;
+}
+
+.mk4-updates-empty b {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: var(--weight-medium);
+  color: var(--fill-ink);
+}
+
+.mk4-updates-empty p {
+  margin: 0;
+  font-size: var(--ui-size);
+  line-height: 19px;
+  color: var(--text-secondary);
+}

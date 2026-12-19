@@ -24,7 +24,6 @@ import {
   type MineVersion,
   type PublishDraft,
 } from '@shared/market-publish'
-import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -34,7 +33,8 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useAccountStore } from '@renderer/stores/account'
 import { openMarketplace } from '@renderer/stores/view'
-import { ListingFrame } from './parts'
+import { MarketPageHead, MarketRailToggleButton } from './market-rail'
+import { MarketAway } from './parts'
 import { ListingDialogs, type ListingDialog } from './publish-dialogs'
 import { openPublishReview, openPublishSheet } from './publish-flow'
 import { usePublishedIcon, usePublishedStore } from './published-hooks'
@@ -425,23 +425,24 @@ export function YourListingsPage() {
     if (account) void store.getState().load()
   }, [store, account])
 
-  const back = () =>
-    backTo({ kind: 'marketplace' }, () => openMarketplace({ tab: 'all', restoreScroll: true }))
-
   return (
-    <ListingFrame back={back} label={t('page.title')} rise>
-      {account === null ? (
-        <PublishedSignedOut />
-      ) : !published ? (
-        error ? (
-          <ReadFailed error={error} store={store} />
+    <div className="ui-as-integrations k-mkt mx">
+      <MarketAway>
+        {account === null ? (
+          <>
+            <MarketPageHead title={t('redesign.you.yourListings')} />
+            <PublishedSignedOut />
+          </>
+        ) : !published ? (
+          <>
+            <MarketPageHead title={t('redesign.you.yourListings')} />
+            {error ? <ReadFailed error={error} store={store} /> : <PublishedSkeleton />}
+          </>
         ) : (
-          <PublishedSkeleton />
-        )
-      ) : (
-        <Listings published={published} error={error} />
-      )}
-    </ListingFrame>
+          <Listings published={published} error={error} />
+        )}
+      </MarketAway>
+    </div>
   )
 }
 
@@ -491,7 +492,10 @@ function Listings({ published, error }: { published: MarketPublished; error: str
 
       <header className="pf-yl__head">
         <div className="pf-yl__title">
-          <h1 className="ui-as-page-title">{t('redesign.you.yourListings')}</h1>
+          <div className="mk4-head__title-row">
+            <MarketRailToggleButton />
+            <h1 className="ui-as-page-title">{t('redesign.you.yourListings')}</h1>
+          </div>
           <p className="pf-yl__by">
             {publisher ? (
               <>

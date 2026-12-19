@@ -63,12 +63,15 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   const marketplaceSummary = useLocalMarketplaceSummary()
   const marketplaceSignal = deriveSidebarMarketplaceSignal(marketplaceSummary)
   const openMarketplaceSmart = () => {
-    if (
-      current !== 'marketplace' &&
-      (marketplaceSummary.attentionCount > 0 || marketplaceSummary.updateCount > 0)
-    ) {
-      openMarketplace({ tab: 'installed' })
-      return
+    if (current !== 'marketplace') {
+      if (marketplaceSummary.attentionCount > 0) {
+        openMarketplace({ tab: 'installed' })
+        return
+      }
+      if (marketplaceSummary.updateCount > 0) {
+        openMarketplace({ tab: 'updates' })
+        return
+      }
     }
     OPEN_PAGE.marketplace()
   }

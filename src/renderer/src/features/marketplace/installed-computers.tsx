@@ -49,6 +49,7 @@ import { GetPill } from './discover-views'
 import { cardKeyDown, subtabToFilter } from './installed-common'
 import { runUpdates, useComputerUpdates } from './installed-updates'
 import type { InstalledViewProps } from './installed'
+import { MarketPageHead } from './market-rail'
 import { matchesText } from './model'
 import { SetUpLikeSheet } from './setup-like'
 import { ThingTile } from './thing-parts'
@@ -244,6 +245,7 @@ function Cell({
 export function InstalledComputersView({
   query,
   subtab,
+  onSubtabChange,
   checkingUpdates = false,
   latestCheckedAt = null,
   checkUpdatesDisabled = false,
@@ -360,59 +362,87 @@ export function InstalledComputersView({
 
   const nameOf = (id: string | null) => computerById.get(id)?.name ?? ''
 
+  const summaryText = t('marketplace:computers.matrix.summary', {
+    count: totals.things,
+    computers: totals.computers,
+  })
+  const headSubtitle = (() => {
+    const parts: string[] = [summaryText]
+    if (updates > 0) {
+      parts.push(t('marketplace:redesign.installed.updatesCount', { count: updates }))
+    }
+    if (checkingUpdates) {
+      parts.push(t('marketplace:updates.checking'))
+    } else if (latestCheckedAt) {
+      parts.push(t('marketplace:installedView.checkedAgo', { time: mediumAgo(latestCheckedAt) }))
+    }
+    return parts.join(' · ')
+  })()
+
+  const subtabLabel =
+    filter === 'plugins'
+      ? t('marketplace:page.tabs.plugins')
+      : filter === 'mcp'
+        ? t('marketplace:sections.mcp')
+        : filter === 'skills'
+          ? t('marketplace:page.tabs.skills')
+          : filter === 'workflows'
+            ? t('marketplace:page.tabs.workflow')
+            : filter === 'themes'
+              ? t('marketplace:page.tabs.themes')
+              : null
+
   return (
     <div className="mx-installed">
-      <div className="mx-isum">
-        <span>
-          {t('marketplace:computers.matrix.summary', {
-            count: totals.things,
-            computers: totals.computers,
-          })}
-        </span>
-        <span className="mx-isum__sp" />
-        {updates > 0 && (
-          <span className="mx-isum__up">
-            <i className="mx-isum__up-dot" aria-hidden="true" />
-            {t('marketplace:redesign.installed.updatesCount', { count: updates })}
-          </span>
-        )}
-        {checkingUpdates ? (
-          <span className="mx-isum__dim">
-            {updates > 0 ? '· ' : ''}
-            {t('marketplace:updates.checking')}
-          </span>
-        ) : latestCheckedAt ? (
-          <span className="mx-isum__dim">
-            {updates > 0 ? '· ' : ''}
-            {t('marketplace:installedView.checkedAgo', { time: mediumAgo(latestCheckedAt) })}
-          </span>
-        ) : null}
-        {onCheckAllUpdates && (
+      <MarketPageHead
+        title={t('marketplace:v2.spaces.installed')}
+        subtitle={headSubtitle}
+        showScope
+        end={
+          <>
+            {onCheckAllUpdates && (
+              <button
+                type="button"
+                className="mk4-iconbtn"
+                disabled={checkingUpdates || checkUpdatesDisabled}
+                title={t('marketplace:installedView.checkNow')}
+                aria-label={t('marketplace:installedView.checkNow')}
+                onClick={onCheckAllUpdates}
+              >
+                <span className={checkingUpdates ? 'mx-spin inline-flex' : 'inline-flex'}>
+                  <Icon icon={RefreshIcon} size={16} />
+                </span>
+              </button>
+            )}
+            {runnable.length > 0 && (
+              <Button
+                size="md"
+                variant="secondary"
+                loading={updatingAll}
+                disabled={updatingAll}
+                onClick={() => void updateAll()}
+              >
+                {t('marketplace:redesign.installed.updateAll')}
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      {subtabLabel && (
+        <div className="mk4-subtab-bar">
           <button
             type="button"
-            className="mx-isum__refresh"
-            disabled={checkingUpdates || checkUpdatesDisabled}
-            title={t('marketplace:installedView.checkNow')}
-            aria-label={t('marketplace:installedView.checkNow')}
-            onClick={onCheckAllUpdates}
+            className="mx-fchip"
+            aria-pressed="true"
+            aria-label={t('marketplace:rail.clearKindFilter')}
+            onClick={() => onSubtabChange('overview')}
           >
-            <span className={checkingUpdates ? 'mx-spin inline-flex' : 'inline-flex'}>
-              <Icon icon={RefreshIcon} size={14} />
-            </span>
+            <span>{subtabLabel}</span>
+            <Icon icon={Cancel01Icon} size={12} />
           </button>
-        )}
-        {runnable.length > 0 && (
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={updatingAll}
-            disabled={updatingAll}
-            onClick={() => void updateAll()}
-          >
-            {t('marketplace:redesign.installed.updateAll')}
-          </Button>
-        )}
-      </div>
+        </div>
+      )}
 
       {attention.length > 0 && (
         <section className="mx-igroup">
