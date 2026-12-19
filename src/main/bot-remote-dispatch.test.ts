@@ -358,6 +358,95 @@ describe('dispatchRemoteBotSession', () => {
     expect(callHost).not.toHaveBeenCalled()
   })
 
+  it('narrows permissionMode, scope, and worktree for explicit non-read-only and plan/default modes (#7424)', async () => {
+    const callHost = vi.fn<
+      (
+        hostId: string,
+        method: string,
+        payload: unknown,
+      ) => Promise<{ id: string; branch: string | null }>
+    >(async () => ({ id: 'remote-narrow-1', branch: 'feat/narrow' }))
+
+    // Explicit mode="auto" narrows full-access to auto and keeps worktree isolation.
+    const autoRes = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'antigravity',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        mode: 'auto',
+        worktree: true,
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(autoRes.ok).toBe(true)
+    expect(callHost.mock.calls[0]?.[2]).toMatchObject({
+      permissionMode: 'auto',
+      scope: { level: 'commands', web: true },
+      worktree: { base: 'HEAD' },
+      options: { model: 'o3', mode: 'auto' },
+    })
+
+    // Explicit mode="auto" fails closed on older remote hosts lacking SESSION_SCOPE_FEATURE.
+    callHost.mockClear()
+    const oldAuto = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'antigravity',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        mode: 'auto',
+        worktree: true,
+      }),
+      host: makeHost([LOAD_FEATURE]),
+      callHost,
+    })
+    expect(oldAuto.ok).toBe(false)
+    expect(callHost).not.toHaveBeenCalled()
+
+    // Explicit mode="accept-edits" narrows to accept-edits + edit scope + worktree.
+    callHost.mockClear()
+    const editRes = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'claude-code',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        mode: 'accept-edits',
+        worktree: true,
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(editRes.ok).toBe(true)
+    expect(callHost.mock.calls[0]?.[2]).toMatchObject({
+      permissionMode: 'accept-edits',
+      scope: { level: 'edit', web: true },
+      worktree: { base: 'HEAD' },
+      options: { model: 'o3', mode: 'accept-edits' },
+    })
+
+    // Explicit mode="plan" and mode="default" narrow to read scope without worktree.
+    for (const mode of ['plan', 'default'] as const) {
+      callHost.mockClear()
+      const res = await dispatchRemoteBotSession({
+        call: makeCall({
+          agentId: 'antigravity',
+          scope: { level: 'commands', web: true },
+          permissionMode: 'full-access',
+          mode,
+          worktree: true,
+        }),
+        host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+        callHost,
+      })
+      expect(res.ok).toBe(true)
+      const payload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+      expect(payload?.permissionMode).toBeUndefined()
+      expect(payload?.scope).toEqual({ level: 'read', web: true })
+      expect(payload?.worktree).toBeUndefined()
+      expect(payload?.options).toEqual({ model: 'o3', mode })
+    }
+  })
+
   it('forwards registerProject: false when dispatching to an extra authorized folder (#3472)', async () => {
     const callHost = vi.fn<
       (

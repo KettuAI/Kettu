@@ -225,6 +225,7 @@ import {
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
   minGrantLevel,
+  requestedModeGrantLevel,
   scopeLevelOf,
   scopeOfLevel,
   workflowPermissionOfGrantLevel,
@@ -10195,7 +10196,10 @@ export class SessionManager {
       await projects.add(projectPath)
     }
     // 权限边界完全由用户配置的资源授权与渠道上限决定，框架层面不再强行截断外部来源的 full 级别。
-    const level: BotGrantLevel = isReadOnlyModeValue(params.mode) ? 'read' : params.level
+    const level: BotGrantLevel = minGrantLevel(
+      params.level,
+      requestedModeGrantLevel(params.agentId, params.mode),
+    )
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (botWorktreeForLevel(level, { extraFolder: params.registerProject === false })) {
@@ -18340,23 +18344,34 @@ export class SessionManager {
           ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
           : this.projectOwnerOf(projectPath)
     const rawBotMode = typeof params.options?.mode === 'string' ? params.options.mode : null
-    const explicitBotReadOnly = params.bot !== undefined && isReadOnlyModeValue(rawBotMode)
-    const ownerBotTier = explicitBotReadOnly
+    const botModeLevel =
+      params.bot !== undefined ? requestedModeGrantLevel(params.agentId, rawBotMode) : null
+    const explicitBotReadOnly = botModeLevel === 'read'
+    const rawOwnerBotTier = explicitBotReadOnly
       ? null
       : params.bot?.sourceKind === 'main'
         ? (params.permissionMode ?? null)
         : params.bot?.sourceKind === 'handoff' && params.permissionMode === 'full-access'
           ? 'full-access'
           : null
+    const ownerBotTier =
+      rawOwnerBotTier !== null && botModeLevel !== null
+        ? workflowPermissionOfGrantLevel(
+            minGrantLevel(grantLevelOfWorkflowPermission(rawOwnerBotTier), botModeLevel),
+          )
+        : rawOwnerBotTier
     const botLevel: BotGrantLevel | undefined =
       params.bot !== undefined
-        ? explicitBotReadOnly
-          ? 'read'
-          : ownerBotTier !== null
-            ? grantLevelOfWorkflowPermission(ownerBotTier)
-            : params.scope
-              ? grantLevelOfScope(params.scope.level)
-              : 'read'
+        ? minGrantLevel(
+            explicitBotReadOnly
+              ? 'read'
+              : ownerBotTier !== null
+                ? grantLevelOfWorkflowPermission(ownerBotTier)
+                : params.scope
+                  ? grantLevelOfScope(params.scope.level)
+                  : 'read',
+            botModeLevel,
+          )
         : undefined
     let worktree: WorktreeRecord | undefined
     let newWorktree = false

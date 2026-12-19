@@ -44,6 +44,7 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { BotDelivery, BotDeliveryAction } from '@shared/bot-delivery'
+import { effectiveBotRequestLevel } from '@shared/bot-grants'
 import { aggregateBotNeedsYou, type BotNeedsYouAggregation } from '@shared/bot-needs-you'
 import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
 import {
@@ -1108,7 +1109,7 @@ function minutesSince(from: number, now: number, t: T): string {
 }
 
 function levelLabel(request: BotRequest, t: T): string | null {
-  return request.level ? t(`grants.levels.${request.level}`) : null
+  return request.level ? t(`grants.levels.${effectiveBotRequestLevel(request)}`) : null
 }
 
 function ThanLastRun({
