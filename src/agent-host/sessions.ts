@@ -4017,8 +4017,11 @@ export class SessionManager {
   /** Every sub-session below `sessionId`, deepest first. */
   private descendants(sessionId: string, origin?: SessionRecord['origin']): SessionRecord[] {
     const out: SessionRecord[] = []
+    const seen = new Set<string>([sessionId])
     const visit = (id: string): void => {
       for (const child of this.children(id)) {
+        if (seen.has(child.id)) continue
+        seen.add(child.id)
         if (origin && child.origin !== origin) continue
         visit(child.id)
         out.push(child)
@@ -17337,6 +17340,7 @@ export class SessionManager {
         const changed = !live.background
         live.background = true
         this.refreshRelease(live)
+        if (changed) this.syncRunningSnapshot()
         if (changed && this.underBot(live.id)) this.touch(live.id)
         break
       }
@@ -17377,6 +17381,7 @@ export class SessionManager {
       case 'tasks':
         this.update(live, { background: effect.tasks })
         this.showStillRunning(live)
+        this.syncRunningSnapshot()
         if (this.underBot(live.id)) this.touch(live.id)
         break
       case 'suggestion': {
@@ -24120,6 +24125,7 @@ export class SessionManager {
     if (live.record.origin === 'bot_work' && this.deps.botWorkHasActiveRequest?.(live.id)) {
       return 'bot work'
     }
+    if (this.workPending(live.record, status)) return 'bot work'
     if (this.deps.workflowStepActive?.(live.id)) return 'workflow step'
     return null
   }
@@ -47079,13 +47085,25 @@ export class SessionManager {
     const subagentWaiting = subagents.some((item) => item.waiting)
     const subagentRunning = subagents.some((item) => !item.waiting)
     const hasActiveTurn = live.turn !== null || live.agentTurn
+    const startingWithPendingWork =
+      status === 'starting' && (live.first !== null || live.heldFirst !== null)
+    const pendingInterSession = live.pendingInterSession.length > 0 || live.deliveringInterSession
+    const botWorkPending =
+      live.record.origin === 'bot_work' && this.workPending(live.record, status)
     const waitingForUser =
-      (hasActiveTurn &&
-        (status === 'awaiting_permission' || this.blockingWaitingCount(live) > 0)) ||
+      status === 'awaiting_permission' ||
+      ((hasActiveTurn || live.record.origin === 'bot_work') &&
+        this.blockingWaitingCount(live) > 0) ||
       subagentWaiting
-    const activeForeground = status === 'running' && waitingBackground !== true && hasActiveTurn
+    const activeForeground =
+      (status === 'running' &&
+        waitingBackground !== true &&
+        (hasActiveTurn || live.record.origin === 'bot_work')) ||
+      startingWithPendingWork ||
+      (pendingInterSession && !waitingForUser)
     const activeBackground =
-      (status === 'running' && waitingBackground === true) || (!activeForeground && subagentRunning)
+      (status === 'running' && waitingBackground === true) ||
+      (!activeForeground && (subagentRunning || botWorkPending))
     if (!waitingForUser && !activeForeground && !activeBackground) return null
     const snapshotWaitingBackground = !waitingForUser && !activeForeground && activeBackground
     const subagentStartedAt = subagents.reduce<number | null>(
@@ -47097,7 +47115,12 @@ export class SessionManager {
     )
     return {
       sessionId: live.id,
-      startedAt: turnStartedAt ?? live.turn?.startedAt ?? subagentStartedAt ?? this.now(),
+      startedAt:
+        turnStartedAt ??
+        live.turn?.startedAt ??
+        subagentStartedAt ??
+        live.record.updatedAt ??
+        this.now(),
       waitingForUser,
       ...(snapshotWaitingBackground ? { waitingBackground: true } : {}),
       origin: live.record.origin,
@@ -47109,52 +47132,59 @@ export class SessionManager {
   busy(): BusySession[] {
     const out: BusySession[] = []
     for (const live of this.live.values()) {
-      if (
-        live.prepared !== null ||
-        live.closing ||
-        live.removing ||
-        this.isArchived(live.record) ||
-        this.isProjectArchived(live.record)
-      ) {
-        continue
-      }
-      // A subagent's work counts with the session that started it; only orphaned live subagents
-      // report on their own.
-      if (live.record.origin === 'subagent') {
-        if (this.rootOf(live) !== null) continue
-        if (this.subagentActivity(live, null) === null) continue
-        out.push({
-          sessionId: live.id,
-          agentId: live.record.agentId,
-          title:
-            live.record.customTitle ??
-            live.thread.session.subagent?.description ??
-            live.thread.session.title,
-          turnStartedAt: live.childStartedAt ?? live.thread.session.turnStartedAt ?? this.now(),
-          background: null,
-        })
-        continue
-      }
-      const status = live.thread.session.status
-      const active = this.activeRunningState(live, { includeCancelling: true })
-      const turn =
-        status === 'running' ||
-        status === 'awaiting_permission' ||
-        (active !== null && !active.waitingBackground)
-      const background = this.backgroundWork(live)
-      if (turn || background) {
-        out.push({
-          sessionId: live.id,
-          agentId: live.record.agentId,
-          title: live.record.customTitle ?? live.thread.session.title,
-          turnStartedAt: turn
-            ? (live.thread.session.turnStartedAt ??
-              (live.thread.session.waitingBackground === true
-                ? null
-                : (live.turn?.startedAt ?? null)))
-            : null,
-          background,
-        })
+      try {
+        if (
+          live.prepared !== null ||
+          live.closing ||
+          live.removing ||
+          this.isArchived(live.record) ||
+          this.isProjectArchived(live.record)
+        ) {
+          continue
+        }
+        // A subagent's work counts with the session that started it; only orphaned live subagents
+        // report on their own.
+        if (live.record.origin === 'subagent') {
+          if (this.rootOf(live) !== null) continue
+          if (this.subagentActivity(live, null) === null) continue
+          out.push({
+            sessionId: live.id,
+            agentId: live.record.agentId,
+            title:
+              live.record.customTitle ??
+              live.thread.session.subagent?.description ??
+              live.thread.session.title,
+            turnStartedAt: live.childStartedAt ?? live.thread.session.turnStartedAt ?? this.now(),
+            background: null,
+          })
+          continue
+        }
+        const status = live.thread.session.status
+        const active = this.activeRunningState(live, { includeCancelling: true })
+        const turn =
+          status === 'running' ||
+          status === 'awaiting_permission' ||
+          (active !== null && !active.waitingBackground)
+        const background = this.backgroundWork(live)
+        if (turn || background) {
+          out.push({
+            sessionId: live.id,
+            agentId: live.record.agentId,
+            title: live.record.customTitle ?? live.thread.session.title,
+            turnStartedAt: turn
+              ? (live.thread.session.turnStartedAt ??
+                (live.thread.session.waitingBackground === true
+                  ? null
+                  : (live.turn?.startedAt ?? active?.startedAt ?? null)))
+              : null,
+            background,
+          })
+        }
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not inspect busy state for session ${live.id}: ${String(error)}`,
+        )
       }
     }
     return out
@@ -47169,9 +47199,33 @@ export class SessionManager {
    */
   activeRunningSnapshots(): RunningSessionSnapshot[] {
     const out: RunningSessionSnapshot[] = []
+    const seen = new Set<string>()
     for (const live of this.live.values()) {
       const snapshot = this.activeRunningState(live)
-      if (snapshot) out.push(snapshot)
+      if (snapshot) {
+        seen.add(snapshot.sessionId)
+        out.push(snapshot)
+      }
+    }
+    for (const record of this.records.values()) {
+      if (
+        seen.has(record.id) ||
+        this.live.has(record.id) ||
+        record.origin !== 'bot_work' ||
+        this.isArchived(record) ||
+        this.isProjectArchived(record)
+      ) {
+        continue
+      }
+      if (!this.workPending(record, 'closed')) continue
+      out.push({
+        sessionId: record.id,
+        startedAt: record.updatedAt || this.now(),
+        waitingForUser: false,
+        waitingBackground: true,
+        origin: record.origin,
+        ...(record.parentId ? { parentId: record.parentId } : {}),
+      })
     }
     out.sort((a, b) => (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0))
     return out
@@ -47297,7 +47351,7 @@ export class SessionManager {
       }
     }
 
-    if (pendingUpdate && pendingUpdate.sessions.length > 0) {
+    if (pendingUpdate) {
       const updateAt = pendingUpdate.createdAt > 0 ? pendingUpdate.createdAt : now
       const fromVersion = pendingUpdate.fromVersion || undefined
       if (previous?.gracefulShutdown) {

@@ -7757,15 +7757,28 @@ export class AgentHost {
   }
 
   busy(requestId: number): void {
-    this.options.send({ type: 'host:busy', requestId, sessions: this.sessions.busy() })
+    try {
+      this.options.send({ type: 'host:busy', requestId, sessions: this.sessions.busy() })
+    } catch (error) {
+      writeLog('warn', 'host', `Could not read busy sessions: ${String(error)}`)
+    }
   }
 
   updateResumeSnapshot(requestId: number): void {
-    this.options.send({
-      type: 'host:update-resume',
-      requestId,
-      sessions: this.sessions.interruptedByUpdate(),
-    })
+    try {
+      this.options.send({
+        type: 'host:update-resume',
+        requestId,
+        sessions: this.sessions.interruptedByUpdate(),
+      })
+    } catch (error) {
+      writeLog('warn', 'host', `Could not capture update-resume sessions: ${String(error)}`)
+      this.options.send({
+        type: 'host:update-resume',
+        requestId,
+        sessions: [],
+      })
+    }
   }
 
   /** `host:sync-snapshot-request`：读取 agent-host 托管的 5 个云同步域快照并回复主进程。 */

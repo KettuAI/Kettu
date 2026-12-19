@@ -43796,6 +43796,191 @@ describe('running-sessions.json synchronization for workflow steps and child ses
     harness.finishTurn('acp-user-child')
     sessions.shutdown()
   })
+
+  it('captures all running bot_work sessions in interruptedByUpdate() including background shell/Monitor tasks and child-waiting sessions while preserving user background-shell exclusion (#7740)', async () => {
+    const repo = path.join(dir, 'repo-7740-bot-work-resume')
+    await mkdir(repo, { recursive: true })
+    const harness = createControllableRuntime()
+    const runningStore = runningSessionsFile(dir, log)
+    const { sessions } = manager(
+      {},
+      {
+        agents: harness.agents,
+        runningSessions: runningStore,
+      },
+    )
+    await sessions.load()
+
+    // 1. Remote-style bot_work session actively running a foreground turn.
+    const fgWork = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      title: 'Foreground Bot work',
+      prompt: [{ type: 'text', text: 'Run foreground edit' }],
+      bot: { botId: 'bot-1', role: 'work', homeHostId: 'mac-controller', requestId: 'req-fg' },
+      scope: { level: 'commands', web: true },
+    })
+    await vi.waitFor(() => expect(sessions.summary(fgWork.id).status).toBe('running'))
+
+    // 2. Remote-style bot_work session whose foreground turn finished while a Claude Code
+    // background shell / Monitor task keeps running (workPending = true, waitingBackground = false).
+    const bgWork = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      title: 'Background shell Bot work',
+      prompt: [{ type: 'text', text: 'Run background build' }],
+      bot: { botId: 'bot-1', role: 'work', homeHostId: 'mac-controller', requestId: 'req-bg' },
+      scope: { level: 'commands', web: true },
+    })
+    await vi.waitFor(() => {
+      const acpId = sessions.summary(bgWork.id).acpSessionId
+      expect(sessions.summary(bgWork.id).status).toBe('running')
+      expect(acpId && harness.pendingTurns.has(acpId)).toBe(true)
+    })
+    const bgWorkAcpId = sessions.summary(bgWork.id).acpSessionId!
+    harness.targets.get(bgWorkAcpId)!.apply({
+      patches: [],
+      effects: [
+        { kind: 'backgroundRunning', running: true, listed: true },
+        {
+          kind: 'tasks',
+          tasks: [
+            {
+              id: 'bg-task-1',
+              kind: 'shell',
+              title: 'pnpm vitest run',
+              status: 'running',
+              startedAt: Date.now(),
+              endedAt: null,
+              summary: null,
+            },
+          ],
+        },
+      ],
+    })
+    harness.finishTurn(bgWorkAcpId)
+    await vi.waitFor(() => expect(sessions.summary(bgWork.id).status).toBe('ready'))
+
+    // 3. Remote-style bot_work session whose foreground turn finished while waiting on an active
+    // child session started via tool (workPending = true through cascadeDescendants).
+    const parentWork = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      title: 'Child-waiting Bot work',
+      prompt: [{ type: 'text', text: 'Delegate to helper session' }],
+      bot: { botId: 'bot-1', role: 'work', homeHostId: 'mac-controller', requestId: 'req-parent' },
+      scope: { level: 'commands', web: true },
+    })
+    await vi.waitFor(() => {
+      const acpId = sessions.summary(parentWork.id).acpSessionId
+      expect(sessions.summary(parentWork.id).status).toBe('running')
+      expect(acpId && harness.pendingTurns.has(acpId)).toBe(true)
+    })
+    const parentWorkAcpId = sessions.summary(parentWork.id).acpSessionId!
+    const helperChildId = await sessions.startFromTool(parentWork.id, {
+      prompt: 'Run helper check',
+      title: 'Helper worker',
+      options: {},
+      report: true,
+    })
+    await vi.waitFor(() => {
+      const acpId = sessions.summary(helperChildId).acpSessionId
+      expect(sessions.summary(helperChildId).status).toBe('running')
+      expect(acpId && harness.pendingTurns.has(acpId)).toBe(true)
+    })
+    harness.finishTurn(parentWorkAcpId)
+    await vi.waitFor(() => expect(sessions.summary(parentWork.id).status).toBe('ready'))
+
+    // 4. Ordinary idle user session only holding a finished-turn background shell stays excluded.
+    const idleUserBg = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      title: 'Idle user dev server',
+      prompt: [{ type: 'text', text: 'Start dev server' }],
+    })
+    await vi.waitFor(() => {
+      const acpId = sessions.summary(idleUserBg.id).acpSessionId
+      expect(sessions.summary(idleUserBg.id).status).toBe('running')
+      expect(acpId && harness.pendingTurns.has(acpId)).toBe(true)
+    })
+    const idleUserAcpId = sessions.summary(idleUserBg.id).acpSessionId!
+    harness.targets.get(idleUserAcpId)!.apply({
+      patches: [],
+      effects: [{ kind: 'backgroundRunning', running: true, listed: false }],
+    })
+    harness.finishTurn(idleUserAcpId)
+    await vi.waitFor(() => expect(sessions.summary(idleUserBg.id).status).toBe('ready'))
+
+    // All three bot_work sessions (+ the running helper child) are captured for update resume,
+    // while the ordinary idle user background-shell session remains excluded.
+    const recorded = sessions.interruptedByUpdate()
+    const byId = new Map(recorded.map((item) => [item.sessionId, item]))
+    expect(byId.get(fgWork.id)).toEqual({
+      sessionId: fgWork.id,
+      waitingForUser: false,
+    })
+    expect(byId.get(bgWork.id)).toEqual({
+      sessionId: bgWork.id,
+      waitingForUser: false,
+      waitingBackground: true,
+    })
+    expect(byId.get(parentWork.id)).toEqual({
+      sessionId: parentWork.id,
+      waitingForUser: false,
+      waitingBackground: true,
+    })
+    expect(byId.get(helperChildId)).toEqual({
+      sessionId: helperChildId,
+      waitingForUser: false,
+    })
+    expect(byId.has(idleUserBg.id)).toBe(false)
+
+    // Graceful shutdown persists all active bot_work sessions to running-sessions.json, and on
+    // reboot reconcileInterruptedOnStartup upgrades them to reason: 'update' even if
+    // update-resume.json recorded an empty sessions list.
+    sessions.shutdown()
+    await runningStore.flush()
+    const onShutdown = await readRunningSessions()
+    expect(onShutdown.gracefulShutdown).toBe(true)
+    expect(onShutdown.sessions.map((s) => s.sessionId)).toEqual(
+      expect.arrayContaining([fgWork.id, bgWork.id, parentWork.id, helperChildId]),
+    )
+    expect(onShutdown.sessions.some((s) => s.sessionId === idleUserBg.id)).toBe(false)
+
+    const runningStore2 = runningSessionsFile(dir, log)
+    const { sessions: rebooted } = manager(
+      {},
+      {
+        agents: harness.agents,
+        runningSessions: runningStore2,
+      },
+    )
+    await rebooted.load()
+    const marked = await rebooted.reconcileInterruptedOnStartup({
+      version: 1,
+      fromVersion: '0.1.84',
+      createdAt: Date.now(),
+      sessions: [],
+    })
+    expect(marked).toEqual(
+      expect.arrayContaining([fgWork.id, bgWork.id, parentWork.id, helperChildId]),
+    )
+    expect(rebooted.summary(fgWork.id).interrupted).toMatchObject({
+      reason: 'update',
+      fromVersion: '0.1.84',
+    })
+    expect(rebooted.summary(bgWork.id).interrupted).toMatchObject({
+      reason: 'update',
+      waitingBackground: true,
+      fromVersion: '0.1.84',
+    })
+    expect(rebooted.summary(parentWork.id).interrupted).toMatchObject({
+      reason: 'update',
+      waitingBackground: true,
+      fromVersion: '0.1.84',
+    })
+    rebooted.shutdown()
+  })
 })
 
 describe('Codex session title sync (#6246)', () => {

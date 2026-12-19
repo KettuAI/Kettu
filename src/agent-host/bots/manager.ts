@@ -232,6 +232,7 @@ import type {
   FromSession,
   FromWorkAsk,
   SessionInterrupted,
+  SessionInterruptedReason,
   StopReason,
   ThreadEntry,
   ToolEntry,
@@ -1746,7 +1747,11 @@ export class BotManager {
   /** 因启动节流或并发上限暂缓排队的中断任务恢复元数据（如后台等待提示与是否受启动节流约束）。 */
   private readonly queuedResumeOptions = new Map<
     string,
-    { waitingBackground?: boolean; throttledAtStartup: boolean }
+    {
+      waitingBackground?: boolean
+      throttledAtStartup: boolean
+      interruptedReason?: SessionInterruptedReason | null
+    }
   >()
   /** 标记当前是否正处于启动恢复统一扫描分类阶段，防止外部会话事件抢跑打乱优先级排序。 */
   private startupSettling = false
@@ -15517,6 +15522,7 @@ export class BotManager {
       const autoResumable: {
         request: BotRequest
         waitingBackground: boolean
+        interruptedReason: SessionInterruptedReason | null
         wasQueued: boolean
       }[] = []
       // 阶段 1：探测全部待结算任务，立即结算已结束/仍在运行/丢失/需等用户的任务，并收集可自动恢复候选。
@@ -15555,12 +15561,14 @@ export class BotManager {
           await this.interrupt(request, {
             requireUser: verdict.requireUser,
             waitingBackground: verdict.waitingBackground,
+            interruptedReason: verdict.interruptedReason,
           })
           continue
         }
         autoResumable.push({
           request,
           waitingBackground: verdict.waitingBackground,
+          interruptedReason: verdict.interruptedReason,
           wasQueued: isQueuedResume(request),
         })
       }
@@ -15612,7 +15620,11 @@ export class BotManager {
           const botRunning = botRunningMap.get(bot.id) ?? 0
           const hasBotSlot = botLimit === null || botRunning < botLimit
           const hasGlobalSlot = globalLimit === null || globalRunning < globalLimit
-          const hasStartupSlot = !startupThrottle || !isLocal || startupSlotsUsed < startupLimit
+          // Update restarts intentionally stop and resume already-running Bot work sessions;
+          // never demote them into the cold-start crash recovery throttle queue.
+          const throttledByStartup =
+            startupThrottle && isLocal && candidate.interruptedReason !== 'update'
+          const hasStartupSlot = !throttledByStartup || startupSlotsUsed < startupLimit
           const folderBusy =
             request.inPlace === true && activeInPlaceFolders.has(this.folderKey(request))
 
@@ -15620,7 +15632,7 @@ export class BotManager {
             toResumeNow.push(candidate)
             globalRunning++
             botRunningMap.set(bot.id, botRunning + 1)
-            if (startupThrottle && isLocal) startupSlotsUsed++
+            if (throttledByStartup) startupSlotsUsed++
             if (request.inPlace === true) activeInPlaceFolders.add(this.folderKey(request))
           } else {
             toQueue.push(candidate)
@@ -15646,7 +15658,11 @@ export class BotManager {
           // 保留 cutAt 且绝不递增 interruptions：尚未拉起的排队任务在再次重启时不会被误判为二次中断。
           this.queuedResumeOptions.set(request.id, {
             waitingBackground: candidate.waitingBackground,
-            throttledAtStartup: startupThrottle && request.targetHostId === null,
+            throttledAtStartup:
+              startupThrottle &&
+              request.targetHostId === null &&
+              candidate.interruptedReason !== 'update',
+            interruptedReason: candidate.interruptedReason,
           })
           this.deps.log(
             'info',
@@ -15660,7 +15676,11 @@ export class BotManager {
           this.resumingInFlight.add(request.id)
           inFlightReserved.push(request.id)
           this.queuedResumeOptions.delete(request.id)
-          if (startupThrottle && request.targetHostId === null) {
+          if (
+            startupThrottle &&
+            request.targetHostId === null &&
+            candidate.interruptedReason !== 'update'
+          ) {
             this.startupAutoResuming.add(request.id)
           }
         }
@@ -15669,7 +15689,7 @@ export class BotManager {
       if (startupThrottle) this.startupSettling = false
 
       if (pausedCandidates.length > 0) {
-        for (const { request, waitingBackground } of pausedCandidates) {
+        for (const { request, waitingBackground, interruptedReason } of pausedCandidates) {
           if (this.disposed) return
           if (
             this.requests.get(request.id) !== request ||
@@ -15679,7 +15699,7 @@ export class BotManager {
           ) {
             continue
           }
-          await this.interrupt(request, { waitingBackground })
+          await this.interrupt(request, { waitingBackground, interruptedReason })
         }
       }
 
@@ -15706,7 +15726,7 @@ export class BotManager {
 
       for (const candidate of toResumeNow) {
         if (this.disposed) return
-        const { request, waitingBackground } = candidate
+        const { request, waitingBackground, interruptedReason } = candidate
         const bot = this.bots.get(request.botId)
         try {
           if (!bot) {
@@ -15715,7 +15735,9 @@ export class BotManager {
           }
           await this.resumeCutRequest(bot, request, {
             waitingBackground,
-            trackStartupSlot: startupThrottle && request.targetHostId === null,
+            interruptedReason,
+            trackStartupSlot:
+              startupThrottle && request.targetHostId === null && interruptedReason !== 'update',
             requireCutAt: true,
           })
         } finally {
@@ -15747,8 +15769,17 @@ export class BotManager {
     },
   ):
     | { kind: 'settle' }
-    | { kind: 'wait_user'; requireUser: boolean; waitingBackground: boolean }
-    | { kind: 'auto_resume'; waitingBackground: boolean } {
+    | {
+        kind: 'wait_user'
+        requireUser: boolean
+        waitingBackground: boolean
+        interruptedReason: SessionInterruptedReason | null
+      }
+    | {
+        kind: 'auto_resume'
+        waitingBackground: boolean
+        interruptedReason: SessionInterruptedReason | null
+      } {
     if (
       BOT_TERMINAL_STATUSES.has(request.status) ||
       request.archivedAt !== null ||
@@ -15781,12 +15812,17 @@ export class BotManager {
     const bot = this.bots.get(request.botId)
     const requireUser = sessionInterrupted?.waitingForUser === true
     const waitingBackground = sessionInterrupted?.waitingBackground === true
+    const interruptedReason = sessionInterrupted?.reason ?? null
     const waitForUser =
-      !bot || requireUser || bot.paused || !request.sessionId || (request.interruptions ?? 0) >= 1
+      !bot ||
+      requireUser ||
+      bot.paused ||
+      !request.sessionId ||
+      (interruptedReason !== 'update' && (request.interruptions ?? 0) >= 1)
     if (waitForUser) {
-      return { kind: 'wait_user', requireUser, waitingBackground }
+      return { kind: 'wait_user', requireUser, waitingBackground, interruptedReason }
     }
-    return { kind: 'auto_resume', waitingBackground }
+    return { kind: 'auto_resume', waitingBackground, interruptedReason }
   }
 
   /** 启动恢复：将在建会话阶段意外中断（仍停留在 received 或无 sessionId 的 running）的僵尸请求结算为失败。 */
@@ -16214,6 +16250,7 @@ export class BotManager {
           await this.interrupt(request, {
             requireUser: true,
             waitingBackground: sessionInterrupted.waitingBackground === true,
+            interruptedReason: sessionInterrupted.reason,
           })
         }
         return true
@@ -16221,6 +16258,7 @@ export class BotManager {
       await this.interrupt(request, {
         requireUser: sessionInterrupted?.waitingForUser === true,
         waitingBackground: sessionInterrupted?.waitingBackground === true,
+        interruptedReason: sessionInterrupted?.reason ?? null,
       })
       return true
     }
@@ -16242,17 +16280,22 @@ export class BotManager {
    */
   private async interrupt(
     request: BotRequest,
-    options: { requireUser?: boolean; waitingBackground?: boolean } = {},
+    options: {
+      requireUser?: boolean
+      waitingBackground?: boolean
+      interruptedReason?: SessionInterruptedReason | null
+    } = {},
   ): Promise<void> {
     const bot = this.bots.get(request.botId)
     if (!bot) return
     if (this.resumingInFlight.has(request.id)) return
     const prevStatus = request.status
+    const interruptedReason = options.interruptedReason ?? null
     const waitForUser =
       options.requireUser === true ||
       bot.paused ||
       !request.sessionId ||
-      (request.interruptions ?? 0) >= 1
+      (interruptedReason !== 'update' && (request.interruptions ?? 0) >= 1)
     if (waitForUser) {
       const releasedStartupSlot = this.releaseStartupAutoResumeSlot(request.id)
       delete request.cutAt
@@ -16313,6 +16356,7 @@ export class BotManager {
       this.queuedResumeOptions.set(request.id, {
         waitingBackground: options.waitingBackground === true,
         throttledAtStartup: false,
+        interruptedReason,
       })
       await this.persistRequests()
       this.syncMainDispatchCard(bot, request)
@@ -16328,6 +16372,7 @@ export class BotManager {
     try {
       await this.resumeCutRequest(bot, request, {
         waitingBackground: options.waitingBackground === true,
+        interruptedReason,
         trackStartupSlot: false,
       })
     } finally {
@@ -16339,7 +16384,12 @@ export class BotManager {
   private async resumeCutRequest(
     bot: Bot,
     request: BotRequest,
-    options: { waitingBackground: boolean; trackStartupSlot: boolean; requireCutAt?: boolean },
+    options: {
+      waitingBackground: boolean
+      trackStartupSlot: boolean
+      requireCutAt?: boolean
+      interruptedReason?: SessionInterruptedReason | null
+    },
   ): Promise<void> {
     if (
       this.disposed ||
@@ -16360,7 +16410,10 @@ export class BotManager {
     delete request.queuedSince
     delete request.queueAt
     this.queuedResumeOptions.delete(request.id)
-    request.interruptions = (request.interruptions ?? 0) + 1
+    const countedInterruption = options.interruptedReason !== 'update'
+    if (countedInterruption) {
+      request.interruptions = (request.interruptions ?? 0) + 1
+    }
     request.status = 'running'
     request.updatedAt = this.now()
     if (options.trackStartupSlot && request.targetHostId === null) {
@@ -16394,8 +16447,10 @@ export class BotManager {
         if (!res.ok && res.code === 'offline') {
           // Gone again before it could resume: settled on the next return.
           this.wakeBoundaries.delete(request.id)
-          request.interruptions = Math.max(0, (request.interruptions ?? 1) - 1)
-          if (request.interruptions === 0) delete request.interruptions
+          if (countedInterruption) {
+            request.interruptions = Math.max(0, (request.interruptions ?? 1) - 1)
+            if (request.interruptions === 0) delete request.interruptions
+          }
           request.cutAt = this.now()
         } else if (!res.ok) {
           throw new Error(res.message)
@@ -16495,7 +16550,17 @@ export class BotManager {
       if (!this.hasConcurrencySlot(bot)) continue
       const isLocal = next.targetHostId === null
       const meta = this.queuedResumeOptions.get(next.id)
-      const throttledAtStartup = meta ? meta.throttledAtStartup : isLocal
+      const localInterruptedReason =
+        isLocal && next.sessionId
+          ? (this.deps.sessions.workState?.(next.sessionId)?.interrupted?.reason ?? null)
+          : null
+      const knownUpdateResume =
+        meta?.interruptedReason === 'update' || localInterruptedReason === 'update'
+      const throttledAtStartup = knownUpdateResume
+        ? false
+        : meta
+          ? meta.throttledAtStartup
+          : isLocal
       if (throttledAtStartup && isLocal && !this.hasStartupAutoResumeSlot()) continue
       const ahead = next.inPlace ? this.writerAhead(next) : null
       if (ahead) {
@@ -16523,6 +16588,8 @@ export class BotManager {
           continue
         }
         if (probe.kind === 'offline' || probe.kind === 'failed') continue
+        let probedInterruptedReason: SessionInterruptedReason | null =
+          meta?.interruptedReason ?? localInterruptedReason
         if (probe.kind === 'found') {
           const verdict = this.classifyCutProbe(next, probe.state)
           if (verdict.kind === 'settle') {
@@ -16535,16 +16602,19 @@ export class BotManager {
             await this.interrupt(next, {
               requireUser: verdict.requireUser,
               waitingBackground: verdict.waitingBackground,
+              interruptedReason: verdict.interruptedReason,
             })
             continue
           }
+          probedInterruptedReason = verdict.interruptedReason ?? probedInterruptedReason
         }
+        const effectiveThrottled = throttledAtStartup && probedInterruptedReason !== 'update'
         const freshBot = this.bots.get(next.botId)
         if (
           !freshBot ||
           freshBot.paused ||
           !this.hasConcurrencySlot(freshBot) ||
-          (throttledAtStartup && isLocal && !this.hasStartupAutoResumeSlot())
+          (effectiveThrottled && isLocal && !this.hasStartupAutoResumeSlot())
         ) {
           continue
         }
@@ -16553,7 +16623,8 @@ export class BotManager {
           meta?.waitingBackground === true
         await this.resumeCutRequest(freshBot, next, {
           waitingBackground,
-          trackStartupSlot: throttledAtStartup && isLocal,
+          interruptedReason: probedInterruptedReason,
+          trackStartupSlot: effectiveThrottled && isLocal,
           requireCutAt: true,
         })
       } finally {
@@ -18269,6 +18340,7 @@ export class BotManager {
       if (isQueuedResume(next)) {
         // 中断待恢复任务统一由跨 Bot 有序补位队列按优先级续跑，避免被普通队列新建会话或插队。
         void this.drainQueuedResumes()
+        if (!next.waitsFor && !(next.inPlace && this.writerAhead(next))) return
         continue
       }
       if (!this.hasConcurrencySlot(freshBot)) {
