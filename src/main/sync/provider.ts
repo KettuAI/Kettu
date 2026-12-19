@@ -1485,6 +1485,7 @@ export function sanitizePluginItem(
 
   const hasNativeBinary =
     ('hasNativeBinary' in plugin && plugin.hasNativeBinary === true) ||
+    plugin.contents?.native === true ||
     (plugin.contents?.servers ?? []).some((server) => server.type === 'stdio')
 
   const stableId = source.kind === 'kettu' ? `kettu:${source.id}` : `github:${source.url}`

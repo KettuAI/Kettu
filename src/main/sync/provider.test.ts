@@ -24,6 +24,7 @@ import {
   prepareRoutineForApply,
   sanitizeBotPersona,
   sanitizeOwnRelay,
+  sanitizePluginItem,
   sanitizeSshBookmark,
   sanitizeSshCredential,
   scanForSensitiveLeaks,
@@ -1372,5 +1373,34 @@ describe('sync provider whitelist & sanitization', () => {
     expect((relayPrefs as Record<string, unknown>).ownRelays).toBeUndefined()
     expect((relayPrefs as Record<string, unknown>).ownRelayEnabled).toBeUndefined()
     expect((relayPrefs as Record<string, unknown>).ownRelayUrl).toBeUndefined()
+  })
+
+  it('sets hasNativeBinary in sanitizePluginItem() when contents.native is true without stdio MCP (#7611)', () => {
+    const base = makeSamplePlugin()
+    const nativeOnly = makeSamplePlugin({
+      contents: {
+        ...base.contents,
+        native: true,
+        script: null,
+        permissions: [],
+        servers: [],
+      },
+    })
+    const sanitizedNative = sanitizePluginItem(nativeOnly)
+    expect(sanitizedNative).not.toBeNull()
+    expect(sanitizedNative?.hasScript).toBe(false)
+    expect(sanitizedNative?.hasNativeBinary).toBe(true)
+
+    const plain = makeSamplePlugin({
+      contents: {
+        ...base.contents,
+        script: null,
+        permissions: [],
+        servers: [],
+      },
+    })
+    const sanitizedPlain = sanitizePluginItem(plain)
+    expect(sanitizedPlain).not.toBeNull()
+    expect(sanitizedPlain?.hasNativeBinary).toBeUndefined()
   })
 })

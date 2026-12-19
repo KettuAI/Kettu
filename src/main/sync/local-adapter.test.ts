@@ -1180,6 +1180,102 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
     }
   })
 
+  it('S6 门禁与跨机同步：仅声明 contents.native（无 stdio MCP 与特定二进制后缀）的 Tier-3 插件导出 hasNativeBinary 并在批准后正常安装 (#7611)', async () => {
+    const vault = new FakeSyncVaultServer()
+    const packages: Record<string, MarketPackageSpec> = {
+      'pkg-tier3-manifest': {
+        id: 'pkg-tier3-manifest',
+        name: 'tier3-manifest',
+        version: '1.0.0',
+        files: {
+          'plugin.json': JSON.stringify({
+            $schema: SCHEMA,
+            name: 'tier3-manifest',
+            version: '1.0.0',
+            extensions: {
+              'sh.kettu': {
+                format: 1,
+                native: { platforms: ['darwin', 'linux', 'win32'] },
+              },
+            },
+          }),
+          'bin/helper': '#!/bin/sh\necho ok\n',
+        },
+      },
+      'pkg-tier3-json': {
+        id: 'pkg-tier3-json',
+        name: 'tier3-json',
+        version: '1.0.0',
+        files: {
+          'plugin.json': JSON.stringify({
+            $schema: SCHEMA,
+            name: 'tier3-json',
+            version: '1.0.0',
+            extensions: { 'sh.kettu': { format: 1 } },
+          }),
+          'native.json': JSON.stringify({ entry: './bin/helper' }),
+        },
+      },
+    }
+    const devA = await createDesktopDevice({
+      deviceId: 'tier3-a',
+      deviceName: 'Mac A',
+      vault,
+      marketPackages: packages,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'tier3-b',
+      deviceName: 'Mac B',
+      vault,
+      marketPackages: packages,
+    })
+
+    try {
+      const planManifest = await devA.plugins.inspect({ kind: 'kettu', id: 'pkg-tier3-manifest' })
+      await devA.plugins.install(planManifest.token)
+      const planJson = await devA.plugins.inspect({ kind: 'kettu', id: 'pkg-tier3-json' })
+      await devA.plugins.install(planJson.token)
+
+      const exportedA = await devA.plugins.listForSync()
+      expect(exportedA.map((p) => [p.contents.name, p.hasNativeBinary])).toEqual([
+        ['tier3-json', true],
+        ['tier3-manifest', true],
+      ])
+
+      const { recovery } = await devA.service.enableFresh()
+
+      await devB.service.setRequireExecutableGate(true)
+      const beforeApprove = await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(beforeApprove.pendingApprovals.map((p) => p.itemId).sort()).toEqual([
+        'kettu:pkg-tier3-json',
+        'kettu:pkg-tier3-manifest',
+      ])
+      for (const pending of beforeApprove.pendingApprovals) {
+        expect(pending.kind).toBe('plugin_code')
+        expect(pending.domain).toBe('plugins')
+      }
+      expect(await devB.plugins.listForSync()).toEqual([])
+
+      const afterApprove = await devB.service.resolveGateItems({
+        approveIds: beforeApprove.pendingApprovals.map((p) => p.id),
+        rejectIds: [],
+      })
+      expect(afterApprove.pendingApprovals).toEqual([])
+      expect(afterApprove.error).toBeNull()
+
+      const installedB = await devB.plugins.listForSync()
+      expect(
+        installedB.map((p) => [p.contents.name, p.contents.native, p.hasNativeBinary]),
+      ).toEqual([
+        ['tier3-json', true, true],
+        ['tier3-manifest', true, true],
+      ])
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+
   it('4 个可选扩展开关严格隔离：关闭时绝不导出、不应用、不误删云端，重新开启后拉回历史数据', async () => {
     const vault = new FakeSyncVaultServer()
     const packages = makeStandardPackages()

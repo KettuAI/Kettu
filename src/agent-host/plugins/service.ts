@@ -1250,7 +1250,7 @@ export class PluginsService {
     return true
   }
 
-  /** 导出供配置 E2EE 云同步使用的已安装插件快照，并附带原生二进制/本地命令特征标记。 */
+  /** 导出供配置 E2EE 云同步使用的已安装插件快照，并附带原生能力/原生二进制/本地命令特征标记。 */
   async listForSync(): Promise<HostSyncInstalledPlugin[]> {
     const file = await this.load()
     const records = Object.values(file.plugins).sort((a, b) =>
@@ -1263,8 +1263,10 @@ export class PluginsService {
         out.push(base)
         continue
       }
+      const hasNative = record.contents.native === true
       const hasStdio = record.contents.servers.some((server) => server.type === 'stdio')
-      const hasNativeBinary = hasStdio || (await packageDirHasNativeBinary(this.packageDir(record)))
+      const hasNativeBinary =
+        hasNative || hasStdio || (await packageDirHasNativeBinary(this.packageDir(record)))
       out.push(hasNativeBinary ? { ...base, hasNativeBinary: true } : base)
     }
     return out
