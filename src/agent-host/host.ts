@@ -497,6 +497,7 @@ import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
 import { createHostProviderLibraryPort } from './providers/port'
+import { stopLeftoverGateways } from './providers/hermes-gateway'
 import { privateRunsFolder, sweepPrivateRuns } from './providers/private-run'
 import { hasDeviceTools } from '../device-host/discovery'
 import {
@@ -4684,7 +4685,18 @@ export class AgentHost {
       writeLog('warn', 'host', `Could not clear Claude Code's settings files: ${String(error)}`),
     )
     // Likewise the files of a session on a model provider, which hold its endpoint and headers.
-    await sweepPrivateRuns(privateRunsFolder(options.userDataPath)).catch((error: unknown) =>
+    // A daemon such a session left running reads its folder, so it is stopped first.
+    const runsFolder = privateRunsFolder(options.userDataPath)
+    await stopLeftoverGateways(runsFolder, {
+      log: (level, message) => writeLog(level, 'host', message),
+    }).catch((error: unknown) =>
+      writeLog(
+        'warn',
+        'host',
+        `Could not stop the daemons of sessions on model providers: ${String(error)}`,
+      ),
+    )
+    await sweepPrivateRuns(runsFolder).catch((error: unknown) =>
       writeLog(
         'warn',
         'host',

@@ -164,6 +164,9 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     minimax: ['anthropic', 'chat', 'responses', 'gemini'],
     kimi: ['anthropic', 'chat', 'responses', 'gemini'],
     droid: ['anthropic', 'responses', 'chat'],
+    // Its Anthropic transport needs a package that Hermes installs on first use, which a session on
+    // a model API never may; an Anthropic or Gemini provider goes through the bridge.
+    hermes: ['chat', 'responses'],
   }
 
 /** What a harness can send on one protocol on its own, from its own settings. */
@@ -404,6 +407,12 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
     chat: { auth: BEARER, headers: noReferences },
     responses: { auth: BEARER, headers: noReferences },
     anthropic: { auth: ANY_AUTH, headers: noReferences },
+  },
+  // Hermes sends a bearer key, adds the headers a provider names, and expands `${NAME}` in every
+  // value of its config.
+  hermes: {
+    chat: { auth: BEARER, headers: noReferences },
+    responses: { auth: BEARER, headers: noReferences },
   },
   // Stakpak's providers send their own scheme and have no setting for headers.
   stakpak: {

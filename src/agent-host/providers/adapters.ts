@@ -61,6 +61,7 @@ import {
   validateSecretToken,
 } from './backup'
 import { buildAcpProviderLaunch, type ProviderUserContext } from './acp-launch'
+import type { ProviderDaemon } from './hermes-gateway'
 import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
 import type { ClineApiProvider, ClineModelApi } from '../cline/protocol'
 import { zcodeApiType, type ZCodeProviderPayload } from '../zcode/provider-file'
@@ -187,6 +188,8 @@ export interface SessionProviderLaunchSpec {
   checks?: PrivateRunCheck[]
   /** The model to select over ACP once a session opens, for a harness whose launch cannot name it. */
   acpModel?: string
+  /** A process the harness starts on its own and leaves running, which the session stops as it ends. */
+  daemon?: ProviderDaemon
   /** Claude Code `--settings` 标志级环境变量覆盖（优先级高于用户 settings.json）。 */
   claudeFlagEnv?: Record<string, string>
   /** Codex `thread/start` / `thread/resume` 的 `config` 覆盖与 provider 标识。 */

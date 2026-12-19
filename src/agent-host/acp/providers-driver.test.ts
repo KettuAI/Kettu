@@ -24,6 +24,7 @@ import { QWEN } from '../agents/qwen'
 import { STAKPAK } from '../agents/stakpak'
 import { DROID } from '../agents/droid'
 import { GROK } from '../agents/grok'
+import { HERMES } from '../agents/hermes'
 import { KIMI } from '../agents/kimi'
 import { MINIMAX } from '../agents/minimax'
 import { TRAE } from '../agents/trae'
@@ -311,6 +312,7 @@ describe('a session on a model provider and one off it, per harness', () => {
     ['minimax', MINIMAX, 'chat'],
     ['kimi', KIMI, 'chat'],
     ['droid', DROID, 'chat'],
+    ['hermes', HERMES, 'chat'],
   ]
 
   it.each(harnesses)(

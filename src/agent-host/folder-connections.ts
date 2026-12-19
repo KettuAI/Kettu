@@ -25,6 +25,7 @@ import {
   type SignInClient,
 } from './connection'
 import type { ConfigOption } from '@shared/thread'
+import type { ProviderDaemon } from './providers/hermes-gateway'
 import type { PrivateRunCheck, PrivateRunMirror } from './providers/private-run'
 
 /** What the process of a session on a model provider is started with, beside the harness's own launch. */
@@ -39,6 +40,8 @@ export interface ProviderProcessLaunch {
   mirrors?: readonly PrivateRunMirror[]
   /** Files of the user's the start is refused over. */
   checks?: readonly PrivateRunCheck[]
+  /** A process the harness starts on its own and leaves running, which stops as the session ends. */
+  daemon?: ProviderDaemon
 }
 
 function carriesLaunch(launch: ProviderProcessLaunch): boolean {

@@ -57,6 +57,8 @@ export interface PrivateRunInput {
 }
 
 export interface PrivateRun {
+  /** The run's folder. */
+  dir: string
   /** The environment and arguments with the run's folder in place of the token. */
   env: Record<string, string>
   argsBefore: string[]
@@ -170,6 +172,7 @@ export async function createPrivateRun(root: string, input: PrivateRunInput): Pr
     }
   }
   return {
+    dir,
     env: Object.fromEntries(
       Object.entries(input.env).map(([name, value]) => [name, substitute(value, dir)]),
     ),
