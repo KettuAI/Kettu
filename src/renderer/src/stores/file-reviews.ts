@@ -20,6 +20,7 @@ interface FileReviewsStore {
   hovered: string | null
   /** Unfinished draft text keyed by `draftKey(panel, path, startLine, endLine)`. */
   drafts: Record<string, string>
+  clearSession(sessionId: string): void
 }
 
 const NO_REVIEWS: FileReviewItem[] = []
@@ -28,6 +29,9 @@ export const useFileReviewsStore = create<FileReviewsStore>()(() => ({
   byPanel: {},
   hovered: null,
   drafts: {},
+  clearSession(sessionId) {
+    clearFileReviewsSession(sessionId)
+  },
 }))
 
 export const reviewDraftKey = (
@@ -98,10 +102,49 @@ export function removeFileReview(panel: string, id: string): void {
 
 export function clearFileReviews(panel: string): void {
   useFileReviewsStore.setState((s) => {
-    if (!s.byPanel[panel]) return s
+    const removed = s.byPanel[panel]
+    if (!removed) return s
     const byPanel = { ...s.byPanel }
     delete byPanel[panel]
-    return { byPanel, hovered: null }
+    return {
+      byPanel,
+      hovered:
+        s.hovered !== null && removed.some((item) => item.id === s.hovered) ? null : s.hovered,
+    }
+  })
+}
+
+/** Drops all pending file reviews and unfinished draft popovers belonging to `sessionId`. */
+export function clearFileReviewsSession(sessionId: string): void {
+  const draftPrefix = `${sessionId}\0`
+  useFileReviewsStore.setState((s) => {
+    const removed = s.byPanel[sessionId]
+    const hasPanel = removed !== undefined
+    let hasDraft = false
+    for (const key of Object.keys(s.drafts)) {
+      if (key.startsWith(draftPrefix)) {
+        hasDraft = true
+        break
+      }
+    }
+    if (!hasPanel && !hasDraft) return s
+    const next: Partial<FileReviewsStore> = {}
+    if (hasPanel) {
+      const byPanel = { ...s.byPanel }
+      delete byPanel[sessionId]
+      next.byPanel = byPanel
+      if (s.hovered !== null && removed.some((item) => item.id === s.hovered)) {
+        next.hovered = null
+      }
+    }
+    if (hasDraft) {
+      const drafts: Record<string, string> = {}
+      for (const [key, value] of Object.entries(s.drafts)) {
+        if (!key.startsWith(draftPrefix)) drafts[key] = value
+      }
+      next.drafts = drafts
+    }
+    return next
   })
 }
 
