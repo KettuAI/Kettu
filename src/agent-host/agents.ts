@@ -6976,6 +6976,7 @@ export class AgentManager {
       } else if (slot.def.id === 'qoder' || slot.def.id === 'qoder-cn') {
         const exec = this.deps.runProgram ?? runProgram
         const status = await readQoderStatus(command.command, args, env, now, {
+          platform: this.deps.platform,
           runStatus: async (prog, statusArgs, statusEnv, timeoutMs) => {
             const run = await exec({
               program: prog,
@@ -7019,7 +7020,9 @@ export class AgentManager {
           new Error(t('agent.unknownAccountReply', { agent: slot.name })),
         )
       } else if (slot.def.id === 'kilo') {
-        usage = await readKiloProfile(command.command, args, env)
+        usage = await readKiloProfile(command.command, args, env, {
+          platform: this.deps.platform,
+        })
       } else {
         usage = await readAuggieAccount(command.command, args, env, os.homedir(), now)
       }
