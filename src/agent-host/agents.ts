@@ -2248,7 +2248,15 @@ export class AgentManager {
     if (h.installing) await h.installing.catch(() => {})
     this.registeredSlot(agentId)
     this.assertEnabled(agentId)
-    if (slot.runtime) return slot.runtime
+    if (slot.runtime && !slot.runtime.connection.isClosed) return slot.runtime
+    if (slot.runtime?.connection.isClosed) {
+      if (slot.stopping) await slot.stopping
+      else await this.stopProcess(slot)
+      this.registeredSlot(agentId)
+      this.assertEnabled(agentId)
+      if (slot.runtime?.connection.isClosed) slot.runtime = null
+      if (slot.runtime) return slot.runtime
+    }
     if (slot.starting) return slot.starting
     if (slot.state === 'failed') {
       throw new HostError(
@@ -10798,10 +10806,15 @@ export class AgentManager {
       await this.stopProcess(slot)
     }
     let authStatusRead = false
-    if (slot.runtime?.init.capabilities.authStatus && slot.runtime.connection.readAuthStatus) {
+    if (
+      slot.runtime &&
+      !slot.runtime.connection.isClosed &&
+      slot.runtime.init.capabilities.authStatus &&
+      slot.runtime.connection.readAuthStatus
+    ) {
       try {
         await slot.runtime.connection.readAuthStatus(force ? { force: true } : undefined)
-        authStatusRead = true
+        if (!slot.runtime.connection.isClosed) authStatusRead = true
       } catch (error) {
         this.deps.diagnostics.log(
           'warn',
@@ -10986,7 +10999,7 @@ export class AgentManager {
       const canStart =
         !!slot.runtime || (slot.h.detection?.state === 'available' && !!slot.h.detection.spec)
       if (
-        !slot.runtime &&
+        (!slot.runtime || slot.runtime.connection.isClosed) &&
         !authStatusRead &&
         canStart &&
         ((afterSignIn && hadAuthStatus) ||

@@ -6005,4 +6005,168 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
       await agents.stopAll()
     }
   })
+
+  it('recycles a closed runtime connection in ensureReady instead of returning a dead CodexConnection (#7734)', async () => {
+    const dir = await tempFolder('kettu-codex-reconnect-')
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let launches = 0
+    const connections: Array<{ isClosed: boolean; closeCalls: number; id: number }> = []
+
+    const agents = new AgentManager({
+      platform: 'win32',
+      nodeRuntime,
+      appVersion: '0.1.85',
+      catalog: [CODEX],
+      env: new EnvironmentService({
+        platform: 'win32',
+        nodeRuntime,
+        baseEnv: { USERPROFILE: dir, HOME: dir },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '24.22.0',
+          npmPath: null,
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      detect: async () => availableBinaryDetection('C:\\codex\\codex.exe', ['app-server']),
+      launcher: {
+        launch: () => {
+          launches++
+          let resolveExit!: (info: ExitInfo) => void
+          let hasExited = false
+          const exited = new Promise<ExitInfo>((resolve) => {
+            resolveExit = resolve
+          })
+          return {
+            pid: 4000 + launches,
+            startedAt: Date.now(),
+            transport: {
+              kind: 'stdio',
+              stdin: new PassThrough(),
+              stdout: new PassThrough(),
+            },
+            exited,
+            get hasExited() {
+              return hasExited
+            },
+            stop: async () => {
+              hasExited = true
+              const info: ExitInfo = { code: 0, signal: null }
+              resolveExit(info)
+              return info
+            },
+            kill: async () => {
+              hasExited = true
+              resolveExit({ code: null, signal: 'SIGKILL' })
+            },
+          } as unknown as SpawnedAgent
+        },
+      },
+      drivers: {
+        'codex-app-server': {
+          kind: 'process',
+          connect: () => {
+            const state = { isClosed: false, closeCalls: 0, id: launches }
+            connections.push(state)
+            let resolveClosed!: () => void
+            const closed = new Promise<void>((resolve) => {
+              resolveClosed = resolve
+            })
+            return {
+              closed,
+              get isClosed() {
+                return state.isClosed
+              },
+              initialize: async () => ({
+                name: 'Codex',
+                version: '0.175.0',
+                capabilities: {
+                  loadSession: true,
+                  listSessions: true,
+                  resumeSession: true,
+                  closeSession: true,
+                  deleteSession: true,
+                  forkSession: true,
+                  forkAtMessage: true,
+                  ownTitles: null,
+                  logout: false,
+                  authStatus: true,
+                  steering: true,
+                  mcpHttp: true,
+                  mcpSse: false,
+                  mcpStdio: true,
+                  prompt: { image: true, audio: false, embeddedContext: true },
+                },
+                authMethods: [],
+                raw: {},
+              }),
+              authenticate: async () => {},
+              readAuthStatus: async () => {},
+              request: async <T>(method: string): Promise<T> => {
+                if (state.isClosed) {
+                  throw new AgentRequestError('closed', 'The agent connection closed')
+                }
+                if (method === 'config/read') {
+                  return { config: { model_auto_compact_token_limit: 96000 } } as T
+                }
+                return {} as T
+              },
+              newSession: async () => ({ sessionId: `t-${state.id}`, config: [] }),
+              loadSession: async () => ({ config: [] }),
+              listSessions: async () => ({ sessions: [], nextCursor: null }),
+              prompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+              cancel: async () => {},
+              setConfigOption: async () => [],
+              closeSession: async () => {},
+              removeHidden: async () => {},
+              register: () => () => {},
+              close: () => {
+                state.closeCalls++
+                if (!state.isClosed) {
+                  state.isClosed = true
+                  resolveClosed()
+                }
+              },
+            } as unknown as AgentConnection
+          },
+        },
+      },
+      settings: () => makeSettings({ agents: { codex: { enabled: true } } }),
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: dir,
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      const first = await agents.ensureReady('codex')
+      expect(launches).toBe(1)
+      expect(first.connection.isClosed).toBe(false)
+
+      // Connection closes before the child process emits exit: ensureReady must recycle it.
+      first.connection.close()
+      expect(first.connection.isClosed).toBe(true)
+
+      const second = await agents.ensureReady('codex')
+      expect(launches).toBe(2)
+      expect(second.connection).not.toBe(first.connection)
+      expect(second.connection.isClosed).toBe(false)
+
+      const autoCompact = await agents.autoCompact('codex', undefined, async () => {
+        const runtime = await agents.ensureReady('codex')
+        return runtime.connection.request!.bind(runtime.connection)
+      })
+      expect(autoCompact.all).toBe(96000)
+    } finally {
+      await agents.stopAll()
+    }
+  })
 })

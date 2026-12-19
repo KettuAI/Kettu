@@ -1,8 +1,6 @@
 // JSON-RPC 2.0 between Kettu and `codex app-server`, one message per line. Codex sends its own
 // messages without the `jsonrpc` field; both forms are read.
 
-import { Readable, Writable } from 'node:stream'
-import { ndJsonStream } from '@agentclientprotocol/sdk/unstable'
 import type { AgentTransport } from '../driver'
 import { t } from '../i18n'
 import type { RequestId } from './protocol'
@@ -11,6 +9,15 @@ export interface MessageStream {
   readable: ReadableStream<unknown>
   writable: WritableStream<unknown>
 }
+
+interface RpcChannel {
+  readonly broken?: boolean
+  write(message: unknown): Promise<void>
+  read(onMessage: (message: unknown) => void): Promise<void>
+  close(): void
+}
+
+export type RpcStream = MessageStream | RpcChannel
 
 /** An error answer to a request. */
 export class RpcError extends Error {
@@ -42,20 +49,334 @@ export interface RpcHandlers {
 
 const METHOD_NOT_FOUND = -32601
 const INTERNAL_ERROR = -32603
+const MAX_LINE_BYTES = 256 * 1024 * 1024
+const LF = 0x0a
+const CR = 0x0d
 
 interface Pending {
   resolve(value: unknown): void
   reject(error: Error): void
 }
 
+function isRpcChannel(stream: RpcStream): stream is RpcChannel {
+  return (
+    typeof stream === 'object' &&
+    stream !== null &&
+    typeof (stream as RpcChannel).write === 'function' &&
+    typeof (stream as RpcChannel).read === 'function'
+  )
+}
+
+function closedChannel(): RpcChannel {
+  return {
+    broken: true,
+    write: () => Promise.reject(new RpcClosed()),
+    read: () => Promise.resolve(),
+    close: () => {},
+  }
+}
+
+/**
+ * Direct newline-delimited JSON channel over Node.js stdio streams, avoiding `Writable.toWeb` /
+ * `Readable.toWeb` adapter races and WebStreams writer state bugs.
+ */
+function stdioChannel(
+  stdin: NodeJS.WritableStream | null | undefined,
+  stdout: NodeJS.ReadableStream | null | undefined,
+): RpcChannel {
+  if (!stdin || !stdout) return closedChannel()
+  const writable = stdin as NodeJS.WritableStream & {
+    destroyed?: boolean
+    writableEnded?: boolean
+    writable?: boolean
+  }
+  const readable = stdout as NodeJS.ReadableStream & {
+    destroyed?: boolean
+    readableEnded?: boolean
+  }
+  let closed = false
+  let readFailed = false
+  let failure: Error | null = null
+  let lastWrite: Promise<void> = Promise.resolve()
+  let stopRead: (() => void) | null = null
+
+  const onStdinError = (error: Error): void => {
+    failure ??= error
+  }
+  const onStdinClose = (): void => {
+    failure ??= new RpcClosed()
+    writable.off('error', onStdinError)
+  }
+  const onStdoutError = (): void => {
+    readFailed = true
+    stopRead?.()
+  }
+  const onStdoutClose = (): void => {
+    readFailed = true
+    stopRead?.()
+    readable.off('error', onStdoutError)
+  }
+  writable.on('error', onStdinError)
+  writable.once('close', onStdinClose)
+  readable.on('error', onStdoutError)
+  readable.once('close', onStdoutClose)
+
+  const writeLine = (line: string): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      if (
+        closed ||
+        failure ||
+        writable.destroyed ||
+        writable.writableEnded ||
+        writable.writable === false
+      ) {
+        reject(failure ?? new RpcClosed())
+        return
+      }
+      let settled = false
+      let writeReturned = false
+      let callbackDone = false
+      let sawDrain = false
+      let drained = true
+
+      const cleanup = (): void => {
+        writable.off('drain', onDrain)
+        writable.off('error', onError)
+        writable.off('close', onClose)
+      }
+      const finish = (error?: Error | null): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        if (error) {
+          failure ??= error
+          reject(error)
+        } else {
+          resolve()
+        }
+      }
+      const onDrain = (): void => {
+        if (writeReturned) {
+          if (!drained) finish()
+        } else {
+          sawDrain = true
+        }
+      }
+      const onError = (error: Error): void => finish(error)
+      const onClose = (): void => finish(new RpcClosed())
+
+      writable.once('drain', onDrain)
+      writable.once('error', onError)
+      writable.once('close', onClose)
+
+      try {
+        drained = writable.write(line, (error) => {
+          if (error) {
+            finish(error)
+            return
+          }
+          callbackDone = true
+          if (writeReturned && drained) finish()
+        })
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error(String(error)))
+        return
+      }
+      writeReturned = true
+      if (settled) return
+      if (drained) {
+        if (callbackDone) finish()
+      } else if (sawDrain) {
+        finish()
+      }
+    })
+
+  return {
+    write(message: unknown): Promise<void> {
+      if (
+        closed ||
+        failure ||
+        writable.destroyed ||
+        writable.writableEnded ||
+        writable.writable === false
+      ) {
+        return Promise.reject(failure ?? new RpcClosed())
+      }
+      let serialized: string | undefined
+      try {
+        serialized = JSON.stringify(message)
+      } catch (error) {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)))
+      }
+      if (serialized === undefined) {
+        return Promise.reject(new TypeError('JSON-RPC message cannot be serialized'))
+      }
+      const line = `${serialized}\n`
+      const sent = lastWrite.then(
+        () => writeLine(line),
+        () => writeLine(line),
+      )
+      lastWrite = sent.catch(() => {})
+      return sent
+    },
+
+    read(onMessage: (message: unknown) => void): Promise<void> {
+      if (closed || readFailed || readable.destroyed || readable.readableEnded) {
+        return Promise.resolve()
+      }
+      return new Promise<void>((resolve) => {
+        let held: Buffer[] = []
+        let heldBytes = 0
+        let skipping = false
+        let done = false
+
+        const deliver = (line: Buffer): void => {
+          const end =
+            line.length > 0 && line[line.length - 1] === CR ? line.length - 1 : line.length
+          if (end === 0) return
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(line.toString('utf8', 0, end))
+          } catch {
+            return
+          }
+          try {
+            onMessage(parsed)
+          } catch {
+            finishRead()
+          }
+        }
+
+        const finishRead = (): void => {
+          if (done) return
+          done = true
+          stopRead = null
+          readable.off('data', onData)
+          readable.off('end', onEnd)
+          readable.off('close', onClose)
+          held = []
+          heldBytes = 0
+          resolve()
+        }
+
+        const onData = (chunk: Buffer | string): void => {
+          if (done || closed) return
+          const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+          let start = 0
+          for (;;) {
+            const at = buf.indexOf(LF, start)
+            if (at === -1) break
+            const piece = buf.subarray(start, at)
+            start = at + 1
+            if (skipping) {
+              skipping = false
+              continue
+            }
+            const line = held.length > 0 ? Buffer.concat([...held, piece]) : piece
+            held = []
+            heldBytes = 0
+            deliver(line)
+            if (done || closed) return
+          }
+          if (start >= buf.length || skipping) return
+          const rest = buf.subarray(start)
+          if (heldBytes + rest.length > MAX_LINE_BYTES) {
+            held = []
+            heldBytes = 0
+            skipping = true
+            return
+          }
+          held.push(rest)
+          heldBytes += rest.length
+        }
+
+        const onEnd = (): void => {
+          if (!done && !closed && !skipping && held.length > 0) {
+            const tail = held.length === 1 ? held[0]! : Buffer.concat(held)
+            held = []
+            heldBytes = 0
+            deliver(tail)
+          }
+          finishRead()
+        }
+
+        const onClose = (): void => finishRead()
+
+        stopRead = finishRead
+        readable.on('data', onData)
+        readable.once('end', onEnd)
+        readable.once('close', onClose)
+      })
+    },
+
+    close(): void {
+      if (closed) return
+      closed = true
+      stopRead?.()
+    },
+  }
+}
+
+function webStreamChannel(stream: MessageStream): RpcChannel {
+  let writer: WritableStreamDefaultWriter<unknown> | null = null
+  let closed = false
+  try {
+    writer = stream?.writable?.getWriter() ?? null
+  } catch {
+    writer = null
+  }
+  if (!writer) return closedChannel()
+
+  return {
+    write(message: unknown): Promise<void> {
+      if (closed || !writer) return Promise.reject(new RpcClosed())
+      // Let synchronous writer errors propagate to `RpcPeer.send` so the peer closes immediately.
+      const result = writer.write(message)
+      return Promise.resolve(result)
+    },
+
+    async read(onMessage: (message: unknown) => void): Promise<void> {
+      if (closed) return
+      let reader: ReadableStreamDefaultReader<unknown> | null = null
+      try {
+        reader = stream?.readable?.getReader() ?? null
+        if (!reader) return
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done || closed) break
+          onMessage(value)
+        }
+      } catch {
+        // A stream that failed ends the connection like one that closed.
+      } finally {
+        try {
+          reader?.releaseLock()
+        } catch {
+          // Already released.
+        }
+      }
+    },
+
+    close(): void {
+      if (closed) return
+      closed = true
+      const current = writer
+      writer = null
+      if (!current) return
+      try {
+        void Promise.resolve(current.close()).catch(() => {})
+      } catch {
+        // Already closed or errored.
+      }
+    },
+  }
+}
+
 /** The message stream over what the launcher gave the driver. */
-export function messageStream(transport: AgentTransport): { stream: MessageStream; close(): void } {
+export function messageStream(transport: AgentTransport): { stream: RpcStream; close(): void } {
   if (transport.kind === 'stdio') {
-    const stream = ndJsonStream(
-      Writable.toWeb(transport.stdin as Writable) as WritableStream<Uint8Array>,
-      Readable.toWeb(transport.stdout as Readable) as ReadableStream<Uint8Array>,
-    )
-    return { stream: stream as MessageStream, close: () => {} }
+    const stream = stdioChannel(transport.stdin, transport.stdout)
+    return { stream, close: () => stream.close() }
   }
   return { stream: transport.stream, close: () => transport.close() }
 }
@@ -63,19 +384,23 @@ export function messageStream(transport: AgentTransport): { stream: MessageStrea
 export class RpcPeer {
   private readonly pending = new Map<RequestId, Pending>()
   private readonly served = new Map<string, AbortController>()
-  private readonly writer: WritableStreamDefaultWriter<unknown>
+  private readonly channel: RpcChannel
   private nextId = 1
   private ended = false
   private readonly done: Promise<void>
   private markDone!: () => void
 
   constructor(
-    private readonly stream: MessageStream,
+    stream: RpcStream,
     private readonly handlers: RpcHandlers,
     private readonly onClose: () => void = () => {},
   ) {
     this.done = new Promise((resolve) => (this.markDone = resolve))
-    this.writer = stream.writable.getWriter()
+    this.channel = isRpcChannel(stream) ? stream : webStreamChannel(stream)
+    if (this.channel.broken) {
+      this.finish()
+      return
+    }
     void this.read()
   }
 
@@ -93,7 +418,12 @@ export class RpcPeer {
     onId?.(id)
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject })
-      this.send({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) })
+      try {
+        this.send({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) })
+      } catch (error) {
+        this.pending.delete(id)
+        reject(error)
+      }
     })
   }
 
@@ -113,26 +443,27 @@ export class RpcPeer {
   close(): void {
     if (this.ended) return
     this.finish()
-    void this.writer.close().catch(() => {})
   }
 
   private send(message: unknown): void {
+    if (this.ended) return
     this.handlers.traffic('out', message)
-    this.writer.write(message).catch(() => this.finish())
+    try {
+      const pending = this.channel.write(message)
+      void Promise.resolve(pending).catch(() => this.finish())
+    } catch {
+      this.finish()
+    }
   }
 
   private async read(): Promise<void> {
-    const reader = this.stream.readable.getReader()
     try {
-      for (;;) {
-        const { value, done } = await reader.read()
-        if (done || this.ended) break
-        this.receive(value)
-      }
+      await this.channel.read((value) => {
+        if (!this.ended) this.receive(value)
+      })
     } catch {
       // A stream that failed ends the connection like one that closed.
     } finally {
-      reader.releaseLock()
       this.finish()
     }
   }
@@ -194,6 +525,7 @@ export class RpcPeer {
     this.pending.clear()
     for (const served of this.served.values()) served.abort(new RpcClosed())
     this.served.clear()
+    this.channel.close()
     this.onClose()
     this.markDone()
   }
