@@ -198,7 +198,11 @@ export interface DebouncedDraftStore<TDraft extends DraftContentSummary> {
   draftedSessions(): string[]
   draftedIds(): ReadonlySet<string>
   subscribeDraftedIds(listener: () => void): () => void
-  handleStorageChange(eventKey: string | null, newValue: string | null): void
+  /**
+   * Treats a cross-window storage notification as invalidation for `eventKey` (or all clean
+   * entries when `null`) and reconciles cached content and `draftedIds()` from current storage.
+   */
+  handleStorageChange(eventKey: string | null): void
   listenerCount(): number
 }
 
@@ -336,7 +340,7 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
     tracker.setDrafted(sessionId, false)
   }
 
-  const handleStorageChange = (eventKey: string | null, newValue: string | null): void => {
+  const handleStorageChange = (eventKey: string | null): void => {
     if (eventKey === null) {
       for (const sessionId of [...memory.keys()]) {
         if (!dirty.has(sessionId)) memory.delete(sessionId)
@@ -347,15 +351,11 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
     if (!eventKey.startsWith(prefix)) return
     const sessionId = eventKey.slice(prefix.length)
     if (dirty.has(sessionId)) return
-    if (newValue === null) {
-      memory.delete(sessionId)
-      if (isTrackableDraftId(sessionId)) tracker.setDrafted(sessionId, false)
-      return
-    }
-    const parsed = options.parse(newValue)
-    memory.set(sessionId, parsed)
+    // Treat the storage event as invalidation only: its snapshot may predate a newer local flush
+    // or clear that does not emit a storage event back to this window.
+    memory.delete(sessionId)
     if (!isTrackableDraftId(sessionId)) return
-    tracker.setDrafted(sessionId, hasDraftContent(parsed))
+    tracker.setDrafted(sessionId, hasDraftContent(read(sessionId)))
   }
 
   return {

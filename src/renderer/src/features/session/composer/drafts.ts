@@ -417,7 +417,7 @@ export function draftedIds(): ReadonlySet<string> {
 let listeningStorage = false
 
 function onStorageEvent(event: StorageEvent): void {
-  store.handleStorageChange(event.key, event.newValue)
+  store.handleStorageChange(event.key)
 }
 
 /** Subscribes to synchronous membership changes in `draftedIds()`, including cross-window storage updates. */
