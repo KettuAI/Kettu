@@ -1395,6 +1395,7 @@
     },
     "noModel": "DeepSeek Harness 没有可用的模型",
     "didNotStart": "DeepSeek Harness 没有启动",
+    "queryUnsupported": "当前 DeepSeek Harness 运行时不支持 {{command}}（缺少 session/query 接口），请将 DeepSeek Harness 更新到 0.2.2 或更高版本。",
     "credentialsInvalid": "{{file}} 不是有效的 YAML，请先修好它，或自己删除那里的 key",
     "credentialsNotMap": "{{file}} 里没有凭据映射"
   },

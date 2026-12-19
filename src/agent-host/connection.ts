@@ -811,6 +811,11 @@ export interface AgentConnection {
   readonly systemPromptAppend?: boolean
   /** Whether the agent starts a turn of its own to report once its background work ends. */
   readonly reportsBack?: boolean
+  /**
+   * Explicitly reports whether this live connection supports native `/compact` (false overrides
+   * version-based assumptions when a runtime rejects the underlying RPC method).
+   */
+  readonly supportsCompact?: boolean
   readonly isClosed: boolean
   close(): void
 

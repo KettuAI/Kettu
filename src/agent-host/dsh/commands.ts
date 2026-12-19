@@ -13,7 +13,22 @@ import type { Env } from '../find-command'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
 import { SKILL_FILE, SKILL_MD_BYTES } from '../marketplace/skill-catalog'
+import { compareVersions, normalizeVersion } from '../versions'
 import type { PromptContent, SessionEvent } from './protocol'
+
+/** First `@deepseek-ai/dsh` release whose SDK server implements `session/query`. */
+export const DSH_QUERY_MIN_VERSION = '0.2.2-alpha.3'
+
+/**
+ * Whether a DeepSeek Harness runtime version is known to support `session/query`.
+ * Unknown or non-semver versions return `true` until a runtime explicitly rejects `session/query`.
+ */
+export function supportsDshQuery(version: string | null | undefined): boolean {
+  if (!version) return true
+  const normalized = normalizeVersion(version)
+  if (!normalized) return true
+  return compareVersions(normalized, DSH_QUERY_MIN_VERSION) >= 0
+}
 
 /** Built-in commands routed by `@deepseek-ai/dsh-sdk-jsonrpc-server`'s `session/query`. */
 const COMMANDS = ['compact', 'plan', 'goal', 'permission'] as const
@@ -65,15 +80,18 @@ export function commandList(
   diskSkills: readonly DshSkill[] = [],
   catalogSkills: readonly DshSkill[] = [],
   nonUserInvocable: ReadonlySet<string> = new Set(),
+  includeBuiltins = true,
 ): SlashCommand[] {
   const commands = new Map<string, SlashCommand>()
-  for (const name of COMMANDS) {
-    const hint = hintOf(name)
-    commands.set(name, {
-      name,
-      description: t(`dsh.command.${name}.description`),
-      ...(hint ? { inputHint: hint } : {}),
-    })
+  if (includeBuiltins) {
+    for (const name of COMMANDS) {
+      const hint = hintOf(name)
+      commands.set(name, {
+        name,
+        description: t(`dsh.command.${name}.description`),
+        ...(hint ? { inputHint: hint } : {}),
+      })
+    }
   }
   for (const skill of diskSkills) {
     if (!skill.name || commands.has(skill.name)) continue

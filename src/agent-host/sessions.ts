@@ -32830,12 +32830,14 @@ export class SessionManager {
     }
     const { agentId } = live.record
     if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled(agentId)) return false
+    if (live.connection?.supportsCompact === false) return false
     const version = this.deps.agents.runtime(agentId)?.init.version ?? live.harnessVersion
     return supportsCompactCommand(agentId, live.thread.session.commands, version)
   }
 
   /** Whether the session's agent supports `/compact` at all, for actionable overflow guidance. */
   private agentSupportsCompact(live: Live): boolean {
+    if (live.connection?.supportsCompact === false) return false
     const { agentId } = live.record
     const version = this.deps.agents.has(agentId)
       ? (this.deps.agents.runtime(agentId)?.init.version ?? live.harnessVersion)
