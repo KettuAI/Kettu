@@ -1984,7 +1984,21 @@
         "effectBoth_one": "Both the official source and {{count}} selected Model API will be enabled.",
         "effectBoth_other": "Both the official source and {{count}} selected Model APIs will be enabled."
       },
-      "submit": "Add agent"
+      "submit": "Add agent",
+      "retrySetup": "Retry setup",
+      "openCreated": "Open agent",
+      "removeCreated": "Remove agent",
+      "partialCreatedTitle": "“{{name}}” was created, but finishing setup failed",
+      "partialAddedTitle": "“{{name}}” was added, but finishing setup failed",
+      "partialCreatedHint": "Retry setup to finish only the remaining steps without creating a duplicate agent.",
+      "partialFailedProxy": "Couldn’t save proxy settings: {{error}}",
+      "partialFailedListed": "Timed out waiting for the host to list this agent: {{error}}",
+      "partialFailedProviders": "Couldn’t bind selected Model APIs: {{error}}",
+      "partialFailedOfficialDisabled": "Couldn’t turn off the official source: {{error}}",
+      "partialFailedNativeDisabled": "Couldn’t turn off CLI native models: {{error}}",
+      "partialFailedCodebuddySite": "Couldn’t set the Codebuddy site: {{error}}",
+      "partialFailedApiKey": "Couldn’t save the API key: {{error}}",
+      "removeCreatedFailed": "Couldn’t remove “{{name}}”: {{error}}"
     },
     "key": {
       "row": "API key",
