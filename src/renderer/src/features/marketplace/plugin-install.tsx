@@ -2,7 +2,7 @@
 // connects and what its script may do; the card of an update that asks for more; and the dialog
 // that adds a plugin from a GitHub address. Nothing is installed or run before the user agrees.
 
-import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -25,7 +25,11 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { parseLinkPattern } from '@shared/plugin-refs'
-import { resolveComputerChoices } from '@shared/marketplace-computers'
+import {
+  resolveComputerChoices,
+  shouldLandAfterPluginInstall,
+  type PluginInstallStay,
+} from '@shared/marketplace-computers'
 import {
   sameConsent,
   settingTitle,
@@ -102,6 +106,8 @@ export interface PluginInstall {
       /** Other computers the one consent also covers; each reads the package again first. */
       others?: readonly HostScope[]
       meta?: PluginMeta
+      /** Keeps the current page open instead of opening the plugin's page after installing. */
+      stay?: PluginInstallStay
       onInstalled?: (plugin: InstalledKettuPlugin) => void
     },
   ) => Promise<boolean>
@@ -489,6 +495,7 @@ export function PluginConsent({
   plan,
   meta,
   others,
+  stay,
   retry,
   onInstalled,
   onClose,
@@ -497,6 +504,8 @@ export function PluginConsent({
   meta: PluginMeta
   /** Other computers the same consent covers; the card lists them to pick from. */
   others?: readonly HostScope[]
+  /** Keeps the current page open instead of opening the plugin's page after installing. */
+  stay?: PluginInstallStay
   /** Starts the install again on one computer, for a failure the card leaves behind. */
   retry?: (scope: HostScope) => void
   onInstalled?: (plugin: InstalledKettuPlugin) => void
@@ -509,6 +518,10 @@ export function PluginConsent({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const done = useRef(false)
+  const stayRef = useRef(stay)
+  useEffect(() => {
+    stayRef.current = stay
+  }, [stay])
   const rows = permissionRows(contents.permissions)
   // Several computers: the card lists them, and installs on the ones picked.
   const several = (others?.length ?? 0) > 0
@@ -598,14 +611,17 @@ export function PluginConsent({
       }
       const plugin = await installPlan(scope, plan)
       done.current = true
+      const land = shouldLandAfterPluginInstall(stayRef.current)
       onInstalled?.(plugin)
       onClose()
       if (remoteHost) {
         toast(t('multiHost.toast.pluginInstalledOn', { name, host: remoteHost }), undefined, {
           tone: 'success',
         })
+      } else if (!land) {
+        toast(t('plugin.toast.installed', { name }), undefined, { tone: 'success' })
       }
-      landOnPlugin(plugin, scope.hostId)
+      if (land) landOnPlugin(plugin, scope.hostId)
     } catch (e) {
       setError(errorMessage(e))
     } finally {

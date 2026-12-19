@@ -479,3 +479,76 @@ export function defaultSetUpPicks(missing: readonly ComputerThing[]): string[] {
 export function thingKey(kind: MatrixKind | 'native', id: string): string {
   return `${kind}:${id}`
 }
+
+/** Whether a plugin install keeps the caller on its current page instead of opening the plugin page. */
+export type PluginInstallStay = boolean | (() => boolean)
+
+/** One interactive install waiting in `useThingInstaller`'s queue. */
+export interface ThingAskEntry<T> {
+  id: number
+  value: T
+}
+
+/** FIFO queue state for interactive installs (plugins and OAuth/key MCPs) in InstalledComputersView. */
+export interface ThingAskQueueState<T> {
+  entries: readonly ThingAskEntry<T>[]
+  /** Number of active multi-item install batches (such as "Set up like") still enqueueing items. */
+  pendingBatches: number
+  nextId: number
+}
+
+export function createThingAskQueue<T>(): ThingAskQueueState<T> {
+  return { entries: [], pendingBatches: 0, nextId: 0 }
+}
+
+export function beginThingAskBatch<T>(state: ThingAskQueueState<T>): ThingAskQueueState<T> {
+  return { ...state, pendingBatches: state.pendingBatches + 1 }
+}
+
+export function endThingAskBatch<T>(state: ThingAskQueueState<T>): ThingAskQueueState<T> {
+  return state.pendingBatches === 0 ? state : { ...state, pendingBatches: state.pendingBatches - 1 }
+}
+
+export function enqueueThingAsk<T>(
+  state: ThingAskQueueState<T>,
+  value: NoInfer<T>,
+): { state: ThingAskQueueState<T>; entry: ThingAskEntry<T> } {
+  const id = state.nextId + 1
+  const entry: ThingAskEntry<T> = { id, value }
+  return {
+    entry,
+    state: {
+      ...state,
+      nextId: id,
+      entries: [...state.entries, entry],
+    },
+  }
+}
+
+export function finishThingAsk<T>(state: ThingAskQueueState<T>, id: number): ThingAskQueueState<T> {
+  const entries = state.entries.filter((entry) => entry.id !== id)
+  return entries.length === state.entries.length ? state : { ...state, entries }
+}
+
+/**
+ * Whether installing the active queued plugin (`activeId`) must stay on the current page so the
+ * queue stays mounted. Returns true while any other queued ask waits or a multi-item batch is still
+ * enqueueing targets, and false once the queue has no remaining items.
+ */
+export function shouldStayAfterPluginAsk<T>(
+  state: ThingAskQueueState<T>,
+  activeId: number,
+): boolean {
+  if (state.pendingBatches > 0) return true
+  return state.entries.some((entry) => entry.id !== activeId)
+}
+
+/**
+ * Whether a single-host plugin install should navigate to the plugin's page after finishing.
+ * Non-queued installs land by default; queued installs pass a live `stay` guard that returns true
+ * until the queue finishes.
+ */
+export function shouldLandAfterPluginInstall(stay?: PluginInstallStay): boolean {
+  const keepCurrentPage = typeof stay === 'function' ? stay() : Boolean(stay)
+  return !keepCurrentPage
+}

@@ -4,7 +4,16 @@
 
 import { useCallback, useRef, useState, type ReactNode } from 'react'
 import type { CatalogServer, MarketServer } from '@shared/marketplace'
-import type { ComputerFacts } from '@shared/marketplace-computers'
+import {
+  beginThingAskBatch,
+  createThingAskQueue,
+  endThingAskBatch,
+  enqueueThingAsk,
+  finishThingAsk,
+  shouldStayAfterPluginAsk,
+  type ComputerFacts,
+  type ThingAskQueueState,
+} from '@shared/marketplace-computers'
 import { LOCAL_SCOPE, type HostScope } from '@renderer/stores/host-scope'
 import { installServer, installSkill, type AgentChoice } from './actions'
 import type { ThingRead } from './computer-things'
@@ -58,8 +67,7 @@ function pluginMeta(origin: string | null): PluginMeta {
   return handle ? { publisher: handle, official: OFFICIAL_HANDLES.has(handle) } : {}
 }
 
-interface Ask {
-  id: number
+interface AskItem {
   read: ThingRead
   hostId: string | null
 }
@@ -74,14 +82,41 @@ export interface ThingInstaller {
     target: ComputerFacts,
     options?: { silentToast?: boolean },
   ) => Promise<InstallOutcome>
+  /**
+   * Runs a multi-item install batch (such as "Set up like") so queued plugin consents stay on the
+   * current page until every target has been processed and the ask queue drains.
+   */
+  runBatch: <T>(work: () => Promise<T>) => Promise<T>
   /** The sheet being asked for, if any; draw it once. */
   dialogs: ReactNode
 }
 
 export function useThingInstaller(): ThingInstaller {
   const { targetHosts } = useMarketplaceScopeInfo()
-  const [asks, setAsks] = useState<Ask[]>([])
-  const nextId = useRef(0)
+  const [queue, setQueue] = useState<ThingAskQueueState<AskItem>>(createThingAskQueue)
+  const queueRef = useRef(queue)
+
+  const updateQueue = useCallback(
+    (updater: (current: ThingAskQueueState<AskItem>) => ThingAskQueueState<AskItem>) => {
+      const next = updater(queueRef.current)
+      queueRef.current = next
+      setQueue(next)
+      return next
+    },
+    [],
+  )
+
+  const runBatch = useCallback(
+    async <T,>(work: () => Promise<T>): Promise<T> => {
+      updateQueue(beginThingAskBatch)
+      try {
+        return await work()
+      } finally {
+        updateQueue(endThingAskBatch)
+      }
+    },
+    [updateQueue],
+  )
 
   const install = useCallback(
     async (
@@ -91,9 +126,7 @@ export function useThingInstaller(): ThingInstaller {
     ): Promise<InstallOutcome> => {
       const { source, thing } = read
       const ask = (): InstallOutcome => {
-        nextId.current += 1
-        const entry: Ask = { id: nextId.current, read, hostId: target.id }
-        setAsks((current) => [...current, entry])
+        updateQueue((current) => enqueueThingAsk(current, { read, hostId: target.id }).state)
         return 'asks'
       }
       const run = async (
@@ -164,20 +197,26 @@ export function useThingInstaller(): ThingInstaller {
           return 'failed'
       }
     },
-    [targetHosts],
+    [targetHosts, updateQueue],
   )
 
-  const head = asks[0]
-  const finish = (id: number) => setAsks((current) => current.filter((entry) => entry.id !== id))
+  const head = queue.entries[0]
+  const finish = useCallback(
+    (id: number) => {
+      updateQueue((current) => finishThingAsk(current, id))
+    },
+    [updateQueue],
+  )
   let dialogs: ReactNode = null
   if (head) {
-    const { source } = head.read
+    const { read, hostId } = head.value
+    const { source } = read
     if (source.kind === 'mcp') {
       dialogs = (
         <McpInstallDialog
           key={head.id}
           server={catalogOf(source.server)}
-          initialHostIds={[head.hostId]}
+          initialHostIds={[hostId]}
           open
           onOpenChange={(open) => {
             if (!open) finish(head.id)
@@ -185,17 +224,19 @@ export function useThingInstaller(): ThingInstaller {
         />
       )
     } else if (source.kind === 'plugin') {
+      const entryId = head.id
       dialogs = (
         <PluginAsk
-          key={head.id}
+          key={entryId}
           source={source.source}
-          hostId={head.hostId}
+          hostId={hostId}
           meta={pluginMeta(source.plugin.origin)}
-          onDone={() => finish(head.id)}
+          stay={() => shouldStayAfterPluginAsk(queueRef.current, entryId)}
+          onDone={() => finish(entryId)}
         />
       )
     }
   }
 
-  return { install, dialogs }
+  return { install, runBatch, dialogs }
 }
