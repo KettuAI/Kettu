@@ -1760,6 +1760,8 @@ export class ProviderLibrary implements ProviderLibraryService {
         flaggedChanged = true
       }
     }
+    // `/v1/models` sync never probes inference routes, so preserve existing per-protocol probe
+    // results instead of overwriting verified `unsupported`/`error`/`ok` states.
     latest.status = {
       state: 'connected',
       checkedAt,
@@ -1767,16 +1769,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       error: null,
       errorKind: null,
       httpStatus: probe.httpStatus ?? 200,
-      ...(probe.protocols
-        ? {
-            protocols: {
-              ...(latest.status.protocols ?? {}),
-              ...probe.protocols,
-            },
-          }
-        : latest.status.protocols
-          ? { protocols: latest.status.protocols }
-          : {}),
+      ...(latest.status.protocols ? { protocols: latest.status.protocols } : {}),
     }
     if (flaggedChanged) {
       latest.updatedAt = checkedAt
@@ -1925,16 +1918,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           error: null,
           errorKind: null,
           httpStatus: probe.httpStatus ?? 200,
-          ...(probe.protocols
-            ? {
-                protocols: {
-                  ...(current.status.protocols ?? {}),
-                  ...probe.protocols,
-                },
-              }
-            : current.status.protocols
-              ? { protocols: current.status.protocols }
-              : {}),
+          ...(current.status.protocols ? { protocols: current.status.protocols } : {}),
         }
       }
       await this.persist()
@@ -1950,16 +1934,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         error: probe.message,
         errorKind: probe.errorKind ?? 'not_running',
         httpStatus: null,
-        ...(probe.protocols
-          ? {
-              protocols: {
-                ...(current.status.protocols ?? {}),
-                ...probe.protocols,
-              },
-            }
-          : current.status.protocols
-            ? { protocols: current.status.protocols }
-            : {}),
+        ...(current.status.protocols ? { protocols: current.status.protocols } : {}),
       }
       await this.persist()
       this.notify()
