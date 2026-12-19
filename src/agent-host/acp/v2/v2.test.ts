@@ -2941,4 +2941,304 @@ describe('DualAcpConnection protocol negotiation', () => {
       }
     }
   })
+
+  it('enforces acpModel and GEMINI_MODEL across new, load, resume, fork, hidden tasks, and missing model options (#7540)', async () => {
+    const WANTED = 'kettu-1a2b3c/model-v1'
+    const GEMINI_WANTED = 'gemini-3.5-flash'
+    const v2ModelOption = (current: string, extra?: { value: string; name: string }) => ({
+      configId: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select' as const,
+      currentValue: current,
+      options: [
+        { value: 'auto', name: 'Auto' },
+        { value: WANTED, name: 'model-v1' },
+        ...(extra ? [extra] : []),
+      ],
+    })
+    const v2EffortOption = () => ({
+      configId: 'thought_level',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select' as const,
+      currentValue: 'medium',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+      ],
+    })
+
+    const connectV2 = (opts: {
+      agentId: 'qoder' | 'gemini'
+      initialConfig?: ReturnType<typeof v2ModelOption>[] | ReturnType<typeof v2EffortOption>[]
+      switchTo: (sessionId: string, value: string) => string | null
+    }) => {
+      const setCalls: { sessionId: string; configId: string; value: string }[] = []
+      const initial = opts.initialConfig ?? [
+        v2ModelOption('auto', { value: GEMINI_WANTED, name: 'Gemini 3.5 Flash' }),
+      ]
+      const app = v2Agent({ name: `provider-v2-${opts.agentId}` })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'Harness', version: '2.0.0' },
+          capabilities: { session: { resume: {}, fork: {} } },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({
+          sessionId: 'v2-new',
+          configOptions: initial,
+        }))
+        .onRequest(v2Methods.agent.session.resume, async (ctx) => {
+          if (ctx.params.replayFrom) {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'replay_complete' as const },
+            })
+          }
+          return { configOptions: initial }
+        })
+        .onRequest(v2Methods.agent.session.fork, () => ({
+          sessionId: 'v2-fork',
+          configOptions: initial,
+        }))
+        .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+          const val = String(ctx.params.value)
+          setCalls.push({
+            sessionId: ctx.params.sessionId,
+            configId: ctx.params.configId,
+            value: val,
+          })
+          const next = opts.switchTo(ctx.params.sessionId, val)
+          if (next === null) throw new V2RequestError(-32602, 'Invalid or unavailable model')
+          return {
+            configOptions: [
+              v2ModelOption(next, { value: GEMINI_WANTED, name: 'Gemini 3.5 Flash' }),
+            ],
+          }
+        })
+      const { hooks, logs } = makeHooks({ agentId: opts.agentId, name: opts.agentId })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      return { conn, setCalls, logs }
+    }
+
+    // 1. Required acpModel switches cleanly on newSession, loadSession, resumeSession, forkSession, and hidden tasks.
+    {
+      const { conn, setCalls } = connectV2({
+        agentId: 'qoder',
+        switchTo: (_id, value) => value,
+      })
+      try {
+        await conn.initialize('0.1.85')
+        const launch = { providerLaunch: { env: {}, acpModel: WANTED } }
+
+        const opened = await conn.newSession('/work', launch)
+        expect(opened.config.find((o) => o.id === 'model')?.value).toBe(WANTED)
+
+        const loaded = await conn.loadSession('v2-load', '/work', launch)
+        expect(loaded.config.find((o) => o.id === 'model')?.value).toBe(WANTED)
+
+        const resumed = await conn.resumeSession('v2-resume', '/work', launch)
+        expect(resumed.config.find((o) => o.id === 'model')?.value).toBe(WANTED)
+
+        const forked = await conn.forkSession('v2-new', '/work', launch)
+        expect(forked.config.find((o) => o.id === 'model')?.value).toBe(WANTED)
+
+        const hiddenTitle = await conn.newSession('/work', { ...launch, hidden: 'titles' })
+        expect(hiddenTitle.config.find((o) => o.id === 'model')?.value).toBe(WANTED)
+
+        const hiddenFork = await conn.forkSession('v2-new', '/work', { ...launch, hidden: 'side' })
+        expect(hiddenFork.config.find((o) => o.id === 'model')?.value).toBe(WANTED)
+
+        expect(setCalls).toEqual([
+          { sessionId: 'v2-new', configId: 'model', value: WANTED },
+          { sessionId: 'v2-load', configId: 'model', value: WANTED },
+          { sessionId: 'v2-resume', configId: 'model', value: WANTED },
+          { sessionId: 'v2-fork', configId: 'model', value: WANTED },
+          { sessionId: 'v2-new', configId: 'model', value: WANTED },
+          { sessionId: 'v2-fork', configId: 'model', value: WANTED },
+        ])
+      } finally {
+        conn.close()
+      }
+    }
+
+    // 2. Fails closed when harness rejects the model or reports another model after setConfigOption.
+    {
+      const refusing = connectV2({ agentId: 'qoder', switchTo: () => null })
+      try {
+        await refusing.conn.initialize('0.1.85')
+        await expect(
+          refusing.conn.newSession('/work', { providerLaunch: { env: {}, acpModel: WANTED } }),
+        ).rejects.toThrow(/did not take the model kettu-1a2b3c\/model-v1/)
+        await expect(
+          refusing.conn.newSession('/work', {
+            hidden: 'titles',
+            providerLaunch: { env: {}, acpModel: WANTED },
+          }),
+        ).rejects.toThrow(/did not take the model/)
+      } finally {
+        refusing.conn.close()
+      }
+
+      const silentFallback = connectV2({ agentId: 'qoder', switchTo: () => 'auto' })
+      try {
+        await silentFallback.conn.initialize('0.1.85')
+        await expect(
+          silentFallback.conn.resumeSession('v2-s1', '/work', {
+            providerLaunch: { env: {}, acpModel: WANTED },
+          }),
+        ).rejects.toThrow(/did not take the model/)
+      } finally {
+        silentFallback.conn.close()
+      }
+    }
+
+    // 3. Fails closed when required acpModel is set but the harness returns no selectable model option.
+    {
+      const missingModel = connectV2({
+        agentId: 'qoder',
+        initialConfig: [v2EffortOption()],
+        switchTo: (_id, value) => value,
+      })
+      try {
+        await missingModel.conn.initialize('0.1.85')
+        const launch = { providerLaunch: { env: {}, acpModel: WANTED } }
+        await expect(missingModel.conn.newSession('/work', launch)).rejects.toThrow(
+          /did not take the model/,
+        )
+        await expect(
+          missingModel.conn.newSession('/work', { ...launch, hidden: 'titles' }),
+        ).rejects.toThrow(/did not take the model/)
+        await expect(missingModel.conn.loadSession('v2-s1', '/work', launch)).rejects.toThrow(
+          /did not take the model/,
+        )
+        await expect(missingModel.conn.resumeSession('v2-s1', '/work', launch)).rejects.toThrow(
+          /did not take the model/,
+        )
+        await expect(missingModel.conn.forkSession('v2-s1', '/work', launch)).rejects.toThrow(
+          /did not take the model/,
+        )
+
+        // Hidden probes without providerLaunch still succeed with no model option.
+        const probe = await missingModel.conn.newSession('/work', { hidden: 'options' })
+        expect(probe.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
+      } finally {
+        missingModel.conn.close()
+      }
+    }
+
+    // 4. GEMINI_MODEL aligns Gemini CLI across open/load/resume/fork/hidden tasks, degrades softly on error/missing option, and does not apply to non-Gemini agents.
+    {
+      const gemini = connectV2({
+        agentId: 'gemini',
+        switchTo: (_id, value) => value,
+      })
+      try {
+        await gemini.conn.initialize('0.1.85')
+        const launch = { providerLaunch: { env: { GEMINI_MODEL: GEMINI_WANTED } } }
+        expect((await gemini.conn.newSession('/work', launch)).config[0]?.value).toBe(GEMINI_WANTED)
+        expect((await gemini.conn.loadSession('g-load', '/work', launch)).config[0]?.value).toBe(
+          GEMINI_WANTED,
+        )
+        expect(
+          (await gemini.conn.resumeSession('g-resume', '/work', launch)).config[0]?.value,
+        ).toBe(GEMINI_WANTED)
+        expect((await gemini.conn.forkSession('v2-new', '/work', launch)).config[0]?.value).toBe(
+          GEMINI_WANTED,
+        )
+        expect(
+          (await gemini.conn.newSession('/work', { ...launch, hidden: 'titles' })).config[0]?.value,
+        ).toBe(GEMINI_WANTED)
+      } finally {
+        gemini.conn.close()
+      }
+
+      const geminiSoftError = connectV2({ agentId: 'gemini', switchTo: () => null })
+      try {
+        await geminiSoftError.conn.initialize('0.1.85')
+        const opened = await geminiSoftError.conn.newSession('/work', {
+          providerLaunch: { env: { GEMINI_MODEL: GEMINI_WANTED } },
+        })
+        expect(opened.config[0]?.value).toBe('auto')
+        expect(geminiSoftError.logs.some((entry) => entry.level === 'warn')).toBe(true)
+      } finally {
+        geminiSoftError.conn.close()
+      }
+
+      const geminiMissingModel = connectV2({
+        agentId: 'gemini',
+        initialConfig: [v2EffortOption()],
+        switchTo: (_id, value) => value,
+      })
+      try {
+        await geminiMissingModel.conn.initialize('0.1.85')
+        const opened = await geminiMissingModel.conn.newSession('/work', {
+          providerLaunch: { env: { GEMINI_MODEL: GEMINI_WANTED } },
+        })
+        expect(opened.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
+      } finally {
+        geminiMissingModel.conn.close()
+      }
+
+      const nonGemini = connectV2({ agentId: 'qoder', switchTo: (_id, value) => value })
+      try {
+        await nonGemini.conn.initialize('0.1.85')
+        const opened = await nonGemini.conn.newSession('/work', {
+          providerLaunch: { env: { GEMINI_MODEL: GEMINI_WANTED } },
+        })
+        expect(nonGemini.setCalls).toEqual([])
+        expect(opened.config[0]?.value).toBe('auto')
+      } finally {
+        nonGemini.conn.close()
+      }
+
+      // Already on wanted model: does not issue a redundant setConfigOption call.
+      const alreadyAligned = connectV2({
+        agentId: 'qoder',
+        initialConfig: [v2ModelOption(WANTED)],
+        switchTo: () => null,
+      })
+      try {
+        await alreadyAligned.conn.initialize('0.1.85')
+        const opened = await alreadyAligned.conn.newSession('/work', {
+          providerLaunch: { env: {}, acpModel: WANTED },
+        })
+        expect(alreadyAligned.setCalls).toEqual([])
+        expect(opened.config[0]?.value).toBe(WANTED)
+      } finally {
+        alreadyAligned.conn.close()
+      }
+
+      // 5. Driver-owned provider launches (such as Cline SDK) fail closed on ACP v2 too.
+      const clineBlocked = connectV2({
+        agentId: 'qoder',
+        switchTo: (_id, value) => value,
+      })
+      try {
+        await clineBlocked.conn.initialize('0.1.85')
+        const clineLaunch = {
+          providerLaunch: {
+            env: {},
+            clineProvider: {
+              providerId: 'openai-compatible' as const,
+              name: 'Custom',
+              baseUrl: 'https://api.example.com/v1',
+              apiKey: 'sk-test',
+              headers: {},
+              model: WANTED,
+              models: [{ id: WANTED, name: 'model-v1', reasoning: false, images: false }],
+            },
+          },
+        }
+        await expect(clineBlocked.conn.newSession('/work', clineLaunch)).rejects.toThrow()
+        await expect(clineBlocked.conn.loadSession('v2-s1', '/work', clineLaunch)).rejects.toThrow()
+        await expect(
+          clineBlocked.conn.resumeSession('v2-s1', '/work', clineLaunch),
+        ).rejects.toThrow()
+        await expect(clineBlocked.conn.forkSession('v2-s1', '/work', clineLaunch)).rejects.toThrow()
+      } finally {
+        clineBlocked.conn.close()
+      }
+    }
+  })
 })

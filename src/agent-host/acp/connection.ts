@@ -366,7 +366,7 @@ import {
 import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './kettu-calls'
 import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
-import { providerModelRefusal } from './provider-model'
+import { applyOpenedProviderModel } from './provider-model'
 import { formatRpcErrorMessage } from './rpc-error'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from './sign-in'
 
@@ -3530,9 +3530,9 @@ export class AcpConnection implements AgentConnection {
       },
     )
     const openedConfig = this.opened(response.sessionId, cwd, options, ensuredConfig, full)
-    const config = await this.openedHermes(
+    const config = await this.openedProviderModel(
       response.sessionId,
-      await this.openedProviderModel(
+      await this.openedHermes(
         response.sessionId,
         await this.openedOmp(
           response.sessionId,
@@ -3540,9 +3540,9 @@ export class AcpConnection implements AgentConnection {
           await this.openedGrok(response.sessionId, openedConfig, options),
           options,
         ),
-        options,
+        hasNativeModelOption,
       ),
-      hasNativeModelOption,
+      options,
     )
     this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
     return {
@@ -3627,9 +3627,9 @@ export class AcpConnection implements AgentConnection {
       { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
     )
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig)
-    const config = await this.openedHermes(
+    const config = await this.openedProviderModel(
       sessionId,
-      await this.openedProviderModel(
+      await this.openedHermes(
         sessionId,
         await this.openedOmp(
           sessionId,
@@ -3637,9 +3637,9 @@ export class AcpConnection implements AgentConnection {
           await this.openedGrok(sessionId, openedConfig, options),
           options,
         ),
-        options,
+        hasNativeModelOption,
       ),
-      hasNativeModelOption,
+      options,
     )
     this.noteCodebuddyUnsyncedModel(sessionId, config, options)
     return {
@@ -3788,9 +3788,9 @@ export class AcpConnection implements AgentConnection {
       preferredModel: previousAccess ? agyModelOptionOf(previousAccess.config)?.value : undefined,
     })
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig, full)
-    const config = await this.openedHermes(
+    const config = await this.openedProviderModel(
       sessionId,
-      await this.openedProviderModel(
+      await this.openedHermes(
         sessionId,
         await this.openedOmp(
           sessionId,
@@ -3798,9 +3798,9 @@ export class AcpConnection implements AgentConnection {
           await this.openedGrok(sessionId, openedConfig, options),
           options,
         ),
-        options,
+        hasNativeModelOption,
       ),
-      hasNativeModelOption,
+      options,
     )
     this.noteCodebuddyUnsyncedModel(sessionId, config, options)
     return {
@@ -4027,9 +4027,9 @@ export class AcpConnection implements AgentConnection {
       this.agy && !options.hidden
         ? this.opened(response.sessionId, cwd, options, baseConfig, full)
         : baseConfig
-    const config = await this.openedHermes(
+    const config = await this.openedProviderModel(
       response.sessionId,
-      await this.openedProviderModel(
+      await this.openedHermes(
         response.sessionId,
         await this.openedOmp(
           response.sessionId,
@@ -4037,9 +4037,9 @@ export class AcpConnection implements AgentConnection {
           await this.openedGrok(response.sessionId, forkedConfig, options),
           options,
         ),
-        options,
+        hasNativeModelOption,
       ),
-      hasNativeModelOption,
+      options,
     )
     this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
     return {
@@ -5666,13 +5666,22 @@ export class AcpConnection implements AgentConnection {
     optionId: string,
     value: string | boolean,
   ): Promise<ConfigOption[]> {
+    return this.applyConfigOption(sessionId, optionId, value)
+  }
+
+  private applyConfigOption(
+    sessionId: string,
+    optionId: string,
+    value: string | boolean,
+    fallbackConfig?: readonly ConfigOption[],
+  ): Promise<ConfigOption[]> {
     return this.serializeConfig(sessionId, async () => {
       const grokAccess = this.grokAccess.get(sessionId)
       if (grokAccess && !grokAccess.nativeMode) {
         if (optionId === GROK_MODE_OPTION && typeof value === 'string' && isGrokMode(value)) {
           return this.switchGrokMode(sessionId, grokAccess, value)
         }
-        const config = await this.requestConfig(sessionId, optionId, value)
+        const config = await this.requestConfig(sessionId, optionId, value, fallbackConfig)
         grokAccess.config = withGrokMode(config, grokAccess.mode)
         return grokAccess.config
       }
@@ -5681,7 +5690,7 @@ export class AcpConnection implements AgentConnection {
         if (optionId === OMP_MODE_OPTION && typeof value === 'string' && isOmpMode(value)) {
           return this.switchOmpMode(sessionId, ompAccess, value)
         }
-        const config = await this.requestConfig(sessionId, optionId, value)
+        const config = await this.requestConfig(sessionId, optionId, value, fallbackConfig)
         ompAccess.config = withOmpMode(config, ompAccess.mode, ompAccess.supportsPlan)
         return ompAccess.config
       }
@@ -5727,17 +5736,18 @@ export class AcpConnection implements AgentConnection {
       if (
         this.codebuddy &&
         this.codebuddyUnsyncedModels.has(sessionId) &&
-        !this.isModelOption(sessionId, optionId) &&
+        !this.isModelOption(sessionId, optionId, fallbackConfig) &&
         isCodebuddyModelDependentOption(
           optionId,
           this.targets.get(sessionId)?.context().thread.session.config ??
             this.sessionModelConfigs.get(sessionId) ??
+            fallbackConfig ??
             [],
         )
       ) {
         await this.syncCodebuddyModel(sessionId)
       }
-      const config = await this.requestConfig(sessionId, optionId, value)
+      const config = await this.requestConfig(sessionId, optionId, value, fallbackConfig)
       if (!access) {
         const pendingSync = this.syncAgyWindowModel(sessionId, config, true)
         if (pendingSync) await pendingSync
@@ -5757,6 +5767,7 @@ export class AcpConnection implements AgentConnection {
     sessionId: string,
     optionId: string,
     value: string | boolean,
+    fallbackConfig?: readonly ConfigOption[],
   ): Promise<ConfigOption[]> {
     if (
       this.agy &&
@@ -5773,10 +5784,16 @@ export class AcpConnection implements AgentConnection {
           fallbackString: true,
         })
       : value
-    const isModelSwitch = typeof wireValue === 'string' && this.isModelOption(sessionId, optionId)
+    const isModelSwitch =
+      typeof wireValue === 'string' && this.isModelOption(sessionId, optionId, fallbackConfig)
     if (isModelSwitch && this.legacyModelSessions.has(sessionId)) {
       try {
-        const updated = await this.requestSessionModel(sessionId, optionId, wireValue)
+        const updated = await this.requestSessionModel(
+          sessionId,
+          optionId,
+          wireValue,
+          fallbackConfig,
+        )
         if (this.codebuddy) this.markCodebuddyModelSynced(sessionId)
         return updated
       } catch (error) {
@@ -5803,7 +5820,12 @@ export class AcpConnection implements AgentConnection {
         error.code === -32601
       ) {
         this.legacyModelSessions.add(sessionId)
-        const updated = await this.requestSessionModel(sessionId, optionId, wireValue)
+        const updated = await this.requestSessionModel(
+          sessionId,
+          optionId,
+          wireValue,
+          fallbackConfig,
+        )
         if (this.codebuddy) this.markCodebuddyModelSynced(sessionId)
         return updated
       }
@@ -5865,12 +5887,17 @@ export class AcpConnection implements AgentConnection {
     )
   }
 
-  private isModelOption(sessionId: string, optionId: string): boolean {
+  private isModelOption(
+    sessionId: string,
+    optionId: string,
+    fallbackConfig?: readonly ConfigOption[],
+  ): boolean {
     if (optionId === 'model') return true
     if (this.codebuddyUnsyncedModels.get(sessionId)?.optionId === optionId) return true
     const known =
       this.targets.get(sessionId)?.context().thread.session.config ??
       this.sessionModelConfigs.get(sessionId) ??
+      fallbackConfig ??
       []
     return known.some((option) => option.id === optionId && option.category === 'model')
   }
@@ -5997,6 +6024,7 @@ export class AcpConnection implements AgentConnection {
     sessionId: string,
     optionId: string,
     modelId: string,
+    fallbackConfig?: readonly ConfigOption[],
   ): Promise<ConfigOption[]> {
     const rawResponse = await this.call(() =>
       this.connection.agent.request('session/set_model', { sessionId, modelId }),
@@ -6019,8 +6047,31 @@ export class AcpConnection implements AgentConnection {
     const current =
       this.sessionModelConfigs.get(sessionId) ??
       this.targets.get(sessionId)?.context().thread.session.config ??
-      []
+      (fallbackConfig ? [...fallbackConfig] : [])
     const base = this.hermes ? mergeHermesModelConfig(current, this.hermesConfigOption) : current
+    const reportedModelState = readHermesSessionModelState(
+      responseRecord?._meta?.[SESSION_MODELS_META],
+    )
+    const reportedModel = sessionModelStateConfigOption(reportedModelState)
+    if (reportedModelState && reportedModel) {
+      let next: ConfigOption[]
+      if (reportedModelState.availableModels.length > 0) {
+        const index = base.findIndex(
+          (option) =>
+            option.type === 'select' &&
+            (option.id === optionId || option.category === 'model' || option.id === 'model'),
+        )
+        next =
+          index >= 0
+            ? base.map((option, i) => (i === index ? { ...reportedModel, id: option.id } : option))
+            : [...base, reportedModel]
+      } else {
+        next = withModelChoiceValue(base, optionId, reportedModelState.currentModelId)
+      }
+      const reconciled = this.hermes ? mergeHermesModelConfig(next, this.hermesConfigOption) : next
+      this.sessionModelConfigs.set(sessionId, reconciled)
+      return reconciled
+    }
     const updated = withModelChoiceValue(base, optionId, modelId)
     this.sessionModelConfigs.set(sessionId, updated)
     return updated
@@ -6073,45 +6124,21 @@ export class AcpConnection implements AgentConnection {
    * Aligns a provider session's ACP model config option with the model its launch names
    * (`acpModel`, and `GEMINI_MODEL` for Gemini CLI) when the harness reports a different default
    * after `session/new` / `load` / `resume` / `fork`. A launch that names `acpModel` is held to
-   * it: a harness that stays on another model would send the prompt to that model's vendor, so
-   * the session fails instead.
+   * it: a harness that omits a model option or stays on another model fails closed instead.
    */
-  private async openedProviderModel(
+  private openedProviderModel(
     sessionId: string,
     config: ConfigOption[],
     options: SessionOptions,
   ): Promise<ConfigOption[]> {
-    if (options.hidden) return config
-    const launch = options.providerLaunch
-    const required = launch?.acpModel?.trim()
-    const wanted = required || (this.gemini ? launch?.env.GEMINI_MODEL?.trim() : undefined)
-    if (!wanted) return config
-    const isModelOption = (option: ConfigOption): boolean =>
-      option.type === 'select' && (option.category === 'model' || option.id === 'model')
-    const modelOption = config.find(isModelOption)
-    // agy answers a gateway it cannot use, with a mistyped address for one, with a session that
-    // has no model at all, which only fails its first prompt.
-    if (!modelOption && this.agy && required) {
-      throw new Error(providerModelRefusal(wanted, null))
-    }
-    if (!modelOption || modelOption.value === wanted) return config
-    let merged: ConfigOption[]
-    try {
-      merged = mergeConfig(config, await this.requestConfig(sessionId, modelOption.id, wanted))
-    } catch (error) {
-      this.hooks.log(
-        'warn',
-        `Session ${sessionId} did not accept ACP model ${wanted}: ${(error as Error).message}`,
-      )
-      if (required) {
-        throw new Error(providerModelRefusal(wanted, (error as Error).message), { cause: error })
-      }
-      return config
-    }
-    if (required && merged.find(isModelOption)?.value !== wanted) {
-      throw new Error(providerModelRefusal(wanted, null))
-    }
-    return merged
+    return applyOpenedProviderModel({
+      sessionId,
+      config,
+      options,
+      gemini: this.gemini,
+      setModel: (optionId, model) => this.applyConfigOption(sessionId, optionId, model, config),
+      log: (level, message) => this.hooks.log(level, message),
+    })
   }
 
   isAgySessionPoisoned(sessionId: string): boolean {
