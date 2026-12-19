@@ -625,6 +625,7 @@ export class AutoFixService {
         headBranch: pr.head,
         baseBranch: pr.base,
         hasActiveSiblingWrites: this.deps.hasActiveSiblingWrites?.(current.projectPath) ?? false,
+        platform: this.platform,
       })
 
       const preFix = isStaleRun()
@@ -731,7 +732,7 @@ export class AutoFixService {
       })
     } finally {
       this.activeAborts.delete(pr.url)
-      await cleanupAutoFixWorkspace(this.deps.worktrees, workspace, this.deps.exec)
+      await cleanupAutoFixWorkspace(this.deps.worktrees, workspace, this.deps.exec, this.platform)
       this.inFlight.delete(pr.url)
       this.drainDeferred()
     }
