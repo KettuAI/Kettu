@@ -3189,18 +3189,18 @@ export class TaskEngine implements TaskSessionHooks {
     source: WorktreeRecord,
     message: string,
     signal?: AbortSignal,
-  ): Promise<MergeResult & { remaining: boolean }> {
+  ): Promise<MergeResult> {
     const opts = signal ? { signal } : undefined
     const targets = mergeTargetsFor(into, source)
     const branch = source.branch
     for (let i = 0; i < targets.length; i++) {
       if (signal?.aborted) {
-        return { merged: false, conflicts: [], error: 'The command was aborted', remaining: false }
+        return { merged: false, conflicts: [], error: 'The command was aborted' }
       }
       const target = targets[i]!
       if (await this.deps.git.contains(target.path, branch, opts)) continue
       if (signal?.aborted) {
-        return { merged: false, conflicts: [], error: 'The command was aborted', remaining: false }
+        return { merged: false, conflicts: [], error: 'The command was aborted' }
       }
       const result = await this.deps.git.merge(target.path, branch, message, opts)
       if (!result.merged) {
@@ -3211,11 +3211,10 @@ export class TaskEngine implements TaskSessionHooks {
             ? result.conflicts.map((file) => `${prefix}/${file}`)
             : result.conflicts,
           error: result.error !== null && prefix ? `${prefix}: ${result.error}` : result.error,
-          remaining: i < targets.length - 1,
         }
       }
     }
-    return { merged: true, conflicts: [], error: null, remaining: false }
+    return { merged: true, conflicts: [], error: null }
   }
 
   /** Makes a parallel branch's worktree when its first step starts, re-checking launch state under the lock. */
@@ -3380,7 +3379,13 @@ export class TaskEngine implements TaskSessionHooks {
             const lane = task.lanes.find((l) => l.id === laneId)
             const source = lane?.worktree
             const branch = source?.branch
-            if (!lane || !source || !branch) {
+            if (
+              !lane ||
+              !source ||
+              !branch ||
+              lane.state === 'merged' ||
+              lane.state === 'removed'
+            ) {
               round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
               continue
             }
@@ -3393,14 +3398,26 @@ export class TaskEngine implements TaskSessionHooks {
       if (step.kind === 'done') return true
       if (step.kind === 'abort') return false
 
-      const result = await this.withWorktreeMergeLock(worktreeKey(step.into), () =>
-        this.mergeWorktreeBranch(
+      const result = await this.withWorktreeMergeLock(worktreeKey(step.into), async () => {
+        const mergeResult = await this.mergeWorktreeBranch(
           step.into,
           step.source,
           `Merge ${step.branch}`,
           this.closeController.signal,
-        ),
-      )
+        )
+        if (
+          !mergeResult.merged &&
+          mergeResult.error !== null &&
+          !this.closeController.signal.aborted
+        ) {
+          // A retriggered or restarted launch may encounter an already-staged MERGE_HEAD.
+          const mergeState = await this.worktreeMergeState(step.into, this.closeController.signal)
+          if (mergeState.merging || mergeState.conflicts.length > 0) {
+            return { merged: false, conflicts: mergeState.conflicts, error: null }
+          }
+        }
+        return mergeResult
+      })
 
       const outcome = await this.locked(async (): Promise<'continue' | 'done' | 'abort'> => {
         if (!this.isStartingRound(taskId, roundId, task, round)) {
@@ -3425,7 +3442,7 @@ export class TaskEngine implements TaskSessionHooks {
           this.save(task)
           return 'continue'
         }
-        // The rest merge once the step's agent committed this one.
+        // Keep the conflicting lane open and queued until its merge commit is verified.
         round.merge.conflicts = result.conflicts
         round.merge.error = result.error
         if (result.error !== null) {
@@ -3433,10 +3450,6 @@ export class TaskEngine implements TaskSessionHooks {
           this.save(task)
           this.pump()
           return 'abort'
-        }
-        if (!result.remaining) {
-          round.merge.lanes = round.merge.lanes.filter((id) => id !== step.laneId)
-          if (lane) lane.state = 'merged'
         }
         this.save(task)
         return 'done'
@@ -3467,7 +3480,7 @@ export class TaskEngine implements TaskSessionHooks {
       const lane = task.lanes.find((l) => l.id === laneId)
       const source = lane?.worktree
       const branch = source?.branch
-      if (!lane || !source || !branch) {
+      if (!lane || !source || !branch || lane.state === 'merged' || lane.state === 'removed') {
         round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
         continue
       }
@@ -3477,7 +3490,6 @@ export class TaskEngine implements TaskSessionHooks {
             merged: false,
             conflicts: [],
             error: 'The command was aborted',
-            remaining: false,
           })
         }
         return this.mergeWorktreeBranch(targetWorktree, source, `Merge ${branch}`, signal)
@@ -3491,7 +3503,7 @@ export class TaskEngine implements TaskSessionHooks {
         this.save(task)
         continue
       }
-      // The rest merge once the step's agent committed this one.
+      // Keep the conflicting lane open and queued until its merge commit is verified.
       round.merge.conflicts = result.conflicts
       round.merge.error = result.error
       if (result.error !== null) {
@@ -3499,11 +3511,6 @@ export class TaskEngine implements TaskSessionHooks {
         this.save(task)
         this.pump()
         return false
-      }
-      // Keep laneId queued when a multi-repo merge still has subsequent repos to merge after this conflict.
-      if (!result.remaining) {
-        round.merge.lanes = round.merge.lanes.filter((id) => id !== laneId)
-        lane.state = 'merged'
       }
       break
     }
@@ -5437,16 +5444,29 @@ export class TaskEngine implements TaskSessionHooks {
           `The merge is not committed yet${conflicts.length > 0 ? `; these files still conflict: ${conflicts.join(', ')}` : ''}. Resolve and commit it.`,
         )
       } else if (round.merge.lanes.length > 0) {
-        // The next branch merges now; keep the engine lock until git exits on timeout/cancel.
+        // Verify resolved branches via ancestry and merge any remaining arrival branches.
+        const firstLaneBefore = round.merge.lanes[0]
         const ok = await this.mergeArrivals(task, round, commitSignal)
         deadline?.throwIfAborted('commit')
         const left = round.merge as RoundRecord['merge']
-        if (!ok) return refused()
-        if (left && left.conflicts.length > 0) {
+        if (!ok) {
           line(
             'merged',
             false,
-            `The next branch conflicts in: ${left.conflicts.join(', ')}. Resolve and commit that merge too.`,
+            left?.error ?? 'Could not merge the parallel branch into this folder.',
+          )
+          return refused()
+        }
+        if (left && (left.conflicts.length > 0 || left.lanes.length > 0)) {
+          const sameBranch = left.lanes[0] === firstLaneBefore
+          line(
+            'merged',
+            false,
+            left.conflicts.length > 0
+              ? sameBranch
+                ? `The merge is not committed yet; these files still conflict: ${left.conflicts.join(', ')}. Resolve and commit it.`
+                : `The next branch conflicts in: ${left.conflicts.join(', ')}. Resolve and commit that merge too.`
+              : 'The merge is not complete yet. Resolve and commit it.',
           )
         } else line('merged', true)
       } else line('merged', true)
@@ -6944,14 +6964,23 @@ export class TaskEngine implements TaskSessionHooks {
         return this.view(task)
       }
       // 已 stopped/done 但任务仍在运行且该步需重跑：停止该步下游并原车道重排一轮。
-      this.stopFrom(task, round.stepId, round.id)
+      const arrivals: string[] = [round.lane]
+      for (const mergeLane of round.merge?.lanes ?? []) {
+        if (
+          task.lanes.some((l) => l.id === mergeLane && (l.id === MAIN || l.state === 'open')) &&
+          !arrivals.includes(mergeLane)
+        ) {
+          arrivals.push(mergeLane)
+        }
+      }
+      this.stopFrom(task, round.stepId, round.id, arrivals)
       round.state = 'stopped'
       round.endedAt ??= this.now()
       this.leaveWorking(round)
       task.waiting.push({
         stepId: round.stepId,
         since: this.now(),
-        arrivals: [round.lane],
+        arrivals,
         sentBack: round.sentBack,
         retryNote: text,
         blocked: null,

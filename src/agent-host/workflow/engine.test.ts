@@ -7674,6 +7674,404 @@ steps:
     h.engine.close()
   })
 
+  it('#7543: keeps conflicting lane open and queued across git merge --abort until actually merged', async () => {
+    const gitFixture = makeGitRepoFixture('kettu-wf-conflict-abort-')
+    const h = await harness({
+      projectPath: gitFixture.repo,
+      workflows: { agentJoin: AGENT_JOIN },
+      useRealDefault: true,
+      git: gitFixture.realGit,
+      createWorktree: gitFixture.createWorktree,
+      removeWorktree: gitFixture.removeWorktree,
+      exists: async (file) => existsSync(file),
+    })
+
+    const task = await h.start('agentJoin')
+    await waitFor(() =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+    )
+    await h.engine.report(h.sessionOf(task.id, 'split'), {
+      outcome: 'Done',
+      note: 'split',
+      artifactId: null,
+    })
+    await waitFor(
+      () =>
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working'),
+    )
+
+    const mainWt = h.created.find((entry) => entry.task.stepId === 'split')!.worktree!
+    const wtA = h.created.find((entry) => entry.task.stepId === 'a')!.worktree!
+    const wtB = h.created.find((entry) => entry.task.stepId === 'b')!.worktree!
+    gitFixture.commitFile(wtA.path, 'shared.txt', 'from branch A\n', 'branch a shared')
+    gitFixture.commitFile(wtB.path, 'shared.txt', 'from branch B\n', 'branch b shared')
+    gitFixture.commitFile(wtB.path, 'b-only.txt', 'unique B file\n', 'branch b unique')
+
+    await h.engine.report(h.sessionOf(task.id, 'a'), {
+      outcome: 'Done',
+      note: 'a ready',
+      artifactId: null,
+    })
+    await h.engine.report(h.sessionOf(task.id, 'b'), {
+      outcome: 'Done',
+      note: 'b ready',
+      artifactId: null,
+    })
+    await waitFor(() =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+    )
+
+    const storedAfterLaunch = h.store.get(task.id)!
+    const laneA = storedAfterLaunch.lanes.find((l) => l.worktree?.branch === wtA.branch)!
+    const laneB = storedAfterLaunch.lanes.find((l) => l.worktree?.branch === wtB.branch)!
+    const joinRound = storedAfterLaunch.rounds.find((r) => r.stepId === 'join')!
+    expect(laneA.state).toBe('merged')
+    expect(laneB.state).toBe('open')
+    expect(joinRound.merge).toEqual({
+      lanes: [laneB.id],
+      conflicts: ['shared.txt'],
+      error: null,
+    })
+
+    // Aborting the merge clears MERGE_HEAD, but report_step must refuse and re-merge branch B.
+    gitFixture.runGit(mainWt.path, 'merge', '--abort')
+    expect(await gitFixture.realGit.merging(mainWt.path)).toBe(false)
+
+    const joinSid = h.sessionOf(task.id, 'join')
+    const afterAbort = await h.engine.report(joinSid, {
+      outcome: 'Done',
+      note: 'aborted merge and tried to report',
+      artifactId: null,
+    })
+    expect(afterAbort.accepted).toBe(false)
+    expect(afterAbort.checks.find((c) => c.check === 'merged')).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining('shared.txt'),
+    })
+    expect(h.engine.get(task.id).status).toBe('running')
+    expect(await gitFixture.realGit.merging(mainWt.path)).toBe(true)
+
+    const storedAfterAbort = h.store.get(task.id)!
+    expect(storedAfterAbort.lanes.find((l) => l.id === laneB.id)?.state).toBe('open')
+    expect(storedAfterAbort.rounds.find((r) => r.stepId === 'join')?.merge).toEqual({
+      lanes: [laneB.id],
+      conflicts: ['shared.txt'],
+      error: null,
+    })
+
+    // Resolving the conflict and committing the merge allows report_step to finish without data loss.
+    writeFileSync(path.join(mainWt.path, 'shared.txt'), 'resolved A+B\n')
+    gitFixture.runGit(mainWt.path, 'add', 'shared.txt')
+    gitFixture.runGit(mainWt.path, '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-edit')
+
+    const accepted = await h.engine.report(joinSid, {
+      outcome: 'Done',
+      note: 'resolved and committed',
+      artifactId: null,
+    })
+    expect(accepted.accepted).toBe(true)
+    expect(accepted.checks.find((c) => c.check === 'merged')).toMatchObject({ ok: true })
+    await waitFor(() =>
+      h.store
+        .get(task.id)!
+        .lanes.filter((l) => l.id !== 'main')
+        .every((l) => l.state === 'removed'),
+    )
+    expect(h.engine.get(task.id).status).toBe('done')
+    expect(readFileSync(path.join(mainWt.path, 'shared.txt'), 'utf8')).toBe('resolved A+B\n')
+    expect(readFileSync(path.join(mainWt.path, 'b-only.txt'), 'utf8')).toBe('unique B file\n')
+    h.engine.close()
+  })
+
+  it('#7543: retriggerStep on conflicting join preserves and re-merges the conflicting branch', async () => {
+    const gitFixture = makeGitRepoFixture('kettu-wf-conflict-retrigger-')
+    const h = await harness({
+      projectPath: gitFixture.repo,
+      workflows: { agentJoin: AGENT_JOIN },
+      useRealDefault: true,
+      git: gitFixture.realGit,
+      createWorktree: gitFixture.createWorktree,
+      removeWorktree: gitFixture.removeWorktree,
+      exists: async (file) => existsSync(file),
+    })
+
+    const task = await h.start('agentJoin')
+    await waitFor(() =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+    )
+    await h.engine.report(h.sessionOf(task.id, 'split'), {
+      outcome: 'Done',
+      note: 'split',
+      artifactId: null,
+    })
+    await waitFor(
+      () =>
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working'),
+    )
+
+    const mainWt = h.created.find((entry) => entry.task.stepId === 'split')!.worktree!
+    const wtA = h.created.find((entry) => entry.task.stepId === 'a')!.worktree!
+    const wtB = h.created.find((entry) => entry.task.stepId === 'b')!.worktree!
+    gitFixture.commitFile(wtA.path, 'shared.txt', 'from branch A\n', 'branch a shared')
+    gitFixture.commitFile(wtB.path, 'shared.txt', 'from branch B\n', 'branch b shared')
+    gitFixture.commitFile(wtB.path, 'b-only.txt', 'unique B file\n', 'branch b unique')
+
+    await h.engine.report(h.sessionOf(task.id, 'a'), {
+      outcome: 'Done',
+      note: 'a ready',
+      artifactId: null,
+    })
+    await h.engine.report(h.sessionOf(task.id, 'b'), {
+      outcome: 'Done',
+      note: 'b ready',
+      artifactId: null,
+    })
+    await waitFor(() =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+    )
+
+    const laneB = h.store.get(task.id)!.lanes.find((l) => l.worktree?.branch === wtB.branch)!
+    expect(laneB.state).toBe('open')
+
+    // Case 1: Retrigger while conflict resolution was staged (`git add`) but not yet committed.
+    writeFileSync(path.join(mainWt.path, 'shared.txt'), 'staged A+B\n')
+    gitFixture.runGit(mainWt.path, 'add', 'shared.txt')
+    await h.engine.retriggerStep(task.id, {
+      stepId: 'join',
+      text: 'Retry join with uncommitted staged merge',
+    })
+    await waitFor(() =>
+      h.engine
+        .get(task.id)
+        .rounds.some((r) => r.stepId === 'join' && r.n === 2 && r.state === 'working'),
+    )
+    const r2Stored = h.store.get(task.id)!
+    expect(r2Stored.lanes.find((l) => l.id === laneB.id)?.state).toBe('open')
+    expect(r2Stored.rounds.find((r) => r.stepId === 'join' && r.n === 2)?.merge).toEqual({
+      lanes: [laneB.id],
+      conflicts: [],
+      error: null,
+    })
+    const r2Prompt = h.created.findLast((c) => c.task.stepId === 'join')!.prompt
+    expect(r2Prompt).toContain('uncommitted merge is still in progress')
+    expect(r2Prompt).not.toContain('These files conflict: .')
+
+    // Case 2: Retrigger after `git merge --abort` re-merges branch B and reproduces conflicts.
+    gitFixture.runGit(mainWt.path, 'merge', '--abort')
+    await h.engine.retriggerStep(task.id, {
+      stepId: 'join',
+      text: 'Retry join after merge abort',
+    })
+    await waitFor(() =>
+      h.engine
+        .get(task.id)
+        .rounds.some((r) => r.stepId === 'join' && r.n === 3 && r.state === 'working'),
+    )
+    const r3Stored = h.store.get(task.id)!
+    expect(r3Stored.lanes.find((l) => l.id === laneB.id)?.state).toBe('open')
+    expect(r3Stored.rounds.find((r) => r.stepId === 'join' && r.n === 3)?.merge).toEqual({
+      lanes: [laneB.id],
+      conflicts: ['shared.txt'],
+      error: null,
+    })
+    expect(await gitFixture.realGit.merging(mainWt.path)).toBe(true)
+
+    // Resolving and committing on the retriggered round completes cleanly with both branches intact.
+    writeFileSync(path.join(mainWt.path, 'shared.txt'), 'final A+B\n')
+    gitFixture.runGit(mainWt.path, 'add', 'shared.txt')
+    gitFixture.runGit(mainWt.path, '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-edit')
+
+    const join3Sid = h.sessionOf(task.id, 'join')
+    const reported = await h.engine.report(join3Sid, {
+      outcome: 'Done',
+      note: 'resolved after retrigger',
+      artifactId: null,
+    })
+    expect(reported.accepted).toBe(true)
+    await waitFor(() =>
+      h.store
+        .get(task.id)!
+        .lanes.filter((l) => l.id !== 'main')
+        .every((l) => l.state === 'removed'),
+    )
+    expect(h.engine.get(task.id).status).toBe('done')
+    expect(readFileSync(path.join(mainWt.path, 'shared.txt'), 'utf8')).toBe('final A+B\n')
+    expect(readFileSync(path.join(mainWt.path, 'b-only.txt'), 'utf8')).toBe('unique B file\n')
+    h.engine.close()
+  })
+
+  it('#7543: advances through three parallel branches with sequential conflicts without losing or re-merging branches', async () => {
+    const threeWayJoin = `format: 1
+name: Three-way join
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    outcomes:
+      - name: Done
+        to: [a, b, c]
+  - id: a
+    name: Branch A
+    prompt: Do A.
+    outcomes:
+      - name: Done
+        to: join
+  - id: b
+    name: Branch B
+    prompt: Do B.
+    outcomes:
+      - name: Done
+        to: join
+  - id: c
+    name: Branch C
+    prompt: Do C.
+    outcomes:
+      - name: Done
+        to: join
+  - id: join
+    name: Join
+    prompt: Join work.
+    outcomes:
+      - name: Done
+        end: done
+`
+    const gitFixture = makeGitRepoFixture('kettu-wf-three-way-conflict-')
+    const h = await harness({
+      projectPath: gitFixture.repo,
+      workflows: { threeWayJoin },
+      useRealDefault: true,
+      git: gitFixture.realGit,
+      createWorktree: gitFixture.createWorktree,
+      removeWorktree: gitFixture.removeWorktree,
+      exists: async (file) => existsSync(file),
+    })
+
+    const task = await h.start('threeWayJoin')
+    await waitFor(() =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+    )
+    await h.engine.report(h.sessionOf(task.id, 'split'), {
+      outcome: 'Done',
+      note: 'split',
+      artifactId: null,
+    })
+    await waitFor(
+      () =>
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working') &&
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'c' && r.state === 'working'),
+    )
+
+    const mainWt = h.created.find((entry) => entry.task.stepId === 'split')!.worktree!
+    const wtA = h.created.find((entry) => entry.task.stepId === 'a')!.worktree!
+    const wtB = h.created.find((entry) => entry.task.stepId === 'b')!.worktree!
+    const wtC = h.created.find((entry) => entry.task.stepId === 'c')!.worktree!
+    gitFixture.commitFile(wtA.path, 'shared.txt', 'from A\n', 'branch a shared')
+    gitFixture.commitFile(wtA.path, 'a.txt', 'file A\n', 'branch a unique')
+    gitFixture.commitFile(wtB.path, 'shared.txt', 'from B\n', 'branch b shared')
+    gitFixture.commitFile(wtB.path, 'b.txt', 'file B\n', 'branch b unique')
+    gitFixture.commitFile(wtC.path, 'shared.txt', 'from C\n', 'branch c shared')
+    gitFixture.commitFile(wtC.path, 'c.txt', 'file C\n', 'branch c unique')
+
+    await h.engine.report(h.sessionOf(task.id, 'a'), {
+      outcome: 'Done',
+      note: 'a ready',
+      artifactId: null,
+    })
+    await h.engine.report(h.sessionOf(task.id, 'b'), {
+      outcome: 'Done',
+      note: 'b ready',
+      artifactId: null,
+    })
+    await h.engine.report(h.sessionOf(task.id, 'c'), {
+      outcome: 'Done',
+      note: 'c ready',
+      artifactId: null,
+    })
+    await waitFor(() =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+    )
+
+    const afterLaunch = h.store.get(task.id)!
+    const laneA = afterLaunch.lanes.find((l) => l.worktree?.branch === wtA.branch)!
+    const laneB = afterLaunch.lanes.find((l) => l.worktree?.branch === wtB.branch)!
+    const laneC = afterLaunch.lanes.find((l) => l.worktree?.branch === wtC.branch)!
+    expect(laneA.state).toBe('merged')
+    expect(laneB.state).toBe('open')
+    expect(laneC.state).toBe('open')
+    expect(afterLaunch.rounds.find((r) => r.stepId === 'join')?.merge).toEqual({
+      lanes: [laneB.id, laneC.id],
+      conflicts: ['shared.txt'],
+      error: null,
+    })
+
+    // Resolve and commit branch B; report_step marks B merged and starts merging branch C, which conflicts.
+    writeFileSync(path.join(mainWt.path, 'shared.txt'), 'resolved A+B\n')
+    gitFixture.runGit(mainWt.path, 'add', 'shared.txt')
+    gitFixture.runGit(mainWt.path, '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-edit')
+
+    const joinSid = h.sessionOf(task.id, 'join')
+    const afterB = await h.engine.report(joinSid, {
+      outcome: 'Done',
+      note: 'resolved B',
+      artifactId: null,
+    })
+    expect(afterB.accepted).toBe(false)
+    expect(afterB.checks.find((c) => c.check === 'merged')).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining('The next branch conflicts in: shared.txt'),
+    })
+
+    const storedAfterB = h.store.get(task.id)!
+    expect(storedAfterB.lanes.find((l) => l.id === laneB.id)?.state).toBe('merged')
+    expect(storedAfterB.lanes.find((l) => l.id === laneC.id)?.state).toBe('open')
+    expect(storedAfterB.rounds.find((r) => r.stepId === 'join')?.merge).toEqual({
+      lanes: [laneC.id],
+      conflicts: ['shared.txt'],
+      error: null,
+    })
+
+    // Aborting branch C's conflict must still be rejected by report_step.
+    gitFixture.runGit(mainWt.path, 'merge', '--abort')
+    const afterAbortC = await h.engine.report(joinSid, {
+      outcome: 'Done',
+      note: 'aborted C',
+      artifactId: null,
+    })
+    expect(afterAbortC.accepted).toBe(false)
+    expect(afterAbortC.checks.find((c) => c.check === 'merged')).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining('The merge is not committed yet'),
+    })
+    expect(h.store.get(task.id)!.lanes.find((l) => l.id === laneC.id)?.state).toBe('open')
+
+    // Resolving and committing branch C finishes cleanly with all three branches preserved.
+    writeFileSync(path.join(mainWt.path, 'shared.txt'), 'resolved A+B+C\n')
+    gitFixture.runGit(mainWt.path, 'add', 'shared.txt')
+    gitFixture.runGit(mainWt.path, '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-edit')
+
+    const afterC = await h.engine.report(joinSid, {
+      outcome: 'Done',
+      note: 'resolved C',
+      artifactId: null,
+    })
+    expect(afterC.accepted).toBe(true)
+    await waitFor(() =>
+      h.store
+        .get(task.id)!
+        .lanes.filter((l) => l.id !== 'main')
+        .every((l) => l.state === 'removed'),
+    )
+    expect(h.engine.get(task.id).status).toBe('done')
+    expect(readFileSync(path.join(mainWt.path, 'shared.txt'), 'utf8')).toBe('resolved A+B+C\n')
+    expect(readFileSync(path.join(mainWt.path, 'a.txt'), 'utf8')).toBe('file A\n')
+    expect(readFileSync(path.join(mainWt.path, 'b.txt'), 'utf8')).toBe('file B\n')
+    expect(readFileSync(path.join(mainWt.path, 'c.txt'), 'utf8')).toBe('file C\n')
+    h.engine.close()
+  })
+
   it('#6212: respects worktree: false and forwards selected repositories to worktrees.create', async () => {
     const worktreeCalls: {
       projectPath: string
@@ -8653,10 +9051,12 @@ steps:
     let releaseSlowMerge!: () => void
     let receivedSignal: AbortSignal | undefined
     let secondBranchSlow = true
+    let firstBranchResolved = false
 
     const h = await harness({
       workflows: { parallel: PARALLEL },
       git: {
+        contains: async (_cwd, branch) => firstBranchResolved && branch === 'kettu/task-front',
         merge: async (_cwd, branch, _message, options) => {
           if (branch === 'kettu/task-front') {
             // First branch conflicts on join launch so the second branch stays queued for report().
@@ -8700,6 +9100,7 @@ steps:
     await h.settle()
 
     const joinSid = h.sessionOf(task.id, 'join')
+    firstBranchResolved = true
     const ac = new AbortController()
     const firstReport = h.engine.report(
       joinSid,
