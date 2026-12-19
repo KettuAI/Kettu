@@ -56,9 +56,7 @@ export function usageAgentName(agentId: AgentId, peers?: readonly AgentId[]): st
     resolved = fallback
   }
   if (slug && peers && peers.length > 1) {
-    const collides = peers.some(
-      (other) => other !== agentId && usageAgentName(other) === resolved,
-    )
+    const collides = peers.some((other) => other !== agentId && usageAgentName(other) === resolved)
     if (collides) return `${resolved} (${slug})`
   }
   return resolved

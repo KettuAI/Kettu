@@ -1519,7 +1519,9 @@ describe('usage pricing, incremental import, and aggregation accuracy', () => {
   it('eachLine avoids quadratic buffer copying, catches split needles, and preserves incomplete tail offset (#7564)', async () => {
     const chunkBytes = 1024 * 64
     const chunkCount = 32
-    const chunks: Buffer[] = Array.from({ length: chunkCount }, () => Buffer.alloc(chunkBytes, 0x61))
+    const chunks: Buffer[] = Array.from({ length: chunkCount }, () =>
+      Buffer.alloc(chunkBytes, 0x61),
+    )
     chunks.push(Buffer.from('\n'))
     const source: ByteSource = {
       length: chunkBytes * chunkCount + 1,
@@ -1548,10 +1550,7 @@ describe('usage pricing, incremental import, and aggregation accuracy', () => {
     }
 
     // Needle spanning a chunk boundary and an incomplete trailing line without newline.
-    const splitParts = [
-      Buffer.from('{"a":"xx"us'),
-      Buffer.from('age":1}\n{"partial":true'),
-    ]
+    const splitParts = [Buffer.from('{"a":"xx"us'), Buffer.from('age":1}\n{"partial":true')]
     const splitSource: ByteSource = {
       length: splitParts[0]!.length + splitParts[1]!.length,
       read: async () => Buffer.alloc(0),
@@ -1560,12 +1559,9 @@ describe('usage pricing, incremental import, and aggregation accuracy', () => {
       },
     }
     const matched: { text: string; end: number }[] = []
-    const offset = await eachLine(
-      splitSource,
-      0,
-      (text, end) => matched.push({ text, end }),
-      { contains: '"usage"' },
-    )
+    const offset = await eachLine(splitSource, 0, (text, end) => matched.push({ text, end }), {
+      contains: '"usage"',
+    })
     expect(matched).toEqual([{ text: '{"a":"xx"usage":1}', end: 19 }])
     expect(offset).toBe(19)
   })

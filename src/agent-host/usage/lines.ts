@@ -220,7 +220,9 @@ export async function eachLine(
     } else if (carryTail) {
       const joined = Buffer.concat([carryTail, piece], carryTail.length + piece.length)
       carryTail =
-        joined.length > overlapLen ? Buffer.from(joined.subarray(joined.length - overlapLen)) : joined
+        joined.length > overlapLen
+          ? Buffer.from(joined.subarray(joined.length - overlapLen))
+          : joined
     } else {
       carryTail = Buffer.from(piece)
     }

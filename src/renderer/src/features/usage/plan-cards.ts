@@ -50,9 +50,7 @@ function durationForKind(kind: WindowKind | null, count: number | null): number 
 }
 
 /** How long a plan window runs, which orders the rings; null when its id does not say. */
-export function windowLength(
-  window: string | Pick<PlanLimit, 'window' | 'label'>,
-): number | null {
+export function windowLength(window: string | Pick<PlanLimit, 'window' | 'label'>): number | null {
   const limit = typeof window === 'string' ? { window, label: '' } : window
   const parts = windowParts(limit)
   const resolved = durationForKind(parts.kind, parts.count)
