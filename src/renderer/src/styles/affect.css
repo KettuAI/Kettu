@@ -1960,6 +1960,21 @@ li[data-row-exit='dust'] > * {
 .kettu-bot-row[data-expandable] .kettu-bot-row__sub {
   padding-right: 60px;
 }
+/* A fixed hint after the handle: what does not fit wraps onto a second line that stays hidden,
+   so it drops as a whole instead of clipping mid-word; only the first part ever truncates. */
+.kettu-bot-row__sub[data-fit] {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.3em;
+  max-height: var(--bot-msg-lh);
+}
+.kettu-bot-row__sub[data-fit] > * {
+  white-space: nowrap;
+}
+.kettu-bot-row__sub[data-fit] > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .kettu-bot-row__sub[data-unread] {
   font-weight: var(--weight-medium);
   color: var(--shell-row);

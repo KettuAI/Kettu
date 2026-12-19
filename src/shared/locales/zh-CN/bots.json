@@ -96,7 +96,7 @@
       "offline": "{{host}} 离线",
       "private": "私密 · 只有你",
       "roleTag": "职责",
-      "emptyHint": "@{{handle}} · 随时开始对话",
+      "readyHint": "· 随时开始对话",
       "idle": "空闲"
     }
   },
