@@ -183,6 +183,19 @@ function hasHeader(headers: Record<string, string>, target: string): boolean {
   return Object.keys(headers).some((key) => key.toLowerCase() === lower)
 }
 
+function areHeadersEqual(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false
+  }
+  return true
+}
+
 function sanitizeErrorText(text: string, apiKey: string | null): string {
   const redact = createRedactor({
     secrets: () => (apiKey ? [apiKey] : []),
@@ -320,12 +333,6 @@ function classifyHttpError(
     }
   }
   return { outcome: 'error', errorKind: 'error' }
-}
-
-function isAbortiveErrorKind(kind: ProviderErrorKind | null | undefined): boolean {
-  // 403 (`auth_forbidden`) is often scoped to a single protocol, group, or model whitelist on
-  // API relays, so keep probing the remaining protocols instead of short-circuiting them.
-  return kind === 'auth_invalid' || kind === 'insufficient_balance'
 }
 
 export const NON_CHAT_MODEL_RE =
@@ -1118,7 +1125,6 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
       detectedEndpoints,
     }
   }
-  const modelsAuthInvalid = modelsProbe.result.errorKind === 'auth_invalid'
   if (modelsProbe.result.status === 'ok') {
     modelsOk = true
     models = modelsProbe.models
@@ -1131,7 +1137,6 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
   let firstForbidden: ProviderProtocolTestResult | null = null
   let firstError: ProviderProtocolTestResult | null = null
   let anyNetworkFailed = false
-  let anyOk = false
 
   for (const proto of DETECTED_PROTOCOLS) {
     if (abortive) {
@@ -1152,18 +1157,12 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
     )
     protocols[proto] = probe.result
     if (probe.result.status === 'ok') {
-      anyOk = true
       detectedEndpoints[proto] = derived[proto]
     } else if (probe.result.errorKind === 'insufficient_balance') {
       abortive = probe.result
     } else if (probe.result.errorKind === 'auth_invalid') {
       if (!firstAuthInvalid) firstAuthInvalid = probe.result
       if (!firstError) firstError = probe.result
-      // Short-circuit only when `/v1/models` already returned 401 and no protocol has succeeded;
-      // otherwise keep probing so Anthropic-only or OpenAI-only servers with protocol-specific auth still pass.
-      if (!anyOk && modelsAuthInvalid) {
-        abortive = probe.result
-      }
     } else if (probe.result.errorKind === 'auth_forbidden') {
       if (!firstForbidden) firstForbidden = probe.result
       if (!firstError) firstError = probe.result
@@ -1283,12 +1282,25 @@ export async function testProviderConnection(
   const protocols: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>> = {}
   let models: ProviderDiscoveredModel[] = []
   let abortive: ProviderProtocolTestResult | null = null
+  let firstAuthInvalid: ProviderProtocolTestResult | null = null
   let firstForbidden: ProviderProtocolTestResult | null = null
+  let firstNetworkError: ProviderProtocolTestResult | null = null
   let firstError: ProviderProtocolTestResult | null = null
+  let firstUnsupported: ProviderProtocolTestResult | null = null
   let anyNetworkFailed = false
   let anyNoModelsOnly = false
-  let anyOk = false
-  const probedModelsUrls = new Map<string, SingleProbeOutcome>()
+  let anyModelsOk = false
+  const effectiveAuthKind = isLocal && !options.apiKey ? 'none' : options.authKind
+  const modelsUrlProtocols = new Map<string, ProviderProtocol[]>()
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const rawUrl = endpoints[proto]?.trim()
+    if (!rawUrl) continue
+    const modelsUrl = modelsEndpointUrl(rawUrl, proto)
+    const list = modelsUrlProtocols.get(modelsUrl)
+    if (list) list.push(proto)
+    else modelsUrlProtocols.set(modelsUrl, [proto])
+  }
+  const sharedModelsProbes = new Map<string, SingleProbeOutcome>()
   const modelsUrlStates = new Map<string, ModelsUrlProbeState>()
 
   for (const proto of PROVIDER_PROTOCOLS) {
@@ -1314,14 +1326,81 @@ export async function testProviderConnection(
       continue
     }
 
+    const sharingProtos = modelsUrlProtocols.get(modelsUrl) ?? [proto]
     let probe: SingleProbeOutcome
-    if (proto === 'responses' && probedModelsUrls.has(modelsUrl)) {
-      // When `responses` shares the exact same base URL as `chat` (e.g. OpenAI `/v1`),
-      // probe `/responses` directly so we verify Responses support separately without double-listing models.
-      probe = await probeInferenceRouteWithCandidates('responses', rawUrl, options, isLocal, models)
+    if (sharingProtos.length > 1) {
+      let modelsProbe = sharedModelsProbes.get(modelsUrl)
+      if (!modelsProbe) {
+        // Prefer a non-Anthropic protocol for the shared `/v1/models` GET so OpenAI-style
+        // gateways do not reject `anthropic-version`, then fall back if another sharing
+        // protocol sends distinct auth/version headers.
+        const primaryProto = sharingProtos.find((p) => p !== 'anthropic') ?? sharingProtos[0]!
+        const primaryUrl = endpoints[primaryProto]!.trim()
+        modelsProbe = await probeModelsRoute(primaryProto, primaryUrl, options, isLocal)
+        if (
+          modelsProbe.result.status !== 'ok' &&
+          !modelsProbe.networkFailed &&
+          !modelsProbe.noModelsEndpoint &&
+          modelsProbe.result.errorKind !== 'insufficient_balance'
+        ) {
+          const primaryHeaders = buildProviderAuthHeaders(
+            primaryProto,
+            effectiveAuthKind,
+            options.apiKey,
+            options.headers,
+          )
+          for (const altProto of sharingProtos) {
+            if (altProto === primaryProto) continue
+            const altUrl = endpoints[altProto]?.trim()
+            if (!altUrl) continue
+            const altHeaders = buildProviderAuthHeaders(
+              altProto,
+              effectiveAuthKind,
+              options.apiKey,
+              options.headers,
+            )
+            if (areHeadersEqual(primaryHeaders, altHeaders)) continue
+            const retry = await probeModelsRoute(altProto, altUrl, options, isLocal)
+            if (
+              retry.result.status === 'ok' ||
+              retry.result.errorKind === 'insufficient_balance' ||
+              retry.networkFailed
+            ) {
+              modelsProbe = retry
+              break
+            }
+          }
+        }
+        sharedModelsProbes.set(modelsUrl, modelsProbe)
+        if (modelsProbe.result.status === 'ok') {
+          anyModelsOk = true
+          models = mergeDiscoveredModels(models, modelsProbe.models)
+          recordModelsUrlState(modelsUrlStates, modelsUrl, 'ok')
+        } else if (modelsProbe.noModelsEndpoint) {
+          recordModelsUrlState(modelsUrlStates, modelsUrl, 'no_models_endpoint')
+        } else {
+          recordModelsUrlState(modelsUrlStates, modelsUrl, 'failed')
+        }
+      }
+
+      if (modelsProbe.result.errorKind === 'insufficient_balance') {
+        probe = {
+          models: [],
+          result: { ...modelsProbe.result, protocol: proto, url: rawUrl },
+        }
+      } else if (modelsProbe.networkFailed) {
+        probe = {
+          models: [],
+          networkFailed: true,
+          result: { ...modelsProbe.result, protocol: proto, url: rawUrl },
+        }
+      } else {
+        // Shared `/v1/models` cannot prove which protocol inference routes actually exist,
+        // so probe each sharing protocol's own inference endpoint independently.
+        probe = await probeInferenceRouteWithCandidates(proto, rawUrl, options, isLocal, models)
+      }
     } else {
       probe = await probeModelsRoute(proto, rawUrl, options, isLocal)
-      probedModelsUrls.set(modelsUrl, probe)
       recordModelsUrlState(
         modelsUrlStates,
         modelsUrl,
@@ -1331,9 +1410,15 @@ export async function testProviderConnection(
             ? 'no_models_endpoint'
             : 'failed',
       )
-      if (probe.noModelsEndpoint || probe.result.errorKind === 'auth_forbidden') {
-        // Endpoints may omit `/v1/models` (returning 404/405/501/HTML or 403) while inference works,
-        // or omit both `/v1/models` and the inference route (`unsupported`).
+      if (probe.result.status === 'ok') {
+        anyModelsOk = true
+      } else if (
+        probe.noModelsEndpoint ||
+        probe.result.errorKind === 'auth_forbidden' ||
+        probe.result.errorKind === 'auth_invalid'
+      ) {
+        // Endpoints may omit or restrict `/v1/models` (returning 404/405/501/HTML, 403, or 401)
+        // while inference works, or omit both `/v1/models` and the inference route (`unsupported`).
         const fallback = await probeInferenceRouteWithCandidates(
           proto,
           rawUrl,
@@ -1344,7 +1429,8 @@ export async function testProviderConnection(
         if (
           fallback.result.status === 'ok' ||
           fallback.result.status === 'unsupported' ||
-          isAbortiveErrorKind(fallback.result.errorKind) ||
+          fallback.result.errorKind === 'insufficient_balance' ||
+          fallback.result.errorKind === 'auth_invalid' ||
           fallback.result.errorKind === 'auth_forbidden'
         ) {
           probe = fallback
@@ -1354,24 +1440,26 @@ export async function testProviderConnection(
 
     protocols[proto] = probe.result
     if (probe.result.status === 'ok') {
-      anyOk = true
       models = mergeDiscoveredModels(models, probe.models)
     } else if (probe.result.errorKind === 'insufficient_balance') {
       abortive = probe.result
     } else if (probe.result.errorKind === 'auth_invalid') {
-      if (!anyOk) {
-        abortive = probe.result
-      } else if (!firstError) {
-        firstError = probe.result
-      }
+      // 401 on one protocol may reflect protocol-specific auth headers or channel permissions,
+      // so keep probing the remaining protocols instead of short-circuiting them.
+      if (!firstAuthInvalid) firstAuthInvalid = probe.result
+      if (!firstError) firstError = probe.result
     } else if (probe.result.errorKind === 'auth_forbidden') {
       if (!firstForbidden) firstForbidden = probe.result
       if (!firstError) firstError = probe.result
     } else if (probe.networkFailed) {
       anyNetworkFailed = true
+      if (!firstNetworkError) firstNetworkError = probe.result
       if (!firstError) firstError = probe.result
+    } else if (probe.result.status === 'unsupported') {
+      anyNoModelsOnly = true
+      if (!firstUnsupported) firstUnsupported = probe.result
     } else {
-      if (probe.noModelsEndpoint || probe.result.status === 'unsupported') {
+      if (probe.noModelsEndpoint) {
         anyNoModelsOnly = true
       }
       if (!firstError) firstError = probe.result
@@ -1399,15 +1487,16 @@ export async function testProviderConnection(
     }
   }
 
-  if (abortive) {
+  const authFailure = abortive ?? firstAuthInvalid
+  if (authFailure) {
     return {
-      outcome: abortive.errorKind === 'insufficient_balance' ? 'error' : 'auth_error',
-      errorKind: abortive.errorKind ?? 'auth_invalid',
+      outcome: authFailure.errorKind === 'insufficient_balance' ? 'error' : 'auth_error',
+      errorKind: authFailure.errorKind ?? 'auth_invalid',
       isLocal,
-      latencyMs: abortive.latencyMs,
+      latencyMs: authFailure.latencyMs,
       models: [],
-      httpStatus: abortive.httpStatus ?? null,
-      message: abortive.error ?? null,
+      httpStatus: authFailure.httpStatus ?? null,
+      message: authFailure.error ?? null,
       protocols,
     }
   }
@@ -1426,26 +1515,30 @@ export async function testProviderConnection(
   }
 
   if (anyNetworkFailed) {
+    const netError = firstNetworkError ?? firstError
     return {
       outcome: 'unreachable',
-      errorKind: firstError?.errorKind ?? (isLocal ? 'not_running' : 'timeout'),
+      errorKind: netError?.errorKind ?? (isLocal ? 'not_running' : 'timeout'),
       isLocal,
-      latencyMs: firstError?.latencyMs ?? null,
-      models: [],
+      latencyMs: netError?.latencyMs ?? null,
+      models: anyModelsOk ? models : [],
       httpStatus: null,
-      message: firstError?.error ?? null,
+      message: netError?.error ?? null,
       protocols,
     }
   }
 
+  const primary = firstError ?? firstUnsupported
   return {
-    outcome: anyNoModelsOnly ? 'no_models_endpoint' : 'error',
-    errorKind: firstError?.errorKind ?? 'error',
+    outcome: anyNoModelsOnly && !anyModelsOk ? 'no_models_endpoint' : 'error',
+    errorKind: primary?.errorKind ?? 'error',
     isLocal,
-    latencyMs: firstError?.latencyMs ?? null,
-    models: [],
-    httpStatus: firstError?.httpStatus ?? null,
-    message: firstError?.error ?? null,
+    latencyMs: primary?.latencyMs ?? null,
+    models: anyModelsOk ? models : [],
+    httpStatus: primary?.httpStatus ?? null,
+    message:
+      primary?.error ??
+      (anyModelsOk ? 'No supported protocol endpoint was detected at this address.' : null),
     protocols,
   }
 }
@@ -1490,16 +1583,39 @@ export async function fetchProviderModels(
   let okHttpStatus: number | null = null
   const succeededUrls = new Set<string>()
   const unreachableUrls = new Set<string>()
+  const attemptedHeadersByUrl = new Map<string, Array<Record<string, string>>>()
   const modelsUrlStates = new Map<string, ModelsUrlProbeState>()
+  const effectiveAuthKind = isLocal && !options.apiKey ? 'none' : options.authKind
+  const modelsUrlCounts = new Map<string, number>()
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const rawUrl = endpoints[proto]?.trim()
+    if (!rawUrl) continue
+    const modelsUrl = modelsEndpointUrl(rawUrl, proto)
+    modelsUrlCounts.set(modelsUrl, (modelsUrlCounts.get(modelsUrl) ?? 0) + 1)
+  }
 
   for (const proto of PROVIDER_PROTOCOLS) {
     const rawUrl = endpoints[proto]?.trim()
     if (!rawUrl) continue
     const modelsUrl = modelsEndpointUrl(rawUrl, proto)
     if (succeededUrls.has(modelsUrl) || unreachableUrls.has(modelsUrl)) continue
+    const requestHeaders = buildProviderAuthHeaders(
+      proto,
+      effectiveAuthKind,
+      options.apiKey,
+      options.headers,
+    )
+    const previousHeaders = attemptedHeadersByUrl.get(modelsUrl)
+    if (previousHeaders?.some((headers) => areHeadersEqual(headers, requestHeaders))) continue
+    if (previousHeaders) previousHeaders.push(requestHeaders)
+    else attemptedHeadersByUrl.set(modelsUrl, [requestHeaders])
 
     const probe = await probeModelsRoute(proto, rawUrl, effectiveOptions, isLocal)
-    protocols[proto] = probe.result
+    const isSharedModelsUrl = (modelsUrlCounts.get(modelsUrl) ?? 0) > 1
+    // A shared `/v1/models` HTTP 200 does not verify which protocol inference routes work.
+    if (!isSharedModelsUrl || probe.result.status !== 'ok') {
+      protocols[proto] = probe.result
+    }
     if (probe.result.status === 'ok') {
       succeededUrls.add(modelsUrl)
       recordModelsUrlState(modelsUrlStates, modelsUrl, 'ok')
@@ -1534,6 +1650,7 @@ export async function fetchProviderModels(
     }
   }
 
+  const protocolsField = Object.keys(protocols).length > 0 ? { protocols } : {}
   if (succeededUrls.size > 0) {
     return {
       outcome: 'ok',
@@ -1544,7 +1661,7 @@ export async function fetchProviderModels(
       modelsComplete: isModelsCatalogComplete(modelsUrlStates),
       httpStatus: okHttpStatus ?? 200,
       message: null,
-      protocols,
+      ...protocolsField,
     }
   }
 
@@ -1557,7 +1674,7 @@ export async function fetchProviderModels(
       models: [],
       httpStatus: firstAuthError.httpStatus ?? null,
       message: firstAuthError.error ?? null,
-      protocols,
+      ...protocolsField,
     }
   }
 
@@ -1570,7 +1687,7 @@ export async function fetchProviderModels(
       models: [],
       httpStatus: null,
       message: firstError?.error ?? null,
-      protocols,
+      ...protocolsField,
     }
   }
 
@@ -1582,6 +1699,6 @@ export async function fetchProviderModels(
     models: [],
     httpStatus: firstError?.httpStatus ?? null,
     message: firstError?.error ?? null,
-    protocols,
+    ...protocolsField,
   }
 }
