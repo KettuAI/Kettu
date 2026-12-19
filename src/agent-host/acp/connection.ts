@@ -6075,7 +6075,7 @@ export class AcpConnection implements AgentConnection {
       option.type === 'select' && (option.category === 'model' || option.id === 'model')
     const modelOption = config.find(isModelOption)
     if (!modelOption || modelOption.value === wanted) return config
-    let merged = config
+    let merged: ConfigOption[]
     try {
       merged = mergeConfig(config, await this.requestConfig(sessionId, modelOption.id, wanted))
     } catch (error) {
@@ -6083,7 +6083,9 @@ export class AcpConnection implements AgentConnection {
         'warn',
         `Session ${sessionId} did not accept ACP model ${wanted}: ${(error as Error).message}`,
       )
-      if (required) throw new Error(providerModelRefusal(wanted, (error as Error).message))
+      if (required) {
+        throw new Error(providerModelRefusal(wanted, (error as Error).message), { cause: error })
+      }
       return config
     }
     if (required && merged.find(isModelOption)?.value !== wanted) {

@@ -668,13 +668,20 @@ describe('the other plain ACP harnesses', () => {
 })
 
 describe('qoder and qoder-cn', () => {
+  interface QoderSettings {
+    theme?: string
+    permissions?: unknown
+    providers: Record<string, Record<string, unknown>>
+    model: Record<string, unknown>
+  }
+
   function settings(
     built: ReturnType<typeof launch>,
     current: string | null = null,
-  ): { text: string; json: Record<string, any> } {
+  ): { text: string; json: QoderSettings } {
     const overlay = built.mirrors![0]!.overlay['settings.json']
     const text = typeof overlay === 'function' ? overlay(current) : (overlay ?? '')
-    return { text, json: JSON.parse(text) as Record<string, any> }
+    return { text, json: JSON.parse(text) as QoderSettings }
   }
 
   it('adds the provider to a copy of the settings of the user, and names its model as the one to run', () => {
@@ -796,10 +803,17 @@ describe('qoder and qoder-cn', () => {
 })
 
 describe('crow-cli', () => {
+  interface CrowConfig {
+    providers: Record<string, { base_url?: string; api_key?: string }>
+    models: Record<string, unknown>
+    mcpServers?: unknown
+    db_uri?: string
+  }
+
   function config(built: ReturnType<typeof launch>, current: string | null = null) {
     const overlay = built.mirrors![0]!.overlay['config.yaml']
     const text = typeof overlay === 'function' ? overlay(current) : (overlay ?? '')
-    return { text, parsed: parseYaml(text) as Record<string, any> }
+    return { text, parsed: parseYaml(text) as CrowConfig }
   }
 
   it('replaces the providers and models of a copy of the config, and keeps the rest of it', () => {
@@ -851,12 +865,25 @@ describe('crow-cli', () => {
 })
 
 describe('dimcode', () => {
+  interface DimcodeProvider {
+    providerId: string
+    baseUrl: string
+    apiKey?: string
+    credential?: unknown
+    headers?: unknown
+    metadata: {
+      adapter: string
+      activeModelId: string
+      models: { id: string; limit?: unknown; reasoning?: unknown }[]
+    }
+  }
+
   function providers(built: ReturnType<typeof launch>) {
     const overlay = built.mirrors![0]!.overlay['providers.json']
     const text = typeof overlay === 'function' ? overlay(null) : (overlay ?? '')
     return {
       text,
-      provider: (JSON.parse(text) as { providers: Record<string, any>[] }).providers[0]!,
+      provider: (JSON.parse(text) as { providers: DimcodeProvider[] }).providers[0]!,
     }
   }
 
@@ -934,7 +961,7 @@ describe('dimcode', () => {
     )
 
     expect(provider.apiKey).toBe('local-no-key')
-    expect(provider.metadata.models[0].reasoning).toEqual({
+    expect(provider.metadata.models[0]!.reasoning).toEqual({
       supported: true,
       effortOptions: ['low', 'high'],
     })
