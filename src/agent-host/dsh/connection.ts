@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { carriedEffort } from '@shared/effort'
 import type { ConfigOption, QuestionAnswer, StopReason, TokenTotals } from '@shared/thread'
 import {
@@ -242,7 +243,10 @@ export function turnError(error: { message: string; code: string; status?: numbe
 }
 
 /** Kettu's prompt as dsh's content: text, images and links, in order. */
-export function promptContent(blocks: readonly PromptBlock[]): PromptContent[] {
+export function promptContent(
+  blocks: readonly PromptBlock[],
+  platform: NodeJS.Platform = process.platform,
+): PromptContent[] {
   const content: PromptContent[] = []
   for (const block of blocks) {
     switch (block.type) {
@@ -254,18 +258,18 @@ export function promptContent(blocks: readonly PromptBlock[]): PromptContent[] {
         break
       case 'resource_link':
         // dsh opens a path with its own tools; a link reads as one in the message.
-        content.push({ type: 'text', text: `@${fileOf(block.uri)}` })
+        content.push({ type: 'text', text: `@${fileOf(block.uri, platform)}` })
         break
       case 'audio':
-        if (block.uri) content.push({ type: 'text', text: fileOf(block.uri) })
+        if (block.uri) content.push({ type: 'text', text: fileOf(block.uri, platform) })
         break
       case 'resource':
         content.push({
           type: 'text',
           text:
             'text' in block.resource
-              ? `<file path="${fileOf(block.resource.uri)}">\n${block.resource.text}\n</file>`
-              : fileOf(block.resource.uri),
+              ? `<file path="${fileOf(block.resource.uri, platform)}">\n${block.resource.text}\n</file>`
+              : fileOf(block.resource.uri, platform),
         })
         break
     }
@@ -273,10 +277,10 @@ export function promptContent(blocks: readonly PromptBlock[]): PromptContent[] {
   return content
 }
 
-function fileOf(uri: string): string {
-  if (!uri.startsWith('file://')) return uri
+function fileOf(uri: string, platform: NodeJS.Platform = process.platform): string {
+  if (!/^file:\/\//i.test(uri)) return uri
   try {
-    return decodeURIComponent(new URL(uri).pathname)
+    return fileURLToPath(uri, { windows: platform === 'win32' })
   } catch {
     return uri
   }
