@@ -75,9 +75,9 @@ export interface HostSyncCustomSkillItem {
   files: Array<{ relativePath: string; content: string }>
 }
 
-/** 附带原生二进制/本地命令特征标记的已安装插件快照（供主进程 S6 门禁识别）。 */
+/** 附带原生能力/原生二进制/本地命令特征标记的已安装插件快照（供主进程 S6 门禁识别）。 */
 export interface HostSyncInstalledPlugin extends InstalledKettuPlugin {
-  /** 插件包内是否包含原生二进制或本地 stdio MCP 命令。 */
+  /** 插件是否声明原生能力（`contents.native`），或包含原生二进制/本地 stdio MCP 命令。 */
   hasNativeBinary?: boolean
 }
 
