@@ -995,6 +995,10 @@
       "waitingPrompt": "Answer the open prompt before switching Full access",
       "backgroundRunning": "Stop running background tasks, schedules, or subagents before switching Full access",
       "cancelling": "Wait for the turn to finish stopping before switching Full access"
+    },
+    "mcpBlocked": {
+      "title": "{{agent}} did not load MCP tools",
+      "description": "Kettu passed its MCP servers to {{agent}}, but {{agent}} did not connect to any of them. If this account belongs to a Google Workspace organization, Admin Controls may have MCP servers disabled — enable MCP Servers in the Gemini Admin console (gemini.admin.google.com › Browser and MCP) and restart this session."
     }
   },
   "grok": {
