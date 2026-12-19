@@ -44,6 +44,7 @@ import {
   resolveZCodeConfigEnv,
   zcodeAccountCacheFile,
   zcodeCredentialsFile,
+  zcodeDataBaseDir,
   ZCODE_BUILTIN_PROVIDER_CONFIG_VAR,
   ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
 } from './credentials'
@@ -54,6 +55,7 @@ import {
   ZCODE_PROVIDER_FILE,
   type ZCodeProviderPayload,
 } from './provider-file'
+import { zcodeSessionMapFile, ZCodeSessionStore } from './session-store'
 
 const ZCODE_MODES = ['build', 'edit', 'plan', 'guarded', 'yolo'] as const
 type ZCodeMode = (typeof ZCODE_MODES)[number]
@@ -74,6 +76,8 @@ interface SessionState {
   mode: ZCodeMode
   activeTurn: AbortController | null
   hidden: boolean
+  /** True once `deleteSession` or `removeHidden` ran so an in-flight turn never re-persists it. */
+  deleted: boolean
   /**
    * The model API the session runs on: ZCode reads its endpoint, key and model from a file in a
    * folder of the session's own, which every turn's process is pointed at.
@@ -248,6 +252,7 @@ export class ZCodeConnection implements AgentConnection {
   private readonly platform: Platform
   private readonly home: string
   private readonly cacheFile: string | null
+  private readonly sessionStore: ZCodeSessionStore
   private readonly sessions = new Map<string, SessionState>()
   private readonly targets = new Map<string, SessionTarget>()
 
@@ -265,6 +270,13 @@ export class ZCodeConnection implements AgentConnection {
     this.cacheFile = context.kettuDir
       ? zcodeAccountCacheFile(context.kettuDir, credsFile, this.platform)
       : null
+    const dataBaseDir = zcodeDataBaseDir(context.env, this.home, this.platform)
+    const sessionMapFile = context.kettuDir
+      ? zcodeSessionMapFile(context.kettuDir, dataBaseDir, this.platform)
+      : null
+    this.sessionStore = new ZCodeSessionStore(sessionMapFile, (level, message) =>
+      this.context.hooks.log(level, message),
+    )
     this.closed = new Promise<void>((resolve) => {
       this.resolveClosed = resolve
     })
@@ -377,16 +389,19 @@ export class ZCodeConnection implements AgentConnection {
 
   async initialize(): Promise<AgentInit> {
     this.assertOpen()
-    await ensureZCodeIsolatedSecret({
-      env: this.context.env,
-      home: this.home,
-      platform: this.platform,
-    }).catch((error: unknown) => {
-      this.context.hooks.log(
-        'warn',
-        `ZCode isolated credential secret setup failed: ${(error as Error).message}`,
-      )
-    })
+    await Promise.all([
+      ensureZCodeIsolatedSecret({
+        env: this.context.env,
+        home: this.home,
+        platform: this.platform,
+      }).catch((error: unknown) => {
+        this.context.hooks.log(
+          'warn',
+          `ZCode isolated credential secret setup failed: ${(error as Error).message}`,
+        )
+      }),
+      this.sessionStore.load(),
+    ])
     await this.readAuthStatus()
     return {
       name: 'ZCode',
@@ -479,6 +494,7 @@ export class ZCodeConnection implements AgentConnection {
       mode,
       activeTurn: null,
       hidden: options?.hidden !== undefined,
+      deleted: false,
       provider: null,
     }
     this.sessions.set(id, session)
@@ -512,15 +528,19 @@ export class ZCodeConnection implements AgentConnection {
     options?: SessionOptions,
   ): Promise<SessionSetup> {
     this.assertOpen()
-    const existing = this.sessions.get(sessionId)
+    let existing = this.sessions.get(sessionId)
+    const persistedRemoteId = existing ? null : await this.sessionStore.get(sessionId)
+    this.assertOpen()
+    existing = this.sessions.get(sessionId)
     const mode: ZCodeMode = existing?.mode ?? (options?.fullAccess ? 'yolo' : 'build')
     const session: SessionState = existing ?? {
       id: sessionId,
-      remoteSessionId: sessionId.startsWith('zcode-') ? null : sessionId,
+      remoteSessionId: persistedRemoteId ?? (sessionId.startsWith('zcode-') ? null : sessionId),
       cwd,
       mode,
       activeTurn: null,
       hidden: options?.hidden !== undefined,
+      deleted: false,
       provider: null,
     }
     session.cwd = cwd
@@ -561,7 +581,10 @@ export class ZCodeConnection implements AgentConnection {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId)
+    if (session) session.deleted = true
     await this.closeSession(sessionId)
+    await this.sessionStore.delete(sessionId)
   }
 
   async listSessions(): Promise<{ sessions: ListedSession[]; nextCursor: string | null }> {
@@ -615,6 +638,7 @@ export class ZCodeConnection implements AgentConnection {
       return Promise.race([work, aborted])
     }
     let materialized: Awaited<ReturnType<typeof materializePrompt>> | null = null
+    let observedRemoteSessionId: string | null = null
 
     try {
       const matPromise = materializePrompt(prompt)
@@ -681,6 +705,16 @@ export class ZCodeConnection implements AgentConnection {
       let nonJsonStdout = ''
       let stderr = ''
 
+      const recordRemoteSessionId = (candidate: string | null | undefined): void => {
+        const remoteId = candidate?.trim()
+        if (!remoteId) return
+        observedRemoteSessionId = remoteId
+        session.remoteSessionId = remoteId
+        if (this.shouldPersistRemoteSessionId(session, remoteId)) {
+          this.sessionStore.remember(session.id, remoteId)
+        }
+      }
+
       const processLine = (rawLine: string): void => {
         const line = rawLine.trim()
         if (!line) return
@@ -693,11 +727,10 @@ export class ZCodeConnection implements AgentConnection {
         }
         this.context.hooks.traffic('in', parsed)
         if (!target) {
-          // 无视图目标时（如 collect）仍需解析 result 行提取 sessionId 与最终文本。
           if (typeof parsed === 'object' && parsed !== null) {
             const obj = parsed as Record<string, unknown>
             if (obj.type === 'result' && typeof obj.sessionId === 'string') {
-              session.remoteSessionId = obj.sessionId
+              recordRemoteSessionId(obj.sessionId)
             }
           }
           return
@@ -705,7 +738,7 @@ export class ZCodeConnection implements AgentConnection {
         const out = mapper.mapLine(parsed, target.context())
         if (out) target.apply(out)
         if (mapper.summary?.sessionId) {
-          session.remoteSessionId = mapper.summary.sessionId
+          recordRemoteSessionId(mapper.summary.sessionId)
         }
       }
 
@@ -780,6 +813,12 @@ export class ZCodeConnection implements AgentConnection {
       throw error
     } finally {
       if (session.activeTurn === abort) session.activeTurn = null
+      if (
+        observedRemoteSessionId &&
+        this.shouldPersistRemoteSessionId(session, observedRemoteSessionId)
+      ) {
+        await this.persistRemoteSessionId(session.id, observedRemoteSessionId)
+      }
       await materialized?.cleanup()
     }
   }
@@ -848,17 +887,24 @@ export class ZCodeConnection implements AgentConnection {
           reject(new AgentRequestError('agent_error', formatZCodeError(detail)))
         })
       })
+      let parsed: { response?: unknown; sessionId?: unknown }
       try {
-        const parsed = JSON.parse(stdout.trim()) as { response?: unknown; sessionId?: unknown }
-        if (typeof parsed.sessionId === 'string' && parsed.sessionId) {
-          session.remoteSessionId = parsed.sessionId
-        }
-        return typeof parsed.response === 'string' && parsed.response.trim()
-          ? [parsed.response.trim()]
-          : []
+        parsed = JSON.parse(stdout.trim()) as { response?: unknown; sessionId?: unknown }
       } catch {
         return stdout.trim() ? [stdout.trim()] : []
       }
+      if (typeof parsed.sessionId === 'string') {
+        const remoteId = parsed.sessionId.trim()
+        if (remoteId) {
+          session.remoteSessionId = remoteId
+          if (this.shouldPersistRemoteSessionId(session, remoteId)) {
+            await this.persistRemoteSessionId(session.id, remoteId)
+          }
+        }
+      }
+      return typeof parsed.response === 'string' && parsed.response.trim()
+        ? [parsed.response.trim()]
+        : []
     } finally {
       await materialized.cleanup()
     }
@@ -914,7 +960,29 @@ export class ZCodeConnection implements AgentConnection {
   }
 
   async removeHidden(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId)
+    if (session) session.deleted = true
     await this.closeSession(sessionId)
+    await this.sessionStore.delete(sessionId)
+  }
+
+  private shouldPersistRemoteSessionId(session: SessionState, remoteId: string): boolean {
+    if (session.hidden || session.deleted) return false
+    if (!session.id.startsWith('zcode-') && remoteId === session.id) {
+      return this.sessionStore.has(session.id)
+    }
+    return true
+  }
+
+  private async persistRemoteSessionId(sessionId: string, remoteSessionId: string): Promise<void> {
+    try {
+      await this.sessionStore.set(sessionId, remoteSessionId)
+    } catch (error) {
+      this.context.hooks.log(
+        'warn',
+        `Could not persist ZCode session mapping for ${sessionId}: ${(error as Error).message}`,
+      )
+    }
   }
 
   private assertOpen(): void {
