@@ -4654,4 +4654,385 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     expect(recoveredSync.status).toBe('ok')
     expect(recoveredSync.pushed).toBeGreaterThanOrEqual(1)
   })
+
+  it('tracks pendingDeleteApply, holds cursor, prevents resurrection across restarts, and retries local delete on recovery (#7775)', async () => {
+    const dirA = await makeTempDir('kettu-sync-7775-del-a-')
+    const dirB = await makeTempDir('kettu-sync-7775-del-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_706_000_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.commandsRoles.set('command:keep-alive', {
+      id: 'keep-alive',
+      kind: 'command',
+      name: 'keep-alive',
+      content: 'Unchanged command',
+    })
+    adapterA.commandsRoles.set('command:locked-del', {
+      id: 'locked-del',
+      kind: 'command',
+      name: 'locked-del',
+      content: 'Will fail to delete locally on Device B',
+    })
+    adapterA.commandsRoles.set('command:clean-del', {
+      id: 'clean-del',
+      kind: 'command',
+      name: 'clean-del',
+      content: 'Will delete cleanly on Device B',
+    })
+    const adapterB = new InMemoryHostAdapter()
+
+    const putCallsB: Array<{ domain: ConfigSyncDomain; itemId: string }> = []
+    const instrumentedBackendB: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: async (params) => {
+        putCallsB.push({ domain: params.domain, itemId: params.itemId })
+        return vault.put(params)
+      },
+      delete: (params) => vault.delete(params),
+      reset: () => vault.reset(),
+    }
+
+    let failLockedDelete = false
+    const flakyAdapterB: LocalSyncAdapter = {
+      readLocalInput: () => adapterB.readLocalInput(),
+      restoreBackupState: (s) => adapterB.restoreBackupState(s),
+      applyRemoteChanges: async (batch) => {
+        const normalDeletes = failLockedDelete
+          ? batch.deletes.filter((d) => d.itemId !== 'command:locked-del')
+          : batch.deletes
+        const failedDeletes = failLockedDelete
+          ? batch.deletes.filter((d) => d.itemId === 'command:locked-del')
+          : []
+        await adapterB.applyRemoteChanges({
+          settings: batch.settings,
+          upserts: batch.upserts,
+          deletes: normalDeletes,
+        })
+        return {
+          deletes: [
+            ...normalDeletes.map((d) => ({
+              domain: d.domain,
+              itemId: d.itemId,
+              status: 'applied' as const,
+            })),
+            ...failedDeletes.map((d) => ({
+              domain: d.domain,
+              itemId: d.itemId,
+              status: 'failed' as const,
+              reason: 'EBUSY: file locked',
+            })),
+          ],
+        }
+      },
+    }
+
+    const makeManagerB = () =>
+      new ConfigSyncManager({
+        accountId: 'acc-7775',
+        deviceId: 'dev-b',
+        dataDir: dirB,
+        keyStore: keyStoreB,
+        backend: instrumentedBackendB,
+        adapter: flakyAdapterB,
+        enabledDomains: ['commands-roles'],
+        requireExecutableGate: false,
+        now: () => (clock += 100),
+      })
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-7775',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = makeManagerB()
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.commandsRoles.has('command:locked-del')).toBe(true)
+    expect(adapterB.commandsRoles.has('command:clean-del')).toBe(true)
+    const baselineCursor = (await managerB.getStatus()).cursor
+
+    // Device A deletes both commands and pushes tombstones.
+    adapterA.commandsRoles.delete('command:locked-del')
+    adapterA.commandsRoles.delete('command:clean-del')
+    const deleteSyncA = await managerA.sync()
+    expect(deleteSyncA.status).toBe('ok')
+    expect(deleteSyncA.deleted).toBe(2)
+
+    // 1. Device B pulls both tombstones while deleting `locked-del` fails locally.
+    failLockedDelete = true
+    putCallsB.length = 0
+    const failDelRes = await managerB.sync()
+    expect(failDelRes.status).toBe('ok')
+    expect(failDelRes.pushed).toBe(0)
+    expect(putCallsB).toEqual([])
+    expect(adapterB.commandsRoles.has('command:clean-del')).toBe(false)
+    expect(adapterB.commandsRoles.has('command:locked-del')).toBe(true)
+    // Cursor must not advance past the unapplied delete tombstone.
+    expect((await managerB.getStatus()).cursor).toBe(baselineCursor)
+
+    const persistedAfterFail = JSON.parse(await readFile(join(dirB, 'state.json'), 'utf8')) as {
+      cursor: number
+      items: Record<
+        string,
+        {
+          pendingDeleteApply?: string
+          pendingDeleteApplyReason?: string
+          record: { deleted: boolean; lamport: number }
+        }
+      >
+    }
+    const lockedKey = `commands-roles\0command:locked-del`
+    expect(persistedAfterFail.cursor).toBe(baselineCursor)
+    expect(persistedAfterFail.items[lockedKey]?.record.deleted).toBe(true)
+    expect(persistedAfterFail.items[lockedKey]?.pendingDeleteApply).toBe('failed')
+    expect(persistedAfterFail.items[lockedKey]?.pendingDeleteApplyReason).toBe('EBUSY: file locked')
+    const lamportAfterFirstFail = persistedAfterFail.items[lockedKey]!.record.lamport
+
+    // 2. Even after a restart and >90 days (beyond tombstone TTL), Device B must NOT resurrect
+    //    `locked-del` or overwrite the remote tombstone, and must keep legitimate local recreations
+    //    of `clean-del` intact while cursor is held back.
+    clock += 100 * 24 * 60 * 60 * 1000
+    adapterB.commandsRoles.set('command:clean-del', {
+      id: 'clean-del',
+      kind: 'command',
+      name: 'clean-del',
+      content: 'Recreated locally on Device B',
+    })
+    const restartedB = makeManagerB()
+    const stillFailedRes = await restartedB.sync()
+    expect(stillFailedRes.status).toBe('ok')
+    expect((await restartedB.getStatus()).cursor).toBe(baselineCursor)
+    expect(adapterB.commandsRoles.has('command:locked-del')).toBe(true)
+    // Only the recreated `clean-del` may be pushed; `locked-del` must NEVER be pushed.
+    expect(putCallsB.some((c) => c.itemId === encodeSyncItemId('command:locked-del'))).toBe(false)
+    expect(putCallsB.some((c) => c.itemId === encodeSyncItemId('command:clean-del'))).toBe(true)
+    expect(adapterB.commandsRoles.get('command:clean-del')?.content).toBe(
+      'Recreated locally on Device B',
+    )
+    const remoteLockedStillDeleted = await vault.get(
+      'commands-roles',
+      encodeSyncItemId('command:locked-del'),
+    )
+    expect(remoteLockedStillDeleted?.deleted).toBe(true)
+
+    // Verify retry did not inflate the pending delete tombstone's Lamport clock.
+    const persistedAfterSecondFail = JSON.parse(
+      await readFile(join(dirB, 'state.json'), 'utf8'),
+    ) as {
+      items: Record<string, { record: { lamport: number } }>
+    }
+    expect(persistedAfterSecondFail.items[lockedKey]?.record.lamport).toBe(lamportAfterFirstFail)
+
+    // Device A syncing sees zero resurrection of `locked-del`, and receives recreated `clean-del`.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect(adapterA.commandsRoles.has('command:locked-del')).toBe(false)
+    expect(adapterA.commandsRoles.get('command:clean-del')?.content).toBe(
+      'Recreated locally on Device B',
+    )
+
+    // 3. Once the local lock clears, Device B applies the pending delete, clears pendingDeleteApply,
+    //    and advances cursor cleanly.
+    failLockedDelete = false
+    putCallsB.length = 0
+    const recoveredRes = await restartedB.sync()
+    expect(recoveredRes.status).toBe('ok')
+    expect(recoveredRes.pushed).toBe(0)
+    expect(putCallsB).toEqual([])
+    expect(adapterB.commandsRoles.has('command:locked-del')).toBe(false)
+    expect((await restartedB.getStatus()).cursor).toBeGreaterThan(baselineCursor)
+
+    const persistedAfterRecover = JSON.parse(await readFile(join(dirB, 'state.json'), 'utf8')) as {
+      items: Record<
+        string,
+        {
+          pendingDeleteApply?: string
+          pendingDeleteApplyReason?: string
+          record: { deleted: boolean }
+        }
+      >
+    }
+    expect(persistedAfterRecover.items[lockedKey]?.record.deleted).toBe(true)
+    expect(persistedAfterRecover.items[lockedKey]?.pendingDeleteApply).toBeUndefined()
+    expect(persistedAfterRecover.items[lockedKey]?.pendingDeleteApplyReason).toBeUndefined()
+
+    // Final idempotent sync on both devices confirms full convergence with zero uploads.
+    expect((await restartedB.sync()).pushed).toBe(0)
+    expect((await managerA.sync()).pushed).toBe(0)
+    expect(adapterA.commandsRoles.has('command:locked-del')).toBe(false)
+    expect(adapterB.commandsRoles.has('command:locked-del')).toBe(false)
+  })
+
+  it('tracks deferred delete outcomes without blocking cursor and retries conflict-resolved deletes (#7775)', async () => {
+    const dirA = await makeTempDir('kettu-sync-7775-defer-a-')
+    const dirB = await makeTempDir('kettu-sync-7775-defer-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_706_100_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.commandsRoles.set('command:deferred-del', {
+      id: 'deferred-del',
+      kind: 'command',
+      name: 'deferred-del',
+      content: 'v1',
+    })
+    adapterA.commandsRoles.set('command:conflict-del', {
+      id: 'conflict-del',
+      kind: 'command',
+      name: 'conflict-del',
+      content: 'v1',
+    })
+    const adapterB = new InMemoryHostAdapter()
+
+    let deferDelete = false
+    let failConflictDelete = false
+    const customAdapterB: LocalSyncAdapter = {
+      readLocalInput: () => adapterB.readLocalInput(),
+      restoreBackupState: (s) => adapterB.restoreBackupState(s),
+      applyRemoteChanges: async (batch) => {
+        const appliedDeletes: SyncApplyBatch['deletes'] = []
+        const extraOutcomes: Array<{
+          domain: Exclude<ConfigSyncDomain, 'settings'>
+          itemId: string
+          status: 'deferred' | 'failed'
+          reason: string
+        }> = []
+        for (const d of batch.deletes) {
+          if (deferDelete && d.itemId === 'command:deferred-del') {
+            extraOutcomes.push({
+              domain: d.domain,
+              itemId: d.itemId,
+              status: 'deferred',
+              reason: 'unmapped_project',
+            })
+          } else if (failConflictDelete && d.itemId === 'command:conflict-del') {
+            extraOutcomes.push({
+              domain: d.domain,
+              itemId: d.itemId,
+              status: 'failed',
+              reason: 'EPERM conflict delete',
+            })
+          } else {
+            appliedDeletes.push(d)
+          }
+        }
+        await adapterB.applyRemoteChanges({
+          settings: batch.settings,
+          upserts: batch.upserts,
+          deletes: appliedDeletes,
+        })
+        return {
+          deletes: [
+            ...appliedDeletes.map((d) => ({
+              domain: d.domain,
+              itemId: d.itemId,
+              status: 'applied' as const,
+            })),
+            ...extraOutcomes,
+          ],
+        }
+      },
+    }
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-7775-defer',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-7775-defer',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: customAdapterB,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    const cursorBeforeDelete = (await managerB.getStatus()).cursor
+
+    // 1. Deferred delete records pendingDeleteApply='deferred', advances cursor, never resurrects,
+    //    and executes via pendingRetryDeletes once the defer condition clears.
+    adapterA.commandsRoles.delete('command:deferred-del')
+    expect((await managerA.sync()).deleted).toBe(1)
+
+    deferDelete = true
+    expect((await managerB.sync()).status).toBe('ok')
+    expect((await managerB.getStatus()).cursor).toBeGreaterThan(cursorBeforeDelete)
+    expect(adapterB.commandsRoles.has('command:deferred-del')).toBe(true)
+
+    // Subsequent sync while still deferred must not upload or resurrect.
+    const secondDeferRes = await managerB.sync()
+    expect(secondDeferRes.pushed).toBe(0)
+    expect(
+      (await vault.get('commands-roles', encodeSyncItemId('command:deferred-del')))?.deleted,
+    ).toBe(true)
+
+    // Once un-deferred, pendingRetryDeletes removes the local copy without any new remote pull.
+    deferDelete = false
+    const clearDeferRes = await managerB.sync()
+    expect(clearDeferRes.status).toBe('ok')
+    expect(clearDeferRes.pushed).toBe(0)
+    expect(adapterB.commandsRoles.has('command:deferred-del')).toBe(false)
+
+    // 2. Conflict resolved in favor of remote deletion whose local delete fails records
+    //    pendingDeleteApply='failed' and retries cleanly on the next sync without resurrecting.
+    adapterA.commandsRoles.delete('command:conflict-del')
+    adapterB.commandsRoles.set('command:conflict-del', {
+      id: 'conflict-del',
+      kind: 'command',
+      name: 'conflict-del',
+      content: 'local concurrent edit',
+    })
+    expect((await managerA.sync()).deleted).toBe(1)
+    const conflictRes = await managerB.sync()
+    expect(conflictRes.conflicts).toHaveLength(1)
+
+    failConflictDelete = true
+    await managerB.resolveConflict(conflictRes.conflicts[0]!.id, 'remote')
+    expect(adapterB.commandsRoles.has('command:conflict-del')).toBe(true)
+
+    // Next sync while still failing does not resurrect the deleted item.
+    const stillFailingConflictSync = await managerB.sync()
+    expect(stillFailingConflictSync.pushed).toBe(0)
+    expect(
+      (await vault.get('commands-roles', encodeSyncItemId('command:conflict-del')))?.deleted,
+    ).toBe(true)
+
+    // Once local delete recovers, pendingRetryDeletes finishes deleting it.
+    failConflictDelete = false
+    const recoveredConflictSync = await managerB.sync()
+    expect(recoveredConflictSync.pushed).toBe(0)
+    expect(adapterB.commandsRoles.has('command:conflict-del')).toBe(false)
+  })
 })

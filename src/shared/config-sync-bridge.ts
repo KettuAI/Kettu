@@ -293,11 +293,17 @@ export interface HostSyncApplyItemOutcome {
 /** Per-category apply outcomes aligned 1:1 with the corresponding `HostSyncApplyRequest` arrays. */
 export interface HostSyncApplyOutcomes {
   customSkillUpserts?: HostSyncApplyItemOutcome[]
+  customSkillDeletes?: HostSyncApplyItemOutcome[]
   pluginUpserts?: HostSyncApplyItemOutcome[]
+  pluginDeletes?: HostSyncApplyItemOutcome[]
   botUpserts?: HostSyncApplyItemOutcome[]
+  botDeletes?: HostSyncApplyItemOutcome[]
   routineUpserts?: HostSyncApplyItemOutcome[]
+  routineDeletes?: HostSyncApplyItemOutcome[]
   providerUpserts?: HostSyncApplyItemOutcome[]
+  providerDeletes?: HostSyncApplyItemOutcome[]
   memoryUpserts?: HostSyncApplyItemOutcome[]
+  memoryDeletes?: HostSyncApplyItemOutcome[]
   projectMetaUpserts?: HostSyncApplyItemOutcome[]
 }
 
