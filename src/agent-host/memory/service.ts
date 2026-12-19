@@ -43,11 +43,12 @@ import {
   MEMORY_LAYERS,
   normalizeMemoryProvidersConfig,
   parsePluginMemoryBackendId,
+  PLUGIN_MEMORY_LIMITS,
   type PluginMemoryBackendInfo,
   type PluginMemoryCapabilities,
 } from '@shared/plugin-memory'
 import { pathKey } from '../paths'
-import { resolvePortableProjectKey } from '../portable-project-key'
+import { buildPortableProjectIdentities, resolvePortableProjectKey } from '../portable-project-key'
 import type { PluginMemoryBackendDispatcher } from '../plugin-runtime/memory-backend'
 import type { InstalledMemoryBackend } from '../plugins/service'
 import { writeFileAtomic, type LogFn } from '../storage'
@@ -128,6 +129,8 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const OVERVIEW_CACHE_MS = 15_000
 /** Max concurrent directory/project filesystem operations during `importScan()`. */
 const IMPORT_SCAN_CONCURRENCY = 8
+/** Max pages fetched per scope when deduplicating against an external plugin backend on import. */
+const IMPORT_LIST_MAX_PAGES = 20
 /** `<time in base 36>-<8 hex>`, so undo record filenames sort chronologically. */
 const UNDO_ID = /^[0-9a-z]{9}-[0-9a-f]{8}$/
 const PLATFORM = process.platform as Platform
@@ -167,13 +170,19 @@ interface PluginUndoRecord {
 
 type UndoRecord = BuiltinUndoRecord | PluginUndoRecord
 
-/** What an import adds to a builtin layer, beside what the layer holds. */
+/** Planned additions for one target scope (global or a single project) during `import()`. */
 interface ImportPlan {
-  layer: BuiltinLayer
+  layer: 'global' | 'project'
+  driver: MemoryBackendDriver | null
+  driverScope: MemoryDriverScope
   entries: MemoryEntry[]
-  /** The title and body of every entry held or added, to skip copies. */
+  /** Normalized title and body of every entry held or scheduled for import, to skip copies. */
   held: Set<string>
   adds: Omit<MemoryEntry, 'id'>[]
+}
+
+function importContentKey(entry: { title: string; body: string }): string {
+  return contentKey({ title: oneLine(entry.title), body: normalizeBody(entry.body) })
 }
 
 interface ResolvedRoute {
@@ -1741,11 +1750,104 @@ export class MemoryService {
     }
   }
 
+  private async listAllEntries(
+    driver: MemoryBackendDriver,
+    scope: MemoryDriverScope,
+  ): Promise<MemoryEntry[]> {
+    if (driver.isBuiltin) {
+      return this.builtin.readLayer(this.builtin.layerFor(scope))
+    }
+    const items: MemoryEntry[] = []
+    const seenIds = new Set<string>()
+    const limit = PLUGIN_MEMORY_LIMITS.maxListLimit
+    let offset = 0
+    for (let page = 0; page < IMPORT_LIST_MAX_PAGES; page++) {
+      const res = await driver.list(scope, { offset, limit })
+      let added = 0
+      for (const entry of res.items) {
+        if (seenIds.has(entry.id)) continue
+        seenIds.add(entry.id)
+        items.push(entry)
+        added++
+      }
+      if (!res.hasMore || res.items.length === 0 || added === 0) break
+      offset += res.items.length
+    }
+    return items
+  }
+
+  private async resolveProjectKeys(
+    targets: readonly { path: string; name: string }[],
+    allProjects: readonly { path: string; name: string }[],
+  ): Promise<Map<string, string>> {
+    const result = new Map<string, string>()
+    if (targets.length === 0) return result
+    const knownKeys = new Set(allProjects.map((project) => pathKey(project.path, PLATFORM)))
+    const combined = [...allProjects]
+    for (const target of targets) {
+      const canonical = pathKey(target.path, PLATFORM)
+      if (!knownKeys.has(canonical)) {
+        knownKeys.add(canonical)
+        combined.push(target)
+      }
+    }
+    const identities = await buildPortableProjectIdentities(
+      combined,
+      this.deps.resolveProjectRepoId,
+      PLATFORM,
+    )
+    const byPath = new Map(
+      identities.map((identity) => [pathKey(identity.project.path, PLATFORM), identity.activeKey]),
+    )
+    for (const target of targets) {
+      const canonical = pathKey(target.path, PLATFORM)
+      const activeKey = byPath.get(canonical)
+      result.set(
+        canonical,
+        activeKey ||
+          (await resolvePortableProjectKey(
+            target,
+            combined,
+            this.deps.resolveProjectRepoId,
+            PLATFORM,
+          )),
+      )
+    }
+    return result
+  }
+
+  private async readLayerEntriesForScan(
+    route: ResolvedRoute,
+    scope: MemoryDriverScope,
+  ): Promise<MemoryEntry[]> {
+    if (!route.driver) return []
+    if (route.driver.isBuiltin) {
+      return this.builtin.readLayer(this.builtin.layerFor(scope))
+    }
+    try {
+      return await this.listAllEntries(route.driver, scope)
+    } catch (error) {
+      const target = scope.project ? `${scope.layer} (${scope.project.name})` : scope.layer
+      this.deps.log(
+        'warn',
+        `Failed to read ${target} memory from ${route.backendId} during import scan: ${(error as Error).message}`,
+      )
+      return []
+    }
+  }
+
   async importScan(): Promise<MemoryImportScan> {
     const projects = this.deps.projects()
     const agents = this.deps.claudeAgents()
+    const globalRoute = this.resolveLayerRoute('global')
+    const projectRoute = this.resolveLayerRoute('project')
+    const routeKey = [
+      `${globalRoute.backendId}:${globalRoute.state}:${globalRoute.capabilities?.write ?? ''}`,
+      `${projectRoute.backendId}:${projectRoute.state}:${projectRoute.capabilities?.write ?? ''}`,
+    ].join('\0')
     const key = [
       String(this.overviewVersion),
+      routeKey,
       projects.map((project) => `${project.path}\0${project.name}`).join('\n'),
       agents.map((agent) => `${agent.agentId}\0${agent.configDir}`).join('\n'),
     ].join('\u0001')
@@ -1804,28 +1906,46 @@ export class MemoryService {
     const nonEmpty = scanned.filter((item) => item.memories.length > 0)
     if (nonEmpty.length === 0) return { sources: [] }
 
-    // Read global builtin memory once and each referenced project layer once with bounded concurrency.
+    // Deduplicate against each layer's active backend driver (never falling back to inactive builtin).
+    const globalRoute = this.resolveLayerRoute('global')
+    const projectRoute = this.resolveLayerRoute('project')
     const uniqueProjects = new Map<string, { path: string; name: string }>()
     for (const item of nonEmpty) {
-      uniqueProjects.set(item.target.project.path, item.target.project)
+      uniqueProjects.set(pathKey(item.target.project.path, PLATFORM), item.target.project)
     }
+    const projectKeys =
+      projectRoute.driver && !projectRoute.driver.isBuiltin
+        ? await this.resolveProjectKeys([...uniqueProjects.values()], projects)
+        : null
     const [globalEntries, projectHeldEntries] = await Promise.all([
-      this.builtin.readLayer(this.builtin.globalLayer()),
-      mapBounded([...uniqueProjects.values()], IMPORT_SCAN_CONCURRENCY, async (project) => {
-        const own = await this.builtin.readLayer(this.builtin.projectLayer(project))
-        return [project.path, new Set(own.map(contentKey))] as const
-      }),
+      this.readLayerEntriesForScan(globalRoute, { layer: 'global' }),
+      mapBounded(
+        [...uniqueProjects.entries()],
+        IMPORT_SCAN_CONCURRENCY,
+        async ([canonical, project]) => {
+          const driverScope: MemoryDriverScope = {
+            layer: 'project',
+            project: {
+              path: project.path,
+              name: project.name,
+              key: projectKeys?.get(canonical) ?? '',
+            },
+          }
+          const own = await this.readLayerEntriesForScan(projectRoute, driverScope)
+          return [canonical, new Set(own.map(importContentKey))] as const
+        },
+      ),
     ])
-    const globalHeld = new Set(globalEntries.map(contentKey))
+    const globalHeld = new Set(globalEntries.map(importContentKey))
     const projectHeld = new Map<string, Set<string>>(projectHeldEntries)
 
     const sources: MemoryImportSource[] = []
     for (const { target, memories } of nonEmpty) {
-      const ownHeld = projectHeld.get(target.project.path)
+      const ownHeld = projectHeld.get(pathKey(target.project.path, PLATFORM))
       const entries = memories.flatMap((memory) => {
         const draft = this.importable(target.folder, memory)
         if (!draft) return []
-        const content = contentKey(draft)
+        const content = importContentKey(draft)
         if (globalHeld.has(content) || ownHeld?.has(content)) return []
         return [
           {
@@ -1848,14 +1968,10 @@ export class MemoryService {
     return { sources }
   }
 
-  private async importPlan(layer: BuiltinLayer): Promise<ImportPlan> {
-    const entries = await this.builtin.readLayer(layer)
-    return { layer, entries, held: new Set(entries.map(contentKey)), adds: [] }
-  }
-
   /**
-   * Copies the sources' entries into their projects' memory, or global memory for the keys in
-   * `global`, skipping what is already there. Refuses the whole import when a layer would overflow.
+   * Copies the sources' entries into their projects' active memory backend, or global memory for
+   * the keys in `global`, skipping what is already there. Refuses the whole import before writing
+   * when a targeted backend is unavailable, read-only, or (for builtin storage) would overflow.
    */
   import(
     sources: { agentId: AgentId; project: string }[],
@@ -1864,75 +1980,228 @@ export class MemoryService {
     return this.exclusive(async () => {
       const toGlobal = new Set(global)
       const agents = this.deps.claudeAgents()
-      const globalPlan = await this.importPlan(this.builtin.globalLayer())
-      const plans = new Map<string, ImportPlan>([[globalPlan.layer.dir, globalPlan]])
-      const done = new Set<string>()
-      const result: MemoryImportResult = { imported: 0, skipped: 0, global: 0 }
+      const allProjects = this.deps.projects()
+      const seenSources = new Set<string>()
+      const uniqueProjects = new Map<string, { path: string; name: string }>()
+      const candidates: Array<{
+        agentId: AgentId
+        projectKey: string
+        draft: MemoryDraft
+        modifiedAt: number
+        targetGlobal: boolean
+      }> = []
+
       for (const source of sources) {
         const agent = agents.find((candidate) => candidate.agentId === source.agentId)
         const known = this.knownProject(source.project)
         if (!agent || !known) {
           throw new MemoryError('not_found', 'An import source names an unknown agent or project.')
         }
-        const layer = this.builtin.projectLayer(known)
-        if (done.has(`${agent.agentId}\u0000${layer.dir}`)) continue
-        done.add(`${agent.agentId}\u0000${layer.dir}`)
-        let own = plans.get(layer.dir)
-        if (!own) {
-          own = await this.importPlan(layer)
-          plans.set(layer.dir, own)
-        }
+        const canonicalProject = pathKey(known.path, PLATFORM)
+        const sourceKey = `${agent.agentId}\u0000${canonicalProject}`
+        if (seenSources.has(sourceKey)) continue
+        seenSources.add(sourceKey)
+        uniqueProjects.set(canonicalProject, known)
+
         const folder = claudeMemoryDir(agent.configDir, known.path)
         const memories = await readClaudeMemory(folder, this.deps.log, this.claudeCache)
         for (const memory of memories) {
           const draft = this.importable(folder, memory)
           if (!draft) continue
-          const content = contentKey(draft)
-          if (own.held.has(content) || globalPlan.held.has(content)) {
-            result.skipped++
-            continue
-          }
-          const into = toGlobal.has(this.importKey(agent.agentId, known.path, memory.file))
-            ? globalPlan
-            : own
-          const at = Math.min(memory.modifiedAt, this.now())
-          into.held.add(content)
-          into.adds.push({
-            ...draft,
-            createdAt: at,
-            updatedAt: at,
-            source: { agentId: agent.agentId, sessionId: null },
+          candidates.push({
+            agentId: agent.agentId,
+            projectKey: canonicalProject,
+            draft,
+            modifiedAt: memory.modifiedAt,
+            targetGlobal: toGlobal.has(this.importKey(agent.agentId, known.path, memory.file)),
           })
-          result.imported++
-          if (into === globalPlan) result.global++
         }
       }
-      for (const { layer, entries, adds } of plans.values()) {
-        if (entries.length + adds.length > MEMORY_ENTRIES_PER_LAYER) {
+
+      const result: MemoryImportResult = { imported: 0, skipped: 0, global: 0 }
+      if (candidates.length === 0) {
+        this.deps.log('info', 'Memory imported 0 entries, skipped 0')
+        return result
+      }
+
+      const needsGlobalWrite = candidates.some((candidate) => candidate.targetGlobal)
+      const globalRoute = this.resolveLayerRoute('global')
+      const projectRoute = this.resolveLayerRoute('project')
+
+      const readImportEntries = async (
+        route: ResolvedRoute,
+        scope: MemoryDriverScope,
+        strict: boolean,
+      ): Promise<MemoryEntry[]> => {
+        if (!route.driver) return []
+        if (strict || route.driver.isBuiltin) {
+          return this.listAllEntries(route.driver, scope)
+        }
+        return this.readLayerEntriesForScan(route, scope)
+      }
+
+      const globalScope: MemoryDriverScope = { layer: 'global' }
+      const globalEntries = await readImportEntries(globalRoute, globalScope, needsGlobalWrite)
+      const globalPlan: ImportPlan = {
+        layer: 'global',
+        driver: globalRoute.driver,
+        driverScope: globalScope,
+        entries: globalEntries,
+        held: new Set(globalEntries.map(importContentKey)),
+        adds: [],
+      }
+
+      const projectsNeedingWrite = new Set(
+        candidates
+          .filter(
+            (candidate) =>
+              !candidate.targetGlobal && !globalPlan.held.has(importContentKey(candidate.draft)),
+          )
+          .map((candidate) => candidate.projectKey),
+      )
+
+      const referencedProjects = [...uniqueProjects.entries()].filter(([canonical]) =>
+        candidates.some((candidate) => candidate.projectKey === canonical),
+      )
+      const portableProjectKeys =
+        projectRoute.driver && !projectRoute.driver.isBuiltin
+          ? await this.resolveProjectKeys(
+              referencedProjects.map(([, known]) => known),
+              allProjects,
+            )
+          : null
+
+      const projectPlans = new Map<string, ImportPlan>()
+      for (const [canonical, known] of referencedProjects) {
+        const driverScope: MemoryDriverScope = {
+          layer: 'project',
+          project: {
+            path: known.path,
+            name: known.name,
+            key: portableProjectKeys?.get(canonical) ?? '',
+          },
+        }
+        const entries = await readImportEntries(
+          projectRoute,
+          driverScope,
+          projectsNeedingWrite.has(canonical),
+        )
+        projectPlans.set(canonical, {
+          layer: 'project',
+          driver: projectRoute.driver,
+          driverScope,
+          entries,
+          held: new Set(entries.map(importContentKey)),
+          adds: [],
+        })
+      }
+
+      for (const candidate of candidates) {
+        const own = projectPlans.get(candidate.projectKey)!
+        const content = importContentKey(candidate.draft)
+        if (own.held.has(content) || globalPlan.held.has(content)) {
+          result.skipped++
+          continue
+        }
+        const into = candidate.targetGlobal ? globalPlan : own
+        const at = Math.min(candidate.modifiedAt, this.now())
+        into.held.add(content)
+        into.adds.push({
+          ...candidate.draft,
+          createdAt: at,
+          updatedAt: at,
+          source: { agentId: candidate.agentId, sessionId: null },
+        })
+      }
+
+      const plans: ImportPlan[] = [globalPlan, ...projectPlans.values()]
+      for (const plan of plans) {
+        if (plan.adds.length === 0) continue
+        const { driver } = this.requireDriver(plan.layer)
+        plan.driver = driver
+        if (!driver.capabilities.write) {
           throw new MemoryError(
-            'full',
-            `${layer.heading} would go past its limit of ${MEMORY_ENTRIES_PER_LAYER} entries. Remove some first.`,
+            'read_only',
+            `${plan.layer} memory is read-only and does not allow creating entries.`,
+            'read_only',
+          )
+        }
+        if (driver.isBuiltin) {
+          const builtinLayer = this.builtin.layerFor(plan.driverScope)
+          if (plan.entries.length + plan.adds.length > MEMORY_ENTRIES_PER_LAYER) {
+            throw new MemoryError(
+              'full',
+              `${builtinLayer.heading} would go past its limit of ${MEMORY_ENTRIES_PER_LAYER} entries. Remove some first.`,
+            )
+          }
+        } else if (
+          plan.layer === 'project' &&
+          plan.driverScope.project &&
+          !plan.driverScope.project.key
+        ) {
+          plan.driverScope = await this.toDriverScope(
+            { layer: 'project', project: plan.driverScope.project.path },
+            true,
           )
         }
       }
-      for (const { layer, entries, adds } of plans.values()) {
-        if (adds.length === 0) continue
-        const taken = new Set([
-          ...entries.map((entry) => entry.id),
-          ...(await this.builtin.ids(layer)),
-        ])
-        const written: MemoryEntry[] = []
-        await this.builtin.prepare(layer)
-        for (const add of adds) {
-          const entry = { id: newId(add.title, taken), ...add }
-          taken.add(entry.id)
-          await writeFileAtomic(path.join(layer.dir, `${entry.id}.md`), formatEntry(entry))
-          written.push(entry)
+
+      // Write external plugin targets before builtin layers so an immediate external failure
+      // leaves local Markdown files untouched.
+      const orderedPlans = [
+        ...plans.filter((plan) => plan.adds.length > 0 && !plan.driver!.isBuiltin),
+        ...plans.filter((plan) => plan.adds.length > 0 && plan.driver!.isBuiltin),
+      ]
+
+      try {
+        for (const plan of orderedPlans) {
+          const driver = plan.driver!
+          if (driver.isBuiltin) {
+            const builtinLayer = this.builtin.layerFor(plan.driverScope)
+            const taken = new Set([
+              ...plan.entries.map((entry) => entry.id),
+              ...(await this.builtin.ids(builtinLayer)),
+            ])
+            const written: MemoryEntry[] = []
+            await this.builtin.prepare(builtinLayer)
+            for (const add of plan.adds) {
+              const entry = { id: newId(add.title, taken), ...add }
+              taken.add(entry.id)
+              await writeFileAtomic(
+                path.join(builtinLayer.dir, `${entry.id}.md`),
+                formatEntry(entry),
+              )
+              written.push(entry)
+              result.imported++
+              if (plan.layer === 'global') result.global++
+            }
+            await this.builtin.writeIndex(builtinLayer, [...plan.entries, ...written])
+            continue
+          }
+
+          for (const add of plan.adds) {
+            try {
+              await driver.create(
+                plan.driverScope,
+                { title: add.title, description: add.description, body: add.body },
+                add.source,
+              )
+              result.imported++
+              if (plan.layer === 'global') result.global++
+            } catch (error) {
+              if (error instanceof MemoryError && error.pluginCode === 'duplicate') {
+                result.skipped++
+                continue
+              }
+              throw error
+            }
+          }
         }
-        await this.builtin.writeIndex(layer, [...entries, ...written])
+      } finally {
+        if (result.imported > 0) this.changed()
       }
+
       this.deps.log('info', `Memory imported ${result.imported} entries, skipped ${result.skipped}`)
-      if (result.imported > 0) this.changed()
       return result
     })
   }
