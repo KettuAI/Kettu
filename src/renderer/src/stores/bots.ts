@@ -714,13 +714,25 @@ function resolveLegacyGrants(raw: BotView): BotGrant[] {
  * fields (such as `grants` from pre-grant daemons, legacy avatar presets, or partial `limits`)
  * never crash the renderer. Returns `raw` unchanged when already well-formed.
  */
-/** The session of the chat a Bot's page shows: the picked one while open, else the main chat's. */
+/** Resolves the session ID of the chat shown on `bot`'s page, matching `BotWorkbench`. */
+export function resolveShownBotChatSession(
+  bot: Pick<BotView, 'id' | 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'> | undefined,
+  chatShown: Readonly<Record<string, string>> | undefined,
+): string | null {
+  if (!bot) return null
+  const openChats = botChats(bot).filter((item) => !item.archived)
+  const shownId = chatShown?.[bot.id]
+  if (shownId) {
+    const matched = openChats.find((item) => item.id === shownId)
+    if (matched) return matched.sessionId
+  }
+  return (openChats[0] ? openChats[0].sessionId : bot.mainSessionId) ?? null
+}
+
+/** The session of the chat a Bot's page shows: the picked one while open, else the first open chat. */
 export function shownBotChatSession(botId: string): string | null {
   const state = useBotsStore.getState()
-  const bot = state.byId[botId]
-  if (!bot) return null
-  const chat = botChats(bot).find((item) => !item.archived && item.id === state.chatShown?.[botId])
-  return (chat ? chat.sessionId : bot.mainSessionId) ?? null
+  return resolveShownBotChatSession(state.byId[botId], state.chatShown)
 }
 
 /** Stable signature of Bot IDs whose project work sessions default to shown in the project sidebar. */

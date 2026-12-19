@@ -4146,11 +4146,29 @@ describe('BotManager & BotTools', () => {
     manager.portClosed('port-remote')
     expect(manager.showingPortsForMainSession(mainSessionId)).toEqual([])
 
-    // Resetting the main conversation stops treating the retired main session as shown.
-    await manager.show(bot.id, 'port-desktop')
+    // Resetting the main conversation clears explicit shownChats on the moved-out main session
+    // so the retired chat stops counting as shown and the next main session is tracked immediately.
+    await manager.show(bot.id, 'port-desktop', mainSessionId)
     expect(manager.showingPortsForMainSession(mainSessionId)).toEqual(['port-desktop'])
     await manager.resetMain(bot.id)
     expect(manager.showingPortsForMainSession(mainSessionId)).toEqual([])
+
+    const nextMain = await manager.sendMain(
+      { botId: bot.id, text: 'Fresh topic' },
+      { portId: 'port-desktop' },
+    )
+    expect(manager.showingPortsForMainSession(nextMain.sessionId)).toEqual(['port-desktop'])
+
+    // Opening a brand-new sibling chat and sending its first message immediately binds the sending
+    // desktop port to the new chat session before any follow-up bots.show round-trip arrives.
+    const createdChat = await manager.newChat(bot.id)
+    await manager.show(bot.id, 'port-desktop')
+    const sentSibling = await manager.sendChat(
+      { botId: bot.id, chatId: createdChat.chatId, text: 'Open roles settings' },
+      { portId: 'port-desktop' },
+    )
+    expect(manager.showingPortsForMainSession(sentSibling.sessionId)).toEqual(['port-desktop'])
+    expect(manager.showingPortsForMainSession(nextMain.sessionId)).toEqual([])
   })
 
   it('runs owner dispatches up to a full grant with mode/serviceTier and caps external channels at read-only', async () => {

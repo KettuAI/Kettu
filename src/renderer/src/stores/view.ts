@@ -1593,7 +1593,9 @@ export function shownLayoutSessions(state: ViewStore): string[] {
 /** The Bot whose workbench is currently shown in front, or null when viewing another page. */
 export function shownBotId(state: Pick<ViewStore, 'main' | 'settings'>): string | null {
   if (state.settings.open) return null
-  return state.main.kind === 'bot' ? state.main.botId : null
+  if (state.main.kind === 'bot') return state.main.botId
+  if (state.main.kind === 'bot-edit' && state.main.botId !== null) return state.main.botId
+  return null
 }
 
 /** The workflow task currently shown in front, or null when viewing another page. */
