@@ -287,7 +287,7 @@ export function TrendCard({
             const item = (
               <>
                 <i style={{ background: color(id) }} />
-                {usageAgentName(id)}
+                {usageAgentName(id, series)}
                 <b className="k-num">{format(totals[id] ?? 0)}</b>
               </>
             )
@@ -499,7 +499,7 @@ export function TrendCard({
                       <TipRow
                         key={id}
                         color={color(id)}
-                        label={usageAgentName(id)}
+                        label={usageAgentName(id, series)}
                         value={format(chosenBar.byAgent[id]!)}
                       />
                     ))}

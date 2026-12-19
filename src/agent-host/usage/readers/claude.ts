@@ -177,10 +177,16 @@ function text(value: unknown): string | null {
 }
 
 /** cc-switch's choice among a message's lines: one with a stop_reason, then the most output. */
-function replaces(known: Message | undefined, stopped: boolean, output: number): boolean {
+function replaces(
+  known: Message | undefined,
+  stopped: boolean,
+  output: number,
+  cacheWrite1h: number,
+): boolean {
   if (!known) return true
   if (stopped !== known.stopped) return stopped
-  return output > known.row.output
+  if (output !== known.row.output) return output > known.row.output
+  return cacheWrite1h > known.row.cacheWrite1h
 }
 
 function readLine(
@@ -201,7 +207,8 @@ function readLine(
   const id = message.id
   const stopped = typeof message.stop_reason === 'string'
   const output = count(usage.output_tokens)
-  if (!replaces(messages.get(id), stopped, output)) return
+  const cacheWrite1h = count(usage.cache_creation?.ephemeral_1h_input_tokens)
+  if (!replaces(messages.get(id), stopped, output, cacheWrite1h)) return
   const at = typeof line.timestamp === 'string' ? Date.parse(line.timestamp) : NaN
   messages.set(id, {
     stopped,
@@ -219,7 +226,7 @@ function readLine(
       cacheRead: count(usage.cache_read_input_tokens),
       cacheWrite: count(usage.cache_creation_input_tokens),
       // Read apart only here; the total still includes it.
-      cacheWrite1h: count(usage.cache_creation?.ephemeral_1h_input_tokens),
+      cacheWrite1h,
       turn: 0,
     },
   })

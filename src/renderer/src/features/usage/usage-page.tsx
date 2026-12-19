@@ -530,7 +530,7 @@ function AgentPicker({ page }: { page: PageData | null }) {
         { value: 'all', label: t('page.allAgents') },
         ...choices.map((id, i) => ({
           value: id,
-          label: usageAgentName(id),
+          label: usageAgentName(id, choices),
           logo: <AgentMark agent={id} size={16} />,
           divider: i === 0,
         })),
@@ -1357,7 +1357,7 @@ function Footnote({
   const sources = (['log', 'kettu'] as const).flatMap((source) => {
     const ids = bySource.get(source)
     if (!ids) return []
-    const agents = list.format(ids.map((id) => usageAgentName(id)))
+    const agents = list.format(ids.map((id) => usageAgentName(id, page.summary.agents)))
     return [t(source === 'log' ? 'foot.logs' : 'foot.kettu', { agents, count: ids.length })]
   })
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone

@@ -5,7 +5,7 @@ import {
   mergedAccountTitle,
   type PlanAccountPlace,
 } from '@shared/plan-accounts'
-import { windowParts } from '@shared/plan-limits'
+import { windowParts, type WindowKind } from '@shared/plan-limits'
 import { joinPlanTier, planTier } from '@renderer/lib/plan-tier'
 import { planName } from '@shared/session-groups'
 import { limitLevel, orderPlanWindows, type LimitLevel } from '@renderer/lib/plan-limit'
@@ -26,27 +26,44 @@ const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
-/** How long a plan window runs, which orders the rings; null when its id does not say. */
-export function windowLength(window: string): number | null {
-  if (window === 'five_hour' || window === 'rolling' || window.startsWith('five_hour_')) {
-    return 5 * HOUR
+function durationForKind(kind: WindowKind | null, count: number | null): number | null {
+  switch (kind) {
+    case 'five_hour':
+      return 5 * HOUR
+    case 'daily':
+      return DAY
+    case 'seven_day':
+      return 7 * DAY
+    case 'monthly':
+      return 30 * DAY
+    case 'annual':
+      return 365 * DAY
+    case 'minutes':
+      return count !== null ? count * MINUTE : null
+    case 'hours':
+      return count !== null ? count * HOUR : null
+    case 'days':
+      return count !== null ? count * DAY : null
+    default:
+      return null
   }
-  if (window === 'seven_day' || window === 'weekly' || window.startsWith('seven_day_')) {
-    return 7 * DAY
-  }
-  if (window === 'monthly') return 30 * DAY
-  if (window === 'annual') return 365 * DAY
-  const counted = /^(\d+)_(minute|hour|day)$/.exec(window)
-  if (!counted) return null
-  return Number(counted[1]) * { minute: MINUTE, hour: HOUR, day: DAY }[counted[2]!]!
 }
 
-/**
- * A window that counts one model or model group, such as Claude Code's weekly Fable window or
- * Antigravity's 5-hour window for its Gemini models.
- */
-const perModel = (window: string): boolean =>
-  window.startsWith('seven_day_') || window.startsWith('five_hour_')
+/** How long a plan window runs, which orders the rings; null when its id does not say. */
+export function windowLength(window: string | Pick<PlanLimit, 'window' | 'label'>): number | null {
+  const limit = typeof window === 'string' ? { window, label: '' } : window
+  const parts = windowParts(limit)
+  const resolved = durationForKind(parts.kind, parts.count)
+  if (resolved !== null) return resolved
+  // Fallback when callers pass a bare suffixed pool id (e.g. `gpt_5_3_codex_spark_five_hour`) without label.
+  const rawId = typeof limit.window === 'string' ? limit.window : ''
+  const colon = rawId.indexOf(':')
+  const id = colon >= 0 ? rawId.slice(colon + 1) : rawId
+  const suffix = /_(five_hour|seven_day|daily|monthly|annual|\d+_(?:minute|hour|day))$/.exec(id)
+  if (!suffix) return null
+  const tail = windowParts({ window: suffix[1]!, label: '' })
+  return durationForKind(tail.kind, tail.count)
+}
 
 export interface CardRing {
   limit: PlanLimit
@@ -68,12 +85,15 @@ export function cardRings(limits: readonly PlanLimit[], now: number): CardRing[]
   const ordered = orderPlanWindows(
     limits
       .filter((limit) => limit.usedPercent !== null)
-      .map((limit) => ({
-        item: limit,
-        scope: windowParts(limit).scope,
-        length: windowLength(limit.window) ?? -1,
-        perModel: perModel(limit.window),
-      })),
+      .map((limit) => {
+        const parts = windowParts(limit)
+        return {
+          item: limit,
+          scope: parts.scope,
+          length: windowLength(limit) ?? -1,
+          perModel: parts.scope !== null,
+        }
+      }),
   )
   return ordered.map((limit) => {
     const stale = limit.resetsAt !== null && limit.resetsAt <= now
@@ -402,7 +422,7 @@ export interface WindowPace {
 export function windowPace(limit: PlanLimit, now: number): WindowPace | null {
   if (limit.amount || limit.usedPercent === null || limit.resetsAt === null) return null
   if (limit.resetsAt <= now) return null
-  const length = windowLength(limit.window)
+  const length = windowLength(limit)
   if (length === null) return null
   const elapsed = length - Math.min(limit.resetsAt - now, length)
   const passed = elapsed / length
@@ -493,7 +513,7 @@ export function planCardResetPlan(rings: readonly CardRing[], now: number): Plan
     .sort((a, b) => a.ring.limit.resetsAt! - b.ring.limit.resetsAt!)
 
   if (upcoming.length === 0) {
-    const allUntimed = windows.every((slot) => windowLength(slot.ring.limit.window) === null)
+    const allUntimed = windows.every((slot) => windowLength(slot.ring.limit) === null)
     return { windows, footerReset: allUntimed ? { kind: 'none' } : { kind: 'not-started' } }
   }
 

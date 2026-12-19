@@ -14,6 +14,7 @@ import {
   detailedModelRows,
   detailedProjectRows,
   figures,
+  fromCache,
   metricValue,
   oneDay,
   tokenParts,
@@ -295,6 +296,8 @@ export function formatUsageJson(input: UsageExportInput): string {
     unpricedTokens: parts.unpricedTokens,
   })
 
+  const cacheOfTotal = fromCache(data.facts.parts).share
+
   const payload = {
     schemaVersion: 1,
     exportedAt,
@@ -317,6 +320,7 @@ export function formatUsageJson(input: UsageExportInput): string {
       tokens: data.facts.tokens,
       ...formatParts(data.facts.parts),
       cacheShare: data.facts.cacheShare === null ? null : roundNumber(data.facts.cacheShare, 4),
+      cacheShareOfTotal: cacheOfTotal === null ? null : roundNumber(cacheOfTotal, 4),
       activeDays: data.facts.activeDays,
       days: data.facts.days,
     },
