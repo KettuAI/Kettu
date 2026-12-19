@@ -30,6 +30,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { newRoutineDraftKey } from '@shared/routine-new-draft'
 import {
   countRoutinesByOwnership,
   filterRoutinesByOwnership,
@@ -259,7 +260,7 @@ export default function RoutinesPage() {
   if (!loaded) {
     body = <LoadingGroup />
   } else if (empty) {
-    body = <Examples />
+    body = <Examples hostId={hostId} />
   } else if (filterEmpty) {
     body = (
       <div className="ui-sg-card k-rpage__filter-empty">
@@ -328,7 +329,7 @@ export default function RoutinesPage() {
                 size="md"
                 icon={<Icon icon={PlusSignIcon} size={15} />}
                 onClick={() => {
-                  clearNewRoutineDraft()
+                  clearNewRoutineDraft(newRoutineDraftKey({ fixedHost: hostId }))
                   openRoutine(null)
                 }}
               >
@@ -934,7 +935,7 @@ function WeekDots() {
 }
 
 /** With no routines: what a routine is and New routine, then examples to start from. */
-function Examples() {
+function Examples({ hostId }: { hostId: string | null | undefined }) {
   const { t } = useTranslation('routines')
   return (
     <>
@@ -945,7 +946,10 @@ function Examples() {
         <Button
           size="md"
           icon={<Icon icon={PlusSignIcon} size={15} />}
-          onClick={() => openRoutine(null)}
+          onClick={() => {
+            clearNewRoutineDraft(newRoutineDraftKey({ fixedHost: hostId }))
+            openRoutine(null)
+          }}
         >
           {t('page.new')}
         </Button>
