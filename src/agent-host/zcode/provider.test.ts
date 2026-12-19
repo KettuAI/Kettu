@@ -77,6 +77,7 @@ const BUILTIN = '/opt/ZCode/resources/config/provider/zcode-builtin.json'
 
 interface Rig {
   connection: ZCodeConnection
+  reconnect: () => Promise<ZCodeConnection>
   calls: HostedSpawnOptions[]
   runs: string
   authStates: string[]
@@ -93,6 +94,7 @@ async function rig(
 ): Promise<Rig> {
   const root = await tempDir()
   const home = path.join(root, 'home')
+  const kettuDir = path.join(root, 'kettu-ext')
   await mkdir(home, { recursive: true })
   const runs = path.join(root, 'provider-runs')
   const calls: HostedSpawnOptions[] = []
@@ -133,18 +135,23 @@ async function rig(
     shell: false,
     display: { command: '/opt/ZCode/zcode', args: [], env: {} },
   }
-  const connection = new ZCodeConnection({
-    def: ZCODE,
-    hooks,
-    spec,
-    env: { HOME: home },
-    home,
-    platform: 'linux',
-    spawn,
-    ...(options.providerRuns === false ? {} : { providerRuns: runs }),
-  })
-  await connection.initialize()
-  return { connection, calls, runs, authStates, files }
+  const makeConnection = async (): Promise<ZCodeConnection> => {
+    const conn = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec,
+      env: { HOME: home },
+      home,
+      platform: 'linux',
+      kettuDir,
+      spawn,
+      ...(options.providerRuns === false ? {} : { providerRuns: runs }),
+    })
+    await conn.initialize()
+    return conn
+  }
+  const connection = await makeConnection()
+  return { connection, reconnect: makeConnection, calls, runs, authStates, files }
 }
 
 const turn = [{ type: 'text', text: 'hi' }] as const
@@ -218,17 +225,23 @@ describe('a ZCode session on a model API', () => {
   })
 
   it('moves to another model by rewriting the file before the conversation has begun', async () => {
-    const { connection, files } = await rig()
+    const { connection, reconnect, files } = await rig()
     const { sessionId } = await connection.newSession('/repo', launch())
-    const options = await connection.setConfigOption(sessionId, 'model', 'model-b')
-    await connection.prompt(sessionId, turn)
+    await connection.closeSession(sessionId)
+    connection.close()
+    const restarted = await reconnect()
+    const resumed = await restarted.resumeSession(sessionId, '/repo', launch())
+    expect(resumed.config.find((option) => option.id === 'model')?.choices).toHaveLength(2)
+    const options = await restarted.setConfigOption(sessionId, 'model', 'model-b')
+    await restarted.prompt(sessionId, turn)
 
     expect(options.find((option) => option.id === 'model')?.value).toBe('model-b')
     expect(JSON.parse(files[0]!).config.defaultModelSelection.modelId).toBe('model-b')
+    restarted.close()
   })
 
   it('keeps the model of a conversation that has begun, which ZCode would not change on resume', async () => {
-    const { connection, files } = await rig()
+    const { connection, reconnect, calls, files } = await rig()
     const { sessionId } = await connection.newSession('/repo', launch())
     await connection.prompt(sessionId, turn)
 
@@ -239,6 +252,28 @@ describe('a ZCode session on a model API', () => {
     expect(options.find((option) => option.id === 'model')?.choices).toHaveLength(1)
     await connection.prompt(sessionId, turn)
     expect(JSON.parse(files[1]!).config.defaultModelSelection.modelId).toBe('model-a')
+
+    // After closeSession reconnect, providerConfigOptions still marks the session as begun and resumes it.
+    await connection.closeSession(sessionId)
+    const afterClose = await connection.resumeSession(sessionId, '/repo', launch())
+    expect(afterClose.config.find((option) => option.id === 'model')?.choices).toHaveLength(1)
+    await expect(connection.setConfigOption(sessionId, 'model', 'model-b')).rejects.toMatchObject({
+      kind: 'agent_error',
+    })
+    await connection.prompt(sessionId, turn)
+    expect(calls[2]?.args.slice(-2)).toEqual(['--resume', 'sess_1'])
+
+    // After full connection close + restart, the persisted remoteSessionId keeps model locked and resumes.
+    connection.close()
+    const restarted = await reconnect()
+    const afterRestart = await restarted.resumeSession(sessionId, '/repo', launch())
+    expect(afterRestart.config.find((option) => option.id === 'model')?.choices).toHaveLength(1)
+    await expect(restarted.setConfigOption(sessionId, 'model', 'model-b')).rejects.toMatchObject({
+      kind: 'agent_error',
+    })
+    await restarted.prompt(sessionId, turn)
+    expect(calls[3]?.args.slice(-2)).toEqual(['--resume', 'sess_1'])
+    restarted.close()
   })
 
   it('takes its folder away when the session ends or the connection closes', async () => {

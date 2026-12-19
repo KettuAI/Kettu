@@ -562,4 +562,248 @@ describe('ZCodeConnection', () => {
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(spawnCount).toBe(1)
   })
+
+  it('persists remoteSessionId across closeSession reconnect, idle close, and restart (#7599)', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const isolated = path.join(root, 'isolated')
+    const kettuDir = path.join(root, 'kettu-ext')
+    await mkdir(home, { recursive: true })
+    await mkdir(isolated, { recursive: true })
+
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      authState: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+    const spec = {
+      command: '/usr/local/bin/zcode',
+      args: [],
+      env: {},
+      shell: false,
+      display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+    }
+
+    const calls: HostedSpawnOptions[] = []
+    let nextRemoteId = 'remote-turn-1'
+    const spawn: HostedSpawn = (opts) => {
+      calls.push(opts)
+      const remoteId = nextRemoteId
+      return mockChild(({ stdout, close }) => {
+        if (opts.args.includes('--json')) {
+          stdout.write(JSON.stringify({ sessionId: remoteId, response: 'collected' }))
+          close(0)
+          return
+        }
+        stdout.write(`${JSON.stringify({ type: 'result', sessionId: remoteId, response: 'ok' })}\n`)
+        close(0)
+      }, opts.signal)
+    }
+
+    const makeConn = (extraEnv: Record<string, string> = {}, withKettuDir = true) =>
+      new ZCodeConnection({
+        def: ZCODE,
+        hooks,
+        spec,
+        env: { HOME: home, ...extraEnv },
+        home,
+        platform: 'darwin',
+        ...(withKettuDir ? { kettuDir } : {}),
+        cliVersion: '4.0.0',
+        spawn,
+      })
+
+    // 1. Reconnect via closeSession() + resumeSession() on the same connection preserves --resume.
+    const conn1 = makeConn()
+    await conn1.initialize()
+    const opened = await conn1.newSession('/repo')
+    const { target } = createTarget()
+    conn1.register(opened.sessionId, target)
+    await conn1.prompt(opened.sessionId, [{ type: 'text', text: 'first turn' }])
+    expect(calls[0]?.args).not.toContain('--resume')
+
+    await conn1.closeSession(opened.sessionId)
+    await conn1.resumeSession(opened.sessionId, '/repo')
+    conn1.register(opened.sessionId, target)
+    nextRemoteId = 'remote-turn-2'
+    await conn1.prompt(opened.sessionId, [{ type: 'text', text: 'after closeSession' }])
+    const reconnectResumeIdx = calls[1]!.args.indexOf('--resume')
+    expect(reconnectResumeIdx).toBeGreaterThanOrEqual(0)
+    expect(calls[1]!.args[reconnectResumeIdx + 1]).toBe('remote-turn-1')
+
+    // 2. Idle release / app restart (conn.close() + brand new ZCodeConnection) restores updated remoteSessionId.
+    conn1.close()
+    const conn2 = makeConn()
+    // Even without calling initialize() first, resumeSession() lazily loads the persisted map.
+    await conn2.resumeSession(opened.sessionId, '/repo')
+    await conn2.prompt(opened.sessionId, [{ type: 'text', text: 'after restart' }])
+    const restartResumeIdx = calls[2]!.args.indexOf('--resume')
+    expect(restartResumeIdx).toBeGreaterThanOrEqual(0)
+    expect(calls[2]!.args[restartResumeIdx + 1]).toBe('remote-turn-2')
+
+    // 3. Unprompted synthetic session stays unbegun (no --resume) after close + restart.
+    const unprompted = await conn2.newSession('/repo')
+    await conn2.closeSession(unprompted.sessionId)
+    conn2.close()
+
+    const conn3 = makeConn()
+    await conn3.initialize()
+    await conn3.resumeSession(unprompted.sessionId, '/repo')
+    nextRemoteId = 'remote-from-collect'
+    expect(await conn3.collect(unprompted.sessionId, 'collect first turn')).toEqual(['collected'])
+    expect(calls[3]?.args).not.toContain('--resume')
+
+    // 4. remoteSessionId learned by collect() also persists across restart.
+    conn3.close()
+    const conn4 = makeConn()
+    await conn4.initialize()
+    await conn4.resumeSession(unprompted.sessionId, '/repo')
+    await conn4.prompt(unprompted.sessionId, [{ type: 'text', text: 'after collect restart' }])
+    const collectRestartIdx = calls[4]!.args.indexOf('--resume')
+    expect(collectRestartIdx).toBeGreaterThanOrEqual(0)
+    expect(calls[4]!.args[collectRestartIdx + 1]).toBe('remote-from-collect')
+
+    // 5. Isolated ZCODE_DATA_BASE_DIR instance sharing kettuDir does not read or overwrite default mappings.
+    const isolatedConn = makeConn({ ZCODE_DATA_BASE_DIR: isolated })
+    await isolatedConn.initialize()
+    await isolatedConn.resumeSession(opened.sessionId, '/repo')
+    nextRemoteId = 'isolated-remote-1'
+    await isolatedConn.prompt(opened.sessionId, [{ type: 'text', text: 'isolated instance' }])
+    expect(calls[5]?.args).not.toContain('--resume')
+    isolatedConn.close()
+
+    // Default instance mapping remains intact after isolated instance wrote its own map.
+    await conn4.closeSession(opened.sessionId)
+    await conn4.resumeSession(opened.sessionId, '/repo')
+    await conn4.prompt(opened.sessionId, [{ type: 'text', text: 'default still intact' }])
+    const defaultIntactIdx = calls[6]!.args.indexOf('--resume')
+    expect(defaultIntactIdx).toBeGreaterThanOrEqual(0)
+    expect(calls[6]!.args[defaultIntactIdx + 1]).toBe('remote-turn-2')
+
+    // 6. Hidden sessions are never persisted to disk, and deleteSession clears persisted mappings.
+    const hidden = await conn4.newSession('/repo', { hidden: 'titles' })
+    nextRemoteId = 'hidden-remote-1'
+    await conn4.prompt(hidden.sessionId, [{ type: 'text', text: 'hidden turn' }])
+    await conn4.deleteSession(opened.sessionId)
+    conn4.close()
+
+    const conn5 = makeConn()
+    await conn5.initialize()
+    await conn5.resumeSession(hidden.sessionId, '/repo')
+    await conn5.prompt(hidden.sessionId, [{ type: 'text', text: 'hidden after restart' }])
+    expect(calls[8]?.args).not.toContain('--resume')
+
+    await conn5.resumeSession(opened.sessionId, '/repo')
+    await conn5.prompt(opened.sessionId, [{ type: 'text', text: 'deleted after restart' }])
+    expect(calls[9]?.args).not.toContain('--resume')
+    conn5.close()
+
+    // 7. Even without kettuDir, closeSession + resumeSession on the same connection keeps remoteSessionId in memory.
+    const memoryOnlyConn = makeConn({}, false)
+    await memoryOnlyConn.initialize()
+    const memSession = await memoryOnlyConn.newSession('/repo')
+    nextRemoteId = 'mem-remote-1'
+    await memoryOnlyConn.prompt(memSession.sessionId, [{ type: 'text', text: 'mem turn 1' }])
+    await memoryOnlyConn.closeSession(memSession.sessionId)
+    await memoryOnlyConn.resumeSession(memSession.sessionId, '/repo')
+    await memoryOnlyConn.prompt(memSession.sessionId, [{ type: 'text', text: 'mem turn 2' }])
+    const memResumeIdx = calls[11]!.args.indexOf('--resume')
+    expect(memResumeIdx).toBeGreaterThanOrEqual(0)
+    expect(calls[11]!.args[memResumeIdx + 1]).toBe('mem-remote-1')
+    memoryOnlyConn.close()
+  })
+
+  it('does not resurrect a deleted session mapping when an aborted turn flushes a result line', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const kettuDir = path.join(root, 'kettu-ext')
+    await mkdir(home, { recursive: true })
+
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      authState: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+    const spec = {
+      command: '/usr/local/bin/zcode',
+      args: [],
+      env: {},
+      shell: false,
+      display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+    }
+
+    let spawnedReady!: () => void
+    const spawned = new Promise<void>((resolve) => {
+      spawnedReady = resolve
+    })
+    const calls: HostedSpawnOptions[] = []
+    const spawn: HostedSpawn = (opts) => {
+      calls.push(opts)
+      if (calls.length === 1) {
+        const proc = new EventEmitter() as ChildProcess
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const stderr = new PassThrough()
+        Object.assign(proc, { stdin, stdout, stderr })
+        opts.signal?.addEventListener(
+          'abort',
+          () => {
+            stdout.write(
+              `${JSON.stringify({ type: 'result', sessionId: 'zombie-remote', response: 'aborted' })}\n`,
+            )
+            stdout.end()
+            stderr.end()
+            proc.emit('close', null, null)
+          },
+          { once: true },
+        )
+        queueMicrotask(() => spawnedReady())
+        return proc
+      }
+      return mockChild(({ stdout, close }) => {
+        stdout.write(
+          `${JSON.stringify({ type: 'result', sessionId: 'fresh-remote', response: 'ok' })}\n`,
+        )
+        close(0)
+      }, opts.signal)
+    }
+
+    const conn1 = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec,
+      env: { HOME: home },
+      home,
+      platform: 'darwin',
+      kettuDir,
+      spawn,
+    })
+    await conn1.initialize()
+    const opened = await conn1.newSession('/repo')
+    const turn = conn1.prompt(opened.sessionId, [{ type: 'text', text: 'in flight' }])
+    await spawned
+    await conn1.deleteSession(opened.sessionId)
+    expect(await turn).toEqual({ stopReason: 'cancelled', tokens: null, models: [] })
+    conn1.close()
+
+    const conn2 = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec,
+      env: { HOME: home },
+      home,
+      platform: 'darwin',
+      kettuDir,
+      spawn,
+    })
+    await conn2.initialize()
+    await conn2.resumeSession(opened.sessionId, '/repo')
+    await conn2.prompt(opened.sessionId, [{ type: 'text', text: 'after delete' }])
+    expect(calls[1]?.args).not.toContain('--resume')
+    conn2.close()
+  })
 })
