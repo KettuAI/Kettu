@@ -562,4 +562,89 @@ describe('unified cross-host session dispatch (end-to-end two hosts)', () => {
     )
     expect(wakeReports).toEqual([])
   })
+
+  it('keeps distinct report cards and monotonic rounds across 4 consecutive cross-host follow-up rounds (#7594)', async () => {
+    const { hostA, hostB, portA } = await setupTwoHosts()
+
+    const originA = await portA.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: hostA.project,
+    })
+    await portA.open(originA.id)
+    await portA.untilStatus(originA.id, 'ready')
+
+    const startedRes = await callSessionMcpTool(hostA, originA.id, hostA.project, 'start_session', {
+      host: REMOTE_HOST_ID,
+      project: hostB.project,
+      agent: 'fake-agent',
+      title: 'Multi-round remote worker',
+      prompt: 'Round 1 prompt',
+      report: true,
+    })
+    expect(startedRes.isError).toBeUndefined()
+    const remoteChildId = (startedRes.structuredContent as { id: string }).id
+
+    const waitForRound = async (round: number) => {
+      await waitFor(async () => {
+        const entries = await snapshotEntries(portA, originA.id)
+        const reportCards = entries.filter(
+          (e): e is RemoteDelegationEntry =>
+            e.kind === 'remote_delegation' &&
+            e.targetSessionId === remoteChildId &&
+            e.phase === 'report',
+        )
+        const wakeReports = entries.filter(
+          (e): e is UserEntry =>
+            e.kind === 'user' && e.from?.sessionId === remoteChildId && e.from?.ended !== undefined,
+        )
+        return reportCards.length >= round && wakeReports.length >= round ? true : null
+      })
+    }
+
+    await waitForRound(1)
+
+    for (const round of [2, 3, 4]) {
+      const sent = await callSessionMcpTool(hostA, originA.id, hostA.project, 'send_message', {
+        host: REMOTE_HOST_ID,
+        id: remoteChildId,
+        text: `Round ${round} follow-up`,
+        report: true,
+      })
+      expect(sent.isError).toBeUndefined()
+      await waitForRound(round)
+    }
+
+    const entries = await snapshotEntries(portA, originA.id)
+    const startedCard = entries.find(
+      (e): e is RemoteDelegationEntry =>
+        e.kind === 'remote_delegation' &&
+        e.targetSessionId === remoteChildId &&
+        e.phase === 'started',
+    )
+    expect(startedCard).toBeDefined()
+    const rootId = startedCard!.delegationId
+
+    const reportCards = entries.filter(
+      (e): e is RemoteDelegationEntry =>
+        e.kind === 'remote_delegation' &&
+        e.targetSessionId === remoteChildId &&
+        e.phase === 'report',
+    )
+    expect(reportCards.map((card) => card.delegationId)).toEqual([
+      rootId,
+      `${rootId}-r2`,
+      `${rootId}-r3`,
+      `${rootId}-r4`,
+    ])
+
+    const wakeReports = entries.filter(
+      (e): e is UserEntry =>
+        e.kind === 'user' && e.from?.sessionId === remoteChildId && e.from?.ended !== undefined,
+    )
+    expect(wakeReports.map((entry) => entry.from?.ended?.round)).toEqual([1, 2, 3, 4])
+    for (const [index, entry] of wakeReports.entries()) {
+      const text = entry.content.map((part) => (part.type === 'text' ? part.text : '')).join('')
+      expect(text).toContain(`(round ${index + 1})`)
+    }
+  })
 })
