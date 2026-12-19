@@ -237,7 +237,7 @@ import {
 } from './sync'
 import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized, runMarketCall } from './market-api'
-import { computerModelForRun } from './system-model'
+import { computerModelForRun, readComputerModel as readSystemComputerModel } from './system-model'
 import { ComputerOverlay } from './computer-overlay'
 import { computerAppIcon, computerUseStatus, serveComputerCapture } from './computer-use'
 import { devicePlatformForRun, systemReleaseForRun } from './system-name'
@@ -2184,14 +2184,13 @@ async function start(): Promise<void> {
     relayToken.update()
     configSyncRef?.onOnlinePeersChanged()
   }
-  const readComputerModel = async (): Promise<string> => {
-    const model = await computerModelForRun()
-    if (model !== computerModel) {
-      computerModel = model
-      hostsChanged()
-    }
-    return model
-  }
+  const readComputerModel = (): Promise<string> =>
+    readSystemComputerModel(computerModelForRun, (model) => {
+      if (model !== computerModel) {
+        computerModel = model
+        hostsChanged()
+      }
+    })
   const remoteLog = createLogger('remote-devices')
   const notifyOwnRelaysChanged = (): void => {
     remoteHost.relayChanged()

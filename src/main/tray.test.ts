@@ -1,0 +1,311 @@
+import { EventEmitter } from 'node:events'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+type ExecFileCallback = (
+  error: NodeJS.ErrnoException | null,
+  stdout: string,
+  stderr: string,
+) => void
+
+const execFileMock = vi.fn()
+const warnMock = vi.fn()
+
+class FakeNativeTheme extends EventEmitter {
+  shouldUseDarkColors = false
+  shouldUseDarkColorsForSystemIntegratedUI = true
+}
+
+const fakeNativeTheme = new FakeNativeTheme()
+const fakeSystemPreferences = new EventEmitter()
+
+const trayInstances: FakeTray[] = []
+let setImageError: Error | null = null
+
+class FakeTray extends EventEmitter {
+  readonly setImage = vi.fn((image: unknown) => {
+    if (setImageError) throw setImageError
+    this.lastImage = image
+  })
+  readonly setToolTip = vi.fn()
+  readonly setContextMenu = vi.fn()
+  readonly popUpContextMenu = vi.fn()
+  lastImage: unknown
+  private destroyed = false
+
+  constructor(image: unknown) {
+    super()
+    this.lastImage = image
+    trayInstances.push(this)
+  }
+
+  isDestroyed(): boolean {
+    return this.destroyed
+  }
+
+  destroy(): void {
+    this.destroyed = true
+  }
+}
+
+vi.mock('node:child_process', () => ({
+  execFile: (...args: unknown[]) => execFileMock(...args),
+}))
+
+vi.mock('electron', () => ({
+  app: {
+    isPackaged: false,
+    name: 'Kettu',
+    getAppPath: () => '/app',
+  },
+  Menu: {
+    buildFromTemplate: vi.fn(() => ({})),
+  },
+  nativeImage: {
+    createFromPath: vi.fn((filePath: string) => ({
+      path: filePath,
+      isEmpty: () => false,
+      setTemplateImage: vi.fn(),
+    })),
+    createEmpty: vi.fn(() => ({
+      isEmpty: () => true,
+      addRepresentation: vi.fn(),
+      setTemplateImage: vi.fn(),
+    })),
+  },
+  nativeTheme: fakeNativeTheme,
+  systemPreferences: fakeSystemPreferences,
+  Tray: FakeTray,
+}))
+
+vi.mock('./debug-mode', () => ({
+  isDebugRun: () => false,
+}))
+
+vi.mock('./log', () => ({
+  createLogger: () => ({
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: (...args: unknown[]) => warnMock(...args),
+    error: vi.fn(),
+  }),
+}))
+
+vi.mock('./tray-image', () => ({
+  buildAppIconTrayImage: vi.fn(() => ({ isEmpty: () => false })),
+  buildTintedNativeImage: vi.fn(() => ({ isEmpty: () => false })),
+}))
+
+const { KettuTray, queryWindowsRegistry, readWindowsTaskbarHint } = await import('./tray')
+
+function spawnError(code: string, message = `spawn ${code}`): NodeJS.ErrnoException {
+  return Object.assign(new Error(message), { code, syscall: 'spawn' })
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+function makeDeps(platform: NodeJS.Platform) {
+  return {
+    platform,
+    open: vi.fn(),
+    quit: vi.fn(),
+    newSession: vi.fn(),
+    checkForUpdates: vi.fn(),
+    openDebugMode: vi.fn(),
+    setRemoteEnabled: vi.fn(),
+  }
+}
+
+afterEach(() => {
+  for (const instance of trayInstances.splice(0)) {
+    instance.destroy()
+  }
+  fakeNativeTheme.removeAllListeners()
+  fakeSystemPreferences.removeAllListeners()
+  fakeNativeTheme.shouldUseDarkColors = false
+  fakeNativeTheme.shouldUseDarkColorsForSystemIntegratedUI = true
+  setImageError = null
+  execFileMock.mockReset()
+  warnMock.mockReset()
+  vi.unstubAllEnvs()
+})
+
+describe('queryWindowsRegistry and readWindowsTaskbarHint spawn error resilience', () => {
+  it('queryWindowsRegistry returns null on synchronous spawn EPERM, other spawn errors, and callback errors', async () => {
+    vi.stubEnv('SystemRoot', 'C:\\Windows')
+
+    execFileMock.mockImplementationOnce(() => {
+      throw spawnError('EPERM')
+    })
+    await expect(queryWindowsRegistry(['query', 'HKCU\\Test'])).resolves.toBeNull()
+
+    execFileMock.mockImplementationOnce(() => {
+      throw spawnError('EINVAL')
+    })
+    await expect(queryWindowsRegistry(['query', 'HKCU\\Test'])).resolves.toBeNull()
+
+    execFileMock.mockImplementationOnce((_cmd, _args, _opts, cb: ExecFileCallback) => {
+      cb(spawnError('ENOENT'), '', '')
+    })
+    await expect(queryWindowsRegistry(['query', 'HKCU\\Test'])).resolves.toBeNull()
+
+    const aborted = new AbortController()
+    aborted.abort()
+    await expect(queryWindowsRegistry(['query', 'HKCU\\Test'], aborted.signal)).resolves.toBeNull()
+    expect(execFileMock).toHaveBeenCalledTimes(3)
+
+    vi.stubEnv('SystemRoot', '')
+    execFileMock.mockImplementationOnce((_cmd, _args, _opts, cb: ExecFileCallback) => {
+      cb(null, '    SystemUsesLightTheme    REG_DWORD    0x0\r\n', '')
+    })
+    await expect(queryWindowsRegistry(['query', 'HKCU\\Test'])).resolves.toContain(
+      'SystemUsesLightTheme',
+    )
+    expect(execFileMock).toHaveBeenLastCalledWith(
+      'reg.exe',
+      ['query', 'HKCU\\Test'],
+      expect.objectContaining({ windowsHide: true, encoding: 'utf8' }),
+      expect.any(Function),
+    )
+  })
+
+  it('readWindowsTaskbarHint returns null defaults when reg.exe throws spawn EPERM', async () => {
+    execFileMock.mockImplementation(() => {
+      throw spawnError('EPERM')
+    })
+
+    await expect(readWindowsTaskbarHint()).resolves.toEqual({
+      systemDark: null,
+      colorPrevalence: null,
+      accentDark: null,
+    })
+    expect(execFileMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('readWindowsTaskbarHint preserves personalize values if secondary DWM query throws spawn EPERM', async () => {
+    execFileMock
+      .mockImplementationOnce((_cmd, _args, _opts, cb: ExecFileCallback) => {
+        cb(
+          null,
+          [
+            'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize',
+            '    SystemUsesLightTheme    REG_DWORD    0x1',
+            '    ColorPrevalence    REG_DWORD    0x1',
+          ].join('\r\n'),
+          '',
+        )
+      })
+      .mockImplementationOnce(() => {
+        throw spawnError('EPERM')
+      })
+
+    await expect(readWindowsTaskbarHint()).resolves.toEqual({
+      systemDark: false,
+      colorPrevalence: true,
+      accentDark: null,
+    })
+    expect(execFileMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('KettuTray startup and theme refresh resilience', () => {
+  it('starts cleanly on Windows without unhandled rejection when reg.exe throws spawn EPERM', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+
+    const tray = new KettuTray(makeDeps('win32'))
+    tray.setAppearance({
+      trayIconStyle: 'auto',
+      trayIconColor: '#FA5615',
+      appIcon: 'kettu',
+    })
+
+    try {
+      execFileMock.mockImplementation(() => {
+        throw spawnError('EPERM')
+      })
+
+      tray.start()
+      await flushMicrotasks()
+
+      expect(tray.visible).toBe(true)
+      expect(unhandled).toEqual([])
+      expect(trayInstances).toHaveLength(1)
+      expect((trayInstances[0]!.lastImage as { path?: string }).path).toMatch(/tray-white\.ico$/)
+
+      // Falling back to Electron's nativeTheme hint still works on subsequent theme updates.
+      fakeNativeTheme.shouldUseDarkColorsForSystemIntegratedUI = false
+      fakeNativeTheme.emit('updated')
+      await flushMicrotasks()
+
+      expect(unhandled).toEqual([])
+      expect((trayInstances[0]!.lastImage as { path?: string }).path).toMatch(/tray-black\.ico$/)
+
+      fakeSystemPreferences.emit('accent-color-changed')
+      await flushMicrotasks()
+      expect(unhandled).toEqual([])
+    } finally {
+      tray.stop()
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('starts cleanly on Linux without unhandled rejection when gdbus throws spawn EPERM', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+
+    const tray = new KettuTray(makeDeps('linux'))
+    try {
+      execFileMock.mockImplementation(() => {
+        throw spawnError('EPERM')
+      })
+
+      tray.start()
+      await flushMicrotasks()
+
+      expect(tray.visible).toBe(true)
+      expect(unhandled).toEqual([])
+    } finally {
+      tray.stop()
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('catches unexpected errors in readTheme instead of surfacing unhandled rejections', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+
+    const tray = new KettuTray(makeDeps('win32'))
+    tray.setAppearance({
+      trayIconStyle: 'auto',
+      trayIconColor: '#FA5615',
+      appIcon: 'kettu',
+    })
+
+    try {
+      execFileMock.mockImplementation((_cmd, _args, _opts, cb: ExecFileCallback) => {
+        cb(null, '    SystemUsesLightTheme    REG_DWORD    0x1\r\n', '')
+      })
+      setImageError = new Error('tray icon update failed')
+
+      tray.start()
+      await flushMicrotasks()
+
+      expect(unhandled).toEqual([])
+      expect(warnMock).toHaveBeenCalledWith(expect.stringContaining('tray icon update failed'))
+    } finally {
+      tray.stop()
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+})
