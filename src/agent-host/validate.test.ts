@@ -821,6 +821,26 @@ describe('createValidators', () => {
       notes: 'Fixes',
       handle: 'me',
     })
+    const text = { name: 'Changelog writer', description: 'Writes your changelog.', about: 'More.' }
+    expect(publish({ listing: { ...text, other: 1 } })).toEqual({
+      path: '/home/me/skill',
+      listing: text,
+    })
+    expect(publish({ listing: { about: '' } })).toEqual({
+      path: '/home/me/skill',
+      listing: { about: '' },
+    })
+    // The one line is held to the shorter limit, counted in characters.
+    expect(publish({ listing: { description: '\u{1F600}'.repeat(50) } })).toMatchObject({
+      listing: { description: '\u{1F600}'.repeat(50) },
+    })
+    rejects(() => publish({ listing: { description: 'x'.repeat(51) } }))
+    rejects(() => publish({ listing: { description: '\u{1F600}'.repeat(51) } }))
+    rejects(() => publish({ listing: { description: '  ' } }))
+    rejects(() => publish({ listing: { name: 'Two\nlines' } }))
+    rejects(() => publish({ listing: { name: 'x'.repeat(81) } }))
+    rejects(() => publish({ listing: { about: 'x'.repeat(4001) } }))
+    rejects(() => publish({ listing: 'name' }))
     rejects(() => publish({ visibility: 'unlisted' }))
     rejects(() => publish({ notes: 'x'.repeat(4001) }))
     rejects(() => publish({ handle: 'Not A Handle' }))

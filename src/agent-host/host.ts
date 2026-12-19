@@ -9983,7 +9983,14 @@ export class AgentHost {
       },
       'market.convertFolder': ({ path: folder }) => this.pluginConverter.folder(folder),
       'market.convertListing': ({ id }) => this.pluginConverter.listing(id),
-      'market.publishFolder': async ({ path: folder, draftId, visibility, notes, handle }) => {
+      'market.publishFolder': async ({
+        path: folder,
+        draftId,
+        visibility,
+        notes,
+        handle,
+        listing,
+      }) => {
         await this.publishDrafts.ready
         // A first publish sets the publisher name before anything is uploaded, as the card does.
         if (handle !== undefined) await this.setPublisher(handle)
@@ -9992,6 +9999,7 @@ export class AgentHost {
           draftId: draftId ?? null,
           visibility: visibility ?? null,
           notes: notes ?? null,
+          listing: listing ?? null,
           ...(staged ? { ephemeral: true } : {}),
         })
         if (staged) await this.publishStaging.discard(folder)

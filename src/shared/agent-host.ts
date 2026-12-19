@@ -228,6 +228,7 @@ import type {
   MarketVersionFiles,
   MineListing,
   PublishDraft,
+  PublishListingText,
   PublishResult,
   PublishVisibility,
   PublishableKind,
@@ -1236,6 +1237,8 @@ export interface McpToolSummary {
  */
 export interface PublishPlan {
   ask: MarketPublishAsk | null
+  /** The longer text the folder gave for the listing's about, when its one line is shorter. */
+  about?: string
   problems: MarketProblem[]
   /** The folder is a plugin of this harness, which converts into a Kettu plugin. */
   convertible?: ConvertFrom
@@ -2347,6 +2350,8 @@ export interface HostContract {
       visibility?: PublishVisibility
       notes?: string
       handle?: string
+      // A first publish's name, one line and about, as the review page's form changed them.
+      listing?: PublishListingText
     }
     // `held` is the version the service holds for review, which it lists only after it.
     result: PublishResult
