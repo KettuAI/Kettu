@@ -11,6 +11,7 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
@@ -21,10 +22,12 @@ import {
   formatQuotaSummary,
   isConfiguredSyncBackendAvailable,
   isOwnRelaySyncBackendId,
+  isSyncMasterKeyExistsError,
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
   OFFICIAL_SYNC_BACKEND_ID,
   resolveFreePluginBackendRowState,
+  resolveSyncMasterStatusRowView,
   summarizePendingApprovals,
   useConfigSyncStore,
   useSyncDialogStore,
@@ -70,17 +73,33 @@ export function SyncMasterStatusRow() {
             ? t('sync.age.daysAgo', { count: bucket.count })
             : t('sync.status.neverSynced')
 
-  const backendAvailable = isConfiguredSyncBackendAvailable(state)
-  const isSyncing = state.status === 'syncing' || busy === 'sync-now'
-  const isError = state.status === 'error'
-  const dotTone = isError ? 'danger' : isSyncing ? 'info' : state.enabled ? 'ok' : undefined
-  const statusHeadline = isError
-    ? t('sync.status.error', { message: state.error ?? '' })
-    : isSyncing
-      ? t('sync.status.syncing')
-      : state.relayPushEnabled
-        ? t('sync.status.syncedWithRelay', { age: ageText })
-        : t('sync.status.syncedCloudOnly', { age: ageText })
+  const rowView = resolveSyncMasterStatusRowView(state, { busy })
+  const dotTone = rowView.dotTone === 'muted' ? undefined : rowView.dotTone
+  const statusHeadline =
+    rowView.headline === 'error'
+      ? t('sync.status.error', { message: state.error ?? '' })
+      : rowView.headline === 'generation_mismatch'
+        ? t('sync.status.generationMismatch')
+        : rowView.headline === 'syncing'
+          ? t('sync.status.syncing')
+          : rowView.headline === 'paused'
+            ? t('sync.status.paused')
+            : rowView.headline === 'synced_with_relay'
+              ? t('sync.status.syncedWithRelay', { age: ageText })
+              : t('sync.status.syncedCloudOnly', { age: ageText })
+
+  const syncNowButton = (
+    <SetButton
+      variant="secondary"
+      size="sm"
+      loading={rowView.isSyncing}
+      disabled={rowView.syncNowDisabled}
+      icon={<Icon icon={RefreshIcon} size={14} />}
+      onClick={() => void syncNow().catch(() => {})}
+    >
+      {t('sync.status.syncNow')}
+    </SetButton>
+  )
 
   return (
     <div className="ui-sg-row">
@@ -99,20 +118,21 @@ export function SyncMasterStatusRow() {
       <span className="ui-sg-control">
         <ControlError error={actionError} />
         <span className="ks-inline-actions">
-          <SetButton
-            variant="secondary"
-            size="sm"
-            loading={isSyncing}
-            disabled={isSyncing || !backendAvailable}
-            icon={<Icon icon={RefreshIcon} size={14} />}
-            onClick={() => void syncNow().catch(() => {})}
-          >
-            {t('sync.status.syncNow')}
-          </SetButton>
+          {rowView.syncNowDisabledReason === 'paused' ? (
+            <Tooltip>
+              {/* A disabled button receives no pointer events, so a wrapper holds the tooltip. */}
+              <TooltipTrigger render={<span className="inline-flex" />}>
+                {syncNowButton}
+              </TooltipTrigger>
+              <TooltipContent>{t('sync.status.syncNowPausedHint')}</TooltipContent>
+            </Tooltip>
+          ) : (
+            syncNowButton
+          )}
           <SettingSwitch
             label={t('sync.status.masterName')}
             checked={state.enabled}
-            disabled={busy === 'set-enabled' || !backendAvailable}
+            disabled={rowView.masterSwitchDisabled}
             onChange={(next) => void setEnabled(next).catch(() => {})}
           />
         </span>
@@ -304,7 +324,7 @@ export function SyncMasterKeyRow() {
           >
             {t('sync.crypto.viewRecovery')}
           </SetButton>
-          <SetButton variant="ghost" size="sm" onClick={() => openKey('handoff')}>
+          <SetButton variant="ghost" size="sm" onClick={() => openKey('handoff', 'send')}>
             {t('sync.crypto.transferToNew')}
           </SetButton>
         </span>
@@ -552,8 +572,11 @@ export function SyncOnboardingHeroCard() {
     try {
       await enableFresh()
       openKey('recovery')
-    } catch {
-      // 错误信息已写入 actionError
+    } catch (error) {
+      if (isSyncMasterKeyExistsError(error)) {
+        toast(t('sync.onboarding.masterKeyExistsToast'), undefined, { tone: 'info' })
+      }
+      // Other errors are stored in actionError and rendered inline.
     }
   }
 
@@ -587,7 +610,7 @@ export function SyncOnboardingHeroCard() {
             size="md"
             disabled={!backendAvailable}
             icon={<Icon icon={ComputerPhoneSyncIcon} size={14} />}
-            onClick={() => openKey('handoff')}
+            onClick={() => openKey('handoff', 'receive')}
           >
             {t('sync.onboarding.handoffFromPeer')}
           </SetButton>

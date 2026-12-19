@@ -6886,4 +6886,214 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(menuModelMod.canDeleteAtOnce([0], false, terminalFailed)).toBe(false)
     })
   })
+
+  describe('config sync master_key_exists auto-refresh and key replacement cache invalidation (#6405)', () => {
+    function makeSyncState(
+      overrides: Partial<import('@shared/config-sync').ConfigSyncState> = {},
+    ): import('@shared/config-sync').ConfigSyncState {
+      return {
+        enabled: false,
+        status: 'disabled',
+        plan: 'pro',
+        cloudOff: false,
+        keyInitialized: false,
+        keyFingerprint: null,
+        lastKeyVerifiedAt: null,
+        lastSyncAt: null,
+        vaultGeneration: 1,
+        objectCount: 0,
+        syncedDomainCount: 12,
+        usedBytes: 0,
+        quotaBytes: 20 * 1024 * 1024 * 1024,
+        coreDomains: {
+          settings: true,
+          themes: true,
+          skills: true,
+          mcp: true,
+          workflows: true,
+          'commands-roles': true,
+          plugins: true,
+          memory: true,
+          secrets: true,
+          'hosts-network': true,
+          'tasks-board': true,
+          'client-prefs': true,
+        },
+        optionalDomains: {
+          botPersonas: true,
+          routines: true,
+          sshBookmarks: true,
+          modelProviders: true,
+        },
+        backendId: 'kettu-cloud',
+        availableBackends: [
+          { id: 'kettu-cloud', name: 'Kettu Cloud', kind: 'official', requiresPro: false },
+        ],
+        relayPushEnabled: true,
+        autoTrustPairedKeyHandoff: true,
+        requireExecutableGate: false,
+        pendingApprovals: [],
+        conflicts: [],
+        snapshots: [],
+        maxSnapshots: 10,
+        handoff: null,
+        onlinePeers: [],
+        managePlanUrl: 'https://www.kettu.sh/pricing',
+        error: null,
+        ...overrides,
+      }
+    }
+
+    it('auto-refreshes state and switches page mode to active when enableFresh hits master_key_exists', async () => {
+      const { SYNC_MASTER_KEY_EXISTS_MESSAGE } = await import('@shared/config-sync')
+      const refreshedState = makeSyncState({
+        enabled: false,
+        status: 'disabled',
+        keyInitialized: true,
+        keyFingerprint: 'aa11bb22cc33dd44',
+      })
+      const enableFreshMock = vi.fn(async () => {
+        throw new Error(SYNC_MASTER_KEY_EXISTS_MESSAGE)
+      })
+      const getStateMock = vi.fn(async () => refreshedState)
+
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          configSync: {
+            enableFresh: enableFreshMock,
+            getState: getStateMock,
+            onChange: vi.fn(() => () => {}),
+          },
+        },
+      })
+
+      const syncMod = await import('./config-sync')
+      syncMod.useConfigSyncStore.setState({
+        state: makeSyncState({ enabled: false, keyInitialized: false }),
+        loaded: true,
+        busy: null,
+        actionError: null,
+        actionErrorFor: null,
+        latestRecovery: null,
+      })
+
+      expect(syncMod.resolveSyncPageMode(syncMod.useConfigSyncStore.getState().state)).toBe(
+        'onboarding',
+      )
+
+      await expect(syncMod.useConfigSyncStore.getState().enableFresh()).rejects.toThrow(
+        SYNC_MASTER_KEY_EXISTS_MESSAGE,
+      )
+
+      expect(getStateMock).toHaveBeenCalledTimes(1)
+      const after = syncMod.useConfigSyncStore.getState()
+      expect(after.busy).toBeNull()
+      expect(after.actionError).toBeNull()
+      expect(after.actionErrorFor).toBeNull()
+      expect(after.latestRecovery).toBeNull()
+      expect(after.state?.keyInitialized).toBe(true)
+      expect(syncMod.resolveSyncPageMode(after.state)).toBe('active')
+    })
+
+    it('clears cached latestRecovery when replacing the local master key via restoreWithRecoveryCode or fingerprint change', async () => {
+      const replacedState = makeSyncState({
+        enabled: true,
+        status: 'idle',
+        keyInitialized: true,
+        keyFingerprint: '9988776655443322',
+      })
+      const restoreMock = vi.fn(async () => replacedState)
+      const getStateMock = vi.fn(async () =>
+        makeSyncState({
+          enabled: true,
+          status: 'idle',
+          keyInitialized: true,
+          keyFingerprint: '0011223344556677',
+        }),
+      )
+
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          configSync: {
+            restoreWithRecoveryCode: restoreMock,
+            getState: getStateMock,
+            onChange: vi.fn(() => () => {}),
+          },
+        },
+      })
+
+      const syncMod = await import('./config-sync')
+      const oldRecovery = {
+        recoveryCode: 'KTSK-OLD1-OLD2-OLD3',
+        segments: ['KTSK', 'OLD1', 'OLD2', 'OLD3'],
+        fingerprint: 'aa11bb22cc33dd44',
+        verifiedAt: 1_700_000_000_000,
+      }
+      syncMod.useConfigSyncStore.setState({
+        state: makeSyncState({
+          enabled: false,
+          keyInitialized: true,
+          keyFingerprint: oldRecovery.fingerprint,
+        }),
+        loaded: true,
+        busy: null,
+        actionError: null,
+        actionErrorFor: null,
+        latestRecovery: oldRecovery,
+      })
+
+      await syncMod.useConfigSyncStore.getState().restoreWithRecoveryCode('KTSK-NEW1-NEW2-NEW3')
+      expect(restoreMock).toHaveBeenCalledWith('KTSK-NEW1-NEW2-NEW3')
+      expect(syncMod.useConfigSyncStore.getState().latestRecovery).toBeNull()
+      expect(syncMod.useConfigSyncStore.getState().state?.keyFingerprint).toBe('9988776655443322')
+
+      // Refresh also drops cached recovery if the local key fingerprint rotated externally.
+      syncMod.useConfigSyncStore.setState({
+        latestRecovery: { ...oldRecovery, fingerprint: '9988776655443322' },
+      })
+      await syncMod.useConfigSyncStore.getState().refresh()
+      expect(syncMod.useConfigSyncStore.getState().latestRecovery).toBeNull()
+      expect(syncMod.useConfigSyncStore.getState().state?.keyFingerprint).toBe('0011223344556677')
+    })
+
+    it('tracks handoffRole on openKey and clears dialog-scoped errors when closing sync dialogs', async () => {
+      const syncMod = await import('./config-sync')
+      syncMod.useConfigSyncStore.setState({
+        state: makeSyncState({ enabled: false, keyInitialized: true }),
+        loaded: true,
+        actionError: 'Invalid recovery code checksum',
+        actionErrorFor: 'restore-code',
+      })
+
+      syncMod.useSyncDialogStore.getState().openKey('handoff')
+      expect(syncMod.useSyncDialogStore.getState().dialog).toEqual({
+        kind: 'key',
+        mode: 'handoff',
+        handoffRole: 'send',
+      })
+
+      syncMod.useSyncDialogStore.getState().close()
+      expect(syncMod.useSyncDialogStore.getState().dialog).toBeNull()
+      expect(syncMod.useConfigSyncStore.getState().actionError).toBeNull()
+
+      syncMod.useConfigSyncStore.setState({
+        state: makeSyncState({ enabled: false, keyInitialized: false }),
+        actionError: 'Network offline',
+        actionErrorFor: 'sync-now',
+      })
+      syncMod.useSyncDialogStore.getState().openKey('handoff')
+      expect(syncMod.useSyncDialogStore.getState().dialog).toEqual({
+        kind: 'key',
+        mode: 'handoff',
+        handoffRole: 'receive',
+      })
+      syncMod.useSyncDialogStore.getState().close()
+      // Non-dialog errors remain intact when closing a dialog.
+      expect(syncMod.useConfigSyncStore.getState().actionError).toBe('Network offline')
+    })
+  })
 })
