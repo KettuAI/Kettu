@@ -4195,6 +4195,12 @@ describe('DesktopLocalSyncAdapter SSH secrets read-only isolation (#7539)', () =
         status: 'failed',
         reason: 'ssh_secrets_read_only',
       })
+      expect(applyRes.deletes).toContainEqual({
+        domain: 'secrets',
+        itemId: 'ssh-secret:cred-ro-1',
+        status: 'failed',
+        reason: 'ssh_secrets_read_only',
+      })
       expect(await readFile(encryptedPath, 'utf8')).toBe(originalEncryptedText)
 
       // 5. Once keychain recovers on restart, Device A restores cred-ro-1 and pulls cred-ro-2 cleanly.
@@ -4939,6 +4945,12 @@ describe('DesktopLocalSyncAdapter secret apply failure reporting (#7672)', () =>
         status: 'failed',
         reason: 'market_keys_read_only',
       })
+      expect(directRes.deletes).toContainEqual({
+        domain: 'secrets',
+        itemId: 'provider-key:openai',
+        status: 'failed',
+        reason: 'market_keys_read_only',
+      })
       expect(await readFile(marketKeysFile(dirB), 'utf8')).toBe(encryptedBefore)
 
       // Recover Device B's MarketKeys and verify both keys converge intact on A and B.
@@ -4984,6 +4996,633 @@ describe('DesktopLocalSyncAdapter secret apply failure reporting (#7672)', () =>
     } finally {
       serviceA.stop()
       serviceB.stop()
+    }
+  })
+})
+
+describe('DesktopLocalSyncAdapter remote delete failure reporting and anti-resurrection (#7775)', () => {
+  it('reports failed delete outcomes across local stores, filesystem rm, secrets, hosts-network, and stage-2 agent-host deletes', async () => {
+    const dir = path.join(root, 'delete-outcomes-7775')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    // 1. Missing optional store dependencies report *_unavailable for every domain delete.
+    const bareAdapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings })
+    const encodedRelayKeyId = encodeSyncItemId('service:own-relay-key:lab')
+    const bareDeletes = [
+      { domain: 'themes' as const, itemId: 'ocean-dark' },
+      { domain: 'themes' as const, itemId: 'tweak:ocean-dark' },
+      { domain: 'optional' as const, itemId: 'ssh-bookmark:srv-1' },
+      { domain: 'optional' as const, itemId: 'ssh-credential:cred-1' },
+      { domain: 'hosts-network' as const, itemId: 'ssh-bookmark:srv-2' },
+      { domain: 'hosts-network' as const, itemId: 'ssh-credential:cred-2' },
+      { domain: 'hosts-network' as const, itemId: 'host-alias:host-1' },
+      { domain: 'secrets' as const, itemId: 'provider-key:openai' },
+      { domain: 'secrets' as const, itemId: 'ssh-secret:cred-1' },
+      { domain: 'secrets' as const, itemId: encodedRelayKeyId },
+      { domain: 'secrets' as const, itemId: 'service:cloudflare-token' },
+      { domain: 'skills' as const, itemId: 'custom:local:00000000-0000-4000-8000-000000000001' },
+      { domain: 'plugins' as const, itemId: 'kettu:acme/demo' },
+      { domain: 'optional' as const, itemId: 'bot-persona:bot-1' },
+      { domain: 'optional' as const, itemId: 'routine:r-1' },
+      { domain: 'optional' as const, itemId: 'model-provider:prov-1' },
+      { domain: 'memory' as const, itemId: 'global:fact-1' },
+    ]
+    const bareRes = await bareAdapter.applyRemoteChanges({
+      settings: {},
+      upserts: [],
+      deletes: bareDeletes,
+    })
+    expect(bareRes.deletes).toEqual(
+      expect.arrayContaining([
+        {
+          domain: 'themes',
+          itemId: 'ocean-dark',
+          status: 'failed',
+          reason: 'theme_store_unavailable',
+        },
+        {
+          domain: 'themes',
+          itemId: 'tweak:ocean-dark',
+          status: 'failed',
+          reason: 'theme_store_unavailable',
+        },
+        {
+          domain: 'optional',
+          itemId: 'ssh-bookmark:srv-1',
+          status: 'failed',
+          reason: 'ssh_vault_unavailable',
+        },
+        {
+          domain: 'optional',
+          itemId: 'ssh-credential:cred-1',
+          status: 'failed',
+          reason: 'ssh_vault_unavailable',
+        },
+        {
+          domain: 'hosts-network',
+          itemId: 'ssh-bookmark:srv-2',
+          status: 'failed',
+          reason: 'ssh_vault_unavailable',
+        },
+        {
+          domain: 'hosts-network',
+          itemId: 'ssh-credential:cred-2',
+          status: 'failed',
+          reason: 'ssh_vault_unavailable',
+        },
+        {
+          domain: 'hosts-network',
+          itemId: 'host-alias:host-1',
+          status: 'failed',
+          reason: 'host_aliases_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: 'provider-key:openai',
+          status: 'failed',
+          reason: 'market_keys_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: 'ssh-secret:cred-1',
+          status: 'failed',
+          reason: 'ssh_secrets_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: encodedRelayKeyId,
+          status: 'failed',
+          reason: 'own_relay_keys_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:cloudflare-token',
+          status: 'failed',
+          reason: 'cloudflare_token_unavailable',
+        },
+        {
+          domain: 'skills',
+          itemId: 'custom:local:00000000-0000-4000-8000-000000000001',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+        {
+          domain: 'plugins',
+          itemId: 'kettu:acme/demo',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+        {
+          domain: 'optional',
+          itemId: 'bot-persona:bot-1',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+        {
+          domain: 'optional',
+          itemId: 'routine:r-1',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+        {
+          domain: 'optional',
+          itemId: 'model-provider:prov-1',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+        {
+          domain: 'memory',
+          itemId: 'global:fact-1',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+      ]),
+    )
+
+    // 2. Throwing delete handlers, filesystem rm errors (non-recursive rm on directory path),
+    //    legacy ownRelayKey failure, and stage-2 agent-host per-item delete outcomes are reported.
+    await mkdir(path.join(dir, USER_COMMANDS_DIR, 'locked-cmd.md'), { recursive: true })
+    await mkdir(path.join(dir, 'workflows', 'locked-wf.yaml'), { recursive: true })
+    const removeOwnRelaySpy = vi
+      .spyOn(settings, 'removeOwnRelay')
+      .mockImplementation((id: string) => {
+        if (id === 'bad-relay') throw new Error('relay settings locked')
+        return null
+      })
+
+    try {
+      const failingAdapter = new DesktopLocalSyncAdapter({
+        userDataPath: dir,
+        settings,
+        themes: {
+          removeSyncedTheme: async () => {
+            throw new Error('theme rm EBUSY')
+          },
+          removeSyncedThemeTweak: async () => {
+            throw new Error('tweak rm EBUSY')
+          },
+        } as unknown as ThemeStore,
+        sshVault: {
+          deleteServers: async () => {
+            throw new Error('ssh vault write failed')
+          },
+          deleteSyncedCredentials: async () => {
+            throw new Error('ssh cred delete failed')
+          },
+        } as unknown as SshVault,
+        marketKeys: {
+          isReadOnly: () => false,
+          contentsForHost: () => ({ values: {}, oauth: {}, agentEnv: {}, pluginSecrets: {} }),
+          applySyncSecrets: async () => {
+            throw new Error('market keys persist EIO')
+          },
+        },
+        sshSecrets: {
+          isReadOnly: () => false,
+          pushPayload: () => ({ byId: {}, plainText: true }),
+          set: async () => {},
+          delete: async () => {
+            throw new Error('ssh secrets persist EIO')
+          },
+        },
+        ownRelayKey: {
+          read: async () => null,
+          write: async () => {
+            throw new Error('legacy relay key delete denied')
+          },
+        },
+        cloudflareToken: {
+          read: async () => null,
+          write: async () => {
+            throw new Error('cloudflare disconnect failed')
+          },
+        },
+        hostAliases: {
+          list: () => [],
+          apply: () => {},
+          remove: () => {
+            throw new Error('host alias store locked')
+          },
+        },
+        agentHost: {
+          readSnapshot: async () => null,
+          applyChanges: async () => ({
+            appliedCustomSkills: [],
+            warnings: [],
+            outcomes: {
+              customSkillDeletes: [{ status: 'failed', reason: 'skill rm EBUSY' }],
+              pluginDeletes: [{ status: 'failed', reason: 'plugin uninstall locked' }],
+              botDeletes: [{ status: 'failed', reason: 'bot delete locked' }],
+              routineDeletes: [{ status: 'failed', reason: 'routine delete locked' }],
+              providerDeletes: [{ status: 'failed', reason: 'provider delete locked' }],
+              memoryDeletes: [
+                { status: 'deferred', reason: 'unmapped_project' },
+                { status: 'failed', reason: 'memory delete EIO' },
+              ],
+            },
+          }),
+        },
+      })
+
+      const failRes = await failingAdapter.applyRemoteChanges({
+        settings: {},
+        upserts: [],
+        deletes: [
+          { domain: 'themes', itemId: 'sunset' },
+          { domain: 'themes', itemId: 'tweak:sunset' },
+          { domain: 'commands-roles', itemId: 'command:locked-cmd' },
+          { domain: 'workflows', itemId: 'locked-wf' },
+          { domain: 'hosts-network', itemId: 'own-relay:bad-relay' },
+          { domain: 'hosts-network', itemId: 'host-alias:host-err' },
+          { domain: 'hosts-network', itemId: 'ssh-bookmark:srv-err' },
+          { domain: 'hosts-network', itemId: 'ssh-credential:cred-err' },
+          { domain: 'secrets', itemId: 'provider-key:anthropic' },
+          { domain: 'secrets', itemId: 'ssh-secret:cred-err' },
+          { domain: 'secrets', itemId: 'service:own-relay-key' },
+          { domain: 'secrets', itemId: 'service:own-relay-key:lab' },
+          { domain: 'secrets', itemId: 'service:cloudflare-token' },
+          { domain: 'skills', itemId: 'custom:local:00000000-0000-4000-8000-000000000002' },
+          { domain: 'plugins', itemId: 'kettu:acme/fail' },
+          { domain: 'optional', itemId: 'bot-persona:bot-fail' },
+          { domain: 'optional', itemId: 'routine:r-fail' },
+          { domain: 'optional', itemId: 'model-provider:prov-fail' },
+          { domain: 'memory', itemId: 'project:alpha:m1' },
+          { domain: 'memory', itemId: 'global:m2' },
+        ],
+      })
+
+      expect(failRes.deletes).toEqual(
+        expect.arrayContaining([
+          { domain: 'themes', itemId: 'sunset', status: 'failed', reason: 'theme rm EBUSY' },
+          { domain: 'themes', itemId: 'tweak:sunset', status: 'failed', reason: 'tweak rm EBUSY' },
+          expect.objectContaining({
+            domain: 'commands-roles',
+            itemId: 'command:locked-cmd',
+            status: 'failed',
+          }),
+          expect.objectContaining({
+            domain: 'workflows',
+            itemId: 'locked-wf',
+            status: 'failed',
+          }),
+          {
+            domain: 'hosts-network',
+            itemId: 'own-relay:bad-relay',
+            status: 'failed',
+            reason: 'relay settings locked',
+          },
+          {
+            domain: 'hosts-network',
+            itemId: 'host-alias:host-err',
+            status: 'failed',
+            reason: 'host alias store locked',
+          },
+          {
+            domain: 'hosts-network',
+            itemId: 'ssh-bookmark:srv-err',
+            status: 'failed',
+            reason: 'ssh vault write failed',
+          },
+          {
+            domain: 'hosts-network',
+            itemId: 'ssh-credential:cred-err',
+            status: 'failed',
+            reason: 'ssh cred delete failed',
+          },
+          {
+            domain: 'secrets',
+            itemId: 'provider-key:anthropic',
+            status: 'failed',
+            reason: 'market keys persist EIO',
+          },
+          {
+            domain: 'secrets',
+            itemId: 'ssh-secret:cred-err',
+            status: 'failed',
+            reason: 'ssh secrets persist EIO',
+          },
+          {
+            domain: 'secrets',
+            itemId: 'service:own-relay-key',
+            status: 'failed',
+            reason: 'legacy relay key delete denied',
+          },
+          {
+            domain: 'secrets',
+            itemId: 'service:own-relay-key:lab',
+            status: 'failed',
+            reason: 'own_relay_keys_unavailable',
+          },
+          {
+            domain: 'secrets',
+            itemId: 'service:cloudflare-token',
+            status: 'failed',
+            reason: 'cloudflare disconnect failed',
+          },
+          {
+            domain: 'skills',
+            itemId: 'custom:local:00000000-0000-4000-8000-000000000002',
+            status: 'failed',
+            reason: 'skill rm EBUSY',
+          },
+          {
+            domain: 'plugins',
+            itemId: 'kettu:acme/fail',
+            status: 'failed',
+            reason: 'plugin uninstall locked',
+          },
+          {
+            domain: 'optional',
+            itemId: 'bot-persona:bot-fail',
+            status: 'failed',
+            reason: 'bot delete locked',
+          },
+          {
+            domain: 'optional',
+            itemId: 'routine:r-fail',
+            status: 'failed',
+            reason: 'routine delete locked',
+          },
+          {
+            domain: 'optional',
+            itemId: 'model-provider:prov-fail',
+            status: 'failed',
+            reason: 'provider delete locked',
+          },
+          {
+            domain: 'memory',
+            itemId: 'project:alpha:m1',
+            status: 'deferred',
+            reason: 'unmapped_project',
+          },
+          {
+            domain: 'memory',
+            itemId: 'global:m2',
+            status: 'failed',
+            reason: 'memory delete EIO',
+          },
+        ]),
+      )
+    } finally {
+      removeOwnRelaySpy.mockRestore()
+    }
+  })
+
+  it('prevents deleted themes, relay keys, and host-managed memories from resurrecting when Device B fails to delete locally', async () => {
+    const vault = new FakeSyncVaultServer()
+    const dirA = path.join(root, 'e2e-7775-a')
+    const dirB = path.join(root, 'e2e-7775-b')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+    const makeThemeStore = async (userDataPath: string): Promise<ThemeStore> => {
+      const dir = path.join(userDataPath, 'themes')
+      const sourcesFile = path.join(userDataPath, 'theme-sources.json')
+      const pluginFile = path.join(userDataPath, 'plugin-themes.json')
+      return new ThemeStore(
+        await readThemeFolder(dir),
+        await readThemeSources(sourcesFile),
+        await readPluginThemes(pluginFile),
+        BUILTIN_THEME_ID,
+        {
+          dir,
+          sourcesFile,
+          pluginFile,
+          select: () => {},
+          changed: () => {},
+        },
+      )
+    }
+    const themesA = await makeThemeStore(dirA)
+    const themesB = await makeThemeStore(dirB)
+
+    const sampleTheme: Theme = {
+      name: 'Nordic Slate',
+      author: 'Kettu Test',
+      version: '1.0.0',
+      light: {
+        colors: {
+          'bg-app': '#f8fafc',
+          'bg-sidebar': '#eef2f6',
+          'text-primary': '#0f172a',
+        },
+      },
+      dark: {
+        colors: {
+          'bg-app': '#0f172a',
+          'bg-sidebar': '#1e293b',
+          'text-primary': '#f8fafc',
+        },
+      },
+    }
+    await themesA.applySyncedTheme({ id: 'nordic-slate', kind: 'custom', theme: sampleTheme })
+
+    const relayKeysA: Record<string, string> = { lab: 'krk_lab_7775_1234567890abcdef' }
+    const relayKeysB: Record<string, string> = {}
+    const memoriesA = new Map<string, { title: string; description: string; body: string }>([
+      ['rule-1', { title: 'Rule 1', description: 'Keep clean', body: 'Do not resurrect' }],
+    ])
+    const memoriesB = new Map<string, { title: string; description: string; body: string }>()
+
+    let failThemeDeleteB = false
+    let failRelayKeyDeleteB = false
+    let failMemoryDeleteB = false
+
+    const makeMemoryBridge = (
+      store: Map<string, { title: string; description: string; body: string }>,
+      shouldFailDelete: () => boolean,
+    ): HostConfigSyncBridge =>
+      new AgentHostSyncBridge({
+        plugins: {
+          listForSync: async () => [],
+          syncUpsert: async () => ({ status: 'skipped' }),
+          syncRemove: async () => ({ removed: false }),
+        },
+        marketSkills: {
+          exportCustomSkillsForSync: async () => [],
+          syncUpsertCustomSkill: async () => {
+            throw new Error('unused')
+          },
+          syncDeleteCustomSkill: async () => false,
+          sync: async () => {},
+        },
+        bots: {
+          exportPersonasForSync: async () => [],
+          syncUpsertPersona: async () => ({ status: 'skipped' }),
+          syncDeletePersona: async () => false,
+        },
+        routines: {
+          listRawForSync: async () => [],
+          syncUpsertTemplate: async () => ({ status: 'skipped' }),
+          syncDeleteTemplate: async () => false,
+        },
+        providers: {
+          list: () => [],
+          syncUpsertStructure: async () => ({ status: 'skipped' }),
+          syncRemoveStructure: async () => false,
+        },
+        memory: {
+          list: async (scope) => {
+            if (scope.layer !== 'global') return []
+            return [...store.entries()].map(([id, val]) => ({
+              id,
+              layer: 'global' as const,
+              title: val.title,
+              description: val.description,
+              body: val.body,
+              source: { agentId: null, sessionId: null },
+              updatedAt: 1_706_200_000_000,
+              createdAt: 1_706_200_000_000,
+            }))
+          },
+          syncUpsert: async (_scope, entry) => {
+            store.set(entry.id, {
+              title: entry.title,
+              description: entry.description,
+              body: entry.body,
+            })
+          },
+          syncDelete: async (_scope, id) => {
+            if (shouldFailDelete()) throw new Error('memory store EBUSY')
+            store.delete(id)
+          },
+        },
+        listProjects: () => [],
+      })
+
+    const origRemoveThemeB = themesB.removeSyncedTheme.bind(themesB)
+    const removeThemeSpyB = vi
+      .spyOn(themesB, 'removeSyncedTheme')
+      .mockImplementation(async (id: string) => {
+        if (failThemeDeleteB) throw new Error('theme file locked EBUSY')
+        return origRemoveThemeB(id)
+      })
+
+    const adapterA = new DesktopLocalSyncAdapter({
+      userDataPath: dirA,
+      settings: settingsA,
+      themes: themesA,
+      ownRelayKeys: {
+        read: async () => ({ ...relayKeysA }),
+        set: async (id, key) => {
+          relayKeysA[id] = key
+        },
+        delete: async (id) => {
+          delete relayKeysA[id]
+        },
+      },
+      agentHost: makeMemoryBridge(memoriesA, () => false),
+    })
+
+    const adapterB = new DesktopLocalSyncAdapter({
+      userDataPath: dirB,
+      settings: settingsB,
+      themes: themesB,
+      ownRelayKeys: {
+        read: async () => ({ ...relayKeysB }),
+        set: async (id, key) => {
+          relayKeysB[id] = key
+        },
+        delete: async (id) => {
+          if (failRelayKeyDeleteB) throw new Error('keychain locked on delete')
+          delete relayKeysB[id]
+        },
+      },
+      agentHost: makeMemoryBridge(memoriesB, () => failMemoryDeleteB),
+    })
+
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-e2e-7775',
+      deviceId: 'dev-a-7775',
+      dataDir: path.join(dirA, 'sync'),
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: ['themes', 'secrets', 'memory'],
+      requireExecutableGate: false,
+    })
+    const makeManagerB = () =>
+      new ConfigSyncManager({
+        accountId: 'acc-e2e-7775',
+        deviceId: 'dev-b-7775',
+        dataDir: path.join(dirB, 'sync'),
+        keyStore: keyStoreB,
+        backend: vault,
+        adapter: adapterB,
+        enabledDomains: ['themes', 'secrets', 'memory'],
+        requireExecutableGate: false,
+      })
+
+    try {
+      const { recoveryCode } = await managerA.initializeNewKey()
+      const managerB = makeManagerB()
+      await managerB.importRecoveryCode(recoveryCode)
+
+      expect((await managerA.sync()).status).toBe('ok')
+      expect((await managerB.sync()).status).toBe('ok')
+      expect((await themesB.syncInputs()).some((t) => t.id === 'nordic-slate')).toBe(true)
+      expect(relayKeysB.lab).toBe('krk_lab_7775_1234567890abcdef')
+      expect(memoriesB.has('rule-1')).toBe(true)
+      const cursorBeforeDelete = (await managerB.getStatus()).cursor
+
+      // Device A deletes theme, relay key, and memory, then pushes tombstones.
+      await themesA.removeSyncedTheme('nordic-slate')
+      delete relayKeysA.lab
+      memoriesA.delete('rule-1')
+      const delA = await managerA.sync()
+      expect(delA.status).toBe('ok')
+      expect(delA.deleted).toBe(3)
+
+      // Device B fails all three local deletes -> cursor stays back, items stay locally undeleted.
+      failThemeDeleteB = true
+      failRelayKeyDeleteB = true
+      failMemoryDeleteB = true
+      const failB1 = await managerB.sync()
+      expect(failB1.status).toBe('ok')
+      expect(failB1.pushed).toBe(0)
+      expect((await managerB.getStatus()).cursor).toBe(cursorBeforeDelete)
+      expect((await themesB.syncInputs()).some((t) => t.id === 'nordic-slate')).toBe(true)
+      expect(relayKeysB.lab).toBe('krk_lab_7775_1234567890abcdef')
+      expect(memoriesB.has('rule-1')).toBe(true)
+
+      // Restart Device B while local deletes still fail -> zero pushes, zero resurrection on Device A.
+      const restartedB = makeManagerB()
+      const failB2 = await restartedB.sync()
+      expect(failB2.status).toBe('ok')
+      expect(failB2.pushed).toBe(0)
+      expect((await restartedB.getStatus()).cursor).toBe(cursorBeforeDelete)
+
+      const checkA = await managerA.sync()
+      expect(checkA.status).toBe('ok')
+      expect((await themesA.syncInputs()).some((t) => t.id === 'nordic-slate')).toBe(false)
+      expect(relayKeysA.lab).toBeUndefined()
+      expect(memoriesA.has('rule-1')).toBe(false)
+
+      // Recover local stores on Device B -> pending deletes apply, cursor advances, full convergence.
+      failThemeDeleteB = false
+      failRelayKeyDeleteB = false
+      failMemoryDeleteB = false
+      const recoverB = await restartedB.sync()
+      expect(recoverB.status).toBe('ok')
+      expect(recoverB.pushed).toBe(0)
+      expect((await restartedB.getStatus()).cursor).toBeGreaterThan(cursorBeforeDelete)
+      expect((await themesB.syncInputs()).some((t) => t.id === 'nordic-slate')).toBe(false)
+      expect(relayKeysB.lab).toBeUndefined()
+      expect(memoriesB.has('rule-1')).toBe(false)
+
+      // Follow-up sync confirms zero uploads and permanent deletion on both devices.
+      expect((await restartedB.sync()).pushed).toBe(0)
+      expect((await managerA.sync()).pushed).toBe(0)
+      expect((await themesA.syncInputs()).some((t) => t.id === 'nordic-slate')).toBe(false)
+      expect(relayKeysA.lab).toBeUndefined()
+      expect(memoriesA.has('rule-1')).toBe(false)
+    } finally {
+      removeThemeSpyB.mockRestore()
     }
   })
 })

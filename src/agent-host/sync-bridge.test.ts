@@ -2448,6 +2448,155 @@ describe('AgentHostSyncBridge', () => {
       expect(cleanedIds).toEqual(['prov-cleanup-fails', 'prov-ok'])
       expect(res3.warnings.some((w) => w.includes('prov-cleanup-fails'))).toBe(true)
       expect(res3.warnings.some((w) => w.includes('prov-remove-fails'))).toBe(true)
+      expect(res3.outcomes?.providerDeletes).toEqual([
+        { status: 'applied' },
+        { status: 'failed', reason: 'disk write failed' },
+        { status: 'applied' },
+      ])
+    } finally {
+      await h.dispose()
+    }
+  })
+
+  it('reports per-item delete outcomes across all host-managed domains (#7775)', async () => {
+    const h = await createTestHarness()
+    try {
+      const projDir = path.join(h.userDataPath, 'proj-alpha')
+      await mkdir(projDir, { recursive: true })
+      const memoryDeletesCalled: Array<{ scope: unknown; id: string }> = []
+      const bridge = new AgentHostSyncBridge({
+        plugins: {
+          listForSync: async () => [],
+          syncUpsert: async () => ({ status: 'skipped' }),
+          syncRemove: async (id) => {
+            if (id === 'kettu:uninstall-warn') {
+              return { removed: false, warning: 'plugin uninstall locked' }
+            }
+            if (id === 'kettu:uninstall-throw') {
+              throw new Error('plugin store IO error')
+            }
+            if (id === 'kettu:not-installed') {
+              return { removed: false }
+            }
+            return { removed: true }
+          },
+        },
+        marketSkills: {
+          exportCustomSkillsForSync: async () => [],
+          syncUpsertCustomSkill: async () => {
+            throw new Error('unused')
+          },
+          syncDeleteCustomSkill: async (id) => {
+            if (id === 'local:skill-fail') throw new Error('EBUSY skill dir')
+            return id === 'local:skill-ok'
+          },
+          sync: async () => {},
+        },
+        bots: {
+          exportPersonasForSync: async () => [],
+          syncUpsertPersona: async () => ({ status: 'skipped' }),
+          syncDeletePersona: async (id) => {
+            if (id === 'bot-fail') throw new Error('bot store locked')
+            return true
+          },
+          hasSyncableBot: async (id) => id === 'bot-present',
+        },
+        routines: {
+          listRawForSync: async () => [],
+          syncUpsertTemplate: async () => ({ status: 'skipped' }),
+          syncDeleteTemplate: async (id) => {
+            if (id === 'r-fail') throw new Error('routine delete failed')
+            return true
+          },
+        },
+        providers: {
+          list: () => [],
+          syncUpsertStructure: async () => ({ status: 'skipped' }),
+          syncRemoveStructure: async (id) => {
+            if (id === 'prov-fail') throw new Error('provider file locked')
+            return true
+          },
+        },
+        memory: {
+          list: async () => [],
+          syncUpsert: async () => {},
+          syncDelete: async (scope, id) => {
+            memoryDeletesCalled.push({ scope, id })
+            if (id === 'mem-fail') throw new Error('memory index write failed')
+          },
+          isBuiltinLayer: (layer) => layer !== 'global',
+        },
+        listProjects: () => [{ path: projDir, name: 'proj-alpha', archivedAt: null }],
+        log: () => {},
+      })
+
+      const res = await bridge.applyChanges({
+        customSkillDeletes: ['local:skill-ok', 'local:skill-fail', 'local:skill-missing'],
+        pluginDeletes: [
+          'kettu:ok',
+          'kettu:not-installed',
+          'kettu:uninstall-warn',
+          'kettu:uninstall-throw',
+        ],
+        botDeletes: ['bot-ok', 'bot-fail'],
+        routineDeletes: ['r-ok', 'r-fail'],
+        providerDeletes: ['prov-ok', 'prov-fail'],
+        memoryDeletes: [
+          { layer: 'global', id: 'mem-ext' },
+          { layer: 'project', projectKey: 'unmapped-proj', id: 'mem-proj-missing' },
+          { layer: 'bot', botId: 'bot-absent', id: 'mem-bot-missing' },
+          { layer: 'project', projectKey: 'proj-alpha', id: 'mem-ok' },
+          { layer: 'bot', botId: 'bot-present', id: 'mem-fail' },
+        ],
+      })
+
+      expect(res.outcomes?.customSkillDeletes).toEqual([
+        { status: 'applied' },
+        { status: 'failed', reason: 'EBUSY skill dir' },
+        { status: 'applied' },
+      ])
+      expect(res.outcomes?.pluginDeletes).toEqual([
+        { status: 'applied' },
+        { status: 'applied' },
+        { status: 'failed', reason: 'plugin uninstall locked' },
+        { status: 'failed', reason: 'plugin store IO error' },
+      ])
+      expect(res.outcomes?.botDeletes).toEqual([
+        { status: 'applied' },
+        { status: 'failed', reason: 'bot store locked' },
+      ])
+      expect(res.outcomes?.routineDeletes).toEqual([
+        { status: 'applied' },
+        { status: 'failed', reason: 'routine delete failed' },
+      ])
+      expect(res.outcomes?.providerDeletes).toEqual([
+        { status: 'applied' },
+        { status: 'failed', reason: 'provider file locked' },
+      ])
+      expect(res.outcomes?.memoryDeletes).toEqual([
+        { status: 'deferred', reason: 'external_memory_backend' },
+        { status: 'deferred', reason: 'unmapped_project' },
+        { status: 'deferred', reason: 'unmapped_bot' },
+        { status: 'applied' },
+        { status: 'failed', reason: 'memory index write failed' },
+      ])
+      expect(memoryDeletesCalled).toHaveLength(2)
+
+      // Missing memory service reports memory_unavailable for memoryDeletes.
+      const noMemBridge = new AgentHostSyncBridge({
+        plugins: h.plugins,
+        marketSkills: h.marketSkills,
+        bots: h.bots,
+        routines: h.routines,
+        providers: h.providers,
+        listProjects: () => [],
+      })
+      const noMemRes = await noMemBridge.applyChanges({
+        memoryDeletes: [{ layer: 'global', id: 'mem-1' }],
+      })
+      expect(noMemRes.outcomes?.memoryDeletes).toEqual([
+        { status: 'failed', reason: 'memory_unavailable' },
+      ])
     } finally {
       await h.dispose()
     }

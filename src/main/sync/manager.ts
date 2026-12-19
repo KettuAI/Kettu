@@ -180,6 +180,15 @@ interface PersistedItemState {
   pendingApply?: 'deferred' | 'failed'
   /** Machine-readable reason recorded alongside `pendingApply` (e.g. `single_host_remote_owner`). */
   pendingApplyReason?: string
+  /**
+   * Set when a remote deletion tombstone could not be applied locally yet (`'deferred'` e.g.
+   * external memory backend or unmapped project, `'failed'` for transient delete failure).
+   * Retried on subsequent syncs and prevents `reconcileLocalCollections()` from resurrecting the
+   * undeleted local item.
+   */
+  pendingDeleteApply?: 'deferred' | 'failed'
+  /** Machine-readable reason recorded alongside `pendingDeleteApply`. */
+  pendingDeleteApplyReason?: string
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
   pendingUpload?: boolean
   /** True while an unresolved conflict holds this item from automatic reconcile, upload, or tombstone. */
@@ -1355,6 +1364,7 @@ export class ConfigSyncManager {
               ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
               ...(stillConflicted ? { conflictHold: true } : {}),
               ...(needsUpload ? { pendingUpload: true } : {}),
+              pendingDeleteApply: 'failed',
               record: createTombstoneRecord({
                 domain: conflict.domain,
                 itemId: conflict.itemId,
@@ -1507,6 +1517,7 @@ export class ConfigSyncManager {
         }
         Object.assign(this.state.stagedExecutables, pendingStaged)
         this.recordApplyOutcomes(batch.upserts, applyResult)
+        this.recordDeleteOutcomes(batch.deletes, applyResult)
       }
 
       conflict.resolved = true
@@ -1747,6 +1758,7 @@ export class ConfigSyncManager {
       for (const [k, entry] of Object.entries(draftState.items)) {
         if (
           entry.conflictHold ||
+          entry.pendingDeleteApply ||
           this.hasUnresolvedConflict(entry.record.domain, entry.record.itemId, draftState)
         ) {
           continue
@@ -1902,6 +1914,7 @@ export class ConfigSyncManager {
           const logicalItemId = knownLogical
           const key = itemKey(meta.domain, logicalItemId)
           const existingState = draftState.items[key]
+          const remoteDeleteRevision = fetched.revision || meta.revision
           const remoteTomb = createTombstoneRecord({
             domain: meta.domain,
             itemId: logicalItemId,
@@ -1925,7 +1938,7 @@ export class ConfigSyncManager {
             }
             draftState.items[key] = {
               etag: fetched.etag ?? meta.etag ?? null,
-              revision: fetched.revision,
+              revision: remoteDeleteRevision,
               remoteItemId: meta.itemId,
               conflictHold: true,
               record: existingState?.record ?? remoteTomb,
@@ -1972,7 +1985,7 @@ export class ConfigSyncManager {
                   })
             draftState.items[key] = {
               etag: null,
-              revision: fetched.revision,
+              revision: remoteDeleteRevision,
               remoteItemId: meta.itemId,
               pendingUpload: true,
               record: preservedRecord,
@@ -1981,21 +1994,55 @@ export class ConfigSyncManager {
             pulledCount += 1
             continue
           }
+          if (
+            existingState &&
+            existingState.record.deleted &&
+            existingState.pendingDeleteApply &&
+            remoteDeleteRevision > 0 &&
+            existingState.revision >= remoteDeleteRevision
+          ) {
+            // Re-queue pending local delete retry without inflating the tombstone's Lamport clock.
+            applyBatch.deletes.push({ domain: meta.domain, itemId: logicalItemId })
+            dirtyItemKeys.delete(key)
+            pulledCount += 1
+            continue
+          }
+          if (
+            existingState &&
+            !existingState.pendingDeleteApply &&
+            remoteDeleteRevision > 0 &&
+            existingState.revision >= remoteDeleteRevision &&
+            (existingState.record.deleted || existingState.pendingUpload)
+          ) {
+            // Already applied this remote tombstone revision (e.g. cursor held back by another
+            // failed delete in an earlier round); skip so a later local recreation is not wiped.
+            continue
+          }
           const mergeRes = mergeCollectionItem(existingState?.record ?? null, remoteTomb, { now })
           const localLiveWon = mergeRes.winner === 'local' && !mergeRes.record.deleted
           if (mergeRes.winner === 'remote' && existingState && !existingState.record.deleted) {
             preDeleteEntries.set(key, structuredClone(existingState))
           }
+          const needsLocalDelete =
+            mergeRes.winner === 'remote' &&
+            (!existingState ||
+              !existingState.record.deleted ||
+              existingState.pendingDeleteApply !== undefined ||
+              existingState.pendingApply !== undefined ||
+              existingState.gated === true)
           draftState.items[key] = {
             etag: fetched.etag ?? meta.etag ?? null,
-            revision: fetched.revision,
+            revision: remoteDeleteRevision,
             remoteItemId: meta.itemId,
             ...(mergeRes.conflict ? { conflictHold: true } : {}),
             ...(localLiveWon ? { pendingUpload: true } : {}),
+            ...(needsLocalDelete ? { pendingDeleteApply: 'failed' as const } : {}),
             record: mergeRes.record,
           }
           if (mergeRes.winner === 'remote') {
-            applyBatch.deletes.push({ domain: meta.domain, itemId: logicalItemId })
+            if (needsLocalDelete) {
+              applyBatch.deletes.push({ domain: meta.domain, itemId: logicalItemId })
+            }
             pendingGateRemovals.push({ domain: meta.domain, itemId: logicalItemId })
             delete draftState.stagedExecutables[`${meta.domain}:${logicalItemId}`]
             dirtyItemKeys.delete(key)
@@ -2174,6 +2221,14 @@ export class ConfigSyncManager {
                     : {}),
                 }
               : {}),
+            ...(existingState?.pendingDeleteApply && mergeRes.record.deleted
+              ? {
+                  pendingDeleteApply: existingState.pendingDeleteApply,
+                  ...(existingState.pendingDeleteApplyReason
+                    ? { pendingDeleteApplyReason: existingState.pendingDeleteApplyReason }
+                    : {}),
+                }
+              : {}),
             ...(needsPush ? { pendingUpload: true } : {}),
             record: mergeRes.record,
           }
@@ -2194,10 +2249,54 @@ export class ConfigSyncManager {
 
       // 4. Snapshot before applying pulled remote changes and retry any previously deferred/failed items.
       let backupCreated: SyncBackupSnapshot | null = null
+      let hasFailedDeleteApply = false
       const pendingRetryUpserts: SyncApplyBatch['upserts'] = []
+      const pendingRetryDeletes: SyncApplyBatch['deletes'] = []
       const batchUpsertKeys = new Set(applyBatch.upserts.map((u) => itemKey(u.domain, u.itemId)))
       const batchDeleteKeys = new Set(applyBatch.deletes.map((d) => itemKey(d.domain, d.itemId)))
       for (const [key, entry] of Object.entries(draftState.items)) {
+        if (entry.pendingDeleteApply) {
+          if (!entry.record.deleted || entry.gated) {
+            delete entry.pendingDeleteApply
+            delete entry.pendingDeleteApplyReason
+          } else if (entry.record.domain === 'settings') {
+            delete entry.pendingDeleteApply
+            delete entry.pendingDeleteApplyReason
+          } else {
+            const domain = entry.record.domain
+            let shouldRetryDelete = true
+            if (
+              entry.pendingDeleteApply === 'deferred' &&
+              entry.pendingDeleteApplyReason === 'unmapped_bot'
+            ) {
+              let retryUnmappedBotMemory = false
+              if (domain === 'memory' && entry.record.itemId.startsWith('bot:')) {
+                const secondColon = entry.record.itemId.indexOf(':', 4)
+                if (secondColon > 4) {
+                  const botPersonaId = `bot-persona:${entry.record.itemId.slice(4, secondColon)}`
+                  retryUnmappedBotMemory =
+                    batchUpsertKeys.has(itemKey('optional', botPersonaId)) ||
+                    Object.hasOwn(exportedLocal.optional, botPersonaId)
+                }
+              }
+              shouldRetryDelete = retryUnmappedBotMemory
+            }
+            if (
+              shouldRetryDelete &&
+              !batchUpsertKeys.has(key) &&
+              !batchDeleteKeys.has(key) &&
+              this.isItemEnabled(domain, entry.record.itemId) &&
+              !isScopeUnavailable(domain, entry.record.itemId, unavailableScopes) &&
+              !entry.conflictHold &&
+              !this.hasUnresolvedConflict(domain, entry.record.itemId, draftState)
+            ) {
+              pendingRetryDeletes.push({
+                domain,
+                itemId: entry.record.itemId,
+              })
+            }
+          }
+        }
         if (!entry.pendingApply) continue
         if (entry.record.deleted || entry.gated || entry.record.value === null) {
           delete entry.pendingApply
@@ -2252,6 +2351,9 @@ export class ConfigSyncManager {
         for (const retryUpsert of pendingRetryUpserts) {
           applyBatch.upserts.push(retryUpsert)
         }
+        for (const retryDelete of pendingRetryDeletes) {
+          applyBatch.deletes.push(retryDelete)
+        }
         const affectedDomains: ConfigSyncDomain[] = []
         if (Object.keys(applyBatch.settings).length > 0) affectedDomains.push('settings')
         for (const u of applyBatch.upserts) affectedDomains.push(u.domain)
@@ -2281,26 +2383,15 @@ export class ConfigSyncManager {
         }
         const applyResult = await this.options.adapter.applyRemoteChanges(applyBatch)
         this.recordApplyOutcomes(applyBatch.upserts, applyResult, draftState)
-        for (const outcome of applyResult?.deletes ?? []) {
-          if (outcome.status === 'applied') continue
-          const key = itemKey(outcome.domain, outcome.itemId)
-          const preserved = preDeleteEntries.get(key)
-          if (preserved && outcome.reason === 'single_host_local_owner') {
-            draftState.lamport += 1
-            draftState.items[key] = {
-              ...preserved,
-              etag: null,
-              pendingUpload: true,
-              record: {
-                ...preserved.record,
-                lamport: draftState.lamport,
-                baseChecksum: null,
-              },
-            }
-            dirtyItemKeys.add(key)
-          }
-        }
-      } else if (pendingRetryUpserts.length > 0) {
+        const deleteOutcomeSummary = this.recordDeleteOutcomes(
+          applyBatch.deletes,
+          applyResult,
+          draftState,
+          preDeleteEntries,
+          dirtyItemKeys,
+        )
+        hasFailedDeleteApply = deleteOutcomeSummary.failedKeys.size > 0
+      } else if (pendingRetryUpserts.length > 0 || pendingRetryDeletes.length > 0) {
         if (this.disposed) {
           this.runState = 'idle'
           return this.disabledSyncResult()
@@ -2308,23 +2399,43 @@ export class ConfigSyncManager {
         const applyResult = await this.options.adapter.applyRemoteChanges({
           settings: {},
           upserts: pendingRetryUpserts,
-          deletes: [],
+          deletes: pendingRetryDeletes,
         })
         const appliedKeys = this.recordApplyOutcomes(pendingRetryUpserts, applyResult, draftState)
-        if (appliedKeys.size > 0) {
+        const deleteOutcomeSummary = this.recordDeleteOutcomes(
+          pendingRetryDeletes,
+          applyResult,
+          draftState,
+          preDeleteEntries,
+          dirtyItemKeys,
+        )
+        hasFailedDeleteApply = deleteOutcomeSummary.failedKeys.size > 0
+        const nonSecretAppliedCount =
+          pendingRetryUpserts.filter(
+            (u) => u.domain !== 'secrets' && appliedKeys.has(itemKey(u.domain, u.itemId)),
+          ).length +
+          pendingRetryDeletes.filter(
+            (d) =>
+              d.domain !== 'secrets' &&
+              deleteOutcomeSummary.appliedKeys.has(itemKey(d.domain, d.itemId)),
+          ).length
+        if (nonSecretAppliedCount > 0) {
           const appliedDomains = [
-            ...new Set(
-              pendingRetryUpserts
+            ...new Set([
+              ...pendingRetryUpserts
                 .filter((u) => appliedKeys.has(itemKey(u.domain, u.itemId)))
                 .map((u) => u.domain),
-            ),
+              ...pendingRetryDeletes
+                .filter((d) => deleteOutcomeSummary.appliedKeys.has(itemKey(d.domain, d.itemId)))
+                .map((d) => d.domain),
+            ]),
           ].filter((d) => d !== 'secrets')
           if (appliedDomains.length > 0) {
             backupCreated = await this.backupStore.createBackup({
               reason: 'pre-sync-apply',
               domains: appliedDomains,
               optionalDomains: { ...this.optionalDomains },
-              itemCount: appliedKeys.size,
+              itemCount: nonSecretAppliedCount,
               state: this.sanitizeBackupState(exportedLocal),
               now,
             })
@@ -2332,8 +2443,10 @@ export class ConfigSyncManager {
         }
       }
 
-      // Commit staged pull/apply metadata and advance cursor now that backup & apply succeeded.
-      draftState.cursor = nextCursor
+      // Commit staged pull/apply metadata and advance cursor only when backup & apply succeeded
+      // and no delete tombstone failed to apply locally.
+      draftState.cursor =
+        !skippedUnavailableRemote && !hasFailedDeleteApply ? nextCursor : draftState.cursor
       for (const removal of pendingGateRemovals) {
         await this.gate.remove(removal.domain, removal.itemId)
       }
@@ -2344,7 +2457,11 @@ export class ConfigSyncManager {
       reachedPushPhase = true
 
       if (this.disposed) {
-        if (pulledChangeCount > 0 || pendingRetryUpserts.length > 0) {
+        if (
+          pulledChangeCount > 0 ||
+          pendingRetryUpserts.length > 0 ||
+          pendingRetryDeletes.length > 0
+        ) {
           await this.saveState(masterKey)
         }
         this.runState = 'idle'
@@ -2796,6 +2913,12 @@ export class ConfigSyncManager {
           continue
         }
 
+        if (existing.pendingDeleteApply) {
+          // A remote delete tombstone has not been applied locally yet: never treat the
+          // undeleted local copy as recreated or upload it to resurrect the deleted item.
+          continue
+        }
+
         if (existing.pendingApply) {
           if (!existing.record.deleted && existing.record.checksum === checksum) {
             delete existing.pendingApply
@@ -2851,6 +2974,7 @@ export class ConfigSyncManager {
         if (
           entry.gated ||
           entry.pendingApply ||
+          entry.pendingDeleteApply ||
           entry.conflictHold ||
           state.stagedExecutables[`${domain}:${entry.record.itemId}`] ||
           this.hasUnresolvedConflict(domain, entry.record.itemId, state)
@@ -3759,5 +3883,78 @@ export class ConfigSyncManager {
       }
     }
     return appliedKeys
+  }
+
+  /**
+   * Updates `pendingDeleteApply` on tracked tombstones based on adapter delete outcomes,
+   * preserves active local single-host Bots, and returns categorized outcome keys.
+   */
+  private recordDeleteOutcomes(
+    deletes: SyncApplyBatch['deletes'],
+    result: SyncApplyResult | void,
+    state: PersistedSyncState = this.state,
+    preDeleteEntries?: ReadonlyMap<string, PersistedItemState>,
+    dirtyItemKeys?: Set<string>,
+  ): { appliedKeys: Set<string>; failedKeys: Set<string>; deferredKeys: Set<string> } {
+    const outcomeByKey = new Map<string, SyncApplyItemOutcome>()
+    for (const outcome of result?.deletes ?? []) {
+      const normalizedId = decodeSyncItemId(outcome.itemId) ?? outcome.itemId
+      outcomeByKey.set(itemKey(outcome.domain, outcome.itemId), outcome)
+      if (normalizedId !== outcome.itemId) {
+        outcomeByKey.set(itemKey(outcome.domain, normalizedId), outcome)
+      }
+    }
+    const appliedKeys = new Set<string>()
+    const failedKeys = new Set<string>()
+    const deferredKeys = new Set<string>()
+
+    for (const del of deletes) {
+      const key = itemKey(del.domain, del.itemId)
+      const entry = state.items[key]
+      const outcome =
+        outcomeByKey.get(key) ?? outcomeByKey.get(itemKey(del.domain, encodeSyncItemId(del.itemId)))
+
+      if (outcome && outcome.status !== 'applied') {
+        const preserved = preDeleteEntries?.get(key)
+        if (preserved && outcome.reason === 'single_host_local_owner') {
+          state.lamport += 1
+          state.items[key] = {
+            ...preserved,
+            etag: null,
+            pendingUpload: true,
+            record: {
+              ...preserved.record,
+              lamport: state.lamport,
+              baseChecksum: null,
+            },
+          }
+          delete state.items[key]!.pendingDeleteApply
+          delete state.items[key]!.pendingDeleteApplyReason
+          dirtyItemKeys?.add(key)
+          deferredKeys.add(key)
+          continue
+        }
+        if (entry && entry.record.deleted && !entry.gated) {
+          entry.pendingDeleteApply = outcome.status
+          if (outcome.reason) entry.pendingDeleteApplyReason = outcome.reason
+          else delete entry.pendingDeleteApplyReason
+        }
+        if (outcome.status === 'failed') {
+          failedKeys.add(key)
+        } else {
+          deferredKeys.add(key)
+        }
+      } else {
+        appliedKeys.add(key)
+        if (entry?.pendingDeleteApply) {
+          delete entry.pendingDeleteApply
+        }
+        if (entry?.pendingDeleteApplyReason) {
+          delete entry.pendingDeleteApplyReason
+        }
+      }
+    }
+
+    return { appliedKeys, failedKeys, deferredKeys }
   }
 }
