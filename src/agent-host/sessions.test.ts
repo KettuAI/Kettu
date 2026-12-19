@@ -12020,6 +12020,117 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     await expect(sessions.deleteBotWorkSession('remote-work')).resolves.toBeUndefined()
   })
 
+  it('botWorkDelivery sync clears choice, held, and cleanedAt on rollback so subsequent reportRemoteBotDelivery stays consistent (#7695)', async () => {
+    const file = sessionsFile(dir, log)
+    file.save({
+      version: 1,
+      sessions: [
+        seedRecord({
+          id: 'remote-work-delivery',
+          origin: 'bot_work',
+          projectPath: '/repo-work',
+          bot: { botId: 'bot-remote', role: 'work', homeHostId: 'home-host' },
+          worktree: {
+            path: '/repo-work/.worktrees/bot-1',
+            branch: 'bot/fix-1',
+            base: 'dev',
+            baseOid: 'a'.repeat(40),
+          },
+        }),
+      ],
+    })
+    await file.flush()
+
+    const { sessions } = manager()
+    await sessions.load()
+
+    const report = {
+      summary: 'Fixed the bug',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 800,
+      rule: null,
+      steps: [],
+    }
+    const firstReply = await sessions.reportRemoteBotDelivery('remote-work-delivery', report)
+    expect(firstReply).toMatch(/leave the change committed in its worktree/i)
+
+    const initialRead = (await sessions.botWorkDelivery(
+      'remote-work-delivery',
+      { op: 'read' },
+      'home-host',
+    )) as { delivery: NonNullable<SessionRecord['botDelivery']> }
+    const initial = initialRead.delivery
+    expect(initial.choice).toBeUndefined()
+    expect(initial.held).toBeUndefined()
+
+    // Home syncs `merge` choice before attempting sendToWorkSession.
+    await sessions.botWorkDelivery(
+      'remote-work-delivery',
+      {
+        op: 'sync',
+        delivery: {
+          ...initial,
+          choice: 'merge',
+          steps: [
+            { kind: 'push', state: 'todo' },
+            { kind: 'merge', state: 'todo', into: 'dev' },
+            { kind: 'cleanup', state: 'todo' },
+          ],
+        },
+      },
+      'home-host',
+    )
+    const dirtyRead = (await sessions.botWorkDelivery(
+      'remote-work-delivery',
+      { op: 'read' },
+      'home-host',
+    )) as { delivery: NonNullable<SessionRecord['botDelivery']> }
+    expect(dirtyRead.delivery.choice).toBe('merge')
+
+    // Home rolls back after sendToWorkSession fails and syncs the original delivery (`choice: undefined`).
+    await sessions.botWorkDelivery(
+      'remote-work-delivery',
+      { op: 'sync', delivery: initial },
+      'home-host',
+    )
+    const rolledBackRead = (await sessions.botWorkDelivery(
+      'remote-work-delivery',
+      { op: 'read' },
+      'home-host',
+    )) as { delivery: NonNullable<SessionRecord['botDelivery']> }
+    expect(rolledBackRead.delivery.choice).toBeUndefined()
+    expect(rolledBackRead.delivery.held).toBeUndefined()
+    expect(rolledBackRead.delivery.cleanedAt).toBeUndefined()
+
+    // The next report_delivery must still see `choice: undefined` instead of stale `merge`.
+    const secondReply = await sessions.reportRemoteBotDelivery('remote-work-delivery', report)
+    expect(secondReply).toMatch(/leave the change committed in its worktree/i)
+    expect(secondReply).not.toMatch(/Now deliver as the rule says/i)
+
+    // Same rollback guarantee for `push_pr`, `held`, and `cleanedAt`.
+    await sessions.botWorkDelivery(
+      'remote-work-delivery',
+      {
+        op: 'sync',
+        delivery: { ...initial, choice: 'push_pr', held: true, cleanedAt: 9999 },
+      },
+      'home-host',
+    )
+    await sessions.botWorkDelivery(
+      'remote-work-delivery',
+      { op: 'sync', delivery: initial },
+      'home-host',
+    )
+    const afterAllCleared = (await sessions.botWorkDelivery(
+      'remote-work-delivery',
+      { op: 'read' },
+      'home-host',
+    )) as { delivery: NonNullable<SessionRecord['botDelivery']> }
+    expect(afterAllCleared.delivery.choice).toBeUndefined()
+    expect(afterAllCleared.delivery.held).toBeUndefined()
+    expect(afterAllCleared.delivery.cleanedAt).toBeUndefined()
+  })
+
   it('marks a live bot_main as non-empty once a message or dispatch arrives and removes it cleanly when Bot is deleted', async () => {
     const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
     await scratch.ready()

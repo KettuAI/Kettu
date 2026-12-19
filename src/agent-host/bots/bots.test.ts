@@ -358,7 +358,9 @@ describe('BotManager & BotTools', () => {
   let sessions: ReturnType<typeof makeFakeSessionBridge>
   let settings: HostSettings
   let revealed: Array<{ targetPath: string; isDirectory: boolean }>
-  let remoteHook: ((call: BotRemoteCall) => BotRemoteAnswer | undefined) | null
+  let remoteHook:
+    | ((call: BotRemoteCall) => BotRemoteAnswer | Promise<BotRemoteAnswer | undefined> | undefined)
+    | null
 
   beforeEach(async () => {
     remoteHook = null
@@ -399,7 +401,7 @@ describe('BotManager & BotTools', () => {
       sessions: sessions.bridge,
       remote: async (call): Promise<BotRemoteAnswer> => {
         remoteCalls.push(call)
-        const hooked = remoteHook?.(call)
+        const hooked = await remoteHook?.(call)
         if (hooked) return hooked
         if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
         if (call.kind === 'dispatch_session') {
@@ -1686,6 +1688,161 @@ describe('BotManager & BotTools', () => {
     expect(sync?.kind === 'work_delivery' && sync.op === 'sync' && sync.delivery.choice).toBe(
       'discard',
     )
+  })
+
+  it('syncs the rolled-back delivery state back to a remote host when deliveryAction send fails (#7695)', async () => {
+    remoteTargets[0]!.online = true
+    const bot = await manager.create({
+      name: 'Rollback Dev',
+      handle: 'rollback-dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: 'host-linux', level: 'commands' }],
+    })
+    const work = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/api',
+      title: 'Fix rollback sync',
+      prompt: 'Fix rollback sync',
+      agentId: 'codex',
+    })
+
+    const reported = {
+      summary: 'Fixed the retry',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 1200,
+      rule: null,
+      steps: [],
+      base: 'dev',
+      added: 4,
+      removed: 1,
+      files: 1,
+      reportedAt: 456,
+    }
+    let failSend = true
+    let failRollbackSync = false
+    let sendGate: Promise<void> | null = null
+    let releaseSendGate: (() => void) | null = null
+    let syncCount = 0
+
+    remoteHook = async (call) => {
+      if (call.kind === 'work_delivery' && call.op === 'read') {
+        return { ok: true, data: { delivery: reported } }
+      }
+      if (call.kind === 'work_delivery' && call.op === 'clean') {
+        return { ok: true, data: { result: call.why === 'merged' ? 'kept' : 'removed' } }
+      }
+      if (call.kind === 'work_delivery' && call.op === 'sync') {
+        syncCount += 1
+        if (failRollbackSync && syncCount % 2 === 0) {
+          throw new Error('Rollback sync unreachable')
+        }
+        return { ok: true, data: {} }
+      }
+      if (call.kind === 'send_session') {
+        if (sendGate) await sendGate
+        if (failSend) {
+          return { ok: false, code: 'failed', message: 'Remote session send timeout' }
+        }
+        return { ok: true, data: { delivered: 'queued' } }
+      }
+      return undefined
+    }
+
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-linux',
+      sessionId: work.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      deliveryAt: 456,
+    })
+    await vi.waitFor(() =>
+      expect(remoteCalls.some((c) => c.kind === 'work_delivery' && c.op === 'clean')).toBe(true),
+    )
+
+    const syncCalls = () =>
+      remoteCalls.filter(
+        (c): c is Extract<BotRemoteCall, { kind: 'work_delivery'; op: 'sync' }> =>
+          c.kind === 'work_delivery' && c.op === 'sync',
+      )
+
+    // 1. Failed `merge` rolls back local state and syncs the cleared `choice` back to remote.
+    remoteCalls.length = 0
+    syncCount = 0
+    await expect(manager.deliveryAction(work.id, 'merge')).rejects.toThrow(
+      /Remote session send timeout/,
+    )
+    const afterMergeFail = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(afterMergeFail.delivery?.choice).toBeUndefined()
+    expect(afterMergeFail.delivery?.steps).toEqual([])
+    expect(botDeliveryWaits(afterMergeFail.delivery)).toBe(true)
+    expect(syncCalls().map((c) => c.delivery.choice)).toEqual(['merge', undefined])
+
+    // 2. Failed `push_pr` rolls back local state and syncs the cleared `choice` back to remote.
+    remoteCalls.length = 0
+    syncCount = 0
+    await expect(manager.deliveryAction(work.id, 'push_pr')).rejects.toThrow(
+      /Remote session send timeout/,
+    )
+    const afterPrFail = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(afterPrFail.delivery?.choice).toBeUndefined()
+    expect(syncCalls().map((c) => c.delivery.choice)).toEqual(['push_pr', undefined])
+
+    // 3. Failed `hold` rolls back local state and syncs cleared `held` back to remote.
+    remoteCalls.length = 0
+    syncCount = 0
+    await expect(manager.deliveryAction(work.id, 'hold')).rejects.toThrow(
+      /Remote session send timeout/,
+    )
+    const afterHoldFail = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(afterHoldFail.delivery?.held).toBeUndefined()
+    expect(syncCalls().map((c) => c.delivery.held)).toEqual([true, undefined])
+
+    // 4. Succeeded `hold`, followed by failed `continue`, restores `held: true` locally and remotely.
+    failSend = false
+    const held = await manager.deliveryAction(work.id, 'hold')
+    expect(held.delivery?.held).toBe(true)
+
+    failSend = true
+    remoteCalls.length = 0
+    syncCount = 0
+    await expect(manager.deliveryAction(work.id, 'continue')).rejects.toThrow(
+      /Remote session send timeout/,
+    )
+    const afterContinueFail = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(afterContinueFail.delivery?.held).toBe(true)
+    expect(syncCalls().map((c) => c.delivery.held)).toEqual([undefined, true])
+
+    // 5. A failing rollback sync must not mask the original sendToWorkSession error.
+    failRollbackSync = true
+    remoteCalls.length = 0
+    syncCount = 0
+    await expect(manager.deliveryAction(work.id, 'continue')).rejects.toThrow(
+      /Remote session send timeout/,
+    )
+    const afterRollbackSyncErr = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(afterRollbackSyncErr.delivery?.held).toBe(true)
+    expect(syncCalls()).toHaveLength(2)
+    failRollbackSync = false
+
+    // 6. A concurrent terminal action (`discard`) must not be clobbered when an earlier send fails.
+    sendGate = new Promise<void>((resolve) => {
+      releaseSendGate = resolve
+    })
+    remoteCalls.length = 0
+    syncCount = 0
+    const pendingContinue = manager.deliveryAction(work.id, 'continue')
+    await vi.waitFor(() => expect(remoteCalls.some((c) => c.kind === 'send_session')).toBe(true))
+    const discarded = await manager.deliveryAction(work.id, 'discard')
+    expect(discarded.delivery?.choice).toBe('discard')
+    expect(discarded.delivery?.cleanedAt).toBeDefined()
+    releaseSendGate!()
+    await expect(pendingContinue).rejects.toThrow(/Remote session send timeout/)
+    const finalWork = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(finalWork.delivery?.choice).toBe('discard')
+    expect(finalWork.delivery?.cleanedAt).toBeDefined()
+    expect(syncCalls().map((c) => c.delivery.choice)).toEqual([undefined, 'discard'])
   })
 
   it('settles direct-reply handoffs on first main turn and cleans up persisted tracking (#3214)', async () => {

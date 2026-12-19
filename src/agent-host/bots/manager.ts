@@ -17748,7 +17748,10 @@ export class BotManager {
         try {
           await this.sendToWorkSession(request.id, text)
         } catch (error) {
-          request.delivery = delivery
+          if (this.requests.get(request.id) === request && request.delivery === next) {
+            request.delivery = delivery
+            await this.syncRemoteDelivery(request).catch(() => {})
+          }
           throw error
         }
       }

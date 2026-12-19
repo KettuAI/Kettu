@@ -10806,15 +10806,14 @@ export class SessionManager {
     if (op.op === 'sync') {
       // The home's answers win; what the session reported stays as it reported it.
       const current = record.botDelivery
-      record.botDelivery = current
-        ? {
-            ...current,
-            ...(op.delivery.held ? { held: true as const } : {}),
-            ...(op.delivery.choice ? { choice: op.delivery.choice } : {}),
-            ...(op.delivery.cleanedAt !== undefined ? { cleanedAt: op.delivery.cleanedAt } : {}),
-          }
-        : op.delivery
-      if (!op.delivery.held && record.botDelivery.held) delete record.botDelivery.held
+      const next = current ? { ...current } : { ...op.delivery }
+      if (op.delivery.held) next.held = true
+      else delete next.held
+      if (op.delivery.choice) next.choice = op.delivery.choice
+      else delete next.choice
+      if (op.delivery.cleanedAt !== undefined) next.cleanedAt = op.delivery.cleanedAt
+      else delete next.cleanedAt
+      record.botDelivery = next
       this.saveRecord(sessionId)
       return {}
     }
