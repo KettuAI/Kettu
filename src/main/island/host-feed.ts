@@ -49,6 +49,8 @@ export const ISLAND_HOST_EVENTS = [
   'bot.removed',
 ] as const satisfies readonly HostEvent['type'][]
 
+const ISLAND_HOST_EVENT_SET: ReadonlySet<string> = new Set(ISLAND_HOST_EVENTS)
+
 /** A failed request's message: a port's error object, or an Error. */
 export function errorText(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'message' in error) {
@@ -183,48 +185,69 @@ export class HostFeed {
   >()
   /** The count each session's requests were read at, so they are read again once it moves. */
   private readonly readAt = new Map<string, number>()
-  private readonly reading = new Set<string>()
+  private readonly reading = new Map<string, number>()
   private generation = 0
+  private requestGeneration = 0
+  private readToken = 0
+  /**
+   * Live events received while the current `load()` is in flight, kept in arrival order so they
+   * replay on top of the fetched base snapshots once `load()` settles.
+   */
+  private loading: { generation: number; events: HostEvent[] } | null = null
 
   constructor(private readonly deps: HostFeedDeps) {}
 
   /** Reads the host whole, as after connecting; what it held before is dropped. */
   async load(): Promise<void> {
     const generation = ++this.generation
+    const buffered: HostEvent[] = []
+    this.loading = { generation, events: buffered }
     const { request } = this.deps
-    const [sessions, agents, options, tasks, botList] = await Promise.all([
-      request('sessions.list', { excludeArchived: true }),
-      request('agents.list', undefined),
-      request('agents.options', undefined),
-      // A host from before tasks has none to name.
-      request('tasks.list', undefined).catch(() => []),
-      // 兼容尚未支持 bots.list 的旧版本宿主。
-      request('bots.list', undefined).catch(() => null),
-    ])
-    if (generation !== this.generation) return
-    this.forget()
-    for (const summary of sessions) {
-      if (readable(summary) && !summary.prepared) this.sessions.set(summary.id, summary)
+    try {
+      const [sessions, agents, options, tasks, botList] = await Promise.all([
+        request('sessions.list', { excludeArchived: true }),
+        request('agents.list', undefined),
+        request('agents.options', undefined),
+        // A host from before tasks has none to name.
+        request('tasks.list', undefined).catch(() => []),
+        // 兼容尚未支持 bots.list 的旧版本宿主。
+        request('bots.list', undefined).catch(() => null),
+      ])
+      if (generation !== this.generation) return
+      if (this.loading?.generation === generation) this.loading = null
+      this.forget()
+      for (const summary of sessions) {
+        if (readable(summary) && !summary.prepared) this.sessions.set(summary.id, summary)
+      }
+      for (const agent of agents) this.agents.set(agent.id, agent)
+      for (const option of options) this.options.set(option.agentId, option)
+      for (const task of tasks) {
+        const state = taskState(task)
+        if (state && typeof task.id === 'string') this.tasks.set(task.id, state)
+      }
+      for (const [id, name] of botNameEntries(botList)) this.botNames.set(id, name)
+      for (const event of buffered) this.applyEvent(event, false)
+      for (const summary of this.sessions.values()) {
+        if (generation !== this.generation) return
+        this.follow(summary)
+      }
+      if (generation !== this.generation) return
+      this.deps.changed()
+    } finally {
+      if (this.loading?.generation === generation) this.loading = null
     }
-    for (const agent of agents) this.agents.set(agent.id, agent)
-    for (const option of options) this.options.set(option.agentId, option)
-    for (const task of tasks) {
-      const state = taskState(task)
-      if (state && typeof task.id === 'string') this.tasks.set(task.id, state)
-    }
-    for (const [id, name] of botNameEntries(botList)) this.botNames.set(id, name)
-    for (const summary of this.sessions.values()) this.follow(summary)
-    this.deps.changed()
   }
 
   /** The host is gone: nothing it said holds, and reads under way are dropped. */
   clear(): void {
     this.generation++
+    this.loading = null
     this.forget()
     this.deps.changed()
   }
 
   private forget(): void {
+    this.requestGeneration++
     this.sessions.clear()
     this.agents.clear()
     this.options.clear()
@@ -232,60 +255,68 @@ export class HostFeed {
     this.botNames.clear()
     this.requests.clear()
     this.readAt.clear()
+    this.reading.clear()
   }
 
   event(event: HostEvent): void {
+    if (this.loading && ISLAND_HOST_EVENT_SET.has(event.type)) {
+      this.loading.events.push(event)
+    }
+    if (this.applyEvent(event, true)) {
+      this.deps.changed()
+    }
+  }
+
+  private applyEvent(event: HostEvent, followSessions: boolean): boolean {
     switch (event.type) {
       case 'session.summary': {
         const { summary } = event
-        if (!readable(summary) || summary.prepared) return
+        if (!readable(summary) || summary.prepared) return false
         this.sessions.set(summary.id, summary)
-        this.follow(summary)
-        break
+        if (followSessions) this.follow(summary)
+        return true
       }
       case 'session.removed':
         this.sessions.delete(event.sessionId)
         this.requests.delete(event.sessionId)
         this.readAt.delete(event.sessionId)
-        break
+        this.reading.delete(event.sessionId)
+        return true
       case 'agent.status':
         this.agents.set(event.status.id, event.status)
-        break
+        return true
       case 'agent.removed':
         this.agents.delete(event.agentId)
         this.options.delete(event.agentId)
-        break
+        return true
       case 'agent.options':
         this.options.set(event.options.agentId, event.options)
-        break
+        return true
       case 'task.changed': {
         const id = (event.task as { id?: unknown } | undefined)?.id
         const state = taskState(event.task)
-        if (typeof id !== 'string' || !state) return
-        if (sameTaskState(this.tasks.get(id), state)) return
+        if (typeof id !== 'string' || !state) return false
+        if (sameTaskState(this.tasks.get(id), state)) return false
         this.tasks.set(id, state)
-        break
+        return true
       }
       case 'task.removed':
-        if (!this.tasks.delete(event.taskId)) return
-        break
+        return this.tasks.delete(event.taskId)
       case 'bot.changed': {
         const entry = botNameEntry((event as { bot?: unknown }).bot)
-        if (!entry) return
+        if (!entry) return false
         const [id, name] = entry
-        if (this.botNames.get(id) === name) return
+        if (this.botNames.get(id) === name) return false
         this.botNames.set(id, name)
-        break
+        return true
       }
       case 'bot.removed': {
         const id = (event as { botId?: unknown }).botId
-        if (typeof id !== 'string' || !this.botNames.delete(id)) return
-        break
+        return typeof id === 'string' && this.botNames.delete(id)
       }
       default:
-        return
+        return false
     }
-    this.deps.changed()
   }
 
   /** Reads a session's requests again, as after an answer that found them settled. */
@@ -300,6 +331,7 @@ export class HostFeed {
     const count = userWaitingCount(summary)
     if (count === 0) {
       this.readAt.delete(summary.id)
+      this.reading.delete(summary.id)
       if (this.requests.delete(summary.id)) this.deps.changed()
       return
     }
@@ -308,12 +340,19 @@ export class HostFeed {
   }
 
   private async readRequests(sessionId: string, count: number): Promise<void> {
-    const generation = this.generation
-    this.reading.add(sessionId)
+    const requestGeneration = this.requestGeneration
+    const token = ++this.readToken
+    this.reading.set(sessionId, token)
     try {
       const { entries, askedAt } = await this.deps.request('sessions.requests', { sessionId })
       const summary = this.sessions.get(sessionId)
-      if (generation !== this.generation || !summary) return
+      if (
+        requestGeneration !== this.requestGeneration ||
+        this.reading.get(sessionId) !== token ||
+        !summary
+      ) {
+        return
+      }
       this.readAt.set(sessionId, count)
       const visibleEntries =
         summary.origin === 'bot_work' ? entries.filter((entry) => entry.kind !== 'tool') : entries
@@ -323,14 +362,17 @@ export class HostFeed {
       })
       this.deps.changed()
     } catch (error) {
+      if (requestGeneration !== this.requestGeneration || this.reading.get(sessionId) !== token) {
+        return
+      }
       // Read again only once the count moves, so a host that keeps failing is not asked in a loop.
       this.readAt.set(sessionId, count)
       this.deps.warn(`Could not read the requests of ${sessionId}: ${errorLog(error)}`)
     } finally {
-      this.reading.delete(sessionId)
+      if (this.reading.get(sessionId) === token) this.reading.delete(sessionId)
     }
     // The count moved while it was read.
     const latest = this.sessions.get(sessionId)
-    if (latest && generation === this.generation) this.follow(latest)
+    if (latest && requestGeneration === this.requestGeneration) this.follow(latest)
   }
 }
