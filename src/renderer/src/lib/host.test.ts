@@ -25,6 +25,7 @@ import {
   hostOfBotKey,
   isWindowRevokedError,
   learnArtifactHost,
+  learnAttachmentHost,
   learnBotHost,
   learnBotRequestHost,
   learnBotWorkspaceHost,
@@ -1089,6 +1090,20 @@ describe('remote Bot memory and workspace routing', () => {
       }),
     ).toBe(HOST_B)
     expect(routeOf('attachments.remove', { id: 'att-remote-file-1' })).toBe(HOST_B)
+  })
+
+  it('routes restored remote attachment preview, update, and remove calls after learnAttachmentHost', () => {
+    expect(routeOf('attachments.read', { id: 'att-restored-remote-1' })).toBeNull()
+    learnAttachmentHost('att-restored-remote-1', HOST_B)
+    expect(routeOf('attachments.read', { id: 'att-restored-remote-1' })).toBe(HOST_B)
+    expect(
+      routeOf('attachments.update', {
+        id: 'att-restored-remote-1',
+        thumb: null,
+        scaled: null,
+      }),
+    ).toBe(HOST_B)
+    expect(routeOf('attachments.remove', { id: 'att-restored-remote-1' })).toBe(HOST_B)
   })
 })
 

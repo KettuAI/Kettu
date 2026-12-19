@@ -145,7 +145,7 @@ export function QueueStack({
   const edit = (item: QueuedPrompt) =>
     act(
       host('sessions.unqueue', { sessionId, itemId: item.id }).then(() => {
-        if (restoreAttachments(sessionId, item.content) > 0) {
+        if (restoreAttachments(sessionId, item.content, hostId) > 0) {
           onError(t('attachments.limit', { ns: 'composer' }))
         }
         const text = promptText(item)

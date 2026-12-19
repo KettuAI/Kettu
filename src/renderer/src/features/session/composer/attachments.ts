@@ -705,11 +705,12 @@ export function removeAttachment(draft: string, key: string): void {
   removeRecord(item)
 }
 
-function removeRecord(item: DraftAttachment): void {
+function removeRecord(item: DraftAttachment, fallbackHostId: string | null = null): void {
   const id = item.attachment?.id
   if (!id) return
   attachmentSourceHints.delete(id)
-  void host('attachments.remove', { id }).catch((error: unknown) =>
+  const targetHostId = attachmentHost(id) ?? (fallbackHostId || null)
+  void on(targetHostId, 'attachments.remove', { id }).catch((error: unknown) =>
     console.warn(`Could not remove attachment ${id}`, error),
   )
 }
@@ -809,17 +810,27 @@ export function contentAttachments(content: readonly UserContent[]): Attachment[
  * Attachments a queued or unsent message held, back in a composer as added ones. Returns how many
  * did not fit under the limit; their records go.
  */
-export function restoreAttachments(draft: string, content: readonly UserContent[]): number {
+export function restoreAttachments(
+  draft: string,
+  content: readonly UserContent[],
+  hostId: string | null = null,
+): number {
   restoreDraftMentions(draft, contentMentions(content))
+  const targetHostId = hostId || null
   const restored = contentAttachments(content).map((attachment) =>
-    readyTile({ attachment, pixels: null, scaled: null }),
+    readyTile({
+      attachment,
+      pixels: null,
+      scaled: null,
+      ...(targetHostId !== null ? { hostId: targetHostId } : {}),
+    }),
   )
   if (restored.length === 0) return 0
   const items = draftAttachments(draft)
   const room = Math.max(0, ATTACHMENT_LIMIT - items.length)
   setDraftAttachments(draft, [...items, ...restored.slice(0, room)])
   const left = restored.slice(room)
-  for (const item of left) removeRecord(item)
+  for (const item of left) removeRecord(item, targetHostId)
   return left.length
 }
 
@@ -848,17 +859,34 @@ export function releaseResentDraft(draft: string): void {
  * Makes a composer's attachments `content`'s again, as Put back does: the others go with their
  * records, and one of `content` the composer no longer shows comes back.
  */
-export function resetAttachments(draft: string, content: readonly UserContent[]): void {
+export function resetAttachments(
+  draft: string,
+  content: readonly UserContent[],
+  hostId: string | null = null,
+): void {
   setDraftMentions(draft, contentMentions(content))
+  const targetHostId = hostId || null
   const wanted = contentAttachments(content)
   const ids = new Set(wanted.map((attachment) => attachment.id))
   const items = draftAttachments(draft)
   const kept = items.filter((item) => item.attachment && ids.has(item.attachment.id))
-  for (const item of items) if (!kept.includes(item)) removeRecord(item)
+  if (targetHostId !== null) {
+    for (const item of kept) {
+      if (item.attachment) learnAttachmentHost(item.attachment.id, targetHostId)
+    }
+  }
+  for (const item of items) if (!kept.includes(item)) removeRecord(item, targetHostId)
   const shown = new Set(kept.map((item) => item.attachment!.id))
   const back = wanted
     .filter((attachment) => !shown.has(attachment.id))
-    .map((attachment) => readyTile({ attachment, pixels: null, scaled: null }))
+    .map((attachment) =>
+      readyTile({
+        attachment,
+        pixels: null,
+        scaled: null,
+        ...(targetHostId !== null ? { hostId: targetHostId } : {}),
+      }),
+    )
   setDraftAttachments(draft, [...kept, ...back])
 }
 
@@ -1228,7 +1256,8 @@ export function releaseUnusedSavedAttachments(saved: readonly SavedAttachment[])
   }
 }
 
-const idsOf = (saved: readonly SavedAttachment[]) => saved.map((s) => s.attachment.id).join('\n')
+const idsOf = (saved: readonly SavedAttachment[]) =>
+  saved.map((s) => `${s.hostId ?? ''}\0${s.attachment.id}`).join('\n')
 
 let keeping = false
 
