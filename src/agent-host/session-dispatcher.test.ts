@@ -1373,3 +1373,89 @@ describe('SessionDispatcher serial queue, interrupt, and stale error guards (#77
     ])
   })
 })
+
+describe('SessionDispatcher.dispatchRemoteManual target host routing (#7686)', () => {
+  it('routes a non-null paired targetHostId through the bridge instead of createLocalSession', async () => {
+    const peerHostId = '1'.repeat(32)
+    const bridgeCreates: HostBridgeCall[] = []
+    const env = await createDispatcher({
+      bridge: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                ...REMOTE_TARGET,
+                hostId: peerHostId,
+                name: 'Calling Mac',
+                platform: 'darwin',
+              },
+            ],
+          }
+        }
+        if (call.kind === 'create_session') {
+          bridgeCreates.push(call)
+          return {
+            ok: true,
+            data: makeSummary('running', 0, 'end_turn', {
+              id: 'peer-sess-1',
+              projectPath: '/Users/dev/app',
+            }),
+          }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    const res = await env.dispatcher.dispatchRemoteManual({
+      originSessionId: 'origin-on-remote',
+      targetHostId: peerHostId,
+      targetHostName: 'Calling Mac',
+      targetHostPlatform: 'darwin',
+      targetProjectPath: '/Users/dev/app',
+      targetProjectName: 'App',
+      targetAgentId: 'pi',
+      targetAgentName: 'Pi',
+      taskText: 'Run tests on calling Mac',
+      promptText: 'Run tests on calling Mac',
+      worktree: true,
+    })
+
+    expect(bridgeCreates).toHaveLength(1)
+    expect(bridgeCreates[0]).toMatchObject({
+      kind: 'create_session',
+      hostId: peerHostId,
+      params: {
+        agentId: 'pi',
+        projectPath: '/Users/dev/app',
+        worktree: { base: 'HEAD' },
+      },
+    })
+    expect(res.summary.id).toBe('peer-sess-1')
+    expect(env.storedDelegations).toHaveLength(1)
+    expect(env.storedDelegations[0]!.targetHostId).toBe(peerHostId)
+  })
+
+  it('rejects a non-null targetHostId that resolves to the origin host itself instead of mis-executing locally', async () => {
+    const env = await createDispatcher({
+      bridge: async (call) => {
+        if (call.kind === 'list_targets') return { ok: true, data: [REMOTE_TARGET] }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    await expect(
+      env.dispatcher.dispatchRemoteManual({
+        originSessionId: 'origin-on-remote',
+        targetHostId: 'local',
+        targetHostName: 'Local',
+        targetProjectPath: '/Users/dev/app',
+        targetProjectName: 'App',
+        targetAgentId: 'pi',
+        targetAgentName: 'Pi',
+        taskText: 'Should not run locally via non-null ref',
+        promptText: 'Should not run locally via non-null ref',
+      }),
+    ).rejects.toThrow(/resolves to the origin host itself/i)
+  })
+})

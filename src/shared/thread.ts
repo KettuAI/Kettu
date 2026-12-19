@@ -2000,7 +2000,7 @@ export interface RemoteDelegationEntry {
   /** Shared id linking the `'started'` notice and its `'report'` outcome in this thread. */
   delegationId: string
   phase: RemoteDelegationPhase
-  /** Target computer id, or null when targeting the local host from a remote origin session. */
+  /** Target computer id in the origin host's perspective, or null when targeting the origin host itself. */
   targetHostId: string | null
   targetHostName: string
   targetHostPlatform?: string

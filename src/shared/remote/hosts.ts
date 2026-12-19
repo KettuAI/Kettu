@@ -357,6 +357,8 @@ export interface HostsStatus {
     name: string
     /** System hostname fallback when no custom local computer name is set. */
     systemName?: string
+    /** This computer's host id (`deviceId(hostPublicKey)`) as paired remote hosts know it, while remote access is enabled. */
+    hostId?: string
     /** Paired client device id this computer authenticates as when calling remote hosts. */
     deviceId?: string
     platform: Platform

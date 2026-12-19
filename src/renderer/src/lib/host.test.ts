@@ -16,11 +16,13 @@ import {
   botKey,
   botRequestHost,
   botWorkspaceHost,
+  dispatchManualCrossHostDelegation,
   dispatchShowOnHosts,
   errorLogSummary,
   followRemoteHosts,
   forgetBotHost,
   forgetHostSessions,
+  forgetSessionHost,
   fromHost,
   fromHostEvent,
   fromLocalHost,
@@ -35,7 +37,9 @@ import {
   learnBotRequestHost,
   learnBotWorkspaceHost,
   learnRoutineHost,
+  learnSessionHosts,
   rawBotId,
+  retargetSessionSummary,
   routeOf,
   routineHost,
   sessionHost,
@@ -63,7 +67,14 @@ import {
 import { planTier } from '@renderer/lib/plan-tier'
 import { usageCards } from '@renderer/features/usage/plan-cards'
 import { dueReads, limitsView } from '@renderer/features/tray/model'
-import type { AgentStatus } from '@shared/agent-host'
+import type {
+  AgentStatus,
+  HostMethod,
+  HostParams,
+  HostResult,
+  SessionSummary,
+} from '@shared/agent-host'
+import { pairedHostTargets } from '@renderer/features/session/composer/cross-host-delegation'
 import {
   botByHandle,
   botsHostClosed,
@@ -3085,5 +3096,377 @@ describe('remote Bot routine workspace and run-session host-path alignment', () 
     expect(botRoutineRunSessionPath(HOST_A, runSession.projectPath)).toBe(
       onHost(HOST_A, '/srv/app'),
     )
+  })
+})
+
+describe('cross-host manual delegation routing and summary normalization (#7686)', () => {
+  const SELF_HOST = '1'.repeat(32)
+
+  function sampleTargetSummary(id: string): SessionSummary {
+    return {
+      id,
+      agentId: 'codex',
+      projectPath: '/target/app/sub',
+      projectOwner: '/target/app',
+      folders: ['/target/app', '/target/app/sub', '/target/docs'],
+      scratch: false,
+      title: 'Delegated work',
+      status: 'running',
+      attention: 'none',
+      permissionCount: 0,
+      createdAt: 100,
+      updatedAt: 100,
+      parentId: null,
+      origin: 'user',
+      routine: null,
+      description: null,
+      missing: false,
+      branch: 'kettu/wt-1',
+      pr: null,
+      cache: null,
+      model: null,
+      pinnedAt: null,
+      archivedAt: null,
+      acpSessionId: null,
+      worktree: {
+        path: '/target/.worktrees/wt-1',
+        cwd: '/target/.worktrees/wt-1/sub',
+        branch: 'kettu/wt-1',
+        base: 'HEAD',
+        baseOid: 'deadbeef',
+        repositories: [
+          {
+            repo: '/target/app',
+            path: '/target/.worktrees/wt-1/app',
+            base: 'HEAD',
+            baseOid: 'deadbeef',
+          },
+        ],
+        kept: [
+          {
+            repo: '/target/docs',
+            path: '/target/.worktrees/wt-1/docs',
+            reason: 'dirty',
+          },
+        ],
+        state: 'ready',
+      },
+      agentWorktree: {
+        path: '/target/.worktrees/agent-wt',
+        branch: 'agent/wt',
+      },
+    }
+  }
+
+  it('does not pollute sessionHosts or summary paths in fromHost for sessions.dispatchRemote', () => {
+    const raw = {
+      delegationId: 'rdel-1',
+      summary: sampleTargetSummary('sess-remote-to-local-raw'),
+    }
+    const result = fromHost(HOST_A, 'sessions.dispatchRemote', raw) as typeof raw
+    expect(sessionHost('sess-remote-to-local-raw')).toBeNull()
+    expect(result.summary.projectPath).toBe('/target/app/sub')
+    expect(result.summary.projectOwner).toBe('/target/app')
+    expect(result.summary.folders).toEqual(['/target/app', '/target/app/sub', '/target/docs'])
+    expect(result.summary.worktree?.path).toBe('/target/.worktrees/wt-1')
+    expect(result.summary.worktree?.cwd).toBe('/target/.worktrees/wt-1/sub')
+    expect(result.summary.worktree?.repositories?.[0]?.repo).toBe('/target/app')
+    expect(result.summary.worktree?.repositories?.[0]?.path).toBe('/target/.worktrees/wt-1/app')
+    expect(result.summary.worktree?.kept?.[0]?.repo).toBe('/target/docs')
+    expect(result.summary.worktree?.kept?.[0]?.path).toBe('/target/.worktrees/wt-1/docs')
+    expect(result.summary.agentWorktree?.path).toBe('/target/.worktrees/agent-wt')
+  })
+
+  it('retargets every summary path field cleanly for both another remote host and local host', () => {
+    // Even if a summary arrived pre-polluted with HOST_A prefixes, retargetSessionSummary rewrites
+    // every path field without mutating the input.
+    const polluted = fromHost(
+      HOST_A,
+      'sessions.create',
+      structuredClone(sampleTargetSummary('sess-polluted')),
+    ) as SessionSummary
+    expect(polluted.projectPath).toBe(onHost(HOST_A, '/target/app/sub'))
+    expect(polluted.worktree?.path).toBe(onHost(HOST_A, '/target/.worktrees/wt-1'))
+
+    const forHostB = retargetSessionSummary(HOST_B, polluted)
+    expect(forHostB.projectPath).toBe(onHost(HOST_B, '/target/app/sub'))
+    expect(forHostB.projectOwner).toBe(onHost(HOST_B, '/target/app'))
+    expect(forHostB.folders).toEqual([
+      onHost(HOST_B, '/target/app'),
+      onHost(HOST_B, '/target/app/sub'),
+      onHost(HOST_B, '/target/docs'),
+    ])
+    expect(forHostB.worktree?.path).toBe(onHost(HOST_B, '/target/.worktrees/wt-1'))
+    expect(forHostB.worktree?.cwd).toBe(onHost(HOST_B, '/target/.worktrees/wt-1/sub'))
+    expect(forHostB.worktree?.repositories?.[0]?.repo).toBe(onHost(HOST_B, '/target/app'))
+    expect(forHostB.worktree?.repositories?.[0]?.path).toBe(
+      onHost(HOST_B, '/target/.worktrees/wt-1/app'),
+    )
+    expect(forHostB.worktree?.kept?.[0]?.repo).toBe(onHost(HOST_B, '/target/docs'))
+    expect(forHostB.worktree?.kept?.[0]?.path).toBe(onHost(HOST_B, '/target/.worktrees/wt-1/docs'))
+    expect(forHostB.agentWorktree?.path).toBe(onHost(HOST_B, '/target/.worktrees/agent-wt'))
+
+    // Re-targeting to local (null) strips every kettu-host prefix back to local paths.
+    const forLocal = retargetSessionSummary(null, polluted)
+    expect(forLocal.projectPath).toBe('/target/app/sub')
+    expect(forLocal.projectOwner).toBe('/target/app')
+    expect(forLocal.folders).toEqual(['/target/app', '/target/app/sub', '/target/docs'])
+    expect(forLocal.worktree?.path).toBe('/target/.worktrees/wt-1')
+    expect(forLocal.worktree?.cwd).toBe('/target/.worktrees/wt-1/sub')
+    expect(forLocal.worktree?.repositories?.[0]?.repo).toBe('/target/app')
+    expect(forLocal.worktree?.repositories?.[0]?.path).toBe('/target/.worktrees/wt-1/app')
+    expect(forLocal.worktree?.kept?.[0]?.repo).toBe('/target/docs')
+    expect(forLocal.worktree?.kept?.[0]?.path).toBe('/target/.worktrees/wt-1/docs')
+    expect(forLocal.agentWorktree?.path).toBe('/target/.worktrees/agent-wt')
+
+    // Preserves empty worktree sentinels and does not mutate the input.
+    expect(polluted.projectPath).toBe(onHost(HOST_A, '/target/app/sub'))
+    const unreadable = retargetSessionSummary(HOST_B, {
+      ...sampleTargetSummary('sess-unreadable-wt'),
+      worktree: { path: '', branch: '', base: 'HEAD', baseOid: '', state: 'missing' },
+    })
+    expect(unreadable.worktree?.path).toBe('')
+    forgetSessionHost('sess-polluted')
+  })
+
+  it('exposes self remoteHostId in pairedHostTargets and marks local offline when Remote access is off', () => {
+    const accountStatus = {
+      state: 'signed-in' as const,
+      account: { id: 'acct-1', email: 'dev@example.com' },
+      plan: null,
+      subscription: null,
+      usage: null,
+      points: null,
+    }
+    const baseHostsStatus = {
+      self: {
+        name: 'My Mac',
+        hostId: SELF_HOST,
+        platform: 'darwin' as const,
+        version: '0.1.86',
+        model: 'Mac16,1',
+      },
+      hosts: [
+        {
+          id: HOST_A,
+          publicKey: 'pk-a',
+          name: 'Host A',
+          platform: 'linux' as const,
+          version: '0.1.86',
+          addresses: [],
+          deviceName: 'My Mac',
+          addedAt: 1,
+          lastOnlineAt: 1,
+          removed: false,
+          account: 'acct-1',
+          connection: { state: 'online' as const, peer: true as const },
+        },
+        {
+          id: HOST_B,
+          publicKey: 'pk-b',
+          name: 'Host B',
+          platform: 'linux' as const,
+          version: '0.1.86',
+          addresses: [],
+          deviceName: 'My Mac',
+          addedAt: 1,
+          lastOnlineAt: 1,
+          removed: false,
+          account: 'acct-1',
+          connection: { state: 'online' as const, peer: true as const },
+        },
+      ],
+      plainTextKey: false,
+      keyFailed: false,
+    }
+
+    const withRemoteOn = pairedHostTargets({
+      accountStatus: accountStatus as never,
+      hostsStatus: baseHostsStatus,
+      originHostId: HOST_A,
+      isWebClient: false,
+      selfName: 'This Mac',
+      selfPlatform: 'darwin',
+    })
+    const localWithOn = withRemoteOn.find((t) => t.hostId === null)
+    expect(localWithOn).toEqual({
+      hostId: null,
+      remoteHostId: SELF_HOST,
+      name: 'My Mac',
+      platform: 'darwin',
+      availability: 'online',
+      selectable: true,
+    })
+
+    const withRemoteOff = pairedHostTargets({
+      accountStatus: accountStatus as never,
+      hostsStatus: {
+        ...baseHostsStatus,
+        self: {
+          name: 'My Mac',
+          platform: 'darwin' as const,
+          version: '0.1.86',
+          model: 'Mac16,1',
+        },
+      },
+      originHostId: HOST_A,
+      isWebClient: false,
+      selfName: 'This Mac',
+      selfPlatform: 'darwin',
+    })
+    const localWithOff = withRemoteOff.find((t) => t.hostId === null)
+    expect(localWithOff).toEqual({
+      hostId: null,
+      name: 'My Mac',
+      platform: 'darwin',
+      availability: 'offline',
+      selectable: false,
+    })
+  })
+
+  it('sends selfHostId (never null) for remote-to-local delegation and clears origin-host routing pollution', async () => {
+    const calls: { hostId: string | null; method: HostMethod; params: unknown }[] = []
+    const upserted: SessionSummary[] = []
+    // Pre-seed a stale HOST_A routing entry to prove local delegation forgets it.
+    learnSessionHosts(HOST_A, ['sess-del-local'])
+
+    const res = await dispatchManualCrossHostDelegation(
+      {
+        originSessionId: 'origin-on-a',
+        originHostId: HOST_A,
+        targetHostId: null,
+        selfHostId: SELF_HOST,
+        targetHostName: 'My Mac',
+        targetHostPlatform: 'darwin',
+        targetProjectPath: '/target/app/sub',
+        targetProjectName: 'App',
+        targetAgentId: 'codex',
+        targetAgentName: 'Codex',
+        taskText: 'Run local verification',
+        promptText: 'Run local verification',
+        worktree: true,
+      },
+      {
+        requestAt: async <M extends HostMethod>(
+          hostId: string | null,
+          method: M,
+          params: HostParams<M>,
+        ) => {
+          calls.push({ hostId, method, params })
+          const raw = {
+            delegationId: 'rdel-local',
+            summary: sampleTargetSummary('sess-del-local'),
+          }
+          return (
+            hostId === null ? fromLocalHost(method, raw) : fromHost(hostId, method, raw)
+          ) as HostResult<M>
+        },
+        upsertSession: (summary) => upserted.push(summary),
+        language: () => 'en',
+      },
+    )
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.hostId).toBe(HOST_A)
+    expect(calls[0]!.method).toBe('sessions.dispatchRemote')
+    expect((calls[0]!.params as { targetHostId: string | null }).targetHostId).toBe(SELF_HOST)
+
+    // Routed locally: sessionHosts must NOT point at HOST_A, and every path field must be local.
+    expect(sessionHost('sess-del-local')).toBeNull()
+    expect(routeOf('sessions.open', { sessionId: 'sess-del-local' })).toBeNull()
+    expect(routeOf('files.list', { projectPath: res.summary.worktree!.path })).toBeNull()
+    expect(routeOf('git.status', { projectPath: res.summary.folders![1]! })).toBeNull()
+    expect(upserted).toEqual([res.summary])
+    expect(res.summary.projectPath).toBe('/target/app/sub')
+    expect(res.summary.projectOwner).toBe('/target/app')
+    expect(res.summary.folders).toEqual(['/target/app', '/target/app/sub', '/target/docs'])
+    expect(res.summary.worktree?.path).toBe('/target/.worktrees/wt-1')
+    expect(res.summary.agentWorktree?.path).toBe('/target/.worktrees/agent-wt')
+  })
+
+  it('rejects remote-to-local delegation before calling origin host when selfHostId is unavailable', async () => {
+    const requestAt = vi.fn()
+    await expect(
+      dispatchManualCrossHostDelegation(
+        {
+          originSessionId: 'origin-on-a',
+          originHostId: HOST_A,
+          targetHostId: null,
+          targetHostName: 'My Mac',
+          targetProjectPath: '/target/app',
+          targetProjectName: 'App',
+          targetAgentId: 'codex',
+          targetAgentName: 'Codex',
+          taskText: 'Run local verification',
+          promptText: 'Run local verification',
+        },
+        {
+          requestAt: requestAt as never,
+          getSelfHostId: () => null,
+          upsertSession: () => {},
+          language: () => 'en',
+        },
+      ),
+    ).rejects.toThrow()
+    expect(requestAt).not.toHaveBeenCalled()
+  })
+
+  it('rewrites all worktree/folders/owner paths and sessionHosts to targetHostB on remote-to-remote delegation', async () => {
+    const calls: { hostId: string | null; method: HostMethod; params: unknown }[] = []
+    const upserted: SessionSummary[] = []
+
+    const res = await dispatchManualCrossHostDelegation(
+      {
+        originSessionId: 'origin-on-a',
+        originHostId: HOST_A,
+        targetHostId: HOST_B,
+        targetHostName: 'Host B',
+        targetHostPlatform: 'linux',
+        targetProjectPath: onHost(HOST_B, '/target/app/sub'),
+        targetProjectName: 'App',
+        targetAgentId: 'codex',
+        targetAgentName: 'Codex',
+        taskText: 'Run on host B',
+        promptText: 'Run on host B',
+        worktree: true,
+      },
+      {
+        requestAt: async <M extends HostMethod>(
+          hostId: string | null,
+          method: M,
+          params: HostParams<M>,
+        ) => {
+          calls.push({ hostId, method, params })
+          const raw = {
+            delegationId: 'rdel-b',
+            summary: sampleTargetSummary('sess-del-b'),
+          }
+          return (
+            hostId === null ? fromLocalHost(method, raw) : fromHost(hostId, method, raw)
+          ) as HostResult<M>
+        },
+        upsertSession: (summary) => upserted.push(summary),
+        language: () => 'en',
+      },
+    )
+
+    expect(calls[0]!.hostId).toBe(HOST_A)
+    expect((calls[0]!.params as { targetHostId: string | null }).targetHostId).toBe(HOST_B)
+    expect((calls[0]!.params as { targetProjectPath: string | null }).targetProjectPath).toBe(
+      '/target/app/sub',
+    )
+
+    expect(sessionHost('sess-del-b')).toBe(HOST_B)
+    expect(routeOf('sessions.open', { sessionId: 'sess-del-b' })).toBe(HOST_B)
+    expect(routeOf('files.list', { projectPath: res.summary.worktree!.path })).toBe(HOST_B)
+    expect(routeOf('files.list', { projectPath: res.summary.worktree!.cwd! })).toBe(HOST_B)
+    expect(
+      routeOf('git.status', { projectPath: res.summary.worktree!.repositories![0]!.path }),
+    ).toBe(HOST_B)
+    expect(routeOf('files.list', { projectPath: res.summary.folders![2]! })).toBe(HOST_B)
+    expect(routeOf('files.list', { projectPath: res.summary.agentWorktree!.path })).toBe(HOST_B)
+    expect(res.summary.projectOwner).toBe(onHost(HOST_B, '/target/app'))
+    expect(upserted).toEqual([res.summary])
+    forgetSessionHost('sess-del-b')
   })
 })

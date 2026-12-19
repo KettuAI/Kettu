@@ -771,6 +771,7 @@
     "worktreeLabel": "Start in a separate Git worktree",
     "worktreeHint": "Isolate edits on a new branch without touching the main checkout.",
     "startFailed": "Couldn’t start the delegated session on the target computer",
+    "localHostUnavailable": "Turn on Remote access on this computer so paired computers can delegate tasks to it.",
     "cancel": "Cancel",
     "confirm": "Confirm and delegate",
     "confirmOnHost": "Delegate to {{host}}"

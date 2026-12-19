@@ -295,6 +295,9 @@ export function CrossHostDelegateDialog({
         originSessionId,
         originHostId,
         targetHostId: selectedHost.hostId,
+        ...(selectedHost.hostId === null && selectedHost.remoteHostId
+          ? { selfHostId: selectedHost.remoteHostId }
+          : {}),
         targetHostName: selectedHost.name,
         targetHostPlatform: selectedHost.platform,
         targetProjectPath: selectedProject ? selectedProject.path : null,
