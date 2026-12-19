@@ -140,7 +140,7 @@ describe('FolderConnections with a shared process', () => {
         made.push(isHeld)
         return held.connection
       },
-      makeForProvider: async (_held, launch, _cwd, _signal) => {
+      makeForProvider: async (_held, launch) => {
         await settle()
         const fake = fakeConnection()
         own.push({ fake, env: launch.env, args: launch.args, files: launch.files })
