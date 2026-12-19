@@ -2421,8 +2421,9 @@ export class AcpConnection implements AgentConnection {
         const suppressForRetry =
           !replaying &&
           this.prompting.has(sessionId) &&
-          isAgyTransientNotFound(inlineWarning) &&
-          (this.agyNotFoundRetry.get(sessionId)?.canRetry() ?? false)
+          ((isAgyTransientNotFound(inlineWarning) &&
+            (this.agyNotFoundRetry.get(sessionId)?.canRetry() ?? false)) ||
+            isAgyPoisonedModelError(inlineWarning))
         if (suppressForRetry) {
           this.agyTurnNotice.set(sessionId, { id: null, message: inlineWarning })
           return
@@ -2484,6 +2485,19 @@ export class AcpConnection implements AgentConnection {
     let effectiveUpdate: SessionUpdate = update
     let mediaBudgetNotice: string | null = null
     if (update.sessionUpdate === 'notice' && update.severity === 'error') {
+      const rawMessage = update.description
+        ? `${update.title}: ${update.description}`
+        : update.title
+      const suppressForRetry =
+        !replaying &&
+        this.prompting.has(sessionId) &&
+        ((isAgyTransientNotFound(rawMessage) &&
+          (this.agyNotFoundRetry.get(sessionId)?.canRetry() ?? false)) ||
+          isAgyPoisonedModelError(rawMessage))
+      if (suppressForRetry) {
+        this.agyTurnNotice.set(sessionId, { id: null, message: rawMessage })
+        return
+      }
       const rewritten = rewriteAgyMediaBudgetNotice(update, {
         agent: this.hooks.name,
         version: this.version,
