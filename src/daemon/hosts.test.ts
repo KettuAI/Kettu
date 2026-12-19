@@ -1,13 +1,26 @@
 // Headless Daemon Hosts Bot 跨机桥接单测：覆盖 runBotRemoteCall() 对全部 16 种 BotRemoteCall
 // 分支的真实 DaemonHostPool 套接字路由、结果映射、错误处理，以及 session.summary 事件转发。
 
+import { EventEmitter } from 'node:events'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BotMoveBundle, BotRemoteCall } from '@shared/bots'
+import {
+  DEVICE_CALL_TIMEOUT_MS,
+  type DeviceCall,
+  type DeviceCallAnswer,
+} from '@shared/device-agent'
 import type {
+  DeviceHostToMain,
   HostToMain,
+  MainToDeviceHost,
   MainToHost,
   MainToRemoteHost,
+  MainToTerminalHost,
   RemoteHostToMain,
+  TerminalHostToMain,
 } from '@shared/host-control'
 import type { PairedDevice } from '@shared/remote/device'
 import { encodeRelayBytes } from '@shared/remote/relay'
@@ -16,9 +29,16 @@ import { generateKeyPair } from '@shared/remote/noise'
 import { LOAD_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import { connectPort } from '@shared/socket-port'
+import {
+  TERMINAL_CALL_TIMEOUT_MS,
+  type TerminalCall,
+  type TerminalCallAnswer,
+} from '@shared/terminal-agent'
+import { t } from '../main/i18n'
 import { OwnRelayCapabilities } from '../main/webhook-route'
+import type { ForkedHost } from './forked-host'
 import type { DaemonHostPool } from './host-pool'
-import { Hosts } from './hosts'
+import { Hosts, type HostsOptions } from './hosts'
 
 const HOST_ONLINE = '0123456789abcdef0123456789abcdef'
 const HOST_OFFLINE = 'fedcba9876543210fedcba9876543210'
@@ -29,17 +49,27 @@ interface HostsTestView {
     post(message: MainToHost): boolean
     ready(): Promise<void>
   }
+  terminal: ForkedHost<MainToTerminalHost, TerminalHostToMain>
+  deviceHost: ForkedHost<MainToDeviceHost, DeviceHostToMain>
   remote: {
     start(): void
     post(message: MainToRemoteHost): boolean
   }
+  terminalCalls: Map<number, unknown>
+  deviceCalls: Map<number, unknown>
+  terminalBusyRequests: Map<number, unknown>
   receive(message: HostToMain): void
   receiveRemote(message: RemoteHostToMain): void
+  terminalExited(): void
+  deviceHostExited(): void
+  agentExited(clean: boolean): void
 }
 
 const cleanups: (() => Promise<void> | void)[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
   for (const fn of cleanups.splice(0).reverse()) await fn()
 })
 
@@ -67,7 +97,10 @@ function makeRemoteHost(
   }
 }
 
-function makeDaemonHosts(accessToken?: () => Promise<string | null>): Hosts {
+function makeDaemonHosts(
+  accessToken?: () => Promise<string | null>,
+  overrides: Partial<HostsOptions> = {},
+): Hosts {
   return new Hosts({
     bundleDir: '/nonexistent/bundle',
     dataPath: '/nonexistent/data',
@@ -88,6 +121,7 @@ function makeDaemonHosts(accessToken?: () => Promise<string | null>): Hosts {
     env: {},
     sshPort: null,
     ...(accessToken ? { accessToken } : {}),
+    ...overrides,
   })
 }
 
@@ -865,5 +899,588 @@ describe('Daemon Hosts device rename and discovery approval (#4978)', () => {
     internal.receiveRemote(statusWith([sampleDevice(id, 'New SSH Name', publicKey)]))
     await adding
     expect(addDone).toBe(true)
+  })
+})
+
+describe('Daemon Hosts terminal-host and device-host exit cleanup and call timeouts (#7603)', () => {
+  interface ForkedHostTestView<ToChild, FromChild extends { type: string }> {
+    child: FakeForkedChild | null
+    status: string
+    spawn(): Promise<void>
+    receive(child: unknown, message: FromChild): void
+    handleExit(child: unknown, detail: string): void
+    post(message: ToChild): boolean
+  }
+
+  class FakeForkedChild extends EventEmitter {
+    connected = true
+    readonly sent: unknown[] = []
+    sendError: Error | null = null
+
+    constructor(public readonly pid: number) {
+      super()
+    }
+
+    send(message: unknown): boolean {
+      if (this.sendError) throw this.sendError
+      this.sent.push(message)
+      return true
+    }
+
+    kill(): boolean {
+      return true
+    }
+  }
+
+  function attachFakeReadyChild<ToChild, FromChild extends { type: string }>(
+    host: ForkedHost<ToChild, FromChild>,
+    pid: number,
+  ): { child: FakeForkedChild; view: ForkedHostTestView<ToChild, FromChild> } {
+    const view = host as unknown as ForkedHostTestView<ToChild, FromChild>
+    vi.spyOn(view, 'spawn').mockResolvedValue(undefined)
+    const child = new FakeForkedChild(pid)
+    view.child = child
+    view.status = 'ready'
+    return { child, view }
+  }
+
+  const sampleTerminalCall: TerminalCall = {
+    kind: 'run',
+    sessionId: 'sess-1',
+    agentId: 'codex',
+    folder: '/tmp/repo',
+    command: 'echo hello',
+  }
+
+  const sampleDeviceCall: DeviceCall = {
+    kind: 'open',
+    sessionId: 'sess-1',
+    agentName: 'Codex',
+    deviceId: 'sim-1',
+  }
+
+  it('immediately fails in-flight terminal calls and busy queries on terminal-host exit and ignores late answers', async () => {
+    vi.useFakeTimers()
+    const hosts = makeDaemonHosts()
+    cleanups.push(() => hosts.stop())
+    const internal = hosts as unknown as HostsTestView
+    const { child, view } = attachFakeReadyChild(internal.terminal, 4101)
+
+    const posted: MainToHost[] = []
+    vi.spyOn(internal.agent, 'post').mockImplementation((msg) => {
+      posted.push(msg)
+      return true
+    })
+
+    internal.receive({ type: 'host:terminal-call', callId: 10, call: sampleTerminalCall })
+    internal.receive({
+      type: 'host:terminal-call',
+      callId: 11,
+      call: { kind: 'wait', sessionId: 'sess-1', terminalId: 'term-1', lines: 50 },
+    })
+    const busyPromise = hosts.busyTerminalsChecked(10_000)
+
+    await Promise.resolve()
+    expect(child.sent).toHaveLength(3)
+    const sentCalls = child.sent.filter(
+      (msg): msg is Extract<MainToTerminalHost, { type: 'terminal-host:call' }> =>
+        (msg as { type?: string }).type === 'terminal-host:call',
+    )
+    expect(sentCalls).toHaveLength(2)
+    expect(internal.terminalCalls.size).toBe(2)
+    expect(internal.terminalBusyRequests.size).toBe(1)
+
+    // Simulate terminal-host crash: ForkedHost transitions out of 'ready' before invoking onExit.
+    view.handleExit(child, 'code 1')
+
+    expect(internal.terminal.state).toBe('waiting')
+    expect(internal.terminalCalls.size).toBe(0)
+    expect(internal.terminalBusyRequests.size).toBe(0)
+    expect(posted).toEqual([
+      {
+        type: 'terminal-result',
+        callId: 10,
+        answer: { error: { code: 'unavailable', message: t('terminalHost.stopped') } },
+      },
+      {
+        type: 'terminal-result',
+        callId: 11,
+        answer: { error: { code: 'unavailable', message: t('terminalHost.stopped') } },
+      },
+    ])
+    await expect(busyPromise).resolves.toEqual({ terminals: [], covered: false })
+
+    // Late answers or timeout ticks after exit must not emit duplicate results.
+    const lateAnswer: TerminalCallAnswer = { result: { kind: 'list', terminals: [] } }
+    view.receive(child, {
+      type: 'terminal-host:answer',
+      callId: sentCalls[0]!.callId,
+      answer: lateAnswer,
+    })
+    vi.advanceTimersByTime(TERMINAL_CALL_TIMEOUT_MS + 1_000)
+    expect(posted).toHaveLength(2)
+  })
+
+  it('immediately fails in-flight device calls on device-host exit and ignores late answers', async () => {
+    vi.useFakeTimers()
+    const hosts = makeDaemonHosts()
+    cleanups.push(() => hosts.stop())
+    const internal = hosts as unknown as HostsTestView
+    const { child, view } = attachFakeReadyChild(internal.deviceHost, 4201)
+
+    const posted: MainToHost[] = []
+    vi.spyOn(internal.agent, 'post').mockImplementation((msg) => {
+      posted.push(msg)
+      return true
+    })
+
+    internal.receive({ type: 'host:device-call', callId: 20, call: sampleDeviceCall })
+    internal.receive({
+      type: 'host:device-call',
+      callId: 21,
+      call: {
+        kind: 'action',
+        sessionId: 'sess-1',
+        agentName: 'Codex',
+        deviceId: 'sim-1',
+        action: { type: 'screenshot' },
+        projectPath: null,
+      },
+    })
+
+    await Promise.resolve()
+    expect(child.sent).toHaveLength(2)
+    expect(internal.deviceCalls.size).toBe(2)
+
+    view.handleExit(child, 'signal SIGKILL')
+
+    expect(internal.deviceHost.state).toBe('waiting')
+    expect(internal.deviceCalls.size).toBe(0)
+    expect(posted).toEqual([
+      {
+        type: 'device-result',
+        callId: 20,
+        answer: { error: { code: 'unavailable', message: t('deviceHost.stopped') } },
+      },
+      {
+        type: 'device-result',
+        callId: 21,
+        answer: { error: { code: 'unavailable', message: t('deviceHost.stopped') } },
+      },
+    ])
+
+    const lateAnswer: DeviceCallAnswer = { result: { text: 'late' } }
+    view.receive(child, { type: 'device-host:answer', callId: 1, answer: lateAnswer })
+    vi.advanceTimersByTime(DEVICE_CALL_TIMEOUT_MS + 1_000)
+    expect(posted).toHaveLength(2)
+  })
+
+  it('enforces TERMINAL_CALL_TIMEOUT_MS and DEVICE_CALL_TIMEOUT_MS without prematurely killing long calls', async () => {
+    vi.useFakeTimers()
+    const hosts = makeDaemonHosts()
+    cleanups.push(() => hosts.stop())
+    const internal = hosts as unknown as HostsTestView
+    const terminal = attachFakeReadyChild(internal.terminal, 4301)
+    const device = attachFakeReadyChild(internal.deviceHost, 4302)
+
+    const posted: MainToHost[] = []
+    vi.spyOn(internal.agent, 'post').mockImplementation((msg) => {
+      posted.push(msg)
+      return true
+    })
+
+    internal.receive({ type: 'host:terminal-call', callId: 1, call: sampleTerminalCall })
+    internal.receive({ type: 'host:device-call', callId: 2, call: sampleDeviceCall })
+    await Promise.resolve()
+
+    // Terminal call must survive up to TERMINAL_CALL_TIMEOUT_MS - 1 (covers 20s terminal_wait).
+    vi.advanceTimersByTime(TERMINAL_CALL_TIMEOUT_MS - 1)
+    expect(posted).toHaveLength(0)
+
+    vi.advanceTimersByTime(1)
+    expect(posted).toEqual([
+      {
+        type: 'terminal-result',
+        callId: 1,
+        answer: { error: { code: 'failed', message: t('terminalHost.silent') } },
+      },
+    ])
+    expect(internal.terminalCalls.size).toBe(0)
+    // Device call must still be in-flight well past terminal timeout (covers long app builds).
+    expect(internal.deviceCalls.size).toBe(1)
+
+    vi.advanceTimersByTime(DEVICE_CALL_TIMEOUT_MS - TERMINAL_CALL_TIMEOUT_MS - 1)
+    expect(posted).toHaveLength(1)
+
+    vi.advanceTimersByTime(1)
+    expect(posted).toHaveLength(2)
+    expect(posted[1]).toEqual({
+      type: 'device-result',
+      callId: 2,
+      answer: { error: { code: 'failed', message: t('deviceHost.silent') } },
+    })
+    expect(internal.deviceCalls.size).toBe(0)
+
+    // Late replies from either silent host are dropped once timed out.
+    const termCallId = (terminal.child.sent[0] as { callId: number }).callId
+    const devCallId = (device.child.sent[0] as { callId: number }).callId
+    terminal.view.receive(terminal.child, {
+      type: 'terminal-host:answer',
+      callId: termCallId,
+      answer: { result: { kind: 'list', terminals: [] } },
+    })
+    device.view.receive(device.child, {
+      type: 'device-host:answer',
+      callId: devCallId,
+      answer: { result: { text: 'late' } },
+    })
+    expect(posted).toHaveLength(2)
+  })
+
+  it('bounds calls stuck waiting for ready() and never posts stale timed-out calls once ready resolves', async () => {
+    vi.useFakeTimers()
+    const hosts = makeDaemonHosts(undefined, {
+      callTimeouts: { terminalMs: 250, deviceMs: 400 },
+    })
+    cleanups.push(() => hosts.stop())
+    const internal = hosts as unknown as HostsTestView
+
+    let resolveTerminalReady!: () => void
+    let resolveDeviceReady!: () => void
+    vi.spyOn(internal.terminal, 'ready').mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveTerminalReady = resolve
+        }),
+    )
+    vi.spyOn(internal.deviceHost, 'ready').mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDeviceReady = resolve
+        }),
+    )
+    const terminalPost = vi.spyOn(internal.terminal, 'post').mockReturnValue(true)
+    const devicePost = vi.spyOn(internal.deviceHost, 'post').mockReturnValue(true)
+
+    const posted: MainToHost[] = []
+    vi.spyOn(internal.agent, 'post').mockImplementation((msg) => {
+      posted.push(msg)
+      return true
+    })
+
+    internal.receive({ type: 'host:terminal-call', callId: 30, call: sampleTerminalCall })
+    internal.receive({ type: 'host:device-call', callId: 31, call: sampleDeviceCall })
+
+    vi.advanceTimersByTime(250)
+    expect(posted).toEqual([
+      {
+        type: 'terminal-result',
+        callId: 30,
+        answer: { error: { code: 'failed', message: t('terminalHost.silent') } },
+      },
+    ])
+
+    vi.advanceTimersByTime(150)
+    expect(posted).toHaveLength(2)
+    expect(posted[1]).toEqual({
+      type: 'device-result',
+      callId: 31,
+      answer: { error: { code: 'failed', message: t('deviceHost.silent') } },
+    })
+
+    // Resolving ready() after timeout must not forward stale calls or emit duplicate results.
+    resolveTerminalReady()
+    resolveDeviceReady()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(terminalPost).not.toHaveBeenCalled()
+    expect(devicePost).not.toHaveBeenCalled()
+    expect(posted).toHaveLength(2)
+  })
+
+  it('cancels pending sub-host calls on agent-host exit and prevents callId collisions after agent restart', async () => {
+    vi.useFakeTimers()
+    const hosts = makeDaemonHosts()
+    cleanups.push(() => hosts.stop())
+    const internal = hosts as unknown as HostsTestView
+    const terminal = attachFakeReadyChild(internal.terminal, 4401)
+    const device = attachFakeReadyChild(internal.deviceHost, 4402)
+
+    const posted: MainToHost[] = []
+    vi.spyOn(internal.agent, 'post').mockImplementation((msg) => {
+      posted.push(msg)
+      return true
+    })
+
+    // First agent-host sends callId = 1 to both sub-hosts.
+    internal.receive({ type: 'host:terminal-call', callId: 1, call: sampleTerminalCall })
+    internal.receive({ type: 'host:device-call', callId: 1, call: sampleDeviceCall })
+    await Promise.resolve()
+
+    const oldTermHostId = (terminal.child.sent[0] as { callId: number }).callId
+    const oldDevHostId = (device.child.sent[0] as { callId: number }).callId
+
+    // Agent-host exits; daemon cancels old pending waiters without posting stale errors.
+    internal.agentExited(false)
+    expect(internal.terminalCalls.size).toBe(0)
+    expect(internal.deviceCalls.size).toBe(0)
+    expect(posted).toHaveLength(0)
+
+    // Restarted agent-host reuses callId = 1.
+    internal.receive({
+      type: 'host:terminal-call',
+      callId: 1,
+      call: { kind: 'list', sessionId: 'sess-new' },
+    })
+    internal.receive({
+      type: 'host:device-call',
+      callId: 1,
+      call: { kind: 'list', sessionId: 'sess-new' },
+    })
+    await Promise.resolve()
+
+    const termCalls = terminal.child.sent.filter(
+      (msg): msg is Extract<MainToTerminalHost, { type: 'terminal-host:call' }> =>
+        (msg as { type?: string }).type === 'terminal-host:call',
+    )
+    const devCalls = device.child.sent.filter(
+      (msg): msg is Extract<MainToDeviceHost, { type: 'device-host:call' }> =>
+        (msg as { type?: string }).type === 'device-host:call',
+    )
+    expect(termCalls).toHaveLength(2)
+    expect(devCalls).toHaveLength(2)
+    const newTermHostId = termCalls[1]!.callId
+    const newDevHostId = devCalls[1]!.callId
+    expect(newTermHostId).not.toBe(oldTermHostId)
+    expect(newDevHostId).not.toBe(oldDevHostId)
+
+    // Late answers for the dead agent-host's calls must not collide with the restarted agent's callId = 1.
+    terminal.view.receive(terminal.child, {
+      type: 'terminal-host:answer',
+      callId: oldTermHostId,
+      answer: { error: { code: 'failed', message: 'stale terminal answer' } },
+    })
+    device.view.receive(device.child, {
+      type: 'device-host:answer',
+      callId: oldDevHostId,
+      answer: { error: { code: 'failed', message: 'stale device answer' } },
+    })
+    expect(posted).toHaveLength(0)
+
+    // Real answers for the restarted agent-host arrive and settle cleanly.
+    terminal.view.receive(terminal.child, {
+      type: 'terminal-host:answer',
+      callId: newTermHostId,
+      answer: { result: { kind: 'list', terminals: [] } },
+    })
+    device.view.receive(device.child, {
+      type: 'device-host:answer',
+      callId: newDevHostId,
+      answer: { result: { text: 'fresh devices' } },
+    })
+    expect(posted).toEqual([
+      {
+        type: 'terminal-result',
+        callId: 1,
+        answer: { result: { kind: 'list', terminals: [] } },
+      },
+      {
+        type: 'device-result',
+        callId: 1,
+        answer: { result: { text: 'fresh devices' } },
+      },
+    ])
+  })
+
+  it('handles synchronous IPC send errors on ForkedHost.post without leaving calls stuck', async () => {
+    const hosts = makeDaemonHosts()
+    cleanups.push(() => hosts.stop())
+    const internal = hosts as unknown as HostsTestView
+    const terminal = attachFakeReadyChild(internal.terminal, 4501)
+    terminal.child.sendError = new Error('ERR_IPC_CHANNEL_CLOSED')
+
+    const posted: MainToHost[] = []
+    vi.spyOn(internal.agent, 'post').mockImplementation((msg) => {
+      posted.push(msg)
+      return true
+    })
+
+    internal.receive({ type: 'host:terminal-call', callId: 55, call: sampleTerminalCall })
+    await vi.waitFor(() => {
+      expect(posted).toEqual([
+        {
+          type: 'terminal-result',
+          callId: 55,
+          answer: { error: { code: 'unavailable', message: t('terminalHost.notRunning') } },
+        },
+      ])
+    })
+    expect(internal.terminalCalls.size).toBe(0)
+  })
+
+  it('rejects pending RPCs immediately when real forked terminal-host and device-host crash, then recovers after automatic restart', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-daemon-hosts-crash-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 4 }))
+
+    await writeFile(
+      path.join(dir, 'terminal-host.cjs'),
+      [
+        "process.on('message', (msg) => {",
+        "  if (msg?.type === 'terminal-host:init') {",
+        "    process.send?.({ type: 'terminal-host:ready' })",
+        "  } else if (msg?.type === 'terminal-host:call') {",
+        "    if (msg.call?.kind === 'run' && msg.call.command === '__crash__') {",
+        '      process.exit(1)',
+        '    }',
+        "    if (msg.call?.kind === 'run' && msg.call.command === '__hang__') {",
+        '      return',
+        '    }',
+        '    process.send?.({',
+        "      type: 'terminal-host:answer',",
+        '      callId: msg.callId,',
+        "      answer: { result: { kind: 'list', terminals: [] } },",
+        '    })',
+        "  } else if (msg?.type === 'terminal-host:shutdown') {",
+        "    process.send?.({ type: 'terminal-host:stopped' })",
+        '    setImmediate(() => process.exit(0))',
+        '  }',
+        '})',
+      ].join('\n'),
+    )
+
+    await writeFile(
+      path.join(dir, 'device-host.cjs'),
+      [
+        "process.on('message', (msg) => {",
+        "  if (msg?.type === 'device-host:init') {",
+        "    process.send?.({ type: 'device-host:ready' })",
+        "  } else if (msg?.type === 'device-host:call') {",
+        "    if (msg.call?.kind === 'open' && msg.call.deviceId === '__crash__') {",
+        '      process.exit(1)',
+        '    }',
+        "    if (msg.call?.kind === 'open' && msg.call.deviceId === '__hang__') {",
+        '      return',
+        '    }',
+        '    process.send?.({',
+        "      type: 'device-host:answer',",
+        '      callId: msg.callId,',
+        '      answer: { result: { text: `pid:${process.pid}` } },',
+        '    })',
+        "  } else if (msg?.type === 'device-host:shutdown') {",
+        "    process.send?.({ type: 'device-host:stopped' })",
+        '    setImmediate(() => process.exit(0))',
+        '  }',
+        '})',
+      ].join('\n'),
+    )
+
+    const hosts = makeDaemonHosts(undefined, {
+      bundleDir: dir,
+      timings: { readyMs: 10_000, stopMs: 3_000, killGraceMs: 1_000 },
+      callTimeouts: { terminalMs: 5_000, deviceMs: 5_000 },
+    })
+    cleanups.push(() => hosts.stop())
+    const internal = hosts as unknown as HostsTestView & {
+      terminalCall(callId: number, call: TerminalCall, timeoutMs?: number): Promise<void>
+      deviceCall(callId: number, call: DeviceCall, timeoutMs?: number): Promise<void>
+    }
+
+    const posted: MainToHost[] = []
+    vi.spyOn(internal.agent, 'post').mockImplementation((msg) => {
+      posted.push(msg)
+      return true
+    })
+
+    // Boot both sub-hosts and record their initial PIDs.
+    await Promise.all([internal.terminal.ready(), internal.deviceHost.ready()])
+    const firstTermPid = internal.terminal.pid
+    const firstDevPid = internal.deviceHost.pid
+    expect(firstTermPid).toBeTypeOf('number')
+    expect(firstDevPid).toBeTypeOf('number')
+
+    // 1. Trigger crashes mid-RPC on both sub-hosts simultaneously.
+    internal.receive({
+      type: 'host:terminal-call',
+      callId: 101,
+      call: { ...sampleTerminalCall, command: '__crash__' },
+    })
+    internal.receive({
+      type: 'host:device-call',
+      callId: 201,
+      call: { ...sampleDeviceCall, deviceId: '__crash__' },
+    })
+
+    await vi.waitFor(() => {
+      expect(posted).toContainEqual({
+        type: 'terminal-result',
+        callId: 101,
+        answer: { error: { code: 'unavailable', message: t('terminalHost.stopped') } },
+      })
+      expect(posted).toContainEqual({
+        type: 'device-result',
+        callId: 201,
+        answer: { error: { code: 'unavailable', message: t('deviceHost.stopped') } },
+      })
+    })
+
+    // 2. Immediately send follow-up calls while both sub-hosts are in restart backoff ('waiting').
+    // They must wait for automatic respawn and succeed on the restarted child processes.
+    internal.receive({
+      type: 'host:terminal-call',
+      callId: 102,
+      call: { kind: 'list', sessionId: 'sess-1' },
+    })
+    internal.receive({
+      type: 'host:device-call',
+      callId: 202,
+      call: { kind: 'list', sessionId: 'sess-1' },
+    })
+
+    await vi.waitFor(
+      () => {
+        expect(posted).toContainEqual({
+          type: 'terminal-result',
+          callId: 102,
+          answer: { result: { kind: 'list', terminals: [] } },
+        })
+        expect(
+          posted.some(
+            (msg) =>
+              msg.type === 'device-result' &&
+              msg.callId === 202 &&
+              'result' in msg.answer &&
+              msg.answer.result.text === `pid:${internal.deviceHost.pid}`,
+          ),
+        ).toBe(true)
+      },
+      { timeout: 5_000 },
+    )
+    expect(internal.terminal.pid).not.toBe(firstTermPid)
+    expect(internal.deviceHost.pid).not.toBe(firstDevPid)
+    expect(internal.terminal.restarts).toBe(1)
+    expect(internal.deviceHost.restarts).toBe(1)
+
+    // 3. Silent hang on restarted sub-hosts settles via explicit bounded call timeout instead of hanging.
+    void internal.terminalCall(103, { ...sampleTerminalCall, command: '__hang__' }, 150)
+    void internal.deviceCall(203, { ...sampleDeviceCall, deviceId: '__hang__' }, 150)
+
+    await vi.waitFor(
+      () => {
+        expect(posted).toContainEqual({
+          type: 'terminal-result',
+          callId: 103,
+          answer: { error: { code: 'failed', message: t('terminalHost.silent') } },
+        })
+        expect(posted).toContainEqual({
+          type: 'device-result',
+          callId: 203,
+          answer: { error: { code: 'failed', message: t('deviceHost.silent') } },
+        })
+      },
+      { timeout: 2_000 },
+    )
+    expect(internal.terminalCalls.size).toBe(0)
+    expect(internal.deviceCalls.size).toBe(0)
   })
 })
