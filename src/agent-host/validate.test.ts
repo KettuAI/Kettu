@@ -3074,11 +3074,47 @@ describe('memory requests', () => {
       defaultBackend: 'builtin',
       layerOverrides: { global: pluginBackend, project: null },
     })
+    expect(
+      posix['memory.setProviders']({
+        defaultBackend: pluginBackend,
+        layerOverrides: { global: 'builtin' },
+        patch: { defaultBackend: pluginBackend },
+      }),
+    ).toEqual({
+      defaultBackend: pluginBackend,
+      layerOverrides: { global: 'builtin' },
+      patch: { defaultBackend: pluginBackend },
+    })
+    expect(
+      posix['memory.setProviders']({
+        patch: { layerOverrides: { global: pluginBackend, project: null, bot: undefined } },
+      }),
+    ).toEqual({
+      patch: { layerOverrides: { global: pluginBackend, project: null } },
+    })
     rejects(() => posix['memory.setProviders']({ defaultBackend: 'unknown-backend' }))
     rejects(() =>
       posix['memory.setProviders']({
         defaultBackend: 'builtin',
         layerOverrides: { workspace: 'builtin' },
+      }),
+    )
+    rejects(() => posix['memory.setProviders']({ patch: {} }))
+    rejects(() => posix['memory.setProviders']({ patch: { layerOverrides: {} } }))
+    rejects(() =>
+      posix['memory.setProviders']({ patch: { layerOverrides: { global: undefined } } }),
+    )
+    rejects(() => posix['memory.setProviders']({ patch: null }))
+    rejects(() => posix['memory.setProviders']({ patch: { defaultBackend: 'unknown-backend' } }))
+    rejects(() =>
+      posix['memory.setProviders']({
+        patch: { layerOverrides: { workspace: 'builtin' } },
+      }),
+    )
+    rejects(() =>
+      posix['memory.setProviders']({
+        layerOverrides: { global: 'builtin' },
+        patch: { layerOverrides: { global: 'builtin' } },
       }),
     )
 

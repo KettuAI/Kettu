@@ -2735,6 +2735,138 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
     expect(await code(memory.import([{ agentId: AGENT, project }], []))).toBe('unavailable')
     expect(changes).toBe(1)
   })
+
+  it('merges concurrent incremental setProviders patches without clobbering unrelated fields while preserving full-config compatibility (#6873)', async () => {
+    const storeA = makeBackendStore(PLUGIN_A, 'mem0')
+    const storeB = makeBackendStore(PLUGIN_B, 'readonly-kb')
+    const PLUGIN_C = 'p333333333333'
+    const BACKEND_C = pluginMemoryBackendId(PLUGIN_C, 'global-only')
+    const storeC = makeBackendStore(PLUGIN_C, 'global-only', {}, ['global'])
+    const { memory } = serviceWithPlugins([storeA, storeB, storeC])
+
+    // 1. Concurrent default provider change + per-layer override change carrying stale fallback
+    // snapshots MUST preserve both edits after exclusive() serialization.
+    const [rDefault, rGlobal] = await Promise.all([
+      memory.setProviders({
+        defaultBackend: BACKEND_B,
+        patch: { defaultBackend: BACKEND_B },
+      }),
+      memory.setProviders({
+        defaultBackend: 'builtin', // stale fallback snapshot
+        layerOverrides: { global: BACKEND_A },
+        patch: { layerOverrides: { global: BACKEND_A } },
+      }),
+    ])
+    expect(rDefault).toEqual({ defaultBackend: BACKEND_B })
+    expect(rGlobal).toEqual({
+      defaultBackend: BACKEND_B,
+      layerOverrides: { global: BACKEND_A },
+    })
+    expect(memory.providersConfig()).toEqual({
+      defaultBackend: BACKEND_B,
+      layerOverrides: { global: BACKEND_A },
+    })
+
+    // 2. Concurrent updates to distinct layers (project + bot) preserve existing global & default.
+    const [, rBot] = await Promise.all([
+      memory.setProviders({
+        defaultBackend: 'builtin', // stale fallback snapshot
+        layerOverrides: { project: BACKEND_A },
+        patch: { layerOverrides: { project: BACKEND_A } },
+      }),
+      memory.setProviders({
+        patch: { layerOverrides: { bot: BACKEND_B } },
+      }),
+    ])
+    expect(rBot).toEqual({
+      defaultBackend: BACKEND_B,
+      layerOverrides: { global: BACKEND_A, project: BACKEND_A, bot: BACKEND_B },
+    })
+    expect(JSON.parse(await readFile(path.join(root, 'settings.json'), 'utf8'))).toMatchObject({
+      defaultBackend: BACKEND_B,
+      layerOverrides: { global: BACKEND_A, project: BACKEND_A, bot: BACKEND_B },
+    })
+
+    // 3. Clearing one layer override via null removes only that layer and keeps default & others.
+    const afterClearProject = await memory.setProviders({
+      patch: { layerOverrides: { project: null } },
+    })
+    expect(afterClearProject).toEqual({
+      defaultBackend: BACKEND_B,
+      layerOverrides: { global: BACKEND_A, bot: BACKEND_B },
+    })
+
+    // 4. Clearing remaining overrides omits layerOverrides cleanly while keeping defaultBackend.
+    const afterClearRest = await memory.setProviders({
+      patch: { layerOverrides: { global: null, bot: null } },
+    })
+    expect(afterClearRest).toEqual({ defaultBackend: BACKEND_B })
+    const rawAfterClear = JSON.parse(await readFile(path.join(root, 'settings.json'), 'utf8'))
+    expect(rawAfterClear.defaultBackend).toBe(BACKEND_B)
+    expect('layerOverrides' in rawAfterClear).toBe(false)
+
+    // 5. Legacy full MemoryProvidersConfig without `patch` keeps full-replacement semantics.
+    await memory.setProviders({
+      defaultBackend: BACKEND_B,
+      layerOverrides: { global: BACKEND_A, project: BACKEND_B },
+    })
+    const afterLegacyReplace = await memory.setProviders({ defaultBackend: 'builtin' })
+    expect(afterLegacyReplace).toEqual({ defaultBackend: 'builtin' })
+
+    // 6. Invalid patches fail atomically and do not block or corrupt subsequent independent patches.
+    expect(
+      await code(
+        memory.setProviders({
+          patch: { defaultBackend: BACKEND_A, layerOverrides: { project: BACKEND_C } },
+        }),
+      ),
+    ).toBe('invalid')
+    expect(await code(memory.setProviders({ patch: {} }))).toBe('invalid')
+    expect(memory.providersConfig()).toEqual({ defaultBackend: 'builtin' })
+
+    const afterRecovery = await memory.setProviders({
+      patch: { layerOverrides: { global: BACKEND_C } },
+    })
+    expect(afterRecovery).toEqual({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: BACKEND_C },
+    })
+
+    // 7. A failed disk persistence on one patch leaves state untouched for a subsequent patch.
+    const settingsTmp = path.join(root, 'settings.json.tmp')
+    await mkdir(settingsTmp, { recursive: true })
+    try {
+      await expect(memory.setProviders({ patch: { defaultBackend: BACKEND_A } })).rejects.toThrow()
+      expect(memory.providersConfig()).toEqual({
+        defaultBackend: 'builtin',
+        layerOverrides: { global: BACKEND_C },
+      })
+    } finally {
+      await rm(settingsTmp, { recursive: true, force: true })
+    }
+
+    const afterDiskRecovered = await memory.setProviders({
+      patch: { layerOverrides: { project: BACKEND_B } },
+    })
+    expect(afterDiskRecovered).toEqual({
+      defaultBackend: 'builtin',
+      layerOverrides: { global: BACKEND_C, project: BACKEND_B },
+    })
+
+    // 8. Patching an independent field succeeds even when another field holds an uninstalled synced plugin.
+    const MISSING_SYNCED = pluginMemoryBackendId('p444444444444', 'gone')
+    await memory.syncApplyProviders({
+      defaultBackend: MISSING_SYNCED,
+      layerOverrides: { project: MISSING_SYNCED },
+    })
+    const patchedBot = await memory.setProviders({
+      patch: { layerOverrides: { bot: BACKEND_A } },
+    })
+    expect(patchedBot).toEqual({
+      defaultBackend: MISSING_SYNCED,
+      layerOverrides: { project: MISSING_SYNCED, bot: BACKEND_A },
+    })
+  })
 })
 
 describe('MemoryTools independent Bot memory enablement (#6496)', () => {

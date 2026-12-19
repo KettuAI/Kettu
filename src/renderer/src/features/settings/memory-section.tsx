@@ -5,7 +5,12 @@ import { BUILTIN_MEMORY_BACKEND_ID } from '@shared/plugin-memory'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
 import { useHostContext } from '@renderer/lib/host-features'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ALL_MEMORY_PROJECTS, chooseMemoryProject, useMemoryProject } from '@renderer/stores/memory'
+import {
+  ALL_MEMORY_PROJECTS,
+  chooseMemoryProject,
+  useMemoryProject,
+  useMemoryProvidersQueueState,
+} from '@renderer/stores/memory'
 import { openSettingsItem, openSettingsRow, useViewStore } from '@renderer/stores/view'
 import {
   useAllProjectMemories,
@@ -73,7 +78,11 @@ export function useMemorySection(): SectionDef {
   const overview = useMemoryOverview(active)
   const read = overview.value
 
-  const providers = useMemo(() => resolveProvidersConfig(read), [read])
+  const queueState = useMemoryProvidersQueueState(hostId)
+  const providers = useMemo(
+    () => queueState.effective ?? resolveProvidersConfig(read),
+    [queueState.effective, read],
+  )
   const availableBackends = useMemo(() => read?.availableBackends ?? [], [read?.availableBackends])
   const globalStatus = useMemo(() => resolveLayerStatus(read, 'global'), [read])
   const projectStatus = useMemo(() => resolveLayerStatus(read, 'project'), [read])
