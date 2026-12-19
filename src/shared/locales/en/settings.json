@@ -2887,8 +2887,8 @@
       "description": "Enable Remote access on this computer to show a QR code you can scan with Kettu on your phone.",
       "enableAction": "Enable & show QR code",
       "starting": "Starting Remote access…",
-      "failed": "Could not start Remote access. Open Remote access settings to inspect or retry.",
-      "openRemote": "Open Remote access"
+      "failed": "Could not start Remote access. Open Remote control settings to inspect or retry.",
+      "openRemote": "Open Remote control"
     },
     "away": {
       "reconnect": "Reconnect",
@@ -2937,9 +2937,11 @@
       "multiRelayCount": "{{count}} relays configured"
     },
     "relayNodes": {
-      "group": "Kettu relay routing",
-      "description": "Used when connecting to other computers. Local network is always preferred; automatically picks the fastest Kettu relay region when relaying (per-computer own relay is configured on each computer’s page).",
-      "keywords": "relay node region speed latency test auto quality sponsor routing",
+      "group": "Relay region for other computers",
+      "groupWeb": "Preferred relay region",
+      "description": "Only pins a preferred Kettu cloud relay region when connecting to other computers; it does not change how other devices reach this computer. Local network is always preferred, and self-hosted relays are configured on each computer’s page.",
+      "descriptionWeb": "Only pins a preferred Kettu cloud relay region for this browser; it does not change the host’s own relay combination.",
+      "keywords": "relay node region preference outbound speed latency test auto quality sponsor routing",
       "note": "Local network connections are always preferred over relays when available.",
       "ownLabel": "Your relay",
       "changeRegion": "Change region…",
@@ -2947,13 +2949,14 @@
       "reprobe": "Test again",
       "recommended": "Recommended",
       "manualMode": "Pinned region",
-      "modalTitle": "Kettu relay regions",
-      "modalDescription": "Choose which Kettu relay region to prefer when connecting to other computers. Self-hosted relays are configured per computer and never mixed here.",
+      "modalTitle": "Preferred Kettu relay region",
+      "modalDescription": "Choose which Kettu cloud relay region to prefer when connecting to other computers. This does not change how other devices reach this computer, and self-hosted relays are configured per computer.",
+      "modalDescriptionWeb": "Choose which Kettu cloud relay region this browser prefers when relaying to the host. This does not change the host’s own relay combination.",
       "modalPerHostNote": "If a computer also has a self-hosted relay, open that computer’s detail page to set its relay preference.",
-      "unavailableNote": "Your previously selected region is not in the current list. Using Automatic for now; your saved choice will resume when it is available again.",
+      "unavailableNote": "Your previously selected region is not in the current list. Using Automatic region for now; your saved choice will resume when it is available again.",
       "auto": {
         "name": "Automatic",
-        "summaryTitle": "Automatic",
+        "summaryTitle": "Automatic region",
         "description": "Automatically picks the fastest Kettu relay region by measured latency",
         "descriptionBoth": "Automatically picks the fastest Kettu relay region by measured latency"
       },
@@ -3004,7 +3007,7 @@
         "stopped_externally": "Stopped externally"
       }
     },
-    "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or open <link>Remote access</link>. “Add computer…” is for pairing links and SSH.",
+    "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or use <link>Remote access</link> at the top of this page. “Add computer…” is for pairing links and SSH.",
     "plainTextKey": "The key this computer connects to other hosts with is kept in a file only you can read, because the system has no keyring.",
     "otherAccount": {
       "title_one": "{{count}} computer of another account",
@@ -3016,7 +3019,7 @@
     "add": {
       "button": "Add computer…",
       "title": "Add computer",
-      "hint": "In Kettu on that host, open Settings › Remote access › Add device, or run <code>kettu pair</code> on a Linux server, and enter the 8-character code or paste the link it shows here.",
+      "hint": "In Kettu on that host, open Settings › Remote control › Add device, or run <code>kettu pair</code> on a Linux server, and enter the 8-character code or paste the link it shows here.",
       "label": "Pairing link or 8-character code",
       "placeholder": "K7M9-P4X2 or https://kettu.sh/pair#…",
       "add": "Add",
@@ -3048,7 +3051,7 @@
       "updated": "Updated {{name}}",
       "updatedBody": "{{name}} was already paired. Its relay and addresses have been updated and it is connected again.",
       "nameLabel": "Name shown on {{name}}",
-      "nameHint": "Shown in {{name}}’s Settings › Remote access › Devices.",
+      "nameHint": "Shown in {{name}}’s Settings › Remote control › Devices.",
       "done": "Done",
       "tabs": {
         "label": "How to connect",
@@ -3098,7 +3101,7 @@
           "via": "via {{jump}}",
           "pick": "Add {{alias}}",
           "added": "Added",
-          "openHost": "Open {{alias}} in Settings › Hosts",
+          "openHost": "Open {{alias}} in Settings › Remote control",
           "waiting": "Waiting",
           "addCount": "Add {{count}}"
         },
@@ -3151,7 +3154,7 @@
           "failed": "Could not list WSL distributions: {{detail}}",
           "pick": "Add {{distro}}",
           "added": "Added",
-          "openHost": "Open {{distro}} in Settings › Computers",
+          "openHost": "Open {{distro}} in Settings › Remote control",
           "waiting": "Waiting",
           "addCount": "Add {{count}}",
           "linkedExisting": "Linked to existing host “{{name}}” with all projects and sessions preserved."
@@ -3188,7 +3191,7 @@
         "official": "Kettu relay only",
         "noteAuto": "Direct LAN is always tried first. Otherwise Kettu picks the fastest path between Kettu relay and own relays with automatic failover.",
         "noteOwn": "Prefer {{name}}’s own relay; automatically falls back to the Kettu relay if unreachable (direct LAN always comes first).",
-        "noteOfficial": "Route through the Kettu relay instead of its own relay (follows your region preference under Computers › Kettu relay routing).",
+        "noteOfficial": "Route through the Kettu relay instead of its own relay (follows your region preference under Remote control › Relay region for other computers).",
         "descriptionMulti": "This computer advertises multiple relays. Choose whether to follow its host priority, pick the fastest path, or prefer a specific relay.",
         "follow": "Follow host",
         "prefer": "Prefer",
@@ -3205,7 +3208,7 @@
       "updateRelay": {
         "button": "Update relay…",
         "title": "Update {{name}}’s relay",
-        "hint": "In Kettu on {{name}}, open Settings › Remote access › Add device, or run <code>kettu pair</code> on it, and paste the link here. This updates {{name}}’s relay and addresses without removing it.",
+        "hint": "In Kettu on {{name}}, open Settings › Remote control › Add device, or run <code>kettu pair</code> on it, and paste the link here. This updates {{name}}’s relay and addresses without removing it.",
         "submit": "Update"
       },
       "sshTarget": "SSH address",
@@ -3402,7 +3405,7 @@
       "computer": {
         "added": "Added",
         "remoteOff": "Remote access off",
-        "remoteOffHint": "Remote access is off on it, it is hidden from this account’s devices, or it uses only a self-hosted relay. Check its Settings › Remote access.",
+        "remoteOffHint": "Remote access is off on it, it is hidden from this account’s devices, or it uses only a self-hosted relay. Check its Settings › Remote control.",
         "lastSeen": "Last seen {{ago}}"
       },
       "refresh": "Refresh",
@@ -3442,7 +3445,7 @@
       "connectAllLabel": "Connect to all {{count}} computers",
       "reverse": "Also let {{name}} use this computer",
       "reverseAdded": "{{name}} can use this computer too.",
-      "reverseFailed": "Could not let {{name}} use this computer. You can still add it in Settings › Remote access.",
+      "reverseFailed": "Could not let {{name}} use this computer. You can still add it in Settings › Remote control.",
       "reverseUnsupported": "{{name}} runs Kettu without a window, so it cannot use other computers.",
       "pairAll": {
         "title": "Connect to {{count}} computers",
@@ -3609,8 +3612,8 @@
       "noteDaemonWebAdminGeneric": "Web management is enabled on this host: you can configure relays, toggle discovery, and add devices here. Direct connections, removing other devices, and resetting remote access still require the host itself.",
       "noteDaemonWebLocked": "Read-only on the web by default. Run kettu web-admin on (or set KETTU_WEB_REMOTE_ADMIN=1) on {{host}} to manage relays, discovery, and device pairing here.",
       "noteDaemonWebLockedGeneric": "Read-only on the web by default. Run kettu web-admin on (or set KETTU_WEB_REMOTE_ADMIN=1) on this host to manage relays, discovery, and device pairing here.",
-      "devicesNote": "To add or remove other devices, open Settings › Remote access on {{host}}.",
-      "devicesNoteGeneric": "To add or remove other devices, open Settings › Remote access on that computer.",
+      "devicesNote": "To add or remove other devices, open Settings › Remote control on {{host}}.",
+      "devicesNoteGeneric": "To add or remove other devices, open Settings › Remote control on that computer.",
       "devicesNoteDaemon": "To add or remove other devices, run kettu pair or manage devices on {{host}}.",
       "devicesNoteDaemonGeneric": "To add or remove other devices, run kettu pair or manage devices on that host.",
       "devicesNoteDaemonPairable": "You can pair new devices to {{host}} here. To remove other devices, use the kettu CLI on {{host}}.",
@@ -3633,8 +3636,8 @@
       "relayWebGeneric": "Read-only on the web by default. Run these commands on this host to manage relays, or authorize web management:",
       "relayDaemon": "Relay settings can only be changed on {{host}}. Run these commands in its terminal:",
       "relayDaemonGeneric": "Relay settings can only be changed on this host. Run these commands in its terminal:",
-      "relayDesktop": "Relay settings stay read-only for desktop hosts. Open Settings › Remote access on {{host}} to change them.",
-      "relayDesktopGeneric": "Relay settings stay read-only for desktop hosts. Open Settings › Remote access on that computer to change them.",
+      "relayDesktop": "Relay settings stay read-only for desktop hosts. Open Settings › Remote control on {{host}} to change them.",
+      "relayDesktopGeneric": "Relay settings stay read-only for desktop hosts. Open Settings › Remote control on that computer to change them.",
       "pairWeb": "Adding devices from the web is not authorized yet. Run kettu pair on {{host}}, or authorize web management:",
       "pairWebGeneric": "Adding devices from the web is not authorized yet. Run kettu pair on this host, or authorize web management:",
       "pairDaemon": "Run kettu pair in the terminal on {{host}} to add a new device:",
@@ -3711,7 +3714,7 @@
     "devices": {
       "group": "Devices",
       "emptyTitle": "No devices yet",
-      "emptyHint": "Scan the code with Kettu on an iPhone, an iPad or an Android phone, or paste the link in Settings › Hosts › Add host… in Kettu on another computer.",
+      "emptyHint": "Scan the code with Kettu on an iPhone, an iPad or an Android phone, or paste the link in Settings › Remote control › Add computer… in Kettu on another computer.",
       "add": "Add device…",
       "addOff": "Turn on remote access to add a device.",
       "online": "Online",
@@ -3800,7 +3803,7 @@
       "title": "Add device",
       "titleFor": "Add device to {{host}}",
       "scan": "Scan this code with Kettu on an iPhone, iPad, Android phone, or HarmonyOS device.",
-      "otherComputer": "Or enter the 8-character code or paste the link in the app or Settings › Computers › Add computer.",
+      "otherComputer": "Or enter the 8-character code or paste the link in the app or Settings › Remote control › Add computer.",
       "shortCodeLabel": "8-character pairing code {{code}}",
       "copyCode": "Copy code",
       "target": "Open with",
@@ -3865,7 +3868,7 @@
       "expiresIn": "Expires in {{time}}",
       "ownRelay": "It goes through {{host}}: the code carries your relay, so the device needs no account and nothing set up.",
       "browserHintOwnRelay": "Or open the link in a browser on any network: your relay serves the web client.",
-      "browserUnavailable": "Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for encrypted HTTPS browser access, or turn on “LAN HTTP web client” under Settings › Remote access › Direct connections on a trusted private network or VPN.",
+      "browserUnavailable": "Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for encrypted HTTPS browser access, or turn on “LAN HTTP web client” under Settings › Remote control › Direct connections on a trusted private network or VPN.",
       "ownRelaysMany": "Pairing also includes your {{count}} enabled self-hosted relays."
     },
     "device": {
@@ -3948,7 +3951,7 @@
     "other": {
       "offBody": "Every device disconnects at once, this computer too. It connects again only once remote access is turned on again on {{host}}.",
       "resetBody": "This computer is one of them, so it has to be added to {{host}} again.",
-      "portBody": "This computer reaches {{host}} at the old port too, so it may disconnect; if it does not connect again, change the address on {{host}}’s page in Settings > Hosts."
+      "portBody": "This computer reaches {{host}} at the old port too, so it may disconnect; if it does not connect again, change the address on {{host}}’s page in Settings › Remote control."
     },
     "groups": {
       "permissions": "Permissions",
@@ -4135,8 +4138,8 @@
         "keyHint_web": "Kept on {{host}} only. Devices, this one included, never get it back."
       },
       "comboGroup": "Relay combination & failover",
-      "comboDescription": "Combine Quality Relay Pool, Sponsor Relay Pool, and your own self-hosted relays. Drag to set failover priority.",
-      "comboDescription_web": "Combine Quality Relay Pool, Sponsor Relay Pool, and self-hosted relays on {{host}}.",
+      "comboDescription": "Used when other devices connect to this computer. Combine Quality Relay Pool, Sponsor Relay Pool, and your own self-hosted relays, then drag to set failover priority.",
+      "comboDescription_web": "Used when other devices connect to {{host}}. Combine Quality Relay Pool, Sponsor Relay Pool, and self-hosted relays.",
       "measureAll": "Test all speeds",
       "drawerRegions": "Active & standby regions",
       "combo": {

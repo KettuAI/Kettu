@@ -26,7 +26,7 @@ function relayLine({ connection }: RelayStatus): string {
     case 'conflict':
       return (
         'stopped: another copy of Kettu signs in as this computer; ' +
-        'Retry in Settings › Remote access, or restart the daemon'
+        'Retry in Settings › Remote control, or restart the daemon'
       )
     case 'retrying':
     case 'refused':
