@@ -51,6 +51,21 @@ async function freePort(): Promise<number> {
 /** A final answer, unlike a failed connection while the server is still starting. */
 class ProfileRefused extends Error {}
 
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export async function readKiloProfile(
   command: string,
   args: string[],
@@ -73,13 +88,36 @@ export async function readKiloProfile(
       windowsHide: true,
     },
   )
+  let spawnError: Error | null = null
+  let exited = false
+  const stop = new AbortController()
+  const onError = (error: Error): void => {
+    if (!spawnError) spawnError = error
+    stop.abort()
+  }
+  const onExit = (): void => {
+    exited = true
+    stop.abort()
+  }
+  // Attach synchronously after spawn so ENOENT/EACCES never emits an unhandled error event.
+  server.on('error', onError)
+  server.once('exit', onExit)
+
+  const checkServer = (): void => {
+    if (spawnError) throw spawnError
+    if (exited || server.exitCode !== null || server.signalCode !== null) {
+      throw new Error(t('usageRead.kilo.exited'))
+    }
+  }
+
   try {
     const deadline = Date.now() + 12_000
     while (Date.now() < deadline) {
-      if (server.exitCode !== null) throw new Error(t('usageRead.kilo.exited'))
+      checkServer()
       try {
+        const remaining = Math.max(1, deadline - Date.now())
         const response = await fetch(`http://127.0.0.1:${port}/kilo/profile`, {
-          signal: AbortSignal.timeout(1000),
+          signal: AbortSignal.any([stop.signal, AbortSignal.timeout(Math.min(1000, remaining))]),
         })
         if (!response.ok) {
           throw new ProfileRefused(t('usageRead.kilo.refused', { status: response.status }))
@@ -87,11 +125,21 @@ export async function readKiloProfile(
         return parseKiloProfile(await response.json())
       } catch (error) {
         if (error instanceof ProfileRefused) throw error
-        await new Promise((resolve) => setTimeout(resolve, 200))
+        checkServer()
+        await sleep(Math.min(200, deadline - Date.now()), stop.signal)
       }
     }
+    checkServer()
     throw new Error(t('usageRead.kilo.timedOut'))
   } finally {
-    if (server.exitCode === null) server.kill()
+    stop.abort()
+    server.off('exit', onExit)
+    if (server.pid !== undefined && server.exitCode === null && server.signalCode === null) {
+      try {
+        server.kill()
+      } catch {
+        // Process already exited or failed to start.
+      }
+    }
   }
 }
