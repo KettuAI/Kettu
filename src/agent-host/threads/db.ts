@@ -63,6 +63,7 @@ import { taskRecordOf, type TaskCall, type TaskCalls } from '../workflow/model'
 import type { AutoFixCall, AutoFixCalls } from '../autofix/calls'
 import { sideChatBlobs } from './side-chat'
 import {
+  CARRIED_MEDIA_KINDS,
   storedBlobs,
   EMPTY_SESSION,
   INLINE_MEDIA_LIMIT,
@@ -136,6 +137,24 @@ function hasStoredBlobRef(entry: Record<string, unknown>): boolean {
     return ref
   })
   return found
+}
+
+// Stored `audio` and `video` refs carry `blob` instead of inline `data` until `entryOf()`
+// rehydrates them; validate them without mutating `value` so `blob` stays available to `storedBlobs`.
+function isStoredThreadEntry(value: unknown): value is ThreadEntry {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const checkable = mapRefs(value as Record<string, unknown>, (ref) => {
+    if (
+      (ref.kind === 'audio' || ref.kind === 'video') &&
+      typeof ref.blob === 'string' &&
+      ref.blob !== '' &&
+      ref.data === undefined
+    ) {
+      return { ...ref, data: '' }
+    }
+    return ref
+  })
+  return isThreadEntry(checkable)
 }
 
 function isCompressibleEntry(entry: Record<string, unknown>): boolean {
@@ -597,9 +616,6 @@ function githubLinks(markdown: string): string[] {
   }
   return links.sort((a, b) => a.at - b.at).map((link) => link.url)
 }
-
-// The content refs that carry bytes, which a large one keeps in the blobs table.
-const CARRIED_KINDS: ReadonlySet<string> = new Set(['image', 'audio', 'video'])
 
 /** `loadEncoded()` 单个分片的目标字节上限（2 MiB）：流式按片封口为独立 JSON 数组，避免 worker 与宿主侧出现巨型连续字符串。 */
 const LOAD_CHUNK_TARGET_BYTES = 2 * 1024 * 1024
@@ -2369,7 +2385,7 @@ export class ThreadDb {
         const raw = decodeStoredEntryJson(row.json)
         if (raw === null) continue
         const value: unknown = JSON.parse(raw)
-        if (isThreadEntry(value)) out.push({ pos: Number(row.pos), entry: value })
+        if (isStoredThreadEntry(value)) out.push({ pos: Number(row.pos), entry: value })
       } catch {
         // Unreadable, so it names nothing that could be kept.
       }
@@ -2381,19 +2397,25 @@ export class ThreadDb {
    * Writes the set-aside entries whole. The bytes and outline titles that only the earlier ones
    * named go, unless the thread names them again, as after Put back.
    */
-  private writeSetAside(sql: Statements, sessionId: string, next: PositionedEntry[]): void {
+  private writeSetAside(
+    sql: Statements,
+    sessionId: string,
+    next: PositionedEntry[],
+    keepBlobs?: readonly string[],
+  ): void {
     const before = this.storedSetAside(sql, sessionId)
+    const kept = storedBlobs(next.map(({ entry }) => entry))
     sql.clearSetAside.run(sessionId)
     for (const { pos, entry } of next) {
-      sql.insertSetAside.run(sessionId, pos, entry.id, this.storedJson(sql, sessionId, entry))
+      sql.insertSetAside.run(sessionId, pos, entry.id, this.storedJson(sql, sessionId, entry, kept))
     }
-    const kept = storedBlobs(next.map(({ entry }) => entry))
     const storedRow = sql.thread.get(sessionId)
     if (storedRow?.session_json) {
       for (const hash of sideChatBlobs(parseStoredSessionJson(storedRow.session_json)?.sideChat)) {
         kept.add(hash)
       }
     }
+    for (const hash of keepBlobs ?? []) kept.add(hash)
     for (const hash of storedBlobs(before.map(({ entry }) => entry))) {
       if (kept.has(hash) || sql.namesBlob.get(sessionId, hash)) continue
       sql.deleteBlob.run(sessionId, hash)
@@ -2408,17 +2430,23 @@ export class ThreadDb {
   // Writing.
 
   /** The entry's JSON, with large images, sounds and clips moved into the session's blobs. */
-  private storedJson(sql: Statements, sessionId: string, entry: ThreadEntry): string {
+  private storedJson(
+    sql: Statements,
+    sessionId: string,
+    entry: ThreadEntry,
+    writtenBlobs?: Set<string>,
+  ): string {
     let hasBlob = false
     const stored = mapRefs(entry as unknown as Record<string, unknown>, (ref) => {
       if (
-        CARRIED_KINDS.has(String(ref.kind)) &&
+        CARRIED_MEDIA_KINDS.has(String(ref.kind)) &&
         typeof ref.data === 'string' &&
         ref.data.length > INLINE_MEDIA_LIMIT
       ) {
         const bytes = Buffer.from(ref.data, 'base64')
         const hash = createHash('sha256').update(bytes).digest('hex')
         sql.insertBlob.run(sessionId, hash, String(ref.mimeType), bytes)
+        writtenBlobs?.add(hash)
         hasBlob = true
         const moved: Record<string, unknown> = { ...ref, blob: hash }
         delete moved.data
@@ -2526,7 +2554,9 @@ export class ThreadDb {
           )
           sql.insertEntry.run(sessionId, pos, turn, entry.id, entry.kind, json)
         }
-        if (change.setAside !== undefined) this.writeSetAside(sql, sessionId, change.setAside)
+        if (change.setAside !== undefined) {
+          this.writeSetAside(sql, sessionId, change.setAside, change.keepBlobs)
+        }
         const asideUsers = new Set(
           aside.flatMap(({ pos, entry }) => (entry.kind === 'user' ? [pos] : [])),
         )

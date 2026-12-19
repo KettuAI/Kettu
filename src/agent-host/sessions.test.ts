@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -97,6 +98,7 @@ import { ThreadDb } from './threads/db'
 import { formatHistoryTurn, historyPage } from './carried-context'
 import {
   EMPTY_SESSION,
+  INLINE_MEDIA_LIMIT,
   PAGE_LIMIT,
   type PositionedEntry,
   type StoredThread,
@@ -1580,6 +1582,152 @@ describe('storing a thread again', () => {
       [3, 'e:4'],
     ])
     db.close()
+  })
+
+  it('keeps AgentInbox preview blobs and reclaims audio/video blobs when clearing set_aside after edit and resend', async () => {
+    const inboxBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 32, 0x51)
+    const inboxHash = createHash('sha256').update(inboxBytes).digest('hex')
+    const audioBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 32, 0x52)
+    const audioHash = createHash('sha256').update(audioBytes).digest('hex')
+    const videoBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 32, 0x53)
+    const videoHash = createHash('sha256').update(videoBytes).digest('hex')
+
+    const file = sessionsFile(dir, log)
+    file.save({ version: 1, sessions: [record] })
+    await file.flush()
+
+    const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log) })
+    await inbox.load()
+    inbox.add({
+      sessionId: 's1',
+      kind: 'default_chosen',
+      title: 'Pick preview',
+      taskTitle: 'Design review',
+      options: [
+        {
+          id: 'opt-1',
+          title: 'Option A',
+          preview: { kind: 'image', blob: inboxHash, mimeType: 'image/png', pngBlob: inboxHash },
+        },
+      ],
+    })
+
+    const dbPath = path.join(dir, 'threads.db')
+    const db = ThreadDb.open(dbPath, log)
+    const entries: ThreadEntry[] = [
+      user('e:1'),
+      reply('e:2'),
+      user('e:3'),
+      {
+        kind: 'agent',
+        id: 'e:4',
+        markdown: 'Generated media',
+        attachments: [
+          { kind: 'image', mimeType: 'image/png', data: inboxBytes.toString('base64') },
+          {
+            kind: 'audio',
+            mimeType: 'audio/wav',
+            data: audioBytes.toString('base64'),
+            size: audioBytes.byteLength,
+            name: 'clip.wav',
+          },
+          {
+            kind: 'video',
+            mimeType: 'video/webm',
+            data: videoBytes.toString('base64'),
+            size: videoBytes.byteLength,
+            name: 'clip.webm',
+          },
+        ],
+        streaming: false,
+      },
+    ]
+    db.write('s1', { head, entries: entries.map((entry, pos) => ({ pos, entry })) })
+
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          rewind: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+      },
+      connection: {
+        isClosed: false,
+        register: () => {},
+        unregister: () => {},
+        reopen: () => {},
+        resumeSession: async (sessionId: string) => ({ sessionId, config: [] }),
+        rewindSession: async (sessionId: string) => ({ sessionId }),
+        prompt: async () => ({ stopReason: 'end_turn' as const, tokens: null, models: [] }),
+      },
+    }
+    const writes: ThreadWrite[] = []
+    const { sessions } = manager(
+      {},
+      {
+        timings: { checkpointMs: 1 },
+        agents: {
+          name: () => 'Claude Code',
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          environmentConfig: () => null,
+          signedIn: () => {},
+        },
+        agentInbox: {
+          hasTurnItem: (sid, turnId, kinds) => inbox.hasTurnItem(sid, turnId, kinds),
+          add: (input) => {
+            inbox.add(input)
+          },
+          blobHashesForSession: (sid) => inbox.blobHashesForSession(sid),
+          resolveOpenForSessions: (sessionIds, opts) => {
+            inbox.resolveOpenForSessions(sessionIds, opts)
+          },
+          removeForSessions: (sessionIds) => {
+            inbox.removeForSessions(sessionIds)
+          },
+        },
+        threads: {
+          load: async (id) => db.load(id),
+          write: async (id, change) => {
+            writes.push(change)
+            db.write(id, change)
+          },
+          blob: async (id, hash) => db.blob(id, hash),
+          find: async () => ({ matches: [], capped: false, indexing: null }),
+        },
+      },
+    )
+    await sessions.load()
+
+    await sessions.rewind('s1', 'e:3', [])
+    await vi.waitFor(() =>
+      expect(db.load('s1')?.setAside.map(({ entry }) => entry.id)).toEqual(['e:3', 'e:4']),
+    )
+    expect(db.blob('s1', inboxHash)).not.toBeNull()
+    expect(db.blob('s1', audioHash)).not.toBeNull()
+    expect(db.blob('s1', videoHash)).not.toBeNull()
+
+    await sessions.queue('s1', [{ type: 'text', text: 'Edited prompt' }])
+    await vi.waitFor(() => {
+      expect(db.load('s1')?.setAside).toEqual([])
+      expect(sessions.summary('s1').status).toBe('ready')
+    })
+
+    const clearWrite = writes.find((change) => !change.replace && change.setAside?.length === 0)
+    expect(clearWrite?.keepBlobs).toContain(inboxHash)
+    expect(db.blob('s1', inboxHash)?.data).toEqual(new Uint8Array(inboxBytes))
+    expect(db.blob('s1', audioHash)).toBeNull()
+    expect(db.blob('s1', videoHash)).toBeNull()
+    db.close()
+
+    const raw = new DatabaseSync(dbPath)
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs WHERE session_id = ?').get('s1')).toEqual({
+      n: 1,
+    })
+    raw.close()
   })
 
   it('writes again from the first entry of a failed write another went after', async () => {
