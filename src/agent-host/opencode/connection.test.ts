@@ -2,7 +2,7 @@
 // the user, and what a dropped event stream leaves to catch up on. The server here is scripted,
 // and sends the events OpenCode 2.3.2 sent for the same work.
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Platform } from '@shared/platform'
 import {
   AgentRequestError,
@@ -20,8 +20,9 @@ import {
   promptInput,
   questionAnswer,
 } from './connection'
+import { OpenCodeFolders } from './folders'
 import type { FormInfo, MessageInfo, ServerEvent } from './protocol'
-import { ServerError, type RunningServer } from './server'
+import { ServerError, type RunningServer, type ServerApi } from './server'
 import { CWD, FakeServer, MODEL, TestThread, recorded, rootOf, storedMessages } from './testing'
 
 const SES = 'ses_1'
@@ -133,6 +134,340 @@ describe('starting', () => {
     exit()
     await connection.closed
     expect(connection.isClosed).toBe(true)
+  })
+
+  it('rejects initialize promptly when the server exits before server.connected arrives', async () => {
+    let exit = (): void => {}
+    let streamSignal: AbortSignal | undefined
+    let startSignal: AbortSignal | undefined
+    const stop = vi.fn()
+    const silentApi: ServerApi = {
+      request: async () => undefined as never,
+      events: (_onEvent, signal) =>
+        new Promise<void>((resolve) => {
+          streamSignal = signal
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        }),
+    }
+    const connection = new OpenCodeConnection(
+      {
+        hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      } as unknown as HostedContext,
+      async (_context, signal) => {
+        startSignal = signal
+        return {
+          api: silentApi,
+          version: '2.3.2',
+          exited: new Promise<void>((resolve) => (exit = resolve)),
+          stop,
+        }
+      },
+    )
+    open.push(connection)
+    const init = connection.initialize('0.0.0')
+    await settle()
+    exit()
+
+    await expect(init).rejects.toMatchObject({
+      kind: 'closed',
+      message: 'OpenCode stopped',
+    })
+    await connection.closed
+    expect(connection.isClosed).toBe(true)
+    expect(streamSignal?.aborted).toBe(true)
+    expect(stop).toHaveBeenCalledOnce()
+    // Server crashed on its own, so startSignal stays unaborted for crash diagnostics.
+    expect(startSignal?.aborted).toBe(false)
+  })
+
+  it('rejects initialize when close() is called before server.connected or while starting', async () => {
+    let streamSignal: AbortSignal | undefined
+    const stop = vi.fn()
+    const silentApi: ServerApi = {
+      request: async () => undefined as never,
+      events: (_onEvent, signal) =>
+        new Promise<void>((resolve) => {
+          streamSignal = signal
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        }),
+    }
+    const connection = new OpenCodeConnection(
+      {
+        hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      } as unknown as HostedContext,
+      async () => ({
+        api: silentApi,
+        version: '2.3.2',
+        exited: new Promise(() => {}),
+        stop,
+      }),
+    )
+    open.push(connection)
+    const init = connection.initialize('0.0.0')
+    await settle()
+    connection.close()
+
+    await expect(init).rejects.toMatchObject({
+      kind: 'closed',
+      message: 'OpenCode stopped',
+    })
+    expect(streamSignal?.aborted).toBe(true)
+    expect(stop).toHaveBeenCalledOnce()
+
+    // Also handles close() while start() is still pending and stops a late-resolving server.
+    let resolveLate!: (server: RunningServer) => void
+    const lateStop = vi.fn()
+    const pending = new OpenCodeConnection(
+      {
+        hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      } as unknown as HostedContext,
+      () =>
+        new Promise<RunningServer>((resolve) => {
+          resolveLate = resolve
+        }),
+    )
+    open.push(pending)
+    const pendingInit = pending.initialize('0.0.0')
+    await settle()
+    pending.close()
+    await expect(pendingInit).rejects.toMatchObject({
+      kind: 'closed',
+      message: 'OpenCode stopped',
+    })
+    resolveLate({
+      api: silentApi,
+      version: '2.3.2',
+      exited: new Promise(() => {}),
+      stop: lateStop,
+    })
+    await settle()
+    expect(lateStop).toHaveBeenCalledOnce()
+  })
+
+  it('rejects initialize when the caller AbortSignal aborts before server.connected arrives', async () => {
+    let streamSignal: AbortSignal | undefined
+    let startSignal: AbortSignal | undefined
+    const stop = vi.fn()
+    const silentApi: ServerApi = {
+      request: async () => undefined as never,
+      events: (_onEvent, signal) =>
+        new Promise<void>((resolve) => {
+          streamSignal = signal
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        }),
+    }
+    const connection = new OpenCodeConnection(
+      {
+        hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      } as unknown as HostedContext,
+      async (_context, signal) => {
+        startSignal = signal
+        return {
+          api: silentApi,
+          version: '2.3.2',
+          exited: new Promise(() => {}),
+          stop,
+        }
+      },
+    )
+    open.push(connection)
+    const abort = new AbortController()
+    const reason = new Error('startup cancelled')
+    const init = connection.initialize('0.0.0', abort.signal)
+    await settle()
+    abort.abort(reason)
+
+    await expect(init).rejects.toBe(reason)
+    await connection.closed
+    expect(connection.isClosed).toBe(true)
+    expect(startSignal?.aborted).toBe(true)
+    expect(streamSignal?.aborted).toBe(true)
+    expect(stop).toHaveBeenCalledOnce()
+
+    // Already-aborted signal rejects without spawning a server.
+    const start = vi.fn()
+    const preAborted = new AbortController()
+    preAborted.abort(new Error('already aborted'))
+    const skipped = new OpenCodeConnection(
+      {
+        hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      } as unknown as HostedContext,
+      start,
+    )
+    open.push(skipped)
+    await expect(skipped.initialize('0.0.0', preAborted.signal)).rejects.toThrow('already aborted')
+    expect(start).not.toHaveBeenCalled()
+    expect(skipped.isClosed).toBe(true)
+  })
+
+  it('rejects initialize on stream startup timeout and stops the hung server', async () => {
+    let streamSignal: AbortSignal | undefined
+    let startSignal: AbortSignal | undefined
+    const stop = vi.fn()
+    const silentApi: ServerApi = {
+      request: async () => undefined as never,
+      events: (_onEvent, signal) =>
+        new Promise<void>((resolve) => {
+          streamSignal = signal
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        }),
+    }
+    const connection = new OpenCodeConnection(
+      {
+        hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      } as unknown as HostedContext,
+      async (_context, signal) => {
+        startSignal = signal
+        return {
+          api: silentApi,
+          version: '2.3.2',
+          exited: new Promise(() => {}),
+          stop,
+        }
+      },
+      { streamWaitMs: 30 },
+    )
+    open.push(connection)
+
+    await expect(connection.initialize('0.0.0')).rejects.toMatchObject({
+      kind: 'agent_error',
+    })
+    await connection.closed
+    expect(connection.isClosed).toBe(true)
+    expect(startSignal?.aborted).toBe(true)
+    expect(streamSignal?.aborted).toBe(true)
+    expect(stop).toHaveBeenCalledOnce()
+  })
+
+  it('releases OpenCodeFolders opening lock and recovers after trusted server early exit or timeout', async () => {
+    let trustedAttempts = 0
+    const stops: ReturnType<typeof vi.fn>[] = []
+    const folders = new OpenCodeFolders(
+      {
+        def: { id: 'opencode', name: 'OpenCode' },
+        env: { PATH: '/usr/bin' },
+        hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      } as unknown as HostedContext,
+      async (given) => {
+        const stop = vi.fn()
+        stops.push(stop)
+        if (given.env.OPENCODE_DISABLE_PROJECT_CONFIG === '1') {
+          const heldServer = new FakeServer()
+          return {
+            api: heldServer.api,
+            version: '2.3.2',
+            exited: new Promise(() => {}),
+            stop,
+          }
+        }
+        trustedAttempts++
+        if (trustedAttempts === 1) {
+          // First trusted attempt: process exits right after /api/info, before server.connected.
+          let exit = (): void => {}
+          const exited = new Promise<void>((resolve) => (exit = resolve))
+          const silentApi: ServerApi = {
+            request: async () => undefined as never,
+            events: (_onEvent, signal) =>
+              new Promise<void>((resolve) => {
+                signal.addEventListener('abort', () => resolve(), { once: true })
+                queueMicrotask(exit)
+              }),
+          }
+          return { api: silentApi, version: '2.3.2', exited, stop }
+        }
+        if (trustedAttempts === 2) {
+          // Second trusted attempt: process stays alive but SSE never emits server.connected.
+          const silentApi: ServerApi = {
+            request: async () => undefined as never,
+            events: (_onEvent, signal) =>
+              new Promise<void>((resolve) => {
+                signal.addEventListener('abort', () => resolve(), { once: true })
+              }),
+          }
+          return { api: silentApi, version: '2.3.2', exited: new Promise(() => {}), stop }
+        }
+        const healthyServer = new FakeServer()
+        return {
+          api: healthyServer.api,
+          version: '2.3.2',
+          exited: new Promise(() => {}),
+          stop,
+        }
+      },
+      { streamWaitMs: 30 },
+    )
+
+    try {
+      await folders.initialize('0.0.0')
+
+      // Attempt 1 (early exit): concurrent trusted callers both reject, held stays alive.
+      const [firstA, firstB] = await Promise.all([
+        folders.newSession(CWD, { projectTrusted: true }).catch((error: unknown) => error),
+        folders.newSession(CWD, { projectTrusted: true }).catch((error: unknown) => error),
+      ])
+      expect(firstA).toBeInstanceOf(AgentRequestError)
+      expect(firstB).toBeInstanceOf(AgentRequestError)
+      expect(folders.isClosed).toBe(false)
+      expect(stops[1]).toHaveBeenCalledOnce()
+
+      // Attempt 2 (stream timeout): rejects cleanly and stops the hung server.
+      await expect(folders.newSession(CWD, { projectTrusted: true })).rejects.toMatchObject({
+        kind: 'agent_error',
+      })
+      expect(folders.isClosed).toBe(false)
+      expect(stops[2]).toHaveBeenCalledOnce()
+
+      // Attempt 3 (recovery): opening lock was released, so the next trusted session succeeds.
+      const recovered = await folders.newSession(CWD, { projectTrusted: true })
+      expect(recovered.sessionId).toBe('ses_1')
+      expect(trustedAttempts).toBe(3)
+    } finally {
+      folders.close()
+    }
+  })
+
+  it('rejects a prompt waiting for a dropped event stream immediately when close() is called', async () => {
+    const server = new FakeServer()
+    let dropAndHold = false
+    const baseApi = server.api
+    const flakyApi: ServerApi = {
+      request: baseApi.request.bind(baseApi),
+      events: (onEvent, signal) => {
+        if (!dropAndHold) return baseApi.events(onEvent, signal)
+        return new Promise<void>((resolve) => {
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+      },
+    }
+    const connection = new OpenCodeConnection(
+      {
+        hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      } as unknown as HostedContext,
+      async () => ({
+        api: flakyApi,
+        version: '2.3.2',
+        exited: new Promise(() => {}),
+        stop: () => {},
+      }),
+      { streamWaitMs: 30_000 },
+    )
+    open.push(connection)
+    await connection.initialize('0.0.0')
+    const { sessionId } = await connection.newSession(CWD)
+    dropAndHold = true
+    server.drop()
+    await settle()
+
+    const startedAt = Date.now()
+    const waitingPrompt = connection.prompt(sessionId, text('hello while down'))
+    await settle()
+    connection.close()
+
+    await expect(waitingPrompt).rejects.toMatchObject({
+      kind: 'closed',
+      message: 'OpenCode stopped',
+    })
+    expect(Date.now() - startedAt).toBeLessThan(2_000)
   })
 })
 
