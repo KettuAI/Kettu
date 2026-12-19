@@ -19,7 +19,7 @@ import {
   type PluginMemoryScope,
 } from '@shared/plugin-memory'
 import type { InstalledMemoryBackend } from '../plugins/service'
-import { sha256 } from './builtin-driver'
+import { BuiltinMarkdownDriver, sha256 } from './builtin-driver'
 import { ClaudeMemoryCache, claudeMemoryDir, readClaudeMemory } from './claude-import'
 import { INDEX_BYTES } from './index-text'
 import { MemoryError, MemoryService, projectDirName, type MemoryServiceDeps } from './service'
@@ -251,8 +251,179 @@ describe('MemoryService store', () => {
     await memory.save(scopeOf(), null, draft('Tabs', 'Project copy.'), BY)
     const moved = await memory.moveToGlobal(project, 'tabs')
     expect(moved.id).toBe('tabs-2')
+    expect(moved.title).toBe('Tabs')
     expect(await memory.list(scopeOf())).toEqual([])
     expect((await memory.list(GLOBAL)).map((entry) => entry.id).sort()).toEqual(['tabs', 'tabs-2'])
+
+    // Both duplicate-titled entries remain editable by id when their title is unchanged (#7563).
+    const updatedOriginal = await memory.save(
+      GLOBAL,
+      'tabs',
+      { title: 'Tabs', description: 'Updated global summary.', body: 'Updated global copy.' },
+      USER,
+    )
+    const updatedMoved = await memory.save(
+      GLOBAL,
+      moved.id,
+      { title: 'Tabs', description: 'Updated moved summary.', body: 'Updated project copy.' },
+      USER,
+    )
+    expect(updatedOriginal.entry.body).toBe('Updated global copy.')
+    expect(updatedMoved.entry.body).toBe('Updated project copy.')
+    const index = await readFile(path.join(root, 'global', 'MEMORY.md'), 'utf8')
+    expect(index).toContain('(tabs.md)')
+    expect(index).toContain('(tabs-2.md)')
+  })
+
+  it('allows body/description edits and undo on duplicate-titled entries while rejecting new title conflicts (#7563)', async () => {
+    const memory = service()
+    await memory.save(GLOBAL, null, draft('Ideas', 'Global ideas.'), USER)
+    await memory.save(GLOBAL, null, draft('Notes', 'Existing notes.'), USER)
+    await memory.save(scopeOf(), null, draft('Ideas', 'Project ideas.'), BY)
+
+    const moved = await memory.moveToGlobal(project, 'ideas')
+    expect(moved.id).toBe('ideas-2')
+    expect(moved.title).toBe('Ideas')
+
+    // 1. Pre-write check() and save() succeed for both entries when keeping their existing title.
+    expect(
+      await memory.check(GLOBAL, 'ideas', {
+        title: 'Ideas',
+        description: 'Global desc v2',
+        body: 'Global ideas v2.',
+      }),
+    ).toEqual({
+      title: 'Ideas',
+      description: 'Global desc v2',
+      body: 'Global ideas v2.',
+    })
+    const editedFirst = await memory.save(
+      GLOBAL,
+      'ideas',
+      { title: 'Ideas', description: 'Global desc v2', body: 'Global ideas v2.' },
+      USER,
+    )
+    const editedSecond = await memory.save(
+      GLOBAL,
+      'ideas-2',
+      { title: 'ideas', description: 'Project desc v2', body: 'Project ideas v2.' },
+      USER,
+    )
+    expect((await memory.get(GLOBAL, 'ideas'))?.body).toBe('Global ideas v2.')
+    expect((await memory.get(GLOBAL, 'ideas-2'))?.body).toBe('Project ideas v2.')
+
+    // 2. Direct BuiltinMarkdownDriver.saveWithRaw also allows unchanged-title updates (including whitespace normalization).
+    const driver = new BuiltinMarkdownDriver({
+      root,
+      log: () => {},
+      projects: () => projects,
+      now: () => now,
+    })
+    const directFirst = await driver.saveWithRaw(
+      driver.globalLayer(),
+      'ideas',
+      { title: '  Ideas  ', description: 'Direct desc 1', body: 'Direct body 1.' },
+      USER,
+    )
+    const directSecond = await driver.saveWithRaw(
+      driver.globalLayer(),
+      'ideas-2',
+      { title: 'Ideas', description: 'Direct desc 2', body: 'Direct body 2.' },
+      USER,
+    )
+    expect(directFirst.entry.body).toBe('Direct body 1.')
+    expect(directSecond.entry.body).toBe('Direct body 2.')
+
+    // 3. Undoing a body-only edit on duplicate-titled entries succeeds instead of reporting conflict.
+    const editForUndo1 = await memory.save(
+      GLOBAL,
+      'ideas',
+      draft('Ideas', 'Temporary global body.'),
+      USER,
+    )
+    const editForUndo2 = await memory.save(
+      GLOBAL,
+      'ideas-2',
+      draft('Ideas', 'Temporary project body.'),
+      USER,
+    )
+    expect(await memory.undo(editForUndo1.undo)).toBe('undone')
+    expect(await memory.undo(editForUndo2.undo)).toBe('undone')
+    expect((await memory.get(GLOBAL, 'ideas'))?.body).toBe('Direct body 1.')
+    expect((await memory.get(GLOBAL, 'ideas-2'))?.body).toBe('Direct body 2.')
+    // Earlier superseded undo tokens still report 'changed'.
+    expect(await memory.undo(editedFirst.undo)).toBe('changed')
+    expect(await memory.undo(editedSecond.undo)).toBe('changed')
+
+    // 4. Creating a new entry with a duplicate title or renaming onto an occupied title is still refused.
+    expect(await code(memory.save(GLOBAL, null, draft('Ideas', 'Third copy.'), USER))).toBe(
+      'conflict',
+    )
+    expect(await code(memory.save(GLOBAL, null, draft('ideas', 'Third copy.'), USER))).toBe(
+      'conflict',
+    )
+    expect(await code(memory.check(GLOBAL, null, draft('Ideas', 'Third copy.')))).toBe('conflict')
+    expect(await code(memory.save(GLOBAL, 'ideas-2', draft('Notes', 'Collision.'), USER))).toBe(
+      'conflict',
+    )
+    expect(await code(memory.check(GLOBAL, 'ideas-2', draft('notes', 'Collision.')))).toBe(
+      'conflict',
+    )
+
+    // 5. Renaming to an unused title succeeds, but renaming back or undoing that rename onto a taken title conflicts.
+    const renamed = await memory.save(
+      GLOBAL,
+      'ideas-2',
+      draft('Project ideas', 'Now distinct.'),
+      USER,
+    )
+    expect(renamed.entry.id).toBe('ideas-2')
+    expect(renamed.entry.title).toBe('Project ideas')
+    expect(await code(memory.save(GLOBAL, 'ideas-2', draft('Ideas', 'Back again.'), USER))).toBe(
+      'conflict',
+    )
+    expect(await code(memory.undo(renamed.undo))).toBe('conflict')
+
+    // Removing the other entry unblocks undoing the rename.
+    await memory.remove(GLOBAL, 'ideas', USER)
+    expect(await memory.undo(renamed.undo)).toBe('undone')
+    expect((await memory.get(GLOBAL, 'ideas-2'))?.title).toBe('Ideas')
+  })
+
+  it('supports editing pre-existing duplicate-titled entries from hand-edited files, syncUpsert, and unreadable id collisions (#7563)', async () => {
+    const memory = service()
+    const globalDir = path.join(root, 'global')
+    await mkdir(globalDir, { recursive: true })
+    await writeFile(path.join(globalDir, 'alpha.md'), '---\ntitle: "Guide"\n---\nFirst copy.\n')
+    await writeFile(path.join(globalDir, 'beta.md'), '---\ntitle: "guide"\n---\nSecond copy.\n')
+    await memory.syncUpsert(GLOBAL, {
+      id: 'gamma',
+      title: 'Guide',
+      description: 'Synced copy',
+      body: 'Third copy.',
+      source: USER,
+      updatedAt: now,
+    })
+
+    // Updating each existing entry by id without changing its title succeeds.
+    await memory.save(GLOBAL, 'alpha', draft('Guide', 'First edited.'), USER)
+    await memory.save(GLOBAL, 'beta', draft('guide', 'Second edited.'), USER)
+    await memory.save(GLOBAL, 'gamma', draft('Guide', 'Third edited.'), USER)
+    expect((await memory.get(GLOBAL, 'alpha'))?.body).toBe('First edited.')
+    expect((await memory.get(GLOBAL, 'beta'))?.body).toBe('Second edited.')
+    expect((await memory.get(GLOBAL, 'gamma'))?.body).toBe('Third edited.')
+
+    // Adding another entry with that title is still rejected.
+    expect(await code(memory.save(GLOBAL, null, draft('Guide', 'Fourth copy.'), USER))).toBe(
+      'conflict',
+    )
+
+    // moveToGlobal avoids colliding with an unreadable on-disk `<id>.md` directory.
+    await mkdir(path.join(globalDir, 'occupied.md'))
+    await memory.save(scopeOf(), null, draft('Occupied', 'From project.'), BY)
+    const moved = await memory.moveToGlobal(project, 'occupied')
+    expect(moved.id).toBe('occupied-2')
+    expect((await memory.get(GLOBAL, 'occupied-2'))?.body).toBe('From project.')
   })
 
   it('keeps the switch in settings.json, on by default', async () => {
@@ -892,6 +1063,58 @@ describe('MemoryTools global direct writes vs proposal confirmation', () => {
     expect(proposed[0]).toMatchObject({ action: 'remember', title: 'Chinese replies' })
     expect(await memory.list(GLOBAL)).toHaveLength(0)
   })
+
+  it('allows update_memory body/description edits on duplicate-titled global entries in both direct and proposal modes (#7563)', async () => {
+    const memory = service()
+    await memory.save(GLOBAL, null, draft('Ideas', 'Global ideas.'), USER)
+    await memory.save(GLOBAL, null, draft('Other', 'Other note.'), USER)
+    await memory.save(scopeOf(), null, draft('Ideas', 'Project ideas.'), BY)
+    const moved = await memory.moveToGlobal(project, 'ideas')
+    expect(moved.id).toBe('ideas-2')
+
+    // Proposal mode (`directGlobal = false`) checks via service.check() without false conflict.
+    const proposalMode = makeTools(memory, false)
+    const proposedEdit = await proposalMode.tools.call(caller, UPDATE_MEMORY_TOOL, {
+      layer: 'global',
+      id: 'ideas-2',
+      body: 'Proposed body update.',
+    })
+    expect(proposedEdit.isError).not.toBe(true)
+    expect(proposalMode.proposed).toHaveLength(1)
+    expect(proposalMode.proposed[0]).toMatchObject({
+      action: 'update',
+      memoryId: 'ideas-2',
+      title: 'Ideas',
+    })
+
+    // Renaming onto an occupied title is still refused in proposal mode.
+    const proposedConflict = await proposalMode.tools.call(caller, UPDATE_MEMORY_TOOL, {
+      layer: 'global',
+      id: 'ideas-2',
+      title: 'Other',
+    })
+    expect(proposedConflict.isError).toBe(true)
+    expect(proposedConflict.structuredContent).toMatchObject({ code: 'conflict' })
+
+    // Direct mode (`directGlobal = true`) updates both duplicate-titled entries cleanly.
+    const directMode = makeTools(memory, true)
+    const res1 = await directMode.tools.call(caller, UPDATE_MEMORY_TOOL, {
+      layer: 'global',
+      id: 'ideas',
+      body: 'Direct global update.',
+    })
+    const res2 = await directMode.tools.call(caller, UPDATE_MEMORY_TOOL, {
+      layer: 'global',
+      id: 'ideas-2',
+      description: 'Direct moved summary.',
+      body: 'Direct moved update.',
+    })
+    expect(res1.isError).not.toBe(true)
+    expect(res2.isError).not.toBe(true)
+    expect((await memory.get(GLOBAL, 'ideas'))?.body).toBe('Direct global update.')
+    expect((await memory.get(GLOBAL, 'ideas-2'))?.body).toBe('Direct moved update.')
+    expect((await memory.get(GLOBAL, 'ideas-2'))?.description).toBe('Direct moved summary.')
+  })
 })
 
 describe('Pluggable memoryBackend routing, governance, undo, and degradation', () => {
@@ -1256,6 +1479,21 @@ describe('Pluggable memoryBackend routing, governance, undo, and degradation', (
     expect(movedToBuiltin.title).toBe('Prefer tabs')
     expect(store.entries.has(movedToPlugin.id)).toBe(false)
     expect((await memory.get(GLOBAL, movedToBuiltin.id))?.body).toBe('Use tabs everywhere.')
+
+    // Moving another same-title entry from plugin project to builtin global allocates -2 and keeps both editable (#7563).
+    const duplicateInPlugin = await memory.save(
+      scopeOf(),
+      null,
+      draft('Prefer tabs', 'Second copy from plugin.'),
+      USER,
+    )
+    const movedDuplicate = await memory.moveToGlobal(project, duplicateInPlugin.entry.id)
+    expect(movedDuplicate.id).toBe('prefer-tabs-2')
+    expect(movedDuplicate.title).toBe('Prefer tabs')
+    await memory.save(GLOBAL, movedToBuiltin.id, draft('Prefer tabs', 'Edited first copy.'), USER)
+    await memory.save(GLOBAL, movedDuplicate.id, draft('Prefer tabs', 'Edited second copy.'), USER)
+    expect((await memory.get(GLOBAL, movedToBuiltin.id))?.body).toBe('Edited first copy.')
+    expect((await memory.get(GLOBAL, movedDuplicate.id))?.body).toBe('Edited second copy.')
   })
 
   it('supports reverse Undo for external backends and omits undo when reverse capability is unsupported', async () => {

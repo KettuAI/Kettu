@@ -54,6 +54,7 @@ import { writeFileAtomic, type LogFn } from '../storage'
 import {
   BuiltinMarkdownDriver,
   contentKey,
+  findTitleConflict,
   isValidBotMemoryId,
   readText,
   sha256,
@@ -1242,19 +1243,24 @@ export class MemoryService {
         const to = this.builtin.globalLayer()
         const entry = await this.builtin.readEntry(from, id)
         if (!entry) throw this.missing(id)
-        const global = await this.builtin.readLayer(to)
-        if (global.length >= MEMORY_ENTRIES_PER_LAYER) {
-          throw new MemoryError(
-            'full',
-            `Global memory holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Remove one first.`,
-          )
+        const moved = await this.builtin.createPreservingId(
+          to,
+          { title: entry.title, description: entry.description, body: entry.body },
+          entry.source,
+          id,
+          { createdAt: entry.createdAt, updatedAt: entry.updatedAt },
+        )
+        try {
+          await rm(path.join(from.dir, `${id}.md`), { force: true })
+        } catch (error) {
+          await this.builtin.delete(toScope, moved.id).catch((rollbackErr: unknown) => {
+            this.deps.log(
+              'warn',
+              `Failed to roll back moved memory entry ${moved.id}: ${(rollbackErr as Error).message}`,
+            )
+          })
+          throw error
         }
-        const taken = new Set(global.map((other) => other.id))
-        const moved = { ...entry, id: taken.has(id) ? newId(entry.title, taken) : id }
-        await this.builtin.prepare(to)
-        await writeFileAtomic(path.join(to.dir, `${moved.id}.md`), formatEntry(moved))
-        await rm(path.join(from.dir, `${id}.md`), { force: true })
-        await this.builtin.writeIndex(to, [...global, moved])
         await this.builtin.writeIndex(from, await this.builtin.readLayer(from))
         this.changed()
         return moved
@@ -1499,11 +1505,9 @@ export class MemoryService {
           )
         }
         const restoredTitle = parseEntry(record.memoryId, record.before).entry.title
-        const twin = entries.find(
-          (entry) =>
-            entry.id !== record.memoryId &&
-            entry.title.toLowerCase() === restoredTitle.toLowerCase(),
-        )
+        const currentTitle =
+          current === null ? null : parseEntry(record.memoryId, current).entry.title
+        const twin = findTitleConflict(entries, record.memoryId, currentTitle, restoredTitle)
         if (twin) {
           throw new MemoryError('conflict', {
             key: 'memory.sameTitle',
@@ -1914,7 +1918,10 @@ export class MemoryService {
       }
       for (const { layer, entries, adds } of plans.values()) {
         if (adds.length === 0) continue
-        const taken = new Set(entries.map((entry) => entry.id))
+        const taken = new Set([
+          ...entries.map((entry) => entry.id),
+          ...(await this.builtin.ids(layer)),
+        ])
         const written: MemoryEntry[] = []
         await this.builtin.prepare(layer)
         for (const add of adds) {

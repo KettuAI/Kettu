@@ -52,6 +52,26 @@ export function contentKey(entry: { title: string; body: string }): string {
   return `${entry.title}\u0000${entry.body}`
 }
 
+export function titleKey(title: string): string {
+  return oneLine(title).toLowerCase()
+}
+
+/**
+ * Finds a sibling entry holding `nextTitle` when adding an entry or renaming an existing entry.
+ * Keeps pre-existing duplicate titles (e.g. from moveToGlobal, import, or hand edits) editable
+ * by id as long as the entry's normalized title does not change.
+ */
+export function findTitleConflict(
+  entries: readonly MemoryEntry[],
+  id: string | null,
+  currentTitle: string | null,
+  nextTitle: string,
+): MemoryEntry | null {
+  const nextKey = titleKey(nextTitle)
+  if (currentTitle !== null && titleKey(currentTitle) === nextKey) return null
+  return entries.find((entry) => entry.id !== id && titleKey(entry.title) === nextKey) ?? null
+}
+
 export async function readText(file: string): Promise<string | null> {
   try {
     return await readFile(file, 'utf8')
@@ -227,9 +247,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       existing = await this.readEntry(layer, id)
       if (!existing) throw new MemoryError('not_found', `No memory entry has the id ${id}.`)
     }
-    const twin = entries.find(
-      (entry) => entry.id !== id && entry.title.toLowerCase() === draft.title.toLowerCase(),
-    )
+    const twin = findTitleConflict(entries, id, existing?.title ?? null, draft.title)
     if (twin) {
       throw new MemoryError('conflict', {
         key: 'memory.sameTitle',
@@ -248,8 +266,12 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
   ): Promise<{ entry: MemoryEntry; existing: boolean; before: string | null; after: string }> {
     const { entries, existing } = await this.checkWrite(layer, id, draft)
     const now = this.deps.now()
+    const taken =
+      existing === null
+        ? new Set([...entries.map((other) => other.id), ...(await this.ids(layer))])
+        : null
     const entry: MemoryEntry = {
-      id: existing?.id ?? newId(draft.title, new Set(entries.map((other) => other.id))),
+      id: existing?.id ?? newId(draft.title, taken!),
       ...draft,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -292,7 +314,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
         `${layer.heading} holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Remove one first.`,
       )
     }
-    const taken = new Set(entries.map((other) => other.id))
+    const taken = new Set([...entries.map((other) => other.id), ...(await this.ids(layer))])
     const id =
       preferredId && MEMORY_ID.test(preferredId) && !taken.has(preferredId)
         ? preferredId
