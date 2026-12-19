@@ -147,8 +147,23 @@ function listLocalBranches(repoDir: string): string[] {
   return out ? out.split(/\r?\n/).filter(Boolean) : []
 }
 
-describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476)', () => {
-  it('resolves the target sub-repo worktree in a multi-repo project, pushes fixes to origin, and cleans up', async () => {
+async function listWorktreePaths(repoDir: string): Promise<string[]> {
+  const out = runGit(repoDir, 'worktree', 'list', '--porcelain')
+  const paths = out
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => line.slice('worktree '.length).trim())
+    .filter(Boolean)
+  return Promise.all(paths.map((entry) => realpath(entry).catch(() => path.resolve(entry))))
+}
+
+async function resolveCommonGitDir(workDir: string): Promise<string> {
+  const raw = runGit(workDir, 'rev-parse', '--git-common-dir')
+  return realpath(path.resolve(workDir, raw))
+}
+
+describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7596)', () => {
+  it('creates a single-repo worktree for the target sub-repo in a multi-repo project without touching sibling repos', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-7476-multi-'))
     try {
       const groupDir = path.join(tmp, 'group')
@@ -159,6 +174,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476)', 
       const wtRoot = path.join(tmp, 'wt-root')
       await mkdir(wtRoot, { recursive: true })
 
+      let projectReposLookups = 0
       const exec = createExec(() => ({ ...process.env, ...GIT_ENV })).exec
       const worktrees = new WorktreeManager({
         git: createWorktreeGit({ exec, platform: PLATFORM, homeDir: tmp }),
@@ -171,16 +187,18 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476)', 
           waitForSetup: false,
         }),
         env: async () => ({ ...process.env, ...GIT_ENV }),
-        // Place web before api to verify matching uses the target repository rather than index 0.
-        projectRepositories: async () => ({
-          projectRoot: canonicalGroup,
-          repositories: [webRepo, apiRepo],
-        }),
+        // Place web before api to verify singleRepository skips multi-repo discovery completely.
+        projectRepositories: async () => {
+          projectReposLookups += 1
+          return {
+            projectRoot: canonicalGroup,
+            repositories: [webRepo, apiRepo],
+          }
+        },
         log: () => {},
       })
 
-      // 1. Direct prepareAutoFixWorkspace check: workPath is the api sub-repo worktree while
-      //    worktreeRecord.path remains the outer task-folder container.
+      // 1. Direct prepareAutoFixWorkspace check: creates a single linked worktree for api only.
       const prepared = await prepareAutoFixWorkspace({
         exec,
         worktrees,
@@ -191,24 +209,31 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476)', 
         hasActiveSiblingWrites: false,
         platform: PLATFORM,
       })
+      expect(projectReposLookups).toBe(0)
       expect(prepared.isolated).toBe(true)
       expect(prepared.worktreeRecord).not.toBeNull()
-      expect(prepared.worktreeRecord!.repositories).toHaveLength(2)
-      expect(prepared.workPath).not.toBe(prepared.worktreeRecord!.path)
-      expect(path.basename(prepared.workPath)).toBe('api')
+      expect(prepared.worktreeRecord!.repositories).toBeUndefined()
+      expect(prepared.workPath).toBe(prepared.worktreeRecord!.path)
+      expect(await resolveCommonGitDir(prepared.workPath)).toBe(path.join(apiRepo, '.git'))
       expect(prepared.baseSha).toBe(featureSha)
       expect(runGit(prepared.workPath, 'branch', '--show-current')).toBe(
         prepared.worktreeRecord!.branch,
       )
+      // Sibling web repo must never receive a temporary worktree or branch.
+      expect(listLocalBranches(webRepo)).toEqual(['main'])
+      expect(await listWorktreePaths(webRepo)).toEqual([webRepo])
+
       await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
       expect(await readdir(wtRoot)).toEqual([])
       expect(listLocalBranches(apiRepo)).toEqual(['feature', 'main'])
       expect(listLocalBranches(webRepo)).toEqual(['main'])
+      expect(await listWorktreePaths(apiRepo)).toEqual([apiRepo])
 
       // 2. End-to-end AutoFixService toggle + repeated evaluate flow.
       const pr = makePr(featureSha)
       const events: AutoFixWatch[] = []
       const observedWorkPaths: string[] = []
+      const observedCommonDirs: string[] = []
       const service = new AutoFixService({
         threads: null,
         git: () => makeFakeGitService(pr),
@@ -217,6 +242,9 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476)', 
         platform: PLATFORM,
         runFixTurn: async ({ workPath }) => {
           observedWorkPaths.push(workPath)
+          observedCommonDirs.push(await resolveCommonGitDir(workPath))
+          expect(listLocalBranches(webRepo)).toEqual(['main'])
+          expect(await listWorktreePaths(webRepo)).toEqual([webRepo])
           await writeFile(path.join(workPath, 'fix.txt'), 'resolved ci failure\n')
           return { ok: true, sessionId: 'sess-multi', error: null }
         },
@@ -230,8 +258,9 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476)', 
       await service.evaluate(pr)
       await service.waitIdle()
 
+      expect(projectReposLookups).toBe(0)
       expect(observedWorkPaths).toHaveLength(1)
-      expect(path.basename(observedWorkPaths[0]!)).toBe('api')
+      expect(observedCommonDirs).toEqual([path.join(apiRepo, '.git')])
       const finalWatch = service.get(pr.url)!
       expect(finalWatch.phase).toBe('pushed')
       expect(finalWatch.failCount).toBe(0)
@@ -248,26 +277,32 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476)', 
       expect(remoteFeatureSha).toBe(finalWatch.pushedSha)
       expect(runGit(bareDir, 'show', 'refs/heads/feature:fix.txt')).toBe('resolved ci failure')
 
-      // Container worktree and ephemeral branches in both api and web must be cleaned up.
+      // Temporary worktree and ephemeral branch must be cleaned up, leaving sibling web untouched.
       expect(await readdir(wtRoot)).toEqual([])
       expect(listLocalBranches(apiRepo)).toEqual(['feature', 'main'])
       expect(listLocalBranches(webRepo)).toEqual(['main'])
+      expect(await listWorktreePaths(apiRepo)).toEqual([apiRepo])
+      expect(await listWorktreePaths(webRepo)).toEqual([webRepo])
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
-  })
+  }, 15_000)
 
-  it('cleans up dirty multi-repo task-folder worktrees and ephemeral branches after a failed fix turn', async () => {
-    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-7476-dirty-cleanup-'))
+  it('succeeds and cleans up in a multi-repo project exceeding the 8-repository default limit (#7596)', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-7596-over8-'))
     try {
       const groupDir = path.join(tmp, 'group')
-      const apiRepo = await initCommittedRepo(path.join(groupDir, 'api'))
-      const webRepo = await initCommittedRepo(path.join(groupDir, 'web'))
+      const repos: string[] = []
+      for (let i = 1; i <= 9; i++) {
+        repos.push(await initCommittedRepo(path.join(groupDir, `repo-${i}`)))
+      }
+      const targetRepo = repos[8]!
       const canonicalGroup = await realpath(groupDir)
-      const { featureSha } = await setupBareOriginWithFeature(tmp, apiRepo, 'feature')
+      const { bareDir, featureSha } = await setupBareOriginWithFeature(tmp, targetRepo, 'feature')
       const wtRoot = path.join(tmp, 'wt-root')
       await mkdir(wtRoot, { recursive: true })
 
+      let projectReposLookups = 0
       const exec = createExec(() => ({ ...process.env, ...GIT_ENV })).exec
       const worktrees = new WorktreeManager({
         git: createWorktreeGit({ exec, platform: PLATFORM, homeDir: tmp }),
@@ -280,10 +315,210 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476)', 
           waitForSetup: false,
         }),
         env: async () => ({ ...process.env, ...GIT_ENV }),
-        projectRepositories: async () => ({
-          projectRoot: canonicalGroup,
-          repositories: [apiRepo, webRepo],
+        projectRepositories: async () => {
+          projectReposLookups += 1
+          return {
+            projectRoot: canonicalGroup,
+            repositories: repos,
+          }
+        },
+        log: () => {},
+      })
+
+      // Direct prepareAutoFixWorkspace must bypass the 8-repo multi-repo cap via singleRepository.
+      const prepared = await prepareAutoFixWorkspace({
+        exec,
+        worktrees,
+        projectPath: targetRepo,
+        prNumber: 9,
+        headBranch: 'feature',
+        baseBranch: 'main',
+        hasActiveSiblingWrites: false,
+        platform: PLATFORM,
+      })
+      expect(projectReposLookups).toBe(0)
+      expect(prepared.isolated).toBe(true)
+      expect(prepared.worktreeRecord?.repositories).toBeUndefined()
+      expect(prepared.workPath).toBe(prepared.worktreeRecord?.path)
+      expect(await resolveCommonGitDir(prepared.workPath)).toBe(path.join(targetRepo, '.git'))
+      expect(prepared.baseSha).toBe(featureSha)
+      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      expect(await readdir(wtRoot)).toEqual([])
+
+      // End-to-end AutoFixService push and cleanup in the 9-repo project.
+      const pr = makePr(featureSha, {
+        url: 'https://github.com/acme/repo-9/pull/9',
+        repo: 'repo-9',
+        number: 9,
+      })
+      const service = new AutoFixService({
+        threads: null,
+        git: () => makeFakeGitService(pr),
+        exec,
+        worktrees,
+        platform: PLATFORM,
+        runFixTurn: async ({ workPath }) => {
+          await writeFile(path.join(workPath, 'fix.txt'), 'resolved over-8-repo ci failure\n')
+          return { ok: true, sessionId: 'sess-over8', error: null }
+        },
+        events: { changed: () => {} },
+      })
+
+      await service.toggle({ projectPath: targetRepo, pr, enabled: true })
+      await service.waitIdle()
+
+      const finalWatch = service.get(pr.url)!
+      expect(projectReposLookups).toBe(0)
+      expect(finalWatch.phase).toBe('pushed')
+      expect(finalWatch.failCount).toBe(0)
+      expect(finalWatch.haltReason).toBeNull()
+      expect(finalWatch.worktreeIsolated).toBe(true)
+      expect(runGit(bareDir, 'rev-parse', 'refs/heads/feature')).toBe(finalWatch.pushedSha)
+      expect(runGit(bareDir, 'show', 'refs/heads/feature:fix.txt')).toBe(
+        'resolved over-8-repo ci failure',
+      )
+
+      expect(await readdir(wtRoot)).toEqual([])
+      expect(listLocalBranches(targetRepo)).toEqual(['feature', 'main'])
+      expect(await listWorktreePaths(targetRepo)).toEqual([targetRepo])
+      for (const sibling of repos.slice(0, 8)) {
+        expect(listLocalBranches(sibling)).toEqual(['main'])
+        expect(await listWorktreePaths(sibling)).toEqual([sibling])
+      }
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  it('succeeds and cleans up when project worktree subset excludes the target PR repository (#7596)', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-7596-subset-'))
+    try {
+      const groupDir = path.join(tmp, 'group')
+      const webRepo = await initCommittedRepo(path.join(groupDir, 'web'))
+      const docsRepo = await initCommittedRepo(path.join(groupDir, 'docs'))
+      const apiRepo = await initCommittedRepo(path.join(groupDir, 'api'))
+      const canonicalGroup = await realpath(groupDir)
+      const { bareDir, featureSha } = await setupBareOriginWithFeature(tmp, apiRepo, 'feature')
+      const wtRoot = path.join(tmp, 'wt-root')
+      await mkdir(wtRoot, { recursive: true })
+
+      let projectReposLookups = 0
+      const exec = createExec(() => ({ ...process.env, ...GIT_ENV })).exec
+      const worktrees = new WorktreeManager({
+        git: createWorktreeGit({ exec, platform: PLATFORM, homeDir: tmp }),
+        platform: PLATFORM,
+        root: () => wtRoot,
+        // Custom worktree subset only includes web, explicitly excluding the PR target repo api.
+        settings: () => ({
+          branchTemplate: 'kettu/{slug}',
+          copy: [],
+          setup: null,
+          waitForSetup: false,
+          repositories: [webRepo],
         }),
+        env: async () => ({ ...process.env, ...GIT_ENV }),
+        projectRepositories: async () => {
+          projectReposLookups += 1
+          return {
+            projectRoot: canonicalGroup,
+            repositories: [webRepo, docsRepo, apiRepo],
+          }
+        },
+        log: () => {},
+      })
+
+      const prepared = await prepareAutoFixWorkspace({
+        exec,
+        worktrees,
+        projectPath: apiRepo,
+        prNumber: 7,
+        headBranch: 'feature',
+        baseBranch: 'main',
+        hasActiveSiblingWrites: false,
+        platform: PLATFORM,
+      })
+      expect(projectReposLookups).toBe(0)
+      expect(prepared.isolated).toBe(true)
+      expect(prepared.worktreeRecord?.repositories).toBeUndefined()
+      expect(prepared.workPath).toBe(prepared.worktreeRecord?.path)
+      expect(await resolveCommonGitDir(prepared.workPath)).toBe(path.join(apiRepo, '.git'))
+      expect(prepared.baseSha).toBe(featureSha)
+      expect(listLocalBranches(webRepo)).toEqual(['main'])
+      expect(await listWorktreePaths(webRepo)).toEqual([webRepo])
+      await cleanupAutoFixWorkspace(worktrees, prepared, exec, PLATFORM)
+      expect(await readdir(wtRoot)).toEqual([])
+
+      const pr = makePr(featureSha, { number: 7, url: 'https://github.com/acme/api/pull/7' })
+      const service = new AutoFixService({
+        threads: null,
+        git: () => makeFakeGitService(pr),
+        exec,
+        worktrees,
+        platform: PLATFORM,
+        runFixTurn: async ({ workPath }) => {
+          await writeFile(path.join(workPath, 'fix.txt'), 'resolved custom-subset ci failure\n')
+          return { ok: true, sessionId: 'sess-subset', error: null }
+        },
+        events: { changed: () => {} },
+      })
+
+      await service.toggle({ projectPath: apiRepo, pr, enabled: true })
+      await service.waitIdle()
+
+      const finalWatch = service.get(pr.url)!
+      expect(projectReposLookups).toBe(0)
+      expect(finalWatch.phase).toBe('pushed')
+      expect(finalWatch.failCount).toBe(0)
+      expect(finalWatch.haltReason).toBeNull()
+      expect(finalWatch.worktreeIsolated).toBe(true)
+      expect(runGit(bareDir, 'rev-parse', 'refs/heads/feature')).toBe(finalWatch.pushedSha)
+      expect(runGit(bareDir, 'show', 'refs/heads/feature:fix.txt')).toBe(
+        'resolved custom-subset ci failure',
+      )
+
+      expect(await readdir(wtRoot)).toEqual([])
+      expect(listLocalBranches(apiRepo)).toEqual(['feature', 'main'])
+      expect(await listWorktreePaths(apiRepo)).toEqual([apiRepo])
+      expect(listLocalBranches(webRepo)).toEqual(['main'])
+      expect(await listWorktreePaths(webRepo)).toEqual([webRepo])
+      expect(listLocalBranches(docsRepo)).toEqual(['main'])
+      expect(await listWorktreePaths(docsRepo)).toEqual([docsRepo])
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  }, 20_000)
+
+  it('cleans up dirty temporary worktree and ephemeral branch after a failed fix turn in a multi-repo project', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-7476-dirty-cleanup-'))
+    try {
+      const groupDir = path.join(tmp, 'group')
+      const apiRepo = await initCommittedRepo(path.join(groupDir, 'api'))
+      const webRepo = await initCommittedRepo(path.join(groupDir, 'web'))
+      const canonicalGroup = await realpath(groupDir)
+      const { featureSha } = await setupBareOriginWithFeature(tmp, apiRepo, 'feature')
+      const wtRoot = path.join(tmp, 'wt-root')
+      await mkdir(wtRoot, { recursive: true })
+
+      let projectReposLookups = 0
+      const exec = createExec(() => ({ ...process.env, ...GIT_ENV })).exec
+      const worktrees = new WorktreeManager({
+        git: createWorktreeGit({ exec, platform: PLATFORM, homeDir: tmp }),
+        platform: PLATFORM,
+        root: () => wtRoot,
+        settings: () => ({
+          branchTemplate: 'kettu/{slug}',
+          copy: [],
+          setup: null,
+          waitForSetup: false,
+        }),
+        env: async () => ({ ...process.env, ...GIT_ENV }),
+        projectRepositories: async () => {
+          projectReposLookups += 1
+          return {
+            projectRoot: canonicalGroup,
+            repositories: [apiRepo, webRepo],
+          }
+        },
         log: () => {},
       })
 
@@ -295,6 +530,8 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476)', 
         worktrees,
         platform: PLATFORM,
         runFixTurn: async ({ workPath }) => {
+          expect(listLocalBranches(webRepo)).toEqual(['main'])
+          expect(await listWorktreePaths(webRepo)).toEqual([webRepo])
           await writeFile(path.join(workPath, 'uncommitted-temp.txt'), 'partial attempt\n')
           return { ok: false, sessionId: 'sess-fail', error: 'Tests still failing' }
         },
@@ -304,14 +541,48 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476)', 
       await service.toggle({ projectPath: apiRepo, pr, enabled: true })
       await service.waitIdle()
 
+      expect(projectReposLookups).toBe(0)
       expect(service.get(pr.url)?.failCount).toBe(1)
+      expect(await readdir(wtRoot)).toEqual([])
+      expect(listLocalBranches(apiRepo)).toEqual(['feature', 'main'])
+      expect(listLocalBranches(webRepo)).toEqual(['main'])
+      expect(await listWorktreePaths(apiRepo)).toEqual([apiRepo])
+      expect(await listWorktreePaths(webRepo)).toEqual([webRepo])
+
+      // Also keep fallback cleanup coverage when a custom worktree manager returns a multi-repo container.
+      const containerRecord = await worktrees.create(apiRepo, {
+        base: 'origin/feature',
+        text: 'autofix pr-5 feature',
+      })
+      expect(containerRecord.repositories).toHaveLength(2)
+      const resolvedApi = await resolveWorktreeTargetPath({
+        exec,
+        projectPath: apiRepo,
+        record: containerRecord,
+        platform: PLATFORM,
+      })
+      await writeFile(path.join(resolvedApi, 'uncommitted-container.txt'), 'dirty container\n')
+      await cleanupAutoFixWorkspace(
+        worktrees,
+        {
+          workPath: resolvedApi,
+          projectPath: apiRepo,
+          isolated: true,
+          worktreeRecord: containerRecord,
+          headBranch: 'feature',
+          baseBranch: 'main',
+          baseSha: featureSha,
+        },
+        exec,
+        PLATFORM,
+      )
       expect(await readdir(wtRoot)).toEqual([])
       expect(listLocalBranches(apiRepo)).toEqual(['feature', 'main'])
       expect(listLocalBranches(webRepo)).toEqual(['main'])
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
-  })
+  }, 15_000)
 
   it('keeps single-repo AutoFix working cleanly with real git and worktrees', async () => {
     const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-autofix-7476-single-'))

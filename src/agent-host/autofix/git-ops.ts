@@ -18,7 +18,10 @@ export const PROTECTED_BRANCHES = new Set(['main', 'master'])
 const NOT_A_GIT_REPO_RE = /\bnot a git repository\b/i
 
 export interface AutoFixWorktrees {
-  create(projectPath: string, request: { base: string; text: string }): Promise<WorktreeRecord>
+  create(
+    projectPath: string,
+    request: { base: string; text: string; singleRepository?: boolean },
+  ): Promise<WorktreeRecord>
   inspect(projectPath: string, record: WorktreeRecord): Promise<WorktreeInspection>
   remove(
     projectPath: string,
@@ -347,6 +350,7 @@ export async function prepareAutoFixWorkspace(params: {
     const record = await worktrees.create(projectPath, {
       base: startRef,
       text: `autofix pr-${prNumber} ${head}`,
+      singleRepository: true,
     })
     try {
       const workPath = await resolveWorktreeTargetPath({
