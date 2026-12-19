@@ -986,6 +986,10 @@
       "waitingPrompt": "请先处理当前的确认或提问卡片，再切换完全访问",
       "backgroundRunning": "请先停止正在运行的后台任务、定时任务或子智能体，再切换完全访问",
       "cancelling": "请等待当前回合停止后再切换完全访问"
+    },
+    "mcpBlocked": {
+      "title": "{{agent}} 未加载任何 MCP 工具",
+      "description": "Kettu 已向 {{agent}} 传入 MCP 服务，但 {{agent}} 未建立任何 MCP 连接。如果该账号属于 Google Workspace 组织，可能是管理员策略禁用了 MCP——请在 Gemini 管理控制台（gemini.admin.google.com › Browser and MCP）开启 MCP Servers 后重启会话。"
     }
   },
   "grok": {

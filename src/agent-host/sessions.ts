@@ -1133,6 +1133,11 @@ export interface SessionMcp {
   libraryPrint?(record: SessionRecord): Record<string, string>
   /** The session left memory, closed, released or deleted: its token ends. */
   detached(sessionId: string): void
+  /**
+   * Whether the session's current Kettu HTTP MCP grant has received at least one authenticated
+   * request from its agent; `null` when the session has no active own-server grant.
+   */
+  hasConnected?(sessionId: string): boolean | null
   toolsChanged?(sessionId: string): void
   turnEnded(sessionId: string): void
   /**
@@ -2028,6 +2033,8 @@ interface Live {
   releaseAfterIdle: string | null
   /** True when this session's current `agy acp` subprocess had an empty/poisoned model table. */
   agyPoisonedProcess: boolean
+  /** Agent ID for which this live session already emitted the silent Antigravity MCP-block notice. */
+  agyMcpNoticeAgentId: AgentId | null
   /** The version of the harness's program its agent runs, when the agent says. */
   harnessVersion: string | null
   /**
@@ -14919,6 +14926,7 @@ export class SessionManager {
       agyCompletedSubagentIds: new Set(),
       releaseAfterIdle: null,
       agyPoisonedProcess: false,
+      agyMcpNoticeAgentId: null,
       harnessVersion: null,
       resumeRead: null,
       lastCacheSample: null,
@@ -27979,6 +27987,10 @@ export class SessionManager {
       if (live.connection !== null) {
         throw busyError(live.thread.session.status)
       }
+      // Ensure any prior agent's MCP grant is revoked even when the session was already released,
+      // and re-arm the Antigravity MCP-blocked warning for the incoming agent.
+      this.deps.mcp?.detached(live.id)
+      live.agyMcpNoticeAgentId = null
       live.failure = null
       delete record.carried
       delete record.noRewind
@@ -33267,7 +33279,43 @@ export class SessionManager {
       },
     ])
     this.maybeAppendFileAccessFallback(live, stopReason)
+    this.maybeNoticeAgyMcpBlocked(live, stopReason)
     return id
+  }
+
+  /**
+   * Surfaces a one-time warning when Google Antigravity completes a turn without ever connecting
+   * to the local Kettu HTTP MCP server it was handed (e.g. when Google Workspace Admin Controls
+   * silently disable MCP servers for the signed-in account).
+   */
+  private maybeNoticeAgyMcpBlocked(live: Live, stopReason: StopReason | null): void {
+    if (stopReason !== 'end_turn' && stopReason !== 'max_tokens') return
+    if (live.closing || this.stopped) return
+    if (live.record.origin === 'subagent') return
+    const { agentId } = live.record
+    if (harnessOf(agentId) !== 'antigravity') return
+    if (live.agyMcpNoticeAgentId === agentId) return
+    if (this.deps.mcp?.hasConnected?.(live.id) !== false) return
+
+    live.agyMcpNoticeAgentId = agentId
+    const agent = this.deps.agents.name(agentId)
+    this.deps.diagnostics.log(
+      'warn',
+      `Session ${live.id} (${agentId}): Antigravity completed a turn without connecting to Kettu HTTP MCP`,
+    )
+    this.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: this.nextId(live),
+          severity: 'warning',
+          title: t('antigravity.mcpBlocked.title', { agent }),
+          description: t('antigravity.mcpBlocked.description', { agent }),
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
   }
 
   /** 取会话当前有效的模型配置选项；若配置中的模型值为空串，则回退到持久化记录的 model。 */

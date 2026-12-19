@@ -601,6 +601,8 @@ interface SessionGrant {
   toolsRevision: number
   /** Reaches Kettu's own server too, not only the library's: Kettu's server is on for its agent. */
   own: boolean
+  /** Whether the agent process has made at least one authenticated HTTP request to `/mcp`. */
+  connected: boolean
   /** Lists the core tools and the gateway to the rest, for an agent that drops tools. */
   gateway: boolean
   /** Lists all but the tiered groups and a gateway to those, for an agent that declares all. */
@@ -638,6 +640,7 @@ interface FolderGrant {
   /** 目录工具列表修订号；步骤会话加入或离开导致工具集合变化时递增。 */
   toolsRevision: number
   own: boolean
+  connected: boolean
   gateway: boolean
   tiered: boolean
   skills: boolean
@@ -1860,6 +1863,7 @@ export class ArtifactService {
         project,
         toolsRevision: 0,
         own,
+        connected: false,
         gateway: false,
         tiered: false,
         skills: false,
@@ -1924,6 +1928,7 @@ export class ArtifactService {
         workflowExposure: 'ordinary',
         toolsRevision: 0,
         own,
+        connected: false,
         gateway: false,
         tiered: false,
         skills: false,
@@ -1959,6 +1964,17 @@ export class ArtifactService {
       void this.notifyGrantToolsChanged(key!)
     }
     return folderGrant
+  }
+
+  /**
+   * Whether the session's current Kettu HTTP MCP grant has received at least one authenticated
+   * request from its agent process. Returns `null` when no active own-server grant exists.
+   */
+  hasSessionConnected(sessionId: string): boolean | null {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    if (!grant || !grant.own) return null
+    return grant.connected
   }
 
   /** The session left memory: it closed, was released or was deleted. */
@@ -2607,6 +2623,7 @@ export class ArtifactService {
     }
     const { key: grantKey, grant } = entry
     if (!grant.own) return refuse(res, 403, "Kettu's own server is off for this agent")
+    grant.connected = true
     const sessionId = req.headers['mcp-session-id']
     if (typeof sessionId === 'string') {
       const held = this.mcpSessions.get(sessionId)

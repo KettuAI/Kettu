@@ -4156,4 +4156,49 @@ describe('内置 MCP 与内置 Skills 彻底关闭后的上下文裁剪 (#6109)'
     )
     expect(botInitOff.instructions).not.toContain('Memory:')
   })
+
+  it('tracks whether a session own-server MCP grant has received any authenticated request', async () => {
+    const service = await started()
+
+    // No grant yet -> null.
+    expect(service.hasSessionConnected('s-1')).toBeNull()
+
+    // Router-only grant (own = false) -> null.
+    expect(service.routerAccess('s-router', '/repo', null)).not.toBeNull()
+    expect(service.hasSessionConnected('s-router')).toBeNull()
+
+    // Own-server grant issued, before any HTTP request -> false.
+    const [server] = service.servers('s-1', '/repo')
+    if (!server || server.type !== 'http') throw new Error('expected http MCP server')
+    expect(service.hasSessionConnected('s-1')).toBe(false)
+
+    // Authenticated HTTP request reaches /mcp -> true.
+    const headers = Object.fromEntries(server.headers.map((h) => [h.name, h.value]))
+    const res = await fetch(server.url, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'antigravity-client', version: '1.6.0' },
+        },
+      }),
+    })
+    expect(res.ok).toBe(true)
+    expect(service.hasSessionConnected('s-1')).toBe(true)
+
+    // Revoking clears the grant -> null; issuing a fresh grant resets to false.
+    service.revoke('s-1')
+    expect(service.hasSessionConnected('s-1')).toBeNull()
+    service.servers('s-1', '/repo')
+    expect(service.hasSessionConnected('s-1')).toBe(false)
+  })
 })

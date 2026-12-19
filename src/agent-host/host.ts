@@ -3440,6 +3440,7 @@ export class AgentHost {
           this.browserAsksInFlight.delete(sessionId)
           this.browserAskAnsweredPending.delete(sessionId)
         },
+        hasConnected: (sessionId) => this.artifactService.hasSessionConnected(sessionId),
         toolsChanged: (sessionId) => {
           void this.artifactService.notifySessionToolsChanged(sessionId)
         },
