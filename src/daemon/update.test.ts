@@ -9,6 +9,7 @@ import {
   CHECKSUMS_ENV,
   daemonPackageFile,
   DOWNLOADS,
+  installedVersions,
   PACKAGE_FILE_ENV,
   RELEASES,
   resolveReleaseSources,
@@ -362,5 +363,30 @@ describe('kettu update', () => {
         write: () => {},
       }),
     ).rejects.toThrow(/does not hold/)
+  })
+
+  it('resolves the versions directory only for installed <versions>/<version>/daemon layouts', () => {
+    const installed = path.join(
+      '/home/me',
+      '.local',
+      'share',
+      'kettu',
+      'versions',
+      '0.1.85',
+      'daemon',
+    )
+    const expected = path.join('/home/me', '.local', 'share', 'kettu', 'versions')
+
+    expect(installedVersions(installed)).toBe(expected)
+    expect(installedVersions(`${installed}${path.sep}`)).toBe(expected)
+    expect(
+      installedVersions(path.join('/home/me', '.local', 'share', 'kettu', 'versions', 'daemon')),
+    ).toBeNull()
+    expect(installedVersions(path.join('/home/me', 'repo', 'out', 'daemon'))).toBeNull()
+    expect(
+      installedVersions(
+        path.join('/home/me', '.local', 'share', 'kettu', 'versions', '0.1.85', 'bin'),
+      ),
+    ).toBeNull()
   })
 })
