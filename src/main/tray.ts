@@ -127,12 +127,16 @@ function callPortal(method: 'ReadOne' | 'Read', signal?: AbortSignal): Promise<s
     'color-scheme',
   ]
   return new Promise((resolve) => {
-    execFile(
-      'gdbus',
-      args,
-      { timeout: THEME_QUERY_TIMEOUT_MS, maxBuffer: 64 * 1024, signal },
-      (error, stdout) => resolve(error ? null : String(stdout)),
-    )
+    try {
+      execFile(
+        'gdbus',
+        args,
+        { timeout: THEME_QUERY_TIMEOUT_MS, maxBuffer: 64 * 1024, signal },
+        (error, stdout) => resolve(error ? null : String(stdout)),
+      )
+    } catch {
+      resolve(null)
+    }
   })
 }
 
@@ -145,23 +149,27 @@ async function readColorScheme(signal?: AbortSignal): Promise<number | null> {
   return reply === null ? null : parseColorScheme(reply)
 }
 
-function queryWindowsRegistry(args: string[], signal?: AbortSignal): Promise<string | null> {
+export function queryWindowsRegistry(args: string[], signal?: AbortSignal): Promise<string | null> {
   if (signal?.aborted) return Promise.resolve(null)
   const root = process.env['SystemRoot']
   const regExe = root ? win32.join(root, 'System32', 'reg.exe') : 'reg.exe'
   return new Promise((resolve) => {
-    execFile(
-      regExe,
-      args,
-      {
-        timeout: THEME_QUERY_TIMEOUT_MS,
-        windowsHide: true,
-        encoding: 'utf8',
-        maxBuffer: 64 * 1024,
-        signal,
-      },
-      (error, stdout) => resolve(error ? null : String(stdout)),
-    )
+    try {
+      execFile(
+        regExe,
+        args,
+        {
+          timeout: THEME_QUERY_TIMEOUT_MS,
+          windowsHide: true,
+          encoding: 'utf8',
+          maxBuffer: 64 * 1024,
+          signal,
+        },
+        (error, stdout) => resolve(error ? null : String(stdout)),
+      )
+    } catch {
+      resolve(null)
+    }
   })
 }
 
@@ -169,7 +177,7 @@ function queryWindowsRegistry(args: string[], signal?: AbortSignal): Promise<str
  * Reads Windows' taskbar theme and accent color prevalence directly from the registry so the tray
  * matches dark, light and colored-accent taskbars accurately on startup and after theme changes.
  */
-async function readWindowsTaskbarHint(signal?: AbortSignal): Promise<{
+export async function readWindowsTaskbarHint(signal?: AbortSignal): Promise<{
   systemDark: boolean | null
   colorPrevalence: boolean | null
   accentDark: boolean | null
@@ -550,6 +558,10 @@ export class KettuTray {
       if (this.style === 'auto' || this.style === 'app-icon') {
         this.tray.setImage(this.image())
       }
+    } catch (error) {
+      log.warn(
+        `Failed to refresh tray theme: ${error instanceof Error ? error.message : String(error)}`,
+      )
     } finally {
       if (controller && this.themeAbort === controller) this.themeAbort = null
     }
