@@ -1234,6 +1234,7 @@ export class AgentHost {
       transport: (request) => this.pluginTransport(request),
       customOrigins: (pluginId) => this.pluginNetworkOrigins(pluginId),
       customTransport: (request) => this.pluginCustomTransport(request),
+      isSyncBackend: (pluginId) => this.plugins.syncBackendOf(pluginId) !== null,
       files: this.pluginFiles,
       binaryTransport: (request) => this.pluginBinaryTransport(request),
       customBinaryTransport: (request) => this.pluginCustomBinaryTransport(request),
