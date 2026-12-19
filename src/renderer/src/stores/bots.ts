@@ -59,6 +59,7 @@ import type { UserContent } from '@shared/thread'
 import {
   botHost,
   botKey,
+  botRequestHost,
   errorMessage,
   forgetBotHost,
   fromHost,
@@ -67,6 +68,7 @@ import {
   hostAt,
   hostOfBotKey,
   learnBotHost,
+  learnBotRequestHost,
 } from '@renderer/lib/host'
 import {
   migratePromptStashScope,
@@ -674,6 +676,21 @@ function ownsBotOnHost(
   return hasBotOnHost(scopedBotId, hostId) || homes[scopedBotId] === hostId
 }
 
+/** Resolves a Bot's home host from `homes` first so known local Bots never fall through. */
+function botHomeHost(homes: Readonly<Record<string, string | null>>, botId: string): string | null {
+  return botId in homes ? (homes[botId] ?? null) : botHost(botId)
+}
+
+/** Resolves a work request's home host from store state, falling back to `botRequestHost`. */
+function requestHomeHost(
+  state: Pick<BotsStore, 'requestsById' | 'homes'>,
+  requestId: string,
+): string | null {
+  const existing = state.requestsById[requestId]
+  if (existing) return botHomeHost(state.homes, existing.botId)
+  return botRequestHost(requestId)
+}
+
 const FALLBACK_BOT_AVATAR: BotAvatar = { kind: 'preset', preset: 'fox', palette: 'fox' }
 
 function isBotStatus(value: unknown): value is BotStatus {
@@ -938,6 +955,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       .map((req) => scopeBotRequest(hostId, req))
       .filter((req) => ids.has(req.botId))
       .map((req) => seenFrom(hostId, req))
+    for (const req of requests) learnBotRequestHost(req.id, hostId)
     const prevById = get().byId
     const droppedIds: string[] = []
     set((state) => {
@@ -1372,39 +1390,47 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   },
 
   async dispatch(params) {
-    const home = get().homes[params.botId] ?? botHost(params.botId)
+    const home = botHomeHost(get().homes, params.botId)
     const req = scopeBotRequest(home, await hostAt(home, 'bots.dispatch', params))
     get().receiveRequest(req, home)
     return req
   },
 
   async retryPending(requestId) {
-    const req = await host('bots.retryPending', { requestId })
-    get().receiveRequest(req)
+    const home = requestHomeHost(get(), requestId)
+    const req = scopeBotRequest(home, await hostAt(home, 'bots.retryPending', { requestId }))
+    get().receiveRequest(req, home)
     return req
   },
 
   async cancelRequest(requestId) {
-    const req = await host('bots.cancelRequest', { requestId })
-    get().receiveRequest(req)
+    const home = requestHomeHost(get(), requestId)
+    const req = scopeBotRequest(home, await hostAt(home, 'bots.cancelRequest', { requestId }))
+    get().receiveRequest(req, home)
     return req
   },
 
   async moveToFront(requestId) {
-    const req = await host('bots.moveToFront', { requestId })
-    get().receiveRequest(req)
+    const home = requestHomeHost(get(), requestId)
+    const req = scopeBotRequest(home, await hostAt(home, 'bots.moveToFront', { requestId }))
+    get().receiveRequest(req, home)
     return req
   },
 
   async deliveryAction(requestId, action) {
-    const req = await host('bots.deliveryAction', { requestId, action })
-    get().receiveRequest(req)
+    const home = requestHomeHost(get(), requestId)
+    const req = scopeBotRequest(
+      home,
+      await hostAt(home, 'bots.deliveryAction', { requestId, action }),
+    )
+    get().receiveRequest(req, home)
     return req
   },
 
   async moveRequest(requestId, hostId) {
-    const req = await host('bots.moveRequest', { requestId, hostId })
-    get().receiveRequest(req)
+    const home = requestHomeHost(get(), requestId)
+    const req = scopeBotRequest(home, await hostAt(home, 'bots.moveRequest', { requestId, hostId }))
+    get().receiveRequest(req, home)
     return req
   },
 
@@ -1804,15 +1830,24 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     cleanupDeletedBotPromptStash(scopedId, removedBot)
   },
 
-  receiveRequest(rawRequest, hostId = botHost(rawRequest.botId)) {
+  receiveRequest(rawRequest, hostId) {
     const embedded = hostOfBotKey(rawRequest.botId)
-    if (embedded !== null && embedded !== hostId) return
-    const request = scopeBotRequest(hostId, rawRequest)
-    if (!ownsBotOnHost(request.botId, hostId, get().homes)) return
-    const seen = seenFrom(hostId, request)
+    const resolvedHost =
+      hostId !== undefined
+        ? hostId
+        : embedded !== null
+          ? embedded
+          : rawRequest.id in get().requestsById
+            ? requestHomeHost(get(), rawRequest.id)
+            : (botRequestHost(rawRequest.id) ?? botHost(rawRequest.botId))
+    if (embedded !== null && embedded !== resolvedHost) return
+    const request = scopeBotRequest(resolvedHost, rawRequest)
+    if (!ownsBotOnHost(request.botId, resolvedHost, get().homes)) return
+    learnBotRequestHost(request.id, resolvedHost)
+    const seen = seenFrom(resolvedHost, request)
     set((state) => ({
       requestsById: { ...state.requestsById, [seen.id]: seen },
-      syncedAt: { ...state.syncedAt, [hostId ?? '']: Date.now() },
+      syncedAt: { ...state.syncedAt, [resolvedHost ?? '']: Date.now() },
     }))
   },
 
