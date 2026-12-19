@@ -366,6 +366,7 @@ import {
 import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './kettu-calls'
 import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
+import { providerModelRefusal } from './provider-model'
 import { formatRpcErrorMessage } from './rpc-error'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from './sign-in'
 
@@ -3530,7 +3531,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(response.sessionId, cwd, options, ensuredConfig, full)
     const config = await this.openedHermes(
       response.sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         response.sessionId,
         await this.openedOmp(
           response.sessionId,
@@ -3626,7 +3627,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig)
     const config = await this.openedHermes(
       sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         sessionId,
         await this.openedOmp(
           sessionId,
@@ -3786,7 +3787,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig, full)
     const config = await this.openedHermes(
       sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         sessionId,
         await this.openedOmp(
           sessionId,
@@ -4024,7 +4025,7 @@ export class AcpConnection implements AgentConnection {
         : baseConfig
     const config = await this.openedHermes(
       response.sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         response.sessionId,
         await this.openedOmp(
           response.sessionId,
@@ -6054,32 +6055,43 @@ export class AcpConnection implements AgentConnection {
   }
 
   /**
-   * Aligns a Gemini CLI provider session's ACP model config option with `GEMINI_MODEL` when the
-   * harness reports a different default model after `session/new` / `load` / `resume` / `fork`.
+   * Aligns a provider session's ACP model config option with the model its launch names
+   * (`acpModel`, and `GEMINI_MODEL` for Gemini CLI) when the harness reports a different default
+   * after `session/new` / `load` / `resume` / `fork`. A launch that names `acpModel` is held to
+   * it: a harness that stays on another model would send the prompt to that model's vendor, so
+   * the session fails instead.
    */
-  private async openedGemini(
+  private async openedProviderModel(
     sessionId: string,
     config: ConfigOption[],
     options: SessionOptions,
   ): Promise<ConfigOption[]> {
-    if (!this.gemini || options.hidden) return config
-    const wanted = options.providerLaunch?.env.GEMINI_MODEL?.trim()
+    if (options.hidden) return config
+    const launch = options.providerLaunch
+    const required = launch?.acpModel?.trim()
+    const wanted = required || (this.gemini ? launch?.env.GEMINI_MODEL?.trim() : undefined)
     if (!wanted) return config
-    const modelOption = config.find(
-      (option) =>
-        option.type === 'select' && (option.category === 'model' || option.id === 'model'),
-    )
+    const isModelOption = (option: ConfigOption): boolean =>
+      option.type === 'select' && (option.category === 'model' || option.id === 'model')
+    const modelOption = config.find(isModelOption)
     if (!modelOption || modelOption.value === wanted) return config
+    let merged: ConfigOption[]
     try {
-      const updated = await this.requestConfig(sessionId, modelOption.id, wanted)
-      return mergeConfig(config, updated)
+      merged = mergeConfig(config, await this.requestConfig(sessionId, modelOption.id, wanted))
     } catch (error) {
       this.hooks.log(
         'warn',
-        `Gemini CLI session ${sessionId} did not accept ACP model ${wanted}: ${(error as Error).message}`,
+        `Session ${sessionId} did not accept ACP model ${wanted}: ${(error as Error).message}`,
       )
+      if (required) {
+        throw new Error(providerModelRefusal(wanted, (error as Error).message), { cause: error })
+      }
       return config
     }
+    if (required && merged.find(isModelOption)?.value !== wanted) {
+      throw new Error(providerModelRefusal(wanted, null))
+    }
+    return merged
   }
 
   isAgySessionPoisoned(sessionId: string): boolean {

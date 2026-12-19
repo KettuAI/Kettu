@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const VTCODE: AgentDefinition = {
   id: 'vtcode',
+  protocol: 'acp-providers',
   limitsReason: 'model-provider-managed',
   name: 'VT Code',
   registryId: 'vtcode',

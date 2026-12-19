@@ -50,9 +50,9 @@ function setup() {
   }[] = []
   const folders = new FolderConnections({
     make: () => held.connection,
-    makeForProvider: (_held, env, cwd, signal, args) => {
+    makeForProvider: (_held, launch, cwd, signal) => {
       const fake = fakeConnection()
-      own.push({ fake, env, cwd, signal, args })
+      own.push({ fake, env: launch.env, cwd, signal, args: launch.args })
       return fake.connection
     },
   })
@@ -140,10 +140,10 @@ describe('FolderConnections with a shared process', () => {
         made.push(isHeld)
         return held.connection
       },
-      makeForProvider: async (_held, env, _cwd, _signal, args, files) => {
+      makeForProvider: async (_held, launch) => {
         await settle()
         const fake = fakeConnection()
-        own.push({ fake, env, args, files })
+        own.push({ fake, env: launch.env, args: launch.args, files: launch.files })
         return fake.connection
       },
     })

@@ -6,6 +6,7 @@ export const KIMCHI: AgentDefinition = {
   name: 'Kimchi',
   registryId: 'kimchi',
   launch: { kind: 'binary', command: 'kimchi', args: ['--mode', 'acp'] },
+  protocol: 'acp-providers',
   install: {
     hint: 'detect.hint.kimchi',
     url: 'https://kimchi.dev',

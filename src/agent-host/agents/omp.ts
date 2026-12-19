@@ -3,6 +3,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const OMP: AgentDefinition = {
   id: 'omp',
+  protocol: 'acp-providers',
   limitsReason: 'not-yet-supported',
   name: 'OMP',
   registryId: 'omp',

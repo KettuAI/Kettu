@@ -25,6 +25,31 @@ import {
   type SignInClient,
 } from './connection'
 import type { ConfigOption } from '@shared/thread'
+import type { PrivateRunCheck, PrivateRunMirror } from './providers/private-run'
+
+/** What the process of a session on a model provider is started with, beside the harness's own launch. */
+export interface ProviderProcessLaunch {
+  env: Readonly<Record<string, string>>
+  /** Placed before the harness's own launch arguments, where a flag must come ahead of its subcommand. */
+  argsBefore?: readonly string[]
+  /** Placed after them. */
+  args?: readonly string[]
+  /** Files, and mirrors of the user's folders, for the folder of the process's own that only the user can read. */
+  files?: Readonly<Record<string, string>>
+  mirrors?: readonly PrivateRunMirror[]
+  /** Files of the user's the start is refused over. */
+  checks?: readonly PrivateRunCheck[]
+}
+
+function carriesLaunch(launch: ProviderProcessLaunch): boolean {
+  return (
+    Object.keys(launch.env).length > 0 ||
+    (launch.argsBefore?.length ?? 0) > 0 ||
+    (launch.args?.length ?? 0) > 0 ||
+    Object.keys(launch.files ?? {}).length > 0 ||
+    (launch.mirrors?.length ?? 0) > 0
+  )
+}
 
 function abortReasonError(signal: AbortSignal): Error {
   if (signal.reason instanceof Error) return signal.reason
@@ -54,16 +79,14 @@ export interface FolderConnectionsOptions<C extends AgentConnection> {
   make(held: boolean): C
   /**
    * A connection for one session on a model provider, its process started in the session's folder
-   * `cwd` with the provider's `env`, and the folder's own config held back as for `held`. Its
+   * `cwd` with the provider's launch, and the folder's own config held back as for `held`. Its
    * process stops once `signal` aborts, since closing a connection leaves the process running.
    */
   makeForProvider?(
     held: boolean,
-    env: Readonly<Record<string, string>>,
+    launch: ProviderProcessLaunch,
     cwd: string,
     signal: AbortSignal,
-    args?: readonly string[],
-    files?: Readonly<Record<string, string>>,
   ): C | Promise<C>
   /** Whether the one process serves every session that is not on a model provider. */
   shared?: boolean
@@ -206,27 +229,14 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   private async connectionFor(options: SessionOptions | undefined, cwd: string): Promise<C> {
     if (options?.signal?.aborted) throw abortReasonError(options.signal)
     const launch = options?.providerLaunch
-    if (
-      launch &&
-      this.options.makeForProvider &&
-      (Object.keys(launch.env).length > 0 ||
-        (launch.args?.length ?? 0) > 0 ||
-        Object.keys(launch.files ?? {}).length > 0)
-    ) {
+    if (launch && this.options.makeForProvider && carriesLaunch(launch)) {
       if (this.isClosed || this.closing.signal.aborted) {
         throw new AgentRequestError('closed', 'Connection closed')
       }
       const stop = new AbortController()
       let own: C
       try {
-        own = await this.options.makeForProvider(
-          !options?.projectTrusted,
-          launch.env,
-          cwd,
-          stop.signal,
-          launch.args,
-          launch.files,
-        )
+        own = await this.options.makeForProvider(!options?.projectTrusted, launch, cwd, stop.signal)
       } catch (error) {
         stop.abort()
         throw error

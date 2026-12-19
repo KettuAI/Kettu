@@ -10,6 +10,7 @@ export const TRAE: AgentDefinition = {
   name: 'TRAE CLI',
   registryId: 'trae',
   launch: { kind: 'binary', command: 'traecli', args: ['acp', 'serve'] },
+  protocol: 'acp-providers',
   install: {
     hint: 'detect.hint.archive',
     url: 'https://docs.trae.cn/cli_agent-client-protocol',

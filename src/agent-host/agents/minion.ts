@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const MINION: AgentDefinition = {
   id: 'minion',
+  protocol: 'acp-providers',
   limitsReason: 'model-provider-managed',
   name: 'Minion Code',
   registryId: 'minion-code',
