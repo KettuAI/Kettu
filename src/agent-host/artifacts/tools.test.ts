@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
+import { CANVAS_FILE, CANVAS_LIMITS, parseCanvasDoc, type CanvasDoc } from '@shared/canvas-doc'
 import { isPending } from '@shared/artifact-comments'
 import { startThreadService } from '../threads/service'
 import { ThreadStoreError, type ThreadStore } from '../threads/store'
@@ -19,6 +20,7 @@ let dir: string
 let work: string
 let tools: ArtifactTools
 let store: ArtifactStore
+let threads: ThreadStore
 let caller: Caller
 
 /** The thread service in this thread, answering as the worker would. */
@@ -52,8 +54,9 @@ beforeEach(() => {
   mkdirSync(path.join(work, 'assets'), { recursive: true })
   writeFileSync(path.join(work, 'app.js'), 'console.log(1)')
   writeFileSync(path.join(dir, 'secret.txt'), 'secret')
+  threads = threadsAt(dir)
   store = new ArtifactStore({
-    threads: threadsAt(dir),
+    threads,
     contentDir: path.join(dir, 'content'),
     log: () => {},
     changed: () => {},
@@ -1560,5 +1563,107 @@ describe('blank optional arguments on artifact tools', () => {
         })
       ).error?.code,
     ).toBe('invalid')
+  })
+})
+
+describe('canvas serialized size limits via artifact tools (#7470)', () => {
+  const penPoints = Array.from({ length: 9000 }, (_, j) => (j % 3 === 2 ? 0.5 : j))
+
+  function oversizedCanvasDoc(strokeCount: number): CanvasDoc {
+    return {
+      format: 1,
+      canvases: [{ id: 'canvas-1', name: 'Page 1' }],
+      pages: [],
+      notes: Array.from({ length: strokeCount }, (_, i) => ({
+        id: `n${i}`,
+        canvas: 'canvas-1',
+        color: 'ink',
+        locked: false,
+        by: null,
+        kind: 'pen',
+        points: penPoints,
+        width: 4,
+        marker: false,
+      })),
+    }
+  }
+
+  it('refuses create_artifact when compact canvas.json expands past the read limit on storage', async () => {
+    const compact = JSON.stringify(oversizedCanvasDoc(43))
+    expect(compact.length).toBeLessThan(CANVAS_LIMITS.chars)
+
+    const created = await call('create_artifact', {
+      title: 'Compact Oversized Canvas',
+      files: [{ path: CANVAS_FILE, content: compact }],
+    })
+    expect(created.error?.code).toBe('too_large')
+    expect(await store.list({ project: work })).toEqual([])
+  })
+
+  it('refuses update_artifact canvas ops that overflow the read limit and keeps head readable', async () => {
+    const created = await call('create_artifact', {
+      title: 'Near Limit Canvas',
+      files: [{ path: CANVAS_FILE, content: JSON.stringify(oversizedCanvasDoc(42)) }],
+    })
+    expect(created.error).toBeNull()
+    const id = created.value.id as string
+
+    const updated = await call('update_artifact', {
+      id,
+      base_version: 1,
+      canvas: [
+        {
+          op: 'add',
+          object: {
+            type: 'note',
+            kind: 'pen',
+            canvas: 'canvas-1',
+            id: 'n42',
+            points: penPoints,
+            color: 'ink',
+          },
+        },
+      ],
+    })
+    expect(updated.error?.code).toBe('too_large')
+
+    const found = await store.get(id)
+    expect(found.artifact.head).toBe(1)
+    const state = await store.canvases.state(id)
+    expect(state.version).toBe(1)
+    expect(state.doc?.notes).toHaveLength(42)
+  })
+
+  it('allows update_artifact to repair a pre-existing oversized canvas.json by replacing the file', async () => {
+    const created = await call('create_artifact', {
+      title: 'Legacy Oversized Canvas',
+      files: [{ path: CANVAS_FILE, content: JSON.stringify(parseCanvasDoc('{}')) }],
+    })
+    expect(created.error).toBeNull()
+    const id = created.value.id as string
+
+    const rawOversized = Buffer.from(JSON.stringify(oversizedCanvasDoc(43), null, 2) + '\n', 'utf8')
+    await threads.artifact('write', {
+      id,
+      baseVersion: 1,
+      changes: [{ path: CANVAS_FILE, data: rawOversized }],
+      pages: 0,
+      author: null,
+      note: null,
+      project: null,
+      accountId: null,
+      at: Date.now(),
+    } as never)
+
+    const repaired = await call('update_artifact', {
+      id,
+      base_version: 2,
+      files: [{ path: CANVAS_FILE, content: JSON.stringify(parseCanvasDoc('{}')) }],
+    })
+    expect(repaired.error).toBeNull()
+    expect(repaired.value.version).toBe(3)
+    const state = await store.canvases.state(id)
+    expect(state.version).toBe(3)
+    expect(state.doc?.notes).toEqual([])
   })
 })

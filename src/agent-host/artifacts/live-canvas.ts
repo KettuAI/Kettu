@@ -8,6 +8,7 @@
 import {
   applyCanvasOps,
   CANVAS_FILE,
+  CANVAS_LIMITS,
   CanvasError,
   parseCanvasDoc,
   stringifyCanvasDoc,
@@ -87,9 +88,22 @@ function artifactErrorReason(error: unknown): ArtifactErrorCode | null {
   return reason === 'not_found' || reason === 'deleted' || reason === 'conflict' ? reason : null
 }
 
+function canvasHostError(error: CanvasError, message = error.message): HostError {
+  return error.code === 'too_large'
+    ? new HostError('invalid_params', message, {
+        reason: 'too_large',
+        limit: CANVAS_LIMITS.chars,
+      })
+    : new HostError('invalid_params', message)
+}
+
 function isTerminalSaveError(error: unknown): boolean {
   const reason = artifactErrorReason(error)
   return reason === 'not_found' || reason === 'deleted'
+}
+
+function isNonRetryableSaveError(error: unknown): boolean {
+  return error instanceof HostError && error.code === 'invalid_params'
 }
 
 function isRetryableConflict(error: unknown): boolean {
@@ -145,8 +159,8 @@ export class LiveCanvases {
       return parseCanvasDoc((await this.store.bytes(found, file)).toString('utf8'))
     } catch (error) {
       if (error instanceof CanvasError) {
-        throw new HostError(
-          'invalid_params',
+        throw canvasHostError(
+          error,
           t('artifacts.canvasInvalid', {
             file: CANVAS_FILE,
             id: found.artifact.id,
@@ -297,9 +311,16 @@ export class LiveCanvases {
       : null
     if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
     if (!split) throw new HostError('invalid_params', `${id} is not a canvas`)
+    let canvasJson: string
+    try {
+      canvasJson = stringifyCanvasDoc(parseCanvasDoc(stringifyCanvasDoc(split.doc)))
+    } catch (error) {
+      if (error instanceof CanvasError) throw canvasHostError(error)
+      throw error
+    }
     const changes = [
       ...[...split.files].map(([path, text]) => ({ path, data: Buffer.from(text, 'utf8') })),
-      { path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(split.doc), 'utf8') },
+      { path: CANVAS_FILE, data: Buffer.from(canvasJson, 'utf8') },
       { path: ARTIFACT_ENTRY, data: null },
     ]
     const { version } = await this.store.writeForAccount(
@@ -374,7 +395,7 @@ export class LiveCanvases {
       try {
         doc = applyCanvasOps(live.doc, ops)
       } catch (error) {
-        if (error instanceof CanvasError) throw new HostError('invalid_params', error.message)
+        if (error instanceof CanvasError) throw canvasHostError(error)
         throw error
       }
       live.doc = doc
@@ -466,6 +487,13 @@ export class LiveCanvases {
       // A page the user drew has no file yet: it starts as an empty page, for an agent to fill.
       const has = new Set(found.files.map((f) => f.path))
       const blank = [...new Set(live.doc.pages.map((p) => p.file))].filter((file) => !has.has(file))
+      let canvasJson: string
+      try {
+        canvasJson = stringifyCanvasDoc(live.doc)
+      } catch (error) {
+        if (error instanceof CanvasError) throw canvasHostError(error)
+        throw error
+      }
       const tracked = this.store
         .writeForAccount(
           accountId,
@@ -473,7 +501,7 @@ export class LiveCanvases {
             id,
             baseVersion: live.version,
             changes: [
-              { path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(live.doc), 'utf8') },
+              { path: CANVAS_FILE, data: Buffer.from(canvasJson, 'utf8') },
               ...blank.map((path) => ({ path, data: Buffer.from(BLANK_PAGE, 'utf8') })),
             ],
             pages: live.doc.pages.length,
@@ -546,6 +574,10 @@ export class LiveCanvases {
         return false
       }
       const current = this.live.get(id)
+      if (isNonRetryableSaveError(error)) {
+        if (current?.closeAfterSave) this.drop(id)
+        return false
+      }
       if (current && current.pending.length > 0) {
         current.saveFailures += 1
         this.schedule(id, current, gen, accountId, this.retryDelayMs(current.saveFailures))
@@ -593,7 +625,12 @@ export class LiveCanvases {
               )
               if (!this.stale(gen)) {
                 const current = this.live.get(id)
-                if (current && current.pending.length > 0 && !isTerminalSaveError(error)) {
+                if (
+                  current &&
+                  current.pending.length > 0 &&
+                  !isTerminalSaveError(error) &&
+                  !isNonRetryableSaveError(error)
+                ) {
                   current.saveFailures += 1
                   this.schedule(
                     id,
@@ -664,14 +701,16 @@ export class LiveCanvases {
       }
       if (!doc) throw new HostError('invalid_params', `${id} is not a canvas`)
       let next: CanvasDoc
+      let json: string
       try {
         next = applyCanvasOps(doc, ops)
+        json = stringifyCanvasDoc(next)
       } catch (error) {
-        if (error instanceof CanvasError) throw new HostError('invalid_params', error.message)
+        if (error instanceof CanvasError) throw canvasHostError(error)
         throw error
       }
       return write({
-        data: Buffer.from(stringifyCanvasDoc(next), 'utf8'),
+        data: Buffer.from(json, 'utf8'),
         pages: next.pages.length,
       })
     })
@@ -780,7 +819,7 @@ export class LiveCanvases {
             'warn',
             `The canvas changes of ${id} were not saved before account change: ${(error as Error).message}`,
           )
-          if (isTerminalSaveError(error)) return
+          if (isTerminalSaveError(error) || isNonRetryableSaveError(error)) return
           if (live.pending.length > 0) this.retainFailed(id, accountId, live, dropGen)
         }
       }),
@@ -856,7 +895,7 @@ export class LiveCanvases {
           'warn',
           `The canvas changes of ${entry.id} were not saved: ${(error as Error).message}`,
         )
-        if (isTerminalSaveError(error)) {
+        if (isTerminalSaveError(error) || isNonRetryableSaveError(error)) {
           this.retained.delete(key)
           return
         }

@@ -207,6 +207,7 @@ export function useArtifact(id: string, version: number | null) {
             doc = parseCanvasDoc(new TextDecoder().decode(bytes))
           } catch (error) {
             console.error(`The canvas document of ${id} could not be read`, error)
+            if (!paths.has(ARTIFACT_ENTRY)) throw error
           }
         }
         if (!live) return

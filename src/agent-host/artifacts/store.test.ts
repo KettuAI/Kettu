@@ -6,6 +6,7 @@ import { CONTENT_MISSING } from '@shared/artifacts'
 import {
   applyCanvasOps,
   CANVAS_FILE,
+  CANVAS_LIMITS,
   parseCanvasDoc,
   parseCanvasOps,
   stringifyCanvasDoc,
@@ -1302,5 +1303,286 @@ describe('live canvas conflict retries, failure backoff, and account switch isol
     const doc = parseCanvasDoc((await store.bytes(stored, file)).toString('utf8'))
     expect(doc.notes).toHaveLength(1)
     expect(doc.notes[0]).toMatchObject({ id: 'n1', text: 'Background retry' })
+  })
+})
+
+describe('canvas serialized size limits and recovery (#7470)', () => {
+  const penPoints = Array.from({ length: 9000 }, (_, j) => (j % 3 === 2 ? 0.5 : j))
+
+  function penStrokeOp(id: string) {
+    return parseCanvasOps([
+      {
+        op: 'add',
+        object: {
+          type: 'note',
+          kind: 'pen',
+          canvas: 'canvas-1',
+          id,
+          points: penPoints,
+          color: 'ink',
+        },
+      },
+    ])
+  }
+
+  it('rejects the 43rd stroke before acknowledgement and keeps the 42-stroke canvas flushable and reopenable', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-limit-7470-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    const events: unknown[] = []
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: (_ports, event) => events.push(event),
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Pen Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(parseCanvasDoc('{}'))) }],
+      pages: 0,
+      note: null,
+    })
+    await store.watch(id, 'viewer')
+
+    for (let i = 0; i < 42; i++) {
+      const ack = await store.canvases.apply(id, penStrokeOp(`n${i}`), 'v', i)
+      expect(ack.seq).toBe(i + 2)
+    }
+    const eventsAfter42 = events.length
+
+    await expect(store.canvases.apply(id, penStrokeOp('n42'), 'v', 42)).rejects.toMatchObject({
+      code: 'invalid_params',
+      message: 'the canvas document is too large',
+      data: { reason: 'too_large', limit: CANVAS_LIMITS.chars },
+    })
+    expect(events.length).toBe(eventsAfter42)
+
+    const liveBeforeClose = await store.canvases.state(id)
+    expect(liveBeforeClose.seq).toBe(43)
+    expect(liveBeforeClose.doc?.notes).toHaveLength(42)
+
+    store.unwatch(id, 'viewer')
+    await store.canvases.flush(id)
+
+    const stored = await store.get(id)
+    const canvasFile = stored.files.find((f) => f.path === CANVAS_FILE)!
+    expect(stored.artifact.head).toBe(2)
+    expect(canvasFile.size).toBeLessThanOrEqual(CANVAS_LIMITS.chars)
+
+    const reopened = await store.canvases.state(id)
+    expect(reopened.version).toBe(2)
+    expect(reopened.doc?.notes).toHaveLength(42)
+
+    // Removing a stroke makes room to add another and save cleanly.
+    await store.watch(id, 'viewer')
+    await store.canvases.apply(id, [{ op: 'remove', id: 'n0' }], 'v', 43)
+    const added = await store.canvases.apply(id, penStrokeOp('n42'), 'v', 44)
+    expect(added.seq).toBe(3)
+    store.unwatch(id, 'viewer')
+    await store.canvases.flush(id)
+    const reopenedAgain = await store.canvases.state(id)
+    expect(reopenedAgain.version).toBe(3)
+    expect(reopenedAgain.doc?.notes).toHaveLength(42)
+    expect(reopenedAgain.doc?.notes.some((n) => n.id === 'n42')).toBe(true)
+  })
+
+  it('drops overflowing pending ops during concurrent reload-and-merge so the persisted version stays readable', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-merge-limit-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    let injectedConflict = false
+    const agentDoc: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'canvas-1', name: 'Page 1' }],
+      pages: [],
+      notes: Array.from({ length: 25 }, (_, i) => ({
+        id: `agent-${i}`,
+        canvas: 'canvas-1',
+        color: 'ink',
+        locked: false,
+        by: 'agent',
+        kind: 'pen',
+        points: penPoints,
+        width: 4,
+        marker: false,
+      })),
+    }
+
+    const wrappedThreads: ThreadStore = {
+      ...threads.store,
+      artifact: async (name, params) => {
+        if (
+          name === 'write' &&
+          !injectedConflict &&
+          (params as { author: string | null }).author === null
+        ) {
+          injectedConflict = true
+          await threads.store.artifact('write', {
+            id: (params as { id: string }).id,
+            baseVersion: 1,
+            changes: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(agentDoc)) }],
+            pages: 0,
+            author: 'agent',
+            note: null,
+            project: null,
+            accountId: null,
+            at: Date.now(),
+          } as never)
+        }
+        return threads.store.artifact(name, params as never)
+      },
+    } as ThreadStore
+
+    const store = new ArtifactStore({
+      threads: wrappedThreads,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: () => {},
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Concurrent Pen Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(parseCanvasDoc('{}'))) }],
+      pages: 0,
+      note: null,
+    })
+    await store.watch(id, 'viewer')
+
+    // User adds 25 strokes (valid on v1); combined with the agent's 25 strokes (50 total) overflows.
+    for (let i = 0; i < 25; i++) {
+      await store.canvases.apply(id, penStrokeOp(`user-${i}`), 'v', i)
+    }
+
+    store.unwatch(id, 'viewer')
+    await store.canvases.flush(id)
+
+    const reopened = await store.canvases.state(id)
+    expect(reopened.version).toBe(3)
+    expect(reopened.doc?.notes.length).toBe(42)
+    expect(reopened.doc?.notes.filter((n) => n.id.startsWith('agent-'))).toHaveLength(25)
+    expect(reopened.doc?.notes.filter((n) => n.id.startsWith('user-'))).toHaveLength(17)
+  })
+
+  it('blocks direct store persistence of oversized canvas.json and recovers pre-existing oversized versions via restore', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-store-guard-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: () => {},
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    const oversizedDoc: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'canvas-1', name: 'Page 1' }],
+      pages: [],
+      notes: Array.from({ length: 43 }, (_, i) => ({
+        id: `n${i}`,
+        canvas: 'canvas-1',
+        color: 'ink',
+        locked: false,
+        by: null,
+        kind: 'pen',
+        points: penPoints,
+        width: 4,
+        marker: false,
+      })),
+    }
+    const oversizedBytes = Buffer.from(JSON.stringify(oversizedDoc, null, 2) + '\n', 'utf8')
+    expect(oversizedBytes.length).toBeGreaterThan(CANVAS_LIMITS.chars)
+
+    await expect(
+      store.create({
+        project: folder,
+        sessionId: 'agent',
+        title: 'Too Big',
+        files: [{ path: CANVAS_FILE, data: oversizedBytes }],
+        pages: 0,
+        note: null,
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_params',
+      data: { reason: 'too_large', limit: CANVAS_LIMITS.chars },
+    })
+
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Recoverable Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(parseCanvasDoc('{}'))) }],
+      pages: 0,
+      note: null,
+    })
+
+    await expect(
+      store.write({
+        id,
+        baseVersion: 1,
+        changes: [{ path: CANVAS_FILE, data: oversizedBytes }],
+        pages: 0,
+        author: 'agent',
+        note: null,
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_params',
+      data: { reason: 'too_large', limit: CANVAS_LIMITS.chars },
+    })
+    expect((await store.get(id)).artifact.head).toBe(1)
+
+    // Seed a pre-existing oversized head version directly in storage (simulating an older release).
+    await threads.store.artifact('write', {
+      id,
+      baseVersion: 1,
+      changes: [{ path: CANVAS_FILE, data: oversizedBytes }],
+      pages: 0,
+      author: null,
+      note: null,
+      project: null,
+      accountId: null,
+      at: Date.now(),
+    } as never)
+
+    await expect(store.canvases.state(id)).rejects.toMatchObject({
+      code: 'invalid_params',
+      data: { reason: 'too_large', limit: CANVAS_LIMITS.chars },
+    })
+
+    // Restoring v1 recovers the canvas cleanly as v3.
+    const restored = await store.restore({ id, version: 1, baseVersion: 2, author: null })
+    expect(restored.version).toBe(3)
+    const recovered = await store.canvases.state(id)
+    expect(recovered.version).toBe(3)
+    expect(recovered.doc?.notes).toEqual([])
   })
 })
