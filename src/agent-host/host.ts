@@ -1602,23 +1602,35 @@ export class AgentHost {
         await this.plugins.setSetting(pluginId, key, value)
       },
       setMemorySetting: async (id, value) => {
-        const current = this.memory.providersConfig()
-        const overrides = { ...(current.layerOverrides ?? {}) }
         if (id === 'memory.defaultBackend') {
           if (typeof value !== 'string') throw new Error('defaultBackend must be a string')
           await this.memory.setProviders({
-            defaultBackend: value as MemoryBackendId,
-            layerOverrides: overrides,
+            patch: { defaultBackend: value as MemoryBackendId },
           })
         } else if (id === 'memory.layerOverrides.global') {
-          overrides.global = value === null ? null : (String(value) as MemoryBackendId)
-          await this.memory.setProviders({ ...current, layerOverrides: overrides })
+          await this.memory.setProviders({
+            patch: {
+              layerOverrides: {
+                global: value === null ? null : (String(value) as MemoryBackendId),
+              },
+            },
+          })
         } else if (id === 'memory.layerOverrides.project') {
-          overrides.project = value === null ? null : (String(value) as MemoryBackendId)
-          await this.memory.setProviders({ ...current, layerOverrides: overrides })
+          await this.memory.setProviders({
+            patch: {
+              layerOverrides: {
+                project: value === null ? null : (String(value) as MemoryBackendId),
+              },
+            },
+          })
         } else if (id === 'memory.layerOverrides.bot') {
-          overrides.bot = value === null ? null : (String(value) as MemoryBackendId)
-          await this.memory.setProviders({ ...current, layerOverrides: overrides })
+          await this.memory.setProviders({
+            patch: {
+              layerOverrides: {
+                bot: value === null ? null : (String(value) as MemoryBackendId),
+              },
+            },
+          })
         }
         this.hub.broadcast({ type: 'plugins.changed' })
       },

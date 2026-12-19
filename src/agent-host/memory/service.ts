@@ -32,9 +32,16 @@ import {
   type MemoryOverview,
   type MemoryProject,
   type MemoryProvidersConfig,
+  type MemoryProvidersPatch,
+  type MemoryProvidersUpdate,
   type MemoryScope,
   type MemorySource,
 } from '@shared/memory'
+import {
+  applyMemoryProvidersPatch,
+  cloneMemoryProvidersConfig,
+  memoryProvidersEqual,
+} from '@shared/memory-providers'
 import type { Platform } from '@shared/platform'
 import {
   BUILTIN_MEMORY_BACKEND_ID,
@@ -203,27 +210,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function cloneProvidersConfig(config: MemoryProvidersConfig): MemoryProvidersConfig {
-  const overrides: MemoryLayerOverrides = {}
-  if (config.layerOverrides) {
-    for (const layer of MEMORY_LAYERS) {
-      const value = config.layerOverrides[layer]
-      if (value) overrides[layer] = value
-    }
-  }
-  return Object.keys(overrides).length > 0
-    ? { defaultBackend: config.defaultBackend, layerOverrides: overrides }
-    : { defaultBackend: config.defaultBackend }
-}
-
-function providersEqual(a: MemoryProvidersConfig, b: MemoryProvidersConfig): boolean {
-  if (a.defaultBackend !== b.defaultBackend) return false
-  for (const layer of MEMORY_LAYERS) {
-    if ((a.layerOverrides?.[layer] ?? null) !== (b.layerOverrides?.[layer] ?? null)) return false
-  }
-  return true
-}
-
 export class MemoryService {
   private on = true
   private botOn = true
@@ -294,7 +280,7 @@ export class MemoryService {
     botEnabled?: boolean
     providers?: MemoryProvidersConfig
   }): Promise<void> {
-    const cleanProviders = cloneProvidersConfig(next?.providers ?? this.providers)
+    const cleanProviders = cloneMemoryProvidersConfig(next?.providers ?? this.providers)
     const payload = {
       version: SETTINGS_VERSION,
       enabled: next?.enabled ?? this.on,
@@ -407,52 +393,121 @@ export class MemoryService {
 
   /** Returns a defensive copy of the current backend routing configuration. */
   providersConfig(): MemoryProvidersConfig {
-    return cloneProvidersConfig(this.providers)
+    return cloneMemoryProvidersConfig(this.providers)
   }
 
-  /** Updates backend routing configuration (`defaultBackend` + `layerOverrides`) atomically without deleting local MD files. */
-  setProviders(input: MemoryProvidersConfig): Promise<MemoryProvidersConfig> {
+  /**
+   * Updates backend routing configuration (`defaultBackend` + `layerOverrides`) atomically without
+   * deleting local MD files. When `input.patch` is present, only the fields specified on the patch
+   * are merged onto the current configuration so concurrent independent edits never clobber one
+   * another; without `patch`, the payload replaces the full configuration for backward compatibility.
+   */
+  setProviders(input: MemoryProvidersUpdate): Promise<MemoryProvidersConfig> {
     return this.exclusive(async () => {
-      if (!isRecord(input) || !isValidMemoryBackendId(input.defaultBackend)) {
-        throw new MemoryError(
-          'invalid',
-          'defaultBackend must be "builtin" or a valid plugin backend id.',
-        )
-      }
-      if (input.defaultBackend !== this.providers.defaultBackend) {
-        this.assertKnownBackendForConfig(input.defaultBackend, null)
+      if (!isRecord(input)) {
+        throw new MemoryError('invalid', 'Memory providers update must be an object.')
       }
 
-      const overrides: MemoryLayerOverrides = {}
-      if (input.layerOverrides !== undefined) {
-        if (!isRecord(input.layerOverrides)) {
-          throw new MemoryError('invalid', 'layerOverrides must be an object.')
+      let next: MemoryProvidersConfig
+      if (input.patch !== undefined) {
+        if (!isRecord(input.patch)) {
+          throw new MemoryError('invalid', 'patch must be an object.')
         }
-        for (const [key, value] of Object.entries(input.layerOverrides)) {
-          if (!(MEMORY_LAYERS as readonly string[]).includes(key)) {
-            throw new MemoryError('invalid', `Unknown memory layer "${key}".`)
+        const validatedPatch: MemoryProvidersPatch = {}
+        let hasChange = false
+        if (input.patch.defaultBackend !== undefined) {
+          if (!isValidMemoryBackendId(input.patch.defaultBackend)) {
+            throw new MemoryError(
+              'invalid',
+              'defaultBackend must be "builtin" or a valid plugin backend id.',
+            )
           }
-          const layer = key as MemoryLayer
-          if (value === null || value === undefined) continue
-          if (!isValidMemoryBackendId(value)) {
-            throw new MemoryError('invalid', `Invalid backend id for layer "${layer}".`)
+          if (input.patch.defaultBackend !== this.providers.defaultBackend) {
+            this.assertKnownBackendForConfig(input.patch.defaultBackend, null)
           }
-          if (value !== this.providers.layerOverrides?.[layer]) {
-            this.assertKnownBackendForConfig(value, layer)
-          }
-          overrides[layer] = value
+          validatedPatch.defaultBackend = input.patch.defaultBackend
+          hasChange = true
         }
+        if (input.patch.layerOverrides !== undefined) {
+          if (!isRecord(input.patch.layerOverrides)) {
+            throw new MemoryError('invalid', 'layerOverrides must be an object.')
+          }
+          const validatedOverrides: MemoryLayerOverrides = {}
+          for (const [key, value] of Object.entries(input.patch.layerOverrides)) {
+            if (!(MEMORY_LAYERS as readonly string[]).includes(key)) {
+              throw new MemoryError('invalid', `Unknown memory layer "${key}".`)
+            }
+            if (value === undefined) continue
+            const layer = key as MemoryLayer
+            if (value === null) {
+              validatedOverrides[layer] = null
+              hasChange = true
+              continue
+            }
+            if (!isValidMemoryBackendId(value)) {
+              throw new MemoryError('invalid', `Invalid backend id for layer "${layer}".`)
+            }
+            if (value !== this.providers.layerOverrides?.[layer]) {
+              this.assertKnownBackendForConfig(value, layer)
+            }
+            validatedOverrides[layer] = value
+            hasChange = true
+          }
+          if (Object.keys(validatedOverrides).length > 0) {
+            validatedPatch.layerOverrides = validatedOverrides
+          }
+        }
+        if (!hasChange) {
+          throw new MemoryError(
+            'invalid',
+            'patch must specify defaultBackend or at least one layer override.',
+          )
+        }
+        next = applyMemoryProvidersPatch(this.providers, validatedPatch)
+      } else {
+        if (!('defaultBackend' in input) || !isValidMemoryBackendId(input.defaultBackend)) {
+          throw new MemoryError(
+            'invalid',
+            'defaultBackend must be "builtin" or a valid plugin backend id.',
+          )
+        }
+        if (input.defaultBackend !== this.providers.defaultBackend) {
+          this.assertKnownBackendForConfig(input.defaultBackend, null)
+        }
+
+        const overrides: MemoryLayerOverrides = {}
+        const rawOverrides = 'layerOverrides' in input ? input.layerOverrides : undefined
+        if (rawOverrides !== undefined) {
+          if (!isRecord(rawOverrides)) {
+            throw new MemoryError('invalid', 'layerOverrides must be an object.')
+          }
+          for (const [key, value] of Object.entries(rawOverrides)) {
+            if (!(MEMORY_LAYERS as readonly string[]).includes(key)) {
+              throw new MemoryError('invalid', `Unknown memory layer "${key}".`)
+            }
+            const layer = key as MemoryLayer
+            if (value === null || value === undefined) continue
+            if (!isValidMemoryBackendId(value)) {
+              throw new MemoryError('invalid', `Invalid backend id for layer "${layer}".`)
+            }
+            if (value !== this.providers.layerOverrides?.[layer]) {
+              this.assertKnownBackendForConfig(value, layer)
+            }
+            overrides[layer] = value
+          }
+        }
+
+        next =
+          Object.keys(overrides).length > 0
+            ? { defaultBackend: input.defaultBackend, layerOverrides: overrides }
+            : { defaultBackend: input.defaultBackend }
       }
 
-      const next: MemoryProvidersConfig =
-        Object.keys(overrides).length > 0
-          ? { defaultBackend: input.defaultBackend, layerOverrides: overrides }
-          : { defaultBackend: input.defaultBackend }
       await this.persistSettings({ providers: next })
       this.providers = next
       this.deps.log('info', `Memory routing updated: default=${next.defaultBackend}`)
       this.changed()
-      return cloneProvidersConfig(this.providers)
+      return cloneMemoryProvidersConfig(this.providers)
     })
   }
 
@@ -460,7 +515,7 @@ export class MemoryService {
   syncApplyProviders(input: MemoryProvidersConfig): Promise<void> {
     return this.exclusive(async () => {
       const normalized = normalizeMemoryProvidersConfig(input)
-      if (providersEqual(this.providers, normalized)) return
+      if (memoryProvidersEqual(this.providers, normalized)) return
       await this.persistSettings({ providers: normalized })
       this.providers = normalized
       this.changed()
@@ -970,7 +1025,7 @@ export class MemoryService {
         global,
         projects,
         importable,
-        providers: cloneProvidersConfig(this.providers),
+        providers: cloneMemoryProvidersConfig(this.providers),
         availableBackends,
         layers,
       }

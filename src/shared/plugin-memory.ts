@@ -156,6 +156,26 @@ export interface MemoryProvidersConfig {
   layerOverrides?: MemoryLayerOverrides
 }
 
+/**
+ * Incremental patch for updating memory provider routing without clobbering unrelated fields.
+ * Only keys present on the patch are modified; omitted keys preserve the host's current values,
+ * and setting a layer override to `null` clears that override so it inherits `defaultBackend`.
+ */
+export interface MemoryProvidersPatch {
+  defaultBackend?: MemoryBackendId
+  layerOverrides?: MemoryLayerOverrides
+}
+
+/**
+ * Payload accepted by `memory.setProviders`:
+ * - Full `MemoryProvidersConfig` (legacy whole-config replace semantics).
+ * - Full `MemoryProvidersConfig` paired with `patch` (backward-compatible hybrid: new hosts apply
+ *   `patch` atomically against current state, while older hosts fall back to the full fields).
+ * - Patch-only `{ patch }` when talking directly to a host that supports patch semantics.
+ */
+export type MemoryProvidersUpdate =
+  (MemoryProvidersConfig & { patch?: MemoryProvidersPatch }) | { patch: MemoryProvidersPatch }
+
 /** Portable scope passed to memory backend plugins (never contains local filesystem paths). */
 export type PluginMemoryScope =
   | { layer: 'global' }

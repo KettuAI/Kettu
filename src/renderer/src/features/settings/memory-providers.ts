@@ -3,11 +3,17 @@ import type {
   MemoryLayer,
   MemoryLayerBackendState,
   MemoryLayerBackendStatus,
-  MemoryLayerOverrides,
   MemoryOverview,
   MemoryProvidersConfig,
   PluginMemoryBackendInfo,
 } from '@shared/memory'
+import {
+  buildDefaultProviderChange,
+  buildLayerOverrideChange,
+  buildResetLayerProviderChange,
+  type MemoryProviderMutationTarget,
+  type RoutedPartialBackend,
+} from '@shared/memory-providers'
 import {
   BUILTIN_MEMORY_BACKEND_ID,
   BUILTIN_MEMORY_CAPABILITIES,
@@ -15,6 +21,14 @@ import {
   MEMORY_LAYERS,
   parsePluginMemoryBackendId,
 } from '@shared/plugin-memory'
+
+export {
+  buildDefaultProviderChange,
+  buildLayerOverrideChange,
+  buildResetLayerProviderChange,
+  type MemoryProviderMutationTarget,
+  type RoutedPartialBackend,
+}
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { hostScope } from '@renderer/stores/host-scope'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
@@ -98,6 +112,21 @@ export function formatMemoryLayerNames(
   }
 }
 
+/** Control targets affected when changing the Default provider selector to `selected`. */
+export function defaultProviderMutationTargets(
+  selected: MemoryBackendId,
+  backends: readonly PluginMemoryBackendInfo[],
+): MemoryProviderMutationTarget[] {
+  const backend = backendInfoById(backends, selected)
+  if (backend && !MEMORY_LAYERS.every((layer) => backend.layers.includes(layer))) {
+    return [
+      'default',
+      ...backend.layers.map((layer): MemoryProviderMutationTarget => `layer:${layer}`),
+    ]
+  }
+  return ['default']
+}
+
 /**
  * Computes the next `MemoryProvidersConfig` when the user chooses a backend in the Default
  * provider selector. If the selected plugin only supports a strict subset of layers (e.g.
@@ -110,41 +139,10 @@ export function buildDefaultProviderUpdate(
   backends: readonly PluginMemoryBackendInfo[],
 ): {
   next: MemoryProvidersConfig
-  routedPartial: { backend: PluginMemoryBackendInfo; layers: MemoryLayer[] } | null
+  routedPartial: RoutedPartialBackend | null
 } {
-  if (selected === BUILTIN_MEMORY_BACKEND_ID) {
-    const overrides = cleanOverrides(current.layerOverrides)
-    return {
-      next:
-        Object.keys(overrides).length > 0
-          ? { defaultBackend: BUILTIN_MEMORY_BACKEND_ID, layerOverrides: overrides }
-          : { defaultBackend: BUILTIN_MEMORY_BACKEND_ID },
-      routedPartial: null,
-    }
-  }
-  const backend = backendInfoById(backends, selected)
-  const coversAllLayers =
-    backend !== null && MEMORY_LAYERS.every((layer) => backend.layers.includes(layer))
-  if (backend && !coversAllLayers) {
-    const overrides = cleanOverrides(current.layerOverrides)
-    for (const layer of backend.layers) {
-      overrides[layer] = backend.id
-    }
-    const nextDefault =
-      current.defaultBackend === backend.id ? BUILTIN_MEMORY_BACKEND_ID : current.defaultBackend
-    return {
-      next: { defaultBackend: nextDefault, layerOverrides: overrides },
-      routedPartial: { backend, layers: [...backend.layers] },
-    }
-  }
-  const overrides = cleanOverrides(current.layerOverrides)
-  return {
-    next:
-      Object.keys(overrides).length > 0
-        ? { defaultBackend: selected, layerOverrides: overrides }
-        : { defaultBackend: selected },
-    routedPartial: null,
-  }
+  const planned = buildDefaultProviderChange(current, selected, backends)
+  return { next: planned.next, routedPartial: planned.meta }
 }
 
 /** Computes the next `MemoryProvidersConfig` when changing one layer's override (`null` = inherit). */
@@ -153,12 +151,7 @@ export function buildLayerOverrideUpdate(
   layer: MemoryLayer,
   nextValue: MemoryBackendId | null,
 ): MemoryProvidersConfig {
-  const overrides = cleanOverrides(current.layerOverrides)
-  if (nextValue === null) delete overrides[layer]
-  else overrides[layer] = nextValue
-  return Object.keys(overrides).length > 0
-    ? { defaultBackend: current.defaultBackend, layerOverrides: overrides }
-    : { defaultBackend: current.defaultBackend }
+  return buildLayerOverrideChange(current, layer, nextValue).next
 }
 
 /**
@@ -170,39 +163,7 @@ export function buildResetLayerProviders(
   layer: MemoryLayer,
   backends: readonly PluginMemoryBackendInfo[] | undefined,
 ): MemoryProvidersConfig {
-  const overrides = cleanOverrides(current.layerOverrides)
-  if (current.defaultBackend === BUILTIN_MEMORY_BACKEND_ID) {
-    delete overrides[layer]
-  } else {
-    overrides[layer] = BUILTIN_MEMORY_BACKEND_ID
-  }
-  const defaultInfo = backendInfoById(backends, current.defaultBackend)
-  const allBuiltin = MEMORY_LAYERS.every((candidate) => {
-    const chosen = overrides[candidate] ?? current.defaultBackend
-    if (chosen === BUILTIN_MEMORY_BACKEND_ID) return true
-    if (
-      overrides[candidate] === undefined &&
-      defaultInfo &&
-      !defaultInfo.layers.includes(candidate)
-    ) {
-      return true
-    }
-    return false
-  })
-  if (allBuiltin) return { defaultBackend: BUILTIN_MEMORY_BACKEND_ID }
-  return Object.keys(overrides).length > 0
-    ? { defaultBackend: current.defaultBackend, layerOverrides: overrides }
-    : { defaultBackend: current.defaultBackend }
-}
-
-function cleanOverrides(raw: MemoryLayerOverrides | undefined): MemoryLayerOverrides {
-  const out: MemoryLayerOverrides = {}
-  if (!raw) return out
-  for (const layer of MEMORY_LAYERS) {
-    const value = raw[layer]
-    if (value) out[layer] = value
-  }
-  return out
+  return buildResetLayerProviderChange(current, layer, backends).next
 }
 
 /** Opens Marketplace › Plugins pre-filtered for memory plugins on `hostId`. */

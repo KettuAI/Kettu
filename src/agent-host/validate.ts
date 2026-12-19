@@ -124,7 +124,8 @@ import {
   type MemoryDraft,
   type MemoryLayer,
   type MemoryLayerOverrides,
-  type MemoryProvidersConfig,
+  type MemoryProvidersPatch,
+  type MemoryProvidersUpdate,
   type MemoryScope,
 } from '@shared/memory'
 import { isValidMemoryBackendId, MEMORY_LAYERS, PLUGIN_MEMORY_LIMITS } from '@shared/plugin-memory'
@@ -2844,27 +2845,69 @@ function memoryListParams(
   return out
 }
 
-function memoryProviders(params: unknown): MemoryProvidersConfig {
-  const o = fields(params)
-  const defaultBackend = memoryBackendId(o, 'defaultBackend')
-  if (o.layerOverrides === undefined) return { defaultBackend }
-  const rawOverrides = fields(o.layerOverrides)
+function memoryLayerOverrides(
+  raw: unknown,
+  prefix: string,
+  treatUndefinedAsNull: boolean,
+): MemoryLayerOverrides {
+  const rawOverrides = fields(raw)
   const layerOverrides: MemoryLayerOverrides = {}
   for (const [key, value] of Object.entries(rawOverrides)) {
     if (!(MEMORY_LAYERS as readonly string[]).includes(key)) {
       throw invalidParams(`Unknown memory layer ${key}`)
     }
     const layer = key as MemoryLayer
-    if (value === null || value === undefined) {
+    if (value === undefined) {
+      if (treatUndefinedAsNull) layerOverrides[layer] = null
+      continue
+    }
+    if (value === null) {
       layerOverrides[layer] = null
       continue
     }
     if (!isValidMemoryBackendId(value)) {
-      throw invalidParams(`layerOverrides.${layer} must be a valid backend id or null`)
+      throw invalidParams(`${prefix}.${layer} must be a valid backend id or null`)
     }
     layerOverrides[layer] = value
   }
-  return { defaultBackend, layerOverrides }
+  return layerOverrides
+}
+
+function memoryProvidersPatch(raw: unknown): MemoryProvidersPatch {
+  const o = fields(raw)
+  const patch: MemoryProvidersPatch = {}
+  let hasChange = false
+  if (o.defaultBackend !== undefined) {
+    patch.defaultBackend = memoryBackendId(o, 'defaultBackend')
+    hasChange = true
+  }
+  if (o.layerOverrides !== undefined) {
+    const layerOverrides = memoryLayerOverrides(o.layerOverrides, 'patch.layerOverrides', false)
+    if (Object.keys(layerOverrides).length > 0) {
+      patch.layerOverrides = layerOverrides
+      hasChange = true
+    }
+  }
+  if (!hasChange) {
+    throw invalidParams('patch must specify defaultBackend or at least one layer override')
+  }
+  return patch
+}
+
+function memoryProviders(params: unknown): MemoryProvidersUpdate {
+  const o = fields(params)
+  const patch = o.patch !== undefined ? memoryProvidersPatch(o.patch) : undefined
+  if (patch !== undefined && o.defaultBackend === undefined && o.layerOverrides === undefined) {
+    return { patch }
+  }
+  const defaultBackend = memoryBackendId(o, 'defaultBackend')
+  if (o.layerOverrides === undefined) {
+    return patch !== undefined ? { defaultBackend, patch } : { defaultBackend }
+  }
+  const layerOverrides = memoryLayerOverrides(o.layerOverrides, 'layerOverrides', true)
+  return patch !== undefined
+    ? { defaultBackend, layerOverrides, patch }
+    : { defaultBackend, layerOverrides }
 }
 
 function memoryText(o: Fields, key: string, max: number, blank: boolean): string {

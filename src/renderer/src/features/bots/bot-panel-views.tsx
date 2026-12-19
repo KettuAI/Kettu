@@ -88,7 +88,7 @@ import {
 import {
   backendDisplayName,
   backendDotTone,
-  buildResetLayerProviders,
+  buildResetLayerProviderChange,
   openMemoryBackendPlugin,
   openMemoryPluginsInMarketplace,
   resolveLayerStatus,
@@ -103,7 +103,7 @@ import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { openBotMemoryDoc } from '@renderer/stores/bot-panel'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
-import { useMemoryChanges } from '@renderer/stores/memory'
+import { enqueueMemoryProvidersChange, useMemoryChanges } from '@renderer/stores/memory'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openViewer } from '@renderer/stores/viewer'
 import { openSettings } from '@renderer/stores/view'
@@ -402,8 +402,12 @@ export function BotMemorySection({
     if (resetting) return
     setResetting(true)
     try {
-      const next = buildResetLayerProviders(providers, 'bot', backends)
-      await hostAt(home, 'memory.setProviders', next)
+      await enqueueMemoryProvidersChange(home, {
+        targets: ['layer:bot'],
+        fallbackBase: providers,
+        plan: (base) => buildResetLayerProviderChange(base, 'bot', backends),
+        submit: (update) => hostAt(home, 'memory.setProviders', update),
+      })
       await refreshBotMemoryOverview(home)
       toast(
         t('settings:memory.degraded.switchedBuiltinToast', {
