@@ -2,7 +2,17 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import type { Stats } from 'node:fs'
-import { lstat, mkdir, open, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises'
+import {
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  rename,
+  rmdir,
+  stat,
+  unlink,
+  type FileHandle,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { applyReverseHunks, diffLinesMyers, hunksOfDiff, type DiffLineOp } from '@shared/diff-hunks'
 import { FILE_READ_LIMIT } from '@shared/files'
@@ -19,7 +29,7 @@ import type {
   TurnUndoResult,
   TurnUndoRootSummary,
 } from '@shared/turn-undo'
-import { preserveFileMode } from './files'
+import { preserveFileMode, writeHandleInPlace, type InPlaceHandle } from './files'
 import { folderName, isAbsolutePath, pathKey } from './paths'
 
 const BINARY_PROBE_BYTES = 8_000
@@ -1140,15 +1150,25 @@ export function diffFileDigests(
   return changed
 }
 
-async function writeInPlace(targetPath: string, bytes: Buffer): Promise<void> {
-  const handle = await open(targetPath, 'r+')
+type InPlaceHandleWrapper = (handle: FileHandle, targetPath: string) => InPlaceHandle
+
+async function writeInPlace(
+  targetPath: string,
+  bytes: Buffer,
+  maxBackupBytes: number,
+  wrapInPlaceHandle?: InPlaceHandleWrapper,
+): Promise<void> {
+  const rawHandle = await open(targetPath, 'r+')
+  const handle: InPlaceHandle = wrapInPlaceHandle
+    ? wrapInPlaceHandle(rawHandle, targetPath)
+    : rawHandle
   try {
-    await handle.truncate(0)
-    await handle.write(bytes, 0, bytes.length, 0)
-    await handle.sync()
-  } finally {
-    await handle.close()
+    await writeHandleInPlace(handle, bytes, maxBackupBytes)
+  } catch (error) {
+    await rawHandle.close().catch(() => {})
+    throw error
   }
+  await rawHandle.close()
 }
 
 async function replaceFileAtomic(
@@ -1157,9 +1177,11 @@ async function replaceFileAtomic(
   mode: number,
   nlink: number,
   platform: Platform,
+  maxBackupBytes: number,
+  wrapInPlaceHandle?: InPlaceHandleWrapper,
 ): Promise<void> {
   if (nlink > 1) {
-    await writeInPlace(targetPath, bytes)
+    await writeInPlace(targetPath, bytes, maxBackupBytes, wrapInPlaceHandle)
     return
   }
   const api = platform === 'win32' ? path.win32 : path.posix
@@ -1185,7 +1207,7 @@ async function replaceFileAtomic(
     await unlink(temp).catch(() => {})
     const code = (error as NodeJS.ErrnoException | undefined)?.code ?? ''
     if (platform !== 'win32' || !RENAME_REFUSED.has(code)) throw error
-    await writeInPlace(targetPath, bytes)
+    await writeInPlace(targetPath, bytes, maxBackupBytes, wrapInPlaceHandle)
   }
 }
 
@@ -1247,6 +1269,8 @@ interface RollbackRecord {
   plan: PlannedWrite
   createdDirs: string[]
   finalPath: string
+  mode?: number
+  nlink?: number
 }
 
 async function readCurrentDigest(
@@ -1302,6 +1326,8 @@ async function fileMatchesBytes(targetPath: string, expected: Buffer): Promise<b
 async function rollbackApplied(
   records: readonly RollbackRecord[],
   platform: Platform,
+  maxBackupBytes: number,
+  wrapInPlaceHandle?: InPlaceHandleWrapper,
 ): Promise<void> {
   for (let i = records.length - 1; i >= 0; i--) {
     const record = records[i]!
@@ -1313,9 +1339,11 @@ async function rollbackApplied(
           await replaceFileAtomic(
             finalPath,
             plan.originalBytes,
-            plan.originalMode ?? 0o666,
-            plan.originalNlink,
+            record.mode ?? plan.originalMode ?? 0o666,
+            record.nlink ?? plan.originalNlink,
             platform,
+            maxBackupBytes,
+            wrapInPlaceHandle,
           )
         }
       } else if (plan.action === 'delete' && plan.originalBytes !== null) {
@@ -1354,6 +1382,8 @@ export async function applyTurnUndo(options: {
   maxBytes?: number
   /** Optional hook for testing mid-write rollback on unexpected I/O errors or TOCTOU races. */
   beforeWrite?: (relative: string, index: number) => void | Promise<void>
+  /** Wraps the open FileHandle used during in-place writes, for tests. */
+  wrapInPlaceHandle?: InPlaceHandleWrapper
 }): Promise<TurnUndoResult> {
   const { workRoot, additionalRoots, entries, expectedDigests, platform } = options
   const maxBytes = options.maxBytes ?? FILE_READ_LIMIT
@@ -1405,7 +1435,7 @@ export async function applyTurnUndo(options: {
   }
 
   const recoverMidUndoChange = async (changedRelative: string): Promise<TurnUndoResult> => {
-    await rollbackApplied(applied, platform)
+    await rollbackApplied(applied, platform, maxBytes, options.wrapInPlaceHandle)
     const refreshed = await buildPlan(buildPlanOptions)
     const refreshedChanged = diffFileDigests(expectedDigests, refreshed.preview.fileDigests)
     return {
@@ -1468,20 +1498,24 @@ export async function applyTurnUndo(options: {
         restoredFiles.push(write.relative)
         countAppliedRoot(write)
       } else {
+        const mode = recheck.info?.mode ?? write.originalMode ?? 0o666
+        const nlink = recheck.info?.nlink ?? write.originalNlink
         await replaceFileAtomic(
           recheck.targetPath,
           write.writeBytes ?? Buffer.alloc(0),
-          recheck.info?.mode ?? write.originalMode ?? 0o666,
-          recheck.info?.nlink ?? write.originalNlink,
+          mode,
+          nlink,
           platform,
+          maxBytes,
+          options.wrapInPlaceHandle,
         )
-        applied.push({ plan: write, createdDirs: [], finalPath: recheck.targetPath })
+        applied.push({ plan: write, createdDirs: [], finalPath: recheck.targetPath, mode, nlink })
         revertedFiles.push(write.relative)
         countAppliedRoot(write)
       }
     }
   } catch (error) {
-    await rollbackApplied(applied, platform)
+    await rollbackApplied(applied, platform, maxBytes, options.wrapInPlaceHandle)
     throw error
   }
 
