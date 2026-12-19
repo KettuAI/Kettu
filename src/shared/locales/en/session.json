@@ -3292,6 +3292,7 @@
       "allow": "Allow access",
       "revoke": "Revoke",
       "revokedToast": "SSH access revoked and connections closed.",
+      "revokeNotFoundToast": "SSH access was not revoked; the lease may have already expired or ended.",
       "settledGranted_one": "Granted {{level}} SSH access to {{count}} server ({{duration}})",
       "settledGranted_other": "Granted {{level}} SSH access to {{count}} servers ({{duration}})",
       "settledRevoked_one": "Revoked SSH access to {{count}} server",

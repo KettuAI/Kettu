@@ -3150,6 +3150,7 @@
       "allow": "允许访问",
       "revoke": "撤销",
       "revokedToast": "已撤销 SSH 授权并强制断开连接。",
+      "revokeNotFoundToast": "未撤销 SSH 授权，该租约可能已过期或已结束。",
       "settledGranted_other": "已授予 {{count}} 台服务器的 SSH {{level}} 访问（{{duration}}）",
       "settledRevoked_other": "已撤销 {{count}} 台服务器的 SSH 访问",
       "settledDenied_other": "已拒绝 {{count}} 台服务器的 SSH 访问",
