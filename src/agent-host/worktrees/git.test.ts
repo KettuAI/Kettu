@@ -947,5 +947,192 @@ describe('createWorktreeGit', () => {
       const entries = git(project, 'worktree', 'list', '--porcelain')
       expect(entries).not.toContain('broken-dotgit-checkout')
     })
+
+    it('copies local files and runs setup in record.cwd for subdirectory single-repo worktrees (#7676)', async () => {
+      const monoRoot = path.join(dir, 'subdir-mono-setup')
+      const subDir = path.join(monoRoot, 'packages', 'web')
+      await mkdir(path.join(subDir, 'scripts'), { recursive: true })
+      git(monoRoot, 'init', '-q', '-b', 'main')
+      await commit(monoRoot, 'root.txt', 'root\n')
+      await commit(
+        monoRoot,
+        path.join('packages', 'web', 'scripts', 'setup.mjs'),
+        [
+          "import { readFileSync, realpathSync, writeFileSync } from 'node:fs'",
+          'writeFileSync(',
+          "  'setup-result.json',",
+          '  JSON.stringify({',
+          '    cwd: realpathSync(process.cwd()),',
+          "    envFile: readFileSync('.env', 'utf8'),",
+          '    wtPath: process.env.KETTU_WORKTREE_PATH,',
+          '    wtRoot: process.env.KETTU_WORKTREE_ROOT,',
+          '    projectPath: process.env.KETTU_PROJECT_PATH,',
+          '    repos: process.env.KETTU_WORKTREE_REPOSITORIES,',
+          '  }),',
+          ')',
+          '',
+        ].join('\n'),
+      )
+      await writeFile(path.join(subDir, '.worktreeinclude'), '.env\n')
+      await writeFile(path.join(subDir, '.env'), 'WEB_ENV=1\n')
+
+      const subReal = await realpath(subDir)
+      const manager = new WorktreeManager({
+        git: worktrees,
+        platform: PLATFORM,
+        settings: () => ({
+          branchTemplate: 'kettu/{slug}',
+          copy: [],
+          setup: `"${process.execPath}" scripts/setup.mjs`,
+          waitForSetup: true,
+        }),
+        root: () => null,
+        env: async () => ({
+          ...process.env,
+          ...ENV,
+          ...(PLATFORM === 'win32' ? {} : { SHELL: '/bin/sh' }),
+        }),
+        log: () => {},
+      })
+
+      const record = await manager.create(subReal, { base: 'main', text: 'subdir setup' })
+      expect(path.dirname(record.path)).toBe(path.join(dir, 'subdir-mono-setup-worktrees'))
+      expect(record.cwd).toBe(path.join(record.path, 'packages', 'web'))
+
+      const prepared = await manager.prepare(subReal, record, () => {})
+      expect(prepared).toEqual({ state: 'ready' })
+      expect(await readFile(path.join(record.cwd!, '.env'), 'utf8')).toBe('WEB_ENV=1\n')
+      expect(await isThere(path.join(record.path, '.env'))).toBe(false)
+
+      const setupResult = JSON.parse(
+        await readFile(path.join(record.cwd!, 'setup-result.json'), 'utf8'),
+      ) as {
+        cwd: string
+        envFile: string
+        wtPath: string
+        wtRoot: string
+        projectPath: string
+        repos: string
+      }
+      expect(setupResult).toEqual({
+        cwd: record.cwd,
+        envFile: 'WEB_ENV=1\n',
+        wtPath: record.cwd,
+        wtRoot: record.cwd,
+        projectPath: subReal,
+        repos: record.path,
+      })
+      expect(await isThere(path.join(record.path, 'setup-result.json'))).toBe(false)
+
+      // Recreating after removing the folder (keeping branch) also copies .env into record.cwd.
+      const inspected = await manager.inspect(subReal, record)
+      await manager.remove(subReal, record, { branch: 'keep', expected: inspected })
+      expect(await isThere(record.path)).toBe(false)
+      await manager.recreate(subReal, record)
+      expect(await readFile(path.join(record.cwd!, '.env'), 'utf8')).toBe('WEB_ENV=1\n')
+      expect(await isThere(path.join(record.path, '.env'))).toBe(false)
+    }, 15_000)
+
+    it('cleans leftover subdirectory single-repo worktrees when .git is gone and rejects mismatched paths (#7676)', async () => {
+      const monoRoot = path.join(dir, 'subdir-mono-leftover')
+      const subDir = path.join(monoRoot, 'packages', 'web')
+      await mkdir(subDir, { recursive: true })
+      git(monoRoot, 'init', '-q', '-b', 'main')
+      await commit(monoRoot, path.join('packages', 'web', 'index.ts'), 'export const v = 1\n')
+      const monoReal = await realpath(monoRoot)
+      const subReal = await realpath(subDir)
+
+      // 1. Half-deleted leftover recovery via inspect + remove when .git pointer is gone.
+      const record = await worktrees.create({
+        projectPath: subReal,
+        text: 'subdir leftover',
+        ...base,
+      })
+      expect(path.dirname(record.path)).toBe(path.join(dir, 'subdir-mono-leftover-worktrees'))
+      git(monoReal, 'worktree', 'remove', '--force', record.path)
+      git(monoReal, 'branch', '-D', record.branch)
+      await mkdir(path.join(record.path, 'node_modules'), { recursive: true })
+      await writeFile(path.join(record.path, 'node_modules', 'pkg.json'), '{}')
+
+      const leftoverState = await worktrees.inspect(subReal, record)
+      expect(leftoverState).toMatchObject({ exists: true, branchExists: false, uncommitted: 0 })
+      expect(
+        await worktrees.remove(subReal, record, { branch: 'delete', expected: leftoverState }),
+      ).toEqual({ branchDeleted: true })
+      expect(await isThere(record.path)).toBe(false)
+
+      // 2. Mid-remove Windows EBUSY partial deletion: git unregisters worktree, removes .git, then fails rmdir.
+      const ebusyRecord = await worktrees.create({
+        projectPath: subReal,
+        text: 'subdir ebusy partial',
+        ...base,
+      })
+      const ebusyState = await worktrees.inspect(subReal, ebusyRecord)
+      let injectedPartial = false
+      const ebusyWorktrees = createWorktreeGit({
+        exec: async (cmd, args, opts) => {
+          if (
+            !injectedPartial &&
+            cmd === 'git' &&
+            args.includes('worktree') &&
+            args.includes('remove')
+          ) {
+            injectedPartial = true
+            git(monoReal, 'worktree', 'remove', '--force', ebusyRecord.path)
+            await mkdir(path.join(ebusyRecord.path, 'node_modules'), { recursive: true })
+            await writeFile(path.join(ebusyRecord.path, 'node_modules', 'locked.txt'), 'busy')
+            return {
+              stdout: '',
+              stderr: `error: failed to delete '${ebusyRecord.path}': Resource busy`,
+              code: 128,
+              signal: null,
+              failure: null,
+              message: '',
+            }
+          }
+          return exec(cmd, args, opts)
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+        removeRetryDelaysMs: [1],
+      })
+      expect(
+        await ebusyWorktrees.remove(subReal, ebusyRecord, {
+          branch: 'delete',
+          expected: ebusyState,
+        }),
+      ).toEqual({ branchDeleted: true })
+      expect(await isThere(ebusyRecord.path)).toBe(false)
+
+      // 3. Corrupted leftover (missing .git) is cleaned and recreated for a subdirectory project.
+      const recreateRecord = await worktrees.create({
+        projectPath: subReal,
+        text: 'subdir recreate missing dotgit',
+        ...base,
+      })
+      await rm(path.join(recreateRecord.path, '.git'), { force: true })
+      expect(await worktrees.isIntact!(recreateRecord)).toBe(false)
+      await worktrees.recreate(subReal, recreateRecord)
+      expect(await worktrees.isIntact!(recreateRecord)).toBe(true)
+      expect(await isThere(recreateRecord.cwd!)).toBe(true)
+
+      // 4. Safety: old mismatched `<subdir>-worktrees` path and repo root itself are never treated as safe leftovers.
+      const fakeSubBeside = path.join(monoReal, 'packages', 'web-worktrees', 'unrelated')
+      await mkdir(fakeSubBeside, { recursive: true })
+      await writeFile(path.join(fakeSubBeside, 'keep.txt'), 'safe')
+      for (const unsafePath of [fakeSubBeside, monoReal]) {
+        const forged: WorktreeRecord = { ...record, path: unsafePath }
+        const forgedState = await worktrees.inspect(subReal, forged)
+        expect(forgedState.exists).toBe(false)
+        await expect(
+          worktrees.remove(subReal, forged, {
+            branch: 'keep',
+            expected: { ...forgedState, exists: true },
+          }),
+        ).rejects.toMatchObject({ code: 'conflict' })
+      }
+      expect(await isThere(path.join(fakeSubBeside, 'keep.txt'))).toBe(true)
+      expect(await isThere(path.join(monoReal, '.git'))).toBe(true)
+    }, 15_000)
   })
 })

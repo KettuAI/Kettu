@@ -319,3 +319,152 @@ describe('WorktreeManager.remove setup teardown (#6478)', () => {
     await activePrep
   })
 })
+
+describe('WorktreeManager subdirectory single-repo targets (#7676)', () => {
+  it('targets record.cwd for single-repo copyLocalFiles, recreate, and runSetup while keying logs on record.path', async () => {
+    const copyCalls: Array<{ source: string; target: string; extra: string[] }> = []
+    const setupCalls: Array<{
+      command: string
+      cwd: string
+      projectPath: string
+      repositories: string[] | undefined
+    }> = []
+
+    const manager = new WorktreeManager({
+      git: makeGitStub({
+        copyLocalFiles: async (source, target, extra) => {
+          copyCalls.push({ source, target, extra })
+          return { copied: ['.env'], skipped: [] }
+        },
+        runSetup: async (command, options) => {
+          setupCalls.push({
+            command,
+            cwd: options.cwd,
+            projectPath: options.projectPath,
+            repositories: options.repositories,
+          })
+          options.onOutput?.('subdir setup ok\n')
+          return { exitCode: 0, timedOut: false, tail: '' }
+        },
+      }),
+      platform: PLATFORM,
+      settings: () => ({
+        branchTemplate: 'kettu/{slug}',
+        copy: ['.env'],
+        setup: './scripts/setup.sh',
+        waitForSetup: true,
+      }),
+      root: () => null,
+      env: async () => ({}),
+      log: () => undefined,
+    })
+
+    const projectPath = '/work/monorepo/packages/web'
+    const record = makeRecord({
+      path: '/work/monorepo-worktrees/fix-subdir',
+      cwd: '/work/monorepo-worktrees/fix-subdir/packages/web',
+    })
+
+    const states: PrepareState[] = []
+    const result = await manager.prepare(projectPath, record, (state) => states.push(state))
+    expect(result).toEqual({ state: 'ready' })
+    expect(states).toEqual([{ state: 'setup' }, { state: 'ready' }])
+    expect(copyCalls).toEqual([
+      {
+        source: projectPath,
+        target: '/work/monorepo-worktrees/fix-subdir/packages/web',
+        extra: ['.env'],
+      },
+    ])
+    expect(setupCalls).toEqual([
+      {
+        command: './scripts/setup.sh',
+        cwd: '/work/monorepo-worktrees/fix-subdir/packages/web',
+        projectPath,
+        repositories: ['/work/monorepo-worktrees/fix-subdir'],
+      },
+    ])
+    expect(manager.setupLog(record.path)).toEqual({
+      log: 'subdir setup ok\n',
+      start: 0,
+      end: 'subdir setup ok\n'.length,
+    })
+
+    await manager.recreate(projectPath, record)
+    await manager.copyLocalFiles(projectPath, record)
+    expect(copyCalls).toHaveLength(3)
+    expect(copyCalls[1]?.target).toBe('/work/monorepo-worktrees/fix-subdir/packages/web')
+    expect(copyCalls[2]?.target).toBe('/work/monorepo-worktrees/fix-subdir/packages/web')
+  })
+
+  it('preserves record.path targeting for root single-repo and multi-repo task-folder worktrees', async () => {
+    const copyCalls: Array<{ source: string; target: string }> = []
+    const setupCwds: string[] = []
+    const setupRepos: Array<string[] | undefined> = []
+
+    const manager = new WorktreeManager({
+      git: makeGitStub({
+        copyLocalFiles: async (source, target) => {
+          copyCalls.push({ source, target })
+          return { copied: [], skipped: [] }
+        },
+        runSetup: async (_command, options) => {
+          setupCwds.push(options.cwd)
+          setupRepos.push(options.repositories)
+          return { exitCode: 0, timedOut: false, tail: '' }
+        },
+      }),
+      platform: PLATFORM,
+      settings: () => ({
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: 'echo ok',
+        waitForSetup: true,
+      }),
+      root: () => null,
+      env: async () => ({}),
+      log: () => undefined,
+    })
+
+    const rootRecord = makeRecord({ path: '/work/project-worktrees/root-task' })
+    expect(await manager.prepare('/work/project', rootRecord, () => undefined)).toEqual({
+      state: 'ready',
+    })
+
+    const multiRecord = makeRecord({
+      path: '/work/ws-worktrees/ws-multi-task',
+      cwd: '/work/ws-worktrees/ws-multi-task/ws',
+      repositories: [
+        {
+          repo: '/work/ws/api',
+          path: '/work/ws-worktrees/ws-multi-task/ws/api',
+          base: 'main',
+          baseOid: '0123456789abcdef',
+        },
+        {
+          repo: '/work/extra',
+          path: '/work/ws-worktrees/ws-multi-task/extra',
+          base: 'main',
+          baseOid: '0123456789abcdef',
+        },
+      ],
+    })
+    expect(await manager.prepare('/work/ws', multiRecord, () => undefined)).toEqual({
+      state: 'ready',
+    })
+
+    expect(copyCalls).toEqual([
+      { source: '/work/project', target: '/work/project-worktrees/root-task' },
+      { source: '/work/ws/api', target: '/work/ws-worktrees/ws-multi-task/ws/api' },
+      { source: '/work/extra', target: '/work/ws-worktrees/ws-multi-task/extra' },
+    ])
+    expect(setupCwds).toEqual([
+      '/work/project-worktrees/root-task',
+      '/work/ws-worktrees/ws-multi-task',
+    ])
+    expect(setupRepos).toEqual([
+      ['/work/project-worktrees/root-task'],
+      ['/work/ws-worktrees/ws-multi-task/ws/api', '/work/ws-worktrees/ws-multi-task/extra'],
+    ])
+  })
+})

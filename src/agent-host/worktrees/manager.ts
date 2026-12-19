@@ -331,10 +331,7 @@ export class WorktreeManager {
    */
   async copyLocalFiles(projectPath: string, record: WorktreeRecord): Promise<void> {
     const { copy } = this.settings(projectPath)
-    const pairs =
-      record.repositories && record.repositories.length > 0
-        ? record.repositories.map((entry) => ({ source: entry.repo, target: entry.path }))
-        : [{ source: projectPath, target: record.path }]
+    const pairs = this.copyTargets(projectPath, record)
     for (const pair of pairs) {
       try {
         await this.deps.git.copyLocalFiles(pair.source, pair.target, copy)
@@ -390,10 +387,7 @@ export class WorktreeManager {
       state: 'setup-failed',
       failure: { stage: 'setup', exitCode: null, message: t('worktree.setupStopped') },
     })
-    const copyTargets =
-      record.repositories && record.repositories.length > 0
-        ? record.repositories.map((entry) => ({ source: entry.repo, target: entry.path }))
-        : [{ source: projectPath, target: record.path }]
+    const copyTargets = this.copyTargets(projectPath, record)
     try {
       for (const target of copyTargets) {
         if (signal.aborted) return stopped()
@@ -423,12 +417,11 @@ export class WorktreeManager {
       return fail({ stage: 'setup', exitCode: null, message: messageOf(error) })
     }
     if (signal.aborted) return stopped()
-    const repoPaths =
-      record.repositories && record.repositories.length > 0
-        ? record.repositories.map((entry) => entry.path)
-        : [record.path]
+    const isTaskFolder = Boolean(record.repositories && record.repositories.length > 0)
+    const setupCwd = isTaskFolder ? record.path : (record.cwd ?? record.path)
+    const repoPaths = isTaskFolder ? record.repositories!.map((entry) => entry.path) : [record.path]
     const run = await this.deps.git.runSetup(settings.setup, {
-      cwd: record.path,
+      cwd: setupCwd,
       projectPath,
       env,
       branch: record.branch,
@@ -442,7 +435,7 @@ export class WorktreeManager {
       },
     })
     if (signal.aborted) {
-      this.deps.log('info', `Worktree setup stopped in ${record.path}`)
+      this.deps.log('info', `Worktree setup stopped in ${setupCwd}`)
       return stopped()
     }
     if (run.exitCode === 0 && !run.timedOut) {
@@ -450,12 +443,22 @@ export class WorktreeManager {
       return { state: 'ready' }
     }
     const reason = run.timedOut ? 'timed out' : 'failed'
-    this.deps.log('warn', `Worktree setup ${reason} in ${record.path} (${run.exitCode ?? '-'})`)
+    this.deps.log('warn', `Worktree setup ${reason} in ${setupCwd} (${run.exitCode ?? '-'})`)
     return fail({
       stage: 'setup',
       exitCode: run.exitCode,
       message: lastLines(run.tail || this.setupLog(record.path).log),
     })
+  }
+
+  private copyTargets(
+    projectPath: string,
+    record: WorktreeRecord,
+  ): Array<{ source: string; target: string }> {
+    if (record.repositories && record.repositories.length > 0) {
+      return record.repositories.map((entry) => ({ source: entry.repo, target: entry.path }))
+    }
+    return [{ source: projectPath, target: record.cwd ?? record.path }]
   }
 
   private clearSetupLog(key: string): void {
