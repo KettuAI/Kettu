@@ -2,6 +2,8 @@
 // switching branches, and committing or discarding changed files.
 // Nothing here forces a push or merges; a branch that has diverged is refused before this runs.
 
+import { lstat, readdir, realpath } from 'node:fs/promises'
+import { join } from 'node:path'
 import {
   GITHUB_PULL_REQUEST_URL,
   isRepositoryName,
@@ -11,6 +13,7 @@ import {
   type RepositoryVisibility,
 } from '@shared/git'
 import { t } from '../i18n'
+import { insideRoot } from './details'
 import { failureText, type Exec, type ExecResult } from './exec'
 
 export const SYNC_TIMEOUT_MS = 60_000
@@ -126,9 +129,181 @@ const literal = (command: string, ...args: string[]): string[] => [
   ...args,
 ]
 
+function foldPath(path: string): string {
+  return path.normalize('NFD').toLowerCase()
+}
+
+// Checks whether two repository-relative paths name the exact same on-disk directory entry
+// (e.g. a case-only or Unicode-normalization alias on macOS/Windows), without treating distinct
+// hard links as the same entry or following symlinks.
+async function isSameDirectoryEntry(root: string, relA: string, relB: string): Promise<boolean> {
+  if (relA === relB) return true
+  const segsA = relA.split('/')
+  const segsB = relB.split('/')
+  if (segsA.length !== segsB.length) return false
+
+  let dirA = root
+  let dirB = root
+  for (let i = 0; i < segsA.length; i++) {
+    const segA = segsA[i]!
+    const segB = segsB[i]!
+    const nextA = join(dirA, segA)
+    const nextB = join(dirB, segB)
+    if (segA !== segB) {
+      let infoA
+      let infoB
+      try {
+        ;[infoA, infoB] = await Promise.all([
+          lstat(nextA, { bigint: true }),
+          lstat(nextB, { bigint: true }),
+        ])
+      } catch {
+        return false
+      }
+      if (infoA.ino === 0n || infoB.ino === 0n) {
+        if (infoA.isSymbolicLink() || infoB.isSymbolicLink()) return false
+        try {
+          if ((await realpath(nextA)) !== (await realpath(nextB))) return false
+        } catch {
+          return false
+        }
+      } else if (infoA.dev !== infoB.dev || infoA.ino !== infoB.ino) {
+        return false
+      }
+      let entries: string[]
+      try {
+        entries = await readdir(dirA)
+      } catch {
+        return false
+      }
+      if (entries.includes(segA) && entries.includes(segB)) return false
+    }
+    dirA = nextA
+    dirB = nextB
+  }
+  return true
+}
+
+async function isPathSelected(
+  root: string,
+  candidateRel: string,
+  selectedExact: ReadonlySet<string>,
+  selectedFolded: ReadonlyMap<string, readonly string[]>,
+): Promise<boolean> {
+  if (selectedExact.has(candidateRel)) return true
+  const aliases = selectedFolded.get(foldPath(candidateRel))
+  if (!aliases) return false
+  for (const selected of aliases) {
+    if (await isSameDirectoryEntry(root, candidateRel, selected)) return true
+  }
+  return false
+}
+
+async function hasUnselectedDescendant(
+  root: string,
+  dirRel: string,
+  selectedExact: ReadonlySet<string>,
+  selectedFolded: ReadonlyMap<string, readonly string[]>,
+): Promise<boolean> {
+  const entries = await readdir(join(root, ...dirRel.split('/')), { withFileTypes: true })
+  // An empty directory cannot appear in git status, so it is never covered by selected files.
+  if (entries.length === 0) return true
+  for (const entry of entries) {
+    const childRel = `${dirRel}/${entry.name}`
+    if (entry.isDirectory()) {
+      if (await hasUnselectedDescendant(root, childRel, selectedExact, selectedFolded)) return true
+    } else if (!(await isPathSelected(root, childRel, selectedExact, selectedFolded))) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Ensures no selected rename's `oldPath` (or one of its ancestor segments) is occupied on disk by
+ * an unselected file, symlink, or directory before any write runs. Returns the `oldPath`s that are
+ * directories whose descendants are all covered by `files`.
+ */
+export async function assertRenameOldPathsSafe(
+  root: string,
+  files: readonly ChangedFile[],
+  mode: 'commit' | 'discard',
+): Promise<Set<string>> {
+  const renamed = files.filter((file) => file.status === 'renamed' && file.oldPath !== null)
+  const coveredDirectoryOldPaths = new Set<string>()
+  if (renamed.length === 0) return coveredDirectoryOldPaths
+
+  const selectedExact = new Set<string>()
+  const selectedFolded = new Map<string, string[]>()
+  for (const file of files) {
+    selectedExact.add(file.path)
+    const key = foldPath(file.path)
+    const bucket = selectedFolded.get(key)
+    if (bucket) bucket.push(file.path)
+    else selectedFolded.set(key, [file.path])
+  }
+
+  for (const file of renamed) {
+    const oldPath = file.oldPath!
+    insideRoot(root, oldPath)
+    const segments = oldPath.split('/')
+    for (let i = 0; i < segments.length; i++) {
+      const rel = segments.slice(0, i + 1).join('/')
+      const full = join(root, ...segments.slice(0, i + 1))
+      let info
+      try {
+        info = await lstat(full)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') break
+        throw error
+      }
+      if (i < segments.length - 1) {
+        if (!info.isDirectory()) {
+          if (!(await isPathSelected(root, rel, selectedExact, selectedFolded))) {
+            throw new Error(
+              t(
+                mode === 'commit'
+                  ? 'git.commitRenameAncestorOccupied'
+                  : 'git.discardRenameAncestorOccupied',
+                { path: file.path, oldPath, blockingPath: rel },
+              ),
+            )
+          }
+          break
+        }
+        continue
+      }
+      if (info.isDirectory()) {
+        if (await hasUnselectedDescendant(root, oldPath, selectedExact, selectedFolded)) {
+          throw new Error(
+            t(
+              mode === 'commit'
+                ? 'git.commitRenameOldPathOccupied'
+                : 'git.discardRenameOldPathOccupied',
+              { path: file.path, oldPath },
+            ),
+          )
+        }
+        coveredDirectoryOldPaths.add(oldPath)
+      } else if (!(await isPathSelected(root, oldPath, selectedExact, selectedFolded))) {
+        throw new Error(
+          t(
+            mode === 'commit'
+              ? 'git.commitRenameOldPathOccupied'
+              : 'git.discardRenameOldPathOccupied',
+            { path: file.path, oldPath },
+          ),
+        )
+      }
+    }
+  }
+  return coveredDirectoryOldPaths
+}
+
 /**
  * Commits the working tree state of `files`, from the repository root, and nothing else: the
- * index's other entries stay as they were. A rename takes its old path along.
+ * index's other entries stay as they were. A rename takes its old path along, refusing when an
+ * unselected file or folder occupies that old path.
  */
 export async function commitFiles(
   exec: Exec,
@@ -136,11 +311,20 @@ export async function commitFiles(
   message: string,
   files: readonly ChangedFile[],
 ): Promise<string> {
+  const coveredDirectoryOldPaths = await assertRenameOldPathsSafe(root, files, 'commit')
   // A partial commit takes only paths git knows; a staged deletion would make `git add` fail.
   const untracked = files.filter((file) => file.status === 'untracked').map((file) => file.path)
-  const paths = files.flatMap((file) =>
-    file.status === 'renamed' && file.oldPath !== null ? [file.path, file.oldPath] : [file.path],
-  )
+  const paths = [
+    ...new Set(
+      files.flatMap((file) =>
+        file.status === 'renamed' &&
+        file.oldPath !== null &&
+        !coveredDirectoryOldPaths.has(file.oldPath)
+          ? [file.path, file.oldPath]
+          : [file.path],
+      ),
+    ),
+  ]
   const added =
     untracked.length > 0
       ? await run(exec, root, 'git', literal('add', '--', ...untracked), COMMIT_TIMEOUT_MS)
@@ -206,25 +390,42 @@ export async function discardFiles(
         restore.push(file.path)
     }
   }
+  await assertRenameOldPathsSafe(root, files, 'discard')
   const logs: string[] = []
-  if (remove.length > 0) {
+  const uniqueRemove = [...new Set(remove)]
+  const uniqueRestore = [...new Set(restore)]
+  const uniqueClean = [...new Set(clean)]
+  if (uniqueRemove.length > 0) {
     logs.push(
       await run(
         exec,
         root,
         'git',
-        literal('rm', '-f', '--quiet', '--', ...remove),
+        literal('rm', '-f', '--quiet', '--', ...uniqueRemove),
         DISCARD_TIMEOUT_MS,
       ),
     )
   }
-  if (restore.length > 0) {
-    const args = literal('restore', '--source=HEAD', '--staged', '--worktree', '--', ...restore)
+  if (uniqueRestore.length > 0) {
+    const args = literal(
+      'restore',
+      '--source=HEAD',
+      '--staged',
+      '--worktree',
+      '--',
+      ...uniqueRestore,
+    )
     logs.push(await run(exec, root, 'git', args, DISCARD_TIMEOUT_MS))
   }
-  if (clean.length > 0) {
+  if (uniqueClean.length > 0) {
     logs.push(
-      await run(exec, root, 'git', literal('clean', '-f', '--', ...clean), DISCARD_TIMEOUT_MS),
+      await run(
+        exec,
+        root,
+        'git',
+        literal('clean', '-f', '--', ...uniqueClean),
+        DISCARD_TIMEOUT_MS,
+      ),
     )
   }
   return logs.filter(Boolean).join('\n')

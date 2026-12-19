@@ -85,6 +85,7 @@ import { nextPollDelayMs } from './github'
 import { createKnownGitlabHostsReader, viewCurrentMergeRequest } from './glab'
 import type { GlabFailureReason } from './gitlab'
 import {
+  assertRenameOldPathsSafe,
   commitFiles,
   createdPullRequest,
   createPullRequest,
@@ -2661,6 +2662,7 @@ export function createGitService(
       const status = await knownStatus(state)
       if (!status.repo) throw new Error(t('git.notRepository'))
       const files = await selectChanges(status, paths)
+      await assertRenameOldPathsSafe(status.repo.root, files, 'commit')
       return readCommitContext(exec, status.repo.root, files, status.head.oid === null)
     },
 

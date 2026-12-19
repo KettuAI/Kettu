@@ -59,7 +59,7 @@ export async function readCommitContext(
             '-M',
             'HEAD',
             '--',
-            ...(file.oldPath === null ? [] : [file.oldPath]),
+            ...(file.status === 'renamed' && file.oldPath !== null ? [file.oldPath] : []),
             file.path,
           ],
     )
