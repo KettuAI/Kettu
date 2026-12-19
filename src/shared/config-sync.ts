@@ -708,6 +708,9 @@ export interface ConfigSyncApi {
   onChange(listener: (state: ConfigSyncState) => void): () => void
 }
 
+/** Placeholder sync account ID used in local (unauthenticated / cloud-off) mode with self-hosted or plugin backends. */
+export const LOCAL_SYNC_ACCOUNT_ID = '__local__'
+
 /** 官方默认云端密文存储后端 ID。 */
 export const OFFICIAL_SYNC_BACKEND_ID = 'kettu-cloud'
 
