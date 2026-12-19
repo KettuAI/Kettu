@@ -128,6 +128,7 @@ interface Waiting {
   sessionId: string
   id: number
   origin: string
+  tabId?: string
   timer: ReturnType<typeof setTimeout>
   resolve(answer: BrowserOriginAnswer): void
 }
@@ -200,13 +201,20 @@ export class BrowserOrigins {
   }
 
   /** Waits for the user to answer a new origin; an unanswered one counts as a refusal. */
-  ask(sessionId: string, origin: string): Promise<BrowserOriginAnswer> {
+  ask(sessionId: string, origin: string, tabId?: string): Promise<BrowserOriginAnswer> {
     const id = this.nextId++
     this.show(sessionId, { id, origin, decision: null })
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.settle(id, 'timeout'), this.deps.waitMs ?? ORIGIN_WAIT_MS)
       timer.unref?.()
-      this.waiting.set(id, { sessionId, id, origin, timer, resolve })
+      this.waiting.set(id, {
+        sessionId,
+        id,
+        origin,
+        ...(tabId !== undefined ? { tabId } : {}),
+        timer,
+        resolve,
+      })
       this.deps.asked({ id, sessionId, origin })
       this.deps.changed(sessionId)
     })
@@ -232,6 +240,31 @@ export class BrowserOrigins {
   /** The request the pane draws for the session, while it waits and once it is answered. */
   requestOf(sessionId: string): BrowserOriginRequest | null {
     return this.shown.get(sessionId)?.request ?? null
+  }
+
+  /**
+   * Cancels pending origin requests initiated by a closed tab without touching other live tabs'
+   * pending prompts or the session's approved origins.
+   */
+  cancelTab(sessionId: string, tabId: string): void {
+    let cancelledShown = false
+    for (const [id, waiting] of [...this.waiting]) {
+      if (waiting.sessionId !== sessionId || waiting.tabId !== tabId) continue
+      if (this.shown.get(sessionId)?.request.id === id) {
+        this.clearShown(sessionId)
+        cancelledShown = true
+      }
+      this.settle(id, 'deny')
+    }
+    if (!cancelledShown || this.shown.has(sessionId)) return
+    let next: Waiting | null = null
+    for (const waiting of this.waiting.values()) {
+      if (waiting.sessionId === sessionId) next = waiting
+    }
+    if (next) {
+      this.show(sessionId, { id: next.id, origin: next.origin, decision: null })
+      this.deps.changed(sessionId)
+    }
   }
 
   /** A page is gone: whatever it waited for is refused, and its session's set goes with it. */
