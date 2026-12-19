@@ -5782,6 +5782,83 @@ describe('agent-started turns and empty turn_end deduplication', () => {
     }
   })
 
+  it('does not mark a completed normal Claude Code reply as turn_failed when result falsely sets is_error, while still showing genuine errors (#7739)', async () => {
+    const { sdk, connection, sessions } = await claudeSetup()
+    const normalReply = '## Done\n\nAll requested edits are complete.'
+    const genuineError = 'API Error: 503 Service Unavailable'
+    let turnCount = 0
+    sdk.script = (q) => {
+      turnCount++
+      q.running()
+      if (turnCount === 1) {
+        q.emit({
+          type: 'assistant',
+          uuid: 'uuid-normal-1',
+          parent_tool_use_id: null,
+          session_id: q.sessionId,
+          message: {
+            id: 'msg_normal_1',
+            model: 'claude-sonnet-5',
+            content: [{ type: 'text', text: normalReply }],
+          },
+        } as SdkMessage)
+        q.finish({
+          subtype: 'success',
+          is_error: true,
+          result: normalReply,
+          stop_reason: 'end_turn',
+          terminal_reason: 'completed',
+        })
+      } else {
+        q.emit({
+          type: 'assistant',
+          uuid: 'uuid-err-2',
+          parent_tool_use_id: null,
+          session_id: q.sessionId,
+          error: 'server_error',
+          message: {
+            id: 'msg_err_2',
+            model: '<synthetic>',
+            content: [{ type: 'text', text: genuineError }],
+          },
+        } as SdkMessage)
+        q.finish({
+          subtype: 'success',
+          is_error: true,
+          result: genuineError,
+          stop_reason: 'stop_sequence',
+        })
+      }
+    }
+
+    try {
+      const created = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
+      await sessions.prompt(created.id, [{ type: 'text', text: 'Apply edits' }])
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      const firstOpen = await sessions.open(created.id)
+      expect(
+        firstOpen.entries.filter((entry) => entry.kind === 'agent').map((entry) => entry.markdown),
+      ).toEqual([normalReply])
+      expect(firstOpen.entries.filter((entry) => entry.kind === 'notice')).toEqual([])
+      expect(sessions.summary(created.id).lastTurn).toMatchObject({ reason: 'end_turn' })
+
+      await sessions.prompt(created.id, [{ type: 'text', text: 'Next turn' }])
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      const secondOpen = await sessions.open(created.id)
+      const notices = secondOpen.entries.filter((entry) => entry.kind === 'notice')
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toMatchObject({
+        severity: 'error',
+        cause: 'turn_failed',
+        description: genuineError,
+      })
+    } finally {
+      connection.close()
+    }
+  })
+
   it('writes turn_end for agentTurns with thought/tool output, non-end_turn stop reasons, and user-initiated empty turns', async () => {
     const harness = fakeAgentHarness()
     const { sessions } = manager({}, { agents: harness.agents })

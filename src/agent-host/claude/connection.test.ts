@@ -43,6 +43,7 @@ import { NATIVE_SIDE_BOUNDARY, nativeSidePrompt } from '../side-chat'
 import {
   canUseClaudeGenerateSessionTitle,
   ClaudeConnection,
+  isFalseErrorClaudeResult,
   isRecognizedClaudeModel,
   promptContent,
   type ClaudeConnectionOptions,
@@ -2450,6 +2451,356 @@ describe('a turn', () => {
     await expect(
       s.connection.prompt(sessionId, [{ type: 'text', text: 'Hi' }]),
     ).rejects.toMatchObject({ kind: 'agent_error', message: rateLimitError })
+  })
+
+  it('completes normally when a false is_error result repeats a completed assistant reply (#7739)', async () => {
+    const reply = [
+      '## Summary',
+      '',
+      '- Updated the parser.',
+      '- Verified edge cases (including `Not logged in · Please run /login` docs).',
+    ].join('\n')
+
+    // 1. Standard non-synthetic assistant reply + result(subtype=success, is_error=true, result=reply).
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_normal_1', [{ type: 'text', text: reply }]))
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: `${reply.replace(/\n/g, '\r\n')}\r\n`,
+        stop_reason: 'end_turn',
+        terminal_reason: 'completed',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Summarize changes' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(target.entries()).toMatchObject([
+      { kind: 'agent', id: 'm:msg_normal_1', markdown: reply },
+    ])
+
+    // 2. Multi-step turn: tool call + failed tool_result -> final completed assistant reply with false is_error.
+    const finalReply = 'Recovered after reading the fallback file.'
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        assistant(query, 'msg_step_1', [
+          { type: 'text', text: 'Checking config...' },
+          { type: 'tool_use', id: 'tu_1', name: 'Read', input: { file_path: '/repo/missing.ts' } },
+        ]),
+        toolResult(query, 'tu_1', 'ENOENT', true),
+        assistant(query, 'msg_step_2', [{ type: 'thinking', thinking: 'Using fallback' }]),
+        assistant(query, 'msg_step_2', [{ type: 'text', text: finalReply }]),
+      )
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: finalReply,
+        stop_reason: null,
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Check config' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(target.entries().at(-1)).toMatchObject({
+      kind: 'agent',
+      id: 'm:msg_step_2#agent',
+      markdown: finalReply,
+    })
+
+    // 3. Streamed-only multi-block normal reply with false is_error (no assistant envelope).
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        {
+          type: 'stream_event',
+          event: {
+            type: 'message_start',
+            message: { id: 'msg_stream_1', model: 'claude-sonnet-5' },
+          },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'stream_event',
+          event: {
+            type: 'content_block_start',
+            index: 0,
+            content_block: { type: 'text', text: '' },
+          },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'stream_event',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'text_delta', text: 'First block' },
+          },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'stream_event',
+          event: { type: 'content_block_stop', index: 0 },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'stream_event',
+          event: {
+            type: 'content_block_start',
+            index: 1,
+            content_block: { type: 'text', text: '' },
+          },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'stream_event',
+          event: {
+            type: 'content_block_delta',
+            index: 1,
+            delta: { type: 'text_delta', text: 'Second block' },
+          },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'stream_event',
+          event: { type: 'content_block_stop', index: 1 },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+      )
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'First block\n\nSecond block',
+        stop_reason: 'end_turn',
+        terminal_reason: 'completed',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Stream two blocks' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+    // 4. collect() also resolves cleanly when result repeats the completed normal reply with is_error.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_collect_1', [{ type: 'text', text: 'Collected answer' }]))
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Collected answer',
+        stop_reason: 'end_turn',
+      })
+    }
+    await expect(s.connection.collect(sessionId, 'Collect')).resolves.toEqual(['Collected answer'])
+  })
+
+  it('still rejects genuine Claude Code errors even when assistant output preceded the result (#7739)', async () => {
+    // 1. Synthetic local command / error message without assistant.error field.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'assistant',
+        message: {
+          id: 'msg_syn_err',
+          model: '<synthetic>',
+          content: [{ type: 'text', text: 'Unknown skill: nope' }],
+        },
+        parent_tool_use_id: null,
+        uuid: 'u-syn-err',
+        session_id: query.sessionId,
+      } as SdkMessage)
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Unknown skill: nope',
+        stop_reason: 'stop_sequence',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: '/nope' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Unknown skill: nope' })
+
+    // 2. Non-synthetic assistant message explicitly tagged with assistant.error.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        assistant(query, 'msg_explicit_err', [{ type: 'text', text: 'Upstream overloaded' }], {
+          error: 'server_error',
+        }),
+      )
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Upstream overloaded',
+        stop_reason: 'end_turn',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Try again' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Upstream overloaded' })
+
+    // 3. Real assistant reply followed by a different error string in result.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_before_err', [{ type: 'text', text: 'Working on it.' }]))
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'API Error: 503 Service Unavailable',
+        stop_reason: 'end_turn',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'API Error: 503 Service Unavailable' })
+
+    // 4. Real assistant reply followed by error_during_execution or non-empty errors[].
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_exec_err', [{ type: 'text', text: 'Done.' }]))
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Done.',
+        errors: ['Stop hook failed'],
+        stop_reason: 'end_turn',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Done.' })
+
+    // 5. Real assistant reply with non-completed terminal_reason, tool_use stop_reason, or api_error_status.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_term_err', [{ type: 'text', text: 'Partial reply' }]))
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Partial reply',
+        stop_reason: 'end_turn',
+        terminal_reason: 'blocking_limit',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Partial reply' })
+
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_api_status', [{ type: 'text', text: 'Partial reply' }]))
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Partial reply',
+        stop_reason: 'end_turn',
+        terminal_reason: 'completed',
+        api_error_status: 500,
+      } as Partial<Extract<SdkMessage, { type: 'result' }>>)
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Partial reply' })
+
+    // 6. Real assistant message that invoked a client tool (never produced a final reply after tool_use).
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        assistant(query, 'msg_tool_only', [
+          { type: 'text', text: 'Running command...' },
+          { type: 'tool_use', id: 'tu_fail', name: 'Bash', input: { command: 'exit 1' } },
+        ]),
+      )
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Running command...',
+        stop_reason: 'end_turn',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run bash' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Running command...' })
+
+    // 7. Steered turn: aborted pre-steer reply must not suppress a post-steer error result.
+    let activeQuery!: FakeQuery
+    let startedSteeredTurn = false
+    s.sdk.script = (query) => {
+      activeQuery = query
+      if (!startedSteeredTurn) {
+        startedSteeredTurn = true
+        query.running()
+        query.emit(assistant(query, 'msg_pre_steer', [{ type: 'text', text: 'Pre-steer reply' }]))
+      }
+    }
+    const steered = s.connection.prompt(sessionId, [{ type: 'text', text: 'Start' }])
+    await settle()
+    await s.connection.steer(sessionId, [{ type: 'text', text: 'Redirect' }])
+    await settle()
+    activeQuery.emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Pre-steer reply',
+      stop_reason: null,
+      terminal_reason: 'aborted_streaming',
+      total_cost_usd: 0,
+      usage: {},
+      modelUsage: {},
+      session_id: activeQuery.sessionId,
+    } as SdkMessage)
+    activeQuery.finish({
+      subtype: 'success',
+      is_error: true,
+      result: 'Pre-steer reply',
+      stop_reason: 'end_turn',
+    })
+    await expect(steered).rejects.toMatchObject({
+      kind: 'agent_error',
+      message: 'Pre-steer reply',
+    })
+
+    // 8. Helper edge cases: tool_use stop_reason, non-success subtype, empty result.
+    const replyState = {
+      messageId: 'm1',
+      blocks: ['Done.'],
+      lastFrameBlocks: ['Done.'],
+      streamedBlocks: [],
+      hasToolUse: false,
+    }
+    const baseResult = {
+      type: 'result' as const,
+      subtype: 'success',
+      is_error: true,
+      result: 'Done.',
+      stop_reason: 'end_turn',
+      terminal_reason: 'completed',
+      total_cost_usd: 0,
+      usage: {},
+      modelUsage: {},
+      session_id: sessionId,
+    }
+    expect(isFalseErrorClaudeResult(baseResult, replyState, null)).toBe(true)
+    expect(
+      isFalseErrorClaudeResult({ ...baseResult, stop_reason: 'tool_use' }, replyState, null),
+    ).toBe(false)
+    expect(
+      isFalseErrorClaudeResult(
+        { ...baseResult, subtype: 'error_during_execution' },
+        replyState,
+        null,
+      ),
+    ).toBe(false)
+    expect(isFalseErrorClaudeResult({ ...baseResult, result: '   ' }, replyState, null)).toBe(false)
+    expect(isFalseErrorClaudeResult(baseResult, replyState, 'server_error')).toBe(false)
+    expect(isFalseErrorClaudeResult(baseResult, null, null)).toBe(false)
   })
 
   it('deletes a session once its Claude Code has exited, which writes it last', async () => {
