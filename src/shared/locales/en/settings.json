@@ -2833,7 +2833,8 @@
     },
     "away": {
       "reconnect": "Reconnect",
-      "switchAccount": "Switch account"
+      "switchAccount": "Switch account",
+      "wakeWsl": "Wake & connect"
     },
     "self": {
       "badge": "Local",
@@ -2856,6 +2857,8 @@
       "lanAt": "Local network · {{address}}",
       "ssh": "SSH",
       "sshAt": "SSH · {{target}}",
+      "wsl": "WSL",
+      "wslAt": "WSL · {{distro}}",
       "relay": "Kettu relay",
       "relayAt": "Kettu relay · {{region}}",
       "officialRelay": "Quality Relay Pool",
@@ -2935,6 +2938,11 @@
         "unreachable": "Offline · cannot reach the Kettu relay",
         "wrong_account": "Offline · sign in with the host owner’s account",
         "signed_out": "Offline · sign in to reach it from anywhere"
+      },
+      "wsl": {
+        "idle": "Ready to wake",
+        "disconnected": "Disconnected",
+        "stopped_externally": "Stopped externally"
       }
     },
     "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or open <link>Remote access</link>. “Add computer…” is for pairing links and SSH.",
@@ -2986,7 +2994,8 @@
       "tabs": {
         "label": "How to connect",
         "link": "Pairing link",
-        "ssh": "SSH"
+        "ssh": "SSH",
+        "wsl": "WSL"
       },
       "ssh": {
         "label": "SSH address",
@@ -3053,6 +3062,51 @@
           "add": "Add"
         }
       },
+      "wsl": {
+        "defaultBadge": "Default",
+        "note": "Connects directly via wsl.exe without sshd or port forwarding. Already-paired WSL hosts link in place without duplicating projects or sessions.",
+        "state": {
+          "running": "Running",
+          "stopped": "Stopped",
+          "installing": "Installing…"
+        },
+        "startup": {
+          "label": "Startup behavior"
+        },
+        "steps": {
+          "waking": "Waking WSL distribution…",
+          "connecting": "Checking WSL environment…",
+          "installing": "Install Kettu {{version}}",
+          "updating": "Update Kettu from {{from}} to {{to}}",
+          "adding": "Link this computer",
+          "opening": "Open encrypted channel"
+        },
+        "list": {
+          "label": "Local WSL distributions",
+          "refresh": "Refresh distributions",
+          "filter": "Filter distributions",
+          "clearFilter": "Clear filter",
+          "loading": "Reading local WSL distributions",
+          "empty": "No WSL distributions found. Install one in PowerShell with <code>wsl --install</code> and refresh.",
+          "noMatch": "No distribution matches “{{query}}”.",
+          "failed": "Could not list WSL distributions: {{detail}}",
+          "pick": "Add {{distro}}",
+          "added": "Added",
+          "openHost": "Open {{distro}} in Settings › Computers",
+          "waiting": "Waiting",
+          "addCount": "Add {{count}}",
+          "linkedExisting": "Linked to existing host “{{name}}” with all projects and sessions preserved."
+        },
+        "errors": {
+          "missing": "WSL is not installed on this computer. Install it in PowerShell with <code>wsl --install</code> and try again.",
+          "wsl1Inline": "Requires WSL 2. Upgrade in PowerShell with <code>wsl --set-version {{distro}} 2</code>.",
+          "uninitialized": "{{distro}} has not finished its first-time Linux user setup. Open it once in a terminal, create a user, and try again.",
+          "unsupported": "{{distro}} is not supported by the Kettu daemon (requires x64/arm64 Linux with glibc 2.28+, musl/Alpine is unsupported).",
+          "install": "Installing Kettu inside {{distro}} failed.",
+          "notRunning": "Kettu is installed in {{distro}}, but its daemon did not start. Run <code>kettu status</code> in WSL to inspect its log.",
+          "failed": "Could not add {{distro}}."
+        }
+      },
       "busy": "That computer is asking about another device. Try again in a moment.",
       "cooling_down": "That computer turned down several requests and takes none for 10 minutes.",
       "host_offline": "That computer is no longer on the relay, or no longer lets devices of the account find it."
@@ -3097,6 +3151,34 @@
       },
       "sshTarget": "SSH address",
       "sshNote": "Kettu reaches {{name}} with your own SSH config and agent, as ssh {{target}} does in a terminal.",
+      "wsl": {
+        "distro": "WSL distribution",
+        "modeSystemd": "systemd service",
+        "modeDirect": "managed directly by Kettu (no systemd)",
+        "wake": "Wake & connect",
+        "disconnect": "Disconnect",
+        "updating": "Updating to {{version}} in WSL…",
+        "otherHost": "The Kettu daemon inside {{distro}} has a different host key than {{name}}.",
+        "note": "Kettu connects to {{distro}} through a local wsl.exe encrypted bridge and keeps it alive while connected. Quitting Kettu or clicking Disconnect only releases Kettu’s own keepalive handle and never runs wsl --shutdown.",
+        "startup": {
+          "name": "Startup behavior",
+          "on_launch": "On launch",
+          "on_demand": "On demand",
+          "manual": "Manual",
+          "hint": {
+            "on_launch": "Automatically wakes and connects when Kettu starts, and stays alive after WSL terminals close.",
+            "on_demand": "Stays idle at launch to save memory; wakes and stays alive when you switch to it or click Wake.",
+            "manual": "Never wakes automatically; stays offline until you explicitly click Wake & connect."
+          }
+        },
+        "failed": {
+          "update": "Could not update Kettu inside {{distro}}.",
+          "wake": "Could not wake and connect {{distro}}.",
+          "disconnect": "Could not disconnect {{distro}}.",
+          "startup": "Could not save startup setting for {{distro}}.",
+          "uninstall": "Could not uninstall Kettu from {{distro}}."
+        }
+      },
       "self": "This computer on {{name}}",
       "name": "Name",
       "nameDescription": "{{name}} lists this computer under this name.",

@@ -1263,7 +1263,7 @@ const HostSection = memo(function HostSection({
   onCreateGroup: (hostId: string | null, assignProject?: Project) => void
   onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
 }) {
-  const { t } = useTranslation(['sidebar', 'bots'])
+  const { t } = useTranslation(['sidebar', 'bots', 'settings'])
   const away = isAway(useOtherHost(hostId)?.connection ?? null)
   const own = useMemo(
     () => projects.filter((project) => hostOfPath(project.path) === hostId),
@@ -1301,6 +1301,8 @@ const HostSection = memo(function HostSection({
       ? visibleBotsForHost({ byId: s.byId, homes: s.homes, hostId, remoteBotBackups, away }).length
       : 0,
   )
+  const otherHost = useOtherHost(hostId)
+  const wslHost = otherHost?.wsl ? otherHost : null
   const key = hostGroup(hostId)
   const open = useViewStore((s) => !s.collapsedProjects[key])
   const label = useHostLabel(hostId)
@@ -1371,6 +1373,20 @@ const HostSection = memo(function HostSection({
         {t('nav.expandAllGroups')}
       </DropdownMenuItem>
       <DropdownMenuSeparator />
+      {wslHost && wslHost.connection.state !== 'stopped' && (
+        <DropdownMenuItem
+          onClick={() =>
+            void (wslHost.connection.state === 'offline'
+              ? window.kettu.hosts.wakeWsl(wslHost.id)
+              : window.kettu.hosts.disconnectWsl(wslHost.id))
+          }
+        >
+          <MenuGlyph icon={Settings02Icon} />
+          {wslHost.connection.state === 'offline'
+            ? t('settings:hosts.page.wsl.wake')
+            : t('settings:hosts.page.wsl.disconnect')}
+        </DropdownMenuItem>
+      )}
       {hostId !== null && <RemoteDesktopMenuItem hostId={hostId} hostName={label} online={!away} />}
       <DropdownMenuItem
         onClick={() =>

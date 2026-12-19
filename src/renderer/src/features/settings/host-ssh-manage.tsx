@@ -1,13 +1,11 @@
 // What the page of a host added over SSH does to it there, over SSH: update Kettu to this
 // computer's version, change the SSH address, reconnect now, and uninstall it while removing it.
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { ArrowLeft01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import type { BusyTerminal } from '@shared/host-control'
-import type { RunningWork } from '@shared/ipc'
 import { targetVersionOf } from '@shared/fleet-updates'
 import { compareVersions } from '@shared/market-publish'
 import {
@@ -34,7 +32,7 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
-import { errorMessage, hostAt, terminalsAt } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
@@ -42,6 +40,7 @@ import { dismissSshUpdate, updateSshHost, useHostsStore } from '@renderer/stores
 import { Log } from './agent-parts'
 import { CONFIRM, DangerButton, FindField, SetButton } from './controls'
 import { MachineList, SshAddressFields } from './host-add-ssh'
+import { readHostWork, useHostWork, type HostWork } from './host-work'
 import { Notice, RowFrame, RowText } from './rows'
 import {
   SettingsDialogBody,
@@ -142,116 +141,7 @@ function failureText(
 const outputOf = (failed: Failed): string[] | null =>
   failed.detail && WITH_OUTPUT.has(failed.reason) ? failed.detail.split('\n') : null
 
-/** What restarting or uninstalling Kettu there would stop. */
-interface HostWork {
-  turns: string[]
-  terminals: string[]
-  backgroundProcesses: string[]
-  systemdCgroupKill: boolean
-}
-
-function projectNameOf(projectPath: string): string | null {
-  const name = projectPath.split(/[\\/]/).filter(Boolean).at(-1)
-  return name ?? (projectPath === '/' ? '/' : null)
-}
-
-function formatBusyTerminalLabel(
-  t: TFunction<['settings', 'common']>,
-  terminal: BusyTerminal,
-): string {
-  const project = projectNameOf(terminal.projectPath)
-  if (terminal.background) {
-    if (terminal.pid && project) {
-      return t('hosts.page.ssh.backgroundProcessProject', {
-        command: terminal.title,
-        pid: terminal.pid,
-        project,
-      })
-    }
-    if (terminal.pid) {
-      return t('hosts.page.ssh.backgroundProcessPid', {
-        command: terminal.title,
-        pid: terminal.pid,
-      })
-    }
-    return t('hosts.page.ssh.backgroundProcess', { command: terminal.title })
-  }
-  return project
-    ? t('hosts.page.ssh.terminal', { command: terminal.title, project })
-    : t('hosts.page.ssh.terminalGlobal', { command: terminal.title })
-}
-
-/**
- * 优先调用远端 `updates.runningWork` 读取完整活跃会话、内置终端及 Linux `kettu.service` cgroup
- * 后台进程；若远端为旧版本不支持该 RPC，则平滑回退到 `sessions.list` 与 `terminals.list`。
- */
-async function readHostWork(t: TFunction<['settings', 'common']>, id: string): Promise<HostWork> {
-  try {
-    const running = (await window.kettu.hosts.request(
-      id,
-      'updates.runningWork',
-      undefined,
-    )) as RunningWork
-    if (running && Array.isArray(running.sessions) && Array.isArray(running.terminals)) {
-      const foreground = running.terminals.filter((terminal) => !terminal.background)
-      const background = running.terminals.filter((terminal) => terminal.background)
-      return {
-        turns: running.sessions.map((session) => session.title ?? t('common:untitledSession')),
-        terminals: foreground.map((terminal) => formatBusyTerminalLabel(t, terminal)),
-        backgroundProcesses: background.map((terminal) => formatBusyTerminalLabel(t, terminal)),
-        systemdCgroupKill: running.systemdCgroupKill === true,
-      }
-    }
-  } catch {
-    // 旧版远端宿主尚无 updates.runningWork，降级使用原接口查询。
-  }
-  const [sessions, terminals] = await Promise.all([
-    hostAt(id, 'sessions.list', {}).catch(() => []),
-    terminalsAt(id, 'terminals.list', {}).catch(() => []),
-  ])
-  return {
-    turns: sessions
-      .filter(
-        (session) =>
-          session.origin !== 'subagent' &&
-          session.archivedAt === null &&
-          (session.status === 'running' || session.status === 'awaiting_permission'),
-      )
-      .map((session) => session.title ?? t('common:untitledSession')),
-    terminals: terminals
-      .filter((terminal) => terminal.busy && terminal.exitCode === null)
-      .map((terminal) =>
-        t('hosts.page.ssh.terminal', {
-          command: terminal.title,
-          project: terminal.projectPath.split(/[\\/]/).filter(Boolean).at(-1) ?? '/',
-        }),
-      ),
-    backgroundProcesses: [],
-    systemdCgroupKill: false,
-  }
-}
-
-/** What runs there, read while `asking` holds and the host is online; null while it is read. */
-function useHostWork(host: HostStatus, asking: boolean): HostWork | null {
-  const { t } = useTranslation(['settings', 'common'])
-  const online = host.connection.state === 'online'
-  const [work, setWork] = useState<{ id: string; work: HostWork } | null>(null)
-  useEffect(() => {
-    if (!asking || !online) return
-    let live = true
-    void readHostWork(t, host.id).then((read) => {
-      if (live) setWork({ id: host.id, work: read })
-    })
-    return () => {
-      live = false
-    }
-  }, [asking, online, host.id, t])
-  if (!online)
-    return { turns: [], terminals: [], backgroundProcesses: [], systemdCgroupKill: false }
-  return asking && work?.id === host.id ? work.work : null
-}
-
-function WorkList({ items }: { items: string[] }) {
+export function WorkList({ items }: { items: string[] }) {
   return (
     <ul className="flex flex-col gap-1 rounded-code bg-subtle px-3 py-2.5 text-ui text-primary">
       {items.map((item, i) => (

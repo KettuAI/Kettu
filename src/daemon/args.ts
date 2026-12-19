@@ -88,6 +88,8 @@ export type Command =
   | { kind: 'logout' }
   /** `request`: the JSON the desktop app sends, or null for none. */
   | { kind: 'ssh-setup'; request: string | null }
+  /** `port`: loopback port on 127.0.0.1 bridged to stdio for Windows local WSL 2 connections. */
+  | { kind: 'bridge'; port: number }
   /**
    * `description`: null to ask for it; `output`: null for a file in the current folder; `submit`:
    * submit it too without asking.
@@ -604,6 +606,14 @@ function parseWords(words: string[], yes: boolean): Command {
       return extra(0) ?? { kind: 'pair', noQr: false, yes }
     case 'ssh-setup':
       return extra(1) ?? { kind: 'ssh-setup', request: rest[0] ?? null }
+
+    case 'bridge': {
+      const check = extra(1)
+      if (check) return check
+      const port = parsePort(rest[0] ?? '')
+      if (port === null) return { kind: 'usage', message: PORT_PROBLEM }
+      return { kind: 'bridge', port }
+    }
     // Their options are read once the command is known.
     case 'report':
       return (

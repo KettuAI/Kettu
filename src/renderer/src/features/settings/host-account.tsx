@@ -270,7 +270,8 @@ function ConnectHostDialog() {
 }
 
 /** Why pairing with one of the account's hosts added nothing. */
-type AccountPairFailure = Exclude<HostPairingFailure, `ssh_${string}`> | 'unavailable'
+type AccountPairFailure =
+  Exclude<HostPairingFailure, `ssh_${string}` | `wsl_${string}`> | 'unavailable'
 
 type AccountPairStep =
   | { kind: 'connecting' }

@@ -74,6 +74,9 @@ import type {
   SshAddress,
   SshConfigHosts,
   SshManageResult,
+  WslDistros,
+  WslManageResult,
+  WslStartupMode,
 } from './remote/hosts'
 import type { PairingState } from './remote/pairing'
 import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
@@ -890,6 +893,14 @@ export interface IpcInvokeContract {
   'hosts:change-ssh': { args: [id: string, address: SshAddress]; result: SshManageResult }
   'hosts:reconnect': { args: [id: string]; result: SshManageResult }
   'hosts:uninstall': { args: [id: string, data: boolean]; result: SshManageResult }
+  // Local WSL 2 distributions on Windows: discovery, onboarding, lifecycle, updates, and uninstall.
+  'hosts:wsl-distros': { args: []; result: WslDistros }
+  'hosts:add-wsl': { args: [distro: string, startup: WslStartupMode]; result: HostPairStart }
+  'hosts:update-wsl': { args: [id: string]; result: WslManageResult }
+  'hosts:wake-wsl': { args: [id: string]; result: WslManageResult }
+  'hosts:disconnect-wsl': { args: [id: string]; result: WslManageResult }
+  'hosts:set-wsl-startup': { args: [id: string, startup: WslStartupMode]; result: WslManageResult }
+  'hosts:uninstall-wsl': { args: [id: string, data: boolean]; result: WslManageResult }
   // The session's agent names the page's pill while a turn uses it.
   'browser:show': {
     args: [sessionId: string, agent: ControlAgent | null, readOnly: boolean]
@@ -1612,6 +1623,20 @@ export interface KettuApi {
     reconnect(id: string): Promise<SshManageResult>
     /** Uninstalls Kettu from a host added over SSH, its data too with `data`, then forgets it. */
     uninstall(id: string, data: boolean): Promise<SshManageResult>
+    /** Lists local WSL distributions on Windows via `wsl.exe`. */
+    wslDistros(): Promise<WslDistros>
+    /** Adds or links a local WSL 2 distribution on Windows, streaming progress via `onPairing`. */
+    addWsl(distro: string, startup?: WslStartupMode): Promise<HostPairStart>
+    /** Installs this computer's version inside a local WSL 2 host, then reconnects. */
+    updateWsl(id: string): Promise<WslManageResult>
+    /** Explicitly wakes a local WSL 2 host, acquires keepalive, and connects. */
+    wakeWsl(id: string): Promise<WslManageResult>
+    /** Explicitly disconnects a local WSL 2 host and releases Kettu's keepalive handle. */
+    disconnectWsl(id: string): Promise<WslManageResult>
+    /** Updates the startup policy (`on_launch`, `on_demand`, `manual`) of a local WSL 2 host. */
+    setWslStartup(id: string, startup: WslStartupMode): Promise<WslManageResult>
+    /** Uninstalls Kettu from a local WSL 2 host, its data too with `data`, then forgets it. */
+    uninstallWsl(id: string, data: boolean): Promise<WslManageResult>
     onChanged(listener: (status: HostsStatus) => void): () => void
     onPairing(listener: (event: HostPairingEvent) => void): () => void
     /**

@@ -25,15 +25,19 @@ import {
 } from '@shared/remote/discovery'
 import {
   isHostRelayRoute,
+  isWslStartupMode,
   MAX_HOST_ADDRESSES,
   normalizeHostDisplayName,
   parseIdentityFile,
   parseSshAddress,
+  parseWslDistroName,
   type HostPairStart,
   type HostRelayRoute,
   type HostsStatus,
   type SshManageAction,
   type SshManageResult,
+  type WslManageAction,
+  type WslManageResult,
 } from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
 import {
@@ -158,6 +162,7 @@ import type { TrayPanel } from './tray-panel'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from './ssh-config'
+import { listWslDistros } from './wsl-distros'
 import { inspectLocalSshKeyFile, resolveSshKeyDialogDefaultPath } from './ssh-key-file'
 import type { SshAuditLog } from './ssh-audit'
 import type { SshVault } from './ssh-vault'
@@ -1980,6 +1985,37 @@ export function registerIpcHandlers({
   handle('hosts:uninstall', 2, (_, id, data) => {
     if (typeof data !== 'boolean') throw new Error('"hosts:uninstall" takes whether to delete data')
     return manageSsh(id, { kind: 'uninstall', data })
+  })
+  handle('hosts:wsl-distros', 0, () => listWslDistros({ known: remoteHost.hosts ?? [] }))
+  handle(
+    'hosts:add-wsl',
+    2,
+    async ({ event }, distroValue, startupValue): Promise<HostPairStart> => {
+      const distro = parseWslDistroName(distroValue)
+      if (!distro) return { kind: 'invalid' }
+      const startup = isWslStartupMode(startupValue) ? startupValue : 'on_launch'
+      const model = await computerModel()
+      return pairFor(event.sender, (listener) =>
+        remoteHost.addWslHost(distro, startup, model, listener),
+      )
+    },
+  )
+  const manageWsl = (id: unknown, action: WslManageAction): Promise<WslManageResult> =>
+    remoteHost.manageWslHost(hostIdArg(id), action)
+  handle('hosts:update-wsl', 1, (_, id) => manageWsl(id, { kind: 'update' }))
+  handle('hosts:wake-wsl', 1, (_, id) => manageWsl(id, { kind: 'wake' }))
+  handle('hosts:disconnect-wsl', 1, (_, id) => manageWsl(id, { kind: 'disconnect' }))
+  handle('hosts:set-wsl-startup', 2, (_, id, startup) => {
+    if (!isWslStartupMode(startup)) {
+      throw new Error('"hosts:set-wsl-startup" takes a WSL startup mode')
+    }
+    return manageWsl(id, { kind: 'startup', startup })
+  })
+  handle('hosts:uninstall-wsl', 2, (_, id, data) => {
+    if (typeof data !== 'boolean') {
+      throw new Error('"hosts:uninstall-wsl" takes whether to delete data')
+    }
+    return manageWsl(id, { kind: 'uninstall', data })
   })
 
   handle('browser:show', 3, (_, id, agent, readOnly) => {

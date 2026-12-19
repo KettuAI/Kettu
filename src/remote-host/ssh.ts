@@ -388,11 +388,13 @@ export function installRun(
   version: string,
   checksums: string,
   env: NodeJS.ProcessEnv = process.env,
+  options?: { noService?: boolean },
 ): string {
   const releases = env[RELEASES_ENV]?.trim()
+  const extra = options?.noService ? ' --no-service' : ''
   return [
     'exec 2>&1',
-    `set -- --version ${quotePosix(version)}`,
+    `set -- --version ${quotePosix(version)}${extra}`,
     `${CHECKSUMS_ENV}=${quotePosix(checksums)}`,
     `export ${CHECKSUMS_ENV}`,
     ...(releases ? [`${RELEASES_ENV}=${quotePosix(releases)}`, `export ${RELEASES_ENV}`] : []),
@@ -414,9 +416,10 @@ export async function verifiedInstallPlan(
   version: string,
   requests: SignedRequests,
   env: NodeJS.ProcessEnv = process.env,
+  options?: { noService?: boolean },
 ): Promise<VerifiedInstallPlan> {
   const checksums = await signedChecksums(requests, releaseSources(env[RELEASES_ENV]), version)
-  return { script: installRun(version, checksums, env), checksums }
+  return { script: installRun(version, checksums, env, options), checksums }
 }
 
 /**
@@ -599,9 +602,11 @@ export function localArchiveInstallRun(
   checksums: string,
   archivePath: string,
   cleanupDir?: string,
+  options?: { noService?: boolean },
 ): string {
   const quotedArchive = quotePosix(archivePath)
   const quotedCleanup = cleanupDir ? quotePosix(cleanupDir) : null
+  const extra = options?.noService ? ' --no-service' : ''
   return [
     'exec 2>&1',
     ...(quotedCleanup
@@ -611,7 +616,7 @@ export function localArchiveInstallRun(
         ]
       : []),
     '(',
-    `set -- --version ${quotePosix(version)} --local-archive ${quotedArchive}`,
+    `set -- --version ${quotePosix(version)} --local-archive ${quotedArchive}${extra}`,
     `${CHECKSUMS_ENV}=${quotePosix(checksums)}`,
     `export ${CHECKSUMS_ENV}`,
     installScript,

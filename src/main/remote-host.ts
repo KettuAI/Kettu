@@ -3,8 +3,9 @@
 // agent host, takes each other host's session on a port of its own, and relays a pairing's
 // progress to whoever opened Add device or Add host.
 
+import { execFile } from 'node:child_process'
 import { hostname } from 'node:os'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { BrowserWindow, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
 import type { DaemonDelegationMode } from '@shared/account-api'
 import type {
@@ -52,6 +53,7 @@ import {
   parseHostPairingState,
   parseHostStatus,
   parseSshManageResult,
+  parseWslManageResult,
   type ClientRelayNodes,
   type HostPairingState,
   type HostRelayRoute,
@@ -59,6 +61,9 @@ import {
   type SshAddress,
   type SshManageAction,
   type SshManageResult,
+  type WslManageAction,
+  type WslManageResult,
+  type WslStartupMode,
 } from '@shared/remote/hosts'
 import { isPairingState, type PairingState } from '@shared/remote/pairing'
 import {
@@ -302,6 +307,8 @@ function isStatus(value: unknown): value is RemoteHostStatus {
 
 export class RemoteHost {
   private host: UtilityHost<MainToRemoteHost, RemoteHostToMain> | null = null
+  /** Live `wsl.exe` child PIDs reported by `remote-host` so Main can reap orphans if it crashes. */
+  private readonly activeWslPids = new Set<number>()
   private changes: Promise<void> = Promise.resolve()
   private latest: RemoteHostStatus | null = null
   private ownKey: string | null = null
@@ -1306,6 +1313,27 @@ export class RemoteHost {
     return pairId
   }
 
+  /**
+   * Adds or links a local WSL 2 distribution on Windows, reporting progress under `pairId`;
+   * null when the device key cannot be read.
+   */
+  async addWslHost(
+    distro: string,
+    startup: WslStartupMode,
+    model: string,
+    listener: HostPairingListener,
+  ): Promise<number | null> {
+    if (!(await this.loadDevice())) return null
+    const pairId = this.nextPair++
+    this.hostPairings.set(pairId, listener)
+    await this.reconcile()
+    if (!this.hostPairings.has(pairId)) return pairId
+    if (!this.host?.post({ type: 'remote-host:add-wsl-host', pairId, distro, startup, model })) {
+      this.finishPairing(pairId, { state: 'failed', reason: 'wsl_failed' })
+    }
+    return pairId
+  }
+
   /** Add host closed: its pairing ends unless the host was added. */
   closeHostPairing(pairId: number): void {
     if (!this.hostPairings.delete(pairId)) return
@@ -1383,6 +1411,40 @@ export class RemoteHost {
     )
     if (answer?.type !== 'remote-host:ssh-managed') return { ok: false, reason: 'ssh_failed' }
     return parseSshManageResult(answer.result) ?? { ok: false, reason: 'ssh_failed' }
+  }
+
+  /** Runs an action on a local WSL 2 host (wake, disconnect, startup policy, update, uninstall). */
+  async manageWslHost(id: string, action: WslManageAction): Promise<WslManageResult> {
+    if (!this.hostList?.some((entry) => entry.id === id && entry.wsl)) {
+      return { ok: false, reason: 'unknown_host' }
+    }
+    const answer = await this.request(
+      (requestId) => ({ type: 'remote-host:manage-wsl', requestId, id, action }),
+      MANAGE_SSH_TIMEOUT_MS,
+    )
+    if (answer?.type !== 'remote-host:wsl-managed') return { ok: false, reason: 'wsl_failed' }
+    return parseWslManageResult(answer.result) ?? { ok: false, reason: 'wsl_failed' }
+  }
+
+  /** Reaps any orphaned `wsl.exe` child PIDs left behind if `remote-host` exits unexpectedly. */
+  private reapWslPids(): void {
+    if (this.activeWslPids.size === 0) return
+    const pids = [...this.activeWslPids]
+    this.activeWslPids.clear()
+    for (const pid of pids) {
+      if (process.platform === 'win32') {
+        const systemRoot =
+          process.env.SystemRoot?.trim() || process.env.WINDIR?.trim() || 'C:\\Windows'
+        const taskkill = win32.join(systemRoot, 'System32', 'taskkill.exe')
+        execFile(taskkill, ['/T', '/F', '/PID', String(pid)], { windowsHide: true }, () => {})
+      } else {
+        try {
+          process.kill(pid)
+        } catch {
+          // Already exited.
+        }
+      }
+    }
   }
 
   /** Forgets a host here; false when it is not known. */
@@ -1613,6 +1675,7 @@ export class RemoteHost {
         this.latest = null
         this.awaitingRelayProbe = false
         this.unmeasuredRelayNodes = undefined
+        this.reapWslPids()
         this.lost()
       },
     })
@@ -2166,6 +2229,7 @@ export class RemoteHost {
       case 'remote-host:stop-serving':
       case 'remote-host:forwarding':
       case 'remote-host:ssh-managed':
+      case 'remote-host:wsl-managed':
       case 'remote-host:discovered':
       case 'remote-host:ports-list':
       case 'remote-host:client-tunnel-result':
@@ -2195,6 +2259,12 @@ export class RemoteHost {
         break
       case 'remote-host:account-check':
         if (this.host === host) this.deps.accountCheck?.()
+        break
+      case 'remote-host:wsl-pid':
+        if (this.host === host && Number.isSafeInteger(message.pid) && message.pid > 0) {
+          if (message.alive) this.activeWslPids.add(message.pid)
+          else this.activeWslPids.delete(message.pid)
+        }
         break
       case 'remote-host:relay-unauthorized':
         if (

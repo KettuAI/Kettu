@@ -48,6 +48,9 @@ import type {
   SshAddress,
   SshManageAction,
   SshManageResult,
+  WslManageAction,
+  WslManageResult,
+  WslStartupMode,
 } from './remote/hosts'
 import type { ConfigSyncDomain, SyncKeyHandoffEnvelope } from './config-sync'
 import type {
@@ -1201,6 +1204,14 @@ export type MainToRemoteHost =
   // Adds the machine at an SSH address, the same way, and is closed as a pairing is; several
   // run at once under their own ids.
   | { type: 'remote-host:add-ssh-host'; pairId: number; address: SshAddress; model: string }
+  // Adds or links a local WSL 2 distribution on Windows, reporting progress via host-pairing.
+  | {
+      type: 'remote-host:add-wsl-host'
+      pairId: number
+      distro: string
+      startup: WslStartupMode
+      model: string
+    }
   // Add host closed: the pairing connection ends, unless it was added.
   | { type: 'remote-host:pair-host-close'; pairId: number }
   // Renames this computer on a host it is connected to; the host's `renamed` answers.
@@ -1216,6 +1227,8 @@ export type MainToRemoteHost =
   // An action of the page of a host added over SSH, run there over SSH; answered by
   // remote-host:ssh-managed under the same id.
   | { type: 'remote-host:manage-ssh'; requestId: number; id: string; action: SshManageAction }
+  // An action on a local WSL 2 host on Windows; answered by remote-host:wsl-managed.
+  | { type: 'remote-host:manage-wsl'; requestId: number; id: string; action: WslManageAction }
   // A port on this computer's loopback that reaches a dev server on a host, for the page of the
   // host's session; answered by remote-host:forwarding under the same id.
   | {
@@ -1562,6 +1575,9 @@ export type RemoteHostToMain =
   // The port remote-host:forward listens on, null when the host's session or the port is not there.
   | { type: 'remote-host:forwarding'; requestId: number; port: number | null }
   | { type: 'remote-host:ssh-managed'; requestId: number; result: SshManageResult }
+  | { type: 'remote-host:wsl-managed'; requestId: number; result: WslManageResult }
+  /** Reports spawned/exited wsl.exe child PIDs so Main can reap orphans on utility process crash. */
+  | { type: 'remote-host:wsl-pid'; pid: number; alive: boolean }
   // A call an owner's device makes of the host beyond its sessions; answered by
   // remote-host:admin-result.
   | {
