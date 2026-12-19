@@ -4,10 +4,11 @@
 import { harnessOf } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import type { AgentId, ConfigOption } from '@shared/thread'
+import type { AgentDefinition } from '../catalog'
 import type { ConnectionHooks } from '../connection'
 import type { AgentTransport, DriverContext, HostedDriver, ProcessDriver } from '../driver'
 import { deleteEnv, type Env } from '../find-command'
-import { FolderConnections } from '../folder-connections'
+import { FolderConnections, type ProviderProcessLaunch } from '../folder-connections'
 import { createPrivateRun, type PrivateRun } from '../providers/private-run'
 import { DualAcpConnection } from './negotiate'
 import { restoreOmpConfig } from './omp-access'
@@ -90,13 +91,42 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
         held
           ? start(mergeEnv(context.env, off, platform), undefined, undefined, offArgs)
           : start(context.env),
-      makeForProvider: (held, providerEnv, cwd, signal, providerArgs) => {
+      makeForProvider: (held, launch, cwd, signal) => {
         const base = held ? mergeEnv(context.env, off, platform) : context.env
-        const args = held ? [...offArgs, ...(providerArgs ?? [])] : providerArgs
-        return start(mergeEnv(base, providerEnv, platform), cwd, signal, args)
+        const args = held ? [...offArgs, ...(launch.args ?? [])] : launch.args
+        return start(mergeEnv(base, launch.env, platform), cwd, signal, args)
       },
     })
   },
+}
+
+/** Whether a launch needs the folder of a run of its own, for files or mirrors of the user's. */
+function needsPrivateRun(launch: ProviderProcessLaunch): boolean {
+  return (
+    Object.keys(launch.files ?? {}).length > 0 ||
+    (launch.mirrors?.length ?? 0) > 0 ||
+    (launch.checks?.length ?? 0) > 0
+  )
+}
+
+/**
+ * The launch arguments with `before` ahead of the words the catalog launches the harness with, its
+ * subcommand, such as `acp` after the path of its script. They go first when those words are not
+ * at the end, as for a launch that was changed since.
+ */
+function withArgsBefore(
+  args: readonly string[],
+  launch: AgentDefinition['launch'],
+  before: readonly string[] | undefined,
+): string[] {
+  if (!before || before.length === 0) return [...args]
+  const words =
+    launch.kind === 'binary' || launch.kind === 'package' || launch.kind === 'uvx'
+      ? (launch.args ?? [])
+      : []
+  const at = args.length - words.length
+  const atEnd = at >= 0 && words.every((word, index) => args[at + index] === word)
+  return atEnd ? [...args.slice(0, at), ...before, ...args.slice(at)] : [...before, ...args]
 }
 
 /**
@@ -129,15 +159,17 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
       env: Env
       /** Applied last, over the catalog's own variables. */
       overrides?: Readonly<Record<string, string>>
+      argsBefore?: readonly string[]
       args?: readonly string[]
       cwd?: string
       signal?: AbortSignal
       hooks?: ConnectionHooks
     }) => {
       const startedAt = Date.now()
-      const args = options.args?.length
-        ? [...context.spec.args, ...options.args]
-        : context.spec.args
+      const args = [
+        ...withArgsBefore(context.spec.args, context.def.launch, options.argsBefore),
+        ...(options.args ?? []),
+      ]
       const base = context.spec.env
         ? mergeEnv(options.env, context.spec.env, platform)
         : options.env
@@ -162,25 +194,30 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
     return new FolderConnections({
       shared: true,
       make: () => start({ env: context.env }),
-      makeForProvider: async (_held, providerEnv, cwd, signal, providerArgs, files) => {
+      makeForProvider: async (_held, launch, cwd, signal) => {
         let run: PrivateRun | null = null
-        if (files && Object.keys(files).length > 0) {
+        if (needsPrivateRun(launch)) {
           if (!context.providerRuns) {
             throw new Error(
               'This host has no folder for the files of a session on a model provider',
             )
           }
           run = await createPrivateRun(context.providerRuns, {
-            files,
-            env: providerEnv,
-            args: providerArgs ?? [],
+            files: launch.files ?? {},
+            ...(launch.mirrors ? { mirrors: launch.mirrors } : {}),
+            ...(launch.checks ? { checks: launch.checks } : {}),
+            env: launch.env,
+            argsBefore: launch.argsBefore ?? [],
+            args: launch.args ?? [],
+            platform,
           })
         }
         try {
           const connection = start({
             env: context.env,
-            overrides: run?.env ?? providerEnv,
-            ...((run?.args ?? providerArgs) ? { args: run?.args ?? providerArgs } : {}),
+            overrides: run?.env ?? launch.env,
+            argsBefore: run?.argsBefore ?? launch.argsBefore,
+            args: run?.args ?? launch.args,
             cwd,
             signal,
             hooks: providerHooks(context.hooks),

@@ -1,11 +1,24 @@
 import { parse as parseToml } from '@decimalturn/toml-patch'
 import { describe, expect, it } from 'vitest'
+import { parse as parseYaml } from 'yaml'
 import type { ProviderProtocol } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
-import { buildAcpProviderLaunch, type AcpProviderLaunchInput } from './acp-launch'
+import {
+  buildAcpProviderLaunch,
+  type AcpProviderLaunchInput,
+  type ProviderUserContext,
+} from './acp-launch'
 import { PRIVATE_DIR_TOKEN } from './private-run'
 
 const SECRET = 'sk-test-secret-1234567890'
+const REFERENCE = '${KETTU_PROVIDER_KEY}'
+
+const USER: ProviderUserContext = {
+  home: '/home/user',
+  env: {},
+  platform: 'linux',
+  configDir: null,
+}
 
 function input(
   harnessId: HarnessId,
@@ -22,6 +35,7 @@ function input(
     modelIds: ['example-model', 'other-model'],
     maxOutputTokens: null,
     contextWindow: null,
+    user: USER,
     ...overrides,
   }
 }
@@ -179,6 +193,362 @@ describe('codewhale', () => {
   })
 })
 
+describe('junie', () => {
+  const file = 'models/kettu.json'
+  function profile(built: ReturnType<typeof launch>): Record<string, unknown> {
+    return JSON.parse(built.files?.[file] ?? '{}') as Record<string, unknown>
+  }
+
+  it('names a profile of the run by variable, with the key a reference its own', () => {
+    const built = launch('junie', 'chat', { headers: { 'X-Tenant': 'acme' } })
+
+    expect(built.env).toEqual({
+      JUNIE_MODEL_LOCATIONS: `${PRIVATE_DIR_TOKEN}/models`,
+      JUNIE_MODEL: 'custom:kettu',
+      JUNIE_MODEL_DEFAULT_LOCATIONS: 'false',
+      KETTU_PROVIDER_KEY: SECRET,
+    })
+    expect(Object.keys(built.files ?? {})).toEqual([file])
+    expect(profile(built)).toEqual({
+      id: 'example-model',
+      displayName: 'example-model',
+      baseUrl: 'https://api.example.com/v1/chat/completions',
+      apiType: 'OpenAICompletion',
+      apiKey: REFERENCE,
+      extraHeaders: { 'X-Tenant': 'acme' },
+    })
+  })
+
+  it('gives the address of each protocol in full, which the harness uses as it is', () => {
+    expect(profile(launch('junie', 'responses')).baseUrl).toBe(
+      'https://api.example.com/v1/responses',
+    )
+    expect(profile(launch('junie', 'responses')).apiType).toBe('OpenAIResponses')
+    const anthropic = profile(launch('junie', 'anthropic', { baseUrl: 'https://api.example.com/' }))
+    expect(anthropic.baseUrl).toBe('https://api.example.com/v1/messages')
+    expect(anthropic.apiType).toBe('Anthropic')
+    expect(
+      profile(launch('junie', 'anthropic', { baseUrl: 'https://api.example.com/proxy/v1' }))
+        .baseUrl,
+    ).toBe('https://api.example.com/proxy/v1/messages')
+    const gemini = profile(
+      launch('junie', 'gemini', {
+        baseUrl: 'https://generativelanguage.example.com/v1beta',
+        model: 'models/gemini-x',
+      }),
+    )
+    expect(gemini.baseUrl).toBe(
+      'https://generativelanguage.example.com/v1beta/models/gemini-x:generateContent',
+    )
+    expect(gemini.apiType).toBe('Google')
+  })
+
+  it('sends the key in the header of the scheme the provider uses, never as a literal', () => {
+    const anthropic = profile(launch('junie', 'anthropic', { authKind: 'x-api-key' }))
+    expect(anthropic).not.toHaveProperty('apiKey')
+    expect(anthropic.extraHeaders).toEqual({ 'x-api-key': REFERENCE })
+    const chat = profile(
+      launch('junie', 'chat', { authKind: 'x-api-key', headers: { 'X-Tenant': 'acme' } }),
+    )
+    expect(chat.extraHeaders).toEqual({ 'X-Tenant': 'acme', 'x-api-key': REFERENCE })
+    // A Gemini endpoint always takes its key in `x-goog-api-key`.
+    const gemini = profile(launch('junie', 'gemini', { baseUrl: 'https://g.example.com/v1beta' }))
+    expect(gemini).not.toHaveProperty('apiKey')
+    expect(gemini.extraHeaders).toEqual({ 'x-goog-api-key': REFERENCE })
+  })
+
+  it('keeps a header the provider sets itself over the one it would add', () => {
+    const chat = profile(
+      launch('junie', 'chat', { authKind: 'x-api-key', headers: { 'X-API-Key': 'own-value' } }),
+    )
+    expect(chat.extraHeaders).toEqual({ 'X-API-Key': 'own-value' })
+  })
+
+  it('refers to no variable, and sets none, for a provider that needs no key', () => {
+    const built = launch('junie', 'chat', { token: null, authKind: 'none' })
+    expect(built.env).not.toHaveProperty('KETTU_PROVIDER_KEY')
+    expect(built.files?.[file]).not.toContain('KETTU_PROVIDER_KEY')
+    expect(profile(built)).not.toHaveProperty('apiKey')
+  })
+
+  it('offers the effort levels of the model, which it starts at medium', () => {
+    const built = launch('junie', 'responses', { efforts: ['low', 'medium', 'high'] })
+    expect(profile(built).efforts).toEqual(['low', 'medium', 'high'])
+    expect(profile(built).defaultEffort).toBe('medium')
+    expect(profile(launch('junie', 'responses'))).not.toHaveProperty('efforts')
+  })
+})
+
+describe('mistral-vibe', () => {
+  function layers(built: ReturnType<typeof launch>): {
+    providers: Record<string, unknown>[]
+    models: Record<string, unknown>[]
+  } {
+    return {
+      providers: JSON.parse(built.env.VIBE_PROVIDERS ?? '[]') as Record<string, unknown>[],
+      models: JSON.parse(built.env.VIBE_MODELS ?? '[]') as Record<string, unknown>[],
+    }
+  }
+
+  it('sets its provider, model and choice in the environment, with the key by variable name', () => {
+    const built = launch('mistral-vibe', 'chat', { headers: { 'X-Tenant': 'acme' } })
+    const { providers, models } = layers(built)
+
+    expect(providers).toEqual([
+      {
+        name: 'kettu-session',
+        api_base: 'https://api.example.com/v1',
+        api_key_env_var: 'KETTU_PROVIDER_KEY',
+        api_style: 'openai',
+        backend: 'generic',
+        extra_headers: { 'X-Tenant': 'acme' },
+      },
+    ])
+    expect(models).toEqual([
+      { name: 'example-model', provider: 'kettu-session', alias: 'kettu-session' },
+    ])
+    expect(built.env).toMatchObject({
+      VIBE_ACTIVE_MODEL: 'kettu-session',
+      VIBE_ENABLE_BUILTIN_MODELS: 'false',
+      VIBE_ENABLE_TELEMETRY: 'false',
+      VIBE_TEST_DISABLE_KEYRING: '1',
+      KETTU_PROVIDER_KEY: SECRET,
+    })
+    expect(built.env.VIBE_PROVIDERS).not.toContain(SECRET)
+  })
+
+  it('takes the base without its version for Anthropic, which adds one itself', () => {
+    const anthropic = layers(
+      launch('mistral-vibe', 'anthropic', { baseUrl: 'https://api.example.com/v1/' }),
+    )
+    expect(anthropic.providers[0]).toMatchObject({
+      api_base: 'https://api.example.com',
+      api_style: 'anthropic',
+    })
+    expect(layers(launch('mistral-vibe', 'responses')).providers[0]).toMatchObject({
+      api_base: 'https://api.example.com/v1',
+      api_style: 'openai-responses',
+    })
+  })
+
+  it('sends a key an OpenAI endpoint wants in `x-api-key` in a header filled from the variable', () => {
+    const { providers } = layers(launch('mistral-vibe', 'chat', { authKind: 'x-api-key' }))
+    expect(providers[0]).toMatchObject({
+      api_key_env_var: '',
+      env_http_headers: { 'x-api-key': 'KETTU_PROVIDER_KEY' },
+    })
+  })
+
+  it('runs on a mirror of its folder whose settings file is a copy of its own', () => {
+    const built = launch('mistral-vibe', 'chat', {
+      user: { ...USER, configDir: '/data/vibe' },
+    })
+
+    expect(built.env.VIBE_HOME).toBe(`${PRIVATE_DIR_TOKEN}/home`)
+    expect(built.files).toBeUndefined()
+    expect(built.mirrors).toHaveLength(1)
+    const mirror = built.mirrors![0]!
+    expect(mirror.source).toBe('/data/vibe')
+    expect(mirror.at).toBe('home')
+    expect(mirror.keepOut).toBeUndefined()
+    const settings = mirror.overlay['config.toml']
+    expect(typeof settings === 'function' ? settings('model = "x"\n') : settings).toBe(
+      'model = "x"\n',
+    )
+    expect(typeof settings === 'function' ? settings(null) : settings).toBe('')
+    const fallback = launch('mistral-vibe', 'chat').mirrors![0]!
+    expect(fallback.source).toBe('/home/user/.vibe')
+  })
+
+  it('narrows the thinking levels to the model, which it starts at medium', () => {
+    const { models } = layers(launch('mistral-vibe', 'chat', { efforts: ['low', 'medium', 'max'] }))
+    expect(models[0]).toMatchObject({
+      thinking_levels: ['low', 'medium', 'max'],
+      thinking: 'medium',
+    })
+  })
+
+  it('keeps a local endpoint off the system proxy, and the bypass list of the user in it', () => {
+    const env = launch('mistral-vibe', 'chat', {
+      baseUrl: 'http://127.0.0.1:8317/v1',
+      user: { ...USER, env: { NO_PROXY: '10.0.0.0/8' } },
+    }).env
+    expect(env.NO_PROXY).toBe('10.0.0.0/8,127.0.0.1,localhost,::1')
+    expect(env.no_proxy).toBe(env.NO_PROXY)
+    expect(launch('mistral-vibe', 'chat').env).not.toHaveProperty('NO_PROXY')
+  })
+
+  it('refuses an endpoint it has no style for', () => {
+    expect(() => launch('mistral-vibe', 'gemini')).toThrow('cannot use')
+  })
+})
+
+describe('codebuddy', () => {
+  const KEY_NAME = /^KETTU_KEY_[0-9A-F]{12}$/
+
+  function parts(built: ReturnType<typeof launch>) {
+    const keyName = Object.keys(built.env).find((name) => KEY_NAME.test(name))
+    const overlay = built.mirrors?.[0]?.overlay['models.json']
+    const text = typeof overlay === 'function' ? overlay(null) : (overlay ?? '{}')
+    return {
+      keyName,
+      models: JSON.parse(text) as { models: Record<string, unknown>[]; availableModels: string[] },
+      text,
+    }
+  }
+
+  it('lists the one model in the models file of a mirror of its folder, the key by variable', () => {
+    const built = launch('codebuddy', 'chat', { headers: { 'X-Tenant': 'acme', 'X-Env': 'a,b' } })
+    const { keyName, models, text } = parts(built)
+
+    expect(keyName).toBeDefined()
+    expect(built.env[keyName!]).toBe(SECRET)
+    expect(text).not.toContain(SECRET)
+    expect(models.availableModels).toEqual(['example-model'])
+    expect(models.models).toEqual([
+      {
+        id: 'example-model',
+        name: 'example-model',
+        vendor: 'OpenAI',
+        url: 'https://api.example.com/v1',
+        apiKey: `\${${keyName}}`,
+        supportsToolCall: true,
+        supportsImages: true,
+        supportsReasoning: false,
+      },
+    ])
+    expect(built.files).toBeUndefined()
+    expect(built.env).toMatchObject({
+      CODEBUDDY_CONFIG_DIR: `${PRIVATE_DIR_TOKEN}/home`,
+      CODEBUDDY_MODEL: 'example-model',
+      CODEBUDDY_CREDENTIALS_IN_MEMORY: '1',
+      CODEBUDDY_CUSTOM_HEADERS: 'X-Tenant: acme\nX-Env: a,b',
+    })
+  })
+
+  it('opens the session on a key that is not sent anywhere, and keeps the user key out', () => {
+    const built = launch('codebuddy', 'chat')
+    expect(built.env.CODEBUDDY_API_KEY).not.toBe(SECRET)
+    expect(Object.values(built.env).filter((value) => value === SECRET)).toHaveLength(1)
+  })
+
+  it('names the variable of the key differently for each session, so a project cannot read it', () => {
+    const first = parts(launch('codebuddy', 'chat')).keyName
+    const second = parts(launch('codebuddy', 'chat')).keyName
+    expect(first).not.toBe(second)
+  })
+
+  it('takes the Responses protocol by the model entry, and the limits of the model from the provider', () => {
+    const { models } = parts(
+      launch('codebuddy', 'responses', {
+        contextWindow: 200000,
+        maxOutputTokens: 16000,
+        efforts: ['low', 'high'],
+      }),
+    )
+    expect(models.models[0]).toMatchObject({
+      api: 'openai-responses',
+      maxInputTokens: 200000,
+      maxOutputTokens: 16000,
+      supportsReasoning: true,
+    })
+  })
+
+  it('mirrors its folder without the cache that would hold the key it resolved', () => {
+    const built = launch('codebuddy', 'chat', { user: { ...USER, configDir: '/data/codebuddy' } })
+    const mirror = built.mirrors![0]!
+
+    expect(mirror.source).toBe('/data/codebuddy')
+    expect(mirror.at).toBe('home')
+    expect(mirror.keepOut).toEqual(['local_storage'])
+    expect(Object.keys(mirror.overlay)).toEqual(['models.json'])
+    expect(built.env).toMatchObject({
+      CODEBUDDY_DISABLE_LOCAL_STORAGE: '1',
+      CODEBUDDY_DISABLE_USER_STATE: '1',
+      CODEBUDDY_DISABLE_FILE_LOGS: '1',
+      DISABLE_TELEMETRY: '1',
+    })
+    expect(launch('codebuddy', 'chat').mirrors![0]!.source).toBe('/home/user/.codebuddy')
+  })
+
+  it('moves the models file of the other product too only when the user has moved it', () => {
+    expect(launch('codebuddy', 'chat').env).not.toHaveProperty('WORKBUDDY_CONFIG_DIR')
+    expect(
+      launch('codebuddy', 'chat', {
+        user: { ...USER, env: { WORKBUDDY_CONFIG_DIR: '/elsewhere' } },
+      }).env.WORKBUDDY_CONFIG_DIR,
+    ).toBe(`${PRIVATE_DIR_TOKEN}/home`)
+  })
+
+  it('refuses a protocol it has no model type for', () => {
+    expect(() => launch('codebuddy', 'anthropic')).toThrow('cannot use')
+  })
+})
+
+describe('minion', () => {
+  function config(built: ReturnType<typeof launch>): Record<string, unknown> {
+    return parseYaml(built.files?.['config/config.yaml'] ?? '') as Record<string, unknown>
+  }
+
+  it('reads a root folder of the run, whose config names the model and the key by variable', () => {
+    const built = launch('minion', 'chat', { maxOutputTokens: 4096 })
+
+    expect(built.env).toEqual({
+      MINION_ROOT: PRIVATE_DIR_TOKEN,
+      KETTU_PROVIDER_KEY: SECRET,
+      OPENAI_API_KEY: 'local-no-key',
+    })
+    expect(built.args).toEqual(['--model', 'kettu'])
+    expect(config(built)).toEqual({
+      models: {
+        kettu: {
+          api_type: 'openai',
+          base_url: 'https://api.example.com/v1',
+          api_key: '${KETTU_PROVIDER_KEY}',
+          model: 'example-model',
+          max_tokens: 4096,
+        },
+      },
+    })
+  })
+
+  it('writes the names it was given as strings, so syntax in them stays text', () => {
+    const built = launch('minion', 'chat', { model: 'a: b #c' })
+    expect((config(built).models as Record<string, { model: string }>).kettu.model).toBe('a: b #c')
+  })
+
+  describe('the sign-in to OpenRouter that outranks its config', () => {
+    const refuse = (text: string | null) => launch('minion', 'chat').checks![0]!.refuse(text)
+
+    it('is looked for in the home folder of the process', () => {
+      expect(launch('minion', 'chat').checks![0]!.file).toBe('/home/user/.minion/credentials.json')
+      expect(
+        launch('minion', 'chat', { user: { ...USER, env: { HOME: '/elsewhere' } } }).checks![0]!
+          .file,
+      ).toBe('/elsewhere/.minion/credentials.json')
+    })
+
+    it('refuses the start when it holds a token', () => {
+      expect(refuse('{"access_token":"sk-or-v1-abc"}')).toContain('signed in to OpenRouter')
+    })
+
+    it.each([
+      ['no file', null],
+      ['an empty token', '{"access_token":""}'],
+      ['no token', '{"api_keys":{"openai":"sk"}}'],
+      ['a token that is not text', '{"access_token":null}'],
+      ['text that is not JSON', 'not json'],
+      ['an empty object', '{}'],
+    ])('goes on with %s', (_name, text) => {
+      expect(refuse(text)).toBeNull()
+    })
+  })
+
+  it('refuses a protocol it has no client for', () => {
+    expect(() => launch('minion', 'responses')).toThrow('cannot use')
+  })
+})
+
 describe('the other plain ACP harnesses', () => {
   it('poolside takes a chat endpoint with its model and the key in its own variables', () => {
     expect(launch('poolside', 'chat', { contextWindow: 200000 }).env).toEqual({
@@ -251,7 +621,13 @@ describe('where the key may go', () => {
     ['sigit', ['chat']],
     ['glm', ['chat']],
     ['deepagents', ['anthropic', 'responses']],
+    ['junie', ['chat', 'responses', 'anthropic', 'gemini']],
+    ['mistral-vibe', ['chat', 'responses', 'anthropic']],
+    ['codebuddy', ['chat', 'responses']],
+    ['minion', ['chat']],
   ]
+  // Junie refers to the variable only when the provider has a key, and sends nothing without one.
+  const wantKey = cases.filter(([harness]) => harness !== 'junie')
 
   it.each(cases.flatMap(([harness, protocols]) => protocols.map((p) => [harness, p] as const)))(
     '%s on %s keeps the key in the environment, out of the arguments and the files',
@@ -264,7 +640,7 @@ describe('where the key may go', () => {
     },
   )
 
-  it.each(cases.flatMap(([harness, protocols]) => protocols.map((p) => [harness, p] as const)))(
+  it.each(wantKey.flatMap(([harness, protocols]) => protocols.map((p) => [harness, p] as const)))(
     '%s on %s sends a placeholder when the provider has no key',
     (harness, protocol) => {
       const built = launch(harness, protocol, { token: null })
@@ -278,8 +654,9 @@ describe('where the key may go', () => {
       for (const protocol of protocols) {
         const built = launch(harness, protocol)
         const words = [...Object.values(built.env), ...(built.args ?? [])]
-        const hasFiles = Object.keys(built.files ?? {}).length > 0
-        expect(words.some((word) => word.includes(PRIVATE_DIR_TOKEN))).toBe(hasFiles)
+        const hasFolder =
+          Object.keys(built.files ?? {}).length > 0 || (built.mirrors ?? []).length > 0
+        expect(words.some((word) => word.includes(PRIVATE_DIR_TOKEN))).toBe(hasFolder)
       }
     }
   })

@@ -134,6 +134,11 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     dirac: ['chat'],
     sigit: ['chat'],
     glm: ['chat'],
+    kilo: ['anthropic', 'chat', 'responses'],
+    junie: ['chat', 'responses', 'anthropic', 'gemini'],
+    'mistral-vibe': ['chat', 'responses', 'anthropic'],
+    codebuddy: ['chat', 'responses'],
+    minion: ['chat'],
   }
 
 /** What a harness can send on one protocol on its own, from its own settings. */
@@ -148,12 +153,31 @@ export interface HarnessProtocolLimits {
 
 const BEARER: readonly ProviderAuthKind[] = ['bearer', 'none']
 const X_API_KEY: readonly ProviderAuthKind[] = ['x-api-key', 'none']
+const ANY_AUTH: readonly ProviderAuthKind[] = ['bearer', 'x-api-key', 'none']
 
 /** Goose reads its headers from one `Name=Value,Name=Value` variable, so a comma ends a header. */
 function noCommas(headers: Readonly<Record<string, string>>): boolean {
   return Object.entries(headers).every(
     ([name, value]) => !name.includes(',') && !value.includes(','),
   )
+}
+
+/**
+ * CodeBuddy takes its headers from one variable with a header on each line, and sets the
+ * authorization ones itself.
+ */
+function codebuddyHeaders(headers: Readonly<Record<string, string>>): boolean {
+  return Object.entries(headers).every(
+    ([name, value]) =>
+      /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(name) &&
+      !['authorization', 'x-request-id'].includes(name.toLowerCase()) &&
+      !/[\r\n]/.test(value),
+  )
+}
+
+/** Junie expands `${NAME}` in a header's value, so a value that holds one cannot be sent as it is. */
+function noReferences(headers: Readonly<Record<string, string>>): boolean {
+  return Object.values(headers).every((value) => !value.includes('${'))
 }
 
 /**
@@ -190,6 +214,25 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
     anthropic: { auth: BEARER, headers: false },
     responses: { auth: BEARER, headers: false },
   },
+  junie: {
+    chat: { auth: ANY_AUTH, headers: noReferences },
+    responses: { auth: ANY_AUTH, headers: noReferences },
+    anthropic: { auth: ANY_AUTH, headers: noReferences },
+    gemini: { auth: ANY_AUTH, headers: noReferences },
+  },
+  // Its Anthropic adapter sends only `x-api-key`; the OpenAI ones take either scheme.
+  'mistral-vibe': {
+    chat: { auth: ANY_AUTH, headers: true },
+    responses: { auth: ANY_AUTH, headers: true },
+    anthropic: { auth: X_API_KEY, headers: true },
+  },
+  // It sends its key as both `Authorization: Bearer` and `x-api-key`.
+  codebuddy: {
+    chat: { auth: ANY_AUTH, headers: codebuddyHeaders },
+    responses: { auth: ANY_AUTH, headers: codebuddyHeaders },
+  },
+  // Minion's OpenAI client has no setting for headers.
+  minion: { chat: { auth: BEARER, headers: false } },
   poolside: { chat: { auth: BEARER, headers: false } },
   dirac: { chat: { auth: BEARER, headers: false } },
   sigit: { chat: { auth: BEARER, headers: false } },
@@ -681,6 +724,19 @@ const DEEPSEEK_EFFORT_LEVELS: readonly string[] = [
   'max',
 ]
 const DEEPSEEK_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
+const JUNIE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh']
+const JUNIE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+const CODEBUDDY_EFFORT_LEVELS: readonly string[] = [
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+const CODEBUDDY_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+const VIBE_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'max']
+const VIBE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
 
 function capitalizeEffort(level: string): string {
   return level.charAt(0).toUpperCase() + level.slice(1)
@@ -696,11 +752,18 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
     case 'pi':
       return 'thought_level'
     case 'opencode':
+    case 'kilo':
       return 'effort'
     case 'deepseek':
       return 'effort'
     case 'dirac':
       return 'reasoning_effort'
+    case 'junie':
+      return 'effort'
+    case 'mistral-vibe':
+      return 'thinking'
+    case 'codebuddy':
+      return 'thought_level'
     default:
       return null
   }
@@ -753,7 +816,8 @@ export function providerModelEffortLevels(
       }
       return [...PI_DEFAULT_EFFORT_LEVELS]
     }
-    case 'opencode': {
+    case 'opencode':
+    case 'kilo': {
       if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
         const levels = normalize(model.reasoningLevels, OPENCODE_EFFORT_LEVELS)
         if (levels.length > 0) return levels
@@ -779,6 +843,30 @@ export function providerModelEffortLevels(
         if (levels.length > 0) return levels
       }
       if (model?.reasoning === true) return [...DIRAC_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
+    case 'junie': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, JUNIE_EFFORT_LEVELS)
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...JUNIE_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
+    case 'codebuddy': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, CODEBUDDY_EFFORT_LEVELS)
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...CODEBUDDY_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
+    case 'mistral-vibe': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, VIBE_EFFORT_LEVELS, { none: 'off' })
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...VIBE_DEFAULT_EFFORT_LEVELS]
       return []
     }
     default:

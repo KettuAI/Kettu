@@ -561,9 +561,10 @@ export function configLocations(
       ]
     }
     case 'mistral-vibe': {
-      const folder = p.join(home, '.vibe')
+      const moved = variable('VIBE_HOME')
+      const folder = moved ?? p.join(home, '.vibe')
       return [
-        { id: 'folder', candidates: [folder], env: null },
+        { id: 'folder', candidates: [folder], env: moved ? 'VIBE_HOME' : null },
         { id: 'settings', candidates: [p.join(folder, 'config.toml')], env: null },
         { id: 'instructions', candidates: [p.join(folder, 'AGENTS.md')], env: null },
       ]

@@ -1,0 +1,188 @@
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { mirrorFolder, removeLinks } from './mirrored-home'
+
+const dirs: string[] = []
+
+async function tempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-mirrored-home-'))
+  dirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+const posix = process.platform !== 'win32'
+
+async function exists(file: string): Promise<boolean> {
+  return lstat(file).then(
+    () => true,
+    () => false,
+  )
+}
+
+/** The user's folder as a harness leaves it: a sign-in, settings, and sessions in a folder. */
+async function userFolder(): Promise<string> {
+  const user = await tempDir()
+  await mkdir(path.join(user, 'sessions'), { recursive: true })
+  await writeFile(path.join(user, 'sessions', 'one.jsonl'), 'turn')
+  await writeFile(path.join(user, 'auth.json'), '{"token":"secret"}')
+  await writeFile(path.join(user, 'settings.json'), '{"theme":"dark"}')
+  return user
+}
+
+describe('mirrorFolder', () => {
+  it('links what the user has and writes the overlay as a file of its own, never theirs', async () => {
+    const user = await userFolder()
+    const target = path.join(await tempDir(), 'mirror')
+    await mirrorFolder(user, target, {
+      overlay: { 'settings.json': '{"theme":"dark","providers":{"kettu":{}}}' },
+    })
+
+    expect(await readFile(path.join(target, 'settings.json'), 'utf8')).toContain('"kettu"')
+    expect(await readFile(path.join(user, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}')
+    expect((await lstat(path.join(target, 'settings.json'))).isSymbolicLink()).toBe(false)
+    if (!posix) return
+    expect((await stat(path.join(target, 'settings.json'))).mode & 0o777).toBe(0o600)
+    expect(await readlink(path.join(target, 'auth.json'))).toBe(path.join(user, 'auth.json'))
+    expect(await readlink(path.join(target, 'sessions'))).toBe(path.join(user, 'sessions'))
+  })
+
+  it('lets a harness save its sessions through the links and its settings only in the mirror', async () => {
+    if (!posix) return
+    const user = await userFolder()
+    const target = path.join(await tempDir(), 'mirror')
+    await mirrorFolder(user, target, { overlay: { 'settings.json': '{}' } })
+
+    await writeFile(path.join(target, 'sessions', 'two.jsonl'), 'new turn')
+    await writeFile(path.join(target, 'settings.json'), '{"changed":true}')
+
+    expect(await readFile(path.join(user, 'sessions', 'two.jsonl'), 'utf8')).toBe('new turn')
+    expect(await readFile(path.join(user, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}')
+  })
+
+  it('gives an overlay function the user file, or null when there is none', async () => {
+    const user = await userFolder()
+    const target = path.join(await tempDir(), 'mirror')
+    const seen: (string | null)[] = []
+    await mirrorFolder(user, target, {
+      overlay: {
+        'settings.json': (current) => {
+          seen.push(current)
+          return `${current}+`
+        },
+        'models.json': (current) => {
+          seen.push(current)
+          return '[]'
+        },
+      },
+    })
+
+    expect(seen).toEqual(['{"theme":"dark"}', null])
+    expect(await readFile(path.join(target, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}+')
+    expect(await readFile(path.join(target, 'models.json'), 'utf8')).toBe('[]')
+  })
+
+  it('keeps a sign-in out, so clearing it in the mirror never reaches the user', async () => {
+    const user = await userFolder()
+    const target = path.join(await tempDir(), 'mirror')
+    await mirrorFolder(user, target, { overlay: {}, keepOut: ['auth.json'] })
+
+    expect(await exists(path.join(target, 'auth.json'))).toBe(false)
+    expect(await exists(path.join(target, 'settings.json'))).toBe(posix)
+    expect(await readFile(path.join(user, 'auth.json'), 'utf8')).toBe('{"token":"secret"}')
+  })
+
+  it('makes a real folder on the way to a nested overlay and links the rest of it', async () => {
+    const user = await tempDir()
+    await mkdir(path.join(user, 'config'), { recursive: true })
+    await writeFile(path.join(user, 'config', 'config.yaml'), 'mine: 1\n')
+    await writeFile(path.join(user, 'config', 'prompts.md'), 'prompt')
+    await writeFile(path.join(user, 'history'), 'h')
+    const target = path.join(await tempDir(), 'mirror')
+    await mirrorFolder(user, target, { overlay: { 'config/config.yaml': 'models: {}\n' } })
+
+    expect((await lstat(path.join(target, 'config'))).isSymbolicLink()).toBe(false)
+    expect(await readFile(path.join(target, 'config', 'config.yaml'), 'utf8')).toBe('models: {}\n')
+    expect(await readFile(path.join(user, 'config', 'config.yaml'), 'utf8')).toBe('mine: 1\n')
+    expect(await readFile(path.join(target, 'config', 'prompts.md'), 'utf8')).toBe('prompt')
+    expect(await readFile(path.join(target, 'history'), 'utf8')).toBe('h')
+    if (posix) {
+      expect(await readlink(path.join(target, 'config', 'prompts.md'))).toBe(
+        path.join(user, 'config', 'prompts.md'),
+      )
+    }
+  })
+
+  it('writes the overlay of a folder the user does not have yet', async () => {
+    const user = path.join(await tempDir(), 'absent')
+    const target = path.join(await tempDir(), 'mirror')
+    await mirrorFolder(user, target, { overlay: { 'a/b.json': '{}' } })
+
+    expect(await readFile(path.join(target, 'a', 'b.json'), 'utf8')).toBe('{}')
+    expect(await exists(user)).toBe(false)
+  })
+
+  it('refuses a mirror inside the folder it mirrors and a path outside the folder', async () => {
+    const user = await userFolder()
+    await expect(
+      mirrorFolder(user, path.join(user, 'mirror'), { overlay: { 'a.json': '{}' } }),
+    ).rejects.toThrow(/outside/)
+    await expect(mirrorFolder(user, user, { overlay: {} })).rejects.toThrow(/outside/)
+    const target = path.join(await tempDir(), 'mirror')
+    await expect(mirrorFolder(user, target, { overlay: { '../x': '{}' } })).rejects.toThrow(
+      /not allowed/,
+    )
+    await expect(
+      mirrorFolder(user, target, { overlay: {}, keepOut: ['/etc/passwd'] }),
+    ).rejects.toThrow(/not allowed/)
+  })
+
+  it('never writes through a link that is already where an overlay goes', async () => {
+    if (!posix) return
+    const user = await userFolder()
+    const target = path.join(await tempDir(), 'mirror')
+    await mkdir(target, { recursive: true })
+    await symlink(path.join(user, 'settings.json'), path.join(target, 'settings.json'))
+
+    await expect(
+      mirrorFolder(user, target, { overlay: { 'settings.json': 'overwritten' } }),
+    ).rejects.toThrow()
+    expect(await readFile(path.join(user, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}')
+  })
+})
+
+describe('removeLinks', () => {
+  it('takes the links away so that deleting the mirror never reaches the user folder', async () => {
+    if (!posix) return
+    const user = await userFolder()
+    const parent = await tempDir()
+    const target = path.join(parent, 'mirror')
+    await mirrorFolder(user, target, {
+      overlay: { 'settings.json': '{}', 'sessions/own.json': '{}' },
+    })
+    expect((await lstat(path.join(target, 'auth.json'))).isSymbolicLink()).toBe(true)
+
+    await removeLinks(target)
+
+    expect(await exists(path.join(target, 'auth.json'))).toBe(false)
+    expect(await readFile(path.join(target, 'settings.json'), 'utf8')).toBe('{}')
+    await rm(target, { recursive: true, force: true })
+    expect(await readFile(path.join(user, 'auth.json'), 'utf8')).toBe('{"token":"secret"}')
+    expect(await readFile(path.join(user, 'sessions', 'one.jsonl'), 'utf8')).toBe('turn')
+  })
+})

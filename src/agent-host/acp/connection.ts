@@ -3530,7 +3530,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(response.sessionId, cwd, options, ensuredConfig, full)
     const config = await this.openedHermes(
       response.sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         response.sessionId,
         await this.openedOmp(
           response.sessionId,
@@ -3626,7 +3626,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig)
     const config = await this.openedHermes(
       sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         sessionId,
         await this.openedOmp(
           sessionId,
@@ -3786,7 +3786,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig, full)
     const config = await this.openedHermes(
       sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         sessionId,
         await this.openedOmp(
           sessionId,
@@ -4024,7 +4024,7 @@ export class AcpConnection implements AgentConnection {
         : baseConfig
     const config = await this.openedHermes(
       response.sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         response.sessionId,
         await this.openedOmp(
           response.sessionId,
@@ -6054,16 +6054,19 @@ export class AcpConnection implements AgentConnection {
   }
 
   /**
-   * Aligns a Gemini CLI provider session's ACP model config option with `GEMINI_MODEL` when the
-   * harness reports a different default model after `session/new` / `load` / `resume` / `fork`.
+   * Aligns a provider session's ACP model config option with the model its launch names
+   * (`acpModel`, and `GEMINI_MODEL` for Gemini CLI) when the harness reports a different default
+   * after `session/new` / `load` / `resume` / `fork`.
    */
-  private async openedGemini(
+  private async openedProviderModel(
     sessionId: string,
     config: ConfigOption[],
     options: SessionOptions,
   ): Promise<ConfigOption[]> {
-    if (!this.gemini || options.hidden) return config
-    const wanted = options.providerLaunch?.env.GEMINI_MODEL?.trim()
+    if (options.hidden) return config
+    const launch = options.providerLaunch
+    const wanted =
+      launch?.acpModel?.trim() || (this.gemini ? launch?.env.GEMINI_MODEL?.trim() : undefined)
     if (!wanted) return config
     const modelOption = config.find(
       (option) =>
@@ -6076,7 +6079,7 @@ export class AcpConnection implements AgentConnection {
     } catch (error) {
       this.hooks.log(
         'warn',
-        `Gemini CLI session ${sessionId} did not accept ACP model ${wanted}: ${(error as Error).message}`,
+        `Session ${sessionId} did not accept ACP model ${wanted}: ${(error as Error).message}`,
       )
       return config
     }

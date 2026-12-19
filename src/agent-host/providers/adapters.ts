@@ -59,7 +59,8 @@ import {
   validateModelId,
   validateSecretToken,
 } from './backup'
-import { buildAcpProviderLaunch } from './acp-launch'
+import { buildAcpProviderLaunch, type ProviderUserContext } from './acp-launch'
+import type { PrivateRunCheck, PrivateRunMirror } from './private-run'
 import type { ProviderPresetHint } from './port'
 
 /** Claude Code 用于自定义模型服务商的环境变量列表。 */
@@ -92,6 +93,8 @@ export interface SessionProviderLaunchInput {
   baseUrl: string
   /** 解密后的真实 API Key / 本机反代令牌；免鉴权服务为 null。 */
   apiKey: string | null
+  /** Where the agent's own folders are, for a harness that is given a mirror of one. */
+  user?: ProviderUserContext
 }
 
 export type PiThinkingLevelKey = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -154,11 +157,19 @@ export interface SessionProviderLaunchSpec {
   env: Record<string, string>
   /** 启动独立会话服务商进程时追加的命令行参数（如 Gemini CLI 的 `--model`）。 */
   args?: string[]
+  /** Arguments that go before the harness's own launch arguments, ahead of its subcommand. */
+  argsBefore?: string[]
   /**
    * Files the process reads, by path relative to a folder of its own that only the user can read
    * and Kettu removes when it ends; `PRIVATE_DIR_TOKEN` in `env` and `args` stands for that folder.
    */
   files?: Record<string, string>
+  /** Mirrors of the user's own harness folders in that folder, with the files the launch overlays. */
+  mirrors?: PrivateRunMirror[]
+  /** Files of the user's that the start is refused over, since they would send the session elsewhere. */
+  checks?: PrivateRunCheck[]
+  /** The model to select over ACP once a session opens, for a harness whose launch cannot name it. */
+  acpModel?: string
   /** Claude Code `--settings` 标志级环境变量覆盖（优先级高于用户 settings.json）。 */
   claudeFlagEnv?: Record<string, string>
   /** Codex `thread/start` / `thread/resume` 的 `config` 覆盖与 provider 标识。 */
@@ -515,6 +526,61 @@ export function buildOpenCodeProviderEntry(params: {
   }
 }
 
+const KILO_KEY_VARIABLE = 'KETTU_PROVIDER_KEY'
+const KILO_KEY_REFERENCE = `{env:${KILO_KEY_VARIABLE}}`
+
+/**
+ * Kilo Code's launch on a provider: its inline config, in the shape OpenCode takes, which makes the
+ * provider the only one the session has and its model the session's own. The key stays in the
+ * environment, which the config names, and each auth scheme is sent as it is: Anthropic's bearer
+ * token alone, `x-api-key` on the OpenAI protocols as a header.
+ */
+function buildKiloLaunch(params: {
+  provider: ModelProvider
+  binding: AgentProviderBinding
+  protocol: ProviderProtocol
+  baseUrl: string
+  token: string | null
+  model: string
+}): SessionProviderLaunchSpec {
+  const { provider, protocol, token } = params
+  const built = buildOpenCodeProviderEntry({
+    provider,
+    binding: params.binding,
+    protocol,
+    baseUrl: params.baseUrl,
+    apiKey: null,
+    model: params.model,
+  })
+  const options = { ...(built.config.options as Record<string, unknown>) }
+  const headers: Record<string, string> = {
+    ...((options.headers as Record<string, string> | undefined) ?? {}),
+  }
+  const keyed = token !== null && provider.authKind !== 'none'
+  if (protocol === 'anthropic') {
+    // Its SDK refuses a request without a key, which a keyless endpoint gets a placeholder for.
+    if (!keyed) options.apiKey = 'local-no-key'
+    else if (provider.authKind === 'bearer') options.authToken = KILO_KEY_REFERENCE
+    else options.apiKey = KILO_KEY_REFERENCE
+  } else if (keyed) {
+    if (provider.authKind === 'bearer') options.apiKey = KILO_KEY_REFERENCE
+    else if (!findHeaderInsensitive(headers, 'x-api-key')) headers['x-api-key'] = KILO_KEY_REFERENCE
+  }
+  if (Object.keys(headers).length > 0) options.headers = headers
+  const content = {
+    provider: { [built.providerKey]: { ...built.config, options } },
+    model: `${built.modelRef.providerID}/${built.modelRef.id}`,
+    // Without it Kilo's own gateway is asked for its models when a session opens.
+    enabled_providers: [built.providerKey],
+  }
+  return {
+    env: {
+      KILO_CONFIG_CONTENT: JSON.stringify(content),
+      ...(keyed ? { [KILO_KEY_VARIABLE]: token } : {}),
+    },
+  }
+}
+
 /**
  * 为显式选用模型服务商的 Kettu 会话构建纯静态直连覆盖参数。
  * 严格遵循服务商声明的 `authKind`（bearer / x-api-key / none）与 `headers`，
@@ -638,6 +704,23 @@ export function buildSessionProviderLaunch(
       return {
         env: {},
         opencodeProviderEntry,
+        effortLevels,
+      }
+    }
+
+    case 'kilo': {
+      if (input.protocol === 'gemini') {
+        throw new Error('kilo cannot use a gemini endpoint directly')
+      }
+      return {
+        ...buildKiloLaunch({
+          provider: input.provider,
+          binding: input.binding,
+          protocol: input.protocol,
+          baseUrl,
+          token,
+          model,
+        }),
         effortLevels,
       }
     }
@@ -827,6 +910,9 @@ export function buildSessionProviderLaunch(
         modelIds: input.provider.models.filter((m) => m.enabled).map((m) => m.id),
         maxOutputTokens: modelMeta?.maxOutputTokens ?? null,
         contextWindow,
+        authKind: input.provider.authKind,
+        efforts: effortLevels,
+        ...(input.user ? { user: input.user } : {}),
       })
       if (!launch) return { env: {} }
       return { ...launch, ...(effortLevels.length > 0 ? { effortLevels } : {}) }

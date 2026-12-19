@@ -1,4 +1,14 @@
-import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -86,6 +96,145 @@ describe('createPrivateRun', () => {
   )
 })
 
+describe('createPrivateRun with a mirror of the user folder', () => {
+  async function userFolder(): Promise<string> {
+    const parent = await mkdtemp(path.join(os.tmpdir(), 'kettu-private-run-user-'))
+    roots.push(parent)
+    const user = path.join(parent, '.harness')
+    await mkdir(path.join(user, 'sessions'), { recursive: true })
+    await writeFile(path.join(user, 'sessions', 'one.jsonl'), 'turn')
+    await writeFile(path.join(user, 'auth.json'), '{"token":"secret"}')
+    await writeFile(path.join(user, 'settings.json'), '{"theme":"dark"}')
+    return user
+  }
+
+  it('puts the mirror in the run folder and points the launch at it', async () => {
+    const root = await tempRoot()
+    const user = await userFolder()
+    const run = await createPrivateRun(root, {
+      files: {},
+      mirrors: [
+        {
+          source: user,
+          at: 'home',
+          overlay: { 'settings.json': (current) => `${current}+` },
+          keepOut: ['auth.json'],
+        },
+      ],
+      env: { HARNESS_HOME: `${PRIVATE_DIR_TOKEN}/home` },
+      argsBefore: ['--config', `${PRIVATE_DIR_TOKEN}/home/settings.json`],
+      args: ['--x'],
+    })
+
+    const [name] = await readdir(root)
+    const dir = path.join(root, name!)
+    expect(run.env.HARNESS_HOME).toBe(`${dir}/home`)
+    expect(run.argsBefore).toEqual(['--config', `${dir}/home/settings.json`])
+    expect(run.args).toEqual(['--x'])
+    expect(await readFile(path.join(dir, 'home', 'settings.json'), 'utf8')).toBe(
+      '{"theme":"dark"}+',
+    )
+    expect(await readFile(path.join(user, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}')
+    await expect(lstat(path.join(dir, 'home', 'auth.json'))).rejects.toThrow()
+    if (posix) {
+      expect(await readFile(path.join(dir, 'home', 'sessions', 'one.jsonl'), 'utf8')).toBe('turn')
+    }
+  })
+
+  it('removes the run without ever deleting what the mirror links to', async () => {
+    const root = await tempRoot()
+    const user = await userFolder()
+    const run = await createPrivateRun(root, {
+      files: {},
+      mirrors: [{ source: user, at: 'home', overlay: { 'settings.json': '{}' } }],
+      env: {},
+      args: [],
+    })
+
+    await run.remove()
+
+    expect(await readdir(root)).toHaveLength(0)
+    expect(await readFile(path.join(user, 'auth.json'), 'utf8')).toBe('{"token":"secret"}')
+    expect(await readFile(path.join(user, 'sessions', 'one.jsonl'), 'utf8')).toBe('turn')
+    expect(await readFile(path.join(user, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}')
+  })
+
+  it('refuses a mirror outside the run folder and leaves nothing behind', async () => {
+    const root = await tempRoot()
+    const user = await userFolder()
+    await expect(
+      createPrivateRun(root, {
+        files: {},
+        mirrors: [{ source: user, at: '../escape', overlay: {} }],
+        env: {},
+        args: [],
+      }),
+    ).rejects.toThrow('not allowed')
+    await expect(readdir(root)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+})
+
+describe('createPrivateRun with checks of the user files', () => {
+  it('refuses the start with the reason a check gives, and makes nothing', async () => {
+    const root = await tempRoot()
+    const parent = await mkdtemp(path.join(os.tmpdir(), 'kettu-private-run-check-'))
+    roots.push(parent)
+    const file = path.join(parent, 'credentials.json')
+    await writeFile(file, '{"access_token":"abc"}')
+
+    await expect(
+      createPrivateRun(root, {
+        files: { 'a.txt': 'x' },
+        checks: [
+          { file, refuse: (text) => (text?.includes('abc') ? 'signed in elsewhere' : null) },
+        ],
+        env: {},
+        args: [],
+      }),
+    ).rejects.toThrow('signed in elsewhere')
+    await expect(readdir(root)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('hands the check null for a file that is not there, and goes on when it finds nothing', async () => {
+    const root = await tempRoot()
+    const seen: (string | null)[] = []
+    const run = await createPrivateRun(root, {
+      files: { 'a.txt': 'x' },
+      checks: [
+        {
+          file: path.join(root, 'no-such-file.json'),
+          refuse: (text) => {
+            seen.push(text)
+            return null
+          },
+        },
+      ],
+      env: {},
+      args: [],
+    })
+
+    expect(seen).toEqual([null])
+    await run.remove()
+  })
+})
+
+describe('removing a run a harness filled with read-only files', () => {
+  it.skipIf(!posix)('makes them removable instead of leaving the folder behind', async () => {
+    const root = await tempRoot()
+    const run = await createPrivateRun(root, { files: { 'a.txt': 'x' }, env: {}, args: [] })
+    const [name] = await readdir(root)
+    const store = path.join(root, name!, 'plugins', 'store')
+    await mkdir(store, { recursive: true })
+    await writeFile(path.join(store, 'package.json'), '{}')
+    await chmod(path.join(store, 'package.json'), 0o400)
+    await chmod(store, 0o500)
+
+    await run.remove()
+
+    expect(await readdir(root)).toHaveLength(0)
+  })
+})
+
 describe('sweepPrivateRuns', () => {
   it('removes every run a host before it left behind', async () => {
     const root = await tempRoot()
@@ -101,4 +250,27 @@ describe('sweepPrivateRuns', () => {
     const root = await tempRoot()
     await expect(sweepPrivateRuns(root)).resolves.toBeUndefined()
   })
+
+  it.skipIf(!posix)(
+    'leaves the folder of the user alone when a run held a mirror of it',
+    async () => {
+      const root = await tempRoot()
+      const parent = await mkdtemp(path.join(os.tmpdir(), 'kettu-private-run-sweep-'))
+      roots.push(parent)
+      const user = path.join(parent, '.harness')
+      await mkdir(path.join(user, 'sessions'), { recursive: true })
+      await writeFile(path.join(user, 'sessions', 'one.jsonl'), 'turn')
+      await createPrivateRun(root, {
+        files: {},
+        mirrors: [{ source: user, at: 'home', overlay: { 'settings.json': '{}' } }],
+        env: {},
+        args: [],
+      })
+
+      await sweepPrivateRuns(root)
+
+      await expect(readdir(root)).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await readFile(path.join(user, 'sessions', 'one.jsonl'), 'utf8')).toBe('turn')
+    },
+  )
 })

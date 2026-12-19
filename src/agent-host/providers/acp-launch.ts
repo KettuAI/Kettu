@@ -7,12 +7,26 @@
 // here as a bearer key with no headers.
 
 import { stringify as stringifyToml } from '@decimalturn/toml-patch'
-import { splitGeminiEndpoint, type ProviderProtocol } from '@shared/providers'
+import type { Platform } from '@shared/platform'
+import {
+  splitGeminiEndpoint,
+  type ProviderAuthKind,
+  type ProviderProtocol,
+} from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
-import { PRIVATE_DIR_TOKEN } from './private-run'
+import type { Env } from '../find-command'
+import { buildConfigLaunch, KEYLESS, unsupported } from './acp-launch-configs'
+import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
 
-/** Sent as the key when a provider needs none, for a harness that wants one set. */
-const KEYLESS = 'local-no-key'
+/** What a builder needs to find the user's own folders of a harness that is given a mirror of one. */
+export interface ProviderUserContext {
+  home: string
+  /** The agent's own environment, with its configuration variables. */
+  env: Env
+  platform: Platform
+  /** The folder the agent's configuration lives in, as the harness resolves it; null when unknown. */
+  configDir: string | null
+}
 
 export interface AcpProviderLaunchInput {
   harnessId: HarnessId
@@ -26,17 +40,26 @@ export interface AcpProviderLaunchInput {
   /** The most the model writes in one answer, when known. */
   maxOutputTokens: number | null
   contextWindow: number | null
+  /** How the endpoint takes its key, for a harness that sends more than one scheme; bearer when absent. */
+  authKind?: ProviderAuthKind
+  /** The effort levels the model takes on this harness; none when absent. */
+  efforts?: readonly string[]
+  user?: ProviderUserContext
 }
 
 export interface AcpProviderLaunch {
   env: Record<string, string>
+  /** Before the harness's own launch arguments, where a flag must come ahead of its subcommand. */
+  argsBefore?: string[]
   args?: string[]
   /** Files for the process's private folder, by path relative to it. */
   files?: Record<string, string>
-}
-
-function unsupported(input: AcpProviderLaunchInput): never {
-  throw new Error(`${input.harnessId} cannot use a ${input.protocol} endpoint directly`)
+  /** Mirrors of the user's own folders in the private folder, with the files this launch overlays. */
+  mirrors?: PrivateRunMirror[]
+  /** Files of the user's that the start is refused over, since they would send the session elsewhere. */
+  checks?: PrivateRunCheck[]
+  /** The model to select over ACP once a session opens, when the launch cannot name it. */
+  acpModel?: string
 }
 
 /** The host and the path in front of an endpoint's version, which Goose joins its own paths to. */
@@ -272,6 +295,6 @@ export function buildAcpProviderLaunch(input: AcpProviderLaunchInput): AcpProvid
     case 'deepagents':
       return deepagents(input)
     default:
-      return null
+      return buildConfigLaunch(input)
   }
 }

@@ -1611,3 +1611,122 @@ describe('buildSessionProviderLaunch on plain ACP harnesses', () => {
     ).toEqual({ env: {} })
   })
 })
+
+describe('buildSessionProviderLaunch on Kilo Code', () => {
+  const secret = 'sk-kilo-secret'
+  const binding = { providerId: 'deepseek', mainModel: 'deepseek-chat' }
+
+  function kilo(
+    protocol: 'anthropic' | 'chat' | 'responses',
+    provider: ModelProvider = makeProvider(),
+    apiKey: string | null = secret,
+  ) {
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'kilo',
+      provider,
+      binding,
+      protocol,
+      model: 'deepseek-chat',
+      baseUrl: provider.endpoints[protocol]!,
+      apiKey,
+    })
+    const content = JSON.parse(spec.env.KILO_CONFIG_CONTENT!) as {
+      provider: Record<string, { npm: string; options: Record<string, unknown> }>
+      model: string
+      enabled_providers: string[]
+    }
+    const [key] = Object.keys(content.provider)
+    return { spec, content, key: key!, entry: content.provider[key!]! }
+  }
+
+  it('makes the provider and its model the whole of the session, with the key only in the environment', () => {
+    const { spec, content, key, entry } = kilo('chat')
+
+    expect(key).toBe('kettu_deepseek')
+    expect(content.model).toBe('kettu_deepseek/deepseek-chat')
+    expect(content.enabled_providers).toEqual(['kettu_deepseek'])
+    expect(entry.npm).toBe('@ai-sdk/openai-compatible')
+    expect(entry.options).toMatchObject({
+      baseURL: 'https://api.deepseek.com/v1',
+      apiKey: '{env:KETTU_PROVIDER_KEY}',
+    })
+    expect(spec.env.KETTU_PROVIDER_KEY).toBe(secret)
+    expect(spec.env.KILO_CONFIG_CONTENT).not.toContain(secret)
+    expect(spec.args).toBeUndefined()
+    expect(spec.files).toBeUndefined()
+  })
+
+  it('sends Anthropic bearer auth alone, and x-api-key as the key of its SDK', () => {
+    const bearer = kilo('anthropic').entry.options
+    expect(bearer.authToken).toBe('{env:KETTU_PROVIDER_KEY}')
+    expect(bearer.apiKey).toBeUndefined()
+    expect(bearer.baseURL).toBe('https://api.deepseek.com/anthropic/v1')
+
+    const keyed = kilo('anthropic', makeProvider({ authKind: 'x-api-key' })).entry.options
+    expect(keyed.apiKey).toBe('{env:KETTU_PROVIDER_KEY}')
+    expect(keyed.authToken).toBeUndefined()
+  })
+
+  it('sends x-api-key on the OpenAI protocols as a header that names the variable', () => {
+    const { spec, entry } = kilo(
+      'responses',
+      makeProvider({ authKind: 'x-api-key', headers: { 'X-Tenant': 'acme' } }),
+    )
+
+    expect(entry.npm).toBe('@ai-sdk/openai')
+    expect(entry.options.apiKey).toBeUndefined()
+    expect(entry.options.headers).toEqual({
+      'X-Tenant': 'acme',
+      'x-api-key': '{env:KETTU_PROVIDER_KEY}',
+    })
+    expect(spec.env.KILO_CONFIG_CONTENT).not.toContain(secret)
+  })
+
+  it('gives a keyless endpoint no key, except the placeholder Anthropic requires', () => {
+    const none = makeProvider({ authKind: 'none', isLocal: true })
+    const chat = kilo('chat', none, null)
+    expect(chat.entry.options.apiKey).toBeUndefined()
+    expect(chat.spec.env.KETTU_PROVIDER_KEY).toBeUndefined()
+    expect(kilo('anthropic', none, null).entry.options.apiKey).toBe('local-no-key')
+  })
+
+  it('lists its reasoning efforts as the variants of a model that reasons', () => {
+    const provider = makeProvider({
+      models: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+          reasoning: true,
+        },
+      ],
+    })
+    const { spec, entry } = kilo('chat', provider)
+    const models = entry as unknown as { models: Record<string, { variants?: object }> }
+
+    expect(Object.keys(models.models['deepseek-chat']!.variants ?? {})).toEqual([
+      'low',
+      'medium',
+      'high',
+      'max',
+    ])
+    expect(spec.effortLevels).toEqual(['low', 'medium', 'high', 'max'])
+  })
+
+  it('has no direct Gemini endpoint', () => {
+    expect(() =>
+      buildSessionProviderLaunch({
+        harnessId: 'kilo',
+        provider: makeProvider(),
+        binding,
+        protocol: 'gemini',
+        model: 'deepseek-chat',
+        baseUrl: 'https://generativelanguage.example.com/v1beta',
+        apiKey: secret,
+      }),
+    ).toThrow('cannot use')
+  })
+})

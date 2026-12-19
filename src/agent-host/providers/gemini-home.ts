@@ -4,22 +4,12 @@
 // so Gemini CLI 0.68+ ignores untrusted workspace `.env` files) share this sync helper.
 
 import { randomBytes } from 'node:crypto'
-import {
-  copyFile,
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  readlink,
-  rename,
-  rm,
-  stat,
-  symlink,
-  unlink,
-  writeFile,
-} from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { parse as parseJsonc } from 'jsonc-parser'
+import { errorCode, linkEntry, readEntries, unlinkIfSymlink, type SymlinkFn } from './mirrored-home'
+
+export type { SymlinkFn } from './mirrored-home'
 
 const GEMINI_DIR = '.gemini'
 
@@ -32,10 +22,6 @@ export type GeminiSettingsJson = Record<string, unknown>
 
 function isRecord(value: unknown): value is GeminiSettingsJson {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function errorCode(error: unknown): string | undefined {
-  return (error as NodeJS.ErrnoException | null)?.code
 }
 
 async function userSettings(file: string): Promise<GeminiSettingsJson> {
@@ -102,12 +88,6 @@ async function writeAtomic(file: string, text: string): Promise<void> {
   }
 }
 
-export type SymlinkFn = (
-  target: string,
-  linkPath: string,
-  type?: 'dir' | 'file' | 'junction',
-) => Promise<void>
-
 export interface SyncGeminiHomeOptions {
   platform?: NodeJS.Platform
   createSymlink?: SymlinkFn
@@ -139,76 +119,6 @@ const ALWAYS_REFRESH_COPIED_FILES = new Set([
   '.env',
 ])
 
-async function unlinkIfSymlink(target: string): Promise<void> {
-  try {
-    if ((await lstat(target)).isSymbolicLink()) await unlink(target)
-  } catch (error) {
-    if (errorCode(error) !== 'ENOENT') throw error
-  }
-}
-
-async function link(
-  from: string,
-  to: string,
-  platform: NodeJS.Platform,
-  createSymlink: SymlinkFn,
-): Promise<void> {
-  let fromInfo
-  try {
-    fromInfo = await stat(from)
-  } catch (error) {
-    const code = errorCode(error)
-    if (code === 'ENOENT' || code === 'ELOOP') {
-      await unlinkIfSymlink(to)
-      return
-    }
-    throw error
-  }
-  const isDir = fromInfo.isDirectory()
-  try {
-    const existing = await lstat(to)
-    if (!existing.isSymbolicLink()) {
-      // On Windows without symlink permission we fall back to copying files; keep copied files
-      // synchronized on subsequent starts when the user's file changed.
-      if (
-        platform === 'win32' &&
-        !isDir &&
-        existing.isFile() &&
-        (ALWAYS_REFRESH_COPIED_FILES.has(path.basename(from)) ||
-          fromInfo.mtimeMs > existing.mtimeMs)
-      ) {
-        await copyFile(from, to)
-      }
-      // Something Gemini CLI made here before the user had one is its own; it is left alone.
-      return
-    }
-    if ((await readlink(to)) === from) return
-    await unlink(to)
-  } catch (error) {
-    if (errorCode(error) !== 'ENOENT') throw error
-  }
-  try {
-    await createSymlink(from, to, platform === 'win32' ? (isDir ? 'junction' : 'file') : undefined)
-  } catch (error) {
-    if (errorCode(error) === 'EEXIST') return
-    // Windows lets only some users link a file; a copy still carries it for this start.
-    if (platform === 'win32' && !isDir && errorCode(error) === 'EPERM') {
-      await copyFile(from, to)
-      return
-    }
-    throw error
-  }
-}
-
-async function entries(dir: string): Promise<string[]> {
-  try {
-    return await readdir(dir)
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return []
-    throw error
-  }
-}
-
 async function mirrorRootEntry(
   userHome: string,
   root: string,
@@ -227,7 +137,7 @@ async function mirrorRootEntry(
     if (code !== 'ENOENT' && code !== 'ELOOP') throw error
   }
   if (exists) {
-    await link(from, to, platform, createSymlink)
+    await linkEntry(from, to, platform, createSymlink, ALWAYS_REFRESH_COPIED_FILES)
     return
   }
   if (name === '.env') {
@@ -267,16 +177,24 @@ export async function syncGeminiHome(
   await writeAtomic(path.join(copy, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`)
 
   const excluded = options.excludeGeminiEntries ?? EMPTY_SET
-  const names = (await entries(own)).filter(
+  const names = (await readEntries(own)).filter(
     (name) => !excluded.has(name) && !name.startsWith('settings.json'),
   )
   await Promise.all(
-    names.map((name) => link(path.join(own, name), path.join(copy, name), platform, createSymlink)),
+    names.map((name) =>
+      linkEntry(
+        path.join(own, name),
+        path.join(copy, name),
+        platform,
+        createSymlink,
+        ALWAYS_REFRESH_COPIED_FILES,
+      ),
+    ),
   )
 
   // Links to what the user has since removed go too.
   const linked = new Set(names)
-  for (const name of await entries(copy)) {
+  for (const name of await readEntries(copy)) {
     if (linked.has(name) || name.startsWith('settings.json')) continue
     await unlinkIfSymlink(path.join(copy, name))
   }
