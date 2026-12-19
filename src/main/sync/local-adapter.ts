@@ -408,6 +408,11 @@ async function readWorkflowsDir(
   return out
 }
 
+const PORTABLE_SETTINGS_KEY_SET = new Set<string>(PORTABLE_SETTINGS_KEYS)
+const TOP_LEVEL_PORTABLE_SETTINGS_KEY_SET = new Set<string>(
+  PORTABLE_SETTINGS_KEYS.filter((key) => !key.includes('.')),
+)
+
 /** 根据便携设置变更集合构建合法的 `SettingsPatch`（仅触碰白名单键）。 */
 function buildPortableSettingsPatch(
   current: Record<string, unknown>,
@@ -415,10 +420,10 @@ function buildPortableSettingsPatch(
 ): SettingsPatch {
   const next = applyPortableSettings(current, portable)
   const patch: Record<string, unknown> = {}
-  const portableSet = new Set<string>(PORTABLE_SETTINGS_KEYS)
 
   for (const key of Object.keys(portable)) {
-    if (!portableSet.has(key) || key === 'memory.providers') continue
+    if (!PORTABLE_SETTINGS_KEY_SET.has(key) || key === 'memory.providers') continue
+    if (portable[key] === undefined) continue
     const dot = key.indexOf('.')
     if (dot < 0) {
       patch[key] = next[key]
@@ -434,6 +439,29 @@ function buildPortableSettingsPatch(
   }
 
   return patch as SettingsPatch
+}
+
+/** Merges fallback settings patch entries into target at field granularity without overwriting existing keys. */
+function mergeMissingSettingsPatch(
+  target: Record<string, unknown>,
+  fallback: Record<string, unknown>,
+): void {
+  for (const [k, v] of Object.entries(fallback)) {
+    if (!Object.hasOwn(target, k)) {
+      target[k] = isRecord(v) ? { ...v } : v
+      continue
+    }
+    const existing = target[k]
+    if (!TOP_LEVEL_PORTABLE_SETTINGS_KEY_SET.has(k) && isRecord(existing) && isRecord(v)) {
+      const mergedSection: Record<string, unknown> = { ...existing }
+      for (const [subKey, subVal] of Object.entries(v)) {
+        if (!Object.hasOwn(mergedSection, subKey)) {
+          mergedSection[subKey] = subVal
+        }
+      }
+      target[k] = mergedSection
+    }
+  }
 }
 
 /** 将 `PortablePluginItem` 映射为发往 `agent-host` 的结构化同步项。 */
@@ -1270,11 +1298,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             current as unknown as Record<string, unknown>,
             prefs.fields,
           ) as Record<string, unknown>
-          for (const [k, v] of Object.entries(merged)) {
-            if (!Object.hasOwn(settingsPatch, k)) {
-              settingsPatch[k] = v
-            }
-          }
+          mergeMissingSettingsPatch(settingsPatch, merged)
         }
       }
     }
