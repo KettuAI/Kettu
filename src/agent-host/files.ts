@@ -100,6 +100,8 @@ export interface FilesServiceDeps {
   limits?: Partial<FilesLimits>
   /** Overrides temp-file fchmod during atomic replacement, for tests. */
   chmodHandle?(handle: FileHandle, mode: number): Promise<void>
+  /** Wraps the open FileHandle used during in-place writes, for tests. */
+  wrapInPlaceHandle?(handle: FileHandle): InPlaceHandle
 }
 
 function byCodeUnit(a: string, b: string): number {
@@ -263,7 +265,7 @@ function decode(bytes: Buffer): { text: string; editable: boolean } {
   }
 }
 
-const versionOf = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')
+const versionOf = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
 
 // Windows refuses to replace a file another program holds open; a write in place still works.
 const RENAME_REFUSED: ReadonlySet<string> = new Set(['EPERM', 'EACCES', 'EBUSY'])
@@ -303,7 +305,35 @@ function isBinary(bytes: Buffer): boolean {
   return bytes.subarray(0, BINARY_PROBE_BYTES).includes(0)
 }
 
-export async function readBytes(handle: FileHandle, length: number): Promise<Buffer> {
+export interface InPlaceHandle {
+  stat(): Promise<Pick<Stats, 'size'>>
+  read(
+    buffer: Uint8Array,
+    offset: number,
+    length: number,
+    position: number,
+  ): Promise<{ bytesRead: number }>
+  write(
+    buffer: Uint8Array,
+    offset: number,
+    length: number,
+    position: number,
+  ): Promise<{ bytesWritten: number }>
+  truncate(len: number): Promise<void>
+  sync(): Promise<void>
+}
+
+interface InPlaceBackup {
+  bytes: Buffer
+  complete: boolean
+}
+
+const BACKUP_CHUNK_BYTES = 64 * 1024
+
+export async function readBytes(
+  handle: Pick<InPlaceHandle, 'read'>,
+  length: number,
+): Promise<Buffer> {
   const buffer = Buffer.allocUnsafe(length)
   let filled = 0
   while (filled < length) {
@@ -312,6 +342,131 @@ export async function readBytes(handle: FileHandle, length: number): Promise<Buf
     filled += bytesRead
   }
   return buffer.subarray(0, filled)
+}
+
+/** Writes all of `data` starting at `startOffset`, looping across short writes and failing on zero progress. */
+export async function writeAll(
+  handle: Pick<InPlaceHandle, 'write'>,
+  data: Uint8Array,
+  startOffset = 0,
+): Promise<void> {
+  if (!Number.isInteger(startOffset) || startOffset < 0) {
+    throw new RangeError(`Invalid write start offset: ${startOffset}`)
+  }
+  let written = 0
+  while (written < data.byteLength) {
+    const remaining = data.byteLength - written
+    const { bytesWritten } = await handle.write(data, written, remaining, startOffset + written)
+    if (!Number.isInteger(bytesWritten) || bytesWritten <= 0 || bytesWritten > remaining) {
+      throw new Error(
+        bytesWritten === 0
+          ? `Short write made no progress at offset ${startOffset + written} (${remaining} bytes remaining)`
+          : `Invalid bytesWritten (${bytesWritten}) at offset ${startOffset + written} (${remaining} bytes remaining)`,
+      )
+    }
+    written += bytesWritten
+  }
+}
+
+/**
+ * Captures the original bytes before an in-place overwrite, bounded by `maxBackupBytes`.
+ * When the existing file exceeds the cap, captures only the prefix that `writeAll` will overwrite
+ * so mid-write failures remain recoverable without unbounded memory use.
+ */
+async function readInPlaceBackup(
+  handle: Pick<InPlaceHandle, 'stat' | 'read'>,
+  writeLength: number,
+  maxBackupBytes: number,
+): Promise<InPlaceBackup> {
+  const before = await handle.stat()
+  if (before.size <= maxBackupBytes) {
+    const cap = maxBackupBytes + 1
+    const firstLength = Math.min(before.size + 1, cap)
+    const first = await readBytes(handle, firstLength)
+    if (first.byteLength <= before.size) {
+      return { bytes: first, complete: true }
+    }
+    if (first.byteLength >= cap) {
+      return { bytes: first.subarray(0, Math.min(writeLength, first.byteLength)), complete: false }
+    }
+    const chunks: Buffer[] = [first]
+    let total = first.byteLength
+    while (total < cap) {
+      const want = Math.min(BACKUP_CHUNK_BYTES, cap - total)
+      const chunk = Buffer.allocUnsafe(want)
+      const { bytesRead } = await handle.read(chunk, 0, want, total)
+      if (bytesRead === 0) break
+      chunks.push(chunk.subarray(0, bytesRead))
+      total += bytesRead
+    }
+    const combined = Buffer.concat(chunks, total)
+    if (total <= maxBackupBytes) {
+      return { bytes: combined, complete: true }
+    }
+    return { bytes: combined.subarray(0, Math.min(writeLength, total)), complete: false }
+  }
+  const prefixLength = Math.min(writeLength, before.size)
+  const bytes = prefixLength === 0 ? Buffer.alloc(0) : await readBytes(handle, prefixLength)
+  return { bytes, complete: prefixLength > 0 && bytes.byteLength < prefixLength }
+}
+
+async function rollbackInPlace(
+  handle: Pick<InPlaceHandle, 'stat' | 'write' | 'truncate' | 'sync'>,
+  backup: InPlaceBackup,
+): Promise<void> {
+  try {
+    let needsFinalTruncate = backup.complete
+    if (backup.complete) {
+      const current = await handle.stat().catch(() => null)
+      if (current !== null) {
+        needsFinalTruncate = false
+        if (current.size > backup.bytes.byteLength) {
+          // Trim excess growth first so recovery has room even after ENOSPC.
+          await handle.truncate(backup.bytes.byteLength).catch(() => {
+            needsFinalTruncate = true
+          })
+        }
+      }
+    }
+    await writeAll(handle, backup.bytes, 0)
+    if (needsFinalTruncate) {
+      await handle.truncate(backup.bytes.byteLength)
+    }
+  } finally {
+    await handle.sync().catch(() => {})
+  }
+}
+
+/**
+ * Overwrites an already-open file handle in place without pre-truncating: snapshots original bytes,
+ * writes the full payload, trims any old tail only after all bytes land, syncs, verifies the synced
+ * size on disk, and rolls back on failure without masking the original error.
+ */
+export async function writeHandleInPlace(
+  handle: InPlaceHandle,
+  bytes: Uint8Array,
+  maxBackupBytes: number,
+): Promise<FileWritten> {
+  const backup = await readInPlaceBackup(handle, bytes.byteLength, maxBackupBytes)
+  let truncated = false
+  try {
+    await writeAll(handle, bytes, 0)
+    await handle.truncate(bytes.byteLength)
+    truncated = true
+    await handle.sync()
+    const synced = await handle.stat()
+    if (synced.size !== bytes.byteLength) {
+      throw new Error(
+        `In-place write size mismatch: expected ${bytes.byteLength} bytes, got ${synced.size}`,
+      )
+    }
+    return { version: versionOf(bytes), size: synced.size }
+  } catch (error) {
+    if (backup.complete || !truncated) {
+      await rollbackInPlace(handle, backup).catch(() => {})
+    }
+    throw error
+  }
 }
 
 /** Writes `bytes` to a new file at `at`, which fails when anything is there, a link included. */
@@ -957,9 +1112,8 @@ export class FilesService {
           }
         }
         // A rename would leave the other names of a hard-linked file with the old text.
-        if (info.nlink > 1) await this.writeInPlace(currentReal, bytes)
-        else await this.replace(currentReal, bytes, info.mode)
-        return { version: versionOf(bytes), size: bytes.length }
+        if (info.nlink > 1) return this.writeInPlace(currentReal, bytes, limit)
+        return this.replace(currentReal, bytes, info.mode, limit)
       })
       if (written !== null) return written
     }
@@ -1722,7 +1876,12 @@ export class FilesService {
   }
 
   /** Writes beside the file and renames over it, so a crash leaves one whole file or the other. */
-  private async replace(real: string, bytes: Buffer, mode: number): Promise<void> {
+  private async replace(
+    real: string,
+    bytes: Buffer,
+    mode: number,
+    maxBackupBytes: number,
+  ): Promise<FileWritten> {
     const temp = this.paths.join(
       this.paths.dirname(real),
       `.${this.paths.basename(real)}.${randomBytes(4).toString('hex')}.kettu-tmp`,
@@ -1749,19 +1908,29 @@ export class FilesService {
       await unlink(temp).catch(() => {})
       const code = (error as NodeJS.ErrnoException | undefined)?.code ?? ''
       if (this.deps.platform !== 'win32' || !RENAME_REFUSED.has(code)) throw error
-      await this.writeInPlace(real, bytes)
+      return this.writeInPlace(real, bytes, maxBackupBytes)
     }
+    return { version: versionOf(bytes), size: bytes.length }
   }
 
-  private async writeInPlace(real: string, bytes: Buffer): Promise<void> {
-    const handle = await open(real, 'r+')
+  private async writeInPlace(
+    real: string,
+    bytes: Buffer,
+    maxBackupBytes: number,
+  ): Promise<FileWritten> {
+    const rawHandle = await open(real, 'r+')
+    const handle: InPlaceHandle = this.deps.wrapInPlaceHandle
+      ? this.deps.wrapInPlaceHandle(rawHandle)
+      : rawHandle
+    let written: FileWritten
     try {
-      await handle.truncate(0)
-      await handle.write(bytes, 0, bytes.length, 0)
-      await handle.sync()
-    } finally {
-      await handle.close()
+      written = await writeHandleInPlace(handle, bytes, maxBackupBytes)
+    } catch (error) {
+      await rawHandle.close().catch(() => {})
+      throw error
     }
+    await rawHandle.close()
+    return written
   }
 
   private fsError(error: unknown, subject: string): Error {

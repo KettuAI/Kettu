@@ -1,5 +1,6 @@
 import {
   chmod,
+  link,
   lstat,
   mkdir,
   readdir,
@@ -14,7 +15,7 @@ import {
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { FILE_READ_LIMIT, HTML_PREVIEW_LIMIT, isDirectoryReadError } from '@shared/files'
-import { copyName, FilesService, preserveFileMode } from './files'
+import { copyName, FilesService, preserveFileMode, writeAll, type InPlaceHandle } from './files'
 import { createExec, type Exec } from './git/exec'
 import { tempFolder } from './testing/temp'
 
@@ -1395,4 +1396,421 @@ describe('FilesService write mode preservation', () => {
       expect(await readdir(root)).toEqual(['notes.md'])
     },
   )
+})
+
+function wrapRealHandle(handle: InPlaceHandle, overrides: Partial<InPlaceHandle>): InPlaceHandle {
+  return {
+    stat: () => handle.stat(),
+    read: (buffer, offset, length, position) => handle.read(buffer, offset, length, position),
+    write: (buffer, offset, length, position) => handle.write(buffer, offset, length, position),
+    truncate: (len) => handle.truncate(len),
+    sync: () => handle.sync(),
+    ...overrides,
+  }
+}
+
+describe('writeAll', () => {
+  it('loops across short writes from a non-zero startOffset and skips empty payloads', async () => {
+    const writes: Array<{ chunk: string; position: number }> = []
+    const handle = {
+      write: async (buffer: Uint8Array, offset: number, length: number, position: number) => {
+        const take = Math.min(length, 3)
+        writes.push({
+          chunk: Buffer.from(buffer.subarray(offset, offset + take)).toString('utf8'),
+          position,
+        })
+        return { bytesWritten: take }
+      },
+    }
+
+    await writeAll(handle, Buffer.alloc(0), 10)
+    expect(writes).toEqual([])
+
+    await writeAll(handle, Buffer.from('abcdefgh', 'utf8'), 4)
+    expect(writes).toEqual([
+      { chunk: 'abc', position: 4 },
+      { chunk: 'def', position: 7 },
+      { chunk: 'gh', position: 10 },
+    ])
+  })
+
+  it('throws on zero-progress or out-of-range bytesWritten', async () => {
+    for (const bad of [0, -1, Number.NaN, 9]) {
+      await expect(
+        writeAll({ write: async () => ({ bytesWritten: bad }) }, Buffer.from('abcdefgh', 'utf8')),
+      ).rejects.toThrow()
+    }
+  })
+})
+
+describe('FilesService in-place hardlink writes (#7464)', () => {
+  function createInPlaceService(
+    wrapInPlaceHandle: (handle: InPlaceHandle) => InPlaceHandle,
+    limits?: { read?: number },
+  ): FilesService {
+    return new FilesService({
+      exec: noGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits,
+      wrapInPlaceHandle,
+    })
+  }
+
+  it('completes chunked short writes (3+3+2) across hardlinks while preserving inode and metadata', async () => {
+    const { root } = await setup()
+    const pathA = path.join(root, 'a.txt')
+    const pathB = path.join(root, 'b.txt')
+    await writeFile(pathA, 'old')
+    await link(pathA, pathB)
+
+    const beforeStatA = await stat(pathA)
+    const beforeStatB = await stat(pathB)
+    expect(beforeStatA.ino).toBe(beforeStatB.ino)
+    expect(beforeStatA.nlink).toBe(2)
+
+    const events: string[] = []
+    const chunksWritten: number[] = []
+    const files = createInPlaceService((raw) =>
+      wrapRealHandle(raw, {
+        write: async (buffer, offset, length, position) => {
+          const result = await raw.write(buffer, offset, Math.min(length, 3), position)
+          chunksWritten.push(result.bytesWritten)
+          events.push(`write:${result.bytesWritten}@${position}`)
+          return result
+        },
+        truncate: async (len) => {
+          events.push(`truncate:${len}`)
+          await raw.truncate(len)
+        },
+        sync: async () => {
+          events.push('sync')
+          await raw.sync()
+        },
+      }),
+    )
+
+    const before = await files.read(root, 'a.txt', true)
+    expect(before.kind).toBe('text')
+    if (before.kind !== 'text') return
+
+    const written = await files.write(root, 'a.txt', 'abcdefgh', before.version)
+
+    expect(chunksWritten).toEqual([3, 3, 2])
+    expect(events).toEqual(['write:3@0', 'write:3@3', 'write:2@6', 'truncate:8', 'sync'])
+    expect(written.size).toBe(8)
+    expect(await readFile(pathA, 'utf8')).toBe('abcdefgh')
+    expect(await readFile(pathB, 'utf8')).toBe('abcdefgh')
+
+    const afterStatA = await stat(pathA)
+    const afterStatB = await stat(pathB)
+    expect(afterStatA.ino).toBe(beforeStatA.ino)
+    expect(afterStatB.ino).toBe(beforeStatA.ino)
+    expect(afterStatA.nlink).toBe(2)
+
+    const readA = await files.read(root, 'a.txt', true)
+    const readB = await files.read(root, 'b.txt', true)
+    expect(readA).toMatchObject({
+      kind: 'text',
+      text: 'abcdefgh',
+      size: written.size,
+      version: written.version,
+    })
+    expect(readB).toMatchObject({
+      kind: 'text',
+      text: 'abcdefgh',
+      size: written.size,
+      version: written.version,
+    })
+  })
+
+  it('truncates old tail cleanly on shorter and empty chunked overwrites across hardlinks', async () => {
+    const { root } = await setup()
+    const pathA = path.join(root, 'a.txt')
+    const pathB = path.join(root, 'b.txt')
+    await writeFile(pathA, 'abcdefgh')
+    await link(pathA, pathB)
+    const originalIno = (await stat(pathA)).ino
+
+    const chunksWritten: number[] = []
+    const files = createInPlaceService((raw) =>
+      wrapRealHandle(raw, {
+        write: async (buffer, offset, length, position) => {
+          const result = await raw.write(buffer, offset, Math.min(length, 1), position)
+          chunksWritten.push(result.bytesWritten)
+          return result
+        },
+      }),
+    )
+
+    const before = await files.read(root, 'a.txt', true)
+    expect(before.kind).toBe('text')
+    if (before.kind !== 'text') return
+
+    const shorter = await files.write(root, 'a.txt', 'xy', before.version)
+    expect(chunksWritten).toEqual([1, 1])
+    expect(shorter.size).toBe(2)
+    expect(await readFile(pathA, 'utf8')).toBe('xy')
+    expect(await readFile(pathB, 'utf8')).toBe('xy')
+    expect((await stat(pathA)).ino).toBe(originalIno)
+    expect((await stat(pathB)).ino).toBe(originalIno)
+
+    const afterShorter = await files.read(root, 'b.txt', true)
+    expect(afterShorter).toMatchObject({
+      kind: 'text',
+      text: 'xy',
+      size: shorter.size,
+      version: shorter.version,
+    })
+
+    const emptied = await files.write(root, 'a.txt', '', shorter.version)
+    expect(emptied.size).toBe(0)
+    expect(await readFile(pathA, 'utf8')).toBe('')
+    expect(await readFile(pathB, 'utf8')).toBe('')
+    expect((await stat(pathA)).ino).toBe(originalIno)
+  })
+
+  it('rejects zero-progress writes and keeps or restores original content across hardlinks', async () => {
+    const { root } = await setup()
+    const pathA = path.join(root, 'zero-a.txt')
+    const pathB = path.join(root, 'zero-b.txt')
+    await writeFile(pathA, 'original-data')
+    await link(pathA, pathB)
+    const originalIno = (await stat(pathA)).ino
+
+    // Permanent zero-progress from the first write: original bytes are never pre-truncated.
+    const permanentZero = createInPlaceService((raw) =>
+      wrapRealHandle(raw, {
+        write: async () => ({ bytesWritten: 0 }),
+      }),
+    )
+    const before = await permanentZero.read(root, 'zero-a.txt', true)
+    expect(before.kind).toBe('text')
+    if (before.kind !== 'text') return
+
+    await expect(
+      permanentZero.write(root, 'zero-a.txt', 'abcdefgh', before.version),
+    ).rejects.toThrow(/no progress/i)
+    expect(await readFile(pathA, 'utf8')).toBe('original-data')
+    expect(await readFile(pathB, 'utf8')).toBe('original-data')
+    expect((await stat(pathA)).ino).toBe(originalIno)
+    expect((await stat(pathB)).ino).toBe(originalIno)
+
+    // Partial write (3 bytes) followed by a one-shot zero-progress call: rollback restores original.
+    let call = 0
+    const partialThenZero = createInPlaceService((raw) =>
+      wrapRealHandle(raw, {
+        write: async (buffer, offset, length, position) => {
+          call++
+          if (call === 2) return { bytesWritten: 0 }
+          return raw.write(buffer, offset, Math.min(length, 3), position)
+        },
+      }),
+    )
+
+    await expect(
+      partialThenZero.write(root, 'zero-a.txt', 'abcdefgh', before.version),
+    ).rejects.toThrow(/no progress/i)
+    expect(await readFile(pathA, 'utf8')).toBe('original-data')
+    expect(await readFile(pathB, 'utf8')).toBe('original-data')
+    expect((await stat(pathA)).ino).toBe(originalIno)
+    expect(await partialThenZero.read(root, 'zero-b.txt', true)).toMatchObject({
+      kind: 'text',
+      text: 'original-data',
+      version: before.version,
+    })
+  })
+
+  it('restores original content across hardlinks on mid-write failure without masking the save error', async () => {
+    const { root } = await setup()
+    const pathA = path.join(root, 'fail-a.txt')
+    const pathB = path.join(root, 'fail-b.txt')
+    await writeFile(pathA, 'original-content')
+    await link(pathA, pathB)
+    const originalIno = (await stat(pathA)).ino
+
+    const ioError = errno('EIO', 'write')
+    let failOnSecondWrite = true
+    let writeCalls = 0
+    const files = createInPlaceService((raw) =>
+      wrapRealHandle(raw, {
+        write: async (buffer, offset, length, position) => {
+          writeCalls++
+          if (failOnSecondWrite && writeCalls === 2) throw ioError
+          return raw.write(buffer, offset, Math.min(length, 3), position)
+        },
+      }),
+    )
+
+    const before = await files.read(root, 'fail-a.txt', true)
+    expect(before.kind).toBe('text')
+    if (before.kind !== 'text') return
+
+    await expect(files.write(root, 'fail-a.txt', 'abcdefgh', before.version)).rejects.toBe(ioError)
+    expect(await readFile(pathA, 'utf8')).toBe('original-content')
+    expect(await readFile(pathB, 'utf8')).toBe('original-content')
+    expect((await stat(pathA)).ino).toBe(originalIno)
+    expect((await stat(pathB)).ino).toBe(originalIno)
+
+    // Retrying with the original version succeeds once the transient fault clears.
+    failOnSecondWrite = false
+    const retried = await files.write(root, 'fail-a.txt', 'abcdefgh', before.version)
+    expect(retried.size).toBe(8)
+    expect(await readFile(pathA, 'utf8')).toBe('abcdefgh')
+    expect(await readFile(pathB, 'utf8')).toBe('abcdefgh')
+
+    // When rollback also fails, the original save error is still rethrown instead of masked.
+    const saveError = errno('ENOSPC', 'write')
+    const rollbackError = errno('EIO', 'write')
+    let failCalls = 0
+    const persistentFault = createInPlaceService((raw) =>
+      wrapRealHandle(raw, {
+        write: async (buffer, offset, length, position) => {
+          failCalls++
+          if (failCalls === 1) return raw.write(buffer, offset, Math.min(length, 3), position)
+          if (failCalls === 2) throw saveError
+          throw rollbackError
+        },
+      }),
+    )
+    await expect(
+      persistentFault.write(root, 'fail-a.txt', '12345678', retried.version),
+    ).rejects.toBe(saveError)
+  })
+
+  it('rolls back shorter, longer, and empty-origin overwrites when sync or write fails', async () => {
+    const { root } = await setup()
+
+    // 1. Shorter overwrite failing on sync after truncate(2) restores full 8-byte original.
+    const shortA = path.join(root, 'sync-short-a.txt')
+    const shortB = path.join(root, 'sync-short-b.txt')
+    await writeFile(shortA, 'abcdefgh')
+    await link(shortA, shortB)
+
+    const syncError = errno('EIO', 'fsync')
+    let failedSyncOnce = false
+    const syncFaultFiles = createInPlaceService((raw) =>
+      wrapRealHandle(raw, {
+        sync: async () => {
+          if (!failedSyncOnce) {
+            failedSyncOnce = true
+            throw syncError
+          }
+          await raw.sync()
+        },
+      }),
+    )
+    await expect(syncFaultFiles.write(root, 'sync-short-a.txt', 'xy', null)).rejects.toBe(syncError)
+    expect(await readFile(shortA, 'utf8')).toBe('abcdefgh')
+    expect(await readFile(shortB, 'utf8')).toBe('abcdefgh')
+
+    // 2. Growing overwrite failing on sync restores original shorter content and trims excess bytes.
+    const growA = path.join(root, 'sync-grow-a.txt')
+    const growB = path.join(root, 'sync-grow-b.txt')
+    await writeFile(growA, 'tiny')
+    await link(growA, growB)
+    failedSyncOnce = false
+    await expect(
+      syncFaultFiles.write(root, 'sync-grow-a.txt', 'much-longer-payload', null),
+    ).rejects.toBe(syncError)
+    expect(await readFile(growA, 'utf8')).toBe('tiny')
+    expect(await readFile(growB, 'utf8')).toBe('tiny')
+
+    // 3. Truncate failure after partial/shorter write still restores original content without needing truncate.
+    const truncA = path.join(root, 'trunc-a.txt')
+    const truncB = path.join(root, 'trunc-b.txt')
+    await writeFile(truncA, 'abcdefgh')
+    await link(truncA, truncB)
+    const truncateErr = errno('EIO', 'ftruncate')
+    const truncateFault = createInPlaceService((raw) =>
+      wrapRealHandle(raw, {
+        truncate: async () => {
+          throw truncateErr
+        },
+      }),
+    )
+    await expect(truncateFault.write(root, 'trunc-a.txt', 'xy', null)).rejects.toBe(truncateErr)
+    expect(await readFile(truncA, 'utf8')).toBe('abcdefgh')
+    expect(await readFile(truncB, 'utf8')).toBe('abcdefgh')
+
+    // 4. Empty file failing mid-write rolls back cleanly to 0 bytes.
+    const emptyA = path.join(root, 'empty-a.txt')
+    const emptyB = path.join(root, 'empty-b.txt')
+    await writeFile(emptyA, '')
+    await link(emptyA, emptyB)
+    const writeErr = errno('EIO', 'write')
+    let calls = 0
+    const midWriteFault = createInPlaceService((raw) =>
+      wrapRealHandle(raw, {
+        write: async (buffer, offset, length, position) => {
+          calls++
+          if (calls === 2) throw writeErr
+          return raw.write(buffer, offset, Math.min(length, 3), position)
+        },
+      }),
+    )
+    await expect(midWriteFault.write(root, 'empty-a.txt', 'abcdefgh', null)).rejects.toBe(writeErr)
+    expect(await readFile(emptyA, 'utf8')).toBe('')
+    expect(await readFile(emptyB, 'utf8')).toBe('')
+
+    // 5. Post-sync on-disk size mismatch fails and rolls back instead of returning assumed metadata.
+    const mismatchA = path.join(root, 'mismatch-a.txt')
+    const mismatchB = path.join(root, 'mismatch-b.txt')
+    await writeFile(mismatchA, 'original')
+    await link(mismatchA, mismatchB)
+    let statCalls = 0
+    const mismatchFault = createInPlaceService((raw) =>
+      wrapRealHandle(raw, {
+        stat: async () => {
+          statCalls++
+          const info = await raw.stat()
+          // 1st stat captures backup; 2nd stat verifies synced size.
+          if (statCalls === 2) return { size: 3 }
+          return info
+        },
+      }),
+    )
+    await expect(mismatchFault.write(root, 'mismatch-a.txt', 'abcdefgh', null)).rejects.toThrow(
+      /size mismatch/i,
+    )
+    expect(await readFile(mismatchA, 'utf8')).toBe('original')
+    expect(await readFile(mismatchB, 'utf8')).toBe('original')
+  })
+
+  it('bounds backup memory when overwriting an oversized file and still restores mid-write failures', async () => {
+    const { root } = await setup()
+    const bigA = path.join(root, 'big-a.txt')
+    const bigB = path.join(root, 'big-b.txt')
+    const original = '0123456789abcdefghijklmnopqrstuvwxyzABCD'
+    await writeFile(bigA, original)
+    await link(bigA, bigB)
+
+    const ioError = errno('EIO', 'write')
+    let readBytesTotal = 0
+    let writeCalls = 0
+    const files = createInPlaceService(
+      (raw) =>
+        wrapRealHandle(raw, {
+          read: async (buffer, offset, length, position) => {
+            const result = await raw.read(buffer, offset, length, position)
+            readBytesTotal += result.bytesRead
+            return result
+          },
+          write: async (buffer, offset, length, position) => {
+            writeCalls++
+            if (writeCalls === 2) throw ioError
+            return raw.write(buffer, offset, Math.min(length, 3), position)
+          },
+        }),
+      { read: 16 },
+    )
+
+    await expect(files.write(root, 'big-a.txt', 'abcdefgh', null)).rejects.toBe(ioError)
+    // Only the 8-byte overwritten prefix was buffered, never the full 40-byte file.
+    expect(readBytesTotal).toBe(8)
+    expect(await readFile(bigA, 'utf8')).toBe(original)
+    expect(await readFile(bigB, 'utf8')).toBe(original)
+  })
 })
