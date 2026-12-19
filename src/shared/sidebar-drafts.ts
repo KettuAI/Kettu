@@ -15,6 +15,89 @@ export const NEW_SESSION_DRAFT_PREFIX = 'new:'
 /** Prefix for a Bot's initial empty main-conversation draft before its first turn starts. */
 export const BOT_DRAFT_PREFIX = 'bot:'
 
+const BOT_HOST_PREFIX = 'kettu-host:'
+
+/**
+ * Extracts the full renderer-scoped Bot ID from a Bot empty-composer draft key without truncating
+ * remote `kettu-host:<hostId>:<rawBotId>` keys:
+ * - `"bot:<rawBotId>"` / `"bot:<rawBotId>:<chatId>"` -> `"<rawBotId>"`
+ * - `"bot:kettu-host:<hostId>:<rawBotId>"` / `"bot:kettu-host:<hostId>:<rawBotId>:<chatId>"`
+ *   -> `"kettu-host:<hostId>:<rawBotId>"`
+ * Returns `null` for non-Bot draft keys or malformed `bot:` / `bot:kettu-host:` keys.
+ */
+export function parseBotDraftBotId(draft: string): string | null {
+  if (!draft.startsWith(BOT_DRAFT_PREFIX)) return null
+  const rest = draft.slice(BOT_DRAFT_PREFIX.length)
+  if (!rest) return null
+  if (rest.startsWith(BOT_HOST_PREFIX)) {
+    const hostEnd = rest.indexOf(':', BOT_HOST_PREFIX.length)
+    if (hostEnd <= BOT_HOST_PREFIX.length || hostEnd + 1 >= rest.length) return null
+    const botEnd = rest.indexOf(':', hostEnd + 1)
+    if (botEnd === hostEnd + 1) return null
+    return botEnd >= 0 ? rest.slice(0, botEnd) : rest
+  }
+  const colon = rest.indexOf(':')
+  return (colon >= 0 ? rest.slice(0, colon) : rest) || null
+}
+
+/**
+ * Resolves the active renderer-scoped Bot ID for a composer from its explicit `botId` prop,
+ * owning `bot_main` session Bot ID, or fallback `bot:*` draft key.
+ */
+export function resolvePromptBoxBotId(input: {
+  botId?: string | null
+  sessionBotId?: string | null
+  draft: string
+}): string | null {
+  const explicit = input.botId?.trim() || null
+  if (explicit) return explicit
+  const session = input.sessionBotId?.trim() || null
+  if (session) return session
+  return parseBotDraftBotId(input.draft)
+}
+
+/** Resolved identity and routing target for an empty Bot chat composer before its first turn. */
+export interface BotEmptyComposerTarget {
+  /** Renderer-scoped Bot ID passed explicitly to `<PromptBox botId={...}>`. */
+  botId: string
+  /** Target host ID for slash commands, attachments, and host-scoped composer hooks (`null` = local). */
+  hostId: string | null
+  /** Start-override cache key matching `botEmptyStartKey(botId, chatId)`. */
+  chatKey: string
+  /** Composer draft key (`bot:<botId>` for main chat, `bot:<botId>:<chatId>` for sub-chats). */
+  draft: string
+}
+
+/**
+ * Builds the host, Bot ID, start-config key, and draft key for `BotEmptyComposer`.
+ * When `hostId` is omitted or null for a remote `kettu-host:<hostId>:<rawBotId>` key, recovers
+ * the remote host ID from `botId` so slash commands and host-scoped requests stay routed to the
+ * Bot's home host.
+ */
+export function resolveBotEmptyComposerTarget(input: {
+  botId: string
+  chatId: string
+  isMain: boolean
+  hostId?: string | null
+}): BotEmptyComposerTarget {
+  const chatKey = `${input.botId}:${input.chatId}`
+  const draft = input.isMain ? `${BOT_DRAFT_PREFIX}${input.botId}` : `${BOT_DRAFT_PREFIX}${chatKey}`
+  const explicitHostId = input.hostId?.trim() || null
+  let embeddedHostId: string | null = null
+  if (input.botId.startsWith(BOT_HOST_PREFIX)) {
+    const sep = input.botId.indexOf(':', BOT_HOST_PREFIX.length)
+    if (sep > BOT_HOST_PREFIX.length && sep + 1 < input.botId.length) {
+      embeddedHostId = input.botId.slice(BOT_HOST_PREFIX.length, sep)
+    }
+  }
+  return {
+    botId: input.botId,
+    hostId: explicitHostId ?? embeddedHostId,
+    chatKey,
+    draft,
+  }
+}
+
 /** Whether `id` is any New session draft key (scoped or fallback). */
 export function isNewSessionDraft(id: string): boolean {
   return id === NEW_SESSION_DRAFT || id.startsWith(NEW_SESSION_DRAFT_PREFIX)

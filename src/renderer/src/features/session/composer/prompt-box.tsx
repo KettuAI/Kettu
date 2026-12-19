@@ -23,6 +23,7 @@ import {
 } from '@shared/composer-attachments'
 import {
   clearMentionQuery,
+  filterMentionableBots,
   mentionBrowseRestoreKey,
   parentMentionBrowseFolder,
   removeMentionTrigger,
@@ -30,6 +31,7 @@ import {
   resolveMentionMenuLayout,
   type MentionBrowseFolder,
 } from '@shared/mention-menu'
+import { resolvePromptBoxBotId } from '@shared/sidebar-drafts'
 import { isSkillCommand, type AgentId, type SlashCommand } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
@@ -76,7 +78,6 @@ import {
   useDraftDelegateTarget,
   type DelegateTarget,
 } from './delegation'
-import { BOT_DRAFT_PREFIX } from './drafts'
 import { ComposerEditor } from './editor'
 import {
   formatGitHubRefInsertion,
@@ -490,19 +491,16 @@ export const PromptBox = memo(function PromptBox({
   const shown = mentionShown(mention, mentionDismissed, composition)
 
   // Detect whether this composer is in a Bot chat (either an existing `bot_main` session or an
-  // empty Bot composer keyed with `bot:<botId>`).
+  // empty Bot composer keyed with `bot:<botId>` / `bot:<botId>:<chatId>`).
   const sessionBotId = useSessionsStore((s) => {
     if (!box.sessionId) return null
     const summary = s.byId[box.sessionId]
     return summary?.origin === 'bot_main' ? (summary.bot?.botId ?? null) : null
   })
-  const draftBotId = useMemo(() => {
-    if (!draft.startsWith(BOT_DRAFT_PREFIX)) return null
-    const rest = draft.slice(BOT_DRAFT_PREFIX.length)
-    const colon = rest.indexOf(':')
-    return (colon >= 0 ? rest.slice(0, colon) : rest) || null
-  }, [draft])
-  const activeBotId = botId ?? sessionBotId ?? draftBotId
+  const activeBotId = useMemo(
+    () => resolvePromptBoxBotId({ botId, sessionBotId, draft }),
+    [botId, sessionBotId, draft],
+  )
   const inBotChat = activeBotId !== null
 
   // Tracks active "Reference files" browse mode and current drilled-in folder for this `@` trigger.
@@ -554,16 +552,15 @@ export const PromptBox = memo(function PromptBox({
   const botsById = useBotsStore((s) => (shown && !fileBrowseMode ? s.byId : null))
   const botRows = useMemo<BotMentionRow[]>(() => {
     if (!shown || !mention || fileBrowseMode || !botsById) return []
-    const q = mention.query.trim().toLowerCase()
     const limit =
-      q === '' && (delegateAgentRows.length > 0 || projectSessionRows.length > 0) ? 4 : 6
-    return sortedBots(botsById)
-      .filter((b) => {
-        if (activeBotId && b.id === activeBotId) return false
-        return !q || b.handle.includes(q) || b.name.toLowerCase().includes(q)
-      })
-      .slice(0, limit)
-      .map((bot) => ({ kind: 'bot', bot }))
+      mention.query.trim() === '' && (delegateAgentRows.length > 0 || projectSessionRows.length > 0)
+        ? 4
+        : 6
+    return filterMentionableBots(sortedBots(botsById), {
+      activeBotId,
+      query: mention.query,
+      limit,
+    }).map((bot) => ({ kind: 'bot', bot }))
   }, [
     shown,
     mention,

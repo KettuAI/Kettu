@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BotGrant } from './bots'
+import { resolveBotEmptyComposerTarget, resolvePromptBoxBotId } from './sidebar-drafts'
 import {
   filterGrantedBotSessions,
   findSessionMentionTokens,
@@ -347,5 +348,72 @@ describe('session mention tokens, serialization, and parsing', () => {
         'hello\n\nReferenced project session (use `get_session`, `read_session_history`, or `send_message` with exact `id`):\n- malformed',
       ),
     ).toBeNull()
+  })
+
+  it('resolves granted remote project sessions in remote Bot blank main and sub-chat composers', () => {
+    const HOST_REMOTE = '11223344556677889900aabbccddeeff'
+    const remoteBotKey = `kettu-host:${HOST_REMOTE}:bot-alpha1`
+    const botsById: Record<string, { id: string; grants: BotGrant[] }> = {
+      [remoteBotKey]: {
+        id: remoteBotKey,
+        grants: [{ kind: 'project', hostId: null, path: '/srv/remote-app', level: 'commands' }],
+      },
+    }
+    const candidates: BotSessionMentionCandidate[] = [
+      makeCandidate({
+        sessionId: 'sess_remote_granted',
+        title: 'Deploy staging',
+        clientHostId: HOST_REMOTE,
+        hostName: 'Remote Linux',
+        projectPath: '/srv/remote-app',
+        projectName: 'remote-app',
+        platform: 'linux',
+        updatedAt: 500,
+      }),
+      makeCandidate({
+        sessionId: 'sess_local_ungranted',
+        title: 'Local scratch',
+        clientHostId: null,
+        projectPath: '/Users/dev/kettu',
+        projectName: 'kettu',
+        platform: 'darwin',
+        updatedAt: 900,
+      }),
+    ]
+
+    const mainTarget = resolveBotEmptyComposerTarget({
+      botId: remoteBotKey,
+      chatId: 'chat-main',
+      isMain: true,
+      hostId: HOST_REMOTE,
+    })
+    const subTarget = resolveBotEmptyComposerTarget({
+      botId: remoteBotKey,
+      chatId: 'chat-sub7',
+      isMain: false,
+      hostId: HOST_REMOTE,
+    })
+
+    for (const activeBotId of [
+      resolvePromptBoxBotId({ botId: mainTarget.botId, draft: mainTarget.draft }),
+      resolvePromptBoxBotId({ draft: mainTarget.draft }),
+      resolvePromptBoxBotId({ botId: subTarget.botId, draft: subTarget.draft }),
+      resolvePromptBoxBotId({ draft: subTarget.draft }),
+    ]) {
+      const bot = activeBotId ? (botsById[activeBotId] ?? null) : null
+      expect(bot?.id).toBe(remoteBotKey)
+      const rows = filterGrantedBotSessions(candidates, {
+        grants: bot!.grants,
+        botHomeHostId: HOST_REMOTE,
+        excludeSessionId: null,
+      })
+      expect(rows.map((r) => r.sessionId)).toEqual(['sess_remote_granted'])
+      expect(rows[0]).toMatchObject({
+        sessionId: 'sess_remote_granted',
+        hostId: null,
+        clientHostId: HOST_REMOTE,
+        projectPath: '/srv/remote-app',
+      })
+    }
   })
 })

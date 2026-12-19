@@ -111,6 +111,33 @@ export function removeMentionTrigger(
 }
 
 /**
+ * Filters sorted Bots for the `@` mention popover, excluding the active chat's own Bot (matched
+ * by full renderer-scoped Bot ID so remote `kettu-host:<hostId>:<rawBotId>` Bots exclude
+ * themselves without colliding across hosts).
+ */
+export function filterMentionableBots<
+  TBot extends { readonly id: string; readonly handle: string; readonly name: string },
+>(
+  bots: readonly TBot[],
+  options: {
+    activeBotId: string | null
+    query: string
+    limit: number
+  },
+): TBot[] {
+  if (options.limit <= 0) return []
+  const q = options.query.trim().toLowerCase()
+  const out: TBot[] = []
+  for (const bot of bots) {
+    if (options.activeBotId && bot.id === options.activeBotId) continue
+    if (q && !bot.handle.toLowerCase().includes(q) && !bot.name.toLowerCase().includes(q)) continue
+    out.push(bot)
+    if (out.length >= options.limit) break
+  }
+  return out
+}
+
+/**
  * Strips a leading `@handle` (ASCII `@` or full-width `＠`) from a draft message when the user
  * cancels a Bot handoff banner before sending, keeping the rest of the message intact.
  */
