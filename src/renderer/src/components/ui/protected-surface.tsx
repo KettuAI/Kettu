@@ -23,6 +23,7 @@ import {
 import {
   computeClippedViewportRect,
   PROTECTED_DOCKED_ATTR,
+  PROTECTED_ROOT_CLASS,
   PROTECTED_SLOT_FRAME_CLASS,
   PROTECTED_TOP_LAYER_CLASS,
   resolveClippedVisibleRect,
@@ -105,6 +106,18 @@ function wrapWithScope(scope: ProtectedSurfaceScope, children: ReactNode): React
   }
   if (scope === 'device') return <div className="kp-device-ask">{children}</div>
   return children
+}
+
+// `:scope` matches no element in a shadow root's own querySelector, so a node an earlier run of an
+// effect left in the shadow root is found among its children instead, and reused.
+function findShadowChild<T extends HTMLElement>(
+  shadowRoot: ShadowRoot,
+  className: string,
+): T | null {
+  for (const child of shadowRoot.children) {
+    if (child.classList.contains(className)) return child as T
+  }
+  return null
 }
 
 interface OverlayHostRecord {
@@ -306,7 +319,7 @@ function InlineShadowSurface({
     const host = hostRef.current
     if (!host) return
     const shadowRoot = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
-    let root = shadowRoot.querySelector<HTMLDivElement>(':scope > .kettu-protected-root')
+    let root = findShadowChild<HTMLDivElement>(shadowRoot, PROTECTED_ROOT_CLASS)
     if (!root) {
       root = createProtectedRootElement()
       shadowRoot.appendChild(root)
@@ -432,7 +445,7 @@ function ElevatedInlineSurface({
 
     // Shadow root on the flow placeholder blocks theme CSS from hiding or collapsing the slot.
     const slotShadow = slotHost.shadowRoot ?? slotHost.attachShadow({ mode: 'open' })
-    let spacer = slotShadow.querySelector<HTMLDivElement>(':scope > .kettu-protected-spacer')
+    let spacer = findShadowChild<HTMLDivElement>(slotShadow, 'kettu-protected-spacer')
     if (!spacer) {
       spacer = document.createElement('div')
       spacer.className = 'kettu-protected-spacer'
