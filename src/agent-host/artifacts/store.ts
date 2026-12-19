@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises'
 import { isStrictDeclaration } from '@shared/artifact-capabilities'
 import type { CommentAnchor, CommentAuthor, CommentThread } from '@shared/artifact-comments'
 import { ARTIFACT_ENTRY, DISK_FILE_BYTES, isHtmlPath } from '@shared/artifact-files'
-import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
+import { CANVAS_FILE, CANVAS_LIMITS, parseCanvasDoc } from '@shared/canvas-doc'
 import { DOCUMENT_ENTRY, findDocumentAnchor } from '@shared/artifact-document-anchors'
 import { findAnchor, startTagAt } from '@shared/artifact-source'
 import {
@@ -368,6 +368,7 @@ export class ArtifactStore {
     },
     options: { notify: 'if-active' | 'if-visible'; ownerAccountId?: string | null },
   ): Promise<{ version: number }> {
+    checkCanvasFileSize(input.changes)
     const epoch = this.accountEpoch
     const { version } = await this.callRaw('write', {
       ...input,
@@ -622,6 +623,7 @@ export class ArtifactStore {
     } & Editing,
   ): Promise<{ id: string; version: number }> {
     const { editor, ...rest } = input
+    checkCanvasFileSize(input.files, input.type)
     const at = this.now()
     const id = newArtifactId(at)
     const { version } = await this.call('create', {
@@ -655,6 +657,7 @@ export class ArtifactStore {
       Editing,
   ): Promise<{ version: number }> {
     const { project, editor, focus, doing, ...rest } = input
+    checkCanvasFileSize(input.changes, input.type)
     const accountId = this.currentAccountId
     const epoch = this.accountEpoch
     const { version } = await this.call('write', {
@@ -1391,6 +1394,29 @@ export class ArtifactStore {
     this.views.delete(id)
     this.canvases.closed(id)
     this.deps.unwatched?.(id)
+  }
+}
+
+function checkCanvasFileSize(
+  files: readonly { path: string; data: Uint8Array | null }[],
+  type?: ArtifactTypeInfo | null,
+): void {
+  if (type) return
+  for (const file of files) {
+    if (file.path !== CANVAS_FILE || !file.data) continue
+    // Every UTF-16 code unit encodes to at least one UTF-8 byte, so smaller buffers always fit.
+    if (file.data.byteLength <= CANVAS_LIMITS.chars) continue
+    const decoded = Buffer.from(
+      file.data.buffer,
+      file.data.byteOffset,
+      file.data.byteLength,
+    ).toString('utf8')
+    if (decoded.length > CANVAS_LIMITS.chars) {
+      throw new HostError('invalid_params', 'the canvas document is too large', {
+        reason: 'too_large',
+        limit: CANVAS_LIMITS.chars,
+      })
+    }
   }
 }
 

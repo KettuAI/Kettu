@@ -509,7 +509,8 @@
     "presentFrom": "从这页演示",
     "focusPage": "聚焦",
     "pngFailed": "无法保存图片。{{error}}",
-    "fitWidth": "适合宽度"
+    "fitWidth": "适合宽度",
+    "tooLarge": "这块画布已达到大小上限，删掉一些笔迹或标注后才能继续编辑。"
   },
   "history": {
     "title": "历史",
