@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import { hostOfBotKey } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
+import { hasPublishFlow } from '@renderer/features/marketplace/publish-flow'
+import { publishIdOf } from '@renderer/features/marketplace/published-keys'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
@@ -81,10 +83,14 @@ export function canShow(view: HistoryView): boolean {
     if (!list || !deleted) return true
     return [...list, ...deleted].some((artifact) => artifact.id === view.id)
   }
-  if (view.kind === 'marketplace' && view.hostId) {
-    const state = useHostsStore.getState()
-    if (state.status !== null && !otherHosts(state).some((host) => host.id === view.hostId)) {
-      return false
+  if (view.kind === 'marketplace') {
+    const publishId = view.item ? publishIdOf(view.item) : null
+    if (publishId !== null && !hasPublishFlow(publishId)) return false
+    if (view.hostId) {
+      const state = useHostsStore.getState()
+      if (state.status !== null && !otherHosts(state).some((host) => host.id === view.hostId)) {
+        return false
+      }
     }
   }
   return true

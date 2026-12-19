@@ -34,6 +34,7 @@ import {
   type PublishResult,
   type PublishVisibility,
 } from '@shared/market-publish'
+import { staleCheckStagingToDiscard } from '@shared/market-publish-flow'
 import type { MarketPublishAsk as Ask } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -52,11 +53,16 @@ import { DiscoverRowPreview } from './discover-views'
 import { ListingFrame } from './parts'
 import { homeShort } from './model'
 import {
-  endPublishFlow,
+  closePublishFlow,
+  getPublishFlow,
+  markPublishFlowDone,
   problemsOf,
+  reconcilePublishFlowOnUnmount,
   updatePublishFlow,
+  updatePublishFlowEdits,
   usePublishFlow,
   type PublishFlow,
+  type PublishFlowCloseReason,
 } from './publish-flow'
 import { FlowError, PickCard, ProblemList } from './publish-parts'
 import { PublishLiveDialog } from './publish-live'
@@ -348,7 +354,7 @@ function Field({
 export function PublishReviewPage({ id, back }: { id: string; back: () => void }) {
   const flow = usePublishFlow(id)
   if (!flow) return <ClosedFlow back={back} />
-  return <ReviewBody flow={flow} back={back} />
+  return <ReviewBody key={flow.id} flow={flow} back={back} />
 }
 
 /** The publish this page names is gone, as after the window reloaded. */
@@ -383,14 +389,14 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const [checking, setChecking] = useState(flow.plan === null)
   const [attempt, setAttempt] = useState(0)
   const first = flow.plan?.ask ?? null
-  const [name, setName] = useState(first?.item.name ?? '')
-  const [line, setLine] = useState(first?.item.description ?? '')
-  const [about, setAbout] = useState(flow.plan?.about ?? '')
-  const [notes, setNotes] = useState(first?.notes ?? '')
+  const [name, setName] = useState(flow.edits?.name ?? first?.item.name ?? '')
+  const [line, setLine] = useState(flow.edits?.line ?? first?.item.description ?? '')
+  const [about, setAbout] = useState(flow.edits?.about ?? flow.plan?.about ?? '')
+  const [notes, setNotes] = useState(flow.edits?.notes ?? first?.notes ?? '')
   const [visibility, setVisibility] = useState<PublishVisibility>(
-    first?.visibility === 'private' ? 'private' : 'public',
+    flow.edits?.visibility ?? (first?.visibility === 'private' ? 'private' : 'public'),
   )
-  const [handle, setHandle] = useState(first?.publisher?.suggested ?? '')
+  const [handle, setHandle] = useState(flow.edits?.handle ?? first?.publisher?.suggested ?? '')
   const [busy, setBusy] = useState(false)
   const [converting, setConverting] = useState(false)
   const [discarding, setDiscarding] = useState(false)
@@ -400,9 +406,14 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const [result, setResult] = useState<PublishResult | null>(null)
 
   // What the publisher has changed stays when a check runs again; the rest follows the files.
-  const edited = useRef({ name: false, line: false, about: false, notes: false, visibility: false })
+  const edited = useRef({
+    name: flow.edits?.name !== undefined,
+    line: flow.edits?.line !== undefined,
+    about: flow.edits?.about !== undefined,
+    notes: flow.edits?.notes !== undefined,
+    visibility: flow.edits?.visibility !== undefined,
+  })
   const latest = useRef(flow)
-  const done = useRef(false)
   const alive = useRef(false)
 
   useEffect(() => {
@@ -413,22 +424,19 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     void scope.request('market.discardPublishStaging', { path: folder }).catch(() => {})
   }
 
-  // Leaving the page, by any way out, ends the publish and drops a staged copy that was not
-  // published. StrictMode's instant mount and cleanup must not end it, hence the tick.
+  // Navigating away (e.g. Fix with Agent or Open session) must keep an unfinished publish flow
+  // and its staged directory alive so returning resumes review. Only completed flows are cleaned
+  // up on unmount if the user leaves without clicking Done or View listing.
   useEffect(() => {
     alive.current = true
     return () => {
       alive.current = false
       window.setTimeout(() => {
         if (alive.current) return
-        const now = latest.current
-        if (now.staged && !done.current) discardStaged(now.folder)
-        endPublishFlow(now.id)
+        reconcilePublishFlowOnUnmount(id)
       }, 0)
     }
-    // discardStaged only reads the scope, which does not change while the page shows.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [id])
 
   const derivedHandle = (() => {
     const raw =
@@ -483,8 +491,12 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       })
       .then(
         (next) => {
-          if (live) adopt(next)
-          else if (next.stagedPath) discardStaged(next.stagedPath)
+          if (live) {
+            adopt(next)
+          } else {
+            const stale = staleCheckStagingToDiscard(next.stagedPath, getPublishFlow(id))
+            if (stale) discardStaged(stale)
+          }
         },
         (error: unknown) => {
           if (live) setCheckError(errorMessage(error))
@@ -538,7 +550,14 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const asked = draft !== null && draft.error === null && agentLabel !== null
   const icon = usePublishedIcon(ask?.listingId)
 
-  const leave = () => back()
+  const closeFlow = (reason: PublishFlowCloseReason) => {
+    closePublishFlow(id, reason, discardStaged)
+  }
+
+  const leave = () => {
+    closeFlow('cancel')
+    back()
+  }
 
   const discardDraft = async () => {
     if (!draft) return
@@ -547,7 +566,8 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       await scope.request('market.discardPublishDraft', { id: draft.id })
       toast(t('marketplace:published.toast.discarded', { name: draft.manifest.name }))
       await store.getState().load()
-      back()
+      closeFlow('discard')
+      if (alive.current) back()
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     } finally {
@@ -608,7 +628,8 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         ...(newVersion ? { notes } : {}),
         ...(ask.publisher ? { handle: handle.trim() } : {}),
       })
-      done.current = true
+      if (alive.current) markPublishFlowDone(id)
+      else closeFlow('complete')
       if (sent.held !== undefined) {
         toast(t('marketplace:published.toast.held', { name: ask.item.name, version: sent.held }))
       } else {
@@ -653,7 +674,12 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
           onAgain={checkAgain}
           onFix={fixWithAgent}
           onPick={(path, label) => {
-            updatePublishFlow(id, { folder: path, staged: false, label, plan: null })
+            updatePublishFlow(id, {
+              folder: path,
+              staged: latest.current.staged,
+              label,
+              plan: null,
+            })
             setPlan(null)
             checkAgain()
           }}
@@ -888,7 +914,11 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                           maxLength={32}
                           value={handle}
                           aria-invalid={handleIssue}
-                          onChange={(event) => setHandle(event.target.value.toLowerCase())}
+                          onChange={(event) => {
+                            const next = event.target.value.toLowerCase()
+                            setHandle(next)
+                            updatePublishFlowEdits(id, { handle: next })
+                          }}
                         />
                       </span>
                     </Field>
@@ -902,8 +932,10 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                       value={name}
                       aria-invalid={nameIssue}
                       onChange={(event) => {
+                        const next = event.target.value
                         edited.current.name = true
-                        setName(event.target.value)
+                        setName(next)
+                        updatePublishFlowEdits(id, { name: next })
                       }}
                     />
                   </Field>
@@ -921,8 +953,10 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                       value={line}
                       aria-invalid={lineIssue !== null}
                       onChange={(event) => {
+                        const next = event.target.value.replace(/[\r\n]+/g, ' ')
                         edited.current.line = true
-                        setLine(event.target.value.replace(/[\r\n]+/g, ' '))
+                        setLine(next)
+                        updatePublishFlowEdits(id, { line: next })
                       }}
                     />
                   </Field>
@@ -944,8 +978,10 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                       maxLength={LISTING_ABOUT_CHARS}
                       value={about}
                       onChange={(event) => {
+                        const next = event.target.value
                         edited.current.about = true
-                        setAbout(event.target.value)
+                        setAbout(next)
+                        updatePublishFlowEdits(id, { about: next })
                       }}
                     />
                   </Field>
@@ -970,6 +1006,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                       onClick={() => {
                         edited.current.visibility = true
                         setVisibility(option)
+                        updatePublishFlowEdits(id, { visibility: option })
                       }}
                     >
                       <Icon icon={VISIBILITY_ICON[option]} size={17} />
@@ -1012,8 +1049,10 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
                   placeholder={t('session:marketPublish.notesPlaceholder')}
                   value={notes}
                   onChange={(event) => {
+                    const next = event.target.value
                     edited.current.notes = true
-                    setNotes(event.target.value)
+                    setNotes(next)
+                    updatePublishFlowEdits(id, { notes: next })
                   }}
                 />
               </section>
@@ -1067,8 +1106,12 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         <PublishLiveDialog
           result={result}
           version={ask.version ?? result.current ?? ''}
-          onDone={() => back()}
+          onDone={() => {
+            closeFlow('complete')
+            back()
+          }}
           onView={() => {
+            closeFlow('complete')
             back()
             openMarketplace({ item: publishedItem(result.id), tab: 'published' })
           }}

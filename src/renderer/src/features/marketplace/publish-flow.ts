@@ -5,7 +5,21 @@
 import { create } from 'zustand'
 import type { PublishPlan } from '@shared/agent-host'
 import type { MarketProblem } from '@shared/market-publish'
-import { openMarketplace } from '@renderer/stores/view'
+import {
+  canShowPublishFlow,
+  closePublishFlowRecord,
+  createPublishFlow,
+  markPublishFlowPublished,
+  patchPublishFlow,
+  patchPublishFlowEdits,
+  reconcilePublishFlowUnmount,
+  type PublishFlowCloseReason,
+  type PublishFlowEdits,
+  type PublishFlowInit as SharedPublishFlowInit,
+  type PublishFlowMap,
+  type PublishFlowRecord,
+} from '@shared/market-publish-flow'
+import { openMarketplace, useViewStore } from '@renderer/stores/view'
 import { publishItem } from './published-keys'
 
 /** What a failed request's problems were, as the host passed them on. */
@@ -60,49 +74,40 @@ export function openPublishFolder(choice: { path: string; draftId: string | null
   openPublishSource({ kind: 'folder', ...choice })
 }
 
-export interface PublishFlow {
-  id: string
-  /** What the next check and the publish use: a folder of the host, or a staged copy of a source. */
-  folder: string
-  /** Whether `folder` is a staged copy, which is discarded when the publish ends without one. */
-  staged: boolean
-  /** Where it came from as the page shows it: a folder, `github.com/owner/repo@a4f91c2`, a file name. */
-  label: string | null
-  /** The draft an agent prepared, or one that was put off or refused, which this publishes. */
-  draftId: string | null
-  /** The check already run on it, by the sheet; the page checks the folder itself without one. */
-  plan: PublishPlan | null
-}
-
-export interface PublishFlowInit {
-  folder: string
-  staged?: boolean
-  label?: string | null
-  draftId?: string | null
-  plan?: PublishPlan | null
-}
+export type PublishFlow = PublishFlowRecord<PublishPlan>
+export type PublishFlowInit = SharedPublishFlowInit<PublishPlan>
+export type { PublishFlowCloseReason, PublishFlowEdits }
 
 interface FlowStore {
-  flows: Record<string, PublishFlow>
+  flows: PublishFlowMap<PublishPlan>
 }
 
 const useFlows = create<FlowStore>(() => ({ flows: {} }))
 
 let sequence = 0
 
+function clearStaleLastMarketplaceView(id: string): void {
+  const item = publishItem(id)
+  useViewStore.setState((state) => {
+    const last = state.lastMarketplaceView
+    if (!last || last.item !== item) return state
+    if (state.main.kind === 'marketplace' && state.main.item === item) return state
+    return {
+      lastMarketplaceView: {
+        kind: 'marketplace',
+        ...(last.tab ? { tab: last.tab } : {}),
+        ...(last.subtab ? { subtab: last.subtab } : {}),
+        ...(last.hostId !== undefined ? { hostId: last.hostId } : {}),
+      },
+    }
+  })
+}
+
 /** Starts a publish under review, and opens its page. */
 export function openPublishReview(init: PublishFlowInit): string {
   sequence += 1
   const id = `${Date.now().toString(36)}${sequence}`
-  const flow: PublishFlow = {
-    id,
-    folder: init.folder,
-    staged: init.staged === true,
-    label: init.label ?? null,
-    draftId: init.draftId ?? null,
-    plan: init.plan ?? null,
-  }
-  useFlows.setState((state) => ({ flows: { ...state.flows, [id]: flow } }))
+  useFlows.setState((state) => ({ flows: createPublishFlow(state.flows, id, init).flows }))
   openMarketplace({ item: publishItem(id), tab: 'published' })
   return id
 }
@@ -128,20 +133,75 @@ export function usePublishFlow(id: string): PublishFlow | null {
   return useFlows((state) => state.flows[id] ?? null)
 }
 
+export function getPublishFlow(id: string): PublishFlow | null {
+  return useFlows.getState().flows[id] ?? null
+}
+
+/** Whether a publish review flow is still open for history Back/Forward navigation. */
+export function hasPublishFlow(id: string): boolean {
+  return canShowPublishFlow(useFlows.getState().flows, id)
+}
+
 /** Changes what a publish under review works on, such as a staged copy after a conversion. */
 export function updatePublishFlow(id: string, change: Partial<Omit<PublishFlow, 'id'>>): void {
   useFlows.setState((state) => {
-    const flow = state.flows[id]
-    return flow ? { flows: { ...state.flows, [id]: { ...flow, ...change } } } : state
+    const flows = patchPublishFlow(state.flows, id, change)
+    return flows === state.flows ? state : { flows }
   })
+}
+
+/** Persists edited listing fields on a publish flow so navigating away and back keeps them. */
+export function updatePublishFlowEdits(id: string, edits: Partial<PublishFlowEdits>): void {
+  useFlows.setState((state) => {
+    const flows = patchPublishFlowEdits(state.flows, id, edits)
+    return flows === state.flows ? state : { flows }
+  })
+}
+
+/** Marks a publish flow as completed once `market.publishFolder` succeeds. */
+export function markPublishFlowDone(id: string): void {
+  useFlows.setState((state) => {
+    const flows = markPublishFlowPublished(state.flows, id)
+    return flows === state.flows ? state : { flows }
+  })
+}
+
+/**
+ * Explicitly closes a publish flow (cancel/leave, draft discard, or publish completion) and
+ * discards any unpublished staged directory once.
+ */
+export function closePublishFlow(
+  id: string,
+  reason: PublishFlowCloseReason,
+  discardStaged?: (folder: string) => void,
+): void {
+  let discardFolder: string | null = null
+  let closed = false
+  useFlows.setState((state) => {
+    const result = closePublishFlowRecord(state.flows, id, reason)
+    discardFolder = result.discardFolder
+    closed = result.closed
+    return result.closed ? { flows: result.flows } : state
+  })
+  if (discardFolder) discardStaged?.(discardFolder)
+  if (closed) clearStaleLastMarketplaceView(id)
+}
+
+/**
+ * Reconciles a publish flow when `PublishReviewPage` unmounts: keeps unfinished flows and their
+ * staged directories intact for navigation back, and removes flows that already finished publishing.
+ */
+export function reconcilePublishFlowOnUnmount(id: string): void {
+  let closed = false
+  useFlows.setState((state) => {
+    const result = reconcilePublishFlowUnmount(state.flows, id)
+    closed = result.closed
+    return result.closed ? { flows: result.flows } : state
+  })
+  if (closed) clearStaleLastMarketplaceView(id)
 }
 
 /** Ends a publish under review, once it was published or closed. */
 export function endPublishFlow(id: string): void {
-  useFlows.setState((state) => {
-    if (!(id in state.flows)) return state
-    const flows = { ...state.flows }
-    delete flows[id]
-    return { flows }
-  })
+  closePublishFlow(id, 'cancel')
 }
