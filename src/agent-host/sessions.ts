@@ -11804,7 +11804,16 @@ export class SessionManager {
     for (const [requestId, pending] of live.permissions) {
       const entry = live.thread.byId[pending.toolEntryId]
       if (entry?.kind !== 'tool' || !entry.permission) continue
-      const snapshot = this.buildBotWorkPermissionSnapshot(live, requestId, entry, entry.permission)
+      const mcpTool = pending.botMcpAllow
+        ? { server: pending.botMcpAllow.server, tool: pending.botMcpAllow.tool }
+        : undefined
+      const snapshot = this.buildBotWorkPermissionSnapshot(
+        live,
+        requestId,
+        entry,
+        entry.permission,
+        mcpTool,
+      )
       if (snapshot) out.push(snapshot)
     }
     return out
@@ -38595,10 +38604,17 @@ export class SessionManager {
                 ? (this.deps.botChatCeiling?.(live.record.bot.botId, live.id) ?? 'full')
                 : 'full'
             const rank = live.record.origin === 'bot_main' ? this.starterRank(live.id) : null
+            const workPolicyLevel =
+              live.record.origin === 'bot_work'
+                ? (live.record.permissionPolicy?.level ?? null)
+                : null
             const effectiveLevel: PermissionScope['level'] =
-              ceiling === 'read' || rank === 1
+              ceiling === 'read' ||
+              rank === 1 ||
+              workPolicyLevel === 'ask' ||
+              (live.record.origin === 'bot_work' && this.isReadOnlyOrPlanMode(live.id))
                 ? 'read'
-                : ceiling === 'write' || rank === 2
+                : ceiling === 'write' || rank === 2 || workPolicyLevel === 'accept-edits'
                   ? 'edit'
                   : 'commands'
             const optionId = resolvedScopeAnswer(
@@ -38942,21 +38958,11 @@ export class SessionManager {
           ...(live.thread.session.waitingBackground ? { waitingBackground: false } : {}),
         })
       }
-      this.touch(live.id)
-      this.updateBadge()
       const entry = live.thread.byId[request.toolEntryId]
       const tool = entry?.kind === 'tool' ? entry : undefined
-      if (live.record.origin === 'routine' && !live.routineTurnEnded) {
-        this.deps.routine?.current?.waiting(
-          live.id,
-          true,
-          tool ? tool.title : t('attention.permission'),
-        )
-      } else if (live.record.origin === 'task' && this.deps.task?.current) {
-        // A step's request needs the user as its task does, which says so once.
-        this.deps.task.current.waiting(live.id, true)
-      } else if (live.record.origin === 'bot_work') {
-        // Bot work session requests go to the owning Bot first; only escalated items notify the user in main chat.
+      if (live.record.origin === 'bot_work') {
+        // Notify the owning Bot before broadcasting the summary so BotManager tracks the
+        // permission synchronously before `onLocalSessionUpdate` observes `awaiting_permission`.
         const createdPermission = tool?.permission
         if (createdPermission) {
           const snapshot = this.buildBotWorkPermissionSnapshot(
@@ -38968,7 +38974,19 @@ export class SessionManager {
           )
           if (snapshot) this.deps.botWorkPermissionRequested?.(snapshot)
         }
-      } else {
+      }
+      this.touch(live.id)
+      this.updateBadge()
+      if (live.record.origin === 'routine' && !live.routineTurnEnded) {
+        this.deps.routine?.current?.waiting(
+          live.id,
+          true,
+          tool ? tool.title : t('attention.permission'),
+        )
+      } else if (live.record.origin === 'task' && this.deps.task?.current) {
+        // A step's request needs the user as its task does, which says so once.
+        this.deps.task.current.waiting(live.id, true)
+      } else if (live.record.origin !== 'bot_work') {
         const optionId = allowOnceOption(tool, options)
         const allow = options.find((option) => option.id === optionId)
         const deny = options.find((option) => option.kind === 'reject_once')
