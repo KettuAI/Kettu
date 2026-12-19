@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const AUTOHAND: AgentDefinition = {
   id: 'autohand',
+  modelApi: { unsupported: 'test-switch-only' },
   limitsReason: 'not-yet-supported',
   name: 'Autohand Code',
   registryId: 'autohand',

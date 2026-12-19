@@ -1599,7 +1599,9 @@
       "approved-partners": "{{name}} 只接受其厂商审核过的合作方自定义模型，接不了模型 API。",
       "vendor-cloud": "{{name}} 的每个请求都经厂商的云端和你连接的账号发出，接不了模型 API。",
       "vendor-gateway": "{{name}} 的每个请求都发往厂商自己的网关，接不了模型 API。",
-      "vendor-account": "{{name}} 的自备密钥配在厂商账号上，由厂商的服务器运行，接不了模型 API。"
+      "vendor-account": "{{name}} 的自备密钥配在厂商账号上，由厂商的服务器运行，接不了模型 API。",
+      "stored-key-first": "{{name}} 会优先使用本机已存的 {{vendor}} 密钥，而不是自定义端点，无法保证走模型 API。",
+      "test-switch-only": "{{name}} 只有通过供测试用的开关才能连到自定义端点，接不了模型 API。"
     },
     "verifyAccount": {
       "antigravityTitle": "需要先验证 Google 账号",

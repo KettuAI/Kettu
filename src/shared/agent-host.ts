@@ -485,6 +485,10 @@ export type ModelApiReason =
   | 'vendor-gateway'
   // Own keys are set on the vendor's account and run by its servers.
   | 'vendor-account'
+  // A key the vendor's own sign-in stored is used ahead of any endpoint it is given.
+  | 'stored-key-first'
+  // A custom endpoint is reached only through a switch the vendor keeps for testing.
+  | 'test-switch-only'
 
 /** Structured recovery details paired with a failed plan limits read. */
 export interface LimitsErrorAction {
