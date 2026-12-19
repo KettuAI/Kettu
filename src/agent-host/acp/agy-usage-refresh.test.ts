@@ -427,7 +427,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       adaptersDir: path.join(root, 'adapters'),
       reportsDir: path.join(root, 'reports'),
       diagnostics: options.diagnostics ?? new Diagnostics(),
-      drivers: { acp: driver },
+      drivers: { 'acp-providers': driver },
       launcher: {
         launch: () => {
           let resolveExit!: (info: { code: number | null; signal: null; stderr: string }) => void
@@ -1345,7 +1345,7 @@ describe('Antigravity transient EOF hidden-probe and refreshAccount protection (
       adaptersDir: path.join(root, 'adapters'),
       reportsDir: path.join(root, 'reports'),
       diagnostics: new Diagnostics(),
-      drivers: { acp: driver },
+      drivers: { 'acp-providers': driver },
       launcher: {
         launch: () => {
           launchCount++
@@ -1721,7 +1721,7 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
       adaptersDir: path.join(root, 'adapters'),
       reportsDir: path.join(root, 'reports'),
       diagnostics: new Diagnostics(),
-      drivers: { acp: driver },
+      drivers: { 'acp-providers': driver },
       launcher: {
         launch: () => {
           launchCount++

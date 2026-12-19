@@ -566,6 +566,28 @@ describe('Cline connection', () => {
     expect(logs.slice(before)).toEqual(['auth authenticated', 'account api_key OpenAI Compatible'])
   })
 
+  it('opens a session on a model API with it in the request, and leaves the Agent’s account as it was', async () => {
+    const host = fakeHost()
+    const { connection, logs } = await started(host)
+    const before = logs.length
+    const modelApi = {
+      providerId: 'openai-compatible' as const,
+      name: 'Example',
+      baseUrl: 'http://127.0.0.1:9/v1',
+      apiKey: 'sk-test-key-0123456789',
+      headers: {},
+      model: 'api-a',
+      models: [{ id: 'api-a', name: 'API A', reasoning: false, images: true }],
+    }
+    await connection.newSession('/work/app', {
+      providerLaunch: { env: {}, clineProvider: modelApi },
+    })
+
+    const open = host.requests.find((request) => request.method === METHOD.open)!
+    expect(open.params).toMatchObject({ modelApi })
+    expect(logs.slice(before)).toEqual([])
+  })
+
   it('enforces PLUG-7 checkPermissionPlugin on autoApproved preflights without double-invoking interactive approvals and stays cancel-safe (#6227)', async () => {
     const host = fakeHost()
     const { connection } = await started(host)

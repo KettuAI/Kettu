@@ -3471,6 +3471,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
+    this.refuseDriverProvider(options)
     const started = this.meta(options)
     const grokMeta =
       this.grok && options.fullAccess === true && !options.hidden
@@ -3555,6 +3556,7 @@ export class AcpConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
+    this.refuseDriverProvider(options)
     const grokMeta =
       this.grok && options.fullAccess === true && !options.hidden
         ? { [GROK_DEFAULT_YOLO_META]: true }
@@ -3685,6 +3687,7 @@ export class AcpConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
+    this.refuseDriverProvider(options)
     const grokMeta =
       this.grok && options.fullAccess === true && !options.hidden
         ? { [GROK_DEFAULT_YOLO_META]: true }
@@ -3909,6 +3912,7 @@ export class AcpConnection implements AgentConnection {
     options: SessionOptions = {},
     point?: ForkPoint,
   ): Promise<OpenedSession> {
+    this.refuseDriverProvider(options)
     const agyStoreMeta = this.agy ? await this.agySessionArgsMeta(sessionId, true) : undefined
     const agyStoreDir = this.agy ? (this.agyAppDataDirs.get(sessionId) ?? null) : null
     if (this.agy && options.hidden) {
@@ -6055,6 +6059,17 @@ export class AcpConnection implements AgentConnection {
   }
 
   /**
+   * A model API for a harness Kettu runs through a driver of its own, which this ACP process is
+   * not, such as Cline when its SDK did not start: the session fails rather than run on the
+   * user's own account.
+   */
+  private refuseDriverProvider(options: SessionOptions): void {
+    if (options.providerLaunch?.clineProvider) {
+      throw new AgentRequestError('agent_error', t('cline.provider.needsSdk'))
+    }
+  }
+
+  /**
    * Aligns a provider session's ACP model config option with the model its launch names
    * (`acpModel`, and `GEMINI_MODEL` for Gemini CLI) when the harness reports a different default
    * after `session/new` / `load` / `resume` / `fork`. A launch that names `acpModel` is held to
@@ -6074,6 +6089,11 @@ export class AcpConnection implements AgentConnection {
     const isModelOption = (option: ConfigOption): boolean =>
       option.type === 'select' && (option.category === 'model' || option.id === 'model')
     const modelOption = config.find(isModelOption)
+    // agy answers a gateway it cannot use, with a mistyped address for one, with a session that
+    // has no model at all, which only fails its first prompt.
+    if (!modelOption && this.agy && required) {
+      throw new Error(providerModelRefusal(wanted, null))
+    }
     if (!modelOption || modelOption.value === wanted) return config
     let merged: ConfigOption[]
     try {

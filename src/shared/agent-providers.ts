@@ -4,6 +4,7 @@
 import { harnessOf } from './agents'
 import { carriedEffort } from './effort'
 import {
+  isLoopbackUrl,
   modelProtocols,
   PROVIDER_PROTOCOLS,
   providerProtocols,
@@ -148,6 +149,12 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     kimchi: ['chat', 'responses', 'anthropic', 'gemini'],
     muse: ['responses'],
     trae: ['chat', 'responses', 'anthropic', 'gemini'],
+    // It has no Gemini endpoint of its own; a Gemini provider reaches it through the bridge.
+    zcode: ['chat', 'responses', 'anthropic'],
+    // The SDK has a provider for each protocol; its ACP fallback cannot take a model API.
+    cline: ['chat', 'responses', 'anthropic', 'gemini'],
+    // Its gateway settings take a Gemini or an OpenAI chat endpoint; others go through the bridge.
+    antigravity: ['gemini', 'chat'],
   }
 
 /** What a harness can send on one protocol on its own, from its own settings. */
@@ -202,6 +209,16 @@ function noKimchiExpansion(headers: Readonly<Record<string, string>>): boolean {
   return Object.values(headers).every(
     (value) => !value.startsWith('!') && !/^\$[A-Za-z_]/.test(value),
   )
+}
+
+/** Whether Antigravity's gateway takes an endpoint at this address: `https`, or `http` on this computer. */
+export function agyTakesGateway(url: string): boolean {
+  try {
+    const { protocol } = new URL(url)
+    return protocol === 'https:' || (protocol === 'http:' && isLoopbackUrl(url))
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -319,6 +336,20 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
   poolside: { chat: { auth: BEARER, headers: false } },
   dirac: { chat: { auth: BEARER, headers: false } },
   sigit: { chat: { auth: BEARER, headers: false } },
+  // Its gateway sends a bearer key or any header, and adds the API version to the address itself.
+  antigravity: {
+    gemini: {
+      auth: ANY_AUTH,
+      headers: true,
+      endpoint: (url) => agyTakesGateway(url) && splitGeminiEndpoint(url).version === 'v1beta',
+    },
+    // Its client adds `/v1/chat/completions`, so an address that does not end in `/v1` is not one.
+    chat: {
+      auth: ANY_AUTH,
+      headers: true,
+      endpoint: (url) => agyTakesGateway(url) && /\/v1$/.test(url.trim().replace(/\/+$/, '')),
+    },
+  },
 }
 
 /** Harnesses that reach every provider through the protocol bridge, never directly. */

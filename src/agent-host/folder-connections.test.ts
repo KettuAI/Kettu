@@ -6,6 +6,8 @@ interface Fake {
   connection: AgentConnection
   close: ReturnType<typeof vi.fn>
   prompt: ReturnType<typeof vi.fn>
+  /** The subagents it was asked to load, with the parent session of each. */
+  loaded: [string, string][]
 }
 
 function fakeConnection(): Fake {
@@ -20,6 +22,7 @@ function fakeConnection(): Fake {
   })
   const prompt = vi.fn(() => Promise.resolve({ stopReason: 'end_turn' }))
   let next = 0
+  const loaded: [string, string][] = []
   const connection = {
     closed,
     get isClosed() {
@@ -31,12 +34,16 @@ function fakeConnection(): Fake {
     newSession: () => Promise.resolve({ sessionId: `s${++next}`, config: [] }),
     loadSession: () => Promise.resolve({ config: [] }),
     closeSession: () => Promise.resolve(),
+    ensureSubagentLoaded: (childId: string, parentId: string) => {
+      loaded.push([childId, parentId])
+      return Promise.resolve()
+    },
     register: () => {},
     unregister: () => {},
     reopen: () => {},
     rootOf: (id: string) => id,
   } as unknown as AgentConnection
-  return { connection, close, prompt }
+  return { connection, close, prompt, loaded }
 }
 
 function setup() {
@@ -80,6 +87,20 @@ describe('FolderConnections on a model provider', () => {
     expect(own[0]!.cwd).toBe('/work')
     expect(own[0]!.fake.prompt).toHaveBeenCalledOnce()
     expect(held.prompt).not.toHaveBeenCalled()
+  })
+
+  it('asks the process that runs the parent session to load a subagent', async () => {
+    const { folders, held, own } = setup()
+    // Each fake numbers its own sessions from s1, so the shared one is taken past the process's.
+    await folders.newSession('/other')
+    const off = await folders.newSession('/other')
+    const on = await folders.newSession('/work', onProvider)
+
+    await folders.ensureSubagentLoaded!('child-1', on.sessionId)
+    await folders.ensureSubagentLoaded!('child-2', off.sessionId)
+
+    expect(own[0]!.fake.loaded).toEqual([['child-1', on.sessionId]])
+    expect(held.loaded).toEqual([['child-2', off.sessionId]])
   })
 
   it('stops that process once the host lets the session go without closing it', async () => {
