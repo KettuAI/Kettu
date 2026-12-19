@@ -466,13 +466,14 @@ export class HostedRelay {
         const penalty = this.devices.regionPenalty(url)
         const failPenalty = failurePenalty(this.devices.recentFailureCount(url))
         const listed = this.source.regionByUrl(url)
+        const rtt = url !== this.main ? this.times.rtt({ url }) : null
         const slotGroup: RelayGroup =
           listed && regionGroupOf(listed) === 'official' ? 'official' : 'community'
         official.push({
           endpoint: { url },
           slot: slotGroup,
           tier: this.devices.isDrained(url) ? 2 : this.devices.isCoolingDown(url) ? 1 : 0,
-          score: null,
+          score: rtt !== null ? effectiveRtt(rtt) + penalty + failPenalty : null,
           unknownPenalty: penalty + failPenalty,
           order: official.length,
         })
