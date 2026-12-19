@@ -3141,10 +3141,7 @@
       "workflowInstalledOn": "已将 {{name}} 安装到 {{host}}，立即可用",
       "workflowAddedOn": "已将 {{name}} 添加到 {{host}}，批准后即可使用",
       "themeInstalledOn": "已将主题「{{name}}」安装到 {{host}}",
-      "pluginInstalledOn": "已将插件「{{name}}」安装到 {{host}}",
-      "batchSuccess": "已将 {{name}} 安装到 {{hosts}}（{{count}} 台电脑）",
-      "batchPartial": "已将 {{name}} 安装到 {{succeeded}}；{{failed}} 安装失败",
-      "batchFailed": "无法将 {{name}} 安装到 {{failed}}"
+      "pluginInstalledOn": "已将插件「{{name}}」安装到 {{host}}"
     },
     "remoteThemes": {
       "empty": "这台电脑暂未安装主题",
@@ -3523,6 +3520,167 @@
       "ssh": "在已保存的 SSH 服务器上执行命令和查看文件",
       "reports": "出问题时整理诊断信息并提交问题反馈",
       "plugins": "由你安装的 Kettu 插件提供的工具"
+    }
+  },
+  "computers": {
+    "picker": {
+      "heading": "把 {{name}} 安装到",
+      "allAgents": "每台电脑上所有智能体可用",
+      "installOn_other": "安装到 {{count}} 台"
+    },
+    "picked": "已选 {{count}} 台",
+    "pickAllOnline": "全选在线电脑",
+    "onAll": "全部已装",
+    "ofTotal": "{{installed}}/{{total}} 台",
+    "installOnMore": "安装到更多电脑",
+    "onSome": "已装在 {{installed}}/{{total}} 台电脑",
+    "onAllCount_other": "已装在全部 {{count}} 台电脑",
+    "why": {
+      "notYours": "属于其他人",
+      "connecting": "连接中",
+      "offline": "离线",
+      "offlineAgo": "离线 · {{time}}",
+      "offlineThen": "离线 · {{reason}}",
+      "needsDesktop": "需要桌面版",
+      "platform": "仅限 {{systems}}",
+      "fromThere": "请在那台电脑上安装",
+      "installed": "已安装"
+    },
+    "sub": {
+      "thisComputer": "这台电脑",
+      "server": "{{system}} · 服务器"
+    },
+    "sheet": {
+      "installOn": "安装到",
+      "pickOne": "请选择要安装的电脑。",
+      "noneInstalled": "无法安装到 {{hosts}}。{{error}}",
+      "keysEach": "每台电脑把密钥存在自己的钥匙串里。",
+      "readyOn": "已在 {{hosts}} 上就绪。",
+      "notOn": "{{hosts}} 上尚未设置。",
+      "packageChanged": "这台电脑上的版本需要的权限不同，因此未安装。",
+      "continueMany_other": "继续 · {{count}} 台电脑",
+      "signInEachTitle": "每台电脑各登录一次 {{name}}",
+      "signInEachDevice": "每台输入一个短代码，都在这个窗口里完成。各台电脑分别保存自己的登录状态，可以单独退出其中一台。",
+      "signInEachBrowser": "每台各打开一次登录页，依次进行。各台电脑分别保存自己的登录状态，可以单独退出其中一台。",
+      "nothingRunsTitle": "它们上面不运行任何东西",
+      "nothingRunsDetail": "它们上的智能体通过 Kettu 访问 {{name}}。",
+      "runsOnEach": "在每台电脑上运行",
+      "nothingRunsThese": "这些电脑上不会运行任何程序。",
+      "allAgents": "每台电脑上所有智能体可用"
+    },
+    "step": {
+      "done": "已登录",
+      "now": "当前",
+      "next": "下一台",
+      "skipped": "已跳过",
+      "failed": "登录失败"
+    },
+    "signIn": {
+      "each": "每台登录后即可使用。",
+      "skip": "跳过 {{computer}}",
+      "finishLater": "稍后完成",
+      "failedOn": "无法在 {{computer}} 上登录 {{name}}",
+      "progress_other": "正在为 {{count}} 台电脑登录 · 已完成 {{done}}/{{count}}"
+    },
+    "toast": {
+      "ready": "{{name}} 已在 {{hosts}} 上就绪。",
+      "readySome": "{{name}} 已在 {{ready}} 上就绪；{{failed}} 安装失败。",
+      "failed": "无法将 {{name}} 安装到 {{failed}}。"
+    },
+    "thing": {
+      "community": "社区",
+      "addedByYou": "你自己添加",
+      "ownToken": "{{publisher}} · 每台需要自己的机器人令牌",
+      "desktopApp": "桌面应用 · {{system}}"
+    },
+    "title": {
+      "all": "所有电脑",
+      "online_other": "{{count}} 台在线",
+      "on": "在 {{name}} 上"
+    },
+    "matrix": {
+      "summary_other": "{{computers}} 台电脑上共 {{count}} 项",
+      "sideBySide": "并排对比",
+      "onEach": "各台电脑",
+      "offlineAgo": "离线 · {{time}}",
+      "update": "更新",
+      "updateOn": "在 {{computer}} 上更新 {{name}}",
+      "installOn": "在 {{computer}} 上安装 {{name}}",
+      "failed": "失败",
+      "signIn": "登录",
+      "setUp": "设置",
+      "has": "{{computer}} 上已有 {{name}}",
+      "off": "{{name}} 在 {{computer}} 上已关闭",
+      "cannot": "{{name}} 无法在 {{computer}} 上运行",
+      "needsSignIn": "{{name}} 在 {{computer}} 上需要登录",
+      "needsSetup": "{{name}} 在 {{computer}} 上需要设置",
+      "notWorking": "{{name}} 在 {{computer}} 上无法使用",
+      "failedOn": "无法在 {{computer}} 上安装 {{name}}。{{cause}}",
+      "themesNote": "主题跟随你的账号出现在每台电脑上，所以这里不列出。每个窗口各自选择主题。",
+      "empty": "这些电脑上还没有安装任何内容。",
+      "kind": {
+        "plugins": "插件",
+        "mcp": "MCP 服务器",
+        "skills": "技能",
+        "workflows": "工作流"
+      },
+      "review": "查看",
+      "needsReview": "{{name}} 在 {{computer}} 上等你查看"
+    },
+    "needs": {
+      "couldntInstall": "无法安装",
+      "noReason": "安装没有完成。",
+      "signInNote": "重新登录前，那台电脑上的智能体无法使用它。",
+      "reviewNote": "打开查看需要处理的地方。",
+      "signInEach": "每台电脑各自登录",
+      "signInEachDevice": "在 {{host}} 输入一次性代码。各台电脑分别保存自己的登录状态。",
+      "signInEachBrowser": "在浏览器里打开 {{host}} 登录。各台电脑分别保存自己的登录状态。",
+      "keysEach": "只需输入一次，每台电脑把它存在自己的钥匙串里。",
+      "nothingRunsOnComputers": "你的电脑上不运行任何东西"
+    },
+    "setup": {
+      "banner_other": "{{to}} 缺少 {{from}} 上的 {{count}} 项内容。",
+      "action": "照 {{from}} 设置",
+      "dismiss": "忽略",
+      "title": "让 {{to}} 和 {{from}} 一样",
+      "subtitle": "把 {{to}} 缺少的内容一次装上。",
+      "fromLabel": "复制来源",
+      "toLabel": "要设置的电脑",
+      "has_other": "有 {{count}} 项",
+      "hasOfThem_other": "已有其中 {{count}} 项",
+      "missingOn": "{{to}} 缺少",
+      "nothingMissing": "{{from}} 上能装到 {{to}} 的内容，{{to}} 都已经有了。",
+      "neverCopied": "密钥和登录信息不会复制过去。Kettu 会在 {{to}} 上逐个询问。",
+      "sameAgents": "智能体保持一致",
+      "install_other": "在 {{to}} 上安装 {{count}} 项",
+      "sub": {
+        "pluginConfirm": "插件 · 由你确认",
+        "pluginToken": "插件 · 需要自己的机器人令牌",
+        "mcpSignIn": "MCP 服务器 · 需要你登录",
+        "mcpKey": "MCP 服务器 · 需要密钥"
+      },
+      "toast": {
+        "installed_other": "已安装 {{count}} 项",
+        "waiting_other": "{{count}} 项等你处理",
+        "failed_other": "{{count}} 项安装失败",
+        "allDone_other": "{{computer}} 又多了 {{count}} 项。",
+        "some": "{{computer}}：{{what}}。"
+      }
+    },
+    "rail": {
+      "heading": "在你的电脑上",
+      "signedInAs": "已登录为 {{account}}",
+      "installed": "已安装",
+      "updateIsOut": "{{latest}} 已发布",
+      "notInstalled": "未安装",
+      "notInstalledShort": "未安装",
+      "installedShort": "已安装",
+      "openOn": "在 {{computer}} 上打开",
+      "more": "{{computer}} 的更多操作",
+      "retry": "在 {{computer}} 上重试安装"
+    },
+    "fact": {
+      "signInEach": "每台电脑登录一次"
     }
   }
 }

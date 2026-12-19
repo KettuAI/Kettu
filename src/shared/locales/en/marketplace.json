@@ -3203,10 +3203,7 @@
       "workflowInstalledOn": "Installed {{name}} on {{host}} · Ready to run",
       "workflowAddedOn": "Added {{name}} on {{host}}. Approve it to start tasks with it.",
       "themeInstalledOn": "Installed {{name}} on {{host}}",
-      "pluginInstalledOn": "Installed {{name}} on {{host}}",
-      "batchSuccess": "Installed {{name}} on {{hosts}} ({{count}} computers)",
-      "batchPartial": "Installed {{name}} on {{succeeded}}; couldn’t install on {{failed}}",
-      "batchFailed": "Couldn’t install {{name}} on {{failed}}"
+      "pluginInstalledOn": "Installed {{name}} on {{host}}"
     },
     "remoteThemes": {
       "empty": "No themes installed on this computer.",
@@ -3586,6 +3583,181 @@
       "ssh": "Run commands and inspect files on your saved SSH servers",
       "reports": "File bug reports and attach diagnostics when something breaks",
       "plugins": "Tools added by your installed Kettu plugins"
+    }
+  },
+  "computers": {
+    "picker": {
+      "heading": "Install {{name}} on",
+      "allAgents": "All agents on each",
+      "installOn_one": "Install on {{count}}",
+      "installOn_other": "Install on {{count}}"
+    },
+    "picked": "{{count}} picked",
+    "pickAllOnline": "Pick all online",
+    "onAll": "On all",
+    "ofTotal": "{{installed}} of {{total}}",
+    "installOnMore": "Install on more computers",
+    "onSome": "On {{installed}} of {{total}} computers",
+    "onAllCount_one": "On {{count}} computer",
+    "onAllCount_other": "On all {{count}} computers",
+    "why": {
+      "notYours": "Belongs to someone else",
+      "connecting": "Connecting",
+      "offline": "Offline",
+      "offlineAgo": "Offline · {{time}}",
+      "offlineThen": "Offline · {{reason}}",
+      "needsDesktop": "Needs the desktop app",
+      "platform": "{{systems}} only",
+      "fromThere": "Install it on that computer",
+      "installed": "Already installed"
+    },
+    "sub": {
+      "thisComputer": "This computer",
+      "server": "{{system}} · server"
+    },
+    "sheet": {
+      "installOn": "Install on",
+      "pickOne": "Pick a computer to install on.",
+      "noneInstalled": "Couldn’t install on {{hosts}}. {{error}}",
+      "keysEach": "Each computer keeps the key in its own keychain.",
+      "readyOn": "On {{hosts}}.",
+      "notOn": "Not set up on {{hosts}}.",
+      "packageChanged": "This computer’s copy asks for something different, so it wasn’t installed.",
+      "continueMany_one": "Continue · {{count}} computer",
+      "continueMany_other": "Continue · {{count}} computers",
+      "signInEachTitle": "You sign in to {{name}} once for each computer",
+      "signInEachDevice": "One short code each, here in this window. Each computer keeps its own sign-in, so you can sign one out alone.",
+      "signInEachBrowser": "One sign-in page each, opened in turn. Each computer keeps its own sign-in, so you can sign one out alone.",
+      "nothingRunsTitle": "Nothing runs on them",
+      "nothingRunsDetail": "Their agents reach {{name}} through Kettu.",
+      "runsOnEach": "Runs on each computer",
+      "nothingRunsThese": "Nothing runs on these computers.",
+      "allAgents": "All agents on each computer"
+    },
+    "step": {
+      "done": "Signed in",
+      "now": "Now",
+      "next": "Next",
+      "skipped": "Skipped",
+      "failed": "Couldn’t sign in"
+    },
+    "signIn": {
+      "each": "Each is ready once signed in.",
+      "skip": "Skip {{computer}}",
+      "finishLater": "Finish later",
+      "failedOn": "Couldn’t sign in to {{name}} on {{computer}}",
+      "progress_one": "Signing in for {{count}} computer · {{done}} of {{count}} done",
+      "progress_other": "Signing in for {{count}} computers · {{done}} of {{count}} done"
+    },
+    "toast": {
+      "ready": "{{name}} is ready on {{hosts}}.",
+      "readySome": "{{name}} is ready on {{ready}}. Couldn’t install on {{failed}}.",
+      "failed": "Couldn’t install {{name}} on {{failed}}."
+    },
+    "thing": {
+      "community": "Community",
+      "addedByYou": "Added by you",
+      "ownToken": "{{publisher}} · its own bot token on each",
+      "desktopApp": "Desktop app · {{system}}"
+    },
+    "title": {
+      "all": "All computers",
+      "online_one": "{{count}} online",
+      "online_other": "{{count}} online",
+      "on": "On {{name}}"
+    },
+    "matrix": {
+      "summary_one": "{{count}} thing on {{computers}} computers",
+      "summary_other": "{{count}} things on {{computers}} computers",
+      "sideBySide": "Side by side",
+      "onEach": "On each computer",
+      "offlineAgo": "Offline · {{time}}",
+      "update": "Update",
+      "updateOn": "Update {{name}} on {{computer}}",
+      "installOn": "Install {{name}} on {{computer}}",
+      "failed": "Failed",
+      "signIn": "Sign in",
+      "setUp": "Set up",
+      "has": "{{name}} is on {{computer}}",
+      "off": "{{name}} is turned off on {{computer}}",
+      "cannot": "{{name}} can’t run on {{computer}}",
+      "needsSignIn": "{{name}} needs you to sign in on {{computer}}",
+      "needsSetup": "{{name}} needs setting up on {{computer}}",
+      "notWorking": "{{name}} isn’t working on {{computer}}",
+      "failedOn": "Couldn’t install {{name}} on {{computer}}. {{cause}}",
+      "themesNote": "Themes follow your account to every computer, so they aren’t listed here. Each window picks its own.",
+      "empty": "Nothing is installed on these computers yet.",
+      "kind": {
+        "plugins": "Plugins",
+        "mcp": "MCP servers",
+        "skills": "Skills",
+        "workflows": "Workflows"
+      },
+      "review": "Review",
+      "needsReview": "{{name}} waits for your review on {{computer}}"
+    },
+    "needs": {
+      "couldntInstall": "Couldn’t install",
+      "noReason": "The install didn’t finish.",
+      "signInNote": "Agents there can’t use it until you sign in again.",
+      "reviewNote": "Open it to see what needs fixing.",
+      "signInEach": "You sign in on each computer",
+      "signInEachDevice": "With a one-time code at {{host}}. Each keeps its own sign-in.",
+      "signInEachBrowser": "In your browser at {{host}}. Each keeps its own sign-in.",
+      "keysEach": "Typed once. Each computer keeps it in its own keychain.",
+      "nothingRunsOnComputers": "Nothing runs on your computers"
+    },
+    "setup": {
+      "banner_one": "{{to}} is missing {{count}} thing {{from}} has.",
+      "banner_other": "{{to}} is missing {{count}} things {{from}} has.",
+      "action": "Set up like {{from}}",
+      "dismiss": "Dismiss",
+      "title": "Set up {{to}} like {{from}}",
+      "subtitle": "Put what {{to}} is missing on it, in one go.",
+      "fromLabel": "Copy from",
+      "toLabel": "Computer to set up",
+      "has_one": "Has {{count}}",
+      "has_other": "Has {{count}}",
+      "hasOfThem_one": "Has {{count}} of them",
+      "hasOfThem_other": "Has {{count}} of them",
+      "missingOn": "Missing on {{to}}",
+      "nothingMissing": "{{to}} already has everything {{from}} can give it.",
+      "neverCopied": "Keys and sign-ins never copy across. Kettu asks for each one on {{to}}.",
+      "sameAgents": "Same agents",
+      "install_one": "Install {{count}} on {{to}}",
+      "install_other": "Install {{count}} on {{to}}",
+      "sub": {
+        "pluginConfirm": "Plugin · you confirm it",
+        "pluginToken": "Plugin · its own bot token",
+        "mcpSignIn": "MCP server · you sign in",
+        "mcpKey": "MCP server · asks for a key"
+      },
+      "toast": {
+        "installed_one": "{{count}} installed",
+        "installed_other": "{{count}} installed",
+        "waiting_one": "{{count}} waiting for you",
+        "waiting_other": "{{count}} waiting for you",
+        "failed_one": "{{count}} couldn’t be installed",
+        "failed_other": "{{count}} couldn’t be installed",
+        "allDone_one": "{{computer}} now has {{count}} more thing.",
+        "allDone_other": "{{computer}} now has {{count}} more things.",
+        "some": "{{computer}}: {{what}}."
+      }
+    },
+    "rail": {
+      "heading": "On your computers",
+      "signedInAs": "Signed in as {{account}}",
+      "installed": "Installed",
+      "updateIsOut": "{{latest}} is out",
+      "notInstalled": "Not installed",
+      "notInstalledShort": "not installed",
+      "installedShort": "installed",
+      "openOn": "Open on {{computer}}",
+      "more": "More for {{computer}}",
+      "retry": "Try installing on {{computer}} again"
+    },
+    "fact": {
+      "signInEach": "Once per computer"
     }
   }
 }

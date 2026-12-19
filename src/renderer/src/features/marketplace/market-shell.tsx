@@ -19,6 +19,7 @@ import {
   Folder01Icon,
   GithubIcon,
   Globe02Icon,
+  Layers01Icon,
   LockIcon,
   Logout01Icon,
   PackageIcon,
@@ -34,6 +35,7 @@ import { Button } from '@renderer/components/affect/button'
 import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { identityOf } from '@renderer/features/account/model'
+import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { isHosted, isMac, isMod } from '@renderer/lib/platform'
 import { signIn, signOut, useAccountStore } from '@renderer/stores/account'
@@ -46,10 +48,10 @@ import {
   useViewStore,
   type MarketplaceTab,
 } from '@renderer/stores/view'
-import { useHostName } from '@renderer/stores/window-host'
 import { discoverKindToInstalledSubtab, type DiscoverKind } from './discover-model'
+import { useComputerSummary } from './computer-summary'
 import { useAttentionSummary } from './hooks'
-import { useMarketplaceScopeInfo, useMultiHostAttentionBadge } from './multi-host'
+import { useComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { useCanPublishNow, usePublishedStore } from './published-hooks'
 import { publisherItem } from './published-keys'
 
@@ -77,6 +79,33 @@ function kindDotTone(
   if (stats.attention > 0) return 'attention'
   if (stats.updates > 0) return 'updates'
   return null
+}
+
+/** Beside the title: which computers the Marketplace acts on, unless it is just this one. */
+function ScopeChip() {
+  const { t } = useTranslation('marketplace')
+  const { isMultiHost } = useMarketplaceScopeInfo()
+  const { hostId } = useHostScope()
+  const computers = useComputerFacts()
+  if (isMultiHost) {
+    return (
+      <span className="mx-where">
+        <Icon icon={Layers01Icon} size={14} />
+        {t('computers.title.all')}
+        <small>
+          · {t('computers.title.online', { count: computers.filter((c) => c.online).length })}
+        </small>
+      </span>
+    )
+  }
+  const computer = computers.find((candidate) => candidate.id === hostId)
+  if (hostId === null || !computer) return null
+  return (
+    <span className="mx-where">
+      <HostIcon platform={computer.platform} className="size-[14px]" />
+      {t('computers.title.on', { name: computer.name })}
+    </span>
+  )
 }
 
 /** Header "+ Add ▾" dropdown menu for manual installs, agent import, and publishing. */
@@ -808,11 +837,11 @@ export function MarketShellHeader({
   const { t: tc } = useTranslation('common')
   const { hostId } = useHostScope()
   const { isMultiHost } = useMarketplaceScopeInfo()
-  const hostName = useHostName()
   const cloudOff = useCloudOffHere()
   const canPublish = useCanPublishNow()
-  const attention = useMultiHostAttentionBadge()
-  const installedSummary = useAttentionSummary()
+  const singleSummary = useAttentionSummary()
+  const computerSummary = useComputerSummary(isMultiHost)
+  const installedSummary = isMultiHost ? computerSummary : singleSummary
   const sentinelRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [stuck, setStuck] = useState(false)
@@ -926,9 +955,7 @@ export function MarketShellHeader({
       <div className="mx-top">
         <div className="mx-head__left">
           <h1 className="ui-as-page-title">{t('page.title')}</h1>
-          {!isMultiHost && hostId !== null && (
-            <span className="mx-scope-whisper">· {hostName(hostId)}</span>
-          )}
+          <ScopeChip />
         </div>
         <div className="mx-head__right">
           <AddMenu
@@ -956,7 +983,7 @@ export function MarketShellHeader({
         <MarketSpaceSwitcher
           space={space}
           activeKind={activeKind}
-          attentionCount={attention.needsAttention}
+          attentionCount={installedSummary.needsAttention}
           onPrefetchInstalled={onPrefetchInstalled}
         />
 

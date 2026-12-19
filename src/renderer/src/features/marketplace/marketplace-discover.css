@@ -33,11 +33,6 @@
 .mx-top .ui-as-page-title {
   margin: 0;
 }
-.mx-top .mx-scope-whisper {
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-}
 .mx-top .mx-head__right {
   display: inline-flex;
   align-items: center;

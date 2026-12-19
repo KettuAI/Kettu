@@ -28,8 +28,6 @@ import { VerifiedBadge } from './market-card'
 import { flowGroups, waitsForYou } from './workflow-model'
 import { FlowChart } from './workflow-flow'
 
-export { ItemHostsSection } from './multi-host-ui'
-
 export interface FactItem {
   label: string
   value: ReactNode
