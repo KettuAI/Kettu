@@ -9907,4 +9907,55 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
   })
+
+  describe('remote Bot blank chat slash command host routing', () => {
+    it('routes commands.list to the remote Bot home host and isolates local vs remote slash command caches', async () => {
+      const { resolveBotEmptyComposerTarget } = await import('@shared/sidebar-drafts')
+      const { loadKettuCommands, useKettuCommandsStore } =
+        await import('@renderer/stores/kettu-commands')
+
+      const REMOTE_HOST = 'a'.repeat(32)
+      const REMOTE_BOT_KEY = `kettu-host:${REMOTE_HOST}:bot-remote1`
+      const localCommands = [
+        { name: 'local-only', description: 'Local command', source: 'user' as const },
+      ]
+      const remoteCommands = [
+        { name: 'remote-deploy', description: 'Remote deploy', source: 'user' as const },
+      ]
+
+      useKettuCommandsStore.setState({ byHost: {} })
+      hostAtMock.mockImplementation(async (targetHostId: string | null, method: string) => {
+        if (method === 'commands.list') {
+          return { commands: targetHostId === REMOTE_HOST ? remoteCommands : localCommands }
+        }
+        return {}
+      })
+
+      const mainTarget = resolveBotEmptyComposerTarget({
+        botId: REMOTE_BOT_KEY,
+        chatId: 'chat-main',
+        isMain: true,
+        hostId: REMOTE_HOST,
+      })
+      const subTarget = resolveBotEmptyComposerTarget({
+        botId: REMOTE_BOT_KEY,
+        chatId: 'chat-sub1',
+        isMain: false,
+        hostId: null,
+      })
+
+      expect(mainTarget.hostId).toBe(REMOTE_HOST)
+      expect(subTarget.hostId).toBe(REMOTE_HOST)
+
+      await loadKettuCommands(mainTarget.hostId)
+      expect(hostAtMock).toHaveBeenCalledWith(REMOTE_HOST, 'commands.list', undefined)
+      expect(hostAtMock).not.toHaveBeenCalledWith(null, 'commands.list', undefined)
+      expect(useKettuCommandsStore.getState().byHost[REMOTE_HOST]).toEqual(remoteCommands)
+      expect(useKettuCommandsStore.getState().byHost['']).toBeUndefined()
+
+      await loadKettuCommands(null)
+      expect(useKettuCommandsStore.getState().byHost['']).toEqual(localCommands)
+      expect(useKettuCommandsStore.getState().byHost[REMOTE_HOST]).toEqual(remoteCommands)
+    })
+  })
 })

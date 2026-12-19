@@ -52,6 +52,7 @@ import { activeBrowserControl } from '@shared/browser'
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { pluginText } from '@shared/plugins'
 import { resolveBotChatSessionId } from '@shared/prompt-stash'
+import { resolveBotEmptyComposerTarget } from '@shared/sidebar-drafts'
 import type { SlashCommand, UserContent } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
@@ -106,7 +107,7 @@ import { useAddMenu } from '@renderer/features/session/composer/add-menu'
 import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { attachmentsBlock } from '@renderer/features/session/composer/attachments'
 import { COMPOSER_EDITOR_SIZE } from '@renderer/features/session/composer/box-height'
-import { botDraftId, hasMessage } from '@renderer/features/session/composer/drafts'
+import { hasMessage } from '@renderer/features/session/composer/drafts'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import type { SelectOption } from '@renderer/features/session/composer/levels'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
@@ -175,7 +176,6 @@ import { useBrowserStore } from '@renderer/stores/browser'
 import { rawBotIdFromKey, synthesizeOfflineBackupBotView } from '@shared/bot-sidebar-dedupe'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import {
-  botEmptyStartKey,
   isDefaultBotEmptyStart,
   resolveBotEmptyStart,
   useBotsStore,
@@ -2218,7 +2218,7 @@ export function BotEmptyComposer({
   soleEmpty,
   offline = false,
   homeName = '',
-  hostId = null,
+  hostId: hostIdProp = null,
 }: {
   bot: BotView
   chat?: BotChat
@@ -2249,7 +2249,17 @@ export function BotEmptyComposer({
     content: UserContent[]
     startedAt: number
   } | null>(null)
-  const chatKey = botEmptyStartKey(bot.id, shownChat.id)
+  const composerTarget = useMemo(
+    () =>
+      resolveBotEmptyComposerTarget({
+        botId: bot.id,
+        chatId: shownChat.id,
+        isMain,
+        hostId: hostIdProp,
+      }),
+    [bot.id, shownChat.id, isMain, hostIdProp],
+  )
+  const { hostId, chatKey, draft } = composerTarget
   const savedStart = useBotsStore((s) => s.emptyStart[chatKey] ?? null)
   const setEmptyStart = useBotsStore((s) => s.setEmptyStart)
   const clearEmptyStart = useBotsStore((s) => s.clearEmptyStart)
@@ -2263,7 +2273,6 @@ export function BotEmptyComposer({
     else setEmptyStart(chatKey, next)
   }
   const sendingRef = useRef(false)
-  const draft = isMain ? botDraftId(bot.id) : botDraftId(chatKey)
   const activePending = (pendingPrompt?.key === chatKey ? pendingPrompt : null) ?? storePending
   const disabled = bot.paused || offline || sending || activePending !== null
   const botAgentName = agentName(start.agentId, hostId)
@@ -2346,7 +2355,7 @@ export function BotEmptyComposer({
     disabled,
   })
   const { attachments, artifacts, editor } = box
-  const slashCommands = useSlashCommands(null, NO_COMMANDS, NO_COMMANDS)
+  const slashCommands = useSlashCommands(hostId, NO_COMMANDS, NO_COMMANDS)
   const commands = useMemo(
     () => slashCommands.filter((command) => command.name !== 'btw'),
     [slashCommands],
@@ -2526,6 +2535,7 @@ export function BotEmptyComposer({
             box={box}
             agentId={start.agentId}
             hostId={hostId}
+            botId={composerTarget.botId}
             agentName={botAgentName}
             commands={commands}
             placeholder={placeholder}

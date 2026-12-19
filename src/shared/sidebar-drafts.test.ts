@@ -21,7 +21,10 @@ import {
   NEW_SESSION_DRAFT,
   NEW_SESSION_DRAFT_PREFIX,
   nodeHasDraft,
+  parseBotDraftBotId,
   prioritizeDraftRows,
+  resolveBotEmptyComposerTarget,
+  resolvePromptBoxBotId,
   resolveSidebarGroupRows,
   rowHasDraft,
   rowInSight,
@@ -1045,5 +1048,158 @@ describe('composition with collapsed project headers and visibleOrder (#4018)', 
     expect(draftedIdsKeyForRows(projectARows, new Set(['a2', 'a1-child', 'b1']))).toBe(
       'a1-child\0a2',
     )
+  })
+})
+
+describe('parseBotDraftBotId, resolvePromptBoxBotId, and resolveBotEmptyComposerTarget', () => {
+  const REMOTE_HOST = 'a'.repeat(32)
+  const REMOTE_BOT_KEY = `kettu-host:${REMOTE_HOST}:bot-remote1`
+
+  it('extracts local and remote scoped Bot IDs from draft keys without truncating kettu-host prefixes', () => {
+    expect(parseBotDraftBotId('bot:bot-local1')).toBe('bot-local1')
+    expect(parseBotDraftBotId('bot:bot-local1:chat-2')).toBe('bot-local1')
+    expect(parseBotDraftBotId('bot:bot-local1:chat:extra:part')).toBe('bot-local1')
+
+    expect(parseBotDraftBotId(`bot:${REMOTE_BOT_KEY}`)).toBe(REMOTE_BOT_KEY)
+    expect(parseBotDraftBotId(`bot:${REMOTE_BOT_KEY}:chat-sub1`)).toBe(REMOTE_BOT_KEY)
+    expect(parseBotDraftBotId(`bot:${REMOTE_BOT_KEY}:chat:extra:part`)).toBe(REMOTE_BOT_KEY)
+    expect(parseBotDraftBotId(`bot:${REMOTE_BOT_KEY}:`)).toBe(REMOTE_BOT_KEY)
+  })
+
+  it('returns null for non-Bot draft keys and malformed bot:/kettu-host: keys', () => {
+    expect(parseBotDraftBotId('')).toBeNull()
+    expect(parseBotDraftBotId('new')).toBeNull()
+    expect(parseBotDraftBotId('new:project:/repo')).toBeNull()
+    expect(parseBotDraftBotId('sess-123')).toBeNull()
+    expect(parseBotDraftBotId('bot:')).toBeNull()
+    expect(parseBotDraftBotId('bot::chat-1')).toBeNull()
+    expect(parseBotDraftBotId('bot:kettu-host:')).toBeNull()
+    expect(parseBotDraftBotId(`bot:kettu-host:${REMOTE_HOST}`)).toBeNull()
+    expect(parseBotDraftBotId('bot:kettu-host::bot-remote1')).toBeNull()
+    expect(parseBotDraftBotId(`bot:kettu-host:${REMOTE_HOST}:`)).toBeNull()
+    expect(parseBotDraftBotId(`bot:kettu-host:${REMOTE_HOST}::chat-sub1`)).toBeNull()
+  })
+
+  it('resolves PromptBox activeBotId from explicit botId, sessionBotId, or untruncated draft key fallback', () => {
+    expect(
+      resolvePromptBoxBotId({
+        botId: REMOTE_BOT_KEY,
+        sessionBotId: 'bot-other',
+        draft: 'bot:bot-fallback',
+      }),
+    ).toBe(REMOTE_BOT_KEY)
+
+    expect(
+      resolvePromptBoxBotId({
+        botId: null,
+        sessionBotId: REMOTE_BOT_KEY,
+        draft: 'sess-main-1',
+      }),
+    ).toBe(REMOTE_BOT_KEY)
+
+    expect(
+      resolvePromptBoxBotId({
+        botId: null,
+        sessionBotId: null,
+        draft: `bot:${REMOTE_BOT_KEY}`,
+      }),
+    ).toBe(REMOTE_BOT_KEY)
+
+    expect(
+      resolvePromptBoxBotId({
+        botId: undefined,
+        sessionBotId: null,
+        draft: `bot:${REMOTE_BOT_KEY}:chat-sub1`,
+      }),
+    ).toBe(REMOTE_BOT_KEY)
+
+    expect(
+      resolvePromptBoxBotId({
+        botId: '   ',
+        sessionBotId: null,
+        draft: `bot:${REMOTE_BOT_KEY}:chat-sub1`,
+      }),
+    ).toBe(REMOTE_BOT_KEY)
+
+    expect(
+      resolvePromptBoxBotId({
+        botId: null,
+        sessionBotId: null,
+        draft: 'new:project:/repo',
+      }),
+    ).toBeNull()
+  })
+
+  it('preserves full botId, draft key, chatKey, and remote hostId for BotEmptyComposer main and sub-chats', () => {
+    const localMain = resolveBotEmptyComposerTarget({
+      botId: 'bot-local1',
+      chatId: 'chat-main',
+      isMain: true,
+      hostId: null,
+    })
+    expect(localMain).toEqual({
+      botId: 'bot-local1',
+      hostId: null,
+      chatKey: 'bot-local1:chat-main',
+      draft: 'bot:bot-local1',
+    })
+    expect(parseBotDraftBotId(localMain.draft)).toBe('bot-local1')
+
+    const localSub = resolveBotEmptyComposerTarget({
+      botId: 'bot-local1',
+      chatId: 'chat-sub2',
+      isMain: false,
+      hostId: null,
+    })
+    expect(localSub).toEqual({
+      botId: 'bot-local1',
+      hostId: null,
+      chatKey: 'bot-local1:chat-sub2',
+      draft: 'bot:bot-local1:chat-sub2',
+    })
+    expect(parseBotDraftBotId(localSub.draft)).toBe('bot-local1')
+
+    const remoteMain = resolveBotEmptyComposerTarget({
+      botId: REMOTE_BOT_KEY,
+      chatId: 'chat-main',
+      isMain: true,
+      hostId: REMOTE_HOST,
+    })
+    expect(remoteMain).toEqual({
+      botId: REMOTE_BOT_KEY,
+      hostId: REMOTE_HOST,
+      chatKey: `${REMOTE_BOT_KEY}:chat-main`,
+      draft: `bot:${REMOTE_BOT_KEY}`,
+    })
+    expect(resolvePromptBoxBotId({ botId: remoteMain.botId, draft: remoteMain.draft })).toBe(
+      REMOTE_BOT_KEY,
+    )
+    expect(resolvePromptBoxBotId({ draft: remoteMain.draft })).toBe(REMOTE_BOT_KEY)
+
+    const remoteSub = resolveBotEmptyComposerTarget({
+      botId: REMOTE_BOT_KEY,
+      chatId: 'chat-sub1',
+      isMain: false,
+      hostId: REMOTE_HOST,
+    })
+    expect(remoteSub).toEqual({
+      botId: REMOTE_BOT_KEY,
+      hostId: REMOTE_HOST,
+      chatKey: `${REMOTE_BOT_KEY}:chat-sub1`,
+      draft: `bot:${REMOTE_BOT_KEY}:chat-sub1`,
+    })
+    expect(resolvePromptBoxBotId({ botId: remoteSub.botId, draft: remoteSub.draft })).toBe(
+      REMOTE_BOT_KEY,
+    )
+    expect(resolvePromptBoxBotId({ draft: remoteSub.draft })).toBe(REMOTE_BOT_KEY)
+
+    // Even when hostId is omitted/null, recover the remote host from kettu-host:<hostId>:<rawBotId>.
+    const remoteRecoveredHost = resolveBotEmptyComposerTarget({
+      botId: REMOTE_BOT_KEY,
+      chatId: 'chat-sub1',
+      isMain: false,
+      hostId: null,
+    })
+    expect(remoteRecoveredHost.hostId).toBe(REMOTE_HOST)
   })
 })
