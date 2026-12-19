@@ -360,7 +360,7 @@ function hasSyncPrefixToken(itemId: string, prefixWithColon: string): boolean {
   const logical = decodeSyncItemId(itemId) ?? itemId
   if (logical.startsWith(prefixWithColon)) return true
   if (itemId.startsWith(SYNC_HASHED_ITEM_ID_PREFIX)) {
-    const stem = prefixWithColon.slice(0, -1)
+    const stem = prefixWithColon.slice(0, -1).replace(/[^a-zA-Z0-9-]+/g, '-')
     const rest = itemId.slice(SYNC_HASHED_ITEM_ID_PREFIX.length)
     return rest.startsWith(`${stem}-`) || rest.startsWith(`${stem}_`)
   }
@@ -412,6 +412,12 @@ function isScopeUnavailable(
     const decodedSecretId = decodeSyncItemId(itemId) ?? itemId
     if (decodedSecretId === 'service:cloudflare-token') {
       return unavailableScopes.has('secrets.cloudflare')
+    }
+    if (
+      decodedSecretId === 'service:own-relay-key' ||
+      hasSyncPrefixToken(itemId, 'service:own-relay-key:')
+    ) {
+      return unavailableScopes.has('secrets.ownRelay')
     }
     if (
       hasSyncPrefixToken(itemId, 'provider-key:') ||

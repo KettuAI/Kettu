@@ -41,6 +41,7 @@ export type SyncUnavailableScope =
   | 'tasksBoard'
   | 'secrets.marketKeys'
   | 'secrets.ssh'
+  | 'secrets.ownRelay'
   | 'secrets.cloudflare'
   | 'hostsNetwork.hostAliases'
 

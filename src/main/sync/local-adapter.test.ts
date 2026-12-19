@@ -2545,6 +2545,13 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
     const unavailableAdapter = new DesktopLocalSyncAdapter({
       userDataPath: dir,
       settings,
+      ownRelayKeys: {
+        read: async () => {
+          throw new Error('Keychain locked')
+        },
+        set: async () => {},
+        delete: async () => {},
+      },
       cloudflareToken: {
         read: async () => {
           throw new Error('Sharing service is not ready')
@@ -2557,8 +2564,25 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
       },
     })
     const unavailableInput = await unavailableAdapter.readLocalInput()
+    expect(unavailableInput.unavailableScopes).toContain('secrets.ownRelay')
+    expect(unavailableInput.secretsVault?.ownRelayKeys).toBeUndefined()
     expect(unavailableInput.unavailableScopes).toContain('secrets.cloudflare')
     expect(unavailableInput.unavailableScopes).toContain('hostsNetwork.hostAliases')
+
+    // Legacy single ownRelayKey reader rejecting also marks secrets.ownRelay unavailable.
+    const unavailableLegacyAdapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      ownRelayKey: {
+        read: async () => {
+          throw new Error('DPAPI decrypt failed')
+        },
+        write: async () => {},
+      },
+    })
+    const unavailableLegacyInput = await unavailableLegacyAdapter.readLocalInput()
+    expect(unavailableLegacyInput.unavailableScopes).toContain('secrets.ownRelay')
+    expect(unavailableLegacyInput.secretsVault?.ownRelayKey).toBeUndefined()
 
     await sharing.flush()
   })
