@@ -5626,3 +5626,296 @@ describe('DesktopLocalSyncAdapter remote delete failure reporting and anti-resur
     }
   })
 })
+
+describe('DesktopLocalSyncAdapter settings and client-prefs field-level merge (#7774)', () => {
+  it('merges same-batch settings and client-prefs per field across appearance, general, and usage without dropping sibling preferences', async () => {
+    const dir = path.join(root, 'merge-7774-disjoint')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+    settings.update({
+      appearance: {
+        theme: 'light',
+        colorTheme: BUILTIN_THEME_ID,
+        themeMix: {},
+        effortStyle: 'morph',
+        effortGlow: false,
+        textSize: 'default',
+        codeSize: 'default',
+        conversationWidth: 'standard',
+        zoom: 1,
+        reduceMotion: 'system',
+        sidebarActivityTime: true,
+        sidebarHover: true,
+      },
+      general: {
+        language: 'en',
+        defaultAgent: null,
+        sendKey: 'enter',
+        sessionTitles: true,
+      },
+      usage: {
+        sidebar: 'today',
+        tokenUnit: 'locale',
+        indicators: ['context', 'quota', 'reset'],
+      },
+    })
+
+    const adapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings })
+    await adapter.applyRemoteChanges({
+      settings: {
+        'appearance.sidebarHover': false,
+        'general.sessionTitles': false,
+        'usage.sidebar': 'cost',
+      },
+      upserts: [
+        {
+          domain: 'client-prefs',
+          itemId: 'prefs:default',
+          value: {
+            kind: 'client_prefs',
+            fields: {
+              'appearance.theme': 'dark',
+              'appearance.colorTheme': 'nordic-slate',
+              'appearance.themeMix': { code: BUILTIN_THEME_ID },
+              'appearance.effortStyle': 'vernier',
+              'appearance.effortGlow': true,
+              'appearance.textSize': 'large',
+              'appearance.codeSize': 'small',
+              'appearance.conversationWidth': 'wide',
+              'appearance.zoom': 1.1,
+              'appearance.reduceMotion': 'always',
+              'appearance.sidebarActivityTime': false,
+              'general.language': 'zh-CN',
+              'general.defaultAgent': 'codex',
+              'general.sendKey': 'mod-enter',
+              'usage.tokenUnit': 'kmb',
+              'usage.indicators': ['context', 'quota'],
+            },
+          },
+        },
+      ],
+      deletes: [],
+    })
+
+    const updated = settings.get()
+    expect(updated.appearance.sidebarHover).toBe(false)
+    expect(updated.appearance.theme).toBe('dark')
+    expect(updated.appearance.colorTheme).toBe('nordic-slate')
+    expect(updated.appearance.themeMix).toEqual({ code: BUILTIN_THEME_ID })
+    expect(updated.appearance.effortStyle).toBe('vernier')
+    expect(updated.appearance.effortGlow).toBe(true)
+    expect(updated.appearance.textSize).toBe('large')
+    expect(updated.appearance.codeSize).toBe('small')
+    expect(updated.appearance.conversationWidth).toBe('wide')
+    expect(updated.appearance.zoom).toBe(1.1)
+    expect(updated.appearance.reduceMotion).toBe('always')
+    expect(updated.appearance.sidebarActivityTime).toBe(false)
+    expect(updated.general.sessionTitles).toBe(false)
+    expect(updated.general.language).toBe('zh-CN')
+    expect(updated.general.defaultAgent).toBe('codex')
+    expect(updated.general.sendKey).toBe('mod-enter')
+    expect(updated.usage.sidebar).toBe('cost')
+    expect(updated.usage.tokenUnit).toBe('kmb')
+    expect(updated.usage.indicators).toEqual(['context', 'quota'])
+  })
+
+  it('keeps explicit batch.settings precedence on overlapping fields and whole-replaced objects while applying remaining client-prefs fields', async () => {
+    const dir = path.join(root, 'merge-7774-precedence')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+    settings.update({
+      appearance: {
+        theme: 'system',
+        themeMix: { code: BUILTIN_THEME_ID },
+        textSize: 'default',
+        zoom: 1,
+        sidebarHover: true,
+      },
+      startModes: {},
+    })
+
+    const adapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings })
+    await adapter.applyRemoteChanges({
+      settings: {
+        'appearance.sidebarHover': false,
+        'appearance.theme': 'light',
+        'appearance.themeMix': {},
+        'appearance.zoom': undefined,
+        startModes: { 'claude-code': 'acceptEdits' },
+      },
+      upserts: [
+        {
+          domain: 'client-prefs',
+          itemId: 'prefs:default',
+          value: {
+            kind: 'client_prefs',
+            fields: {
+              'appearance.theme': 'dark',
+              'appearance.themeMix': { code: 'nordic-slate' },
+              'appearance.textSize': 'large',
+              'appearance.zoom': 1.25,
+              startModes: { 'claude-code': 'plan', codex: 'auto' },
+            },
+          },
+        },
+      ],
+      deletes: [],
+    })
+
+    const updated = settings.get()
+    expect(updated.appearance.sidebarHover).toBe(false)
+    // Explicit batch.settings field wins over client-prefs on the same key.
+    expect(updated.appearance.theme).toBe('light')
+    // Whole-replaced object field in batch.settings is not deep-merged with stale client-prefs keys.
+    expect(updated.appearance.themeMix).toEqual({})
+    // Top-level atomic portable key in batch.settings is not merged with client-prefs keys.
+    expect(updated.startModes).toEqual({ 'claude-code': 'acceptEdits' })
+    // Non-overlapping and undefined-omitted keys still apply from client-prefs.
+    expect(updated.appearance.textSize).toBe('large')
+    expect(updated.appearance.zoom).toBe(1.25)
+  })
+
+  it('end-to-end: prevents Desktop B from dropping Web/Mobile client-prefs and reverse-overwriting them on the next sync', async () => {
+    const dirA = path.join(root, 'e2e-7774-a')
+    const dirB = path.join(root, 'e2e-7774-b')
+    const dirW = path.join(root, 'e2e-7774-web')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+    await mkdir(dirW, { recursive: true })
+
+    const vault = new FakeSyncVaultServer()
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+    const settingsW = await SettingsStore.load(dirW)
+
+    const baseline = {
+      appearance: {
+        theme: 'light' as const,
+        textSize: 'default' as const,
+        zoom: 1 as const,
+        sidebarHover: true,
+      },
+      general: {
+        language: 'en' as const,
+        sendKey: 'enter' as const,
+        sessionTitles: true,
+      },
+      usage: {
+        sidebar: 'today' as const,
+        tokenUnit: 'locale' as const,
+      },
+    }
+    settingsA.update(baseline)
+    settingsB.update(baseline)
+    settingsW.update(baseline)
+
+    let clock = 1_700_000_000_000
+    const nextClock = () => (clock += 1_000)
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-e2e-7774',
+      deviceId: 'desktop-a-7774',
+      dataDir: path.join(dirA, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({ userDataPath: dirA, settings: settingsA }),
+      enabledDomains: ['settings', 'client-prefs'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-e2e-7774',
+      deviceId: 'desktop-b-7774',
+      dataDir: path.join(dirB, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({ userDataPath: dirB, settings: settingsB }),
+      enabledDomains: ['settings', 'client-prefs'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+    const managerW = new ConfigSyncManager({
+      accountId: 'acc-e2e-7774',
+      deviceId: 'web-client-7774',
+      dataDir: path.join(dirW, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({ userDataPath: dirW, settings: settingsW }),
+      enabledDomains: ['client-prefs'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+    await managerW.importRecoveryCode(recoveryCode)
+
+    // Baseline convergence across Desktop A, Desktop B, and Web client.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    expect((await managerW.sync()).status).toBe('ok')
+
+    // Desktop A changes desktop-only settings in appearance, general, and usage.
+    settingsA.update({
+      appearance: { sidebarHover: false },
+      general: { sessionTitles: false },
+      usage: { sidebar: 'cost' },
+    })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    // Concurrently, Web/Mobile client updates cross-client prefs in the same three groups.
+    settingsW.update({
+      appearance: { theme: 'dark', textSize: 'large', zoom: 1.1 },
+      general: { language: 'zh-CN', sendKey: 'mod-enter' },
+      usage: { tokenUnit: 'kmb' },
+    })
+    const pushW = await managerW.sync()
+    expect(pushW.status).toBe('ok')
+    expect(pushW.pushed).toBe(1)
+
+    const clientPrefsRevAfterWeb = vault.store.get(
+      `client-prefs\0${encodeSyncItemId('prefs:default')}`,
+    )?.revision
+    expect(clientPrefsRevAfterWeb).toBeTypeOf('number')
+
+    // Desktop B pulls both settings (from Desktop A) and client-prefs (from Web) in one batch.
+    const pullB = await managerB.sync()
+    expect(pullB.status).toBe('ok')
+    expect(settingsB.get().appearance.sidebarHover).toBe(false)
+    expect(settingsB.get().appearance.theme).toBe('dark')
+    expect(settingsB.get().appearance.textSize).toBe('large')
+    expect(settingsB.get().appearance.zoom).toBe(1.1)
+    expect(settingsB.get().general.sessionTitles).toBe(false)
+    expect(settingsB.get().general.language).toBe('zh-CN')
+    expect(settingsB.get().general.sendKey).toBe('mod-enter')
+    expect(settingsB.get().usage.sidebar).toBe('cost')
+    expect(settingsB.get().usage.tokenUnit).toBe('kmb')
+
+    // Next sync on Desktop B must NOT overwrite cloud client-prefs with stale values.
+    const nextB = await managerB.sync()
+    expect(nextB.status).toBe('ok')
+    expect(vault.store.get(`client-prefs\0${encodeSyncItemId('prefs:default')}`)?.revision).toBe(
+      clientPrefsRevAfterWeb,
+    )
+
+    // Web client and Desktop A converge with all changes intact.
+    expect((await managerW.sync()).status).toBe('ok')
+    expect(settingsW.get().appearance.theme).toBe('dark')
+    expect(settingsW.get().appearance.textSize).toBe('large')
+    expect(settingsW.get().appearance.zoom).toBe(1.1)
+    expect(settingsW.get().general.language).toBe('zh-CN')
+    expect(settingsW.get().general.sendKey).toBe('mod-enter')
+    expect(settingsW.get().usage.tokenUnit).toBe('kmb')
+
+    expect((await managerA.sync()).status).toBe('ok')
+    expect(settingsA.get().appearance.sidebarHover).toBe(false)
+    expect(settingsA.get().appearance.theme).toBe('dark')
+    expect(settingsA.get().appearance.textSize).toBe('large')
+    expect(settingsA.get().appearance.zoom).toBe(1.1)
+    expect(settingsA.get().general.sessionTitles).toBe(false)
+    expect(settingsA.get().general.language).toBe('zh-CN')
+    expect(settingsA.get().general.sendKey).toBe('mod-enter')
+    expect(settingsA.get().usage.sidebar).toBe('cost')
+    expect(settingsA.get().usage.tokenUnit).toBe('kmb')
+  })
+})
