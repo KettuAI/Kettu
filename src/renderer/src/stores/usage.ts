@@ -134,6 +134,7 @@ interface UsageStore {
   page: UsagePage | null
   loading: boolean
   error: string | null
+  clearSession(sessionId: string): void
 }
 
 export const DEFAULT_FILTERS: UsageFilters = {
@@ -157,6 +158,9 @@ export const useUsageStore = create<UsageStore>()(() => ({
   page: null,
   loading: false,
   error: null,
+  clearSession(sessionId) {
+    clearSessionContext(sessionId)
+  },
 }))
 
 /** 更新用量页运行期 UI 状态（分解卡片维度、展开态、趋势图例与滚动位置）。 */
@@ -170,8 +174,22 @@ export function setUsageHostFilter(hostFilter: string | null): void {
   useUsageStore.setState({ hostFilter })
 }
 
+let nextContextRequest = 0
+const contextInFlight = new Map<string, number>()
+
 function setReport(sessionId: string, report: ContextReport): void {
   useUsageStore.setState((s) => ({ context: { ...s.context, [sessionId]: report } }))
+}
+
+/** Drops a session's cached context breakdown and invalidates any in-flight context read. */
+export function clearSessionContext(sessionId: string): void {
+  contextInFlight.delete(sessionId)
+  useUsageStore.setState((s) => {
+    if (!(sessionId in s.context)) return s
+    const context = { ...s.context }
+    delete context[sessionId]
+    return { context }
+  })
 }
 
 /** Reads a report on demand for hosts without a pushed snapshot, or retries a stale snapshot. */
@@ -180,6 +198,8 @@ export function loadContext(sessionId: string, key: string, force = false): void
   const fresh = current?.breakdown && Date.now() - current.breakdown.observedAt < CONTEXT_REFRESH_MS
   if (current && (current.loading || (!force && fresh && current.key === key && !current.error)))
     return
+  const requestId = ++nextContextRequest
+  contextInFlight.set(sessionId, requestId)
   setReport(sessionId, {
     key,
     breakdown: current?.breakdown ?? null,
@@ -187,22 +207,26 @@ export function loadContext(sessionId: string, key: string, force = false): void
     error: null,
   })
   host('sessions.context', { sessionId })
-    .then((breakdown) =>
+    .then((breakdown) => {
+      if (contextInFlight.get(sessionId) !== requestId) return
+      contextInFlight.delete(sessionId)
       setReport(sessionId, {
         key: breakdown ? `${breakdown.used}/${breakdown.size}` : key,
         breakdown,
         loading: false,
         error: null,
-      }),
-    )
-    .catch((error: unknown) =>
+      })
+    })
+    .catch((error: unknown) => {
+      if (contextInFlight.get(sessionId) !== requestId) return
+      contextInFlight.delete(sessionId)
       setReport(sessionId, {
         key,
         breakdown: current?.breakdown ?? null,
         loading: false,
         error: errorMessage(error),
-      }),
-    )
+      })
+    })
 }
 
 /** Asks the agent for the current use of its plan limits; they arrive in its status. */

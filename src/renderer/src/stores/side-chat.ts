@@ -64,6 +64,7 @@ interface SideChatStore {
   focus: Record<string, number>
   /** By session id: when the newest answer the side chat has shown ended. */
   seen: Record<string, number>
+  clearSession(sessionId: string): void
 }
 
 export const useSideChatStore = create<SideChatStore>(() => ({
@@ -71,6 +72,9 @@ export const useSideChatStore = create<SideChatStore>(() => ({
   overrides: {},
   focus: {},
   seen: {},
+  clearSession(sessionId) {
+    clearSideChatSession(sessionId)
+  },
 }))
 
 const EMPTY: SideDraft = { text: '', quote: null, images: [] }
@@ -79,14 +83,88 @@ const GENERIC_PASTE_NAME_RE = /^image\.[a-z0-9]+$/i
 
 let nextSideImageKey = 1
 
+function revokeObjectUrlIfBlob(url: string | null | undefined): void {
+  if (
+    url &&
+    url.startsWith('blob:') &&
+    typeof URL !== 'undefined' &&
+    typeof URL.revokeObjectURL === 'function'
+  ) {
+    URL.revokeObjectURL(url)
+  }
+}
+
+function hasSideDraftImage(sessionId: string, key: string): boolean {
+  const draft = useSideChatStore.getState().drafts[sessionId]
+  return draft !== undefined && draft.images.some((img) => img.key === key)
+}
+
 export function sideDraft(sessionId: string): SideDraft {
   return useSideChatStore.getState().drafts[sessionId] ?? EMPTY
 }
 
 export function setSideDraft(sessionId: string, changes: Partial<SideDraft>): void {
-  useSideChatStore.setState((s) => ({
-    drafts: { ...s.drafts, [sessionId]: { ...(s.drafts[sessionId] ?? EMPTY), ...changes } },
-  }))
+  const toRevoke = new Set<string>()
+  useSideChatStore.setState((s) => {
+    const prev = s.drafts[sessionId]
+    const next: SideDraft = { ...(prev ?? EMPTY), ...changes }
+    if (prev && changes.images !== undefined) {
+      const kept = new Set(next.images.map((img) => img.thumb).filter(Boolean))
+      for (const img of prev.images) {
+        if (img.thumb && !kept.has(img.thumb)) toRevoke.add(img.thumb)
+      }
+    }
+    const isEmpty = next.text === '' && next.quote === null && next.images.length === 0
+    if (isEmpty) {
+      if (!prev) return s
+      const drafts = { ...s.drafts }
+      delete drafts[sessionId]
+      return { drafts }
+    }
+    return { drafts: { ...s.drafts, [sessionId]: next } }
+  })
+  for (const url of toRevoke) revokeObjectUrlIfBlob(url)
+}
+
+/** Drops all side-chat draft, override, focus, and seen state for a removed or archived session. */
+export function clearSideChatSession(sessionId: string): void {
+  const toRevoke = new Set<string>()
+  useSideChatStore.setState((s) => {
+    const prevDraft = s.drafts[sessionId]
+    const hasDraft = prevDraft !== undefined
+    const hasOverride = sessionId in s.overrides
+    const hasFocus = sessionId in s.focus
+    const hasSeen = sessionId in s.seen
+    if (!hasDraft && !hasOverride && !hasFocus && !hasSeen) return s
+    if (prevDraft) {
+      for (const img of prevDraft.images) {
+        if (img.thumb) toRevoke.add(img.thumb)
+      }
+    }
+    const next: Partial<SideChatStore> = {}
+    if (hasDraft) {
+      const drafts = { ...s.drafts }
+      delete drafts[sessionId]
+      next.drafts = drafts
+    }
+    if (hasOverride) {
+      const overrides = { ...s.overrides }
+      delete overrides[sessionId]
+      next.overrides = overrides
+    }
+    if (hasFocus) {
+      const focus = { ...s.focus }
+      delete focus[sessionId]
+      next.focus = focus
+    }
+    if (hasSeen) {
+      const seen = { ...s.seen }
+      delete seen[sessionId]
+      next.seen = seen
+    }
+    return next
+  })
+  for (const url of toRevoke) revokeObjectUrlIfBlob(url)
 }
 
 export function sideOverride(sessionId: string): SideConfigOverride {
@@ -214,6 +292,10 @@ export function attachSideImages(
     const file = taken[index]!
     void prepareImage(file).then(
       (prepared) => {
+        if (!hasSideDraftImage(sessionId, item.key)) {
+          revokeObjectUrlIfBlob(prepared.thumb)
+          return
+        }
         patchSideDraftImage(sessionId, item.key, {
           status: 'ready',
           mimeType: prepared.mimeType,
@@ -226,6 +308,7 @@ export function attachSideImages(
         })
       },
       (reason: unknown) => {
+        if (!hasSideDraftImage(sessionId, item.key)) return
         patchSideDraftImage(sessionId, item.key, {
           status: 'failed',
           error: errorMessage(reason),

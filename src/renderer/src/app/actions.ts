@@ -62,6 +62,7 @@ import {
   restoreDraftMentions,
   setDraftMentions,
 } from '@renderer/features/session/composer/plugin-mentions'
+import { setDraftSessionMentions } from '@renderer/features/session/composer/session-mentions'
 import {
   attachmentContent,
   contentAttachments,
@@ -158,6 +159,9 @@ import {
   type SubmittedNewSessionDraft,
 } from '@renderer/stores/pending-sessions'
 import { focusSession, forgetSession } from '@renderer/stores/threads'
+import { clearFileReviewsSession } from '@renderer/stores/file-reviews'
+import { clearReplyCommentsSession } from '@renderer/stores/reply-comments'
+import { clearSideChatSession } from '@renderer/stores/side-chat'
 import {
   chooseNewSessionHost,
   clearFloatingBoardAutoHidden,
@@ -940,8 +944,7 @@ export async function archiveSession(sessionId: string, subSessions = true): Pro
   }
   settle(true)
   for (const id of archived) {
-    forgetSession(id)
-    clearFloatingBoardAutoHidden(id)
+    cleanupArchivedSession(id)
   }
   const { main, layout } = useViewStore.getState()
   // In a split every pane of an archived session closes; in the only pane, New session takes it.
@@ -1024,8 +1027,7 @@ export async function archiveMany(
   }
   if (archivedSet.size > 0) {
     for (const id of archivedSet) {
-      forgetSession(id)
-      clearFloatingBoardAutoHidden(id)
+      cleanupArchivedSession(id)
     }
     if (activeSingleId !== null && archivedSet.has(activeSingleId)) {
       leaveSession(leaveSummary)
@@ -1151,8 +1153,7 @@ export async function archiveCompletedSubsessions(
     )
     for (const item of result.archived) archivedIds.add(item.id)
     for (const id of archivedIds) {
-      forgetSession(id)
-      clearFloatingBoardAutoHidden(id)
+      cleanupArchivedSession(id)
       closeSessionInSplit(id)
     }
     scheduleArchivedStatsRefresh(targetHost)
@@ -1182,8 +1183,7 @@ export async function archiveProject(path: string): Promise<void> {
     .map((summary) => summary.id)
   await useProjectsStore.getState().archive(path)
   for (const id of ownIds) {
-    forgetSession(id)
-    clearFloatingBoardAutoHidden(id)
+    cleanupArchivedSession(id)
   }
   const ownSet = new Set(ownIds)
   const remaining = activeProjects(useProjectsStore.getState().projects)
@@ -1258,6 +1258,37 @@ export async function regenerateSessionTitle(sessionId: string): Promise<string 
   }
 }
 
+/** Releases ephemeral renderer caches held for a session that left active view on archive. */
+function cleanupArchivedSession(sessionId: string): void {
+  forgetSession(sessionId)
+  clearSideChatSession(sessionId)
+  clearFileReviewsSession(sessionId)
+  clearReplyCommentsSession(sessionId)
+  clearFloatingBoardAutoHidden(sessionId)
+}
+
+/** Releases all renderer caches, drafts, attachments, and split panes for a deleted/removed session. */
+function cleanupDeletedSession(sessionId: string): void {
+  forgetSession(sessionId)
+  clearSideChatSession(sessionId)
+  clearFileReviewsSession(sessionId)
+  clearFloatingBoardAutoHidden(sessionId)
+  setDraftArtifactAttachments(sessionId, [])
+  setDraftBrowserAnnotations(sessionId, [])
+  setDraftQuotes(sessionId, [])
+  setDraftMentions(sessionId, [])
+  setDraftSessionMentions(sessionId, [])
+  setDraftDelegateTarget(sessionId, null)
+  clearDraft(sessionId)
+  // Clear reply comments after `clearDraft` so any still-mounted selector reading `storedComments`
+  // sees an empty draft and cannot repopulate the module-level `stored` cache.
+  clearReplyCommentsSession(sessionId)
+  clearSessionCancelRestore(sessionId)
+  dropAttachments(sessionId)
+  removeStashedPromptsForDeletedSession(sessionId)
+  closeSessionInSplit(sessionId)
+}
+
 /**
  * Deletes the session and its descendants. Its row leaves at once, and its view with it through
  * `followShownSession`; the host deletes it behind, and a failure brings it back.
@@ -1279,32 +1310,14 @@ export async function deleteSession(
   settle(true)
   scheduleArchivedStatsRefresh(targetHost)
   for (const id of removed) {
-    forgetSession(id)
-    clearFloatingBoardAutoHidden(id)
-    setDraftArtifactAttachments(id, [])
-    setDraftBrowserAnnotations(id, [])
-    setDraftQuotes(id, [])
-    clearDraft(id)
-    clearSessionCancelRestore(id)
-    dropAttachments(id)
-    removeStashedPromptsForDeletedSession(id)
-    closeSessionInSplit(id)
+    cleanupDeletedSession(id)
   }
 }
 
 /** A session the host removed: off the list, its replica dropped and its draft cleared. */
 export function sessionRemoved(sessionId: string): void {
   useSessionsStore.getState().remove(sessionId)
-  forgetSession(sessionId)
-  clearFloatingBoardAutoHidden(sessionId)
-  setDraftArtifactAttachments(sessionId, [])
-  setDraftBrowserAnnotations(sessionId, [])
-  setDraftQuotes(sessionId, [])
-  clearDraft(sessionId)
-  clearSessionCancelRestore(sessionId)
-  dropAttachments(sessionId)
-  removeStashedPromptsForDeletedSession(sessionId)
-  closeSessionInSplit(sessionId)
+  cleanupDeletedSession(sessionId)
 }
 
 /**

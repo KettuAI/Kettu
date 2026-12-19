@@ -9302,4 +9302,609 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(store.getState().mcpToolChanges).toEqual({})
     })
   })
+
+  describe('session delete, remove, and archive cache cleanup (#7720)', () => {
+    function makeSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
+      return {
+        id,
+        agentId: 'claude-code',
+        projectPath: '/project',
+        scratch: false,
+        title: id,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 10,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        ...overrides,
+      }
+    }
+
+    function makeSideImage(key: string, thumb: string, data: string) {
+      return {
+        key,
+        name: `${key}.png`,
+        status: 'ready' as const,
+        mimeType: 'image/png',
+        size: data.length,
+        thumb,
+        pixels: { width: 100, height: 100 },
+        scaled: null,
+        data,
+        blob: null,
+        error: null,
+      }
+    }
+
+    it('clears side-chat drafts/images, thought translations, usage context, file reviews, reply comments, and composer draft stores on deleteSession and sessionRemoved without touching other sessions', async () => {
+      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      try {
+        const actionsMod = await import('../app/actions')
+        const sessionsMod = await import('./sessions')
+        const threadsMod = await import('./threads')
+        const sideChatMod = await import('./side-chat')
+        const thoughtsMod = await import('./thought-translations')
+        const usageMod = await import('./usage')
+        const fileReviewsMod = await import('./file-reviews')
+        const replyCommentsMod = await import('./reply-comments')
+        const draftsMod = await import('../features/session/composer/drafts')
+        const mentionsMod = await import('../features/session/composer/plugin-mentions')
+        const sessionMentionsMod = await import('../features/session/composer/session-mentions')
+        const delegationMod = await import('../features/session/composer/delegation')
+
+        // Seed parent + child subtree, a prefix-similar survivor ('s-parent-2'), a removed-by-host session, and an active survivor.
+        sessionsMod.useSessionsStore
+          .getState()
+          .setAll([
+            makeSession('s-parent'),
+            makeSession('s-child', { parentId: 's-parent' }),
+            makeSession('s-parent-2'),
+            makeSession('s-rem'),
+            makeSession('s-active'),
+          ])
+        await flushMicrotasks()
+
+        // Seed persisted localStorage reply comments before reading via commentsOf() so module-level `stored` caches them.
+        const seedStoredComment = (sessionId: string, commentId: string) => {
+          localStorage.setItem(
+            `draft:${sessionId}`,
+            JSON.stringify({
+              text: `draft-${sessionId}`,
+              attachments: [],
+              comments: [
+                {
+                  id: commentId,
+                  entryId: 'e1',
+                  passage: 'quoted',
+                  start: 0,
+                  end: 6,
+                  comment: `note-${sessionId}`,
+                },
+              ],
+            }),
+          )
+        }
+        seedStoredComment('s-parent', 'c-parent')
+        seedStoredComment('s-child', 'c-child')
+        seedStoredComment('s-parent-2', 'c-parent-2')
+        seedStoredComment('s-rem', 'c-rem')
+        seedStoredComment('s-active', 'c-active')
+
+        const parentStoredRef = replyCommentsMod.commentsOf('s-parent')
+        const childStoredRef = replyCommentsMod.commentsOf('s-child')
+        const parent2StoredRef = replyCommentsMod.commentsOf('s-parent-2')
+        const remStoredRef = replyCommentsMod.commentsOf('s-rem')
+        const activeStoredRef = replyCommentsMod.commentsOf('s-active')
+        expect(parentStoredRef).toHaveLength(1)
+        expect(childStoredRef).toHaveLength(1)
+
+        // Also populate in-memory `bySession` on s-parent and s-active, while leaving s-child and s-rem only in module-level `stored`.
+        replyCommentsMod.editComment('s-parent', 'c-parent', 'edited-parent')
+        replyCommentsMod.editComment('s-active', 'c-active', 'edited-active')
+        replyCommentsMod.hoverComment('c-parent')
+
+        // Seed replicas, side-chat drafts/images/overrides/focus/seen, thought translations, usage context, file reviews, and composer draft stores.
+        const allIds = ['s-parent', 's-child', 's-parent-2', 's-rem', 's-active']
+        const reviewIds: Record<string, string> = {}
+        for (const id of allIds) {
+          threadsMod.useThreadsStore.setState((s) => ({
+            replicas: {
+              ...s.replicas,
+              [id]: {
+                state: null,
+                seq: 1,
+                status: 'ready',
+                error: null,
+                older: null,
+                loadingOlder: false,
+                olderFailure: null,
+                gap: null,
+                plan: null,
+                writingStalled: false,
+              },
+            },
+          }))
+          sideChatMod.setSideDraft(id, {
+            text: `side-${id}`,
+            quote: `quote-${id}`,
+            images: [makeSideImage(`k-${id}`, `blob:side-${id}`, `BASE64_${id}`)],
+          })
+          sideChatMod.setSideOverride(id, { model: `model-${id}` })
+          sideChatMod.useSideChatStore.setState((s) => ({
+            focus: { ...s.focus, [id]: 2 },
+            seen: { ...s.seen, [id]: 100 },
+          }))
+          await thoughtsMod.useThoughtTranslationsStore
+            .getState()
+            .translate(id, 'e1', 'thinking', 'zh', async () => ({
+              translation: `zh-${id}`,
+              agent: 'claude-code',
+            }))
+          usageMod.useUsageStore.setState((s) => ({
+            context: {
+              ...s.context,
+              [id]: { key: '10/100', breakdown: null, loading: false, error: null },
+            },
+          }))
+          const review = fileReviewsMod.addFileReview(id, {
+            projectPath: '/project',
+            path: 'a.ts',
+            startLine: 1,
+            endLine: 2,
+            text: 'const x = 1',
+            comment: `review-${id}`,
+          })
+          reviewIds[id] = review.id
+          fileReviewsMod.setReviewDraft(id, 'a.ts', 5, 6, `draft-review-${id}`)
+          mentionsMod.setDraftMentions(id, [
+            { pluginId: 'p1', source: 's', item: 'i1', word: 'item', name: 'Item' },
+          ])
+          sessionMentionsMod.setDraftSessionMentions(id, [
+            {
+              kind: 'session',
+              id: 'sm1',
+              sessionId: 'other',
+              hostId: null,
+              projectPath: '/project',
+              projectName: 'project',
+              title: 'Other',
+            },
+          ])
+          delegationMod.setDraftDelegateTarget(id, {
+            agentId: 'codex',
+            name: 'Codex',
+          })
+        }
+        fileReviewsMod.hoverFileReview(reviewIds['s-parent']!)
+
+        // Failed delete must preserve every store and never revoke ObjectURLs.
+        hostMock.mockImplementationOnce(() => Promise.reject(new Error('delete failed')))
+        await expect(actionsMod.deleteSession('s-parent')).rejects.toThrow('delete failed')
+        expect(revokeSpy).not.toHaveBeenCalled()
+        expect(sideChatMod.useSideChatStore.getState().drafts['s-parent']).toBeDefined()
+        expect(sideChatMod.useSideChatStore.getState().drafts['s-child']).toBeDefined()
+        expect(usageMod.useUsageStore.getState().context['s-parent']).toBeDefined()
+        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-parent']).toBeDefined()
+        expect(
+          replyCommentsMod.useReplyCommentsStore.getState().bySession['s-parent'],
+        ).toBeDefined()
+
+        // Successful delete of s-parent cleans both s-parent and s-child, keeping s-parent-2, s-rem, s-active.
+        hostMock.mockResolvedValue(undefined)
+        await actionsMod.deleteSession('s-parent')
+
+        for (const gone of ['s-parent', 's-child']) {
+          expect(threadsMod.useThreadsStore.getState().replicas[gone]).toBeUndefined()
+          expect(sideChatMod.useSideChatStore.getState().drafts[gone]).toBeUndefined()
+          expect(sideChatMod.useSideChatStore.getState().overrides[gone]).toBeUndefined()
+          expect(sideChatMod.useSideChatStore.getState().focus[gone]).toBeUndefined()
+          expect(sideChatMod.useSideChatStore.getState().seen[gone]).toBeUndefined()
+          expect(usageMod.useUsageStore.getState().context[gone]).toBeUndefined()
+          expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[gone]).toBeUndefined()
+          expect(
+            Object.keys(fileReviewsMod.useFileReviewsStore.getState().drafts).filter((k) =>
+              k.startsWith(`${gone}\0`),
+            ),
+          ).toEqual([])
+          expect(
+            Object.keys(thoughtsMod.useThoughtTranslationsStore.getState().records).filter((k) =>
+              k.startsWith(`${gone}\0`),
+            ),
+          ).toEqual([])
+          expect(replyCommentsMod.useReplyCommentsStore.getState().bySession[gone]).toBeUndefined()
+          expect(replyCommentsMod.commentsOf(gone)).toEqual([])
+          expect(draftsMod.readDraft(gone)).toBe('')
+          expect(mentionsMod.draftMentions(gone)).toEqual([])
+          expect(sessionMentionsMod.draftSessionMentions(gone)).toEqual([])
+          expect(delegationMod.draftDelegateTarget(gone)).toBeNull()
+        }
+        // Deleted session's hovered review and reply comment were cleared.
+        expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBeNull()
+        expect(replyCommentsMod.useReplyCommentsStore.getState().hovered).toBeNull()
+        expect(revokeSpy).toHaveBeenCalledWith('blob:side-s-parent')
+        expect(revokeSpy).toHaveBeenCalledWith('blob:side-s-child')
+        expect(revokeSpy).not.toHaveBeenCalledWith('blob:side-s-parent-2')
+        expect(revokeSpy).not.toHaveBeenCalledWith('blob:side-s-active')
+
+        // Active and prefix-similar sessions remain untouched.
+        for (const kept of ['s-parent-2', 's-rem', 's-active']) {
+          expect(threadsMod.useThreadsStore.getState().replicas[kept]).toBeDefined()
+          expect(sideChatMod.useSideChatStore.getState().drafts[kept]?.text).toBe(`side-${kept}`)
+          expect(sideChatMod.useSideChatStore.getState().overrides[kept]?.model).toBe(
+            `model-${kept}`,
+          )
+          expect(sideChatMod.useSideChatStore.getState().focus[kept]).toBe(2)
+          expect(sideChatMod.useSideChatStore.getState().seen[kept]).toBe(100)
+          expect(usageMod.useUsageStore.getState().context[kept]).toBeDefined()
+          expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[kept]).toHaveLength(1)
+          expect(fileReviewsMod.getReviewDraft(kept, 'a.ts', 5, 6)).toBe(`draft-review-${kept}`)
+          expect(
+            thoughtsMod.thoughtTranslationOf(
+              thoughtsMod.useThoughtTranslationsStore.getState().records,
+              kept,
+              'e1',
+              'thinking',
+              'zh',
+            ).translation,
+          ).toBe(`zh-${kept}`)
+          expect(mentionsMod.draftMentions(kept)).toHaveLength(1)
+          expect(sessionMentionsMod.draftSessionMentions(kept)).toHaveLength(1)
+          expect(delegationMod.draftDelegateTarget(kept)).toEqual({
+            agentId: 'codex',
+            name: 'Codex',
+          })
+        }
+        expect(replyCommentsMod.commentsOf('s-parent-2')).toBe(parent2StoredRef)
+        expect(replyCommentsMod.commentsOf('s-rem')).toBe(remStoredRef)
+        expect(replyCommentsMod.commentsOf('s-active')).toHaveLength(1)
+        expect(activeStoredRef).toHaveLength(1)
+
+        // Now hover active session's review and comment, then remove s-rem via host sessionRemoved().
+        fileReviewsMod.hoverFileReview(reviewIds['s-active']!)
+        replyCommentsMod.hoverComment('c-active')
+        revokeSpy.mockClear()
+
+        actionsMod.sessionRemoved('s-rem')
+
+        expect(threadsMod.useThreadsStore.getState().replicas['s-rem']).toBeUndefined()
+        expect(sideChatMod.useSideChatStore.getState().drafts['s-rem']).toBeUndefined()
+        expect(sideChatMod.useSideChatStore.getState().overrides['s-rem']).toBeUndefined()
+        expect(sideChatMod.useSideChatStore.getState().focus['s-rem']).toBeUndefined()
+        expect(sideChatMod.useSideChatStore.getState().seen['s-rem']).toBeUndefined()
+        expect(usageMod.useUsageStore.getState().context['s-rem']).toBeUndefined()
+        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-rem']).toBeUndefined()
+        expect(fileReviewsMod.getReviewDraft('s-rem', 'a.ts', 5, 6)).toBe('')
+        expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-rem']).toBeUndefined()
+        expect(replyCommentsMod.commentsOf('s-rem')).toEqual([])
+        expect(revokeSpy).toHaveBeenCalledTimes(1)
+        expect(revokeSpy).toHaveBeenCalledWith('blob:side-s-rem')
+
+        // Active session's hovered review and reply comment are preserved when another session is removed.
+        expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBe(reviewIds['s-active'])
+        expect(replyCommentsMod.useReplyCommentsStore.getState().hovered).toBe('c-active')
+
+        // Idempotent second removal does not double-revoke or error.
+        revokeSpy.mockClear()
+        actionsMod.sessionRemoved('s-rem')
+        expect(revokeSpy).not.toHaveBeenCalled()
+      } finally {
+        revokeSpy.mockRestore()
+      }
+    })
+
+    it('clears ephemeral caches on archiveSession and archiveMany while preserving persisted drafts and failed archives', async () => {
+      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      try {
+        const actionsMod = await import('../app/actions')
+        const sessionsMod = await import('./sessions')
+        const threadsMod = await import('./threads')
+        const sideChatMod = await import('./side-chat')
+        const thoughtsMod = await import('./thought-translations')
+        const usageMod = await import('./usage')
+        const fileReviewsMod = await import('./file-reviews')
+        const replyCommentsMod = await import('./reply-comments')
+
+        sessionsMod.useSessionsStore
+          .getState()
+          .setAll([makeSession('s-arch'), makeSession('s-batch-ok'), makeSession('s-batch-fail')])
+        await flushMicrotasks()
+
+        for (const id of ['s-arch', 's-batch-ok', 's-batch-fail']) {
+          localStorage.setItem(
+            `draft:${id}`,
+            JSON.stringify({
+              text: `keep-draft-${id}`,
+              attachments: [],
+              comments: [
+                {
+                  id: `c-${id}`,
+                  entryId: 'e1',
+                  passage: 'p',
+                  start: 0,
+                  end: 1,
+                  comment: `persisted-${id}`,
+                },
+              ],
+            }),
+          )
+          threadsMod.useThreadsStore.setState((s) => ({
+            replicas: {
+              ...s.replicas,
+              [id]: {
+                state: null,
+                seq: 1,
+                status: 'ready',
+                error: null,
+                older: null,
+                loadingOlder: false,
+                olderFailure: null,
+                gap: null,
+                plan: null,
+                writingStalled: false,
+              },
+            },
+          }))
+          sideChatMod.setSideDraft(id, {
+            text: `side-${id}`,
+            images: [makeSideImage(`k-${id}`, `blob:arch-${id}`, `BIG_${id}`)],
+          })
+          sideChatMod.setSideOverride(id, { effort: 'high' })
+          await thoughtsMod.useThoughtTranslationsStore
+            .getState()
+            .translate(id, 'e1', 'thought', 'zh', async () => ({
+              translation: `t-${id}`,
+              agent: 'claude-code',
+            }))
+          usageMod.useUsageStore.setState((s) => ({
+            context: {
+              ...s.context,
+              [id]: { key: '5/100', breakdown: null, loading: false, error: null },
+            },
+          }))
+          fileReviewsMod.addFileReview(id, {
+            projectPath: '/project',
+            path: 'b.ts',
+            startLine: 1,
+            endLine: 1,
+            text: 'x',
+            comment: 'c',
+          })
+          fileReviewsMod.setReviewDraft(id, 'b.ts', 2, 3, 'unfinished')
+          // Hydrate into module-level `stored` cache.
+          expect(replyCommentsMod.commentsOf(id)).toHaveLength(1)
+        }
+
+        const cachedBeforeArchive = replyCommentsMod.commentsOf('s-arch')
+        hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+          if (method === 'sessions.archive' && params?.sessionId === 's-batch-fail') {
+            return Promise.reject(new Error('archive failed'))
+          }
+          return Promise.resolve(undefined)
+        })
+
+        await actionsMod.archiveSession('s-arch')
+        await actionsMod.archiveMany(['s-batch-ok', 's-batch-fail'])
+
+        for (const id of ['s-arch', 's-batch-ok']) {
+          expect(threadsMod.useThreadsStore.getState().replicas[id]).toBeUndefined()
+          expect(sideChatMod.useSideChatStore.getState().drafts[id]).toBeUndefined()
+          expect(sideChatMod.useSideChatStore.getState().overrides[id]).toBeUndefined()
+          expect(usageMod.useUsageStore.getState().context[id]).toBeUndefined()
+          expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[id]).toBeUndefined()
+          expect(fileReviewsMod.getReviewDraft(id, 'b.ts', 2, 3)).toBe('')
+          expect(
+            Object.keys(thoughtsMod.useThoughtTranslationsStore.getState().records).filter((k) =>
+              k.startsWith(`${id}\0`),
+            ),
+          ).toEqual([])
+          expect(replyCommentsMod.useReplyCommentsStore.getState().bySession[id]).toBeUndefined()
+        }
+        expect(revokeSpy).toHaveBeenCalledWith('blob:arch-s-arch')
+        expect(revokeSpy).toHaveBeenCalledWith('blob:arch-s-batch-ok')
+        expect(revokeSpy).not.toHaveBeenCalledWith('blob:arch-s-batch-fail')
+
+        // Module-level `stored` cache was evicted on archive, yet persisted localStorage comments remain restorable on unarchive.
+        const reloadedAfterArchive = replyCommentsMod.commentsOf('s-arch')
+        expect(reloadedAfterArchive).not.toBe(cachedBeforeArchive)
+        expect(reloadedAfterArchive[0]?.comment).toBe('persisted-s-arch')
+
+        // Failed archive in archiveMany stays intact across all stores.
+        expect(threadsMod.useThreadsStore.getState().replicas['s-batch-fail']).toBeDefined()
+        expect(sideChatMod.useSideChatStore.getState().drafts['s-batch-fail']).toBeDefined()
+        expect(usageMod.useUsageStore.getState().context['s-batch-fail']).toBeDefined()
+        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-batch-fail']).toHaveLength(
+          1,
+        )
+      } finally {
+        revokeSpy.mockRestore()
+      }
+    })
+
+    it('discards late thought translations, usage context reads, and in-flight side-chat image preparations after session cleanup', async () => {
+      const prepareCalls = new Map<
+        string,
+        Deferred<{
+          thumb: string
+          width: number
+          height: number
+          bytes: ArrayBuffer
+          mimeType: string
+          scaled: null
+          ms: number
+        }>
+      >()
+      vi.doMock('@renderer/features/session/composer/image-work', () => ({
+        prepareImage: (blob: Blob) => {
+          const d = deferred<{
+            thumb: string
+            width: number
+            height: number
+            bytes: ArrayBuffer
+            mimeType: string
+            scaled: null
+            ms: number
+          }>()
+          prepareCalls.set((blob as File).name, d)
+          return d.promise
+        },
+      }))
+      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      try {
+        const actionsMod = await import('../app/actions')
+        const threadsMod = await import('./threads')
+        const thoughtsMod = await import('./thought-translations')
+        const usageMod = await import('./usage')
+        const sideChatMod = await import('./side-chat')
+        const replyCommentsMod = await import('./reply-comments')
+
+        // 1. In-flight thought translations (resolve and reject) discarded after forgetSession.
+        const tOk = deferred<{ translation: string; agent: string }>()
+        const tErr = deferred<{ translation: string; agent: string }>()
+        const tLive = deferred<{ translation: string; agent: string }>()
+        const pOk = thoughtsMod.useThoughtTranslationsStore
+          .getState()
+          .translate('s-t-ok', 'e1', 'raw', 'zh', () => tOk.promise)
+        const pErr = thoughtsMod.useThoughtTranslationsStore
+          .getState()
+          .translate('s-t-err', 'e1', 'raw', 'zh', () => tErr.promise)
+        const pLive = thoughtsMod.useThoughtTranslationsStore
+          .getState()
+          .translate('s-t-live', 'e1', 'raw', 'zh', () => tLive.promise)
+
+        threadsMod.forgetSession('s-t-ok')
+        threadsMod.forgetSession('s-t-err')
+
+        tOk.resolve({ translation: 'stale-ok', agent: 'claude-code' })
+        tErr.reject(new Error('stale-err'))
+        tLive.resolve({ translation: 'live-ok', agent: 'claude-code' })
+        await Promise.all([pOk, pErr, pLive])
+
+        expect(
+          thoughtsMod.thoughtTranslationOf(
+            thoughtsMod.useThoughtTranslationsStore.getState().records,
+            's-t-ok',
+            'e1',
+            'raw',
+            'zh',
+          ).status,
+        ).toBe('idle')
+        expect(
+          thoughtsMod.thoughtTranslationOf(
+            thoughtsMod.useThoughtTranslationsStore.getState().records,
+            's-t-err',
+            'e1',
+            'raw',
+            'zh',
+          ).status,
+        ).toBe('idle')
+        expect(
+          thoughtsMod.thoughtTranslationOf(
+            thoughtsMod.useThoughtTranslationsStore.getState().records,
+            's-t-live',
+            'e1',
+            'raw',
+            'zh',
+          ).translation,
+        ).toBe('live-ok')
+
+        // 2. In-flight usage context reads (resolve and reject) discarded after forgetSession.
+        const ctxOk = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
+        const ctxErr = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
+        const ctxLive = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
+        hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+          if (method === 'sessions.context') {
+            if (params?.sessionId === 's-c-ok') return ctxOk.promise
+            if (params?.sessionId === 's-c-err') return ctxErr.promise
+            if (params?.sessionId === 's-c-live') return ctxLive.promise
+          }
+          return Promise.resolve(undefined)
+        })
+        usageMod.loadContext('s-c-ok', '1/10')
+        usageMod.loadContext('s-c-err', '1/10')
+        usageMod.loadContext('s-c-live', '1/10')
+
+        threadsMod.forgetSession('s-c-ok')
+        threadsMod.forgetSession('s-c-err')
+
+        ctxOk.resolve({ used: 5, size: 10, observedAt: Date.now(), parts: [] })
+        ctxErr.reject(new Error('gone'))
+        ctxLive.resolve({ used: 7, size: 10, observedAt: Date.now(), parts: [] })
+        await flushMicrotasks()
+
+        expect(usageMod.useUsageStore.getState().context['s-c-ok']).toBeUndefined()
+        expect(usageMod.useUsageStore.getState().context['s-c-err']).toBeUndefined()
+        expect(usageMod.useUsageStore.getState().context['s-c-live']?.key).toBe('7/10')
+
+        // 3. In-flight side-chat image prepareImage discarded and blob thumb revoked after sessionRemoved.
+        const goneFile = new File([new Uint8Array([1, 2, 3])], 'gone.png', { type: 'image/png' })
+        const liveFile = new File([new Uint8Array([4, 5, 6])], 'live.png', { type: 'image/png' })
+        sideChatMod.attachSideImages('s-img-gone', [goneFile])
+        sideChatMod.attachSideImages('s-img-live', [liveFile])
+
+        actionsMod.sessionRemoved('s-img-gone')
+
+        prepareCalls.get('gone.png')!.resolve({
+          thumb: 'blob:late-gone-thumb',
+          width: 10,
+          height: 10,
+          bytes: new Uint8Array([1, 2, 3]).buffer,
+          mimeType: 'image/png',
+          scaled: null,
+          ms: 1,
+        })
+        prepareCalls.get('live.png')!.resolve({
+          thumb: 'data:image/webp;base64,LIVE',
+          width: 10,
+          height: 10,
+          bytes: new Uint8Array([4, 5, 6]).buffer,
+          mimeType: 'image/png',
+          scaled: null,
+          ms: 1,
+        })
+        await flushMicrotasks()
+
+        expect(sideChatMod.useSideChatStore.getState().drafts['s-img-gone']).toBeUndefined()
+        expect(revokeSpy).toHaveBeenCalledWith('blob:late-gone-thumb')
+        expect(
+          sideChatMod.useSideChatStore.getState().drafts['s-img-live']?.images[0]?.status,
+        ).toBe('ready')
+
+        // 4. Empty reply-comments sessions share a stable empty reference and removeComments deletes empty bySession keys.
+        const emptyA = replyCommentsMod.commentsOf('s-never-commented-a')
+        const emptyB = replyCommentsMod.commentsOf('s-never-commented-b')
+        expect(emptyA).toBe(emptyB)
+        expect(emptyA).toEqual([])
+        replyCommentsMod.addComment('s-temp', {
+          id: 'c-temp',
+          entryId: 'e1',
+          passage: 'x',
+          start: 0,
+          end: 1,
+          comment: 'temp',
+        })
+        expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-temp']).toHaveLength(
+          1,
+        )
+        replyCommentsMod.removeComments('s-temp')
+        expect(
+          replyCommentsMod.useReplyCommentsStore.getState().bySession['s-temp'],
+        ).toBeUndefined()
+      } finally {
+        vi.doUnmock('@renderer/features/session/composer/image-work')
+        revokeSpy.mockRestore()
+      }
+    })
+  })
 })
