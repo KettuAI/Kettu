@@ -180,9 +180,18 @@ export type ArtifactsSectionView =
 /** 例程板块可记忆的视图状态（列表页、单个例程详情页或新建例程页）。 */
 export type RoutinesSectionView = Extract<PageView, { kind: 'routines' | 'routine' }>
 
-/** The Marketplace directory's tabs. */
+/** The Marketplace section rail routes. */
 export type MarketplaceTab =
-  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes' | 'installed' | 'published'
+  | 'all'
+  | 'plugins'
+  | 'skills'
+  | 'mcp'
+  | 'workflow'
+  | 'themes'
+  | 'installed'
+  | 'updates'
+  | 'builtin'
+  | 'published'
 
 /** Installed 空间下的二级子页签。 */
 export type MarketplaceInstalledTab =
@@ -2688,10 +2697,10 @@ export function openMarketplace(options?: {
   )
 }
 
-/** Shows another tab of the Marketplace's directory in place, as the same step of the history. */
+/** Shows another section of the Marketplace in place, clearing any open item page. */
 export function setMarketplaceTab(tab: MarketplaceTab, subtab?: MarketplaceInstalledTab): void {
   useViewStore.setState((s) => {
-    if (s.main.kind !== 'marketplace' || s.main.item) return s
+    if (s.main.kind !== 'marketplace') return s
     const next = marketplaceView(
       undefined,
       tab,

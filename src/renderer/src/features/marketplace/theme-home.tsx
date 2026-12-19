@@ -100,6 +100,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
+import { backLabelForTab } from './item-page-model'
 import { checkCommunityListingUpdate } from './detail-update-check'
 import { itemKey, updateFor } from './model'
 import { ListingFrame, Missing } from './parts'
@@ -178,7 +179,8 @@ export function ThemeHome({
     () => (isBuiltIn ? null : (themesState.installed.find((item) => item.id === id) ?? null)),
     [id, isBuiltIn, themesState.installed],
   )
-  const backLabel = tab === 'installed' ? t('themes.home.backToThemes') : undefined
+  const backLabel = backLabelForTab(tab, t)
+  const themeName = isBuiltIn ? 'Kettu' : (baseInstalled?.theme.name ?? null)
 
   if (!isBuiltIn && !baseInstalled) {
     return (
@@ -189,7 +191,7 @@ export function ThemeHome({
   }
 
   return (
-    <ListingFrame back={back} label={backLabel} rise>
+    <ListingFrame back={back} label={backLabel} crumb={themeName} rise>
       <ThemeHomeInner
         key={id}
         id={id}

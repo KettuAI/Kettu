@@ -25,11 +25,31 @@ export interface NeedItem {
   tone?: 'ok' | 'warn'
 }
 
-/** Back link label reflecting the space the user came from. */
+/** Back link label reflecting the rail page the user came from. */
 export function backLabelForTab(tab: MarketplaceTab, t: TFunction<'marketplace'>): string {
-  if (tab === 'installed') return t('v2.spaces.installed')
-  if (tab === 'published') return t('redesign.account.you')
-  return t('v2.spaces.discover')
+  switch (tab) {
+    case 'plugins':
+      return t('page.tabs.plugins')
+    case 'skills':
+      return t('page.tabs.skills')
+    case 'mcp':
+      return t('sections.mcp')
+    case 'workflow':
+      return t('page.tabs.workflow')
+    case 'themes':
+      return t('page.tabs.themes')
+    case 'installed':
+      return t('v2.spaces.installed')
+    case 'updates':
+      return t('rail.updates')
+    case 'builtin':
+      return t('redesign.installed.builtIntoKettu')
+    case 'published':
+      return t('redesign.you.yourListings')
+    case 'all':
+    default:
+      return t('v2.spaces.discover')
+  }
 }
 
 function extractHostname(url: string, fallback: string): string {

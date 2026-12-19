@@ -33,7 +33,7 @@ import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { errorMessage } from '@renderer/lib/host'
 import { scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
-import { openMarketplace, setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
+import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { installServer, installSkill, updateCommunitySkill, updateManagedSkill } from './actions'
 import {
   SKILL_SCENARIO_ORDER,
@@ -61,6 +61,9 @@ import {
   useMatchedServer,
 } from './hooks'
 import { McpInstallDialog } from './install-dialogs'
+import { MarketPageHead } from './market-rail'
+import { SearchInstalledSection } from './search-installed'
+import type { InstalledSearchMatches } from './search-installed-hooks'
 import { VerifiedBadge } from './market-card'
 import { asksFirst, itemKey, keptItemKey, oauthFlow, updateFor } from './model'
 import {
@@ -1781,80 +1784,86 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
 
   return (
     <>
-      <div className="mx-pagehead">
-        <div className="mx-pagehead__copy">
-          <h2>{t('page.tabs.skills')}</h2>
-          <p>{t('skillsPage.intro')}</p>
-        </div>
-        <div className="mx-pagehead__end">
-          <Popover open={pubOpen} onOpenChange={setPubOpen}>
-            <PopoverTrigger
-              render={<button type="button" className="mx-drop" aria-expanded={pubOpen} />}
-            >
-              <span>{t('skillsPage.publisherLabel')}</span>
-              <b>{publisher === 'all' ? t('page.tabs.all') : publisher}</b>
-              <Icon icon={ArrowDown01Icon} size={14} />
-            </PopoverTrigger>
-            <PopoverContent align="end" sideOffset={6} className="mx-menu">
-              <div role="menu" aria-label={t('skillsPage.publisherLabel')}>
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={publisher === 'all'}
-                  className="mx-mi"
-                  data-selected={publisher === 'all' || undefined}
-                  onClick={() => selectPublisher('all')}
-                >
-                  <span>{t('page.tabs.all')}</span>
-                </button>
-                {model.publishers.map((item) => (
+      <MarketPageHead
+        title={t('page.tabs.skills')}
+        subtitle={t('skillsPage.intro')}
+        showScope
+        end={
+          <>
+            <Popover open={pubOpen} onOpenChange={setPubOpen}>
+              <PopoverTrigger
+                render={<button type="button" className="mx-drop" aria-expanded={pubOpen} />}
+              >
+                <span>{t('skillsPage.publisherLabel')}</span>
+                <b>{publisher === 'all' ? t('page.tabs.all') : publisher}</b>
+                <Icon icon={ArrowDown01Icon} size={14} />
+              </PopoverTrigger>
+              <PopoverContent align="end" sideOffset={6} className="mx-menu">
+                <div role="menu" aria-label={t('skillsPage.publisherLabel')}>
                   <button
-                    key={item.name}
                     type="button"
                     role="menuitemradio"
-                    aria-checked={publisher === item.name}
+                    aria-checked={publisher === 'all'}
                     className="mx-mi"
-                    data-selected={publisher === item.name || undefined}
-                    onClick={() => selectPublisher(item.name)}
+                    data-selected={publisher === 'all' || undefined}
+                    onClick={() => selectPublisher('all')}
                   >
-                    <span>{item.name}</span>
-                    <span className="mx-mi__badge">{item.count}</span>
+                    <span>{t('page.tabs.all')}</span>
                   </button>
-                ))}
-              </div>
-            </PopoverContent>
-          </Popover>
+                  {model.publishers.map((item) => (
+                    <button
+                      key={item.name}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={publisher === item.name}
+                      className="mx-mi"
+                      data-selected={publisher === item.name || undefined}
+                      onClick={() => selectPublisher(item.name)}
+                    >
+                      <span>{item.name}</span>
+                      <span className="mx-mi__badge">{item.count}</span>
+                    </button>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
 
-          <Popover open={sortOpen} onOpenChange={setSortOpen}>
-            <PopoverTrigger
-              render={<button type="button" className="mx-drop" aria-expanded={sortOpen} />}
-            >
-              <span>{t('skillsPage.sortLabel')}</span>
-              <b>{sortLabel(sort)}</b>
-              <Icon icon={ArrowDown01Icon} size={14} />
-            </PopoverTrigger>
-            <PopoverContent align="end" sideOffset={6} className="mx-menu">
-              <div role="menu" aria-label={t('skillsPage.sortLabel')}>
-                {(['popular', 'official', 'az'] as const).map((option) => (
-                  <button
-                    key={option}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={sort === option}
-                    className="mx-mi"
-                    data-selected={sort === option || undefined}
-                    onClick={() => selectSort(option)}
-                  >
-                    <span>{sortLabel(option)}</span>
-                  </button>
-                ))}
-              </div>
-            </PopoverContent>
-          </Popover>
-        </div>
-      </div>
+            <Popover open={sortOpen} onOpenChange={setSortOpen}>
+              <PopoverTrigger
+                render={<button type="button" className="mx-drop" aria-expanded={sortOpen} />}
+              >
+                <span>{t('skillsPage.sortLabel')}</span>
+                <b>{sortLabel(sort)}</b>
+                <Icon icon={ArrowDown01Icon} size={14} />
+              </PopoverTrigger>
+              <PopoverContent align="end" sideOffset={6} className="mx-menu">
+                <div role="menu" aria-label={t('skillsPage.sortLabel')}>
+                  {(['popular', 'official', 'az'] as const).map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={sort === option}
+                      className="mx-mi"
+                      data-selected={sort === option || undefined}
+                      onClick={() => selectSort(option)}
+                    >
+                      <span>{sortLabel(option)}</span>
+                    </button>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+          </>
+        }
+      />
 
-      <div className="mx-filters" role="group" aria-label={t('skillsPage.scenariosLabel')}>
+      <div
+        className="mx-filters"
+        style={{ marginTop: 18 }}
+        role="group"
+        aria-label={t('skillsPage.scenariosLabel')}
+      >
         <button
           type="button"
           className="mx-fchip"
@@ -1927,43 +1936,103 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
   )
 }
 
-/** Relevance-ranked search results: Best matches (3 cards) + per-kind groups + closing tail note. */
+/** Relevance-ranked search results: Installed first, then Best matches (3 cards) + per-kind groups + closing tail note. */
 export function DiscoverSearchView({
-  kind,
   query,
   buckets,
+  installedMatches,
   onOpenAddGithub,
 }: {
-  kind: DiscoverKind
   query: string
   buckets: SearchBuckets
+  installedMatches: InstalledSearchMatches
   onOpenAddGithub: () => void
 }) {
   const { t } = useTranslation('marketplace')
-  const effectiveKind: DiscoverKind = kind !== 'all' && buckets.counts[kind] === 0 ? 'all' : kind
+  const [selected, setSelected] = useState<{ q: string; kind: DiscoverKind }>({
+    q: query,
+    kind: 'all',
+  })
+  const kind: DiscoverKind = selected.q === query ? selected.kind : 'all'
+  const setKind = (next: DiscoverKind) => setSelected({ q: query, kind: next })
+
+  const countForKind = (id: DiscoverKind): number =>
+    buckets.counts[id] > 0 ? buckets.counts[id] : installedMatches.counts[id]
+
+  const effectiveKind: DiscoverKind = kind !== 'all' && countForKind(kind) === 0 ? 'all' : kind
   const kindTitle = (id: Exclude<DiscoverKind, 'all'>): string =>
     id === 'mcp' ? t('sections.mcp') : t(`page.tabs.${id}`)
 
   const activeEntries = effectiveKind === 'all' ? buckets.all : buckets.byKind[effectiveKind]
+  const visibleInstalledCount =
+    effectiveKind === 'all' ? installedMatches.total : installedMatches.counts[effectiveKind]
 
-  if (activeEntries.length === 0 && buckets.pending) {
-    return (
-      <section className="mx-dsec">
-        <FeaturedRow entries={[]} pending={3} tab={effectiveKind} />
-      </section>
-    )
-  }
+  const subtitle = (() => {
+    const total = buckets.counts.all
+    const installed = installedMatches.total
+    if (total > 0 && installed > 0) {
+      return t('search.resultsSubtitleWithInstalled', { total, installed })
+    }
+    if (total > 0) return t('search.resultsSubtitle', { total })
+    if (installed > 0) return t('search.installedOnlySubtitle', { installed })
+    return buckets.pending ? undefined : t('search.noneTitle')
+  })()
+
+  const hasAnyMatches = buckets.counts.all > 0 || installedMatches.total > 0
 
   return (
     <>
-      {activeEntries.length === 0 ? (
+      <MarketPageHead title={t('search.resultsTitle', { query })} subtitle={subtitle} showScope />
+
+      {hasAnyMatches && (
+        <div
+          className="mk4-filters"
+          style={{ marginTop: 18 }}
+          role="group"
+          aria-label={t('page.search')}
+        >
+          <button
+            type="button"
+            className="mx-fchip"
+            aria-pressed={effectiveKind === 'all'}
+            onClick={() => setKind('all')}
+          >
+            <span>{t('page.tabs.all')}</span>
+            <small>{countForKind('all')}</small>
+          </button>
+          {SEARCH_GROUP_ORDER.map((id) => {
+            const count = countForKind(id)
+            if (count === 0 && effectiveKind !== id) return null
+            return (
+              <button
+                key={id}
+                type="button"
+                className="mx-fchip"
+                aria-pressed={effectiveKind === id}
+                onClick={() => setKind(id)}
+              >
+                <span>{kindTitle(id)}</span>
+                <small>{count}</small>
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      <SearchInstalledSection query={query} kind={effectiveKind} matches={installedMatches} />
+
+      {activeEntries.length === 0 && buckets.pending ? (
+        <section className="mx-dsec">
+          <FeaturedRow entries={[]} pending={3} tab={effectiveKind} />
+        </section>
+      ) : activeEntries.length === 0 && visibleInstalledCount === 0 ? (
         <div className="ui-as-rise ui-as-int-empty">
           <EmptyState title={t('search.noneTitle')} text={t('search.none', { query })} />
         </div>
-      ) : effectiveKind === 'all' ? (
+      ) : activeEntries.length === 0 ? null : effectiveKind === 'all' ? (
         <>
           {buckets.bestMatches.length > 0 && (
-            <section className="mx-dsec">
+            <section className="mx-dsec" style={{ marginTop: 26 }}>
               <div className="mx-sechead">
                 <h2>{t('search.bestMatches')}</h2>
               </div>
@@ -1998,11 +2067,7 @@ export function DiscoverSearchView({
                   )}
                   {showAllBtn && (
                     <div className="mx-sechead__end">
-                      <button
-                        type="button"
-                        className="mx-more"
-                        onClick={() => setMarketplaceTab(groupKind)}
-                      >
+                      <button type="button" className="mx-more" onClick={() => setKind(groupKind)}>
                         <span>{t('search.showAllCount', { count: totalForKind })}</span>
                         <Icon icon={ArrowRight01Icon} size={14} />
                       </button>
