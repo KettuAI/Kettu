@@ -10,7 +10,7 @@ import path from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { LastRequest } from '@shared/model-requests'
 import { addSpeedSample, agentTimedRequest, latestTime, timeRequest } from '@shared/output-speed'
-import { addTurnCacheSample } from '@shared/prompt-cache'
+import { patchTurnCache } from '@shared/prompt-cache'
 import type { SessionTarget } from '../connection'
 import { scanBackwards } from '../prompt-cache'
 import { isAgyPlaceholderModel, resolveAgyModelName } from './agy-proto'
@@ -576,7 +576,7 @@ export class AgyMetrics {
       output: step.output,
       ms: nativeTotalMs ?? observedTotalMs,
     }
-    const turnCache = addTurnCacheSample(session.turnCache, lastRequest, turnSince)
+    const turnCache = patchTurnCache(session.turnCache, lastRequest, turnSince)
     const latestSeq = state.captureSeq === seq
     state.pendingContextRefreshStep = latestSeq ? null : step.stepIndex
     target.apply({
@@ -586,7 +586,7 @@ export class AgyMetrics {
           changes: {
             ...(speed ? { speed } : {}),
             lastRequest,
-            ...(turnCache ? { turnCache } : {}),
+            ...(turnCache !== undefined ? { turnCache } : {}),
           },
         },
       ],

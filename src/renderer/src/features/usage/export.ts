@@ -72,7 +72,10 @@ export function isoLocalDay(timestamp: number): string {
 
 function isoLocalHour(timestamp: number): string {
   const date = new Date(timestamp)
-  return `${isoLocalDay(timestamp)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+  const offset = -date.getTimezoneOffset()
+  const sign = offset >= 0 ? '+' : '-'
+  const abs = Math.abs(offset)
+  return `${isoLocalDay(timestamp)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`
 }
 
 /** Suggested file stem (without extension) for the active range. */
@@ -359,11 +362,16 @@ export function formatUsageJson(input: UsageExportInput): string {
       unit: data.seriesUnit,
       points: data.series.map((point) => ({
         at: point.at,
+        timestamp: point.timestamp,
         agents: point.agents,
         tokens: point.tokens,
         ...formatParts(point.parts),
         share: point.share === null ? null : roundNumber(point.share, 4),
       })),
+    },
+    timeOfDayRange: {
+      from: isoLocalDay(page.clock.from),
+      to: isoLocalDay(addDays(page.clock.to, -1)),
     },
     timeOfDay: clockBuckets,
   }

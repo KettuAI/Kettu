@@ -859,7 +859,7 @@ import {
 } from './threads/model'
 import {
   CACHE_NOTICE_MIN_TOKENS,
-  addTurnCacheSample,
+  patchTurnCache,
   cacheExpiry,
   cacheHitOf,
   cacheSampleOf,
@@ -5617,12 +5617,12 @@ export class SessionManager {
         if (nextReq === null || nextReq === undefined) {
           patch = { ...patch, changes: { ...patch.changes, turnCache: null } }
         } else {
-          const nextTurnCache = addTurnCacheSample(
+          const nextTurnCache = patchTurnCache(
             live.thread.session.turnCache,
             nextReq,
             live.thread.session.turnStartedAt,
           )
-          if (nextTurnCache) {
+          if (nextTurnCache !== undefined) {
             patch = { ...patch, changes: { ...patch.changes, turnCache: nextTurnCache } }
           }
         }

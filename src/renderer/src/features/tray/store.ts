@@ -23,6 +23,73 @@ import {
 import type { UsageScope, UsageStatus, UsageSummary } from '@shared/usage'
 import { dueReads, trayUsageBounds, withRun } from './model'
 
+/** One range's last read, tagged with the source and local day it was requested for. */
+export interface TrayUsageSlice {
+  /** `${scope}:${todayStart}` the summary, readAt and error belong to. */
+  key: string | null
+  /** Local day start the summary's bounds were computed from. */
+  todayStart: number | null
+  summary: UsageSummary | null
+  readAt: number | null
+  /** Request key currently in flight for this range. */
+  loadingKey: string | null
+  error: string | null
+  errorKey: string | null
+}
+
+const EMPTY_SLICE: TrayUsageSlice = {
+  key: null,
+  todayStart: null,
+  summary: null,
+  readAt: null,
+  loadingKey: null,
+  error: null,
+  errorKey: null,
+}
+
+/** The usage source the current settings ask for. */
+export function usageScopeOf(settings: SettingsFile | null): UsageScope {
+  return settings?.usage?.fromComputer === false ? 'kettu' : 'computer'
+}
+
+/** Request key for one range read: source and the local day the window is anchored on. */
+export function trayUsageKey(scope: UsageScope, todayStart: number): string {
+  return `${scope}:${todayStart}`
+}
+
+export interface TrayUsageDisplay {
+  summary: UsageSummary | null
+  /** Local day start the displayed summary was read for, or null when none matches. */
+  todayStart: number | null
+  loading: boolean
+  error: string | null
+  /** True when an earlier read of the same range and source is kept after a failed refresh. */
+  stale: boolean
+  readAt: number | null
+}
+
+/** Picks what one range shows for the current source and local day. */
+export function trayUsageDisplay(
+  slice: TrayUsageSlice,
+  scope: UsageScope,
+  todayStart: number,
+): TrayUsageDisplay {
+  const key = trayUsageKey(scope, todayStart)
+  const matches = slice.key === key && slice.summary !== null
+  const error = slice.errorKey === key ? slice.error : null
+  const loading =
+    slice.loadingKey === key ||
+    (slice.key !== key && slice.errorKey !== key && slice.loadingKey === null)
+  return {
+    summary: matches ? slice.summary : null,
+    todayStart: matches ? slice.todayStart : null,
+    loading,
+    error,
+    stale: error !== null && matches,
+    readAt: matches ? slice.readAt : null,
+  }
+}
+
 export interface TrayState {
   /** The panel shows; while it is hidden nothing is followed and nothing is read. */
   shown: boolean
@@ -34,10 +101,9 @@ export interface TrayState {
   agents: AgentStatus[]
   hostAgents: TrayHostAgents[]
   routines: Record<string, RoutineView>
-  usageWeek: UsageSummary | null
-  usageTodayHours: UsageSummary | null
+  usageToday: TrayUsageSlice
+  usageWeek: TrayUsageSlice
   usageStatus: UsageStatus | null
-  usageLoading: boolean
   /** Remote access is starting again after a failure, until it next reports. */
   remoteRetrying: boolean
   /** The language the panel shows, once its strings are read. */
@@ -54,10 +120,9 @@ const INITIAL: TrayState = {
   agents: [],
   hostAgents: [],
   routines: {},
-  usageWeek: null,
-  usageTodayHours: null,
+  usageToday: EMPTY_SLICE,
+  usageWeek: EMPTY_SLICE,
   usageStatus: null,
-  usageLoading: false,
   remoteRetrying: false,
   language: null,
 }
@@ -81,6 +146,8 @@ export interface TrayController {
   toggle(which: TraySwitch, action: TraySwitchAction): void
   saveWidgets(widgets: TrayWidgetItem[]): void
   refreshUsage(): void
+  /** Re-reads when the local day rolled over while the panel stayed open. */
+  syncClock(at: number): void
 }
 
 function hasUsageWidget(settings: SettingsFile | null): boolean {
@@ -100,7 +167,10 @@ export function trayController(
   // Events that came while the host's lists were being read, applied over them once they arrive.
   let held: HostEvent[] | null = null
   let retryTimer: ReturnType<typeof setTimeout> | null = null
-  let usageReadSeq = 0
+  let todayReadSeq = 0
+  let weekReadSeq = 0
+  let statusReadSeq = 0
+  let requestedKey: string | null = null
 
   const set = (read: Read, patch: Partial<TrayState>): void => {
     changed.add(read)
@@ -181,43 +251,93 @@ export function trayController(
   }
 
   /** Reads today's hourly and 7-day usage summaries + scan status when the Usage widget is shown. */
-  async function readUsage(live: () => boolean): Promise<void> {
-    const seq = ++usageReadSeq
+  async function readUsage(live: () => boolean, force = false): Promise<void> {
     const settings = store.getState().settings
-    const scope: UsageScope = settings?.usage?.fromComputer === false ? 'kettu' : 'computer'
+    const scope = usageScopeOf(settings)
     const bounds = trayUsageBounds(now())
-    if (!store.getState().usageWeek && !store.getState().usageTodayHours) {
-      store.setState({ usageLoading: true })
+    const todayStart = bounds.todayStart
+    const key = trayUsageKey(scope, todayStart)
+    const current = store.getState()
+    if (
+      !force &&
+      requestedKey === key &&
+      current.usageToday.loadingKey === key &&
+      current.usageWeek.loadingKey === key
+    ) {
+      return
     }
-    try {
-      const [status, week, todayHours] = await Promise.all([
-        api.agents.request('usage.status', undefined).catch(() => null),
-        api.agents.request('usage.summary', {
-          dayStarts: bounds.weekDays,
-          from: bounds.weekStart,
-          to: bounds.todayEnd,
-          scope,
-        }),
-        api.agents.request('usage.summary', {
-          dayStarts: bounds.todayHours,
-          from: bounds.todayStart,
-          to: bounds.todayEnd,
-          scope,
-        }),
-      ])
-      if (!live() || seq !== usageReadSeq) return
-      store.setState({
-        ...(status ? { usageStatus: status } : {}),
-        usageWeek: week,
-        usageTodayHours: todayHours,
-        usageLoading: false,
+    requestedKey = key
+    const todaySeq = ++todayReadSeq
+    const weekSeq = ++weekReadSeq
+    const statusSeq = ++statusReadSeq
+    store.setState({
+      usageToday: { ...current.usageToday, loadingKey: key, error: null, errorKey: null },
+      usageWeek: { ...current.usageWeek, loadingKey: key, error: null, errorKey: null },
+    })
+    void api.agents
+      .request('usage.status', undefined)
+      .then((status) => {
+        if (live() && statusSeq === statusReadSeq) store.setState({ usageStatus: status })
       })
-    } catch (error) {
-      if (live() && seq === usageReadSeq) {
-        store.setState({ usageLoading: false })
-        console.warn('The menu bar panel could not read usage', error)
-      }
+      .catch(() => {})
+    const readSlice = (
+      which: 'usageToday' | 'usageWeek',
+      seq: number,
+      params: { dayStarts: number[]; from: number; to: number; scope: UsageScope },
+    ): void => {
+      void api.agents.request('usage.summary', params).then(
+        (summary) => {
+          if (!live() || seq !== (which === 'usageToday' ? todayReadSeq : weekReadSeq)) return
+          const slice: TrayUsageSlice = {
+            key,
+            todayStart,
+            summary,
+            readAt: now(),
+            loadingKey: null,
+            error: null,
+            errorKey: null,
+          }
+          store.setState(which === 'usageToday' ? { usageToday: slice } : { usageWeek: slice })
+        },
+        (error: unknown) => {
+          if (!live() || seq !== (which === 'usageToday' ? todayReadSeq : weekReadSeq)) return
+          const prev = store.getState()[which]
+          const message = error instanceof Error ? error.message : String(error)
+          console.warn(`The menu bar panel could not read usage (${which})`, error)
+          store.setState(
+            which === 'usageToday'
+              ? {
+                  usageToday: {
+                    ...prev,
+                    loadingKey: prev.loadingKey === key ? null : prev.loadingKey,
+                    error: message,
+                    errorKey: key,
+                  },
+                }
+              : {
+                  usageWeek: {
+                    ...prev,
+                    loadingKey: prev.loadingKey === key ? null : prev.loadingKey,
+                    error: message,
+                    errorKey: key,
+                  },
+                },
+          )
+        },
+      )
     }
+    readSlice('usageToday', todaySeq, {
+      dayStarts: bounds.todayHours,
+      from: bounds.todayStart,
+      to: bounds.todayEnd,
+      scope,
+    })
+    readSlice('usageWeek', weekSeq, {
+      dayStarts: bounds.weekDays,
+      from: bounds.weekStart,
+      to: bounds.todayEnd,
+      scope,
+    })
   }
 
   /** Reads again the accounts whose limits are old, as far as main lets this opening. */
@@ -277,6 +397,7 @@ export function trayController(
     const current = ++opening
     const live = () => current === opening
     changed = new Set()
+    requestedKey = null
     store.setState({ shown: true })
     stops = [
       api.settings.onChanged((settings) => {
@@ -317,7 +438,15 @@ export function trayController(
     stops = []
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = null
-    store.setState({ shown: false, connection: null, remoteRetrying: false, usageLoading: false })
+    requestedKey = null
+    const state = store.getState()
+    store.setState({
+      shown: false,
+      connection: null,
+      remoteRetrying: false,
+      usageToday: { ...state.usageToday, loadingKey: null },
+      usageWeek: { ...state.usageWeek, loadingKey: null },
+    })
   }
 
   function toggle(which: TraySwitch, action: TraySwitchAction): void {
@@ -360,8 +489,18 @@ export function trayController(
 
   function refreshUsage(): void {
     const openId = opening
+    void readUsage(() => openId === opening, true)
+  }
+
+  function syncClock(at: number): void {
+    if (stops.length === 0) return
+    const state = store.getState()
+    if (!state.shown || !hasUsageWidget(state.settings)) return
+    const key = trayUsageKey(usageScopeOf(state.settings), trayUsageBounds(at).todayStart)
+    if (requestedKey === key) return
+    const openId = opening
     void readUsage(() => openId === opening)
   }
 
-  return { open, close, toggle, saveWidgets, refreshUsage }
+  return { open, close, toggle, saveWidgets, refreshUsage, syncClock }
 }
