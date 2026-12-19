@@ -50,4 +50,55 @@ describe('BrowserOrigins strictPermissions gating', () => {
     strict = false
     expect(origins.needsAsking('sess-1', 'https://example.com/docs')).toBe(false)
   })
+
+  it('cancelTab settles only the closed tab prompt while preserving other live tabs and session allowances', async () => {
+    const store = await BrowserOriginStore.load(tmpDir)
+    const asked: { id: number; sessionId: string; origin: string }[] = []
+    const settled: { id: number; sessionId: string; origin: string; decision: string }[] = []
+    const origins = new BrowserOrigins(store, {
+      asked: (req) => asked.push(req),
+      settled: (req) => settled.push(req),
+      changed: () => {},
+      strictPermissions: () => true,
+    })
+
+    // First grant one origin to the session so we verify cancelTab keeps session allowances.
+    const existingAsk = origins.ask('sess-1', 'https://already.example', 't0')
+    origins.answer('sess-1', asked[0]!.id, 'session')
+    expect(await existingAsk).toBe('session')
+    expect(origins.needsAsking('sess-1', 'https://already.example/page')).toBe(false)
+
+    // Two live tabs in the same session both await approval on the same shared origin.
+    const tab1Ask = origins.ask('sess-1', 'https://shared.example', 't1')
+    const tab1ReqId = asked[1]!.id
+    const tab2Ask = origins.ask('sess-1', 'https://shared.example', 't2')
+    const tab2ReqId = asked[2]!.id
+    expect(origins.requestOf('sess-1')).toEqual({
+      id: tab2ReqId,
+      origin: 'https://shared.example',
+      decision: null,
+    })
+
+    // Closing t2 cancels only t2's prompt, restores t1's prompt in the pane, and keeps session allowances.
+    origins.cancelTab('sess-1', 't2')
+    expect(await tab2Ask).toBe('deny')
+    expect(settled.at(-1)).toMatchObject({ id: tab2ReqId, decision: 'deny' })
+    expect(origins.needsAsking('sess-1', 'https://already.example/page')).toBe(false)
+    expect(origins.requestOf('sess-1')).toEqual({
+      id: tab1ReqId,
+      origin: 'https://shared.example',
+      decision: null,
+    })
+
+    // Approving t1 still works and grants the shared origin for the session.
+    origins.answer('sess-1', tab1ReqId, 'session')
+    expect(await tab1Ask).toBe('session')
+    expect(origins.needsAsking('sess-1', 'https://shared.example/next')).toBe(false)
+
+    // Cancelling the sole pending tab clears requestOf cleanly with no lingering denied banner.
+    const tab3Ask = origins.ask('sess-1', 'https://solo.example', 't3')
+    origins.cancelTab('sess-1', 't3')
+    expect(await tab3Ask).toBe('deny')
+    expect(origins.requestOf('sess-1')).toBeNull()
+  })
 })
