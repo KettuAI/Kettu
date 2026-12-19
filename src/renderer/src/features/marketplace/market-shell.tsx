@@ -1,5 +1,6 @@
-// Marketplace header (title, Add menu, Account menu), centered sign-in-to-publish dialog,
+// Marketplace header (title, Add menu, Account menu)
 // and single-row sticky toolbar (Discover / Installed space switcher, shared kind filter, search).
+// Publishing starts from the Add and Account menus through the Publish sheet.
 
 import {
   useCallback,
@@ -14,13 +15,10 @@ import {
   Add01Icon,
   ArrowDown01Icon,
   Cancel01Icon,
-  ChartIncreaseIcon,
   Download04Icon,
   Folder01Icon,
   GithubIcon,
-  Globe02Icon,
   Layers01Icon,
-  LockIcon,
   Logout01Icon,
   PackageIcon,
   PlugSocketIcon,
@@ -32,7 +30,6 @@ import { useTranslation } from 'react-i18next'
 import { reviewVersions } from '@shared/market-publish'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { identityOf } from '@renderer/features/account/model'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
@@ -52,12 +49,11 @@ import { discoverKindToInstalledSubtab, type DiscoverKind } from './discover-mod
 import { useComputerSummary } from './computer-summary'
 import { useAttentionSummary } from './hooks'
 import { useComputerFacts, useMarketplaceScopeInfo } from './multi-host'
-import { useCanPublishNow, usePublishedStore } from './published-hooks'
+import { openPublishSheet } from './publish-flow'
+import { usePublishedStore } from './published-hooks'
 import { publisherItem } from './published-keys'
 
-export type MarketSpace = 'discover' | 'installed' | 'you'
-
-type SegmentSpace = 'discover' | 'installed'
+export type MarketSpace = 'discover' | 'installed'
 
 const MARKET_KINDS: readonly DiscoverKind[] = [
   'all',
@@ -216,13 +212,11 @@ function AddMenu({
 
 /** Header Account button: opens the Account menu when signed in, or shows plain "Sign in" when signed out. */
 function AccountMenuButton({
-  active,
   currentTab,
   onPublish,
   onSignIn,
   onPrefetch,
 }: {
-  active: boolean
   currentTab: MarketplaceTab
   onPublish: () => void
   onSignIn: () => void
@@ -312,7 +306,6 @@ function AccountMenuButton({
             type="button"
             className="mx-me-btn"
             data-open={open || undefined}
-            aria-current={active ? 'page' : undefined}
             aria-label={
               needsYouCount > 0
                 ? t('redesign.account.openNeedsYou', { label })
@@ -408,83 +401,6 @@ function AccountMenuButton({
   )
 }
 
-/** Centered dialog shown when a signed-out user chooses Publish from the Add menu. */
-export function SignInToPublishDialog({
-  open,
-  onOpenChange,
-  onSignIn,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  onSignIn: () => void
-}) {
-  const { t } = useTranslation('marketplace')
-  const { t: tc } = useTranslation('common')
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showCloseButton={false} className="mx-sheet">
-        <div className="mx-sheet__head">
-          <div className="mx-sheet__ic" aria-hidden="true">
-            <Icon icon={Upload01Icon} size={20} />
-          </div>
-          <div className="mx-sheet__head-text">
-            <h2>{t('publishGate.title')}</h2>
-            <small>{t('publishGate.subtitle')}</small>
-          </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="mx-sheet__close"
-            aria-label={tc('actions.close')}
-            icon={<Icon icon={Cancel01Icon} size={15} />}
-            onClick={() => onOpenChange(false)}
-          />
-        </div>
-        <div className="mx-sheet__body">
-          <div className="mx-sheet-list">
-            <div className="mx-sheet-li">
-              <span className="mx-sheet-li__ic" aria-hidden="true">
-                <Icon icon={Globe02Icon} size={16} />
-              </span>
-              <div>
-                <div className="mx-sheet-li__t">{t('publishGate.shareTitle')}</div>
-                <div className="mx-sheet-li__s">{t('publishGate.shareDesc')}</div>
-              </div>
-            </div>
-            <div className="mx-sheet-li">
-              <span className="mx-sheet-li__ic" aria-hidden="true">
-                <Icon icon={LockIcon} size={16} />
-              </span>
-              <div>
-                <div className="mx-sheet-li__t">{t('publishGate.privateTitle')}</div>
-                <div className="mx-sheet-li__s">{t('publishGate.privateDesc')}</div>
-              </div>
-            </div>
-            <div className="mx-sheet-li">
-              <span className="mx-sheet-li__ic" aria-hidden="true">
-                <Icon icon={ChartIncreaseIcon} size={16} />
-              </span>
-              <div>
-                <div className="mx-sheet-li__t">{t('publishGate.statsTitle')}</div>
-                <div className="mx-sheet-li__s">{t('publishGate.statsDesc')}</div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div className="mx-sheet__foot">
-          <Button size="sm" variant="secondary" onClick={() => onOpenChange(false)}>
-            {t('publishGate.notNow')}
-          </Button>
-          <Button size="sm" variant="primary" onClick={onSignIn}>
-            {t('publishGate.signIn')}
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 /** Segmented Discover / Installed switcher; the Installed badge counts only items needing attention. */
 function MarketSpaceSwitcher({
   space,
@@ -518,7 +434,7 @@ function MarketSpaceSwitcher({
     latestKindRef.current = activeKind
   }, [space, activeKind])
 
-  const selectSpace = useCallback((next: SegmentSpace) => {
+  const selectSpace = useCallback((next: MarketSpace) => {
     if (next === latestSpaceRef.current) return
     latestSpaceRef.current = next
     const preservedKind = latestKindRef.current
@@ -534,13 +450,7 @@ function MarketSpaceSwitcher({
     const pill = pillRef.current
     if (!track || !pill) return
 
-    const activeSpace = latestSpaceRef.current
-    const btn =
-      activeSpace === 'discover'
-        ? discoverRef.current
-        : activeSpace === 'installed'
-          ? installedRef.current
-          : null
+    const btn = latestSpaceRef.current === 'discover' ? discoverRef.current : installedRef.current
 
     if (!btn) {
       pill.dataset.visible = 'false'
@@ -627,7 +537,7 @@ function MarketSpaceSwitcher({
     }
   }, [placePill])
 
-  const spaceAtClientX = (clientX: number): SegmentSpace => {
+  const spaceAtClientX = (clientX: number): MarketSpace => {
     const dBtn = discoverRef.current
     const iBtn = installedRef.current
     if (!dBtn || !iBtn) return 'discover'
@@ -642,7 +552,7 @@ function MarketSpaceSwitcher({
     if (event.button !== 0) return
     const targetBtn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-space]')
     if (!targetBtn) return
-    const targetSpace = targetBtn.dataset.space as SegmentSpace
+    const targetSpace = targetBtn.dataset.space as MarketSpace
     if (targetSpace === 'installed') onPrefetchInstalled?.()
     trackRef.current?.setAttribute('data-pressed', 'true')
     dragRef.current = {
@@ -702,7 +612,7 @@ function MarketSpaceSwitcher({
       requestAnimationFrame(() => {
         suppressClickRef.current = false
       })
-      selectSpace(targetBtn.dataset.space as SegmentSpace)
+      selectSpace(targetBtn.dataset.space as MarketSpace)
     }
   }
 
@@ -716,7 +626,7 @@ function MarketSpaceSwitcher({
       return
     }
     event.preventDefault()
-    const next: SegmentSpace =
+    const next: MarketSpace =
       event.key === 'Home'
         ? 'discover'
         : event.key === 'End'
@@ -808,9 +718,6 @@ export function MarketShellHeader({
   onAddLocal,
   onAddMcp,
   onImportAgents,
-  onPublish,
-  publishHintOpen,
-  onPublishHintOpenChange,
   onPrefetchInstalled,
   onPrefetchYou,
 }: {
@@ -827,9 +734,6 @@ export function MarketShellHeader({
   onAddLocal: () => void
   onAddMcp: () => void
   onImportAgents: () => void
-  onPublish: () => void
-  publishHintOpen: boolean
-  onPublishHintOpenChange: (open: boolean) => void
   onPrefetchInstalled?: () => void
   onPrefetchYou?: () => void
 }) {
@@ -838,7 +742,6 @@ export function MarketShellHeader({
   const { hostId } = useHostScope()
   const { isMultiHost } = useMarketplaceScopeInfo()
   const cloudOff = useCloudOffHere()
-  const canPublish = useCanPublishNow()
   const singleSummary = useAttentionSummary()
   const computerSummary = useComputerSummary(isMultiHost)
   const installedSummary = isMultiHost ? computerSummary : singleSummary
@@ -846,7 +749,6 @@ export function MarketShellHeader({
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [stuck, setStuck] = useState(false)
   const [kindMenuOpen, setKindMenuOpen] = useState(false)
-  const pendingSignInPublishRef = useRef(false)
 
   // Detect sticky engagement against the .k-mkt-scroll container so the full-bleed hairline shows only when stuck.
   useEffect(() => {
@@ -873,7 +775,6 @@ export function MarketShellHeader({
 
   // Cmd+F (macOS) / Ctrl+F (Windows/Linux) focuses the Marketplace search input when the directory is active.
   useEffect(() => {
-    if (space === 'you') return
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.shiftKey || event.altKey) return
       if (!isMod(event) || event.key.toLowerCase() !== 'f') return
@@ -890,29 +791,10 @@ export function MarketShellHeader({
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [space])
-
-  // Open the publish wizard as soon as sign-in completes after clicking Sign in inside the publish gate.
-  useEffect(() => {
-    if (canPublish && pendingSignInPublishRef.current) {
-      pendingSignInPublishRef.current = false
-      onPublishHintOpenChange(false)
-      onPublish()
-    }
-  }, [canPublish, onPublish, onPublishHintOpenChange])
+  }, [])
 
   const handleDirectSignIn = () => {
     if (hostId === null && !cloudOff) {
-      void signIn()
-      return
-    }
-    setMarketplaceTab('published')
-  }
-
-  const handleSignInAndPublish = () => {
-    onPublishHintOpenChange(false)
-    if (hostId === null && !cloudOff) {
-      pendingSignInPublishRef.current = true
       void signIn()
       return
     }
@@ -965,12 +847,11 @@ export function MarketShellHeader({
             onAddLocal={onAddLocal}
             onAddMcp={onAddMcp}
             onImportAgents={onImportAgents}
-            onPublish={onPublish}
+            onPublish={() => openPublishSheet()}
           />
           <AccountMenuButton
-            active={space === 'you'}
             currentTab={currentTab}
-            onPublish={onPublish}
+            onPublish={() => openPublishSheet()}
             onSignIn={handleDirectSignIn}
             onPrefetch={onPrefetchYou}
           />
@@ -987,134 +868,120 @@ export function MarketShellHeader({
           onPrefetchInstalled={onPrefetchInstalled}
         />
 
-        {space !== 'you' && (
-          <>
-            <span className="mx-vr" aria-hidden="true" />
+        <span className="mx-vr" aria-hidden="true" />
 
-            <div
-              className="mx-kinds mx-kinds--inline"
-              role="group"
-              aria-label={space === 'installed' ? t('v2.installedFilter') : t('v2.discoverFilter')}
-            >
-              {visibleKinds.map((id) => {
-                const count = space === 'discover' && searchCounts ? searchCounts[id] : null
-                const dot = space === 'installed' ? kindDotTone(id, installedSummary.byKind) : null
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    className="mx-kind"
-                    aria-pressed={effectiveKind === id}
-                    data-dot={dot ?? undefined}
-                    onClick={() => selectKind(id)}
-                  >
-                    <span>{kindLabel(id)}</span>
-                    {count !== null && <small>{count}</small>}
-                  </button>
-                )
-              })}
-            </div>
+        <div
+          className="mx-kinds mx-kinds--inline"
+          role="group"
+          aria-label={space === 'installed' ? t('v2.installedFilter') : t('v2.discoverFilter')}
+        >
+          {visibleKinds.map((id) => {
+            const count = space === 'discover' && searchCounts ? searchCounts[id] : null
+            const dot = space === 'installed' ? kindDotTone(id, installedSummary.byKind) : null
+            return (
+              <button
+                key={id}
+                type="button"
+                className="mx-kind"
+                aria-pressed={effectiveKind === id}
+                data-dot={dot ?? undefined}
+                onClick={() => selectKind(id)}
+              >
+                <span>{kindLabel(id)}</span>
+                {count !== null && <small>{count}</small>}
+              </button>
+            )
+          })}
+        </div>
 
-            <div className="mx-kinds-drop">
-              <Popover open={kindMenuOpen} onOpenChange={setKindMenuOpen}>
-                <PopoverTrigger
-                  render={
-                    <button
-                      type="button"
-                      className="mx-kind mx-kind--trigger"
-                      aria-expanded={kindMenuOpen}
-                      data-dot={activeKindDot ?? undefined}
-                    />
-                  }
-                >
-                  <span>{kindLabel(effectiveKind)}</span>
-                  {space === 'discover' && searchCounts && (
-                    <small>{searchCounts[effectiveKind]}</small>
-                  )}
-                  <Icon icon={ArrowDown01Icon} size={14} />
-                </PopoverTrigger>
-                <PopoverContent align="start" sideOffset={6} className="mx-menu">
-                  <div
-                    role="menu"
-                    aria-label={
-                      space === 'installed' ? t('v2.installedFilter') : t('v2.discoverFilter')
-                    }
-                  >
-                    {visibleKinds.map((id) => {
-                      const count = space === 'discover' && searchCounts ? searchCounts[id] : null
-                      const dot =
-                        space === 'installed' ? kindDotTone(id, installedSummary.byKind) : null
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={effectiveKind === id}
-                          className="mx-mi"
-                          data-selected={effectiveKind === id || undefined}
-                          onClick={() => selectKind(id)}
-                        >
-                          <span>{kindLabel(id)}</span>
-                          {dot && (
-                            <span className="mx-mi__dot" data-tone={dot} aria-hidden="true" />
-                          )}
-                          {count !== null && <span className="mx-mi__badge">{count}</span>}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </PopoverContent>
-              </Popover>
-            </div>
-
-            <div className="mx-search" data-filled={filled ? 'true' : undefined}>
-              <span className="mx-search__ic" aria-hidden="true">
-                <Icon icon={Search01Icon} size={14} />
-              </span>
-              <input
-                ref={searchInputRef}
-                type="text"
-                role="searchbox"
-                value={searchQuery}
-                placeholder={searchPlaceholder}
-                aria-label={searchPlaceholder}
-                onChange={(event) => onSearchChange(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing) return
-                  if (event.key === 'Escape') {
-                    event.preventDefault()
-                    if (searchQuery) onSearchChange('')
-                    else event.currentTarget.blur()
-                  }
-                }}
-              />
-              {filled ? (
+        <div className="mx-kinds-drop">
+          <Popover open={kindMenuOpen} onOpenChange={setKindMenuOpen}>
+            <PopoverTrigger
+              render={
                 <button
                   type="button"
-                  className="mx-search__clear"
-                  aria-label={tc('actions.clear')}
-                  onClick={() => {
-                    onSearchChange('')
-                    searchInputRef.current?.focus()
-                  }}
-                >
-                  <Icon icon={Cancel01Icon} size={10} />
-                </button>
-              ) : (
-                <kbd className="mx-search__kbd" aria-hidden="true">
-                  {isMac ? '⌘F' : 'Ctrl+F'}
-                </kbd>
-              )}
-            </div>
-          </>
-        )}
-      </div>
+                  className="mx-kind mx-kind--trigger"
+                  aria-expanded={kindMenuOpen}
+                  data-dot={activeKindDot ?? undefined}
+                />
+              }
+            >
+              <span>{kindLabel(effectiveKind)}</span>
+              {space === 'discover' && searchCounts && <small>{searchCounts[effectiveKind]}</small>}
+              <Icon icon={ArrowDown01Icon} size={14} />
+            </PopoverTrigger>
+            <PopoverContent align="start" sideOffset={6} className="mx-menu">
+              <div
+                role="menu"
+                aria-label={
+                  space === 'installed' ? t('v2.installedFilter') : t('v2.discoverFilter')
+                }
+              >
+                {visibleKinds.map((id) => {
+                  const count = space === 'discover' && searchCounts ? searchCounts[id] : null
+                  const dot =
+                    space === 'installed' ? kindDotTone(id, installedSummary.byKind) : null
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={effectiveKind === id}
+                      className="mx-mi"
+                      data-selected={effectiveKind === id || undefined}
+                      onClick={() => selectKind(id)}
+                    >
+                      <span>{kindLabel(id)}</span>
+                      {dot && <span className="mx-mi__dot" data-tone={dot} aria-hidden="true" />}
+                      {count !== null && <span className="mx-mi__badge">{count}</span>}
+                    </button>
+                  )
+                })}
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
 
-      <SignInToPublishDialog
-        open={publishHintOpen && !canPublish}
-        onOpenChange={onPublishHintOpenChange}
-        onSignIn={handleSignInAndPublish}
-      />
+        <div className="mx-search" data-filled={filled ? 'true' : undefined}>
+          <span className="mx-search__ic" aria-hidden="true">
+            <Icon icon={Search01Icon} size={14} />
+          </span>
+          <input
+            ref={searchInputRef}
+            type="text"
+            role="searchbox"
+            value={searchQuery}
+            placeholder={searchPlaceholder}
+            aria-label={searchPlaceholder}
+            onChange={(event) => onSearchChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                if (searchQuery) onSearchChange('')
+                else event.currentTarget.blur()
+              }
+            }}
+          />
+          {filled ? (
+            <button
+              type="button"
+              className="mx-search__clear"
+              aria-label={tc('actions.clear')}
+              onClick={() => {
+                onSearchChange('')
+                searchInputRef.current?.focus()
+              }}
+            >
+              <Icon icon={Cancel01Icon} size={10} />
+            </button>
+          ) : (
+            <kbd className="mx-search__kbd" aria-hidden="true">
+              {isMac ? '⌘F' : 'Ctrl+F'}
+            </kbd>
+          )}
+        </div>
+      </div>
     </>
   )
 }

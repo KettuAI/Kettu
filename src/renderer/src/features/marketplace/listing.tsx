@@ -79,9 +79,16 @@ import { FromPlugin } from './plugin-ui'
 import { PluginHome } from './plugin-home'
 import { usePluginItemOff, usePluginOfListing } from './plugin-hooks'
 import { isPluginItem } from './plugin-model'
+import { PublishReviewPage } from './publish-review'
 import { PublishedListingPage } from './published-listing'
 import { PublisherPage } from './publisher-page'
-import { KETTU_ITEM, previewIdOf, publishedIdOf, publisherHandleOf } from './published-keys'
+import {
+  KETTU_ITEM,
+  previewIdOf,
+  publishIdOf,
+  publishedIdOf,
+  publisherHandleOf,
+} from './published-keys'
 import { SkillListing } from './skills'
 import { ThemeHome } from './theme-home'
 import { useListingWorkflow } from './workflow-actions'
@@ -139,6 +146,8 @@ export function ListingPage({
   if (item === KETTU_ITEM) return <BuiltinServerPage tab={tab} back={back} />
   const publishedId = publishedIdOf(item)
   if (publishedId) return <PublishedListingPage id={publishedId} back={back} />
+  const publishId = publishIdOf(item)
+  if (publishId) return <PublishReviewPage id={publishId} back={back} />
   const previewId = previewIdOf(item)
   if (previewId) return <CommunityPreviewPage id={previewId} tab={tab} />
   const pubHandle = publisherHandleOf(item)

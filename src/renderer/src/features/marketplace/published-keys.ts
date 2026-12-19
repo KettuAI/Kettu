@@ -8,6 +8,7 @@ export const KETTU_ITEM = 'builtin:kettu'
 const PUBLISHED_PREFIX = 'published:'
 const PREVIEW_PREFIX = 'preview:'
 const PUBLISHER_PREFIX = 'publisher:'
+const PUBLISH_PREFIX = 'publish:'
 
 /** The `item` of one of the account's own listings. */
 export function publishedItem(id: string): string {
@@ -25,6 +26,15 @@ export function previewItem(id: string): string {
 
 export function previewIdOf(item: string): string | null {
   return item.startsWith(PREVIEW_PREFIX) ? item.slice(PREVIEW_PREFIX.length) || null : null
+}
+
+/** The `item` of a publish under review: a folder, repo or archive on its review page. */
+export function publishItem(id: string): string {
+  return `${PUBLISH_PREFIX}${id}`
+}
+
+export function publishIdOf(item: string): string | null {
+  return item.startsWith(PUBLISH_PREFIX) ? item.slice(PUBLISH_PREFIX.length) || null : null
 }
 
 /** Public page of a publisher by handle (e.g. @kettu-labs). */

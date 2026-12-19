@@ -1,7 +1,7 @@
 // Skills Kettu keeps on the host and hands to the agents it is given to: their rows, the install
 // form and their listing.
 
-import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
@@ -77,11 +77,7 @@ import { MultiHostInstallAction } from './multi-host-ui'
 import { requestQuickAgents } from './quick-agents'
 import { BUILTIN_SKILL_PREFIX, catalogSkill, itemKey, keptItemKey } from './model'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
-import type { FolderChoice } from './published-hooks'
-
-const PublishFolderDialog = lazy(() =>
-  import('./publish-dialogs').then((module) => ({ default: module.PublishFolderDialog })),
-)
+import { openPublishFolder } from './publish-flow'
 import { AddControl, ItemRow, KindTag, OfficialBadge, Publisher } from './rows'
 import { skillSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -858,7 +854,6 @@ export function KeptSkillControls({
   const agentName = useAgentName()
   const cloudOff = useCloudOffHere()
   const [dialog, setDialog] = useState<'agents' | 'remove' | null>(null)
-  const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const fromPlugin = isPluginItem(skill.id)
   const pluginOff = usePluginItemOff(skill.id)
@@ -917,7 +912,7 @@ export function KeptSkillControls({
                 {
                   label: t('v2.publishHere'),
                   icon: Upload04Icon,
-                  onSelect: () => setPublishChoice({ path: skill.origin, draftId: null }),
+                  onSelect: () => openPublishFolder({ path: skill.origin, draftId: null }),
                 },
               ]
             : []),
@@ -952,11 +947,6 @@ export function KeptSkillControls({
         open={dialog === 'agents'}
         onOpenChange={(open) => !open && setDialog(null)}
       />
-      {publishChoice !== null && (
-        <Suspense fallback={null}>
-          <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
-        </Suspense>
-      )}
       <ConfirmDialog
         open={dialog === 'remove'}
         onOpenChange={(open) => !open && setDialog(null)}

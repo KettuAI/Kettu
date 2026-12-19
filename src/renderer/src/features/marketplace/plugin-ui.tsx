@@ -2,7 +2,7 @@
 // installed one, its controls and page, and the "From <plugin>" mark on the skills, servers and
 // workflows it brought.
 
-import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
@@ -30,10 +30,9 @@ import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
+import type { MarketplaceTab } from '@renderer/stores/view'
 import { ConfirmDialog } from './dialogs'
 import { useBusy, useChoosableAgents } from './hooks'
-import { useCanPublishNow } from './published-hooks'
 import { homeShort } from './model'
 import {
   checkPluginUpdate,
@@ -66,14 +65,11 @@ import {
   type PluginItemRow,
   type PluginTag,
 } from './plugin-model'
+import { openPublishFolder } from './publish-flow'
 import { usePublishedStore } from './published-hooks'
 import { ExternalLink } from './parts'
 import { InstalledCheck, ItemRow } from './rows'
 import { kettuPluginSubject } from './tile-art'
-
-const PublishWizardDialog = lazy(() =>
-  import('./publish-dialogs').then((module) => ({ default: module.PublishWizardDialog })),
-)
 
 function useTagLabel(): (tag: PluginTag) => string {
   const { t } = useTranslation('marketplace')
@@ -228,11 +224,9 @@ export function PluginControls({
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
-  const canPublish = useCanPublishNow()
   const publishedStore = usePublishedStore()
   const published = publishedStore((s) => s.published)
   const [removing, setRemoving] = useState(false)
-  const [publishOpen, setPublishOpen] = useState(false)
   const title = pluginTitle(plugin.contents, currentLocale())
   const busy = useBusy(pluginBusy(plugin.id))
   const rollBackTo = plugin.previous?.version
@@ -253,12 +247,7 @@ export function PluginControls({
     void checkPluginUpdate(scope, plugin)
   }
   const handlePublishClick = () => {
-    if (!canPublish) {
-      toast(t('redesign.publish.signInFirst'))
-      setMarketplaceTab('published')
-      return
-    }
-    setPublishOpen(true)
+    if (localPath) openPublishFolder({ path: localPath, draftId: null })
   }
   return (
     <>
@@ -334,15 +323,6 @@ export function PluginControls({
         onOpenChange={setRemoving}
         onRemoved={onRemoved}
       />
-      {publishOpen && localPath && (
-        <Suspense fallback={null}>
-          <PublishWizardDialog
-            open
-            initialChoice={{ path: localPath, draftId: null }}
-            onOpenChange={setPublishOpen}
-          />
-        </Suspense>
-      )}
     </>
   )
 }

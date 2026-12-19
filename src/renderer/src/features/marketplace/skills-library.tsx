@@ -48,7 +48,7 @@ import { builtinSkillItemKey, homeShort, keptItemKey, matchesText } from './mode
 import { usePluginItemOff } from './plugin-hooks'
 import { isPluginItem } from './plugin-model'
 import { FromPlugin } from './plugin-ui'
-import { PublishFolderDialog } from './publish-dialogs'
+import { openPublishFolder } from './publish-flow'
 import type { FolderChoice } from './published-hooks'
 import { SkeletonRows } from './rows'
 import { skillSubject } from './tile-art'
@@ -375,7 +375,6 @@ export function SkillsLibrary({
   const [syncBusy, setSyncBusy] = useState<Record<string, boolean>>({})
   const [conflict, setConflict] = useState<SkillConflictState | null>(null)
   const [conflictFolder, setConflictFolder] = useState<string | null>(null)
-  const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
 
   useEffect(() => {
     const store = scope.useMarketplaceStore.getState()
@@ -485,7 +484,7 @@ export function SkillsLibrary({
         )}
         <div className="k-v2-mgmt-list">
           {filteredKept.map((skill) => (
-            <ManagedSkillRow key={skill.id} skill={skill} onPublish={setPublishChoice} />
+            <ManagedSkillRow key={skill.id} skill={skill} onPublish={openPublishFolder} />
           ))}
           {filteredBuiltIn.map((skill) => (
             <BuiltinSkillRow key={`builtin:${skill.name}`} skill={skill} />
@@ -618,7 +617,6 @@ export function SkillsLibrary({
           })
         }}
       />
-      <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
     </>
   )
 }

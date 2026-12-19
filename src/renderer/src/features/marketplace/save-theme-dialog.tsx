@@ -25,7 +25,7 @@ import { bytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { homeShort } from './model'
-import type { PublishSource } from './publish-dialogs'
+import type { PublishSource } from './publish-flow'
 
 type ExportedThemeInfo = Extract<ThemePackageExportResult, { status: 'exported' }> & {
   themeName: string

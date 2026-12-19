@@ -73,19 +73,15 @@ import { useMarketplaceScopeInfo, useMultiHostUpdateCheck } from './multi-host'
 import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
 import { MarketAway } from './parts'
 import { usePluginInstall } from './plugin-hooks'
-import type { ZipPublishChoice } from './publish-dialogs'
-import { useCanPublishNow, type FolderChoice } from './published-hooks'
+import { openPublishFolder, openPublishSheet } from './publish-flow'
 import { QuietNote, SkeletonSection } from './rows'
 import { addWorkflowFromFile, retryWorkflows, useWorkflows } from './workflow-actions'
 
 const loadInstalledView = () => import('./installed')
-const loadPublishedView = () => import('./published')
+const loadYourListings = () => import('./your-listings')
 
 const InstalledView = lazy(() =>
   loadInstalledView().then((module) => ({ default: module.InstalledView })),
-)
-const PublishedView = lazy(() =>
-  loadPublishedView().then((module) => ({ default: module.PublishedView })),
 )
 const McpAddDialog = lazy(() =>
   import('./mcp-review').then((module) => ({ default: module.McpAddDialog })),
@@ -101,9 +97,6 @@ const ImportFromAgentsDialog = lazy(() =>
 )
 const SmartAddDialog = lazy(() =>
   import('./add-dialogs').then((module) => ({ default: module.SmartAddDialog })),
-)
-const PublishWizardDialog = lazy(() =>
-  import('./publish-dialogs').then((module) => ({ default: module.PublishWizardDialog })),
 )
 
 const SEARCH_DELAY_MS = 260
@@ -190,7 +183,6 @@ export function Directory({
   const { useMarketplaceStore } = scope
   const query = useMarketplaceStore((s) => s.query)
   const [installedQuery, setInstalledQuery] = useState('')
-  const canPublish = useCanPublishNow()
   const themeReason = useReason()
   const [smartAddTab, setSmartAddTab] = useState<SmartAddTab | null>(null)
   const [mcpDialog, setMcpDialog] = useState<{ open: boolean; initialText: string }>({
@@ -201,13 +193,6 @@ export function Directory({
   const [localSkillFolder, setLocalSkillFolder] = useState<string | null>(null)
   const [localBundlePlan, setLocalBundlePlan] = useState<BundlePlan | null>(null)
   const [themeConflict, setThemeConflict] = useState<Conflict | null>(null)
-  const [publishHintOpen, setPublishHintOpen] = useState(false)
-  const [publishWizard, setPublishWizard] = useState<{
-    open: boolean
-    choice?: FolderChoice | null
-    githubUrl?: string | null
-    zip?: ZipPublishChoice | null
-  }>({ open: false })
   const [expanded, setExpanded] = useState<{ scopeKey: string; id: string } | null>(null)
   const pluginInstall = usePluginInstall()
   const hostName = useHostName()
@@ -229,8 +214,7 @@ export function Directory({
     [discovery, skillsData?.own, keptSkills, agentName, t, locale],
   )
 
-  const space: MarketSpace =
-    tab === 'installed' ? 'installed' : tab === 'published' ? 'you' : 'discover'
+  const space: MarketSpace = tab === 'installed' ? 'installed' : 'discover'
   const discoverKind: DiscoverKind =
     tab === 'plugins' || tab === 'skills' || tab === 'mcp' || tab === 'workflow' || tab === 'themes'
       ? tab
@@ -242,14 +226,14 @@ export function Directory({
     void loadInstalledView()
   }, [])
   const prefetchYou = useCallback(() => {
-    void loadPublishedView()
+    void loadYourListings()
   }, [])
 
-  // Prefetch the Installed and Published bundles while idle to avoid skeleton flashes on first switch.
+  // Prefetch the Installed and Your listings bundles while idle to avoid skeleton flashes on first switch.
   useEffect(() => {
     const prefetch = () => {
       void loadInstalledView()
-      void loadPublishedView()
+      void loadYourListings()
     }
     if (typeof window.requestIdleCallback === 'function') {
       const id = window.requestIdleCallback(prefetch, { timeout: 600 })
@@ -341,27 +325,6 @@ export function Directory({
         ? buildSearchBuckets(discoverSources, filter, registry, i18n.language)
         : null,
     [isSearchingDiscover, discoverSources, filter, registry, i18n.language],
-  )
-
-  const openPublishWizard = useCallback(
-    (init?: {
-      choice?: FolderChoice | null
-      githubUrl?: string | null
-      zip?: ZipPublishChoice | null
-    }) => {
-      if (!canPublish) {
-        setPublishHintOpen(true)
-        return
-      }
-      setPublishHintOpen(false)
-      setPublishWizard({
-        open: true,
-        choice: init?.choice ?? null,
-        githubUrl: init?.githubUrl ?? null,
-        zip: init?.zip ?? null,
-      })
-    },
-    [canPublish],
   )
 
   const refreshLocalThemes = useCallback(async () => {
@@ -574,22 +537,13 @@ export function Directory({
         onAddLocal={() => setSmartAddTab('local')}
         onAddMcp={() => setMcpDialog({ open: true, initialText: '' })}
         onImportAgents={() => setImportHostId(scope.hostId)}
-        onPublish={() => openPublishWizard()}
-        publishHintOpen={publishHintOpen}
-        onPublishHintOpenChange={setPublishHintOpen}
         onPrefetchInstalled={prefetchInstalled}
         onPrefetchYou={prefetchYou}
       />
 
       <MarketAway>
         <div ref={stageRef} className="mx-space-panel">
-          {space === 'you' ? (
-            <div key="you">
-              <Suspense fallback={<SkeletonSection />}>
-                <PublishedView query="" />
-              </Suspense>
-            </div>
-          ) : space === 'installed' ? (
+          {space === 'installed' ? (
             <div key="installed">
               <Suspense fallback={<SkeletonSection />}>
                 <InstalledView
@@ -600,7 +554,7 @@ export function Directory({
                     setImportHostId(targetHostId !== undefined ? targetHostId : scope.hostId)
                   }
                   onOpenDiscover={() => setMarketplaceTab('all')}
-                  onPublishPath={(path) => openPublishWizard({ choice: { path, draftId: null } })}
+                  onPublishPath={(path) => openPublishFolder({ path, draftId: null })}
                   checkingUpdates={checkingUpdates}
                   latestCheckedAt={latestCheckedAt}
                   checkUpdatesDisabled={singleHostAway}
@@ -633,7 +587,7 @@ export function Directory({
               importAgentsText={importAgentsText}
               onInstallGithubItems={handleInstallGithubItems}
               onInstallLocalItems={handleInstallLocalItems}
-              onSwitchToPublishGithub={(url) => openPublishWizard({ githubUrl: url })}
+              onSwitchToPublishGithub={(url) => openPublishSheet({ github: url })}
               onOpenMcpPaste={(initialText) => setMcpDialog({ open: true, initialText })}
               onOpenImport={() => setImportHostId(scope.hostId)}
               onPickWebTheme={
@@ -645,20 +599,6 @@ export function Directory({
                   : undefined
               }
               onPickWebWorkflow={isWeb ? () => addWorkflowFromFile(scope) : undefined}
-            />
-          </Suspense>
-        )}
-
-        {publishWizard.open && (
-          <Suspense fallback={null}>
-            <PublishWizardDialog
-              open
-              initialChoice={publishWizard.choice}
-              initialGithubUrl={publishWizard.githubUrl}
-              initialZip={publishWizard.zip}
-              onOpenChange={(open) => {
-                if (!open) setPublishWizard({ open: false })
-              }}
             />
           </Suspense>
         )}
