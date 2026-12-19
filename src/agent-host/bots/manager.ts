@@ -18,6 +18,7 @@ import {
 } from '@shared/agent-host'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from '@shared/agents'
 import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
+import { AvatarPackStore } from './avatar-packs'
 import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
 import {
   BOT_DESCRIPTION_CHARS,
@@ -98,6 +99,7 @@ import {
   type BotAvatar,
   type BotAuthorizedHost,
   type BotAvatarMimeType,
+  type BotAvatarPalette,
   type BotChannelBinding,
   type BotChannelBindingPatch,
   type BotChannelReplyWait,
@@ -1762,9 +1764,11 @@ export class BotManager {
   private drainQueuedResumesAgain = false
   /** Work session IDs currently being removed by `deleteRequests`, so session removal events skip duplicate work. */
   private readonly deletingWorkSessions = new Set<string>()
+  readonly avatarPacks: AvatarPackStore
 
   constructor(private readonly deps: BotManagerDeps) {
     this.storage = new BotStorage(deps.userDataPath, deps.log)
+    this.avatarPacks = new AvatarPackStore(deps.userDataPath)
     this.channels = new BotChannelManager({
       userDataPath: deps.userDataPath,
       locale: () => this.deps.locale?.() ?? this.deps.settings().locale ?? 'en',
@@ -5312,7 +5316,10 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     let avatar: BotMoveFile | null = null
-    if (bot.avatar.kind === 'image' && isSafeMovePath(bot.avatar.file)) {
+    if (
+      (bot.avatar.kind === 'image' || bot.avatar.kind === 'pack') &&
+      isSafeMovePath(bot.avatar.file)
+    ) {
       const bytes = await readFile(path.join(this.storage.botDir(bot.id), bot.avatar.file)).catch(
         () => null,
       )
@@ -5384,7 +5391,10 @@ export class BotManager {
 
     const budget = { left: BOT_MOVE_MAX_BYTES }
     let avatar: BotMoveBundle['avatar'] = null
-    if (bot.avatar.kind === 'image' && isSafeMovePath(bot.avatar.file)) {
+    if (
+      (bot.avatar.kind === 'image' || bot.avatar.kind === 'pack') &&
+      isSafeMovePath(bot.avatar.file)
+    ) {
       const bytes = await readFile(path.join(this.storage.botDir(bot.id), bot.avatar.file)).catch(
         () => null,
       )
@@ -6707,13 +6717,59 @@ export class BotManager {
     })
   }
 
-  /** Reads a Bot's custom avatar as a data URL (or null if using preset/monogram). */
-  async readAvatar(botId: string): Promise<{ dataUrl: string } | null> {
+  /**
+   * Applies an avatar from an installed avatar pack to a Bot by copying its 1–5 expression state
+   * assets into the Bot directory (so uninstalling the pack never breaks the Bot).
+   */
+  async applyPackAvatar(
+    botId: string,
+    packId: string,
+    avatarId: string,
+    palette?: BotAvatarPalette,
+  ): Promise<BotView> {
+    await this.load()
+    if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
+    const loaded = await this.avatarPacks.readAvatarStateFiles(packId, avatarId)
+    if (!loaded) throw notFound(`Avatar ${packId}/${avatarId} not found`)
+    const saved = await this.storage.savePackAvatarFiles(botId, loaded.files)
+    const chosenPalette =
+      loaded.avatar.mode === 'tinted'
+        ? (palette ?? loaded.avatar.defaultPalette ?? 'fox')
+        : undefined
+    return this.update(botId, {
+      avatar: {
+        kind: 'pack',
+        packId: loaded.packId,
+        avatarId: loaded.avatar.id,
+        mode: loaded.avatar.mode,
+        ...(chosenPalette ? { palette: chosenPalette } : {}),
+        file: saved.file,
+        stateFiles: saved.stateFiles,
+      },
+    })
+  }
+
+  /** Reads a Bot's custom or copied pack avatar image as a data URL. */
+  async readAvatar(botId: string, requestedFile?: string): Promise<{ dataUrl: string } | null> {
     await this.load()
     const bot = this.bots.get(botId)
-    if (!bot || bot.avatar.kind !== 'image') return null
-    const dataUrl = await this.storage.readAvatarDataUrl(botId, bot.avatar.file)
-    return dataUrl ? { dataUrl } : null
+    if (!bot) return null
+    if (bot.avatar.kind === 'image') {
+      const dataUrl = await this.storage.readAvatarDataUrl(botId, bot.avatar.file)
+      return dataUrl ? { dataUrl } : null
+    }
+    if (bot.avatar.kind === 'pack') {
+      const allowed = new Set<string>([
+        bot.avatar.file,
+        ...Object.values(bot.avatar.stateFiles ?? {}).filter(
+          (f): f is string => typeof f === 'string',
+        ),
+      ])
+      const target = requestedFile && allowed.has(requestedFile) ? requestedFile : bot.avatar.file
+      const dataUrl = await this.storage.readAvatarDataUrl(botId, target)
+      return dataUrl ? { dataUrl } : null
+    }
+    return null
   }
 
   private temporaryGrantKey(botId: string, sessionId: string): string {

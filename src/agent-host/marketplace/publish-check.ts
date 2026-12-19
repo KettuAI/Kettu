@@ -10,6 +10,12 @@ import JSZip from 'jszip'
 import { displayTitle, specRuns } from '@shared/marketplace'
 import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-inspect'
 import {
+  AVATAR_PACK_MANIFEST,
+  AVATAR_PACK_MAX_BYTES,
+  AVATAR_PACK_MAX_FILES,
+  validateAvatarPackFiles,
+} from '@shared/avatar-packs'
+import {
   HANDLE,
   LISTING_ABOUT_CHARS,
   LISTING_LINE_CHARS,
@@ -244,9 +250,13 @@ export interface PublishLimits {
 
 /** Package size and file-count caps by listing kind; themes match `theme-package.ts`. */
 export function publishLimitsFor(kind: PublishableKind | null): PublishLimits {
-  return kind === 'theme'
-    ? { files: THEME_PACKAGE_MAX_FILES, bytes: THEME_PACKAGE_MAX_BYTES }
-    : PUBLISH_LIMITS
+  if (kind === 'theme') {
+    return { files: THEME_PACKAGE_MAX_FILES, bytes: THEME_PACKAGE_MAX_BYTES }
+  }
+  if (kind === 'avatar-pack') {
+    return { files: AVATAR_PACK_MAX_FILES, bytes: AVATAR_PACK_MAX_BYTES }
+  }
+  return PUBLISH_LIMITS
 }
 
 class Over extends Error {}
@@ -838,9 +848,9 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     return check
   }
   const at = (file: string) => path.join(target, ...file.split('/'))
-  const [kettuPlugin, skill, server, workflow, theme] = await Promise.all(
-    [MANIFEST_FILE, SKILL_FILE, SERVER_FILE, WORKFLOW_FILE, THEME_FILE].map((file) =>
-      exists(at(file)),
+  const [kettuPlugin, skill, server, workflow, theme, avatarPack] = await Promise.all(
+    [MANIFEST_FILE, SKILL_FILE, SERVER_FILE, WORKFLOW_FILE, THEME_FILE, AVATAR_PACK_MANIFEST].map(
+      (file) => exists(at(file)),
     ),
   )
   if (kettuPlugin) {
@@ -914,6 +924,34 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     check.manifest = THEME_FILE
     // Past the limits the walk stopped before reaching it; that problem is said already.
     if (check.files.some((item) => item.path === THEME_FILE)) readTheme(check)
+    return finish(check)
+  }
+  if (avatarPack) {
+    check.files = await walk(target, check.problems, publishLimitsFor('avatar-pack'))
+    check.bytes = check.files.reduce((sum, file) => sum + file.size, 0)
+    check.kind = 'avatar-pack'
+    check.manifest = AVATAR_PACK_MANIFEST
+    if (check.files.some((item) => item.path === AVATAR_PACK_MANIFEST)) {
+      const validated = validateAvatarPackFiles(
+        check.files.map((item) => ({ path: item.path, bytes: new Uint8Array(item.data) })),
+      )
+      if (!validated.ok) {
+        for (const p of validated.problems) {
+          check.problems.push({ path: p.path, message: p.message })
+        }
+      } else {
+        check.name = validated.manifest.name
+        check.slug = validated.manifest.id
+        check.description = validated.manifest.description
+        check.version = validated.manifest.version
+        check.adds = [
+          {
+            label: 'avatars',
+            items: validated.manifest.avatars.map((a) => a.name),
+          },
+        ]
+      }
+    }
     return finish(check)
   }
   const candidates = await discoverLocalPublishCandidates(target, appVersion)

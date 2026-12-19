@@ -27,7 +27,7 @@ function filterMatchesKind(filter: PublisherKindFilter, kind: PublishKind): bool
   if (filter === 'plugins') return kind === 'agent-plugin'
   if (filter === 'skills') return kind === 'skill'
   if (filter === 'mcp') return kind === 'mcp-server'
-  if (filter === 'themes') return kind === 'theme'
+  if (filter === 'themes') return kind === 'theme' || kind === 'avatar-pack'
   return kind === 'workflow'
 }
 
@@ -81,7 +81,7 @@ export function PublisherPage({
       else if (item.kind === 'skill') out.skills++
       else if (item.kind === 'mcp-server') out.mcp++
       else if (item.kind === 'workflow') out.workflow++
-      else if (item.kind === 'theme') out.themes++
+      else if (item.kind === 'theme' || item.kind === 'avatar-pack') out.themes++
     }
     return out
   }, [items])

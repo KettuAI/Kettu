@@ -2,6 +2,8 @@
 // calls the agent host makes through main or the daemon, which alone hold the access token, and
 // the drafts a host keeps of what was not published.
 
+import type { MarketAvatarPackSummary } from './avatar-packs'
+
 /** Listing kinds that can be published or installed in Kettu. */
 export const PUBLISHABLE_KINDS = [
   'skill',
@@ -9,6 +11,7 @@ export const PUBLISHABLE_KINDS = [
   'mcp-server',
   'agent-plugin',
   'theme',
+  'avatar-pack',
 ] as const
 export type PublishableKind = (typeof PUBLISHABLE_KINDS)[number]
 
@@ -319,6 +322,8 @@ export interface MarketListing {
   icon?: MarketIcon | null
   /** Summary for theme listings so cards render without downloading the package. */
   theme?: MarketThemeSummary
+  /** Summary for Bot avatar pack listings so cards preview sample characters before install. */
+  avatarPack?: MarketAvatarPackSummary
   adds?: PublishAdds[]
   server?: Record<string, unknown>
   installs: number

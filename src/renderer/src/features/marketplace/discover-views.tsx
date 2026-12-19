@@ -96,13 +96,17 @@ import {
 } from './workflow-model'
 import { WorkflowUpdateButton } from './workflows'
 
-const COMMUNITY_KIND_KEY: Record<PublishKind, 'skill' | 'workflow' | 'plugin' | 'mcp' | 'theme'> = {
+const COMMUNITY_KIND_KEY: Record<
+  PublishKind,
+  'skill' | 'workflow' | 'plugin' | 'mcp' | 'theme' | 'avatarPack'
+> = {
   skill: 'skill',
   workflow: 'workflow',
   plugin: 'plugin',
   'agent-plugin': 'plugin',
   'mcp-server': 'mcp',
   theme: 'theme',
+  'avatar-pack': 'avatarPack',
 }
 
 const SCENARIO_SWATCH_VAR: Record<SkillScenario, string> = {

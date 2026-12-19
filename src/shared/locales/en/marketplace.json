@@ -16,7 +16,7 @@
       "workflow": "Workflows",
       "published": "Published",
       "plugins": "Plugins",
-      "themes": "Themes"
+      "themes": "Appearance"
     },
     "searchPublished": "Search what you published"
   },
@@ -335,7 +335,8 @@
     "plugin": "Plugin",
     "skill": "Skill",
     "workflow": "Workflow",
-    "theme": "Theme"
+    "theme": "Theme",
+    "avatarPack": "Bot avatar pack"
   },
   "toolbar": {
     "search": "Search",
@@ -411,7 +412,7 @@
   "kindIntro": {
     "plugins": "Extensions that add channels, tools, and integrations across all your agents.",
     "mcp": "Servers that connect your agents to tools, databases, and external services.",
-    "themes": "Color palettes and typography crafted for both light and dark modes."
+    "themes": "Themes and Bot avatar packs for customizing Kettu’s look."
   },
   "notes": {
     "agentPlugins": "Couldn’t read {{agent}}’s plugins: {{error}}",
@@ -3966,5 +3967,46 @@
       "heldTitle": "{{name}} is in review",
       "heldBody": "Version {{version}} was flagged by the safety scan and waits for review, usually within a day."
     }
+  },
+  "appearance": {
+    "subFilterLabel": "Appearance type",
+    "subThemes": "Themes",
+    "subAvatars": "Bot avatars",
+    "subNote": "Themes switch the app look; avatar packs stack in your Bot picker.",
+    "avatarPacksHeading": "Bot avatar packs",
+    "avatarPacksSub": "Stack multiple packs and switch 5 live expressions",
+    "previewStates": "Preview expression states",
+    "states": {
+      "idle": "Idle",
+      "working": "Working",
+      "needs": "Needs you",
+      "needsShort": "Needs",
+      "paused": "Paused",
+      "done": "Done"
+    },
+    "packFacts": "{{avatars}} avatars · {{states}} states",
+    "usedByBots": "Used by {{count}} Bots · {{avatars}} avatars",
+    "unusedPack": "{{avatars}} avatars · {{states}} states · Unused",
+    "apply": "Apply",
+    "applyNamed": "Apply {{name}} to a Bot",
+    "applyTitle": "Apply {{name}} to a Bot",
+    "applyDesc": "Copies {{count}} expression states from {{pack}} into the chosen Bot.",
+    "applyToBot": "Apply to {{bot}}",
+    "useInBots": "Use in Bots",
+    "chooseBot": "Choose an existing Bot",
+    "onePicked": "1 picked",
+    "createNewBot": "Create a new Bot",
+    "createNewBotDesc": "Opens New Bot with installed packs ready",
+    "clickToInspect": "Click any character to inspect sizes",
+    "selectedChar": "Selected",
+    "installFromFolder": "Install pack from folder",
+    "removePack": "Remove avatar pack",
+    "removeSafeNote": "Removing an avatar pack keeps existing Bots intact because picked avatars are copied into each Bot.",
+    "installedToast": "Installed {{name}} avatar pack.",
+    "removedToast": "Removed {{name}} avatar pack.",
+    "appliedToast": "Applied {{avatar}} to {{bot}}.",
+    "installFailed": "Could not install avatar pack.",
+    "emptyInstalled": "No Bot avatar packs installed yet. Browse Discover > Appearance or install one from a local folder.",
+    "emptyDiscover": "No Marketplace Bot avatar packs published yet. You can still install a local pack in Installed > Appearance."
   }
 }

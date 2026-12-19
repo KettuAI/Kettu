@@ -10793,7 +10793,39 @@ export class AgentHost {
       'bots.dismissIdle': ({ botIds }) => this.bots.dismissIdle(botIds),
       'bots.uploadAvatar': ({ botId, mimeType, dataBase64, crop }) =>
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
-      'bots.readAvatar': ({ botId }) => this.bots.readAvatar(botId),
+      'bots.applyPackAvatar': ({ botId, packId, avatarId, palette }) =>
+        this.bots.applyPackAvatar(botId, packId, avatarId, palette),
+      'bots.readAvatar': ({ botId, file }) => this.bots.readAvatar(botId, file),
+      'avatarPacks.list': async () => ({ packs: await this.bots.avatarPacks.list() }),
+      'avatarPacks.installFolder': ({ path: folderPath }) =>
+        this.bots.avatarPacks.installFromFolder(folderPath),
+      'avatarPacks.installMarketplace': async ({ id }) => {
+        const { listing, files } = await this.marketCommunity.download(id, 'avatar-pack')
+        const outcome = await this.bots.avatarPacks.installFromFiles(
+          files.map((f) => ({ path: f.path, bytes: new Uint8Array(f.data) })),
+          {
+            kind: 'marketplace',
+            listingId: listing.id,
+            handle: listing.handle,
+            slug: listing.slug,
+            version: listing.version,
+          },
+          { expectedVersion: listing.version },
+        )
+        if (!outcome.ok) {
+          throw new HostError(
+            'invalid_params',
+            outcome.problems[0]?.message ?? 'Invalid avatar pack package.',
+          )
+        }
+        await this.marketCommunity.count(listing.id, listing.version, 'install')
+        return { pack: outcome.pack }
+      },
+      'avatarPacks.remove': ({ id }) => this.bots.avatarPacks.remove(id),
+      'avatarPacks.asset': async ({ packId, path: assetPath }) => {
+        const dataUrl = await this.bots.avatarPacks.readAssetDataUrl(packId, assetPath)
+        return dataUrl ? { dataUrl } : null
+      },
       'bots.listTargets': async (params) => ({
         targets: await this.bots.listTargets(params?.botId, undefined, {
           allowCached: !params?.force,

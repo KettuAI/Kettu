@@ -50,7 +50,7 @@ export function PublishLiveDialog({
         ? t('marketplace:sections.workflow')
         : result.kind === 'mcp-server'
           ? t('marketplace:sections.mcp')
-          : result.kind === 'theme'
+          : result.kind === 'theme' || result.kind === 'avatar-pack'
             ? t('marketplace:page.tabs.themes')
             : t('marketplace:sections.plugins')
 
