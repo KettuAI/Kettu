@@ -840,9 +840,15 @@ async function start(): Promise<void> {
     control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
     overlayRequest: (sessionId, request) => {
-      if (request.type === 'take-over') browserTools?.takeOver(sessionId)
-      else if (request.type === 'hand-back') browserTools?.handBack(sessionId)
-      else if (request.type === 'answer') browserTools?.answerAsk(sessionId, request.outcome)
+      if (request.type === 'take-over') {
+        if (!browserTools?.takeOver(sessionId)) externalBrowser.resyncOverlay(sessionId)
+      } else if (request.type === 'hand-back') {
+        if (!browserTools?.handBack(sessionId)) externalBrowser.resyncOverlay(sessionId)
+      } else if (request.type === 'answer') {
+        if (!browserTools?.answerAsk(sessionId, request.outcome)) {
+          externalBrowser.resyncOverlay(sessionId)
+        }
+      }
     },
     settings: () => settings.get(),
     themes: () => themes.state(),

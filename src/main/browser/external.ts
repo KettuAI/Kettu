@@ -64,6 +64,8 @@ const NAV_WAIT_MS = 25_000
 const DIRECT_OVERLAY_HEARTBEAT_MS = 2_000
 /** Bounded timeout for best-effort idle overlay updates during target teardown. */
 const TEARDOWN_OVERLAY_TIMEOUT_MS = 2_000
+/** Single bounded retry delay when an extension overlay.update request fails transiently. */
+const EXTENSION_OVERLAY_RETRY_MS = 250
 const MOBILE_PHONE_UA =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36'
 const MOBILE_TABLET_UA =
@@ -104,6 +106,10 @@ interface DirectOverlayWorld {
 interface OverlaySyncGuard {
   sessionGeneration?: number
   targetGeneration?: number
+  /** Allow syncing an extension overlay even when chrome.debugger is currently detached. */
+  allowDetachedExtension?: boolean
+  /** Allow resolving the direct isolated world even when forcing an explicit idle resync. */
+  forceDirectWorld?: boolean
 }
 
 interface SessionTargetTransition {
@@ -145,9 +151,9 @@ export interface ExternalBrowserDeps {
   reattachedTarget(tabId: string, target: CdpTarget): void
   forgetTarget(tabId: string): void
   dialogOpened(tabId: string, type: string, accepted: boolean): void
-  userTakeOver(sessionId: string): void
-  userHandBack(sessionId: string): void
-  userAnswerAsk(sessionId: string, outcome: ControlOutcome): void
+  userTakeOver(sessionId: string): boolean | void
+  userHandBack(sessionId: string): boolean | void
+  userAnswerAsk(sessionId: string, outcome: ControlOutcome): boolean | void
   agentTabClosed(sessionId: string): void
   onSessionState(state: ExternalBrowserSessionState): void
   /** 扩展端触发共享、暂存、收回或被拒绝时回调，供桌面端展示轻提示。 */
@@ -175,6 +181,8 @@ export interface ExternalBrowserDeps {
   extensionServerOptions?: Partial<ConstructorParameters<typeof ExtensionServer>[0]>
   /** Test seam: overrides direct-CDP overlay heartbeat interval in milliseconds. */
   directOverlayHeartbeatMs?: number
+  /** Test seam: overrides extension overlay.update retry delay in milliseconds. */
+  extensionOverlayRetryMs?: number
 }
 
 function isAllowedExternalUrl(url: string): boolean {
@@ -305,6 +313,16 @@ export class ExternalBrowserManager {
   private readonly pendingDetaches = new Map<string, Promise<void>>()
   private readonly pendingOriginChecks = new Map<string, Promise<'allow' | 'deny' | 'timeout'>>()
   private readonly unapprovedOverlayTabs = new Set<string>()
+  /** Extension tabs that may currently have a non-idle overlay mounted in the browser. */
+  private readonly extensionOverlayTabs = new Set<string>()
+  /** Extension tabs whose overlay was active before a disconnect and must be cleared on reconnect. */
+  private readonly staleExtensionOverlayTabs = new Set<string>()
+  /** Extension tabs whose last overlay.update RPC failed and need resync on timer or tabUpdated. */
+  private readonly pendingExtensionOverlayResyncs = new Set<string>()
+  /** Bounded single-shot retry timers for failed extension overlay.update requests. */
+  private readonly extensionOverlayRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Monotonic per-tab sequence numbers preventing late overlay.update settlements from clobbering newer state. */
+  private readonly extensionOverlaySeq = new Map<string, number>()
   private lastDefaultEngine: SessionBrowserEngine
   /** Chrome 144+ 直连模式每个目标当前隔离世界 ID 与归属代次，供输入通行门与心跳续约复用。 */
   private readonly directOverlayWorlds = new Map<string, DirectOverlayWorld>()
@@ -1016,7 +1034,31 @@ export class ExternalBrowserManager {
     for (const cleanup of this.targetCleanups.values()) cleanup()
     this.targetCleanups.clear()
     this.directOverlayWorlds.clear()
+    for (const timer of this.extensionOverlayRetryTimers.values()) clearTimeout(timer)
+    this.extensionOverlayRetryTimers.clear()
+    this.pendingExtensionOverlayResyncs.clear()
+    this.extensionOverlayTabs.clear()
+    this.staleExtensionOverlayTabs.clear()
+    this.extensionOverlaySeq.clear()
     for (const target of this.extTargets.values()) {
+      if (!target.isDestroyed()) {
+        const conn = this.extensionServer.getConnection(target.instanceId)
+        if (conn?.alive) {
+          void conn
+            .request(
+              'overlay.update',
+              {
+                tabId: target.tabId,
+                kind: 'idle',
+                agentName: '',
+                reason: null,
+                locale: this.overlayLocale(),
+              },
+              TEARDOWN_OVERLAY_TIMEOUT_MS,
+            )
+            .catch(() => {})
+        }
+      }
       void target.detach()
       target.markDestroyed()
     }
@@ -1434,13 +1476,16 @@ export class ExternalBrowserManager {
       const nextAgentTab = wasAgent ? (session.ownedTabs[0] ?? session.sharedTabs[0] ?? null) : null
       if (!this.isTabActivelyReferenced(targetId)) {
         if (wasAgent) {
+          this.clearPhysicalTabOwnerIfMatches(targetId, sessionId)
           session.agentTab = nextAgentTab
           if (nextAgentTab && this.isTabCompatibleWithSession(session, nextAgentTab)) {
-            const nextTarget = this.tabTarget(nextAgentTab)
+            const nextTarget = this.overlayTarget(nextAgentTab)
             if (nextTarget && !nextTarget.isDestroyed()) {
               void this.syncOverlayForTab(sessionId, nextTarget, undefined, {
                 sessionGeneration: session.generation,
                 targetGeneration: this.targetGeneration(nextAgentTab),
+                allowDetachedExtension:
+                  nextTarget instanceof ExtensionCdpTarget && !nextTarget.isAttached(),
               })
             }
           }
@@ -2023,19 +2068,40 @@ export class ExternalBrowserManager {
               return this.evictCrossChannelPeers(sessionId, agentTabId)
             })()
           : null
-      const target = this.tabTarget(agentTabId)
+      const target = this.overlayTarget(agentTabId)
       if (target && !target.isDestroyed()) {
-        const targetGen = this.targetGeneration(agentTabId)
-        const sync = (): void => {
-          void this.syncOverlayForTab(sessionId, target, state, {
-            sessionGeneration: sessionGen,
-            targetGeneration: targetGen,
-          })
+        let shouldSync = true
+        let effectiveState: SurfaceControl = state
+        let allowDetachedExtension = false
+        if (target instanceof ExtensionCdpTarget && !target.isAttached()) {
+          allowDetachedExtension = true
+          const hasOverlay = this.hasStaleOrActiveExtensionOverlay(agentTabId)
+          if (!target.hasBeenAttached() && !hasOverlay) {
+            shouldSync = false
+          } else if (state.kind === 'idle') {
+            shouldSync = hasOverlay
+          } else if (state.kind === 'agent') {
+            if (!this.extensionOverlayTabs.has(agentTabId)) {
+              shouldSync = false
+            } else if (this.unapprovedOverlayTabs.has(agentTabId)) {
+              effectiveState = { kind: 'idle' }
+            }
+          }
         }
-        if (peerTeardown) {
-          void peerTeardown.then(sync)
-        } else {
-          sync()
+        if (shouldSync) {
+          const targetGen = this.targetGeneration(agentTabId)
+          const sync = (): void => {
+            void this.syncOverlayForTab(sessionId, target, effectiveState, {
+              sessionGeneration: sessionGen,
+              targetGeneration: targetGen,
+              allowDetachedExtension,
+            })
+          }
+          if (peerTeardown) {
+            void peerTeardown.then(sync)
+          } else {
+            sync()
+          }
         }
       }
     }
@@ -2047,6 +2113,42 @@ export class ExternalBrowserManager {
     this.syncDirectHeartbeatTimer()
     this.emitSession(sessionId)
     this.syncExtensionStates()
+  }
+
+  /**
+   * Force-syncs the active external tab overlay to the session's authoritative control state
+   * when a control action (e.g. handBack / takeOver / answer) was a no-op due to state drift.
+   */
+  resyncOverlay(sessionId: string): void {
+    const engine = this.engineOf(sessionId)
+    if (engine === 'builtin') return
+    const session = this.sessions.get(sessionId)
+    const state = this.deps.control(sessionId)
+    if (session?.agentTab && this.isTabCompatibleWithSession(session, session.agentTab)) {
+      const agentTabId = session.agentTab
+      const extRef = parseExtensionTabId(agentTabId)
+      if (extRef && engine === 'extension') {
+        const conn = this.extensionServer.getConnection(extRef.instanceId)
+        if (conn?.alive) {
+          void this.syncExtensionOverlayForSession(conn, extRef.tabId, agentTabId, session, state, {
+            allowRetry: true,
+          })
+        }
+      } else {
+        const target = this.tabTarget(agentTabId)
+        if (target && !target.isDestroyed()) {
+          void this.syncOverlayForTab(sessionId, target, state, {
+            sessionGeneration: session.generation,
+            targetGeneration: this.targetGeneration(agentTabId),
+            forceDirectWorld: true,
+          })
+        }
+      }
+    }
+    this.emitSession(sessionId)
+    if (engine === 'extension') {
+      this.syncExtensionStates()
+    }
   }
 
   /**
@@ -2433,6 +2535,7 @@ export class ExternalBrowserManager {
     this.deps.onExtensionConnectionsChanged?.('connect')
     void this.refreshExtensionTabs(conn)
       .then(() => {
+        this.clearStaleExtensionOverlaysOnConnect(conn)
         this.emitAllSessions()
         this.syncExtensionStates()
       })
@@ -2443,6 +2546,7 @@ export class ExternalBrowserManager {
 
   private handleExtensionDisconnect(conn: ExtensionConnection): void {
     this.deps.log('info', `Extension disconnected: ${conn.browserName} · ${conn.profileName}`)
+    this.markInstanceOverlaysStaleOnDisconnect(conn.instanceId)
     const deadIds: string[] = []
     for (const [id, target] of this.extTargets) {
       if (target.instanceId === conn.instanceId) {
@@ -2516,7 +2620,11 @@ export class ExternalBrowserManager {
     // When the user opens DevTools or cancels Chrome's yellow bar, gracefully hand control to them.
     if (reason === 'replaced_with_devtools' || reason === 'canceled_by_user') {
       const ownerSession = this.findSessionByTabId(extId)
-      if (ownerSession && this.deps.control(ownerSession.sessionId).kind === 'agent') {
+      if (
+        ownerSession &&
+        ownerSession.agentTab === extId &&
+        this.deps.control(ownerSession.sessionId).kind === 'agent'
+      ) {
         this.deps.userTakeOver(ownerSession.sessionId)
       }
     }
@@ -2528,6 +2636,7 @@ export class ExternalBrowserManager {
     const extId = formatExtensionTabId(conn.instanceId, tab.tabId)
     const prev = this.extKnownTabs.get(extId)
     const url = tab.url || prev?.url || ''
+    const urlChanged = Boolean(url && prev?.url && url !== prev.url)
     const normalizedTargetId = normalizeReportedTargetId(tab.targetId)
     const entry: ExtensionKnownTab = { ...tab, url, instanceId: conn.instanceId }
     if (normalizedTargetId) entry.targetId = normalizedTargetId
@@ -2542,11 +2651,29 @@ export class ExternalBrowserManager {
     if (normalizedTargetId) {
       this.recordExtensionTargetMapping(extId, normalizedTargetId)
     }
+    if (this.pendingExtensionOverlayResyncs.has(extId)) {
+      void this.resyncExtensionTabOverlay(extId, { allowRetry: false })
+    } else if (urlChanged) {
+      const owner = this.findActiveControllerSession(extId)
+      if (
+        owner &&
+        owner.agentTab === extId &&
+        this.engineOf(owner.sessionId) === 'extension' &&
+        !this.pendingDetaches.has(extId)
+      ) {
+        const ext = this.extTargets.get(extId)
+        const control = this.deps.control(owner.sessionId)
+        if ((!ext || !ext.isAttached()) && control.kind !== 'idle') {
+          void this.resyncExtensionTabOverlay(extId, { allowRetry: false })
+        }
+      }
+    }
     this.emitAllSessions()
   }
 
   private handleExtensionTabRemoved(conn: ExtensionConnection, tabId: number): void {
     const extId = formatExtensionTabId(conn.instanceId, tabId)
+    this.clearExtensionOverlayTracking(extId)
     this.clearExtensionTargetMapping(extId)
     this.clearPhysicalTabOwnerByTabId(extId)
     this.bumpTargetGeneration(extId)
@@ -2620,22 +2747,80 @@ export class ExternalBrowserManager {
     const targetSession = extId
       ? this.findSessionByTabId(extId)
       : this.resolveActiveExtensionSession()
-    if (!targetSession) return
 
-    if (action === 'takeOver') {
-      this.deps.userTakeOver(targetSession.sessionId)
-    } else if (action === 'handBack') {
-      if (this.deps.control(targetSession.sessionId).kind === 'asks') {
-        this.deps.userAnswerAsk(targetSession.sessionId, 'done')
-      } else {
-        this.deps.userHandBack(targetSession.sessionId)
+    if (action === 'takeOver' || action === 'handBack') {
+      const tabControlled =
+        targetSession !== null &&
+        (extId === null ||
+          (targetSession.agentTab === extId &&
+            this.isTabCompatibleWithSession(targetSession, extId)))
+      if (!tabControlled) {
+        if (typeof data.tabId === 'number') {
+          void this.sendExtensionIdleOverlay(conn, data.tabId, {
+            timeoutMs: TEARDOWN_OVERLAY_TIMEOUT_MS,
+            allowRetry: true,
+          })
+        }
+        this.syncExtensionStates()
+        return
       }
-    } else if (action === 'detachTab' && extId) {
-      void this.detachTargetClean(extId)
-      if (this.deps.control(targetSession.sessionId).kind === 'agent') {
+
+      if (extId !== null) {
+        this.extensionOverlayTabs.add(extId)
+      }
+      const beforeKind = this.deps.control(targetSession.sessionId).kind
+      let changed: boolean | void
+      if (action === 'takeOver') {
+        changed = this.deps.userTakeOver(targetSession.sessionId)
+      } else if (beforeKind === 'asks') {
+        changed = this.deps.userAnswerAsk(targetSession.sessionId, 'done')
+      } else {
+        changed = this.deps.userHandBack(targetSession.sessionId)
+      }
+
+      const afterControl = this.deps.control(targetSession.sessionId)
+      const didTransition =
+        changed === true || (changed === undefined && afterControl.kind !== beforeKind)
+      const missingTargetForControlSync =
+        typeof data.tabId === 'number' && extId !== null && !this.extTargets.has(extId)
+      if (!didTransition || missingTargetForControlSync) {
+        if (typeof data.tabId === 'number' && extId !== null) {
+          void this.syncExtensionOverlayForSession(
+            conn,
+            data.tabId,
+            extId,
+            targetSession,
+            afterControl,
+            { allowRetry: true },
+          )
+        } else {
+          this.resyncOverlay(targetSession.sessionId)
+        }
+        this.emitSession(targetSession.sessionId)
+        this.syncExtensionStates()
+      }
+      return
+    }
+
+    if (action === 'detachTab' && extId) {
+      if (this.extTargets.has(extId)) {
+        void this.detachTargetClean(extId)
+      } else if (typeof data.tabId === 'number') {
+        void this.sendExtensionIdleOverlay(conn, data.tabId, {
+          timeoutMs: TEARDOWN_OVERLAY_TIMEOUT_MS,
+          allowRetry: true,
+        })
+      }
+      if (
+        targetSession &&
+        targetSession.agentTab === extId &&
+        this.deps.control(targetSession.sessionId).kind === 'agent'
+      ) {
         this.deps.userTakeOver(targetSession.sessionId)
       }
-      this.emitSession(targetSession.sessionId)
+      if (targetSession) {
+        this.emitSession(targetSession.sessionId)
+      }
       this.syncExtensionStates()
     }
   }
@@ -3222,7 +3407,9 @@ export class ExternalBrowserManager {
       }
       if (method === 'Runtime.bindingCalled' && params.name === EXTERNAL_CONTROL_BINDING) {
         const raw = typeof params.payload === 'string' ? params.payload : ''
-        this.handleOverlayMessage(sessionId, targetId, raw, attachGen)
+        const contextId =
+          typeof params.executionContextId === 'number' ? params.executionContextId : undefined
+        this.handleOverlayMessage(sessionId, targetId, raw, attachGen, contextId)
         return
       }
       if (method === 'Page.frameNavigated') {
@@ -3305,11 +3492,18 @@ export class ExternalBrowserManager {
     targetId: string,
     raw: string,
     expectedTargetGeneration: number,
+    bindingContextId?: number,
   ): void {
     if (parseExtensionTabId(targetId) !== null) return
     if (this.targetGeneration(targetId) !== expectedTargetGeneration) return
     const attached = this.client?.attachedTarget(targetId)
     if (!attached || attached.isDestroyed()) return
+    if (bindingContextId !== undefined && !this.directOverlayWorlds.has(targetId)) {
+      this.directOverlayWorlds.set(targetId, {
+        contextId: bindingContextId,
+        generation: expectedTargetGeneration,
+      })
+    }
     let parsed: { type?: string; conflictingHostId?: unknown }
     try {
       parsed = JSON.parse(raw) as { type?: string; conflictingHostId?: unknown }
@@ -3322,17 +3516,43 @@ export class ExternalBrowserManager {
       }
       return
     }
-    const owner = this.findActiveControllerSession(targetId)
-    if (!owner || owner.agentTab !== targetId || this.engineOf(owner.sessionId) !== 'autoconnect') {
+    if (parsed.type !== 'take-over' && parsed.type !== 'hand-back' && parsed.type !== 'done') {
       return
     }
-    // 严格锁屏互斥：仅接受用户显式点击「接管 / 交还 / 完成」触发的状态变更，忽略历史自动交互消息。
+    const owner = this.findActiveControllerSession(targetId)
+    if (!owner || owner.agentTab !== targetId || this.engineOf(owner.sessionId) !== 'autoconnect') {
+      void this.sendIdleOverlay(
+        targetId,
+        attached,
+        expectedTargetGeneration,
+        bindingContextId,
+        true,
+      )
+      return
+    }
+    // Strict exclusive lock: only explicit Take over / Hand back / Done clicks mutate control.
+    const beforeKind = this.deps.control(owner.sessionId).kind
+    let changed: boolean | void
     if (parsed.type === 'take-over') {
-      this.deps.userTakeOver(owner.sessionId)
+      changed = this.deps.userTakeOver(owner.sessionId)
     } else if (parsed.type === 'hand-back') {
-      this.deps.userHandBack(owner.sessionId)
-    } else if (parsed.type === 'done') {
-      this.deps.userAnswerAsk(owner.sessionId, 'done')
+      changed =
+        beforeKind === 'asks'
+          ? this.deps.userAnswerAsk(owner.sessionId, 'done')
+          : this.deps.userHandBack(owner.sessionId)
+    } else {
+      changed = this.deps.userAnswerAsk(owner.sessionId, 'done')
+    }
+    const afterControl = this.deps.control(owner.sessionId)
+    const didTransition =
+      changed === true || (changed === undefined && afterControl.kind !== beforeKind)
+    if (!didTransition) {
+      void this.syncOverlayForTab(owner.sessionId, attached, afterControl, {
+        sessionGeneration: owner.generation,
+        targetGeneration: expectedTargetGeneration,
+        forceDirectWorld: true,
+      })
+      this.emitSession(owner.sessionId)
     }
   }
 
@@ -3390,7 +3610,7 @@ export class ExternalBrowserManager {
         return false
       }
       if (target instanceof ExtensionCdpTarget) {
-        return target.isAttached()
+        return guard?.allowDetachedExtension ? !target.isDestroyed() : target.isAttached()
       }
       if (target instanceof ExternalCdpTarget) {
         return this.client?.attachedTarget(target.targetId)?.sessionId === target.sessionId
@@ -3406,15 +3626,19 @@ export class ExternalBrowserManager {
     if (target instanceof ExtensionCdpTarget) {
       const conn = this.extensionServer.getConnection(target.instanceId)
       if (!conn?.alive) return
-      await conn
-        .request('overlay.update', {
-          tabId: target.tabId,
+      await this.sendExtensionOverlay(
+        conn,
+        target.tabId,
+        target.id,
+        {
           kind: control.kind,
-          agentName: this.deps.agentLabel?.(sessionId) || 'Kettu Agent',
+          agentName:
+            control.kind === 'idle' ? '' : this.deps.agentLabel?.(sessionId) || 'Kettu Agent',
           reason: control.kind === 'asks' ? control.ask.reason : null,
           locale,
-        })
-        .catch(() => {})
+        },
+        { allowRetry: true },
+      )
       return
     }
 
@@ -3447,7 +3671,7 @@ export class ExternalBrowserManager {
           ? cachedWorld.contextId
           : undefined
       if (contextId === undefined) {
-        if (isExplicitIdle) return
+        if (isExplicitIdle && !guard?.forceDirectWorld) return
         const tree = await target.sendCommand<{ frameTree?: { frame?: { id?: string } } }>(
           'Page.getFrameTree',
         )
@@ -3480,7 +3704,7 @@ export class ExternalBrowserManager {
             this.directOverlayWorlds.delete(directId)
           }
         }
-        if (!isStillValidWithGen() || isExplicitIdle) return
+        if (!isStillValidWithGen() || (isExplicitIdle && !guard?.forceDirectWorld)) return
         const tree = await target.sendCommand<{ frameTree?: { frame?: { id?: string } } }>(
           'Page.getFrameTree',
         )
@@ -3828,6 +4052,7 @@ export class ExternalBrowserManager {
 
     const extRef = parseExtensionTabId(targetId)
     if (extRef) {
+      this.clearExtensionOverlayTracking(targetId)
       this.clearExtensionTargetMapping(targetId)
       this.clearPhysicalTabOwnerByTabId(targetId)
       const target = this.extTargets.get(targetId)
@@ -3876,11 +4101,14 @@ export class ExternalBrowserManager {
     const run = (async () => {
       const ext = this.extTargets.get(targetId)
       if (ext) {
-        if (ext.isAttached()) {
+        if (
+          !ext.isDestroyed() &&
+          (ext.isAttached() || this.hasStaleOrActiveExtensionOverlay(targetId))
+        ) {
           await this.sendIdleOverlay(targetId, ext, releaseGen)
-          if (this.targetGeneration(targetId) === releaseGen) {
-            await ext.detach().catch(() => {})
-          }
+        }
+        if (ext.isAttached() && this.targetGeneration(targetId) === releaseGen) {
+          await ext.detach().catch(() => {})
         }
         return
       }
@@ -4449,11 +4677,247 @@ export class ExternalBrowserManager {
     }
   }
 
+  private overlayTarget(tabId: string): CdpTarget | null {
+    const ext = this.extTargets.get(tabId)
+    if (ext && !ext.isDestroyed()) return ext
+    return this.client?.attachedTarget(tabId) ?? null
+  }
+
+  private hasStaleOrActiveExtensionOverlay(tabId: string): boolean {
+    return this.extensionOverlayTabs.has(tabId) || this.pendingExtensionOverlayResyncs.has(tabId)
+  }
+
+  private clearExtensionOverlayRetryTimer(extId: string): void {
+    const timer = this.extensionOverlayRetryTimers.get(extId)
+    if (timer) {
+      clearTimeout(timer)
+      this.extensionOverlayRetryTimers.delete(extId)
+    }
+  }
+
+  private clearExtensionOverlayTracking(extId: string): void {
+    this.clearExtensionOverlayRetryTimer(extId)
+    this.extensionOverlayTabs.delete(extId)
+    this.staleExtensionOverlayTabs.delete(extId)
+    this.pendingExtensionOverlayResyncs.delete(extId)
+    this.extensionOverlaySeq.delete(extId)
+  }
+
+  private markInstanceOverlaysStaleOnDisconnect(instanceId: string): void {
+    for (const [extId, timer] of [...this.extensionOverlayRetryTimers.entries()]) {
+      if (parseExtensionTabId(extId)?.instanceId === instanceId) {
+        clearTimeout(timer)
+        this.extensionOverlayRetryTimers.delete(extId)
+      }
+    }
+    for (const extId of [...this.extensionOverlayTabs]) {
+      if (parseExtensionTabId(extId)?.instanceId === instanceId) {
+        this.extensionOverlayTabs.delete(extId)
+        this.staleExtensionOverlayTabs.add(extId)
+      }
+    }
+    for (const extId of [...this.pendingExtensionOverlayResyncs]) {
+      if (parseExtensionTabId(extId)?.instanceId === instanceId) {
+        this.pendingExtensionOverlayResyncs.delete(extId)
+        this.staleExtensionOverlayTabs.add(extId)
+      }
+    }
+    for (const extId of [...this.extensionOverlaySeq.keys()]) {
+      if (parseExtensionTabId(extId)?.instanceId === instanceId) {
+        this.extensionOverlaySeq.delete(extId)
+      }
+    }
+  }
+
+  private clearStaleExtensionOverlaysOnConnect(conn: ExtensionConnection): void {
+    for (const extId of [...this.staleExtensionOverlayTabs]) {
+      const parsed = parseExtensionTabId(extId)
+      if (!parsed || parsed.instanceId !== conn.instanceId) continue
+      if (!this.extKnownTabs.has(extId)) {
+        this.staleExtensionOverlayTabs.delete(extId)
+        continue
+      }
+      const owner = this.findActiveControllerSession(extId)
+      if (
+        owner &&
+        owner.agentTab === extId &&
+        this.engineOf(owner.sessionId) === 'extension' &&
+        this.deps.control(owner.sessionId).kind !== 'idle'
+      ) {
+        this.staleExtensionOverlayTabs.delete(extId)
+        continue
+      }
+      void this.sendExtensionIdleOverlay(conn, parsed.tabId, {
+        timeoutMs: TEARDOWN_OVERLAY_TIMEOUT_MS,
+        allowRetry: true,
+      })
+    }
+  }
+
+  private scheduleExtensionOverlayRetry(extId: string): void {
+    this.clearExtensionOverlayRetryTimer(extId)
+    const delay = this.deps.extensionOverlayRetryMs ?? EXTENSION_OVERLAY_RETRY_MS
+    const timer = setTimeout(() => {
+      if (this.extensionOverlayRetryTimers.get(extId) !== timer) return
+      this.extensionOverlayRetryTimers.delete(extId)
+      void this.resyncExtensionTabOverlay(extId, { allowRetry: false })
+    }, delay)
+    timer.unref?.()
+    this.extensionOverlayRetryTimers.set(extId, timer)
+  }
+
+  private async resyncExtensionTabOverlay(
+    extId: string,
+    options?: { allowRetry?: boolean },
+  ): Promise<void> {
+    const parsed = parseExtensionTabId(extId)
+    if (!parsed) return
+    const conn = this.extensionServer.getConnection(parsed.instanceId)
+    if (!conn?.alive) return
+    if (!this.extKnownTabs.has(extId) && !this.extTargets.has(extId)) {
+      this.clearExtensionOverlayTracking(extId)
+      return
+    }
+    const owner = this.findActiveControllerSession(extId)
+    if (
+      owner &&
+      owner.agentTab === extId &&
+      this.engineOf(owner.sessionId) === 'extension' &&
+      !this.pendingDetaches.has(extId)
+    ) {
+      const control = this.deps.control(owner.sessionId)
+      await this.syncExtensionOverlayForSession(conn, parsed.tabId, extId, owner, control, options)
+      return
+    }
+    await this.sendExtensionIdleOverlay(conn, parsed.tabId, {
+      timeoutMs: TEARDOWN_OVERLAY_TIMEOUT_MS,
+      allowRetry: options?.allowRetry,
+    })
+  }
+
+  private async sendExtensionOverlay(
+    conn: ExtensionConnection,
+    tabId: number,
+    extId: string,
+    payload: {
+      kind: SurfaceControl['kind']
+      agentName: string
+      reason: string | null
+      locale: string | null
+    },
+    options?: {
+      timeoutMs?: number
+      allowRetry?: boolean
+    },
+  ): Promise<boolean> {
+    if (!conn.alive) {
+      if (payload.kind !== 'idle') {
+        this.extensionOverlayTabs.add(extId)
+      }
+      return false
+    }
+    const seq = (this.extensionOverlaySeq.get(extId) ?? 0) + 1
+    this.extensionOverlaySeq.set(extId, seq)
+    this.clearExtensionOverlayRetryTimer(extId)
+    if (payload.kind !== 'idle') {
+      this.extensionOverlayTabs.add(extId)
+      this.staleExtensionOverlayTabs.delete(extId)
+    }
+    try {
+      await conn.request(
+        'overlay.update',
+        {
+          tabId,
+          kind: payload.kind,
+          agentName: payload.agentName,
+          reason: payload.reason,
+          locale: payload.locale,
+        },
+        options?.timeoutMs,
+      )
+      if (this.extensionOverlaySeq.get(extId) === seq) {
+        this.pendingExtensionOverlayResyncs.delete(extId)
+        if (payload.kind === 'idle') {
+          this.extensionOverlayTabs.delete(extId)
+          this.staleExtensionOverlayTabs.delete(extId)
+        } else {
+          this.extensionOverlayTabs.add(extId)
+          this.staleExtensionOverlayTabs.delete(extId)
+        }
+      }
+      return true
+    } catch {
+      if (this.extensionOverlaySeq.get(extId) === seq) {
+        this.pendingExtensionOverlayResyncs.add(extId)
+        if (options?.allowRetry !== false && conn.alive) {
+          this.scheduleExtensionOverlayRetry(extId)
+        }
+      }
+      return false
+    }
+  }
+
+  private sendExtensionIdleOverlay(
+    conn: ExtensionConnection,
+    tabId: number,
+    options?: {
+      timeoutMs?: number
+      allowRetry?: boolean
+    },
+  ): Promise<boolean> {
+    return this.sendExtensionOverlay(
+      conn,
+      tabId,
+      formatExtensionTabId(conn.instanceId, tabId),
+      {
+        kind: 'idle',
+        agentName: '',
+        reason: null,
+        locale: this.overlayLocale(),
+      },
+      options,
+    )
+  }
+
+  private syncExtensionOverlayForSession(
+    conn: ExtensionConnection,
+    tabId: number,
+    extId: string,
+    session: ExternalSession | null,
+    control: SurfaceControl,
+    options?: {
+      timeoutMs?: number
+      allowRetry?: boolean
+    },
+  ): Promise<boolean> {
+    if (
+      !session ||
+      session.agentTab !== extId ||
+      control.kind === 'idle' ||
+      (control.kind === 'agent' && this.unapprovedOverlayTabs.has(extId))
+    ) {
+      return this.sendExtensionIdleOverlay(conn, tabId, options)
+    }
+    return this.sendExtensionOverlay(
+      conn,
+      tabId,
+      extId,
+      {
+        kind: control.kind,
+        agentName: this.deps.agentLabel?.(session.sessionId) || 'Kettu Agent',
+        reason: control.kind === 'asks' ? control.ask.reason : null,
+        locale: this.overlayLocale(),
+      },
+      options,
+    )
+  }
+
   private async sendIdleOverlay(
     tabId: string,
     target: CdpTarget | null,
     expectedTargetGen?: number,
     capturedContextId?: number,
+    forceDirectWorld = false,
   ): Promise<void> {
     if (!target || target.isDestroyed()) return
     if (expectedTargetGen !== undefined && this.targetGeneration(tabId) !== expectedTargetGen) {
@@ -4462,37 +4926,74 @@ export class ExternalBrowserManager {
     if (target instanceof ExtensionCdpTarget) {
       const conn = this.extensionServer.getConnection(target.instanceId)
       if (!conn?.alive) return
-      await conn
-        .request(
-          'overlay.update',
-          {
-            tabId: target.tabId,
-            kind: 'idle',
-            agentName: '',
-            reason: null,
-            locale: this.overlayLocale(),
-          },
-          TEARDOWN_OVERLAY_TIMEOUT_MS,
-        )
-        .catch(() => {})
+      await this.sendExtensionIdleOverlay(conn, target.tabId, {
+        timeoutMs: TEARDOWN_OVERLAY_TIMEOUT_MS,
+        allowRetry: true,
+      })
       return
     }
     const directId = target instanceof ExternalCdpTarget ? target.targetId : tabId
-    const contextId = capturedContextId ?? this.directOverlayWorlds.get(directId)?.contextId
-    if (contextId === undefined) return
-    await target
-      .sendCommand('Runtime.evaluate', {
+    const isValid = (): boolean =>
+      !target.isDestroyed() &&
+      (expectedTargetGen === undefined || this.targetGeneration(tabId) === expectedTargetGen)
+    const resolveDirectWorld = async (): Promise<number | undefined> => {
+      const tree = await target
+        .sendCommand<{ frameTree?: { frame?: { id?: string } } }>('Page.getFrameTree')
+        .catch(() => null)
+      if (!isValid()) return undefined
+      const frameId = tree?.frameTree?.frame?.id
+      if (!frameId) return undefined
+      const world = await target
+        .sendCommand<{ executionContextId?: number }>('Page.createIsolatedWorld', {
+          frameId,
+          worldName: EXTERNAL_ISOLATED_WORLD,
+          grantUniveralAccess: false,
+        })
+        .catch(() => null)
+      if (!isValid()) return undefined
+      if (typeof world?.executionContextId !== 'number') return undefined
+      if (expectedTargetGen !== undefined) {
+        this.directOverlayWorlds.set(directId, {
+          contextId: world.executionContextId,
+          generation: expectedTargetGen,
+        })
+      }
+      return world.executionContextId
+    }
+    let contextId = capturedContextId ?? this.directOverlayWorlds.get(directId)?.contextId
+    if (contextId === undefined) {
+      if (!forceDirectWorld) return
+      contextId = await resolveDirectWorld()
+      if (contextId === undefined) return
+    }
+    try {
+      await target.sendCommand('Runtime.evaluate', {
         contextId,
         expression: buildExternalOverlayScript({ kind: 'idle', agentName: '' }),
         silent: true,
       })
-      .catch(() => {})
+    } catch {
+      const current = this.directOverlayWorlds.get(directId)
+      if (current && current.contextId === contextId) {
+        this.directOverlayWorlds.delete(directId)
+      }
+      if (!forceDirectWorld || !isValid()) return
+      const refreshed = await resolveDirectWorld()
+      if (refreshed === undefined || !isValid()) return
+      await target
+        .sendCommand('Runtime.evaluate', {
+          contextId: refreshed,
+          expression: buildExternalOverlayScript({ kind: 'idle', agentName: '' }),
+          silent: true,
+        })
+        .catch(() => {})
+    }
   }
 
   private reconcileOverlayForReleasedTab(tabId: string, releasedBySessionId?: string): void {
-    const target = this.tabTarget(tabId)
+    const target = this.overlayTarget(tabId)
     if (!target || target.isDestroyed()) return
-    if (target instanceof ExtensionCdpTarget && !target.isAttached()) return
+    const targetGen = this.targetGeneration(tabId)
 
     for (const other of this.sessions.values()) {
       if (other.sessionId === releasedBySessionId) continue
@@ -4500,15 +5001,33 @@ export class ExternalBrowserManager {
       if (!this.isTabCompatibleWithSession(other, tabId)) continue
       const otherControl = this.deps.control(other.sessionId)
       if (otherControl.kind !== 'idle') {
+        if (
+          target instanceof ExtensionCdpTarget &&
+          !target.isAttached() &&
+          otherControl.kind === 'agent' &&
+          (!this.extensionOverlayTabs.has(tabId) ||
+            !target.hasBeenAttached() ||
+            this.unapprovedOverlayTabs.has(tabId))
+        ) {
+          continue
+        }
         void this.syncOverlayForTab(other.sessionId, target, otherControl, {
           sessionGeneration: other.generation,
-          targetGeneration: this.targetGeneration(tabId),
+          targetGeneration: targetGen,
+          allowDetachedExtension: true,
         })
         return
       }
     }
 
-    void this.sendIdleOverlay(tabId, target, this.targetGeneration(tabId))
+    if (
+      target instanceof ExtensionCdpTarget &&
+      !target.isAttached() &&
+      !this.hasStaleOrActiveExtensionOverlay(tabId)
+    ) {
+      return
+    }
+    void this.sendIdleOverlay(tabId, target, targetGen)
   }
 
   /**
