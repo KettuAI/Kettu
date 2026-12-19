@@ -212,9 +212,32 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return RETRYABLE_WORKTREE_REMOVE_RE.test(text)
   }
 
+  async function resolveRepoRoot(targetPath: string): Promise<{
+    canonicalPath: string
+    canonicalRepoRoot: string
+    isSubdir: boolean
+  }> {
+    const topRes = await git(targetPath, ['rev-parse', '--show-toplevel']).catch(() => null)
+    const resolvedTop =
+      topRes && ok(topRes) && topRes.stdout.trim() !== ''
+        ? resolveGitPath(targetPath, topRes.stdout.trim(), platform)
+        : null
+    const canonicalPath = await canonical(targetPath).catch(() => p.resolve(targetPath))
+    const canonicalTop = resolvedTop
+      ? await canonical(resolvedTop).catch(() => resolvedTop)
+      : canonicalPath
+    const isSubdir = isInside(canonicalPath, canonicalTop, platform)
+    return {
+      canonicalPath,
+      canonicalRepoRoot: isSubdir ? canonicalTop : canonicalPath,
+      isSubdir,
+    }
+  }
+
   /**
-   * 校验已脱离 git worktree list 登记的磁盘残余目录是否安全可删：
-   * 绝不删除符号链接、项目主仓或其祖先目录；仅允许删除位于 Kettu 托管根目录下或带有 gitdir 指针的目录。
+   * Checks whether an unregistered leftover directory on disk is safe to delete.
+   * Never deletes symlinks, the project/repo root, or any ancestor; only allows directories
+   * inside a task-folder container, Kettu's managed worktree roots, or carrying a gitdir pointer.
    */
   async function isSafeLeftoverDir(
     repoPath: string,
@@ -228,30 +251,33 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       return false
     }
     if (!info.isDirectory() || info.isSymbolicLink()) return false
-    const canonicalRepo = await canonical(repoPath).catch(() => repoPath)
-    const canonicalTarget = await canonical(targetPath).catch(() => targetPath)
+    const { canonicalPath: canonicalRepo, canonicalRepoRoot } = await resolveRepoRoot(repoPath)
+    const canonicalTarget = await canonical(targetPath).catch(() => p.resolve(targetPath))
     if (
       samePath(canonicalTarget, canonicalRepo, platform) ||
-      isInside(canonicalRepo, canonicalTarget, platform)
+      isInside(canonicalRepo, canonicalTarget, platform) ||
+      samePath(canonicalTarget, canonicalRepoRoot, platform) ||
+      isInside(canonicalRepoRoot, canonicalTarget, platform)
     ) {
       return false
     }
-    // 1. 位于 task-folder 容器内
+    // 1. Inside the task-folder container.
     if (containerRoot) {
       const canonicalContainer = await canonical(containerRoot).catch(() => containerRoot)
       if (isInside(canonicalTarget, canonicalContainer, platform)) return true
     }
-    // 2. 位于 Kettu 默认托管的工作树根目录下（旁置 `<project>-worktrees` 或 `~/.kettu/worktrees`）
-    const repoName = folderName(canonicalRepo, platform)
-    const besideRoot = p.join(p.dirname(canonicalRepo), `${repoName}-worktrees`)
-    const homeRoot = p.join(homeDir, '.kettu', 'worktrees')
+    // 2. Inside Kettu's default managed worktree roots (beside the repo root or ~/.kettu/worktrees).
+    const repoName = folderName(canonicalRepoRoot, platform)
+    const besideRoot = p.join(p.dirname(canonicalRepoRoot), `${repoName}-worktrees`)
+    const canonicalHome = await canonical(homeDir).catch(() => homeDir)
+    const homeRoot = p.join(canonicalHome, '.kettu', 'worktrees')
     if (
       isInside(canonicalTarget, besideRoot, platform) ||
       isInside(canonicalTarget, homeRoot, platform)
     ) {
       return true
     }
-    // 3. 自定义工作树根目录：核验目录内是否包含 worktree 专属 `.git` 指针文件
+    // 3. Custom worktree root: verify the directory holds a linked worktree `.git` pointer file.
     try {
       const dotGit = p.join(canonicalTarget, '.git')
       const dotGitInfo = await lstat(dotGit)
@@ -738,16 +764,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   async function createSingle(request: WorktreeRequest): Promise<WorktreeRecord> {
     const project = request.projectPath
-    const topRes = await git(project, ['rev-parse', '--show-toplevel']).catch(() => null)
-    const resolvedTop =
-      topRes && ok(topRes) && topRes.stdout.trim() !== ''
-        ? resolveGitPath(project, topRes.stdout.trim(), platform)
-        : null
-    const canonicalProject = await canonical(project).catch(() => p.resolve(project))
-    const canonicalRepoRoot = resolvedTop
-      ? await canonical(resolvedTop).catch(() => resolvedTop)
-      : canonicalProject
-    const isSubdir = isInside(canonicalProject, canonicalRepoRoot, platform)
+    const {
+      canonicalPath: canonicalProject,
+      canonicalRepoRoot,
+      isSubdir,
+    } = await resolveRepoRoot(project)
     const repoRoot = isSubdir ? canonicalRepoRoot : project
 
     let base: string
@@ -1297,7 +1318,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   ): Promise<WorktreeInspection> {
     const folderThere = await isDirectory(worktreePath)
     const listed = folderThere ? await listWorktrees(repoPath) : []
-    const there = listed.some((entry) => samePath(entry.path, worktreePath, platform))
+    const there = listed.slice(1).some((entry) => samePath(entry.path, worktreePath, platform))
     // 若 Git 登记已移除但 Kettu 托管目录仍残留在磁盘（例如先前 Windows EBUSY 半完成态），
     // 保持 exists: true 以便用户看见并重试清理残留目录。
     const leftoverThere =
