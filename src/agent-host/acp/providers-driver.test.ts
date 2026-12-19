@@ -7,10 +7,15 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
 import type { ProviderProtocol } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
+import { CODEBUDDY } from '../agents/codebuddy'
 import { CODEWHALE } from '../agents/codewhale'
 import { FAST_AGENT } from '../agents/fast-agent'
 import { GOOSE } from '../agents/goose'
+import { JUNIE } from '../agents/junie'
+import { MINION } from '../agents/minion'
+import { MISTRAL_VIBE } from '../agents/mistral-vibe'
 import { POOLSIDE } from '../agents/poolside'
+import { VTCODE } from '../agents/vtcode'
 import type { AgentDefinition, LaunchSpec } from '../catalog'
 import type { AgentConnection } from '../connection'
 import type { HostedContext, HostedSpawnOptions } from '../driver'
@@ -252,6 +257,11 @@ describe('a session on a model provider and one off it, per harness', () => {
     ['fast-agent', FAST_AGENT, 'chat'],
     ['codewhale', CODEWHALE, 'chat'],
     ['poolside', POOLSIDE, 'chat'],
+    ['junie', JUNIE, 'chat'],
+    ['mistral-vibe', MISTRAL_VIBE, 'chat'],
+    ['codebuddy', CODEBUDDY, 'chat'],
+    ['minion', MINION, 'chat'],
+    ['vtcode', VTCODE, 'chat'],
   ]
 
   it.each(harnesses)(
@@ -270,6 +280,7 @@ describe('a session on a model provider and one off it, per harness', () => {
         modelIds: [],
         maxOutputTokens: null,
         contextWindow: null,
+        user: { home: path.join(root, 'no-home'), env: {}, platform: 'linux', configDir: null },
       })!
 
       await connection.newSession('/work', { providerLaunch: launch })

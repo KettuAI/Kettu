@@ -356,6 +356,76 @@ function minion(input: AcpProviderLaunchInput): AcpProviderLaunch {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// VT Code: one of its built-in providers, chosen by flag, with the endpoint and key it reads for
+// that provider from the environment. It sends no header of the provider's own.
+
+/** An id with no `/` or `:`. */
+const VTCODE_PLAIN_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+/** An id of a vendor and a model, with a tag, which only OpenRouter's provider keeps as it is. */
+const VTCODE_VENDOR_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:-]*$/
+
+/** The providers whose base URL and key it reads from the environment, in the OpenAI style. */
+const VTCODE_OPENAI_STYLE = [
+  'OPENAI',
+  'OPENRESPONSES',
+  'OPENROUTER',
+  'DEEPSEEK',
+  'MOONSHOT',
+  'ZAI',
+  'MINIMAX',
+  'HUGGINGFACE',
+] as const
+
+function vtcode(input: AcpProviderLaunchInput): AcpProviderLaunch {
+  const plain = VTCODE_PLAIN_MODEL.test(input.model)
+  const vendored = VTCODE_VENDOR_MODEL.test(input.model)
+  let provider: string
+  switch (input.protocol) {
+    case 'chat':
+      if (!plain && !vendored) return unsupported(input)
+      provider = plain ? 'openai' : 'openrouter'
+      break
+    case 'responses':
+      if (!plain) return unsupported(input)
+      provider = 'openresponses'
+      break
+    case 'anthropic':
+      if (!plain) return unsupported(input)
+      provider = 'anthropic'
+      break
+    case 'gemini':
+      if (!plain) return unsupported(input)
+      provider = 'gemini'
+      break
+  }
+  const key = keyOf(input)
+  const base = trimSlashes(input.baseUrl)
+  const { base: host, version } = splitGeminiEndpoint(input.baseUrl)
+  // It reads a model id for the vendor it belongs to and sends one that looks like another's there
+  // whatever provider was chosen, so a prompt would leave for a host the user did not pick, with
+  // the key of the user's own for it. Every provider is pointed at this endpoint and given this key
+  // instead, the one chosen by what it speaks and the others only to keep what they send here.
+  const env: Record<string, string> = {
+    ANTHROPIC_BASE_URL: withVersion(input.baseUrl),
+    ANTHROPIC_API_KEY: key,
+    GEMINI_BASE_URL: `${host}/${version}`,
+    GEMINI_API_KEY: key,
+    GOOGLE_API_KEY: key,
+    Z_AI_API_KEY: key,
+    HF_TOKEN: key,
+  }
+  for (const name of VTCODE_OPENAI_STYLE) {
+    env[`${name}_BASE_URL`] = base
+    env[`${name}_API_KEY`] = key
+  }
+  return {
+    env,
+    // Flags beat a folder's own settings, and the environment does not.
+    argsBefore: ['--provider', provider, '--model', input.model],
+  }
+}
+
 /** The launch for a plain ACP harness that takes a private config, or null for any other. */
 export function buildConfigLaunch(input: AcpProviderLaunchInput): AcpProviderLaunch | null {
   switch (input.harnessId) {
@@ -367,6 +437,8 @@ export function buildConfigLaunch(input: AcpProviderLaunchInput): AcpProviderLau
       return codebuddy(input)
     case 'minion':
       return minion(input)
+    case 'vtcode':
+      return vtcode(input)
     default:
       return null
   }

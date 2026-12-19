@@ -139,6 +139,8 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     'mistral-vibe': ['chat', 'responses', 'anthropic'],
     codebuddy: ['chat', 'responses'],
     minion: ['chat'],
+    omp: ['anthropic', 'chat', 'responses', 'gemini'],
+    vtcode: ['chat', 'responses', 'anthropic', 'gemini'],
   }
 
 /** What a harness can send on one protocol on its own, from its own settings. */
@@ -173,6 +175,11 @@ function codebuddyHeaders(headers: Readonly<Record<string, string>>): boolean {
       !['authorization', 'x-request-id'].includes(name.toLowerCase()) &&
       !/[\r\n]/.test(value),
   )
+}
+
+/** OMP replaces a header's value that names a variable of its environment with that variable's value. */
+function noEnvNames(headers: Readonly<Record<string, string>>): boolean {
+  return Object.values(headers).every((value) => !/^[A-Z_][A-Z0-9_]*$/.test(value))
 }
 
 /** Junie expands `${NAME}` in a header's value, so a value that holds one cannot be sent as it is. */
@@ -226,10 +233,24 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
     responses: { auth: ANY_AUTH, headers: true },
     anthropic: { auth: X_API_KEY, headers: true },
   },
+  // It sends its key as a bearer token, and a header the launch adds as well.
+  omp: {
+    chat: { auth: ANY_AUTH, headers: noEnvNames },
+    responses: { auth: ANY_AUTH, headers: noEnvNames },
+    anthropic: { auth: ANY_AUTH, headers: noEnvNames },
+    gemini: { auth: ANY_AUTH, headers: noEnvNames },
+  },
   // It sends its key as both `Authorization: Bearer` and `x-api-key`.
   codebuddy: {
     chat: { auth: ANY_AUTH, headers: codebuddyHeaders },
     responses: { auth: ANY_AUTH, headers: codebuddyHeaders },
+  },
+  // VT Code has no setting for headers, and each of its providers sends its own auth scheme.
+  vtcode: {
+    chat: { auth: BEARER, headers: false },
+    responses: { auth: BEARER, headers: false },
+    anthropic: { auth: X_API_KEY, headers: false },
+    gemini: { auth: ANY_AUTH, headers: false },
   },
   // Minion's OpenAI client has no setting for headers.
   minion: { chat: { auth: BEARER, headers: false } },
@@ -751,6 +772,8 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
       return 'effort'
     case 'pi':
       return 'thought_level'
+    case 'omp':
+      return 'thinking'
     case 'opencode':
     case 'kilo':
       return 'effort'
@@ -807,7 +830,8 @@ export function providerModelEffortLevels(
       }
       return [...CLAUDE_DEFAULT_EFFORT_LEVELS]
     }
-    case 'pi': {
+    case 'pi':
+    case 'omp': {
       if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
         const levels = normalize(model.reasoningLevels, PI_EFFORT_LEVELS, {
           none: 'off',

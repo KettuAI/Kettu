@@ -60,7 +60,12 @@ import {
   validateSecretToken,
 } from './backup'
 import { buildAcpProviderLaunch, type ProviderUserContext } from './acp-launch'
-import type { PrivateRunCheck, PrivateRunMirror } from './private-run'
+import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
+import {
+  PROVIDER_EXTENSION_FILE,
+  PROVIDER_EXTENSION_SOURCE,
+  PROVIDER_EXTENSION_VARIABLE,
+} from './provider-extension'
 import type { ProviderPresetHint } from './port'
 
 /** Claude Code 用于自定义模型服务商的环境变量列表。 */
@@ -581,6 +586,78 @@ function buildKiloLaunch(params: {
   }
 }
 
+const EXTENSION_KEY_VARIABLE = 'KETTU_PROVIDER_KEY'
+
+type ExtensionProviderPayload = Omit<PiRegisteredProviderPayload, 'api'> & {
+  api: PiRegisteredProviderPayload['api'] | 'google-generative-ai'
+}
+
+/**
+ * The launch of a Pi-family harness that loads Kettu's provider extension with `-e` and takes
+ * its model by flag. The key is named in the payload and held in a variable of its own, which
+ * the harness resolves when it sends a request, so it is in no argument and no file.
+ */
+function buildExtensionLaunch(params: {
+  provider: ModelProvider
+  protocol: ProviderProtocol
+  baseUrl: string
+  token: string | null
+  model: string
+  contextWindow: number | null
+  customHeaders: Readonly<Record<string, string>>
+}): SessionProviderLaunchSpec {
+  const { provider, protocol, model, contextWindow } = params
+  const providerKey = managedProviderKey(provider.id)
+  const listed =
+    provider.models.length > 0
+      ? provider.models
+      : [{ id: model, name: model, contextWindow: contextWindow ?? undefined }]
+  const models = listed.map((m) => buildPiModelEntry(m, model, contextWindow))
+  if (!models.some((m) => m.id === model)) {
+    models.unshift(
+      buildPiModelEntry({ id: model, name: model, contextWindow }, model, contextWindow),
+    )
+  }
+  const keyed = params.token !== null && provider.authKind !== 'none'
+  const headers: Record<string, string> = { ...params.customHeaders }
+  // It always sends the key as a bearer token; a gateway that reads `x-api-key` gets that too,
+  // by the name of the variable, which it resolves in a header's value as in the key.
+  if (keyed && provider.authKind === 'x-api-key' && protocol !== 'gemini') {
+    if (!findHeaderInsensitive(headers, 'x-api-key')) headers['x-api-key'] = EXTENSION_KEY_VARIABLE
+  }
+  let baseUrl = params.baseUrl
+  if (protocol === 'gemini') {
+    // Its Google client takes the version as part of the base.
+    const { base, version } = splitGeminiEndpoint(baseUrl)
+    baseUrl = `${base}/${version}`
+  }
+  const payload: ExtensionProviderPayload = {
+    providerKey,
+    name: provider.name,
+    baseUrl,
+    apiKey: EXTENSION_KEY_VARIABLE,
+    api: protocol === 'gemini' ? 'google-generative-ai' : piApiForProtocol(protocol),
+    model,
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    models,
+  }
+  return {
+    env: {
+      [PROVIDER_EXTENSION_VARIABLE]: JSON.stringify([payload]),
+      [EXTENSION_KEY_VARIABLE]: keyed ? params.token! : 'local-no-key',
+    },
+    // The provider extension and the model go before the harness's own words, which end in its
+    // subcommand or mode flag.
+    argsBefore: [
+      '--model',
+      `${providerKey}/${model}`,
+      '-e',
+      `${PRIVATE_DIR_TOKEN}/${PROVIDER_EXTENSION_FILE}`,
+    ],
+    files: { [PROVIDER_EXTENSION_FILE]: PROVIDER_EXTENSION_SOURCE },
+  }
+}
+
 /**
  * 为显式选用模型服务商的 Kettu 会话构建纯静态直连覆盖参数。
  * 严格遵循服务商声明的 `authKind`（bearer / x-api-key / none）与 `headers`，
@@ -724,6 +801,20 @@ export function buildSessionProviderLaunch(
         effortLevels,
       }
     }
+
+    case 'omp':
+      return {
+        ...buildExtensionLaunch({
+          provider: input.provider,
+          protocol: input.protocol,
+          baseUrl,
+          token,
+          model,
+          contextWindow,
+          customHeaders,
+        }),
+        effortLevels,
+      }
 
     case 'pi': {
       const listed =

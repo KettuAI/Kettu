@@ -1730,3 +1730,85 @@ describe('buildSessionProviderLaunch on Kilo Code', () => {
     ).toThrow('cannot use')
   })
 })
+
+describe('buildSessionProviderLaunch on OMP', () => {
+  const secret = 'sk-omp-secret'
+  const binding = { providerId: 'deepseek', mainModel: 'deepseek-chat' }
+
+  function omp(
+    protocol: 'anthropic' | 'chat' | 'responses' | 'gemini',
+    provider: ModelProvider = makeProvider(),
+    apiKey: string | null = secret,
+    baseUrl: string = provider.endpoints[protocol]!,
+  ) {
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'omp',
+      provider,
+      binding,
+      protocol,
+      model: 'deepseek-chat',
+      baseUrl,
+      apiKey,
+    })
+    const [payload] = JSON.parse(spec.env.KETTU_MODEL_PROVIDERS!) as {
+      providerKey: string
+      baseUrl: string
+      apiKey: string
+      api: string
+      headers?: Record<string, string>
+      models: { id: string }[]
+    }[]
+    return { spec, payload: payload! }
+  }
+
+  it('registers the provider through an extension of the run and picks its model by flag', () => {
+    const { spec, payload } = omp('chat')
+
+    expect(payload).toMatchObject({
+      providerKey: 'kettu_deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      api: 'openai-completions',
+    })
+    expect(payload.models.map((model) => model.id)).toEqual(['deepseek-chat'])
+    expect(spec.argsBefore).toEqual([
+      '--model',
+      'kettu_deepseek/deepseek-chat',
+      '-e',
+      '<kettu-private-dir>/kettu-provider.mjs',
+    ])
+    expect(Object.keys(spec.files ?? {})).toEqual(['kettu-provider.mjs'])
+    expect(spec.files?.['kettu-provider.mjs']).toContain('registerProvider')
+  })
+
+  it('names the key by its variable, which the harness resolves, so it is in no argument or file', () => {
+    const { spec, payload } = omp('responses')
+
+    expect(payload.apiKey).toBe('KETTU_PROVIDER_KEY')
+    expect(spec.env.KETTU_PROVIDER_KEY).toBe(secret)
+    expect(spec.env.KETTU_MODEL_PROVIDERS).not.toContain(secret)
+    expect(JSON.stringify(spec.argsBefore)).not.toContain(secret)
+    expect(JSON.stringify(spec.files)).not.toContain(secret)
+  })
+
+  it('adds x-api-key beside the bearer key by variable name, and sends a keyless endpoint a placeholder', () => {
+    const keyed = omp(
+      'anthropic',
+      makeProvider({ authKind: 'x-api-key', headers: { 'X-Tenant': 'acme' } }),
+    )
+    expect(keyed.payload.api).toBe('anthropic-messages')
+    expect(keyed.payload.headers).toEqual({ 'X-Tenant': 'acme', 'x-api-key': 'KETTU_PROVIDER_KEY' })
+
+    const none = omp('chat', makeProvider({ authKind: 'none', isLocal: true }), null)
+    expect(none.payload.headers).toBeUndefined()
+    expect(none.spec.env.KETTU_PROVIDER_KEY).toBe('local-no-key')
+  })
+
+  it('gives a Gemini endpoint its version as part of the base', () => {
+    const provider = makeProvider({
+      endpoints: { gemini: 'https://generativelanguage.example.com' },
+    })
+    const { payload } = omp('gemini', provider)
+    expect(payload.api).toBe('google-generative-ai')
+    expect(payload.baseUrl).toBe('https://generativelanguage.example.com/v1beta')
+  })
+})

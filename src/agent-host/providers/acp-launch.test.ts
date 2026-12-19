@@ -549,6 +549,62 @@ describe('minion', () => {
   })
 })
 
+describe('vtcode', () => {
+  it('picks the provider by flag, and gives it the endpoint and key by its own variables', () => {
+    const chat = launch('vtcode', 'chat')
+    expect(chat.argsBefore).toEqual(['--provider', 'openai', '--model', 'example-model'])
+    expect(chat.env).toMatchObject({
+      OPENAI_BASE_URL: 'https://api.example.com/v1',
+      OPENAI_API_KEY: SECRET,
+    })
+
+    const responses = launch('vtcode', 'responses')
+    expect(responses.argsBefore).toEqual([
+      '--provider',
+      'openresponses',
+      '--model',
+      'example-model',
+    ])
+    expect(responses.env.OPENRESPONSES_BASE_URL).toBe('https://api.example.com/v1')
+
+    // It adds only `/messages` to an Anthropic base, and the version to a Gemini one itself.
+    const anthropic = launch('vtcode', 'anthropic', { baseUrl: 'https://api.example.com' })
+    expect(anthropic.argsBefore?.[1]).toBe('anthropic')
+    expect(anthropic.env.ANTHROPIC_BASE_URL).toBe('https://api.example.com/v1')
+    const gemini = launch('vtcode', 'gemini', { baseUrl: 'https://generativelanguage.example.com' })
+    expect(gemini.argsBefore?.[1]).toBe('gemini')
+    expect(gemini.env.GEMINI_BASE_URL).toBe('https://generativelanguage.example.com/v1beta')
+  })
+
+  it('points every provider it has at this endpoint with this key, so no model id sends a prompt elsewhere', () => {
+    const built = launch('vtcode', 'chat')
+    for (const name of ['DEEPSEEK', 'MOONSHOT', 'ZAI', 'MINIMAX', 'HUGGINGFACE', 'OPENROUTER']) {
+      expect(built.env[`${name}_BASE_URL`]).toBe('https://api.example.com/v1')
+      expect(built.env[`${name}_API_KEY`]).toBe(SECRET)
+    }
+    expect(built.env).toMatchObject({
+      GOOGLE_API_KEY: SECRET,
+      Z_AI_API_KEY: SECRET,
+      HF_TOKEN: SECRET,
+    })
+    expect(JSON.stringify(built.argsBefore)).not.toContain(SECRET)
+  })
+
+  it('keeps an id of a vendor and a model on OpenRouter provider, and refuses ids it would send elsewhere', () => {
+    const slashed = launch('vtcode', 'chat', { model: 'vendor/model-v1.5:free' })
+    expect(slashed.argsBefore).toEqual([
+      '--provider',
+      'openrouter',
+      '--model',
+      'vendor/model-v1.5:free',
+    ])
+    // A colon with no vendor takes it to Ollama, and another protocol cannot keep a vendor's id.
+    expect(() => launch('vtcode', 'chat', { model: 'model-v1.5:free' })).toThrow('cannot use')
+    expect(() => launch('vtcode', 'responses', { model: 'vendor/model' })).toThrow('cannot use')
+    expect(() => launch('vtcode', 'anthropic', { model: 'a b' })).toThrow('cannot use')
+  })
+})
+
 describe('the other plain ACP harnesses', () => {
   it('poolside takes a chat endpoint with its model and the key in its own variables', () => {
     expect(launch('poolside', 'chat', { contextWindow: 200000 }).env).toEqual({
@@ -625,6 +681,7 @@ describe('where the key may go', () => {
     ['mistral-vibe', ['chat', 'responses', 'anthropic']],
     ['codebuddy', ['chat', 'responses']],
     ['minion', ['chat']],
+    ['vtcode', ['chat', 'responses', 'anthropic', 'gemini']],
   ]
   // Junie refers to the variable only when the provider has a key, and sends nothing without one.
   const wantKey = cases.filter(([harness]) => harness !== 'junie')
