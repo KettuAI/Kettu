@@ -190,16 +190,18 @@ export default function UsagePage() {
 
 function Page() {
   const { t } = useTranslation('usage')
-  const { useUsageStore: useStatusStore } = useHostScope()
+  const { useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
   const unavailable = useStatusStore((s) => s.status?.unavailable ?? false)
   const importing = useStatusStore((s) => (s.status?.scanning?.bytes ?? 0) >= IMPORT_SHOWN)
   const fromComputer = useStatusStore((s) => !!s.status?.fromComputer)
+  const settingsFromComputer = useSettingsStore((s) => s.settings.usage.fromComputer)
+  const effectiveFromComputer = fromComputer || settingsFromComputer
   const page = useUsageStore((s) => s.page)
   const error = useUsageStore((s) => s.error)
   // Kettu only or an active drill-down filter can be empty while overall logs are not; keep filters.
   const narrowed = useUsageStore(
     (s) =>
-      (s.filters.scope === 'kettu' && fromComputer) ||
+      (s.filters.scope === 'kettu' && effectiveFromComputer) ||
       s.filters.model !== null ||
       s.filters.project !== null,
   )
@@ -319,12 +321,11 @@ function Page() {
         page={page}
         loading={!page && !error}
         notice={
-          (error || (page && importing)) && (
-            <>
-              {error && <ReadFailed error={error} kept={!!page} />}
-              {page && importing && <ImportProgress alone={false} />}
-            </>
-          )
+          <>
+            {error && <ReadFailed error={error} kept={!!page} />}
+            {page && importing && <ImportProgress alone={false} />}
+            {page && <ExternalLogsBanner />}
+          </>
         }
       />
     )
@@ -571,23 +572,25 @@ function ComputerPicker() {
   )
 }
 
-/** The logs and Kettu's record, or Kettu's record alone, once the logs are counted. */
+/** The logs and Kettu's record, or Kettu's record alone; always shown so users can enable logs in one click. */
 function SourcePicker() {
   const { t } = useTranslation('usage')
-  const { useUsageStore: useStatusStore } = useHostScope()
+  const { useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
   const fromComputer = useStatusStore((s) => s.status?.fromComputer ?? false)
+  const settingsFromComputer = useSettingsStore((s) => s.settings.usage.fromComputer)
+  const logsOn = fromComputer || settingsFromComputer
   const scope = useUsageStore((s) => s.filters.scope)
-  if (!fromComputer) return null
+  const shownValue: UsageScope = logsOn ? scope : 'kettu'
   return (
     <Picker<UsageScope>
       icon={DatabaseIcon}
       label={t('page.scope')}
-      value={scope}
+      value={shownValue}
       choices={[
         {
           value: 'computer',
           label: t('page.scopes.computer'),
-          description: t('page.scopeNotes.computer'),
+          description: logsOn ? t('page.scopeNotes.computer') : t('page.scopeNotes.enableComputer'),
         },
         {
           value: 'kettu',
@@ -595,7 +598,12 @@ function SourcePicker() {
           description: t('page.scopeNotes.kettu'),
         },
       ]}
-      onChange={(next) => setUsageFilters({ scope: next })}
+      onChange={(next) => {
+        if (next === 'computer' && !logsOn) {
+          void useSettingsStore.getState().update({ usage: { fromComputer: true } })
+        }
+        setUsageFilters({ scope: next })
+      }}
     />
   )
 }
@@ -957,6 +965,89 @@ function SyncButton({ away }: { away: boolean }) {
         {failed && !scanning ? t('page.syncFailed') : ''}
       </span>
     </span>
+  )
+}
+
+/** Dismissible banner explaining why external CLI/IDE usage is excluded when local log scanning is off. */
+function ExternalLogsBanner() {
+  const { t } = useTranslation('usage')
+  const onHost = useHostContext()
+  const { useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
+  const host = useUsageHost()
+  const hosts = useOtherHosts()
+  const hostName = useHostName()
+  const scope = useUsageStore((s) => s.filters.scope)
+  const fromComputer = useStatusStore((s) => s.status?.fromComputer ?? false)
+  const settingsFromComputer = useSettingsStore((s) => s.settings.usage.fromComputer)
+  const logsOn = fromComputer || settingsFromComputer
+  const [dismissed, setDismissed] = useState(false)
+
+  if (dismissed) return null
+
+  // Multi-host "All computers" view: flag online hosts whose local log scanning is still off.
+  if (host.kind === 'all' && scope === 'computer') {
+    const missing: string[] = []
+    if (!LOCAL_SCOPE.useSettingsStore.getState().settings.usage.fromComputer) {
+      missing.push(hostName(null))
+    }
+    for (const remote of hosts) {
+      if (remote.connection.state !== 'online') continue
+      const remoteScope = hostScope(remote.id)
+      const remoteOn =
+        remoteScope.useUsageStore.getState().status?.fromComputer ??
+        remoteScope.useSettingsStore.getState().settings.usage.fromComputer
+      if (!remoteOn) missing.push(remote.name)
+    }
+    if (missing.length === 0) return null
+    const names = new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(missing)
+    return (
+      <Notice
+        tone="amber"
+        mark={<Icon icon={InformationCircleIcon} size={16} />}
+        title={t('banner.partialHosts.title')}
+        action={
+          <Button size="sm" variant="ghost" onClick={() => setDismissed(true)}>
+            <Icon icon={Cancel01Icon} size={14} />
+          </Button>
+        }
+      >
+        {t('banner.partialHosts.description', { hosts: names })}
+      </Notice>
+    )
+  }
+
+  if (logsOn) return null
+
+  return (
+    <Notice
+      tone="amber"
+      mark={<Icon icon={InformationCircleIcon} size={16} />}
+      title={t('banner.externalOff.title')}
+      action={
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              void useSettingsStore.getState().update({ usage: { fromComputer: true } })
+              setUsageFilters({ scope: 'computer' })
+            }}
+          >
+            {t('empty.fromComputer', onHost)}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={t('banner.dismiss')}
+            onClick={() => setDismissed(true)}
+          >
+            <Icon icon={Cancel01Icon} size={14} />
+          </Button>
+        </div>
+      }
+    >
+      {t('banner.externalOff.description', onHost)}
+    </Notice>
   )
 }
 

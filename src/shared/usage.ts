@@ -123,6 +123,8 @@ export interface UsageLogStatus {
   error: string | null
   /** Present when an earlier instance of the same harness already scans these canonical folders. */
   sharedWith?: AgentId
+  /** True when the user turned off local log scanning for this agent in Settings. */
+  disabled?: boolean
 }
 
 export interface UsageStatus {

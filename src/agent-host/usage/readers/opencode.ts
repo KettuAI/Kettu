@@ -8,6 +8,7 @@ import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync, type SQLOutputValue, type StatementSync } from 'node:sqlite'
 import type { Platform } from '@shared/platform'
+import type { AgentId } from '@shared/thread'
 import { unchanged } from '../lines'
 import {
   normalizeModel,
@@ -61,6 +62,39 @@ function databasePath(env: ScanContext['env'], home: string, platform: Platform)
   const data = p.join(xdg ? p.resolve(home, xdg) : p.join(home, '.local', 'share'), 'opencode')
   const file = variable('OPENCODE_DB') ?? 'opencode.db'
   return file === ':memory:' ? null : p.resolve(data, file)
+}
+
+function resolveExtraDatabasePath(raw: string, home: string, platform: Platform): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const p = pathModule(platform)
+  const resolved = p.resolve(home, trimmed)
+  if (resolved.endsWith('.db') || resolved.endsWith('.sqlite')) return resolved
+  return p.join(resolved, 'opencode.db')
+}
+
+function databasePaths(
+  env: ScanContext['env'],
+  home: string,
+  platform: Platform,
+  extraPaths?: readonly string[],
+): string[] {
+  const list: string[] = []
+  const primary = databasePath(env, home, platform)
+  if (primary) list.push(primary)
+  for (const extra of extraPaths ?? []) {
+    const resolved = resolveExtraDatabasePath(extra, home, platform)
+    if (resolved) list.push(resolved)
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const file of list) {
+    const key = platform === 'win32' ? file.toLowerCase() : file
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(file)
+  }
+  return out
 }
 
 async function statOf(file: string): Promise<BigIntStats | null> {
@@ -173,7 +207,7 @@ function isComplete(message: Row): boolean {
   return message.completed !== null && message.completed !== undefined
 }
 
-function rowOf(session: Session, message: Row): UsageRow | null {
+function rowOf(session: Session, message: Row, agentId: AgentId): UsageRow | null {
   const id = text(message.id)
   if (!id) return null
   const input = count(message.input)
@@ -186,7 +220,7 @@ function rowOf(session: Session, message: Row): UsageRow | null {
   return {
     key: `opencode:${session.id}:${id}`,
     source: 'log',
-    agentId: AGENT_ID,
+    agentId,
     sessionId: session.id,
     project: session.directory,
     // 1.x names the model in `modelID`; 2.x in `model`, an object with an `id` or a string.
@@ -206,6 +240,7 @@ function readSession(
   statement: StatementSync,
   layout: Layout,
   session: Session,
+  agentId: AgentId,
 ): { rows: UsageRow[]; incomplete: boolean } {
   const rows: UsageRow[] = []
   let incomplete = false
@@ -217,7 +252,7 @@ function readSession(
       incomplete = true
       continue
     }
-    const row = rowOf(session, message)
+    const row = rowOf(session, message, agentId)
     if (row) rows.push(row)
   }
   return { rows, incomplete }
@@ -233,9 +268,12 @@ function readWatermark(cursor: FileCursor | null): number | null {
   }
 }
 
-const cursorOf = (id: string, state: string | null): FileCursor => ({
-  id,
-  agentId: AGENT_ID,
+const cursorIdOf = (agentId: AgentId, id: string): string =>
+  agentId === AGENT_ID ? id : `${agentId}:${id}`
+
+const cursorOf = (agentId: AgentId, id: string, state: string | null): FileCursor => ({
+  id: cursorIdOf(agentId, id),
+  agentId,
   size: 0,
   mtimeNs: 0n,
   offset: 0,
@@ -244,7 +282,7 @@ const cursorOf = (id: string, state: string | null): FileCursor => ({
 })
 
 /** Reads the sessions that changed; resolves false when one of them could not be read. */
-function readDatabase(file: string, context: ScanContext): boolean {
+function readDatabase(file: string, agentId: AgentId, context: ScanContext): boolean {
   const db = new DatabaseSync(file, { readOnly: true, timeout: BUSY_TIMEOUT_MS })
   try {
     const layout = layoutOf(db)
@@ -254,12 +292,13 @@ function readDatabase(file: string, context: ScanContext): boolean {
     for (const session of sessionsOf(db, layout)) {
       context.signal.throwIfAborted()
       const id = `${file}#${session.id}`
-      const cursor = context.cursor(id)
+      const rawCursor = context.cursor(cursorIdOf(agentId, id))
+      const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
       const read = readWatermark(cursor)
       if (read !== null && session.updated <= read) continue
       let found: ReturnType<typeof readSession>
       try {
-        found = readSession(messages, layout, session)
+        found = readSession(messages, layout, session, agentId)
       } catch (error) {
         if (isBusy(error)) throw error
         context.log('warn', `Session ${session.id} could not be read: ${(error as Error).message}`)
@@ -268,7 +307,9 @@ function readDatabase(file: string, context: ScanContext): boolean {
       }
       const before = cursor?.state ?? null
       const state = found.incomplete ? before : JSON.stringify({ updated: session.updated })
-      if (found.rows.length > 0 || state !== before) context.commit(found.rows, cursorOf(id, state))
+      if (found.rows.length > 0 || state !== before) {
+        context.commit(found.rows, cursorOf(agentId, id, state))
+      }
     }
     return complete
   } finally {
@@ -276,32 +317,53 @@ function readDatabase(file: string, context: ScanContext): boolean {
   }
 }
 
-async function scan(context: ScanContext): Promise<boolean> {
-  const file = databasePath(context.env, context.home, context.platform)
-  if (!file) return false
-  const change = await changeOf(file)
-  if (!change) return false
-  if (unchanged(context.cursor(file), change.size, change.mtimeNs)) return true
-  context.signal.throwIfAborted()
-  context.plan(1, change.bytes)
-  try {
-    if (readDatabase(file, context)) {
-      context.commit([], { ...cursorOf(file, null), size: change.size, mtimeNs: change.mtimeNs })
-    }
-  } catch (error) {
-    if (!isBusy(error)) throw error
-    context.log('info', `The database is busy; it is read again at the next scan`)
-  } finally {
-    context.done(change.bytes)
+export function createOpenCodeReader(agentId: AgentId = AGENT_ID): LogReader {
+  return {
+    agentId,
+    locations(env, home, platform = process.platform, extraPaths) {
+      return databasePaths(env, home, platform, extraPaths)
+    },
+    forAgent: (id) => createOpenCodeReader(id),
+    async scan(context) {
+      const files = databasePaths(context.env, context.home, context.platform, context.extraPaths)
+      let foundAny = false
+      const pending: { file: string; change: Change }[] = []
+      for (const file of files) {
+        const change = await changeOf(file)
+        if (!change) continue
+        foundAny = true
+        const rawCursor = context.cursor(cursorIdOf(agentId, file))
+        const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
+        if (unchanged(cursor, change.size, change.mtimeNs)) continue
+        pending.push({ file, change })
+      }
+      if (!foundAny) return false
+      if (pending.length === 0) return true
+      context.signal.throwIfAborted()
+      context.plan(
+        pending.length,
+        pending.reduce((sum, item) => sum + item.change.bytes, 0),
+      )
+      for (const { file, change } of pending) {
+        context.signal.throwIfAborted()
+        try {
+          if (readDatabase(file, agentId, context)) {
+            context.commit([], {
+              ...cursorOf(agentId, file, null),
+              size: change.size,
+              mtimeNs: change.mtimeNs,
+            })
+          }
+        } catch (error) {
+          if (!isBusy(error)) throw error
+          context.log('info', `The database is busy; it is read again at the next scan`)
+        } finally {
+          context.done(change.bytes)
+        }
+      }
+      return true
+    },
   }
-  return true
 }
 
-export const opencodeReader: LogReader = {
-  agentId: AGENT_ID,
-  locations(env, home) {
-    const file = databasePath(env, home, process.platform)
-    return file ? [file] : []
-  },
-  scan,
-}
+export const opencodeReader: LogReader = createOpenCodeReader()

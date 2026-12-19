@@ -2,9 +2,11 @@
 // usage record) with confirmed token counts, respecting PI_CODING_AGENT_DIR,
 // PI_CODING_AGENT_SESSION_DIR and settings.json sessionDir.
 
-import type { Dirent } from 'node:fs'
+import { existsSync, type Dirent } from 'node:fs'
 import { readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
+import type { Platform } from '@shared/platform'
+import type { AgentId } from '@shared/thread'
 import { piSessionsDir, piSessionsLocation } from '../../pi/session-files'
 import {
   parsePiSessionHeader,
@@ -128,7 +130,11 @@ async function listLogs(root: string, log: ScanContext['log']): Promise<string[]
   return files
 }
 
-async function changedLogs(files: readonly string[], context: ScanContext): Promise<Pending[]> {
+async function changedLogs(
+  files: readonly string[],
+  context: ScanContext,
+  agentId: AgentId,
+): Promise<Pending[]> {
   const pending = await Promise.all(
     files.map(async (file): Promise<Pending | null> => {
       let info
@@ -142,7 +148,8 @@ async function changedLogs(files: readonly string[], context: ScanContext): Prom
       }
       if (!info.isFile()) return null
       const size = Number(info.size)
-      const cursor = context.cursor(file)
+      const rawCursor = context.cursor(file)
+      const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
       if (unchanged(cursor, size, info.mtimeNs)) return null
       const bytes = cursor && cursor.offset <= size ? size - cursor.offset : size
       return { file, cursor, bytes }
@@ -162,6 +169,7 @@ function readRecord(
   file: string,
   lineEnd: number,
   fallbackAt: number,
+  agentId: AgentId,
 ): UsageRow | null {
   const header = parsePiSessionHeader(record)
   if (header) {
@@ -192,7 +200,7 @@ function readRecord(
     return {
       key,
       source: 'log',
-      agentId: AGENT_ID,
+      agentId,
       sessionId: state.sessionId,
       project: state.project,
       model: rawModel ? normalizeModel(rawModel) : '',
@@ -223,7 +231,7 @@ function readRecord(
     return {
       key,
       source: 'log',
-      agentId: AGENT_ID,
+      agentId,
       sessionId: state.sessionId,
       project: state.project,
       model: rawModel ? normalizeModel(rawModel) : '',
@@ -246,6 +254,7 @@ async function readLog(
   file: string,
   cursor: FileCursor | null,
   signal: AbortSignal,
+  agentId: AgentId,
 ): Promise<{ rows: UsageRow[]; cursor: FileCursor }> {
   const log = await openLog(file)
   let start = await resumeOffset(log.source, cursor)
@@ -275,7 +284,7 @@ async function readLog(
         return
       }
       if (!record) return
-      const row = readRecord(record, state, file, lineEnd, fallbackAt)
+      const row = readRecord(record, state, file, lineEnd, fallbackAt, agentId)
       if (row) rows.push(row)
     },
     { signal },
@@ -285,7 +294,7 @@ async function readLog(
     rows,
     cursor: {
       id: file,
-      agentId: AGENT_ID,
+      agentId,
       size: log.size,
       mtimeNs: log.mtimeNs,
       offset,
@@ -295,32 +304,76 @@ async function readLog(
   }
 }
 
-export const piReader: LogReader = {
-  agentId: AGENT_ID,
-
-  locations: (env, home) => [piSessionsLocation(env, home, process.platform)],
-
-  async scan(context) {
-    const root = await piSessionsDir(context.env, context.home, context.platform)
-    const files = await listLogs(root, context.log)
-    if (!files) return false
-    const pending = await changedLogs(files, context)
-    context.plan(
-      pending.length,
-      pending.reduce((sum, item) => sum + item.bytes, 0),
-    )
-    for (const item of pending) {
-      context.signal.throwIfAborted()
-      let read
-      try {
-        read = await readLog(item.file, item.cursor, context.signal)
-      } catch (error) {
-        if (context.signal.aborted) throw error
-        context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
-      }
-      if (read) context.commit(read.rows, read.cursor)
-      context.done(item.bytes)
-    }
-    return true
-  },
+function resolveExtraPiRoot(raw: string, home: string, platform: Platform): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const resolved = p.resolve(home, trimmed)
+  const nested = p.join(resolved, 'sessions')
+  if (p.basename(resolved) !== 'sessions' && existsSync(nested)) return nested
+  return resolved
 }
+
+export function createPiReader(agentId: AgentId = AGENT_ID): LogReader {
+  return {
+    agentId,
+
+    locations(env, home, platform = process.platform, extraPaths) {
+      const roots = [piSessionsLocation(env, home, platform)]
+      for (const extra of extraPaths ?? []) {
+        const resolved = resolveExtraPiRoot(extra, home, platform)
+        if (resolved && !roots.includes(resolved)) roots.push(resolved)
+      }
+      return roots
+    },
+
+    forAgent: (id) => createPiReader(id),
+
+    async scan(context) {
+      const primary = await piSessionsDir(context.env, context.home, context.platform)
+      const roots = [primary]
+      for (const extra of context.extraPaths ?? []) {
+        const resolved = resolveExtraPiRoot(extra, context.home, context.platform)
+        if (resolved && !roots.includes(resolved)) roots.push(resolved)
+      }
+      let foundAny = false
+      const seenFiles = new Set<string>()
+      const files: string[] = []
+      const keyOf = (file: string): string =>
+        context.platform === 'win32' ? file.toLowerCase() : file
+      for (const root of roots) {
+        const listed = await listLogs(root, context.log)
+        if (!listed) continue
+        foundAny = true
+        for (const file of listed) {
+          const real = await realpath(file).catch(() => path.resolve(file))
+          const key = keyOf(real)
+          if (seenFiles.has(key)) continue
+          seenFiles.add(key)
+          files.push(file)
+        }
+      }
+      if (!foundAny) return false
+      const pending = await changedLogs(files, context, agentId)
+      context.plan(
+        pending.length,
+        pending.reduce((sum, item) => sum + item.bytes, 0),
+      )
+      for (const item of pending) {
+        context.signal.throwIfAborted()
+        let read
+        try {
+          read = await readLog(item.file, item.cursor, context.signal, agentId)
+        } catch (error) {
+          if (context.signal.aborted) throw error
+          context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
+        }
+        if (read) context.commit(read.rows, read.cursor)
+        context.done(item.bytes)
+      }
+      return true
+    },
+  }
+}
+
+export const piReader: LogReader = createPiReader()
