@@ -5563,7 +5563,7 @@ export class AgentHost {
 
   /** `host:account`: updates the active Kettu account scoping artifact ownership and isolation. */
   setAccount(accountId: string | null): void {
-    this.artifacts.setAccount(accountId)
+    void this.artifacts.setAccount(accountId)
     if (accountId === this.accountId) return
     this.accountId = accountId
     this.syncWebhookRoute()
@@ -9356,8 +9356,10 @@ export class AgentHost {
         this.computerRouter.shutdown(),
         stopAgyWorker(),
       ])
+      await this.artifactService.stop()
+      await this.artifacts.flush()
+      this.artifacts.canvases.dropAll()
       await Promise.all([
-        this.artifactService.stop(),
         this.htmlPreviews.stop(),
         this.providerLibrary.flush(),
         this.projects.flush(),
