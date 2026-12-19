@@ -66,6 +66,17 @@ import { ComputerCard } from './computers'
 import { AgentsDialog, SkillAgentsDialog } from './dialogs'
 import { useConnection } from './hooks'
 import { AgentPicker } from './install'
+import {
+  mcpInstallHostKey as hostKey,
+  resolveMcpInstallAgents,
+  resolveMcpInstallEffectiveStage,
+  resolveMcpInstallOAuthView,
+  resolveMcpInstallReadyHostId,
+  resolveMcpInstallTargetHostId,
+  type McpInstallSignInState,
+  type McpInstallStage,
+  type SignInOutcome,
+} from './install-dialog-state'
 import { usePickedComputers } from './computer-picks'
 import { AgentsNote, SheetComputers } from './install-picker'
 import { mcpExamplePrompts } from './item-page-model'
@@ -304,12 +315,6 @@ function ReadySheetView({
   )
 }
 
-/** A computer's key in the maps that say what became of its sign-in. */
-const hostKey = (id: string | null): string => id ?? 'local'
-
-/** What a person did with the sign-in of one computer, when several sign in one after another. */
-type SignInOutcome = 'done' | 'skipped'
-
 /** Signing in on several computers, one after another: who is done, who is up, who is next. */
 function SignInSteps({
   computers,
@@ -409,31 +414,41 @@ function McpInstallBody({
   const several = targets.length > 1
 
   const [chosenAgents, setAgents] = useState<AgentChoice>('all')
-  // Agent ids belong to one computer, so a choice only counts while one computer is picked.
-  const agents: AgentChoice = several ? 'all' : chosenAgents
   const [values, setValues] = useState<Record<string, string>>({})
   const [revealed, setRevealed] = useState<Record<string, boolean>>({})
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState<string | null>(null)
-  const [stage, setStage] = useState<'form' | 'oauth' | 'ready'>('form')
+  const [stage, setStage] = useState<McpInstallStage>('form')
   const [reopening, setReopening] = useState(false)
   const [installingMany, setInstallingMany] = useState(false)
+  // Pins the target host of a single-computer submit so marking it installed in multi-host mode
+  // does not drop it from `targets` and flip `targetScope` back to LOCAL_SCOPE mid-OAuth or on Ready.
+  const [submittedHostId, setSubmittedHostId] = useState<string | null | undefined>(undefined)
   // Several computers: the order they sign in, and what became of each.
-  const [signIn, setSignIn] = useState<{
-    order: (string | null)[]
-    outcome: Record<string, SignInOutcome>
-  } | null>(null)
+  const [signIn, setSignIn] = useState<McpInstallSignInState | null>(null)
   const started = useRef(new Set<string>())
   // What several computers installed at once came to, when no sign-in is involved.
-  const [batchReady, setBatchReady] = useState<{ ready: string[]; failed: string[] } | null>(null)
+  const [batchReady, setBatchReady] = useState<{
+    ready: string[]
+    failed: string[]
+    targetHostId: string | null
+  } | null>(null)
+  // Agent ids belong to one computer, so a choice only counts while one computer is picked.
+  const agents: AgentChoice = resolveMcpInstallAgents({
+    several,
+    signIn,
+    batchReady: batchReady !== null,
+    chosenAgents,
+  })
 
   // The computer the sheet works with now: the next one to sign in, or the only one.
   const nowId = signIn?.order.find((id) => !signIn.outcome[hostKey(id)])
-  const targetHostId: string | null = signIn
-    ? nowId !== undefined
-      ? nowId
-      : (signIn.order[signIn.order.length - 1] ?? null)
-    : (targets[0] ?? null)
+  const targetHostId = resolveMcpInstallTargetHostId({
+    signIn,
+    nowId,
+    submittedHostId,
+    targets,
+  })
   const targetScope: HostScope = targetHostId === null ? LOCAL_SCOPE : hostScope(targetHostId)
 
   const oauth = oauthFlow(server.spec)
@@ -456,15 +471,18 @@ function McpInstallBody({
           failed: signIn.order
             .filter((id) => signIn.outcome[hostKey(id)] === 'skipped')
             .map((id) => hostName(id)),
+          targetHostId: resolveMcpInstallReadyHostId(settledIds),
         }
       : null
   const readyOn = signInReady ?? batchReady
 
-  const effectiveStage = signInReady
-    ? 'ready'
-    : stage === 'oauth' && !signIn && !flow && connection?.state === 'connected'
-      ? 'ready'
-      : stage
+  const effectiveStage = resolveMcpInstallEffectiveStage({
+    stage,
+    signIn,
+    signInReady: signInReady !== null,
+    flow,
+    connection,
+  })
 
   const remoteBrowser = oauth === 'browser' && opensBrowserOnHost(targetScope, server.spec)
   const targetHostLabel = hostName(targetHostId)
@@ -523,17 +541,24 @@ function McpInstallBody({
     if (oauth) {
       setStage('oauth')
       if (several) setSignIn({ order: targets, outcome: {} })
-      else void connectServer(targetScope, server, agents)
+      else {
+        setSubmittedHostId(targetHostId)
+        void connectServer(targetScope, server, agents)
+      }
       return
     }
     const trimmed = Object.fromEntries(
       Object.entries(values).map(([key, value]) => [key, value.trim()]),
     )
     if (!several) {
+      const submitted = targetHostId
       const ok = await installServer(targetScope, server, agents, trimmed, {
         silentToast: true,
       })
-      if (ok) setStage('ready')
+      if (ok) {
+        setSubmittedHostId(submitted)
+        setStage('ready')
+      }
       return
     }
     setInstallingMany(true)
@@ -561,9 +586,11 @@ function McpInstallBody({
       )
       return
     }
+    const readyHostIds = ready.map((result) => result.hostId)
     setBatchReady({
       ready: ready.map((result) => result.hostName),
       failed: results.filter((result) => !result.ok).map((result) => result.hostName),
+      targetHostId: resolveMcpInstallReadyHostId(readyHostIds),
     })
     setStage('ready')
   }
@@ -612,9 +639,7 @@ function McpInstallBody({
         server={server}
         account={account}
         agents={agents}
-        targetHostId={
-          readyOn ? (targets.includes(null) ? null : (targets[0] ?? null)) : targetHostId
-        }
+        targetHostId={readyOn ? readyOn.targetHostId : targetHostId}
         several={readyOn ?? undefined}
         onClose={handleClose}
       />
@@ -622,6 +647,7 @@ function McpInstallBody({
   }
 
   if (effectiveStage === 'oauth') {
+    const oauthView = resolveMcpInstallOAuthView(flow)
     const onHost = opensBrowserOnHost(targetScope)
     const openedOnHost = flow?.start?.kind === 'browser' && flow.start.openedOnHost === true
     const canReopen = !onHost || openedOnHost
@@ -658,7 +684,7 @@ function McpInstallBody({
               failed={flow?.phase === 'failed'}
             />
           )}
-          {flow?.phase === 'waiting' && flow.start?.kind === 'device' ? (
+          {oauthView === 'device' && flow?.start?.kind === 'device' ? (
             <div className="mx-codepanel" role="status">
               <span className="mx-codepanel__lbl">
                 {t('installSheet.enterCodeAt')} <b>{stripUrlScheme(flow.start.verificationUri)}</b>
@@ -681,7 +707,7 @@ function McpInstallBody({
               </div>
               <DeviceExpiryLine service={server.title} expiresAt={flow.start.expiresAt} />
             </div>
-          ) : flow?.phase === 'waiting' && flow.start?.kind === 'browser' ? (
+          ) : oauthView === 'browser' && flow?.start?.kind === 'browser' ? (
             <div className="mx-codepanel" role="status">
               <span className="mx-codepanel__wait">
                 <span className="ui-as-spinner" aria-hidden="true" />
@@ -713,7 +739,7 @@ function McpInstallBody({
                 )}
               </div>
             </div>
-          ) : flow?.phase === 'failed' ? (
+          ) : oauthView === 'failed' && flow?.phase === 'failed' ? (
             <div className="mx-errbox" role="alert">
               <span className="mx-errbox__ic" aria-hidden="true">
                 <Icon icon={Alert02Icon} size={16} />
@@ -764,7 +790,7 @@ function McpInstallBody({
                   </Button>
                 )}
               </>
-            ) : flow?.phase === 'failed' ? (
+            ) : oauthView === 'failed' && flow?.phase === 'failed' ? (
               <>
                 <Button size="md" variant="ghost" onClick={handleClose}>
                   {t('common:actions.close')}
