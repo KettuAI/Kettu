@@ -63,6 +63,22 @@ export const ToolBody = memo(function ToolBody({
   const revealNonce = useFindRevealNonce(sessionId, entryId)
   const full = entry ? shouldAutoExpandFull(toolCallStatus(entry.status), prefs) : false
   const fullKey = expandPrefsKey(prefs)
+  const toolKind = entry?.toolKind
+  const title = entry?.title
+  const locations = entry?.locations
+  const rawInput = entry?.rawInput
+  const command = useMemo(() => {
+    if (!toolKind || title === undefined || !locations || needsFull) return null
+    const label = toolLabel({ toolKind, title, locations, rawInput }, projectPath)
+    return label.kind === 'command' ? label.target : null
+  }, [toolKind, title, locations, rawInput, needsFull, projectPath])
+  const entryContent = entry?.content
+  // A command's output shows under it, in the same block, as a terminal prints it.
+  const extracted = useMemo(
+    () =>
+      entryContent && !needsFull && command ? extractCommandContent(entryContent, command) : null,
+    [entryContent, needsFull, command],
+  )
   if (!entry) return null
   if (needsFull) {
     return activeError ? (
@@ -80,10 +96,6 @@ export const ToolBody = memo(function ToolBody({
       </div>
     )
   }
-  const label = toolLabel(entry, projectPath, entry.status === 'completed')
-  const command = label.kind === 'command' ? label.target : null
-  // A command's output shows under it, in the same block, as a terminal prints it.
-  const extracted = command ? extractCommandContent(entry.content, command) : null
   const output = extracted?.output ?? null
   const content = extracted ? extracted.rest : entry.content.map((item, index) => ({ item, index }))
   const visibleContent =
