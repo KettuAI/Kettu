@@ -17,10 +17,13 @@ export interface ScanRequest {
   platform: Platform
 }
 
-/** How one agent's part of a scan went; `found` is false when its logs are not there. */
+/**
+ * How one agent's part of a scan went; `found` is false when its logs are not there, or null when
+ * scanning failed before it could tell.
+ */
 export interface ScanResult {
   agentId: AgentId
-  found: boolean
+  found: boolean | null
   error: string | null
 }
 
