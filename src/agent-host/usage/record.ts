@@ -1,12 +1,13 @@
 // Kettu's own record: a turn's rows, one per model, from what its agent reported.
 
-import type { AgentId, TokenTotals, TurnModelUsage, TurnUsage } from '@shared/thread'
+import { harnessOf } from '@shared/agents'
+import type { AgentId, HarnessId, TokenTotals, TurnModelUsage, TurnUsage } from '@shared/thread'
 import { turnModelTotalTokens } from '@shared/turn-usage'
 import type { ModelTokens } from '../connection'
 import { estimateRowCost, normalizeModel, PRICES, type UsageRow } from './model'
 
-/** Agents whose output leaves the reasoning out, so the total adds it (OpenCode's own does). */
-const REASONING_APART: ReadonlySet<AgentId> = new Set(['opencode'])
+/** Harnesses whose output leaves the reasoning out, so the total adds it (OpenCode's own does). */
+const REASONING_APART: ReadonlySet<HarnessId> = new Set(['opencode'])
 
 export interface RecordedTurn {
   /** Kettu's session id. */
@@ -31,7 +32,7 @@ export function recordRows(turn: RecordedTurn): UsageRow[] {
       : turn.tokens
         ? [{ model: turn.model ?? '', tokens: turn.tokens }]
         : []
-  const apart = REASONING_APART.has(turn.agentId)
+  const apart = REASONING_APART.has(harnessOf(turn.agentId))
   const rows = new Map<string, UsageRow>()
   for (const { model: name, tokens } of reported) {
     const model = normalizeModel(name)

@@ -166,7 +166,7 @@ export function BreakdownCard({
     )
     const nameOf = (row: BreakdownRow) =>
       grouping === 'agent'
-        ? usageAgentName(row.key as AgentId)
+        ? usageAgentName(row.key as AgentId, summary.agents)
         : grouping === 'project'
           ? (row.name ?? t('breakdown.noProject'))
           : (row.name ?? t('breakdown.unknownModel'))

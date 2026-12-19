@@ -1,12 +1,15 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { inUsageWorker } from '../testing/usage-worker'
 import { SCHEMA_VERSION, UsageDb } from './db'
+import { eachLine, type ByteSource } from './lines'
 import { UsageManager } from './manager'
-import { priceFor, type LogReader, type UsageRow } from './model'
+import { priceFor, PRICES, type LogReader, type UsageRow } from './model'
+import { claudeReader } from './readers/claude'
+import { recordRows } from './record'
 import { keepsNewer } from './rows'
 import { startUsageService } from './service'
 import { UsageStore } from './store'
@@ -77,7 +80,14 @@ describe('priceFor variant matching', () => {
     expect(priceFor('claude-opus-5-5-max')).toEqual(priceFor('claude-opus-5-5'))
     expect(priceFor('gemini-3.8-flash-n')).toEqual(priceFor('gemini-3.8-flash'))
     expect(priceFor('gemini-3.7-flash-tiered')).toEqual(priceFor('gemini-3.7-flash'))
-    expect(priceFor('gemini-3-flash-a')).toEqual(priceFor('gemini-3-flash-preview'))
+    expect(priceFor('gemini-3-flash-a')).toEqual(priceFor('gemini-3-flash'))
+    const previewOnly = Object.keys(PRICES.models).find(
+      (k) => k.endsWith('-preview') && !PRICES.models[k.slice(0, -'-preview'.length)],
+    )
+    expect(previewOnly).toBeDefined()
+    expect(priceFor(`${previewOnly!.slice(0, -'-preview'.length)}-a`)).toEqual(
+      priceFor(previewOnly!),
+    )
     expect(priceFor('non-existent-model-xyz')).toBeNull()
   })
 })
@@ -1353,5 +1363,316 @@ describe('usage.db incremental freelist reclamation', () => {
     expect(finalFreelist).toBe(0)
     expect(remainingKettu).toBe(600)
     expect(statSync(file).size).toBeLessThan(bloatedBytes * 0.6)
+  })
+})
+
+describe('usage pricing, incremental import, and aggregation accuracy', () => {
+  it('prices suffixed variant models in SQL summary and totals via priceFor (#7246)', () => {
+    const file = tempFile()
+    const at = Date.UTC(2026, 11, 18, 8, 0, 0)
+    const dayStart = Date.UTC(2026, 11, 18, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 19, 0, 0, 0)
+    const variantModel = 'claude-opus-5-5-high'
+    const resolved = priceFor(variantModel)
+    expect(resolved).not.toBeNull()
+
+    const db = UsageDb.open(file, () => {})
+    try {
+      db.write([
+        {
+          key: 'k:variant:1',
+          source: 'log',
+          agentId: 'antigravity~work',
+          sessionId: 's1',
+          project: '/repo',
+          model: variantModel,
+          at,
+          input: 100_000,
+          output: 20_000,
+          reasoning: null,
+          cacheRead: 500_000,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+      ])
+      const liveSummary = db.summary([dayStart, dayEnd], dayStart, dayEnd, {
+        'antigravity~work': 'log',
+      })
+      expect(liveSummary.models[0]?.cost).toBeGreaterThan(0)
+      expect(liveSummary.models[0]?.unpricedTokens).toBe(0)
+      expect(liveSummary.models[0]?.cacheSaved).toBeGreaterThan(0)
+    } finally {
+      db.close()
+    }
+
+    // Reopening from disk must also resolve stored variant models from buckets into temp.prices.
+    const reopened = UsageDb.open(file, () => {})
+    try {
+      const totals = reopened.totals(dayStart, dayEnd, { 'antigravity~work': 'log' })
+      expect(totals[0]?.cost).toBeGreaterThan(0)
+      expect(totals[0]?.unpricedTokens).toBe(0)
+      expect(totals[0]?.cacheSaved).toBeGreaterThan(0)
+    } finally {
+      reopened.close()
+    }
+  })
+
+  it('preserves final cacheWrite1h breakdown across incremental Claude log imports (#7565)', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'kettu-claude-1h-'))
+    dirs.push(root)
+    const projectDir = path.join(root, 'projects', 'demo')
+    mkdirSync(projectDir, { recursive: true })
+    const logFile = path.join(projectDir, 'sess.jsonl')
+    const line1 = JSON.stringify({
+      type: 'assistant',
+      timestamp: '2026-12-18T10:00:00.000Z',
+      sessionId: 's1',
+      cwd: '/repo',
+      message: {
+        id: 'msg-1h',
+        model: 'claude-sonnet-5-5',
+        stop_reason: null,
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          cache_creation_input_tokens: 1200,
+          cache_creation: { ephemeral_1h_input_tokens: 0 },
+        },
+      },
+    })
+    const line2 = JSON.stringify({
+      type: 'assistant',
+      timestamp: '2026-12-18T10:00:01.000Z',
+      sessionId: 's1',
+      cwd: '/repo',
+      message: {
+        id: 'msg-1h',
+        model: 'claude-sonnet-5-5',
+        stop_reason: 'end_turn',
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          cache_creation_input_tokens: 1200,
+          cache_creation: { ephemeral_1h_input_tokens: 1200 },
+        },
+      },
+    })
+
+    const splitFile = tempFile()
+    const freshFile = tempFile()
+    const scanOnce = async (db: UsageDb): Promise<void> => {
+      await claudeReader.scan({
+        env: { CLAUDE_CONFIG_DIR: root },
+        home: root,
+        platform: process.platform,
+        signal: new AbortController().signal,
+        cursor: (id) => db.cursor(id),
+        commit: (rows, cursor) => {
+          db.write(rows, cursor)
+        },
+        plan: () => {},
+        done: () => {},
+        log: () => {},
+      })
+    }
+
+    const splitDb = UsageDb.open(splitFile, () => {})
+    const freshDb = UsageDb.open(freshFile, () => {})
+    try {
+      writeFileSync(logFile, `${line1}\n`)
+      await scanOnce(splitDb)
+      writeFileSync(logFile, `${line1}\n${line2}\n`)
+      await scanOnce(splitDb)
+      await scanOnce(freshDb)
+
+      const from = Date.UTC(2026, 11, 18, 0, 0, 0)
+      const to = Date.UTC(2026, 11, 19, 0, 0, 0)
+      const splitTotals = splitDb.totals(from, to, { 'claude-code': 'log' })
+      const freshTotals = freshDb.totals(from, to, { 'claude-code': 'log' })
+      expect(splitTotals[0]?.cost).toBeCloseTo(freshTotals[0]?.cost ?? -1, 10)
+    } finally {
+      splitDb.close()
+      freshDb.close()
+    }
+
+    const baseRow: UsageRow = {
+      key: 'claude:m',
+      source: 'log',
+      agentId: 'claude-code',
+      sessionId: 's1',
+      project: '/repo',
+      model: 'claude-sonnet-5-5',
+      at: 1000,
+      input: 10,
+      output: 5,
+      reasoning: null,
+      cacheRead: 0,
+      cacheWrite: 1200,
+      cacheWrite1h: 0,
+      turn: 0,
+    }
+    expect(keepsNewer(baseRow, { ...baseRow, cacheWrite1h: 1200 })).toBe(true)
+    expect(keepsNewer({ ...baseRow, cacheWrite1h: 1200 }, baseRow)).toBe(false)
+  })
+
+  it('eachLine avoids quadratic buffer copying, catches split needles, and preserves incomplete tail offset (#7564)', async () => {
+    const chunkBytes = 1024 * 64
+    const chunkCount = 32
+    const chunks: Buffer[] = Array.from({ length: chunkCount }, () => Buffer.alloc(chunkBytes, 0x61))
+    chunks.push(Buffer.from('\n'))
+    const source: ByteSource = {
+      length: chunkBytes * chunkCount + 1,
+      read: async () => Buffer.alloc(0),
+      async *chunks() {
+        for (const chunk of chunks) yield chunk
+      },
+    }
+
+    let copiedBytes = 0
+    const origConcat = Buffer.concat
+    const spy = vi.spyOn(Buffer, 'concat').mockImplementation((list, totalLength) => {
+      const res = origConcat(list, totalLength)
+      copiedBytes += res.length
+      return res
+    })
+    const seen: string[] = []
+    try {
+      const end = await eachLine(source, 0, (text) => seen.push(text), { contains: '"usage"' })
+      expect(seen).toHaveLength(0)
+      expect(end).toBe(chunkBytes * chunkCount + 1)
+      // Unmatched multi-chunk lines only inspect small needle overlaps, never quadratic copies.
+      expect(copiedBytes).toBeLessThan(chunkBytes)
+    } finally {
+      spy.mockRestore()
+    }
+
+    // Needle spanning a chunk boundary and an incomplete trailing line without newline.
+    const splitParts = [
+      Buffer.from('{"a":"xx"us'),
+      Buffer.from('age":1}\n{"partial":true'),
+    ]
+    const splitSource: ByteSource = {
+      length: splitParts[0]!.length + splitParts[1]!.length,
+      read: async () => Buffer.alloc(0),
+      async *chunks() {
+        for (const part of splitParts) yield part
+      },
+    }
+    const matched: { text: string; end: number }[] = []
+    const offset = await eachLine(
+      splitSource,
+      0,
+      (text, end) => matched.push({ text, end }),
+      { contains: '"usage"' },
+    )
+    expect(matched).toEqual([{ text: '{"a":"xx"usage":1}', end: 19 }])
+    expect(offset).toBe(19)
+  })
+
+  it('merges worktree cacheSaved in UsageManager.summary and counts reasoning apart for opencode~* (#7415)', async () => {
+    const file = tempFile()
+    const at = Date.UTC(2026, 11, 18, 9, 0, 0)
+    const dayStart = Date.UTC(2026, 11, 18, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 19, 0, 0, 0)
+
+    const directDb = UsageDb.open(file, () => {})
+    try {
+      directDb.write([
+        {
+          key: 'k:wt:1',
+          source: 'kettu',
+          agentId: 'claude-code',
+          sessionId: 's1',
+          project: '/repo-wt-1',
+          model: 'claude-sonnet-5-5',
+          at,
+          input: 1000,
+          output: 200,
+          reasoning: null,
+          cacheRead: 100_000,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+        {
+          key: 'k:wt:2',
+          source: 'kettu',
+          agentId: 'claude-code',
+          sessionId: 's2',
+          project: '/repo-wt-2',
+          model: 'claude-sonnet-5-5',
+          at,
+          input: 1000,
+          output: 200,
+          reasoning: null,
+          cacheRead: 200_000,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+    } finally {
+      directDb.close()
+    }
+
+    const store = new UsageStore({
+      file,
+      createWorker: (dbFile) => inUsageWorker(dbFile, []),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    let statsLoaded!: () => void
+    const ready = new Promise<void>((resolve) => {
+      statsLoaded = resolve
+    })
+    const manager = new UsageManager({
+      store,
+      readers: [],
+      fromComputer: false,
+      platform: 'darwin',
+      home: '/home/u',
+      env: async () => ({}),
+      isScratch: () => false,
+      worktreeProject: (folder) => (folder.startsWith('/repo-wt-') ? '/repo' : null),
+      log: () => {},
+      changed: () => {},
+      status: (st) => {
+        if (st.recordSince !== null) statsLoaded()
+      },
+      timings: { firstScanMs: 60_000, intervalMs: 60_000 },
+    })
+    try {
+      manager.start()
+      await ready
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'kettu')
+      expect(summary.projects).toHaveLength(1)
+      expect(summary.projects[0]?.project).toBe('/repo')
+      expect(summary.projects[0]?.cacheSaved).toBeCloseTo(summary.days[0]?.cacheSaved ?? -1, 10)
+    } finally {
+      await manager.close()
+    }
+
+    const rows = recordRows({
+      sessionId: 's-oc',
+      acpSessionId: 'acp-oc',
+      agentId: 'opencode~work',
+      project: '/repo',
+      turnEntryId: 'e1',
+      at,
+      tokens: {
+        total: 1500,
+        input: 1000,
+        output: 300,
+        thought: 200,
+        cacheRead: null,
+        cacheWrite: null,
+      },
+      models: [],
+      model: 'claude-sonnet-5-5',
+    })
+    expect(rows[0]?.reasoning).toBe(200)
   })
 })

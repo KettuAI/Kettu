@@ -732,6 +732,7 @@ function mergeProjects(rows: ProjectUsage[]): ProjectUsage[] {
     known.cost =
       known.cost === null && row.cost === null ? null : (known.cost ?? 0) + (row.cost ?? 0)
     known.unpricedTokens += row.unpricedTokens
+    known.cacheSaved += row.cacheSaved
     known.input += row.input
     known.output += row.output
     known.reasoning += row.reasoning
