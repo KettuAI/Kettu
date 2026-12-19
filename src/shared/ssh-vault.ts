@@ -395,6 +395,8 @@ export interface SshCredentialUpsertInput {
   authType: SshAuthType
   privateKey?: string
   passphrase?: string
+  /** Explicitly removes a saved passphrase when editing an existing `key_file` credential. */
+  clearPassphrase?: boolean
   password?: string
   keyFilePath?: string
   agentProvider?: SshAgentProvider
@@ -644,6 +646,7 @@ export function isSameQuickSshCredentialInput(
     a.authType === b.authType &&
     a.privateKey === b.privateKey &&
     (a.passphrase ?? '') === (b.passphrase ?? '') &&
+    Boolean(a.clearPassphrase) === Boolean(b.clearPassphrase) &&
     a.password === b.password &&
     a.keyFilePath === b.keyFilePath &&
     a.agentProvider === b.agentProvider &&

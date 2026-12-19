@@ -936,6 +936,12 @@ export class SshVault {
   async upsertCredential(input: SshCredentialUpsertInput): Promise<SshCredentialMeta> {
     const name = input.name.trim().slice(0, MAX_CRED_NAME_CHARS)
     if (!name) throw new Error('Credential name is required.')
+    if (input.passphrase !== undefined && typeof input.passphrase !== 'string') {
+      throw new TypeError('Passphrase must be a string.')
+    }
+    if (input.clearPassphrase !== undefined && typeof input.clearPassphrase !== 'boolean') {
+      throw new TypeError('clearPassphrase must be a boolean.')
+    }
 
     const existingIndex = input.id
       ? this.credentials.findIndex((c) => c.id === input.id && !c.deletedAt)
@@ -994,14 +1000,29 @@ export class SshVault {
       if (inspection.status !== 'valid') {
         throw new Error(sshKeyFileErrorMessage(inspection))
       }
+      const nextPassphrase = input.passphrase ?? ''
+      const clearPassphrase = input.clearPassphrase === true
+      if (clearPassphrase && nextPassphrase) {
+        throw new Error('Cannot set and clear passphrase at the same time.')
+      }
+      const editingExistingKeyFile = existing?.authType === 'key_file'
       keyFilePath = normalizedPath
       keyAlgorithm = inspection.algorithm
       keyFingerprint = undefined
-      hasPassphrase = Boolean(input.passphrase)
-      if (input.passphrase) {
-        await this.secrets.set(id, { passphrase: input.passphrase })
-      } else if (!this.secrets.isReadOnly() || (existing && credentialMayStoreSecret(existing))) {
-        await this.secrets.delete(id)
+      if (nextPassphrase) {
+        await this.secrets.set(id, { passphrase: nextPassphrase })
+        hasPassphrase = true
+      } else if (clearPassphrase || !editingExistingKeyFile) {
+        if (!this.secrets.isReadOnly() || (existing && credentialMayStoreSecret(existing))) {
+          await this.secrets.delete(id)
+        }
+        hasPassphrase = false
+      } else {
+        // Editing an existing key_file credential without providing or clearing a passphrase:
+        // preserve any saved passphrase rather than deleting it.
+        hasPassphrase = this.secrets.isReadOnly()
+          ? Boolean(existing.hasPassphrase)
+          : Boolean(this.secrets.get(id)?.passphrase)
       }
     } else if (input.authType === 'ssh_agent') {
       const provider: SshAgentProvider = input.agentProvider ?? 'system'
