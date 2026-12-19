@@ -924,7 +924,7 @@ export class IslandBridge {
     feed.load().then(
       // A reloaded host is sent whole, as after the agent host restarted.
       () => {
-        if (this.phase === 'running') this.sendView()
+        if (this.phase === 'running' && this.local === connection) this.sendView()
       },
       (error: unknown) =>
         this.deps.log.warn(`Could not read this computer's sessions: ${errorLog(error)}`),
