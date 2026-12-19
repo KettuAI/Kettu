@@ -590,6 +590,14 @@ describe('ssh-vault shared helpers', () => {
     expect(collectKeys(enSettings.sshServers.quickCred)).toEqual(
       collectKeys(zhSettings.sshServers.quickCred),
     )
+    for (const key of [
+      'clearPassphraseAction',
+      'keepPassphraseAction',
+      'passphraseWillClearPlaceholder',
+    ] as const) {
+      expect(enSettings.sshServers.credentials[key]).toBeTruthy()
+      expect(zhSettings.sshServers.credentials[key]).toBeTruthy()
+    }
   })
 
   it('reuses saved quick-credential id on bind failure retries without creating duplicates', async () => {
@@ -620,6 +628,17 @@ describe('ssh-vault shared helpers', () => {
       isSameQuickSshCredentialInput(
         { name: 'k', authType: 'managed_key', privateKey: 'PEM', passphrase: 'pass' },
         { name: 'k', authType: 'managed_key', privateKey: 'PEM' },
+      ),
+    ).toBe(false)
+    expect(
+      isSameQuickSshCredentialInput(
+        {
+          name: 'k',
+          authType: 'key_file',
+          keyFilePath: '~/.ssh/id_ed25519',
+          clearPassphrase: true,
+        },
+        { name: 'k', authType: 'key_file', keyFilePath: '~/.ssh/id_ed25519' },
       ),
     ).toBe(false)
 
