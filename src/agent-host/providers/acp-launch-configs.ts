@@ -4,7 +4,6 @@
 // harness expands, wherever the harness reads one; a file the run writes holds the key only when
 // the harness has no other way to take it.
 
-import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { splitGeminiEndpoint } from '@shared/providers'
 import type { AcpProviderLaunch, AcpProviderLaunchInput, ProviderUserContext } from './acp-launch'
@@ -16,7 +15,9 @@ import {
   KEY_VARIABLE,
   loopbackBypass,
   requireUser,
+  secretVariable,
   startingEffort,
+  tomlValue,
   trimSlashes,
   unsupported,
   withVersion,
@@ -178,11 +179,6 @@ function mistralVibe(input: AcpProviderLaunchInput): AcpProviderLaunch {
 // resolved key and the counters and logs it keeps kept out of the user's.
 
 const CODEBUDDY_HOME_FOLDER = 'home'
-
-/** A name no repository's own `models.json` can know, for the variable that carries the key. */
-function secretVariable(): string {
-  return `KETTU_KEY_${randomBytes(6).toString('hex').toUpperCase()}`
-}
 
 function codebuddy(input: AcpProviderLaunchInput): AcpProviderLaunch {
   const user = requireUser(input)
@@ -411,15 +407,6 @@ const TRAE_BLOCKS: Readonly<Record<AcpProviderLaunchInput['protocol'], string>> 
   responses: 'byted_gpt',
   anthropic: 'claude',
   gemini: 'gemini',
-}
-
-/** A TOML value, written on one line for a `-c` flag. */
-function tomlValue(value: string | number | readonly unknown[] | object): string {
-  if (typeof value === 'string') return JSON.stringify(value).replace(/\u007f/g, '\\u007f')
-  if (typeof value === 'number') return String(Math.trunc(value))
-  if (Array.isArray(value)) return `[${value.map(tomlValue).join(', ')}]`
-  const entries = Object.entries(value).map(([name, entry]) => `${name}=${tomlValue(entry)}`)
-  return `{${entries.join(', ')}}`
 }
 
 function trae(input: AcpProviderLaunchInput): AcpProviderLaunch {

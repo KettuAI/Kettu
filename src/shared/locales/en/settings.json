@@ -1604,7 +1604,9 @@
       "approved-partners": "{{name}} only takes custom models from partners its vendor has approved, so it cannot use a model API.",
       "vendor-cloud": "{{name}} sends every request through its vendor's cloud and the account connected to it, so it cannot use a model API.",
       "vendor-gateway": "{{name}} sends every request to its vendor's own gateway, so it cannot use a model API.",
-      "vendor-account": "{{name}} keeps your own keys on its vendor account and runs them on the vendor's servers, so it cannot use a model API here."
+      "vendor-account": "{{name}} keeps your own keys on its vendor account and runs them on the vendor's servers, so it cannot use a model API here.",
+      "stored-key-first": "{{name}} uses a {{vendor}} key stored on this computer ahead of any custom endpoint, so a model API cannot be guaranteed.",
+      "test-switch-only": "{{name}} reaches a custom endpoint only through a switch meant for testing, so it cannot use a model API."
     },
     "verifyAccount": {
       "antigravityTitle": "Verify your Google account",

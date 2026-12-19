@@ -14,6 +14,7 @@ import type {
 import {
   decodeProviderModelChoice,
   resolveProviderRoute,
+  routeModelOf,
   supportsModelProviders,
 } from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
@@ -235,7 +236,7 @@ export class AgentProviderManager {
       const provider = getSync(binding.providerId)
       if (!provider) continue
       const model = this.resolveBindingDefaultModel(provider, binding)
-      const modelMeta = model ? (provider.models.find((m) => m.id === model) ?? null) : null
+      const modelMeta = routeModelOf(provider, model)
       if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
         continue
       }
@@ -341,7 +342,7 @@ export class AgentProviderManager {
       const provider = await this.port.getProvider(binding.providerId).catch(() => null)
       if (!provider) continue
       const model = this.resolveBindingDefaultModel(provider, binding)
-      const modelMeta = model ? (provider.models.find((m) => m.id === model) ?? null) : null
+      const modelMeta = routeModelOf(provider, model)
       if (resolveProviderRoute(harnessId, provider, binding, modelMeta).kind === 'unavailable') {
         continue
       }
@@ -1174,7 +1175,7 @@ export class AgentProviderManager {
       provider.models.find((m) => m.enabled)?.id ||
       provider.models[0]?.id ||
       ''
-    const modelMeta = provider.models.find((m) => m.id === resolvedModel) ?? null
+    const modelMeta = routeModelOf(provider, resolvedModel)
     const route = resolveRequiredProviderRoute(harnessId, provider, binding, modelMeta)
 
     if (route.kind === 'direct') {

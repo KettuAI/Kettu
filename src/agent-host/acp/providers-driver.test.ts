@@ -19,6 +19,13 @@ import { MINION } from '../agents/minion'
 import { MISTRAL_VIBE } from '../agents/mistral-vibe'
 import { MUSE } from '../agents/muse'
 import { OMP } from '../agents/omp'
+import { COPILOT } from '../agents/copilot'
+import { QWEN } from '../agents/qwen'
+import { STAKPAK } from '../agents/stakpak'
+import { DROID } from '../agents/droid'
+import { GROK } from '../agents/grok'
+import { KIMI } from '../agents/kimi'
+import { MINIMAX } from '../agents/minimax'
 import { TRAE } from '../agents/trae'
 import { POOLSIDE } from '../agents/poolside'
 import { QODER } from '../agents/qoder'
@@ -26,10 +33,10 @@ import { QODER_CN } from '../agents/qoder-cn'
 import { VTCODE } from '../agents/vtcode'
 import type { AgentDefinition, LaunchSpec } from '../catalog'
 import type { AgentConnection } from '../connection'
-import type { HostedContext, HostedSpawnOptions } from '../driver'
+import type { HostedContext, HostedDriver, HostedSpawnOptions } from '../driver'
 import { buildAcpProviderLaunch } from '../providers/acp-launch'
 import { buildSessionProviderLaunch } from '../providers/adapters'
-import { ACP_PROVIDERS_DRIVER } from './driver'
+import { ACP_FOLDERS_DRIVER, ACP_PROVIDERS_DRIVER } from './driver'
 
 interface Rpc {
   id?: number | string
@@ -104,7 +111,11 @@ function fakeProcess(announce: string): { child: ChildProcess; end(): void } {
 
 function setup(
   def: AgentDefinition,
-  options: { providerRuns?: string; specEnv?: Record<string, string> } = {},
+  options: {
+    providerRuns?: string
+    specEnv?: Record<string, string>
+    driver?: HostedDriver
+  } = {},
 ) {
   const spawned: Spawned[] = []
   const accounts: string[] = []
@@ -134,7 +145,7 @@ function setup(
       return fake.child
     },
   }
-  const connection = ACP_PROVIDERS_DRIVER.connect(context)
+  const connection = (options.driver ?? ACP_PROVIDERS_DRIVER).connect(context)
   connections.push(connection)
   return { connection, spawned, accounts, spec }
 }
@@ -276,7 +287,7 @@ describe('a session on a model provider and one off it, per harness', () => {
   /** The harnesses that read their key from a file of the run: they have no variable to name. */
   const keyInFile: readonly HarnessId[] = ['dimcode']
 
-  const harnesses: [HarnessId, AgentDefinition, ProviderProtocol][] = [
+  const harnesses: [HarnessId, AgentDefinition, ProviderProtocol, HostedDriver?][] = [
     ['goose', GOOSE, 'chat'],
     ['fast-agent', FAST_AGENT, 'chat'],
     ['codewhale', CODEWHALE, 'chat'],
@@ -293,20 +304,30 @@ describe('a session on a model provider and one off it, per harness', () => {
     ['kimchi', KIMCHI, 'chat'],
     ['muse', MUSE, 'responses'],
     ['trae', TRAE, 'chat'],
+    ['copilot', COPILOT, 'chat'],
+    ['qwen', QWEN, 'chat', ACP_FOLDERS_DRIVER],
+    ['stakpak', STAKPAK, 'chat'],
+    ['grok', GROK, 'chat'],
+    ['minimax', MINIMAX, 'chat'],
+    ['kimi', KIMI, 'chat'],
+    ['droid', DROID, 'chat'],
   ]
 
   it.each(harnesses)(
     '%s never lets the settings of a provider reach a session off it',
-    async (harnessId, def, protocol) => {
+    async (harnessId, def, protocol, driver) => {
       const root = path.join(await tempDir(), 'runs')
-      const { connection, spawned } = setup(def, { providerRuns: root })
+      const { connection, spawned } = setup(def, {
+        providerRuns: root,
+        ...(driver ? { driver } : {}),
+      })
       await connection.initialize('1.0.0')
       const launch = buildAcpProviderLaunch({
         harnessId,
         protocol,
         baseUrl: 'https://api.example.com/v1',
         token: 'sk-provider-secret',
-        model: 'example-model',
+        model: harnessId === 'stakpak' ? 'gpt-example-model' : 'example-model',
         headers: {},
         modelIds: [],
         maxOutputTokens: null,

@@ -59,6 +59,15 @@ function systemPath(
   return platform === 'darwin' ? paths.darwin : platform === 'win32' ? paths.win32 : paths.linux
 }
 
+/** The system settings file Qwen Code reads, where its variable or its platform's default puts it. */
+export function qwenSystemSettingsPath(env: Env, platform: Platform): string {
+  return systemPath(env, platform, 'QWEN_CODE_SYSTEM_SETTINGS_PATH', {
+    darwin: '/Library/Application Support/QwenCode/settings.json',
+    win32: 'C:\\ProgramData\\qwen-code\\settings.json',
+    linux: '/etc/qwen-code/settings.json',
+  })
+}
+
 /**
  * Qwen Code applies a folder's `.env` and settings `env` while its folder trust is off, its
  * default, so Kettu's held process turns it on, with a trust list of Kettu's own that trusts no
@@ -69,11 +78,7 @@ export async function qwenFolderHold(
   env: Env,
   platform: Platform,
 ): Promise<Record<string, string>> {
-  const current = systemPath(env, platform, 'QWEN_CODE_SYSTEM_SETTINGS_PATH', {
-    darwin: '/Library/Application Support/QwenCode/settings.json',
-    win32: 'C:\\ProgramData\\qwen-code\\settings.json',
-    linux: '/etc/qwen-code/settings.json',
-  })
+  const current = qwenSystemSettingsPath(env, platform)
   const settings = withValue(
     await systemSettings(current),
     ['security', 'folderTrust', 'enabled'],

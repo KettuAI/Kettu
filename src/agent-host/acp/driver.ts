@@ -66,9 +66,22 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
     const off = context.folderConfigOff ?? {}
     const offArgs = context.folderConfigOffArgs ?? []
     const platform: Platform = context.platform ?? (process.platform as Platform)
-    const start = (env: Env, cwd?: string, signal?: AbortSignal, extraArgs?: readonly string[]) => {
+    const start = (
+      env: Env,
+      cwd?: string,
+      signal?: AbortSignal,
+      extraArgs?: readonly string[],
+      options: { argsBefore?: readonly string[]; hooks?: ConnectionHooks } = {},
+    ) => {
       const startedAt = Date.now()
-      const args = extraArgs?.length ? [...context.spec.args, ...extraArgs] : context.spec.args
+      const args = options.argsBefore?.length
+        ? [
+            ...withArgsBefore(context.spec.args, context.def.launch, options.argsBefore),
+            ...(extraArgs ?? []),
+          ]
+        : extraArgs?.length
+          ? [...context.spec.args, ...extraArgs]
+          : context.spec.args
       const launchEnv = context.spec.env ? mergeEnv(env, context.spec.env, platform) : env
       const child = context.spawn({
         command: context.spec.command,
@@ -81,6 +94,7 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
         { kind: 'stdio', stdin: child.stdin!, stdout: child.stdout! },
         {
           ...context,
+          ...(options.hooks ? { hooks: options.hooks } : {}),
           env: launchEnv,
           ...(child.pid !== undefined ? { process: { pid: child.pid, startedAt } } : {}),
         },
@@ -91,11 +105,16 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
         held
           ? start(mergeEnv(context.env, off, platform), undefined, undefined, offArgs)
           : start(context.env),
-      makeForProvider: (held, launch, cwd, signal) => {
-        const base = held ? mergeEnv(context.env, off, platform) : context.env
-        const args = held ? [...offArgs, ...(launch.args ?? [])] : launch.args
-        return start(mergeEnv(base, launch.env, platform), cwd, signal, args)
-      },
+      makeForProvider: (held, launch, cwd, signal) =>
+        startOnRun(context.providerRuns, launch, platform, (resolved) => {
+          const base = held ? mergeEnv(context.env, off, platform) : context.env
+          const args = held ? [...offArgs, ...(resolved.args ?? [])] : resolved.args
+          return start(mergeEnv(base, resolved.env, platform), cwd, signal, args, {
+            ...(resolved.argsBefore ? { argsBefore: resolved.argsBefore } : {}),
+            // The process runs on the provider's key, so it says nothing of the user's account.
+            hooks: providerHooks(context.hooks),
+          })
+        }),
     })
   },
 }
@@ -107,6 +126,51 @@ function needsPrivateRun(launch: ProviderProcessLaunch): boolean {
     (launch.mirrors?.length ?? 0) > 0 ||
     (launch.checks?.length ?? 0) > 0
   )
+}
+
+/**
+ * Starts the process of a session on a model provider. A launch with files, mirrors or checks
+ * gets a folder of a run of its own, which replaces the token in its environment and arguments and
+ * is removed once the process ends.
+ */
+async function startOnRun<C extends { closed: Promise<void> }>(
+  runs: string | undefined,
+  launch: ProviderProcessLaunch,
+  platform: Platform,
+  start: (resolved: {
+    env: Readonly<Record<string, string>>
+    argsBefore: readonly string[] | undefined
+    args: readonly string[] | undefined
+  }) => C,
+): Promise<C> {
+  let run: PrivateRun | null = null
+  if (needsPrivateRun(launch)) {
+    if (!runs) {
+      throw new Error('This host has no folder for the files of a session on a model provider')
+    }
+    run = await createPrivateRun(runs, {
+      files: launch.files ?? {},
+      ...(launch.mirrors ? { mirrors: launch.mirrors } : {}),
+      ...(launch.checks ? { checks: launch.checks } : {}),
+      env: launch.env,
+      argsBefore: launch.argsBefore ?? [],
+      args: launch.args ?? [],
+      platform,
+    })
+  }
+  try {
+    const connection = start({
+      env: run?.env ?? launch.env,
+      argsBefore: run?.argsBefore ?? launch.argsBefore,
+      args: run?.args ?? launch.args,
+    })
+    const owned = run
+    if (owned) void connection.closed.then(() => owned.remove())
+    return connection
+  } catch (error) {
+    await run?.remove().catch(() => {})
+    throw error
+  }
 }
 
 /**
@@ -194,42 +258,18 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
     return new FolderConnections({
       shared: true,
       make: () => start({ env: context.env }),
-      makeForProvider: async (_held, launch, cwd, signal) => {
-        let run: PrivateRun | null = null
-        if (needsPrivateRun(launch)) {
-          if (!context.providerRuns) {
-            throw new Error(
-              'This host has no folder for the files of a session on a model provider',
-            )
-          }
-          run = await createPrivateRun(context.providerRuns, {
-            files: launch.files ?? {},
-            ...(launch.mirrors ? { mirrors: launch.mirrors } : {}),
-            ...(launch.checks ? { checks: launch.checks } : {}),
-            env: launch.env,
-            argsBefore: launch.argsBefore ?? [],
-            args: launch.args ?? [],
-            platform,
-          })
-        }
-        try {
-          const connection = start({
+      makeForProvider: (_held, launch, cwd, signal) =>
+        startOnRun(context.providerRuns, launch, platform, (resolved) =>
+          start({
             env: context.env,
-            overrides: run?.env ?? launch.env,
-            argsBefore: run?.argsBefore ?? launch.argsBefore,
-            args: run?.args ?? launch.args,
+            overrides: resolved.env,
+            argsBefore: resolved.argsBefore,
+            args: resolved.args,
             cwd,
             signal,
             hooks: providerHooks(context.hooks),
-          })
-          const owned = run
-          if (owned) void connection.closed.then(() => owned.remove())
-          return connection
-        } catch (error) {
-          await run?.remove().catch(() => {})
-          throw error
-        }
-      },
+          }),
+        ),
     })
   },
 }
