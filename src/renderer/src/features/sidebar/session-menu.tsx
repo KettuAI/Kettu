@@ -34,7 +34,6 @@ import { isActiveBotRequest } from '@shared/bots'
 import { sessionPinScope } from '@shared/session-pin'
 import type { SessionView } from '@shared/thread'
 import {
-  archiveSession,
   deleteSession,
   descendantCount,
   forkSession,
@@ -45,7 +44,6 @@ import {
   renameSession,
   retrySession,
   treeIds,
-  unarchiveSession,
 } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ForkIcon } from '@renderer/components/fork-icon'
@@ -87,7 +85,6 @@ import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { basename, tokens } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
-import { i18n } from '@renderer/lib/i18n'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -127,7 +124,6 @@ import {
 } from '@renderer/stores/view'
 import {
   ACCELERATORS,
-  archiveWavesForAlone,
   canArchiveSession,
   canDeleteAtOnce,
   isAccidentalMenuStop,
@@ -147,12 +143,12 @@ import {
   type SessionMenuPlace,
 } from './session-menu-model'
 import {
-  confirmArchive,
   useAnyArchiveChecking,
   useAnyArchivePending,
   useArchiveChecking,
   useArchivePending,
 } from './archive-confirm-model'
+import { archiveWithUndo } from './archive-with-undo'
 import { workAtStake, type WorkItem } from './running-work'
 import { RunningWorkList } from './running-work-list'
 import { dissolveRows } from './row-dust'
@@ -193,23 +189,6 @@ function useInFront(sessionId: string): boolean {
   )
 }
 
-/**
- * Archives with a toast that undoes it for six seconds, with their sub-sessions as `subSessions`
- * says, once the user said whether they go when it does not, and confirmed when anything of theirs
- * runs, which archiving stops. Undo takes back the ones that archived, with the sub-sessions they
- * left; the toast names the failure when some did not, since a second toast would replace it.
- */
-function archiveWithUndo(ids: readonly string[], title: string, subSessions?: boolean): void {
-  void confirmArchive(ids, subSessions).then(
-    (answer) => {
-      if (answer) archiveNow(ids, title, answer.subSessions)
-    },
-    (error: unknown) => {
-      toast(errorMessage(error))
-    },
-  )
-}
-
 /** How many unselected sub-sessions in the list these sessions have, which archiving alone leaves there. */
 function useListedSubSessions(ids: readonly string[]): number {
   return useSessionsStore((s) => {
@@ -217,51 +196,6 @@ function useListedSubSessions(ids: readonly string[]): number {
     return ids.reduce(
       (n, id) => n + listedSubSessions(s.byId, id).filter((child) => !picked.has(child.id)).length,
       0,
-    )
-  })
-}
-
-function archiveNow(ids: readonly string[], title: string, subSessions: boolean): void {
-  // Read before archiving: the question names the sessions as they were.
-  const { byId } = useSessionsStore.getState()
-  const before = ids.flatMap((id) => (byId[id] ? [byId[id]] : []))
-  const waves = subSessions ? [rootSessionIds(ids, byId)] : archiveWavesForAlone(ids, byId)
-  const total = waves.reduce((sum, wave) => sum + wave.length, 0)
-  const run = async (): Promise<{ done: string[]; errors: unknown[] }> => {
-    const done: string[] = []
-    const errors: unknown[] = []
-    for (const wave of waves) {
-      const result = await settle(wave, (id) => archiveSession(id, subSessions))
-      done.push(...result.done)
-      errors.push(...result.errors)
-    }
-    return { done, errors }
-  }
-  void run().then(({ done, errors }) => {
-    const failure = errors.length > 0 ? errorMessage(errors[0]) : null
-    if (done.length === 0) {
-      if (failure) toast(failure)
-      return
-    }
-    const archived = failure
-      ? i18n.t('sidebar:row.archivedSome', { done: done.length, total, error: failure })
-      : title
-    toast(
-      archived,
-      {
-        label: i18n.t('sidebar:row.undo'),
-        onClick: () => {
-          markReturning(done)
-          void settle(done, unarchiveSession).then(({ errors: failed }) => {
-            if (failed.length > 0) toast(errorMessage(failed[0]))
-          })
-        },
-      },
-      { icon: Archive01Icon },
-    )
-    void offerWorktreeRemoval(
-      before.filter((s) => done.includes(s.id)),
-      'archived',
     )
   })
 }

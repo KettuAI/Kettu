@@ -167,7 +167,14 @@ export function toast(title: string, action?: ToastActionSpec, options: ToastOpt
 export function undoToast(
   content: { title: string; description?: string },
   action: ToastActionSpec,
-  options: { id?: ToastId; duration?: number; tone?: ToastTone; onDismiss?: () => void } = {},
+  options: {
+    id?: ToastId
+    duration?: number
+    tone?: ToastTone
+    /** The icon of a toast without a tone, as `toast` takes it. */
+    icon?: IconSvgElement
+    onDismiss?: () => void
+  } = {},
 ): ToastId {
   const { tone } = options
   const show =
@@ -179,6 +186,13 @@ export function undoToast(
         strokeWidth={1.9}
         aria-hidden
         className="size-3.75 text-warning"
+      />
+    ) : options.icon ? (
+      <HugeiconsIcon
+        icon={options.icon}
+        strokeWidth={1.9}
+        aria-hidden
+        className="size-3.75 text-icon"
       />
     ) : undefined
   const id = show(content.title, {

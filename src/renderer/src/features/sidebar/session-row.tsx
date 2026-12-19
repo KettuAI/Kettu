@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  Archive01Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   MoreHorizontalIcon,
@@ -19,7 +20,8 @@ import {
 import { AnimatePresence, motion, useIsPresent, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import { botSessionTitle } from '@shared/bots'
+import { botSessionTitle, isActiveBotRequest } from '@shared/bots'
+import { canArchiveSession } from '@shared/session-archive'
 import { subagentRunning } from '@shared/session-groups'
 import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
 import { shouldShowSessionRowTime } from '@shared/sidebar-activity-time'
@@ -45,6 +47,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SwarmSidebarMemberRows } from '@renderer/features/swarm/swarm-sidebar-rows'
 import { useSwarmSidebarMembers } from '@renderer/features/swarm/use-swarm-sidebar-members'
+import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { compactAgo } from '@renderer/lib/format'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -81,6 +84,7 @@ import { newSessionDraftId, useDraftedSelector } from '@renderer/features/sessio
 import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { shownBotChatSessionId } from './activity-sessions'
 import { useArchivePending } from './archive-confirm-model'
+import { quickArchiveSession } from './archive-with-undo'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
 import { RenameHints } from './rename-hints'
@@ -596,6 +600,15 @@ export const SessionRow = memo(function SessionRow({
   const hasDraft = hasSessionDraft || hasSubDraft
   const showSidebarActivityTime = useSettingsStore((s) => s.settings.appearance.sidebarActivityTime)
   const archivePending = useArchivePending(summary.id)
+  // The Archive tool shows where the menu's Archive acts: not on a Bot's running work, which it greys.
+  const botWorkActive = useBotsStore((s) =>
+    summary.origin === 'bot_work'
+      ? isActiveBotRequest(findBotWorkRequest(s.requestsById, summary))
+      : false,
+  )
+  const canQuickArchive = canArchiveSession(
+    botWorkActive ? { ...summary, activeBotRequest: true } : summary,
+  )
   const hasIndicator = !away && hasSessionIndicator(status, expiring)
   const showActivityTime = shouldShowSessionRowTime({
     enabled: showSidebarActivityTime,
@@ -1134,7 +1147,7 @@ export const SessionRow = memo(function SessionRow({
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
-        data-has-tools={!rename.renaming ? (canPin ? '2' : '1') : undefined}
+        data-has-tools={!rename.renaming ? 1 + Number(canQuickArchive) + Number(canPin) : undefined}
         data-has-badges={hasBadges || inlineChildToggle ? '' : undefined}
         data-badge-open={badgeOpen ? '' : undefined}
       >
@@ -1228,7 +1241,7 @@ export const SessionRow = memo(function SessionRow({
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            {/* App Shell's row tools: the More menu and the pin, shown on hover. */}
+            {/* App Shell's row tools: the More menu, Archive and the pin, shown on hover. */}
             <span className="ui-as-chat-row__tools">
               <button
                 ref={moreButtonRef}
@@ -1254,7 +1267,7 @@ export const SessionRow = memo(function SessionRow({
                   setMoreOpen(true)
                 }}
               >
-                {archivePending ? (
+                {archivePending && !canQuickArchive ? (
                   <RingSpinner aria-hidden />
                 ) : (
                   <Glyph icon={MoreHorizontalIcon} size={15} />
@@ -1281,6 +1294,28 @@ export const SessionRow = memo(function SessionRow({
                     {menuItems}
                   </DropdownMenuContent>
                 </DropdownMenu>
+              )}
+              {canQuickArchive && (
+                <button
+                  type="button"
+                  // One stop per row for the keyboard: archiving is also in the More menu.
+                  tabIndex={-1}
+                  aria-label={t('row.archive')}
+                  title={t('row.archive')}
+                  onClick={() => {
+                    outputsPrefetch.cancel()
+                    cancelCardTimers()
+                    setCardOpen(false)
+                    quickArchiveSession(summary)
+                  }}
+                  className="ui-as-chat-row__tool ui-as-chat-row__archive"
+                >
+                  {archivePending ? (
+                    <RingSpinner aria-hidden />
+                  ) : (
+                    <Glyph icon={Archive01Icon} size={14} />
+                  )}
+                </button>
               )}
               {canPin && (
                 <button
