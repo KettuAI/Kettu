@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   autoArchiveRefusalMessage,
   checkAutoArchivePolicy,
+  collectCandidateTreeIds,
   collectFinishedArchivableIds,
   DEFAULT_AUTO_ARCHIVE_SETTINGS,
   isFinishedArchivableSession,
@@ -167,5 +168,76 @@ describe('session auto-archive policy (#4923)', () => {
         isActiveBotWork: (id) => id === 'done-bot',
       }),
     ).toEqual(['done-user', 'parent-with-done-child'])
+  })
+
+  it('skips sessions whose own tree or unarchived subagents have running work such as busy terminals (#7541)', () => {
+    const nodes: FinishedCandidateNode[] = [
+      { summary: summary({ id: 'idle-top' }), children: [] },
+      { summary: summary({ id: 'busy-top' }), children: [] },
+      {
+        summary: summary({ id: 'parent-busy-child' }),
+        children: [
+          {
+            summary: summary({ id: 'child-busy-terminal', parentId: 'parent-busy-child' }),
+            children: [],
+          },
+        ],
+      },
+      {
+        summary: summary({ id: 'parent-busy-subagent' }),
+        children: [],
+        subagents: [
+          {
+            id: 'sub-busy-terminal',
+            status: 'ready',
+            archivedAt: null,
+            permissionCount: 0,
+            stillRunning: null,
+          },
+        ],
+      },
+      {
+        summary: summary({ id: 'parent-archived-subagent' }),
+        children: [],
+        subagents: [
+          {
+            id: 'sub-archived',
+            status: 'ready',
+            archivedAt: 999,
+            permissionCount: 0,
+            stillRunning: null,
+          },
+        ],
+      },
+    ]
+
+    const busyIds = new Set([
+      'busy-top',
+      'child-busy-terminal',
+      'sub-busy-terminal',
+      'sub-archived',
+    ])
+    expect(collectCandidateTreeIds(nodes)).toEqual(
+      new Set([
+        'idle-top',
+        'busy-top',
+        'parent-busy-child',
+        'child-busy-terminal',
+        'parent-busy-subagent',
+        'sub-busy-terminal',
+        'parent-archived-subagent',
+        'sub-archived',
+      ]),
+    )
+    expect(
+      isFinishedArchivableSession(summary({ id: 'busy-top' }), {
+        hasRunningWork: (id) => busyIds.has(id),
+      }),
+    ).toBe(false)
+    expect(
+      collectFinishedArchivableIds(nodes, {
+        hasRunningWork: (id) => busyIds.has(id),
+      }),
+    ).toEqual(['idle-top', 'parent-archived-subagent'])
   })
 })

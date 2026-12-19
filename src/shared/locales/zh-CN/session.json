@@ -777,6 +777,8 @@
       "listLabel": "已结束的会话列表",
       "archiveAll": "全部归档",
       "archived_other": "已归档 {{count}} 个已结束会话",
+      "archivedWithSkipped_other": "已归档 {{count}} 个已结束会话，已跳过 {{skipped}} 个仍有运行中或无法确认终端的会话",
+      "skippedOnly_other": "已跳过 {{count}} 个仍有运行中或无法确认终端的会话",
       "undo": "撤销",
       "filterPlaceholder": "筛选已结束会话…",
       "filterLabel": "筛选已结束会话",
