@@ -1389,10 +1389,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
                 ? accounts.find((acc) => acc.id === stored.accountId && acc.subdomain !== null)
                 : undefined) ?? accounts.find((acc) => acc.subdomain !== null)
             if (!preferred?.subdomain) {
-              configSyncLog.warn(
+              throw new Error(
                 'Synced Cloudflare token matched no account with a workers.dev subdomain',
               )
-              return
             }
             await sharingStore.connect(preferred.id, preferred.subdomain, trimmed, true)
             await sharingStore.flush()

@@ -50,7 +50,7 @@ import type { ThreadStore } from '../../agent-host/threads/store'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../../agent-host/workflow/library'
 import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
 import { createLogger } from '../log'
-import type { MarketKeys } from '../market-keys'
+import { MarketKeys, marketKeysFile } from '../market-keys'
 import { loadAccessKey, saveAccessKey } from '../remote-identity'
 import { SettingsStore } from '../settings'
 import { Sharing } from '../sharing'
@@ -4257,6 +4257,733 @@ describe('DesktopLocalSyncAdapter SSH secrets read-only isolation (#7539)', () =
     } finally {
       devA.service.stop()
       devB.service.stop()
+    }
+  })
+})
+
+describe('DesktopLocalSyncAdapter secret apply failure reporting (#7672)', () => {
+  it('reports failed outcomes for marketKeys, ownRelayKeys, legacy ownRelayKey, and cloudflareToken on read-only, write error, or missing store', async () => {
+    const dir = path.join(root, 'secret-outcomes-7672')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const marketUpserts = [
+      {
+        domain: 'secrets' as const,
+        itemId: 'provider-key:openai',
+        value: { kind: 'provider_key', providerId: 'openai', apiKey: 'sk-openai-7672' },
+      },
+      {
+        domain: 'secrets' as const,
+        itemId: 'mcp-values:srv-1',
+        value: { kind: 'mcp_values', serverId: 'srv-1', values: { TOKEN: 'mcp-tok' } },
+      },
+      {
+        domain: 'secrets' as const,
+        itemId: 'mcp-oauth:srv-oauth',
+        value: {
+          kind: 'mcp_oauth',
+          serverId: 'srv-oauth',
+          state: JSON.stringify({ tokens: { access_token: 'oa-tok' } }),
+        },
+      },
+      {
+        domain: 'secrets' as const,
+        itemId: 'agent-env:codex',
+        value: { kind: 'agent_env', agentId: 'codex', env: { API_KEY: 'env-tok' } },
+      },
+      {
+        domain: 'secrets' as const,
+        itemId: 'plugin-secret:p0123456789ab',
+        value: { kind: 'plugin_secret', pluginId: 'p0123456789ab', values: { token: 'pl-tok' } },
+      },
+      {
+        domain: 'secrets' as const,
+        itemId: 'bot-webhook-secret:Wh0123456789abcdefABCD',
+        value: {
+          kind: 'bot_webhook_secret',
+          entryId: 'Wh0123456789abcdefABCD',
+          secret: 'whsec-tok',
+        },
+      },
+      {
+        domain: 'secrets' as const,
+        itemId: 'bot-channel-secret:bcc_0123456789abcdefABCD',
+        value: {
+          kind: 'bot_channel_secret',
+          connectionId: 'bcc_0123456789abcdefABCD',
+          values: { botToken: 'chan-tok' },
+        },
+      },
+    ]
+
+    // 1. Read-only marketKeys skips applySyncSecrets and reports market_keys_read_only for every item.
+    const applySpy = vi.fn(async () => {})
+    const readOnlyAdapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      marketKeys: {
+        isReadOnly: () => true,
+        contentsForHost: () => ({ values: {}, oauth: {}, agentEnv: {}, pluginSecrets: {} }),
+        applySyncSecrets: applySpy,
+      },
+      ownRelayKeys: {
+        read: async () => ({}),
+        set: async (id) => {
+          if (id === 'lab') throw new Error('DPAPI encrypt failed')
+        },
+        delete: async () => {},
+      },
+      cloudflareToken: {
+        read: async () => null,
+        write: async () => {
+          throw new Error('Sharing service is not ready')
+        },
+      },
+    })
+
+    const encodedLabId = encodeSyncItemId('service:own-relay-key:lab')
+    const roRes = await readOnlyAdapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        ...marketUpserts,
+        {
+          domain: 'secrets',
+          itemId: 'service:own-relay-key:home',
+          value: { kind: 'own_relay_key', relayId: 'home', accessKey: 'krk_home_ok' },
+        },
+        {
+          domain: 'secrets',
+          itemId: encodedLabId,
+          value: { kind: 'own_relay_key', relayId: 'lab', accessKey: 'krk_lab_fail' },
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:cloudflare-token',
+          value: { kind: 'cloudflare_token', apiToken: 'cf_token_7672_1234567890abcdef' },
+        },
+      ],
+      deletes: [],
+    })
+    expect(applySpy).not.toHaveBeenCalled()
+    for (const u of marketUpserts) {
+      expect(roRes.upserts).toContainEqual({
+        domain: 'secrets',
+        itemId: u.itemId,
+        status: 'failed',
+        reason: 'market_keys_read_only',
+      })
+    }
+    expect(roRes.upserts?.find((o) => o.itemId === 'service:own-relay-key:home')).toBeUndefined()
+    expect(roRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: encodedLabId,
+      status: 'failed',
+      reason: 'DPAPI encrypt failed',
+    })
+    expect(roRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: 'service:cloudflare-token',
+      status: 'failed',
+      reason: 'Sharing service is not ready',
+    })
+
+    // 2. Writable marketKeys throwing on write + real Sharing failing Cloudflare connect/encryption.
+    let cfEncryptionAvailable = false
+    const cfAccountId = '0123456789abcdef0123456789abcdef'
+    const sharing = await Sharing.load({
+      userDataPath: dir,
+      contentDir: path.join(dir, 'artifacts'),
+      host: {
+        content: async () => {
+          throw new Error('unused')
+        },
+        artifacts: async () => [],
+      },
+      kettu: {
+        base: 'https://account.kettu.invalid',
+        account: () => null,
+        withToken: async () => {
+          throw new Error('unused')
+        },
+      },
+      viewerFiles: async () => [],
+      locale: () => 'en',
+      cipher: {
+        encrypt: async (t) => t,
+        decrypt: async (t) => t,
+      },
+      encryptionAvailable: async () => cfEncryptionAvailable,
+      plainText: () => false,
+      fetch: async (url) => {
+        if (url.includes('/accounts?')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              result: [
+                { id: cfAccountId, name: 'No Sub 1' },
+                { id: 'fedcba9876543210fedcba9876543210', name: 'No Sub 2' },
+              ],
+              result_info: { total_pages: 1 },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(JSON.stringify({ success: false }), { status: 404 })
+      },
+    })
+
+    const writeErrorAdapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      marketKeys: {
+        isReadOnly: () => false,
+        contentsForHost: () => ({ values: {}, oauth: {}, agentEnv: {}, pluginSecrets: {} }),
+        applySyncSecrets: async () => {
+          throw new Error('EIO disk write failed')
+        },
+      },
+      ownRelayKey: {
+        read: async () => null,
+        write: async () => {
+          throw new Error('Keychain write rejected')
+        },
+      },
+      cloudflareToken: {
+        read: () => sharing.cloudflareToken(),
+        write: (token) => sharing.applySyncedCloudflareToken(token),
+      },
+    })
+
+    const writeErrRes = await writeErrorAdapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        marketUpserts[0]!,
+        {
+          domain: 'secrets',
+          itemId: 'service:own-relay-key',
+          value: { kind: 'own_relay_key', accessKey: 'krk_legacy_fail' },
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:own-relay-key:lab',
+          value: { kind: 'own_relay_key', relayId: 'lab', accessKey: 'krk_non_default' },
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:cloudflare-token',
+          value: { kind: 'cloudflare_token', apiToken: 'cf_test_token_1234567890abcdef1234567890' },
+        },
+      ],
+      deletes: [],
+    })
+    expect(writeErrRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: 'provider-key:openai',
+      status: 'failed',
+      reason: 'EIO disk write failed',
+    })
+    expect(writeErrRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: 'service:own-relay-key',
+      status: 'failed',
+      reason: 'Keychain write rejected',
+    })
+    expect(writeErrRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: 'service:own-relay-key:lab',
+      status: 'failed',
+      reason: 'own_relay_keys_unavailable',
+    })
+    expect(writeErrRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: 'service:cloudflare-token',
+      status: 'failed',
+      reason: 'This system cannot encrypt the token.',
+    })
+
+    // Also verify Sharing multi-account with no workers.dev subdomain reports failed instead of silent success.
+    cfEncryptionAvailable = true
+    const noSubRes = await writeErrorAdapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        {
+          domain: 'secrets',
+          itemId: 'service:cloudflare-token',
+          value: { kind: 'cloudflare_token', apiToken: 'cf_test_token_1234567890abcdef1234567890' },
+        },
+      ],
+      deletes: [],
+    })
+    expect(noSubRes.upserts).toContainEqual({
+      domain: 'secrets',
+      itemId: 'service:cloudflare-token',
+      status: 'failed',
+      reason: 'Synced Cloudflare token matched accounts with no workers.dev subdomain',
+    })
+
+    // 3. Missing secret dependencies report *_unavailable instead of clearing pendingApply.
+    const bareAdapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings })
+    const bareRes = await bareAdapter.applyRemoteChanges({
+      settings: {},
+      upserts: [
+        marketUpserts[0]!,
+        {
+          domain: 'secrets',
+          itemId: 'ssh-secret:cred-1',
+          value: { kind: 'ssh_secret', credentialId: 'cred-1', secret: { password: 'pw' } },
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:own-relay-key:home',
+          value: { kind: 'own_relay_key', relayId: 'home', accessKey: 'krk_home' },
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:cloudflare-token',
+          value: { kind: 'cloudflare_token', apiToken: 'cf_test_token_1234567890abcdef1234567890' },
+        },
+      ],
+      deletes: [],
+    })
+    expect(bareRes.upserts).toEqual(
+      expect.arrayContaining([
+        {
+          domain: 'secrets',
+          itemId: 'provider-key:openai',
+          status: 'failed',
+          reason: 'market_keys_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: 'ssh-secret:cred-1',
+          status: 'failed',
+          reason: 'ssh_secrets_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:own-relay-key:home',
+          status: 'failed',
+          reason: 'own_relay_keys_unavailable',
+        },
+        {
+          domain: 'secrets',
+          itemId: 'service:cloudflare-token',
+          status: 'failed',
+          reason: 'cloudflare_token_unavailable',
+        },
+      ]),
+    )
+  })
+
+  it('never pushes DELETE tombstones when marketKeys, ownRelayKeys, or cloudflareToken fail to apply, and retries cleanly after recovery', async () => {
+    const vault = new FakeSyncVaultServer()
+    const dirA = path.join(root, 'dev-a-7672')
+    const dirB = path.join(root, 'dev-b-7672')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+
+    let allowEncryptB = false
+    const flip = (bytes: Buffer): Buffer => Buffer.from(bytes.map((b) => b ^ 0x5a))
+    const cipherA: import('../remote-identity').IdentityCipher = {
+      available: async () => true,
+      encrypt: async (text) => flip(Buffer.from(text, 'utf8')),
+      decrypt: async (buf) => ({ result: flip(buf).toString('utf8'), shouldReEncrypt: false }),
+      plainText: () => false,
+    }
+    const cipherB: import('../remote-identity').IdentityCipher = {
+      available: async () => allowEncryptB,
+      encrypt: async (text) => {
+        if (!allowEncryptB) throw new Error('Keychain unavailable')
+        return flip(Buffer.from(text, 'utf8'))
+      },
+      decrypt: async (buf) => ({ result: flip(buf).toString('utf8'), shouldReEncrypt: false }),
+      plainText: () => false,
+    }
+
+    const marketKeysA = await MarketKeys.load({
+      file: marketKeysFile(dirA),
+      cipher: cipherA,
+      plainTextAllowed: false,
+      servers: () => [],
+      changed: () => {},
+      log: testLogger,
+    })
+    const marketKeysB = await MarketKeys.load({
+      file: marketKeysFile(dirB),
+      cipher: cipherB,
+      plainTextAllowed: false,
+      servers: () => [],
+      changed: () => {},
+      log: testLogger,
+    })
+
+    // Seed Device A with marketKeys, multi-ID ownRelayKeys, and cloudflareToken.
+    await marketKeysA.setProviderKey('deepseek', 'sk-deepseek-keep-7672')
+    await marketKeysA.setPluginSecret('p0123456789ab', 'apiToken', 'pl-secret-keep-7672')
+    await marketKeysA.setBotWebhookSecret('Wh0123456789abcdefABCD', 'whsec-keep-7672')
+
+    const relayKeysA: Record<string, string> = {
+      home: 'krk_home_keep_7672',
+      lab: 'krk_lab_keep_7672',
+    }
+    let cfTokenA: string | null = 'cf_token_keep_7672_1234567890abcdef1234'
+
+    const relayKeysB: Record<string, string> = {}
+    let cfTokenB: string | null = null
+    let failOwnRelayLabWrite = true
+    let failCloudflareWrite = true
+
+    const adapterA = new DesktopLocalSyncAdapter({
+      userDataPath: dirA,
+      settings: settingsA,
+      marketKeys: marketKeysA,
+      ownRelayKeys: {
+        read: async () => ({ ...relayKeysA }),
+        set: async (id, key) => {
+          relayKeysA[id] = key
+        },
+        delete: async (id) => {
+          delete relayKeysA[id]
+        },
+      },
+      cloudflareToken: {
+        read: async () => cfTokenA,
+        write: async (token) => {
+          cfTokenA = token
+        },
+      },
+    })
+
+    const makeAdapterB = (mk: MarketKeys): DesktopLocalSyncAdapter =>
+      new DesktopLocalSyncAdapter({
+        userDataPath: dirB,
+        settings: settingsB,
+        marketKeys: mk,
+        ownRelayKeys: {
+          read: async () => ({ ...relayKeysB }),
+          set: async (id, key) => {
+            if (id === 'lab' && failOwnRelayLabWrite) {
+              throw new Error('Transient disk write error on lab key')
+            }
+            relayKeysB[id] = key
+          },
+          delete: async (id) => {
+            delete relayKeysB[id]
+          },
+        },
+        cloudflareToken: {
+          read: async () => cfTokenB,
+          write: async (token) => {
+            if (failCloudflareWrite) throw new Error('Sharing service is not ready')
+            cfTokenB = token
+          },
+        },
+      })
+
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'dev-a-7672',
+      getDeviceName: () => 'Device-A',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'fake-token',
+      keyStore: keyStoreA,
+      adapter: adapterA,
+      createBackend: () => vault,
+    })
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'dev-b-7672',
+      getDeviceName: () => 'Device-B',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'fake-token',
+      keyStore: keyStoreB,
+      adapter: makeAdapterB(marketKeysB),
+      createBackend: () => vault,
+    })
+
+    await serviceA.start()
+    await serviceB.start()
+    try {
+      const { state: stateA, recovery } = await serviceA.enableFresh()
+      expect(stateA.error).toBeNull()
+
+      // Device B restores while marketKeys encryption, ownRelayKeys['lab'], and cloudflareToken writes fail.
+      // Notice reads succeed (empty/null), so unavailableScopes does NOT shield these items.
+      const stateB = await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(stateB.error).toBeNull()
+
+      // 'home' succeeded while failed secrets remained unapplied on Device B.
+      expect(relayKeysB.home).toBe('krk_home_keep_7672')
+      expect(relayKeysB.lab).toBeUndefined()
+      expect(cfTokenB).toBeNull()
+      expect(marketKeysB.contentsForHost().providerKeys).toBeUndefined()
+
+      // Trigger another sync on Device B while writes still fail, then sync Device A.
+      expect((await serviceB.syncNow()).error).toBeNull()
+      expect((await serviceA.syncNow()).error).toBeNull()
+
+      // Zero DELETE tombstones were pushed: Device A and the cloud vault must remain completely intact.
+      expect(marketKeysA.contentsForHost().providerKeys).toEqual({
+        deepseek: 'sk-deepseek-keep-7672',
+      })
+      expect(marketKeysA.contentsForHost().pluginSecrets).toEqual({
+        p0123456789ab: { apiToken: 'pl-secret-keep-7672' },
+      })
+      expect(marketKeysA.contentsForHost().botWebhookSecrets).toEqual({
+        Wh0123456789abcdefABCD: 'whsec-keep-7672',
+      })
+      expect(relayKeysA).toEqual({
+        home: 'krk_home_keep_7672',
+        lab: 'krk_lab_keep_7672',
+      })
+      expect(cfTokenA).toBe('cf_token_keep_7672_1234567890abcdef1234')
+
+      // Simulate restart of Device B with recovered encryption/disk/sharing readiness.
+      serviceB.stop()
+      allowEncryptB = true
+      failOwnRelayLabWrite = false
+      failCloudflareWrite = false
+
+      const recoveredServiceB = new ConfigSyncService({
+        userDataPath: dirB,
+        getDeviceId: () => 'dev-b-7672',
+        getDeviceName: () => 'Device-B',
+        getAccountStatus: () => PRO_ACCOUNT,
+        isCloudEnabled: () => true,
+        getAccessToken: async () => 'fake-token',
+        keyStore: keyStoreB,
+        adapter: makeAdapterB(marketKeysB),
+        createBackend: () => vault,
+      })
+      await recoveredServiceB.start()
+      try {
+        expect((await recoveredServiceB.syncNow()).error).toBeNull()
+        expect(marketKeysB.contentsForHost().providerKeys).toEqual({
+          deepseek: 'sk-deepseek-keep-7672',
+        })
+        expect(marketKeysB.contentsForHost().pluginSecrets).toEqual({
+          p0123456789ab: { apiToken: 'pl-secret-keep-7672' },
+        })
+        expect(marketKeysB.contentsForHost().botWebhookSecrets).toEqual({
+          Wh0123456789abcdefABCD: 'whsec-keep-7672',
+        })
+        expect(relayKeysB).toEqual({
+          home: 'krk_home_keep_7672',
+          lab: 'krk_lab_keep_7672',
+        })
+        expect(cfTokenB).toBe('cf_token_keep_7672_1234567890abcdef1234')
+
+        // Final sync on Device A confirms complete convergence without any deletions.
+        expect((await serviceA.syncNow()).error).toBeNull()
+        expect(marketKeysA.contentsForHost().providerKeys).toEqual({
+          deepseek: 'sk-deepseek-keep-7672',
+        })
+        expect(relayKeysA).toEqual({
+          home: 'krk_home_keep_7672',
+          lab: 'krk_lab_keep_7672',
+        })
+        expect(cfTokenA).toBe('cf_token_keep_7672_1234567890abcdef1234')
+      } finally {
+        recoveredServiceB.stop()
+      }
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
+    }
+  })
+
+  it('protects remote marketKeys and read-only disk file when MarketKeys degrades to read-only and recovers on reload', async () => {
+    const vault = new FakeSyncVaultServer()
+    const dirA = path.join(root, 'mk-ro-a-7672')
+    const dirB = path.join(root, 'mk-ro-b-7672')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+
+    const flip = (bytes: Buffer): Buffer => Buffer.from(bytes.map((b) => b ^ 0x5a))
+    const makeCipher = (available: boolean): import('../remote-identity').IdentityCipher => ({
+      available: async () => available,
+      encrypt: async (text) => flip(Buffer.from(text, 'utf8')),
+      decrypt: async (buf) => {
+        if (!available) throw new Error('Keychain locked')
+        return { result: flip(buf).toString('utf8'), shouldReEncrypt: false }
+      },
+      plainText: () => false,
+    })
+
+    const keysA = await MarketKeys.load({
+      file: marketKeysFile(dirA),
+      cipher: makeCipher(true),
+      plainTextAllowed: false,
+      servers: () => [],
+      changed: () => {},
+      log: testLogger,
+    })
+    const keysB = await MarketKeys.load({
+      file: marketKeysFile(dirB),
+      cipher: makeCipher(true),
+      plainTextAllowed: false,
+      servers: () => [],
+      changed: () => {},
+      log: testLogger,
+    })
+
+    await keysA.setProviderKey('openai', 'sk-ro-existing-7672')
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'mk-ro-a',
+      getDeviceName: () => 'Mac-A',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'fake-token',
+      keyStore: keyStoreA,
+      adapter: new DesktopLocalSyncAdapter({
+        userDataPath: dirA,
+        settings: settingsA,
+        marketKeys: keysA,
+      }),
+      createBackend: () => vault,
+    })
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'mk-ro-b',
+      getDeviceName: () => 'Mac-B',
+      getAccountStatus: () => PRO_ACCOUNT,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'fake-token',
+      keyStore: keyStoreB,
+      adapter: new DesktopLocalSyncAdapter({
+        userDataPath: dirB,
+        settings: settingsB,
+        marketKeys: keysB,
+      }),
+      createBackend: () => vault,
+    })
+
+    await serviceA.start()
+    await serviceB.start()
+    try {
+      const { recovery } = await serviceA.enableFresh()
+      await serviceB.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(keysB.contentsForHost().providerKeys).toEqual({ openai: 'sk-ro-existing-7672' })
+
+      // Reload Device B's MarketKeys while keychain encryption is unavailable (read-only).
+      const encryptedBefore = await readFile(marketKeysFile(dirB), 'utf8')
+      const degradedB = await MarketKeys.load({
+        file: marketKeysFile(dirB),
+        cipher: makeCipher(false),
+        plainTextAllowed: false,
+        servers: () => [],
+        changed: () => {},
+        log: testLogger,
+      })
+      expect(degradedB.isReadOnly()).toBe(true)
+
+      // Device A adds a new provider key and syncs.
+      await keysA.setProviderKey('anthropic', 'sk-ro-added-7672')
+      expect((await serviceA.syncNow()).error).toBeNull()
+
+      serviceB.stop()
+      const degradedAdapterB = new DesktopLocalSyncAdapter({
+        userDataPath: dirB,
+        settings: settingsB,
+        marketKeys: degradedB,
+      })
+      const degradedServiceB = new ConfigSyncService({
+        userDataPath: dirB,
+        getDeviceId: () => 'mk-ro-b',
+        getDeviceName: () => 'Mac-B',
+        getAccountStatus: () => PRO_ACCOUNT,
+        isCloudEnabled: () => true,
+        getAccessToken: async () => 'fake-token',
+        keyStore: keyStoreB,
+        adapter: degradedAdapterB,
+        createBackend: () => vault,
+      })
+      await degradedServiceB.start()
+      try {
+        expect((await degradedServiceB.syncNow()).error).toBeNull()
+        expect(await readFile(marketKeysFile(dirB), 'utf8')).toBe(encryptedBefore)
+      } finally {
+        degradedServiceB.stop()
+      }
+
+      // Direct applyRemoteChanges against read-only MarketKeys reports failed and preserves disk.
+      const directRes = await degradedAdapterB.applyRemoteChanges({
+        settings: {},
+        upserts: [
+          {
+            domain: 'secrets',
+            itemId: 'provider-key:anthropic',
+            value: { kind: 'provider_key', providerId: 'anthropic', apiKey: 'sk-ro-added-7672' },
+          },
+        ],
+        deletes: [{ domain: 'secrets', itemId: 'provider-key:openai' }],
+      })
+      expect(directRes.upserts).toContainEqual({
+        domain: 'secrets',
+        itemId: 'provider-key:anthropic',
+        status: 'failed',
+        reason: 'market_keys_read_only',
+      })
+      expect(await readFile(marketKeysFile(dirB), 'utf8')).toBe(encryptedBefore)
+
+      // Recover Device B's MarketKeys and verify both keys converge intact on A and B.
+      const recoveredB = await MarketKeys.load({
+        file: marketKeysFile(dirB),
+        cipher: makeCipher(true),
+        plainTextAllowed: false,
+        servers: () => [],
+        changed: () => {},
+        log: testLogger,
+      })
+      expect(recoveredB.isReadOnly()).toBe(false)
+      const recoveredServiceB = new ConfigSyncService({
+        userDataPath: dirB,
+        getDeviceId: () => 'mk-ro-b',
+        getDeviceName: () => 'Mac-B',
+        getAccountStatus: () => PRO_ACCOUNT,
+        isCloudEnabled: () => true,
+        getAccessToken: async () => 'fake-token',
+        keyStore: keyStoreB,
+        adapter: new DesktopLocalSyncAdapter({
+          userDataPath: dirB,
+          settings: settingsB,
+          marketKeys: recoveredB,
+        }),
+        createBackend: () => vault,
+      })
+      await recoveredServiceB.start()
+      try {
+        expect((await recoveredServiceB.syncNow()).error).toBeNull()
+        expect((await serviceA.syncNow()).error).toBeNull()
+        expect(recoveredB.contentsForHost().providerKeys).toEqual({
+          openai: 'sk-ro-existing-7672',
+          anthropic: 'sk-ro-added-7672',
+        })
+        expect(keysA.contentsForHost().providerKeys).toEqual({
+          openai: 'sk-ro-existing-7672',
+          anthropic: 'sk-ro-added-7672',
+        })
+      } finally {
+        recoveredServiceB.stop()
+      }
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
     }
   })
 })
