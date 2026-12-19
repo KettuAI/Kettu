@@ -343,6 +343,21 @@ export function addTurnCacheSample(
   }
 }
 
+/**
+ * Next cumulative cache patch value: totals to store, null to clear a previous turn's stale
+ * totals when the new turn's request lacks cache counts, or undefined to leave them unchanged.
+ */
+export function patchTurnCache(
+  previous: TurnCacheTotals | null | undefined,
+  request: LastRequest | null | undefined,
+  turnSince: number | null,
+): TurnCacheTotals | null | undefined {
+  const next = addTurnCacheSample(previous, request, turnSince)
+  if (next) return next
+  if (previous && previous.since !== turnSince) return null
+  return undefined
+}
+
 /** Cumulative cache hit breakdown for the active/latest turn, or null when empty. */
 export function turnCacheHitOf(
   turnCache: TurnCacheTotals | null | undefined,

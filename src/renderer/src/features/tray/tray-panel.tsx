@@ -71,6 +71,11 @@ function TrayPanel({ api, controller }: { api: TrayPanelApi; controller: TrayCon
   const rootRef = useRef<HTMLDivElement | null>(null)
   const now = useNow()
 
+  // Refresh usage when the local day rolls over while the panel stays open.
+  useEffect(() => {
+    controller.syncClock(now)
+  }, [controller, now])
+
   // Keyboard shortcuts while the panel has focus.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
