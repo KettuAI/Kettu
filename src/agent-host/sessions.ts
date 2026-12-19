@@ -11554,12 +11554,9 @@ export class SessionManager {
     let forkAttach: SessionOptions | undefined
     let setup
     try {
-      forkAttach = await this.forkAttachOptions(copyId, source, runtime)
-      setup = await runtime.connection.forkSession(
-        source.record.acpSessionId,
-        own?.path ?? workDir(source.record),
-        forkAttach,
-      )
+      const forkCwd = own ? (own.cwd ?? own.path) : workDir(source.record)
+      forkAttach = await this.forkAttachOptions(copyId, source, runtime, { own })
+      setup = await runtime.connection.forkSession(source.record.acpSessionId, forkCwd, forkAttach)
     } catch (error) {
       forkAttach?.providerLaunch?.bridgeLease?.release()
       this.deps.mcp?.detached(copyId)
@@ -11614,6 +11611,14 @@ export class SessionManager {
     }
     if (sourceTitle === null) delete record.customTitle
     else record.customTitle = sourceTitle
+    if (forkAttach) {
+      this.freezePromptPrefix(
+        record,
+        forkAttach,
+        setup.sessionId,
+        Boolean(runtime.connection.systemPromptAppend),
+      )
+    }
     this.stampConfig(record)
     const live = this.makeLive(record, false, 'starting')
     this.adoptBridgeLease(live, forkAttach?.providerLaunch)
@@ -31128,6 +31133,9 @@ export class SessionManager {
       const sourceRecordSnapshot: SessionRecord = {
         ...source.record,
         ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
+        ...(source.record.worktree
+          ? { worktree: cloneWorktreeRecord(source.record.worktree) }
+          : {}),
       }
       const sourceTitleSnapshot = source.record.customTitle ?? source.thread.session.title
       const sourceConfigSnapshot = source.thread.session.config
@@ -31145,8 +31153,11 @@ export class SessionManager {
       let forkAttach: SessionOptions | undefined
       try {
         assertSourceStable()
-        const forkCwd = own?.path ?? workDir(sourceRecordSnapshot)
-        forkAttach = await this.forkAttachOptions(forkId, source, runtime)
+        const forkCwd = own ? (own.cwd ?? own.path) : workDir(sourceRecordSnapshot)
+        forkAttach = await this.forkAttachOptions(forkId, source, runtime, {
+          own,
+          sourceRecord: sourceRecordSnapshot,
+        })
         assertSourceStable()
         const emptyForkSource =
           entries.length === 0 &&
@@ -31365,17 +31376,39 @@ export class SessionManager {
     }
   }
 
-  /** 构造分支会话的附着参数：若源会话已处于完全访问模式则透传 `fullAccess`，避免分支后立即重启子进程。 */
+  /** Builds attach options for a forked session, preserving full-access mode and targeting `own` when given. */
   private async forkAttachOptions(
     sessionId: string,
     source: Live,
     runtime: AgentRuntime,
+    options?: {
+      own?: WorktreeRecord | null
+      sourceRecord?: SessionRecord
+    },
   ): Promise<SessionOptions> {
-    const forkRecord: SessionRecord = { ...source.record, origin: 'user', parentId: null }
+    const baseRecord = options?.sourceRecord ?? source.record
+    const own = options?.own ?? null
+    const forkRecord: SessionRecord = {
+      ...baseRecord,
+      ...(baseRecord.folders ? { folders: [...baseRecord.folders] } : {}),
+      id: sessionId,
+      origin: 'user',
+      parentId: null,
+      ...(own ? { worktree: own } : {}),
+    }
+    if (own) delete forkRecord.folders
     delete forkRecord.bot
     delete forkRecord.botDelivery
     delete forkRecord.startedBy
     delete forkRecord.remoteStartedBy
+    delete forkRecord.routine
+    delete forkRecord.task
+    // Drop inherited frozen prompt prefix when moving to a new worktree or leaving a non-user/Bot
+    // origin so workspace blocks and guides rebuild for the forked session.
+    if (own || baseRecord.origin !== 'user' || baseRecord.bot !== undefined) {
+      delete forkRecord.promptPrefixRef
+      delete forkRecord.promptPrefixSnapshot
+    }
     const attach = await this.attachOptions(sessionId, forkRecord, runtime)
     const carriedMode = source.thread.session.config.find(
       (option) => option.category === 'mode',
@@ -44973,11 +45006,15 @@ export class SessionManager {
     if (worktree.removed === 'branch') throw new HostError('restricted', t('session.worktreeGone'))
     const manager = this.deps.worktrees
     if (!manager) throw new HostError('restricted', t('session.worktreeGone'))
+    const isTaskFolder = Boolean(worktree.repositories && worktree.repositories.length > 0)
     return manager.create(source.projectPath, {
       base: `refs/heads/${worktree.branch}`,
-      ...(worktree.repositories && worktree.repositories.length > 0
-        ? { repositories: worktree.repositories.map((entry) => entry.repo) }
-        : {}),
+      ...(isTaskFolder
+        ? {
+            repositories: worktree.repositories!.map((entry) => entry.repo),
+            ...(source.projectOwner ? { projectRoot: source.projectOwner } : {}),
+          }
+        : { singleRepository: true }),
       text: source.customTitle ?? source.title ?? '',
     })
   }
