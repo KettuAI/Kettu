@@ -1856,3 +1856,548 @@ describe('server cancellation, inputRequired disconnect and progressToken cleanu
     expect(tokenCount(instance)).toBe(0)
   })
 })
+
+describe('Instance.start() and stop() race conditions (#7546)', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason?: unknown) => void
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    return { promise, resolve, reject }
+  }
+
+  it('immediately closes a late-resolved transport when stop("removed") runs while open() is pending', async () => {
+    const opening = deferred<{ transport: FakeServer; stderr: () => string }>()
+    const signals: AbortSignal[] = []
+    const statuses: Array<string | null> = []
+    let endedCount = 0
+    let openCalls = 0
+    const instance = new Instance({
+      serverId: 'srv',
+      serverName: 'slow-stdio',
+      spec: SPEC,
+      sharing: 'session',
+      lazy: true,
+      idleMs: 1_000,
+      startMs: 5_000,
+      open: (signal) => {
+        openCalls++
+        if (signal) signals.push(signal)
+        return opening.promise
+      },
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      status: (error) => statuses.push(error),
+      ended: () => {
+        endedCount++
+      },
+    })
+    instances.push(instance)
+    const client = new FakeClient()
+    const link = new Link(instance, client, () => {})
+
+    const ensurePromise = instance.ensure(link)
+    expect(instance.isStarting).toBe(true)
+    expect(signals).toHaveLength(1)
+    expect(signals[0]!.aborted).toBe(false)
+
+    let stopResolved = false
+    const stopPromise = instance.stop('removed').then(() => {
+      stopResolved = true
+    })
+
+    // Stop synchronously aborts the start attempt, clears starting state, and detaches the instance.
+    expect(signals[0]!.aborted).toBe(true)
+    expect(instance.isStarting).toBe(false)
+    expect(instance.running).toBe(false)
+    expect(endedCount).toBe(1)
+
+    await Promise.resolve()
+    expect(stopResolved).toBe(false)
+
+    const server = new FakeServer(legacyServer())
+    const startSpy = vi.spyOn(server, 'start')
+    const closeGate = deferred<void>()
+    const closeSpy = vi.spyOn(server, 'close').mockImplementation(async () => {
+      await closeGate.promise
+      server.closed = true
+      server.onclose?.()
+    })
+
+    opening.resolve({ transport: server, stderr: () => '' })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Transport was closed immediately without ever calling start(), and stop() awaits close().
+    expect(startSpy).not.toHaveBeenCalled()
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(stopResolved).toBe(false)
+
+    closeGate.resolve()
+    await expect(ensurePromise).rejects.toThrow('The server stopped')
+    await stopPromise
+    expect(stopResolved).toBe(true)
+    expect(server.closed).toBe(true)
+    expect(instance.running).toBe(false)
+    expect(instance.startedAt).toBeNull()
+    expect(instance.error).toBeNull()
+    expect(statuses).toEqual([])
+
+    // Disposed instances never start again.
+    await expect(instance.ensure(link)).rejects.toThrow('The server stopped')
+    expect(openCalls).toBe(1)
+  })
+
+  it('closes late-resolved transport and avoids bogus status errors when the last link disconnects during open()', async () => {
+    const opening = deferred<{ transport: FakeServer; stderr: () => string }>()
+    const statuses: Array<string | null> = []
+    let endedCount = 0
+    const instance = new Instance({
+      serverId: 'srv',
+      serverName: 'slow-stdio',
+      spec: SPEC,
+      sharing: 'session',
+      lazy: true,
+      idleMs: 1_000,
+      startMs: 5_000,
+      open: () => opening.promise,
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      status: (error) => statuses.push(error),
+      ended: () => {
+        endedCount++
+      },
+    })
+    instances.push(instance)
+    const client = new FakeClient()
+    const clientLink = new Link(instance, client, () => {})
+
+    client.deliver(initialize(1))
+    await Promise.resolve()
+    expect(instance.isStarting).toBe(true)
+
+    // Client disconnects before open() finishes.
+    clientLink.close()
+    expect(instance.isStarting).toBe(false)
+    expect(endedCount).toBe(1)
+
+    const server = new FakeServer(legacyServer())
+    const startSpy = vi.spyOn(server, 'start')
+    const closeSpy = vi.spyOn(server, 'close')
+    opening.resolve({ transport: server, stderr: () => '' })
+    await instance.drain()
+
+    expect(startSpy).not.toHaveBeenCalled()
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(server.closed).toBe(true)
+    expect(instance.running).toBe(false)
+    expect(instance.startedAt).toBeNull()
+    expect(instance.error).toBeNull()
+    expect(statuses).toEqual([])
+  })
+
+  it('ignores late open() rejections after stop() without recording a failure status', async () => {
+    const opening = deferred<{ transport: FakeServer; stderr: () => string }>()
+    const statuses: Array<string | null> = []
+    const instance = new Instance({
+      serverId: 'srv',
+      serverName: 'slow-stdio',
+      spec: SPEC,
+      sharing: 'session',
+      lazy: true,
+      idleMs: null,
+      startMs: 5_000,
+      open: () => opening.promise,
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      status: (error) => statuses.push(error),
+      ended: () => {},
+    })
+    instances.push(instance)
+    const client = new FakeClient()
+    const link = new Link(instance, client, () => {})
+
+    const ensurePromise = instance.ensure(link)
+    const stopPromise = instance.stop('removed')
+    opening.reject(new Error('spawn aborted'))
+
+    await expect(ensurePromise).rejects.toThrow('The server stopped')
+    await stopPromise
+    expect(instance.error).toBeNull()
+    expect(statuses).toEqual([])
+  })
+
+  it('aborts startup cleanly during transport.start() and handshake without leaking state', async () => {
+    const startGate = deferred<void>()
+    const server = new FakeServer(legacyServer())
+    vi.spyOn(server, 'start').mockImplementation(() => startGate.promise)
+    const closeSpy = vi.spyOn(server, 'close')
+    const statuses: Array<string | null> = []
+    const answers = new Answers(null)
+
+    const instance = new Instance({
+      serverId: 'srv',
+      serverName: 'slow-start',
+      spec: SPEC,
+      sharing: 'session',
+      lazy: true,
+      idleMs: 1_000,
+      startMs: 30_000,
+      open: async () => ({ transport: server, stderr: () => '' }),
+      answers,
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      status: (error) => statuses.push(error),
+      ended: () => {},
+    })
+    instances.push(instance)
+    const client = new FakeClient()
+    const link = new Link(instance, client, () => {})
+
+    const ensurePromise = instance.ensure(link)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const stopPromise = instance.stop('removed')
+    await expect(ensurePromise).rejects.toThrow('The server stopped')
+    await stopPromise
+
+    // Even if transport.start() settles later, no handshake runs and state stays stopped.
+    startGate.resolve()
+    await settle()
+
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(server.closed).toBe(true)
+    expect(server.seen).toEqual([])
+    expect(instance.running).toBe(false)
+    expect(instance.startedAt).toBeNull()
+    expect(instance.error).toBeNull()
+    expect(statuses).toEqual([])
+    expect(answers.get('srv', SPEC)).toBeNull()
+
+    // Also cover stop() during a pending initialize handshake.
+    const handshakeAnswers = new Answers(null)
+    const handshakeStatuses: Array<string | null> = []
+    const replyInitialize: Array<() => void> = []
+    const handshakeServer = new FakeServer((message, srv) => {
+      if ('id' in message && 'method' in message && message.method === 'initialize') {
+        replyInitialize.push(() =>
+          srv.emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: {
+              protocolVersion: LEGACY_VERSION,
+              capabilities: { tools: {} },
+              serverInfo: { name: 'late', version: '1' },
+            },
+          }),
+        )
+      }
+    })
+    const handshakeCloseSpy = vi.spyOn(handshakeServer, 'close')
+    const handshakeInstance = new Instance({
+      serverId: 'srv2',
+      serverName: 'slow-handshake',
+      spec: SPEC,
+      sharing: 'session',
+      lazy: true,
+      idleMs: 1_000,
+      startMs: 30_000,
+      open: async () => ({ transport: handshakeServer, stderr: () => '' }),
+      answers: handshakeAnswers,
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      status: (error) => handshakeStatuses.push(error),
+      ended: () => {},
+    })
+    instances.push(handshakeInstance)
+    const client2 = new FakeClient()
+    const link2 = new Link(handshakeInstance, client2, () => {})
+
+    const ensure2 = handshakeInstance.ensure(link2)
+    await settle()
+    expect(replyInitialize).toHaveLength(1)
+
+    await handshakeInstance.stop('removed')
+    await expect(ensure2).rejects.toThrow('The server stopped')
+
+    // Late initialize reply arriving after stop() must not mutate state or cache.
+    replyInitialize[0]!()
+    await settle()
+
+    expect(handshakeCloseSpy).toHaveBeenCalledTimes(1)
+    expect(handshakeServer.closed).toBe(true)
+    expect(handshakeInstance.running).toBe(false)
+    expect(handshakeInstance.startedAt).toBeNull()
+    expect(handshakeInstance.error).toBeNull()
+    expect(handshakeStatuses).toEqual([])
+    expect(handshakeAnswers.get('srv2', SPEC)).toBeNull()
+  })
+
+  it('closes the stale generation transport on stop("idle") without disrupting a restarted generation', async () => {
+    const firstOpen = deferred<{ transport: FakeServer; stderr: () => string }>()
+    const secondServer = new FakeServer(legacyServer())
+    let calls = 0
+    let endedCount = 0
+    const instance = new Instance({
+      serverId: 'srv',
+      serverName: 'restartable',
+      spec: SPEC,
+      sharing: 'session',
+      lazy: true,
+      idleMs: null,
+      startMs: 5_000,
+      open: async () => {
+        calls++
+        if (calls === 1) return firstOpen.promise
+        return { transport: secondServer, stderr: () => '' }
+      },
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      ended: () => {
+        endedCount++
+      },
+    })
+    instances.push(instance)
+    const client = new FakeClient()
+    new Link(instance, client, () => {})
+
+    client.deliver(initialize(1))
+    await Promise.resolve()
+    expect(instance.isStarting).toBe(true)
+
+    // Stop while idle keeps the link attached, aborts generation 1, and lets generation 2 start.
+    const stopIdle = instance.stop('idle')
+    expect(endedCount).toBe(0)
+    expect(instance.isStarting).toBe(false)
+
+    client.deliver(initialize(2))
+    client.deliver(call(3))
+    await settle()
+    expect(client.answer(2)).toMatchObject({ result: { serverInfo: { name: 'fake' } } })
+    expect(client.answer(3)).toMatchObject({ result: { content: [{ text: 'called live' }] } })
+    expect(instance.running).toBe(true)
+
+    // Generation 1's slow open() now resolves late: only its transport is closed.
+    const staleServer = new FakeServer(legacyServer())
+    const staleStartSpy = vi.spyOn(staleServer, 'start')
+    const staleCloseSpy = vi.spyOn(staleServer, 'close')
+    firstOpen.resolve({ transport: staleServer, stderr: () => '' })
+
+    await stopIdle
+    await settle()
+
+    expect(staleStartSpy).not.toHaveBeenCalled()
+    expect(staleCloseSpy).toHaveBeenCalledTimes(1)
+    expect(staleServer.closed).toBe(true)
+    expect(secondServer.closed).toBe(false)
+    expect(instance.running).toBe(true)
+    expect(client.answer(1)).toMatchObject({
+      error: { message: 'The server stopped after being idle' },
+    })
+
+    // The active generation 2 continues handling requests normally.
+    client.deliver(call(4))
+    await settle()
+    expect(client.answer(4)).toMatchObject({ result: { content: [{ text: 'called live' }] } })
+  })
+
+  it('closes every transport across consecutive start/stop cycles and preserves per-generation stop reasons', async () => {
+    const opens = [
+      deferred<{ transport: FakeServer; stderr: () => string }>(),
+      deferred<{ transport: FakeServer; stderr: () => string }>(),
+    ]
+    const liveServer = new FakeServer(legacyServer())
+    const liveCloseSpy = vi.spyOn(liveServer, 'close')
+    let calls = 0
+    const instance = new Instance({
+      serverId: 'srv',
+      serverName: 'churn',
+      spec: SPEC,
+      sharing: 'session',
+      lazy: true,
+      idleMs: null,
+      startMs: 5_000,
+      open: async () => {
+        calls++
+        if (calls <= 2) return opens[calls - 1]!.promise
+        return { transport: liveServer, stderr: () => '' }
+      },
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      ended: () => {},
+    })
+    instances.push(instance)
+    const client = new FakeClient()
+    const link = new Link(instance, client, () => {})
+
+    const gen0 = instance.ensure(link)
+    const stopIdle0 = instance.stop('idle')
+
+    const gen1 = instance.ensure(link)
+    const stopIdle1 = instance.stop('idle')
+
+    const gen2 = instance.ensure(link)
+    await gen2
+    expect(instance.running).toBe(true)
+
+    const stopRemoved = instance.stop('removed')
+    expect(liveCloseSpy).toHaveBeenCalledTimes(1)
+    expect(liveServer.closed).toBe(true)
+
+    // Both earlier generations settle out of order after stop('removed') has changed stopReason.
+    const stale1 = new FakeServer(legacyServer())
+    const stale0 = new FakeServer(legacyServer())
+    const stale1Close = vi.spyOn(stale1, 'close')
+    const stale0Close = vi.spyOn(stale0, 'close')
+    opens[1]!.resolve({ transport: stale1, stderr: () => '' })
+    opens[0]!.resolve({ transport: stale0, stderr: () => '' })
+
+    await expect(gen0).rejects.toThrow('The server stopped after being idle')
+    await expect(gen1).rejects.toThrow('The server stopped after being idle')
+    await Promise.all([stopIdle0, stopIdle1, stopRemoved])
+
+    expect(stale0Close).toHaveBeenCalledTimes(1)
+    expect(stale1Close).toHaveBeenCalledTimes(1)
+    expect(stale0.closed).toBe(true)
+    expect(stale1.closed).toBe(true)
+    expect(instance.running).toBe(false)
+    expect(instance.isStarting).toBe(false)
+  })
+
+  it('closes transports on startup failure paths and awaits teardown on concurrent stop', async () => {
+    const startFailServer = new FakeServer(legacyServer())
+    vi.spyOn(startFailServer, 'start').mockRejectedValue(new Error('spawn pipe broken'))
+    const startFailCloseGate = deferred<void>()
+    const startFailCloseSpy = vi.spyOn(startFailServer, 'close').mockImplementation(async () => {
+      await startFailCloseGate.promise
+      startFailServer.closed = true
+    })
+
+    const timeoutServer = new FakeServer(() => {
+      // Never answers initialize so startMs times out.
+    })
+    const timeoutCloseGate = deferred<void>()
+    const timeoutCloseSpy = vi.spyOn(timeoutServer, 'close').mockImplementation(async () => {
+      await timeoutCloseGate.promise
+      timeoutServer.closed = true
+    })
+
+    const statuses: Array<string | null> = []
+    let attempt = 0
+    const instance = new Instance({
+      serverId: 'srv',
+      serverName: 'flaky',
+      spec: SPEC,
+      sharing: 'session',
+      lazy: true,
+      idleMs: null,
+      startMs: 30,
+      open: async () => {
+        attempt++
+        if (attempt === 1) return { transport: startFailServer, stderr: () => '' }
+        return { transport: timeoutServer, stderr: () => '' }
+      },
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      status: (error) => statuses.push(error),
+      ended: () => {},
+    })
+    instances.push(instance)
+    const client = new FakeClient()
+    const link = new Link(instance, client, () => {})
+
+    // Failure 1: transport.start() rejects -> transport.close() is awaited before ensure() rejects.
+    let firstSettled = false
+    const firstEnsure = instance.ensure(link).catch((error: unknown) => {
+      firstSettled = true
+      throw error
+    })
+    await settle()
+    expect(startFailCloseSpy).toHaveBeenCalledTimes(1)
+    expect(firstSettled).toBe(false)
+
+    startFailCloseGate.resolve()
+    await expect(firstEnsure).rejects.toThrow('spawn pipe broken')
+    expect(startFailServer.closed).toBe(true)
+    expect(instance.running).toBe(false)
+    expect(statuses).toEqual(['spawn pipe broken'])
+
+    // Failure 2: handshake times out; stop('removed') arriving during close() waits for close().
+    const secondEnsure = instance.ensure(link)
+    secondEnsure.catch(() => undefined)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(timeoutCloseSpy).toHaveBeenCalledTimes(1)
+
+    let stopSettled = false
+    const stopPromise = instance.stop('removed').then(() => {
+      stopSettled = true
+    })
+    await Promise.resolve()
+    expect(stopSettled).toBe(false)
+
+    timeoutCloseGate.resolve()
+    await expect(secondEnsure).rejects.toThrow(/did not answer/i)
+    await stopPromise
+    expect(stopSettled).toBe(true)
+    expect(timeoutServer.closed).toBe(true)
+    expect(timeoutCloseSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('tracks transport close in drain() when ended() runs for an already-running instance', async () => {
+    const closeGate = deferred<void>()
+    const server = new FakeServer(legacyServer())
+    const closeSpy = vi.spyOn(server, 'close').mockImplementation(async () => {
+      await closeGate.promise
+      server.closed = true
+      server.onclose?.()
+    })
+    const drains: Promise<void>[] = []
+    const instance = new Instance({
+      serverId: 'srv',
+      serverName: 'running',
+      spec: SPEC,
+      sharing: 'session',
+      lazy: true,
+      idleMs: null,
+      startMs: 5_000,
+      open: async () => ({ transport: server, stderr: () => '' }),
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      ended: (ended) => {
+        drains.push(ended.drain())
+      },
+    })
+    instances.push(instance)
+    const client = new FakeClient()
+    const link = new Link(instance, client, () => {})
+
+    await instance.ensure(link)
+    expect(instance.running).toBe(true)
+
+    let drained = false
+    const stopPromise = instance.stop('removed')
+    expect(drains).toHaveLength(1)
+    void drains[0]!.then(() => {
+      drained = true
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(drained).toBe(false)
+
+    closeGate.resolve()
+    await Promise.all([stopPromise, ...drains])
+    expect(drained).toBe(true)
+    expect(server.closed).toBe(true)
+  })
+})

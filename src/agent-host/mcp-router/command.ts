@@ -26,13 +26,16 @@ export async function startCommand(
   cwd: string,
   deps: CommandDeps,
   onStderr: (text: string) => void,
+  signal?: AbortSignal,
 ): Promise<CommandTransport> {
+  if (signal?.aborted || deps.quitting?.()) throw new Error('The server stopped')
   const { platform } = deps
   const file = await findCommand(command.command, {
     platform,
     env: command.env,
     isExecutable: (candidate) => isExecutableFile(candidate, platform),
   })
+  if (signal?.aborted || deps.quitting?.()) throw new Error('The server stopped')
   if (!file) {
     throw Object.assign(new Error(`Command not found: ${command.command}`), { code: 'ENOENT' })
   }
