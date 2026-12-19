@@ -249,7 +249,7 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
     mock.connection.close()
   })
 
-  it('returns untimed Workspace Team quota and forwards Workspace AI Credits balances from ACP /usage (#7264)', async () => {
+  it('returns empty limits for prose-only Workspace Team quota and forwards Workspace AI Credits balances from ACP /usage (#7264)', async () => {
     const teamReply = [
       '### Session',
       '- Context: 2,048 / 1,048,576 tokens (0%)',
@@ -275,15 +275,7 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
     mock.connection.register(main.sessionId, target)
 
     const teamLimits = await mock.connection.readLiveLimits!()
-    expect(teamLimits).toEqual([
-      expect.objectContaining({
-        window: 'gemini_teams_quota_usage',
-        label: 'Usage · Gemini Teams Quota',
-        usedPercent: 0,
-        resetsAt: null,
-        state: 'ok',
-      }),
-    ])
+    expect(teamLimits).toEqual([])
 
     const creditLimits = await mock.connection.readLiveLimits!()
     expect(creditLimits).toEqual([])
