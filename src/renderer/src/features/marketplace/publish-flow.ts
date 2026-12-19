@@ -6,13 +6,18 @@ import { create } from 'zustand'
 import type { PublishPlan } from '@shared/agent-host'
 import type { MarketProblem } from '@shared/market-publish'
 import {
+  adoptConvertedPublishFlow,
+  adoptPublishFlowPlan,
   canShowPublishFlow,
   closePublishFlowRecord,
   createPublishFlow,
   markPublishFlowPublished,
   patchPublishFlow,
   patchPublishFlowEdits,
+  pickPublishFlowCandidate,
   reconcilePublishFlowUnmount,
+  reviewInitFromPlan,
+  type PublishFlowCandidatePick,
   type PublishFlowCloseReason,
   type PublishFlowEdits,
   type PublishFlowInit as SharedPublishFlowInit,
@@ -76,7 +81,7 @@ export function openPublishFolder(choice: { path: string; draftId: string | null
 
 export type PublishFlow = PublishFlowRecord<PublishPlan>
 export type PublishFlowInit = SharedPublishFlowInit<PublishPlan>
-export type { PublishFlowCloseReason, PublishFlowEdits }
+export type { PublishFlowCandidatePick, PublishFlowCloseReason, PublishFlowEdits }
 
 interface FlowStore {
   flows: PublishFlowMap<PublishPlan>
@@ -113,20 +118,15 @@ export function openPublishReview(init: PublishFlowInit): string {
 }
 
 /**
- * Opens the page of a check that found one package to publish, and tells whether it did. A check
- * that found none leaves its staged copy to the caller to discard.
+ * Opens the page of a staged check that found a package, convertible plugin, or multi-package
+ * archive candidates, and tells whether it did. A check that found none leaves any staged copy to
+ * the caller to discard.
  */
 export function reviewPlan(plan: PublishPlan): boolean {
-  if ((plan.ask || plan.convertible) && plan.stagedPath) {
-    openPublishReview({
-      folder: plan.stagedPath,
-      staged: true,
-      label: plan.sourceLabel ?? null,
-      plan,
-    })
-    return true
-  }
-  return false
+  const init = reviewInitFromPlan(plan)
+  if (!init) return false
+  openPublishReview(init)
+  return true
 }
 
 export function usePublishFlow(id: string): PublishFlow | null {
@@ -148,6 +148,45 @@ export function updatePublishFlow(id: string, change: Partial<Omit<PublishFlow, 
     const flows = patchPublishFlow(state.flows, id, change)
     return flows === state.flows ? state : { flows }
   })
+}
+
+/** Records a `market.checkFolder` result on an active flow, adopting any new staging root. */
+export function adoptPublishFlow(
+  id: string,
+  plan: PublishPlan,
+  discardStaged?: (folder: string) => void,
+): void {
+  let discardFolder: string | null = null
+  useFlows.setState((state) => {
+    const result = adoptPublishFlowPlan(state.flows, id, plan)
+    discardFolder = result.discardFolder
+    return result.flows === state.flows ? state : { flows: result.flows }
+  })
+  if (discardFolder) discardStaged?.(discardFolder)
+}
+
+/** Switches a multi-package flow to a chosen candidate while keeping staging root ownership. */
+export function pickPublishCandidate(id: string, pick: PublishFlowCandidatePick): void {
+  useFlows.setState((state) => {
+    const flows = pickPublishFlowCandidate(state.flows, id, pick)
+    return flows === state.flows ? state : { flows }
+  })
+}
+
+/** Updates a flow after plugin conversion, discarding prior staging only when replaced outside it. */
+export function applyConvertedPublishFlow(
+  id: string,
+  convertedPath: string,
+  localLabel: string,
+  discardStaged?: (folder: string) => void,
+): void {
+  let discardFolder: string | null = null
+  useFlows.setState((state) => {
+    const result = adoptConvertedPublishFlow(state.flows, id, convertedPath, localLabel)
+    discardFolder = result.discardFolder
+    return result.flows === state.flows ? state : { flows: result.flows }
+  })
+  if (discardFolder) discardStaged?.(discardFolder)
 }
 
 /** Persists edited listing fields on a publish flow so navigating away and back keeps them. */

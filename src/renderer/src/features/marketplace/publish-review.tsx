@@ -20,7 +20,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishPlan } from '@shared/agent-host'
-import type { PublishThemeCheckSummary } from '@shared/market-inspect'
+import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-inspect'
 import {
   HANDLE,
   LISTING_ABOUT_CHARS,
@@ -34,7 +34,11 @@ import {
   type PublishResult,
   type PublishVisibility,
 } from '@shared/market-publish'
-import { staleCheckStagingToDiscard } from '@shared/market-publish-flow'
+import {
+  publishFlowFixProjectPath,
+  publishFlowSourceLabel,
+  staleCheckStagingToDiscard,
+} from '@shared/market-publish-flow'
 import type { MarketPublishAsk as Ask } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -53,12 +57,14 @@ import { DiscoverRowPreview } from './discover-views'
 import { ListingFrame } from './parts'
 import { homeShort } from './model'
 import {
+  adoptPublishFlow,
+  applyConvertedPublishFlow,
   closePublishFlow,
   getPublishFlow,
   markPublishFlowDone,
+  pickPublishCandidate,
   problemsOf,
   reconcilePublishFlowOnUnmount,
-  updatePublishFlow,
   updatePublishFlowEdits,
   usePublishFlow,
   type PublishFlow,
@@ -455,19 +461,9 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
 
   /** Takes a check's answer: the plan, and the text of a first publish that was not changed. */
   const adopt = (next: PublishPlan) => {
-    const now = latest.current
     setPlan(next)
     setCheckError(null)
-    updatePublishFlow(id, {
-      plan: next,
-      ...(next.stagedPath && next.stagedPath !== now.folder
-        ? {
-            folder: next.stagedPath,
-            staged: true,
-            label: next.sourceLabel ?? now.label,
-          }
-        : {}),
-    })
+    adoptPublishFlow(id, next, discardStaged)
     const ask = next.ask
     if (!ask) return
     if (!edited.current.name) setName(ask.item.name)
@@ -481,9 +477,9 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
 
   // Each check answers only while it is the latest; Check again starts another.
   useEffect(() => {
-    if (attempt === 0 && latest.current.plan !== null) return
+    const now = getPublishFlow(id) ?? latest.current
+    if (attempt === 0 && now.plan !== null) return
     let live = true
-    const now = latest.current
     scope
       .request('market.checkFolder', {
         path: now.folder,
@@ -576,31 +572,26 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   }
 
   const fixWithAgent = () => {
+    const now = getPublishFlow(id) ?? latest.current
     const list = problems
       .map((item) => `- ${item.path ? `${item.path}: ` : ''}${item.text ?? item.message}`)
       .join('\n')
     const reason = draft?.error ? `\n- ${draft.error}` : ''
-    const source = flow.label ?? flow.folder
+    const source = publishFlowSourceLabel(now, t('marketplace:publishFlow.review.crumb'))
     const prompt = t('marketplace:redesign.publish.fixWithAgentPrompt', {
       source,
       problems: `${list}${reason}` || checkError || '',
     })
-    askAgent(prompt, flow.staged ? null : flow.folder)
+    askAgent(prompt, publishFlowFixProjectPath(now))
   }
 
   const convert = async () => {
-    const target = flow.folder
+    const target = (getPublishFlow(id) ?? latest.current).folder
     setConverting(true)
     setFailure(null)
     try {
       const converted = await scope.request('market.convertFolder', { path: target })
-      if (flow.staged) discardStaged(target)
-      updatePublishFlow(id, {
-        folder: converted.path,
-        staged: false,
-        label: homeShort(converted.path),
-        plan: null,
-      })
+      applyConvertedPublishFlow(id, converted.path, homeShort(converted.path), discardStaged)
       setPlan(null)
       setChecking(true)
       setAttempt((n) => n + 1)
@@ -648,7 +639,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     }
   }
 
-  const source = flow.label ?? (ask ? ask.folder : flow.folder)
+  const source = publishFlowSourceLabel(flow, ask ? (flow.staged ? ask.item.name : ask.folder) : '')
   const crumb = ask && newVersion ? ask.item.name : t('marketplace:publishFlow.review.crumb')
   const shownHandle =
     published?.mine?.publisher?.handle ?? (handle.trim() || ask?.publisher?.suggested || '')
@@ -673,12 +664,12 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
           onConvert={() => void convert()}
           onAgain={checkAgain}
           onFix={fixWithAgent}
-          onPick={(path, label) => {
-            updatePublishFlow(id, {
-              folder: path,
-              staged: latest.current.staged,
-              label,
-              plan: null,
+          onPick={(candidate) => {
+            if (!candidate.path) return
+            pickPublishCandidate(id, {
+              path: candidate.path,
+              subpath: candidate.subpath,
+              localLabel: homeShort(candidate.path),
             })
             setPlan(null)
             checkAgain()
@@ -1170,7 +1161,7 @@ function NoReview({
   onConvert: () => void
   onAgain: () => void
   onFix: () => void
-  onPick: (path: string, label: string) => void
+  onPick: (candidate: PublishCandidate) => void
   onLeave: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'session', 'common'])
@@ -1234,7 +1225,7 @@ function NoReview({
               name={candidate.name}
               line={[kindName(candidate.kind), candidate.version].filter(Boolean).join(' · ')}
               disabled={!candidate.path}
-              onClick={() => candidate.path && onPick(candidate.path, homeShort(candidate.path))}
+              onClick={() => candidate.path && onPick(candidate)}
             />
           ))}
         </div>
