@@ -1825,6 +1825,36 @@ describe('resolveProviderRoute on Copilot, Qwen Code, Grok, Factory Droid, MiniM
     ).toEqual({ kind: 'direct', protocol: 'anthropic' })
   })
 
+  it('has Hermes send a bearer key on the OpenAI protocols, expand no reference and bridge the rest', () => {
+    expect(resolveProviderRoute('hermes', { endpoints: { chat }, authKind: 'x-api-key' })).toEqual(
+      convert('chat', 'chat'),
+    )
+    expect(resolveProviderRoute('hermes', { endpoints: { chat }, authKind: 'bearer' })).toEqual({
+      kind: 'direct',
+      protocol: 'chat',
+    })
+    expect(
+      resolveProviderRoute('hermes', { endpoints: { anthropic }, authKind: 'x-api-key' }),
+    ).toEqual(convert('chat', 'anthropic'))
+    expect(resolveProviderRoute('hermes', { endpoints: { gemini } })).toEqual(
+      convert('chat', 'gemini'),
+    )
+    expect(
+      resolveProviderRoute('hermes', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'X-Ref': '${HOME}' },
+      }),
+    ).toEqual(convert('chat', 'chat'))
+    expect(
+      resolveProviderRoute('hermes', {
+        endpoints: { responses: chat },
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'responses' })
+  })
+
   it('has Kimi Code take its headers one to a line, never the authorization', () => {
     expect(
       resolveProviderRoute('kimi', {

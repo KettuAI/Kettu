@@ -18,8 +18,10 @@ import type { Env } from '../find-command'
 import { antigravity } from './acp-launch-antigravity'
 import { KEYLESS, unsupported } from './acp-launch-common'
 import { buildConfigLaunch } from './acp-launch-configs'
+import { hermes } from './acp-launch-hermes'
 import { buildHomeLaunch } from './acp-launch-homes'
 import { buildSettingsLaunch } from './acp-launch-settings'
+import type { ProviderDaemon } from './hermes-gateway'
 import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
 
 /** What a builder needs to find the user's own folders of a harness that is given a mirror of one. */
@@ -64,6 +66,8 @@ export interface AcpProviderLaunch {
   checks?: PrivateRunCheck[]
   /** The model to select over ACP once a session opens, when the launch cannot name it. */
   acpModel?: string
+  /** A process the harness starts on its own and leaves running, which the session stops as it ends. */
+  daemon?: ProviderDaemon
 }
 
 /** The host and the path in front of an endpoint's version, which Goose joins its own paths to. */
@@ -300,6 +304,8 @@ export function buildAcpProviderLaunch(input: AcpProviderLaunchInput): AcpProvid
       return deepagents(input)
     case 'antigravity':
       return antigravity(input)
+    case 'hermes':
+      return hermes(input)
     default:
       return buildConfigLaunch(input) ?? buildSettingsLaunch(input) ?? buildHomeLaunch(input)
   }

@@ -9,6 +9,8 @@ import type { ConnectionHooks } from '../connection'
 import type { AgentTransport, DriverContext, HostedDriver, ProcessDriver } from '../driver'
 import { deleteEnv, type Env } from '../find-command'
 import { FolderConnections, type ProviderProcessLaunch } from '../folder-connections'
+import path from 'node:path'
+import { stopHermesGateway, type ProviderDaemon } from '../providers/hermes-gateway'
 import { createPrivateRun, type PrivateRun } from '../providers/private-run'
 import { DualAcpConnection } from './negotiate'
 import { restoreOmpConfig } from './omp-access'
@@ -131,7 +133,8 @@ function needsPrivateRun(launch: ProviderProcessLaunch): boolean {
 /**
  * Starts the process of a session on a model provider. A launch with files, mirrors or checks
  * gets a folder of a run of its own, which replaces the token in its environment and arguments and
- * is removed once the process ends.
+ * is removed once the process ends. A daemon the process leaves running is stopped first, with
+ * `stopDaemon`, since it still reads that folder.
  */
 async function startOnRun<C extends { closed: Promise<void> }>(
   runs: string | undefined,
@@ -142,6 +145,7 @@ async function startOnRun<C extends { closed: Promise<void> }>(
     argsBefore: readonly string[] | undefined
     args: readonly string[] | undefined
   }) => C,
+  stopDaemon?: (daemon: ProviderDaemon, run: PrivateRun) => Promise<void>,
 ): Promise<C> {
   let run: PrivateRun | null = null
   if (needsPrivateRun(launch)) {
@@ -165,11 +169,16 @@ async function startOnRun<C extends { closed: Promise<void> }>(
       args: run?.args ?? launch.args,
     })
     const owned = run
-    if (owned) void connection.closed.then(() => owned.remove())
+    if (owned) void connection.closed.then(() => finish(owned))
     return connection
   } catch (error) {
-    await run?.remove().catch(() => {})
+    if (run) await finish(run)
     throw error
+  }
+
+  async function finish(owned: PrivateRun): Promise<void> {
+    if (launch.daemon && stopDaemon) await stopDaemon(launch.daemon, owned).catch(() => {})
+    await owned.remove().catch(() => {})
   }
 }
 
@@ -191,6 +200,20 @@ function withArgsBefore(
   const at = args.length - words.length
   const atEnd = at >= 0 && words.every((word, index) => args[at + index] === word)
   return atEnd ? [...args.slice(0, at), ...before, ...args.slice(at)] : [...before, ...args]
+}
+
+/**
+ * The launch arguments without the words the catalog launches the harness with, its subcommand
+ * such as `acp`, for a command of the same harness that goes before another subcommand. Nothing
+ * but the subcommand is kept when the launch was changed so that it does not end with them.
+ */
+function launchPrefix(args: readonly string[], launch: AgentDefinition['launch']): string[] {
+  const words =
+    launch.kind === 'binary' || launch.kind === 'package' || launch.kind === 'uvx'
+      ? (launch.args ?? [])
+      : []
+  const at = args.length - words.length
+  return at >= 0 && words.every((word, index) => args[at + index] === word) ? args.slice(0, at) : []
 }
 
 /**
@@ -259,16 +282,32 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
       shared: true,
       make: () => start({ env: context.env }),
       makeForProvider: (_held, launch, cwd, signal) =>
-        startOnRun(context.providerRuns, launch, platform, (resolved) =>
-          start({
-            env: context.env,
-            overrides: resolved.env,
-            argsBefore: resolved.argsBefore,
-            args: resolved.args,
-            cwd,
-            signal,
-            hooks: providerHooks(context.hooks),
-          }),
+        startOnRun(
+          context.providerRuns,
+          launch,
+          platform,
+          (resolved) =>
+            start({
+              env: context.env,
+              overrides: resolved.env,
+              argsBefore: resolved.argsBefore,
+              args: resolved.args,
+              cwd,
+              signal,
+              hooks: providerHooks(context.hooks),
+            }),
+          (daemon, run) =>
+            stopHermesGateway({
+              home: path.join(run.dir, daemon.home),
+              command: context.spec.command,
+              args: launchPrefix(context.spec.args, context.def.launch),
+              env: mergeEnv(
+                context.spec.env ? mergeEnv(context.env, context.spec.env, platform) : context.env,
+                run.env,
+                platform,
+              ),
+              log: (level, message) => context.hooks.log(level, message),
+            }),
         ),
     })
   },

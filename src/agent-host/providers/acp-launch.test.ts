@@ -1803,6 +1803,7 @@ describe('where the key may go', () => {
     ['droid', ['chat', 'responses', 'anthropic']],
     // Its Gemini endpoint must end in `v1beta`, which the other cases' endpoint does not.
     ['qwen', ['chat', 'responses', 'anthropic']],
+    ['hermes', ['chat', 'responses']],
   ]
   // Junie, Qoder and Copilot refer to the variable only when the provider has a key, and send
   // nothing without one.
@@ -1847,5 +1848,181 @@ describe('where the key may go', () => {
         expect(words.some((word) => word.includes(PRIVATE_DIR_TOKEN))).toBe(hasFolder)
       }
     }
+  })
+})
+
+describe('hermes', () => {
+  function config(built: ReturnType<typeof launch>, current: string | null = null) {
+    const overlay = built.mirrors![0]!.overlay['config.yaml'] as (current: string | null) => string
+    return parseYaml(overlay(current)) as Tree
+  }
+
+  it('names the provider and the model in a copy of its config, with the key as a variable', () => {
+    const built = launch('hermes', 'chat', {
+      model: 'vendor/model-v1.5:free',
+      contextWindow: 64000,
+      headers: { 'X-Tenant': 'acme' },
+    })
+    const settings = config(built)
+    const variable = Object.keys(built.env).find((name) => name.startsWith('KETTU_KEY_'))!
+
+    expect(settings.model).toEqual({
+      default: 'vendor/model-v1.5:free',
+      provider: 'custom:kettu',
+      context_length: 64000,
+    })
+    expect(settings.providers).toEqual({
+      kettu: {
+        base_url: 'https://api.example.com/v1',
+        key_env: variable,
+        transport: 'chat_completions',
+        default_model: 'vendor/model-v1.5:free',
+        models: { 'vendor/model-v1.5:free': {}, 'example-model': {}, 'other-model': {} },
+        extra_headers: { 'X-Tenant': 'acme' },
+      },
+    })
+    expect(built.env[variable]).toBe(SECRET)
+    expect(built.env.HERMES_HOME).toBe(`${PRIVATE_DIR_TOKEN}/home`)
+    expect(JSON.stringify(settings)).not.toContain(SECRET)
+    expect(JSON.stringify(built.args ?? [])).not.toContain(SECRET)
+    expect(built.files).toBeUndefined()
+  })
+
+  it.each([
+    ['chat', 'chat_completions'],
+    ['responses', 'codex_responses'],
+  ] as const)('speaks %s as %s', (protocol, transport) => {
+    const settings = config(launch('hermes', protocol))
+
+    expect(settings.providers.kettu).toMatchObject({
+      transport,
+      base_url: 'https://api.example.com/v1',
+    })
+  })
+
+  it('takes no Anthropic or Gemini endpoint, which a session could only use by installing a package', () => {
+    expect(() => launch('hermes', 'anthropic')).toThrow('cannot use')
+    expect(() => launch('hermes', 'gemini')).toThrow('cannot use')
+  })
+
+  it('never lets it start in a way that publishes its launchers or installs anything', () => {
+    // Its start-up under a home other than the install's rebinds the launchers of the install to
+    // that home, which is gone once the session ends.
+    expect(launch('hermes', 'chat').env.HERMES_DISABLE_LAZY_INSTALLS).toBe('1')
+  })
+
+  it('keeps the settings of the user and leaves out everything that routes requests or wakes a bot', () => {
+    const settings = config(
+      launch('hermes', 'chat'),
+      [
+        'toolsets: [hermes-cli]',
+        'terminal:',
+        '  backend: local',
+        'model:',
+        '  default: gpt-5',
+        '  provider: openrouter',
+        'providers:',
+        '  own:',
+        '    api_key: sk-own',
+        'custom_providers:',
+        '  - name: legacy',
+        'fallback_model:',
+        '  provider: openrouter',
+        'fallback_providers: [openrouter]',
+        'auxiliary:',
+        '  vision:',
+        '    base_url: https://elsewhere.example.com',
+        '    api_key: sk-aux',
+        'delegation:',
+        '  provider: openrouter',
+        'platforms:',
+        '  telegram:',
+        '    token: bot-token',
+        'telegram:',
+        '  enabled: true',
+        'gateway:',
+        '  api_port: 8642',
+        '  unmanaged_idle_exit_seconds: 0',
+      ].join('\n'),
+    )
+
+    expect(settings.toolsets).toEqual(['hermes-cli'])
+    expect(settings.terminal).toEqual({ backend: 'local' })
+    expect(Object.keys(settings.providers)).toEqual(['kettu'])
+    expect(settings.model.provider).toBe('custom:kettu')
+    for (const left of [
+      'custom_providers',
+      'fallback_model',
+      'fallback_providers',
+      'auxiliary',
+      'delegation',
+      'platforms',
+      'telegram',
+    ]) {
+      expect(settings[left]).toBeUndefined()
+    }
+    // A port of the user's own gateway would collide, and a daemon that never leaves is no session's.
+    expect(settings.gateway).toEqual({ unmanaged_idle_exit_seconds: 20 })
+    expect(JSON.stringify(settings)).not.toMatch(/sk-|bot-token/)
+  })
+
+  it('clears what would pick another provider, model or config file over the settings', () => {
+    const { env } = launch('hermes', 'chat')
+
+    for (const name of [
+      'HERMES_INFERENCE_PROVIDER',
+      'HERMES_INFERENCE_MODEL',
+      'HERMES_MODEL',
+      'HERMES_CONFIG',
+      'HERMES_CONFIG_DIR',
+    ]) {
+      expect(env[name]).toBe('')
+    }
+  })
+
+  it('links the install and what is the user, and nothing a gateway or the sign-in keeps', () => {
+    const [mirror] = launch('hermes', 'chat').mirrors!
+
+    expect(mirror!.source).toBe('/home/user/.hermes')
+    expect(mirror!.at).toBe('home')
+    expect(mirror!.onlyIn!['']).toEqual(
+      expect.arrayContaining(['hermes-agent', 'installs', 'tools', 'skills', 'memories']),
+    )
+    for (const left of [
+      'cache',
+      'auth.json',
+      'auth.lock',
+      '.env',
+      'state.db',
+      'sessions',
+      'gateway.lock',
+      'gateway.pid',
+      'gateway.sock',
+      'gateway_state.json',
+      'config.yaml',
+    ]) {
+      expect(mirror!.onlyIn!['']).not.toContain(left)
+    }
+  })
+
+  it('mirrors the folder the instance or the environment names, else its default', () => {
+    const source = (user: ProviderUserContext) =>
+      launch('hermes', 'chat', { user }).mirrors![0]!.source
+
+    expect(source({ ...USER, configDir: '/data/hermes-work' })).toBe('/data/hermes-work')
+    expect(source({ ...USER, env: { HERMES_HOME: '/data/hermes' } })).toBe('/data/hermes')
+    expect(source(USER)).toBe('/home/user/.hermes')
+  })
+
+  it('names the daemon of the home, which the session stops as it ends', () => {
+    expect(launch('hermes', 'chat').daemon).toEqual({ kind: 'hermes-gateway', home: 'home' })
+  })
+
+  it('sends a keyless provider the placeholder key, and keeps loopback addresses off a proxy', () => {
+    const built = launch('hermes', 'chat', { token: null, baseUrl: 'http://127.0.0.1:8080/v1' })
+    const variable = Object.keys(built.env).find((name) => name.startsWith('KETTU_KEY_'))!
+
+    expect(built.env[variable]).toBe('local-no-key')
+    expect(built.env.NO_PROXY).toContain('127.0.0.1')
   })
 })
