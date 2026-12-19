@@ -95,7 +95,10 @@
     "undo": "撤销",
     "stopTitle": "停止后台工作并换成 {{agent}}？",
     "stopBody": "这些在 {{current}} 里运行，换智能体时会停止：",
-    "stopConfirm": "停止并切换"
+    "stopConfirm": "停止并切换",
+    "stopUnknownTitle": "无法确认后台工作，仍要换成 {{agent}}？",
+    "stopUnknownBody": "Kettu 没能确认 {{current}} 是否还有后台工作正在运行。换智能体会停止仍在运行的工作。",
+    "stopUnknownConfirm": "仍要切换"
   },
   "agentPicker": {
     "label": "智能体和模型：{{agent}}，{{model}}",

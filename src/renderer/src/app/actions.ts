@@ -1358,28 +1358,43 @@ export function archivedWith(sessionIds: readonly string[], subSessions: boolean
   return [...new Set(result)]
 }
 
+/** Busy terminals at stake for a session set, plus any sessions whose terminal list failed. */
+export interface TerminalsAtStake {
+  terminals: TerminalState[]
+  unverifiedSessionIds: string[]
+}
+
 /**
  * The terminals with a command running that archiving these sessions would end, read from their
  * projects' hosts first, since a window lists a project's terminals only once it shows them.
+ * Any project whose terminal list fails to load marks its sessions unverified so callers fail closed.
  */
-export async function terminalsAtStake(sessionIds: readonly string[]): Promise<TerminalState[]> {
-  const all = sessionIds.flatMap((id) => [id, ...descendantIds(id)])
+export async function terminalsAtStake(sessionIds: readonly string[]): Promise<TerminalsAtStake> {
+  const all = [...new Set(sessionIds.flatMap((id) => [id, ...descendantIds(id)]))]
   const { byId } = useSessionsStore.getState()
-  const paths = new Set(
-    all.flatMap((id) => {
-      const path = byId[id]?.projectPath
-      return path && allowsTerminal(hostOfPath(path)) ? [path] : []
-    }),
-  )
+  const sessionsByPath = new Map<string, string[]>()
+  for (const id of all) {
+    const path = byId[id]?.projectPath
+    if (!path || !allowsTerminal(hostOfPath(path))) continue
+    const list = sessionsByPath.get(path)
+    if (list) list.push(id)
+    else sessionsByPath.set(path, [id])
+  }
   // Starting this computer's terminal host only to list nothing would hold the archive back.
-  const local = [...paths].some((path) => hostOfPath(path) === null)
+  const local = [...sessionsByPath.keys()].some((path) => hostOfPath(path) === null)
   const listLocal = local && (await window.kettu.terminals.running())
+  const unverified = new Set<string>()
   await Promise.all(
-    [...paths]
-      .filter((path) => listLocal || hostOfPath(path) !== null)
-      .map((path) => loadTerminals(path)),
+    [...sessionsByPath]
+      .filter(([path]) => listLocal || hostOfPath(path) !== null)
+      .map(async ([path, ids]) => {
+        const ok = await loadTerminals(path)
+        if (!ok) {
+          for (const id of ids) unverified.add(id)
+        }
+      }),
   )
-  return busyTerminalsOf(all)
+  return { terminals: busyTerminalsOf(all), unverifiedSessionIds: [...unverified] }
 }
 
 function descendantIds(sessionId: string): string[] {

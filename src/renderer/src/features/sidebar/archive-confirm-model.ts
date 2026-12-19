@@ -2,7 +2,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import { create } from 'zustand'
 import { archivedWith, treeIds } from '@renderer/app/actions'
 import { listedSubSessions, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import { workAtStake, type WorkItem } from './running-work'
+import { workAtStake, type WorkAtStake, type WorkItem } from './running-work'
 
 export interface ArchiveAnswer {
   subSessions: boolean
@@ -12,6 +12,8 @@ export interface ArchiveAnswer {
 export interface SubSessionRow {
   summary: SessionSummary
   work: WorkItem | null
+  /** True when running work in this sub-session's tree could not be verified. */
+  unverified: boolean
 }
 
 export type ArchiveQuestion = {
@@ -24,13 +26,16 @@ export type ArchiveQuestion = {
       title: string | null
       sessions: number
       subSessions: SubSessionRow[]
-      /** Whether each way stops running work: archiving alone stops the sessions' own. */
+      /** Whether each way stops confirmed running work: archiving alone stops the sessions' own. */
       stops: { all: boolean; alone: boolean }
+      /** Whether each way includes sessions whose running work could not be verified. */
+      unverified: { all: boolean; alone: boolean }
     }
   | {
-      /** The archive is decided, and stops these. */
+      /** The archive is decided, and stops these or could not verify whether work is running. */
       kind: 'running'
       items: WorkItem[]
+      unverified: boolean
       decided: ArchiveAnswer
     }
 )
@@ -211,27 +216,37 @@ export async function confirmArchive(
   syncArchiveState()
 
   try {
-    let all: WorkItem[]
+    let stake: WorkAtStake
     try {
-      all = await workAtStake(uniqueIds)
+      stake = await workAtStake(uniqueIds)
     } finally {
       clearCheck(flowId)
     }
+    const all = stake.items
+    const unverifiedSet = new Set(stake.unverifiedSessionIds)
     const closing = new Set(archivedWith(uniqueIds, false))
     const alone = all.filter((item) => item.sessionId !== null && closing.has(item.sessionId))
+    const unverifiedAll = stake.unverified
+    const unverifiedAlone = stake.unverifiedSessionIds.some((id) => closing.has(id))
     const decided = { subSessions: subs.length === 0 || subSessions !== false }
-    if (subs.length === 0 || subSessions === false || (subSessions === true && all.length === 0)) {
+    if (
+      subs.length === 0 ||
+      subSessions === false ||
+      (subSessions === true && all.length === 0 && !unverifiedAll)
+    ) {
       const items = decided.subSessions ? all : alone
-      if (items.length === 0) return decided
+      const unverified = decided.subSessions ? unverifiedAll : unverifiedAlone
+      if (items.length === 0 && !unverified) return decided
       return await new Promise<ArchiveAnswer | null>((answer) =>
-        ask({ kind: 'running', items, decided, answer }),
+        ask({ kind: 'running', items, unverified, decided, answer }),
       )
     }
     const only = uniqueIds.length === 1 ? byId[uniqueIds[0]!] : undefined
     const rows = subs.map((summary) => {
       const tree = new Set(treeIds(summary.id))
       const work = all.find((item) => item.sessionId !== null && tree.has(item.sessionId)) ?? null
-      return { summary, work }
+      const unverified = [...tree].some((id) => unverifiedSet.has(id))
+      return { summary, work, unverified }
     })
     return await new Promise<ArchiveAnswer | null>((answer) =>
       ask({
@@ -240,6 +255,7 @@ export async function confirmArchive(
         sessions: uniqueIds.length,
         subSessions: rows,
         stops: { all: all.length > 0, alone: alone.length > 0 },
+        unverified: { all: unverifiedAll, alone: unverifiedAlone },
         answer,
       }),
     )
