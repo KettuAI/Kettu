@@ -1878,6 +1878,108 @@ describe('BotManager & BotTools', () => {
     expect(persisted.handoffs).toEqual([])
   })
 
+  it('forwards image and long pasted-text attachments on @Bot handoff including attachment-only sends (#7716)', async () => {
+    const bot = await manager.create({
+      name: 'Media Bot',
+      handle: 'media',
+      agentId: 'claude-code',
+    })
+
+    // Empty text with no content must fail before creating a main session or handoff card.
+    await expect(
+      manager.handoff({
+        byUser: true,
+        botId: bot.id,
+        sessionId: 'user-sess-empty',
+        text: '   ',
+      }),
+    ).rejects.toThrow()
+    expect(sessions.createdMainTitles).toHaveLength(0)
+    expect(sessions.handoffs).toHaveLength(0)
+
+    const imageAttachment = {
+      id: 'att-ho-img-1',
+      type: 'image' as const,
+      name: 'Image 1',
+      uri: null,
+      mimeType: 'image/png',
+      size: 2048,
+      sent: null,
+      thumb: 'data:image/webp;base64,AAAA',
+      blob: null,
+    }
+    const pastedTextAttachment = {
+      id: 'att-ho-text-1',
+      type: 'text' as const,
+      name: 'Pasted text 1',
+      uri: null,
+      mimeType: 'text/plain',
+      size: 6000,
+      sent: null,
+      thumb: 'first line...',
+      blob: null,
+    }
+
+    // Image-only handoff (empty text) succeeds, derives title from attachment name, and forwards the image ref.
+    const imageOnly = await manager.handoff({
+      byUser: true,
+      botId: bot.id,
+      sessionId: 'user-sess-img',
+      text: '',
+      content: [{ type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } }],
+    })
+    expect(sessions.createdMainTitles.at(-1)).toEqual({
+      sessionId: imageOnly.botSessionId,
+      title: 'Image 1',
+    })
+    expect(sessions.bridge.addHandoffEntry).toHaveBeenLastCalledWith(
+      'user-sess-img',
+      expect.objectContaining({
+        botId: bot.id,
+        botSessionId: imageOnly.botSessionId,
+        title: 'Image 1',
+        prompt: 'Image 1',
+      }),
+    )
+    const firstSent = vi.mocked(sessions.bridge.sendMessage).mock.calls.at(-1)
+    expect(firstSent?.[0]).toBe(imageOnly.botSessionId)
+    expect(firstSent?.[1]).toEqual([
+      expect.objectContaining({
+        type: 'text',
+        text: expect.stringContaining('[From session user-sess-img]\nAttached: Image 1'),
+      }),
+      { type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } },
+    ])
+
+    // Text exceeding 4096 chars + image + pasted text preserves full text and all attachment refs.
+    const longPrompt = `${'Analyze this stack trace. '.repeat(200)}END_MARKER`
+    const combined = await manager.handoff({
+      byUser: true,
+      botId: bot.id,
+      sessionId: 'user-sess-combo',
+      text: longPrompt.slice(0, 4096),
+      content: [
+        { type: 'text', text: longPrompt },
+        { type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } },
+        { type: 'ref', ref: { kind: 'attachment', attachment: pastedTextAttachment } },
+      ],
+      contextSummary: 'Crash investigation',
+    })
+    const comboSent = vi.mocked(sessions.bridge.sendMessage).mock.calls.at(-1)
+    expect(comboSent?.[0]).toBe(combined.botSessionId)
+    expect(comboSent?.[1]).toEqual([
+      expect.objectContaining({
+        type: 'text',
+        text: expect.stringContaining('END_MARKER'),
+      }),
+      { type: 'ref', ref: { kind: 'attachment', attachment: imageAttachment } },
+      { type: 'ref', ref: { kind: 'attachment', attachment: pastedTextAttachment } },
+    ])
+    const comboAddCall = vi.mocked(sessions.bridge.addHandoffEntry).mock.calls.at(-1)
+    expect(comboAddCall?.[0]).toBe('user-sess-combo')
+    expect(comboAddCall?.[1].prompt.length).toBeLessThanOrEqual(4096)
+  })
+
   it('keeps handoff in progress when main dispatches a work session and settles with the final conclusion (#3214)', async () => {
     const bot = await manager.create({
       name: 'Ops Bot',

@@ -4839,6 +4839,75 @@ describe('worktree requests', () => {
     )
   })
 
+  it('validates bots.handoff with text, attachment-only content, and empty-message rejection (#7716)', () => {
+    const imageRef = {
+      type: 'ref' as const,
+      ref: { kind: 'attachment' as const, attachment: { id: 'att-img-1' } },
+    }
+    const textRef = {
+      type: 'ref' as const,
+      ref: { kind: 'attachment' as const, attachment: { id: 'att-text-1' } },
+    }
+    expect(
+      posix['bots.handoff']({
+        botId: 'bot-aabbcc112233',
+        sessionId: 'sess-1',
+        text: '',
+        content: [imageRef],
+      }),
+    ).toMatchObject({
+      botId: 'bot-aabbcc112233',
+      sessionId: 'sess-1',
+      text: '',
+      content: [
+        {
+          type: 'ref',
+          ref: { kind: 'attachment', attachment: { id: 'att-img-1' } },
+        },
+      ],
+    })
+    expect(
+      posix['bots.handoff']({
+        botId: 'bot-aabbcc112233',
+        sessionId: 'sess-1',
+        text: 'Inspect screenshot and pasted log',
+        content: [{ type: 'text', text: 'Inspect screenshot and pasted log' }, imageRef, textRef],
+        contextSummary: 'Debug session',
+      }),
+    ).toMatchObject({
+      botId: 'bot-aabbcc112233',
+      sessionId: 'sess-1',
+      text: 'Inspect screenshot and pasted log',
+      contextSummary: 'Debug session',
+    })
+    expect(
+      posix['bots.handoff']({
+        botId: 'bot-aabbcc112233',
+        sessionId: 'sess-1',
+        text: 'Plain text handoff',
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      sessionId: 'sess-1',
+      text: 'Plain text handoff',
+    })
+    rejects(() =>
+      posix['bots.handoff']({
+        botId: 'bot-aabbcc112233',
+        sessionId: 'sess-1',
+        text: '   ',
+      }),
+    )
+    rejects(() =>
+      posix['bots.handoff']({
+        botId: 'bot-aabbcc112233',
+        sessionId: 'sess-1',
+        text: '',
+        content: [],
+      }),
+    )
+  })
+
   it('validates bots.show with a bounded botId or null (#3473)', () => {
     expect(posix['bots.show']({ botId: 'bot-aabbcc112233' })).toEqual({
       botId: 'bot-aabbcc112233',

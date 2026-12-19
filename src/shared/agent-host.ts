@@ -2677,6 +2677,7 @@ export interface HostContract {
       botId: string
       sessionId: string
       text: string
+      content?: UserContent[]
       contextSummary?: string
     }
     result: { botSessionId: string; entryId: string }

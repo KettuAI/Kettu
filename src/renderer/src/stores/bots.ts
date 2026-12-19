@@ -482,6 +482,7 @@ interface BotsStore {
     botId: string
     sessionId: string
     text: string
+    content?: UserContent[]
     contextSummary?: string
   }): Promise<{ botSessionId: string; entryId: string }>
   listWorkspace(botId: string, path?: string): Promise<BotWorkspaceList>

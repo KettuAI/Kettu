@@ -389,7 +389,10 @@ export function formatBotHandoffResources(
   for (const item of resources) {
     const trimmed = item.path.trim()
     if (!trimmed) continue
-    const formatted = item.folder && !trimmed.endsWith('/') ? `${trimmed}/` : trimmed
+    const formatted =
+      item.folder && !/[\\/]$/.test(trimmed)
+        ? `${trimmed}${trimmed.startsWith('\\\\') ? '\\' : '/'}`
+        : trimmed
     const key = `${item.folder ? 'd' : 'f'}:${formatted}`
     if (seen.has(key)) continue
     seen.add(key)
