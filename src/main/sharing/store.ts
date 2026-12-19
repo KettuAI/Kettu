@@ -11,7 +11,12 @@ import {
   type ShareAccess,
   type SharingTarget,
 } from '@shared/sharing'
-import { JsonFileWriter, quarantineFile, readJsonFile } from '../json-file'
+import {
+  JsonFileWriter,
+  quarantineFile,
+  readJsonFile,
+  type JsonFileFlushOptions,
+} from '../json-file'
 import { createLogger } from '../log'
 
 const log = createLogger('sharing')
@@ -437,8 +442,8 @@ export class SharingStore {
     this.save()
   }
 
-  flush(): Promise<void> {
-    return this.writer.flush()
+  flush(options?: JsonFileFlushOptions): Promise<void> {
+    return this.writer.flush(options)
   }
 
   private save(): void {

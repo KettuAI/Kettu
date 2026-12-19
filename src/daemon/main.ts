@@ -1039,8 +1039,10 @@ async function run(
       env: process.env,
       debug: command.debug,
     })
-    await new Promise<void>((resolve) => {
-      const stop = (): void => void daemon.stop().then(resolve)
+    await new Promise<void>((resolve, reject) => {
+      const stop = (): void => {
+        void daemon.stop().then(resolve, reject)
+      }
       process.on('SIGTERM', stop)
       process.on('SIGINT', stop)
       process.on('SIGHUP', stop)

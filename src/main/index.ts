@@ -222,7 +222,7 @@ import {
 import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
-import { readJsonFile } from './json-file'
+import { EXIT_FLUSH_OPTIONS, flushBeforeExit, readJsonFile } from './json-file'
 import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
@@ -2822,19 +2822,22 @@ async function start(): Promise<void> {
         nativePlugins.dispose(),
       ])
       hostSessions.close()
-      await Promise.all([
-        settings.flush(),
-        windowState.flush(),
-        appState.flush(),
-        updater.flush(),
-        sharing.flush(),
-        marketKeys.flush(),
-        sshAudit.flush(),
-        browserOrigins.flush(),
-        signIns.store.flush(),
-        siteIcons.flush(),
-        flushAppIconSync(),
-      ])
+      await flushBeforeExit(
+        [
+          { name: 'settings', flush: () => settings.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'window-state', flush: () => windowState.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'app-state', flush: () => appState.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'updater', flush: () => updater.flush() },
+          { name: 'sharing', flush: () => sharing.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'market-keys', flush: () => marketKeys.flush() },
+          { name: 'ssh-audit', flush: () => sshAudit.flush() },
+          { name: 'browser-origins', flush: () => browserOrigins.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'sign-ins', flush: () => signIns.store.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'site-icons', flush: () => siteIcons.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'app-icon', flush: () => flushAppIconSync() },
+        ],
+        log,
+      )
     },
     onBeforeHideWindows: () => windowState.captureAll(),
     onExitCommitted: () => {

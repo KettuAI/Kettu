@@ -195,9 +195,11 @@ export class QuitFlow {
     }
     void this.run(reason, confirmed, resumeAfterUpdate, options).catch(async (error: unknown) => {
       log.error('Quit failed; quitting anyway', error)
-      this.committed = true
-      this.deps.onBeforeHideWindows?.()
-      this.hideWindowsForExit()
+      if (!this.committed) {
+        this.committed = true
+        this.deps.onBeforeHideWindows?.()
+        this.hideWindowsForExit()
+      }
       await this.deps.clearUpdateResume?.().catch(() => {})
       this.phase = 'done'
       this.deps.onCleanExit?.()
@@ -618,7 +620,11 @@ export class QuitFlow {
     }
     commitExit()
     const started = performance.now()
-    await Promise.all([this.deps.shutDown(), pendingClearUpdateResume])
+    const [shutDownResult] = await Promise.allSettled([
+      this.deps.shutDown(),
+      pendingClearUpdateResume,
+    ])
+    if (shutDownResult.status === 'rejected') throw shutDownResult.reason
     log.info(`Hosts stopped and state flushed in ${(performance.now() - started).toFixed(1)} ms`)
     this.phase = 'done'
     this.deps.onCleanExit?.()

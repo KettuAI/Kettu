@@ -7,7 +7,7 @@ import { themeVariant, type Theme } from '@shared/themes'
 import { mayOpenWindow } from './artifacts/guards'
 import { applyWindowAppIcon, currentWindowIcon } from './app-icon'
 import { attachContextMenu } from './context-menu'
-import { JsonFileWriter, readJsonFile } from './json-file'
+import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from './json-file'
 import { createLogger } from './log'
 import type { StartMode } from './login-item'
 import { revivePage, watchPage } from './page-recovery'
@@ -547,11 +547,11 @@ export class WindowStateStore {
     })
   }
 
-  flush(): Promise<void> {
+  flush(options?: JsonFileFlushOptions): Promise<void> {
     for (const window of Array.from(this.pendingCapture.keys())) {
       this.capture(window)
     }
-    return this.writer.flush()
+    return this.writer.flush(options)
   }
 }
 

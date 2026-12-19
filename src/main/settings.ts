@@ -12,7 +12,12 @@ import { LEGACY_DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/thread'
 import { isRetiredHarness } from '@shared/agents'
 import { parseSessionsFile, parseRoutinesFile } from '../agent-host/storage'
-import { JsonFileWriter, quarantineFile, readJsonFile } from './json-file'
+import {
+  JsonFileWriter,
+  quarantineFile,
+  readJsonFile,
+  type JsonFileFlushOptions,
+} from './json-file'
 import { createLogger } from './log'
 import {
   changedSections,
@@ -256,7 +261,13 @@ export class SettingsStore {
     ) {
       store.save()
     }
-    if (needsRegistration) await store.flush()
+    if (needsRegistration) {
+      try {
+        await store.flush()
+      } catch {
+        // JsonFileWriter already logged the failure and scheduled a retry; do not abort startup.
+      }
+    }
     return store
 
     function writer(): JsonFileWriter {
@@ -376,8 +387,12 @@ export class SettingsStore {
     return () => this.listeners.delete(listener)
   }
 
-  flush(): Promise<void> {
-    return this.writer?.flush() ?? Promise.resolve()
+  get hasPendingWrite(): boolean {
+    return this.writer?.hasPending ?? false
+  }
+
+  flush(options?: JsonFileFlushOptions): Promise<void> {
+    return this.writer?.flush(options) ?? Promise.resolve()
   }
 
   private replace(next: SettingsFile): SettingsFile {

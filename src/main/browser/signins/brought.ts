@@ -3,7 +3,7 @@
 
 import { join } from 'node:path'
 import { isSignInBrowserId, type BroughtSite } from '@shared/signins'
-import { JsonFileWriter, readJsonFile } from '../../json-file'
+import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from '../../json-file'
 import type { Logger } from '../../log'
 import { siteOf } from './sites'
 
@@ -75,8 +75,8 @@ export class BroughtStore {
     this.save()
   }
 
-  flush(): Promise<void> {
-    return this.writer.flush()
+  flush(options?: JsonFileFlushOptions): Promise<void> {
+    return this.writer.flush(options)
   }
 
   private save(): void {
