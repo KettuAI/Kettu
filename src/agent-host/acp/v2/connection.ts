@@ -116,7 +116,7 @@ import {
   isAgyInlineMediaBudgetError,
   rewriteAgyMediaBudgetNotice,
 } from '../agy-media-budget'
-import { agyStore, agyStoreFile } from '../agy-subagents'
+import { agyStore, agyStoreFile, agyStoreFileInGeminiDir } from '../agy-subagents'
 import { AgyStreamRetryWatcher, type ModelRetryEffect } from '../agy-stream-retry'
 import { addModels } from '../agy-steering'
 import {
@@ -1799,7 +1799,11 @@ export class AcpV2Connection implements AgentConnection {
         : null)
     const store =
       this.hooks.agyStore ??
-      agyStore(agyStoreFile(this.hooks.home, dir ?? DEFAULT_AGY_APP_DATA_DIR))
+      agyStore(
+        this.hooks.agyGeminiDir
+          ? agyStoreFileInGeminiDir(this.hooks.agyGeminiDir, dir ?? DEFAULT_AGY_APP_DATA_DIR)
+          : agyStoreFile(this.hooks.home, dir ?? DEFAULT_AGY_APP_DATA_DIR),
+      )
     try {
       const rows = await store([sessionId])
       return rows.length === 0

@@ -1,12 +1,15 @@
 import type { ChildProcess } from 'node:child_process'
-import { lstat, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
+import { lstat, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
+import { ANTIGRAVITY } from '../agents/antigravity'
 import { CODEBUDDY } from '../agents/codebuddy'
 import { CODEWHALE } from '../agents/codewhale'
 import { CROW_CLI } from '../agents/crow-cli'
@@ -484,5 +487,124 @@ describe('a session on a model provider and one off it, per harness', () => {
     expect(JSON.stringify(spawned[0]!.options.args)).not.toContain('kettu-provider')
     expect(Object.values(spawned[1]!.options.env)).toContain('sk-provider-secret')
     expect(JSON.stringify(spawned[1]!.options.args)).not.toContain('sk-provider-secret')
+  })
+
+  it('antigravity waits for child exit before syncing mirrored SQLite WAL summaries and removing the run folder', async () => {
+    const root = path.join(await tempDir(), 'runs')
+    const userHome = path.join(await tempDir(), 'fresh-user')
+    const spawnedChildren: Array<{
+      options: HostedSpawnOptions
+      emitter: EventEmitter & { exitCode: number | null; signalCode: NodeJS.Signals | null }
+      finishExit: () => void
+    }> = []
+    let sessions = 0
+    const context: HostedContext = {
+      def: ANTIGRAVITY,
+      hooks: {
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+      },
+      spec: {
+        command: '/opt/agy/bin/agy',
+        args: ['acp'],
+        env: {},
+        shell: false,
+        display: { command: 'agy', args: ['acp'], env: {} },
+      },
+      env: { PATH: '/usr/bin', HOME: userHome },
+      home: userHome,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      providerRuns: root,
+      spawn: (spawnOptions) => {
+        const fake = fakeProcess('agy', () => `ses-${++sessions}`)
+        const emitter = Object.assign(new EventEmitter(), {
+          stdin: fake.child.stdin,
+          stdout: fake.child.stdout,
+          pid: 4200 + spawnedChildren.length,
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+        })
+        const finishExit = () => {
+          emitter.exitCode = 0
+          emitter.emit('exit', 0, null)
+          emitter.emit('close', 0, null)
+        }
+        // Closing stdio ends the ACP connection immediately while leaving the child running until
+        // finishExit() is triggered, mirroring a real process still flushing SQLite on shutdown.
+        spawnOptions.signal?.addEventListener('abort', () => fake.end(), { once: true })
+        spawnedChildren.push({ options: spawnOptions, emitter, finishExit })
+        return emitter as unknown as ChildProcess
+      },
+    }
+    const connection = ACP_PROVIDERS_DRIVER.connect(context)
+    connections.push(connection)
+    await connection.initialize('1.0.0')
+
+    const launch = buildAcpProviderLaunch({
+      harnessId: 'antigravity',
+      protocol: 'chat',
+      baseUrl: 'https://api.example.com/v1',
+      token: 'sk-provider-secret',
+      model: 'example-model',
+      headers: {},
+      modelIds: ['example-model'],
+      maxOutputTokens: null,
+      contextWindow: null,
+      user: { home: userHome, env: {}, platform: context.platform!, configDir: null },
+    })!
+
+    const { sessionId } = await connection.newSession('/work', { providerLaunch: launch })
+    expect(spawnedChildren).toHaveLength(2)
+    const providerChild = spawnedChildren[1]!
+    const flagIndex = providerChild.options.args.lastIndexOf('--gemini-dir')
+    const mirGemini = providerChild.options.args[flagIndex + 1]!
+    const mirCli = path.join(mirGemini, 'antigravity-cli')
+
+    // Write session data into the linked folder while the process is active.
+    await writeFile(path.join(mirCli, 'conversations', `${sessionId}.db`), 'trajectory')
+
+    // Close the session (which ends the ACP stream), then flush the final SQLite WAL row BEFORE
+    // the child emits `exit`. The driver must wait for exit before syncing and deleting mirGemini.
+    await connection.closeSession(sessionId)
+    await settle()
+    expect((await stat(mirCli)).isDirectory()).toBe(true)
+
+    const db = new DatabaseSync(path.join(mirCli, 'conversation_summaries.db'))
+    try {
+      db.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          title TEXT NOT NULL DEFAULT ''
+        );
+      `)
+      db.prepare('INSERT INTO conversation_summaries VALUES (?, ?)').run(
+        sessionId,
+        'Flushed on exit',
+      )
+    } finally {
+      db.close()
+    }
+    providerChild.finishExit()
+
+    await until(async () => (await readdir(root)).length === 0)
+
+    const srcCli = path.join(userHome, '.gemini', 'antigravity-cli')
+    expect(await readFile(path.join(srcCli, 'conversations', `${sessionId}.db`), 'utf8')).toBe(
+      'trajectory',
+    )
+    const persisted = new DatabaseSync(path.join(srcCli, 'conversation_summaries.db'), {
+      readOnly: true,
+    })
+    try {
+      expect(persisted.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' })
+      expect(
+        persisted.prepare('SELECT conversation_id, title FROM conversation_summaries').all(),
+      ).toEqual([{ conversation_id: sessionId, title: 'Flushed on exit' }])
+    } finally {
+      persisted.close()
+    }
   })
 })
