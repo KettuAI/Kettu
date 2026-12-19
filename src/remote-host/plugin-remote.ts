@@ -225,6 +225,9 @@ export class PluginRemoteBridge {
       isBlockedLocalPort: deps.isBlockedLocalPort,
       pluginNameOf: (pluginId) => this.titlesMap.get(pluginId) ?? pluginId,
       viaOfHost: deps.viaOfHost,
+      canOpen: (pluginId) =>
+        this.permissions.isEnabled(pluginId) &&
+        this.permissions.hasPermission(pluginId, 'remote.forward'),
       onChanged: deps.onForwardsChanged,
       log: deps.log,
     })
@@ -282,11 +285,18 @@ export class PluginRemoteBridge {
       }
     }
     // 兜底检查所有活跃隧道，确保即使首次同步前已存在的隧道也被同步校验
+    const trackedPluginIds = new Set<string>()
     for (const tunnel of this.forwards.listActiveAsUserForwards()) {
       const pid = tunnel.deviceId.startsWith('plugin:')
         ? tunnel.deviceId.slice('plugin:'.length)
         : ''
-      if (pid && !this.permissionsMap.get(pid)?.has('remote.forward')) {
+      if (pid) trackedPluginIds.add(pid)
+    }
+    for (const pid of this.forwards.listPendingPluginIds()) {
+      trackedPluginIds.add(pid)
+    }
+    for (const pid of trackedPluginIds) {
+      if (!this.permissionsMap.get(pid)?.has('remote.forward')) {
         this.forwards.closeByPlugin(pid, 'Plugin disabled, uninstalled, or lost remote.forward')
       }
     }
@@ -361,7 +371,7 @@ export class PluginRemoteBridge {
     this.senderProofCache.clear()
     this.receiverProofCache.clear()
     this.abortAllInboxTransfers('Remote host stopping')
-    this.forwards.closeAll('Remote host stopping')
+    this.forwards.dispose('Remote host stopping')
   }
 
   /** 分发执行一次来自 `agent-host` 的插件远程数据原语调用。 */
