@@ -28791,11 +28791,35 @@ export class SessionManager {
   /**
    * Whether an agent reply, user message, or tool call location/diff in the session's thread
    * authorizes `text`: in memory first, since a live turn is not stored yet, then in the thread store.
+   * Scans newest-first and yields between batches so long live threads cannot stall the event loop.
    */
   async names(sessionId: string, text: string): Promise<boolean> {
     if (!this.records.has(sessionId)) return false
     const thread = this.live.get(sessionId)?.thread
-    if (thread && Object.values(thread.byId).some((entry) => entryHolds(entry, text))) return true
+    if (thread) {
+      const fromOrder = thread.order.length > 0
+      const keys = fromOrder ? [...thread.order] : Object.keys(thread.byId)
+      const initialLen = keys.length
+      let sliceStart = performance.now()
+      let scanned = 0
+      for (let i = keys.length - 1; i >= 0; i--) {
+        const entry = thread.byId[keys[i]!]
+        if (entry && entryHolds(entry, text)) return true
+        scanned++
+        if ((scanned & 63) === 0 && i > 0 && performance.now() - sliceStart >= 4) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+          if (!this.records.has(sessionId)) return false
+          sliceStart = performance.now()
+        }
+      }
+      // Also check entries appended to the live thread while yielded above.
+      if (fromOrder && this.live.get(sessionId)?.thread === thread) {
+        for (let i = thread.order.length - 1; i >= initialLen; i--) {
+          const entry = thread.byId[thread.order[i]!]
+          if (entry && entryHolds(entry, text)) return true
+        }
+      }
+    }
     return (await this.deps.threads?.mentions(sessionId, text)) ?? false
   }
 

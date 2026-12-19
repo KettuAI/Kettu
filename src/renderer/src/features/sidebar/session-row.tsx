@@ -40,6 +40,7 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { DropdownMenu, DropdownMenuContent } from '@renderer/components/ui/dropdown-menu'
 import { HoverCard, HoverCardContent } from '@renderer/components/ui/hover-card'
+import { RingSpinner } from '@renderer/components/ui/spinner'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SwarmSidebarMemberRows } from '@renderer/features/swarm/swarm-sidebar-rows'
@@ -79,6 +80,7 @@ import { openNewSubSession, openSession, useViewStore } from '@renderer/stores/v
 import { newSessionDraftId, useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { shownBotChatSessionId } from './activity-sessions'
+import { useArchivePending } from './archive-confirm-model'
 import { RemoteHostPill } from './host-pill'
 import { resolveRemoteHostPill } from './host-pill-model'
 import { RenameHints } from './rename-hints'
@@ -593,11 +595,12 @@ export const SessionRow = memo(function SessionRow({
   )
   const hasDraft = hasSessionDraft || hasSubDraft
   const showSidebarActivityTime = useSettingsStore((s) => s.settings.appearance.sidebarActivityTime)
+  const archivePending = useArchivePending(summary.id)
   const hasIndicator = !away && hasSessionIndicator(status, expiring)
   const showActivityTime = shouldShowSessionRowTime({
     enabled: showSidebarActivityTime,
     away,
-    hasIndicator,
+    hasIndicator: hasIndicator || archivePending,
     updatedAt: summary.updatedAt,
   })
   const hasEndContent =
@@ -605,6 +608,7 @@ export const SessionRow = memo(function SessionRow({
     Boolean(dirTag) ||
     Boolean(remoteHostPill) ||
     showProjectPinMark ||
+    archivePending ||
     hasIndicator ||
     showActivityTime
 
@@ -826,7 +830,15 @@ export const SessionRow = memo(function SessionRow({
             <Glyph icon={PinIcon} size={11.5} />
           </span>
         )}
-        {hasIndicator ? (
+        {archivePending ? (
+          <span
+            data-archive-pending=""
+            className="ml-auto grid size-4 shrink-0 place-items-center"
+            title={t('row.archive')}
+          >
+            <RingSpinner />
+          </span>
+        ) : hasIndicator ? (
           <SessionIndicator
             status={status}
             expiring={expiring}
@@ -1068,6 +1080,7 @@ export const SessionRow = memo(function SessionRow({
     !cardMounted &&
     !badgeOpen &&
     !deleting &&
+    !archivePending &&
     !rename.renaming &&
     !sortState.dragging &&
     !sortState.slotHidden &&
@@ -1241,7 +1254,11 @@ export const SessionRow = memo(function SessionRow({
                   setMoreOpen(true)
                 }}
               >
-                <Glyph icon={MoreHorizontalIcon} size={15} />
+                {archivePending ? (
+                  <RingSpinner aria-hidden />
+                ) : (
+                  <Glyph icon={MoreHorizontalIcon} size={15} />
+                )}
               </button>
               {moreMounted && (
                 <DropdownMenu

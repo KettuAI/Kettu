@@ -42,6 +42,8 @@ export interface MediaServiceDeps {
   grant(record: MediaGrantRecord): void
   /** For tests. */
   random?: (size: number) => Buffer
+  /** Maximum concurrent `open`/`authorize` filesystem and mention checks. */
+  maxConcurrent?: number
 }
 
 /** 128 random bits in base32, lowercase, so the token survives as a URL's host. */
@@ -348,21 +350,62 @@ function isMissing(error: unknown): boolean {
 /** 后端会话提及正缓存容量上限：按会话 LRU 淘汰，避免同会话重复 `media.open` 反复穿透 SQLite `mentions()`。 */
 const NAMED_CACHE_MAX_SESSIONS = 64
 const NAMED_CACHE_MAX_PER_SESSION = 256
+/** Caps concurrent `media.open`/`media.authorize` work so bursts do not saturate libuv or SQLite. */
+export const DEFAULT_MAX_CONCURRENT_MEDIA = 4
 
 export class MediaService {
   private readonly paths: path.PlatformPath
+  private readonly maxConcurrent: number
   /** 仅缓存已确认被会话提及的 `(sessionId -> Set<text>)`，在会话历史裁剪/删除时通过 `forgetSession` 清除。 */
   private readonly namedCache = new Map<string, Set<string>>()
+  /** Monotonic per-session epoch bumped on `forgetSession` so stale in-flight lookups never repopulate `namedCache`. */
+  private readonly sessionEpochs = new Map<string, number>()
   /** 并发同 `(sessionId, text)` 查询单飞去重，避免单秒突发多图打开重复扫描同一路径或目录。 */
   private readonly inFlightNamed = new Map<string, Promise<boolean>>()
+  /** Single-flight deduplication for identical concurrent `open(root, written, sessionId)` calls. */
+  private readonly inFlightOpen = new Map<string, Promise<MediaOpenResult>>()
+  private activeOps = 0
+  private readonly waitQueue: (() => void)[] = []
 
   constructor(private readonly deps: MediaServiceDeps) {
     this.paths = deps.platform === 'win32' ? path.win32 : path.posix
+    const configured = deps.maxConcurrent ?? DEFAULT_MAX_CONCURRENT_MEDIA
+    this.maxConcurrent = Number.isFinite(configured)
+      ? Math.max(1, Math.floor(configured))
+      : DEFAULT_MAX_CONCURRENT_MEDIA
   }
 
   /** 会话被删除、截断或重写时清理其已缓存的媒体路径提及授权记录。 */
   forgetSession(sessionId: string): void {
+    this.sessionEpochs.set(sessionId, (this.sessionEpochs.get(sessionId) ?? 0) + 1)
     this.namedCache.delete(sessionId)
+    const prefix = `${sessionId}\0`
+    for (const key of this.inFlightNamed.keys()) {
+      if (key.startsWith(prefix)) this.inFlightNamed.delete(key)
+    }
+    for (const key of this.inFlightOpen.keys()) {
+      if (key.startsWith(prefix)) this.inFlightOpen.delete(key)
+    }
+  }
+
+  private async withSlot<T>(run: () => Promise<T>): Promise<T> {
+    if (this.activeOps < this.maxConcurrent) {
+      this.activeOps++
+    } else {
+      await new Promise<void>((resolve) => {
+        this.waitQueue.push(resolve)
+      })
+    }
+    try {
+      return await run()
+    } finally {
+      const next = this.waitQueue.shift()
+      if (next) {
+        next()
+      } else {
+        this.activeOps--
+      }
+    }
   }
 
   /**
@@ -370,27 +413,36 @@ export class MediaService {
    * canonical folder; a file outside it needs `sessionId`'s thread to name it, and is not
    * looked at until it does.
    */
-  async open(root: string, written: string, sessionId: string): Promise<MediaOpenResult> {
-    const found = await this.find(root, written, sessionId)
-    if (found.kind !== 'found') return found
-    const grant = await this.grantFile(found.real, found.info, sessionId)
-    return grant ? { kind: 'granted', grant } : { kind: 'not_media' }
+  open(root: string, written: string, sessionId: string): Promise<MediaOpenResult> {
+    const flightKey = `${sessionId}\0${root}\0${written}`
+    const existing = this.inFlightOpen.get(flightKey)
+    if (existing) return existing
+    const pending = this.withSlot(async (): Promise<MediaOpenResult> => {
+      const found = await this.find(root, written, sessionId)
+      if (found.kind !== 'found') return found
+      const grant = await this.grantFile(found.real, found.info, sessionId)
+      return grant ? { kind: 'granted', grant } : { kind: 'not_media' }
+    }).finally(() => {
+      if (this.inFlightOpen.get(flightKey) === pending) {
+        this.inFlightOpen.delete(flightKey)
+      }
+    })
+    this.inFlightOpen.set(flightKey, pending)
+    return pending
   }
 
   /**
    * The file `open` would grant, checked the same way, with its real path for a device's remote
    * host to stream; main is granted nothing. Without a session only a file inside `root` is.
    */
-  async authorize(
-    root: string,
-    written: string,
-    sessionId: string | null,
-  ): Promise<MediaAuthorization> {
-    const found = await this.find(root, written, sessionId)
-    if (found.kind !== 'found') return found
-    // Without a session the read is the Files pane's, which alone shows documents.
-    const file = await this.describe(found.real, found.info, sessionId === null)
-    return file ? { kind: 'granted', file: { path: found.real, ...file } } : { kind: 'not_media' }
+  authorize(root: string, written: string, sessionId: string | null): Promise<MediaAuthorization> {
+    return this.withSlot(async () => {
+      const found = await this.find(root, written, sessionId)
+      if (found.kind !== 'found') return found
+      // Without a session the read is the Files pane's, which alone shows documents.
+      const file = await this.describe(found.real, found.info, sessionId === null)
+      return file ? { kind: 'granted', file: { path: found.real, ...file } } : { kind: 'not_media' }
+    })
   }
 
   /**
@@ -446,25 +498,37 @@ export class MediaService {
     return { kind: 'found', real, info }
   }
 
+  private hasNamedCached(sessionId: string, text: string): boolean {
+    const cached = this.namedCache.get(sessionId)
+    if (!cached?.has(text)) return false
+    this.namedCache.delete(sessionId)
+    this.namedCache.set(sessionId, cached)
+    return true
+  }
+
   /** 带会话正缓存与并发单飞去重的底层提及查询。 */
   private checkNames(sessionId: string, text: string): Promise<boolean> {
-    const cached = this.namedCache.get(sessionId)
-    if (cached?.has(text)) {
-      this.namedCache.delete(sessionId)
-      this.namedCache.set(sessionId, cached)
+    if (this.hasNamedCached(sessionId, text)) {
       return Promise.resolve(true)
     }
     const flightKey = `${sessionId}\0${text}`
     const existing = this.inFlightNamed.get(flightKey)
     if (existing) return existing
+    const epoch = this.sessionEpochs.get(sessionId) ?? 0
     const pending = this.deps.names(sessionId, text).then(
       (hit) => {
-        this.inFlightNamed.delete(flightKey)
-        if (hit) this.rememberNamed(sessionId, text)
+        if (this.inFlightNamed.get(flightKey) === pending) {
+          this.inFlightNamed.delete(flightKey)
+        }
+        if (hit && (this.sessionEpochs.get(sessionId) ?? 0) === epoch) {
+          this.rememberNamed(sessionId, text)
+        }
         return hit
       },
       (error) => {
-        this.inFlightNamed.delete(flightKey)
+        if (this.inFlightNamed.get(flightKey) === pending) {
+          this.inFlightNamed.delete(flightKey)
+        }
         throw error
       },
     )
@@ -496,17 +560,36 @@ export class MediaService {
    * closing separator, and the file's name apart, as in "saved in `/tmp/shots/`: `a.png`".
    */
   private async named(sessionId: string, written: string): Promise<boolean> {
-    if (await this.checkNames(sessionId, written)) return true
-    if (/^file:/i.test(written)) return false
-    const windows = this.deps.platform === 'win32'
-    const cut = Math.max(written.lastIndexOf('/'), windows ? written.lastIndexOf('\\') : -1) + 1
-    const folder = written.slice(0, cut)
-    const name = written.slice(cut)
+    if (this.hasNamedCached(sessionId, written)) return true
+    const epoch = this.sessionEpochs.get(sessionId) ?? 0
+    let folder = ''
+    let name = ''
+    if (!/^file:/i.test(written)) {
+      const windows = this.deps.platform === 'win32'
+      const cut = Math.max(written.lastIndexOf('/'), windows ? written.lastIndexOf('\\') : -1) + 1
+      folder = written.slice(0, cut)
+      name = written.slice(cut)
+    }
     // A lone separator is in every thread.
-    if (folder.length < 2 || name === '') return false
+    const canSplit = folder.length >= 2 && name !== ''
+    // When the folder is already positively cached, check the shorter filename first to avoid
+    // repeated full-thread miss scans for `written` across sibling files in the same directory.
+    if (canSplit && this.hasNamedCached(sessionId, folder)) {
+      if (await this.checkNames(sessionId, name)) {
+        if ((this.sessionEpochs.get(sessionId) ?? 0) === epoch) {
+          this.rememberNamed(sessionId, written)
+        }
+        return true
+      }
+      return this.checkNames(sessionId, written)
+    }
+    if (await this.checkNames(sessionId, written)) return true
+    if (!canSplit) return false
     const matched =
       (await this.checkNames(sessionId, folder)) && (await this.checkNames(sessionId, name))
-    if (matched) this.rememberNamed(sessionId, written)
+    if (matched && (this.sessionEpochs.get(sessionId) ?? 0) === epoch) {
+      this.rememberNamed(sessionId, written)
+    }
     return matched
   }
 
