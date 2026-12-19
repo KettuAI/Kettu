@@ -15,6 +15,7 @@ import { useTranslation } from 'react-i18next'
 import type { PublishPlan } from '@shared/agent-host'
 import type { PublishCandidate } from '@shared/market-inspect'
 import type { MarketProblem, MineListing } from '@shared/market-publish'
+import { classifySheetPlan, startReviewFailureMessage } from '@shared/market-publish-flow'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -24,7 +25,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { homeShort } from './model'
-import { openPublishReview, problemsOf, reviewPlan } from './publish-flow'
+import { openPublishReview, problemsOf } from './publish-flow'
 import {
   bytesToBase64,
   pickWebZipFile,
@@ -94,15 +95,19 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
       discard(plan)
       return null
     }
-    if (plan.ask === null && plan.candidates && plan.candidates.length > 0) {
-      const found = plan.github
-        ? `${plan.github.owner}/${plan.github.repo}`
-        : (plan.sourceLabel ?? '')
-      return { kind: 'found', source: found, items: plan.candidates }
-    }
-    if (reviewPlan(plan)) {
+    const action = classifySheetPlan(plan)
+    if (action.kind === 'review') {
+      openPublishReview(action.init)
       onClose()
       return null
+    }
+    if (action.kind === 'github-candidates') {
+      return { kind: 'found', source: action.source, items: action.items }
+    }
+    if (action.discardFolder) {
+      void scope
+        .request('market.discardPublishStaging', { path: action.discardFolder })
+        .catch(() => {})
     }
     return {
       kind: 'failed',
@@ -178,7 +183,9 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
         dataBase64: bytesToBase64(bytes),
       })
       const next = adopt(plan)
-      if (next?.kind === 'failed' && open.current) setZipError(next.message)
+      if (next?.kind === 'failed' && open.current) {
+        setZipError(startReviewFailureMessage(plan, next.message))
+      }
     } catch (error) {
       if (open.current) setZipError(errorMessage(error))
     } finally {

@@ -3,6 +3,8 @@
 // archive that is already known. Signed out, it asks to sign in first.
 
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { startReviewFailureMessage } from '@shared/market-publish-flow'
 import { toast } from '@renderer/components/ui/toast'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
@@ -20,6 +22,7 @@ const PublishSheet = lazy(() =>
 
 /** Starts the review of a source once, and lets go of the request. */
 function StartReview({ source, onStarted }: { source: PublishSource; onStarted: () => void }) {
+  const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const started = useRef(false)
   useEffect(() => {
@@ -47,14 +50,18 @@ function StartReview({ source, onStarted }: { source: PublishSource; onStarted: 
               .request('market.discardPublishStaging', { path: plan.stagedPath })
               .catch(() => {})
           }
-          toast(plan.problems[0]?.text ?? plan.problems[0]?.message ?? '', undefined, {
-            tone: 'warning',
-          })
+          toast(
+            startReviewFailureMessage(plan, t('publishFlow.sheet.error.nothingText')),
+            undefined,
+            {
+              tone: 'warning',
+            },
+          )
         },
         (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
       )
       .finally(onStarted)
-  }, [scope, source, onStarted])
+  }, [scope, source, onStarted, t])
   return null
 }
 
