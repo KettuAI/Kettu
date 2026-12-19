@@ -654,6 +654,110 @@ function hostOfUrl(raw: string): string | null {
   }
 }
 
+function originOfUrl(raw: string): string | null {
+  try {
+    return new URL(raw).origin.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
+function normalizedUrlKey(raw: string): string | null {
+  try {
+    const parsed = new URL(raw)
+    const pathname = parsed.pathname.replace(/\/+$/, '') || '/'
+    const origin = parsed.origin.toLowerCase()
+    return parsed.search ? `${origin}${pathname}${parsed.search}` : `${origin}${pathname}`
+  } catch {
+    return null
+  }
+}
+
+function collectDraftUrls(draft: ProviderImportLink): string[] {
+  const urls: string[] = []
+  if (draft.baseUrl) urls.push(draft.baseUrl)
+  if (draft.endpoints) {
+    for (const proto of PROVIDER_PROTOCOLS) {
+      const val = draft.endpoints[proto]
+      if (val) urls.push(val)
+    }
+  }
+  if (draft.balanceSpec?.url) urls.push(draft.balanceSpec.url)
+  return urls
+}
+
+function collectPresetSignedUrls(preset: ProviderPreset): {
+  origins: Set<string>
+  urls: Set<string>
+} {
+  const origins = new Set<string>()
+  const urls = new Set<string>()
+  const addEndpoints = (ep: ProviderEndpoints) => {
+    for (const proto of PROVIDER_PROTOCOLS) {
+      const raw = ep[proto]
+      if (!raw) continue
+      const origin = originOfUrl(raw)
+      if (origin) origins.add(origin)
+      const key = normalizedUrlKey(raw)
+      if (key) urls.add(key)
+    }
+  }
+  addEndpoints(preset.endpoints)
+  for (const route of preset.routes ?? []) {
+    addEndpoints(route.endpoints)
+  }
+  return { origins, urls }
+}
+
+/**
+ * Matches a link without an explicit `preset` against the local signed catalog when every URL
+ * in the link belongs strictly to one non-local signed preset's whitelisted origins (and no
+ * conflicting auth mode or custom balance reader was requested).
+ */
+function matchSignedPresetByUrl(
+  draft: ProviderImportLink,
+  presets: readonly ProviderPreset[],
+): ProviderPreset | undefined {
+  if (draft.balanceSpec?.reader === 'custom') return undefined
+
+  const draftUrls = collectDraftUrls(draft)
+  if (draftUrls.length === 0) return undefined
+
+  const draftOrigins: string[] = []
+  const draftUrlKeys: string[] = []
+  for (const raw of draftUrls) {
+    const origin = originOfUrl(raw)
+    const key = normalizedUrlKey(raw)
+    if (!origin || !key) return undefined
+    draftOrigins.push(origin)
+    draftUrlKeys.push(key)
+  }
+
+  const candidates: Array<{ preset: ProviderPreset; urls: Set<string> }> = []
+  for (const preset of presets) {
+    if (preset.category === 'local') continue
+    if (draft.authKind && draft.authKind !== preset.authKind) continue
+    const signed = collectPresetSignedUrls(preset)
+    if (signed.origins.size === 0) continue
+    if (draftOrigins.every((origin) => signed.origins.has(origin))) {
+      candidates.push({ preset, urls: signed.urls })
+    }
+  }
+
+  if (candidates.length === 1) {
+    return candidates[0]!.preset
+  }
+  if (candidates.length > 1) {
+    const exact = candidates.filter((candidate) =>
+      draftUrlKeys.every((key) => candidate.urls.has(key)),
+    )
+    if (exact.length === 1) {
+      return exact[0]!.preset
+    }
+  }
+  return undefined
+}
+
 function matchSignedPresetRoute(
   preset: ProviderPreset,
   draft: ProviderImportLink,
@@ -690,11 +794,30 @@ function matchSignedPresetRoute(
   return undefined
 }
 
+function buildMatchedPresetImport(
+  preset: ProviderPreset,
+  draft: ProviderImportLink,
+): ResolvedProviderImport {
+  const route = matchSignedPresetRoute(preset, draft)
+  return {
+    kind: 'preset',
+    preset,
+    ...(route ? { route } : {}),
+    ...(draft.name ? { name: draft.name } : {}),
+    ...(draft.apiKey ? { apiKey: draft.apiKey } : {}),
+    ...(draft.currency ? { currency: draft.currency } : {}),
+    ...(draft.headers ? { headers: draft.headers } : {}),
+  }
+}
+
 /**
  * Resolves a parsed import link against the local signed preset catalog.
- * Security invariant: when a signed preset matches `draft.presetId`, its endpoints stay locked
- * to the signed preset manifest so external links cannot impersonate an official preset while
- * redirecting requests to another host.
+ * Security invariants:
+ * - When a signed preset matches `draft.presetId`, its endpoints stay locked to the signed
+ *   preset manifest so external links cannot impersonate an official preset while redirecting
+ *   requests to another host.
+ * - When `draft.presetId` is omitted and every URL in the link uniquely matches a non-local
+ *   signed preset's whitelisted origins, it resolves to that signed preset (and matching route).
  */
 export function resolveProviderImportTarget(
   draft: ProviderImportLink,
@@ -703,21 +826,17 @@ export function resolveProviderImportTarget(
   if (draft.presetId) {
     const matched = presets.find((p) => p.id.toLowerCase() === draft.presetId!.toLowerCase())
     if (matched) {
-      const route = matchSignedPresetRoute(matched, draft)
-      return {
-        kind: 'preset',
-        preset: matched,
-        ...(route ? { route } : {}),
-        ...(draft.name ? { name: draft.name } : {}),
-        ...(draft.apiKey ? { apiKey: draft.apiKey } : {}),
-        ...(draft.currency ? { currency: draft.currency } : {}),
-        ...(draft.headers ? { headers: draft.headers } : {}),
-      }
+      return buildMatchedPresetImport(matched, draft)
     }
     const hasCustomFallback =
       Boolean(draft.baseUrl) || Object.keys(draft.endpoints ?? {}).length > 0
     if (!hasCustomFallback) {
       return { kind: 'unknown_preset', presetId: draft.presetId }
+    }
+  } else {
+    const matchedByUrl = matchSignedPresetByUrl(draft, presets)
+    if (matchedByUrl) {
+      return buildMatchedPresetImport(matchedByUrl, draft)
     }
   }
 
