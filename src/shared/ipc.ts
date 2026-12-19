@@ -401,10 +401,13 @@ export interface PowerState {
   lowPower: boolean
 }
 
+export type AppIconDockStatus = 'unsupported' | 'not-pinned' | 'active' | 'legacy-pin' | 'unknown'
+
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
   'app:get-info': { args: []; result: AppInfo }
   'app:default-browser': { args: []; result: DefaultBrowser }
+  'app:dock-icon-status': { args: []; result: AppIconDockStatus }
   'app:capture-rect': { args: [rect: PageRect]; result: Uint8Array | null }
   // true stops the work and goes on, false stays, 'background' closes the windows and keeps it running.
   'app:respond-quit': {
@@ -1284,6 +1287,8 @@ export interface KettuApi {
     getInfo(): Promise<AppInfo>
     /** The browser links open in outside Kettu, read once per run. */
     defaultBrowser(): Promise<DefaultBrowser>
+    /** Read-only check of whether Kettu's macOS Dock pin has `dock-extra` enabled. */
+    dockIconStatus(): Promise<AppIconDockStatus>
     /** That part of this window as it is on screen, as PNG bytes; null where it cannot be read. */
     captureRect(rect: PageRect): Promise<Uint8Array | null>
     respondQuit(id: number, answer: boolean | 'background' | 'when-idle'): Promise<void>

@@ -310,6 +310,7 @@ const api: KettuApi = {
   app: {
     getInfo: () => invoke('app:get-info'),
     defaultBrowser: () => invoke('app:default-browser'),
+    dockIconStatus: () => invoke('app:dock-icon-status'),
     captureRect: (rect) => invoke('app:capture-rect', rect),
     respondQuit: (id, answer) => invoke('app:respond-quit', id, answer),
     onConfirmQuit: (listener) => {

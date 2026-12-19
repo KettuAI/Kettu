@@ -24,6 +24,12 @@ vi.mock('electron', () => ({
 
 const { AppIconController, APP_USER_MODEL_ID } = await import('./app-icon')
 const { AppStateStore } = await import('./app-state')
+const {
+  appBundlePathFromExecPath,
+  dockPinStatusFromPlistXml,
+  parseApplePlistXml,
+  readMacDockIconStatus,
+} = await import('./mac-dock-status')
 
 const tempDirs: string[] = []
 
@@ -124,5 +130,198 @@ describe('AppIconController deferred Windows shortcut sync with cached pinnedApp
 
     const store3 = await AppStateStore.load(dir)
     expect(store3.get().windowsPinnedAppId).toBeNull()
+  })
+})
+
+function dockPlistXml(entriesXml: string): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>persistent-apps</key>
+  <array>
+    ${entriesXml}
+  </array>
+</dict>
+</plist>`
+}
+
+function dockTileEntry(opts: { bundleId?: string; url?: string; dockExtraXml?: string }): string {
+  return `<dict>
+    <key>tile-data</key>
+    <dict>
+      <key>book</key>
+      <data>Ym9va4ACAAAAAAUQQAAA</data>
+      ${opts.bundleId ? `<key>bundle-identifier</key><string>${opts.bundleId}</string>` : ''}
+      ${opts.dockExtraXml ?? ''}
+      ${
+        opts.url
+          ? `<key>file-data</key><dict><key>_CFURLString</key><string>${opts.url}</string><key>_CFURLStringType</key><integer>15</integer></dict>`
+          : ''
+      }
+      <key>file-label</key>
+      <string>Kettu &amp; Co</string>
+    </dict>
+    <key>tile-type</key>
+    <string>file-tile</string>
+  </dict>`
+}
+
+describe('macOS com.apple.dock read-only dock-extra detection', () => {
+  it('parses XML plists with binary data blobs, entities, and blocks prototype keys', () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>__proto__</key><dict><key>polluted</key><true/></dict>
+  <key>label</key><string>Kettu &amp; &lt;Dock&gt;</string>
+  <key>count</key><integer>42</integer>
+  <key>blob</key><data>AAAA</data>
+  <key>empty</key><array/>
+</dict>
+</plist>`
+    const parsed = parseApplePlistXml(xml) as Record<string, unknown>
+    expect(parsed['label']).toBe('Kettu & <Dock>')
+    expect(parsed['count']).toBe(42)
+    expect(parsed['blob']).toBe('AAAA')
+    expect(parsed['empty']).toEqual([])
+    expect(({} as { polluted?: boolean }).polluted).toBeUndefined()
+  })
+
+  it('detects legacy-pin when dock-extra is false, 0, or omitted, and active when true or 1', () => {
+    expect(
+      dockPinStatusFromPlistXml(
+        dockPlistXml(
+          dockTileEntry({
+            bundleId: APP_USER_MODEL_ID,
+            url: 'file:///Applications/Kettu.app/',
+            dockExtraXml: '<key>dock-extra</key><false/>',
+          }),
+        ),
+        { appBundlePath: '/Applications/Kettu.app' },
+      ),
+    ).toBe('legacy-pin')
+
+    expect(
+      dockPinStatusFromPlistXml(
+        dockPlistXml(
+          dockTileEntry({
+            bundleId: APP_USER_MODEL_ID,
+            url: 'file:///Applications/Kettu.app/',
+            dockExtraXml: '<key>dock-extra</key><integer>0</integer>',
+          }),
+        ),
+      ),
+    ).toBe('legacy-pin')
+
+    expect(
+      dockPinStatusFromPlistXml(
+        dockPlistXml(
+          dockTileEntry({
+            bundleId: APP_USER_MODEL_ID,
+            url: 'file:///Applications/Kettu.app/',
+          }),
+        ),
+      ),
+    ).toBe('legacy-pin')
+
+    expect(
+      dockPinStatusFromPlistXml(
+        dockPlistXml(
+          dockTileEntry({
+            bundleId: APP_USER_MODEL_ID,
+            url: 'file:///Applications/Kettu.app/',
+            dockExtraXml: '<key>dock-extra</key><true/>',
+          }),
+        ),
+        { appBundlePath: '/Applications/Kettu.app' },
+      ),
+    ).toBe('active')
+
+    expect(
+      dockPinStatusFromPlistXml(
+        dockPlistXml(
+          dockTileEntry({
+            bundleId: APP_USER_MODEL_ID,
+            dockExtraXml: '<key>dock-extra</key><integer>1</integer>',
+          }),
+        ),
+      ),
+    ).toBe('active')
+  })
+
+  it('prefers the running bundle path over other pinned copies with the same bundle identifier', () => {
+    const xml = dockPlistXml(
+      dockTileEntry({
+        bundleId: APP_USER_MODEL_ID,
+        url: 'file:///Users/dev/Downloads/Kettu.app/',
+        dockExtraXml: '<key>dock-extra</key><false/>',
+      }) +
+        dockTileEntry({
+          bundleId: APP_USER_MODEL_ID,
+          url: 'file:///Applications/Kettu.app/',
+          dockExtraXml: '<key>dock-extra</key><true/>',
+        }),
+    )
+    expect(dockPinStatusFromPlistXml(xml, { appBundlePath: '/Applications/Kettu.app' })).toBe(
+      'active',
+    )
+    expect(
+      dockPinStatusFromPlistXml(xml, { appBundlePath: '/Users/dev/Downloads/Kettu.app' }),
+    ).toBe('legacy-pin')
+  })
+
+  it('returns not-pinned when Kettu is absent and unknown on malformed plist', () => {
+    expect(
+      dockPinStatusFromPlistXml(
+        dockPlistXml(
+          dockTileEntry({
+            bundleId: 'com.apple.Safari',
+            url: 'file:///Applications/Safari.app/',
+            dockExtraXml: '<key>dock-extra</key><false/>',
+          }),
+        ),
+      ),
+    ).toBe('not-pinned')
+
+    expect(dockPinStatusFromPlistXml('not xml')).toBe('unknown')
+  })
+
+  it('extracts .app bundle path and handles platform/error guards in readMacDockIconStatus', async () => {
+    expect(appBundlePathFromExecPath('/Applications/Kettu.app/Contents/MacOS/Kettu')).toBe(
+      '/Applications/Kettu.app',
+    )
+    expect(appBundlePathFromExecPath('/usr/local/bin/electron')).toBeNull()
+
+    expect(await readMacDockIconStatus({ platform: 'win32' })).toBe('unsupported')
+
+    const warn = vi.fn()
+    expect(
+      await readMacDockIconStatus({
+        platform: 'darwin',
+        isPackaged: true,
+        execPath: '/Applications/Kettu.app/Contents/MacOS/Kettu',
+        exportDockPlist: async () => {
+          throw new Error('defaults failed')
+        },
+        warn,
+      }),
+    ).toBe('unknown')
+    expect(warn).toHaveBeenCalledTimes(1)
+
+    expect(
+      await readMacDockIconStatus({
+        platform: 'darwin',
+        isPackaged: true,
+        execPath: '/Applications/Kettu.app/Contents/MacOS/Kettu',
+        exportDockPlist: async () =>
+          dockPlistXml(
+            dockTileEntry({
+              bundleId: APP_USER_MODEL_ID,
+              url: 'file:///Applications/Kettu.app/',
+              dockExtraXml: '<key>dock-extra</key><false/>',
+            }),
+          ),
+      }),
+    ).toBe('legacy-pin')
   })
 })
