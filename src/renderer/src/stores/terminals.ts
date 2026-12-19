@@ -501,6 +501,7 @@ export function initTerminals(): void {
 export async function loadTerminals(projectPath: string, panel?: string): Promise<boolean> {
   try {
     const list = await terminals('terminals.list', { projectPath })
+    if (!Array.isArray(list)) return false
     for (const info of list) upsert(info)
     return true
   } catch (error) {
@@ -607,9 +608,10 @@ export function isRunningTerminal(t: Pick<TerminalState, 'busy' | 'exitCode' | '
 /** The terminals of these sessions with a command running, as their store last heard. */
 export function busyTerminalsOf(sessionIds: readonly string[]): TerminalState[] {
   const sessions = new Set(sessionIds)
-  return Object.values(useTerminalsStore.getState().byId).filter(
-    (t) => t.sessionId !== null && sessions.has(t.sessionId) && isRunningTerminal(t),
-  )
+  return Object.values(useTerminalsStore.getState().byId).filter((t) => {
+    const sid = t.sessionId ?? t.owner?.sessionId ?? null
+    return sid !== null && sessions.has(sid) && isRunningTerminal(t)
+  })
 }
 
 /**

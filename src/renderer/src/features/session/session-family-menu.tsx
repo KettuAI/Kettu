@@ -281,14 +281,41 @@ export function SessionFamilyPopoverContent({
     setArchiving(true)
     try {
       const excludeIds = currentAndAncestorIds(family)
-      const { archived } = await archiveCompletedSubsessions(parentId, {
+      const excludedSet = new Set(excludeIds)
+      const candidateIds = partition.finished
+        .filter(
+          (member) =>
+            member.summary.archivedAt === null &&
+            member.summary.origin !== 'subagent' &&
+            member.summary.origin !== 'bot_main' &&
+            !excludedSet.has(member.summary.id),
+        )
+        .map((member) => member.summary.id)
+      const { archived, skippedForTerminals } = await archiveCompletedSubsessions(parentId, {
         includeFailed: true,
         excludeIds,
+        candidateIds,
       })
-      if (archived.length === 0) return
+      if (archived.length === 0) {
+        if (skippedForTerminals > 0) {
+          toast(
+            t('sessionFamily.finished.skippedOnly', { count: skippedForTerminals }),
+            undefined,
+            { tone: 'warning' },
+          )
+        }
+        return
+      }
       const archivedIds = archived.map((item) => item.id)
+      const message =
+        skippedForTerminals > 0
+          ? t('sessionFamily.finished.archivedWithSkipped', {
+              count: archivedIds.length,
+              skipped: skippedForTerminals,
+            })
+          : t('sessionFamily.finished.archived', { count: archivedIds.length })
       toast(
-        t('sessionFamily.finished.archived', { count: archivedIds.length }),
+        message,
         {
           label: t('sessionFamily.finished.undo'),
           onClick: () => {
@@ -302,7 +329,9 @@ export function SessionFamilyPopoverContent({
             )
           },
         },
-        { icon: Archive01Icon },
+        skippedForTerminals > 0
+          ? { icon: Archive01Icon, tone: 'warning' }
+          : { icon: Archive01Icon },
       )
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })

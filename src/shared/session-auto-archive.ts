@@ -90,10 +90,10 @@ export type FinishedCandidateSummary = ArchivableSession &
 export interface FinishedCandidateNode {
   summary: FinishedCandidateSummary
   children: readonly FinishedCandidateNode[]
-  subagents?: readonly Pick<
+  subagents?: readonly (Pick<
     SessionSummary,
     'status' | 'archivedAt' | 'permissionCount' | 'stillRunning'
-  >[]
+  > & { id?: string })[]
 }
 
 function isBusyOrWaitingSummary(
@@ -119,8 +119,12 @@ function isBusyOrWaitingSummary(
   return false
 }
 
-function hasActiveSubtree(node: FinishedCandidateNode): boolean {
+function hasActiveSubtree(node: FinishedCandidateNode, options?: FinishedArchiveOptions): boolean {
   if (isBusyOrWaitingSummary(node.summary)) return true
+  if (node.summary.origin === 'bot_work' && options?.isActiveBotWork?.(node.summary.id) === true) {
+    return true
+  }
+  if (options?.hasRunningWork?.(node.summary.id) === true) return true
   if (
     node.subagents?.some(
       (sub) =>
@@ -129,17 +133,38 @@ function hasActiveSubtree(node: FinishedCandidateNode): boolean {
           sub.status === 'starting' ||
           sub.status === 'awaiting_permission' ||
           (sub.permissionCount ?? 0) > 0 ||
-          sub.stillRunning != null),
+          sub.stillRunning != null ||
+          (sub.id !== undefined && options?.hasRunningWork?.(sub.id) === true)),
     )
   ) {
     return true
   }
-  return node.children.some((child) => hasActiveSubtree(child))
+  return node.children.some((child) => hasActiveSubtree(child, options))
 }
 
 export interface FinishedArchiveOptions {
   /** Returns true when a Bot work session still has an active linked BotRequest. */
   isActiveBotWork?: (sessionId: string) => boolean
+  /** Returns true when a session currently has a running terminal or other live work. */
+  hasRunningWork?: (sessionId: string) => boolean
+}
+
+/** Collects every session and subagent ID present in `nodes` (for narrow store selectors). */
+export function collectCandidateTreeIds(nodes: readonly FinishedCandidateNode[]): Set<string> {
+  const ids = new Set<string>()
+  const walk = (list: readonly FinishedCandidateNode[]) => {
+    for (const node of list) {
+      ids.add(node.summary.id)
+      if (node.subagents) {
+        for (const sub of node.subagents) {
+          if (sub.id !== undefined) ids.add(sub.id)
+        }
+      }
+      if (node.children.length > 0) walk(node.children)
+    }
+  }
+  walk(nodes)
+  return ids
 }
 
 /**
@@ -157,6 +182,7 @@ export function isFinishedArchivableSession(
   }
   if (summary.pinnedAt != null) return false
   if (isBusyOrWaitingSummary(summary)) return false
+  if (options?.hasRunningWork?.(summary.id) === true) return false
   return (
     summary.lastTurn != null ||
     summary.status === 'closed' ||
@@ -176,7 +202,7 @@ export function collectFinishedArchivableIds(
   const ids: string[] = []
   for (const node of nodes) {
     if (!isFinishedArchivableSession(node.summary, options)) continue
-    if (hasActiveSubtree(node)) continue
+    if (hasActiveSubtree(node, options)) continue
     ids.push(node.summary.id)
   }
   return ids

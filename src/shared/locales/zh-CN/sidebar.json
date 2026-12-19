@@ -166,6 +166,8 @@
       "remove": "移除项目…"
     },
     "archivedFinished": "已归档 {{count}} 个已完成会话",
+    "archivedFinishedWithSkipped": "已归档 {{count}} 个已完成会话，已跳过 {{skipped}} 个仍在运行或无法确认状态的会话",
+    "archivedFinishedSkippedOnly": "已跳过 {{count}} 个仍在运行或无法确认状态的会话",
     "archivedFinishedUndo": "撤销",
     "edit": {
       "title": "编辑项目",
@@ -684,6 +686,7 @@
     "archiveAll": "全部归档",
     "archiveAllCompleted": "归档全部已完成",
     "archivedCompleted_other": "已归档 {{count}} 个已完成项",
+    "archivedCompletedWithSkipped_other": "已归档 {{count}} 个已完成项，已跳过 {{skipped}} 个仍在运行或无法确认状态的会话",
     "archivedSome": "{{total}} 个已完成项中已归档 {{done}} 个。{{error}}",
     "waitingCount_other": "{{count}} 个等你处理",
     "interruptedCount_other": "{{count}} 个已中断",

@@ -27,9 +27,21 @@ const hostAtMock = vi.fn()
 const terminalsMock = vi.fn()
 const terminalsAtMock = vi.fn()
 const notifyTerminalMock = vi.fn()
+const toastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
+
+vi.mock('@renderer/components/ui/toast', () => ({
+  toast: (...args: unknown[]) => toastMock(...args),
+  undoToast: vi.fn(),
+  showToast: vi.fn(),
+  dismissToast: vi.fn(),
+  lastingToast: vi.fn(),
+  progressToast: vi.fn(),
+  eventToast: vi.fn(),
+  noticeToast: vi.fn(),
+}))
 
 vi.mock('@renderer/lib/host', () => ({
   host: (method: string, params?: unknown) => hostMock(method, params),
@@ -196,6 +208,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     terminalsMock.mockReset()
     terminalsAtMock.mockReset()
     notifyTerminalMock.mockReset()
+    toastMock.mockReset()
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
@@ -6884,6 +6897,545 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const terminalFailed = await runningWorkMod.workAtStake(['s-local'])
       expect(terminalFailed.unverified).toBe(true)
       expect(menuModelMod.canDeleteAtOnce([0], false, terminalFailed)).toBe(false)
+    })
+  })
+
+  describe('batch archive finished running-terminal guards (#7541)', () => {
+    const makeSummary = (id: string, overrides: Partial<SessionSummary> = {}): SessionSummary => ({
+      id,
+      agentId: 'claude-code',
+      projectPath: '/project',
+      scratch: false,
+      acpSessionId: null,
+      status: 'ready',
+      title: `Session ${id}`,
+      createdAt: 100,
+      updatedAt: 200,
+      parentId: null,
+      origin: 'user',
+      attention: 'none',
+      permissionCount: 0,
+      archivedAt: null,
+      pinnedAt: null,
+      routine: null,
+      description: null,
+      missing: false,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: null,
+      lastTurn: { reason: 'end_turn', endedAt: 190, workedMs: 500 },
+      stillRunning: null,
+      ...overrides,
+    })
+
+    const makeTerminal = (
+      id: string,
+      sessionId: string | null,
+      overrides: Partial<import('@renderer/stores/terminals').TerminalState> = {},
+    ): import('@renderer/stores/terminals').TerminalState => ({
+      id,
+      projectPath: '/project',
+      sessionId,
+      owner: null,
+      agentAllowed: false,
+      control: { kind: 'idle' },
+      waiting: null,
+      shell: 'zsh',
+      title: 'build',
+      name: 'build',
+      namedBy: null,
+      busy: true,
+      exitCode: null,
+      createdAt: 100,
+      activity: false,
+      stale: false,
+      localUrl: null,
+      ...overrides,
+    })
+
+    const fakeT = ((key: string, params?: Record<string, unknown>) =>
+      params
+        ? `${key}:${JSON.stringify(params)}`
+        : key) as unknown as import('i18next').TFunction<'sidebar'>
+
+    it('archives confirmed-idle sessions and skips sessions with busy local terminals or busy descendant terminals', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(true)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const terminalsMod = await import('./terminals')
+      const archiveFinishedMod = await import('@renderer/features/sidebar/archive-finished')
+
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-idle': makeSummary('s-idle', { projectPath: '/repo-idle' }),
+          's-exited-term': makeSummary('s-exited-term', { projectPath: '/repo-idle' }),
+          's-busy': makeSummary('s-busy', { projectPath: '/repo-busy' }),
+          's-parent': makeSummary('s-parent', { projectPath: '/repo-tree' }),
+          's-child': makeSummary('s-child', {
+            parentId: 's-parent',
+            projectPath: '/repo-tree',
+          }),
+        },
+      })
+
+      terminalsMod.useTerminalsStore.setState({
+        byId: {
+          't-exited': makeTerminal('t-exited', 's-exited-term', {
+            projectPath: '/repo-idle',
+            busy: false,
+            exitCode: 0,
+          }),
+          't-stale': makeTerminal('t-stale', 's-idle', {
+            projectPath: '/repo-idle',
+            busy: true,
+            stale: true,
+          }),
+          't-busy': makeTerminal('t-busy', 's-busy', {
+            projectPath: '/repo-busy',
+            busy: true,
+            exitCode: null,
+            stale: false,
+          }),
+          't-child-busy': makeTerminal('t-child-busy', 's-child', {
+            projectPath: '/repo-tree',
+            busy: true,
+            exitCode: null,
+            stale: false,
+          }),
+        },
+      })
+
+      const archivedCalls: string[] = []
+      const unarchivedCalls: string[] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'sessions.runningWork') return Promise.resolve({ sessions: [] })
+        return Promise.resolve(undefined)
+      })
+      terminalsMock.mockResolvedValue([])
+      hostMock.mockImplementation((method: string, params: { sessionId?: string }) => {
+        if (method === 'sessions.archive' && params?.sessionId) {
+          archivedCalls.push(params.sessionId)
+          return Promise.resolve(undefined)
+        }
+        if (method === 'sessions.unarchive' && params?.sessionId) {
+          unarchivedCalls.push(params.sessionId)
+          return Promise.resolve(undefined)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      try {
+        // 1. Single session with busy terminal: never calls sessions.archive and warns user.
+        archiveFinishedMod.archiveFinishedSessions(['s-busy'], fakeT)
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+        expect(archivedCalls).toEqual([])
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(toastMock.mock.calls[0]![0]).toBe('project.archivedFinishedSkippedOnly:{"count":1}')
+        expect(toastMock.mock.calls[0]![2]).toEqual({ tone: 'warning' })
+
+        // 2. Mixed batch: idle & exited-terminal sessions archive; busy-terminal session and
+        // parent whose child has a busy terminal are both skipped.
+        toastMock.mockClear()
+        archiveFinishedMod.archiveFinishedSessions(
+          ['s-idle', 's-exited-term', 's-busy', 's-parent'],
+          fakeT,
+        )
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+        expect(archivedCalls).toEqual(['s-idle', 's-exited-term'])
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(toastMock.mock.calls[0]![0]).toBe(
+          'project.archivedFinishedWithSkipped:{"count":2,"skipped":2}',
+        )
+        expect(toastMock.mock.calls[0]![2]).toEqual({ tone: 'warning' })
+
+        // Clicking Undo only unarchives the sessions that were actually archived.
+        const undoAction = toastMock.mock.calls[0]![1] as { onClick: () => void }
+        undoAction.onClick()
+        await flushMicrotasks()
+        expect(unarchivedCalls).toEqual(['s-idle', 's-exited-term'])
+      } finally {
+        archiveFinishedMod.resetArchiveFinishedState()
+      }
+    })
+
+    it('loads worktree and remote-host terminals and fails closed on runningWork, terminal list, and running() errors', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(true)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const hostsMod = await import('./hosts')
+      const archiveFinishedMod = await import('@renderer/features/sidebar/archive-finished')
+
+      hostsMod.noteTerminalHosts([
+        {
+          id: 'host-2',
+          name: 'Remote Mac',
+          connection: { state: 'online', via: 'direct', terminal: true },
+        },
+      ] as unknown as import('@shared/remote/hosts').HostStatus[])
+
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-local-ok': makeSummary('s-local-ok', { projectPath: '/repo-ok' }),
+          's-local-retry': makeSummary('s-local-retry', { projectPath: '/repo-retry' }),
+          's-worktree': makeSummary('s-worktree', {
+            projectPath: '/repo-main',
+            worktree: {
+              path: '/repo-wt/feat-7541',
+              branch: 'feat/7541',
+              base: 'dev',
+              baseOid: 'abc1234',
+              state: 'ready',
+            },
+          }),
+          's-remote-busy': makeSummary('s-remote-busy', {
+            projectPath: 'kettu-host:host-2:/remote/repo-busy',
+          }),
+          's-remote-fail': makeSummary('s-remote-fail', {
+            projectPath: 'kettu-host:host-3:/remote/repo-fail',
+          }),
+          's-term-err': makeSummary('s-term-err', { projectPath: '/repo-term-err' }),
+          's-term-bad': makeSummary('s-term-bad', { projectPath: '/repo-term-bad' }),
+        },
+      })
+      sessionHosts.set('s-remote-busy', 'host-2')
+      sessionHosts.set('s-remote-fail', 'host-3')
+
+      const archivedCalls: string[] = []
+      hostMock.mockImplementation((method: string, params: { sessionId?: string }) => {
+        if (method === 'sessions.archive' && params?.sessionId) {
+          archivedCalls.push(params.sessionId)
+        }
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+        if (hostId === 'host-3') return Promise.reject(new Error('host-3 timed out'))
+        return Promise.resolve({ sessions: [] })
+      })
+      terminalsMock.mockImplementation((_method: string, params: { projectPath?: string }) => {
+        if (params?.projectPath === '/repo-wt/feat-7541') {
+          return Promise.resolve([
+            makeTerminal('t-wt', 's-worktree', {
+              projectPath: '/repo-wt/feat-7541',
+              name: 'vite build',
+            }),
+          ])
+        }
+        if (params?.projectPath === 'kettu-host:host-2:/remote/repo-busy') {
+          terminalHosts.set('t-remote', 'host-2')
+          return Promise.resolve([
+            makeTerminal('t-remote', 's-remote-busy', {
+              projectPath: 'kettu-host:host-2:/remote/repo-busy',
+              name: 'cargo test',
+            }),
+          ])
+        }
+        if (params?.projectPath === '/repo-term-err') {
+          return Promise.reject(new Error('terminal list failed'))
+        }
+        if (params?.projectPath === '/repo-term-bad') {
+          return Promise.resolve('not-an-array')
+        }
+        return Promise.resolve([])
+      })
+
+      try {
+        archiveFinishedMod.archiveFinishedSessions(
+          [
+            's-local-ok',
+            's-worktree',
+            's-remote-busy',
+            's-remote-fail',
+            's-term-err',
+            's-term-bad',
+          ],
+          fakeT,
+        )
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+
+        // Only the verified idle local session is archived; worktree busy terminal, remote busy
+        // terminal, failed remote host, failed terminal list, and malformed terminal list all skip.
+        expect(archivedCalls).toEqual(['s-local-ok'])
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(toastMock.mock.calls[0]![0]).toBe(
+          'project.archivedFinishedWithSkipped:{"count":1,"skipped":5}',
+        )
+
+        // When window.kettu.terminals.running() itself rejects, fail closed and release the guard
+        // so a subsequent retry succeeds once the terminal host recovers.
+        archivedCalls.length = 0
+        toastMock.mockClear()
+        terminalsRunning.mockRejectedValueOnce(new Error('terminal host crashed'))
+        archiveFinishedMod.archiveFinishedSessions(['s-local-retry'], fakeT)
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+        expect(archivedCalls).toEqual([])
+        expect(toastMock).toHaveBeenCalledWith('terminal host crashed', undefined, {
+          tone: 'warning',
+        })
+
+        // Retry after recovery works cleanly (inFlightFinished was released).
+        toastMock.mockClear()
+        terminalsRunning.mockResolvedValueOnce(false)
+        archiveFinishedMod.archiveFinishedSessions(['s-local-retry'], fakeT)
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+        expect(archivedCalls).toEqual(['s-local-retry'])
+        expect(toastMock.mock.calls[0]![0]).toBe('project.archivedFinished:{"count":1}')
+
+        // A session missing from useSessionsStore.byId cannot have its terminals verified and
+        // must fail closed instead of being archived as idle.
+        archivedCalls.length = 0
+        toastMock.mockClear()
+        archiveFinishedMod.archiveFinishedSessions(['s-missing-from-store'], fakeT)
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+        expect(archivedCalls).toEqual([])
+        expect(toastMock.mock.calls[0]![0]).toBe('project.archivedFinishedSkippedOnly:{"count":1}')
+      } finally {
+        archiveFinishedMod.resetArchiveFinishedState()
+        hostsMod.noteTerminalHosts([])
+      }
+    })
+
+    it('fails closed on unseen host descendants and guards homologous Activity and Session Family batch archives', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(true)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const terminalsMod = await import('./terminals')
+      const actionsMod = await import('@renderer/app/actions')
+      const archiveFinishedMod = await import('@renderer/features/sidebar/archive-finished')
+
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-local-a': makeSummary('s-local-a', { projectPath: '/repo-a' }),
+          's-remote-ok': makeSummary('s-remote-ok', {
+            projectPath: 'kettu-host:host-2:/remote/ok',
+          }),
+          'fam-root': makeSummary('fam-root', { projectPath: '/repo-fam' }),
+          'fam-idle': makeSummary('fam-idle', {
+            parentId: 'fam-root',
+            projectPath: '/repo-fam',
+          }),
+          'fam-busy': makeSummary('fam-busy', {
+            parentId: 'fam-root',
+            projectPath: '/repo-fam',
+          }),
+        },
+      })
+      sessionHosts.set('s-remote-ok', 'host-2')
+
+      // 1. Unseen descendant runningWork on local host blocks local candidates while keeping
+      // verified remote candidates archivable.
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+        if (hostId === null) {
+          return Promise.resolve({
+            sessions: [
+              {
+                sessionId: 'unseen-child-on-local',
+                agentId: 'claude-code',
+                title: 'New child',
+                turn: true,
+                waiting: 0,
+                commands: [],
+                tasks: [],
+                subagents: [],
+                scheduled: 0,
+                unnamed: false,
+              },
+            ],
+          })
+        }
+        return Promise.resolve({ sessions: [] })
+      })
+      terminalsMock.mockResolvedValue([])
+
+      const filtered = await archiveFinishedMod.filterArchivableFinishedSessions([
+        's-local-a',
+        's-remote-ok',
+      ])
+      expect(filtered).toEqual({
+        archivable: ['s-remote-ok'],
+        skipped: ['s-local-a'],
+        checkError: null,
+      })
+
+      // 2. Activity View batch archive skips sessions with busy terminals while still archiving
+      // verified idle sessions and completed workflow tasks.
+      terminalsMod.useTerminalsStore.setState({
+        byId: {
+          't-fam-busy': makeTerminal('t-fam-busy', 'fam-busy', {
+            projectPath: '/repo-fam',
+            busy: true,
+            exitCode: null,
+            stale: false,
+          }),
+        },
+      })
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'sessions.runningWork') return Promise.resolve({ sessions: [] })
+        return Promise.resolve(undefined)
+      })
+      const archivedSessions: string[] = []
+      const archivedTasks: string[] = []
+      hostMock.mockImplementation((method: string, params: { sessionId?: string }) => {
+        if (method === 'sessions.archive' && params?.sessionId) {
+          archivedSessions.push(params.sessionId)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      try {
+        await archiveFinishedMod.archiveCompletedActivityBatch({
+          sessionIds: ['s-local-a', 'fam-busy'],
+          taskIds: ['task-1'],
+          archiveTask: async (id) => {
+            archivedTasks.push(id)
+          },
+          unarchiveTask: async () => undefined,
+          t: fakeT,
+        })
+        expect(archivedSessions).toEqual(['s-local-a'])
+        expect(archivedTasks).toEqual(['task-1'])
+        expect(toastMock.mock.calls.at(-1)?.[0]).toBe(
+          'activity.archivedCompletedWithSkipped:{"count":2,"skipped":1}',
+        )
+
+        // 3. Session Family batch archive excludes sub-sessions with busy terminals before calling
+        // sessions.archiveCompletedSubsessions.
+        const familyRpcParams: unknown[] = []
+        hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
+          if (method === 'sessions.archiveCompletedSubsessions') {
+            familyRpcParams.push(params)
+            return Promise.resolve({
+              archived: [{ id: 'fam-idle', title: 'Session fam-idle' }],
+              skipped: [{ id: 'fam-busy', title: 'Session fam-busy', reason: 'excluded' }],
+            })
+          }
+          return Promise.resolve(undefined)
+        })
+
+        const familyRes = await actionsMod.archiveCompletedSubsessions('fam-root', {
+          includeFailed: true,
+          excludeIds: ['fam-root'],
+          candidateIds: ['fam-idle', 'fam-busy'],
+        })
+        expect(familyRpcParams).toEqual([
+          {
+            sessionId: 'fam-root',
+            includeFailed: true,
+            excludeIds: ['fam-root', 'fam-busy'],
+          },
+        ])
+        expect(familyRes.archived).toEqual([{ id: 'fam-idle', title: 'Session fam-idle' }])
+        expect(familyRes.skippedForTerminals).toBe(1)
+
+        // 4. Session Family fails closed without calling host RPC when terminal listing fails for
+        // the family project.
+        familyRpcParams.length = 0
+        terminalsMock.mockRejectedValueOnce(new Error('terminal list down'))
+        const unverifiedFamily = await actionsMod.archiveCompletedSubsessions('fam-root', {
+          includeFailed: true,
+          excludeIds: ['fam-root'],
+          candidateIds: ['fam-idle', 'fam-busy'],
+        })
+        expect(familyRpcParams).toEqual([])
+        expect(unverifiedFamily.archived).toEqual([])
+        expect(unverifiedFamily.skippedForTerminals).toBe(2)
+      } finally {
+        archiveFinishedMod.resetArchiveFinishedState()
+      }
+    })
+
+    it('guards overlapping batch archive triggers and skips sessions under an active confirmArchive flow', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(false)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const confirmMod = await import('@renderer/features/sidebar/archive-confirm-model')
+      const archiveFinishedMod = await import('@renderer/features/sidebar/archive-finished')
+
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-dup': makeSummary('s-dup', { projectPath: '/repo-dup' }),
+          's-confirming': makeSummary('s-confirming', { projectPath: '/repo-dup' }),
+        },
+      })
+
+      const confirmGate = deferred<{ sessions: import('@shared/agent-host').RunningWork[] }>()
+      const batchGate = deferred<{ sessions: import('@shared/agent-host').RunningWork[] }>()
+      const runningWorkCalls: string[][] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
+        if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+        const ids = (params as { sessionIds: string[] }).sessionIds
+        runningWorkCalls.push(ids)
+        if (ids.includes('s-confirming')) return confirmGate.promise
+        return batchGate.promise
+      })
+
+      const archivedCalls: string[] = []
+      hostMock.mockImplementation((method: string, params: { sessionId?: string }) => {
+        if (method === 'sessions.archive' && params?.sessionId) {
+          archivedCalls.push(params.sessionId)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      try {
+        // Start single-session confirmArchive on s-confirming first.
+        const confirmFlow = confirmMod.confirmArchive(['s-confirming'])
+        await flushMicrotasks()
+
+        // Trigger batch archive twice in a row with both sessions: s-confirming is excluded by
+        // active confirmArchive, and the second overlapping batch call sends no duplicate RPC.
+        archiveFinishedMod.archiveFinishedSessions(['s-dup', 's-confirming'], fakeT)
+        archiveFinishedMod.archiveFinishedSessions(['s-dup', 's-confirming'], fakeT)
+        await flushMicrotasks()
+        expect(runningWorkCalls).toEqual([['s-confirming'], ['s-dup']])
+
+        batchGate.resolve({ sessions: [] })
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+        expect(archivedCalls).toEqual(['s-dup'])
+
+        confirmGate.resolve({ sessions: [] })
+        expect(await confirmFlow).toEqual({ subSessions: true })
+      } finally {
+        confirmMod.resetArchiveConfirmState()
+        archiveFinishedMod.resetArchiveFinishedState()
+      }
     })
   })
 

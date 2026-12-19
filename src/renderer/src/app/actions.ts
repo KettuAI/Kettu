@@ -84,6 +84,7 @@ import {
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
+import { sessionFolder } from '@renderer/lib/session-folder'
 import {
   commitDraftBrowserTransfer,
   hasDraftBrowser,
@@ -111,6 +112,8 @@ import {
 import {
   activeProjects,
   findProjectForSession,
+  isFolderMissing,
+  projectFolders,
   projectOwnsPath,
   useProjectsStore,
 } from '@renderer/stores/projects'
@@ -125,6 +128,7 @@ import {
   isScratchFolder,
   listedSubSessions,
   sessionArchived,
+  sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
@@ -1026,21 +1030,105 @@ export async function unarchiveSession(sessionId: string): Promise<void> {
 }
 
 /**
- * Archives every completed/failed non-running sub-session under `parentId`, excluding `excludeIds`,
- * and cleans up local renderer caches and split panes for the archived sessions.
+ * Archives every completed/failed non-running sub-session under `parentId`, excluding `excludeIds`
+ * and any sub-session whose subtree has running or unverified terminals, and cleans up local
+ * renderer caches and split panes for the archived sessions.
  */
 export async function archiveCompletedSubsessions(
   parentId: string,
-  options: { includeFailed?: boolean; excludeIds?: readonly string[] } = {},
+  options: {
+    includeFailed?: boolean
+    excludeIds?: readonly string[]
+    candidateIds?: readonly string[]
+  } = {},
 ): Promise<{
   archived: Array<{ id: string; title: string }>
   skipped: Array<{ id: string; title: string; reason: string }>
+  skippedForTerminals: number
 }> {
+  const probeIds = options.candidateIds?.length
+    ? [...new Set([parentId, ...options.candidateIds])]
+    : [parentId]
+  const terminalStake = await terminalsAtStake(probeIds)
+  const baseExcluded = new Set(options.excludeIds ?? [])
+  const terminalBlocked = new Set<string>()
+  for (const terminal of terminalStake.terminals) {
+    const sid = terminal.sessionId ?? terminal.owner?.sessionId ?? null
+    if (sid && sid !== parentId) terminalBlocked.add(sid)
+  }
+  for (const id of terminalStake.unverifiedSessionIds) {
+    if (id !== parentId) terminalBlocked.add(id)
+  }
+  const parentUnverified = terminalStake.unverifiedSessionIds.includes(parentId)
+  const { byId } = useSessionsStore.getState()
+  const knownCandidates = (
+    options.candidateIds ??
+    descendantIds(parentId).filter((id) => {
+      const s = byId[id]
+      return (
+        s !== undefined &&
+        s.archivedAt === null &&
+        s.origin !== 'subagent' &&
+        s.origin !== 'bot_main'
+      )
+    })
+  ).filter((id) => id !== parentId && !baseExcluded.has(id))
+
+  const skippedEntries = (ids: readonly string[], reason: string) =>
+    ids.map((id) => ({
+      id,
+      title: byId[id] ? sessionTitle(byId[id]) : id,
+      reason,
+    }))
+
+  // If the parent's own project terminal list failed, fail closed because unknown sub-sessions on
+  // the host could also have running terminals in that project.
+  if (parentUnverified) {
+    return {
+      archived: [],
+      skipped: skippedEntries(knownCandidates, 'terminal state unverified'),
+      skippedForTerminals: Math.max(knownCandidates.length, 1),
+    }
+  }
+
+  const mergedExcludeIds = [...new Set([...baseExcluded, ...terminalBlocked])]
+  // Fail closed if combined exclusions exceed the host validator cap (50) rather than truncating.
+  if (mergedExcludeIds.length > 50) {
+    const blocked = knownCandidates.filter((id) =>
+      treeIds(id).some((member) => terminalBlocked.has(member)),
+    )
+    return {
+      archived: [],
+      skipped: skippedEntries(
+        blocked.length > 0 ? blocked : knownCandidates,
+        'has running or unverified terminal',
+      ),
+      skippedForTerminals: Math.max(blocked.length, terminalBlocked.size, 1),
+    }
+  }
+
+  const blockedCandidates = knownCandidates.filter((id) =>
+    treeIds(id).some((member) => terminalBlocked.has(member)),
+  )
+  if (
+    options.candidateIds !== undefined &&
+    knownCandidates.length > 0 &&
+    blockedCandidates.length === knownCandidates.length
+  ) {
+    return {
+      archived: [],
+      skipped: skippedEntries(blockedCandidates, 'has running or unverified terminal'),
+      skippedForTerminals: blockedCandidates.length,
+    }
+  }
+
   const targetHost = sessionHost(parentId)
   const result = await hostAt(targetHost, 'sessions.archiveCompletedSubsessions', {
     sessionId: parentId,
     ...(options.includeFailed === undefined ? {} : { includeFailed: options.includeFailed }),
-    ...(options.excludeIds === undefined ? {} : { excludeIds: [...options.excludeIds] }),
+    ...(mergedExcludeIds.length === 0 && options.excludeIds === undefined
+      ? {}
+      : { excludeIds: mergedExcludeIds }),
   })
   if (result.archived.length > 0) {
     const archivedIds = new Set(
@@ -1057,7 +1145,16 @@ export async function archiveCompletedSubsessions(
     }
     scheduleArchivedStatsRefresh(targetHost)
   }
-  return result
+  const skippedForTerminals =
+    terminalBlocked.size === 0
+      ? 0
+      : result.skipped.filter(
+          (item) =>
+            item.reason === 'excluded' &&
+            !baseExcluded.has(item.id) &&
+            treeIds(item.id).some((member) => terminalBlocked.has(member)),
+        ).length
+  return { ...result, skippedForTerminals }
 }
 
 /**
@@ -1372,18 +1469,45 @@ export interface TerminalsAtStake {
 export async function terminalsAtStake(sessionIds: readonly string[]): Promise<TerminalsAtStake> {
   const all = [...new Set(sessionIds.flatMap((id) => [id, ...descendantIds(id)]))]
   const { byId } = useSessionsStore.getState()
+  const projects = useProjectsStore.getState().projects
   const sessionsByPath = new Map<string, string[]>()
+  const unverified = new Set<string>()
   for (const id of all) {
-    const path = byId[id]?.projectPath
-    if (!path || !allowsTerminal(hostOfPath(path))) continue
-    const list = sessionsByPath.get(path)
-    if (list) list.push(id)
-    else sessionsByPath.set(path, [id])
+    const summary = byId[id]
+    if (!summary) {
+      if (allowsTerminal(sessionHost(id))) unverified.add(id)
+      continue
+    }
+    const candidatePaths = new Set<string>()
+    if (summary.projectPath) candidatePaths.add(summary.projectPath)
+    const folder = sessionFolder(summary)
+    if (folder) candidatePaths.add(folder)
+    if (summary.worktree?.path) candidatePaths.add(summary.worktree.path)
+    for (const repo of summary.worktree?.repositories ?? []) {
+      if (repo.path) candidatePaths.add(repo.path)
+    }
+    if (!summary.worktree) {
+      const owner = findProjectForSession(projects, summary)
+      if (owner) {
+        for (const extra of projectFolders(owner)) {
+          if (extra && !isFolderMissing(owner, extra)) candidatePaths.add(extra)
+        }
+      }
+    }
+    if (candidatePaths.size === 0) {
+      if (allowsTerminal(sessionHost(id))) unverified.add(id)
+      continue
+    }
+    for (const path of candidatePaths) {
+      if (!allowsTerminal(hostOfPath(path))) continue
+      const list = sessionsByPath.get(path)
+      if (list) list.push(id)
+      else sessionsByPath.set(path, [id])
+    }
   }
   // Starting this computer's terminal host only to list nothing would hold the archive back.
   const local = [...sessionsByPath.keys()].some((path) => hostOfPath(path) === null)
   const listLocal = local && (await window.kettu.terminals.running())
-  const unverified = new Set<string>()
   await Promise.all(
     [...sessionsByPath]
       .filter(([path]) => listLocal || hostOfPath(path) !== null)
