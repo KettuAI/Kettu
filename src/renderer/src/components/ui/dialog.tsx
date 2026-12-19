@@ -26,6 +26,7 @@ function Dialog({
   trackHistory = true,
   protected: isProtected = false,
   surface = 'confirm',
+  activationKey,
   ...props
 }: DialogPrimitive.Root.Props & {
   /** Whether mobile browser back navigation tracks and dismisses this dialog automatically. */
@@ -34,12 +35,14 @@ function Dialog({
   protected?: boolean
   /** Trust category reported on the isolated shadow host when protected. */
   surface?: ProtectedSurfaceKind
+  /** Promotes the dialog to the top of its layer tier when a new request replaces an open one. */
+  activationKey?: string | number | null
 }) {
   const ctrl = useOverlayControl(open, defaultOpen, onOpenChange)
   const change = useOverlayRoot(ctrl.open, undefined, ctrl.onOpenChange, { modal: trackHistory })
   const state = React.useMemo(
-    () => ({ open: ctrl.open, protected: isProtected, surface }),
-    [ctrl.open, isProtected, surface],
+    () => ({ open: ctrl.open, protected: isProtected, surface, activationKey }),
+    [ctrl.open, isProtected, surface, activationKey],
   )
   return (
     <ProtectedDialogContext value={state}>
@@ -67,8 +70,17 @@ function DialogPortal({
   const isolate = Boolean(isProtected ?? dialogState?.protected) && container === undefined
   const hostTopLayer = !isolate && outerProtected === null && container === undefined
   const resolvedSurface = surface ?? dialogState?.surface ?? 'confirm'
-  const overlay = useProtectedOverlayContainer(isolate, dialogState?.open ?? true, resolvedSurface)
-  const hostModal = useHostModalContainer(hostTopLayer, dialogState?.open ?? true)
+  const overlay = useProtectedOverlayContainer(
+    isolate,
+    dialogState?.open ?? true,
+    resolvedSurface,
+    dialogState?.activationKey,
+  )
+  const hostModal = useHostModalContainer(
+    hostTopLayer,
+    dialogState?.open ?? true,
+    dialogState?.activationKey,
+  )
   if (isolate) {
     if (!overlay.container) return null
     return (

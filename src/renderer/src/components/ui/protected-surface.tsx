@@ -27,6 +27,7 @@ import {
   PROTECTED_SLOT_FRAME_CLASS,
   PROTECTED_TOP_LAYER_CLASS,
   resolveClippedVisibleRect,
+  shouldBringModalToFront,
   SUPPRESSION_OBSERVED_ATTRS,
   type ProtectedSurfaceKind,
   type ProtectedSurfaceScope,
@@ -58,6 +59,7 @@ export interface ProtectedDialogState {
   open: boolean
   protected: boolean
   surface: ProtectedSurfaceKind
+  activationKey?: string | number | null
 }
 
 export const ProtectedDialogContext = createContext<ProtectedDialogState | null>(null)
@@ -168,6 +170,7 @@ export function useProtectedOverlayContainer(
   enabled: boolean,
   open: boolean,
   surface: ProtectedSurfaceKind,
+  activationKey?: string | number | null,
 ): {
   container: HTMLElement | null
   portalProbe: ReactNode
@@ -175,10 +178,14 @@ export function useProtectedOverlayContainer(
   const [container, setContainer] = useState<HTMLElement | null>(null)
   const [portalMounted, setPortalMounted] = useState(false)
   const recordRef = useRef<OverlayHostRecord | null>(null)
+  const prevOpenRef = useRef(false)
+  const prevActivationKeyRef = useRef<string | number | null | undefined>(undefined)
   const shouldLive = enabled && (open || portalMounted)
 
   useLayoutEffect(() => {
     if (!shouldLive || typeof document === 'undefined') {
+      prevOpenRef.current = false
+      prevActivationKeyRef.current = undefined
       const existing = recordRef.current
       if (existing) {
         destroyOverlayHostRecord(existing)
@@ -198,17 +205,29 @@ export function useProtectedOverlayContainer(
       record.host.setAttribute('data-protected-surface', surface)
     }
 
+    const bringToFront = shouldBringModalToFront(
+      open,
+      prevOpenRef.current,
+      activationKey,
+      prevActivationKeyRef.current,
+    )
+    prevOpenRef.current = open
+    prevActivationKeyRef.current = activationKey
+
     if (open) {
       activateTopLayer({
         id: record.layerId,
         element: record.topLayer,
         tier: 'protected-modal',
+        bringToFront,
       })
     }
-  }, [shouldLive, open, surface])
+  }, [shouldLive, open, surface, activationKey])
 
   useEffect(() => {
     return () => {
+      prevOpenRef.current = false
+      prevActivationKeyRef.current = undefined
       const existing = recordRef.current
       if (!existing) return
       destroyOverlayHostRecord(existing)
