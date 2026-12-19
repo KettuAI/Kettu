@@ -1,6 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
-import { JsonFileWriter, quarantineFile, readJsonFile } from './json-file'
+import {
+  JsonFileWriter,
+  quarantineFile,
+  readJsonFile,
+  type JsonFileFlushOptions,
+} from './json-file'
 import { createLogger } from './log'
 import type { SignedSourceList } from './update-sources'
 
@@ -217,7 +222,7 @@ export class AppStateStore {
     this.writer.schedule(file)
   }
 
-  flush(): Promise<void> {
-    return this.writer.flush()
+  flush(options?: JsonFileFlushOptions): Promise<void> {
+    return this.writer.flush(options)
   }
 }

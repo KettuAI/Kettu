@@ -64,6 +64,7 @@ import { Account, NotSignedIn } from '../main/account'
 import { accountBaseUrl, AccountApi, clientInfo, DAEMON_CLIENT } from '../main/account/service'
 import { accountFile, loadAccountDeviceId } from '../main/account/store'
 import { MarketUnauthorized, runMarketCall } from '../main/market-api'
+import { EXIT_FLUSH_OPTIONS, flushBeforeExit } from '../main/json-file'
 import { locale as currentLocale, setLocale, t } from '../main/i18n'
 import { createLogger } from '../main/log'
 import { MarketKeys, marketKeysFile } from '../main/market-keys'
@@ -1714,14 +1715,20 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           relayToken?.stop()
           account?.stop()
           await Promise.all([nativePlugins.dispose(), running.stop()])
-          await Promise.all([
-            settings.flush(),
-            marketKeys.flush(),
-            sshAudit.flush(),
-            sharingStore.flush(),
-          ])
-          // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
-          await release(claimed, runtimeRecordPath)
+          try {
+            await flushBeforeExit(
+              [
+                { name: 'settings', flush: () => settings.flush(EXIT_FLUSH_OPTIONS) },
+                { name: 'market-keys', flush: () => marketKeys.flush() },
+                { name: 'ssh-audit', flush: () => sshAudit.flush() },
+                { name: 'sharing', flush: () => sharingStore.flush(EXIT_FLUSH_OPTIONS) },
+              ],
+              log,
+            )
+          } finally {
+            // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
+            await release(claimed, runtimeRecordPath)
+          }
           log.info('Stopped')
         })()
         return stopped

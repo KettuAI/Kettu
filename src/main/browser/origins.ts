@@ -10,7 +10,7 @@ import {
   type BrowserOriginRequest,
 } from '@shared/browser'
 import type { AllowedSites } from '@shared/ipc'
-import { JsonFileWriter, readJsonFile } from '../json-file'
+import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from '../json-file'
 import { createLogger } from '../log'
 import { isLocalAddress } from './policy'
 
@@ -115,8 +115,8 @@ export class BrowserOriginStore {
       .sort((a, b) => a.projectPath.localeCompare(b.projectPath))
   }
 
-  flush(): Promise<void> {
-    return this.writer.flush()
+  flush(options?: JsonFileFlushOptions): Promise<void> {
+    return this.writer.flush(options)
   }
 
   private save(): void {
@@ -329,8 +329,8 @@ export class BrowserOrigins {
   }
 
   /** The app quits: what an answer wrote is on disk before the window goes. */
-  flush(): Promise<void> {
-    return this.store.flush()
+  flush(options?: JsonFileFlushOptions): Promise<void> {
+    return this.store.flush(options)
   }
 
   private settle(id: number, decision: BrowserOriginAnswer): void {

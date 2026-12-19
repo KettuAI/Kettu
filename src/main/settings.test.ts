@@ -5636,3 +5636,46 @@ describe('withAgentBinary restoring uninstalled harnesses (#6538)', () => {
     })
   })
 })
+
+describe('SettingsStore.flush() persistence error reporting (#7525)', () => {
+  it('rejects flush() when writing settings.json fails and persists once storage recovers', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { theme: 'light' } })
+    await store.flush()
+    expect(store.hasPendingWrite).toBe(false)
+
+    // Blocking settings.json.tmp makes atomic open() fail across platforms and user IDs.
+    const blocker = join(dir, 'settings.json.tmp')
+    await mkdir(blocker)
+
+    store.update({ appearance: { theme: 'dark' } })
+    expect(store.hasPendingWrite).toBe(true)
+    await expect(store.flush()).rejects.toThrow()
+    expect(store.hasPendingWrite).toBe(true)
+
+    // Reloading from disk still sees the previous persisted theme because the write did not land.
+    const onDisk = await SettingsStore.load(dir)
+    expect(onDisk.get().appearance.theme).toBe('light')
+
+    await rm(blocker, { recursive: true, force: true })
+    await store.flush()
+    expect(store.hasPendingWrite).toBe(false)
+
+    const reloaded = await SettingsStore.load(dir)
+    expect(reloaded.get().appearance.theme).toBe('dark')
+  })
+
+  it('does not abort SettingsStore.load() if the one-time registration migration flush fails', async () => {
+    await save({ version: 1, general: { language: 'en' } })
+    const blocker = join(dir, 'settings.json.tmp')
+    await mkdir(blocker)
+
+    const store = await SettingsStore.load(dir)
+    expect(store.get().agentRegistrationVersion).toBe(1)
+    expect(store.hasPendingWrite).toBe(true)
+
+    await rm(blocker, { recursive: true, force: true })
+    await store.flush()
+    expect(store.hasPendingWrite).toBe(false)
+  })
+})

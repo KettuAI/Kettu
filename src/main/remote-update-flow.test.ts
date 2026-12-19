@@ -2480,4 +2480,47 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
     }
   })
+
+  it('propagates shutDown flush failures into quit error handling without re-hiding committed windows (#7525)', async () => {
+    const win = makeFakeWindow({ id: 241 })
+    mockState.currentWindow = win
+    mockState.allWindows = [win]
+    mockState.appWindows = [win]
+
+    const onBeforeHideWindows = vi.fn()
+    const onExitCommitted = vi.fn()
+    const onCleanExit = vi.fn()
+    const clearUpdateResume = vi.fn(async () => {})
+    const relaunch = vi.fn(() => ({ args: ['--relaunch'] }))
+    const shutDown = vi.fn(async () => {
+      throw new AggregateError(
+        [Object.assign(new Error('EACCES'), { code: 'EACCES' })],
+        'Could not flush state before exit: settings',
+      )
+    })
+
+    const quit = new QuitFlow({
+      settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+      busySessions: async () => [],
+      busyTerminals: async () => [],
+      clearUpdateResume,
+      onBeforeHideWindows,
+      onExitCommitted,
+      shutDown,
+      onCleanExit,
+      installUpdate: async () => {},
+      moveApp: async () => false,
+      restartWhenIdle: () => {},
+    })
+
+    expect(quit.restart(relaunch)).toBe(true)
+    await vi.waitFor(() => expect(mockState.quit).toHaveBeenCalledTimes(1))
+
+    expect(shutDown).toHaveBeenCalledTimes(1)
+    expect(onBeforeHideWindows).toHaveBeenCalledTimes(1)
+    expect(onExitCommitted).toHaveBeenCalledTimes(1)
+    expect(onCleanExit).toHaveBeenCalledTimes(1)
+    expect(clearUpdateResume).toHaveBeenCalled()
+    expect(mockState.relaunch).not.toHaveBeenCalled()
+  })
 })

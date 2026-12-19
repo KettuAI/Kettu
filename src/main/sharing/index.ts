@@ -39,6 +39,7 @@ import { NotSignedIn } from '../account'
 import { AccountNetworkError } from '../account/service'
 import { canvasExportOf, type CanvasExportPlan } from '../artifacts/overview'
 import { isInside } from '../artifacts/protocol'
+import type { JsonFileFlushOptions } from '../json-file'
 import { createLogger } from '../log'
 import { planAuto, type AutoStep } from './auto'
 import { accountSubdomain, Cloudflare, findAccounts, workerName, type Fetch } from './cloudflare'
@@ -567,8 +568,8 @@ export class Sharing {
     return this.reconciling
   }
 
-  flush(): Promise<void> {
-    return this.store.flush()
+  flush(options?: JsonFileFlushOptions): Promise<void> {
+    return this.store.flush(options)
   }
 
   /**
@@ -1178,7 +1179,7 @@ export class Sharing {
           })
           recorded = true
         }
-        await this.store.flush()
+        await this.store.flush().catch(() => {})
         log.warn(`Cloudflare publish rollback failed for Worker ${error.ref}: ${error.message}`)
       }
       throw error
