@@ -362,6 +362,7 @@ export class RemoteDesktopHostService {
   private displayWakeInFlight: Promise<MacDisplayWakeResult> | null = null
   private displaySleepBlockerId: number | null = null
   private probeEpoch = 0
+  private openingViewers = 0
   private lastIndicatorJson: string | null = null
   private unsubBridgeState: (() => void) | null = null
   private unsubBridgeRunState: (() => void) | null = null
@@ -1107,7 +1108,17 @@ export class RemoteDesktopHostService {
     const dataListeners = new Set<(chunk: Uint8Array) => void>()
     const closeListeners = new Set<() => void>()
     let closed = false
+    let handshakeAckSent = false
     let reportedBufferedBytes = 0
+
+    const notifyClosed = (): void => {
+      if (closed) return
+      closed = true
+      dataListeners.clear()
+      const listeners = [...closeListeners]
+      closeListeners.clear()
+      for (const listener of listeners) listener()
+    }
 
     const sink: DataLaneOutputSink = {
       write: async (data) => {
@@ -1117,6 +1128,8 @@ export class RemoteDesktopHostService {
       close: (error) => {
         if (closed) return
         closed = true
+        dataListeners.clear()
+        closeListeners.clear()
         port.send({ type: 'lane.close', ...(error ? { error } : {}) })
         port.close()
       },
@@ -1136,14 +1149,11 @@ export class RemoteDesktopHostService {
       ) {
         reportedBufferedBytes = msg.bufferedBytes
       } else if (msg.type === 'lane.end' || msg.type === 'lane.close') {
-        closed = true
-        for (const listener of [...closeListeners]) listener()
+        notifyClosed()
       }
     })
     port.onClose(() => {
-      if (closed) return
-      closed = true
-      for (const listener of [...closeListeners]) listener()
+      notifyClosed()
     })
 
     void this.attachDataLane(
@@ -1152,18 +1162,30 @@ export class RemoteDesktopHostService {
       meta,
       sink,
       (listener) => {
+        if (closed) return
         dataListeners.add(listener)
       },
       (listener) => {
+        if (closed) {
+          listener()
+          return
+        }
         closeListeners.add(listener)
       },
+      () => handshakeAckSent,
     ).then(
       () => {
-        if (!closed) port.send({ type: 'lane.ack', ok: true })
+        if (!closed) {
+          handshakeAckSent = true
+          port.send({ type: 'lane.ack', ok: true })
+        }
       },
       (error) => {
         const portErr = toPortError(error)
         if (!closed) {
+          closed = true
+          dataListeners.clear()
+          closeListeners.clear()
           port.send({ type: 'lane.ack', ok: false, error: portErr })
           port.close()
         }
@@ -1305,7 +1327,13 @@ export class RemoteDesktopHostService {
         return { ok: true }
 
       case 'remoteDesktop.open':
-        return this.handleOpen(caller, asRecord(params) as RemoteDesktopOpenParams, portEntry)
+        return this.handleOpen(
+          caller,
+          asRecord(params) as RemoteDesktopOpenParams,
+          portEntry,
+          undefined,
+          portEntry ? () => !this.ports.has(portEntry) : undefined,
+        )
 
       case 'remoteDesktop.close': {
         const viewerId = requireViewerId(asRecord(params))
@@ -1530,7 +1558,9 @@ export class RemoteDesktopHostService {
             port.send({ type: 'response', id, result })
             if (openedViewer) this.flushViewerStart(openedViewer)
           } else if (openedViewer) {
-            void this.closeViewer(openedViewer, 'host_disconnected', false)
+            void this.closeViewer(openedViewer, 'host_disconnected', false, {
+              allowAutoLock: false,
+            })
           }
         },
         (error) => {
@@ -1575,45 +1605,99 @@ export class RemoteDesktopHostService {
     }
 
     let acceptedStream: MuxStream | null = null
+    let closed = false
+    let handshakeComplete = false
+    let attached: { viewer: ViewerRecord; created: boolean } | null = null
     const dataListeners = new Set<(chunk: Uint8Array) => void>()
     const closeListeners = new Set<() => void>()
 
+    const notifyClosed = (): void => {
+      if (closed) return
+      closed = true
+      dataListeners.clear()
+      const listeners = [...closeListeners]
+      closeListeners.clear()
+      for (const listener of listeners) listener()
+    }
+
     const sink: DataLaneOutputSink = {
       write: async (data) => {
-        if (!acceptedStream || acceptedStream.closed) return
+        if (closed || !acceptedStream || acceptedStream.closed) return
         await acceptedStream.write(data)
       },
       close: (error) => {
+        if (closed) return
+        closed = true
+        dataListeners.clear()
+        closeListeners.clear()
         if (!acceptedStream || acceptedStream.closed) return
         void acceptedStream.cancel(error).catch(() => {})
       },
       bufferedBytes: () => request.bufferedBytes?.() ?? 0,
     }
 
+    const rollbackAttached = async (): Promise<void> => {
+      if (!attached) return
+      const { viewer, created } = attached
+      attached = null
+      if (viewer.dataLaneControl === sink) {
+        viewer.dataLaneControl = null
+      }
+      if (viewer.dataLaneVideo === sink) {
+        viewer.dataLaneVideo = null
+      }
+      if (created && viewer.portEntry === null && !viewer.closing) {
+        await this.closeViewer(viewer, 'host_disconnected', false, { allowAutoLock: false })
+      }
+    }
+
     try {
-      await this.attachDataLane(
+      attached = await this.attachDataLane(
         caller,
         channel,
         request.meta,
         sink,
         (listener) => {
+          if (closed) return
           dataListeners.add(listener)
         },
         (listener) => {
+          if (closed) {
+            listener()
+            return
+          }
           closeListeners.add(listener)
         },
+        () => handshakeComplete,
       )
+      if (closed) {
+        await rollbackAttached()
+        request.reject({ code: 'unavailable', message: 'Remote Desktop data lane closed' })
+        return
+      }
       acceptedStream = request.accept({
         initWindow: channel === REMOTE_DESKTOP_VIDEO_CHANNEL ? 1_048_576 : 262_144,
       })
+      if (acceptedStream.closed) {
+        closed = true
+        dataListeners.clear()
+        closeListeners.clear()
+        await rollbackAttached()
+        return
+      }
+      handshakeComplete = true
       acceptedStream.onData((chunk) => {
         acceptedStream?.consume(chunk.byteLength)
         for (const listener of [...dataListeners]) listener(chunk)
       })
       acceptedStream.onClose(() => {
-        for (const listener of [...closeListeners]) listener()
+        notifyClosed()
       })
     } catch (error) {
+      closed = true
+      dataListeners.clear()
+      closeListeners.clear()
+      await rollbackAttached()
       request.reject(toPortError(error))
     }
   }
@@ -1625,9 +1709,26 @@ export class RemoteDesktopHostService {
     sink: DataLaneOutputSink,
     onData: (listener: (chunk: Uint8Array) => void) => void,
     onClose: (listener: () => void) => void,
-  ): Promise<void> {
+    isHandshakeComplete?: () => boolean,
+  ): Promise<{ viewer: ViewerRecord; created: boolean }> {
     this.assertAuthorizedCaller(caller)
     this.assertHostReadyForStreaming()
+
+    // Register close tracking before any async handshake work so a disconnect during `handleOpen`
+    // is never dropped.
+    let laneClosed = false
+    let onLaneClosed: (() => void) | null = null
+    onClose(() => {
+      if (laneClosed) return
+      laneClosed = true
+      onLaneClosed?.()
+    })
+    if (laneClosed) {
+      throw new PortRequestError({
+        code: 'unavailable',
+        message: 'Remote Desktop data lane closed before attach',
+      })
+    }
 
     const requestedViewerId =
       typeof meta?.viewerId === 'string' && meta.viewerId.trim() ? meta.viewerId.trim() : null
@@ -1646,24 +1747,25 @@ export class RemoteDesktopHostService {
       viewer.dataLaneSkippingPacket = false
       viewer.dataLaneHeaderPending = EMPTY_U8
       viewer.dataLaneWaitingForKeyframe = false
-      onClose(() => {
+      onLaneClosed = () => {
         if (viewer.dataLaneVideo === sink) {
           viewer.dataLaneVideo = null
         }
-      })
+      }
       // Replay cached avcC config (if available) and request a fresh keyframe once accepted.
       queueMicrotask(() => {
-        if (viewer.closing || viewer.dataLaneVideo !== sink) return
+        if (laneClosed || viewer.closing || viewer.dataLaneVideo !== sink) return
         if (viewer.lastConfigPacket !== null) {
           void sink.write(encodeRemoteDesktopVideoFrame(viewer.lastConfigPacket)).catch(() => {})
         }
         void viewer.pluginStreams.sendControl({ type: 'video.requestKeyframe' }).catch(() => {})
       })
-      return
+      return { viewer, created: false }
     }
 
     // `rd/control`: attach to an existing viewer if owned, or open a fresh standalone viewer session.
     let viewer = requestedViewerId ? this.viewers.get(requestedViewerId) : undefined
+    let created = false
     if (viewer) {
       if (viewer.caller.deviceId !== caller.deviceId) {
         throw new PortRequestError({
@@ -1686,10 +1788,28 @@ export class RemoteDesktopHostService {
           : {}),
         ...(typeof meta?.localCursor === 'boolean' ? { localCursor: meta.localCursor } : {}),
       }
-      const opened = await this.handleOpen(caller, openParams, null, requestedViewerId ?? undefined)
+      const opened = await this.handleOpen(
+        caller,
+        openParams,
+        null,
+        requestedViewerId ?? undefined,
+        () => laneClosed,
+      )
       viewer = this.viewers.get(opened.viewerId)
       if (!viewer) {
         throw new PortRequestError({ code: 'internal', message: 'Failed to create viewer' })
+      }
+      created = true
+      if (laneClosed || viewer.closing) {
+        if (!viewer.closing) {
+          await this.closeViewer(viewer, 'host_disconnected', false, {
+            allowAutoLock: false,
+          })
+        }
+        throw new PortRequestError({
+          code: 'unavailable',
+          message: 'Remote Desktop data lane closed during handshake',
+        })
       }
     }
 
@@ -1700,7 +1820,7 @@ export class RemoteDesktopHostService {
     // Emit initial session metadata on `rd/control` right after `lane.ack` so standalone Data Lane
     // viewers immediately learn their `viewerId`, mode, displays, and controller state.
     queueMicrotask(() => {
-      if (targetViewer.closing || targetViewer.dataLaneControl !== sink) return
+      if (laneClosed || targetViewer.closing || targetViewer.dataLaneControl !== sink) return
       const displays =
         this.pluginState.displays.length > 0
           ? structuredClone(this.pluginState.displays)
@@ -1731,6 +1851,7 @@ export class RemoteDesktopHostService {
     })
 
     onData((chunk) => {
+      if (laneClosed || targetViewer.closing) return
       const decoded = controlDecoder.push(chunk)
       if (!decoded.ok) {
         this.log.warn(
@@ -1744,15 +1865,19 @@ export class RemoteDesktopHostService {
       }
     })
 
-    onClose(() => {
+    onLaneClosed = () => {
       if (targetViewer.dataLaneControl === sink) {
         targetViewer.dataLaneControl = null
         // Standalone Data Lane viewers close when their control lane drops.
         if (targetViewer.portEntry === null && !targetViewer.closing) {
-          void this.closeViewer(targetViewer, 'host_disconnected', false)
+          void this.closeViewer(targetViewer, 'host_disconnected', false, {
+            allowAutoLock: isHandshakeComplete ? isHandshakeComplete() : true,
+          })
         }
       }
-    })
+    }
+
+    return { viewer: targetViewer, created }
   }
 
   private async handleDataLaneControlMessage(
@@ -1898,13 +2023,25 @@ export class RemoteDesktopHostService {
     params: RemoteDesktopOpenParams,
     portEntry: ClientPortEntry | null,
     forcedViewerId?: string,
+    isAborted?: () => boolean,
   ): Promise<RemoteDesktopOpenResult> {
+    const abortIfClosed = (): void => {
+      if (this.disposed || isAborted?.()) {
+        throw new PortRequestError({
+          code: 'unavailable',
+          message: 'Remote Desktop connection closed during handshake',
+        })
+      }
+    }
+
+    abortIfClosed()
     const plugin = this.assertHostReadyForStreaming()
     const settings = this.deps.getSettings()
     const wasAlreadyRunning = this.bridge.runState.state === 'running'
 
     const pluginState = await this.ensurePluginStarted(plugin.binaryPath!, plugin.version)
     this.pluginState = pluginState
+    abortIfClosed()
 
     const perms = this.effectivePermissions()
     if (this.platform === 'darwin' && (!perms.screenRecording || !perms.accessibility)) {
@@ -1919,6 +2056,7 @@ export class RemoteDesktopHostService {
       await this.ensureMacDisplaysAwake({
         forceProbe: wasAlreadyRunning && this.viewers.size === 0,
       })
+      abortIfClosed()
       const freshPerms = this.effectivePermissions()
       if (!freshPerms.screenRecording || !freshPerms.accessibility) {
         throw new PortRequestError({
@@ -1969,12 +2107,34 @@ export class RemoteDesktopHostService {
       throw new PortRequestError({ code: 'conflict', message: `Viewer ${viewerId} already exists` })
     }
 
-    const pluginStreams = await this.bridge.openViewerStreams({
-      viewerId,
-      peerDeviceId: caller.deviceId,
-      peerDeviceName: caller.deviceName,
-      via: caller.via === 'p2p' ? 'direct' : caller.via,
-    })
+    this.openingViewers++
+    let pluginStreams: RemoteDesktopPluginViewerStreams
+    try {
+      pluginStreams = await this.bridge.openViewerStreams({
+        viewerId,
+        peerDeviceId: caller.deviceId,
+        peerDeviceName: caller.deviceName,
+        via: caller.via === 'p2p' ? 'direct' : caller.via,
+      })
+    } finally {
+      this.openingViewers--
+    }
+
+    if (this.disposed || isAborted?.()) {
+      await pluginStreams.close().catch(() => {})
+      if (this.viewers.size === 0 && this.openingViewers === 0) {
+        await this.bridge.disconnectAll().catch(() => {})
+      }
+      throw new PortRequestError({
+        code: 'unavailable',
+        message: 'Remote Desktop connection closed during handshake',
+      })
+    }
+
+    if (this.viewers.has(viewerId)) {
+      await pluginStreams.close().catch(() => {})
+      throw new PortRequestError({ code: 'conflict', message: `Viewer ${viewerId} already exists` })
+    }
 
     // Enforce Single-Controller Mutex atomically.
     let grantedMode: RemoteDesktopMode = 'view'
@@ -2049,6 +2209,14 @@ export class RemoteDesktopHostService {
       await this.pauseAgentComputerUseIfNeeded()
     }
 
+    if (this.disposed || isAborted?.() || viewer.closing) {
+      await this.closeViewer(viewer, 'host_disconnected', false, { allowAutoLock: false })
+      throw new PortRequestError({
+        code: 'unavailable',
+        message: 'Remote Desktop connection closed during handshake',
+      })
+    }
+
     this.wirePluginStreams(viewer)
 
     const startMsg: RemoteDesktopHostToPluginControl = {
@@ -2067,6 +2235,7 @@ export class RemoteDesktopHostService {
     viewer.pendingStart = startMsg
     if (portEntry === null) {
       queueMicrotask(() => {
+        if (this.disposed || isAborted?.()) return
         this.flushViewerStart(viewer)
       })
     }
@@ -2541,6 +2710,7 @@ export class RemoteDesktopHostService {
     viewer: ViewerRecord,
     reason: RemoteDesktopCloseReason,
     emitClosedEvent: boolean,
+    options?: { allowAutoLock?: boolean },
   ): Promise<void> {
     if (viewer.closing) return
     viewer.closing = true
@@ -2573,7 +2743,7 @@ export class RemoteDesktopHostService {
     await this.releaseLegacyTrackedKeys(viewer)
     await viewer.pluginStreams.close().catch(() => {})
 
-    if (this.viewers.size === 0) {
+    if (this.viewers.size === 0 && this.openingViewers === 0) {
       await this.bridge.disconnectAll().catch(() => {})
     }
 
@@ -2582,6 +2752,7 @@ export class RemoteDesktopHostService {
     this.broadcastStatus()
 
     if (
+      options?.allowAutoLock !== false &&
       wasRemoteController &&
       this.activeControllerId === null &&
       this.deps.getSettings().autoLockOnDisconnect
