@@ -228,10 +228,11 @@ export interface ConfigSyncManagerOptions {
   requireExecutableGate?: boolean
   /** Optional guard invoked at unified sync entrypoints; when false, sync and peer notifications are no-ops. */
   isSyncEnabled?: () => boolean
-  providerOptions?: Omit<SyncProviderOptions, 'optionalDomains'>
+  providerOptions?: Omit<SyncProviderOptions, 'optionalDomains' | 'enabledDomains'>
   maxConflictRetries?: number
   maxBackups?: number
   now?: () => number
+  log?: { warn(message: string): void }
 }
 
 export interface SyncRunOptions {
@@ -514,6 +515,7 @@ export class ConfigSyncManager {
     }
     this.providerOptions = {
       ...options.providerOptions,
+      enabledDomains: [...this.enabledDomains],
       optionalDomains: this.optionalDomains,
     }
   }
@@ -1057,6 +1059,7 @@ export class ConfigSyncManager {
     this.enabledDomains.clear()
     for (const domain of enabledDomains) this.enabledDomains.add(domain)
     Object.assign(this.optionalDomains, optionalDomains)
+    this.providerOptions.enabledDomains = [...this.enabledDomains]
     this.providerOptions.optionalDomains = { ...this.optionalDomains }
 
     if (newlyEnabled) {
@@ -1158,11 +1161,19 @@ export class ConfigSyncManager {
       }
 
       if (batch.upserts.length > 0) {
+        const backupDomains = [...new Set(batch.upserts.map((u) => u.domain))].filter(
+          (d) => d !== 'secrets',
+        )
         const rawBefore = await this.options.adapter.readLocalInput()
-        const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
+        const snapshotBefore = exportPortableWorkspace(rawBefore, {
+          ...this.providerOptions,
+          enabledDomains: [...new Set([...this.enabledDomains, ...backupDomains])].filter(
+            (d) => d !== 'secrets',
+          ),
+        })
         await this.backupStore.createBackup({
           reason: 'pre-approval-apply',
-          domains: [...new Set(batch.upserts.map((u) => u.domain))].filter((d) => d !== 'secrets'),
+          domains: backupDomains,
           optionalDomains: { ...this.optionalDomains },
           itemCount: batch.upserts.length,
           state: this.sanitizeBackupState(snapshotBefore),
@@ -1469,7 +1480,12 @@ export class ConfigSyncManager {
 
         if (needsPreApplyBackup && conflict.domain !== 'secrets') {
           const rawBefore = await this.options.adapter.readLocalInput()
-          const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
+          const snapshotBefore = exportPortableWorkspace(rawBefore, {
+            ...this.providerOptions,
+            enabledDomains: [...new Set([...this.enabledDomains, conflict.domain])].filter(
+              (d) => d !== 'secrets',
+            ),
+          })
           await this.backupStore.createBackup({
             reason: 'pre-sync-apply',
             domains: [conflict.domain],
@@ -1697,6 +1713,9 @@ export class ConfigSyncManager {
         this.localHostId = rawLocal.optional.botOwner.hostId
       }
       let exportedLocal = exportPortableWorkspace(rawLocal, this.providerOptions)
+      for (const warning of exportedLocal.warnings) {
+        this.options.log?.warn(`Config sync export warning: ${warning}`)
+      }
       const recoveredLocal = await this.recoverPendingSettingsApplies(
         rawLocal,
         exportedLocal,
@@ -2737,6 +2756,9 @@ export class ConfigSyncManager {
     const dirtyKeys = new Set<string>()
     const unavailableScopes = new Set<SyncUnavailableScope>(exported.unavailableScopes ?? [])
     const failedThemeIds = new Set<string>(exported.failedThemeIds ?? [])
+    const skippedSensitiveKeys = new Set<string>(
+      (exported.skippedSensitiveItems ?? []).map((entry) => itemKey(entry.domain, entry.itemId)),
+    )
 
     for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
       if (!this.enabledDomains.has(domain)) continue
@@ -2822,6 +2844,7 @@ export class ConfigSyncManager {
       for (const [key, entry] of Object.entries(state.items)) {
         if (entry.record.domain !== domain) continue
         if (seenItemIds.has(entry.record.itemId)) continue
+        if (skippedSensitiveKeys.has(itemKey(domain, entry.record.itemId))) continue
         if (domain === 'themes' && failedThemeIds.has(entry.record.itemId)) continue
         if (!this.isItemEnabled(domain, entry.record.itemId, entry.record.value)) continue
         if (isScopeUnavailable(domain, entry.record.itemId, unavailableScopes)) continue
@@ -2946,7 +2969,7 @@ export class ConfigSyncManager {
         const prepared = prepareBotPersonaForApply(opt as PortableBotPersonaItem, {
           sourceDeviceId,
         })
-        assertNoSensitiveLeak(prepared, `incoming sync item ${domain}`)
+        assertNoSensitiveLeak(prepared, `incoming sync item ${domain}`, { domain })
         return prepared
       }
       if (opt.kind === 'routine') {
@@ -2959,7 +2982,7 @@ export class ConfigSyncManager {
         )
       }
       if (opt.kind === 'ssh_credential') {
-        assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
+        assertNoSensitiveLeak(value, `incoming sync item ${domain}`, { domain })
         return sanitizeSshCredential(value as import('@shared/ssh-vault').SshCredentialMeta)
       }
     }
@@ -2967,11 +2990,11 @@ export class ConfigSyncManager {
     if (domain === 'hosts-network') {
       const item = value as { kind?: string }
       if (item.kind === 'ssh_credential') {
-        assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
+        assertNoSensitiveLeak(value, `incoming sync item ${domain}`, { domain })
         return sanitizeSshCredential(value as import('@shared/ssh-vault').SshCredentialMeta)
       }
       if (item.kind === 'own_relay') {
-        assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
+        assertNoSensitiveLeak(value, `incoming sync item ${domain}`, { domain })
         return sanitizeOwnRelay(value as import('@shared/settings').OwnRelayConfig)
       }
     }
@@ -2981,7 +3004,7 @@ export class ConfigSyncManager {
       return value
     }
 
-    assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
+    assertNoSensitiveLeak(value, `incoming sync item ${domain}`, { domain })
     return value
   }
 
@@ -3158,7 +3181,7 @@ export class ConfigSyncManager {
         groupId,
         fields: workingGroup.fields,
       }
-      assertNoSensitiveLeak(payload, `settings/${groupId}`)
+      assertNoSensitiveLeak(payload, `settings/${groupId}`, { domain: 'settings' })
       const encrypted = encryptSyncJson({
         masterKey,
         accountId: this.options.accountId,
@@ -3324,7 +3347,7 @@ export class ConfigSyncManager {
       if (domain === 'secrets') {
         assertSafeSecretsVaultItem(payload.value, `${domain}/${itemId}`)
       } else {
-        assertNoSensitiveLeak(payload, `${domain}/${itemId}`)
+        assertNoSensitiveLeak(payload, `${domain}/${itemId}`, { domain })
       }
       const encrypted = encryptSyncJson({
         masterKey,
@@ -3467,7 +3490,12 @@ export class ConfigSyncManager {
             if (domain !== 'secrets') {
               if (this.disposed) return { status: 'skipped' }
               const rawBefore = await this.options.adapter.readLocalInput()
-              const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
+              const snapshotBefore = exportPortableWorkspace(rawBefore, {
+                ...this.providerOptions,
+                enabledDomains: [...new Set([...this.enabledDomains, domain])].filter(
+                  (d) => d !== 'secrets',
+                ),
+              })
               backupCreated = await this.backupStore.createBackup({
                 reason: 'pre-sync-apply',
                 domains: [domain],

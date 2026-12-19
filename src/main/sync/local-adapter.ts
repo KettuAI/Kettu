@@ -2139,6 +2139,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     const currentRaw = await this.readLocalInput()
     const currentExported = exportPortableWorkspace(currentRaw, {
+      enabledDomains: [...restoreDomains],
       optionalDomains: effectiveOptional,
     })
     const unavailableScopes = new Set<SyncUnavailableScope>(currentExported.unavailableScopes ?? [])
