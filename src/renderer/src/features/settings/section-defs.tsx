@@ -674,6 +674,12 @@ export function useAppearanceSection(): SectionDef {
         render: () => <AppIconTiles />,
       },
       {
+        id: 'mac-sync-app-bundle-icon',
+        setting: 'appearance.mac-sync-app-bundle-icon',
+        searchOnly: true,
+        render: () => null,
+      },
+      {
         id: 'tray-icon-style',
         setting: 'appearance.tray-icon-style',
         group: group('tray-icon', trayIconGroupLabel, {

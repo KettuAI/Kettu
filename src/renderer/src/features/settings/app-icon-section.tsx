@@ -3,7 +3,7 @@ import { Toggle } from '@base-ui/react/toggle'
 import { ToggleGroup } from '@base-ui/react/toggle-group'
 import { Alert02Icon, RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { AppIconDockStatus } from '@shared/ipc'
+import type { AppIconBundleStatus, AppIconDockStatus } from '@shared/ipc'
 import {
   CLASSIC_APP_ICONS,
   normalizeAppIcon,
@@ -17,7 +17,8 @@ import { useRefresh } from '@renderer/components/refresh'
 import { appIconUrl } from '@renderer/lib/app-icons'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ControlError, SetButton } from './controls'
+import { ControlError, SetButton, SettingSwitch } from './controls'
+import { RowGroup, RowLine, RowShell, RowText } from './rows'
 import { useApply } from './use-apply'
 
 const ICON_GROUPS: readonly { key: 'classic' | 'origami'; icons: readonly AppIcon[] }[] = [
@@ -32,6 +33,7 @@ export function AppIconTiles() {
   const appearance = useSettingsStore((s) => s.settings.appearance)
   const [apply, applyError] = useApply()
   const [dockStatus, setDockStatus] = useState<AppIconDockStatus>('unknown')
+  const [bundleStatus, setBundleStatus] = useState<AppIconBundleStatus>('idle')
   const refresh = useRefresh()
   const canCheckMacDock = isMac && !isWeb && !hostId
 
@@ -67,12 +69,36 @@ export function AppIconTiles() {
     }
   }, [canCheckMacDock])
 
-  if (isWeb) return null
   const chosen: AppIcon = normalizeAppIcon(appearance.appIcon) ?? 'kettu'
+  const macSyncAppBundleIcon = appearance.macSyncAppBundleIcon === true
   const themeAppIconOptIn =
     appearance.colorTheme !== BUILTIN_THEME_ID && readThemeMix(appearance).appIcon
+
+  useEffect(() => {
+    if (!canCheckMacDock) return
+    let active = true
+    const run = async () => {
+      try {
+        const next = await window.kettu.app.bundleIconStatus()
+        if (active) setBundleStatus(next)
+      } catch {
+        if (active) setBundleStatus('idle')
+      }
+    }
+    void run()
+    return () => {
+      active = false
+    }
+  }, [canCheckMacDock, chosen, macSyncAppBundleIcon, appearance.colorTheme, themeAppIconOptIn])
+
+  if (isWeb) return null
+  const showBundleError =
+    canCheckMacDock && (bundleStatus === 'unwritable' || bundleStatus === 'failed')
   const showLegacyPinNotice =
-    canCheckMacDock && dockStatus === 'legacy-pin' && (chosen !== 'kettu' || themeAppIconOptIn)
+    canCheckMacDock &&
+    dockStatus === 'legacy-pin' &&
+    (chosen !== 'kettu' || themeAppIconOptIn) &&
+    !(macSyncAppBundleIcon && bundleStatus === 'applied')
 
   return (
     <div className="k-app-icons-wrap">
@@ -114,6 +140,47 @@ export function AppIconTiles() {
           </div>
         ))}
       </ToggleGroup>
+      {canCheckMacDock && (
+        <RowGroup label={t('appearance.groups.appIcon')}>
+          <RowShell id="mac-sync-app-bundle-icon">
+            <RowLine
+              text={
+                <RowText
+                  name={t('appearance.appIcon.syncBundleTitle')}
+                  description={t('appearance.appIcon.syncBundleDescription')}
+                />
+              }
+            >
+              <SettingSwitch
+                label={t('appearance.appIcon.syncBundleTitle')}
+                checked={macSyncAppBundleIcon}
+                onChange={(checked) => apply({ appearance: { macSyncAppBundleIcon: checked } })}
+              />
+            </RowLine>
+          </RowShell>
+        </RowGroup>
+      )}
+      {showBundleError && (
+        <div className="k-alert" data-tone="amber" role="status">
+          <Icon icon={Alert02Icon} size={18} />
+          <span className="k-alert__body">
+            <b>
+              {t(
+                bundleStatus === 'unwritable'
+                  ? 'appearance.appIcon.bundleUnwritableTitle'
+                  : 'appearance.appIcon.bundleFailedTitle',
+              )}
+            </b>
+            <small>
+              {t(
+                bundleStatus === 'unwritable'
+                  ? 'appearance.appIcon.bundleUnwritableHint'
+                  : 'appearance.appIcon.bundleFailedHint',
+              )}
+            </small>
+          </span>
+        </div>
+      )}
       {showLegacyPinNotice && (
         <div className="k-alert" data-tone="amber" role="status">
           <Icon icon={Alert02Icon} size={18} />

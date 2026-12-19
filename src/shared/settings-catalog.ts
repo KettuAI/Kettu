@@ -1083,6 +1083,18 @@ const ENTRIES = {
       choices(APP_ICONS, (icon) => `appearance.appIcon.options.${icon}`),
     ),
   },
+  'appearance.mac-sync-app-bundle-icon': {
+    section: 'appearance',
+    row: 'app-icon',
+    group: 'appearance.groups.appIcon',
+    name: 'appearance.appIcon.syncBundleTitle',
+    description: 'appearance.appIcon.syncBundleDescription',
+    keywords: 'appearance.appIcon.syncBundleKeywords',
+    part: 'desktop',
+    access: 'change',
+    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+    ...flag('appearance', 'macSyncAppBundleIcon', (file) => file.appearance.macSyncAppBundleIcon),
+  },
   'appearance.tray-icon-style': {
     section: 'appearance',
     row: 'tray-icon-style',

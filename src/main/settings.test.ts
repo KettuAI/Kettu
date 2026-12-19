@@ -2403,6 +2403,31 @@ describe('sidebar project sort preference', () => {
   })
 })
 
+describe('macOS app bundle icon sync opt-in', () => {
+  it('defaults to false, validates booleans, persists and stays client-only', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.macSyncAppBundleIcon).toBe(false)
+    await save({ version: 1, appearance: { macSyncAppBundleIcon: true } })
+    expect((await SettingsStore.load(dir)).get().appearance.macSyncAppBundleIcon).toBe(true)
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, appearance: { macSyncAppBundleIcon: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.macSyncAppBundleIcon).toBe(false)
+    }
+
+    const patch = validateSettingsPatch({ appearance: { macSyncAppBundleIcon: true } })
+    expect(patch).toEqual({ appearance: { macSyncAppBundleIcon: true } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.macSyncAppBundleIcon).toBe(true)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(
+      withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.macSyncAppBundleIcon,
+    ).toBe(true)
+
+    for (const bad of ['yes', 1, null, []]) {
+      expect(() => validateSettingsPatch({ appearance: { macSyncAppBundleIcon: bad } })).toThrow()
+    }
+  })
+})
+
 describe('window always on top', () => {
   it('defaults to false and keeps a stored boolean on load', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.alwaysOnTop).toBe(false)

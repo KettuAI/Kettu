@@ -135,6 +135,7 @@ describe('sync provider whitelist & sanitization', () => {
       appearance: {
         theme: 'dark',
         colorTheme: 'nord',
+        macSyncAppBundleIcon: true,
         trayIconStyle: 'brand',
         trayIconColor: '#3C85E9',
         textSize: 'large',
@@ -221,6 +222,7 @@ describe('sync provider whitelist & sanitization', () => {
     expect(portable['general.lightModel']).toBeUndefined()
     expect(portable['general.openAtLogin']).toBeUndefined()
     expect(portable['general.agentPasswords']).toBeUndefined()
+    expect(portable['appearance.macSyncAppBundleIcon']).toBeUndefined()
     expect(portable['appearance.trayIconStyle']).toBeUndefined()
     expect(portable['appearance.trayIconColor']).toBeUndefined()
     expect(portable['general.scratchRoot']).toBeUndefined()

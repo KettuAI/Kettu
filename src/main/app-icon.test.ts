@@ -30,6 +30,13 @@ const {
   parseApplePlistXml,
   readMacDockIconStatus,
 } = await import('./mac-dock-status')
+const {
+  createMacBundleIconSync,
+  isAppTranslocatedPath,
+  MAC_CUSTOM_ICON_ENTRY,
+  parseMacBundleIconStamp,
+  resolveMacAppBundlePath,
+} = await import('./mac-bundle-icon')
 
 const tempDirs: string[] = []
 
@@ -323,5 +330,291 @@ describe('macOS com.apple.dock read-only dock-extra detection', () => {
           ),
       }),
     ).toBe('legacy-pin')
+  })
+})
+
+describe('macOS opt-in .app bundle icon synchronization', () => {
+  it('resolves .app bundle paths and detects App Translocation', () => {
+    expect(resolveMacAppBundlePath('/Applications/Kettu.app/Contents/MacOS/Kettu')).toBe(
+      '/Applications/Kettu.app',
+    )
+    expect(resolveMacAppBundlePath('/Users/dev/Applications/Kettu.app/Contents/MacOS/Kettu')).toBe(
+      '/Users/dev/Applications/Kettu.app',
+    )
+    expect(resolveMacAppBundlePath('/usr/local/bin/electron')).toBeNull()
+    expect(resolveMacAppBundlePath('')).toBeNull()
+
+    expect(
+      isAppTranslocatedPath('/private/var/folders/xx/yy/T/AppTranslocation/1234/d/Kettu.app'),
+    ).toBe(true)
+    expect(isAppTranslocatedPath('/Applications/Kettu.app')).toBe(false)
+
+    expect(parseMacBundleIconStamp(null)).toBeNull()
+    expect(parseMacBundleIconStamp('{bad json')).toBeNull()
+    expect(
+      parseMacBundleIconStamp(
+        JSON.stringify({
+          bundlePath: '/Applications/Kettu.app',
+          imagePath: '/Applications/Kettu.app/Contents/Resources/app-icons/ink-sheets.png',
+          appVersion: '0.1.80',
+          imageMtimeMs: 123456,
+        }),
+      ),
+    ).toEqual({
+      bundlePath: '/Applications/Kettu.app',
+      imagePath: '/Applications/Kettu.app/Contents/Resources/app-icons/ink-sheets.png',
+      appVersion: '0.1.80',
+      imageMtimeMs: 123456,
+    })
+  })
+
+  it('never touches unpackaged dev builds or unmanaged bundles when disabled', async () => {
+    const runSetIcon = vi.fn(async () => 'set:ok')
+    const devSync = createMacBundleIconSync({
+      isPackaged: false,
+      execPath:
+        '/Users/dev/project/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron',
+      appVersion: '0.1.80',
+      stampPath: '/tmp/stamp.json',
+      warn: vi.fn(),
+      runSetIcon,
+    })
+    devSync.sync({ enabled: true, imagePath: '/tmp/ink.png' })
+    await devSync.flush()
+    expect(devSync.status()).toBe('not-packaged')
+    expect(runSetIcon).not.toHaveBeenCalled()
+
+    // Packaged app with opt-in disabled and a user-pasted Icon\r (no Kettu stamp): untouched.
+    const disabledSync = createMacBundleIconSync({
+      isPackaged: true,
+      execPath: '/Applications/Kettu.app/Contents/MacOS/Kettu',
+      appVersion: '0.1.80',
+      stampPath: '/tmp/stamp.json',
+      warn: vi.fn(),
+      fileExists: (p) => p === `/Applications/Kettu.app/${MAC_CUSTOM_ICON_ENTRY}`,
+      readText: async () => null,
+      runSetIcon,
+    })
+    disabledSync.sync({ enabled: false, imagePath: null })
+    await disabledSync.flush()
+    expect(disabledSync.status()).toBe('idle')
+    expect(runSetIcon).not.toHaveBeenCalled()
+  })
+
+  it('applies, skips matching stamps, re-applies after auto-update, and resets cleanly on disable', async () => {
+    let stampContent: string | null = null
+    let hasCustomIcon = false
+    let appVersion = '0.1.80'
+    const calls: Array<{ bundle: string; image: string | null }> = []
+
+    const makeSync = () =>
+      createMacBundleIconSync({
+        isPackaged: true,
+        execPath: '/Applications/Kettu.app/Contents/MacOS/Kettu',
+        appVersion,
+        stampPath: '/tmp/kettu-bundle-icon.json',
+        warn: vi.fn(),
+        fileExists: (filePath) => {
+          if (filePath === `/Applications/Kettu.app/${MAC_CUSTOM_ICON_ENTRY}`) return hasCustomIcon
+          return true
+        },
+        canWrite: async () => true,
+        statMtimeMs: async () => 999,
+        readText: async () => stampContent,
+        writeTextAtomic: async (_path, content) => {
+          stampContent = content
+        },
+        removeFile: async () => {
+          stampContent = null
+        },
+        runSetIcon: async (bundle, image) => {
+          calls.push({ bundle, image })
+          hasCustomIcon = image !== null
+          return image === null ? 'reset:ok' : 'set:ok'
+        },
+      })
+
+    const sync1 = makeSync()
+    const iconA = '/Applications/Kettu.app/Contents/Resources/app-icons/ink-sheets.png'
+    sync1.sync({ enabled: true, imagePath: iconA })
+    await sync1.flush()
+    expect(sync1.status()).toBe('applied')
+    expect(calls).toEqual([{ bundle: '/Applications/Kettu.app', image: iconA }])
+    expect(stampContent).not.toBeNull()
+
+    // Second startup with same version and Icon\r intact skips osascript.
+    const sync2 = makeSync()
+    sync2.sync({ enabled: true, imagePath: iconA, startupCheck: true })
+    await sync2.flush()
+    expect(sync2.status()).toBe('applied')
+    expect(calls).toHaveLength(1)
+
+    // Auto-update replaces Kettu.app (new version + Icon\r wiped): startup re-applies automatically.
+    appVersion = '0.1.81'
+    hasCustomIcon = false
+    const sync3 = makeSync()
+    sync3.sync({ enabled: true, imagePath: iconA, startupCheck: true })
+    await sync3.flush()
+    expect(sync3.status()).toBe('applied')
+    expect(calls).toHaveLength(2)
+
+    // Disabling the opt-in resets the bundle icon and clears the stamp.
+    sync3.sync({ enabled: false, imagePath: null })
+    await sync3.flush()
+    expect(sync3.status()).toBe('reset')
+    expect(calls.at(-1)).toEqual({ bundle: '/Applications/Kettu.app', image: null })
+    expect(stampContent).toBeNull()
+    expect(hasCustomIcon).toBe(false)
+  })
+
+  it('reports unwritable/failed states without writing a stamp and coalesces rapid updates', async () => {
+    const warn = vi.fn()
+    const unwritableSync = createMacBundleIconSync({
+      isPackaged: true,
+      execPath: '/Applications/Kettu.app/Contents/MacOS/Kettu',
+      appVersion: '0.1.80',
+      stampPath: '/tmp/stamp.json',
+      warn,
+      fileExists: () => true,
+      canWrite: async () => false,
+      statMtimeMs: async () => 1,
+      readText: async () => null,
+      writeTextAtomic: vi.fn(),
+      runSetIcon: vi.fn(),
+    })
+    unwritableSync.sync({ enabled: true, imagePath: '/tmp/ink.png' })
+    await unwritableSync.flush()
+    expect(unwritableSync.status()).toBe('unwritable')
+    expect(warn).toHaveBeenCalledTimes(1)
+
+    // Coalescing: rapid calls while first is in-flight only run the first and last request.
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const seen: Array<string | null> = []
+    const coalescingSync = createMacBundleIconSync({
+      isPackaged: true,
+      execPath: '/Applications/Kettu.app/Contents/MacOS/Kettu',
+      appVersion: '0.1.80',
+      stampPath: '/tmp/stamp.json',
+      warn: vi.fn(),
+      fileExists: (p) => !p.endsWith(MAC_CUSTOM_ICON_ENTRY),
+      canWrite: async () => true,
+      statMtimeMs: async () => 1,
+      readText: async () => null,
+      writeTextAtomic: async () => {},
+      removeFile: async () => {},
+      runSetIcon: async (_bundle, image) => {
+        seen.push(image)
+        if (seen.length === 1) await firstGate
+        return image === null ? 'reset:ok' : 'set:ok'
+      },
+    })
+
+    coalescingSync.sync({ enabled: true, imagePath: '/tmp/a.png' })
+    coalescingSync.sync({ enabled: true, imagePath: '/tmp/b.png' })
+    coalescingSync.sync({ enabled: true, imagePath: '/tmp/c.png' })
+    releaseFirst()
+    await coalescingSync.flush()
+    expect(seen).toEqual(['/tmp/a.png', '/tmp/c.png'])
+  })
+
+  it('wires macSyncAppBundleIcon through AppIconController including deferred startup and theme icons', async () => {
+    const bundleRequests: Array<{
+      enabled: boolean
+      imagePath: string | null
+      startupCheck?: boolean
+    }> = []
+    const dockIcons: NativeImage[] = []
+    const flushBundle = vi.fn(async () => {})
+    const flushDock = vi.fn(async () => {})
+
+    const controller = new AppIconController({
+      platform: 'darwin',
+      isPackaged: true,
+      resolvePath: (icon) => `/Applications/Kettu.app/Contents/Resources/app-icons/${icon}.png`,
+      loadImage: fakeImage,
+      createEmptyImage: fakeImage,
+      setDockIcon: (image) => dockIcons.push(image),
+      getWindows: () => [],
+      initialMacSyncAppBundleIcon: false,
+      syncMacBundleIcon: (req) => bundleRequests.push(req),
+      flushMacBundleIcon: flushBundle,
+      flushMacDockPlugin: flushDock,
+      macBundleIconStatus: () => 'applied',
+      warn: vi.fn(),
+    })
+
+    // Default disabled: Dock updates, bundle sync is never invoked.
+    controller.apply('ink', { deferShortcutSync: true, macSyncAppBundleIcon: false })
+    controller.syncShortcuts()
+    expect(dockIcons).toHaveLength(1)
+    expect(bundleRequests).toEqual([])
+
+    // Opting in immediately syncs the active custom icon to the bundle.
+    controller.apply('ink', { macSyncAppBundleIcon: true })
+    expect(bundleRequests).toEqual([
+      {
+        enabled: true,
+        imagePath: '/Applications/Kettu.app/Contents/Resources/app-icons/ink.png',
+      },
+    ])
+
+    // Theme icon overrides the bundle icon path too.
+    controller.setThemeIcon('/Users/dev/themes/aurora/icon.png')
+    expect(bundleRequests.at(-1)).toEqual({
+      enabled: true,
+      imagePath: '/Users/dev/themes/aurora/icon.png',
+    })
+
+    // Clearing theme icon falls back to selected built-in icon, and disabling resets to null.
+    controller.setThemeIcon(null)
+    expect(bundleRequests.at(-1)).toEqual({
+      enabled: true,
+      imagePath: '/Applications/Kettu.app/Contents/Resources/app-icons/ink.png',
+    })
+    controller.apply('ink', { macSyncAppBundleIcon: false })
+    expect(bundleRequests.at(-1)).toEqual({
+      enabled: false,
+      imagePath: null,
+    })
+
+    await controller.flush()
+    expect(flushDock).toHaveBeenCalledTimes(1)
+    expect(flushBundle).toHaveBeenCalledTimes(1)
+    expect(controller.bundleIconStatus()).toBe('applied')
+
+    // Startup with opt-in already enabled defers bundle check until syncShortcuts().
+    const startupRequests: Array<{
+      enabled: boolean
+      imagePath: string | null
+      startupCheck?: boolean
+    }> = []
+    const startupController = new AppIconController({
+      platform: 'darwin',
+      isPackaged: true,
+      resolvePath: (icon) => `/Applications/Kettu.app/Contents/Resources/app-icons/${icon}.png`,
+      loadImage: fakeImage,
+      createEmptyImage: fakeImage,
+      setDockIcon: vi.fn(),
+      getWindows: () => [],
+      initialMacSyncAppBundleIcon: true,
+      syncMacBundleIcon: (req) => startupRequests.push(req),
+      warn: vi.fn(),
+    })
+    startupController.apply('origami-sage', {
+      deferShortcutSync: true,
+      macSyncAppBundleIcon: true,
+    })
+    expect(startupRequests).toEqual([])
+    startupController.syncShortcuts()
+    expect(startupRequests).toEqual([
+      {
+        enabled: true,
+        imagePath: '/Applications/Kettu.app/Contents/Resources/app-icons/origami-sage.png',
+        startupCheck: true,
+      },
+    ])
   })
 })
