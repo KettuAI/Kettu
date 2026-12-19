@@ -6,7 +6,6 @@ import {
   hostDisplayName,
   hostOriginalName,
   isHostOnline,
-  normalizeHostDisplayName,
   resolveHostDisplayLabel,
   type HostConnection,
   type HostsStatus,
@@ -16,6 +15,7 @@ import {
   type WslManageResult,
   type WslRoute,
 } from '@shared/remote/hosts'
+import { resolveLocalHostNameCommit } from '@shared/settings-draft-input'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -227,9 +227,8 @@ export function nextLocalHostName(
   systemName: string,
   draft: string,
 ): { changed: boolean; value: string | null } {
-  const normalized = normalizeHostDisplayName(draft)
-  const value = normalized === null || normalized === systemName ? null : normalized
-  return { changed: value !== currentCustomName, value }
+  const { changed, value } = resolveLocalHostNameCommit(currentCustomName, systemName, draft)
+  return { changed, value }
 }
 
 /** Reactive label for this computer across sidebar headers and host selectors. */
