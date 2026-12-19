@@ -338,12 +338,14 @@ export class AgyMetrics {
   }
 
   /** 开始一轮 prompt 前调用：先确保历史基线已就绪，再记录请求发出时刻，彻底避免读写竞态。 */
-  async preparePrompt(sessionId: string): Promise<void> {
+  async preparePrompt(sessionId: string, isAborted?: () => boolean): Promise<void> {
+    if (isAborted?.()) return
     const state = this.stateOf(sessionId)
     if (state.lastStepIndex === null && !state.baseline) {
       this.onExistingSession(sessionId)
     }
     if (state.baseline) await state.baseline
+    if (isAborted?.()) return
     const now = this.now()
     state.captureSeq++
     state.sentAt = now

@@ -8587,4 +8587,546 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
 
     connection.close()
   })
+
+  it('aborts prompt without sending session/prompt or premature session/cancel when cancelled during ensureAgyModelBeforePrompt (#7050)', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      let agentClient: AgentContext | null = null
+      let setConfigEntered!: () => void
+      let releaseSetConfig!: () => void
+      let waitingForSetConfig = new Promise<void>((resolve) => {
+        setConfigEntered = resolve
+      })
+      let setConfigGate = new Promise<void>((resolve) => {
+        releaseSetConfig = resolve
+      })
+      const resetSetConfigGate = (): void => {
+        waitingForSetConfig = new Promise<void>((resolve) => {
+          setConfigEntered = resolve
+        })
+        setConfigGate = new Promise<void>((resolve) => {
+          releaseSetConfig = resolve
+        })
+      }
+
+      let failNextSetConfig = false
+      let currentModel = 'gemini-4-neon'
+      const promptTexts: string[] = []
+      let cancelNotifications = 0
+      let holdPrompt = false
+      let promptEntered: (() => void) | null = null
+      let releasePrompt: ((stopReason: 'end_turn' | 'cancelled') => void) | null = null
+
+      const modelConfig = (value: string) => [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model' as const,
+          type: 'select' as const,
+          currentValue: value,
+          options: [
+            { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+          ],
+        },
+      ]
+
+      const app = agent({ name: 'agy-v1-prep-cancel' })
+        .onRequest(methods.agent.initialize, () => ({
+          protocolVersion: 1,
+          agentInfo: { name: 'antigravity', version: '1.5.32' },
+          agentCapabilities: { loadSession: true },
+        }))
+        .onRequest(methods.agent.session.new, (ctx) => {
+          agentClient = ctx.client
+          return {
+            sessionId: 'v1-agy-prep-1',
+            configOptions: modelConfig(currentModel),
+          }
+        })
+        .onRequest(methods.agent.session.setConfigOption, async (ctx) => {
+          setConfigEntered()
+          await setConfigGate
+          if (failNextSetConfig) {
+            throw new RequestError(-32603, 'Temporary setConfigOption failure')
+          }
+          currentModel = String(ctx.params.value)
+          return { configOptions: modelConfig(currentModel) }
+        })
+        .onRequest(methods.agent.session.prompt, async (ctx) => {
+          const first = ctx.params.prompt[0]
+          promptTexts.push(first && first.type === 'text' ? first.text : '')
+          if (holdPrompt) {
+            promptEntered?.()
+            const stopReason = await new Promise<'end_turn' | 'cancelled'>((resolve) => {
+              releasePrompt = resolve
+            })
+            return { stopReason }
+          }
+          return { stopReason: 'end_turn' as const }
+        })
+        .onNotification(methods.agent.session.cancel, () => {
+          cancelNotifications += 1
+          releasePrompt?.('cancelled')
+        })
+
+      const connection = AcpConnection.connect(inProcessTransport(app), {
+        agentId: 'antigravity',
+        name: 'Google Antigravity',
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      })
+      const base = threadTarget()
+      try {
+        await connection.initialize('1.0.0')
+        const opened = await connection.newSession('/repo')
+        base.target.apply({
+          patches: [{ op: 'session.update', changes: { config: opened.config } }],
+          effects: [],
+        })
+        connection.register(opened.sessionId, base.target)
+
+        const invalidateModel = async (badValue: string): Promise<void> => {
+          currentModel = badValue
+          await agentClient!.notify(methods.client.session.update, {
+            sessionId: opened.sessionId,
+            update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: modelConfig(badValue),
+            },
+          })
+          await vi.waitFor(() => {
+            expect(
+              base.target.context().thread.session.config.find((o) => o.id === 'model')?.value,
+            ).toBe(badValue)
+          })
+        }
+
+        // 1. Cancel while pre-prompt fallback setConfigOption is in flight.
+        await invalidateModel('')
+        const cancelledPrompt = connection.prompt(opened.sessionId, text('do not dispatch'))
+        await waitingForSetConfig
+        await connection.cancel(opened.sessionId)
+        expect(await cancelledPrompt).toEqual({
+          stopReason: 'cancelled',
+          tokens: null,
+          models: [],
+        })
+        expect(promptTexts).toEqual([])
+        expect(cancelNotifications).toBe(0)
+
+        // Letting the in-flight fallback settle afterwards must not dispatch a ghost prompt.
+        releaseSetConfig()
+        await vi.waitFor(() => {
+          expect(
+            base.target.context().thread.session.config.find((o) => o.id === 'model')?.value,
+          ).toBe('gemini-4-neon')
+        })
+        expect(promptTexts).toEqual([])
+        expect(cancelNotifications).toBe(0)
+
+        // 2. Cancel before a failing fallback settles -> no unhandled rejection, no false poisoning, no ghost prompt.
+        resetSetConfigGate()
+        failNextSetConfig = true
+        await invalidateModel('MODEL_UNSPECIFIED')
+        const cancelledBeforeError = connection.prompt(
+          opened.sessionId,
+          text('cancel before error'),
+        )
+        await waitingForSetConfig
+        await connection.cancel(opened.sessionId)
+        expect(await cancelledBeforeError).toEqual({
+          stopReason: 'cancelled',
+          tokens: null,
+          models: [],
+        })
+        releaseSetConfig()
+        await new Promise((r) => setTimeout(r, 20))
+        expect(promptTexts).toEqual([])
+        expect(cancelNotifications).toBe(0)
+        expect(connection.isAgySessionPoisoned(opened.sessionId)).toBe(false)
+
+        // 3. Subsequent prompt started while a previous cancelled fallback is still in flight waits cleanly and runs without ghost turns.
+        resetSetConfigGate()
+        failNextSetConfig = false
+        await invalidateModel('')
+        const cancelledBeforeFollowUp = connection.prompt(
+          opened.sessionId,
+          text('cancelled before immediate follow-up'),
+        )
+        await waitingForSetConfig
+        await connection.cancel(opened.sessionId)
+        expect(await cancelledBeforeFollowUp).toEqual({
+          stopReason: 'cancelled',
+          tokens: null,
+          models: [],
+        })
+        const followUp = connection.prompt(opened.sessionId, text('run normally'))
+        await new Promise((r) => setTimeout(r, 10))
+        expect(promptTexts).toEqual([])
+        releaseSetConfig()
+        expect((await followUp).stopReason).toBe('end_turn')
+        expect(promptTexts).toEqual(['run normally'])
+        expect(cancelNotifications).toBe(0)
+
+        // 4. Cancel AFTER session/prompt has been dispatched still sends normal session/cancel.
+        holdPrompt = true
+        const entered = new Promise<void>((resolve) => {
+          promptEntered = resolve
+        })
+        const activeTurn = connection.prompt(opened.sessionId, text('cancel active turn'))
+        await entered
+        await connection.cancel(opened.sessionId)
+        expect((await activeTurn).stopReason).toBe('cancelled')
+        expect(promptTexts).toEqual(['run normally', 'cancel active turn'])
+        expect(cancelNotifications).toBe(1)
+
+        // 5. Connection close while preparing rejects with closed instead of hanging or poisoning.
+        holdPrompt = false
+        resetSetConfigGate()
+        await invalidateModel('')
+        const closedWhilePreparing = connection.prompt(opened.sessionId, text('closed during prep'))
+        await waitingForSetConfig
+        connection.close()
+        const closedErr = await closedWhilePreparing.catch((err: unknown) => err)
+        expect(closedErr).toBeInstanceOf(AgentRequestError)
+        expect((closedErr as AgentRequestError).kind).toBe('closed')
+        expect(connection.isAgySessionPoisoned(opened.sessionId)).toBe(false)
+        releaseSetConfig()
+        await new Promise((r) => setTimeout(r, 20))
+      } finally {
+        releaseSetConfig()
+        connection.close()
+      }
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('aborts prompt without sending session/prompt or premature session/cancel when cancelled during agyMetrics.preparePrompt (#7050)', async () => {
+    let readerEntered!: () => void
+    let releaseReader!: () => void
+    const waitingForReader = new Promise<void>((resolve) => {
+      readerEntered = resolve
+    })
+    const readerGate = new Promise<void>((resolve) => {
+      releaseReader = resolve
+    })
+
+    const promptTexts: string[] = []
+    let cancelNotifications = 0
+    let holdPrompt = false
+    let promptEntered: (() => void) | null = null
+    let releasePrompt: ((stopReason: 'end_turn' | 'cancelled') => void) | null = null
+
+    const app = agent({ name: 'agy-v1-metrics-cancel' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'antigravity', version: '1.5.32' },
+        agentCapabilities: { loadSession: true },
+      }))
+      .onRequest(methods.agent.session.load, () => ({
+        configOptions: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model' as const,
+            type: 'select' as const,
+            currentValue: 'gemini-4-neon',
+            options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+          },
+        ],
+      }))
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        const first = ctx.params.prompt[0]
+        promptTexts.push(first && first.type === 'text' ? first.text : '')
+        if (holdPrompt) {
+          promptEntered?.()
+          const stopReason = await new Promise<'end_turn' | 'cancelled'>((resolve) => {
+            releasePrompt = resolve
+          })
+          return { stopReason }
+        }
+        return { stopReason: 'end_turn' as const }
+      })
+      .onNotification(methods.agent.session.cancel, () => {
+        cancelNotifications += 1
+        releasePrompt?.('cancelled')
+      })
+
+    const logs: { level: string; message: string; data?: Record<string, unknown> }[] = []
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      agyStepReader: async () => {
+        readerEntered()
+        await readerGate
+        return {
+          stepIndex: 3,
+          model: 'gemini-4-neon',
+          input: 100,
+          cacheRead: 0,
+          cacheWrite: 0,
+          output: 20,
+          thinking: 0,
+          isCompaction: false,
+          createdAt: Date.now(),
+        }
+      },
+      log: (level, message, data) => logs.push({ level, message, data }),
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    try {
+      await connection.initialize('1.0.0')
+      const sessionId = 'resumed-agy-1'
+      const loaded = await connection.loadSession(sessionId, '/repo')
+      const base = threadTarget()
+      base.target.apply({
+        patches: [{ op: 'session.update', changes: { config: loaded.config } }],
+        effects: [],
+      })
+      connection.register(sessionId, base.target)
+
+      // 1. Prompt blocks inside agyMetrics.preparePrompt() awaiting baseline reader; cancel aborts immediately.
+      await waitingForReader
+      const cancelledTurn = connection.prompt(sessionId, text('ghost turn'))
+      await new Promise((r) => setTimeout(r, 10))
+      await connection.cancel(sessionId)
+      expect(await cancelledTurn).toEqual({
+        stopReason: 'cancelled',
+        tokens: null,
+        models: [],
+      })
+      expect(promptTexts).toEqual([])
+      expect(cancelNotifications).toBe(0)
+
+      // 2. Starting a new turn immediately while baseline reader is still pending must not be polluted by turn 1's cancelled token.
+      const nextTurn = connection.prompt(sessionId, text('real follow-up turn'))
+      await new Promise((r) => setTimeout(r, 10))
+      expect(promptTexts).toEqual([])
+      releaseReader()
+      expect((await nextTurn).stopReason).toBe('end_turn')
+      expect(promptTexts).toEqual(['real follow-up turn'])
+      expect(cancelNotifications).toBe(0)
+
+      // 3. Cancelling AFTER sendPrompt has been sent still sends normal session/cancel.
+      holdPrompt = true
+      const entered = new Promise<void>((resolve) => {
+        promptEntered = resolve
+      })
+      const activeTurn = connection.prompt(sessionId, text('cancel after send'))
+      await entered
+      await connection.cancel(sessionId)
+      expect((await activeTurn).stopReason).toBe('cancelled')
+      expect(promptTexts).toEqual(['real follow-up turn', 'cancel after send'])
+      expect(cancelNotifications).toBe(1)
+      expect(
+        logs.some(
+          (entry) =>
+            entry.message === 'acp cancel timing' &&
+            entry.data?.stopReason === 'cancelled' &&
+            entry.data?.cancelledWhileWaitingConfig === undefined,
+        ),
+      ).toBe(true)
+
+      // 4. Connection close while awaiting agyMetrics.preparePrompt rejects with closed instead of hanging.
+      let releaseSecondReader!: () => void
+      const secondReaderGate = new Promise<void>((resolve) => {
+        releaseSecondReader = resolve
+      })
+      const app2 = agent({ name: 'agy-v1-metrics-close' })
+        .onRequest(methods.agent.initialize, () => ({
+          protocolVersion: 1,
+          agentInfo: { name: 'antigravity', version: '1.5.32' },
+          agentCapabilities: { loadSession: true },
+        }))
+        .onRequest(methods.agent.session.load, () => ({
+          configOptions: [
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model' as const,
+              type: 'select' as const,
+              currentValue: 'gemini-4-neon',
+              options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+            },
+          ],
+        }))
+        .onRequest(methods.agent.session.prompt, () => ({ stopReason: 'end_turn' as const }))
+
+      const conn2 = AcpConnection.connect(inProcessTransport(app2), {
+        agentId: 'antigravity',
+        name: 'Google Antigravity',
+        agyStepReader: async () => {
+          await secondReaderGate
+          return null
+        },
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      })
+      try {
+        await conn2.initialize('1.0.0')
+        const closeSessionId = 'resumed-agy-close'
+        await conn2.loadSession(closeSessionId, '/repo')
+        const pendingPrompt = conn2.prompt(closeSessionId, text('closed in preparePrompt'))
+        await new Promise((r) => setTimeout(r, 10))
+        conn2.close()
+        const err = await pendingPrompt.catch((e: unknown) => e)
+        expect(err).toBeInstanceOf(AgentRequestError)
+        expect((err as AgentRequestError).kind).toBe('closed')
+      } finally {
+        releaseSecondReader()
+        conn2.close()
+      }
+    } finally {
+      releaseReader()
+      connection.close()
+    }
+  })
+
+  it('aborts prompt cleanly when cancelled during waitForPendingConfig and allows immediate follow-up turn (#7050)', async () => {
+    let setConfigEntered!: () => void
+    let releaseSetConfig!: () => void
+    const waitingForSetConfig = new Promise<void>((resolve) => {
+      setConfigEntered = resolve
+    })
+    const setConfigGate = new Promise<void>((resolve) => {
+      releaseSetConfig = resolve
+    })
+
+    const promptTexts: string[] = []
+    let cancelNotifications = 0
+    let holdPrompt = false
+    let promptEntered: (() => void) | null = null
+    let releasePrompt: ((stopReason: 'end_turn' | 'cancelled') => void) | null = null
+
+    const app = agent({ name: 'acp-v1-config-wait-cancel' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {},
+      }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: 'v1-cfg-wait-1',
+        configOptions: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model' as const,
+            type: 'select' as const,
+            currentValue: 'm1',
+            options: [
+              { value: 'm1', name: 'M1' },
+              { value: 'm2', name: 'M2' },
+            ],
+          },
+        ],
+      }))
+      .onRequest(methods.agent.session.setConfigOption, async (ctx) => {
+        setConfigEntered()
+        await setConfigGate
+        return {
+          configOptions: [
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model' as const,
+              type: 'select' as const,
+              currentValue: String(ctx.params.value),
+              options: [
+                { value: 'm1', name: 'M1' },
+                { value: 'm2', name: 'M2' },
+              ],
+            },
+          ],
+        }
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        const first = ctx.params.prompt[0]
+        promptTexts.push(first && first.type === 'text' ? first.text : '')
+        if (holdPrompt) {
+          promptEntered?.()
+          const stopReason = await new Promise<'end_turn' | 'cancelled'>((resolve) => {
+            releasePrompt = resolve
+          })
+          return { stopReason }
+        }
+        return { stopReason: 'end_turn' as const }
+      })
+      .onNotification(methods.agent.session.cancel, () => {
+        cancelNotifications += 1
+        releasePrompt?.('cancelled')
+      })
+
+    const logs: { level: string; message: string; data?: Record<string, unknown> }[] = []
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'goose',
+      name: 'Goose',
+      log: (level, message, data) => logs.push({ level, message, data }),
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    try {
+      await connection.initialize('1.0.0')
+      const opened = await connection.newSession('/repo')
+      const base = threadTarget()
+      connection.register(opened.sessionId, base.target)
+
+      // 1. Block configQueues with an in-flight setConfigOption, start prompt, then cancel it.
+      const settingModel = connection.setConfigOption(opened.sessionId, 'model', 'm2')
+      await waitingForSetConfig
+      const cancelledTurn = connection.prompt(opened.sessionId, text('aborted in config queue'))
+      await new Promise((r) => setTimeout(r, 10))
+      await connection.cancel(opened.sessionId)
+      expect(await cancelledTurn).toEqual({
+        stopReason: 'cancelled',
+        tokens: null,
+        models: [],
+      })
+      expect(promptTexts).toEqual([])
+      expect(cancelNotifications).toBe(0)
+      expect(
+        logs.some(
+          (entry) =>
+            entry.message === 'acp cancel timing' &&
+            entry.data?.cancelledWhileWaitingConfig === true,
+        ),
+      ).toBe(true)
+
+      // 2. Start a follow-up turn while setConfigOption is still in flight; releasing config runs only turn 2.
+      const nextTurn = connection.prompt(opened.sessionId, text('follow-up after config cancel'))
+      await new Promise((r) => setTimeout(r, 10))
+      releaseSetConfig()
+      await settingModel
+      expect((await nextTurn).stopReason).toBe('end_turn')
+      expect(promptTexts).toEqual(['follow-up after config cancel'])
+      expect(cancelNotifications).toBe(0)
+
+      // 3. Cancelling after sendPrompt dispatches still notifies session/cancel normally.
+      holdPrompt = true
+      const entered = new Promise<void>((resolve) => {
+        promptEntered = resolve
+      })
+      const activeTurn = connection.prompt(opened.sessionId, text('active cancel'))
+      await entered
+      await connection.cancel(opened.sessionId)
+      expect((await activeTurn).stopReason).toBe('cancelled')
+      expect(promptTexts).toEqual(['follow-up after config cancel', 'active cancel'])
+      expect(cancelNotifications).toBe(1)
+    } finally {
+      releaseSetConfig()
+      connection.close()
+    }
+  })
 })
