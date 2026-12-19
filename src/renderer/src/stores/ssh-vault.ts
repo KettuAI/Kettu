@@ -74,6 +74,16 @@ export function receiveSshForwards(hostId: string | null, forwards: SshPortForwa
   patchHost(hostId, { forwards })
 }
 
+/** Refreshes active SSH access leases for the given host (`null` for this computer). */
+export async function loadHostSshLeases(hostId: string | null): Promise<void> {
+  try {
+    const leases = await hostAt(hostId, 'ssh.listLeases', undefined)
+    receiveSshLeases(hostId, leases)
+  } catch {
+    // Ignore transient host errors while resyncing stale lease UI state.
+  }
+}
+
 /** 主动向指定主机拉取一次当前活跃的 SSH 端口转发隧道列表。 */
 export async function loadHostSshForwards(hostId: string | null): Promise<void> {
   try {

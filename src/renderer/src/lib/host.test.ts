@@ -2975,3 +2975,14 @@ describe('plan-limit views respect officialDisabled (#6702)', () => {
     expect(singleUsage.cards.every((card) => card.showHostLabel === false)).toBe(true)
   })
 })
+
+describe('ssh.revokeLease host routing contract', () => {
+  it('does not infer a remote host from leaseId alone and preserves payload/result via hostAt helpers', () => {
+    expect(routeOf('ssh.revokeLease', { leaseId: 'lease-remote-1' })).toBeNull()
+    expect(toHost('ssh.revokeLease', { leaseId: 'lease-remote-1' }, 0)).toEqual({
+      leaseId: 'lease-remote-1',
+    })
+    expect(fromHost(HOST_A, 'ssh.revokeLease', { revoked: 1 })).toEqual({ revoked: 1 })
+    expect(fromHost(HOST_A, 'ssh.revokeLease', { revoked: 0 })).toEqual({ revoked: 0 })
+  })
+})
