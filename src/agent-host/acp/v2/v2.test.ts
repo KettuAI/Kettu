@@ -1850,6 +1850,435 @@ describe('ACP v2 connection end-to-end', () => {
       process.off('unhandledRejection', onUnhandled)
     }
   })
+
+  it('clears fullAccessSessions when leaving full access via config_option_update or partial setConfigOption (#7770)', async () => {
+    let clientCtx: {
+      notify: (method: string, params: unknown) => Promise<void>
+      request: (method: string, params: unknown) => Promise<unknown>
+    } | null = null
+    let omitModeOnSet = false
+    let nextSessionId = 0
+
+    const makeModeOption = (currentValue: string, configId = 'mode') => ({
+      configId,
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      currentValue,
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'plan', name: 'Plan' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    })
+    const makeModelOption = (currentValue: string) => ({
+      configId: 'model',
+      name: 'Model',
+      category: 'model' as const,
+      type: 'select' as const,
+      currentValue,
+      options: [
+        { value: 'sonnet', name: 'Sonnet' },
+        { value: 'opus', name: 'Opus' },
+      ],
+    })
+
+    const app = v2Agent({ name: 'v2-full-access-leave' })
+      .onConnect((conn) => {
+        clientCtx = conn.client as unknown as typeof clientCtx
+      })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'v2-full-access-leave', version: '1.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => {
+        const id = `s-fa-${++nextSessionId}`
+        const modeId = nextSessionId === 2 ? 'approval_mode' : 'mode'
+        return {
+          sessionId: id,
+          configOptions: [makeModeOption('bypassPermissions', modeId), makeModelOption('sonnet')],
+        }
+      })
+      .onRequest(v2Methods.agent.session.resume, async (ctx) => {
+        if (ctx.params.replayFrom) {
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: [makeModeOption('bypassPermissions')],
+            },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: { sessionUpdate: 'replay_complete' },
+          })
+        }
+        return { configOptions: [makeModelOption('sonnet')] }
+      })
+      .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+        if (omitModeOnSet) {
+          return { configOptions: [makeModelOption('opus')] }
+        }
+        if (ctx.params.configId === 'model') {
+          return { configOptions: [makeModelOption(String(ctx.params.value))] }
+        }
+        return {
+          configOptions: [
+            makeModeOption(String(ctx.params.value), ctx.params.configId),
+            makeModelOption('sonnet'),
+          ],
+        }
+      })
+
+    const requestPerm = (sessionId: string, toolCallId: string) =>
+      clientCtx!.request(v2Methods.client.session.requestPermission, {
+        sessionId,
+        title: `Run ${toolCallId}?`,
+        subject: {
+          type: 'command',
+          command: 'rm -rf tmp',
+          cwd: '/repo',
+          toolCallId,
+        },
+        options: [
+          { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      })
+
+    const { hooks } = makeHooks()
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    try {
+      await conn.initialize('1.0.0')
+
+      // 1. Server-pushed config_option_update leaving Full access stops silent auto-approval.
+      const opened = await conn.newSession('/repo')
+      const state = makeTarget({
+        onPermission: async () => ({ optionId: 'deny' }),
+      })
+      state.target.apply({
+        patches: [{ op: 'session.update', changes: { config: opened.config } }],
+        effects: [],
+      })
+      conn.register(opened.sessionId, state.target)
+
+      expect(await requestPerm(opened.sessionId, 'tc-1')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow' },
+      })
+      expect(state.permissions).toHaveLength(0)
+
+      // Partial config_option_update without mode preserves Full access.
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId: opened.sessionId,
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [makeModelOption('opus')],
+        },
+      })
+      await vi.waitFor(() => {
+        expect(state.thread().session.config.find((c) => c.id === 'model')?.value).toBe('opus')
+      })
+      expect(await requestPerm(opened.sessionId, 'tc-2')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow' },
+      })
+      expect(state.permissions).toHaveLength(0)
+
+      // Server downgrades mode to plan via config_option_update -> must prompt user.
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId: opened.sessionId,
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [makeModeOption('plan'), makeModelOption('opus')],
+        },
+      })
+      await vi.waitFor(() => {
+        expect(state.thread().session.config.find((c) => c.id === 'mode')?.value).toBe('plan')
+      })
+      expect(await requestPerm(opened.sessionId, 'tc-3')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'deny' },
+      })
+      expect(state.permissions).toHaveLength(1)
+
+      // Server re-enables bypassPermissions via config_option_update -> auto-approves again.
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId: opened.sessionId,
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [makeModeOption('bypassPermissions'), makeModelOption('opus')],
+        },
+      })
+      await vi.waitFor(() => {
+        expect(state.thread().session.config.find((c) => c.id === 'mode')?.value).toBe(
+          'bypassPermissions',
+        )
+      })
+      expect(await requestPerm(opened.sessionId, 'tc-4')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow' },
+      })
+      expect(state.permissions).toHaveLength(1)
+
+      // 2. Partial setConfigOption response omitting mode preserves Full access on non-mode edits,
+      //    but clears Full access immediately when switching the mode option away from Full access.
+      omitModeOnSet = true
+      await conn.setConfigOption(opened.sessionId, 'model', 'opus')
+      expect(await requestPerm(opened.sessionId, 'tc-5')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow' },
+      })
+      expect(state.permissions).toHaveLength(1)
+
+      // Even before caller updates thread.session.config, leaving mode must stop auto-approval.
+      await conn.setConfigOption(opened.sessionId, 'mode', 'default')
+      expect(await requestPerm(opened.sessionId, 'tc-6')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'deny' },
+      })
+      expect(state.permissions).toHaveLength(2)
+
+      // 3. Custom mode option id (category === 'mode') cleared via partial setConfigOption/setMode.
+      const custom = await conn.newSession('/repo')
+      const customState = makeTarget({
+        onPermission: async () => ({ optionId: 'deny' }),
+      })
+      customState.target.apply({
+        patches: [{ op: 'session.update', changes: { config: custom.config } }],
+        effects: [],
+      })
+      conn.register(custom.sessionId, customState.target)
+      expect(await requestPerm(custom.sessionId, 'tc-7')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow' },
+      })
+      expect(customState.permissions).toHaveLength(0)
+
+      await conn.setMode(custom.sessionId, 'plan')
+      expect(await requestPerm(custom.sessionId, 'tc-8')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'deny' },
+      })
+      expect(customState.permissions).toHaveLength(1)
+
+      // 4. Historical config_option_update during loadSession replay does not grant Full access
+      //    when loadSession itself did not open in Full access and response omits mode.
+      const replayState = makeTarget({
+        onPermission: async () => ({ optionId: 'deny' }),
+      })
+      replayState.setReplaying(true)
+      conn.register('s-fa-replay', replayState.target)
+      const loaded = await conn.loadSession('s-fa-replay', '/repo')
+      replayState.setReplaying(false)
+      replayState.target.apply({
+        patches: [{ op: 'session.update', changes: { config: loaded.config } }],
+        effects: [],
+      })
+      expect(await requestPerm('s-fa-replay', 'tc-9')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'deny' },
+      })
+      expect(replayState.permissions).toHaveLength(1)
+    } finally {
+      conn.close()
+    }
+  })
+
+  it('suppresses state_update side effects during history replay while keeping post-replay live snapshots (#7770)', async () => {
+    let clientCtx: { notify: (method: string, params: unknown) => Promise<void> } | null = null
+    let replayScenario: 'with-complete-idle' | 'without-complete' | 'with-complete-running' =
+      'with-complete-idle'
+
+    const app = v2Agent({ name: 'v2-replay-state' })
+      .onConnect((conn) => {
+        clientCtx = conn.client as unknown as typeof clientCtx
+      })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'v2-replay-state', version: '1.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-replay' }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        void ctx.client
+          .notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: { sessionUpdate: 'state_update', state: 'running' },
+          })
+          .then(() =>
+            ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'end_turn',
+              },
+            }),
+          )
+        return { messageId: 'live-msg-1' }
+      })
+      .onRequest(v2Methods.agent.session.resume, async (ctx) => {
+        const sid = ctx.params.sessionId
+        if (replayScenario === 'with-complete-idle') {
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'state_update',
+              state: 'running',
+              background: [{ type: 'terminal', terminalId: 'stale-term' }],
+            },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'agent_message',
+              messageId: 'hist-1',
+              content: [{ type: 'text', text: 'Replayed reply' }],
+            },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'state_update',
+              state: 'idle',
+              stopReason: 'error',
+              error: { code: -32001, message: 'Historical failure' },
+            },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'requires_action' },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'replay_complete' },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'idle', background: [] },
+          })
+          return {}
+        }
+        if (replayScenario === 'without-complete') {
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'running' },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'state_update',
+              state: 'idle',
+              stopReason: 'end_turn',
+            },
+          })
+          return {}
+        }
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: sid,
+          update: { sessionUpdate: 'state_update', state: 'running' },
+        })
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'state_update',
+            state: 'idle',
+            stopReason: 'error',
+            error: { code: -32001, message: 'Old failure' },
+          },
+        })
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: sid,
+          update: { sessionUpdate: 'replay_complete' },
+        })
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: sid,
+          update: { sessionUpdate: 'state_update', state: 'running' },
+        })
+        return {}
+      })
+
+    const { hooks, logs } = makeHooks()
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    try {
+      await conn.initialize('1.0.0')
+
+      // 1. Historical state_updates before replay_complete emit no live agentTurn or stale tasks
+      //    and do not leave run.state dirty.
+      const s1 = makeTarget()
+      s1.setReplaying(true)
+      conn.register('s-replay-1', s1.target)
+      await conn.loadSession('s-replay-1', '/repo')
+      s1.setReplaying(false)
+
+      expect(s1.entries()).toMatchObject([{ kind: 'agent', markdown: 'Replayed reply' }])
+      expect(s1.effects.filter((e) => e.kind === 'agentTurn')).toEqual([])
+      expect(
+        s1.effects.some(
+          (e) => e.kind === 'tasks' && e.tasks.some((task) => task.id === 'term:stale-term'),
+        ),
+      ).toBe(false)
+      expect(await conn.steer('s-replay-1', [{ type: 'text', text: 'ping' }])).toBe(
+        'promptRequired',
+      )
+
+      const promptRes = await conn.prompt('s-replay-1', [{ type: 'text', text: 'next' }])
+      expect(promptRes.stopReason).toBe('end_turn')
+      expect(s1.effects.filter((e) => e.kind === 'agentTurn')).toEqual([])
+
+      // 2. Truncated replay without replay_complete still suppresses state_update during loadSession.
+      replayScenario = 'without-complete'
+      const s2 = makeTarget()
+      s2.setReplaying(true)
+      conn.register('s-replay-2', s2.target)
+      await conn.loadSession('s-replay-2', '/repo')
+      s2.setReplaying(false)
+      expect(s2.effects.filter((e) => e.kind === 'agentTurn')).toEqual([])
+      expect(logs.some((entry) => entry.message.includes('ended without replay_complete'))).toBe(
+        true,
+      )
+
+      // 3. Post-replay_complete live running snapshot still activates the live agent turn.
+      replayScenario = 'with-complete-running'
+      const s3 = makeTarget()
+      s3.setReplaying(true)
+      conn.register('s-replay-3', s3.target)
+      await conn.loadSession('s-replay-3', '/repo')
+      s3.setReplaying(false)
+      expect(
+        s3.effects
+          .filter((e): e is Extract<MapperEffect, { kind: 'agentTurn' }> => e.kind === 'agentTurn')
+          .map((e) => e.phase),
+      ).toEqual(['started'])
+
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId: 's-replay-3',
+        update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+      })
+      await vi.waitFor(() => {
+        expect(
+          s3.effects
+            .filter(
+              (e): e is Extract<MapperEffect, { kind: 'agentTurn' }> => e.kind === 'agentTurn',
+            )
+            .map((e) => e.phase),
+        ).toEqual(['started', 'ended'])
+      })
+
+      // 4. Direct target.context().replaying also shields state_update outside loadSession.
+      const s4 = makeTarget()
+      s4.setReplaying(true)
+      conn.register('s-replay-4', s4.target)
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId: 's-replay-4',
+        update: { sessionUpdate: 'state_update', state: 'running' },
+      })
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId: 's-replay-4',
+        update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+      })
+      await new Promise((r) => setTimeout(r, 20))
+      expect(s4.effects.filter((e) => e.kind === 'agentTurn')).toEqual([])
+      expect(await conn.steer('s-replay-4', [{ type: 'text', text: 'ping' }])).toBe(
+        'promptRequired',
+      )
+    } finally {
+      conn.close()
+    }
+  })
 })
 
 describe('DualAcpConnection protocol negotiation', () => {

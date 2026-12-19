@@ -548,7 +548,8 @@ export class AcpV2Connection implements AgentConnection {
   private version: string | null = null
   private canCloseSession = false
   private fullAccess = false
-  private readonly fullAccessSessions = new Set<string>()
+  private readonly fullAccessSessions = new Map<string, boolean>()
+  private readonly modeOptionIds = new Map<string, string>()
   private codebuddyNoPersist = false
   private agyAppDataDirRouting = false
   readonly offersFullAccess?: () => boolean
@@ -901,19 +902,16 @@ export class AcpV2Connection implements AgentConnection {
     target: SessionTarget,
     run: SessionRunState,
   ) {
-    if (
-      this.codebuddy &&
-      SessionUpdate.isConfigOptionUpdate(update) &&
-      !this.codebuddySyncedModels.has(sessionId)
-    ) {
-      const selection = codebuddyModelSelection(this.mapConfig(update.configOptions))
-      if (selection) this.codebuddyUnsyncedModels.set(sessionId, selection)
-    }
-    if ((this.cursor || this.agy) && SessionUpdate.isConfigOptionUpdate(update)) {
-      const merged = mergeConfig(
-        target.context().thread.session.config,
-        this.mapConfig(update.configOptions),
-      )
+    if (SessionUpdate.isConfigOptionUpdate(update)) {
+      const mapped = this.mapConfig(update.configOptions)
+      if (!this.isReplayInProgress(sessionId, run)) {
+        this.syncFullAccessState(sessionId, mapped, 'preserve')
+      }
+      if (this.codebuddy && !this.codebuddySyncedModels.has(sessionId)) {
+        const selection = codebuddyModelSelection(mapped)
+        if (selection) this.codebuddyUnsyncedModels.set(sessionId, selection)
+      }
+      const merged = mergeConfig(target.context().thread.session.config, mapped)
       const next = this.agy ? clampConfigThoughtLevel(merged).config : merged
       if (this.agy) this.agyConfigs.set(sessionId, next)
       return {
@@ -1146,7 +1144,9 @@ export class AcpV2Connection implements AgentConnection {
       if (run.replay) run.replay.sawComplete = true
       return
     } else if (SessionUpdate.isStateUpdate(update)) {
-      this.handleStateUpdate(sessionId, run, update)
+      if (!this.isReplayInProgress(sessionId, run)) {
+        this.handleStateUpdate(sessionId, run, update)
+      }
       return
     }
 
@@ -1207,6 +1207,20 @@ export class AcpV2Connection implements AgentConnection {
       this.pending.set(sessionId, entry)
     }
     if (entry.updates.length < PENDING_UPDATES) entry.updates.push(update)
+  }
+
+  /** Whether `sessionId` is still receiving historical replay updates prior to `replay_complete`. */
+  private isReplayInProgress(sessionId: string, run: SessionRunState): boolean {
+    if (run.replay !== null) {
+      return run.replay.expected && !run.replay.sawComplete
+    }
+    if (this.targets.get(sessionId)?.context().replaying === true) return true
+    const parentId = this.subagentParents.get(sessionId)
+    if (parentId !== undefined) {
+      const parentReplay = this.runs.get(parentId)?.replay
+      if (parentReplay?.expected && !parentReplay.sawComplete) return true
+    }
+    return false
   }
 
   private handleStateUpdate(sessionId: string, run: SessionRunState, update: StateUpdate): void {
@@ -1473,6 +1487,8 @@ export class AcpV2Connection implements AgentConnection {
     this.cursorBooleanSelects.clear()
     this.agyConfigs.clear()
     this.agyPoisonedSessions.clear()
+    this.fullAccessSessions.clear()
+    this.modeOptionIds.clear()
     this.sessionProcesses.clear()
     this.agyStreamRetry?.stop()
     this.codebuddyUnsyncedModels.clear()
@@ -2189,7 +2205,11 @@ export class AcpV2Connection implements AgentConnection {
     const config = await this.openedProviderModel(response.sessionId, ensuredConfig, options)
     if (!options.hidden) {
       this.rememberAgyMode(response.sessionId, config)
-      this.syncFullAccessState(response.sessionId, config, options.fullAccess === true)
+      this.syncFullAccessState(
+        response.sessionId,
+        config,
+        options.fullAccess === true ? 'enable' : 'clear',
+      )
     }
     this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
     return {
@@ -2245,7 +2265,7 @@ export class AcpV2Connection implements AgentConnection {
     const config = await this.openedProviderModel(sessionId, ensuredConfig, options)
     if (!options.hidden) {
       this.rememberAgyMode(sessionId, config)
-      this.syncFullAccessState(sessionId, config, options.fullAccess === true)
+      this.syncFullAccessState(sessionId, config, options.fullAccess === true ? 'enable' : 'clear')
     }
     this.noteCodebuddyUnsyncedModel(sessionId, config, options)
     return { config }
@@ -2289,7 +2309,7 @@ export class AcpV2Connection implements AgentConnection {
     const config = await this.openedProviderModel(sessionId, ensuredConfig, options)
     if (!options.hidden) {
       this.rememberAgyMode(sessionId, config)
-      this.syncFullAccessState(sessionId, config, options.fullAccess === true)
+      this.syncFullAccessState(sessionId, config, options.fullAccess === true ? 'enable' : 'clear')
     }
     this.noteCodebuddyUnsyncedModel(sessionId, config, options)
     return { config }
@@ -2422,7 +2442,11 @@ export class AcpV2Connection implements AgentConnection {
     }
     if (!options.hidden) {
       this.rememberAgyMode(response.sessionId, config)
-      this.syncFullAccessState(response.sessionId, config, options.fullAccess === true)
+      this.syncFullAccessState(
+        response.sessionId,
+        config,
+        options.fullAccess === true ? 'enable' : 'clear',
+      )
     }
     this.noteCodebuddyUnsyncedModel(response.sessionId, config, options)
     return {
@@ -2514,6 +2538,7 @@ export class AcpV2Connection implements AgentConnection {
     this.unprompted.delete(sessionId)
     this.agyHidden.delete(sessionId)
     this.fullAccessSessions.delete(sessionId)
+    this.modeOptionIds.delete(sessionId)
     this.agyDirtyHidden.delete(sessionId)
     this.agyAppDataDirs.delete(sessionId)
     this.agyModes.delete(sessionId)
@@ -2984,7 +3009,11 @@ export class AcpV2Connection implements AgentConnection {
     // Dedicated `session/set_mode` was removed in v2; route to the mode config option instead.
     const config = this.targets.get(sessionId)?.context().thread.session.config ?? []
     const option = config.find((item) => item.category === 'mode')
-    await this.setConfigOption(sessionId, option?.id ?? 'mode', modeId)
+    await this.setConfigOption(
+      sessionId,
+      option?.id ?? this.modeOptionIds.get(sessionId) ?? 'mode',
+      modeId,
+    )
   }
 
   async setConfigOption(
@@ -3001,6 +3030,15 @@ export class AcpV2Connection implements AgentConnection {
       )
     }
     const knownConfig = this.targets.get(sessionId)?.context().thread.session.config ?? []
+    const isModeSwitch =
+      optionId === 'mode' ||
+      this.modeOptionIds.get(sessionId) === optionId ||
+      knownConfig.some((option) => option.id === optionId && option.category === 'mode') ||
+      (this.agy &&
+        (this.agyModes.get(sessionId)?.id === optionId ||
+          this.knownAgyConfig(sessionId).some(
+            (option) => option.id === optionId && option.category === 'mode',
+          )))
     const isCodebuddyModelSwitch =
       this.codebuddy &&
       typeof value === 'string' &&
@@ -3070,33 +3108,42 @@ export class AcpV2Connection implements AgentConnection {
         this.agyPoisonedSessions.delete(sessionId)
       }
     }
-    this.syncFullAccessState(
-      sessionId,
-      mapped,
-      typeof value === 'string' && isFullAccessMode(value),
-    )
+    const fullAccessFallback =
+      typeof value === 'string' && isFullAccessMode(value)
+        ? 'enable'
+        : isModeSwitch
+          ? 'disable'
+          : 'preserve'
+    this.syncFullAccessState(sessionId, mapped, fullAccessFallback)
     return mapped
   }
 
   private syncFullAccessState(
     sessionId: string,
     config: readonly ConfigOption[],
-    explicitFullAccess: boolean,
+    fallback: 'enable' | 'disable' | 'clear' | 'preserve' = 'preserve',
   ): void {
     const modeOption = config.find(
       (option) => option.category === 'mode' && option.type === 'select',
     )
     if (modeOption && typeof modeOption.value === 'string') {
-      if (isFullAccessMode(modeOption.value)) this.fullAccessSessions.add(sessionId)
-      else this.fullAccessSessions.delete(sessionId)
+      this.modeOptionIds.set(sessionId, modeOption.id)
+      this.fullAccessSessions.set(sessionId, isFullAccessMode(modeOption.value))
       return
     }
-    if (explicitFullAccess) this.fullAccessSessions.add(sessionId)
+    if (fallback === 'enable') this.fullAccessSessions.set(sessionId, true)
+    else if (fallback === 'disable') this.fullAccessSessions.set(sessionId, false)
+    else if (fallback === 'clear') this.fullAccessSessions.delete(sessionId)
   }
 
   private isSessionFullAccess(sessionId: string, target: SessionTarget): boolean {
+    const direct = this.fullAccessSessions.get(sessionId)
+    if (direct !== undefined) return direct
     const rootId = this.rootOf(sessionId)
-    if (this.fullAccessSessions.has(sessionId) || this.fullAccessSessions.has(rootId)) return true
+    if (rootId !== sessionId) {
+      const root = this.fullAccessSessions.get(rootId)
+      if (root !== undefined) return root
+    }
     const config = target.context().thread.session.config
     const modeOption = config.find(
       (option) => option.category === 'mode' && option.type === 'select',
