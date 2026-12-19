@@ -292,6 +292,8 @@ interface SessionRunState {
   toolTitles: Map<string, string>
   /** Replay progress during `session/resume` with `replayFrom`. */
   replay: ReplayState | null
+  /** Trailing Antigravity inline warning or error notice observed during the active prompt. */
+  agyTurnNotice: { id: string | null; message: string } | null
 }
 
 function newRunState(): SessionRunState {
@@ -307,6 +309,7 @@ function newRunState(): SessionRunState {
     cancelableTerminals: new Set(),
     toolTitles: new Map(),
     replay: null,
+    agyTurnNotice: null,
   }
 }
 
@@ -931,42 +934,95 @@ export class AcpV2Connection implements AgentConnection {
         ? baseContext
         : { ...baseContext, platform: this.hooks.platform }
     let effectiveUpdate: SessionUpdate = update
+    let mediaBudgetNotice: string | null = null
+    const replaying = context.replaying
     if (this.agy) {
       if (SessionUpdate.isAgentMessageChunk(update) && ContentBlock.isText(update.content)) {
         const inlineWarning = parseAgyInlineWarning(update.content.text)
-        if (inlineWarning !== null && isAgyInlineMediaBudgetError(inlineWarning)) {
+        if (inlineWarning !== null) {
+          if (!replaying && run.activePrompt !== null && isAgyPoisonedModelError(inlineWarning)) {
+            run.agyTurnNotice = { id: null, message: inlineWarning }
+            return { patches: [], effects: [] }
+          }
+          const noticeText = isAgyInlineMediaBudgetError(inlineWarning)
+            ? formatAgyInlineMediaBudgetError({
+                agent: this.hooks.name,
+                version: this.version,
+                rawMessage: inlineWarning,
+              })
+            : inlineWarning
+          const id = context.nextId()
           const out: MapperOutput = { patches: [], effects: [] }
           addEntry(context, out, {
             kind: 'notice',
-            id: context.nextId(),
+            id,
             severity: 'error',
-            title: formatAgyInlineMediaBudgetError({
-              agent: this.hooks.name,
-              version: this.version,
-              rawMessage: inlineWarning,
-            }),
+            title: noticeText,
           })
+          if (!replaying && run.activePrompt !== null) {
+            run.agyTurnNotice = { id, message: noticeText }
+          }
           return out
         }
+        if (!replaying && update.content.text !== '') {
+          run.agyTurnNotice = null
+        }
       } else if (SessionUpdate.isNotice(update) && update.severity === 'error') {
+        const rawMessage = update.description
+          ? `${update.title}: ${update.description}`
+          : update.title
+        if (!replaying && run.activePrompt !== null && isAgyPoisonedModelError(rawMessage)) {
+          run.agyTurnNotice = { id: null, message: rawMessage }
+          return { patches: [], effects: [] }
+        }
         const rewritten = rewriteAgyMediaBudgetNotice(update, {
           agent: this.hooks.name,
           version: this.version,
         })
         if (rewritten !== null) {
+          mediaBudgetNotice = rewritten.message
           effectiveUpdate = {
             ...update,
             title: rewritten.title,
             description: rewritten.description,
           }
         }
+      } else if (
+        !replaying &&
+        (SessionUpdate.isAgentThoughtChunk(update) ||
+          SessionUpdate.isAgentThought(update) ||
+          SessionUpdate.isToolCallUpdate(update) ||
+          SessionUpdate.isToolCallContentChunk(update) ||
+          SessionUpdate.isPlanUpdate(update) ||
+          SessionUpdate.isAgentMessage(update))
+      ) {
+        run.agyTurnNotice = null
       }
     }
-    return mapV2SessionUpdate(effectiveUpdate, context, {
+    const mapped = mapV2SessionUpdate(effectiveUpdate, context, {
       sessionId,
       terminals: this.terminals,
       echoedUserMessages: run.echoedUserMessages,
     })
+    if (
+      this.agy &&
+      !replaying &&
+      run.activePrompt !== null &&
+      SessionUpdate.isNotice(update) &&
+      update.severity === 'error'
+    ) {
+      const added = mapped.patches.find(
+        (patch): patch is Extract<typeof patch, { op: 'entry.add' }> =>
+          patch.op === 'entry.add' && patch.entry.kind === 'notice',
+      )
+      const message =
+        mediaBudgetNotice ??
+        (update.description ? `${update.title}: ${update.description}` : update.title)
+      if (message.trim()) {
+        run.agyTurnNotice = { id: added?.entry.id ?? null, message }
+      }
+    }
+    return mapped
   }
 
   private tap(stream: Stream): Stream {
@@ -1015,6 +1071,7 @@ export class AcpV2Connection implements AgentConnection {
         pending.reject(closedError)
       }
       const active = run.activePrompt
+      run.agyTurnNotice = null
       if (active) {
         run.activePrompt = null
         active.reject(closedError)
@@ -1244,6 +1301,9 @@ export class AcpV2Connection implements AgentConnection {
     }
     const called = this.gooseCalls.get(sessionId)?.tokens ?? null
     this.gooseCalls.delete(sessionId)
+    const run = this.runs.get(sessionId)
+    const trailingNotice = this.agy ? (run?.agyTurnNotice ?? null) : null
+    if (run) run.agyTurnNotice = null
 
     if (IdleStateUpdate.isError(update)) {
       const err = update.error
@@ -1258,6 +1318,18 @@ export class AcpV2Connection implements AgentConnection {
     const tokens = mapV2TokenTotals(update.usage)
     const models: ModelTokens[] = mapModelUsage(update._meta)
     const stopReason = isStopReason(update.stopReason) ? update.stopReason : 'end_turn'
+    if (stopReason === 'end_turn' && trailingNotice) {
+      return {
+        kind: 'error',
+        error: new AgentRequestError(
+          'agent_error',
+          trailingNotice.message,
+          null,
+          undefined,
+          trailingNotice.id ?? undefined,
+        ),
+      }
+    }
     const finalTokens = (this.goose ? called : null) ?? tokens
     this.acpMetrics.onPromptEnd(sessionId, stopReason, finalTokens)
     return {
@@ -2620,6 +2692,7 @@ export class AcpV2Connection implements AgentConnection {
       resolve: resolveTurn,
       reject: rejectTurn,
     }
+    run.agyTurnNotice = null
     run.activePrompt = active
 
     try {
@@ -2646,6 +2719,7 @@ export class AcpV2Connection implements AgentConnection {
       }
     } catch (error) {
       if (run.activePrompt === active) run.activePrompt = null
+      run.agyTurnNotice = null
       this.agyStreamRetry?.onPromptEnd(sessionId)
       if (this.agy && isAgyPoisonedModelError(error)) {
         this.agyPoisonedSessions.add(sessionId)
@@ -2665,6 +2739,7 @@ export class AcpV2Connection implements AgentConnection {
       this.logCancelTiming(sessionId, { stopReason: null, failed: true })
       throw resolved
     } finally {
+      run.agyTurnNotice = null
       this.agyStreamRetry?.onPromptEnd(sessionId)
     }
   }

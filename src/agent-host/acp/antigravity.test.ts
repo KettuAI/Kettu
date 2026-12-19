@@ -7937,6 +7937,106 @@ describe("agy's binary media reads", () => {
 
     connection.close()
   })
+
+  it('suppresses poisoned model inline warnings and error notices during active prompts while keeping replay notices (#7586)', async () => {
+    const poisonedText =
+      'failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found'
+    let promptCall = 0
+    const fakeAgy = agent({ name: 'agy' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.1' },
+        agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
+      }))
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: 'agy-inline-poison',
+      }))
+      .onRequest(methods.agent.session.load, async (ctx) => {
+        await ctx.client.notify(methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `\n\u26a0 ${poisonedText}\n` },
+          },
+        })
+        return {}
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        promptCall += 1
+        if (promptCall === 1) {
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: `\n\u26a0 ${poisonedText}\n` },
+            },
+          })
+        } else {
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: {
+              sessionUpdate: 'notice',
+              severity: 'error',
+              title: 'Turn failed',
+              description: poisonedText,
+            },
+          })
+        }
+        return { stopReason: 'end_turn' as const }
+      })
+      .onRequest(methods.agent.session.close, () => ({}))
+
+    const connection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+      agyTailReader: null,
+    })
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const base = threadTarget()
+    connection.register(sessionId, base.target)
+
+    // 1. Inline agent_message_chunk warning is suppressed before retry, rejects with noticeId: null,
+    //    and marks the session poisoned.
+    await expect(connection.prompt(sessionId, text('first'))).rejects.toMatchObject({
+      name: 'AgentRequestError',
+      kind: 'agent_error',
+      message: poisonedText,
+      noticeId: null,
+    })
+    expect(base.entries().filter((entry) => entry.kind === 'notice')).toEqual([])
+    expect(connection.isAgySessionPoisoned(sessionId)).toBe(true)
+
+    // 2. Structured error notice carrying a poisoned model error is likewise suppressed during prompt.
+    await expect(connection.prompt(sessionId, text('second'))).rejects.toMatchObject({
+      name: 'AgentRequestError',
+      kind: 'agent_error',
+      message: `Turn failed: ${poisonedText}`,
+      noticeId: null,
+    })
+    expect(base.entries().filter((entry) => entry.kind === 'notice')).toEqual([])
+
+    // 3. History replay still renders stored inline poisoned warnings as error notices.
+    const replay = threadTarget()
+    connection.register('agy-replay-poison', {
+      ...replay.target,
+      context: () => ({ ...replay.target.context(), replaying: true }),
+    })
+    await connection.loadSession('agy-replay-poison', '/repo')
+    expect(replay.entries().filter((entry) => entry.kind === 'notice')).toEqual([
+      expect.objectContaining({
+        kind: 'notice',
+        severity: 'error',
+        title: poisonedText,
+      }),
+    ])
+
+    connection.close()
+  })
 })
 
 describe('agy 1.5.25+ autoReview approval metadata', () => {

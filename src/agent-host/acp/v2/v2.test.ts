@@ -2168,6 +2168,85 @@ describe('DualAcpConnection protocol negotiation', () => {
     }
   })
 
+  it('suppresses poisoned model inline warnings and error notices over ACP v2 during active prompts (#7586)', async () => {
+    const poisonedText =
+      'failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found'
+    let promptCalls = 0
+    const app = v2Agent({ name: 'Antigravity ACP Server' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '2.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-v2-poison' }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        promptCalls += 1
+        const call = promptCalls
+        setTimeout(() => {
+          void (async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 's-v2-poison',
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            if (call === 1) {
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: 's-v2-poison',
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  messageId: 'm-poison-1',
+                  content: { type: 'text', text: `\n\u26a0 ${poisonedText}\n` },
+                },
+              })
+            } else {
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: 's-v2-poison',
+                update: {
+                  sessionUpdate: 'notice',
+                  severity: 'error',
+                  title: 'Turn failed',
+                  description: poisonedText,
+                },
+              })
+            }
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 's-v2-poison',
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'end_turn',
+              },
+            })
+          })()
+        }, 0)
+        return { messageId: `msg-${call}` }
+      })
+
+    const state = makeTarget()
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+    const { sessionId } = await conn.newSession('/repo')
+    conn.register(sessionId, state.target)
+
+    await expect(conn.prompt(sessionId, [{ type: 'text', text: 'first' }])).rejects.toMatchObject({
+      name: 'AgentRequestError',
+      kind: 'agent_error',
+      message: poisonedText,
+      noticeId: null,
+    })
+    expect(state.entries()).toEqual([])
+    expect(conn.isAgySessionPoisoned(sessionId)).toBe(true)
+
+    await expect(conn.prompt(sessionId, [{ type: 'text', text: 'second' }])).rejects.toMatchObject({
+      name: 'AgentRequestError',
+      kind: 'agent_error',
+      message: `Turn failed: ${poisonedText}`,
+      noticeId: null,
+    })
+    expect(state.entries()).toEqual([])
+    conn.close()
+  })
+
   it('clamps stale thinking effort on Antigravity v2 model switch and restores xhigh on Neon (#6452)', async () => {
     let activeModel = 'gemini-4-neon'
     let activeThought = 'xhigh'

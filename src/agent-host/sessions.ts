@@ -2689,7 +2689,7 @@ function attachmentIds(content: readonly UserContent[]): string[] {
   )
 }
 
-/** Thread entry kinds that are external records rather than output of a running turn. */
+/** Thread entry kinds that are external records or passive notices rather than output of a running turn. */
 const NON_TURN_OUTPUT_KINDS: ReadonlySet<ThreadEntry['kind']> = new Set([
   'turn_end',
   'git',
@@ -2697,6 +2697,7 @@ const NON_TURN_OUTPUT_KINDS: ReadonlySet<ThreadEntry['kind']> = new Set([
   'remote_delegation',
   'takeover',
   'session_message',
+  'notice',
 ])
 
 /** 计入回合真实流式/工具活动的条目类型（排除用户消息、被动通知卡片与会话元信息）。 */
@@ -23284,6 +23285,35 @@ export class SessionManager {
     })
   }
 
+  /**
+   * Removes an intermediate error notice attached to a retried poisoned-process turn error so
+   * auto-retry leaves no stale error card when a subsequent attempt succeeds.
+   */
+  private clearAgyPoisonRetryNotice(live: Live, turn: Turn, error: unknown): void {
+    const noticeId = error instanceof AgentRequestError ? error.noticeId : null
+    if (!noticeId) return
+    const entry = live.thread.byId[noticeId]
+    if (entry?.kind !== 'notice' || entry.severity !== 'error') return
+    const noticeIdx = live.thread.order.indexOf(noticeId)
+    if (noticeIdx < 0) return
+    if (turn.entryId !== null) {
+      const turnIdx = live.thread.order.indexOf(turn.entryId)
+      if (turnIdx >= 0 && noticeIdx <= turnIdx) return
+    }
+    const cutPos = live.positions.get(noticeId)
+    const tailEntries = live.thread.order
+      .slice(noticeIdx + 1)
+      .map((id) => live.thread.byId[id])
+      .filter((item): item is ThreadEntry => item !== undefined)
+    const hadOutputBefore = turn.hadOutput
+    this.emit(live, [
+      { op: 'thread.truncate', id: noticeId },
+      ...tailEntries.map((item) => ({ op: 'entry.add' as const, entry: item })),
+    ])
+    if (cutPos !== undefined) this.rewriteFrom(live, cutPos)
+    if (!hadOutputBefore) turn.hadOutput = false
+  }
+
   private async evictPoisonedAgySession(live: Live, reason: string): Promise<void> {
     if (live.record.provider || harnessOf(live.record.agentId) !== 'antigravity') return
     live.agyPoisonedProcess = false
@@ -32347,6 +32377,7 @@ export class SessionManager {
         ) {
           const delayMs = backoffMs[agyPoisonRetries]!
           agyPoisonRetries++
+          this.clearAgyPoisonRetryNotice(live, turn, error)
           this.deps.diagnostics.log(
             'warn',
             `Session ${live.id} (${live.record.agentId}): poisoned agy model error with no output; evicting process and retrying (${agyPoisonRetries}/${backoffMs.length}) in ${delayMs}ms`,
