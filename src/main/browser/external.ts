@@ -403,7 +403,12 @@ export class ExternalBrowserManager {
         `Could not start extension IPC server: ${error instanceof Error ? error.message : String(error)}`,
       )
     }
-    await this.registerNativeHostInternal().catch(() => {})
+    await this.registerNativeHostInternal().catch((error) => {
+      this.deps.log(
+        'warn',
+        `Could not register Native Messaging host: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    })
   }
 
   /** Syncs the native host binary and writes Chrome/Edge/Brave/Arc Native Messaging manifests. */
