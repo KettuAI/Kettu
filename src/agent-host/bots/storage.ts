@@ -168,6 +168,15 @@ export interface StoredBot {
   legacyLimits?: true
 }
 
+/** Settled outcome of a nested child hand-off, kept until its parent finishes. */
+export interface BotChildHandoffOutcome {
+  id: string
+  botId: string
+  title: string
+  status: 'completed' | 'failed'
+  summary: string | null
+}
+
 /** Lifecycle phase of an active @Bot handoff tracked across main turns and dispatched work. */
 export type BotHandoffPhase = 'awaiting_main' | 'waiting_requests' | 'awaiting_summary'
 
@@ -176,11 +185,17 @@ export interface BotHandoffRecord {
   id: string
   botId: string
   sourceSessionId: string
+  /** Bot work request whose session handed this job off, when handed from a work session. */
+  sourceRequestId?: string
+  /** Parent main-chat hand-off whose turn handed this job off, when handed from main chat. */
+  parentHandoffId?: string
   entryId: string
   prompt: string
   phase: BotHandoffPhase
   /** Ordered BotRequest IDs dispatched by the Bot on behalf of this handoff. */
   requestIds: string[]
+  /** Settled nested child hand-offs spawned during this hand-off's main turns. */
+  childHandoffs?: BotChildHandoffOutcome[]
   /** Highest level work for this hand-off may run at: no wider than the session that handed it. */
   callerLevel?: BotGrantLevel
   /** The Bot that handed it; null when one of the user's own sessions did. */
@@ -455,10 +470,15 @@ interface HandoffsEnvelope {
   handoffs: BotHandoffRecord[]
   /** Absent from files written before hand-offs were kept once they ended. */
   history?: BotHandoffView[]
+  /** Settled nested child hand-offs keyed by parent work request ID until that request finishes. */
+  requestChildHandoffs?: Record<string, BotChildHandoffOutcome[]>
 }
 
 /** How many ended hand-offs are kept, the newest. */
 export const MAX_HANDOFF_HISTORY = 300
+
+/** Maximum length of a hand-off result summary carried in reports and nested outcomes. */
+export const BOT_HANDOFF_RESULT_CHARS = 20_000
 
 /** Bot 临时目录默认最大体积配额（256 MiB）。 */
 export const DEFAULT_TEMP_MAX_BYTES = 256 * 1024 * 1024
@@ -1473,6 +1493,44 @@ function isTime(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
+function parseChildHandoffOutcome(raw: unknown): BotChildHandoffOutcome | null {
+  if (!isRecord(raw)) return null
+  if (
+    typeof raw.id !== 'string' ||
+    raw.id.length === 0 ||
+    typeof raw.botId !== 'string' ||
+    !BOT_ID_RE.test(raw.botId) ||
+    typeof raw.title !== 'string' ||
+    (raw.status !== 'completed' && raw.status !== 'failed')
+  ) {
+    return null
+  }
+  const summary =
+    typeof raw.summary === 'string' && raw.summary.length > 0
+      ? raw.summary.slice(0, BOT_HANDOFF_RESULT_CHARS)
+      : null
+  return {
+    id: raw.id,
+    botId: raw.botId,
+    title: raw.title.slice(0, BOT_HANDOFF_TITLE_CHARS),
+    status: raw.status,
+    summary,
+  }
+}
+
+function parseChildHandoffOutcomes(raw: unknown): BotChildHandoffOutcome[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: BotChildHandoffOutcome[] = []
+  for (const item of raw) {
+    const parsed = parseChildHandoffOutcome(item)
+    if (!parsed || seen.has(parsed.id)) continue
+    seen.add(parsed.id)
+    out.push(parsed)
+  }
+  return out
+}
+
 function parseHandoff(raw: unknown): BotHandoffRecord | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
@@ -1501,6 +1559,7 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
       }
     }
   }
+  const childHandoffs = parseChildHandoffOutcomes(o.childHandoffs)
   const createdAt =
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
   const updatedAt =
@@ -1512,10 +1571,17 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     id: o.id,
     botId: o.botId,
     sourceSessionId: o.sourceSessionId,
+    ...(typeof o.sourceRequestId === 'string' && o.sourceRequestId.length > 0
+      ? { sourceRequestId: o.sourceRequestId }
+      : {}),
+    ...(typeof o.parentHandoffId === 'string' && o.parentHandoffId.length > 0
+      ? { parentHandoffId: o.parentHandoffId }
+      : {}),
     entryId: o.entryId,
     prompt,
     phase: o.phase,
     requestIds,
+    ...(childHandoffs.length > 0 ? { childHandoffs } : {}),
     // A hand-off saved before levels existed stays read-only rather than reaching the grant.
     callerLevel: isBotGrantLevel(o.callerLevel) ? o.callerLevel : 'read',
     fromBotId,
@@ -2402,9 +2468,10 @@ export class BotStorage {
   async loadHandoffLedger(): Promise<{
     handoffs: BotHandoffRecord[]
     history: BotHandoffView[]
+    requestChildHandoffs: Record<string, BotChildHandoffOutcome[]>
   }> {
     const text = await readText(this.handoffsFile)
-    if (!text) return { handoffs: [], history: [] }
+    if (!text) return { handoffs: [], history: [], requestChildHandoffs: {} }
     try {
       const parsed = JSON.parse(text) as Partial<HandoffsEnvelope>
       const handoffs = Array.isArray(parsed.handoffs)
@@ -2419,10 +2486,18 @@ export class BotStorage {
             .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
             .slice(0, MAX_HANDOFF_HISTORY)
         : []
-      return { handoffs, history }
+      const requestChildHandoffs: Record<string, BotChildHandoffOutcome[]> = {}
+      if (isRecord(parsed.requestChildHandoffs)) {
+        for (const [reqId, rawOutcomes] of Object.entries(parsed.requestChildHandoffs)) {
+          if (!reqId) continue
+          const outcomes = parseChildHandoffOutcomes(rawOutcomes)
+          if (outcomes.length > 0) requestChildHandoffs[reqId] = outcomes
+        }
+      }
+      return { handoffs, history, requestChildHandoffs }
     } catch (error) {
       this.log('warn', `Could not read bot handoffs ledger: ${(error as Error).message}`)
-      return { handoffs: [], history: [] }
+      return { handoffs: [], history: [], requestChildHandoffs: {} }
     }
   }
 
@@ -2430,12 +2505,20 @@ export class BotStorage {
   async saveHandoffs(
     handoffs: readonly BotHandoffRecord[],
     history: readonly BotHandoffView[] = [],
+    requestChildHandoffs?: Record<string, BotChildHandoffOutcome[]>,
   ): Promise<void> {
     const ordered = [...handoffs].sort((a, b) => a.createdAt - b.createdAt)
     const ended = [...history]
       .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
       .slice(0, MAX_HANDOFF_HISTORY)
-    const payload: HandoffsEnvelope = { version: 1, handoffs: ordered, history: ended }
+    const hasChildOutcomes =
+      requestChildHandoffs !== undefined && Object.keys(requestChildHandoffs).length > 0
+    const payload: HandoffsEnvelope = {
+      version: 1,
+      handoffs: ordered,
+      history: ended,
+      ...(hasChildOutcomes ? { requestChildHandoffs } : {}),
+    }
     await writeFileAtomic(this.handoffsFile, `${JSON.stringify(payload)}\n`)
   }
 
