@@ -5,6 +5,7 @@
 import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount, ProviderBalance } from '@shared/agent-host'
 import type { MarketServer } from '@shared/marketplace'
@@ -7679,5 +7680,165 @@ describe('autonomous turns and dynamic MCP approvals', () => {
     const unrestricted = server.sent('thread/start')[1] as { config: Record<string, unknown> }
     expect(unrestricted.config.features).not.toHaveProperty('computer_use')
     expect(unrestricted.config).not.toHaveProperty('plugins')
+  })
+
+  it('rejects uninitialized and closed calls with AgentRequestError(closed) without leaking undefined-promise errors (#7734)', async () => {
+    const server = new FakeAppServer()
+    const h = hooks()
+    const connection = new CodexConnection(server.transport, h.value, {
+      spec: SPEC,
+      env: { HOME: '/home' },
+      platform: 'win32',
+    })
+
+    // Calling request() before initialize() fails cleanly as closed and sends no RPC.
+    await expect(connection.request('config/read', {})).rejects.toMatchObject({
+      name: 'AgentRequestError',
+      kind: 'closed',
+    })
+    expect(server.sent('config/read')).toEqual([])
+
+    // readAuthStatus() before initialize() does not crash or log fallback warnings.
+    await connection.readAuthStatus({ force: true })
+    expect(server.sent('account/read')).toEqual([])
+    expect(h.logs).toEqual([])
+
+    // Initialize, then close: subsequent config/read and account/read stay cleanly guarded.
+    await connection.initialize('1.2.3')
+    await connection.readAuthStatus()
+    expect(server.sent('account/read')).toHaveLength(1)
+
+    connection.close()
+    await expect(connection.request('config/read', {})).rejects.toMatchObject({
+      name: 'AgentRequestError',
+      kind: 'closed',
+    })
+    await connection.readAuthStatus({ force: true })
+    expect(server.sent('account/read')).toHaveLength(1)
+    expect(h.logs).toEqual([])
+  })
+
+  it('converts synchronous writer undefined-promise throws into closed state across account/read and autoCompact config/read (#7734)', async () => {
+    let failWrites = false
+    let closeCalls = 0
+    const server = new FakeAppServer()
+    const rawWriter = server.transport.stream.writable.getWriter()
+    const flakyTransport = {
+      kind: 'messages' as const,
+      stream: {
+        readable: server.transport.stream.readable,
+        writable: {
+          getWriter() {
+            return {
+              write(chunk: unknown) {
+                if (failWrites) {
+                  throw new TypeError("Cannot read properties of undefined (reading 'promise')")
+                }
+                return rawWriter.write(chunk)
+              },
+              close() {
+                return rawWriter.close()
+              },
+            } as unknown as WritableStreamDefaultWriter<unknown>
+          },
+        } as unknown as WritableStream<unknown>,
+      },
+      close() {
+        closeCalls++
+        server.transport.close()
+      },
+    }
+
+    const h = hooks()
+    const connection = new CodexConnection(flakyTransport, h.value, {
+      spec: SPEC,
+      env: { HOME: '/home' },
+      platform: 'win32',
+    })
+    await connection.initialize('1.2.3')
+    await connection.readAuthStatus()
+    const accountReadsBeforeFailure = server.sent('account/read').length
+
+    // Trigger the synchronous writer failure during forced account/read token refresh.
+    failWrites = true
+    await connection.readAuthStatus({ force: true })
+    expect(connection.isClosed).toBe(true)
+    await connection.closed
+    expect(closeCalls).toBeGreaterThanOrEqual(1)
+    expect(server.sent('account/read')).toHaveLength(accountReadsBeforeFailure)
+    expect(h.logs.some((line) => line.includes("reading 'promise'"))).toBe(false)
+    expect(h.logs.some((line) => line.includes('falling back to cached auth'))).toBe(false)
+
+    // Subsequent autoCompact config/read sees a clean closed error, never the raw TypeError.
+    const err = await connection.request('config/read', {}).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(AgentRequestError)
+    expect((err as AgentRequestError).kind).toBe('closed')
+    expect((err as Error).message).not.toContain("reading 'promise'")
+  })
+
+  it('handles direct stdio transport end-to-end for account/read and config/read including broken stdin (#7734)', async () => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    let buffer = ''
+    stdin.setEncoding('utf8')
+    stdin.on('data', (chunk: string) => {
+      buffer += chunk
+      for (;;) {
+        const idx = buffer.indexOf('\n')
+        if (idx === -1) break
+        const line = buffer.slice(0, idx).trim()
+        buffer = buffer.slice(idx + 1)
+        if (!line) continue
+        const msg = JSON.parse(line) as { id?: number; method?: string }
+        if (msg.id === undefined) continue
+        if (msg.method === 'initialize') {
+          stdout.write(
+            `${JSON.stringify({ id: msg.id, result: { userAgent: 'codex/0.175.0' } })}\n`,
+          )
+        } else if (msg.method === 'account/read') {
+          stdout.write(
+            `${JSON.stringify({
+              id: msg.id,
+              result: {
+                account: { type: 'chatgpt', email: 'win@example.com', planType: 'plus' },
+                requiresOpenaiAuth: true,
+              },
+            })}\n`,
+          )
+        } else if (msg.method === 'config/read') {
+          stdout.write(
+            `${JSON.stringify({
+              id: msg.id,
+              result: { config: { model_auto_compact_token_limit: 120000 } },
+            })}\n`,
+          )
+        }
+      }
+    })
+
+    const h = hooks()
+    const connection = new CodexConnection({ kind: 'stdio', stdin, stdout }, h.value, {
+      spec: SPEC,
+      env: { HOME: '/home' },
+      platform: 'win32',
+    })
+    await connection.initialize('1.2.3')
+    await connection.readAuthStatus()
+    expect(h.accounts.at(-1)).toEqual({
+      kind: 'account',
+      label: 'ChatGPT Plus',
+      email: 'win@example.com',
+    })
+    const cfg = await connection.request<{ config: Record<string, unknown> }>('config/read', {})
+    expect(cfg.config.model_auto_compact_token_limit).toBe(120000)
+
+    // Destroying stdin transitions the connection to closed cleanly without undefined-promise errors.
+    stdin.destroy(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))
+    const err = await connection.request('config/read', {}).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(AgentRequestError)
+    expect((err as AgentRequestError).kind).toBe('closed')
+    expect(connection.isClosed).toBe(true)
+    await connection.readAuthStatus({ force: true })
+    expect(h.logs.some((line) => line.includes("reading 'promise'"))).toBe(false)
   })
 })

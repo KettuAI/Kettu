@@ -986,12 +986,16 @@ export class CodexConnection implements AgentConnection {
   ) {
     const { stream, close } = messageStream(transport)
     this.closeTransport = close
-    this.rpc = new RpcPeer(stream, {
-      notification: (method, params) => this.onNotification(method, params),
-      request: (method, params, id, signal) => this.onRequest(method, params, id, signal),
-      traffic: (direction, message) => hooks.traffic(direction, message),
-      log: (level, message) => hooks.log(level, message),
-    })
+    this.rpc = new RpcPeer(
+      stream,
+      {
+        notification: (method, params) => this.onNotification(method, params),
+        request: (method, params, id, signal) => this.onRequest(method, params, id, signal),
+        traffic: (direction, message) => hooks.traffic(direction, message),
+        log: (level, message) => hooks.log(level, message),
+      },
+      () => this.closeTransport(),
+    )
     void this.rpc.closed.then(() => {
       const closedError = new AgentRequestError('closed', 'The agent connection closed')
       for (const record of this.threads.values()) {
@@ -1054,6 +1058,12 @@ export class CodexConnection implements AgentConnection {
   }
 
   private async call<T>(method: string, params?: unknown): Promise<T> {
+    if (this.isClosed) {
+      throw new AgentRequestError('closed', 'The agent connection closed')
+    }
+    if (!this.initialized && method !== 'initialize') {
+      throw new AgentRequestError('closed', 'The agent connection is not initialized')
+    }
     try {
       return await this.rpc.request<T>(method, params)
     } catch (error) {
@@ -1084,11 +1094,15 @@ export class CodexConnection implements AgentConnection {
         optOutNotificationMethods: OPTED_OUT,
       },
     })
+    if (signal) void answer.catch(() => {})
     const response = await (signal
       ? Promise.race([
           answer,
           new Promise<never>((_, reject) => {
-            if (signal.aborted) reject(signal.reason as Error)
+            if (signal.aborted) {
+              reject(signal.reason as Error)
+              return
+            }
             signal.addEventListener('abort', () => reject(signal.reason as Error), { once: true })
           }),
         ])
@@ -1305,7 +1319,7 @@ export class CodexConnection implements AgentConnection {
       if (seq !== this.accountReadSeq) return this.account
       return this.applyAccountResponse(response)
     } catch (error) {
-      if (!this.isClosed) {
+      if (!this.isClosed && !(error instanceof AgentRequestError && error.kind === 'closed')) {
         this.hooks.log('warn', `Could not read the Codex account: ${(error as Error).message}`)
       }
       return null

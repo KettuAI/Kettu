@@ -5,6 +5,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { AgentRequestError } from '../connection'
+import { CodexConnection } from '../codex/connection'
+import { FakeAppServer } from '../testing/fake-app-server'
 import { sameConfigValue, setConfigValue } from './config-files'
 import { readAutoCompact, writeAutoCompact, type CompactPlace } from './settings'
 import { heldValue } from './targets'
@@ -215,5 +218,104 @@ describe('auto-compact YAML config preservation', () => {
     expect(sameConfigValue(1n, 0.8)).toBe(false)
     expect(heldValue(1n, 'fraction')).toEqual({ value: 100 })
     expect(heldValue(10n ** 400n, undefined)).toBeNull()
+  })
+
+  it('reconnects Codex readAutoCompact and writeAutoCompact when the first connection closes or hits a broken writer (#7734)', async () => {
+    const firstServer = new FakeAppServer()
+    const rawWriter = firstServer.transport.stream.writable.getWriter()
+    let breakFirst = false
+    const flakyConnection = new CodexConnection(
+      {
+        kind: 'messages',
+        stream: {
+          readable: firstServer.transport.stream.readable,
+          writable: {
+            getWriter() {
+              return {
+                write(chunk: unknown) {
+                  if (breakFirst) {
+                    throw new TypeError("Cannot read properties of undefined (reading 'promise')")
+                  }
+                  return rawWriter.write(chunk)
+                },
+                close() {
+                  return rawWriter.close()
+                },
+              } as unknown as WritableStreamDefaultWriter<unknown>
+            },
+          } as unknown as WritableStream<unknown>,
+        },
+        close: () => firstServer.transport.close(),
+      },
+      { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    )
+    await flakyConnection.initialize('1.2.3')
+    breakFirst = true
+
+    const secondServer = new FakeAppServer()
+    let storedLimit: number | null = 150000
+    secondServer.on('config/read', () => ({
+      config: storedLimit === null ? {} : { model_auto_compact_token_limit: storedLimit },
+    }))
+    secondServer.on('config/value/write', (params) => {
+      storedLimit = (params as { value: number | null }).value
+      return {}
+    })
+    const freshConnection = new CodexConnection(secondServer.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    await freshConnection.initialize('1.2.3')
+
+    let acquires = 0
+    const codexPlace: CompactPlace = {
+      harness: 'codex',
+      file: '',
+      version: '0.175.0',
+      config: undefined,
+      codex: async () => {
+        acquires++
+        const conn = acquires === 1 ? flakyConnection : freshConnection
+        return conn.request.bind(conn)
+      },
+    }
+
+    const read = await readAutoCompact(codexPlace)
+    expect(acquires).toBe(2)
+    expect(flakyConnection.isClosed).toBe(true)
+    expect(read.all).toBe(150000)
+
+    // writeAutoCompact also retries once if its acquired Codex connection is already closed.
+    let writeAcquires = 0
+    const writePlace: CompactPlace = {
+      ...codexPlace,
+      codex: async () => {
+        writeAcquires++
+        const conn = writeAcquires === 1 ? flakyConnection : freshConnection
+        return conn.request.bind(conn)
+      },
+    }
+    await writeAutoCompact(writePlace, { model: null, value: 180000 })
+    expect(writeAcquires).toBe(2)
+    expect(storedLimit).toBe(180000)
+
+    // Non-closed agent errors are surfaced immediately without retrying.
+    let errAcquires = 0
+    await expect(
+      readAutoCompact({
+        ...codexPlace,
+        codex: async () => {
+          errAcquires++
+          return async () => {
+            throw new AgentRequestError('agent_error', 'config unavailable')
+          }
+        },
+      }),
+    ).rejects.toThrow('config unavailable')
+    expect(errAcquires).toBe(1)
+
+    freshConnection.close()
   })
 })

@@ -10,6 +10,7 @@ import {
   writeClaudeSetting,
   type ListedModel,
 } from '../claude/user-settings'
+import { AgentRequestError } from '../connection'
 import { t } from '../i18n'
 import type { CodexRequest } from '../codex/rpc'
 import { versionAtLeast } from '../versions'
@@ -81,6 +82,21 @@ function settings(
   }
 }
 
+async function codexAutoCompactRequest<T>(
+  codex: () => Promise<CodexRequest>,
+  method: string,
+  params: Record<string, unknown>,
+): Promise<T> {
+  const request = await codex()
+  try {
+    return await request<T>(method, params)
+  } catch (error) {
+    if (!(error instanceof AgentRequestError && error.kind === 'closed')) throw error
+    const retry = await codex()
+    return retry<T>(method, params)
+  }
+}
+
 export async function readAutoCompact(place: CompactPlace): Promise<AutoCompactSettings> {
   const spec = specOf(place.harness)
   if (place.harness === 'claude-code') {
@@ -98,9 +114,12 @@ export async function readAutoCompact(place: CompactPlace): Promise<AutoCompactS
     )
   }
   if (place.harness === 'codex') {
-    const request = await place.codex!()
-    const read = await request<{ config: Record<string, unknown> }>('config/read', {})
-    const raw = read.config[CODEX_KEY]
+    const read = await codexAutoCompactRequest<{ config?: Record<string, unknown> }>(
+      place.codex!,
+      'config/read',
+      {},
+    )
+    const raw = read?.config?.[CODEX_KEY]
     return settings(spec, null, typeof raw === 'number' ? { value: raw } : null, null)
   }
   if (place.harness === 'deepseek') {
@@ -151,8 +170,7 @@ export async function writeAutoCompact(
   if (place.harness === 'claude-code') {
     await writeClaudeSetting(place.file, { setting: 'autoCompactWindow', ...change })
   } else if (place.harness === 'codex') {
-    const request = await place.codex!()
-    await request('config/value/write', {
+    await codexAutoCompactRequest(place.codex!, 'config/value/write', {
       keyPath: CODEX_KEY,
       value: change.value,
       mergeStrategy: 'replace',
