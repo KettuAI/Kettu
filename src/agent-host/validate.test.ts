@@ -800,6 +800,12 @@ describe('createValidators', () => {
     rejects(() => update({ name: '' }))
     rejects(() => update({ name: 'Two\nlines' }))
     rejects(() => update({ description: 'x'.repeat(121) }))
+    // A changed line has to fit the one-line limit, counted in characters.
+    expect(update({ description: '\u{1F600}'.repeat(50) })).toMatchObject({
+      change: { description: '\u{1F600}'.repeat(50) },
+    })
+    rejects(() => update({ description: 'x'.repeat(51) }))
+    rejects(() => update({ description: '\u{1F600}'.repeat(51) }))
     rejects(() => update({ about: 'x'.repeat(4001) }))
   })
 

@@ -2754,6 +2754,10 @@ function listingChange(value: unknown): ListingChange {
   const o = fields(value)
   const name = listingLine(o, 'name', LISTING_NAME_CHARS)
   const description = listingLine(o, 'description', LISTING_DESCRIPTION_CHARS)
+  // A line already listed may be longer, but one that is changed has to fit.
+  if (description !== undefined && lineLength(description.trim()) > LISTING_LINE_CHARS) {
+    throw invalidParams(`description must be at most ${LISTING_LINE_CHARS} characters`)
+  }
   if (
     o.about !== undefined &&
     (typeof o.about !== 'string' || o.about.length > LISTING_ABOUT_CHARS)
