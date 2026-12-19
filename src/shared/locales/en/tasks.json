@@ -147,6 +147,7 @@
     "picking": "It waits for the step before it to pick who does it.",
     "hostOffline": "Host “{{host}}” is offline. The step starts once it reconnects.",
     "hostUnknown": "Host “{{host}}” isn’t paired with this computer. Pair it or pin another host.",
+    "projectUnknown": "Project “{{project}}” wasn’t found on host “{{host}}”. Check the step’s remote project setting or add it on that host, then retry.",
     "pin": "Switch agent / custom model…",
     "runLocal": "Run locally instead",
     "ignoreLimit": "Ignore limit and continue",
