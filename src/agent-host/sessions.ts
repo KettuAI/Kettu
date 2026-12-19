@@ -42005,6 +42005,7 @@ export class SessionManager {
   /**
    * Archives every idle/finished sub-session under `parentId` without touching running
    * sub-sessions, sessions with active background work, excluded sessions (or their ancestors),
+   * failed/auth-required sessions (or their ancestors) when `includeFailed` is false,
    * or unrelated user sessions. When `options.by` is set (agent tool caller), scope stays
    * restricted to direct `startedBy` children.
    */
@@ -42024,6 +42025,44 @@ export class SessionManager {
       'running',
       'awaiting_permission',
     ])
+    const isFailed = (status: SessionStatus): boolean =>
+      status === 'failed' || status === 'auth_required'
+    const hasWaiting = (rec: SessionRecord): boolean => {
+      const live = this.live.get(rec.id)
+      const persisted =
+        !live && rec.archivedAt === undefined ? (rec.waitingDecisions?.length ?? 0) : 0
+      const cards = this.deps.cards?.waiting(rec.id) ?? 0
+      return (live ? this.waitingCountOf(live, this.now()) : persisted) + cards > 0
+    }
+    const skipReason = (record: SessionRecord, child: ToolSession): string | null => {
+      if (excluded.has(child.id)) return 'excluded'
+      if (child.origin === 'bot_main') return 'bot main conversation'
+      if (working.has(child.status) || hasWaiting(record)) {
+        const reason = working.has(child.status) ? child.status : 'awaiting_permission'
+        return `still running (${reason})`
+      }
+      if (!includeFailed && isFailed(child.status)) return 'failed'
+      const descendants = this.descendants(child.id).filter(
+        (desc) => !this.isArchived(desc) && !this.live.get(desc.id)?.prepared,
+      )
+      if (descendants.some((desc) => excluded.has(desc.id))) return 'excluded'
+      if (descendants.some((desc) => desc.origin === 'bot_main')) return 'bot main conversation'
+      if (
+        descendants.some((desc) => working.has(this.toolSession(desc).status) || hasWaiting(desc))
+      ) {
+        return 'still running (descendant)'
+      }
+      if (
+        !includeFailed &&
+        descendants.some(
+          (desc) => desc.origin !== 'subagent' && isFailed(this.toolSession(desc).status),
+        )
+      ) {
+        return 'failed (descendant)'
+      }
+      if (this.runningWork([child.id]).length > 0) return 'has running background work'
+      return null
+    }
     const archived: Array<{ id: string; title: string }> = []
     const skipped: Array<{ id: string; title: string; reason: string }> = []
 
@@ -42033,25 +42072,11 @@ export class SessionManager {
       )
       for (const child of children) {
         const title = child.title ?? 'Untitled session'
-        if (excluded.has(child.id)) {
-          skipped.push({ id: child.id, title, reason: 'excluded' })
-          continue
-        }
-        if (child.origin === 'bot_main') {
-          skipped.push({ id: child.id, title, reason: 'bot main conversation' })
-          continue
-        }
-        if (working.has(child.status)) {
-          skipped.push({ id: child.id, title, reason: `still running (${child.status})` })
-          continue
-        }
-        if (!includeFailed && (child.status === 'failed' || child.status === 'auth_required')) {
-          skipped.push({ id: child.id, title, reason: 'failed' })
-          continue
-        }
-        const running = this.runningWork([child.id])
-        if (running.length > 0) {
-          skipped.push({ id: child.id, title, reason: 'has running background work' })
+        const record = this.live.get(child.id)?.record ?? this.records.get(child.id)
+        if (!record || this.isArchived(record) || this.live.get(record.id)?.prepared) continue
+        const reason = skipReason(record, child)
+        if (reason !== null) {
+          skipped.push({ id: child.id, title, reason })
           continue
         }
         try {
@@ -42070,14 +42095,6 @@ export class SessionManager {
 
     if (this.isArchived(rootRecord)) {
       return { archived, skipped }
-    }
-
-    const hasWaiting = (rec: SessionRecord): boolean => {
-      const live = this.live.get(rec.id)
-      const persisted =
-        !live && rec.archivedAt === undefined ? (rec.waitingDecisions?.length ?? 0) : 0
-      const cards = this.deps.cards?.waiting(rec.id) ?? 0
-      return (live ? this.waitingCountOf(live, this.now()) : persisted) + cards > 0
     }
 
     const visited = new Set<string>([parentId])
@@ -42105,7 +42122,7 @@ export class SessionManager {
       for (const record of collectDirectRecords(nodeId, includeStarted)) {
         if (visited.has(record.id)) continue
         visited.add(record.id)
-        if (record.archivedAt !== undefined || this.live.get(record.id)?.prepared) continue
+        if (this.isArchived(record) || this.live.get(record.id)?.prepared) continue
         if (record.origin === 'subagent') {
           await visit(record.id, false)
           continue
@@ -42113,47 +42130,9 @@ export class SessionManager {
 
         const child = this.toolSession(record)
         const title = child.title ?? 'Untitled session'
-        if (excluded.has(child.id)) {
-          skipped.push({ id: child.id, title, reason: 'excluded' })
-          await visit(child.id, false)
-          continue
-        }
-        if (child.origin === 'bot_main') {
-          skipped.push({ id: child.id, title, reason: 'bot main conversation' })
-          await visit(child.id, false)
-          continue
-        }
-        if (working.has(child.status) || hasWaiting(record)) {
-          const reason = working.has(child.status) ? child.status : 'awaiting_permission'
-          skipped.push({ id: child.id, title, reason: `still running (${reason})` })
-          await visit(child.id, false)
-          continue
-        }
-        if (!includeFailed && (child.status === 'failed' || child.status === 'auth_required')) {
-          skipped.push({ id: child.id, title, reason: 'failed' })
-          await visit(child.id, false)
-          continue
-        }
-        const descendants = this.descendants(child.id)
-        if (descendants.some((desc) => excluded.has(desc.id))) {
-          skipped.push({ id: child.id, title, reason: 'excluded' })
-          await visit(child.id, false)
-          continue
-        }
-        if (
-          descendants.some(
-            (desc) =>
-              desc.archivedAt === undefined &&
-              (working.has(this.toolSession(desc).status) || hasWaiting(desc)),
-          )
-        ) {
-          skipped.push({ id: child.id, title, reason: 'still running (descendant)' })
-          await visit(child.id, false)
-          continue
-        }
-        const running = this.runningWork([child.id])
-        if (running.length > 0) {
-          skipped.push({ id: child.id, title, reason: 'has running background work' })
+        const reason = skipReason(record, child)
+        if (reason !== null) {
+          skipped.push({ id: child.id, title, reason })
           await visit(child.id, false)
           continue
         }

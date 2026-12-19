@@ -6,6 +6,7 @@ import type {
   AgentStatus,
   KettuRole,
   RunningWork,
+  SessionSummary,
   SessionUsageItem,
 } from '@shared/agent-host'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
@@ -7686,6 +7687,231 @@ describe('start_session replaces and archive_completed_subsessions (#5825)', () 
         expect.objectContaining({ id: 'rem-failed', reason: 'failed (include_failed is false)' }),
       ]),
     })
+  })
+
+  it('preserves local and remote children with failed or excluded descendants when include_failed is false (#7548)', async () => {
+    const { tools, archivedIds } = buildHarness({
+      sessions: [
+        { ...session('starter', null), status: 'running', origin: 'user' },
+        { ...session('child-clean', 'starter'), title: 'Clean Child', status: 'ready' },
+        {
+          ...session('child-with-failed', 'starter'),
+          title: 'Child With Failed Grandchild',
+          status: 'ready',
+        },
+        {
+          ...session('grand-failed', null),
+          parentId: 'child-with-failed',
+          title: 'Failed Grandchild',
+          status: 'failed',
+        },
+        {
+          ...session('child-with-auth', 'starter'),
+          title: 'Child With Auth Grandchild',
+          status: 'ready',
+        },
+        {
+          ...session('grand-auth', null),
+          parentId: 'child-with-auth',
+          title: 'Auth Grandchild',
+          status: 'auth_required',
+        },
+        {
+          ...session('child-with-deep-fail', 'starter'),
+          title: 'Child With Deep Fail',
+          status: 'ready',
+        },
+        {
+          ...session('mid-ok', null),
+          parentId: 'child-with-deep-fail',
+          title: 'Mid OK',
+          status: 'ready',
+        },
+        {
+          ...session('great-grand-fail', null),
+          parentId: 'mid-ok',
+          title: 'Great-Grand Fail',
+          status: 'failed',
+        },
+        {
+          ...session('child-with-excluded', 'starter'),
+          title: 'Child With Excluded Grandchild',
+          status: 'ready',
+        },
+        {
+          ...session('grand-excluded', null),
+          parentId: 'child-with-excluded',
+          title: 'Excluded Grandchild',
+          status: 'ready',
+        },
+      ],
+    })
+
+    const passFalse = await tools.call(caller, 'archive_completed_subsessions', {
+      include_failed: false,
+      exclude: ['grand-excluded'],
+    })
+    expect(passFalse.isError).toBeUndefined()
+    expect(archivedIds).toEqual(['child-clean'])
+    expect(passFalse.structuredContent).toEqual({
+      archived: [{ id: 'child-clean', title: 'Clean Child' }],
+      skipped: expect.arrayContaining([
+        expect.objectContaining({
+          id: 'child-with-failed',
+          reason: 'failed descendant (include_failed is false)',
+        }),
+        expect.objectContaining({
+          id: 'child-with-auth',
+          reason: 'failed descendant (include_failed is false)',
+        }),
+        expect.objectContaining({
+          id: 'child-with-deep-fail',
+          reason: 'failed descendant (include_failed is false)',
+        }),
+        expect.objectContaining({ id: 'child-with-excluded', reason: 'excluded' }),
+      ]),
+    })
+
+    // With include_failed: true, failed subtrees archive while excluded subtree stays protected.
+    const passTrue = await tools.call(caller, 'archive_completed_subsessions', {
+      include_failed: true,
+      exclude: ['grand-excluded'],
+    })
+    expect(passTrue.isError).toBeUndefined()
+    expect(archivedIds).toEqual([
+      'child-clean',
+      'child-with-failed',
+      'child-with-auth',
+      'child-with-deep-fail',
+    ])
+    expect(passTrue.structuredContent).toEqual({
+      archived: [
+        { id: 'child-with-failed', title: 'Child With Failed Grandchild' },
+        { id: 'child-with-auth', title: 'Child With Auth Grandchild' },
+        { id: 'child-with-deep-fail', title: 'Child With Deep Fail' },
+      ],
+      skipped: [expect.objectContaining({ id: 'child-with-excluded', reason: 'excluded' })],
+    })
+
+    // Remote host batch archive also protects idle children with failed or excluded descendants.
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'host-remote-7548',
+      name: 'Remote Box 7548',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/app', name: 'app' }],
+      agents: [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          ready: true,
+          mcp: true,
+          status: 'ready',
+        },
+      ],
+      load: null,
+    }
+    const remoteArchived: string[] = []
+    const mkRemote = (
+      id: string,
+      title: string,
+      status: SessionSummary['status'],
+      parentId: string | null = null,
+    ): SessionSummary => ({
+      id,
+      agentId: 'codex',
+      projectPath: '/srv/app',
+      scratch: false,
+      title,
+      status,
+      attention: 'none',
+      permissionCount: 0,
+      createdAt: 100,
+      updatedAt: 200,
+      parentId,
+      origin: 'user',
+      routine: null,
+      task: null,
+      description: null,
+      missing: false,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: null,
+      effort: null,
+      pinnedAt: null,
+      archivedAt: null,
+      acpSessionId: `acp-${id}`,
+      plan: null,
+      turnStartedAt: null,
+      activity: null,
+      phase: null,
+    })
+    const remoteList: SessionSummary[] = [
+      mkRemote('rem-clean', 'Remote Clean', 'ready'),
+      mkRemote('rem-parent-fail', 'Remote Parent Fail', 'ready'),
+      mkRemote('rem-grand-fail', 'Remote Grand Fail', 'failed', 'rem-parent-fail'),
+      mkRemote('rem-parent-auth', 'Remote Parent Auth', 'ready'),
+      mkRemote('rem-grand-auth', 'Remote Grand Auth', 'auth_required', 'rem-parent-auth'),
+      mkRemote('rem-parent-excl', 'Remote Parent Excl', 'ready'),
+      mkRemote('rem-grand-excl', 'Remote Grand Excl', 'ready', 'rem-parent-excl'),
+    ]
+    const remoteOwned = new Set([
+      'rem-clean',
+      'rem-parent-fail',
+      'rem-parent-auth',
+      'rem-parent-excl',
+    ])
+    const remoteHarness = buildHarness({
+      sessions: [{ ...session('starter', null), status: 'running' }],
+      dispatcher: {
+        resolveHost: vi.fn(async () => remoteHost),
+        listTargets: vi.fn(async () => [remoteHost]),
+        isRemoteStartedBy: vi.fn((_owner, _hostId, id) => remoteOwned.has(id)),
+        listRemoteSessions: vi.fn(async () =>
+          remoteList.map((item) => ({
+            ...item,
+            archivedAt: remoteArchived.includes(item.id) ? 99 : null,
+          })),
+        ),
+        archiveRemoteSession: vi.fn(async (_owner, _hostId, id) => {
+          remoteArchived.push(id)
+        }),
+      },
+    })
+
+    const remFalse = await remoteHarness.tools.call(caller, 'archive_completed_subsessions', {
+      host: 'Remote Box 7548',
+      include_failed: false,
+      exclude: ['rem-grand-excl'],
+    })
+    expect(remFalse.isError).toBeUndefined()
+    expect(remoteArchived).toEqual(['rem-clean'])
+    expect(remFalse.structuredContent).toEqual({
+      archived: [{ id: 'rem-clean', title: 'Remote Clean' }],
+      skipped: expect.arrayContaining([
+        expect.objectContaining({
+          id: 'rem-parent-fail',
+          reason: 'failed descendant (include_failed is false)',
+        }),
+        expect.objectContaining({
+          id: 'rem-parent-auth',
+          reason: 'failed descendant (include_failed is false)',
+        }),
+        expect.objectContaining({ id: 'rem-parent-excl', reason: 'excluded' }),
+      ]),
+    })
+
+    const remTrue = await remoteHarness.tools.call(caller, 'archive_completed_subsessions', {
+      host: 'Remote Box 7548',
+      include_failed: true,
+      exclude: ['rem-grand-excl'],
+    })
+    expect(remTrue.isError).toBeUndefined()
+    expect(remoteArchived).toEqual(['rem-clean', 'rem-parent-fail', 'rem-parent-auth'])
   })
 })
 

@@ -36426,6 +36426,444 @@ describe('multi-compaction forkCut and empty-answer request_user_input reconcili
 
     await sessions.shutdown()
   })
+
+  it('archiveCompletedSubsessions preserves failed and auth_required descendants across multi-level trees when includeFailed is false (#7548)', async () => {
+    const failAcpIds = new Set<string>([
+      'acp-failed-grandchild',
+      'acp-failed-mid',
+      'acp-failed-level3',
+      'acp-failed-under-subagent',
+    ])
+    const authAcpIds = new Set<string>(['acp-auth-grandchild'])
+    const targets = new Map<string, SessionTarget>()
+
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      close: () => {},
+      register: (acpId: string, target: SessionTarget) => {
+        targets.set(acpId, target)
+      },
+      unregister: (acpId: string) => {
+        targets.delete(acpId)
+      },
+      reopen: () => {},
+      newSession: vi.fn(async () => ({ sessionId: 'acp-unused', config: [] })),
+      setConfigOption: async () => [],
+      loadSession: vi.fn(async (acpId: string) => {
+        if (failAcpIds.has(acpId)) {
+          throw new AgentRequestError('agent_error', `Attach failed for ${acpId}`, -32000)
+        }
+        if (authAcpIds.has(acpId)) {
+          throw new HostError('auth_required', 'Sign in required')
+        }
+        return { config: [] }
+      }),
+      resumeSession: async () => ({ config: [] }),
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      cancel: async () => {},
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: false,
+      init: {
+        name: 'Codex',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: false,
+          closeSession: false,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    }
+    const agents = {
+      has: () => true,
+      assertEnabled: () => {},
+      name: () => 'Codex',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const mkRecord = (
+      id: string,
+      title: string,
+      parentId: string | null,
+      extra: Partial<SessionRecord> = {},
+    ): SessionRecord => ({
+      id,
+      agentId: 'codex',
+      acpSessionId: `acp-${id}`,
+      projectPath: '/repo',
+      title,
+      createdAt: 100,
+      updatedAt: 200,
+      lastViewedAt: null,
+      parentId,
+      origin: 'user',
+      description: null,
+      branch: null,
+      ...extra,
+    })
+
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        mkRecord('root', 'Root', null),
+        mkRecord('clean-child', 'Clean child', 'root'),
+        // Child succeeded + grandchild failed + succeeded sibling.
+        mkRecord('child-with-failed', 'Child with failed grandchild', 'root'),
+        mkRecord('failed-grandchild', 'Failed grandchild', 'child-with-failed'),
+        mkRecord('ok-sibling', 'Succeeded sibling', 'child-with-failed'),
+        // Child succeeded + grandchild auth_required.
+        mkRecord('child-with-auth', 'Child with auth grandchild', 'root'),
+        mkRecord('auth-grandchild', 'Auth grandchild', 'child-with-auth'),
+        // Child succeeded + grandchild failed + great-grandchild succeeded.
+        mkRecord('child-with-failed-mid', 'Child with failed mid', 'root'),
+        mkRecord('failed-mid', 'Failed mid grandchild', 'child-with-failed-mid'),
+        mkRecord('ok-great-grandchild', 'Succeeded great-grandchild', 'failed-mid'),
+        // 4-level deep failed descendant + succeeded sibling at depth 3.
+        mkRecord('level1', 'Level 1', 'root'),
+        mkRecord('level2', 'Level 2', 'level1'),
+        mkRecord('failed-level3', 'Failed level 3', 'level2'),
+        mkRecord('ok-level3', 'Succeeded level 3', 'level2'),
+        // Already-archived intermediate branch must not block its unarchived parent.
+        mkRecord('child-with-archived', 'Child with already-archived branch', 'root'),
+        mkRecord('archived-mid', 'Already archived mid', 'child-with-archived', {
+          archivedAt: 150,
+        }),
+        mkRecord('under-archived', 'Under archived mid', 'archived-mid'),
+        // Internal failed subagent vs standalone failed descendant reachable through a subagent.
+        mkRecord('child-with-failed-subagent', 'Child with failed internal subagent', 'root'),
+        mkRecord('child-with-subagent-parent', 'Child with subagent parent', 'root'),
+        mkRecord('bridge-subagent', 'Bridge subagent', 'child-with-subagent-parent', {
+          origin: 'subagent',
+        }),
+        mkRecord('failed-under-subagent', 'Failed under subagent', 'bridge-subagent'),
+      ],
+    })
+    await store.flush()
+
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+
+    for (const id of [
+      'failed-grandchild',
+      'failed-mid',
+      'failed-level3',
+      'failed-under-subagent',
+    ]) {
+      expect((await sessions.open(id)).session.status).toBe('failed')
+    }
+    expect((await sessions.open('auth-grandchild')).session.status).toBe('auth_required')
+
+    for (const id of [
+      'root',
+      'clean-child',
+      'child-with-failed',
+      'ok-sibling',
+      'child-with-auth',
+      'child-with-failed-mid',
+      'ok-great-grandchild',
+      'level1',
+      'level2',
+      'ok-level3',
+      'child-with-archived',
+      'child-with-failed-subagent',
+      'child-with-subagent-parent',
+    ]) {
+      expect((await sessions.open(id)).session.status).toBe('ready')
+    }
+    targets.get('acp-child-with-failed-subagent')!.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'acp-sub-fail-7548',
+          title: 'Internal failed subagent',
+          state: {
+            kind: 'idle',
+            stopReason: 'end_turn',
+            error: { message: 'Subagent error' },
+            tokens: null,
+          },
+        },
+      ],
+    })
+
+    // 1. includeFailed: false preserves every failed / auth_required descendant and its ancestors
+    // while archiving clean branches, completed siblings, and completed great-grandchildren.
+    const passFalse = await sessions.archiveCompletedSubsessions('root', {
+      includeFailed: false,
+    })
+    expect(passFalse.archived.map((item) => item.id).sort()).toEqual(
+      [
+        'clean-child',
+        'ok-sibling',
+        'ok-great-grandchild',
+        'ok-level3',
+        'child-with-archived',
+        'child-with-failed-subagent',
+      ].sort(),
+    )
+    expect(passFalse.skipped).toEqual(
+      expect.arrayContaining([
+        {
+          id: 'child-with-failed',
+          title: 'Child with failed grandchild',
+          reason: 'failed (descendant)',
+        },
+        { id: 'failed-grandchild', title: 'Failed grandchild', reason: 'failed' },
+        {
+          id: 'child-with-auth',
+          title: 'Child with auth grandchild',
+          reason: 'failed (descendant)',
+        },
+        { id: 'auth-grandchild', title: 'Auth grandchild', reason: 'failed' },
+        {
+          id: 'child-with-failed-mid',
+          title: 'Child with failed mid',
+          reason: 'failed (descendant)',
+        },
+        { id: 'failed-mid', title: 'Failed mid grandchild', reason: 'failed' },
+        { id: 'level1', title: 'Level 1', reason: 'failed (descendant)' },
+        { id: 'level2', title: 'Level 2', reason: 'failed (descendant)' },
+        { id: 'failed-level3', title: 'Failed level 3', reason: 'failed' },
+        {
+          id: 'child-with-subagent-parent',
+          title: 'Child with subagent parent',
+          reason: 'failed (descendant)',
+        },
+        { id: 'failed-under-subagent', title: 'Failed under subagent', reason: 'failed' },
+      ]),
+    )
+
+    for (const preserved of [
+      'child-with-failed',
+      'failed-grandchild',
+      'child-with-auth',
+      'auth-grandchild',
+      'child-with-failed-mid',
+      'failed-mid',
+      'level1',
+      'level2',
+      'failed-level3',
+      'child-with-subagent-parent',
+      'failed-under-subagent',
+    ]) {
+      expect(sessions.summary(preserved).archivedAt).toBeNull()
+      expect(sessions.sessionInfo(preserved)?.archived).toBe(false)
+    }
+    for (const archivedId of [
+      'clean-child',
+      'ok-sibling',
+      'ok-great-grandchild',
+      'ok-level3',
+      'child-with-archived',
+      'child-with-failed-subagent',
+    ]) {
+      expect(sessions.summary(archivedId).archivedAt).not.toBeNull()
+      expect(sessions.sessionInfo(archivedId)?.archived).toBe(true)
+    }
+
+    // 2. includeFailed: true with excludeIds protects only the excluded subtree and archives the rest.
+    const passTrueWithExclude = await sessions.archiveCompletedSubsessions('root', {
+      includeFailed: true,
+      excludeIds: ['auth-grandchild'],
+    })
+    expect(passTrueWithExclude.archived.map((item) => item.id).sort()).toEqual(
+      ['child-with-failed', 'child-with-failed-mid', 'level1', 'child-with-subagent-parent'].sort(),
+    )
+    expect(passTrueWithExclude.skipped).toEqual(
+      expect.arrayContaining([
+        { id: 'child-with-auth', title: 'Child with auth grandchild', reason: 'excluded' },
+        { id: 'auth-grandchild', title: 'Auth grandchild', reason: 'excluded' },
+      ]),
+    )
+    for (const cascaded of [
+      'child-with-failed',
+      'failed-grandchild',
+      'child-with-failed-mid',
+      'failed-mid',
+      'level1',
+      'level2',
+      'failed-level3',
+      'child-with-subagent-parent',
+      'failed-under-subagent',
+    ]) {
+      expect(sessions.sessionInfo(cascaded)?.archived).toBe(true)
+    }
+    expect(sessions.sessionInfo('child-with-auth')?.archived).toBe(false)
+    expect(sessions.sessionInfo('auth-grandchild')?.archived).toBe(false)
+
+    // 3. includeFailed: true without excludeIds archives the remaining auth_required subtree.
+    const passFinal = await sessions.archiveCompletedSubsessions('root', {
+      includeFailed: true,
+    })
+    expect(passFinal.archived).toEqual([
+      { id: 'child-with-auth', title: 'Child with auth grandchild' },
+    ])
+    expect(sessions.sessionInfo('child-with-auth')?.archived).toBe(true)
+    expect(sessions.sessionInfo('auth-grandchild')?.archived).toBe(true)
+
+    sessions.shutdown()
+  })
+
+  it('archiveCompletedSubsessions with options.by skips startedBy children with failed descendants when includeFailed is false (#7548)', async () => {
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      close: () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: vi.fn(async () => ({ sessionId: 'acp-unused', config: [] })),
+      setConfigOption: async () => [],
+      loadSession: vi.fn(async (acpId: string) => {
+        if (acpId === 'acp-failed-grandchild') {
+          throw new AgentRequestError('agent_error', 'Attach failed', -32000)
+        }
+        return { config: [] }
+      }),
+      resumeSession: async () => ({ config: [] }),
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      cancel: async () => {},
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: false,
+      init: {
+        name: 'Codex',
+        version: '1.0.0',
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: false,
+          closeSession: false,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+        authMethods: [],
+        raw: null,
+      },
+      connection,
+    }
+    const agents = {
+      has: () => true,
+      assertEnabled: () => {},
+      name: () => 'Codex',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+
+    const mkRecord = (
+      id: string,
+      title: string,
+      parentId: string | null,
+      extra: Partial<SessionRecord> = {},
+    ): SessionRecord => ({
+      id,
+      agentId: 'codex',
+      acpSessionId: `acp-${id}`,
+      projectPath: '/repo',
+      title,
+      createdAt: 100,
+      updatedAt: 200,
+      lastViewedAt: null,
+      parentId,
+      origin: 'user',
+      description: null,
+      branch: null,
+      ...extra,
+    })
+
+    const store = sessionsFile(dir, log)
+    store.save({
+      version: 1,
+      sessions: [
+        mkRecord('parent', 'Starter parent', null),
+        mkRecord('clean-started', 'Clean started child', 'parent', {
+          startedBy: 'parent',
+        }),
+        mkRecord('child-with-failed', 'Started child with failed grandchild', 'parent', {
+          startedBy: 'parent',
+        }),
+        mkRecord('failed-grandchild', 'Failed grandchild', 'child-with-failed'),
+      ],
+    })
+    await store.flush()
+
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+    await sessions.open('parent')
+    await sessions.open('clean-started')
+    await sessions.open('child-with-failed')
+    expect((await sessions.open('failed-grandchild')).session.status).toBe('failed')
+
+    const passFalse = await sessions.archiveCompletedSubsessions('parent', {
+      by: 'Codex',
+      includeFailed: false,
+    })
+    expect(passFalse.archived).toEqual([{ id: 'clean-started', title: 'Clean started child' }])
+    expect(passFalse.skipped).toEqual([
+      {
+        id: 'child-with-failed',
+        title: 'Started child with failed grandchild',
+        reason: 'failed (descendant)',
+      },
+    ])
+    expect(sessions.sessionInfo('clean-started')?.archived).toBe(true)
+    expect(sessions.sessionInfo('child-with-failed')?.archived).toBe(false)
+    expect(sessions.sessionInfo('failed-grandchild')?.archived).toBe(false)
+
+    const passTrue = await sessions.archiveCompletedSubsessions('parent', {
+      by: 'Codex',
+      includeFailed: true,
+    })
+    expect(passTrue.archived).toEqual([
+      { id: 'child-with-failed', title: 'Started child with failed grandchild' },
+    ])
+    expect(sessions.sessionInfo('child-with-failed')?.archived).toBe(true)
+    expect(sessions.sessionInfo('failed-grandchild')?.archived).toBe(true)
+
+    sessions.shutdown()
+  })
 })
 
 describe('Bot host inbox suppression, local worktree diff, and inter-session wake (#6062, #6052, #6051)', () => {
