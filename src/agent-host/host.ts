@@ -740,8 +740,10 @@ export interface HostOptions {
   computer?: ComputerHostOptions | null
   /** 可选：测试或宿主注入的本地文件管理器定位回调；默认经 `host:reveal-path` 发往主进程。 */
   revealPath?: (targetPath: string, isDirectory: boolean) => Promise<boolean>
-  /** 可选：测试或宿主注入的系统默认浏览器打开回调；默认经 `host:open-browser` 发往主进程。 */
+  /** Optional: opens an http(s) URL in the host browser; defaults to sending `host:open-browser`. */
   openBrowser?: (url: string) => Promise<boolean>
+  /** Optional: brings the desktop window to the foreground; defaults to sending `host:focus-window`. */
+  focusWindow?: () => void
   /** What the host's requests to Kettu's download service say they are: the app or the daemon. */
   userAgent?: string
   /** Initial active Kettu account id for artifact ownership and isolation; null when signed out. */
@@ -2048,6 +2050,7 @@ export class AgentHost {
       changed: (serverId, connection, loginId, error) =>
         this.connectionChanged(serverId, connection, loginId, error),
       openBrowser: (url) => this.openBrowser(url),
+      focusWindow: () => this.focusWindow(),
       fetch: net,
       publicFetch: publicNet,
     })
@@ -5827,6 +5830,14 @@ export class AgentHost {
     if (!resolve) return
     this.openBrowserCalls.delete(callId)
     resolve(ok)
+  }
+
+  private focusWindow(): void {
+    if (this.options.focusWindow) {
+      this.options.focusWindow()
+      return
+    }
+    this.options.send({ type: 'host:focus-window' })
   }
 
   private async resolveDecisionArtifactFrame(

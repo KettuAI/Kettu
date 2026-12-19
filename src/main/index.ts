@@ -1451,6 +1451,10 @@ async function start(): Promise<void> {
         .filter((id) => !isDraftBrowserSession(id) && browserSessionHostOf(id) === null),
     onMarketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
     openBrowser: (url) => shell.openExternal(url),
+    focusWindow: () => {
+      showMainWindow()
+      if (process.platform === 'darwin') app.focus({ steal: true })
+    },
     installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(

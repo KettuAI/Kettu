@@ -761,6 +761,8 @@ export type HostToMain =
   | { type: 'host:reveal-path'; callId: number; path: string; isDirectory: boolean }
   // 请求主进程在宿主机系统默认浏览器中打开受信任的 http(s) 登录链接；由 open-browser-result 应答。
   | { type: 'host:open-browser'; callId: number; url: string }
+  // Ask main to bring the desktop window back to the foreground after a browser OAuth callback settles.
+  | { type: 'host:focus-window' }
   // Ask main or the daemon to resolve the OS system proxy for an http(s) URL; answered by proxy-result.
   | { type: 'host:resolve-proxy'; callId: number; url: string }
   // Ask main or the daemon for the installed protocol converter, downloading it first when missing;

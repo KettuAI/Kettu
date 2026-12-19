@@ -693,17 +693,19 @@ function McpInstallBody({
                 {flow.start.userCode}
               </code>
               <div className="mx-codepanel__acts">
-                <CopyCodeButton text={flow.start.userCode} label={t('connect.copyCode')} />
                 <Button
                   size="sm"
-                  variant="secondary"
+                  variant="primary"
                   icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
-                  onClick={() =>
-                    flow.start?.kind === 'device' && openPage(flow.start.verificationUri)
-                  }
+                  onClick={() => {
+                    if (flow.start?.kind !== 'device') return
+                    void navigator.clipboard.writeText(flow.start.userCode).catch(() => {})
+                    openPage(flow.start.verificationUri)
+                  }}
                 >
-                  {t('connect.openService', { service: server.title })}
+                  {t('connect.stage.copyAndOpen', { service: server.title })}
                 </Button>
+                <CopyCodeButton text={flow.start.userCode} label={t('connect.copyCode')} />
               </div>
               <DeviceExpiryLine service={server.title} expiresAt={flow.start.expiresAt} />
             </div>
