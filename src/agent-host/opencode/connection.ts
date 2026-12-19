@@ -1290,6 +1290,22 @@ export class OpenCodeConnection implements AgentConnection {
     }
   }
 
+  /** Switches a session to the model named by its Kettu-managed provider launch. */
+  private async applyProviderModel(session: Session, options: SessionOptions): Promise<void> {
+    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
+    if (!providerModel?.providerID || !providerModel.id) return
+    try {
+      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel })
+      session.chosen = { ...session.chosen, model: { ...providerModel } }
+    } catch (error) {
+      if (this.done) throw error
+      this.hooks.log(
+        'warn',
+        `OpenCode did not switch session ${session.id} to ${modelValue(providerModel)}: ${(error as Error).message}`,
+      )
+    }
+  }
+
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
     if (options.hidden === 'options') {
       // The lists answer without a session, so none is made only to read them.
@@ -1303,13 +1319,7 @@ export class OpenCodeConnection implements AgentConnection {
     })
     const session = this.open(made.data.id, cwd, options, null)
     this.choose(session, made.data)
-    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
-    if (providerModel) {
-      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel }).catch(
-        () => {},
-      )
-      session.chosen = { ...session.chosen, model: providerModel }
-    }
+    await this.applyProviderModel(session, options)
     return { sessionId: session.id, config: await this.attach(session, options, true) }
   }
 
@@ -1332,13 +1342,7 @@ export class OpenCodeConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const session = await this.existing(sessionId, cwd, options)
-    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
-    if (providerModel) {
-      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel }).catch(
-        () => {},
-      )
-      session.chosen = { ...session.chosen, model: providerModel }
-    }
+    await this.applyProviderModel(session, options)
     const config = await this.attach(session, options, false)
     void this.waiting(session)
     return { config }
@@ -1350,13 +1354,7 @@ export class OpenCodeConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const session = await this.existing(sessionId, cwd, options)
-    const providerModel = options.providerLaunch?.opencodeProviderEntry?.modelRef
-    if (providerModel) {
-      await this.call('POST', `/api/session/${session.id}/model`, { model: providerModel }).catch(
-        () => {},
-      )
-      session.chosen = { ...session.chosen, model: providerModel }
-    }
+    await this.applyProviderModel(session, options)
     for (const message of await this.messages(sessionId)) {
       this.deliver(sessionId, (ctx) => session.mapper.message(message, ctx))
     }
@@ -1453,6 +1451,7 @@ export class OpenCodeConnection implements AgentConnection {
     }
     const session = this.open(fork.id, cwd, options, null)
     this.choose(session, fork)
+    await this.applyProviderModel(session, options)
     return { sessionId: fork.id, config: await this.attach(session, options, false) }
   }
 

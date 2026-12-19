@@ -2203,6 +2203,185 @@ describe('forks', () => {
       { method: 'DELETE', path: '/api/session/ses_suggest_fork', body: undefined },
     ])
   })
+
+  it('switches a forked session to providerLaunch.opencodeProviderEntry.modelRef without mutating its parent', async () => {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/model\?/, () => ({
+      data: [
+        {
+          ...MODEL,
+          name: 'DeepSeek Flash',
+          variants: [{ id: 'low' }, { id: 'high' }],
+          limit: { context: 1000 },
+        },
+        {
+          id: 'model-a',
+          providerID: 'kettu_provider_a',
+          name: 'Model A',
+          variants: [{ id: 'high' }],
+          limit: { context: 32_000 },
+        },
+        {
+          id: 'model-b',
+          providerID: 'kettu_provider_b',
+          name: 'Model B',
+          variants: [{ id: 'low' }, { id: 'max' }],
+          limit: { context: 64_000 },
+        },
+      ],
+    }))
+    const { id: parentId } = await session(setup)
+    const parentPostsBefore = setup.server.posts(
+      new RegExp(`^/api/session/${parentId}/model$`),
+    ).length
+
+    setup.server.on('POST', /\/fork$/, () => ({
+      data: {
+        ...setup.server.info('ses_side_fork'),
+        agent: 'plan',
+        model: { id: 'model-a', providerID: 'kettu_provider_a', variant: 'high' },
+      },
+    }))
+
+    const targetRef = { providerID: 'kettu_provider_b', id: 'model-b' }
+    const fork = await setup.connection.forkSession(parentId, CWD, {
+      hidden: 'side',
+      providerLaunch: {
+        env: {},
+        opencodeProviderEntry: {
+          providerKey: 'kettu_provider_b',
+          modelRef: targetRef,
+          config: {},
+        },
+      },
+    })
+
+    expect(fork.sessionId).toBe('ses_side_fork')
+    expect(setup.server.posts(/^\/api\/session\/ses_side_fork\/model$/)).toEqual([
+      {
+        method: 'POST',
+        path: '/api/session/ses_side_fork/model',
+        body: { model: targetRef },
+      },
+    ])
+    expect(setup.server.posts(new RegExp(`^/api/session/${parentId}/model$`))).toHaveLength(
+      parentPostsBefore,
+    )
+
+    const modelOpt = fork.config.find((o) => o.id === 'model')
+    expect(modelOpt?.value).toBe('kettu_provider_b/model-b')
+    expect(modelOpt?.choices?.map((c) => c.value)).toEqual(['deepseek/deepseek-flash'])
+    const effortOpt = fork.config.find((o) => o.id === 'effort')
+    expect(effortOpt?.value).toBe('default')
+    expect(effortOpt?.choices?.map((c) => c.value)).toEqual(['low', 'max', 'default'])
+    expect(fork.config.find((o) => o.id === 'mode')?.value).toBe('plan')
+
+    const updated = await setup.connection.setConfigOption(fork.sessionId, 'effort', 'max')
+    expect(updated.find((o) => o.id === 'effort')?.value).toBe('max')
+    expect(setup.server.posts(/^\/api\/session\/ses_side_fork\/model$/).at(-1)).toEqual({
+      method: 'POST',
+      path: '/api/session/ses_side_fork/model',
+      body: { model: { ...targetRef, variant: 'max' } },
+    })
+  })
+
+  it('switches an official-model parent fork to the custom provider model on visible forks', async () => {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/model\?/, () => ({
+      data: [
+        { ...MODEL, name: 'DeepSeek Flash', variants: [{ id: 'high' }] },
+        { id: 'custom-reasoner', providerID: 'kettu_custom', name: 'Custom Reasoner' },
+      ],
+    }))
+    setup.server.on('POST', /\/fork$/, () => ({
+      data: {
+        ...setup.server.info('ses_custom_fork'),
+        model: { ...MODEL, variant: 'high' },
+      },
+    }))
+
+    const targetRef = { providerID: 'kettu_custom', id: 'custom-reasoner' }
+    const fork = await setup.connection.forkSession(SES, CWD, {
+      providerLaunch: {
+        env: {},
+        opencodeProviderEntry: {
+          providerKey: 'kettu_custom',
+          modelRef: targetRef,
+          config: {},
+        },
+      },
+    })
+
+    expect(setup.server.posts(/^\/api\/session\/ses_custom_fork\/model$/)).toEqual([
+      {
+        method: 'POST',
+        path: '/api/session/ses_custom_fork/model',
+        body: { model: targetRef },
+      },
+    ])
+    expect(fork.config.find((o) => o.id === 'model')?.value).toBe('kettu_custom/custom-reasoner')
+  })
+
+  it('keeps the inherited or default model when forkSession has no opencodeProviderEntry modelRef', async () => {
+    const setup = await connect()
+    setup.server.on('POST', /\/fork$/, () => ({
+      data: {
+        ...setup.server.info('ses_inherited_fork'),
+        model: { id: 'gpt', providerID: 'openai', variant: 'high' },
+      },
+    }))
+
+    const inherited = await setup.connection.forkSession(SES, CWD, {})
+    expect(setup.server.posts(/^\/api\/session\/ses_inherited_fork\/model$/)).toEqual([])
+    expect(inherited.config.find((o) => o.id === 'model')?.value).toBe('openai/gpt')
+    expect(inherited.config.find((o) => o.id === 'effort')?.value).toBe('high')
+
+    setup.server.on('POST', /\/fork$/, () => ({
+      data: setup.server.info('ses_default_fork'),
+    }))
+
+    const fallback = await setup.connection.forkSession(SES, CWD, {
+      providerLaunch: { env: {} },
+    })
+    expect(setup.server.posts(/^\/api\/session\/ses_default_fork\/model$/)).toEqual([])
+    expect(fallback.config.find((o) => o.id === 'model')?.value).toBe('deepseek/deepseek-flash')
+  })
+
+  it('keeps the forked session model and logs a warning if switching to providerLaunch modelRef fails', async () => {
+    const setup = await connect()
+    setup.server.on('POST', /\/fork$/, () => ({
+      data: {
+        ...setup.server.info('ses_failed_switch'),
+        model: { id: 'gpt', providerID: 'openai', variant: 'high' },
+      },
+    }))
+    setup.server.on('POST', /^\/api\/session\/ses_failed_switch\/model$/, () => {
+      throw new ServerError(400, 'ModelNotFoundError', 'Unknown model')
+    })
+
+    const fork = await setup.connection.forkSession(SES, CWD, {
+      hidden: 'side',
+      providerLaunch: {
+        env: {},
+        opencodeProviderEntry: {
+          providerKey: 'kettu_missing',
+          modelRef: { providerID: 'kettu_missing', id: 'missing-model' },
+          config: {},
+        },
+      },
+    })
+
+    expect(setup.server.posts(/^\/api\/session\/ses_failed_switch\/model$/)).toEqual([
+      {
+        method: 'POST',
+        path: '/api/session/ses_failed_switch/model',
+        body: { model: { providerID: 'kettu_missing', id: 'missing-model' } },
+      },
+    ])
+    expect(fork.config.find((o) => o.id === 'model')?.value).toBe('openai/gpt')
+    expect(fork.config.find((o) => o.id === 'effort')?.value).toBe('high')
+    expect(setup.log.some((entry) => entry.includes('kettu_missing/missing-model'))).toBe(true)
+  })
 })
 
 describe('edit from a message', () => {
