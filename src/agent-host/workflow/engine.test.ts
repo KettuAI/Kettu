@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
-import type { HostBridgeCall } from '@shared/host-dispatch'
+import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { TaskPermissionPolicy } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import {
@@ -9291,5 +9291,800 @@ steps:
       '.git/index.lock',
     )
     expect(calls[1]!.signal).toBe(ac2.signal)
+  })
+
+  it('#7595: sticks remote round and releases concurrency slot when reminder send_session fails or throws', async () => {
+    const remoteWorkflow = [
+      'format: 1',
+      'name: Remote Reminder Flow',
+      'steps:',
+      '  - id: remote-build',
+      '    name: Remote Build',
+      '    host: mac-mini',
+      '    project: /remote/repo',
+      '    prompt: Build remotely.',
+      '    outcomes:',
+      '      - name: Done',
+      '        end: done',
+    ].join('\n')
+    const localWorkflow = [
+      'format: 1',
+      'name: Local Queued Flow',
+      'steps:',
+      '  - id: work',
+      '    name: Work',
+      '    prompt: Run locally.',
+      '    outcomes:',
+      '      - name: Done',
+      '        end: done',
+    ].join('\n')
+
+    const makeRemoteHarness = async (options: {
+      onSend: (call: Extract<HostBridgeCall, { kind: 'send_session' }>) => Promise<HostBridgeAnswer>
+      callTimeoutMs?: number
+    }) => {
+      let createCount = 0
+      let inspectReply = 'Worked on the task without adding a report block.'
+      let inspectTurnAt = 1_000
+      const createdIds: string[] = []
+      const h = await harness({
+        workflows: { remoteFlow: remoteWorkflow, localFlow: localWorkflow },
+        agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+        workingLimit: () => 1,
+        remote: {
+          selfHostId: () => 'host-local',
+          selfHostName: () => 'Local',
+          ...(options.callTimeoutMs !== undefined ? { callTimeoutMs: options.callTimeoutMs } : {}),
+          call: async (call): Promise<HostBridgeAnswer> => {
+            if (call.kind === 'list_targets') {
+              return {
+                ok: true,
+                data: [
+                  {
+                    hostId: 'host-mini',
+                    name: 'mac-mini',
+                    platform: 'darwin',
+                    online: true,
+                    self: false,
+                    projects: [{ path: '/remote/repo', name: 'repo' }],
+                    agents: [
+                      {
+                        id: 'codex',
+                        name: 'Codex',
+                        harnessId: 'codex',
+                        harnessName: 'Codex',
+                        ready: true,
+                        status: 'ready',
+                        mcp: true,
+                      },
+                    ],
+                    load: null,
+                  },
+                ],
+              }
+            }
+            if (call.kind === 'list_agents') {
+              return {
+                ok: true,
+                data: {
+                  agents: [
+                    {
+                      id: 'codex',
+                      name: 'Codex',
+                      harnessId: 'codex',
+                      harnessName: 'Codex',
+                      status: 'ready',
+                      offersFullAccess: true,
+                      models: [{ id: 'gpt', name: 'GPT', efforts: null }],
+                      efforts: null,
+                    },
+                  ],
+                  roles: [],
+                },
+              }
+            }
+            if (call.kind === 'create_session') {
+              const id = `remote-s-${++createCount}`
+              createdIds.push(id)
+              return {
+                ok: true,
+                data: { id, status: 'running', projectPath: '/remote/repo' },
+              }
+            }
+            if (call.kind === 'inspect_session') {
+              return {
+                ok: true,
+                data: {
+                  summary: {
+                    id: call.sessionId,
+                    status: 'ready',
+                    permissionCount: 0,
+                    projectPath: '/remote/repo',
+                    lastTurn: { reason: 'completed', endedAt: inspectTurnAt },
+                  },
+                  lastReply: inspectReply,
+                },
+              }
+            }
+            if (call.kind === 'send_session') {
+              return await options.onSend(call)
+            }
+            return { ok: true, data: null }
+          },
+        },
+      })
+      return {
+        h,
+        createdIds,
+        setInspect: (reply: string, turnAt: number) => {
+          inspectReply = reply
+          inspectTurnAt = turnAt
+        },
+      }
+    }
+
+    // 1. not_found during reminder -> stuck(session_gone), clears sessionId, frees slot for queued task.
+    {
+      const { h } = await makeRemoteHarness({
+        onSend: async () => ({ ok: false, code: 'not_found', message: 'Session not found' }),
+      })
+      const remoteTask = await h.start('remoteFlow')
+      await h.settle()
+      const queuedLocal = await h.start('localFlow')
+      await h.settle()
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('queued')
+
+      h.engine.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-mini',
+        summary: {
+          id: 'remote-s-1',
+          status: 'ready',
+          permissionCount: 0,
+          projectPath: '/remote/repo',
+          lastTurn: { reason: 'completed', endedAt: 1_000 },
+        } as unknown as SessionSummary,
+      })
+      await h.settle()
+
+      const stuckRound = h.engine.get(remoteTask.id).rounds[0]!
+      expect(stuckRound.state).toBe('stuck')
+      expect(stuckRound.sessionId).toBeNull()
+      expect(stuckRound.stuck).toEqual({ reason: 'session_gone', detail: null })
+      // Concurrency slot was released so the waiting local task launched immediately.
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('working')
+      h.engine.close()
+    }
+
+    // 2. offline during reminder -> stuck(no_report), keeps sessionId, frees slot, and retry reuses session.
+    {
+      let sendOnline = false
+      const sentTargets: string[] = []
+      const { h, setInspect } = await makeRemoteHarness({
+        onSend: async (call) => {
+          sentTargets.push(call.sessionId)
+          if (!sendOnline) {
+            return { ok: false, code: 'offline', message: 'Host mac-mini is offline.' }
+          }
+          return { ok: true, data: { delivered: 'sent' } }
+        },
+      })
+      const remoteTask = await h.start('remoteFlow')
+      await h.settle()
+      const queuedLocal = await h.start('localFlow')
+      await h.settle()
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('queued')
+
+      h.engine.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-mini',
+        summary: {
+          id: 'remote-s-1',
+          status: 'ready',
+          permissionCount: 0,
+          projectPath: '/remote/repo',
+          lastTurn: { reason: 'completed', endedAt: 1_000 },
+        } as unknown as SessionSummary,
+      })
+      await h.settle()
+
+      const stuckRound = h.engine.get(remoteTask.id).rounds[0]!
+      expect(stuckRound.state).toBe('stuck')
+      expect(stuckRound.sessionId).toBe('remote-s-1')
+      expect(stuckRound.stuck).toEqual({
+        reason: 'no_report',
+        detail: 'Could not reach remote host "mac-mini" (Host mac-mini is offline.).',
+      })
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('working')
+
+      // Complete local task, bring remote host back online, and verify Retry reuses remote-s-1.
+      await h.engine.report(h.sessionOf(queuedLocal.id, 'work'), done)
+      await h.settle()
+      sendOnline = true
+      await h.engine.retry(remoteTask.id, 'remote-build', 'Please report now')
+      await h.settle()
+      expect(sentTargets).toEqual(['remote-s-1', 'remote-s-1'])
+      expect(h.engine.get(remoteTask.id).rounds[0]!.state).toBe('working')
+
+      setInspect('```kettu-step-report\n{"outcome":"Done","note":"Completed"}\n```', 2_000)
+      h.engine.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-mini',
+        summary: {
+          id: 'remote-s-1',
+          status: 'ready',
+          permissionCount: 0,
+          projectPath: '/remote/repo',
+          lastTurn: { reason: 'completed', endedAt: 2_000 },
+        } as unknown as SessionSummary,
+      })
+      await h.settle()
+      expect(h.engine.get(remoteTask.id).status).toBe('done')
+      h.engine.close()
+    }
+
+    // 3. Thrown bridge error during reminder -> stuck(start_failed), frees slot, and retry launches a fresh session.
+    {
+      const { h, createdIds } = await makeRemoteHarness({
+        onSend: async () => {
+          throw new Error('Bridge transport crashed')
+        },
+      })
+      const remoteTask = await h.start('remoteFlow')
+      await h.settle()
+      const queuedLocal = await h.start('localFlow')
+      await h.settle()
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('queued')
+
+      h.engine.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-mini',
+        summary: {
+          id: 'remote-s-1',
+          status: 'ready',
+          permissionCount: 0,
+          projectPath: '/remote/repo',
+          lastTurn: { reason: 'completed', endedAt: 1_000 },
+        } as unknown as SessionSummary,
+      })
+      await h.settle()
+
+      const stuckRound = h.engine.get(remoteTask.id).rounds[0]!
+      expect(stuckRound.state).toBe('stuck')
+      expect(stuckRound.stuck).toEqual({
+        reason: 'start_failed',
+        detail: 'Bridge transport crashed',
+      })
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('working')
+
+      await h.engine.report(h.sessionOf(queuedLocal.id, 'work'), done)
+      await h.settle()
+      await h.engine.retry(remoteTask.id, 'remote-build', 'Start fresh')
+      await h.settle()
+      expect(createdIds).toEqual(['remote-s-1', 'remote-s-2'])
+      expect(h.engine.get(remoteTask.id).rounds[1]!.state).toBe('working')
+      expect(h.engine.get(remoteTask.id).rounds[1]!.sessionId).toBe('remote-s-2')
+      h.engine.close()
+    }
+
+    // 4. Bridge timeout during reminder -> stuck(no_report) with timeout detail and slot released.
+    {
+      const { h } = await makeRemoteHarness({
+        callTimeoutMs: 25,
+        onSend: async () => await new Promise<HostBridgeAnswer>(() => {}),
+      })
+      const remoteTask = await h.start('remoteFlow')
+      await h.settle()
+      const queuedLocal = await h.start('localFlow')
+      await h.settle()
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('queued')
+
+      h.engine.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-mini',
+        summary: {
+          id: 'remote-s-1',
+          status: 'ready',
+          permissionCount: 0,
+          projectPath: '/remote/repo',
+          lastTurn: { reason: 'completed', endedAt: 1_000 },
+        } as unknown as SessionSummary,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      await h.settle()
+
+      const stuckRound = h.engine.get(remoteTask.id).rounds[0]!
+      expect(stuckRound.state).toBe('stuck')
+      expect(stuckRound.stuck?.reason).toBe('no_report')
+      expect(stuckRound.stuck?.detail).toContain('timed out')
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('working')
+      h.engine.close()
+    }
+  })
+
+  it('#7595: converges remote round to stuck and releases slot on send failure across retry, breaker, reopen, clearAsking, ignorePlanLimits, and note', async () => {
+    const remoteWorkflow = [
+      'format: 1',
+      'name: Remote Recovery Flow',
+      'steps:',
+      '  - id: remote-build',
+      '    name: Remote Build',
+      '    host: mac-mini',
+      '    project: /remote/repo',
+      '    prompt: Build remotely.',
+      '    outcomes:',
+      '      - name: Done',
+      '        end: done',
+    ].join('\n')
+    const localWorkflow = [
+      'format: 1',
+      'name: Local Queued Flow',
+      'steps:',
+      '  - id: work',
+      '    name: Work',
+      '    prompt: Run locally.',
+      '    outcomes:',
+      '      - name: Done',
+      '        end: done',
+    ].join('\n')
+
+    const makeHarnessWithRemote = async (
+      onSend: (
+        call: Extract<HostBridgeCall, { kind: 'send_session' }>,
+      ) => Promise<HostBridgeAnswer>,
+      extra: {
+        now?: () => number
+        stored?: TaskRecord[]
+        inspectReply?: string
+      } = {},
+    ) => {
+      const h = await harness({
+        workflows: { remoteFlow: remoteWorkflow, localFlow: localWorkflow },
+        agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+        workingLimit: () => 1,
+        ...(extra.now ? { now: extra.now } : {}),
+        ...(extra.stored ? { stored: extra.stored } : {}),
+        remote: {
+          selfHostId: () => 'host-local',
+          selfHostName: () => 'Local',
+          call: async (call): Promise<HostBridgeAnswer> => {
+            if (call.kind === 'list_targets') {
+              return {
+                ok: true,
+                data: [
+                  {
+                    hostId: 'host-mini',
+                    name: 'mac-mini',
+                    platform: 'darwin',
+                    online: true,
+                    self: false,
+                    projects: [{ path: '/remote/repo', name: 'repo' }],
+                    agents: [
+                      {
+                        id: 'codex',
+                        name: 'Codex',
+                        harnessId: 'codex',
+                        harnessName: 'Codex',
+                        ready: true,
+                        status: 'ready',
+                        mcp: true,
+                      },
+                    ],
+                    load: null,
+                  },
+                ],
+              }
+            }
+            if (call.kind === 'list_agents') {
+              return {
+                ok: true,
+                data: {
+                  agents: [
+                    {
+                      id: 'codex',
+                      name: 'Codex',
+                      harnessId: 'codex',
+                      harnessName: 'Codex',
+                      status: 'ready',
+                      offersFullAccess: true,
+                      models: [{ id: 'gpt', name: 'GPT', efforts: null }],
+                      efforts: null,
+                    },
+                  ],
+                  roles: [],
+                },
+              }
+            }
+            if (call.kind === 'create_session') {
+              return {
+                ok: true,
+                data: { id: 'remote-s-1', status: 'running', projectPath: '/remote/repo' },
+              }
+            }
+            if (call.kind === 'inspect_session') {
+              return {
+                ok: true,
+                data: {
+                  summary: {
+                    id: call.sessionId,
+                    status: 'ready',
+                    permissionCount: 0,
+                    projectPath: '/remote/repo',
+                    lastTurn: { reason: 'completed', endedAt: 2_000 },
+                  },
+                  lastReply:
+                    extra.inspectReply ??
+                    '```kettu-step-report\n{"outcome":"Done","note":"Finished"}\n```',
+                },
+              }
+            }
+            if (call.kind === 'send_session') {
+              return await onSend(call)
+            }
+            return { ok: true, data: null }
+          },
+        },
+      })
+      return h
+    }
+
+    // 1. retry() on stuck(no_report) remote round when send_session returns conflict.
+    {
+      let sendResult: HostBridgeAnswer = { ok: false, code: 'offline', message: 'Host down' }
+      const h = await makeHarnessWithRemote(async () => sendResult, {
+        inspectReply: 'No report block here',
+      })
+      const remoteTask = await h.start('remoteFlow')
+      await h.settle()
+      // Move round into stuck(no_report) via cancelled remote turn.
+      h.engine.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-mini',
+        summary: {
+          id: 'remote-s-1',
+          status: 'ready',
+          permissionCount: 0,
+          projectPath: '/remote/repo',
+          lastTurn: { reason: 'cancelled', endedAt: 1_000 },
+        } as unknown as SessionSummary,
+      })
+      await h.settle()
+      expect(h.engine.get(remoteTask.id).rounds[0]!.state).toBe('stuck')
+
+      sendResult = { ok: false, code: 'conflict', message: 'Remote session is in failed status' }
+      const queuedLocal = await h.start('localFlow')
+      await h.settle()
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('working')
+      await h.engine.report(h.sessionOf(queuedLocal.id, 'work'), done)
+      await h.settle()
+
+      await h.engine.retry(remoteTask.id, 'remote-build', 'Try again')
+      const queuedLocal2 = await h.start('localFlow')
+      await h.settle()
+      const round = h.engine.get(remoteTask.id).rounds[0]!
+      expect(round.state).toBe('stuck')
+      expect(round.stuck).toEqual({
+        reason: 'start_failed',
+        detail: 'Remote session is in failed status',
+      })
+      expect(h.engine.get(queuedLocal2.id).rounds[0]!.state).toBe('working')
+      h.engine.close()
+    }
+
+    // 2. extendCircuitBreaker() on paused remote round when send_session returns not_found.
+    {
+      let nowMs = 1_000_000
+      const h = await makeHarnessWithRemote(
+        async () => ({ ok: false, code: 'not_found', message: 'Session deleted while paused' }),
+        { now: () => nowMs },
+      )
+      const remoteTask = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.remoteFlow!,
+        text: 'Breaker test',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        maxRounds: 5,
+        maxDurationMinutes: 10,
+      })
+      await h.settle()
+      expect(h.engine.get(remoteTask.id).rounds[0]!.state).toBe('working')
+
+      // Advance past maxDurationMinutes and trigger circuit breaker check while remote step is working.
+      nowMs += 10 * 60_000
+      h.engine.checkCircuitBreakers()
+      await h.settle()
+      const localTask = await h.start('localFlow')
+      await h.settle()
+      expect(h.engine.get(remoteTask.id).circuitBreaker?.tripped?.kind).toBe('max_duration')
+      expect(h.engine.get(remoteTask.id).rounds[0]!.pausedByCircuitBreaker).toBe(true)
+      expect(h.engine.get(localTask.id).rounds[0]!.state).toBe('working')
+
+      // Finish local task, extend breaker (send_session fails not_found), verify round sticks and slot frees.
+      await h.engine.report(h.sessionOf(localTask.id, 'work'), done)
+      await h.settle()
+      await h.engine.extendCircuitBreaker(remoteTask.id, { addDurationMinutes: 10 })
+      await h.settle()
+      const round = h.engine.get(remoteTask.id).rounds[0]!
+      expect(round.state).toBe('stuck')
+      expect(round.sessionId).toBeNull()
+      expect(round.stuck).toEqual({ reason: 'session_gone', detail: null })
+
+      const nextLocal = await h.start('localFlow')
+      await h.settle()
+      expect(h.engine.get(nextLocal.id).rounds[0]!.state).toBe('working')
+      h.engine.close()
+    }
+
+    // 3. reopenRound() on working remote round when send_session returns offline.
+    {
+      const h = await makeHarnessWithRemote(async () => ({
+        ok: false,
+        code: 'offline',
+        message: 'Peer disconnected',
+      }))
+      const remoteTask = await h.start('remoteFlow')
+      await h.settle()
+      const roundId = h.engine.get(remoteTask.id).rounds[0]!.id
+      const queuedLocal = await h.start('localFlow')
+      await h.settle()
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('queued')
+
+      await h.engine.reopenRound(remoteTask.id, roundId, 'Please continue')
+      await h.settle()
+      const round = h.engine.get(remoteTask.id).rounds[0]!
+      expect(round.state).toBe('stuck')
+      expect(round.stuck).toEqual({
+        reason: 'no_report',
+        detail: 'Could not reach remote host "mac-mini" (Peer disconnected).',
+      })
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('working')
+      h.engine.close()
+    }
+
+    // 4. clearAsking() on asking remote round when send_session fails.
+    {
+      const h = await makeHarnessWithRemote(async () => ({
+        ok: false,
+        code: 'failed',
+        message: 'Permission prompt could not be cleared remotely',
+      }))
+      const remoteTask = await h.start('remoteFlow')
+      await h.settle()
+      const roundId = h.engine.get(remoteTask.id).rounds[0]!.id
+      const queuedLocal = await h.start('localFlow')
+      await h.settle()
+
+      h.engine.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-mini',
+        summary: {
+          id: 'remote-s-1',
+          status: 'awaiting_permission',
+          permissionCount: 1,
+          projectPath: '/remote/repo',
+        } as unknown as SessionSummary,
+      })
+      await h.settle()
+      expect(h.engine.get(remoteTask.id).rounds[0]!.asking).toBe(true)
+
+      await h.engine.clearAsking(remoteTask.id, roundId)
+      await h.settle()
+      const round = h.engine.get(remoteTask.id).rounds[0]!
+      expect(round.state).toBe('stuck')
+      expect(round.asking).toBe(false)
+      expect(round.stuck).toEqual({
+        reason: 'start_failed',
+        detail: 'Permission prompt could not be cleared remotely',
+      })
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('working')
+      h.engine.close()
+    }
+
+    // 5. ignorePlanLimits() and retry() on limited remote rounds when send_session returns offline.
+    {
+      const seedH = await makeHarnessWithRemote(async () => ({ ok: true, data: null }))
+      const seedTask = await seedH.start('remoteFlow')
+      await seedH.settle()
+      const persisted = structuredClone(seedH.store.get(seedTask.id)!)
+      persisted.id = 'persisted-limited-remote-task'
+      persisted.rounds[0]!.limited = {
+        kind: 'limit',
+        agentId: 'codex',
+        resetsAt: 61_000,
+      }
+      seedH.engine.close()
+
+      const h = await makeHarnessWithRemote(
+        async () => ({ ok: false, code: 'offline', message: 'Host unreachable' }),
+        { stored: [persisted] },
+      )
+      const queuedLocal = await h.start('localFlow')
+      await h.settle()
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('queued')
+
+      await h.engine.ignorePlanLimits(persisted.id, 'remote-build', 'Continue anyway')
+      await h.settle()
+      const round = h.engine.get(persisted.id).rounds[0]!
+      expect(round.state).toBe('stuck')
+      expect(round.stuck).toEqual({
+        reason: 'no_report',
+        detail: 'Could not reach remote host "mac-mini" (Host unreachable).',
+      })
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('working')
+      h.engine.close()
+
+      const persistedForRetry = structuredClone(persisted)
+      persistedForRetry.id = 'persisted-held-remote-task'
+      const hRetry = await makeHarnessWithRemote(
+        async () => ({ ok: false, code: 'not_found', message: 'Held remote session gone' }),
+        { stored: [persistedForRetry] },
+      )
+      const queuedLocal2 = await hRetry.start('localFlow')
+      await hRetry.settle()
+      expect(hRetry.engine.get(queuedLocal2.id).rounds[0]!.state).toBe('queued')
+
+      await hRetry.engine.retry(persistedForRetry.id, 'remote-build', 'Resume held remote step')
+      await hRetry.settle()
+      const retriedRound = hRetry.engine.get(persistedForRetry.id).rounds[0]!
+      expect(retriedRound.state).toBe('stuck')
+      expect(retriedRound.sessionId).toBeNull()
+      expect(retriedRound.stuck).toEqual({ reason: 'session_gone', detail: null })
+      expect(hRetry.engine.get(queuedLocal2.id).rounds[0]!.state).toBe('working')
+      hRetry.engine.close()
+    }
+
+    // 6. note() on running remote round: transient offline does not disrupt running step, while not_found cleans up session_gone.
+    {
+      let noteAnswer: HostBridgeAnswer = { ok: false, code: 'offline', message: 'Transient blip' }
+      const h = await makeHarnessWithRemote(async () => noteAnswer)
+      const remoteTask = await h.start('remoteFlow')
+      await h.settle()
+
+      await h.engine.note(remoteTask.id, 'Heads up: keep exports stable')
+      await h.settle()
+      expect(h.engine.get(remoteTask.id).rounds[0]!.state).toBe('working')
+
+      const queuedLocal = await h.start('localFlow')
+      await h.settle()
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('queued')
+
+      noteAnswer = { ok: false, code: 'not_found', message: 'Session vanished' }
+      await h.engine.note(remoteTask.id, 'Second note')
+      await h.settle()
+      const round = h.engine.get(remoteTask.id).rounds[0]!
+      expect(round.state).toBe('stuck')
+      expect(round.sessionId).toBeNull()
+      expect(round.stuck).toEqual({ reason: 'session_gone', detail: null })
+      expect(h.engine.get(queuedLocal.id).rounds[0]!.state).toBe('working')
+      h.engine.close()
+    }
+  })
+
+  it('#7595: ignores superseded send failures and offline timeouts after remote activity already began', async () => {
+    const remoteWorkflow = [
+      'format: 1',
+      'name: Remote Race Flow',
+      'steps:',
+      '  - id: remote-build',
+      '    name: Remote Build',
+      '    host: mac-mini',
+      '    project: /remote/repo',
+      '    prompt: Build remotely.',
+      '    outcomes:',
+      '      - name: Done',
+      '        end: done',
+    ].join('\n')
+
+    const pendingSends: Array<(answer: HostBridgeAnswer) => void> = []
+    const h = await harness({
+      workflows: { remoteFlow: remoteWorkflow },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      remote: {
+        selfHostId: () => 'host-local',
+        selfHostName: () => 'Local',
+        call: async (call): Promise<HostBridgeAnswer> => {
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-mini',
+                  name: 'mac-mini',
+                  platform: 'darwin',
+                  online: true,
+                  self: false,
+                  projects: [{ path: '/remote/repo', name: 'repo' }],
+                  agents: [
+                    {
+                      id: 'codex',
+                      name: 'Codex',
+                      harnessId: 'codex',
+                      harnessName: 'Codex',
+                      ready: true,
+                      status: 'ready',
+                      mcp: true,
+                    },
+                  ],
+                  load: null,
+                },
+              ],
+            }
+          }
+          if (call.kind === 'list_agents') {
+            return {
+              ok: true,
+              data: {
+                agents: [
+                  {
+                    id: 'codex',
+                    name: 'Codex',
+                    harnessId: 'codex',
+                    harnessName: 'Codex',
+                    status: 'ready',
+                    offersFullAccess: true,
+                    models: [{ id: 'gpt', name: 'GPT', efforts: null }],
+                    efforts: null,
+                  },
+                ],
+                roles: [],
+              },
+            }
+          }
+          if (call.kind === 'create_session') {
+            return {
+              ok: true,
+              data: { id: 'remote-s-1', status: 'running', projectPath: '/remote/repo' },
+            }
+          }
+          if (call.kind === 'send_session') {
+            return await new Promise<HostBridgeAnswer>((resolve) => {
+              pendingSends.push(resolve)
+            })
+          }
+          return { ok: true, data: null }
+        },
+      },
+    })
+
+    const task = await h.start('remoteFlow')
+    await h.settle()
+    const roundId = h.engine.get(task.id).rounds[0]!.id
+
+    // Call 1 (clearAsking) is slow and will fail; Call 2 (reopenRound) supersedes it and succeeds.
+    await h.engine.clearAsking(task.id, roundId)
+    await h.engine.reopenRound(task.id, roundId, 'Second attempt')
+    expect(pendingSends).toHaveLength(2)
+
+    pendingSends[1]!({ ok: true, data: { delivered: 'sent' } })
+    pendingSends[0]!({ ok: false, code: 'failed', message: 'Stale call 1 failed' })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]!.state).toBe('working')
+
+    // Call 3 times out with offline AFTER remote host already reported status: 'running' (sawActive).
+    await h.engine.reopenRound(task.id, roundId, 'Third attempt')
+    expect(pendingSends).toHaveLength(3)
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: {
+        id: 'remote-s-1',
+        status: 'running',
+        permissionCount: 0,
+        projectPath: '/remote/repo',
+      } as unknown as SessionSummary,
+    })
+    await h.settle()
+    pendingSends[2]!({ ok: false, code: 'offline', message: 'RPC ack timed out' })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]!.state).toBe('working')
+
+    // Closing the engine while send_session is in flight must not stick or mutate the round.
+    await h.engine.reopenRound(task.id, roundId, 'Fourth attempt before close')
+    expect(pendingSends).toHaveLength(4)
+    h.engine.close()
+    pendingSends[3]!({ ok: false, code: 'not_found', message: 'Late error after close' })
+    await h.settle()
+    expect(h.store.get(task.id)!.rounds[0]!.state).toBe('working')
   })
 })
