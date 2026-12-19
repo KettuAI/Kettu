@@ -50,7 +50,7 @@ export interface FetchInit {
   method?: string
   /** Kettu sets Host, Content-Length and the other connection headers itself. */
   headers?: Record<string, string>
-  /** Text of at most 256 KB; not for GET and HEAD. */
+  /** Text of at most 256 KB (2,560 KB for `syncBackend` plugins); not for GET and HEAD. */
   body?: string
   /** Request timeout in milliseconds (1,000 to 60,000; default 20,000). */
   timeoutMs?: number
@@ -60,7 +60,7 @@ export interface FetchResponse {
   status: number
   /** Lowercase names; a header sent more than once is joined with ", ". */
   headers: Record<string, string>
-  /** At most 256 KB of UTF-8 text. */
+  /** At most 256 KB of UTF-8 text (2,560 KB for `syncBackend` plugins). */
   body: string
 }
 

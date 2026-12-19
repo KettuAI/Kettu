@@ -77,6 +77,8 @@ export interface PluginApiDeps {
   transport?: HttpTransport
   customOrigins?: (pluginId: string) => readonly string[]
   customTransport?: HttpTransport
+  /** Whether a plugin declares `syncBackend` and receives expanded `network.fetch` payload caps. */
+  isSyncBackend?: (pluginId: string) => boolean
   /** Where `network.download` keeps what it fetched, until `bots.inbound` or `remote.inbox.send` takes it. */
   files?: PluginFiles
   binaryTransport?: BinaryHttpTransport
@@ -150,6 +152,7 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     'network.fetch': networkFetch(deps.transport ?? httpsTransport, {
       customOrigins: deps.customOrigins,
       customTransport: deps.customTransport,
+      isSyncBackend: deps.isSyncBackend,
     }),
     'network.download': deps.files
       ? networkDownload(deps.binaryTransport ?? createBinaryHttpsTransport(), {

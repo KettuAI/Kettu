@@ -54,6 +54,8 @@ export interface EnvironmentOptions {
   log(level: LogLevel, text: string, source?: PluginLogSource): void
   /** The script passed a limit; the environment is already disposed. */
   onCrash(reason: PluginCrashReason): void
+  /** Whether the plugin declares `syncBackend`, expanding `network.fetch` host-call payloads. */
+  syncBackend?: boolean
   limits?: Partial<EnvironmentLimits>
 }
 
@@ -505,9 +507,17 @@ export class PluginEnvironment {
   // The host functions. Each is called from inside the script, so it never enters the script
   // itself, and throws only what the script may see.
 
+  private hostCallMaxChars(name: string): number {
+    if (this.options.syncBackend === true && name === 'network.fetch') {
+      return Math.max(this.limits.messageChars, PLUGIN_SYNC_MESSAGE_LIMIT_CHARS)
+    }
+    return this.limits.messageChars
+  }
+
   private hostCall(id: number, name: string, json: string): void {
     if (this.hostCalls >= this.limits.pending) throw new Error('Too many calls wait for an answer')
-    if (json.length > this.limits.messageChars) throw new Error('The arguments are too large')
+    const maxChars = this.hostCallMaxChars(name)
+    if (json.length > maxChars) throw new Error('The arguments are too large')
     const args: unknown = JSON.parse(json)
     if (!Array.isArray(args)) throw new Error('The arguments must be a list')
     this.hostCalls++
@@ -519,7 +529,7 @@ export class PluginEnvironment {
     }
     Promise.resolve()
       .then(() => this.options.callHost(name, args))
-      .then((value) => this.encode(value ?? null))
+      .then((value) => this.encode(value ?? null, maxChars))
       .then(
         (text) => answer(true, text),
         (error: unknown) => answer(false, errorText(error)),
