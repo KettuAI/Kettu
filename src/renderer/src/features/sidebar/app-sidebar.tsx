@@ -2806,7 +2806,7 @@ export function SidebarNotices() {
   )
   const showBetaCard = (betaEligible || betaHolding) && !fleetBlocksBeta && !cardBlocksBeta
   return (
-    <>
+    <div className="kettu-foot-cards">
       {insecure && <InsecureCard />}
       {signIn.length > 0 && <SignInCard agents={signIn} />}
       {offer && <RemoteOfferCard offer={offer} />}
@@ -2830,7 +2830,7 @@ export function SidebarNotices() {
           betaEligible
         }
       />
-    </>
+    </div>
   )
 }
 

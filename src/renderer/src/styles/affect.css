@@ -2419,6 +2419,12 @@ li[data-row-exit='dust'] > * {
   width: 22px;
   height: 22px;
 }
+/* The cards over the account row (features/sidebar/app-sidebar.tsx) lay out as the foot's own
+   children. The rail's rule hides this box, and the cards inside go with it: the elevated update
+   card's slot keeps itself shown against outside CSS, so hiding the slot alone would not work. */
+.kettu-foot-cards {
+  display: contents;
+}
 @media (prefers-reduced-motion: reduce) {
   .kettu-host-mark__dot[data-state='connecting'] {
     animation: none;
