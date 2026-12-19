@@ -312,6 +312,7 @@ export class RemoteHost {
   private changes: Promise<void> = Promise.resolve()
   private latest: RemoteHostStatus | null = null
   private ownKey: string | null = null
+  private ownHostId: string | null = null
   private ownDeviceId: string | null = null
   private direct: string | null = null
   /** Whether devices may use the terminal, as the running process was last told. */
@@ -411,6 +412,11 @@ export class RemoteHost {
   /** This computer's public key as a host, once it has served devices in this run. */
   get publicKey(): string | null {
     return this.ownKey
+  }
+
+  /** This computer's host id as paired remote hosts know it, while remote access is enabled. */
+  get hostId(): string | null {
+    return this.enabled ? this.ownHostId : null
   }
 
   /** This computer's client device id when connecting to paired remote hosts, once loaded. */
@@ -1476,6 +1482,9 @@ export class RemoteHost {
       const answer = await this.request((requestId) => ({ type: 'remote-host:reset', requestId }))
       if (!answer) throw new Error(t('remoteHost.resetFailed'))
       await this.stopServing()
+      this.ownKey = null
+      this.ownHostId = null
+      this.deps.hostsChanged?.()
       await this.deps.newIdentity()
       await this.deps.newRelayKey()
       this.relayIdentity = null
@@ -1613,16 +1622,29 @@ export class RemoteHost {
     }
   }
 
+  private async derivePublicKeyHostId(publicKeyBase64: string): Promise<string | null> {
+    try {
+      const raw = Buffer.from(publicKeyBase64, 'base64')
+      if (raw.length !== 32) return null
+      return await derivePublicKeyDeviceId(raw)
+    } catch {
+      return null
+    }
+  }
+
   /** The identity, or null when the system cannot decrypt it, which remote access then says. */
   private async loadIdentity(): Promise<RemoteIdentity | null> {
     try {
       this.identity = await this.deps.identity()
       this.failed = false
+      this.ownHostId = await this.deriveDeviceId(this.identity.privateKey)
     } catch (error) {
       log.error('Remote access cannot start without its key', error)
       this.identity = null
+      this.ownHostId = null
       this.failed = true
     }
+    this.deps.hostsChanged?.()
     if (this.identity) await this.loadRelayKey()
     return this.identity
   }
@@ -1821,6 +1843,7 @@ export class RemoteHost {
     }
     this.voidCodes()
     this.deps.changed?.()
+    if (this.ownHostId !== null) this.deps.hostsChanged?.()
     await stopped
   }
 
@@ -2122,9 +2145,20 @@ export class RemoteHost {
         break
       case 'remote-host:status':
         if (this.host === host && this.serving && isStatus(message.status)) {
+          const prevKey = this.ownKey
           this.latest = message.status
           this.paired = message.status.devices
           this.ownKey = message.status.publicKey
+          if (this.ownHostId === null || prevKey !== message.status.publicKey) {
+            const publicKey = message.status.publicKey
+            void this.derivePublicKeyHostId(publicKey).then((derived) => {
+              if (derived === null || this.ownKey !== publicKey || derived === this.ownHostId) {
+                return
+              }
+              this.ownHostId = derived
+              this.deps.hostsChanged?.()
+            })
+          }
           this.deps.changed?.()
         }
         break

@@ -210,7 +210,7 @@ export interface RemoteToolUnarchiveResult {
 /** Parameters of `sessions.dispatchRemote`, manual cross-host delegation run on the host. */
 export interface RemoteDispatchParams {
   originSessionId: string
-  /** Null for the local host: another local project, or back from a remote origin session. */
+  /** Null for this host itself (another local project); remote callers targeting another computer must pass its paired host id. */
   targetHostId: string | null
   targetHostName?: string
   targetHostPlatform?: Platform

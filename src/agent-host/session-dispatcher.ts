@@ -451,10 +451,11 @@ export class SessionDispatcher {
   async resolveHost(hostRef: string | null | undefined): Promise<HostBridgeTarget> {
     const targets = await this.listTargets()
     const local = targets[0]!
-    if (isLocalHostRef(hostRef, local.name)) return local
-    const clean = hostRef!.trim()
-    const exactId = targets.find((item) => item.hostId === clean)
+    if (hostRef === undefined || hostRef === null) return local
+    const clean = hostRef.trim()
+    const exactId = clean !== '' ? targets.find((item) => item.hostId === clean) : undefined
     if (exactId) return exactId
+    if (isLocalHostRef(clean, local.name)) return local
     const lower = clean.toLowerCase()
     const byName = targets.find((item) => item.name.trim().toLowerCase() === lower)
     if (byName) return byName
@@ -1253,7 +1254,12 @@ export class SessionDispatcher {
     }
 
     const host = await this.resolveHost(params.targetHostId)
-    if (!host.online || !host.hostId) {
+    if (!host.hostId) {
+      throw invalidParams(
+        `Target host "${params.targetHostId}" resolves to the origin host itself; pass targetHostId: null for same-host delegation.`,
+      )
+    }
+    if (!host.online) {
       throw new HostError('unavailable', `Host "${params.targetHostName ?? host.name}" is offline.`)
     }
     const minSummarySeq = this.summarySeq
