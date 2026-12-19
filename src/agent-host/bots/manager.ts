@@ -234,6 +234,7 @@ import type {
   StopReason,
   ThreadEntry,
   ToolEntry,
+  ToolKind,
   UserContent,
 } from '@shared/thread'
 import {
@@ -1703,6 +1704,13 @@ export class BotManager {
   private readonly webhookStarts = new Map<string, Promise<void>>()
   /** Tracked pending permission/question/plan/elicitation requests from Bot work sessions. */
   private readonly workPermissions = new Map<string, TrackedWorkPermission>()
+  /** In-flight `onWorkPermissionRequested` calls keyed by workPermissionKey to prevent double entry across `await this.load()`. */
+  private readonly inFlightWorkPermissions = new Map<
+    string,
+    { workSessionId: string; promise: Promise<void> }
+  >()
+  /** Bounded LRU set of recently settled work-permission keys so late duplicates never re-enter auto-approval or phantom wakeups. */
+  private readonly settledWorkPermissions = new Set<string>()
   /** Tracked pending local `bot_work` Computer Use cards mirrored into Bot main chats. */
   private readonly workComputerRequests = new Map<
     string,
@@ -2149,6 +2157,8 @@ export class BotManager {
     this.reconcilingRequestIds.clear()
     this.answeringWorkPermissions.clear()
     this.settlingWorkPermissions.clear()
+    this.inFlightWorkPermissions.clear()
+    this.settledWorkPermissions.clear()
     for (const timer of this.reportTimers.values()) clearTimeout(timer)
     this.reportTimers.clear()
     this.flushingReports.clear()
@@ -5461,9 +5471,110 @@ export class BotManager {
     return { session, hostId }
   }
 
+  /** Maps an explicit native or cross-harness permission mode string to its BotGrantLevel ceiling. */
+  private requestedModeGrantLevel(
+    agentId: AgentId,
+    mode: string | null | undefined,
+  ): BotGrantLevel | null {
+    if (typeof mode !== 'string') return null
+    const trimmed = mode.trim()
+    if (!trimmed) return null
+    if (isReadOnlyModeValue(trimmed)) return 'read'
+    const lower = trimmed.toLowerCase()
+    if (lower === 'plan' || lower === 'ask' || lower === 'default') return 'read'
+    const harness = harnessOf(agentId)
+    if (isRankedHarness(harness)) {
+      const normalized = normalizeModeAlias(harness, trimmed)
+      if (isFullAccessMode(normalized)) return 'full'
+      const rank = permissionModeRank(harness, normalized)
+      if (rank !== null) return this.grantLevelOfModeRank(rank)
+    }
+    if (isFullAccessMode(trimmed)) return 'full'
+    if (
+      lower === 'accept-edits' ||
+      lower === 'accept_edits' ||
+      lower === 'acceptedits' ||
+      lower === 'workspace-write' ||
+      lower === 'workspace_write'
+    ) {
+      return 'write'
+    }
+    if (lower === 'auto' || lower === 'agent') return 'commands'
+    return null
+  }
+
+  /**
+   * Resolves the effective permission ceiling declared for a Bot work request, respecting both
+   * `req.level` (or legacy `req.scope.level`) and any explicit narrower `req.requestedMode`.
+   */
+  private workPermissionCeiling(req: BotRequest): BotGrantLevel {
+    const base: BotGrantLevel = req.level ?? grantLevelOfScope(req.scope.level)
+    const modeLevel = this.requestedModeGrantLevel(req.agentId, req.requestedMode)
+    if (modeLevel !== null) return minGrantLevel(base, modeLevel)
+    if (
+      typeof req.requestedMode === 'string' &&
+      req.requestedMode.trim() !== '' &&
+      !isFullAccessMode(req.requestedMode.trim()) &&
+      base === 'full'
+    ) {
+      return 'commands'
+    }
+    return base
+  }
+
+  /** Whether the owning personal Bot chat is in Full access for this non-external, non-handoff, non-routine work request. */
+  private isOwnerChatFullAccessForWork(
+    bot: Bot,
+    req: BotRequest,
+    chatSessionId: string | null,
+  ): boolean {
+    const ownerChatId = chatSessionId ?? bot.mainSessionId
+    return (
+      ownerChatId !== null &&
+      !this.outsideChatOf(bot, ownerChatId) &&
+      !this.isRequestFromOutside(req) &&
+      !this.isWorkHandoffRequest(req) &&
+      req.handedOff !== true &&
+      req.source.kind !== 'routine' &&
+      this.safeStarterRank(ownerChatId) === 4
+    )
+  }
+
+  private rememberSettledWorkPermission(key: string): void {
+    this.settledWorkPermissions.delete(key)
+    this.settledWorkPermissions.add(key)
+    if (this.settledWorkPermissions.size > SETTLED_WORK_PERMISSIONS_KEPT) {
+      const oldest = this.settledWorkPermissions.values().next().value
+      if (oldest !== undefined) this.settledWorkPermissions.delete(oldest)
+    }
+  }
+
   /** Called when a local or remote Bot work session pauses on a permission, question, plan, or elicitation. */
-  async onWorkPermissionRequested(snapshot: BotWorkPermissionSnapshot): Promise<void> {
+  onWorkPermissionRequested(snapshot: BotWorkPermissionSnapshot): Promise<void> {
+    const key = workPermissionKey(snapshot.workSessionId, snapshot.requestId)
+    if (this.settledWorkPermissions.has(key) || this.workPermissions.has(key)) {
+      return Promise.resolve()
+    }
+    const existing = this.inFlightWorkPermissions.get(key)
+    if (existing) return existing.promise
+
+    const run = this.handleWorkPermissionRequested(snapshot, key).finally(() => {
+      const current = this.inFlightWorkPermissions.get(key)
+      if (current?.promise === run) this.inFlightWorkPermissions.delete(key)
+    })
+    this.inFlightWorkPermissions.set(key, {
+      workSessionId: snapshot.workSessionId,
+      promise: run,
+    })
+    return run
+  }
+
+  private async handleWorkPermissionRequested(
+    snapshot: BotWorkPermissionSnapshot,
+    key: string,
+  ): Promise<void> {
     await this.load()
+    if (this.settledWorkPermissions.has(key) || this.workPermissions.has(key)) return
     const bot = this.bots.get(snapshot.botId)
     if (!bot) return
     const req =
@@ -5472,8 +5583,6 @@ export class BotManager {
       [...this.requests.values()].find((r) => r.sessionId === snapshot.workSessionId)
     if (!req) return
     if (!req.sessionId) req.sessionId = snapshot.workSessionId
-    const key = workPermissionKey(snapshot.workSessionId, snapshot.requestId)
-    if (this.workPermissions.has(key)) return
 
     const tracked: TrackedWorkPermission = {
       botId: bot.id,
@@ -5497,19 +5606,21 @@ export class BotManager {
       wakeDispatched: false,
     }
 
-    // Auto-approve plain tool permission requests when the work session itself or its owning
-    // personal Bot chat is running in Full access mode (questions, plans, and elicitations stay interactive).
+    // Auto-approve plain tool permission requests only within the work session's declared ceiling:
+    // Full access work auto-approves all plain tools, while narrowed work sessions (e.g.
+    // mode: "read-only") under a Full access owner chat only auto-approve safe in-grant calls
+    // within their ceiling (questions, plans, and elicitations always stay interactive).
     const isPlainToolPermission =
       !snapshot.permission.elicitation &&
       !snapshot.permission.questions &&
       snapshot.permission.plan === undefined
-    const ownerChatId = tracked.chatSessionId ?? bot.mainSessionId
-    const ownerChatFullAccess =
-      ownerChatId !== null &&
-      !this.outsideChatOf(bot, ownerChatId) &&
-      !this.isRequestFromOutside(req) &&
-      this.safeStarterRank(ownerChatId) === 4
-    if (isPlainToolPermission && (req.level === 'full' || ownerChatFullAccess)) {
+    const workCeiling = this.workPermissionCeiling(req)
+    const ownerChatFullAccess = this.isOwnerChatFullAccessForWork(bot, req, tracked.chatSessionId)
+    const canAutoApproveByPolicy =
+      isPlainToolPermission &&
+      (workCeiling === 'full' ||
+        (ownerChatFullAccess && isSafeWithinWorkCeiling(snapshot, workCeiling)))
+    if (canAutoApproveByPolicy) {
       const allowOption =
         snapshot.permission.options.find((o) => o.kind === 'allow_once') ??
         snapshot.permission.options.find((o) => o.kind === 'allow_always')
@@ -5523,6 +5634,10 @@ export class BotManager {
           return
         } catch (error) {
           this.workPermissions.delete(key)
+          if (isWorkPermissionAlreadySettledError(error)) {
+            this.rememberSettledWorkPermission(key)
+            return
+          }
           this.deps.log(
             'warn',
             `Could not auto-approve Full access work permission ${snapshot.requestId} for Bot ${bot.id}: ${String(error)}`,
@@ -5533,10 +5648,7 @@ export class BotManager {
 
     // Check live Bot MCP tool grants for remote (or uncached) work sessions before waking or escalating.
     const mcpTarget =
-      !snapshot.permission.elicitation &&
-      !snapshot.permission.questions &&
-      snapshot.permission.plan === undefined &&
-      snapshot.permission.risk !== 'destructive'
+      isPlainToolPermission && snapshot.permission.risk !== 'destructive'
         ? (snapshot.mcpTool ??
           resolveBotMcpToolTarget({
             title: snapshot.toolTitle,
@@ -5556,6 +5668,10 @@ export class BotManager {
           return
         } catch (error) {
           this.workPermissions.delete(key)
+          if (isWorkPermissionAlreadySettledError(error)) {
+            this.rememberSettledWorkPermission(key)
+            return
+          }
           this.deps.log(
             'warn',
             `Could not auto-approve granted MCP tool ${mcpTarget.server} · ${mcpTarget.tool} for Bot ${bot.id}: ${String(error)}`,
@@ -5564,6 +5680,7 @@ export class BotManager {
       }
     }
 
+    if (this.settledWorkPermissions.has(key)) return
     this.workPermissions.set(key, tracked)
 
     const rounds = this.unattendedRounds.get(bot.id) ?? 0
@@ -5595,7 +5712,14 @@ export class BotManager {
         'warn',
         `Could not open main chat for Bot ${bot.id} to handle work request ${snapshot.requestId}: ${String(error)}`,
       )
-      await this.escalateTrackedPermission(tracked)
+      if (this.workPermissions.get(key) === tracked) {
+        await this.escalateTrackedPermission(tracked)
+      }
+      return
+    }
+
+    if (this.workPermissions.get(key) !== tracked) {
+      releaseOpening?.()
       return
     }
 
@@ -5622,7 +5746,9 @@ export class BotManager {
         })
       }
       if (!delivered) {
-        await this.escalateTrackedPermission(tracked)
+        if (this.workPermissions.get(key) === tracked) {
+          await this.escalateTrackedPermission(tracked)
+        }
         return
       }
       tracked.wakeDispatched = true
@@ -5633,7 +5759,9 @@ export class BotManager {
         'warn',
         `Could not wake Bot ${bot.id} for work request ${snapshot.requestId}; escalating directly: ${String(error)}`,
       )
-      await this.escalateTrackedPermission(tracked)
+      if (this.workPermissions.get(key) === tracked) {
+        await this.escalateTrackedPermission(tracked)
+      }
     } finally {
       releaseOpening?.()
     }
@@ -5659,6 +5787,8 @@ export class BotManager {
       }
       const { permission } = tracked.snapshot
       const { answer } = params
+      let forwardedAnswer: BotWorkPermissionAnswer = answer
+      let droppedRejectionNote = false
       if ('optionId' in answer) {
         if (answer.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) {
           throw new HostError('restricted', t('session.botWork.cannotSelfApprove'))
@@ -5671,18 +5801,19 @@ export class BotManager {
         }
         const isRejection = option.kind === 'reject_once' || option.kind === 'reject_always'
         const bot = this.bots.get(params.botId)
-        const chatId = tracked.chatSessionId ?? bot?.mainSessionId ?? null
-        const botFullAccess =
+        const req = this.requests.get(tracked.botRequestId)
+        const canSelfApproveFullAccess =
           bot !== undefined &&
-          chatId !== null &&
-          !this.outsideChatOf(bot, chatId) &&
-          this.safeStarterRank(chatId) === 4
-        if (
-          !isRejection &&
-          tracked.snapshot.requiresUser &&
-          !(botFullAccess && !permission.elicitation)
-        ) {
+          req !== undefined &&
+          this.workPermissionCeiling(req) === 'full' &&
+          this.isOwnerChatFullAccessForWork(bot, req, tracked.chatSessionId) &&
+          !permission.elicitation
+        if (!isRejection && tracked.snapshot.requiresUser && !canSelfApproveFullAccess) {
           throw new HostError('restricted', t('session.botWork.cannotSelfApprove'))
+        }
+        if (isRejection && answer.note !== undefined && !option.note) {
+          droppedRejectionNote = answer.note.trim().length > 0
+          forwardedAnswer = { optionId: answer.optionId }
         }
       } else if ('values' in answer) {
         if (tracked.snapshot.requiresUser) {
@@ -5694,10 +5825,12 @@ export class BotManager {
         }
       }
 
-      const result = await this.forwardWorkPermissionAnswer(tracked, params.answer)
+      const result = await this.forwardWorkPermissionAnswer(tracked, forwardedAnswer)
       await this.onWorkPermissionSettled(params.workSessionId, params.requestId, result)
       return {
-        message: `Answered request ${params.requestId} in work session ${params.workSessionId}.`,
+        message: droppedRejectionNote
+          ? `Rejected request ${params.requestId} in work session ${params.workSessionId} (note omitted because option ${'optionId' in forwardedAnswer ? forwardedAnswer.optionId : ''} takes no note; use send_message if you need to give extra guidance).`
+          : `Answered request ${params.requestId} in work session ${params.workSessionId}.`,
         data: { sessionId: params.workSessionId, requestId: params.requestId },
       }
     } finally {
@@ -5868,6 +6001,7 @@ export class BotManager {
     result: NonNullable<ToolEntry['permissionResult']>,
   ): Promise<void> {
     const key = workPermissionKey(workSessionId, requestId)
+    this.rememberSettledWorkPermission(key)
     const inFlight = this.settlingWorkPermissions.get(key)
     if (inFlight) return inFlight
     const tracked = this.workPermissions.get(key)
@@ -5949,7 +6083,9 @@ export class BotManager {
     )
     if (matching.length === 0) return false
     for (const tracked of matching) {
-      this.workPermissions.delete(workPermissionKey(workSessionId, tracked.snapshot.requestId))
+      const key = workPermissionKey(workSessionId, tracked.snapshot.requestId)
+      this.rememberSettledWorkPermission(key)
+      this.workPermissions.delete(key)
       if (this.escalatedByRequestId.get(tracked.snapshot.requestId) === tracked) {
         this.escalatedByRequestId.delete(tracked.snapshot.requestId)
       }
@@ -5980,6 +6116,9 @@ export class BotManager {
     if (!workSessionId) return false
     for (const item of this.workPermissions.values()) {
       if (item.workSessionId === workSessionId && item.state === 'handling') return true
+    }
+    for (const pending of this.inFlightWorkPermissions.values()) {
+      if (pending.workSessionId === workSessionId) return true
     }
     return false
   }
@@ -6182,6 +6321,8 @@ export class BotManager {
     tracked: TrackedWorkPermission,
     options?: { title?: string; reason?: string },
   ): Promise<void> {
+    const key = workPermissionKey(tracked.workSessionId, tracked.snapshot.requestId)
+    if (this.workPermissions.get(key) !== tracked) return
     if (tracked.state === 'escalated' && tracked.escalatedEntryId) return
     const bot = this.bots.get(tracked.botId)
     const req = this.requests.get(tracked.botRequestId)
@@ -6200,6 +6341,7 @@ export class BotManager {
         )
         mainSessionId = null
       }
+      if (this.workPermissions.get(key) !== tracked) return
     }
     const waitingTitle =
       options?.title?.trim().slice(0, 120) ||
@@ -6223,6 +6365,16 @@ export class BotManager {
           ...(options?.reason ? { reason: options.reason } : {}),
         })) ?? null)
       : null
+    if (this.workPermissions.get(key) !== tracked) {
+      if (mainSessionId && entryId) {
+        this.deps.sessions.settleBotWorkRequestEntry?.(
+          mainSessionId,
+          tracked.snapshot.requestId,
+          'withdrawn',
+        )
+      }
+      return
+    }
     tracked.state = 'escalated'
     tracked.escalatedSessionId = mainSessionId
     tracked.escalatedEntryId = entryId
@@ -6271,7 +6423,7 @@ export class BotManager {
       answer,
     })
     if (!res.ok) {
-      throw new HostError('unavailable', res.message)
+      throw new HostError(res.code === 'not_found' ? 'not_found' : 'unavailable', res.message)
     }
     if (res.data && typeof res.data === 'object' && 'permissionResult' in res.data) {
       return (res.data as { permissionResult: NonNullable<ToolEntry['permissionResult']> })
@@ -16674,14 +16826,30 @@ export class BotManager {
             const pendingSnapshots =
               request.sessionId && this.deps.sessions.pendingWorkPermissions
                 ? this.deps.sessions.pendingWorkPermissions(request.sessionId)
-                : []
-            if (pendingSnapshots.length > 0) {
-              request.status = 'running'
-              for (const snapshot of pendingSnapshots) {
-                await this.onWorkPermissionRequested(snapshot)
-              }
-              if (this.hasEscalatedWorkPermission(request.sessionId)) {
-                request.status = 'waiting_user'
+                : null
+            if (pendingSnapshots !== null) {
+              if (pendingSnapshots.length > 0) {
+                request.status = 'running'
+                for (const snapshot of pendingSnapshots) {
+                  await this.onWorkPermissionRequested(snapshot)
+                }
+                if (this.hasEscalatedWorkPermission(request.sessionId)) {
+                  request.status = 'waiting_user'
+                }
+              } else {
+                const liveState =
+                  request.sessionId && this.deps.sessions.workState
+                    ? this.deps.sessions.workState(request.sessionId)
+                    : null
+                if (
+                  liveState &&
+                  liveState.status !== 'awaiting_permission' &&
+                  liveState.permissionCount === 0
+                ) {
+                  request.status = 'running'
+                } else {
+                  request.status = 'waiting_user'
+                }
               }
             } else {
               // Fallback when no detailed permission snapshot is wired (e.g. legacy or test stub).
@@ -18731,8 +18899,45 @@ function workReportText(items: readonly BotRequest[]): string {
   ].join('\n')
 }
 
+const SETTLED_WORK_PERMISSIONS_KEPT = 512
+
 function workPermissionKey(workSessionId: string, requestId: string): string {
   return `${workSessionId}:${requestId}`
+}
+
+function isWorkPermissionAlreadySettledError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { code?: unknown; data?: { reason?: unknown } }
+  return candidate.code === 'not_found' || candidate.data?.reason === ALREADY_ANSWERED
+}
+
+function isToolKindWithinGrantLevel(toolKind: ToolKind, level: BotGrantLevel): boolean {
+  if (level === 'full') return true
+  if (level === 'read') return toolKind === 'read' || toolKind === 'search'
+  if (level === 'write') {
+    return (
+      toolKind === 'read' || toolKind === 'search' || toolKind === 'edit' || toolKind === 'delete'
+    )
+  }
+  return (
+    toolKind === 'read' ||
+    toolKind === 'search' ||
+    toolKind === 'edit' ||
+    toolKind === 'delete' ||
+    toolKind === 'execute' ||
+    toolKind === 'fetch'
+  )
+}
+
+function isSafeWithinWorkCeiling(
+  snapshot: BotWorkPermissionSnapshot,
+  ceiling: BotGrantLevel,
+): boolean {
+  if (snapshot.requiresUser) return false
+  if (snapshot.reason !== 'other') return false
+  if (snapshot.permission.risky) return false
+  if (snapshot.permission.risk && snapshot.permission.risk !== 'safe') return false
+  return isToolKindWithinGrantLevel(snapshot.toolKind, ceiling)
 }
 
 function defaultWorkWaitingTitle(
