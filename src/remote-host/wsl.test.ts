@@ -128,7 +128,7 @@ describe('remote-host/wsl', () => {
     const onUnexpectedExit = vi.fn()
     const sleeper: WslProgram = {
       command: process.execPath,
-      args: ['-e', 'setInterval(() => {}, 1000)'],
+      args: ['-e', 'setInterval(() => {}, 1000)', '--'],
     }
     const keepalive = new WslKeepalive({
       program: sleeper,
@@ -142,6 +142,253 @@ describe('remote-host/wsl', () => {
     keepalive.stop()
     expect(keepalive.active).toBe(false)
     await new Promise((r) => setTimeout(r, 80))
+    expect(onUnexpectedExit).not.toHaveBeenCalled()
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'WslKeepalive isolates per-child PID and stop state across overlapping setManagedRun() and stop()/ensure() restarts',
+    async () => {
+      interface ChildConn {
+        pid: number
+        socket: net.Socket
+        sigtermReceived: Promise<void>
+      }
+      const readyQueue: ChildConn[] = []
+      const sockets = new Set<net.Socket>()
+      const waitingResolvers: Array<(conn: ChildConn) => void> = []
+      const server = net.createServer((socket) => {
+        sockets.add(socket)
+        socket.once('close', () => sockets.delete(socket))
+        let buf = ''
+        let resolveSigterm!: () => void
+        const sigtermReceived = new Promise<void>((resolve) => {
+          resolveSigterm = resolve
+        })
+        socket.setEncoding('utf8')
+        socket.on('data', (chunk) => {
+          buf += chunk
+          let idx: number
+          while ((idx = buf.indexOf('\n')) !== -1) {
+            const line = buf.slice(0, idx).trim()
+            buf = buf.slice(idx + 1)
+            if (line.startsWith('ready:')) {
+              const pid = Number(line.slice('ready:'.length))
+              const conn: ChildConn = { pid, socket, sigtermReceived }
+              const next = waitingResolvers.shift()
+              if (next) next(conn)
+              else readyQueue.push(conn)
+            } else if (line.startsWith('sigterm:')) {
+              resolveSigterm()
+            }
+          }
+        })
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+      cleanups.push(async () => {
+        for (const s of sockets) {
+          if (!s.destroyed) s.end('exit\n')
+        }
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      })
+      const port = (server.address() as net.AddressInfo).port
+      const nextConnection = (): Promise<ChildConn> => {
+        const queued = readyQueue.shift()
+        if (queued) return Promise.resolve(queued)
+        return new Promise((resolve) => waitingResolvers.push(resolve))
+      }
+
+      // Fake wsl.exe that traps SIGTERM and stays alive until the test releases it via TCP,
+      // deterministically reproducing delayed async termination (like Windows taskkill.exe).
+      const controlledScript = `
+        const net = require('node:net');
+        let sock = null;
+        process.on('SIGTERM', () => {
+          if (sock && !sock.destroyed) sock.write('sigterm:' + process.pid + '\\n');
+        });
+        sock = net.createConnection({ host: '127.0.0.1', port: ${port} }, () => {
+          sock.write('ready:' + process.pid + '\\n');
+        });
+        let buf = '';
+        sock.setEncoding('utf8');
+        sock.on('data', (chunk) => {
+          buf += chunk;
+          if (buf.includes('crash\\n')) process.exit(1);
+          if (buf.includes('exit\\n')) process.exit(0);
+        });
+        sock.on('close', () => process.exit(0));
+        sock.on('error', () => process.exit(0));
+        setInterval(() => {}, 1000);
+      `
+      const program: WslProgram = {
+        command: process.execPath,
+        args: ['-e', controlledScript, '--'],
+      }
+      const activePids = new Set<number>()
+      const pidEvents: Array<{ pid: number; alive: boolean }> = []
+      const exits: Array<{ code: number | null; tripped: boolean }> = []
+      let nowMs = 1_000
+
+      const keepalive = new WslKeepalive({
+        program,
+        distro: 'Ubuntu',
+        managedRun: false,
+        onPid: (pid, alive) => {
+          pidEvents.push({ pid, alive })
+          if (alive) activePids.add(pid)
+          else activePids.delete(pid)
+        },
+        onUnexpectedExit: (code, tripped) => exits.push({ code, tripped }),
+        now: () => nowMs,
+        platform: 'linux',
+      })
+      cleanups.push(() => keepalive.stop())
+
+      // 1. Start initial keepalive child.
+      const firstReady = nextConnection()
+      keepalive.ensure()
+      const first = await firstReady
+      await vi.waitFor(() => expect(activePids.has(first.pid)).toBe(true))
+
+      // 2. Switch mode via setManagedRun(true): stop() + ensure() overlap while old child is still alive.
+      const secondReady = nextConnection()
+      keepalive.setManagedRun(true)
+      await first.sigtermReceived
+      const second = await secondReady
+      await vi.waitFor(() => expect(activePids.has(second.pid)).toBe(true))
+      expect(second.pid).not.toBe(first.pid)
+
+      // Release old child AFTER new child has spawned and registered its PID.
+      first.socket.write('exit\n')
+      await vi.waitFor(() => expect(activePids.has(first.pid)).toBe(false))
+
+      expect([...activePids]).toEqual([second.pid])
+      expect(pidEvents).not.toContainEqual({ pid: second.pid, alive: false })
+      expect(exits).toEqual([])
+      expect(keepalive.active).toBe(true)
+
+      // 3. Repeat overlapping stop() + ensure() WSL_CIRCUIT_MAX_EXITS times; must never trip circuit.
+      let current = second
+      for (let i = 0; i < WSL_CIRCUIT_MAX_EXITS; i++) {
+        nowMs += 500
+        const prev = current
+        const nextReady = nextConnection()
+        keepalive.stop()
+        keepalive.ensure()
+        await prev.sigtermReceived
+        current = await nextReady
+        await vi.waitFor(() => expect(activePids.has(current.pid)).toBe(true))
+        prev.socket.write('exit\n')
+        await vi.waitFor(() => expect(activePids.has(prev.pid)).toBe(false))
+      }
+
+      expect([...activePids]).toEqual([current.pid])
+      expect(pidEvents).not.toContainEqual({ pid: current.pid, alive: false })
+      expect(exits).toEqual([])
+      expect(keepalive.active).toBe(true)
+
+      // 4. Genuine unexpected exits must still fire onUnexpectedExit and trip the circuit breaker.
+      for (let i = 0; i < WSL_CIRCUIT_MAX_EXITS; i++) {
+        nowMs += 1_000
+        const crashing = current
+        crashing.socket.write('crash\n')
+        await vi.waitFor(() => expect(exits.length).toBe(i + 1))
+        expect(activePids.has(crashing.pid)).toBe(false)
+        if (i + 1 < WSL_CIRCUIT_MAX_EXITS) {
+          const respawned = nextConnection()
+          keepalive.ensure()
+          current = await respawned
+          await vi.waitFor(() => expect(activePids.has(current.pid)).toBe(true))
+        }
+      }
+
+      expect(exits).toEqual([
+        { code: 1, tripped: false },
+        { code: 1, tripped: false },
+        { code: 1, tripped: true },
+      ])
+      expect(activePids.size).toBe(0)
+      expect(keepalive.active).toBe(false)
+    },
+  )
+
+  it('WslKeepalive handles synchronous stop() + ensure() before initial spawn without corrupting active PID', async () => {
+    const activePids = new Set<number>()
+    const onUnexpectedExit = vi.fn()
+    const sleeper: WslProgram = {
+      command: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)', '--'],
+    }
+    const keepalive = new WslKeepalive({
+      program: sleeper,
+      distro: 'Ubuntu',
+      managedRun: false,
+      onPid: (pid, alive) => {
+        if (alive) activePids.add(pid)
+        else activePids.delete(pid)
+      },
+      onUnexpectedExit,
+      platform: 'linux',
+    })
+    cleanups.push(() => keepalive.stop())
+
+    keepalive.ensure()
+    keepalive.stop()
+    keepalive.ensure()
+
+    await vi.waitFor(() => expect(activePids.size).toBe(1))
+    await new Promise((r) => setTimeout(r, 100))
+    expect(activePids.size).toBe(1)
+    expect(keepalive.active).toBe(true)
+    expect(onUnexpectedExit).not.toHaveBeenCalled()
+
+    keepalive.stop()
+    await vi.waitFor(() => expect(activePids.size).toBe(0))
+    expect(onUnexpectedExit).not.toHaveBeenCalled()
+  })
+
+  it('WslKeepalive ignores child stderr so heavy managedRun stderr output never blocks', async () => {
+    let completed = false
+    const server = net.createServer((socket) => {
+      socket.setEncoding('utf8')
+      socket.on('data', (chunk) => {
+        if (chunk.includes('done')) completed = true
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
+    const port = (server.address() as net.AddressInfo).port
+
+    // Write 512 KiB directly to fd 2 (far above the ~64-80 KiB pipe + stream buffer), then signal
+    // readiness over loopback and stay alive like a supervised `kettu run` daemon.
+    const noisyScript = `
+      const fs = require('node:fs');
+      const net = require('node:net');
+      const chunk = Buffer.alloc(16 * 1024, 0x65);
+      for (let i = 0; i < 32; i++) {
+        let offset = 0;
+        while (offset < chunk.length) {
+          offset += fs.writeSync(2, chunk, offset, chunk.length - offset);
+        }
+      }
+      const sock = net.createConnection({ host: '127.0.0.1', port: ${port} }, () => {
+        sock.end('done\\n');
+      });
+      sock.on('error', () => {});
+      setInterval(() => {}, 1000);
+    `
+    const onUnexpectedExit = vi.fn()
+    const keepalive = new WslKeepalive({
+      program: { command: process.execPath, args: ['-e', noisyScript, '--'] },
+      distro: 'Ubuntu',
+      managedRun: true,
+      onUnexpectedExit,
+      platform: 'linux',
+    })
+    cleanups.push(() => keepalive.stop())
+
+    keepalive.ensure()
+    await vi.waitFor(() => expect(completed).toBe(true), { timeout: 5_000 })
+    expect(keepalive.active).toBe(true)
     expect(onUnexpectedExit).not.toHaveBeenCalled()
   })
 })

@@ -588,6 +588,12 @@ export interface WslKeepaliveOptions {
   platform?: NodeJS.Platform
 }
 
+interface WslKeepaliveHandle {
+  readonly child: ChildProcess
+  trackedPid: number | null
+  stoppedIntentionally: boolean
+}
+
 /**
  * Maintains one lightweight hidden `wsl.exe` handle for an active local WSL 2 distribution:
  * - With systemd: `exec /bin/sleep infinity` (prevents WSLService idle shutdown when terminals close).
@@ -597,9 +603,7 @@ export interface WslKeepaliveOptions {
  * Includes an external-termination circuit breaker (3 unexpected exits within 30s).
  */
 export class WslKeepalive {
-  private child: ChildProcess | null = null
-  private trackedPid: number | null = null
-  private stopping = false
+  private current: WslKeepaliveHandle | null = null
   private unexpectedExits: number[] = []
   private managedRun: boolean
 
@@ -608,7 +612,7 @@ export class WslKeepalive {
   }
 
   get active(): boolean {
-    return this.child !== null && !this.stopping
+    return this.current !== null && !this.current.stoppedIntentionally
   }
 
   get isManagedRun(): boolean {
@@ -632,8 +636,7 @@ export class WslKeepalive {
 
   /** Ensures the keepalive handle is spawned and running. */
   ensure(): void {
-    if (this.child) return
-    this.stopping = false
+    if (this.current) return
     const { program, distro } = this.options
     const args = this.managedRun
       ? [
@@ -651,38 +654,46 @@ export class WslKeepalive {
 
     const child = spawn(program.command, args, {
       env: { ...(program.env ?? process.env), WSL_UTF8: '1' },
-      stdio: ['pipe', 'ignore', 'pipe'],
+      stdio: ['pipe', 'ignore', 'ignore'],
       windowsHide: true,
     })
-    this.child = child
+    child.stdin?.on('error', () => {})
+
+    const handle: WslKeepaliveHandle = {
+      child,
+      trackedPid: null,
+      stoppedIntentionally: false,
+    }
+    this.current = handle
 
     const untrack = (): void => {
-      if (this.trackedPid !== null) {
-        this.options.onPid?.(this.trackedPid, false)
-        this.trackedPid = null
+      if (handle.trackedPid !== null) {
+        const pid = handle.trackedPid
+        handle.trackedPid = null
+        this.options.onPid?.(pid, false)
       }
     }
 
     child.once('spawn', () => {
-      if (this.child !== child) {
+      if (this.current !== handle || handle.stoppedIntentionally) {
         killWslChildTree(child, this.options.platform)
         return
       }
       if (typeof child.pid === 'number' && child.pid > 0) {
-        this.trackedPid = child.pid
-        this.options.onPid?.(this.trackedPid, true)
+        handle.trackedPid = child.pid
+        this.options.onPid?.(child.pid, true)
       }
     })
 
     child.once('error', () => {
-      if (this.child === child) this.child = null
+      if (this.current === handle) this.current = null
       untrack()
     })
 
     child.once('exit', (code) => {
-      if (this.child === child) this.child = null
+      if (this.current === handle) this.current = null
       untrack()
-      if (this.stopping) return
+      if (handle.stoppedIntentionally) return
       const now = (this.options.now ?? Date.now)()
       this.unexpectedExits = this.unexpectedExits.filter((ts) => now - ts <= WSL_CIRCUIT_WINDOW_MS)
       this.unexpectedExits.push(now)
@@ -693,20 +704,16 @@ export class WslKeepalive {
 
   /** Releases ONLY Kettu's own `wsl.exe` keepalive process tree; never shuts down WSL. */
   stop(): void {
-    this.stopping = true
-    const child = this.child
-    this.child = null
-    if (!child) return
-    if (this.trackedPid !== null) {
-      this.options.onPid?.(this.trackedPid, false)
-      this.trackedPid = null
-    }
+    const handle = this.current
+    this.current = null
+    if (!handle) return
+    handle.stoppedIntentionally = true
     try {
-      child.stdin?.end()
+      handle.child.stdin?.end()
     } catch {
       // Ignore closed pipe.
     }
-    killWslChildTree(child, this.options.platform)
+    killWslChildTree(handle.child, this.options.platform)
   }
 }
 
