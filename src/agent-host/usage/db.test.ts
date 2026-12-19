@@ -7,9 +7,9 @@ import { inUsageWorker } from '../testing/usage-worker'
 import { SCHEMA_VERSION, UsageDb } from './db'
 import { eachLine, type ByteSource } from './lines'
 import { UsageManager } from './manager'
-import { priceFor, PRICES, type LogReader, type UsageRow } from './model'
+import { normalizeModel, priceFor, PRICES, type LogReader, type UsageRow } from './model'
 import { claudeReader } from './readers/claude'
-import { recordRows } from './record'
+import { recordRows, repriceTurnUsage } from './record'
 import { keepsNewer } from './rows'
 import { startUsageService } from './service'
 import { UsageStore } from './store'
@@ -89,6 +89,101 @@ describe('priceFor variant matching', () => {
       priceFor(previewOnly!),
     )
     expect(priceFor('non-existent-model-xyz')).toBeNull()
+  })
+
+  it('normalizes and prices Codex persistent effort variants and hyphenated version spellings (#7580)', () => {
+    const base = priceFor('gpt-6.3-astra')
+    expect(base).not.toBeNull()
+
+    expect(normalizeModel('gpt-6.3-astra/persistent')).toBe('gpt-6.3-astra')
+    expect(normalizeModel('openai/gpt-6.3-astra/persistent')).toBe('gpt-6.3-astra')
+    expect(normalizeModel('gpt-6.3-astra (persistent)')).toBe('gpt-6.3-astra')
+    expect(normalizeModel('GPT-6.3-Astra (Persistent)[1m]')).toBe('gpt-6.3-astra')
+    expect(normalizeModel('openai/gpt-6.3-astra/x-high')).toBe('gpt-6.3-astra')
+    expect(normalizeModel('openai/deepseek-v4/off')).toBe('deepseek-v4')
+    expect(normalizeModel('persistent')).toBe('persistent')
+
+    expect(priceFor('gpt-6.3-astra-persistent')).toEqual(base)
+    expect(priceFor('gpt-6.3-astra:persistent')).toEqual(base)
+    expect(priceFor('gpt-6.3-astra/persistent')).toEqual(base)
+    expect(priceFor('gpt-6.3-astra (persistent)')).toEqual(base)
+    expect(priceFor('gpt-6.3-astra-2026-12-01-persistent')).toEqual(base)
+    expect(priceFor('gpt-6-3-astra-medium')).toEqual(base)
+    expect(priceFor('gpt-6-3-astra-persistent')).toEqual(base)
+
+    // Exact matches remain preferred when both hyphenated and dotted entries exist.
+    expect(priceFor('claude-3-5-sonnet')).toEqual(PRICES.models['claude-3-5-sonnet'])
+  })
+
+  it('reprices stale unpriced TurnUsage models while preserving already-priced entries (#7580)', () => {
+    const stale = {
+      models: [
+        {
+          model: 'gpt-6.3-astra-persistent',
+          input: 20_195,
+          output: 697,
+          cacheRead: 80_000,
+          cacheWrite: 0,
+          costUsd: null,
+        },
+      ],
+      costUsd: null,
+      subscription: true,
+    }
+    const repriced = repriceTurnUsage(stale)
+    expect(repriced).not.toBe(stale)
+    expect(repriced.costUsd).toBeGreaterThan(0)
+    expect(repriced.partialCost).toBeUndefined()
+    expect(repriced.subscription).toBe(true)
+    expect(repriced.pricesAsOf).toBe(PRICES.asOf)
+    expect(repriced.models[0]?.costUsd).toBe(repriced.costUsd)
+
+    // Calling repriceTurnUsage again on a fully priced turn returns the same reference.
+    expect(repriceTurnUsage(repriced)).toBe(repriced)
+
+    // Partial turns preserve existing priced costs and clear partialCost once all models price.
+    const partial = {
+      models: [
+        {
+          model: 'claude-sonnet-4-6',
+          input: 1_000,
+          output: 200,
+          cacheRead: 0,
+          cacheWrite: 0,
+          costUsd: 0.42,
+        },
+        {
+          model: 'gpt-6.3-astra (persistent)',
+          input: 10_000,
+          output: 500,
+          cacheRead: 0,
+          cacheWrite: 0,
+          costUsd: null,
+        },
+      ],
+      costUsd: 0.42,
+      partialCost: true as const,
+    }
+    const completed = repriceTurnUsage(partial)
+    expect(completed.partialCost).toBeUndefined()
+    expect(completed.costUsd).toBeGreaterThan(0.42)
+    expect(completed.models.find((m) => m.model === 'claude-sonnet-4-6')?.costUsd).toBe(0.42)
+
+    // Turns whose unpriced models remain unlisted stay unchanged.
+    const unknown = {
+      models: [
+        {
+          model: 'private-local-model',
+          input: 5_000,
+          output: 1_000,
+          cacheRead: 0,
+          cacheWrite: 0,
+          costUsd: null,
+        },
+      ],
+      costUsd: null,
+    }
+    expect(repriceTurnUsage(unknown)).toBe(unknown)
   })
 })
 

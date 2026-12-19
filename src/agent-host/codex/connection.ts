@@ -3286,6 +3286,9 @@ export class CodexConnection implements AgentConnection {
     const parentId = thread ? subagentParentId(thread) : null
     if (!thread || !parentId || parentId === thread.id) return
     this.learnChild(thread.id, parentId)
+    if (thread.model?.trim()) {
+      this.thread(thread.id).settings.model = thread.model.trim()
+    }
     const title = subagentTitle(thread)
     if (title) this.noteFormalSubagentTitle(thread.id, title, parentId)
     this.toParent(thread.id, [
@@ -3454,7 +3457,11 @@ export class CodexConnection implements AgentConnection {
     const usage = running?.usage ?? null
     const tokens = usage ? totals(usage) : null
     if (this.parents.has(threadId)) {
-      this.toParent(threadId, [childTurnEffect(threadId, turn, tokens)])
+      const childModel =
+        record.settings.model ||
+        this.threads.get(this.parents.get(threadId)!)?.settings.model ||
+        null
+      this.toParent(threadId, [childTurnEffect(threadId, turn, tokens, childModel)])
     }
     const plan = record.plan
     record.plan = null

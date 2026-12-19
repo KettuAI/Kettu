@@ -183,3 +183,59 @@ export function buildTurnUsage(
     ...(usedPriceList ? { pricesAsOf: PRICES.asOf } : {}),
   }
 }
+
+/**
+ * Re-estimates any unpriced (`costUsd === null`) model rows in a stored or live `TurnUsage` using
+ * the current `PRICES` table, preserving already-priced model costs and returning the same object
+ * reference when nothing changes.
+ */
+export function repriceTurnUsage(usage: TurnUsage): TurnUsage {
+  if (usage.costUsd !== null && usage.partialCost !== true) return usage
+  let changed = false
+  let totalCost: number | null = null
+  let hasUnpricedModel = false
+  let usedPriceList = false
+  const nextModels: TurnModelUsage[] = usage.models.map((item) => {
+    if (item.costUsd !== null) {
+      totalCost = (totalCost ?? 0) + item.costUsd
+      return item
+    }
+    const estimated = estimateRowCost({
+      model: normalizeModel(item.model),
+      input: item.input,
+      output: item.output,
+      reasoning: item.reasoning ?? null,
+      cacheRead: item.cacheRead,
+      cacheWrite: item.cacheWrite,
+      cacheWrite1h: 0,
+      cost: null,
+    })
+    if (estimated.costUsd === null) {
+      hasUnpricedModel = true
+      return item
+    }
+    changed = true
+    totalCost = (totalCost ?? 0) + estimated.costUsd
+    if (estimated.fromPriceList) usedPriceList = true
+    return { ...item, costUsd: estimated.costUsd }
+  })
+  if (!changed) return usage
+  nextModels.sort((a, b) => {
+    const costDiff = (b.costUsd ?? -1) - (a.costUsd ?? -1)
+    if (costDiff !== 0) return costDiff
+    const tokenDiff = turnModelTotalTokens(b) - turnModelTotalTokens(a)
+    if (tokenDiff !== 0) return tokenDiff
+    return a.model.localeCompare(b.model)
+  })
+  return {
+    models: nextModels,
+    costUsd: totalCost,
+    ...(totalCost !== null && hasUnpricedModel ? { partialCost: true as const } : {}),
+    ...(usage.subscription !== undefined ? { subscription: usage.subscription } : {}),
+    ...(usedPriceList
+      ? { pricesAsOf: PRICES.asOf }
+      : usage.pricesAsOf !== undefined
+        ? { pricesAsOf: usage.pricesAsOf }
+        : {}),
+  }
+}

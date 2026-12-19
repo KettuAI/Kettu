@@ -1375,6 +1375,7 @@ export function childTurnEffect(
   childId: string,
   turn: { status: string; error: { message: string } | null } | null,
   tokens: TokenTotals | null,
+  model?: string | null,
 ): MapperEffect {
   if (!turn) return { kind: 'subagent', sessionId: childId, state: { kind: 'running' } }
   const stopReason =
@@ -1390,6 +1391,7 @@ export function childTurnEffect(
           ? { message: turn.error?.message ?? t('session.subagent.failed') }
           : null,
       tokens,
+      ...(tokens && model ? { model } : {}),
     },
   }
 }

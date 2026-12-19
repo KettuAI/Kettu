@@ -4067,10 +4067,87 @@ describe('limits and subagents', () => {
           stopReason: 'cancelled',
           error: null,
           tokens: { total: 10, input: 8, output: 2, thought: 4, cacheRead: 0, cacheWrite: 0 },
+          model: 'gpt-6.1-sol',
         },
       },
     ])
     expect(parent.entry('t:call-1')).toMatchObject({ title: 'Start subagent', toolKind: 'other' })
+  })
+
+  it('propagates Codex subagent model from thread/started and falls back to parent model on turn completion (#7580)', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', () =>
+      threadResponse('thread-parent', { model: 'gpt-6.3-astra', reasoningEffort: 'persistent' }),
+    )
+    const opened = await connection.newSession('/project')
+    const parent = threadTarget()
+    connection.register(opened.sessionId, parent.target)
+
+    // Child 1 reports its own model on thread/started.
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-explicit').thread,
+        parentThreadId: 'thread-parent',
+        model: 'gpt-6.3-astra',
+        agentNickname: 'AstraWorker',
+      },
+    })
+    server.notify('turn/started', { threadId: 'child-explicit', turn: turn('child-t1') })
+    server.notify('thread/tokenUsage/updated', {
+      threadId: 'child-explicit',
+      turnId: 'child-t1',
+      tokenUsage: {
+        total: usage(100_195, 20_195, 80_000, 697),
+        last: usage(100_195, 20_195, 80_000, 697),
+        modelContextWindow: 272_000,
+      },
+    })
+    server.notify('turn/completed', {
+      threadId: 'child-explicit',
+      turn: turn('child-t1', 'completed'),
+    })
+
+    // Child 2 omits thread.model and falls back to the parent thread's model.
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-inherit').thread,
+        parentThreadId: 'thread-parent',
+        model: null,
+        agentNickname: 'InheritedWorker',
+      },
+    })
+    server.notify('turn/started', { threadId: 'child-inherit', turn: turn('child-t2') })
+    server.notify('thread/tokenUsage/updated', {
+      threadId: 'child-inherit',
+      turnId: 'child-t2',
+      tokenUsage: {
+        total: usage(5_000, 5_000, 0, 200),
+        last: usage(5_000, 5_000, 0, 200),
+        modelContextWindow: 272_000,
+      },
+    })
+    server.notify('turn/completed', {
+      threadId: 'child-inherit',
+      turn: turn('child-t2', 'completed'),
+    })
+
+    await until(
+      () =>
+        parent.effects.filter((e) => e.kind === 'subagent' && e.state?.kind === 'idle').length >= 2,
+    )
+    const idleEffects = parent.effects.filter(
+      (e) => e.kind === 'subagent' && e.state?.kind === 'idle',
+    )
+    expect(idleEffects).toEqual([
+      expect.objectContaining({
+        sessionId: 'child-explicit',
+        state: expect.objectContaining({ kind: 'idle', model: 'gpt-6.3-astra' }),
+      }),
+      expect.objectContaining({
+        sessionId: 'child-inherit',
+        state: expect.objectContaining({ kind: 'idle', model: 'gpt-6.3-astra' }),
+      }),
+    ])
   })
 
   it('buffers subagent title and state effects in toParent until the parent registers or reloads after idle unload', async () => {
