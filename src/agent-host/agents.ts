@@ -113,6 +113,7 @@ import {
   antigravityAuthFailureKind,
   antigravityLimitsErrorAction,
   readAntigravityUsage,
+  type AntigravityUsageResult,
 } from './antigravity-usage'
 import { savedGoogleSignIn } from './antigravity-sign-in'
 import { AntigravityLoginManager } from './antigravity-login'
@@ -1040,6 +1041,8 @@ class Slot {
   agyClearedIdentityKey: string | null = null
   /** True after an Antigravity account switch or sign-in until the new plan tier is probed. */
   agyPlanNeedsRefresh = false
+  /** True when Antigravity `/usage` reported only an administrator-managed Workspace summary without numeric quota. */
+  agyAdminManagedLimits = false
   /** Monotonic epoch incremented on account transitions to drop stale in-flight log/token reads. */
   agyStateEpoch = 0
   /** It refused its account as one of its `movedAccounts`, until a sign-in or session succeeds. */
@@ -5834,7 +5837,7 @@ export class AgentManager {
         slot.signInAnswered = true
         const decided = this.decideSignIn(slot)
         if (antigravityLimitsRead(decided) === 'read') {
-          if (slot.limitsUnsupported) {
+          if (slot.limitsUnsupported && !slot.agyAdminManagedLimits) {
             slot.limitsUnsupported = false
             slot.limitsReadAt = 0
           }
@@ -5846,6 +5849,7 @@ export class AgentManager {
         if (
           !this.hasLimits(slot.id) ||
           antigravityLimitsRead(decided) !== 'read' ||
+          slot.agyAdminManagedLimits ||
           slot.limits.size > 0 ||
           slot.balances.length > 0
         ) {
@@ -5938,6 +5942,8 @@ export class AgentManager {
     if (agyPlanChanged) {
       slot.agyStateEpoch++
       slot.agyEmail = null
+      slot.agyAdminManagedLimits = false
+      slot.limitsUnsupported = false
       slot.limits.clear()
       slot.limitsReadAt = 0
       this.clearAntigravityLimitsDeferred(slot)
@@ -6679,6 +6685,7 @@ export class AgentManager {
     slot.limitsNextReadAt = 0
     slot.limitsFailedAt = 0
     slot.limitsUnsupported = false
+    slot.agyAdminManagedLimits = false
   }
 
   private noteLimitsFailure(slot: Slot, error: unknown): void {
@@ -7626,7 +7633,7 @@ export class AgentManager {
       return
     }
     const now = Date.now()
-    let usage: VendorUsage
+    let usage: AntigravityUsageResult
     try {
       usage = await readAntigravityUsage(
         {
@@ -7654,8 +7661,19 @@ export class AgentManager {
       await this.releaseAfterAntigravitySwitch(slot)
     }
     const beforeLimits = [...slot.limits.values()]
+    const adminManaged = usage.adminManaged === true
+    if (adminManaged) {
+      slot.agyAdminManagedLimits = true
+      slot.limitsUnsupported = true
+    } else if (usage.limits.length > 0 || usage.balances.length > 0) {
+      slot.agyAdminManagedLimits = false
+      slot.limitsUnsupported = false
+    }
     // 拿到最新配额后先立即推送给前端，避免被后续的套餐探测或空闲进程重启阻塞展示。
-    this.applyVendorUsage(slot, usage, now, { skipOptionsRefresh: true })
+    this.applyVendorUsage(slot, usage, now, {
+      skipOptionsRefresh: true,
+      dropLimits: adminManaged,
+    })
     const afterLimits = [...slot.limits.values()]
     const quotaChanged = antigravityQuotaGroupsChanged(beforeLimits, afterLimits)
     const quotaShrank = antigravityQuotaGroupsShrank(beforeLimits, afterLimits)
@@ -7683,15 +7701,24 @@ export class AgentManager {
         if (afterSync.accountSwitched || quotaShrank) slot.agyOptionsAllowShrink = true
         this.scheduleOptionsRefresh(slot)
       }
-      // Restore freshly read limits or balances if a plan change cleared them during the probe.
+      // Restore freshly read limits, balances, or admin-managed state if a plan change cleared them during the probe.
       if (
-        (usage.limits.length > 0 || usage.balances.length > 0) &&
+        (usage.limits.length > 0 || usage.balances.length > 0 || adminManaged) &&
         slot.signIn !== 'required' &&
         !throughGateway(slot) &&
         (slot.agyStateEpoch !== epochBeforeProbe ||
-          (slot.limits.size === 0 && slot.balances.length === 0))
+          (adminManaged
+            ? !slot.agyAdminManagedLimits || slot.limits.size > 0
+            : slot.limits.size === 0 && slot.balances.length === 0))
       ) {
-        this.applyVendorUsage(slot, usage, now, { skipOptionsRefresh: true })
+        if (adminManaged) {
+          slot.agyAdminManagedLimits = true
+          slot.limitsUnsupported = true
+        }
+        this.applyVendorUsage(slot, usage, now, {
+          skipOptionsRefresh: true,
+          dropLimits: adminManaged,
+        })
       }
     }
   }
@@ -8781,15 +8808,18 @@ export class AgentManager {
     slot: Slot,
     usage: VendorUsage,
     now: number,
-    options?: { skipOptionsRefresh?: boolean },
+    options?: { skipOptionsRefresh?: boolean; dropLimits?: boolean },
   ): void {
     if (this.isOfficialDisabled(slot.id)) return
     const wasRequired = slot.signIn === 'required'
     const beforeAccount = slot.account
     const beforeLimits = [...slot.limits.values()]
     // Keep previously valid balances when a read returns empty limits and empty balances.
-    if (usage.balances.length > 0 || usage.limits.length > 0) {
+    if (options?.dropLimits || usage.balances.length > 0 || usage.limits.length > 0) {
       slot.balances = usage.balances
+    }
+    if (usage.limits.length > 0 || usage.balances.length > 0) {
+      slot.agyAdminManagedLimits = false
     }
     const gateway = throughGateway(slot)
     if (usage.account && !gateway) {
@@ -8815,7 +8845,10 @@ export class AgentManager {
     slot.limitsReadAt = now
     this.clearAntigravityLimitsDeferred(slot)
     this.clearLimitsError(slot)
-    const dropLimits = gateway || (usage.account?.kind === 'api_key' && usage.limits.length === 0)
+    const dropLimits =
+      options?.dropLimits === true ||
+      gateway ||
+      (usage.account?.kind === 'api_key' && usage.limits.length === 0)
     slot.limits = new Map(
       (dropLimits ? [] : mergeReadLimits([...slot.limits.values()], usage.limits, now)).map(
         (item) => [item.window, item],
@@ -11690,6 +11723,8 @@ export class AgentManager {
       slot.agyTokenPresent = false
       slot.agyEmail = null
       slot.agyPlanNeedsRefresh = false
+      slot.agyAdminManagedLimits = false
+      slot.limitsUnsupported = false
       slot.agyOptionsAllowShrink = false
       slot.agyStaleCatalogProbedSignature = null
       slot.signInFile = null
@@ -11728,6 +11763,8 @@ export class AgentManager {
       slot.agyUsesFileStorage = false
       slot.agyEmail = null
       slot.agyPlanNeedsRefresh = false
+      slot.agyAdminManagedLimits = false
+      slot.limitsUnsupported = false
       slot.agyOptionsAllowShrink = false
       slot.agyStaleCatalogProbedSignature = null
       slot.agyClearedIdentityKey = await this.captureAgyIdentityKey(slot)
@@ -12601,7 +12638,16 @@ export class AgentManager {
       slot.def.id === 'antigravity' &&
       slot.signInMethod !== null &&
       !ANTIGRAVITY_PLAN_SIGN_INS.includes(slot.signInMethod)
-    const limitsReason = consoleSignIn ? 'console-managed' : slot.def.limitsReason
+    const adminManagedLimits =
+      slot.def.id === 'antigravity' &&
+      slot.agyAdminManagedLimits &&
+      slot.limits.size === 0 &&
+      slot.balances.length === 0
+    const limitsReason = consoleSignIn
+      ? 'console-managed'
+      : adminManagedLimits
+        ? 'administrator-managed'
+        : slot.def.limitsReason
     const platform = this.deps.platform
     const display = this.display(slot)
     const init = slot.init
@@ -13186,7 +13232,7 @@ export class AgentManager {
         ...(capabilities?.additionalDirectories !== undefined
           ? { additionalDirectories: capabilities.additionalDirectories }
           : {}),
-        reports: this.hasLimits(slot.id) && !consoleSignIn,
+        reports: this.hasLimits(slot.id) && !consoleSignIn && !adminManagedLimits,
         context: this.hasContext(slot.id),
         liveContext: this.driver(slot).reads?.context === true || slot.def.readsContext === true,
         ...(this.driver(slot).reads?.contextEstimates || slot.def.contextEstimates
@@ -13217,7 +13263,16 @@ export class AgentManager {
         slot.def.id === 'antigravity' &&
         slot.signInMethod !== null &&
         !ANTIGRAVITY_PLAN_SIGN_INS.includes(slot.signInMethod)
-      const limitsReason = consoleSignIn ? 'console-managed' : (slot.def.limitsReason ?? null)
+      const adminManagedLimits =
+        slot.def.id === 'antigravity' &&
+        slot.agyAdminManagedLimits &&
+        slot.limits.size === 0 &&
+        slot.balances.length === 0
+      const limitsReason = consoleSignIn
+        ? 'console-managed'
+        : adminManagedLimits
+          ? 'administrator-managed'
+          : (slot.def.limitsReason ?? null)
       return {
         agentId: slot.id,
         harnessId: slot.def.id,
@@ -13225,7 +13280,7 @@ export class AgentManager {
         harnessName: slot.def.name,
         registered: this.has(slot.id),
         disabled: this.isDisabled(slot.id),
-        hasLimits: this.hasLimits(slot.id) && !consoleSignIn,
+        hasLimits: this.hasLimits(slot.id) && !consoleSignIn && !adminManagedLimits,
         limitsUnsupported: slot.limitsUnsupported,
         limitsReason,
         signIn: slot.signIn,

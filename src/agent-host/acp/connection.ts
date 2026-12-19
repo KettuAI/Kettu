@@ -5434,7 +5434,7 @@ export class AcpConnection implements AgentConnection {
             this.hooks.balances?.(parsed.usage.balances)
           }
           if (parsed.usage.limits.length === 0) {
-            if (parsed.usage.balances.length > 0) return []
+            if (parsed.usage.balances.length > 0 || parsed.adminManaged) return []
             return parsed.hasQuotaSection ? null : []
           }
           return parsed.usage.limits
