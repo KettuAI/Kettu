@@ -366,6 +366,39 @@ function vtcode(input: AcpProviderLaunchInput): AcpProviderLaunch {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Muse Code: flags that name the provider and its endpoint for this process only, and variables
+// for the key and the headers, which the arguments of a process would show to anyone.
+
+function muse(input: AcpProviderLaunchInput): AcpProviderLaunch {
+  if (input.protocol !== 'responses') return unsupported(input)
+  const transport = { base_url: trimSlashes(input.baseUrl), auth: 'bearer' }
+  return {
+    env: {
+      META_API_KEY: keyOf(input),
+      // Always set, so headers from the user's shell never go to this endpoint.
+      MUSE_CUSTOM_HEADERS: Object.entries(input.headers)
+        .map(([name, value]) => `${name}: ${value}`)
+        .join('\n'),
+      // Each prompt otherwise makes four more requests of its own, to the same model.
+      MUSE_EXPERIMENTAL_GOAL_REMINDER: 'off',
+    },
+    args: [
+      '--provider',
+      'meta',
+      '--model',
+      input.model,
+      '-c',
+      `endpoint_transport=${JSON.stringify(transport)}`,
+      // Or each prompt reports to the vendor's servers while the endpoint is the user's own.
+      '-c',
+      'telemetry.enabled=false',
+    ],
+    // It offers the one model it was started with.
+    acpModel: input.model,
+  }
+}
+
 /** The launch for a plain ACP harness that takes a private config, or null for any other. */
 export function buildConfigLaunch(input: AcpProviderLaunchInput): AcpProviderLaunch | null {
   switch (input.harnessId) {
@@ -379,6 +412,8 @@ export function buildConfigLaunch(input: AcpProviderLaunchInput): AcpProviderLau
       return minion(input)
     case 'vtcode':
       return vtcode(input)
+    case 'muse':
+      return muse(input)
     default:
       return buildMirroredLaunch(input)
   }

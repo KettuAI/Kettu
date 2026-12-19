@@ -1109,6 +1109,41 @@ describe('kimchi', () => {
   })
 })
 
+describe('muse', () => {
+  it('names the provider and its endpoint in flags, and keeps the key and headers in the environment', () => {
+    const built = launch('muse', 'responses', { headers: { 'X-Tenant': 'acme', 'X-Env': 'a,b' } })
+
+    expect(built.args).toEqual([
+      '--provider',
+      'meta',
+      '--model',
+      'example-model',
+      '-c',
+      'endpoint_transport={"base_url":"https://api.example.com/v1","auth":"bearer"}',
+      '-c',
+      'telemetry.enabled=false',
+    ])
+    expect(built.env).toEqual({
+      META_API_KEY: SECRET,
+      MUSE_CUSTOM_HEADERS: 'X-Tenant: acme\nX-Env: a,b',
+      MUSE_EXPERIMENTAL_GOAL_REMINDER: 'off',
+    })
+    expect(JSON.stringify(built.args)).not.toContain('acme')
+    expect(built.acpModel).toBe('example-model')
+  })
+
+  it('clears the headers of the user for a provider that has none, and sends a placeholder key', () => {
+    const built = launch('muse', 'responses', { token: null })
+
+    expect(built.env.MUSE_CUSTOM_HEADERS).toBe('')
+    expect(built.env.META_API_KEY).toBe('local-no-key')
+  })
+
+  it('takes only the Responses protocol', () => {
+    expect(() => launch('muse', 'chat')).toThrow('cannot use')
+  })
+})
+
 describe('where the key may go', () => {
   const cases: [HarnessId, ProviderProtocol[]][] = [
     ['goose', ['chat', 'responses', 'anthropic', 'gemini']],
@@ -1128,6 +1163,7 @@ describe('where the key may go', () => {
     ['qoder-cn', ['chat', 'responses', 'anthropic', 'gemini']],
     ['crow-cli', ['chat']],
     ['kimchi', ['chat', 'responses', 'anthropic', 'gemini']],
+    ['muse', ['responses']],
   ]
   // Junie and Qoder refer to the variable only when the provider has a key, and send nothing
   // without one.

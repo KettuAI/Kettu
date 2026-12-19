@@ -17,6 +17,7 @@ import { JUNIE } from '../agents/junie'
 import { KIMCHI } from '../agents/kimchi'
 import { MINION } from '../agents/minion'
 import { MISTRAL_VIBE } from '../agents/mistral-vibe'
+import { MUSE } from '../agents/muse'
 import { POOLSIDE } from '../agents/poolside'
 import { QODER } from '../agents/qoder'
 import { QODER_CN } from '../agents/qoder-cn'
@@ -287,6 +288,7 @@ describe('a session on a model provider and one off it, per harness', () => {
     ['crow-cli', CROW_CLI, 'chat'],
     ['dimcode', DIMCODE, 'chat'],
     ['kimchi', KIMCHI, 'chat'],
+    ['muse', MUSE, 'responses'],
   ]
 
   it.each(harnesses)(

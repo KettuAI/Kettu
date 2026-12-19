@@ -146,6 +146,7 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     'crow-cli': ['chat'],
     dimcode: ['chat', 'responses', 'anthropic', 'gemini'],
     kimchi: ['chat', 'responses', 'anthropic', 'gemini'],
+    muse: ['responses'],
   }
 
 /** What a harness can send on one protocol on its own, from its own settings. */
@@ -170,10 +171,10 @@ function noCommas(headers: Readonly<Record<string, string>>): boolean {
 }
 
 /**
- * CodeBuddy takes its headers from one variable with a header on each line, and sets the
- * authorization ones itself.
+ * CodeBuddy and Muse Code take their headers from one variable with a header on each line, and
+ * set the authorization ones themselves.
  */
-function codebuddyHeaders(headers: Readonly<Record<string, string>>): boolean {
+function lineHeaders(headers: Readonly<Record<string, string>>): boolean {
   return Object.entries(headers).every(
     ([name, value]) =>
       /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(name) &&
@@ -257,8 +258,8 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
   },
   // It sends its key as both `Authorization: Bearer` and `x-api-key`.
   codebuddy: {
-    chat: { auth: ANY_AUTH, headers: codebuddyHeaders },
-    responses: { auth: ANY_AUTH, headers: codebuddyHeaders },
+    chat: { auth: ANY_AUTH, headers: lineHeaders },
+    responses: { auth: ANY_AUTH, headers: lineHeaders },
   },
   // VT Code has no setting for headers, and each of its providers sends its own auth scheme.
   vtcode: {
@@ -300,6 +301,8 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
     anthropic: { auth: ANY_AUTH, headers: noKimchiExpansion },
     gemini: { auth: ANY_AUTH, headers: noKimchiExpansion },
   },
+  // Muse Code speaks Responses only, with a bearer key.
+  muse: { responses: { auth: BEARER, headers: lineHeaders } },
   // crow-cli's OpenAI client sends a bearer key and has no setting for headers.
   'crow-cli': { chat: { auth: BEARER, headers: false } },
   // Minion's OpenAI client has no setting for headers.
