@@ -4,6 +4,7 @@ import enSsh from './locales/en/ssh.json'
 import zhSettings from './locales/zh-CN/settings.json'
 import zhSsh from './locales/zh-CN/ssh.json'
 import {
+  buildSshRevokeLeaseParams,
   classifySshProbeError,
   detectHighRiskSshCommand,
   formatSshDialogError,
@@ -777,5 +778,12 @@ describe('ssh-vault shared helpers', () => {
     expect(recreateCred).toHaveBeenCalledTimes(1)
     expect(recreateCred).toHaveBeenCalledWith(passwordInput)
     expect(recreatedEvents.map((s) => s?.id ?? null)).toEqual([null, 'cred-recreated'])
+  })
+
+  it('builds ssh.revokeLease payloads with { all: true } for revoke-all and { leaseId } for one lease', () => {
+    expect(buildSshRevokeLeaseParams()).toEqual({ all: true })
+    expect(buildSshRevokeLeaseParams(undefined)).toEqual({ all: true })
+    expect(buildSshRevokeLeaseParams(null)).toEqual({ all: true })
+    expect(buildSshRevokeLeaseParams({ id: 'lease-42' })).toEqual({ leaseId: 'lease-42' })
   })
 })

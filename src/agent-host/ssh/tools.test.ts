@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ManagedSshServer, SshVaultSnapshot } from '@shared/ssh-vault'
+import {
+  buildSshRevokeLeaseParams,
+  type ManagedSshServer,
+  type SshAccessLease,
+  type SshAuditRecord,
+  type SshVaultSnapshot,
+} from '@shared/ssh-vault'
 import { SshExecAbortedError } from './client-pool'
 import {
   SSH_EXEC,
@@ -52,6 +58,9 @@ function createHarness(options: { waitMs?: number } = {}) {
   const execUpdates: { entryId: string; changes: Record<string, unknown> }[] = []
   const accessSettlements: { entryId: string; outcome: Record<string, unknown> }[] = []
   const told: { sessionId: string; text: string }[] = []
+  const audits: SshAuditRecord[] = []
+  const leaseSnapshots: SshAccessLease[][] = []
+  const revokedEntries: { sessionId: string; leaseId: string; closed: number }[] = []
 
   const tools = new SshTools({
     hostName: () => 'Test Host',
@@ -83,7 +92,15 @@ function createHarness(options: { waitMs?: number } = {}) {
     },
     askRollout: () => Promise.resolve({ decision: 'stop' }),
     recordAlert: () => {},
-    audit: () => {},
+    markLeaseRevokedOnEntry: (sessionId, leaseId, closed) => {
+      revokedEntries.push({ sessionId, leaseId, closed })
+    },
+    onLeasesChanged: (active) => {
+      leaseSnapshots.push(active)
+    },
+    audit: (record) => {
+      audits.push(record)
+    },
     tell: (sessionId, text) => {
       told.push({ sessionId, text })
     },
@@ -107,6 +124,9 @@ function createHarness(options: { waitMs?: number } = {}) {
     execUpdates,
     accessSettlements,
     told,
+    audits,
+    leaseSnapshots,
+    revokedEntries,
     answerExec: (answer: SshExecAnswer) => {
       const fn = execResolve
       execResolve = null
@@ -816,6 +836,53 @@ describe('SshTools content text output for content-only MCP clients (#6543)', ()
     const notice = h.told[0]!.text
     expect(notice.split('unique-marker-output-7788').length - 1).toBe(1)
     expect(notice.split('prod-web-01 (ok, exit 0)').length - 1).toBe(1)
+    h.tools.disconnectAll()
+  })
+
+  it('revokes a single lease or all active leases across sessions via revokeLeasesFromUi', () => {
+    const h = createHarness()
+    const disconnectSpy = vi.spyOn(h.tools.pool, 'disconnectServers')
+
+    const lease1 = h.tools.leases.grant({
+      sessionId: 's-1',
+      agentName: 'agy',
+      servers: [STANDARD_SERVER],
+      level: 'read',
+      durationMinutes: 15,
+      approvedByDevice: 'Test Host',
+    })
+    const lease2 = h.tools.leases.grant({
+      sessionId: 's-2',
+      agentName: 'agy',
+      servers: [PROD_SERVER],
+      level: 'exec',
+      durationMinutes: 30,
+      approvedByDevice: 'Test Host',
+    })
+    const lease3 = h.tools.leases.grant({
+      sessionId: 's-3',
+      agentName: 'agy',
+      servers: [STANDARD_SERVER, PROD_SERVER],
+      level: 'read',
+      durationMinutes: 0,
+      approvedByDevice: 'Test Host',
+    })
+
+    // Revoking one lease removes only that lease and leaves the rest active.
+    expect(h.tools.revokeLeasesFromUi(buildSshRevokeLeaseParams(lease1))).toBe(1)
+    expect(h.tools.revokeLeasesFromUi(buildSshRevokeLeaseParams(lease1))).toBe(0)
+    expect(h.tools.leases.listActive().map((l) => l.id)).toEqual([lease2.id, lease3.id])
+    expect(disconnectSpy).toHaveBeenCalledWith('s-1', [STANDARD_SERVER.id])
+    expect(h.revokedEntries).toEqual([{ sessionId: 's-1', leaseId: lease1.id, closed: 0 }])
+
+    // Revoking all leases with { all: true } clears every remaining lease across sessions.
+    expect(h.tools.revokeLeasesFromUi(buildSshRevokeLeaseParams())).toBe(2)
+    expect(h.tools.leases.listActive()).toEqual([])
+    expect(h.leaseSnapshots.at(-1)).toEqual([])
+    expect(h.revokedEntries.map((r) => r.leaseId)).toEqual([lease1.id, lease2.id, lease3.id])
+    expect(h.audits.filter((a) => a.action === 'revoke')).toHaveLength(3)
+    expect(h.tools.revokeLeasesFromUi(buildSshRevokeLeaseParams())).toBe(0)
+
     h.tools.disconnectAll()
   })
 })

@@ -11688,10 +11688,11 @@ export class AgentHost {
       'sessions.answerSshRollout': ({ sessionId, entryId, decision }, { device }) =>
         sessions.answerSshRollout(sessionId, entryId, decision, fromDevice(device)),
       'ssh.listLeases': (params) => this.sshTools.leases.listActive(params?.sessionId),
-      'ssh.revokeLease': ({ leaseId, all }) => {
-        if (all) return { revoked: this.sshTools.leases.revokeAll().length }
-        if (!leaseId) return { revoked: 0 }
-        return { revoked: this.sshTools.leases.revoke(leaseId) ? 1 : 0 }
+      'ssh.revokeLease': (params) => {
+        if (!params.all && !params.leaseId) {
+          throw invalidParams('leaseId or all: true is required')
+        }
+        return { revoked: this.sshTools.revokeLeasesFromUi(params) }
       },
       'ssh.listForwards': (params) => this.sshTools.portForwards.list(params?.sessionId),
       'ssh.stopForward': ({ id, sessionId, all }) => ({

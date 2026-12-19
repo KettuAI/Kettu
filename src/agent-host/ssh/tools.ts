@@ -29,6 +29,7 @@ import {
   type SshAuditRecord,
   type SshLeaseDurationMinutes,
   type SshPortForward,
+  type SshRevokeLeaseParams,
   type SshSecretsPush,
   type SshVaultSnapshot,
 } from '@shared/ssh-vault'
@@ -805,6 +806,12 @@ export class SshTools {
     if (serverIds.length === 0) return
     this.portForwards.stopByServerIds(serverIds)
     this.pool.disconnectServersAcrossSessions(serverIds)
+  }
+
+  /** Revokes one SSH access lease or all active leases for host RPC / settings UI callers. */
+  revokeLeasesFromUi(params: SshRevokeLeaseParams): number {
+    if (params.all) return this.leases.revokeAll().length
+    return this.leases.revoke(params.leaseId) ? 1 : 0
   }
 
   /** 供 Host RPC / 界面活跃隧道管理条一键断开单条、单会话或全部转发隧道。 */
