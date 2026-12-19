@@ -7,7 +7,9 @@ import type { HarnessId } from '@shared/thread'
 import { t } from '../i18n'
 import { isObject, withSettingsFileLock, writeTextAtomic } from '../settings-file'
 import {
+  YAML_PARSE_OPTIONS,
   readConfig,
+  sameConfigValue,
   setConfigValue,
   valueAt,
   type ConfigFormat,
@@ -56,10 +58,10 @@ export type HeldValue = { value: number } | { other: string } | null
 
 /** The unit's value from what the file holds; text such as OpenCode's `"15%"` is shown as is. */
 export function heldValue(raw: unknown, stored: FileTarget['stored']): HeldValue {
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    return { value: stored === 'fraction' ? Math.round(raw * 1000) / 10 : raw }
+  const numeric = typeof raw === 'bigint' ? Number(raw) : raw
+  if (typeof numeric === 'number' && Number.isFinite(numeric)) {
+    return { value: stored === 'fraction' ? Math.round(numeric * 1000) / 10 : numeric }
   }
-  if (typeof raw === 'bigint') return { value: Number(raw) }
   if (typeof raw === 'string' && raw.trim() !== '') return { other: raw.trim() }
   return null
 }
@@ -128,7 +130,7 @@ async function readDshDocument(file: string): Promise<{ doc: Document; empty: bo
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
   if (text.trim() === '') return { doc: new Document([]), empty: true }
-  const doc = parseDocument(text)
+  const doc = parseDocument(text, YAML_PARSE_OPTIONS)
   if (doc.errors.length > 0 || !isSeq(doc.contents)) {
     throw new Error(t('agentConfig.pluginRows', { file }))
   }
@@ -162,7 +164,9 @@ export async function writeDshThreshold(file: string, value: number | null): Pro
       if (config !== undefined && !isMap(config)) {
         throw new Error(t('agentConfig.rowNotMap', { row: DSH_ROW, file }))
       }
-      row.setIn(['config', 'thresholdRatio'], storedValue(value, 'fraction'))
+      const next = storedValue(value, 'fraction')
+      if (sameConfigValue(row.getIn(['config', 'thresholdRatio']), next)) return
+      row.setIn(['config', 'thresholdRatio'], next)
     } else {
       doc.add(
         doc.createNode({ id: DSH_ROW, config: { thresholdRatio: storedValue(value, 'fraction') } }),
