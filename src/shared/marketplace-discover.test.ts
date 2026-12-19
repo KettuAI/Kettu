@@ -17,10 +17,14 @@ describe('formatCatalogPublisher', () => {
     expect(formatCatalogPublisher('www.notion.so')).toBe('Notion')
     expect(formatCatalogPublisher('stripe.com')).toBe('Stripe')
     expect(formatCatalogPublisher('upstash')).toBe('Upstash')
+    expect(formatCatalogPublisher('klingai-dev')).toBe('Kling AI')
+    expect(formatCatalogPublisher('kling.ai')).toBe('Kling AI')
+    expect(formatCatalogPublisher('klingai.com')).toBe('Kling AI')
   })
 
   it('falls back to github owner from server id when publisher is blank', () => {
     expect(formatCatalogPublisher('', 'io.github.getsentry/sentry-mcp')).toBe('Sentry')
+    expect(formatCatalogPublisher('', 'io.github.klingai-dev/kling-ai')).toBe('Kling AI')
     expect(formatCatalogPublisher('', 'io.github.acme/custom-mcp')).toBe('acme')
   })
 

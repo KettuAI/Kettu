@@ -46,6 +46,7 @@ import type { McpSpec, PluginHarness } from '@shared/marketplace'
 import { inferSkillScenario, type SkillScenario } from '@shared/marketplace-discover'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { kettuId, type CommunityItem } from '@shared/market-community'
+import klingUrl from '@lobehub/icons-static-svg/icons/kling-color.svg'
 import { brandMark, type Mark } from './brand-marks'
 import { pluginName } from './model'
 
@@ -266,7 +267,7 @@ const HARNESS_COLOR: Record<PluginHarness, string> = {
 }
 
 type Art =
-  | { type: 'image'; src: string }
+  | { type: 'image'; src: string; inset?: boolean }
   | { type: 'mark'; mark: Mark }
   | { type: 'glyph'; icon: IconSvgElement; color: string; neutral?: boolean }
 
@@ -307,8 +308,46 @@ const BRAND_ALIASES: Record<string, string> = {
   'chrome-devtools': 'chrome',
   'chrome-devtools-mcp': 'chrome',
   githubcopilot: 'github',
+  klingai: 'kling',
   postgres: 'postgresql',
   mongo: 'mongodb',
+}
+
+// Bundled raster/color SVG brand icons for curated services that do not use monochrome Simple Icons.
+const BRAND_IMAGES: Readonly<Record<string, string>> = {
+  kling: klingUrl,
+}
+
+function brandImage(brand: string | null | undefined): string | null {
+  if (!brand) return null
+  const normalized = brand.trim().toLowerCase()
+  if (!normalized) return null
+  const resolved = BRAND_ALIASES[normalized] ?? normalized
+  return Object.hasOwn(BRAND_IMAGES, resolved) ? BRAND_IMAGES[resolved]! : null
+}
+
+function inferBrandImage(text: string | null | undefined): string | null {
+  if (!text) return null
+  const normalized = text.trim().toLowerCase()
+  if (!normalized) return null
+  const direct = brandImage(normalized)
+  if (direct) return direct
+  for (const segment of normalized.split(/[/:._-]+/).filter(Boolean)) {
+    const found = brandImage(segment)
+    if (found) return found
+  }
+  return null
+}
+
+function inferBrandImageFromSite(site: string | null | undefined): string | null {
+  if (!site) return null
+  const host = URL.parse(site)?.hostname.toLowerCase()
+  if (!host) return null
+  for (const label of host.split('.')) {
+    const found = brandImage(label)
+    if (found) return found
+  }
+  return null
 }
 
 function inferBrandToken(text: string | null | undefined): Mark | null {
@@ -362,6 +401,12 @@ export function tileArt(subject: TileSubject): Art {
       inferBrandToken(subject.id) ??
       inferBrandFromSite(subject.site)
     if (mark) return { type: 'mark', mark }
+    const image =
+      brandImage(subject.brand) ??
+      inferBrandImage(subject.name) ??
+      inferBrandImage(subject.id) ??
+      inferBrandImageFromSite(subject.site)
+    if (image) return { type: 'image', src: image, inset: true }
     const glyph = SERVERS[subject.id]
     return glyph
       ? { type: 'glyph', icon: glyph.icon, color: glyph.color ?? 'var(--tile-slate)' }
