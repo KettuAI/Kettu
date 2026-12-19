@@ -2536,6 +2536,7 @@ export function BotEmptyComposer({
             agentId={start.agentId}
             hostId={hostId}
             botId={composerTarget.botId}
+            canAssignModel={!disabled}
             agentName={botAgentName}
             commands={commands}
             placeholder={placeholder}

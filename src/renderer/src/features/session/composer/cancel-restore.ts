@@ -18,6 +18,11 @@ import {
   type SessionCancelRestoreState,
   type UserThreadEntry,
 } from '@shared/composer-restore'
+import {
+  referencedModelMentions,
+  splitModelMentionsPrompt,
+  type ModelMentionRef,
+} from '@shared/model-mentions'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import { referencedDraftSessionMentions } from '@shared/prompt-stash'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -59,6 +64,7 @@ import {
   type DraftQuote,
   type SavedAttachment,
 } from './drafts'
+import { setDraftModelMentions } from './model-mentions'
 import { contentMentions, setDraftMentions } from './plugin-mentions'
 import { setDraftSessionMentions } from './session-mentions'
 import { restoreStashedPromptInScope } from './use-prompt-stash'
@@ -68,6 +74,7 @@ export interface ComposerRestoreExtras {
   mentions: readonly PluginMentionRef[]
   quotes: readonly DraftQuote[]
   sessionMentions: readonly SessionMentionRef[]
+  modelMentions?: readonly ModelMentionRef[]
   artifacts: readonly AttachedArtifact[]
   browserAnnotations: readonly BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
@@ -81,6 +88,7 @@ const EMPTY_EXTRAS: ComposerRestoreExtras = {
   mentions: [],
   quotes: [],
   sessionMentions: [],
+  modelMentions: [],
   artifacts: [],
   browserAnnotations: [],
   delegateTarget: null,
@@ -209,7 +217,9 @@ function payloadFromThreadEntry(entry: UserThreadEntry, hostId: string | null): 
   const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
   const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
-  const text = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const parsedModels = splitModelMentionsPrompt(afterBrowser)
+  const text = parsedModels ? parsedModels.text : afterBrowser
   const attachments: SavedAttachment[] = contentAttachments(entry.content).map((attachment) => ({
     attachment,
     pixels: null,
@@ -223,6 +233,7 @@ function payloadFromThreadEntry(entry: UserThreadEntry, hostId: string | null): 
       mentions: contentMentions(entry.content),
       quotes: [],
       sessionMentions: [],
+      modelMentions: parsedModels ? parsedModels.models : [],
       artifacts: parsedArtifacts ? parsedArtifacts.artifacts : [],
       browserAnnotations: parsedBrowser ? parsedBrowser.annotations : [],
       delegateTarget: null,
@@ -287,6 +298,7 @@ export function trackComposerSend(
         mentions: input.taken.mentions,
         quotes,
         sessionMentions: referencedDraftSessionMentions(text, input.taken.sessionMentions),
+        modelMentions: referencedModelMentions(text, input.taken.modelMentions),
         artifacts: input.taken.artifacts,
         browserAnnotations: input.taken.browserAnnotations,
         delegateTarget: input.taken.delegateTarget,
@@ -329,6 +341,7 @@ export function trackNewSessionSend(
     heldText: string
     heldMentions: readonly PluginMentionRef[]
     heldQuotes: readonly DraftQuote[]
+    heldModelMentions?: readonly ModelMentionRef[]
     heldArtifacts: readonly AttachedArtifact[]
     heldBrowserAnnotations: readonly BrowserElementAnnotation[]
   },
@@ -345,6 +358,7 @@ export function trackNewSessionSend(
         mentions: input.heldMentions,
         quotes: referencedDraftQuotes(text, input.heldQuotes),
         sessionMentions: [],
+        modelMentions: referencedModelMentions(text, input.heldModelMentions ?? []),
         artifacts: input.heldArtifacts,
         browserAnnotations: input.heldBrowserAnnotations,
         delegateTarget: null,
@@ -355,7 +369,9 @@ export function trackNewSessionSend(
     const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
     const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
     const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
-    const text = parsedBrowser ? parsedBrowser.text : afterArtifacts
+    const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
+    const parsedModels = splitModelMentionsPrompt(afterBrowser)
+    const text = parsedModels ? parsedModels.text : afterBrowser
     payload = {
       text,
       attachments: contentAttachments(input.prompt).map((attachment) => ({
@@ -368,6 +384,7 @@ export function trackNewSessionSend(
         mentions: contentMentions(input.prompt),
         quotes: [],
         sessionMentions: [],
+        modelMentions: parsedModels ? parsedModels.models : [],
         artifacts: parsedArtifacts ? parsedArtifacts.artifacts : [],
         browserAnnotations: parsedBrowser ? parsedBrowser.annotations : [],
         delegateTarget: null,
@@ -411,6 +428,7 @@ function applyRestoreToComposer(
   setDraftQuotes(sessionId, referencedDraftQuotes(payload.text, extras.quotes))
   setDraftMentions(sessionId, extras.mentions)
   setDraftSessionMentions(sessionId, extras.sessionMentions)
+  setDraftModelMentions(sessionId, extras.modelMentions ?? [])
   setDraftArtifactAttachments(sessionId, extras.artifacts)
   setDraftBrowserAnnotations(sessionId, extras.browserAnnotations)
   if (extras.delegateTarget) {
@@ -443,6 +461,7 @@ async function applyStashPreservingDraft(
     mentions: extras.mentions,
     quotes: referencedDraftQuotes(payload.text, extras.quotes),
     sessionMentions: referencedDraftSessionMentions(payload.text, extras.sessionMentions),
+    modelMentions: referencedModelMentions(payload.text, extras.modelMentions ?? []),
     artifacts: extras.artifacts,
     browserAnnotations: extras.browserAnnotations,
     delegateTarget: extras.delegateTarget,

@@ -552,6 +552,18 @@
     "botsDirectHint": "句首 @ 直达 Bot",
     "delegateAgents": "智能体委派",
     "delegateAgentsHint": "启动子会话",
+    "assignModelEntry": "指派智能体与模型",
+    "assignModelEntryHint": "选择智能体、模型、思考深度与权限模式",
+    "assignModelGroup": "指派智能体与模型",
+    "assignModelGroupHint": "↵ 直接插入 · → 展开面板",
+    "openModelPicker": "在模型面板中调整",
+    "openModelPickerTooltip": "打开模型面板 (→)",
+    "modelAssignInsert": "插入",
+    "modelAssignUpdate": "更新",
+    "modelAssignFooterHint": "点选模型后可调思考深度与权限模式，按回车或点插入确认",
+    "modelAssignInherited": "继承",
+    "modelAssignModeCeilingNote": "高于当前会话权限上限的模式已禁用",
+    "modelAssignLimit_other": "一条消息最多包含 {{count}} 个智能体与模型指派",
     "projectSessions": "项目会话",
     "projectSessionsHint": "已授权项目",
     "projectSessionsEmpty": "已授权项目下暂无活跃会话",
@@ -620,7 +632,10 @@
     "sessionLabel": "引用的项目会话",
     "sessionId": "会话 ID",
     "sessionProject": "项目",
-    "sessionHost": "电脑"
+    "sessionHost": "电脑",
+    "modelTargetId": "模型 ID",
+    "modelProvider": "服务商",
+    "modelClickToEdit": "点击修改"
   },
   "resize": {
     "label": "调整输入框高度"
