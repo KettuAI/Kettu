@@ -57,7 +57,7 @@ import {
 import { orderedEnabledOwnRelays, type OwnRelayConfig } from '@shared/settings'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from '../main/own-relay'
-import { deleteAccessKeyFor, loadAccessKeys, setAccessKeyFor } from '../main/remote-identity'
+import { OwnRelayAccessKeysStore } from '../main/remote-identity'
 import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import type { HostAdmin } from '../main/host-admin'
 import { Account, NotSignedIn } from '../main/account'
@@ -811,14 +811,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     }
     const devicePlatform = await nodeSystemNameForRun().catch(() => process.platform)
     // Per-ID self-hosted relay access keys, in a 0600 file only the user can read.
-    let accessKeys: Record<string, string> = await loadAccessKeys(
+    const accessKeyStore = await OwnRelayAccessKeysStore.load(
       options.dataPath,
       NO_SYSTEM_ENCRYPTION,
-    ).catch((error: unknown) => {
-      log.error(`The own relay access keys cannot be read: ${(error as Error).message}`)
-      return {}
-    })
+      (error: unknown) => {
+        log.error(`The own relay access keys cannot be read: ${(error as Error).message}`)
+      },
+    )
     const primaryAccessKey = (): string | null => {
+      const accessKeys = accessKeyStore.current()
       const remote = settings.get().remote
       for (const entry of orderedEnabledOwnRelays(remote)) {
         if (accessKeys[entry.id]) return accessKeys[entry.id]!
@@ -1071,7 +1072,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       newIdentity: async () => (await newHostKey(options.dataPath)).privateKey,
       relayKey: relayKey?.privateKey ?? null,
       accessKey: primaryAccessKey,
-      accessKeys: () => accessKeys,
+      accessKeys: () => accessKeyStore.current(),
       relayGroups: () => account?.knownRelayGroups() ?? undefined,
       newRelayKey: async () => (await newRelayHostKey(options.dataPath)).privateKey,
       relayUrl,
@@ -1149,12 +1150,12 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     }
     const multiOwnDeps = () => ({
       list: () => settings.get().remote.ownRelays,
-      keyOf: (id: string) => accessKeys[id] ?? null,
+      keyOf: (id: string) => accessKeyStore.current()[id] ?? null,
       saveKeyFor: async (id: string, key: string) => {
-        accessKeys = await setAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id, key)
+        await accessKeyStore.set(id, key)
       },
       deleteKeyFor: async (id: string) => {
-        accessKeys = await deleteAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id)
+        await accessKeyStore.delete(id)
       },
       add: (entry: Parameters<typeof settings.addOwnRelay>[0]) => settings.addOwnRelay(entry),
       update: (patch: Parameters<typeof settings.updateOwnRelay>[0]) =>
@@ -1179,10 +1180,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         return fallback?.id ?? 'default'
       }
       return useOwnRelay(input, {
-        key: () => accessKeys[resolveTargetId()] ?? primaryAccessKey(),
+        key: () => accessKeyStore.current()[resolveTargetId()] ?? primaryAccessKey(),
         saveKey: async (key) => {
           const targetId = resolveTargetId()
-          accessKeys = await setAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, targetId, key)
+          await accessKeyStore.set(targetId, key)
         },
         current: () => settings.get().remote.ownRelay,
         apply: (own) => settings.useOwnRelay(own),
@@ -1263,7 +1264,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const remote = settings.get().remote
       return resolveOwnRelaySyncConfigs({
         ownRelays: orderedEnabledOwnRelays(remote),
-        accessKeys,
+        accessKeys: accessKeyStore.current(),
         featuresFor: (relay) => running.ownRelayFeatures(relay.url, relay.pin),
         createFetch: createPinnedRelayFetch,
       })
@@ -1302,20 +1303,18 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         marketKeys,
         sshSecrets,
         ownRelayKeys: {
-          read: async () => ({ ...accessKeys }),
+          read: () =>
+            accessKeyStore.readForSync((reloaded) => {
+              if (Object.keys(reloaded).length > 0) running.relayChanged()
+            }),
           set: async (id, key) => {
             const normalized = key.trim()
             if (!normalized) return
-            accessKeys = await setAccessKeyFor(
-              options.dataPath,
-              NO_SYSTEM_ENCRYPTION,
-              id,
-              normalized,
-            )
+            await accessKeyStore.set(id, normalized)
             running.relayChanged()
           },
           delete: async (id) => {
-            accessKeys = await deleteAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id)
+            await accessKeyStore.delete(id)
             running.relayChanged()
           },
         },
@@ -1644,7 +1643,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         existing &&
         existing.enabled &&
         existing.pin === parsed.pin &&
-        accessKeys[existing.id] === parsed.key
+        accessKeyStore.current()[existing.id] === parsed.key
       ) {
         return
       }
@@ -1669,7 +1668,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           if (
             existing.enabled &&
             existing.pin === parsed.pin &&
-            accessKeys[existing.id] === parsed.key
+            accessKeyStore.current()[existing.id] === parsed.key
           ) {
             continue
           }

@@ -11,6 +11,7 @@ import { addOwnRelay, removeOwnRelay, updateOwnRelay } from './own-relay'
 import {
   deleteAccessKeyFor,
   loadAccessKeys,
+  OwnRelayAccessKeysStore,
   saveAccessKeys,
   setAccessKeyFor,
   type IdentityCipher,
@@ -532,5 +533,55 @@ describe('atomic own-relay deletion and failure recovery (#7310)', () => {
     expect(await loadAccessKeys(dir, plainCipher)).toEqual({})
     expect(flushSpy).not.toHaveBeenCalled()
     expect(changedSpy).not.toHaveBeenCalled()
+  })
+
+  it('tracks unreadable startup state in OwnRelayAccessKeysStore and recovers once decryption succeeds (#7538)', async () => {
+    const dir = await makeTempDir('kettu-own-relay-store-')
+    const keyHome = 'krk_home_store_key_0123456789abc'
+    const keyLab = 'krk_lab_store_key_fedcba98765432'
+    let locked = false
+    const toggleCipher: IdentityCipher = {
+      available: async () => true,
+      encrypt: (text) => fakeEncryptedCipher.encrypt(text),
+      decrypt: async (buf) => {
+        if (locked) throw new Error('keychain locked')
+        return fakeEncryptedCipher.decrypt(buf)
+      },
+      plainText: () => false,
+    }
+
+    await setAccessKeyFor(dir, toggleCipher, 'home', keyHome)
+
+    // Startup with locked keychain records unreadable state and refuses sync reads or blind writes.
+    locked = true
+    const startupErr = vi.fn()
+    const store = await OwnRelayAccessKeysStore.load(dir, toggleCipher, startupErr)
+    expect(startupErr).toHaveBeenCalledTimes(1)
+    expect(store.isUnreadable()).toBe(true)
+    expect(store.current()).toEqual({})
+    await expect(store.readForSync()).rejects.toThrow('keychain locked')
+    await expect(store.set('lab', keyLab)).rejects.toThrow('keychain locked')
+    await expect(store.delete('home')).rejects.toThrow('keychain locked')
+    expect(store.isUnreadable()).toBe(true)
+
+    // Unlocking keychain lets concurrent readForSync() calls coalesce and recover cleanly once.
+    locked = false
+    const recovered = vi.fn()
+    const [r1, r2] = await Promise.all([store.readForSync(recovered), store.readForSync(recovered)])
+    expect(r1).toEqual({ home: keyHome })
+    expect(r2).toEqual({ home: keyHome })
+    expect(recovered).toHaveBeenCalledTimes(1)
+    expect(store.isUnreadable()).toBe(false)
+    expect(store.current()).toEqual({ home: keyHome })
+
+    // Startup locked followed by unlock + direct set() preserves existing encrypted keys on disk.
+    locked = true
+    const store2 = await OwnRelayAccessKeysStore.load(dir, toggleCipher)
+    expect(store2.isUnreadable()).toBe(true)
+    locked = false
+    await store2.set('lab', keyLab)
+    expect(store2.isUnreadable()).toBe(false)
+    expect(store2.current()).toEqual({ home: keyHome, lab: keyLab })
+    expect(await loadAccessKeys(dir, toggleCipher)).toEqual({ home: keyHome, lab: keyLab })
   })
 })

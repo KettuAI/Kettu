@@ -582,9 +582,17 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
       }
       if (this.deps.ownRelayKeys) {
-        vault.ownRelayKeys = await this.deps.ownRelayKeys.read().catch(() => ({}))
+        try {
+          vault.ownRelayKeys = await this.deps.ownRelayKeys.read()
+        } catch {
+          unavailableScopes.push('secrets.ownRelay')
+        }
       } else if (this.deps.ownRelayKey) {
-        vault.ownRelayKey = await this.deps.ownRelayKey.read().catch(() => null)
+        try {
+          vault.ownRelayKey = await this.deps.ownRelayKey.read()
+        } catch {
+          unavailableScopes.push('secrets.ownRelay')
+        }
       }
       if (this.deps.cloudflareToken) {
         try {
@@ -2125,6 +2133,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           if (
             itemId === 'service:cloudflare-token' &&
             unavailableScopes.has('secrets.cloudflare')
+          ) {
+            continue
+          }
+          if (
+            (itemId === 'service:own-relay-key' || itemId.startsWith('service:own-relay-key:')) &&
+            unavailableScopes.has('secrets.ownRelay')
           ) {
             continue
           }

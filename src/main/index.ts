@@ -201,14 +201,12 @@ import { loadStoredDevices } from './remote-devices'
 import { RemoteHost } from './remote-host'
 import { RemoteOffers } from './remote-offer'
 import {
-  deleteAccessKeyFor,
-  loadAccessKeys,
   loadDeviceKey,
   loadIdentity,
   loadRelayKey,
   newIdentity,
   newRelayKey,
-  setAccessKeyFor,
+  OwnRelayAccessKeysStore,
   type IdentityCipher,
 } from './remote-identity'
 import { watchPresence } from './presence'
@@ -1786,14 +1784,14 @@ async function start(): Promise<void> {
   // What the relay, push and the account's hosts go by: a sign-in with Kettu's services on.
   const accountInUse = (): boolean => cloudOn() && signedIn()
   // Per-entry self-hosted relay access keys, kept encrypted under OS keychain/DPAPI/0600 file.
-  let ownRelayKeys: Record<string, string> = await loadAccessKeys(
+  const ownRelayKeyStore = await OwnRelayAccessKeysStore.load(
     userDataPath,
     identityCipher,
-  ).catch((error: unknown) => {
-    log.error('The own relay access keys cannot be read', error)
-    return {}
-  })
-  ownRelayKeysRef = () => ownRelayKeys
+    (error: unknown) => {
+      log.error('The own relay access keys cannot be read', error)
+    },
+  )
+  ownRelayKeysRef = () => ownRelayKeyStore.current()
   accountSignedInRef = () => signedIn()
   void refreshOwnRelayCapabilities()
   const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
@@ -1854,7 +1852,7 @@ async function start(): Promise<void> {
         version: live?.version ?? null,
         rtt: live?.rtt ?? null,
         web: live?.web ?? false,
-        keyEnd: accessKeyEnd(ownRelayKeys[config.id] ?? null),
+        keyEnd: accessKeyEnd(ownRelayKeyStore.current()[config.id] ?? null),
         ...(live?.connection ? { connection: live.connection } : {}),
         ...(features ? { features } : {}),
       }
@@ -2094,7 +2092,7 @@ async function start(): Promise<void> {
             url: entry.url,
             pin: entry.pin,
             enabled: entry.enabled,
-            key: ownRelayKeys[entry.id] ?? null,
+            key: ownRelayKeyStore.current()[entry.id] ?? null,
             features: featuresList[idx] ?? null,
           })),
           webhookRelayId: file.remote.webhookRelayId,
@@ -2197,16 +2195,12 @@ async function start(): Promise<void> {
     void configSyncRef?.onAccountChanged()
   }
   const ownRelayDeps = () => ({
-    keyOf: (id: string) => ownRelayKeys[id] ?? null,
+    keyOf: (id: string) => ownRelayKeyStore.current()[id] ?? null,
     saveKeyFor: async (id: string, key: string) => {
-      await setAccessKeyFor(userDataPath, identityCipher, id, key)
-      ownRelayKeys = { ...ownRelayKeys, [id]: key }
+      await ownRelayKeyStore.set(id, key)
     },
     deleteKeyFor: async (id: string) => {
-      await deleteAccessKeyFor(userDataPath, identityCipher, id)
-      const next = { ...ownRelayKeys }
-      delete next[id]
-      ownRelayKeys = next
+      await ownRelayKeyStore.delete(id)
     },
     list: () => settings.get().remote.ownRelays,
     add: (entry: Parameters<typeof settings.addOwnRelay>[0]) => settings.addOwnRelay(entry),
@@ -2233,7 +2227,7 @@ async function start(): Promise<void> {
     relay: () => {
       const relayGroups = account.knownRelayGroups()
       return {
-        ...relayComboInit(settings.get().remote, cloudOn(), ownRelayKeys),
+        ...relayComboInit(settings.get().remote, cloudOn(), ownRelayKeyStore.current()),
         ...(relayGroups !== null ? { relayGroups } : {}),
         regions: settings.get().remote.relayRegions,
       }
@@ -2250,11 +2244,11 @@ async function start(): Promise<void> {
         return fallback?.id ?? 'default'
       }
       return useOwnRelay(input, {
-        key: () => ownRelayKeys[resolveTargetId()] ?? primaryOwnRelayKeyOf(settings.get()),
+        key: () =>
+          ownRelayKeyStore.current()[resolveTargetId()] ?? primaryOwnRelayKeyOf(settings.get()),
         saveKey: async (key) => {
           const targetId = resolveTargetId()
-          await setAccessKeyFor(userDataPath, identityCipher, targetId, key)
-          ownRelayKeys = { ...ownRelayKeys, [targetId]: key }
+          await ownRelayKeyStore.set(targetId, key)
         },
         current: () => settings.get().remote.ownRelay,
         apply: (own) => settings.useOwnRelay(own),
@@ -2307,7 +2301,7 @@ async function start(): Promise<void> {
     },
     hostName,
     devices: () => loadStoredDevices(userDataPath, (level, message) => remoteLog[level](message)),
-    direct: () => effectiveDirect(settings.get(), accountInUse(), ownRelayKeys),
+    direct: () => effectiveDirect(settings.get(), accountInUse(), ownRelayKeyStore.current()),
     // 已配对设备默认始终允许使用主机终端，握手继续向旧客户端回报 terminal: true
     terminal: () => true,
     allowUserForwards: () => settings.get().remote.allowUserForwards,
@@ -2468,7 +2462,7 @@ async function start(): Promise<void> {
   const ownRelaySyncConfigs = () =>
     resolveOwnRelaySyncConfigs({
       ownRelays: orderedEnabledOwnRelays(settings.get().remote),
-      accessKeys: ownRelayKeys,
+      accessKeys: ownRelayKeyStore.current(),
       featuresFor: (entry) => ownRelayCaps.peek(entry.url, entry.pin),
       createFetch: createPinnedRelayFetch,
     })
@@ -2504,22 +2498,29 @@ async function start(): Promise<void> {
       marketKeys,
       sshSecrets,
       ownRelayKeys: {
-        read: async () => ({ ...ownRelayKeys }),
+        read: () =>
+          ownRelayKeyStore.readForSync((reloaded) => {
+            if (Object.keys(reloaded).length > 0) {
+              remoteHost.relayChanged()
+              remoteHost.directChanged()
+              remoteChanged()
+              agentHost.pushSettings(buildHostSettings())
+              if (orderedEnabledOwnRelays(settings.get().remote).length > 0) {
+                void refreshOwnRelayCapabilities()
+              }
+            }
+          }),
         set: async (id, key) => {
           const normalized = key.trim()
           if (!normalized) return
-          await setAccessKeyFor(userDataPath, identityCipher, id, normalized)
-          ownRelayKeys = { ...ownRelayKeys, [id]: normalized }
+          await ownRelayKeyStore.set(id, normalized)
           notifyOwnRelaysChanged()
           if (orderedEnabledOwnRelays(settings.get().remote).length > 0) {
             void refreshOwnRelayCapabilities()
           }
         },
         delete: async (id) => {
-          await deleteAccessKeyFor(userDataPath, identityCipher, id)
-          const next = { ...ownRelayKeys }
-          delete next[id]
-          ownRelayKeys = next
+          await ownRelayKeyStore.delete(id)
           notifyOwnRelaysChanged()
         },
       },

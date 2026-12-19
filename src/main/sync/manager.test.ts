@@ -470,7 +470,13 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
           this.secretsVault.sshSecrets ??= {}
           this.secretsVault.sshSecrets[val.credentialId] = structuredClone(val.secret)
         } else if (val.kind === 'own_relay_key') {
-          this.secretsVault.ownRelayKey = val.accessKey
+          if (val.relayId || u.itemId.startsWith('service:own-relay-key:')) {
+            const relayId = val.relayId ?? u.itemId.slice('service:own-relay-key:'.length)
+            this.secretsVault.ownRelayKeys ??= {}
+            this.secretsVault.ownRelayKeys[relayId] = val.accessKey
+          } else {
+            this.secretsVault.ownRelayKey = val.accessKey
+          }
         } else if (val.kind === 'cloudflare_token') {
           this.secretsVault.cloudflareToken = val.apiToken
         }
@@ -539,6 +545,11 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
           delete this.secretsVault.sshSecrets[d.itemId.slice('ssh-secret:'.length)]
         } else if (d.itemId === 'service:own-relay-key') {
           this.secretsVault.ownRelayKey = null
+        } else if (
+          d.itemId.startsWith('service:own-relay-key:') &&
+          this.secretsVault.ownRelayKeys
+        ) {
+          delete this.secretsVault.ownRelayKeys[d.itemId.slice('service:own-relay-key:'.length)]
         } else if (d.itemId === 'service:cloudflare-token') {
           this.secretsVault.cloudflareToken = null
         }
@@ -1665,8 +1676,14 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     const savedSecrets = structuredClone(adapterA.secretsVault)
     adapterA.memories.clear()
     adapterA.tasksBoard.clear()
-    adapterA.secretsVault = { ownRelayKey: savedSecrets.ownRelayKey }
-    adapterA.unavailableScopes = ['memory', 'tasksBoard', 'secrets.marketKeys', 'secrets.ssh']
+    adapterA.secretsVault = {}
+    adapterA.unavailableScopes = [
+      'memory',
+      'tasksBoard',
+      'secrets.marketKeys',
+      'secrets.ssh',
+      'secrets.ownRelay',
+    ]
     const protectedSync = await managerA.sync()
     expect(protectedSync.status).toBe('ok')
     expect(protectedSync.deleted).toBe(0)
@@ -1675,6 +1692,9 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
       false,
     )
     expect(vault.store.get(`secrets\0${encodeSyncItemId('ssh-secret:cred-prod')}`)?.deleted).toBe(
+      false,
+    )
+    expect(vault.store.get(`secrets\0${encodeSyncItemId('service:own-relay-key')}`)?.deleted).toBe(
       false,
     )
     expect(vault.store.get(`tasks-board\0${encodeSyncItemId(cnTaskId)}`)?.deleted).toBe(false)
