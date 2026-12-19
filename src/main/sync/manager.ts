@@ -24,6 +24,7 @@ import {
   type SyncPeerChangeEntry,
   type SyncPeerChangeNotification,
   type SyncPeerNotifier,
+  type SyncPutResult,
   type SyncStateKind,
   type SyncStatusSummary,
   type SyncStorageBackend,
@@ -264,6 +265,42 @@ export interface SyncRunResult {
 
 function itemKey(domain: ConfigSyncDomain, itemId: string): string {
   return `${domain}\0${itemId}`
+}
+
+function formatSyncBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+function formatQuotaExceededError(
+  target: string,
+  putRes: Extract<SyncPutResult, { ok: false; reason: 'quota_exceeded' }>,
+): string {
+  const details: string[] = []
+  const hasUsed =
+    typeof putRes.usedBytes === 'number' &&
+    Number.isFinite(putRes.usedBytes) &&
+    putRes.usedBytes >= 0
+  const hasQuota =
+    typeof putRes.quotaBytes === 'number' &&
+    Number.isFinite(putRes.quotaBytes) &&
+    putRes.quotaBytes >= 0
+  if (hasUsed && hasQuota) {
+    details.push(`${formatSyncBytes(putRes.usedBytes!)} / ${formatSyncBytes(putRes.quotaBytes!)}`)
+  } else if (hasQuota && putRes.quotaBytes! > 0) {
+    details.push(`limit ${formatSyncBytes(putRes.quotaBytes!)}`)
+  } else if (hasUsed) {
+    details.push(`used ${formatSyncBytes(putRes.usedBytes!)}`)
+  }
+  const detailSuffix = details.length > 0 ? ` (${details.join(', ')})` : ''
+  const customMessage =
+    typeof putRes.message === 'string' && putRes.message.trim().length > 0
+      ? `: ${putRes.message.trim()}`
+      : ''
+  return `Sync storage quota exceeded while uploading "${target}"${detailSuffix}${customMessage}`
 }
 
 function sanitizeConflictStem(value: string): string {
@@ -2488,7 +2525,7 @@ export class ConfigSyncManager {
         }
       }
 
-      // 5. 推送阶段（支持 412 乐观锁冲突自动拉取合并重试、409 代次冲突与 403 Pro 门禁）
+      // 5. 推送阶段（支持 412 乐观锁冲突自动拉取合并重试、409 代次冲突、403 Pro 门禁与 413/507 配额超限）
       let pushedCount = 0
       let deletedCount = 0
       const peerChanges: SyncPeerChangeEntry[] = []
@@ -3259,6 +3296,30 @@ export class ConfigSyncManager {
     await this.saveState(masterKey)
   }
 
+  private applyQuotaExceededResult(
+    target: string,
+    putRes: Extract<SyncPutResult, { ok: false; reason: 'quota_exceeded' }>,
+  ): { status: 'error'; error: string } {
+    if (
+      typeof putRes.usedBytes === 'number' &&
+      Number.isFinite(putRes.usedBytes) &&
+      putRes.usedBytes >= 0
+    ) {
+      this.state.usedBytes = putRes.usedBytes
+    }
+    if (
+      typeof putRes.quotaBytes === 'number' &&
+      Number.isFinite(putRes.quotaBytes) &&
+      putRes.quotaBytes >= 0
+    ) {
+      this.state.quotaBytes = putRes.quotaBytes
+    }
+    return {
+      status: 'error',
+      error: formatQuotaExceededError(target, putRes),
+    }
+  }
+
   private async pushSettingsGroup(
     groupId: string,
     masterKey: Uint8Array,
@@ -3385,6 +3446,11 @@ export class ConfigSyncManager {
         this.state.lamport = Math.max(this.state.lamport, workingLamport)
         return { status: 'generation_mismatch', serverGeneration: putRes.serverGeneration }
       }
+      if (putRes.reason === 'quota_exceeded') {
+        this.state.lamport = Math.max(this.state.lamport, workingLamport)
+        group.pendingUpload = true
+        return this.applyQuotaExceededResult(`settings/${groupId}`, putRes)
+      }
       if (putRes.reason === 'etag_mismatch') {
         const latest = await this.options.backend.get('settings', wireGroupId)
         if (!latest || latest.deleted) {
@@ -3420,8 +3486,8 @@ export class ConfigSyncManager {
         workingGroup.remoteItemId = wireGroupId
         continue
       }
-      this.state.lamport = Math.max(this.state.lamport, workingLamport)
-      return { status: 'skipped' }
+      const unexpectedPutRes: never = putRes
+      throw new Error(`Unhandled sync put result: ${JSON.stringify(unexpectedPutRes)}`)
     }
     this.state.lamport = Math.max(this.state.lamport, workingLamport)
     group.pendingUpload = true
@@ -3526,6 +3592,11 @@ export class ConfigSyncManager {
       if (putRes.reason === 'vault_generation_mismatch') {
         this.state.lamport = Math.max(this.state.lamport, workingLamport)
         return { status: 'generation_mismatch', serverGeneration: putRes.serverGeneration }
+      }
+      if (putRes.reason === 'quota_exceeded') {
+        this.state.lamport = Math.max(this.state.lamport, workingLamport)
+        initialEntry.pendingUpload = true
+        return this.applyQuotaExceededResult(`${domain}/${itemId}`, putRes)
       }
       if (putRes.reason === 'etag_mismatch') {
         // 412 optimistic lock conflict: route remote data through the same validation,
@@ -3660,8 +3731,8 @@ export class ConfigSyncManager {
         workingEntry.pendingUpload = true
         continue
       }
-      this.state.lamport = Math.max(this.state.lamport, workingLamport)
-      return { status: 'skipped' }
+      const unexpectedPutRes: never = putRes
+      throw new Error(`Unhandled sync put result: ${JSON.stringify(unexpectedPutRes)}`)
     }
     this.state.lamport = Math.max(this.state.lamport, workingLamport)
     initialEntry.pendingUpload = true

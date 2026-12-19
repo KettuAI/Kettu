@@ -405,12 +405,22 @@ export class KettuCloudSyncBackend implements SyncStorageBackend {
         serverGeneration,
       }
     }
-    if (res.status === 413 || res.status === 507 || body?.error === 'quota_exceeded') {
+    const errorTag = (body?.error ?? body?.code ?? '').toLowerCase()
+    if (res.status === 413 || res.status === 507 || errorTag === 'quota_exceeded') {
       return {
         ok: false,
         reason: 'quota_exceeded',
-        usedBytes: body?.usedBytes,
-        quotaBytes: body?.quotaBytes,
+        ...(typeof body?.usedBytes === 'number' && Number.isFinite(body.usedBytes)
+          ? { usedBytes: body.usedBytes }
+          : {}),
+        ...(typeof body?.quotaBytes === 'number' && Number.isFinite(body.quotaBytes)
+          ? { quotaBytes: body.quotaBytes }
+          : body?.quotaBytes === null
+            ? { quotaBytes: null }
+            : {}),
+        ...(typeof body?.message === 'string' && body.message.trim().length > 0
+          ? { message: body.message.trim() }
+          : {}),
       }
     }
     if (res.status === 401) {

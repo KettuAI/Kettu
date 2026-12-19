@@ -206,6 +206,7 @@ export class PluginSyncStorageBackend implements SyncStorageBackend {
         ok: false,
         reason: 'quota_exceeded',
         quotaBytes: PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes,
+        message: 'Encrypted item exceeds plugin sync backend size limit',
       }
     }
     const deviceId = params.deviceId ?? this.options.deviceId

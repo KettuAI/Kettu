@@ -575,9 +575,10 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
 }
 
 describe('KettuCloudSyncBackend REST contract', () => {
-  it('speaks the /api/v1/sync REST endpoints and handles 403, 412, 409, and 410 cleanly', async () => {
+  it('speaks the /api/v1/sync REST endpoints and handles 403, 412, 409, 410, 413, and 507 cleanly', async () => {
     const calls: Array<{ url: string; method: string; headers: Record<string, string> }> = []
-    let mode: 'ok' | 'pro' | 'etag' | 'gen' | 'tombstone' = 'ok'
+    let mode: 'ok' | 'pro' | 'etag' | 'gen' | 'tombstone' | 'quota507' | 'quota413' | 'quotaCode' =
+      'ok'
 
     const mockFetch: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString()
@@ -640,6 +641,36 @@ describe('KettuCloudSyncBackend REST contract', () => {
           return new Response(
             JSON.stringify({ error: 'vault_generation_mismatch', serverGeneration: 4 }),
             { status: 409, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (mode === 'quota507') {
+          return new Response(
+            JSON.stringify({
+              error: 'quota_exceeded',
+              message: 'Vault storage full',
+              usedBytes: 10240,
+              quotaBytes: 10240,
+            }),
+            { status: 507, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (mode === 'quota413') {
+          return new Response(
+            JSON.stringify({
+              error: 'payload_too_large',
+              message: 'Object exceeds limit',
+            }),
+            { status: 413, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (mode === 'quotaCode') {
+          return new Response(
+            JSON.stringify({
+              code: 'quota_exceeded',
+              usedBytes: 2048,
+              quotaBytes: null,
+            }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } },
           )
         }
         return new Response(
@@ -727,6 +758,54 @@ describe('KettuCloudSyncBackend REST contract', () => {
         ciphertext: new Uint8Array([1]),
       }),
     ).toEqual({ ok: false, reason: 'pro_required' })
+
+    mode = 'quota507'
+    expect(
+      await backend.put({
+        domain: 'settings',
+        itemId: 'appearance',
+        schemaVersion: 1,
+        vaultGeneration: 3,
+        ciphertext: new Uint8Array([1]),
+      }),
+    ).toEqual({
+      ok: false,
+      reason: 'quota_exceeded',
+      usedBytes: 10240,
+      quotaBytes: 10240,
+      message: 'Vault storage full',
+    })
+
+    mode = 'quota413'
+    expect(
+      await backend.put({
+        domain: 'settings',
+        itemId: 'appearance',
+        schemaVersion: 1,
+        vaultGeneration: 3,
+        ciphertext: new Uint8Array([1]),
+      }),
+    ).toEqual({
+      ok: false,
+      reason: 'quota_exceeded',
+      message: 'Object exceeds limit',
+    })
+
+    mode = 'quotaCode'
+    expect(
+      await backend.put({
+        domain: 'settings',
+        itemId: 'appearance',
+        schemaVersion: 1,
+        vaultGeneration: 3,
+        ciphertext: new Uint8Array([1]),
+      }),
+    ).toEqual({
+      ok: false,
+      reason: 'quota_exceeded',
+      usedBytes: 2048,
+      quotaBytes: null,
+    })
 
     mode = 'ok'
     expect(await backend.reset()).toEqual({ vaultGeneration: 4, usedBytes: 0 })
@@ -5034,5 +5113,306 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     const recoveredConflictSync = await managerB.sync()
     expect(recoveredConflictSync.pushed).toBe(0)
     expect(adapterB.commandsRoles.has('command:conflict-del')).toBe(false)
+  })
+
+  it('surfaces quota_exceeded on settings group push, updates usage/quota, keeps pendingUpload, and retries after recovery (#7673)', async () => {
+    const dirA = await makeTempDir('kettu-sync-7673-settings-a-')
+    const dirB = await makeTempDir('kettu-sync-7673-settings-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_706_200_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.settings = { appearance: { theme: 'default-dark' } }
+    const adapterB = new InMemoryHostAdapter()
+    adapterB.settings = { appearance: { theme: 'default-light' } }
+
+    let quotaRejectSettings = false
+    const backendA: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: async (params) => {
+        if (quotaRejectSettings && params.domain === 'settings') {
+          return {
+            ok: false,
+            reason: 'quota_exceeded',
+            usedBytes: 20 * 1024 * 1024,
+            quotaBytes: 20 * 1024 * 1024,
+            message: 'Vault storage full',
+          }
+        }
+        return vault.put(params)
+      },
+      delete: (params) => vault.delete(params),
+      reset: () => vault.reset(),
+    }
+
+    const peerNotifications: SyncPeerChangeNotification[] = []
+    const peerNotifier: SyncPeerNotifier = {
+      notify: async (notification) => {
+        peerNotifications.push(notification)
+      },
+      subscribe: () => () => {},
+    }
+
+    const makeManagerA = () =>
+      new ConfigSyncManager({
+        accountId: 'acc-7673-settings',
+        deviceId: 'dev-a',
+        dataDir: dirA,
+        keyStore: keyStoreA,
+        backend: backendA,
+        adapter: adapterA,
+        peerNotifier,
+        enabledDomains: ['settings'],
+        requireExecutableGate: false,
+        now: () => (clock += 100),
+      })
+
+    const managerA = makeManagerA()
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-7673-settings',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: ['settings'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    const baselineStatus = await managerA.getStatus()
+    expect(baselineStatus.lastSyncAt).not.toBeNull()
+    peerNotifications.length = 0
+
+    // Local settings change hits 507 quota_exceeded: must fail loudly, update usage/quota,
+    // keep pendingUpload=true, and NOT refresh lastSyncAt or broadcast peer changes.
+    adapterA.settings = { appearance: { theme: 'midnight' } }
+    quotaRejectSettings = true
+    const failedRes = await managerA.sync()
+    expect(failedRes.status).toBe('error')
+    expect(failedRes.pushed).toBe(0)
+    expect(failedRes.error).toContain('quota exceeded')
+    expect(failedRes.error).toContain('settings/appearance')
+    expect(failedRes.error).toContain('20.0 MB / 20.0 MB')
+    expect(failedRes.error).toContain('Vault storage full')
+    expect(peerNotifications).toHaveLength(0)
+
+    const statusAfterFail = await managerA.getStatus()
+    expect(statusAfterFail.state).toBe('error')
+    expect(statusAfterFail.error).toBe(failedRes.error)
+    expect(statusAfterFail.usedBytes).toBe(20 * 1024 * 1024)
+    expect(statusAfterFail.quotaBytes).toBe(20 * 1024 * 1024)
+    expect(statusAfterFail.lastSyncAt).toBe(baselineStatus.lastSyncAt)
+
+    const persistedAfterFail = JSON.parse(await readFile(join(dirA, 'state.json'), 'utf8')) as {
+      lastSyncAt: number | null
+      usedBytes: number | null
+      quotaBytes: number | null
+      settingsGroups: Record<string, { pendingUpload?: boolean }>
+    }
+    expect(persistedAfterFail.lastSyncAt).toBe(baselineStatus.lastSyncAt)
+    expect(persistedAfterFail.usedBytes).toBe(20 * 1024 * 1024)
+    expect(persistedAfterFail.quotaBytes).toBe(20 * 1024 * 1024)
+    expect(persistedAfterFail.settingsGroups.appearance?.pendingUpload).toBe(true)
+
+    // After restart and once quota clears, pendingUpload triggers automatic retry with no new edit.
+    quotaRejectSettings = false
+    const restartedA = makeManagerA()
+    const recoveredRes = await restartedA.sync()
+    expect(recoveredRes.status).toBe('ok')
+    expect(recoveredRes.pushed).toBe(1)
+    expect(recoveredRes.error).toBeUndefined()
+    expect(peerNotifications).toHaveLength(1)
+
+    const statusAfterRecover = await restartedA.getStatus()
+    expect(statusAfterRecover.state).toBe('idle')
+    expect(statusAfterRecover.error).toBeNull()
+    expect(statusAfterRecover.lastSyncAt).toBeGreaterThan(baselineStatus.lastSyncAt!)
+
+    const persistedAfterRecover = JSON.parse(await readFile(join(dirA, 'state.json'), 'utf8')) as {
+      settingsGroups: Record<string, { pendingUpload?: boolean }>
+    }
+    expect(persistedAfterRecover.settingsGroups.appearance?.pendingUpload).toBeUndefined()
+
+    expect((await managerB.sync()).status).toBe('ok')
+    expect((adapterB.settings.appearance as Record<string, unknown>).theme).toBe('midnight')
+  })
+
+  it('surfaces quota_exceeded on collection item push (including after 412 retry), preserves pendingUpload, and lets unrelated items/deletes finish (#7673)', async () => {
+    const dirA = await makeTempDir('kettu-sync-7673-items-a-')
+    const dirB = await makeTempDir('kettu-sync-7673-items-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_706_300_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    adapterA.commandsRoles.set('command:big', {
+      id: 'big',
+      kind: 'command',
+      name: 'big',
+      content: 'v1',
+    })
+    adapterA.commandsRoles.set('command:small', {
+      id: 'small',
+      kind: 'command',
+      name: 'small',
+      content: 'small-v1',
+    })
+    adapterA.commandsRoles.set('command:delete-me', {
+      id: 'delete-me',
+      kind: 'command',
+      name: 'delete-me',
+      content: 'obsolete',
+    })
+    const adapterB = new InMemoryHostAdapter()
+
+    const bigWireId = encodeSyncItemId('command:big')
+    const smallWireId = encodeSyncItemId('command:small')
+    const deleteWireId = encodeSyncItemId('command:delete-me')
+    let quotaRejectBig = false
+    let forceOneEtagRetryOnBig = false
+    const backendA: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: async (params) => {
+        if (params.domain === 'commands-roles' && params.itemId === bigWireId) {
+          if (forceOneEtagRetryOnBig) {
+            forceOneEtagRetryOnBig = false
+            return { ok: false, reason: 'etag_mismatch', currentEtag: '"stale-etag"' }
+          }
+          if (quotaRejectBig) {
+            return {
+              ok: false,
+              reason: 'quota_exceeded',
+              usedBytes: 15 * 1024 * 1024,
+              quotaBytes: 20 * 1024 * 1024,
+              message: 'Payload exceeds 2 MB limit',
+            }
+          }
+        }
+        return vault.put(params)
+      },
+      delete: (params) => vault.delete(params),
+      reset: () => vault.reset(),
+    }
+
+    const peerNotifications: SyncPeerChangeNotification[] = []
+    const peerNotifier: SyncPeerNotifier = {
+      notify: async (notification) => {
+        peerNotifications.push(notification)
+      },
+      subscribe: () => () => {},
+    }
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-7673-items',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: backendA,
+      adapter: adapterA,
+      peerNotifier,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-7673-items',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    const baselineStatus = await managerA.getStatus()
+    peerNotifications.length = 0
+
+    // Edit big (will hit 412 retry then 413 quota_exceeded), edit small (succeeds), delete delete-me (succeeds).
+    adapterA.commandsRoles.set('command:big', {
+      id: 'big',
+      kind: 'command',
+      name: 'big',
+      content: 'v2-oversized',
+    })
+    adapterA.commandsRoles.set('command:small', {
+      id: 'small',
+      kind: 'command',
+      name: 'small',
+      content: 'small-v2',
+    })
+    adapterA.commandsRoles.delete('command:delete-me')
+
+    forceOneEtagRetryOnBig = true
+    quotaRejectBig = true
+    const partialRes = await managerA.sync()
+    expect(partialRes.status).toBe('error')
+    expect(partialRes.pushed).toBe(1)
+    expect(partialRes.deleted).toBe(1)
+    expect(partialRes.error).toContain('quota exceeded')
+    expect(partialRes.error).toContain('commands-roles/command:big')
+    expect(partialRes.error).toContain('15.0 MB / 20.0 MB')
+    expect(partialRes.error).toContain('Payload exceeds 2 MB limit')
+
+    // Peer notification must include only the confirmed push and delete, never the rejected big item.
+    const notifiedIds = peerNotifications.flatMap((n) => n.changes.map((c) => c.itemId))
+    expect(notifiedIds).toContain(smallWireId)
+    expect(notifiedIds).toContain(deleteWireId)
+    expect(notifiedIds).not.toContain(bigWireId)
+
+    const statusAfterFail = await managerA.getStatus()
+    expect(statusAfterFail.state).toBe('error')
+    expect(statusAfterFail.error).toBe(partialRes.error)
+    expect(statusAfterFail.quotaBytes).toBe(20 * 1024 * 1024)
+    expect(statusAfterFail.lastSyncAt).toBe(baselineStatus.lastSyncAt)
+
+    const persistedAfterFail = JSON.parse(await readFile(join(dirA, 'state.json'), 'utf8')) as {
+      lastSyncAt: number | null
+      items: Record<string, { pendingUpload?: boolean }>
+    }
+    expect(persistedAfterFail.lastSyncAt).toBe(baselineStatus.lastSyncAt)
+    expect(persistedAfterFail.items['commands-roles\0command:big']?.pendingUpload).toBe(true)
+    expect(persistedAfterFail.items['commands-roles\0command:small']?.pendingUpload).toBeUndefined()
+    expect(
+      persistedAfterFail.items['commands-roles\0command:delete-me']?.pendingUpload,
+    ).toBeUndefined()
+
+    // Once quota clears, next sync retries only command:big and clears error state.
+    quotaRejectBig = false
+    const recoveredRes = await managerA.sync()
+    expect(recoveredRes.status).toBe('ok')
+    expect(recoveredRes.pushed).toBe(1)
+    expect(recoveredRes.deleted).toBe(0)
+
+    const statusAfterRecover = await managerA.getStatus()
+    expect(statusAfterRecover.state).toBe('idle')
+    expect(statusAfterRecover.error).toBeNull()
+    expect(statusAfterRecover.lastSyncAt).toBeGreaterThan(baselineStatus.lastSyncAt!)
+
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(adapterB.commandsRoles.get('command:big')?.content).toBe('v2-oversized')
+    expect(adapterB.commandsRoles.get('command:small')?.content).toBe('small-v2')
+    expect(adapterB.commandsRoles.has('command:delete-me')).toBe(false)
   })
 })

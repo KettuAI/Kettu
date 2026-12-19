@@ -2973,4 +2973,74 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       }
     }
   })
+
+  it('surfaces cloud HTTP 507 quota_exceeded through ConfigSyncService without refreshing lastSyncAt (#7673)', async () => {
+    const dir = await makeTempDir()
+    const keyStore = new InMemorySyncKeyStore()
+    const adapter = new MemoryLocalAdapter()
+    const vault = new FakeCloudVaultBackend()
+    let clock = 1_706_500_000_000
+    let rejectWithQuota507 = false
+
+    const backend: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: async (params) => {
+        if (rejectWithQuota507) {
+          return {
+            ok: false,
+            reason: 'quota_exceeded',
+            usedBytes: 20 * 1024 * 1024,
+            quotaBytes: 20 * 1024 * 1024,
+            message: 'Cloud vault quota exceeded',
+          }
+        }
+        return vault.put(params)
+      },
+      delete: (params) => vault.delete(params),
+      reset: () => vault.reset(),
+    }
+
+    const service = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-quota-svc',
+      getDeviceName: () => 'Quota Service Host',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore,
+      adapter,
+      now: () => (clock += 100),
+      createBackend: () => backend,
+    })
+
+    try {
+      await service.start()
+      const { state: enabled } = await service.enableFresh()
+      expect(enabled.status).toBe('idle')
+      expect(enabled.error).toBeNull()
+      expect(enabled.lastSyncAt).not.toBeNull()
+      const baselineLastSyncAt = enabled.lastSyncAt!
+
+      adapter.settings = { appearance: { theme: 'ocean', zoom: 1.1 } }
+      rejectWithQuota507 = true
+      const failed = await service.syncNow()
+      expect(failed.status).toBe('error')
+      expect(failed.error).toContain('quota exceeded')
+      expect(failed.error).toContain('Cloud vault quota exceeded')
+      expect(failed.usedBytes).toBe(20 * 1024 * 1024)
+      expect(failed.quotaBytes).toBe(20 * 1024 * 1024)
+      expect(failed.lastSyncAt).toBe(baselineLastSyncAt)
+
+      rejectWithQuota507 = false
+      const recovered = await service.syncNow()
+      expect(recovered.status).toBe('idle')
+      expect(recovered.error).toBeNull()
+      expect(recovered.lastSyncAt).toBeGreaterThan(baselineLastSyncAt)
+    } finally {
+      service.stop()
+    }
+  })
 })
