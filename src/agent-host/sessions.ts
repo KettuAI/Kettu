@@ -461,6 +461,8 @@ import {
   CHECKS_FAILED_TEXT,
   deliveryFromReport,
   deliveryNextText,
+  isLegacyBotWorkRoleContext,
+  sanitizeLegacyBotWorkContext,
   type BotDeliveryReport,
 } from './bots/delivery'
 import type { BotAnswer, BotAsk, BotTargetAccessAnswer, BotTargetAccessAsk } from './bots/tools'
@@ -2560,6 +2562,61 @@ function cloneWorktreeRecord(worktree: WorktreeRecord): WorktreeRecord {
 
 function hasActiveWorktree(worktree: WorktreeRecord | undefined): boolean {
   return Boolean(worktree && worktree.path !== '' && worktree.removed === undefined)
+}
+
+/**
+ * Extracts a trailing `<kettu-bot-work>` or `<kettu-bot-context>` block appended by `kettuAhead()`
+ * at the end of a frozen `systemPromptAppend` string. Inspecting only a trailing top-level block
+ * avoids false positives when `<kettu-memory>` or `<kettu-role>` mentions those tag names in text.
+ */
+function trailingBotBlockOf(append: string | null | undefined): string | null {
+  if (!append) return null
+  const trimmed = append.trimEnd()
+  for (const tag of ['kettu-bot-work', 'kettu-bot-context'] as const) {
+    const closeTag = `</${tag}>`
+    if (!trimmed.endsWith(closeTag)) continue
+    const openTag = `<${tag}>`
+    const openIdx = trimmed.lastIndexOf(openTag)
+    if (openIdx < 0) continue
+    if (openIdx === 0 || trimmed.slice(Math.max(0, openIdx - 2), openIdx) === '\n\n') {
+      return trimmed.slice(openIdx)
+    }
+  }
+  return null
+}
+
+/**
+ * Whether a single frozen Bot context string is compatible with `record`'s current origin, Bot
+ * ownership, and active worktree state.
+ */
+function isFrozenBotContextCompatible(record: SessionRecord, botContext: string | null): boolean {
+  if (botContext === null || botContext === '') return true
+  if (!record.bot?.botId) return false
+  if (record.origin === 'bot_main') {
+    return !botContext.trimStart().startsWith('<kettu-bot-work>')
+  }
+  if (record.origin === 'bot_work') {
+    if (!hasActiveWorktree(record.worktree)) return false
+    if (botContext.trimStart().startsWith('<kettu-bot-context>')) return false
+    if (isLegacyBotWorkRoleContext(botContext)) return false
+    return true
+  }
+  return false
+}
+
+/**
+ * Whether a frozen prompt prefix payload is still compatible with `record`'s current execution
+ * mode and Bot/worktree state (checking both `botContext` and any trailing Bot block embedded in
+ * `systemPromptAppend`).
+ */
+function isFrozenPromptPrefixCompatible(
+  record: SessionRecord,
+  payload: Pick<PromptPrefixPayload, 'botContext' | 'systemPromptAppend'>,
+): boolean {
+  if (!isFrozenBotContextCompatible(record, payload.botContext)) return false
+  const trailing = trailingBotBlockOf(payload.systemPromptAppend)
+  if (trailing !== null && !isFrozenBotContextCompatible(record, trailing)) return false
+  return true
 }
 
 async function isFolder(value: string): Promise<boolean> {
@@ -16749,6 +16806,14 @@ export class SessionManager {
     if (record.origin === 'bot_work' && !hasActiveWorktree(record.worktree)) {
       return null
     }
+    const remoteFallback = (): string | null =>
+      record.origin === 'bot_work' && record.bot?.homeHostId && record.botContext
+        ? sanitizeLegacyBotWorkContext(record.botContext, {
+            botName: record.bot.botName,
+            botHandle: record.bot.botHandle,
+            branch: record.branch,
+          })
+        : null
     const read =
       record.origin === 'bot_main'
         ? this.deps.botMainContext
@@ -16756,17 +16821,13 @@ export class SessionManager {
           ? this.deps.botWorkContext
           : undefined
     if (!read) {
-      return record.origin === 'bot_work' && record.bot?.homeHostId && record.botContext
-        ? record.botContext
-        : null
+      return remoteFallback()
     }
     try {
       const text = await read(botId, sessionId)
       if (text && text.trim()) return text
       // Work a Bot on another computer sent: its home told it how to deliver when it started.
-      return record.origin === 'bot_work' && record.bot?.homeHostId && record.botContext
-        ? record.botContext
-        : null
+      return remoteFallback()
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -18584,7 +18645,13 @@ export class SessionManager {
       origin: params.bot ? 'bot_work' : 'user',
       ...(params.bot ? { bot: params.bot } : {}),
       ...(params.bot && params.botContext && hasActiveWorktree(worktree)
-        ? { botContext: params.botContext }
+        ? {
+            botContext: sanitizeLegacyBotWorkContext(params.botContext, {
+              botName: params.bot.botName,
+              botHandle: params.bot.botHandle,
+              branch: worktree?.branch ?? null,
+            }),
+          }
         : {}),
       description: null,
       branch: worktree?.branch ?? null,
@@ -26387,6 +26454,7 @@ export class SessionManager {
   private async migrateAndSweepPromptPrefixes(): Promise<void> {
     if (this.deps.file.readOnly) return
     const toMigrate: Array<{ record: SessionRecord; snapshot: PromptPrefixSnapshot }> = []
+    const refsToValidate: Array<{ record: SessionRecord; hash: string }> = []
     const dirtyIds: string[] = []
     for (const record of this.records.values()) {
       if (this.isArchived(record)) {
@@ -26395,7 +26463,11 @@ export class SessionManager {
       }
       const snapshot = record.promptPrefixSnapshot
       if (snapshot) {
-        if (record.acpSessionId !== '' && snapshot.acpSessionId === record.acpSessionId) {
+        if (
+          record.acpSessionId !== '' &&
+          snapshot.acpSessionId === record.acpSessionId &&
+          isFrozenPromptPrefixCompatible(record, snapshot)
+        ) {
           toMigrate.push({ record, snapshot })
         } else {
           delete record.promptPrefixSnapshot
@@ -26408,7 +26480,27 @@ export class SessionManager {
       ) {
         delete record.promptPrefixRef
         dirtyIds.push(record.id)
+      } else if (record.promptPrefixRef && record.origin === 'bot_work') {
+        refsToValidate.push({ record, hash: record.promptPrefixRef.hash })
       }
+    }
+    if (refsToValidate.length > 0) {
+      const byHash = new Map<string, SessionRecord[]>()
+      for (const { record, hash } of refsToValidate) {
+        const list = byHash.get(hash)
+        if (list) list.push(record)
+        else byHash.set(hash, [record])
+      }
+      await mapLimit([...byHash.entries()], 8, async ([hash, records]) => {
+        const payload = await this.promptPrefixes.get(hash)
+        if (!payload) return
+        for (const record of records) {
+          if (!isFrozenPromptPrefixCompatible(record, payload)) {
+            delete record.promptPrefixRef
+            dirtyIds.push(record.id)
+          }
+        }
+      })
     }
     if (toMigrate.length > 0) {
       const byHash = new Map<
@@ -26458,20 +26550,31 @@ export class SessionManager {
     const ref = record.promptPrefixRef
     if (ref && ref.acpSessionId === record.acpSessionId) {
       const payload = await this.promptPrefixes.get(ref.hash)
-      if (payload) return payload
+      if (payload) {
+        if (isFrozenPromptPrefixCompatible(record, payload)) return payload
+        // Stale or role/worktree-mismatched prefix (e.g. legacy Bot worktree/role cache on an
+        // in-place session): drop it so this attach rebuilds and re-freezes a valid prefix.
+        this.clearPromptPrefix(record)
+        if (this.records.get(record.id) === record) this.saveIndex(record.id)
+        return null
+      }
       // Missing or corrupt blob on disk: drop the dangling ref so this attach re-freezes cleanly.
       delete record.promptPrefixRef
       if (this.records.get(record.id) === record) this.saveIndex(record.id)
     }
     const legacy = record.promptPrefixSnapshot
     if (legacy && legacy.acpSessionId === record.acpSessionId) {
-      return {
+      const payload: PromptPrefixPayload = {
         memory: legacy.memory ? { text: legacy.memory.text } : null,
         botContext: legacy.botContext,
         ...(legacy.systemPromptAppend !== undefined
           ? { systemPromptAppend: legacy.systemPromptAppend }
           : {}),
       }
+      if (isFrozenPromptPrefixCompatible(record, payload)) return payload
+      this.clearPromptPrefix(record)
+      if (this.records.get(record.id) === record) this.saveIndex(record.id)
+      return null
     }
     return null
   }

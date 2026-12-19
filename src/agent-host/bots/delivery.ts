@@ -521,6 +521,58 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
   return out.join('\n').trim()
 }
 
+const LEGACY_BOT_WORK_ROLE_HEADING_RE = /(?:^|\n)## Role instructions \(ROLE\.md\)(?:\r?\n|$)/
+const DELIVERY_RULES_HEADING = '## Delivery & check rules (apply only when changing code)'
+const LEGACY_BOT_WORK_HEADER_RE =
+  /^<kettu-bot-work>\r?\nYou are doing work for Kettu Bot "([^"\r\n]+)" \(@([^)\r\n]+)\)\. This session changes code in its own git worktree(?: on branch ([^\r\n;]+))?;/
+
+/**
+ * Whether `text` is a legacy pre-#6628 `<kettu-bot-work>` block that embedded the main Bot's raw
+ * `ROLE.md` under `## Role instructions (ROLE.md)` instead of extracted delivery rules.
+ */
+export function isLegacyBotWorkRoleContext(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('<kettu-bot-work>')) return false
+  if (trimmed.includes(`\n${DELIVERY_RULES_HEADING}\n`)) return false
+  return LEGACY_BOT_WORK_ROLE_HEADING_RE.test(trimmed)
+}
+
+/**
+ * Upgrades a legacy pre-#6628 `<kettu-bot-work>` payload (such as a persisted remote work session's
+ * `record.botContext`) by removing the verbatim `## Role instructions (ROLE.md)` section and
+ * retaining only extracted code-change delivery rules. Non-legacy payloads are returned unchanged.
+ */
+export function sanitizeLegacyBotWorkContext(
+  text: string,
+  fallback?: { botName?: string; botHandle?: string; branch?: string | null },
+): string {
+  if (!isLegacyBotWorkRoleContext(text)) return text
+  const normalized = text.replace(/\r\n?/g, '\n').trim()
+  const closeIdx = normalized.lastIndexOf('</kettu-bot-work>')
+  const body = closeIdx >= 0 ? normalized.slice(0, closeIdx) : normalized
+  const match = LEGACY_BOT_WORK_ROLE_HEADING_RE.exec(body)
+  if (!match) return text
+  const roleStart = match.index + match[0].length
+  const role = body.slice(roleStart).trim()
+
+  const headerMatch = LEGACY_BOT_WORK_HEADER_RE.exec(normalized)
+  const botName = headerMatch?.[1] ?? fallback?.botName
+  const botHandle = headerMatch?.[2] ?? fallback?.botHandle
+  const branch = headerMatch?.[3] ?? fallback?.branch ?? null
+  if (botName && botHandle) {
+    return deliveryContext({ botName, botHandle, branch, role })
+  }
+  const prefix = body.slice(0, match.index).trimEnd()
+  const deliveryRules = extractWorkDeliveryRules(role)
+  return [
+    prefix,
+    deliveryRules ? `\n${DELIVERY_RULES_HEADING}\n${deliveryRules}` : '',
+    '</kettu-bot-work>',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
 /**
  * The worker instructions a Bot worktree session gets ahead of its assigned task: executor
  * boundaries, read-only no-change handling, and conditional code-change check/delivery steps.
@@ -543,9 +595,7 @@ export function deliveryContext(params: {
       : 'Only if the assigned task changes code or files: keep every change in this worktree and commit it. Before delivering, run the checks named in the task (when none are named, run the type check, the tests related to your change, and the build that this project has). When a check fails, do not deliver: keep fixing, or say where you are stuck.',
     `Once the checks pass for a code change, call ${REPORT_DELIVERY} once with a one-line summary of what was done, the checks you ran with their results, how long they took, the git delivery workflow rule for this project in one line (pass null when rules only cover tests, builds, or reviews, ask to wait for manual user merge, or the task says not to push or merge), and the git delivery steps that rule asks for (push, pr, ci, merge) in order. Its answer tells you what to do next.`,
     'When no delivery rule applies to this project, leave the change committed in the worktree, do not push it, and stop: the user chooses. Pushing, opening pull requests, and merging use the user’s own git and gh, within your level; Kettu removes the worktree after the merge.',
-    deliveryRules
-      ? `\n## Delivery & check rules (apply only when changing code)\n${deliveryRules}`
-      : '',
+    deliveryRules ? `\n${DELIVERY_RULES_HEADING}\n${deliveryRules}` : '',
     '</kettu-bot-work>',
   ]
     .filter(Boolean)
