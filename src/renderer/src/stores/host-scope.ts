@@ -504,9 +504,7 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
         void other.scope.useMarketplaceStore.getState().loadSkillTerminal()
       break
     case 'market.mcpCheckChanged':
-      other.scope.useMarketplaceStore.setState((state) => ({
-        mcpChecks: { ...state.mcpChecks, [event.serverId]: event.check },
-      }))
+      other.scope.useMarketplaceStore.getState().mcpCheckChanged(event.serverId, event.check)
       break
     case 'market.mcpToolsChanged':
       other.scope.useMarketplaceStore.getState().mcpToolsChanged(event.serverId, event.changes)
