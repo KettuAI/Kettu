@@ -1,14 +1,26 @@
 // Antigravity on a model API: the gateway its process is given in the environment, which of the
 // user's own folder the process may reach, and which providers the gateway takes as they are.
 
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  unlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { resolveProviderRoute } from '@shared/agent-providers'
 import type { AcpProviderLaunchInput } from './acp-launch'
 import { buildAcpProviderLaunch } from './acp-launch'
-import { createPrivateRun } from './private-run'
+import { createPrivateRun, sweepPrivateRuns } from './private-run'
 
 const KEY = 'sk-test-key-0123456789'
 const dirs: string[] = []
@@ -188,6 +200,239 @@ describe('the folder of an Antigravity session on a model API', () => {
     expect(await readdir(path.join(user, 'antigravity-cli'))).not.toContain(
       'antigravity-oauth-token',
     )
+  })
+
+  it('pre-creates persistent session directories on a brand-new home so first pure-provider runs keep all data after exit', async () => {
+    const user = path.join(await tempDir(), 'fresh-account', '.gemini')
+    const spec = launch({
+      user: { home: path.dirname(user), env: {}, platform: process.platform, configDir: null },
+    })
+    const root = await tempDir()
+    const run = await createPrivateRun(root, {
+      files: {},
+      env: spec.env,
+      args: spec.args ?? [],
+      mirrors: [{ ...spec.mirrors![0]!, source: user }],
+    })
+    const gemini = path.join(run.dir, 'gemini')
+    const mirCli = path.join(gemini, 'antigravity-cli')
+    const srcCli = path.join(user, 'antigravity-cli')
+
+    // All persistent session subdirectories are pre-created in source and linked in the mirror.
+    for (const dir of ['conversations', 'brain', 'annotations', 'implicit', 'media_cas']) {
+      expect((await stat(path.join(srcCli, dir))).isDirectory()).toBe(true)
+      if (process.platform !== 'win32') {
+        expect((await lstat(path.join(mirCli, dir))).isSymbolicLink()).toBe(true)
+      }
+    }
+
+    // Simulate agy writing a complete first session plus a WAL summary database.
+    await writeFile(path.join(mirCli, 'conversations', 'ses-1.db'), 'trajectory-bytes')
+    await mkdir(path.join(mirCli, 'brain', 'ses-1'), { recursive: true })
+    await writeFile(path.join(mirCli, 'brain', 'ses-1', 'plan.md'), '# Plan')
+    await writeFile(path.join(mirCli, 'annotations', 'ses-1.pbtxt'), 'title: "First"\n')
+    await writeFile(path.join(mirCli, 'implicit', 'imp-1.pb'), 'implicit-bytes')
+    await writeFile(path.join(mirCli, 'media_cas', 'obj-1'), 'media-bytes')
+
+    const summaryDb = new DatabaseSync(path.join(mirCli, 'conversation_summaries.db'))
+    try {
+      summaryDb.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          title TEXT NOT NULL DEFAULT '',
+          step_count INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO conversation_summaries VALUES ('ses-1', 'First', 4);
+      `)
+    } finally {
+      summaryDb.close()
+    }
+
+    await run.remove()
+
+    // Every session directory entry and the summary database persist after the private run is deleted.
+    expect(await readFile(path.join(srcCli, 'conversations', 'ses-1.db'), 'utf8')).toBe(
+      'trajectory-bytes',
+    )
+    expect(await readFile(path.join(srcCli, 'brain', 'ses-1', 'plan.md'), 'utf8')).toBe('# Plan')
+    expect(await readFile(path.join(srcCli, 'annotations', 'ses-1.pbtxt'), 'utf8')).toBe(
+      'title: "First"\n',
+    )
+    expect(await readFile(path.join(srcCli, 'implicit', 'imp-1.pb'), 'utf8')).toBe('implicit-bytes')
+    expect(await readFile(path.join(srcCli, 'media_cas', 'obj-1'), 'utf8')).toBe('media-bytes')
+
+    const persisted = new DatabaseSync(path.join(srcCli, 'conversation_summaries.db'), {
+      readOnly: true,
+    })
+    try {
+      expect(persisted.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' })
+      expect(
+        persisted
+          .prepare('SELECT conversation_id, title, step_count FROM conversation_summaries')
+          .all(),
+      ).toEqual([{ conversation_id: 'ses-1', title: 'First', step_count: 4 }])
+    } finally {
+      persisted.close()
+    }
+  })
+
+  it('avoids SQLite WAL split-brain and Windows file-symlink EPERM loss while merging concurrent writes safely', async () => {
+    const user = await tempDir()
+    const srcCli = path.join(user, 'antigravity-cli')
+    await mkdir(path.join(srcCli, 'conversations'), { recursive: true })
+    await writeFile(path.join(srcCli, 'antigravity-oauth-token-unified'), 'secret')
+
+    const srcSummaryPath = path.join(srcCli, 'conversation_summaries.db')
+    const official = new DatabaseSync(srcSummaryPath)
+    try {
+      official.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          title TEXT NOT NULL DEFAULT '',
+          step_count INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO conversation_summaries VALUES ('official-1', 'Old Title', 2);
+      `)
+      official.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+      // Leave an uncheckpointed row in WAL while official agy stays open.
+      official
+        .prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?)')
+        .run('official-wal', 'In WAL', 5)
+
+      const spec = launch({
+        user: { home: path.dirname(user), env: {}, platform: 'win32', configDir: null },
+      })
+      const root = await tempDir()
+      const linkCalls: Array<{ from: string; type: string | undefined }> = []
+      const run = await createPrivateRun(root, {
+        files: {},
+        env: spec.env,
+        args: spec.args ?? [],
+        platform: 'win32',
+        createSymlink: async (from, to, type) => {
+          linkCalls.push({ from, type })
+          if (type === 'file') {
+            throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' })
+          }
+          if (process.platform !== 'win32') await symlink(from, to)
+        },
+        mirrors: [{ ...spec.mirrors![0]!, source: user }],
+      })
+
+      // Never attempts a file symlink on conversation_summaries.db or its WAL/SHM sidecars.
+      expect(
+        linkCalls.some((call) => path.basename(call.from).startsWith('conversation_summaries.db')),
+      ).toBe(false)
+      expect(linkCalls.filter((call) => call.type === 'junction')).toHaveLength(5)
+
+      const mirSummaryPath = path.join(
+        run.dir,
+        'gemini',
+        'antigravity-cli',
+        'conversation_summaries.db',
+      )
+      expect((await lstat(mirSummaryPath)).isSymbolicLink()).toBe(false)
+
+      // Official process concurrently writes another WAL update while provider runs.
+      official
+        .prepare(
+          'UPDATE conversation_summaries SET title = ?, step_count = ? WHERE conversation_id = ?',
+        )
+        .run('Concurrent Official Update', 9, 'official-1')
+
+      // Provider sees both checkpointed and uncheckpointed rows, then adds its own row in WAL mode.
+      const provider = new DatabaseSync(mirSummaryPath)
+      try {
+        provider.exec('PRAGMA journal_mode = WAL')
+        expect(
+          provider
+            .prepare('SELECT conversation_id FROM conversation_summaries ORDER BY conversation_id')
+            .all(),
+        ).toEqual([{ conversation_id: 'official-1' }, { conversation_id: 'official-wal' }])
+        provider
+          .prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?)')
+          .run('provider-1', 'From Provider', 6)
+      } finally {
+        provider.close()
+      }
+
+      await run.remove()
+
+      // Official DB stays healthy and contains concurrent official writes plus merged provider rows.
+      expect(official.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' })
+      expect(
+        official
+          .prepare(
+            'SELECT conversation_id, title, step_count FROM conversation_summaries ORDER BY conversation_id',
+          )
+          .all(),
+      ).toEqual([
+        { conversation_id: 'official-1', title: 'Concurrent Official Update', step_count: 9 },
+        { conversation_id: 'official-wal', title: 'In WAL', step_count: 5 },
+        { conversation_id: 'provider-1', title: 'From Provider', step_count: 6 },
+      ])
+    } finally {
+      official.close()
+    }
+  })
+
+  it('recovers unsynced SQLite WAL summary rows on sweepPrivateRuns after a crashed run', async () => {
+    const user = path.join(await tempDir(), 'crashed-account', '.gemini')
+    const spec = launch({
+      user: { home: path.dirname(user), env: {}, platform: process.platform, configDir: null },
+    })
+    const root = await tempDir()
+    const run = await createPrivateRun(root, {
+      files: {},
+      env: spec.env,
+      args: spec.args ?? [],
+      mirrors: [{ ...spec.mirrors![0]!, source: user }],
+    })
+    const mirCli = path.join(run.dir, 'gemini', 'antigravity-cli')
+    const srcCli = path.join(user, 'antigravity-cli')
+
+    await writeFile(path.join(mirCli, 'conversations', 'crashed-1.db'), 'saved-trajectory')
+    const mirSummary = path.join(mirCli, 'conversation_summaries.db')
+    const raw = path.join(await tempDir(), 'raw.db')
+    const writer = new DatabaseSync(raw)
+    try {
+      writer.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          title TEXT NOT NULL DEFAULT ''
+        );
+      `)
+      writer.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+      writer
+        .prepare('INSERT INTO conversation_summaries VALUES (?, ?)')
+        .run('crashed-1', 'Recovered')
+      await writeFile(mirSummary, await readFile(raw))
+      await writeFile(`${mirSummary}-wal`, await readFile(`${raw}-wal`))
+      await unlink(`${mirSummary}-shm`).catch(() => {})
+    } finally {
+      writer.close()
+    }
+
+    // Host restarts after a crash without calling run.remove().
+    await sweepPrivateRuns(root)
+
+    expect(await readFile(path.join(srcCli, 'conversations', 'crashed-1.db'), 'utf8')).toBe(
+      'saved-trajectory',
+    )
+    const recovered = new DatabaseSync(path.join(srcCli, 'conversation_summaries.db'), {
+      readOnly: true,
+    })
+    try {
+      expect(recovered.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' })
+      expect(
+        recovered.prepare('SELECT conversation_id, title FROM conversation_summaries').all(),
+      ).toEqual([{ conversation_id: 'crashed-1', title: 'Recovered' }])
+    } finally {
+      recovered.close()
+    }
   })
 })
 

@@ -124,6 +124,15 @@ export function agyStoreFile(home = os.homedir(), appDataDir = DEFAULT_AGY_APP_D
   return path.join(home, '.gemini', dir, 'conversation_summaries.db')
 }
 
+/** agy's conversation store directly under an explicit `--gemini-dir` folder. */
+export function agyStoreFileInGeminiDir(
+  geminiDir: string,
+  appDataDir = DEFAULT_AGY_APP_DATA_DIR,
+): string {
+  const dir = isSafeAgyAppDataDir(appDataDir) ? appDataDir : DEFAULT_AGY_APP_DATA_DIR
+  return path.join(geminiDir, dir, 'conversation_summaries.db')
+}
+
 async function readChildrenFromFile(
   file: string,
   parentIds: readonly string[],

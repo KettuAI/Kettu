@@ -27,18 +27,26 @@ const GEMINI_FOLDER = 'gemini'
 const CLI_FOLDER = 'antigravity-cli'
 
 /**
- * What of agy's own folder a process on a model API links: the sessions it can list, load and
- * continue. Everything else there, the sign-in files and auth state above all, is the process's
- * own, made fresh and removed with it.
+ * Persistent session subdirectories under `antigravity-cli` that a model-API run links (via
+ * directory symlink on POSIX or directory junction on Windows) and pre-creates in the user's
+ * folder before starting, so a first pure-provider run never writes session data into the
+ * disposable mirror. Everything else there, the sign-in files and auth state above all, is the
+ * process's own, made fresh and removed with it.
  */
-const SESSION_ENTRIES: readonly string[] = [
+const SESSION_DIRS: readonly string[] = [
   'conversations',
-  'conversation_summaries.db',
   'brain',
   'annotations',
   'implicit',
   'media_cas',
 ]
+
+/**
+ * SQLite WAL summary index under `antigravity-cli`. Kept out of file-level symlinks and raw file
+ * copies to prevent WAL/SHM split-brain and Windows EPERM copy loss; snapshotted consistently on
+ * start and diff-merged back on exit.
+ */
+const SUMMARY_DB = `${CLI_FOLDER}/conversation_summaries.db`
 
 /** Sign-in files agy keeps beside its own folder, which no mirror of it carries. */
 const SIGN_IN_FILES: readonly string[] = [
@@ -130,7 +138,9 @@ export function antigravity(input: AcpProviderLaunchInput): AcpProviderLaunch {
         at: GEMINI_FOLDER,
         overlay: {},
         keepOut: SIGN_IN_FILES,
-        onlyIn: { [CLI_FOLDER]: SESSION_ENTRIES },
+        onlyIn: { [CLI_FOLDER]: SESSION_DIRS },
+        ensureDirs: SESSION_DIRS.map((dir) => `${CLI_FOLDER}/${dir}`),
+        sqliteFiles: [SUMMARY_DB],
       },
     ],
     acpModel: input.model,

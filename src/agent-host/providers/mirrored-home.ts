@@ -19,6 +19,9 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
+import { snapshotSqliteDatabase, type SqliteMirrorEntry } from './sqlite-mirror'
+
+export type { SqliteMirrorEntry } from './sqlite-mirror'
 
 export type SymlinkFn = (
   target: string,
@@ -125,6 +128,24 @@ export interface MirrorOptions {
    * sign-in, is never reached through the mirror. Such a folder is a real one, not a link.
    */
   onlyIn?: Readonly<Record<string, readonly string[]>>
+  /**
+   * Folders under `source`, by path relative to it with `/` between names, created in `source`
+   * before linking so that a first run against a new or empty user folder still links them
+   * instead of writing persistent data into the disposable mirror.
+   */
+  ensureDirs?: readonly string[]
+  /**
+   * SQLite databases under `source`, by path relative to it with `/` between names, that are
+   * snapshotted consistently through SQLite (including active WAL frames) into `target` instead of
+   * being symlinked or raw-copied. Their `-wal`, `-shm` and `-journal` sidecars are also kept out
+   * of linking.
+   */
+  sqliteFiles?: readonly string[]
+  /**
+   * Folder outside `target` where immutable baseline snapshots of `sqliteFiles` are saved so that
+   * changes written during the run can be diff-merged back into `source`.
+   */
+  sqliteBaselineDir?: string
 }
 
 /** A path as its names, or null when it names something outside its folder. */
@@ -156,7 +177,7 @@ export async function mirrorFolder(
   source: string,
   target: string,
   options: MirrorOptions,
-): Promise<void> {
+): Promise<SqliteMirrorEntry[]> {
   const platform = options.platform ?? process.platform
   const createSymlink = options.createSymlink ?? symlink
   const relation = path.relative(path.resolve(source), path.resolve(target))
@@ -178,6 +199,26 @@ export async function mirrorFolder(
     const parts = names(folder)
     if (!parts) throw new Error(`Mirrored folder path is not allowed: ${folder}`)
     for (let end = 1; end <= parts.length; end++) real.add(parts.slice(0, end).join('/'))
+  }
+  const ensuredDirs: string[][] = []
+  for (const relative of options.ensureDirs ?? []) {
+    const parts = names(relative)
+    if (!parts) throw new Error(`Mirrored folder path is not allowed: ${relative}`)
+    ensuredDirs.push(parts)
+  }
+  const sqliteEntries: Array<{ relative: string; parts: string[] }> = []
+  for (const relative of options.sqliteFiles ?? []) {
+    const parts = names(relative)
+    if (!parts) throw new Error(`Mirrored folder path is not allowed: ${relative}`)
+    for (let end = 1; end < parts.length; end++) real.add(parts.slice(0, end).join('/'))
+    for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      left.add(`${relative}${suffix}`)
+    }
+    sqliteEntries.push({ relative, parts })
+  }
+
+  for (const parts of ensuredDirs) {
+    await mkdir(path.join(source, ...parts), { recursive: true, mode: 0o700 })
   }
 
   const build = async (relative: string): Promise<void> => {
@@ -210,6 +251,23 @@ export async function mirrorFolder(
     // Never through a link: the mode and `wx` keep it a file of this folder.
     await writeFile(file, text, { mode: 0o600, flag: 'wx' })
   }
+
+  const sqliteMirrors: SqliteMirrorEntry[] = []
+  for (const [index, entry] of sqliteEntries.entries()) {
+    const sourceFile = path.join(source, ...entry.parts)
+    const targetFile = path.join(target, ...entry.parts)
+    await mkdir(path.dirname(targetFile), { recursive: true, mode: 0o700 })
+    const baselineFile = options.sqliteBaselineDir
+      ? path.join(options.sqliteBaselineDir, `${index}-${path.basename(targetFile)}`)
+      : undefined
+    const snapshotted = await snapshotSqliteDatabase(sourceFile, targetFile, baselineFile)
+    sqliteMirrors.push({
+      source: sourceFile,
+      target: targetFile,
+      baseline: snapshotted && baselineFile ? baselineFile : null,
+    })
+  }
+  return sqliteMirrors
 }
 
 /**

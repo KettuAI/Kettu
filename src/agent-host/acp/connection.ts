@@ -285,6 +285,7 @@ import {
   AgySubagents,
   agyStore,
   agyStoreFile,
+  agyStoreFileInGeminiDir,
   followsSubagents,
   isActiveSubagentUpdate,
   PARENT_SESSION_META,
@@ -514,6 +515,8 @@ export interface AcpOptions {
   movedAccounts?: MovedAccounts
   /** Where agy's sub-agents are read from, its own conversation store unless given. */
   agyStore?: AgyStore
+  /** Explicit `--gemini-dir` of a provider-isolated agy process, so live summary reads follow its mirror. */
+  agyGeminiDir?: string
   /** 启动该代理的可执行命令与参数，用于执行 agy 的只读查询子命令（如 /skills）。 */
   spec?: LaunchSpec
   /** 启动该代理时的环境变量。 */
@@ -3147,10 +3150,18 @@ export class AcpConnection implements AgentConnection {
       this.agy && followsSubagents(result.version)
         ? new AgySubagents(
             this.hooks.agyStore ??
-              agyStore(agyStoreFile(this.hooks.home), (parentId) => {
-                const dir = this.agyAppDataDirOf(parentId)
-                return dir ? agyStoreFile(this.hooks.home, dir) : undefined
-              }),
+              agyStore(
+                this.hooks.agyGeminiDir
+                  ? agyStoreFileInGeminiDir(this.hooks.agyGeminiDir)
+                  : agyStoreFile(this.hooks.home),
+                (parentId) => {
+                  const dir = this.agyAppDataDirOf(parentId)
+                  if (!dir) return undefined
+                  return this.hooks.agyGeminiDir
+                    ? agyStoreFileInGeminiDir(this.hooks.agyGeminiDir, dir)
+                    : agyStoreFile(this.hooks.home, dir)
+                },
+              ),
             {
               target: (id) => this.targets.get(id),
               prompting: (id) => this.prompting.has(id),
@@ -3906,10 +3917,18 @@ export class AcpConnection implements AgentConnection {
     }
     const store =
       this.hooks.agyStore ??
-      agyStore(agyStoreFile(this.hooks.home), (parentId) => {
-        const dir = this.agyAppDataDirOf(parentId)
-        return dir ? agyStoreFile(this.hooks.home, dir) : undefined
-      })
+      agyStore(
+        this.hooks.agyGeminiDir
+          ? agyStoreFileInGeminiDir(this.hooks.agyGeminiDir)
+          : agyStoreFile(this.hooks.home),
+        (parentId) => {
+          const dir = this.agyAppDataDirOf(parentId)
+          if (!dir) return undefined
+          return this.hooks.agyGeminiDir
+            ? agyStoreFileInGeminiDir(this.hooks.agyGeminiDir, dir)
+            : agyStoreFile(this.hooks.home, dir)
+        },
+      )
     try {
       const rows = await store([sessionId])
       return rows.length === 0

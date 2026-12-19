@@ -18,13 +18,26 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
-import { mirrorFolder, removeLinks, type MirrorOptions, type SymlinkFn } from './mirrored-home'
+import {
+  mirrorFolder,
+  removeLinks,
+  type MirrorOptions,
+  type SqliteMirrorEntry,
+  type SymlinkFn,
+} from './mirrored-home'
+import { syncSqliteMirrorBack } from './sqlite-mirror'
 
 /** Stands for the run's folder in a launch's environment and arguments, which are built before it. */
 export const PRIVATE_DIR_TOKEN = '<kettu-private-dir>'
 
+const SQLITE_MIRRORS_MANIFEST = '.sqlite-mirrors.json'
+const SQLITE_BASELINES_DIR = '.sqlite-baselines'
+
 /** A folder of the run that mirrors one of the user's own. */
-export interface PrivateRunMirror extends Pick<MirrorOptions, 'overlay' | 'keepOut' | 'onlyIn'> {
+export interface PrivateRunMirror extends Pick<
+  MirrorOptions,
+  'overlay' | 'keepOut' | 'onlyIn' | 'ensureDirs' | 'sqliteFiles'
+> {
   /** The user's folder it stands in for; it need not exist. */
   source: string
   /** Where the mirror goes, by path relative to the run's folder. */
@@ -111,6 +124,50 @@ async function removeRunFolder(folder: string): Promise<void> {
   }
 }
 
+function isInsideDir(dir: string, candidate: string): boolean {
+  const relation = path.relative(path.resolve(dir), path.resolve(candidate))
+  return (
+    relation !== '' &&
+    relation !== '.' &&
+    relation !== '..' &&
+    !relation.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relation)
+  )
+}
+
+function isValidRecoveredEntry(value: unknown, runDir: string): value is SqliteMirrorEntry {
+  if (!value || typeof value !== 'object') return false
+  const entry = value as Record<string, unknown>
+  if (typeof entry.source !== 'string' || !path.isAbsolute(entry.source)) return false
+  if (typeof entry.target !== 'string' || !isInsideDir(runDir, entry.target)) return false
+  if (
+    entry.baseline !== null &&
+    (typeof entry.baseline !== 'string' || !isInsideDir(runDir, entry.baseline))
+  ) {
+    return false
+  }
+  return !isInsideDir(runDir, entry.source) && path.resolve(entry.source) !== path.resolve(runDir)
+}
+
+async function recoverRunSqliteMirrors(runDir: string): Promise<void> {
+  const manifestPath = path.join(runDir, SQLITE_MIRRORS_MANIFEST)
+  const info = await lstat(manifestPath).catch(() => null)
+  if (!info || !info.isFile() || info.isSymbolicLink()) return
+  const raw = await readFile(manifestPath, 'utf8').catch(() => null)
+  if (!raw) return
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return
+  }
+  if (!Array.isArray(parsed)) return
+  for (const item of parsed) {
+    if (!isValidRecoveredEntry(item, runDir)) continue
+    await syncSqliteMirrorBack(item).catch(() => {})
+  }
+}
+
 /** Writes `input.files` into a new folder under `root` and resolves the launch's paths to it. */
 export async function createPrivateRun(root: string, input: PrivateRunInput): Promise<PrivateRun> {
   for (const check of input.checks ?? []) {
@@ -129,12 +186,23 @@ export async function createPrivateRun(root: string, input: PrivateRunInput): Pr
   // A folder that was already there keeps its mode otherwise.
   await chmod(root, 0o700)
   const dir = await mkdtemp(path.join(root, 'run-'))
-  const remove = async (): Promise<void> => {
-    // The links of a mirror go first, so that nothing of the user's is ever reached from here.
-    for (const mirror of input.mirrors ?? []) {
-      await removeLinks(path.join(dir, mirror.at)).catch(() => {})
-    }
-    await removeRunFolder(dir)
+  const sqliteMirrors: SqliteMirrorEntry[] = []
+  let setupComplete = false
+  let removing: Promise<void> | null = null
+  const remove = (): Promise<void> => {
+    removing ??= (async () => {
+      if (setupComplete) {
+        for (const entry of sqliteMirrors) {
+          await syncSqliteMirrorBack(entry).catch(() => {})
+        }
+      }
+      // The links of a mirror go first, so that nothing of the user's is ever reached from here.
+      for (const mirror of input.mirrors ?? []) {
+        await removeLinks(path.join(dir, mirror.at)).catch(() => {})
+      }
+      await removeRunFolder(dir)
+    })()
+    return removing
   }
   try {
     await chmod(dir, 0o700)
@@ -143,15 +211,30 @@ export async function createPrivateRun(root: string, input: PrivateRunInput): Pr
       await mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
       await writeFile(file, content, { mode: 0o600, flag: 'wx' })
     }
-    for (const mirror of input.mirrors ?? []) {
-      await mirrorFolder(mirror.source, path.join(dir, mirror.at), {
+    for (const [index, mirror] of (input.mirrors ?? []).entries()) {
+      const entries = await mirrorFolder(mirror.source, path.join(dir, mirror.at), {
         overlay: mirror.overlay,
         ...(mirror.keepOut ? { keepOut: mirror.keepOut } : {}),
         ...(mirror.onlyIn ? { onlyIn: mirror.onlyIn } : {}),
+        ...(mirror.ensureDirs ? { ensureDirs: mirror.ensureDirs } : {}),
+        ...(mirror.sqliteFiles
+          ? {
+              sqliteFiles: mirror.sqliteFiles,
+              sqliteBaselineDir: path.join(dir, SQLITE_BASELINES_DIR, String(index)),
+            }
+          : {}),
         ...(input.platform ? { platform: input.platform } : {}),
         ...(input.createSymlink ? { createSymlink: input.createSymlink } : {}),
       })
+      sqliteMirrors.push(...entries)
     }
+    if (sqliteMirrors.length > 0) {
+      await writeFile(path.join(dir, SQLITE_MIRRORS_MANIFEST), JSON.stringify(sqliteMirrors), {
+        mode: 0o600,
+        flag: 'wx',
+      })
+    }
+    setupComplete = true
   } catch (error) {
     await remove().catch(() => {})
     throw error
@@ -185,6 +268,14 @@ export async function createPrivateRun(root: string, input: PrivateRunInput): Pr
 
 /** Removes every run's folder, as when the host starts and no process of a run before it is left. */
 export async function sweepPrivateRuns(root: string): Promise<void> {
+  // Recover any SQLite mirrors left behind by a crashed run before deleting the run folders.
+  for (const name of await readdir(root).catch(() => [])) {
+    const entry = path.join(root, name)
+    const info = await lstat(entry).catch(() => null)
+    if (info && info.isDirectory() && !info.isSymbolicLink()) {
+      await recoverRunSqliteMirrors(entry).catch(() => {})
+    }
+  }
   // A run a crash left behind may still hold the links of a mirror.
   await removeLinks(root).catch(() => {})
   await removeRunFolder(root)

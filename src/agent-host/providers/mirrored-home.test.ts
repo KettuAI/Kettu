@@ -11,6 +11,7 @@ import {
 } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mirrorFolder, removeLinks } from './mirrored-home'
 
@@ -185,6 +186,103 @@ describe('mirrorFolder', () => {
       mirrorFolder(user, target, { overlay: { 'settings.json': 'overwritten' } }),
     ).rejects.toThrow()
     expect(await readFile(path.join(user, 'settings.json'), 'utf8')).toBe('{"theme":"dark"}')
+  })
+
+  it('pre-creates ensureDirs in an absent source and links them as directories or Windows junctions', async () => {
+    const user = path.join(await tempDir(), 'brand-new')
+    const target = path.join(await tempDir(), 'mirror')
+    const linked: Array<{ from: string; to: string; type: string | undefined }> = []
+    await mirrorFolder(user, target, {
+      platform: 'win32',
+      createSymlink: async (from, to, type) => {
+        linked.push({ from, to, type })
+        if (posix) await symlink(from, to)
+      },
+      overlay: {},
+      onlyIn: { cli: ['conversations', 'brain'] },
+      ensureDirs: ['cli/conversations', 'cli/brain'],
+    })
+
+    expect((await stat(path.join(user, 'cli', 'conversations'))).isDirectory()).toBe(true)
+    expect((await stat(path.join(user, 'cli', 'brain'))).isDirectory()).toBe(true)
+    expect((await lstat(path.join(target, 'cli'))).isSymbolicLink()).toBe(false)
+    expect(linked).toEqual(
+      expect.arrayContaining([
+        {
+          from: path.join(user, 'cli', 'conversations'),
+          to: path.join(target, 'cli', 'conversations'),
+          type: 'junction',
+        },
+        {
+          from: path.join(user, 'cli', 'brain'),
+          to: path.join(target, 'cli', 'brain'),
+          type: 'junction',
+        },
+      ]),
+    )
+  })
+
+  it('snapshots sqliteFiles with active WAL instead of symlinking or raw-copying them', async () => {
+    const user = await tempDir()
+    const cli = path.join(user, 'cli')
+    await mkdir(cli, { recursive: true })
+    const sourceDb = path.join(cli, 'index.db')
+    const writer = new DatabaseSync(sourceDb)
+    try {
+      writer.exec(
+        "PRAGMA journal_mode = WAL; CREATE TABLE items (id TEXT PRIMARY KEY); INSERT INTO items VALUES ('a');",
+      )
+      writer.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+      writer.exec("INSERT INTO items VALUES ('b');")
+
+      const target = path.join(await tempDir(), 'mirror')
+      const baselineDir = path.join(await tempDir(), 'baselines')
+      const linkCalls: Array<{ from: string; type: string | undefined }> = []
+      const entries = await mirrorFolder(user, target, {
+        platform: 'win32',
+        createSymlink: async (from, to, type) => {
+          linkCalls.push({ from, type })
+          if (type === 'file') {
+            throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' })
+          }
+          if (posix) await symlink(from, to)
+        },
+        overlay: {},
+        sqliteFiles: ['cli/index.db'],
+        sqliteBaselineDir: baselineDir,
+      })
+
+      expect(linkCalls.some((call) => path.basename(call.from).startsWith('index.db'))).toBe(false)
+      expect(entries).toHaveLength(1)
+      expect(entries[0]!.baseline).not.toBeNull()
+      const targetDb = path.join(target, 'cli', 'index.db')
+      expect((await lstat(targetDb)).isSymbolicLink()).toBe(false)
+      expect(await exists(`${targetDb}-wal`)).toBe(false)
+      expect(await exists(`${targetDb}-shm`)).toBe(false)
+      const reader = new DatabaseSync(targetDb, { readOnly: true })
+      try {
+        expect(reader.prepare('SELECT id FROM items ORDER BY id').all()).toEqual([
+          { id: 'a' },
+          { id: 'b' },
+        ])
+      } finally {
+        reader.close()
+      }
+    } finally {
+      writer.close()
+    }
+  })
+
+  it('rejects escaping paths in ensureDirs and sqliteFiles before touching source', async () => {
+    const user = path.join(await tempDir(), 'absent')
+    const target = path.join(await tempDir(), 'mirror')
+    await expect(
+      mirrorFolder(user, target, { overlay: {}, ensureDirs: ['../escape'] }),
+    ).rejects.toThrow(/not allowed/)
+    await expect(
+      mirrorFolder(user, target, { overlay: {}, sqliteFiles: ['/etc/passwd'] }),
+    ).rejects.toThrow(/not allowed/)
+    expect(await exists(user)).toBe(false)
   })
 })
 
