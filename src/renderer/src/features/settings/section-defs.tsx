@@ -238,6 +238,8 @@ import {
   UsageIndicatorsChoice,
 } from './usage-section'
 import { BrowserNameField, ForgetHost, OtherWebHosts, WebHostRow } from './web-host-section'
+import { WebLockAutoLockRow, WebLockPasswordRow } from './web-lock-section'
+import { useWebLockStore } from '@renderer/stores/web-lock'
 
 // The sections of the Settings page as data, so search and the match counts read the same rows
 // the page draws.
@@ -279,6 +281,9 @@ export function useGeneralSection(): SectionDef {
   const cloud = group('cloud', t('general.groups.cloud'), {
     note: <GroupNote>{t('general.cloud.note')}</GroupNote>,
   })
+  const security = group('security', t('general.groups.security'))
+  const webLockAvailable = useWebLockStore((s) => s.available)
+  const webLockEnabled = useWebLockStore((s) => s.enabled)
   const loginItem = useLoginItemStatus()
   const openAtLoginDescription = loginItem
     ? !loginItem.available
@@ -293,6 +298,26 @@ export function useGeneralSection(): SectionDef {
     description: t('pages.general'),
     icon: Settings02Icon,
     rows: [
+      ...(isWeb && webLockAvailable
+        ? ([
+            {
+              id: 'web-lock',
+              setting: 'general.web-lock',
+              group: security,
+              render: () => <WebLockPasswordRow />,
+            },
+            ...(webLockEnabled
+              ? ([
+                  {
+                    id: 'web-lock-timeout',
+                    setting: 'general.web-lock-timeout',
+                    group: security,
+                    render: () => <WebLockAutoLockRow />,
+                  },
+                ] satisfies RowDef[])
+              : []),
+          ] satisfies RowDef[])
+        : []),
       {
         id: 'language',
         setting: 'general.language',

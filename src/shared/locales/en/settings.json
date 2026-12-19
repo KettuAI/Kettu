@@ -265,7 +265,18 @@
         }
       }
     },
+    "webLock": {
+      "name": "Browser lock password",
+      "description": "Require a password to open Kettu in this browser after locking, inactivity, or closing the tab. Stored host records are encrypted locally and only affect this browser.",
+      "keywords": "lock screen password passcode pin privacy security away browser relay"
+    },
+    "webLockTimeout": {
+      "name": "Auto-lock after inactivity",
+      "description": "Automatically disconnect and lock this browser after no activity for the chosen duration.",
+      "keywords": "auto lock idle timeout inactivity security screen lock"
+    },
     "groups": {
+      "security": "Lock screen",
       "input": "Language and input",
       "sessions": "Sessions",
       "thread": "Thread",

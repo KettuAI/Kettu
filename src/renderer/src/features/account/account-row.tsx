@@ -11,6 +11,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { setSettingsDot } from '@renderer/stores/updates'
 import { openSettings, useViewStore } from '@renderer/stores/view'
 import { AccountMenu } from './account-menu'
+import { LockButton } from './lock-button'
 import { RemoteButton } from './remote-button'
 import { identityOf } from './model'
 import { PlanRing } from './plan-ring'
@@ -77,6 +78,7 @@ export function useAccountShell(): Pick<
 const USER_TOOLS = (
   <>
     <InsecureMark />
+    <LockButton />
     <PlanRing />
     <RemoteButton />
   </>

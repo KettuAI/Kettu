@@ -727,6 +727,8 @@
     "remote_other": "远程访问：{{count}} 台设备",
     "settings": "设置",
     "settingsAttention": "设置：有事需要你处理",
+    "lockWeb": "锁定 Kettu",
+    "lockWebWithShortcut": "锁定 Kettu（{{shortcut}}）",
     "controls": "当前窗口连接的是",
     "hostLine_one": "{{route}} · {{count}} 个会话",
     "hostLine_other": "{{route}} · {{count}} 个会话",

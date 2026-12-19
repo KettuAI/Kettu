@@ -31,6 +31,7 @@ import { toggleSideChatFocus } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { triggerWebLock, useWebLockStore } from '@renderer/stores/web-lock'
 import { resolveSwarmCoordinatorSessionId } from '@renderer/features/swarm/swarm-model'
 import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
 import {
@@ -266,6 +267,18 @@ export function useKeyboardShortcuts(): void {
       ) {
         event.preventDefault()
         void window.kettu?.themes?.enterSafeMode?.()
+        return
+      }
+
+      // Quick browser lock shortcut on web client: Mod+Shift+L locks immediately when enabled.
+      if (
+        client === 'web' &&
+        !event.repeat &&
+        useWebLockStore.getState().enabled &&
+        matchesShortcutEvent(event, 'Mod+Shift+L', platform)
+      ) {
+        event.preventDefault()
+        triggerWebLock()
         return
       }
 

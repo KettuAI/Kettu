@@ -264,7 +264,18 @@
         }
       }
     },
+    "webLock": {
+      "name": "锁屏密码",
+      "description": "在手动锁定、无操作超时或关闭标签页重开时，需输入密码才能继续使用此浏览器。仅在本浏览器本地加密保存，不影响主机和其他设备。",
+      "keywords": "锁屏 密码 锁定 离席 安全 隐私 网页 中继 lock password passcode security"
+    },
+    "webLockTimeout": {
+      "name": "无操作自动锁定",
+      "description": "超过设定时长无操作后，自动断开连接并锁定此浏览器。",
+      "keywords": "自动锁定 空闲 超时 离席 安全 auto lock idle timeout"
+    },
     "groups": {
+      "security": "锁屏密码",
       "input": "语言与输入",
       "sessions": "会话",
       "thread": "对话",

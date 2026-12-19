@@ -19,6 +19,8 @@ import { channelUrl, dialWebSocket } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
 import type { PairingNotice } from './pairing-page'
 import { readPairingLink } from './pairing-controller'
+import { WebLockManager, startIdleAutoLock } from './lock'
+import { hasWebAppMounted, registerWebTeardown, runWebTeardown } from './lock-lifecycle'
 import { WebSettings } from './settings'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from './storage'
 
@@ -37,6 +39,7 @@ stripRefreshQueryParam()
 installStaleChunkReload()
 
 const settings = new WebSettings(storage('localStorage'))
+const lockManager = new WebLockManager()
 const browser = browserDevice(navigator.userAgent)
 const client = { kind: 'web', version: __KETTU_VERSION__, platform: browser.platform }
 const root = document.getElementById('root')!
@@ -48,6 +51,16 @@ window.kettu = {
   ...(__KETTU_RELAY_BUILD__ ? { relayPage: true } : {}),
   clientVersion: __KETTU_VERSION__,
   systemLocale: matchLocale(navigator.languages),
+  webLock: {
+    getState: () => lockManager.getState(),
+    enable: (password, autoLockMinutes) => lockManager.enable(password, autoLockMinutes),
+    changePassword: (currentPassword, newPassword) =>
+      lockManager.changePassword(currentPassword, newPassword),
+    disable: (currentPassword) => lockManager.disable(currentPassword),
+    setAutoLock: (minutes) => lockManager.setAutoLock(minutes),
+    lock: () => lockManager.lockNow(),
+    onChanged: (listener) => lockManager.onChanged(listener),
+  },
   settings: {
     get: async () => settings.get(),
     update: async (patch) => settings.update(patch),
@@ -67,6 +80,7 @@ async function showPairing(device: WebDevice | null, notice: PairingNotice): Pro
   await initSettings()
   const name = deviceName(browser)
   const page = createRoot(root)
+  const stopTeardown = registerWebTeardown(() => page.unmount())
   const onPair = async (
     code: PairingPayload,
     progress: (state: PairProgress) => void,
@@ -102,6 +116,7 @@ async function showPairing(device: WebDevice | null, notice: PairingNotice): Pro
     void keepStorage()
     // The code is spent; the address alone opens the app from now on.
     history.replaceState(null, '', '/')
+    stopTeardown()
     page.unmount()
     await showApp(next, paired)
     return true
@@ -156,8 +171,52 @@ async function showApp(device: WebDevice, paired: Paired | null): Promise<void> 
   )
 }
 
-async function start(): Promise<void> {
-  await loadPlatformPrimitives()
+let stopIdleMonitor: (() => void) | null = null
+let lockScreenShown = false
+let lockAutoMinutes = 0
+let lockEnabled = false
+
+function restartIdleMonitor(): void {
+  stopIdleMonitor?.()
+  stopIdleMonitor = null
+  if (!lockEnabled || lockAutoMinutes <= 0 || lockScreenShown) return
+  stopIdleMonitor = startIdleAutoLock({
+    getTimeoutMs: () => (lockEnabled && lockAutoMinutes > 0 ? lockAutoMinutes * 60_000 : 0),
+    onTimeout: () => lockManager.lockNow(),
+  })
+}
+
+async function showLockScreen(onUnlocked: () => Promise<void> | void): Promise<void> {
+  if (lockScreenShown) return
+  lockScreenShown = true
+  stopIdleMonitor?.()
+  stopIdleMonitor = null
+  runWebTeardown()
+  root.replaceChildren()
+  const [{ createRoot }, { WebLockScreen }, { initSettings }] = await Promise.all([
+    import('react-dom/client'),
+    import('./lock-screen'),
+    import('@renderer/stores/settings'),
+  ])
+  await initSettings()
+  const page = createRoot(root)
+  page.render(
+    <WebLockScreen
+      lockManager={lockManager}
+      onUnlocked={() => {
+        lockScreenShown = false
+        page.unmount()
+        void onUnlocked()
+      }}
+    />,
+  )
+}
+
+async function bootUnlocked(): Promise<void> {
+  const current = await lockManager.getState()
+  lockEnabled = current.enabled
+  lockAutoMinutes = current.autoLockMinutes
+  restartIdleMonitor()
   // A constant of the build, so the served page carries none of the hosted code.
   if (__KETTU_HOSTED__) {
     const { startHosted } = await import('./hosted/start')
@@ -177,6 +236,34 @@ async function start(): Promise<void> {
   notices?.removeItem(NOTICE_KEY)
   if (device?.host && !payload) return showApp(device, null)
   return showPairing(device, notice)
+}
+
+async function start(): Promise<void> {
+  await loadPlatformPrimitives()
+  lockManager.onChanged((next) => {
+    lockEnabled = next.enabled
+    lockAutoMinutes = next.autoLockMinutes
+    restartIdleMonitor()
+  })
+  lockManager.onLocked(() => {
+    void showLockScreen(() => {
+      if (hasWebAppMounted()) {
+        location.reload()
+      } else {
+        void bootUnlocked()
+      }
+    })
+  })
+  lockManager.onReset(() => {
+    runWebTeardown()
+    location.replace('/')
+  })
+  const bootState = await lockManager.checkBootState().catch(() => 'disabled' as const)
+  if (bootState === 'locked') {
+    await showLockScreen(() => bootUnlocked())
+    return
+  }
+  await bootUnlocked()
 }
 
 void start()

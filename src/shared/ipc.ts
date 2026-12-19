@@ -1278,6 +1278,26 @@ export interface PreloadEventContract {
   'host-events:port': []
 }
 
+/** Auto-lock inactivity durations supported by the web client's browser lock screen (0 = off). */
+export type WebLockTimeoutMinutes = 0 | 5 | 15 | 30
+
+/** Current state of the browser-local web client lock screen. */
+export interface WebLockState {
+  enabled: boolean
+  autoLockMinutes: WebLockTimeoutMinutes
+}
+
+/** Browser-local password lock controls exposed only by the web client builds. */
+export interface WebLockApi {
+  getState(): Promise<WebLockState>
+  enable(password: string, autoLockMinutes?: WebLockTimeoutMinutes): Promise<void>
+  changePassword(currentPassword: string, newPassword: string): Promise<void>
+  disable(currentPassword: string): Promise<void>
+  setAutoLock(minutes: WebLockTimeoutMinutes): Promise<void>
+  lock(): void
+  onChanged(listener: (state: WebLockState) => void): () => void
+}
+
 /** API the preload script exposes to the renderer as `window.kettu`. */
 export interface KettuApi {
   /** The system of the device the page runs on, which picks the shortcuts' modifier. */
@@ -1290,6 +1310,8 @@ export interface KettuApi {
   relayPage?: true
   /** The web client's own build version, set only by the web build. */
   clientVersion?: string
+  /** Browser-local lock screen controls, defined only in the web client. */
+  webLock?: WebLockApi
   /** The system of the host whose paths the page shows: this computer's, or the one connected. */
   hostPlatform(): Platform
   /** The interface language the system's preferred languages pick, for Language › System. */
