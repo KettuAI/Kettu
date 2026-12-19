@@ -5635,6 +5635,460 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     await secondTurn
   })
 
+  it('applies providerLaunch codexThreadConfig, effortLevels, and customProvider transitions in forkSession (#7680)', async () => {
+    const { server, connection } = await connect()
+    let forkSeq = 0
+    server.on('thread/fork', (params) => {
+      const id = `thread-fork-7680-${++forkSeq}`
+      const modelProvider = (params.modelProvider as string | undefined) ?? 'openai'
+      // Simulate app-server returning a stale model / serviceTier when switching providers.
+      return threadResponse(id, {
+        model: 'gpt-6.1-sol',
+        modelProvider,
+        serviceTier: 'priority',
+        reasoningEffort: 'high',
+        thread: {
+          ...threadResponse(id).thread,
+          modelProvider,
+        },
+      })
+    })
+
+    const makeProviderLaunch = (
+      modelProvider: string,
+      model: string,
+      effortLevels?: readonly string[],
+    ) => ({
+      env: {},
+      codexThreadConfig: {
+        modelProvider,
+        model,
+        config: {
+          model_provider: modelProvider,
+          model,
+          service_tier: 'default',
+          model_providers: {
+            [modelProvider]: {
+              name: 'Custom',
+              base_url: 'https://proxy.example.com/v1',
+              wire_api: 'responses',
+              requires_openai_auth: false,
+            },
+          },
+        },
+      },
+      ...(effortLevels !== undefined ? { effortLevels } : {}),
+    })
+
+    // 1. Official parent running gpt-6.1-sol at high effort + priority fast tier.
+    const official = await connection.newSession('/project')
+    await connection.setConfigOption(official.sessionId, 'reasoning_effort', 'high')
+    await connection.setConfigOption(official.sessionId, 'service-tier', 'priority')
+
+    // 2. Fork onto a custom provider with restricted effortLevels: overrides model, clears
+    //    serviceTier, clamps effort, and enforces custom effort choices.
+    const customFork = await connection.forkSession(official.sessionId, '/project', {
+      providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low', 'medium']),
+    })
+    expect(server.sent('thread/fork')[0]).toMatchObject({
+      threadId: official.sessionId,
+      modelProvider: 'kettu_deepseek',
+      model: 'deepseek-chat',
+      serviceTier: 'default',
+      config: expect.objectContaining({
+        model_provider: 'kettu_deepseek',
+        model: 'deepseek-chat',
+        service_tier: 'default',
+      }),
+    })
+    expect(customFork.config.find((o) => o.category === 'model')?.value).toBe('deepseek-chat')
+    expect(customFork.config.find((o) => o.category === 'thought_level')).toMatchObject({
+      value: 'medium',
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+      ],
+    })
+    expect(
+      customFork.config.find((o) => o.id === 'fast-mode' || o.id === 'service-tier'),
+    ).toBeUndefined()
+    expect(customFork.modelSpeeds?.['gpt-6.1-sol']?.value).toBe(false)
+    await expect(
+      connection.setConfigOption(customFork.sessionId, 'reasoning_effort', 'high'),
+    ).rejects.toMatchObject({ code: -32602 })
+    await connection.setConfigOption(customFork.sessionId, 'reasoning_effort', 'low')
+
+    const customTurn = connection.prompt(customFork.sessionId, [{ type: 'text', text: 'hello' }])
+    await until(() => server.sent('turn/start').length === 1)
+    const firstTurn = server.sent('turn/start')[0] as Record<string, unknown>
+    expect(firstTurn).toMatchObject({
+      threadId: customFork.sessionId,
+      model: 'deepseek-chat',
+      effort: 'low',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({
+          model: 'deepseek-chat',
+          reasoning_effort: 'low',
+        }),
+      }),
+    })
+    expect(firstTurn).not.toHaveProperty('serviceTier')
+    server.notify('turn/completed', {
+      threadId: customFork.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await customTurn
+
+    // 3. Fork onto a custom relay reusing an official model id with effortLevels: [] (non-reasoning):
+    //    omits effort and resets serviceTier to standard 'default' rather than parent 'priority'.
+    const relayFork = await connection.forkSession(official.sessionId, '/project', {
+      providerLaunch: makeProviderLaunch('kettu_relay', 'gpt-6.1-sol', []),
+    })
+    expect(relayFork.config.find((o) => o.category === 'model')?.value).toBe('gpt-6.1-sol')
+    expect(relayFork.config.find((o) => o.category === 'thought_level')).toBeUndefined()
+    expect(relayFork.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+
+    const relayTurn = connection.prompt(relayFork.sessionId, [{ type: 'text', text: 'relay' }])
+    await until(() => server.sent('turn/start').length === 2)
+    const secondTurn = server.sent('turn/start')[1] as Record<string, unknown>
+    expect(secondTurn).toMatchObject({
+      threadId: relayFork.sessionId,
+      model: 'gpt-6.1-sol',
+      serviceTier: 'default',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({
+          model: 'gpt-6.1-sol',
+          reasoning_effort: null,
+        }),
+      }),
+    })
+    expect(secondTurn).not.toHaveProperty('effort')
+    server.notify('turn/completed', {
+      threadId: relayFork.sessionId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await relayTurn
+
+    // 4. Fork from the custom provider thread back to official OpenAI: clears sticky customProvider,
+    //    does not leak custom model id, restores official effort choices, and surfaces warnings/limits.
+    const backToOfficial = await connection.forkSession(customFork.sessionId, '/project', {
+      officialProviderIsolation: true,
+    })
+    const officialForkReq = server.sent('thread/fork')[2] as Record<string, unknown>
+    expect(officialForkReq).toMatchObject({
+      threadId: customFork.sessionId,
+      modelProvider: 'openai',
+    })
+    expect(officialForkReq).not.toHaveProperty('model')
+    expect(backToOfficial.modelProvider).toBe('openai')
+    expect(backToOfficial.config.find((o) => o.category === 'model')?.value).toBe('gpt-6.1-sol')
+    expect(
+      backToOfficial.config
+        .find((o) => o.category === 'thought_level')
+        ?.choices?.map((c) => c.value),
+    ).toEqual(['low', 'medium', 'high'])
+    expect(backToOfficial.config.find((o) => o.id === 'fast-mode')?.value).toBe(true)
+    expect(backToOfficial.modelSpeeds?.['gpt-6.1-sol']?.value).toBe(true)
+
+    const officialTarget = threadTarget()
+    connection.register(backToOfficial.sessionId, officialTarget.target)
+    const metadataWarning =
+      'Model metadata for `gpt-6.1-sol` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.'
+    server.notify('warning', { threadId: backToOfficial.sessionId, message: metadataWarning })
+    await until(() => officialTarget.entries().some((entry) => entry.kind === 'notice'))
+    expect(officialTarget.entries()).toContainEqual(
+      expect.objectContaining({ kind: 'notice', title: metadataWarning }),
+    )
+
+    const officialTurn = connection.prompt(backToOfficial.sessionId, [
+      { type: 'text', text: 'back' },
+    ])
+    await until(() => server.sent('turn/start').length === 3)
+    expect(server.sent('turn/start')[2]).toMatchObject({
+      threadId: backToOfficial.sessionId,
+      model: 'gpt-6.1-sol',
+      effort: 'low',
+      serviceTier: 'priority',
+    })
+    server.notify('turn/completed', {
+      threadId: backToOfficial.sessionId,
+      turn: turn('turn-3', 'completed'),
+    })
+    await officialTurn
+
+    // 5. Cold/unknown parent fork with codexProvider also applies codexThreadConfig and effortLevels.
+    const coldFork = await connection.forkSession('cold-parent-7680', '/project', {
+      providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low']),
+    })
+    expect(coldFork.config.find((o) => o.category === 'model')?.value).toBe('deepseek-chat')
+    expect(coldFork.config.find((o) => o.category === 'thought_level')).toMatchObject({
+      value: 'low',
+      choices: [{ value: 'low', name: 'Low' }],
+    })
+  })
+
+  it('applies providerLaunch codexThreadConfig, effortLevels, and serviceTier filtering in sideQuestion (#7680)', async () => {
+    const { server, connection } = await connect()
+    let forkSeq = 0
+    server.on('thread/fork', (params) => {
+      const id = `thread-side-7680-${++forkSeq}`
+      const modelProvider = (params.modelProvider as string | undefined) ?? 'openai'
+      return threadResponse(id, {
+        model: 'gpt-6.1-sol',
+        modelProvider,
+        serviceTier: 'priority',
+        reasoningEffort: 'high',
+        thread: {
+          ...threadResponse(id).thread,
+          modelProvider,
+        },
+      })
+    })
+
+    const makeProviderLaunch = (
+      modelProvider: string,
+      model: string,
+      effortLevels?: readonly string[],
+    ) => ({
+      env: {},
+      codexThreadConfig: {
+        modelProvider,
+        model,
+        config: {
+          model_provider: modelProvider,
+          model,
+          service_tier: 'default',
+          model_providers: {
+            [modelProvider]: {
+              name: 'Custom',
+              base_url: 'https://proxy.example.com/v1',
+              wire_api: 'responses',
+              requires_openai_auth: false,
+            },
+          },
+        },
+      },
+      ...(effortLevels !== undefined ? { effortLevels } : {}),
+    })
+
+    const official = await connection.newSession('/project')
+    await connection.setConfigOption(official.sessionId, 'reasoning_effort', 'high')
+    await connection.setConfigOption(official.sessionId, 'service-tier', 'priority')
+
+    // 1. Ordinary sideQuestion with providerLaunch (no ask.model): overrides parent model, clears
+    //    parent serviceTier, and clamps parent effort to custom effortLevels.
+    const ask1 = connection.sideQuestion!(
+      official.sessionId,
+      {
+        question: 'Explain this module',
+        history: [],
+        options: {
+          providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low', 'medium']),
+        },
+      },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('thread/fork')[0]).toMatchObject({
+      threadId: official.sessionId,
+      modelProvider: 'kettu_deepseek',
+      model: 'deepseek-chat',
+      serviceTier: 'default',
+    })
+    const turn1 = server.sent('turn/start')[0] as Record<string, unknown>
+    expect(turn1).toMatchObject({
+      model: 'deepseek-chat',
+      effort: 'medium',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({
+          model: 'deepseek-chat',
+          reasoning_effort: 'medium',
+        }),
+      }),
+    })
+    expect(turn1).not.toHaveProperty('serviceTier')
+    server.notify('item/completed', {
+      threadId: turn1.threadId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm1', text: 'Answer 1', phase: null },
+    })
+    server.notify('turn/completed', {
+      threadId: turn1.threadId,
+      turn: turn('turn-1', 'completed'),
+    })
+    expect(await ask1).toMatchObject({ text: 'Answer 1', model: 'deepseek-chat' })
+
+    // 2. SideQuestion with ask.model + unsupported ask.effort + ask.fast: true on custom provider:
+    //    clamps effort via custom effortLevels and blocks priority serviceTier on fork and turn.
+    const ask2 = connection.sideQuestion!(
+      official.sessionId,
+      {
+        question: 'Deep check',
+        history: [],
+        model: 'deepseek-chat',
+        effort: 'xhigh',
+        fast: true,
+        options: {
+          providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low', 'medium']),
+        },
+      },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 2)
+    expect(server.sent('thread/fork')[1]).toMatchObject({
+      modelProvider: 'kettu_deepseek',
+      model: 'deepseek-chat',
+      serviceTier: 'default',
+    })
+    const turn2 = server.sent('turn/start')[1] as Record<string, unknown>
+    expect(turn2).toMatchObject({
+      model: 'deepseek-chat',
+      effort: 'medium',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({
+          model: 'deepseek-chat',
+          reasoning_effort: 'medium',
+        }),
+      }),
+    })
+    expect(turn2).not.toHaveProperty('serviceTier')
+    server.notify('turn/completed', {
+      threadId: turn2.threadId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await ask2
+
+    // 3. SideQuestion on a custom relay colliding with official model id + effortLevels: [] + fast: true:
+    //    omits effort and sends standard 'default' serviceTier instead of 'priority'.
+    const ask3 = connection.sideQuestion!(
+      official.sessionId,
+      {
+        question: 'No reasoning check',
+        history: [],
+        model: 'gpt-6.1-sol',
+        effort: 'high',
+        fast: true,
+        options: {
+          providerLaunch: makeProviderLaunch('kettu_relay', 'gpt-6.1-sol', []),
+        },
+      },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 3)
+    expect(server.sent('thread/fork')[2]).toMatchObject({
+      modelProvider: 'kettu_relay',
+      model: 'gpt-6.1-sol',
+      serviceTier: 'default',
+    })
+    const turn3 = server.sent('turn/start')[2] as Record<string, unknown>
+    expect(turn3).toMatchObject({
+      model: 'gpt-6.1-sol',
+      serviceTier: 'default',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({
+          model: 'gpt-6.1-sol',
+          reasoning_effort: null,
+        }),
+      }),
+    })
+    expect(turn3).not.toHaveProperty('effort')
+    server.notify('turn/completed', {
+      threadId: turn3.threadId,
+      turn: turn('turn-3', 'completed'),
+    })
+    await ask3
+
+    // 4. Lightweight suggestion sideQuestion on custom provider lowers effort using effortLevels.
+    const ask4 = connection.sideQuestion!(
+      official.sessionId,
+      {
+        question: 'Suggest next step',
+        history: [],
+        lightweight: true,
+        options: {
+          providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', [
+            'minimal',
+            'low',
+            'medium',
+          ]),
+        },
+      },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 4)
+    expect(server.sent('thread/fork')[3]).toMatchObject({
+      modelProvider: 'kettu_deepseek',
+      model: 'deepseek-chat',
+      serviceTier: 'default',
+    })
+    const turn4 = server.sent('turn/start')[3] as Record<string, unknown>
+    expect(turn4).toMatchObject({
+      model: 'deepseek-chat',
+      effort: 'minimal',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    })
+    expect(turn4).not.toHaveProperty('serviceTier')
+    server.notify('turn/completed', {
+      threadId: turn4.threadId,
+      turn: turn('turn-4', 'completed'),
+    })
+    await ask4
+
+    // 5. Custom-provider parent switching back to an official OpenAI model in sideQuestion:
+    //    does not stay stuck on customProvider or parent custom effortLevels, allowing official effort + fast.
+    const customParent = await connection.newSession('/project', {
+      providerLaunch: makeProviderLaunch('kettu_deepseek', 'deepseek-chat', ['low', 'medium']),
+    })
+    const ask5 = connection.sideQuestion!(
+      customParent.sessionId,
+      {
+        question: 'Ask official model',
+        history: [],
+        model: 'gpt-6.1-sol',
+        effort: 'high',
+        fast: true,
+      },
+      { text: () => {}, step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 5)
+    expect(server.sent('thread/fork')[4]).toMatchObject({
+      threadId: customParent.sessionId,
+      model: 'gpt-6.1-sol',
+      serviceTier: 'priority',
+    })
+    const turn5 = server.sent('turn/start')[4] as Record<string, unknown>
+    expect(turn5).toMatchObject({
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      serviceTier: 'priority',
+    })
+    server.notify('turn/completed', {
+      threadId: turn5.threadId,
+      turn: turn('turn-5', 'completed'),
+    })
+    expect(await ask5).toMatchObject({ model: 'gpt-6.1-sol' })
+
+    // 6. Official parent session remains untouched.
+    const parentTurn = connection.prompt(official.sessionId, [{ type: 'text', text: 'keep going' }])
+    await until(() => server.sent('turn/start').length === 6)
+    expect(server.sent('turn/start')[5]).toMatchObject({
+      threadId: official.sessionId,
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      serviceTier: 'priority',
+    })
+    server.notify('turn/completed', {
+      threadId: official.sessionId,
+      turn: turn('turn-6', 'completed'),
+    })
+    await parentTurn
+  })
+
   it('allows hidden title sessions with providerLaunch without requiring codex login (#5545)', async () => {
     const { server, connection } = await connect()
     server.on('account/read', () => ({ account: null, requiresOpenaiAuth: true }))

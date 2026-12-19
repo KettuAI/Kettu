@@ -16,6 +16,7 @@ import {
   resolveServiceTier,
   SERVICE_TIER_ID,
   serviceTierParam,
+  sideQuestionSettings,
   STANDARD_SERVICE_TIER,
   suggestionSettings,
   ultrafastTier,
@@ -525,5 +526,57 @@ describe('codex speed tiers config', () => {
     expect(
       officialConfig.find((o) => o.category === 'thought_level')?.choices?.map((c) => c.value),
     ).toEqual(['none'])
+  })
+
+  it('respects customEffortLevels in suggestionSettings and sideQuestionSettings (#7680)', () => {
+    const base: Settings = {
+      mode: 'agent',
+      collaboration: 'default',
+      model: 'deepseek-chat',
+      effort: 'high',
+      serviceTier: 'priority',
+    }
+
+    expect(suggestionSettings(base, MODELS, ['minimal', 'low', 'medium'])).toEqual({
+      mode: 'read-only',
+      collaboration: 'default',
+      model: 'deepseek-chat',
+      effort: 'minimal',
+      serviceTier: null,
+    })
+    expect(suggestionSettings(base, MODELS, [])).toEqual({
+      mode: 'read-only',
+      collaboration: 'default',
+      model: 'deepseek-chat',
+      effort: null,
+      serviceTier: null,
+    })
+
+    expect(
+      sideQuestionSettings(base, MODELS, { model: 'deepseek-chat', effort: 'xhigh', fast: false }, [
+        'low',
+        'medium',
+      ]),
+    ).toEqual({
+      mode: 'agent',
+      collaboration: 'default',
+      model: 'deepseek-chat',
+      effort: 'medium',
+      serviceTier: null,
+    })
+    expect(
+      sideQuestionSettings(
+        base,
+        MODELS,
+        { model: 'deepseek-chat', effort: 'high', fast: false },
+        [],
+      ),
+    ).toEqual({
+      mode: 'agent',
+      collaboration: 'default',
+      model: 'deepseek-chat',
+      effort: null,
+      serviceTier: null,
+    })
   })
 })

@@ -2071,6 +2071,75 @@ export class CodexConnection implements AgentConnection {
     return data !== null ? { ...item, result: data } : item
   }
 
+  private async resolveForkProviderState(
+    from: ThreadRecord | undefined,
+    response: ThreadResponse,
+    options: SessionOptions,
+    overrideModel?: string | null,
+    models?: readonly Model[] | null,
+  ): Promise<{
+    baseSettings: Settings | undefined
+    effectiveResponse: ThreadResponse
+    isCustom: boolean
+    customEffortLevels: readonly string[] | undefined
+  }> {
+    const codexProvider = options.providerLaunch?.codexThreadConfig
+    const explicitProvider = explicitCodexModelProvider(options)
+    const reportedProvider =
+      response.modelProvider?.trim() || response.thread.modelProvider?.trim() || explicitProvider
+    const isCustom = Boolean(codexProvider) || isCustomModelProvider(reportedProvider)
+    const source = from?.known ? from.settings : undefined
+    const sameCustomProvider =
+      Boolean(from?.customProvider) &&
+      (!from?.modelProvider ||
+        !reportedProvider ||
+        from.modelProvider.toLowerCase() === reportedProvider.toLowerCase())
+    let baseSettings: Settings | undefined
+    if (source && codexProvider) {
+      baseSettings = {
+        ...source,
+        model: codexProvider.model || response.model,
+        serviceTier: null,
+      }
+    } else if (source && isCustom) {
+      baseSettings = {
+        ...source,
+        model: sameCustomProvider ? source.model : response.model,
+        serviceTier: null,
+      }
+    } else if (source && from?.customProvider && !isCustom) {
+      const catalog = models ?? (await this.listModels())
+      baseSettings = {
+        ...source,
+        model: response.model,
+        serviceTier: initialServiceTier(response.serviceTier, findModel(catalog, response.model)),
+      }
+    } else {
+      baseSettings = source
+    }
+    const effectiveResponse = codexProvider
+      ? {
+          ...response,
+          model: codexProvider.model || response.model,
+          serviceTier: STANDARD_SERVICE_TIER,
+        }
+      : isCustom
+        ? { ...response, serviceTier: STANDARD_SERVICE_TIER }
+        : response
+    const targetModel = overrideModel ?? baseSettings?.model ?? effectiveResponse.model
+    const customEffortLevels =
+      options.providerLaunch?.effortLevels !== undefined
+        ? options.providerLaunch.effortLevels
+        : !codexProvider &&
+            isCustom &&
+            sameCustomProvider &&
+            from?.customEffortLevels !== undefined &&
+            targetModel === from.settings.model
+          ? from.customEffortLevels
+          : undefined
+    return { baseSettings, effectiveResponse, isCustom, customEffortLevels }
+  }
+
   async forkSession(
     sessionId: string,
     cwd: string,
@@ -2079,7 +2148,8 @@ export class CodexConnection implements AgentConnection {
   ): Promise<OpenedSession> {
     const codexProvider = options.providerLaunch?.codexThreadConfig
     const explicitProvider = explicitCodexModelProvider(options)
-    if (!codexProvider && !isCustomModelProvider(explicitProvider)) await this.requireSignIn()
+    const explicitCustomProvider = isCustomModelProvider(explicitProvider)
+    if (!codexProvider && !explicitCustomProvider) await this.requireSignIn()
     const from = this.threads.get(sessionId)
     const source = from?.known ? from.settings : undefined
     const lastTurnId = point ? await this.turnOf(sessionId, point) : null
@@ -2089,6 +2159,11 @@ export class CodexConnection implements AgentConnection {
     const mode = modeOf(initialMode)!
     await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
+    const switchingProviderKind =
+      !codexProvider &&
+      explicitProvider !== null &&
+      from !== undefined &&
+      from.customProvider !== explicitCustomProvider
     const response = await this.call<ThreadResponse>('thread/fork', {
       threadId: sessionId,
       ...(lastTurnId ? { lastTurnId } : {}),
@@ -2104,26 +2179,26 @@ export class CodexConnection implements AgentConnection {
             serviceTier: STANDARD_SERVICE_TIER,
           }
         : {
-            ...(source ? { model: source.model } : {}),
+            ...(source && !switchingProviderKind ? { model: source.model } : {}),
             ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
+            ...(explicitCustomProvider ? { serviceTier: STANDARD_SERVICE_TIER } : {}),
           }),
       config: builtConfig.config,
       ...developerInstructions(options),
       ephemeral: hidden,
       excludeTurns: true,
     })
+    const { baseSettings, effectiveResponse, isCustom, customEffortLevels } =
+      await this.resolveForkProviderState(from, response, options)
     const record = await this.record(
       response.thread.id,
       cwd,
-      response,
+      effectiveResponse,
       hidden,
-      source,
+      baseSettings,
       options.additionalDirectories ?? [],
-      Boolean(options.providerLaunch?.codexThreadConfig) ||
-        isCustomModelProvider(
-          response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
-        ) ||
-        (from?.customProvider ?? false),
+      isCustom,
+      customEffortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
     if (!source && initialMode === 'agent-full-access') {
@@ -2319,7 +2394,8 @@ export class CodexConnection implements AgentConnection {
     const options = ask.options ?? {}
     const codexProvider = options.providerLaunch?.codexThreadConfig
     const explicitProvider = explicitCodexModelProvider(options)
-    if (!codexProvider && !isCustomModelProvider(explicitProvider)) await this.requireSignIn()
+    const explicitCustomProvider = isCustomModelProvider(explicitProvider)
+    if (!codexProvider && !explicitCustomProvider) await this.requireSignIn()
     const parent = this.threads.get(sessionId)
     if (!parent?.cwd) {
       throw new AgentRequestError('agent_error', t('agentRun.notOpen', { id: sessionId }))
@@ -2339,10 +2415,25 @@ export class CodexConnection implements AgentConnection {
           : await this.listModels()
         : null
     signal.throwIfAborted()
-    const forkModel = wantedModel ?? codexProvider?.model ?? source?.model
+    const switchingProviderKind =
+      !codexProvider &&
+      explicitProvider !== null &&
+      parent.customProvider !== explicitCustomProvider
+    const forkModel =
+      wantedModel ?? codexProvider?.model ?? (switchingProviderKind ? undefined : source?.model)
     const targetModel = models && forkModel ? findModel(models, forkModel) : undefined
+    const targetCustomProvider =
+      Boolean(codexProvider) ||
+      explicitCustomProvider ||
+      (parent.customProvider && !wantedModel && explicitProvider === null)
     let forkServiceTier: string | undefined
-    if (ask.lightweight) {
+    if (codexProvider || explicitCustomProvider) {
+      forkServiceTier = STANDARD_SERVICE_TIER
+    } else if (targetCustomProvider) {
+      if (ask.lightweight || ask.fast === false || source?.serviceTier) {
+        forkServiceTier = STANDARD_SERVICE_TIER
+      }
+    } else if (ask.lightweight) {
       forkServiceTier =
         serviceTierParam({ serviceTier: null }, targetModel) ??
         (!targetModel && source?.serviceTier ? STANDARD_SERVICE_TIER : undefined)
@@ -2379,24 +2470,24 @@ export class CodexConnection implements AgentConnection {
       ephemeral: true,
       excludeTurns: true,
     })
+    const { baseSettings, effectiveResponse, isCustom, customEffortLevels } =
+      await this.resolveForkProviderState(parent, response, options, wantedModel, models)
     const record = await this.record(
       response.thread.id,
       cwd,
-      response,
+      effectiveResponse,
       true,
-      source,
+      baseSettings,
       [],
-      Boolean(codexProvider) ||
-        isCustomModelProvider(
-          response.modelProvider ?? response.thread.modelProvider ?? explicitProvider,
-        ) ||
-        parent.customProvider,
+      isCustom,
+      customEffortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
     if (ask.lightweight) {
       record.settings = suggestionSettings(
         record.settings,
         models ?? (await this.listModels().catch(() => [])),
+        record.customEffortLevels,
       )
     } else if (hasOverrides) {
       record.settings = sideQuestionSettings(
@@ -2405,8 +2496,9 @@ export class CodexConnection implements AgentConnection {
         {
           model: wantedModel,
           effort: wantedEffort,
-          fast: ask.fast ?? null,
+          fast: record.customProvider ? false : (ask.fast ?? null),
         },
+        record.customEffortLevels,
       )
     }
     record.prompted = true
