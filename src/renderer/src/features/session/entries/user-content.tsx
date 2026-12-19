@@ -5,6 +5,11 @@ import { useTranslation } from 'react-i18next'
 import { readTextThumb } from '@shared/attachments'
 import { splitSessionMentionsPrompt, type ParsedSessionMention } from '@shared/bot-session-mentions'
 import { githubReferenceFromLink, type GitHubRepository, type GitStatus } from '@shared/git'
+import {
+  formatModelMentionInlineMarker,
+  splitModelMentionsPrompt,
+  type ModelMentionRef,
+} from '@shared/model-mentions'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
   isSkillCommand,
@@ -147,10 +152,13 @@ export function UserContentView({
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
   const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
   const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
-  const text = parsedSessions ? parsedSessions.text : afterBrowser
+  const afterSessions = parsedSessions ? parsedSessions.text : afterBrowser
+  const parsedModels = splitModelMentionsPrompt(afterSessions)
+  const text = parsedModels ? parsedModels.text : afterSessions
   const attachedArtifacts = parsedArtifacts?.artifacts ?? []
   const browserAnnotations = parsedBrowser?.annotations ?? []
   const mentionedSessions: ParsedSessionMention[] = parsedSessions?.sessions ?? []
+  const mentionedModels: ModelMentionRef[] = parsedModels?.models ?? []
   const hasAttachedArtifacts = attachedArtifacts.length > 0
   const hiddenArtifacts = useArtifactsStore((s) => (hasAttachedArtifacts ? s.hidden : undefined))
   useEffect(() => {
@@ -182,6 +190,7 @@ export function UserContentView({
               sessionId={sessionId}
               entryId={entryId}
               markdown={markdown}
+              models={mentionedModels}
             />
           </Clamp>
         </div>
@@ -476,6 +485,7 @@ function ChipText({
   sessionId,
   entryId,
   markdown,
+  models,
 }: {
   text: string
   /** The name of a command of Kettu's the text starts with. */
@@ -483,6 +493,7 @@ function ChipText({
   sessionId?: string
   entryId?: string
   markdown: boolean
+  models: readonly ModelMentionRef[]
 }) {
   const projectPath = useContext(ProjectPathContext)
   const ownerProject = useProjectsStore((s) =>
@@ -593,6 +604,11 @@ function ChipText({
   const commands = useThreadsStore((s) =>
     sessionId && hasSlash ? s.replicas[sessionId]?.state?.session.commands : undefined,
   )
+  const resolveModel = useMemo(
+    () =>
+      models.length > 0 ? (id: string) => models.find((item) => item.id === id) ?? null : undefined,
+    [models],
+  )
   const context = useMemo(
     () => ({
       commands: [
@@ -601,14 +617,21 @@ function ChipText({
       ],
       skills: commands?.filter(isSkillCommand).map((c) => c.name) ?? [],
       resolve,
+      ...(resolveModel ? { resolveModel } : {}),
       githubRepo,
       githubRepos,
     }),
-    [commands, command, resolve, githubRepo, githubRepos],
+    [commands, command, resolve, resolveModel, githubRepo, githubRepos],
   )
   const links = useLinkOpener(sessionId)
   const opener = (chip: Chip): ((from: HTMLElement) => void) | null => {
-    if (chip.kind === 'command' || chip.kind === 'quote' || chip.kind === 'session') return null
+    if (
+      chip.kind === 'command' ||
+      chip.kind === 'quote' ||
+      chip.kind === 'session' ||
+      chip.kind === 'model'
+    )
+      return null
     if (chip.kind === 'skill') {
       return sessionId
         ? () =>
@@ -721,6 +744,24 @@ function ChipText({
         </>
       )
     }
+    if (chip.kind === 'model') {
+      const m = chip.model
+      const tooltipLines = [
+        `${m.agentName} · ${m.modelName}`,
+        `${m.agentId} / ${m.modelId}`,
+        m.providerName ? `${m.providerName}` : null,
+        m.effortLabel || m.effort ? `${m.effortLabel ?? m.effort}` : null,
+        m.modeLabel || m.mode ? `${m.modeLabel ?? m.mode}` : null,
+      ].filter(Boolean)
+      return (
+        <>
+          <span title={tooltipLines.join('\n')} className="select-none">
+            <ChipView chip={chip} surface />
+          </span>
+          <span className="sr-only">{formatModelMentionInlineMarker(m)}</span>
+        </>
+      )
+    }
     return (
       <>
         {open ? (
@@ -760,7 +801,10 @@ function ChipText({
   )
 }
 
-type SentMentionChip = Exclude<Chip, { kind: 'command' | 'skill' | 'link' | 'quote' | 'session' }>
+type SentMentionChip = Exclude<
+  Chip,
+  { kind: 'command' | 'skill' | 'link' | 'quote' | 'session' | 'model' }
+>
 
 /**
  * A sent user message's file, folder, or image mention chip with desktop hover preview.

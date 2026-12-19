@@ -2,6 +2,7 @@
 // file/image attachments, attached artifacts, and plugin mentions are delivered on the first turn.
 
 import { serializeSessionMentionsPrompt } from '@shared/bot-session-mentions'
+import { serializeModelMentionsPrompt } from '@shared/model-mentions'
 import type { UserContent } from '@shared/thread'
 import { formatAttachedArtifactsPrompt } from '@renderer/features/session/composer/artifact-attachments'
 import { attachmentContent } from '@renderer/features/session/composer/attachments'
@@ -18,10 +19,13 @@ const BOT_SEND_TEXT_LIMIT = 4_096
  */
 export function buildBotFirstPromptContent(
   taken: Pick<Taken, 'prompt' | 'held' | 'artifacts' | 'mentions'> &
-    Partial<Pick<Taken, 'quotes' | 'sessionMentions'>>,
+    Partial<Pick<Taken, 'quotes' | 'sessionMentions' | 'modelMentions'>>,
 ): { text: string; content: UserContent[] } {
   const expandedQuotes = serializeComposerQuotes(taken.prompt, taken.quotes ?? [])
-  const withSessions = serializeSessionMentionsPrompt(expandedQuotes, taken.sessionMentions ?? [])
+  const withModels = serializeModelMentionsPrompt(expandedQuotes, taken.modelMentions ?? [], {
+    includeMode: false,
+  })
+  const withSessions = serializeSessionMentionsPrompt(withModels, taken.sessionMentions ?? [])
   const formatted = formatAttachedArtifactsPrompt(withSessions, taken.artifacts)
   const trimmed = formatted.trim()
   const content: UserContent[] = [

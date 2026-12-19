@@ -29,6 +29,7 @@ import {
   planBotHandoffAttachments,
 } from '@shared/bot-handoff'
 import { serializeSessionMentionsPrompt } from '@shared/bot-session-mentions'
+import { serializeModelMentionsPrompt } from '@shared/model-mentions'
 import {
   botChatCeiling,
   botChatOfSession,
@@ -1810,7 +1811,10 @@ function ComposerInner({
   const takeContent = () => {
     const taken = box.take()
     const expandedPrompt = serializeComposerQuotes(taken.prompt, taken.quotes)
-    const withSessions = serializeSessionMentionsPrompt(expandedPrompt, taken.sessionMentions)
+    const withModels = serializeModelMentionsPrompt(expandedPrompt, taken.modelMentions, {
+      includeMode: !isBotMain,
+    })
+    const withSessions = serializeSessionMentionsPrompt(withModels, taken.sessionMentions)
     const comments = commentsOf(sessionId)
     keepComments(sessionId)
     const withBrowser = formatBrowserAnnotationsPrompt(withSessions, taken.browserAnnotations)
@@ -3120,6 +3124,9 @@ function ComposerInner({
             size={COMPOSER_EDITOR_SIZE}
             botId={ownBot?.id ?? null}
             canDelegate={canDelegate}
+            canAssignModel={
+              (canDelegate || isBotMain) && !isSwarmWorker && !mustSwitch && !session.heldOutside
+            }
             showBotDirectHint={!isBotMain && !isSwarmWorker}
             onDelegateSelect={stableDelegateSelect}
             onKeyDown={stableKeyDown}

@@ -39,7 +39,9 @@ import {
 } from '../composer/attachments'
 import { setDraftBrowserAnnotations } from '../composer/browser-annotations'
 import { setDraftDelegateTarget } from '../composer/delegation'
+import { referencedModelMentions, type ModelMentionRef } from '@shared/model-mentions'
 import { referencedDraftQuotes, setDraftQuotes } from '../composer/draft-quotes'
+import { setDraftModelMentions } from '../composer/model-mentions'
 import {
   clearDraft,
   flushDraft,
@@ -50,6 +52,7 @@ import {
   readDraftAttachments,
   readDraftBrowserAnnotations,
   readDraftMentions,
+  readDraftModelMentions,
   readDraftQuotes,
   writeDraft,
   writeDraftAttachments,
@@ -114,6 +117,7 @@ interface FullDraftSnapshot {
   artifacts: AttachedArtifact[]
   mentions: ReturnType<typeof readDraftMentions>
   quotes: DraftQuote[]
+  modelMentions: ModelMentionRef[]
   browserAnnotations: ReturnType<typeof readDraftBrowserAnnotations>
   hasContent: boolean
 }
@@ -136,6 +140,7 @@ function readFullDraftSnapshot(draftKey: string, liveText?: string): FullDraftSn
   const artifacts = visibleArtifacts(readDraftArtifacts(draftKey))
   const mentions = readDraftMentions(draftKey)
   const quotes = referencedDraftQuotes(text, readDraftQuotes(draftKey))
+  const modelMentions = referencedModelMentions(text, readDraftModelMentions(draftKey))
   const browserAnnotations = readDraftBrowserAnnotations(draftKey)
   const effectiveAttachments = liveAttachments ?? savedAttachments
   return {
@@ -145,6 +150,7 @@ function readFullDraftSnapshot(draftKey: string, liveText?: string): FullDraftSn
     artifacts,
     mentions,
     quotes,
+    modelMentions,
     browserAnnotations,
     hasContent: hasMessage(text, effectiveAttachments, artifacts, browserAnnotations),
   }
@@ -155,6 +161,7 @@ function toStashInput(snapshot: {
   savedAttachments: readonly SavedAttachment[]
   mentions: readonly ReturnType<typeof readDraftMentions>[number][]
   quotes: readonly DraftQuote[]
+  modelMentions?: readonly ModelMentionRef[]
   artifacts: readonly AttachedArtifact[]
   browserAnnotations: readonly ReturnType<typeof readDraftBrowserAnnotations>[number][]
 }): StashedPromptInput {
@@ -163,6 +170,7 @@ function toStashInput(snapshot: {
     attachments: snapshot.savedAttachments,
     mentions: snapshot.mentions,
     quotes: referencedDraftQuotes(snapshot.text, snapshot.quotes),
+    modelMentions: referencedModelMentions(snapshot.text, snapshot.modelMentions ?? []),
     artifacts: snapshot.artifacts,
     browserAnnotations: snapshot.browserAnnotations,
   }
@@ -215,6 +223,7 @@ function clearDraftEverywhere(draftKey: string): void {
   setDraftAttachments(draftKey, [])
   setDraftMentions(draftKey, [])
   setDraftQuotes(draftKey, [])
+  setDraftModelMentions(draftKey, [])
   setDraftArtifactAttachments(draftKey, [])
   setDraftBrowserAnnotations(draftKey, [])
   setDraftDelegateTarget(draftKey, null)
@@ -232,10 +241,12 @@ function writeFullDraftToKey(
     artifacts: readonly AttachedArtifact[]
     mentions: readonly ReturnType<typeof readDraftMentions>[number][]
     quotes: readonly DraftQuote[]
+    modelMentions?: readonly ModelMentionRef[]
     browserAnnotations: readonly ReturnType<typeof readDraftBrowserAnnotations>[number][]
   },
 ): void {
   setDraftQuotes(draftKey, payload.quotes)
+  setDraftModelMentions(draftKey, payload.modelMentions ?? [])
   setDraftMentions(draftKey, payload.mentions)
   setDraftArtifactAttachments(draftKey, payload.artifacts)
   setDraftBrowserAnnotations(draftKey, payload.browserAnnotations)
@@ -266,6 +277,7 @@ function restoreStashedEntryToDraft(
     artifacts: entry.artifacts,
     mentions: entry.mentions,
     quotes: entry.quotes,
+    modelMentions: entry.modelMentions ?? [],
     browserAnnotations: entry.browserAnnotations,
   })
 }
@@ -483,6 +495,7 @@ export function transferNewSessionDraft(
     artifacts: moveArtifacts,
     mentions: from.mentions,
     quotes: from.quotes,
+    modelMentions: from.modelMentions,
     browserAnnotations: from.browserAnnotations,
   })
 
@@ -490,6 +503,7 @@ export function transferNewSessionDraft(
     // 跨主机时仍有正在传往原主机的附件，仅清空其他字段，保留上传中条目等待其安全落位。
     setDraftMentions(fromDraftKey, [])
     setDraftQuotes(fromDraftKey, [])
+    setDraftModelMentions(fromDraftKey, [])
     setDraftArtifactAttachments(fromDraftKey, [])
     setDraftBrowserAnnotations(fromDraftKey, [])
     setDraftDelegateTarget(fromDraftKey, null)
