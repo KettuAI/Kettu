@@ -228,16 +228,11 @@ export function collectTurnFileOps(
   const roots = buildLogicalRoots(workRoot, additionalRoots, platform)
   const byKey = new Map<string, CollectedFile>()
 
-  const keyFor = (rawPath: string) => {
+  const getOrAdd = (rawPath: string): CollectedFile => {
     const matched = matchLogicalPath(roots, rawPath, platform)
     const key = matched.ok
       ? `rel:${matched.root.key}\0${platform === 'win32' ? matched.rootRelative.toLowerCase() : matched.rootRelative}`
       : `raw:${rawPath}`
-    return { matched, key }
-  }
-
-  const getOrAdd = (rawPath: string): CollectedFile => {
-    const { matched, key } = keyFor(rawPath)
     let item = byKey.get(key)
     if (!item) {
       item = {
@@ -253,6 +248,19 @@ export function collectTurnFileOps(
       byKey.set(key, item)
     }
     return item
+  }
+
+  const recordUnsupportedLocations = (
+    locations: readonly { path: string }[],
+    reason: TurnUndoReason,
+  ): void => {
+    const seenKeys = new Set<string>()
+    for (const loc of locations) {
+      const file = getOrAdd(loc.path)
+      if (seenKeys.has(file.key)) continue
+      seenKeys.add(file.key)
+      file.ops.push({ kind: 'unsupported', reason })
+    }
   }
 
   for (const entry of entries) {
@@ -298,25 +306,12 @@ export function collectTurnFileOps(
       continue
     }
 
-    if (entry.toolKind === 'delete') {
-      for (const loc of entry.locations) {
-        const file = getOrAdd(loc.path)
-        file.ops.push({ kind: 'unsupported', reason: 'missing_before_snapshot' })
-      }
+    if (entry.toolKind === 'delete' || entry.toolKind === 'edit') {
+      // Completed edit/delete calls without diff payloads lack before-change snapshots, so record
+      // every touched location in chronological order rather than silently dropping them.
+      recordUnsupportedLocations(entry.locations, 'missing_before_snapshot')
     } else if (entry.toolKind === 'move') {
-      for (const loc of entry.locations) {
-        const file = getOrAdd(loc.path)
-        file.ops.push({ kind: 'unsupported', reason: 'unsupported_operation' })
-      }
-    } else if (entry.toolKind === 'edit') {
-      // An edit tool with no diff content on a file already touched in this turn makes its state incomplete.
-      for (const loc of entry.locations) {
-        const { key } = keyFor(loc.path)
-        const existing = byKey.get(key)
-        if (existing) {
-          existing.ops.push({ kind: 'unsupported', reason: 'missing_before_snapshot' })
-        }
-      }
+      recordUnsupportedLocations(entry.locations, 'unsupported_operation')
     }
   }
 
@@ -770,6 +765,13 @@ export function reverseFileOps(
   ops: readonly FileOp[],
 ): ReverseFileResult {
   const fallbackAction = inferAction(ops)
+  // Permanent unsupported ops block reversal even if disk content also diverged after the turn.
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const op = ops[i]!
+    if (op.kind === 'unsupported') {
+      return { ok: false, action: fallbackAction, status: 'unsupported', reason: op.reason }
+    }
+  }
   let exists = disk.exists
   let text = disk.text
 
