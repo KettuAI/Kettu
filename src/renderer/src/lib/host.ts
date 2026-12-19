@@ -367,8 +367,13 @@ export function forgetBotHost(id: string, hostId: string | null): void {
   if (hosts.size === 0) remoteBotHosts.delete(raw)
 }
 
+/** The other host a Bot's work request is kept on, or null for this computer's and the unknown. */
+export function botRequestHost(id: string): string | null {
+  return botRequestHosts.get(id) ?? null
+}
+
 /** Remembers the host a Bot's work request is kept on: its Bot's. */
-function learnBotRequestHost(id: string, hostId: string | null): void {
+export function learnBotRequestHost(id: string, hostId: string | null): void {
   if (hostId === null) botRequestHosts.delete(id)
   else botRequestHosts.set(id, hostId)
 }
@@ -448,7 +453,7 @@ export function routeOf(method: string, params: unknown): string | null {
   // Everything of a Bot is kept on its home host, even a request naming a session elsewhere.
   if (method.startsWith('bots.')) {
     if (typeof fields.botId === 'string') return botHost(fields.botId)
-    if (typeof fields.requestId === 'string') return botRequestHosts.get(fields.requestId) ?? null
+    if (typeof fields.requestId === 'string') return botRequestHost(fields.requestId)
   }
   if (method.startsWith('memory.')) {
     const scope = fields.scope
@@ -1470,6 +1475,9 @@ function qualify(
   } else if (typeof record.kind === 'string' && record.kind.startsWith('bot_')) {
     if (typeof record.botId === 'string' && record.botId.length > 0) {
       record.botId = botKey(hostId, record.botId)
+    }
+    if (typeof record.requestId === 'string' && record.requestId.length > 0) {
+      learnBotRequestHost(record.requestId, hostId)
     }
     if (record.kind === 'bot_change') {
       const proposer = record.proposer as { botId?: unknown } | null | undefined

@@ -8,6 +8,7 @@ import type {
   Project,
   SessionSummary,
 } from '@shared/agent-host'
+import type { BotRequest, BotView } from '@shared/bots'
 import type { FileContent } from '@shared/files'
 import type { FileDiff } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
@@ -31,6 +32,42 @@ const toastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
+const ownBots = new Set<string>()
+const remoteBotHosts = new Map<string, Set<string>>()
+const botRequestHosts = new Map<string, string>()
+
+const BOT_HOST_PREFIX = 'kettu-host:'
+
+function mockRawBotId(botId: string): string {
+  let cur = botId
+  while (cur.startsWith(BOT_HOST_PREFIX)) {
+    const sep = cur.indexOf(':', BOT_HOST_PREFIX.length)
+    if (sep <= BOT_HOST_PREFIX.length || sep + 1 >= cur.length) break
+    cur = cur.slice(sep + 1)
+  }
+  return cur
+}
+
+function mockHostOfBotKey(botId: string): string | null {
+  if (!botId.startsWith(BOT_HOST_PREFIX)) return null
+  const sep = botId.indexOf(':', BOT_HOST_PREFIX.length)
+  if (sep <= BOT_HOST_PREFIX.length || sep + 1 >= botId.length) return null
+  return botId.slice(BOT_HOST_PREFIX.length, sep)
+}
+
+function mockBotKey(hostId: string | null, rawId: string): string {
+  const raw = mockRawBotId(rawId)
+  return hostId === null ? raw : `${BOT_HOST_PREFIX}${hostId}:${raw}`
+}
+
+function mockBotHost(id: string): string | null {
+  const embedded = mockHostOfBotKey(id)
+  if (embedded !== null) return embedded
+  if (ownBots.has(id)) return null
+  const hosts = remoteBotHosts.get(id)
+  if (hosts && hosts.size === 1) return hosts.values().next().value ?? null
+  return null
+}
 
 vi.mock('@renderer/components/ui/toast', () => ({
   toast: (...args: unknown[]) => toastMock(...args),
@@ -63,14 +100,54 @@ vi.mock('@renderer/lib/host', () => ({
   routineHost: () => null,
   learnRoutineHost: () => true,
   learnAgentInboxHost: () => {},
-  botHost: () => null,
-  botKey: (hostId: string | null, rawId: string) =>
-    hostId ? `kettu-host:${hostId}:${rawId}` : rawId,
-  forgetBotHost: () => {},
+  botHost: (id: string) => mockBotHost(id),
+  botKey: (hostId: string | null, rawId: string) => mockBotKey(hostId, rawId),
+  botRequestHost: (id: string) => botRequestHosts.get(id) ?? null,
+  learnBotRequestHost: (id: string, hostId: string | null) => {
+    if (hostId === null) botRequestHosts.delete(id)
+    else botRequestHosts.set(id, hostId)
+  },
+  forgetBotHost: (id: string, hostId: string | null) => {
+    const embedded = mockHostOfBotKey(id)
+    if (embedded !== null && embedded !== hostId) return
+    const raw = mockRawBotId(id)
+    if (!raw) return
+    if (hostId === null) {
+      ownBots.delete(raw)
+      return
+    }
+    const hosts = remoteBotHosts.get(raw)
+    if (!hosts) return
+    hosts.delete(hostId)
+    if (hosts.size === 0) remoteBotHosts.delete(raw)
+  },
   fromHost: (_hostId: string | null, value: string) => value,
-  hasBotOnHost: () => false,
-  hostOfBotKey: () => null,
-  learnBotHost: () => true,
+  hasBotOnHost: (id: string, hostId: string | null) => {
+    const embedded = mockHostOfBotKey(id)
+    if (embedded !== null && embedded !== hostId) return false
+    const raw = mockRawBotId(id)
+    if (!raw) return false
+    if (hostId === null) return ownBots.has(raw)
+    return remoteBotHosts.get(raw)?.has(hostId) ?? false
+  },
+  hostOfBotKey: (id: string) => mockHostOfBotKey(id),
+  learnBotHost: (id: string, hostId: string | null) => {
+    const embedded = mockHostOfBotKey(id)
+    if (embedded !== null && embedded !== hostId) return false
+    const raw = mockRawBotId(id)
+    if (!raw) return false
+    if (hostId === null) {
+      ownBots.add(raw)
+      return true
+    }
+    let hosts = remoteBotHosts.get(raw)
+    if (!hosts) {
+      hosts = new Set()
+      remoteBotHosts.set(raw, hosts)
+    }
+    hosts.add(hostId)
+    return true
+  },
   attachmentHost: (id: string) => attachmentHosts.get(id) ?? null,
   learnAttachmentHost: (id: string, hostId: string | null) => {
     if (hostId === null) attachmentHosts.delete(id)
@@ -212,6 +289,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
+    ownBots.clear()
+    remoteBotHosts.clear()
+    botRequestHosts.clear()
     setUnsavedMock = vi.fn()
     kettuClient = 'desktop'
     vi.stubGlobal('localStorage', createMemoryStorage())
@@ -8165,6 +8245,387 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       expect(remoteScope.useMarketplaceStore.getState().connectionsLoaded).toBe(false)
       expect(hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.getState().connections).toBeNull()
+    })
+  })
+
+  describe('synced Bots remote work-request hostId forwarding (#7553)', () => {
+    const HOST_A = 'a'.repeat(32)
+    const HOST_B = 'b'.repeat(32)
+    const SELF_ID_ON_REMOTE = 'f'.repeat(32)
+    const SHARED_BOT_ID = 'bot-synced-7553'
+    const PEER_BOT_ID = 'bot-peer-7553'
+
+    const makeBot = (overrides: Partial<BotView> & { id: string }): BotView => ({
+      name: 'Synced Bot',
+      handle: 'dev',
+      description: '',
+      roleMarkdown: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'codex',
+      model: null,
+      effort: null,
+      grants: [],
+      authorizedHosts: [],
+      unassignedTargetPolicy: 'ask',
+      targetMode: 'selected',
+      targets: [],
+      scope: { level: 'read', web: true },
+      limits: {
+        maxConcurrent: 2,
+        maxDaily: 20,
+        timeLimitMinutes: 60,
+        maxUnattendedRounds: null,
+      },
+      paused: false,
+      unread: false,
+      status: 'idle',
+      mainSessionId: null,
+      chats: [],
+      activeCount: 0,
+      needsYouCount: 0,
+      pendingHostCount: 0,
+      todayCount: 0,
+      memoryCount: 0,
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      lastActivityAt: null,
+      ...overrides,
+    })
+
+    const makeRequest = (
+      overrides: Partial<BotRequest> & { id: string; botId: string },
+    ): BotRequest => ({
+      title: 'Fix build',
+      prompt: 'Run checks',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Remote Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/work/app',
+      projectName: 'app',
+      agentId: 'codex',
+      model: null,
+      scope: { level: 'read', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: null,
+      status: 'waiting_host',
+      summary: null,
+      error: null,
+      dedupKey: null,
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      startedAt: null,
+      endedAt: null,
+      archivedAt: null,
+      ...overrides,
+    })
+
+    it('preserves remote Bot ownership and targetHostId across all 5 work-request actions when local shares the synced botId', async () => {
+      const botsMod = await import('./bots')
+      botsMod.followBotHosts((id) => id === HOST_A || id === HOST_B)
+      const store = botsMod.useBotsStore.getState()
+      const remoteBotKeyB = mockBotKey(HOST_B, SHARED_BOT_ID)
+      const remotePeerKeyB = mockBotKey(HOST_B, PEER_BOT_ID)
+
+      store.receiveBotList(
+        {
+          bots: [makeBot({ id: SHARED_BOT_ID, name: 'Local Bot' })],
+          requests: [makeRequest({ id: 'req-local', botId: SHARED_BOT_ID, status: 'running' })],
+          channels: [],
+        },
+        null,
+      )
+      store.receiveBotList(
+        {
+          bots: [makeBot({ id: SHARED_BOT_ID, name: 'Remote Bot B' })],
+          requests: [
+            makeRequest({
+              id: 'req-remote',
+              botId: SHARED_BOT_ID,
+              targetHostId: null,
+              status: 'failed',
+            }),
+          ],
+          channels: [],
+        },
+        HOST_B,
+      )
+      const localSyncedBefore = botsMod.useBotsStore.getState().syncedAt['']
+      vi.advanceTimersByTime(500)
+
+      const cases: Array<{
+        name: string
+        method: string
+        expectedParams: Record<string, unknown>
+        run: () => Promise<BotRequest>
+        response: BotRequest
+        expectedStatus: BotRequest['status']
+        expectedTargetHostId: string | null
+      }> = [
+        {
+          name: 'retryPending',
+          method: 'bots.retryPending',
+          expectedParams: { requestId: 'req-remote' },
+          run: () => botsMod.useBotsStore.getState().retryPending('req-remote'),
+          response: makeRequest({
+            id: 'req-remote',
+            botId: SHARED_BOT_ID,
+            handoffChain: [PEER_BOT_ID, SHARED_BOT_ID],
+            targetHostId: null,
+            status: 'queued',
+          }),
+          expectedStatus: 'queued',
+          expectedTargetHostId: HOST_B,
+        },
+        {
+          name: 'cancelRequest',
+          method: 'bots.cancelRequest',
+          expectedParams: { requestId: 'req-remote' },
+          run: () => botsMod.useBotsStore.getState().cancelRequest('req-remote'),
+          response: makeRequest({
+            id: 'req-remote',
+            botId: SHARED_BOT_ID,
+            targetHostId: null,
+            status: 'cancelled',
+          }),
+          expectedStatus: 'cancelled',
+          expectedTargetHostId: HOST_B,
+        },
+        {
+          name: 'moveToFront',
+          method: 'bots.moveToFront',
+          expectedParams: { requestId: 'req-remote' },
+          run: () => botsMod.useBotsStore.getState().moveToFront('req-remote'),
+          response: makeRequest({
+            id: 'req-remote',
+            botId: SHARED_BOT_ID,
+            targetHostId: null,
+            status: 'queued',
+            updatedAt: 2_000,
+          }),
+          expectedStatus: 'queued',
+          expectedTargetHostId: HOST_B,
+        },
+        {
+          name: 'deliveryAction',
+          method: 'bots.deliveryAction',
+          expectedParams: { requestId: 'req-remote', action: 'discard' },
+          run: () => botsMod.useBotsStore.getState().deliveryAction('req-remote', 'discard'),
+          response: makeRequest({
+            id: 'req-remote',
+            botId: SHARED_BOT_ID,
+            targetHostId: null,
+            status: 'delivered',
+          }),
+          expectedStatus: 'delivered',
+          expectedTargetHostId: HOST_B,
+        },
+        {
+          name: 'moveRequest (to peer remote host)',
+          method: 'bots.moveRequest',
+          expectedParams: { requestId: 'req-remote', hostId: HOST_A },
+          run: () => botsMod.useBotsStore.getState().moveRequest('req-remote', HOST_A),
+          response: makeRequest({
+            id: 'req-remote',
+            botId: SHARED_BOT_ID,
+            targetHostId: HOST_A,
+            status: 'queued',
+          }),
+          expectedStatus: 'queued',
+          expectedTargetHostId: HOST_A,
+        },
+        {
+          name: 'moveRequest (to this computer as seen by HOST_B)',
+          method: 'bots.moveRequest',
+          expectedParams: { requestId: 'req-remote', hostId: SELF_ID_ON_REMOTE },
+          run: () => botsMod.useBotsStore.getState().moveRequest('req-remote', SELF_ID_ON_REMOTE),
+          response: makeRequest({
+            id: 'req-remote',
+            botId: SHARED_BOT_ID,
+            targetHostId: SELF_ID_ON_REMOTE,
+            status: 'running',
+          }),
+          expectedStatus: 'running',
+          expectedTargetHostId: null,
+        },
+      ]
+
+      for (const tc of cases) {
+        hostMock.mockClear()
+        hostAtMock.mockReset()
+        const rpcDeferred = deferred<BotRequest>()
+        hostAtMock.mockReturnValueOnce(rpcDeferred.promise)
+
+        const pending = tc.run()
+        expect(hostMock).not.toHaveBeenCalled()
+        expect(hostAtMock).toHaveBeenCalledWith(HOST_B, tc.method, tc.expectedParams)
+
+        // Simulate a live bot.request event arriving with the right hostId before the RPC resolves.
+        botsMod.useBotsStore.getState().receiveRequest(tc.response, HOST_B)
+        rpcDeferred.resolve({ ...tc.response })
+        const returned = await pending
+
+        expect(returned.botId, tc.name).toBe(remoteBotKeyB)
+        if (tc.response.handoffChain) {
+          expect(returned.handoffChain, tc.name).toEqual([remotePeerKeyB, remoteBotKeyB])
+        }
+
+        const state = botsMod.useBotsStore.getState()
+        const stored = state.requestsById['req-remote']
+        expect(stored, tc.name).toBeDefined()
+        expect(stored?.botId, tc.name).toBe(remoteBotKeyB)
+        expect(stored?.status, tc.name).toBe(tc.expectedStatus)
+        expect(stored?.targetHostId, tc.name).toBe(tc.expectedTargetHostId)
+        expect(
+          botsMod.requestsOfBot(state.requestsById, SHARED_BOT_ID).map((r) => r.id),
+          tc.name,
+        ).toEqual(['req-local'])
+        expect(
+          botsMod.requestsOfBot(state.requestsById, remoteBotKeyB).map((r) => r.id),
+          tc.name,
+        ).toEqual(['req-remote'])
+        expect(state.syncedAt[''], tc.name).toBe(localSyncedBefore)
+      }
+    })
+
+    it('updates instead of dropping requests when the synced botId lives on two remote hosts only', async () => {
+      const botsMod = await import('./bots')
+      botsMod.followBotHosts((id) => id === HOST_A || id === HOST_B)
+      const store = botsMod.useBotsStore.getState()
+      const remoteBotKeyB = mockBotKey(HOST_B, SHARED_BOT_ID)
+
+      store.receiveBotList(
+        {
+          bots: [makeBot({ id: SHARED_BOT_ID, name: 'Remote Bot A' })],
+          requests: [],
+          channels: [],
+        },
+        HOST_A,
+      )
+      store.receiveBotList(
+        {
+          bots: [makeBot({ id: SHARED_BOT_ID, name: 'Remote Bot B' })],
+          requests: [makeRequest({ id: 'req-b-only', botId: SHARED_BOT_ID, status: 'failed' })],
+          channels: [],
+        },
+        HOST_B,
+      )
+
+      // Ambiguous bare lookup across HOST_A and HOST_B resolves to null.
+      expect(mockBotHost(SHARED_BOT_ID)).toBeNull()
+
+      const actions: Array<{
+        method: string
+        run: () => Promise<BotRequest>
+        status: BotRequest['status']
+      }> = [
+        {
+          method: 'bots.retryPending',
+          run: () => botsMod.useBotsStore.getState().retryPending('req-b-only'),
+          status: 'queued',
+        },
+        {
+          method: 'bots.moveToFront',
+          run: () => botsMod.useBotsStore.getState().moveToFront('req-b-only'),
+          status: 'queued',
+        },
+        {
+          method: 'bots.deliveryAction',
+          run: () => botsMod.useBotsStore.getState().deliveryAction('req-b-only', 'hold'),
+          status: 'delivered',
+        },
+        {
+          method: 'bots.moveRequest',
+          run: () => botsMod.useBotsStore.getState().moveRequest('req-b-only', null),
+          status: 'waiting_host',
+        },
+        {
+          method: 'bots.cancelRequest',
+          run: () => botsMod.useBotsStore.getState().cancelRequest('req-b-only'),
+          status: 'cancelled',
+        },
+      ]
+
+      for (const action of actions) {
+        hostAtMock.mockResolvedValueOnce(
+          makeRequest({
+            id: 'req-b-only',
+            botId: SHARED_BOT_ID,
+            targetHostId: null,
+            status: action.status,
+          }),
+        )
+        await action.run()
+        expect(hostAtMock).toHaveBeenLastCalledWith(HOST_B, action.method, expect.any(Object))
+        const stored = botsMod.useBotsStore.getState().requestsById['req-b-only']
+        expect(stored?.botId).toBe(remoteBotKeyB)
+        expect(stored?.targetHostId).toBe(HOST_B)
+        expect(stored?.status).toBe(action.status)
+      }
+    })
+
+    it('falls back to botRequestHost when requestId is not in requestsById and keeps local Bot requests local', async () => {
+      const botsMod = await import('./bots')
+      botsMod.followBotHosts((id) => id === HOST_B)
+      const store = botsMod.useBotsStore.getState()
+      const remoteBotKeyB = mockBotKey(HOST_B, SHARED_BOT_ID)
+
+      store.receiveBotList(
+        {
+          bots: [makeBot({ id: SHARED_BOT_ID, name: 'Local Bot' })],
+          requests: [makeRequest({ id: 'req-local-keep', botId: SHARED_BOT_ID, status: 'failed' })],
+          channels: [],
+        },
+        null,
+      )
+      store.receiveBotList(
+        {
+          bots: [makeBot({ id: SHARED_BOT_ID, name: 'Remote Bot B' })],
+          requests: [],
+          channels: [],
+        },
+        HOST_B,
+      )
+
+      // Request known only via botRequestHosts (e.g. learned from a thread card before bots.list).
+      botRequestHosts.set('req-from-card', HOST_B)
+      hostAtMock.mockResolvedValueOnce(
+        makeRequest({
+          id: 'req-from-card',
+          botId: SHARED_BOT_ID,
+          targetHostId: null,
+          status: 'queued',
+        }),
+      )
+      await botsMod.useBotsStore.getState().retryPending('req-from-card')
+      expect(hostAtMock).toHaveBeenLastCalledWith(HOST_B, 'bots.retryPending', {
+        requestId: 'req-from-card',
+      })
+      expect(botsMod.useBotsStore.getState().requestsById['req-from-card']).toMatchObject({
+        botId: remoteBotKeyB,
+        targetHostId: HOST_B,
+        status: 'queued',
+      })
+
+      // Local Bot's own request still routes to null and keeps bare local botId and null targetHostId.
+      hostAtMock.mockResolvedValueOnce(
+        makeRequest({
+          id: 'req-local-keep',
+          botId: SHARED_BOT_ID,
+          targetHostId: null,
+          status: 'queued',
+        }),
+      )
+      await botsMod.useBotsStore.getState().retryPending('req-local-keep')
+      expect(hostAtMock).toHaveBeenLastCalledWith(null, 'bots.retryPending', {
+        requestId: 'req-local-keep',
+      })
+      expect(botsMod.useBotsStore.getState().requestsById['req-local-keep']).toMatchObject({
+        botId: SHARED_BOT_ID,
+        targetHostId: null,
+        status: 'queued',
+      })
     })
   })
 })

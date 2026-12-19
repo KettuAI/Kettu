@@ -9,6 +9,7 @@ import {
   artifactRefOf,
   botHost,
   botKey,
+  botRequestHost,
   botWorkspaceHost,
   dispatchShowOnHosts,
   errorLogSummary,
@@ -25,6 +26,7 @@ import {
   isWindowRevokedError,
   learnArtifactHost,
   learnBotHost,
+  learnBotRequestHost,
   learnBotWorkspaceHost,
   learnRoutineHost,
   rawBotId,
@@ -1641,7 +1643,44 @@ describe('synced Bots sharing botId across hosts', () => {
       expect(list.channels[0]?.config.defaultBotId).toBe(remoteKeyB)
       expect(list.channels[0]?.connections?.[0]?.botId).toBe(remoteKeyB)
       expect(sessionHost('sess-remote-main-2')).toBe(HOST_B)
+      expect(botRequestHost('req-remote-2')).toBe(HOST_B)
       expect(routeOf('bots.cancelRequest', { requestId: 'req-remote-2' })).toBe(HOST_B)
+
+      // Thread bot_dispatch / bot_delivery cards also register requestId -> hostId for routing.
+      fromHost(HOST_B, 'sessions.open', {
+        session: {
+          id: 'sess-remote-cards-2',
+          agentId: 'codex',
+          projectPath: '/remote/ws',
+          origin: 'bot_main',
+          bot: { botId: sharedId, role: 'main', homeHostId: null },
+        },
+        entries: [
+          {
+            kind: 'bot_dispatch',
+            id: 'bd-1',
+            requestId: 'req-card-dispatch-2',
+            botId: sharedId,
+            projectPath: '/remote/repo',
+            after: null,
+          },
+          {
+            kind: 'bot_delivery',
+            id: 'bdl-1',
+            requestId: 'req-card-delivery-2',
+            botId: sharedId,
+            projectPath: '/remote/repo',
+            after: null,
+          },
+        ],
+        seq: 1,
+      })
+      expect(botRequestHost('req-card-dispatch-2')).toBe(HOST_B)
+      expect(botRequestHost('req-card-delivery-2')).toBe(HOST_B)
+      expect(routeOf('bots.retryPending', { requestId: 'req-card-dispatch-2' })).toBe(HOST_B)
+      expect(
+        routeOf('bots.deliveryAction', { requestId: 'req-card-delivery-2', action: 'hold' }),
+      ).toBe(HOST_B)
 
       // Bot events qualify their botId in place.
       const removedEvt = fromHostEvent(HOST_B, { type: 'bot.removed', botId: sharedId })
@@ -1836,6 +1875,25 @@ describe('synced Bots sharing botId across hosts', () => {
         makeBotRequest({ id: 'req-remote-2', botId: sharedId, title: 'Remote task 2' }),
         HOST_B,
       )
+      expect(botRequestHost('req-remote-2')).toBe(HOST_B)
+      // Even without an explicit hostId, an update for an already-tracked remote request keeps HOST_B.
+      store.receiveRequest(
+        makeBotRequest({
+          id: 'req-remote-2',
+          botId: sharedId,
+          title: 'Remote task 2 updated',
+          targetHostId: null,
+        }),
+      )
+      expect(useBotsStore.getState().requestsById['req-remote-2']).toMatchObject({
+        botId: remoteKeyB,
+        targetHostId: HOST_B,
+        title: 'Remote task 2 updated',
+      })
+      // Clearing a local request id via learnBotRequestHost keeps it routed locally.
+      learnBotRequestHost('req-local-1', HOST_B)
+      store.receiveRequest(makeBotRequest({ id: 'req-local-1', botId: sharedId }), null)
+      expect(botRequestHost('req-local-1')).toBeNull()
       store.receiveMemoryProposals(
         sharedId,
         [
