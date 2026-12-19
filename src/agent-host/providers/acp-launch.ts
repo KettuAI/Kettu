@@ -15,7 +15,8 @@ import {
 } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import type { Env } from '../find-command'
-import { buildConfigLaunch, KEYLESS, unsupported } from './acp-launch-configs'
+import { KEYLESS, unsupported } from './acp-launch-common'
+import { buildConfigLaunch } from './acp-launch-configs'
 import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
 
 /** What a builder needs to find the user's own folders of a harness that is given a mirror of one. */

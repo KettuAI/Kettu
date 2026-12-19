@@ -1639,6 +1639,25 @@ describe('resolveProviderRoute on harnesses that take a private config', () => {
     )
   })
 
+  it('has Qoder send any auth scheme on every protocol, and convert a provider with headers', () => {
+    for (const agent of ['qoder', 'qoder-cn'] as const) {
+      expect(
+        resolveProviderRoute(agent, {
+          endpoints: { anthropic },
+          authKind: 'x-api-key',
+          headers: {},
+        }),
+      ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+      expect(
+        resolveProviderRoute(agent, {
+          endpoints: { chat },
+          authKind: 'bearer',
+          headers: { 'X-Tenant': 'acme' },
+        }),
+      ).toEqual(convert('chat', 'chat'))
+    }
+  })
+
   it('has OMP resolve a header value that names a variable, so it converts one', () => {
     const base = { endpoints: { anthropic }, authKind: 'bearer' as const }
     expect(resolveProviderRoute('omp', { ...base, headers: { 'X-Tenant': 'acme' } })).toEqual({
@@ -1658,6 +1677,8 @@ describe('provider effort on harnesses that take a private config', () => {
     expect(providerEffortOptionId('codebuddy')).toBe('thought_level')
     expect(providerEffortOptionId('omp')).toBe('thinking')
     expect(providerEffortOptionId('kilo')).toBe('effort')
+    expect(providerEffortOptionId('qoder')).toBe('reasoning_effort')
+    expect(providerEffortOptionId('qoder-cn')).toBe('reasoning_effort')
     for (const harness of ['minion', 'vtcode'] as const) {
       expect(providerEffortOptionId(harness)).toBeNull()
     }
@@ -1679,6 +1700,10 @@ describe('provider effort on harnesses that take a private config', () => {
       providerModelEffortLevels('mistral-vibe', { id: 'm', reasoningLevels: ['none', 'high'] }),
     ).toEqual(['off', 'high'])
     expect(providerModelEffortLevels('codebuddy', reasons)).toEqual(['low', 'medium', 'high'])
+    expect(providerModelEffortLevels('qoder', reasons)).toEqual(['low', 'medium', 'high'])
+    expect(
+      providerModelEffortLevels('qoder-cn', { id: 'm', reasoningLevels: ['none', 'high', 'max'] }),
+    ).toEqual(['high', 'max'])
     expect(providerModelEffortLevels('omp', reasons)).toEqual([
       'off',
       'minimal',

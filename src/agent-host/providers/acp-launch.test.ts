@@ -667,6 +667,134 @@ describe('the other plain ACP harnesses', () => {
   })
 })
 
+describe('qoder and qoder-cn', () => {
+  function settings(
+    built: ReturnType<typeof launch>,
+    current: string | null = null,
+  ): { text: string; json: Record<string, any> } {
+    const overlay = built.mirrors![0]!.overlay['settings.json']
+    const text = typeof overlay === 'function' ? overlay(current) : (overlay ?? '')
+    return { text, json: JSON.parse(text) as Record<string, any> }
+  }
+
+  it('adds the provider to a copy of the settings of the user, and names its model as the one to run', () => {
+    const built = launch('qoder', 'chat', {
+      contextWindow: 64000,
+      maxOutputTokens: 4096,
+      user: { ...USER, configDir: '/data/qoder' },
+    })
+    const mirror = built.mirrors![0]!
+    const { text, json } = settings(
+      built,
+      JSON.stringify({
+        theme: 'dark',
+        permissions: { allow: ['Bash(ls)'] },
+        providers: { own: { protocol: 'openai' } },
+        model: { name: 'own/model', fast: 'x' },
+      }),
+    )
+    const [id] = Object.keys(json.providers)
+
+    expect(mirror).toMatchObject({ source: '/data/qoder', at: 'home' })
+    expect(mirror.keepOut).toEqual(['logs', 'umid-cache.json', 'host-actions', 'tmp'])
+    expect(text).not.toContain(SECRET)
+    expect(id).toMatch(/^kettu-[0-9a-f]{8}$/)
+    expect(json.providers[id]).toMatchObject({
+      protocol: 'openai',
+      authType: 'bearer',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: REFERENCE,
+      model: 'example-model',
+      models: [
+        {
+          model: 'example-model',
+          contextWindow: 64000,
+          maxOutputTokens: 4096,
+          capabilities: { tools: true },
+        },
+      ],
+    })
+    // What the user set stays, apart from their own providers.
+    expect(json.theme).toBe('dark')
+    expect(json.permissions).toEqual({ allow: ['Bash(ls)'] })
+    expect(json.providers.own).toBeUndefined()
+    expect(json.model).toEqual({ name: `${id}/example-model`, fast: 'x' })
+    expect(built.acpModel).toBe(`${id}/example-model`)
+    expect(built.env).toEqual({
+      QODER_CONFIG_DIR: `${PRIVATE_DIR_TOKEN}/home`,
+      KETTU_PROVIDER_KEY: SECRET,
+    })
+  })
+
+  it('reads settings that are not an object as none, and mirrors the default folder', () => {
+    const built = launch('qoder', 'chat')
+
+    expect(built.mirrors![0]!.source).toBe('/home/user/.qoder')
+    for (const current of [null, '', 'nonsense', '[1, 2]', '"text"']) {
+      expect(Object.keys(settings(built, current).json).sort()).toEqual(['model', 'providers'])
+    }
+    // Comments in the user's file are no reason to lose the rest of it.
+    expect(settings(built, '{ // theme\n "theme": "dark" }').json.theme).toBe('dark')
+  })
+
+  it.each([
+    ['chat', 'bearer', 'openai', 'bearer'],
+    ['chat', 'x-api-key', 'openai', 'api-key'],
+    ['responses', 'bearer', 'openai-responses', 'bearer'],
+    ['anthropic', 'x-api-key', 'anthropic', 'api-key'],
+    ['anthropic', 'bearer', 'anthropic', 'bearer'],
+  ] as const)('sends %s with %s as %s and %s', (protocol, authKind, wire, authType) => {
+    const { json } = settings(launch('qoder', protocol, { authKind }))
+    const [provider] = Object.values(json.providers) as Record<string, unknown>[]
+
+    expect(provider).toMatchObject({ protocol: wire, authType })
+  })
+
+  it('addresses Gemini by its host and version, with the key in its own header', () => {
+    const { json } = settings(
+      launch('qoder', 'gemini', { baseUrl: 'https://generativelanguage.example.com/v1beta' }),
+    )
+    const [provider] = Object.values(json.providers) as Record<string, unknown>[]
+
+    expect(provider).toMatchObject({
+      protocol: 'gemini',
+      authType: 'google-api-key',
+      baseUrl: 'https://generativelanguage.example.com/v1beta',
+    })
+  })
+
+  it('sends no key for a provider that has none, and lists only the efforts it takes', () => {
+    const keyless = launch('qoder', 'chat', { token: null, authKind: 'none' })
+    const [provider] = Object.values(settings(keyless).json.providers) as { apiKey: string }[]
+    expect(provider.apiKey).toBe('')
+    expect(keyless.env).not.toHaveProperty('KETTU_PROVIDER_KEY')
+
+    const efforts = launch('qoder', 'chat', { efforts: ['low', 'high', 'max', 'minimal'] })
+    const [withEffort] = Object.values(settings(efforts).json.providers) as {
+      models: { capabilities: { thinking: unknown } }[]
+    }[]
+    expect(withEffort!.models[0]!.capabilities.thinking).toEqual({
+      modes: ['enabled'],
+      supportsEffort: true,
+      supportedEffortLevels: ['low', 'high', 'max'],
+    })
+  })
+
+  it('names a different provider each session, so a repository cannot shadow it', () => {
+    const first = Object.keys(settings(launch('qoder', 'chat')).json.providers)[0]
+    const second = Object.keys(settings(launch('qoder', 'chat')).json.providers)[0]
+    expect(first).not.toBe(second)
+  })
+
+  it('has its own folder and variable on the China edition', () => {
+    const built = launch('qoder-cn', 'chat')
+
+    expect(built.mirrors![0]!.source).toBe('/home/user/.qoder-cn')
+    expect(built.env.QODERCN_CONFIG_DIR).toBe(`${PRIVATE_DIR_TOKEN}/home`)
+    expect(built.env).not.toHaveProperty('QODER_CONFIG_DIR')
+  })
+})
+
 describe('where the key may go', () => {
   const cases: [HarnessId, ProviderProtocol[]][] = [
     ['goose', ['chat', 'responses', 'anthropic', 'gemini']],
@@ -682,18 +810,28 @@ describe('where the key may go', () => {
     ['codebuddy', ['chat', 'responses']],
     ['minion', ['chat']],
     ['vtcode', ['chat', 'responses', 'anthropic', 'gemini']],
+    ['qoder', ['chat', 'responses', 'anthropic', 'gemini']],
+    ['qoder-cn', ['chat', 'responses', 'anthropic', 'gemini']],
   ]
-  // Junie refers to the variable only when the provider has a key, and sends nothing without one.
-  const wantKey = cases.filter(([harness]) => harness !== 'junie')
+  // Junie and Qoder refer to the variable only when the provider has a key, and send nothing
+  // without one.
+  const wantKey = cases.filter(([harness]) => !['junie', 'qoder', 'qoder-cn'].includes(harness))
 
   it.each(cases.flatMap(([harness, protocols]) => protocols.map((p) => [harness, p] as const)))(
     '%s on %s keeps the key in the environment, out of the arguments and the files',
     (harness, protocol) => {
       const built = launch(harness, protocol)
 
+      const overlays = (built.mirrors ?? []).flatMap((mirror) =>
+        Object.values(mirror.overlay).map((file) =>
+          typeof file === 'function' ? file(null) : file,
+        ),
+      )
+
       expect(Object.values(built.env)).toContain(SECRET)
       expect(JSON.stringify(built.args ?? [])).not.toContain(SECRET)
       expect(JSON.stringify(built.files ?? {})).not.toContain(SECRET)
+      expect(overlays.join('\n')).not.toContain(SECRET)
     },
   )
 

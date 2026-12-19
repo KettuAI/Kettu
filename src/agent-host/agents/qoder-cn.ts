@@ -13,6 +13,7 @@ export const QODER_CN: AgentDefinition = {
     fromVendor: true,
     args: ['--acp'],
   },
+  protocol: 'acp-providers',
   requiresNode: '>=20',
   install: {
     hint: 'detect.hint.node',

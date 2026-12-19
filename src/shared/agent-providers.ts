@@ -141,6 +141,8 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     minion: ['chat'],
     omp: ['anthropic', 'chat', 'responses', 'gemini'],
     vtcode: ['chat', 'responses', 'anthropic', 'gemini'],
+    qoder: ['chat', 'responses', 'anthropic', 'gemini'],
+    'qoder-cn': ['chat', 'responses', 'anthropic', 'gemini'],
   }
 
 /** What a harness can send on one protocol on its own, from its own settings. */
@@ -250,6 +252,19 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
     chat: { auth: BEARER, headers: false },
     responses: { auth: BEARER, headers: false },
     anthropic: { auth: X_API_KEY, headers: false },
+    gemini: { auth: ANY_AUTH, headers: false },
+  },
+  // Qoder's provider settings have a key and an auth scheme, and no headers.
+  qoder: {
+    chat: { auth: ANY_AUTH, headers: false },
+    responses: { auth: ANY_AUTH, headers: false },
+    anthropic: { auth: ANY_AUTH, headers: false },
+    gemini: { auth: ANY_AUTH, headers: false },
+  },
+  'qoder-cn': {
+    chat: { auth: ANY_AUTH, headers: false },
+    responses: { auth: ANY_AUTH, headers: false },
+    anthropic: { auth: ANY_AUTH, headers: false },
     gemini: { auth: ANY_AUTH, headers: false },
   },
   // Minion's OpenAI client has no setting for headers.
@@ -756,6 +771,8 @@ const CODEBUDDY_EFFORT_LEVELS: readonly string[] = [
   'max',
 ]
 const CODEBUDDY_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+const QODER_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
+const QODER_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const VIBE_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'max']
 const VIBE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
 
@@ -787,6 +804,9 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
       return 'thinking'
     case 'codebuddy':
       return 'thought_level'
+    case 'qoder':
+    case 'qoder-cn':
+      return 'reasoning_effort'
     default:
       return null
   }
@@ -883,6 +903,15 @@ export function providerModelEffortLevels(
         if (levels.length > 0) return levels
       }
       if (model?.reasoning === true) return [...CODEBUDDY_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
+    case 'qoder':
+    case 'qoder-cn': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, QODER_EFFORT_LEVELS)
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...QODER_DEFAULT_EFFORT_LEVELS]
       return []
     }
     case 'mistral-vibe': {

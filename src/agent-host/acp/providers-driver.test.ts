@@ -15,6 +15,8 @@ import { JUNIE } from '../agents/junie'
 import { MINION } from '../agents/minion'
 import { MISTRAL_VIBE } from '../agents/mistral-vibe'
 import { POOLSIDE } from '../agents/poolside'
+import { QODER } from '../agents/qoder'
+import { QODER_CN } from '../agents/qoder-cn'
 import { VTCODE } from '../agents/vtcode'
 import type { AgentDefinition, LaunchSpec } from '../catalog'
 import type { AgentConnection } from '../connection'
@@ -262,6 +264,8 @@ describe('a session on a model provider and one off it, per harness', () => {
     ['codebuddy', CODEBUDDY, 'chat'],
     ['minion', MINION, 'chat'],
     ['vtcode', VTCODE, 'chat'],
+    ['qoder', QODER, 'chat'],
+    ['qoder-cn', QODER_CN, 'chat'],
   ]
 
   it.each(harnesses)(
