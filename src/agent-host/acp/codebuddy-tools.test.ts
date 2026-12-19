@@ -1095,6 +1095,7 @@ describe('CodeBuddy initial runtime model sync (#6629)', () => {
       releaseSync = resolve
     })
     const codebuddyPrompts: string[] = []
+    let codebuddyCancels = 0
 
     const cbApp = agent({ name: 'codebuddy-cancel-sync' })
       .onRequest(methods.agent.initialize, () => ({
@@ -1123,6 +1124,9 @@ describe('CodeBuddy initial runtime model sync (#6629)', () => {
         codebuddyPrompts.push(ctx.params.sessionId)
         return { stopReason: 'end_turn' as const }
       })
+      .onNotification(methods.agent.session.cancel, () => {
+        codebuddyCancels += 1
+      })
 
     const cbConn = AcpConnection.connect(inProcessTransport(cbApp), {
       agentId: 'codebuddy',
@@ -1141,6 +1145,7 @@ describe('CodeBuddy initial runtime model sync (#6629)', () => {
       const outcome = await prompting
       expect(outcome.stopReason).toBe('cancelled')
       expect(codebuddyPrompts).toEqual([])
+      expect(codebuddyCancels).toBe(0)
       releaseSync()
     } finally {
       releaseSync()
