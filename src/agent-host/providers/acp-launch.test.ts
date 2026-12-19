@@ -795,6 +795,152 @@ describe('qoder and qoder-cn', () => {
   })
 })
 
+describe('crow-cli', () => {
+  function config(built: ReturnType<typeof launch>, current: string | null = null) {
+    const overlay = built.mirrors![0]!.overlay['config.yaml']
+    const text = typeof overlay === 'function' ? overlay(current) : (overlay ?? '')
+    return { text, parsed: parseYaml(text) as Record<string, any> }
+  }
+
+  it('replaces the providers and models of a copy of the config, and keeps the rest of it', () => {
+    const built = launch('crow-cli', 'chat', { user: { ...USER, configDir: '/data/crow' } })
+    const { text, parsed } = config(
+      built,
+      [
+        '# my tools',
+        'providers:',
+        '  mine: { base_url: "http://localhost:1/v1", api_key: "sk-own" }',
+        'models:',
+        '  own: { provider: mine, model: x }',
+        'mcpServers:',
+        '  fs: { command: fs-mcp }',
+        'db_uri: sqlite:///~/.agents/crow/crow.db',
+      ].join('\n'),
+    )
+
+    expect(built.mirrors![0]).toMatchObject({ source: '/data/crow', at: 'home' })
+    expect(built.args).toEqual(['--config-dir', `${PRIVATE_DIR_TOKEN}/home`])
+    expect(built.env).toEqual({ KETTU_PROVIDER_KEY: SECRET })
+    expect(text).not.toContain(SECRET)
+    expect(text).not.toContain('sk-own')
+    expect(text).toContain('# my tools')
+    expect(parsed.providers).toEqual({
+      kettu: { base_url: 'https://api.example.com/v1', api_key: REFERENCE },
+    })
+    expect(parsed.models).toEqual({ 'kettu-model': { provider: 'kettu', model: 'example-model' } })
+    expect(parsed.mcpServers).toEqual({ fs: { command: 'fs-mcp' } })
+    expect(parsed.db_uri).toBe('sqlite:///~/.agents/crow/crow.db')
+    expect(built.acpModel).toBe('kettu:example-model')
+  })
+
+  it('starts from nothing when the config is missing or not a mapping', () => {
+    const built = launch('crow-cli', 'chat')
+
+    expect(built.mirrors![0]!.source).toBe('/home/user/.agents/crow')
+    for (const current of [null, '', '[1, 2]', 'text', 'a: [unclosed']) {
+      expect(Object.keys(config(built, current).parsed).sort()).toEqual(['models', 'providers'])
+    }
+  })
+
+  it('sends no key for a provider that has none, and takes only the chat protocol', () => {
+    const keyless = launch('crow-cli', 'chat', { token: null })
+    expect(config(keyless).parsed.providers.kettu.api_key).toBe('')
+    expect(keyless.env).toEqual({})
+    expect(() => launch('crow-cli', 'responses')).toThrow('cannot use')
+  })
+})
+
+describe('dimcode', () => {
+  function providers(built: ReturnType<typeof launch>) {
+    const overlay = built.mirrors![0]!.overlay['providers.json']
+    const text = typeof overlay === 'function' ? overlay(null) : (overlay ?? '')
+    return {
+      text,
+      provider: (JSON.parse(text) as { providers: Record<string, any>[] }).providers[0]!,
+    }
+  }
+
+  it('gives the run a providers file and a database of its own in a mirror of the data folder', () => {
+    const built = launch('dimcode', 'chat', {
+      contextWindow: 128000,
+      maxOutputTokens: 16384,
+      headers: { 'X-Tenant': 'acme' },
+      user: { ...USER, configDir: '/data/dimcode/v2' },
+    })
+    const { provider } = providers(built)
+    const mirror = built.mirrors![0]!
+
+    expect(mirror).toMatchObject({ source: '/data/dimcode/v2', at: 'v2' })
+    expect(mirror.keepOut).toEqual(['dimcode.sqlite', 'dimcode.sqlite-shm', 'dimcode.sqlite-wal'])
+    expect(Object.keys(mirror.overlay)).toEqual(['providers.json'])
+    expect(built.env).toMatchObject({ DIMCODE_HOME: `${PRIVATE_DIR_TOKEN}/v2` })
+    expect(provider).toMatchObject({
+      providerId: 'kettu',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: SECRET,
+      headers: { 'X-Tenant': 'acme' },
+      metadata: {
+        adapter: 'openai-compatible',
+        activeModelId: 'example-model',
+        models: [{ id: 'example-model', limit: { context: 128000, output: 16384 } }],
+      },
+    })
+    expect(built.acpModel).toBe('kettu/example-model')
+    // The key is in the file the harness reads, and nowhere else.
+    expect(Object.values(built.env)).not.toContain(SECRET)
+    expect(JSON.stringify(built.args ?? [])).not.toContain(SECRET)
+  })
+
+  it('finds the data folder under a home the user moved, and under the default one', () => {
+    expect(launch('dimcode', 'chat').mirrors![0]!.source).toBe('/home/user/.dimcode/v2')
+    expect(
+      launch('dimcode', 'chat', { user: { ...USER, configDir: '/data/dimcode' } }).mirrors![0]!
+        .source,
+    ).toBe('/data/dimcode/v2')
+  })
+
+  it.each([
+    ['chat', 'openai-compatible'],
+    ['responses', 'openai-responses'],
+    ['anthropic', 'anthropic'],
+  ] as const)('names the %s adapter %s', (protocol, adapter) => {
+    expect(providers(launch('dimcode', protocol)).provider.metadata.adapter).toBe(adapter)
+  })
+
+  it('sends x-api-key on the OpenAI protocols as a header of the credential, not a bearer key', () => {
+    const { provider } = providers(launch('dimcode', 'chat', { authKind: 'x-api-key' }))
+
+    expect(provider.apiKey).toBeUndefined()
+    expect(provider.credential).toEqual({ type: 'custom', customHeaders: { 'x-api-key': SECRET } })
+  })
+
+  it('takes Gemini only at v1beta and with a plain model id', () => {
+    const gemini = { baseUrl: 'https://generativelanguage.example.com/v1beta' }
+
+    expect(providers(launch('dimcode', 'gemini', gemini)).provider.baseUrl).toBe(
+      'https://generativelanguage.example.com/v1beta',
+    )
+    expect(() => launch('dimcode', 'gemini', { ...gemini, model: 'vendor/model' })).toThrow(
+      'cannot use',
+    )
+    expect(() =>
+      launch('dimcode', 'gemini', { baseUrl: 'https://generativelanguage.example.com/v1' }),
+    ).toThrow('cannot use')
+  })
+
+  it('sends a placeholder key for a provider that has none, and lists the efforts it takes', () => {
+    const { provider } = providers(
+      launch('dimcode', 'chat', { token: null, authKind: 'none', efforts: ['low', 'max', 'high'] }),
+    )
+
+    expect(provider.apiKey).toBe('local-no-key')
+    expect(provider.metadata.models[0].reasoning).toEqual({
+      supported: true,
+      effortOptions: ['low', 'high'],
+    })
+  })
+})
+
 describe('where the key may go', () => {
   const cases: [HarnessId, ProviderProtocol[]][] = [
     ['goose', ['chat', 'responses', 'anthropic', 'gemini']],
@@ -812,10 +958,13 @@ describe('where the key may go', () => {
     ['vtcode', ['chat', 'responses', 'anthropic', 'gemini']],
     ['qoder', ['chat', 'responses', 'anthropic', 'gemini']],
     ['qoder-cn', ['chat', 'responses', 'anthropic', 'gemini']],
+    ['crow-cli', ['chat']],
   ]
   // Junie and Qoder refer to the variable only when the provider has a key, and send nothing
   // without one.
-  const wantKey = cases.filter(([harness]) => !['junie', 'qoder', 'qoder-cn'].includes(harness))
+  const wantKey = cases.filter(
+    ([harness]) => !['junie', 'qoder', 'qoder-cn', 'crow-cli'].includes(harness),
+  )
 
   it.each(cases.flatMap(([harness, protocols]) => protocols.map((p) => [harness, p] as const)))(
     '%s on %s keeps the key in the environment, out of the arguments and the files',

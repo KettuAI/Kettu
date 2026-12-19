@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process'
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { lstat, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -9,6 +9,8 @@ import type { ProviderProtocol } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import { CODEBUDDY } from '../agents/codebuddy'
 import { CODEWHALE } from '../agents/codewhale'
+import { CROW_CLI } from '../agents/crow-cli'
+import { DIMCODE } from '../agents/dimcode'
 import { FAST_AGENT } from '../agents/fast-agent'
 import { GOOSE } from '../agents/goose'
 import { JUNIE } from '../agents/junie'
@@ -253,7 +255,22 @@ describe('ACP_PROVIDERS_DRIVER', () => {
   })
 })
 
+/** The files under a folder, links left alone, that hold the text. */
+async function filesHolding(dir: string, text: string): Promise<string[]> {
+  const found: string[] = []
+  for (const name of await readdir(dir)) {
+    const entry = path.join(dir, name)
+    const info = await lstat(entry)
+    if (info.isDirectory()) found.push(...(await filesHolding(entry, text)))
+    else if (info.isFile() && (await readFile(entry, 'utf8')).includes(text)) found.push(entry)
+  }
+  return found
+}
+
 describe('a session on a model provider and one off it, per harness', () => {
+  /** The harnesses that read their key from a file of the run: they have no variable to name. */
+  const keyInFile: readonly HarnessId[] = ['dimcode']
+
   const harnesses: [HarnessId, AgentDefinition, ProviderProtocol][] = [
     ['goose', GOOSE, 'chat'],
     ['fast-agent', FAST_AGENT, 'chat'],
@@ -266,6 +283,8 @@ describe('a session on a model provider and one off it, per harness', () => {
     ['vtcode', VTCODE, 'chat'],
     ['qoder', QODER, 'chat'],
     ['qoder-cn', QODER_CN, 'chat'],
+    ['crow-cli', CROW_CLI, 'chat'],
+    ['dimcode', DIMCODE, 'chat'],
   ]
 
   it.each(harnesses)(
@@ -294,7 +313,12 @@ describe('a session on a model provider and one off it, per harness', () => {
       expect(spawned).toHaveLength(2)
       expect(JSON.stringify(spawned[0]!.options.env)).not.toContain('sk-provider-secret')
       expect(JSON.stringify(spawned[0]!.options.args)).not.toContain('example-model')
-      expect(Object.values(spawned[1]!.options.env)).toContain('sk-provider-secret')
+      if (keyInFile.includes(harnessId)) {
+        expect(JSON.stringify(spawned[1]!.options.env)).not.toContain('sk-provider-secret')
+        expect(await filesHolding(root, 'sk-provider-secret')).toHaveLength(1)
+      } else {
+        expect(Object.values(spawned[1]!.options.env)).toContain('sk-provider-secret')
+      }
       expect(JSON.stringify(spawned[1]!.options.args)).not.toContain('sk-provider-secret')
     },
   )

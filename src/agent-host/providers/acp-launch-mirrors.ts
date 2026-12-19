@@ -7,8 +7,16 @@ import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { splitGeminiEndpoint } from '@shared/providers'
 import { parse } from 'jsonc-parser'
+import { isMap, parseDocument } from 'yaml'
 import type { AcpProviderLaunch, AcpProviderLaunchInput } from './acp-launch'
-import { KEY_VARIABLE, keyOf, keyed, requireUser, trimSlashes } from './acp-launch-common'
+import {
+  KEY_VARIABLE,
+  keyOf,
+  keyed,
+  requireUser,
+  trimSlashes,
+  unsupported,
+} from './acp-launch-common'
 import { PRIVATE_DIR_TOKEN } from './private-run'
 
 /** The user's settings file as an object; anything that is not one reads as no settings. */
@@ -139,12 +147,143 @@ function qoder(
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// crow-cli: one `config.yaml` in a folder it is told to read. A copy of the user's file with its
+// providers and models replaced keeps their tools, prompts and database path.
+
+const CROW_HOME_FOLDER = 'home'
+const CROW_PROVIDER = 'kettu'
+const CROW_MODEL = 'kettu-model'
+
+/** The user's `config.yaml` with the one provider and its model; the rest of the file stays. */
+function crowConfig(current: string | null, input: AcpProviderLaunchInput): string {
+  const parsed = current === null ? null : parseDocument(current)
+  const doc =
+    parsed && parsed.errors.length === 0 && isMap(parsed.contents) ? parsed : parseDocument('{}')
+  doc.set(
+    'providers',
+    doc.createNode({
+      [CROW_PROVIDER]: {
+        base_url: trimSlashes(input.baseUrl),
+        // The harness expands the reference from its environment.
+        api_key: keyed(input) ? `\${${KEY_VARIABLE}}` : '',
+      },
+    }),
+  )
+  doc.set(
+    'models',
+    doc.createNode({ [CROW_MODEL]: { provider: CROW_PROVIDER, model: input.model } }),
+  )
+  return String(doc)
+}
+
+function crowCli(input: AcpProviderLaunchInput): AcpProviderLaunch {
+  const user = requireUser(input)
+  if (input.protocol !== 'chat') return unsupported(input)
+  return {
+    env: keyed(input) ? { [KEY_VARIABLE]: keyOf(input) } : {},
+    args: ['--config-dir', `${PRIVATE_DIR_TOKEN}/${CROW_HOME_FOLDER}`],
+    mirrors: [
+      {
+        source: user.configDir ?? path.join(user.home, '.agents', 'crow'),
+        at: CROW_HOME_FOLDER,
+        overlay: { 'config.yaml': (current) => crowConfig(current, input) },
+      },
+    ],
+    // Its model is `provider:model`; the first split is at the colon.
+    acpModel: `${CROW_PROVIDER}:${input.model}`,
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// DimCode: its providers are read from `providers.json` once, when it makes its database, so the
+// database is the run's own and the rest of its folder is the user's. The file holds the key, as
+// the harness has no other way to take it, and goes with the run.
+
+const DIMCODE_PROVIDER = 'kettu'
+const DIMCODE_DATA_FOLDER = 'v2'
+const DIMCODE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+/** Its one database, with the providers, credentials and sessions of the user. */
+const DIMCODE_DATABASE = ['dimcode.sqlite', 'dimcode.sqlite-shm', 'dimcode.sqlite-wal']
+
+function dimcode(input: AcpProviderLaunchInput): AcpProviderLaunch {
+  const user = requireUser(input)
+  let adapter: string
+  let baseUrl = trimSlashes(input.baseUrl)
+  switch (input.protocol) {
+    case 'chat':
+      adapter = 'openai-compatible'
+      break
+    case 'responses':
+      adapter = 'openai-responses'
+      break
+    case 'anthropic':
+      adapter = 'anthropic'
+      break
+    case 'gemini': {
+      adapter = 'gemini'
+      // A model id with a slash is read as a resource name, and the harness adds its own version.
+      const { base, version } = splitGeminiEndpoint(input.baseUrl)
+      if (input.model.includes('/') || version.toLowerCase() !== 'v1beta') return unsupported(input)
+      baseUrl = `${base}/${version}`
+      break
+    }
+  }
+  const efforts = (input.efforts ?? []).filter((level) => DIMCODE_EFFORT_LEVELS.includes(level))
+  const output =
+    input.maxOutputTokens ??
+    (input.contextWindow ? Math.min(32_000, input.contextWindow >> 1) : null)
+  const model = {
+    id: input.model,
+    name: input.model,
+    ...(input.contextWindow && output ? { limit: { context: input.contextWindow, output } } : {}),
+    ...(efforts.length > 0 ? { reasoning: { supported: true, effortOptions: efforts } } : {}),
+  }
+  const provider: Record<string, unknown> = {
+    providerId: DIMCODE_PROVIDER,
+    enabled: true,
+    baseUrl,
+    // The OpenAI adapters send a bearer key; another scheme is a header the credential names.
+    ...(keyed(input) &&
+    input.authKind === 'x-api-key' &&
+    ['chat', 'responses'].includes(input.protocol)
+      ? { credential: { type: 'custom', customHeaders: { 'x-api-key': keyOf(input) } } }
+      : { apiKey: keyOf(input) }),
+    ...(Object.keys(input.headers).length > 0 ? { headers: { ...input.headers } } : {}),
+    metadata: { name: 'Kettu', adapter, activeModelId: input.model, models: [model] },
+  }
+  const root = user.configDir ?? path.join(user.home, '.dimcode', 'v2')
+  return {
+    env: {
+      // A folder named `v2` is the data folder itself.
+      DIMCODE_HOME: `${PRIVATE_DIR_TOKEN}/${DIMCODE_DATA_FOLDER}`,
+      DIMCODE_DISABLE_AUTOUPDATE: '1',
+    },
+    mirrors: [
+      {
+        source: path.basename(root) === 'v2' ? root : path.join(root, 'v2'),
+        at: DIMCODE_DATA_FOLDER,
+        overlay: {
+          'providers.json': `${JSON.stringify({ providers: [provider], updatedAt: new Date().toISOString() }, null, 2)}\n`,
+        },
+        // With the user's database linked, the session would run on the user's own provider.
+        keepOut: DIMCODE_DATABASE,
+      },
+    ],
+    acpModel: `${DIMCODE_PROVIDER}/${input.model}`,
+  }
+}
+
 export function buildMirroredLaunch(input: AcpProviderLaunchInput): AcpProviderLaunch | null {
   switch (input.harnessId) {
     case 'qoder':
       return qoder(input, QODER_EDITIONS.qoder)
     case 'qoder-cn':
       return qoder(input, QODER_EDITIONS['qoder-cn'])
+    case 'crow-cli':
+      return crowCli(input)
+    case 'dimcode':
+      return dimcode(input)
     default:
       return null
   }

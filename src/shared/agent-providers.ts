@@ -143,6 +143,8 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     vtcode: ['chat', 'responses', 'anthropic', 'gemini'],
     qoder: ['chat', 'responses', 'anthropic', 'gemini'],
     'qoder-cn': ['chat', 'responses', 'anthropic', 'gemini'],
+    'crow-cli': ['chat'],
+    dimcode: ['chat', 'responses', 'anthropic', 'gemini'],
   }
 
 /** What a harness can send on one protocol on its own, from its own settings. */
@@ -267,6 +269,20 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
     anthropic: { auth: ANY_AUTH, headers: false },
     gemini: { auth: ANY_AUTH, headers: false },
   },
+  // DimCode sends a bearer key on the OpenAI protocols, or the header its credential names.
+  dimcode: {
+    chat: { auth: ANY_AUTH, headers: true },
+    responses: { auth: ANY_AUTH, headers: true },
+    anthropic: { auth: X_API_KEY, headers: true },
+    // It adds `v1beta` to the host itself.
+    gemini: {
+      auth: ANY_AUTH,
+      headers: true,
+      endpoint: (url) => splitGeminiEndpoint(url).version.toLowerCase() === 'v1beta',
+    },
+  },
+  // crow-cli's OpenAI client sends a bearer key and has no setting for headers.
+  'crow-cli': { chat: { auth: BEARER, headers: false } },
   // Minion's OpenAI client has no setting for headers.
   minion: { chat: { auth: BEARER, headers: false } },
   poolside: { chat: { auth: BEARER, headers: false } },
@@ -773,6 +789,7 @@ const CODEBUDDY_EFFORT_LEVELS: readonly string[] = [
 const CODEBUDDY_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const QODER_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
 const QODER_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+const DIMCODE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const VIBE_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'max']
 const VIBE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
 
@@ -807,6 +824,8 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
     case 'qoder':
     case 'qoder-cn':
       return 'reasoning_effort'
+    case 'dimcode':
+      return 'thought_level'
     default:
       return null
   }
@@ -912,6 +931,14 @@ export function providerModelEffortLevels(
         if (levels.length > 0) return levels
       }
       if (model?.reasoning === true) return [...QODER_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
+    case 'dimcode': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, DIMCODE_EFFORT_LEVELS)
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...DIMCODE_EFFORT_LEVELS]
       return []
     }
     case 'mistral-vibe': {
