@@ -148,6 +148,8 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     kimchi: ['chat', 'responses', 'anthropic', 'gemini'],
     muse: ['responses'],
     trae: ['chat', 'responses', 'anthropic', 'gemini'],
+    // It has no Gemini endpoint of its own; a Gemini provider reaches it through the bridge.
+    zcode: ['chat', 'responses', 'anthropic'],
   }
 
 /** What a harness can send on one protocol on its own, from its own settings. */

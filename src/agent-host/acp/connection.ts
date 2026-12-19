@@ -3471,6 +3471,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
+    this.refuseDriverProvider(options)
     const started = this.meta(options)
     const grokMeta =
       this.grok && options.fullAccess === true && !options.hidden
@@ -3555,6 +3556,7 @@ export class AcpConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
+    this.refuseDriverProvider(options)
     const grokMeta =
       this.grok && options.fullAccess === true && !options.hidden
         ? { [GROK_DEFAULT_YOLO_META]: true }
@@ -3685,6 +3687,7 @@ export class AcpConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
+    this.refuseDriverProvider(options)
     const grokMeta =
       this.grok && options.fullAccess === true && !options.hidden
         ? { [GROK_DEFAULT_YOLO_META]: true }
@@ -3909,6 +3912,7 @@ export class AcpConnection implements AgentConnection {
     options: SessionOptions = {},
     point?: ForkPoint,
   ): Promise<OpenedSession> {
+    this.refuseDriverProvider(options)
     const agyStoreMeta = this.agy ? await this.agySessionArgsMeta(sessionId, true) : undefined
     const agyStoreDir = this.agy ? (this.agyAppDataDirs.get(sessionId) ?? null) : null
     if (this.agy && options.hidden) {
@@ -6052,6 +6056,17 @@ export class AcpConnection implements AgentConnection {
       this.sessionModelConfigs.set(sessionId, next)
     }
     return next
+  }
+
+  /**
+   * A model API for a harness Kettu runs through a driver of its own, which this ACP process is
+   * not, such as Cline when its SDK did not start: the session fails rather than run on the
+   * user's own account.
+   */
+  private refuseDriverProvider(options: SessionOptions): void {
+    if (options.providerLaunch?.clineProvider) {
+      throw new AgentRequestError('agent_error', t('cline.provider.needsSdk'))
+    }
   }
 
   /**

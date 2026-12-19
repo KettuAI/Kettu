@@ -49,6 +49,7 @@ import {
 } from './credentials'
 import { ZCodeTurnMapper } from './mapper'
 import {
+  redactSecret,
   renderZCodeProviderFile,
   ZCODE_PROVIDER_FILE,
   type ZCodeProviderPayload,
@@ -133,6 +134,14 @@ function providerConfigOptions(provider: ProviderRun, mode: ZCodeMode): ConfigOp
       choices: offered.map((item) => ({ value: item.id, name: item.name, modelId: item.id })),
     },
   ]
+}
+
+/** A failed turn of a session on a model API, with the API's key kept out of the words. */
+function providerFailure(text: string, provider: ProviderRun): AgentRequestError {
+  return new AgentRequestError(
+    'agent_error',
+    redactSecret(formatZCodeError(text), provider.payload.apiKey),
+  )
 }
 
 /** Builds ZCode's mode option and active default model option directly from `provider_config.json`. */
@@ -257,6 +266,8 @@ export class ZCodeConnection implements AgentConnection {
     for (const session of this.sessions.values()) {
       session.activeTurn?.abort()
       session.activeTurn = null
+      void session.provider?.run.remove().catch(() => {})
+      session.provider = null
     }
     this.sessions.clear()
     this.targets.clear()
@@ -443,15 +454,25 @@ export class ZCodeConnection implements AgentConnection {
     this.assertOpen()
     const id = `zcode-${randomUUID()}`
     const mode: ZCodeMode = options?.fullAccess ? 'yolo' : 'build'
-    this.sessions.set(id, {
+    const session: SessionState = {
       id,
       remoteSessionId: null,
       cwd,
       mode,
       activeTurn: null,
       hidden: options?.hidden !== undefined,
-    })
-    const config = await this.buildConfig(mode)
+      provider: null,
+    }
+    this.sessions.set(id, session)
+    let config: ConfigOption[]
+    try {
+      await this.useProvider(session, options?.providerLaunch?.zcodeProvider ?? null)
+      config = await this.buildConfig(mode, session)
+    } catch (error) {
+      this.sessions.delete(id)
+      await session.provider?.run.remove().catch(() => {})
+      throw error
+    }
     return {
       sessionId: id,
       config,
@@ -475,19 +496,30 @@ export class ZCodeConnection implements AgentConnection {
     this.assertOpen()
     const existing = this.sessions.get(sessionId)
     const mode: ZCodeMode = existing?.mode ?? (options?.fullAccess ? 'yolo' : 'build')
-    if (!existing) {
-      this.sessions.set(sessionId, {
-        id: sessionId,
-        remoteSessionId: sessionId.startsWith('zcode-') ? null : sessionId,
-        cwd,
-        mode,
-        activeTurn: null,
-        hidden: options?.hidden !== undefined,
-      })
-    } else {
-      existing.cwd = cwd
+    const session: SessionState = existing ?? {
+      id: sessionId,
+      remoteSessionId: sessionId.startsWith('zcode-') ? null : sessionId,
+      cwd,
+      mode,
+      activeTurn: null,
+      hidden: options?.hidden !== undefined,
+      provider: null,
     }
-    const config = await this.buildConfig(mode)
+    session.cwd = cwd
+    if (!existing) this.sessions.set(sessionId, session)
+    try {
+      // A session attached again keeps the model API it is on until its launch names another.
+      if (options?.providerLaunch || !existing) {
+        await this.useProvider(session, options?.providerLaunch?.zcodeProvider ?? null)
+      }
+    } catch (error) {
+      if (!existing) {
+        this.sessions.delete(sessionId)
+        await session.provider?.run.remove().catch(() => {})
+      }
+      throw error
+    }
+    const config = await this.buildConfig(mode, session)
     return {
       config,
       ...(this.context.cliVersion ? { harnessVersion: this.context.cliVersion } : {}),
@@ -504,6 +536,8 @@ export class ZCodeConnection implements AgentConnection {
       session.activeTurn?.abort()
       session.activeTurn = null
       this.sessions.delete(sessionId)
+      await session.provider?.run.remove().catch(() => {})
+      session.provider = null
     }
     this.targets.delete(sessionId)
   }
@@ -603,7 +637,7 @@ export class ZCodeConnection implements AgentConnection {
       }
 
       const { command, baseArgs } = programResult
-      const env = this.launchEnv()
+      const env = this.launchEnv(session)
       const args = [
         ...baseArgs,
         '--prompt',
@@ -705,6 +739,8 @@ export class ZCodeConnection implements AgentConnection {
             `zcode exited with code ${exitCode ?? 'unknown'}`
           : null)
       if (failureText) {
+        // A refusal of the model API's key says nothing of the user's own ZCode sign-in.
+        if (session.provider) throw providerFailure(failureText, session.provider)
         if (isZCodeAuthError(failureText)) {
           this.context.hooks.authState?.('unauthenticated')
           throw new AgentRequestError('auth_required', formatZCodeError(failureText))
@@ -744,7 +780,7 @@ export class ZCodeConnection implements AgentConnection {
     try {
       if (!materialized.text) return []
       const { command, baseArgs } = await this.resolveProgram()
-      const env = this.launchEnv()
+      const env = this.launchEnv(session)
       const args = [
         ...baseArgs,
         '--prompt',
@@ -782,6 +818,10 @@ export class ZCodeConnection implements AgentConnection {
           }
           const detail =
             stderr.trim() || stdout.trim() || `zcode exited with code ${code ?? 'unknown'}`
+          if (session.provider) {
+            reject(providerFailure(detail, session.provider))
+            return
+          }
           if (isZCodeAuthError(detail)) {
             this.context.hooks.authState?.('unauthenticated')
             reject(new AgentRequestError('auth_required', formatZCodeError(detail)))
@@ -838,9 +878,18 @@ export class ZCodeConnection implements AgentConnection {
         throw new AgentRequestError('agent_error', `Unsupported ZCode mode: ${String(value)}`)
       }
       session.mode = value
-      return this.buildConfig(session.mode)
+      return this.buildConfig(session.mode, session)
     }
-    return this.buildConfig(session.mode)
+    if (optionId === 'model' && session.provider) {
+      if (typeof value !== 'string' || value.trim() === '') {
+        throw new AgentRequestError('agent_error', `Unsupported ZCode model: ${String(value)}`)
+      }
+      // ZCode reads its file as a turn starts, so the model of the next turn is what the file names.
+      const { payload, run } = session.provider
+      await run.write(ZCODE_PROVIDER_FILE, renderZCodeProviderFile(payload, value))
+      session.provider.model = value
+    }
+    return this.buildConfig(session.mode, session)
   }
 
   async removeHidden(sessionId: string): Promise<void> {

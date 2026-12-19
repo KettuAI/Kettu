@@ -43,6 +43,11 @@ export function zcodeApiType(protocol: ProviderProtocol): ZCodeApiType | null {
   }
 }
 
+/** `text` with every use of `secret` taken out of it, for words that may quote a request. */
+export function redactSecret(text: string, secret: string): string {
+  return secret.length < 4 ? text : text.split(secret).join('***')
+}
+
 /** The file's text with `model` as the one ZCode starts on. */
 export function renderZCodeProviderFile(
   payload: ZCodeProviderPayload,

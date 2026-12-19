@@ -61,6 +61,9 @@ import {
 } from './backup'
 import { buildAcpProviderLaunch, type ProviderUserContext } from './acp-launch'
 import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
+import type { ClineModelApi } from '../cline/protocol'
+import { zcodeApiType, type ZCodeProviderPayload } from '../zcode/provider-file'
+import { KEYLESS } from './acp-launch-common'
 import {
   PROVIDER_EXTENSION_FILE,
   PROVIDER_EXTENSION_SOURCE,
@@ -201,6 +204,10 @@ export interface SessionProviderLaunchSpec {
   piProvider?: PiRegisteredProviderPayload
   /** DeepSeek Harness 会话级临时 `--patch` 服务商直连负载（零侵入，不改写用户原 `cordis.patch.yml`）。 */
   dshProvider?: DshProviderLaunchPayload
+  /** The model API a ZCode session runs on, which its connection writes to a private file. */
+  zcodeProvider?: ZCodeProviderPayload
+  /** The model API a Cline session runs on, which stays in the memory of the process that runs its SDK. */
+  clineProvider?: ClineModelApi
   /** Tunable reasoning effort levels for the chosen provider model on this harness (`[]` when explicitly disabled). */
   effortLevels?: readonly string[]
   /** Present only when this launch routes through Kettu's local protocol conversion sidecar. */
@@ -1020,6 +1027,36 @@ export function buildSessionProviderLaunch(
           ...(headers ? { GEMINI_CLI_CUSTOM_HEADERS: headers } : {}),
         },
         ...(trimmedModel ? { args: ['--model', trimmedModel] } : {}),
+      }
+    }
+
+    case 'zcode': {
+      const api = zcodeApiType(input.protocol)
+      if (!api) throw new Error(`ZCode cannot use a ${input.protocol} endpoint directly`)
+      const headers: Record<string, string> = { ...customHeaders }
+      // ZCode sends its key as a bearer token; the Anthropic protocol also as `x-api-key`.
+      if (
+        input.provider.authKind === 'x-api-key' &&
+        token &&
+        api !== 'anthropic-messages' &&
+        !findHeaderInsensitive(headers, 'x-api-key')
+      ) {
+        headers['x-api-key'] = token
+      }
+      const models = input.provider.models
+        .filter((m) => m.enabled || m.id === model)
+        .map((m) => ({ id: m.id, name: m.name?.trim() || m.id }))
+      return {
+        env: {},
+        zcodeProvider: {
+          api,
+          providerName: input.provider.name.trim() || providerKey,
+          baseUrl,
+          apiKey: token ?? KEYLESS,
+          headers,
+          model,
+          models,
+        },
       }
     }
 

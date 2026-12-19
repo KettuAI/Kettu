@@ -512,11 +512,18 @@ export class ClineConnection implements AgentConnection {
       mcpServers: mcpServers(options.mcpServers ?? []),
       instructions: instructions(options),
       ...(hasPermissionPlugins ? { hasPermissionPlugins: true } : {}),
+      ...(options.providerLaunch?.clineProvider
+        ? { modelApi: options.providerLaunch.clineProvider }
+        : {}),
     }
     const opened = await this.call<OpenResult>(METHOD.open, params)
-    this.providers = opened.providers
-    this.initialAuthRead = false
-    this.reportAccount()
+    // A session on a model API says nothing of the providers Cline itself holds, so the Agent's
+    // account stays what its own sign-ins make it.
+    if (!params.modelApi) {
+      this.providers = opened.providers
+      this.initialAuthRead = false
+      this.reportAccount()
+    }
     const choices: Choices = {
       settings: opened.settings,
       providers: opened.providers,

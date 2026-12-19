@@ -1425,6 +1425,9 @@
     "model": {
       "name": "模型"
     },
+    "provider": {
+      "noBuiltIn": "ZCode 需要 ZCode 桌面端自带的内置供应商文件才能使用模型 API。请安装 ZCode 桌面端，或在「设置 › Harness」中选择它自带的 CLI。"
+    },
     "loginFailed": "ZCode 登录失败。",
     "loginCancelled": "ZCode 登录已取消。",
     "loginTimedOut": "ZCode 授权超时，请重试登录。",
@@ -1643,6 +1646,7 @@
     },
     "model": "模型",
     "provider": {
+      "needsSdk": "Cline 只有通过它的 SDK 才能使用模型 API，而这个版本的 SDK 没能启动。请在「设置 › Harness」中更新 Cline，或换一个模型。",
       "name": "供应商",
       "description": "Cline 通过它调用模型"
     },
