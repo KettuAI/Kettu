@@ -1036,7 +1036,8 @@ function PopMenu({
     panel.current.style.width = `${layoutWidth}px`;
     panel.current.style.maxHeight = "";
     const menuWidth = layoutWidth * scale;
-    const natural = panel.current.offsetHeight * scale;
+    // Unrounded: offsetHeight rounds, and a cap a fraction of a pixel under the content scrolls it
+    const natural = panel.current.getBoundingClientRect().height;
     const gap = 8 * scale;
     // Above the composer the plus menu ends a small gap above it, like Codex's
     const tuck = wide ? -6 * scale : 0;
@@ -1048,16 +1049,20 @@ function PopMenu({
     const roomBelow = frame.bottom - inset - (edge.bottom + gap);
     // The plus menu stays above the composer while a few rows fit there; the others take the side with more room
     const up = wide ? roomAbove >= Math.min(natural, 160 * scale) || roomAbove >= roomBelow : roomAbove >= natural || roomAbove >= roomBelow;
-    // Too long for its side: it ends before the frame's edge and scrolls inside
-    const height = Math.min(natural, Math.max(0, up ? roomAbove : roomBelow));
+    // Too long for its side: it ends before the frame's edge and scrolls inside. Only a few pixels short, it takes
+    // them from its margin to the frame's edge instead, since a list that scrolls by a hair shows a needless scrollbar.
+    const room = Math.max(0, up ? roomAbove : roomBelow);
+    const scrolls = natural > room + inset;
+    const height = scrolls ? room : natural;
+    const margin = inset - Math.max(0, height - room);
     const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));
-    const top = clamp(up ? edge.top + tuck - height : edge.bottom + gap, frame.top + inset, frame.bottom - inset - height);
+    const top = clamp(up ? edge.top + tuck - height : edge.bottom + gap, frame.top + margin, frame.bottom - margin - height);
     const left = clamp(wide ? box.left : align === "start" ? button.left : button.right - menuWidth, frame.left + inset, frame.right - inset - menuWidth);
 
     // The morph starts as a button-sized piece in the corner closest to the button
     const fromLeft = clamp(button.left - left, 0, menuWidth - 1) / scale;
     const fromTop = (up ? clamp(height - button.height, 0, height - 1) : 0) / scale;
-    panel.current.style.maxHeight = `${height / scale}px`;
+    panel.current.style.maxHeight = scrolls ? `${height / scale}px` : "";
     return {
       top: useTopLayer ? top : (top - box.top) / scale,
       left: useTopLayer ? left : (left - box.left) / scale,

@@ -12,6 +12,7 @@ export const QODER: AgentDefinition = {
     args: ['--acp'],
   },
   // The package declares Node.js 20 or later, unlike the registry entry, which names none.
+  protocol: 'acp-providers',
   requiresNode: '>=20',
   install: {
     hint: 'detect.hint.node',

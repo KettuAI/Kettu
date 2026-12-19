@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const POOLSIDE: AgentDefinition = {
   id: 'poolside',
+  protocol: 'acp-providers',
   limitsReason: 'harness-does-not-offer',
   name: 'Poolside',
   registryId: 'poolside',

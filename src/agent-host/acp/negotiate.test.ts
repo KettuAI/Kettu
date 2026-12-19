@@ -1,5 +1,5 @@
 // Protocol negotiation tests for DualAcpConnection: verifies dual-stack `initialize` capability
-// parity (including `elicitation.form` for Antigravity and OMP) across v1/v2 handshakes.
+// parity (including `elicitation.form` for Antigravity, OMP, and Droid) across v1/v2 handshakes.
 
 import { agent as v1Agent, methods as v1Methods } from '@agentclientprotocol/sdk/unstable'
 import { threadFromSnapshot, type ThreadState } from '@shared/thread'
@@ -70,8 +70,15 @@ function makeTarget(
 }
 
 describe('DualAcpConnection initialize capability parity (#6419)', () => {
-  it('advertises elicitation.form in both capabilities and clientCapabilities for antigravity and omp', () => {
-    for (const agentId of ['antigravity', 'antigravity~work', 'omp', 'omp~work'] as const) {
+  it('advertises elicitation.form in both capabilities and clientCapabilities for antigravity, omp, and droid', () => {
+    for (const agentId of [
+      'antigravity',
+      'antigravity~work',
+      'omp',
+      'omp~work',
+      'droid',
+      'droid~work',
+    ] as const) {
       const params = dualInitializeParams('1.0.0', agentId)
       expect(params.capabilities).toMatchObject({ elicitation: { form: {}, url: {} } })
       expect(params.clientCapabilities).toMatchObject({ elicitation: { form: {}, url: {} } })

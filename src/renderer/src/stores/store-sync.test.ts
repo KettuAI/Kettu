@@ -29,6 +29,7 @@ const terminalsAtMock = vi.fn()
 const notifyTerminalMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
+const sessionHosts = new Map<string, string>()
 
 vi.mock('@renderer/lib/host', () => ({
   host: (method: string, params?: unknown) => hostMock(method, params),
@@ -45,10 +46,19 @@ vi.mock('@renderer/lib/host', () => ({
       : undefined,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
   isWindowRevokedError: () => false,
-  sessionHost: () => null,
+  sessionHost: (id: string) => sessionHosts.get(id) ?? null,
   learnSessionHosts: () => {},
   routineHost: () => null,
   learnRoutineHost: () => true,
+  learnAgentInboxHost: () => {},
+  botHost: () => null,
+  botKey: (hostId: string | null, rawId: string) =>
+    hostId ? `kettu-host:${hostId}:${rawId}` : rawId,
+  forgetBotHost: () => {},
+  fromHost: (_hostId: string | null, value: string) => value,
+  hasBotOnHost: () => false,
+  hostOfBotKey: () => null,
+  learnBotHost: () => true,
   attachmentHost: (id: string) => attachmentHosts.get(id) ?? null,
   learnAttachmentHost: (id: string, hostId: string | null) => {
     if (hostId === null) attachmentHosts.delete(id)
@@ -188,6 +198,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     notifyTerminalMock.mockReset()
     attachmentHosts.clear()
     terminalHosts.clear()
+    sessionHosts.clear()
     setUnsavedMock = vi.fn()
     kettuClient = 'desktop'
     vi.stubGlobal('localStorage', createMemoryStorage())
@@ -5919,6 +5930,1170 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(agentDock).toMatchObject([
         { key: 'terminal:password:t-allowed', kind: 'terminal-password', priority: 1 },
       ])
+    })
+  })
+
+  describe('overview manual refresh store load outcomes (#6894)', () => {
+    const REMOTE_HOST = '0123456789abcdef0123456789abcdef'
+
+    it('propagates local and remote store load failures to refreshOverviewHosts instead of masking them', async () => {
+      const [{ refreshOverviewHosts }, agentInboxMod, routinesMod, botsMod] = await Promise.all([
+        import('@shared/home-inbox'),
+        import('./agent-inbox'),
+        import('./routines'),
+        import('./bots'),
+      ])
+
+      // Reset store error slices.
+      agentInboxMod.useAgentInboxStore.setState({ error: null, remoteErrors: {} })
+      routinesMod.useRoutinesStore.setState({ error: null, others: {} })
+      botsMod.useBotsStore.setState({ error: null, remoteErrors: {} })
+
+      // 1. Local succeeds; remote fails agentInbox (real disconnect) and bots, while routines succeeds.
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'agentInbox.list') {
+          if (hostId === REMOTE_HOST) return Promise.reject(new Error('Host disconnected'))
+          return Promise.resolve({ items: [] })
+        }
+        if (method === 'routines.list') {
+          return Promise.resolve({ routines: [], problem: null, timeZone: 'UTC' })
+        }
+        if (method === 'bots.list') {
+          if (hostId === REMOTE_HOST) return Promise.reject(new Error('Request timed out'))
+          return Promise.resolve({ bots: [], requests: [], channels: [] })
+        }
+        return Promise.resolve({})
+      })
+
+      const partial = await refreshOverviewHosts([null, REMOTE_HOST], {
+        loadAgentInbox: (hostId) => agentInboxMod.useAgentInboxStore.getState().load(hostId),
+        loadRoutines: (hostId) => routinesMod.useRoutinesStore.getState().load(hostId),
+        loadBots: (hostId) => botsMod.useBotsStore.getState().load(hostId),
+      })
+
+      expect(partial.status).toBe('partial')
+      expect(partial.succeededHosts).toEqual([null])
+      expect(partial.failedHosts).toEqual([
+        {
+          hostId: REMOTE_HOST,
+          sources: ['agentInbox', 'bots'],
+          errors: ['Host disconnected', 'Request timed out'],
+        },
+      ])
+      expect(agentInboxMod.useAgentInboxStore.getState().remoteErrors[REMOTE_HOST]).toBe(
+        'Host disconnected',
+      )
+      expect(botsMod.useBotsStore.getState().remoteErrors[REMOTE_HOST]).toBe('Request timed out')
+
+      // 2. Older remote host returning unknown_method for agentInbox.list does not fail refresh.
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'agentInbox.list' && hostId === REMOTE_HOST) {
+          return Promise.reject(
+            Object.assign(new Error('Unknown method "agentInbox.list"'), {
+              code: 'unknown_method',
+            }),
+          )
+        }
+        if (method === 'agentInbox.list') return Promise.resolve({ items: [] })
+        if (method === 'routines.list') {
+          return Promise.resolve({ routines: [], problem: null, timeZone: 'UTC' })
+        }
+        if (method === 'bots.list') {
+          return Promise.resolve({ bots: [], requests: [], channels: [] })
+        }
+        return Promise.resolve({})
+      })
+
+      const recovered = await refreshOverviewHosts([null, REMOTE_HOST], {
+        loadAgentInbox: (hostId) => agentInboxMod.useAgentInboxStore.getState().load(hostId),
+        loadRoutines: (hostId) => routinesMod.useRoutinesStore.getState().load(hostId),
+        loadBots: (hostId) => botsMod.useBotsStore.getState().load(hostId),
+      })
+
+      expect(recovered.status).toBe('ok')
+      expect(recovered.failedHosts).toEqual([])
+      expect(agentInboxMod.useAgentInboxStore.getState().remoteErrors[REMOTE_HOST]).toBeUndefined()
+      expect(botsMod.useBotsStore.getState().remoteErrors[REMOTE_HOST]).toBeUndefined()
+
+      // 3. All target hosts fail all three loads -> status failed, local & remote errors recorded.
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'agentInbox.list' || method === 'routines.list' || method === 'bots.list') {
+          return Promise.reject(new Error('Connection closed'))
+        }
+        return Promise.resolve({})
+      })
+
+      const failed = await refreshOverviewHosts([null, REMOTE_HOST], {
+        loadAgentInbox: (hostId) => agentInboxMod.useAgentInboxStore.getState().load(hostId),
+        loadRoutines: (hostId) => routinesMod.useRoutinesStore.getState().load(hostId),
+        loadBots: (hostId) => botsMod.useBotsStore.getState().load(hostId),
+      })
+
+      expect(failed.status).toBe('failed')
+      expect(failed.succeededChecks).toBe(0)
+      expect(failed.failedChecks).toBe(6)
+      expect(agentInboxMod.useAgentInboxStore.getState().error).toBe('Connection closed')
+      expect(routinesMod.useRoutinesStore.getState().error).toBe('Connection closed')
+      expect(routinesMod.useRoutinesStore.getState().others[REMOTE_HOST]?.error).toBe(
+        'Connection closed',
+      )
+      expect(botsMod.useBotsStore.getState().error).toBe('Connection closed')
+      expect(botsMod.useBotsStore.getState().remoteErrors[REMOTE_HOST]).toBe('Connection closed')
+
+      // Closing remote host clears its cached remoteErrors in agentInbox store.
+      agentInboxMod.useAgentInboxStore.getState().hostClosed(REMOTE_HOST)
+      expect(agentInboxMod.useAgentInboxStore.getState().remoteErrors[REMOTE_HOST]).toBeUndefined()
+    })
+  })
+
+  describe('remote client tunnel list refresh failure resilience (#6914)', () => {
+    const HOST_ID = 'remote-host-6914'
+
+    const makeTunnel = (
+      id: string,
+      localPort: number,
+      remotePort: number,
+      createdAt: number,
+    ): import('@shared/remote/transfers').ClientForwardTunnel => ({
+      id,
+      hostId: HOST_ID,
+      localHost: '127.0.0.1',
+      localPort,
+      remoteHost: '127.0.0.1',
+      remotePort,
+      via: 'direct',
+      createdAt,
+    })
+
+    const makeScope = (overrides: {
+      listTunnels?: ReturnType<typeof vi.fn>
+      openTunnel?: ReturnType<typeof vi.fn>
+      closeTunnel?: ReturnType<typeof vi.fn>
+      userForwardsStatus?: ReturnType<typeof vi.fn>
+      inboxStatus?: ReturnType<typeof vi.fn>
+      listHostPorts?: ReturnType<typeof vi.fn>
+    }) => {
+      const remote = {
+        userForwardsStatus:
+          overrides.userForwardsStatus ??
+          vi.fn().mockResolvedValue({ enabled: true, activeTunnels: [] }),
+        inboxStatus:
+          overrides.inboxStatus ??
+          vi.fn().mockResolvedValue({
+            resolvedDir: '~/Downloads/Kettu Drop',
+            defaultDir: '~/Downloads/Kettu Drop',
+            isCustomDir: false,
+            freeBytes: 1024,
+            requireConfirm: true,
+            minFreeBytes: 512,
+            activeTransfers: 0,
+            recent: [],
+          }),
+        listHostPorts: overrides.listHostPorts ?? vi.fn().mockResolvedValue([]),
+        listTunnels: overrides.listTunnels ?? vi.fn().mockResolvedValue([]),
+        openTunnel: overrides.openTunnel ?? vi.fn(),
+        closeTunnel: overrides.closeTunnel ?? vi.fn(),
+      }
+      return {
+        scope: {
+          hostId: HOST_ID,
+          api: { remote },
+        } as unknown as import('./host-scope').HostScope,
+        remote,
+      }
+    }
+
+    it('preserves existing tunnels and records refresh error when listTunnels fails after open, then reconciles on recovery', async () => {
+      const mod = await import('./remote-data-services')
+      const t1 = makeTunnel('t-1', 41001, 3000, 1)
+      const t2 = makeTunnel('t-2', 41002, 5173, 2)
+      const t3 = makeTunnel('t-3', 41003, 8080, 3)
+
+      const listTunnels = vi
+        .fn()
+        .mockResolvedValueOnce([t1, t2])
+        .mockRejectedValueOnce(new Error('Host disconnected'))
+        .mockRejectedValueOnce(new Error('Still disconnected'))
+        .mockResolvedValueOnce([t1, t3])
+      const t3Updated = { ...t3, localPort: 41033 }
+      const openTunnel = vi.fn().mockResolvedValueOnce(t3).mockResolvedValueOnce(t3Updated)
+      const { scope } = makeScope({ listTunnels, openTunnel })
+
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnels).toEqual([
+        t1,
+        t2,
+      ])
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnelsError).toBe(
+        null,
+      )
+
+      // Opening t3 succeeds, but subsequent listTunnels fails: keep t1 & t2 and append t3.
+      const opened = await mod.openScopedClientTunnel(scope, HOST_ID, { remotePort: 8080 })
+      expect(opened).toEqual(t3)
+      const afterOpen = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterOpen?.clientTunnels).toEqual([t1, t2, t3])
+      expect(afterOpen?.clientTunnelsError).toBe('Host disconnected')
+      expect(afterOpen?.busy).toBe(false)
+
+      // Upserting an existing tunnel ID updates it in place without duplicating entries.
+      await mod.openScopedClientTunnel(scope, HOST_ID, { remotePort: 8080 })
+      const afterUpsert = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterUpsert?.clientTunnels).toEqual([t1, t2, t3Updated])
+      expect(afterUpsert?.clientTunnelsError).toBe('Still disconnected')
+
+      // Next successful refresh aligns with the host's authoritative list and clears the error.
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      const afterRecovery = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterRecovery?.clientTunnels).toEqual([t1, t3])
+      expect(afterRecovery?.clientTunnelsError).toBeNull()
+    })
+
+    it('removes only the closed tunnel and preserves remaining tunnels when listTunnels fails after close', async () => {
+      const mod = await import('./remote-data-services')
+      const t1 = makeTunnel('t-1', 41001, 3000, 1)
+      const t2 = makeTunnel('t-2', 41002, 5173, 2)
+      const t3 = makeTunnel('t-3', 41003, 8080, 3)
+
+      const listTunnels = vi
+        .fn()
+        .mockResolvedValueOnce([t1, t2, t3])
+        .mockRejectedValueOnce(new Error('Timed out listing port tunnels'))
+        .mockResolvedValueOnce([])
+      const closeTunnel = vi.fn().mockResolvedValue(undefined)
+      const { scope } = makeScope({ listTunnels, closeTunnel })
+
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      await mod.closeScopedClientTunnel(scope, HOST_ID, t2.id)
+
+      const afterClose = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterClose?.clientTunnels).toEqual([t1, t3])
+      expect(afterClose?.clientTunnelsError).toBe('Timed out listing port tunnels')
+      expect(afterClose?.busy).toBe(false)
+
+      // A genuine empty list on a later successful refresh clears both list and error.
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      const afterSync = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterSync?.clientTunnels).toEqual([])
+      expect(afterSync?.clientTunnelsError).toBeNull()
+    })
+
+    it('preserves known tunnels and records refresh error when refreshScopedRemoteData fails listTunnels', async () => {
+      const mod = await import('./remote-data-services')
+      const t1 = makeTunnel('t-1', 41001, 3000, 1)
+      const t2 = makeTunnel('t-2', 41002, 5173, 2)
+
+      const listTunnels = vi
+        .fn()
+        .mockResolvedValueOnce([t1, t2])
+        .mockRejectedValueOnce(new Error('IPC unavailable'))
+        .mockRejectedValueOnce(new Error(''))
+      const listHostPorts = vi
+        .fn()
+        .mockResolvedValueOnce([{ host: '127.0.0.1', port: 3000 }])
+        .mockResolvedValueOnce([
+          { host: '127.0.0.1', port: 3000 },
+          { host: '127.0.0.1', port: 5173 },
+        ])
+        .mockRejectedValueOnce(new Error('ports probe failed'))
+      const { scope } = makeScope({ listTunnels, listHostPorts })
+
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+
+      const afterFirstFail = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterFirstFail?.clientTunnels).toEqual([t1, t2])
+      expect(afterFirstFail?.clientTunnelsError).toBe('IPC unavailable')
+      expect(afterFirstFail?.ports).toEqual([
+        { host: '127.0.0.1', port: 3000 },
+        { host: '127.0.0.1', port: 5173 },
+      ])
+
+      // Empty-message errors still produce a non-null error marker and preserve known tunnels/ports.
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      const afterEmptyErr = mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]
+      expect(afterEmptyErr?.clientTunnels).toEqual([t1, t2])
+      expect(afterEmptyErr?.clientTunnelsError).toBe('')
+      expect(afterEmptyErr?.ports).toEqual([
+        { host: '127.0.0.1', port: 3000 },
+        { host: '127.0.0.1', port: 5173 },
+      ])
+    })
+
+    it('leaves clientTunnels untouched and skips listTunnels when openTunnel or closeTunnel fails', async () => {
+      const mod = await import('./remote-data-services')
+      const t1 = makeTunnel('t-1', 41001, 3000, 1)
+      const t2 = makeTunnel('t-2', 41002, 5173, 2)
+
+      const listTunnels = vi.fn().mockResolvedValueOnce([t1, t2])
+      const openTunnel = vi.fn().mockRejectedValueOnce(new Error('Port in use'))
+      const closeTunnel = vi.fn().mockRejectedValueOnce(new Error('Close failed'))
+      const { scope } = makeScope({ listTunnels, openTunnel, closeTunnel })
+
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+      listTunnels.mockClear()
+
+      await expect(
+        mod.openScopedClientTunnel(scope, HOST_ID, { remotePort: 8080 }),
+      ).rejects.toThrow('Port in use')
+      expect(listTunnels).not.toHaveBeenCalled()
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnels).toEqual([
+        t1,
+        t2,
+      ])
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.busy).toBe(false)
+
+      await expect(mod.closeScopedClientTunnel(scope, HOST_ID, t1.id)).rejects.toThrow(
+        'Close failed',
+      )
+      expect(listTunnels).not.toHaveBeenCalled()
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnels).toEqual([
+        t1,
+        t2,
+      ])
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.busy).toBe(false)
+    })
+
+    it('discards stale refreshScopedRemoteData tunnel results and errors after a newer open or close', async () => {
+      const mod = await import('./remote-data-services')
+      const t1 = makeTunnel('t-1', 41001, 3000, 1)
+      const t2 = makeTunnel('t-2', 41002, 5173, 2)
+
+      const staleList = deferred<import('@shared/remote/transfers').ClientForwardTunnel[]>()
+      const staleErr = deferred<import('@shared/remote/transfers').ClientForwardTunnel[]>()
+      const listTunnels = vi
+        .fn()
+        .mockResolvedValueOnce([t1])
+        .mockReturnValueOnce(staleList.promise)
+        .mockResolvedValueOnce([t1, t2])
+        .mockReturnValueOnce(staleErr.promise)
+        .mockResolvedValueOnce([t2])
+      const openTunnel = vi.fn().mockResolvedValueOnce(t2)
+      const closeTunnel = vi.fn().mockResolvedValueOnce(undefined)
+      const { scope } = makeScope({ listTunnels, openTunnel, closeTunnel })
+
+      await mod.refreshScopedRemoteData(scope, HOST_ID)
+
+      // Start a slow refresh, then complete a newer open before the slow refresh returns.
+      const pendingRefresh = mod.refreshScopedRemoteData(scope, HOST_ID)
+      await mod.openScopedClientTunnel(scope, HOST_ID, { remotePort: 5173 })
+      staleList.resolve([t1])
+      await pendingRefresh
+
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnels).toEqual([
+        t1,
+        t2,
+      ])
+      expect(
+        mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnelsError,
+      ).toBeNull()
+
+      // Start another slow refresh that will reject, then complete a newer close first.
+      const pendingErrRefresh = mod.refreshScopedRemoteData(scope, HOST_ID)
+      await mod.closeScopedClientTunnel(scope, HOST_ID, t1.id)
+      staleErr.reject(new Error('stale refresh failure'))
+      await pendingErrRefresh
+
+      expect(mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnels).toEqual([
+        t2,
+      ])
+      expect(
+        mod.useRemoteDataServicesStore.getState().byScope[HOST_ID]?.clientTunnelsError,
+      ).toBeNull()
+    })
+  })
+
+  describe('focus media cooldown and sidebar archive confirmation guard (#7136)', () => {
+    const makeSummary = (id: string, parentId: string | null = null): SessionSummary => ({
+      id,
+      agentId: 'claude-code',
+      projectPath: '/project',
+      scratch: false,
+      acpSessionId: null,
+      status: 'ready',
+      title: `Session ${id}`,
+      createdAt: 100,
+      updatedAt: 200,
+      parentId,
+      origin: 'user',
+      attention: 'none',
+      permissionCount: 0,
+      archivedAt: null,
+      pinnedAt: null,
+      routine: null,
+      description: null,
+      missing: false,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: null,
+    })
+
+    it('throttles refreshWatchedFiles media invalidation on brief focus switches while rewatchFiles invalidates immediately', async () => {
+      vi.setSystemTime(300_000)
+      const filesMod = await import('./files')
+      const grantsMod = await import('@renderer/features/session/media/grants')
+
+      let mediaCalls = 0
+      hostMock.mockImplementation(async (method: string) => {
+        if (method === 'media.open') {
+          mediaCalls++
+          return {
+            kind: 'granted',
+            grant: {
+              url: `kettu-media://tok-${mediaCalls}/shot.png?v=${mediaCalls}`,
+              kind: 'image',
+              mimeType: 'image/png',
+              size: 100 + mediaCalls,
+              mtimeMs: mediaCalls,
+              version: `${100 + mediaCalls}:${mediaCalls}:${mediaCalls}:h${mediaCalls}`,
+            },
+          }
+        }
+        return undefined
+      })
+
+      const unsub = grantsMod.subscribeMedia('/project', 'shot.png', 's-focus-files', () => {})
+      try {
+        await grantsMod.openMedia('/project', 'shot.png', 's-focus-files')
+        expect(mediaCalls).toBe(1)
+
+        // Brief focus switch right after load does not revalidate media.
+        await vi.advanceTimersByTimeAsync(250)
+        filesMod.refreshWatchedFiles()
+        await vi.advanceTimersByTimeAsync(200)
+        expect(mediaCalls).toBe(1)
+
+        // Explicit reconnect via rewatchFiles always invalidates immediately.
+        filesMod.rewatchFiles(null)
+        await vi.advanceTimersByTimeAsync(150)
+        expect(mediaCalls).toBe(2)
+
+        // Focus switch shortly after reconnect stays within cooldown.
+        await vi.advanceTimersByTimeAsync(1_000)
+        filesMod.refreshWatchedFiles()
+        await vi.advanceTimersByTimeAsync(150)
+        expect(mediaCalls).toBe(2)
+
+        // Focus switch after cooldown elapses refreshes mounted media.
+        await vi.advanceTimersByTimeAsync(grantsMod.FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS)
+        filesMod.refreshWatchedFiles()
+        await vi.advanceTimersByTimeAsync(150)
+        expect(mediaCalls).toBe(3)
+      } finally {
+        unsub()
+        grantsMod.clearMediaGrantCache()
+      }
+    })
+
+    it('guards in-flight confirmArchive calls against duplicate RPCs, overlapping batches, and stacked dialogs', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(false)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const archiveMod = await import('@renderer/features/sidebar/archive-confirm-model')
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-a': makeSummary('s-a'),
+          's-b': makeSummary('s-b'),
+          's-c': makeSummary('s-c'),
+          's-parent': makeSummary('s-parent'),
+          's-child': makeSummary('s-child', 's-parent'),
+        },
+      })
+
+      const firstWork = deferred<{ sessions: import('@shared/agent-host').RunningWork[] }>()
+      const runningWorkCalls: string[][] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
+        if (method === 'sessions.runningWork') {
+          const ids = (params as { sessionIds: string[] }).sessionIds
+          runningWorkCalls.push(ids)
+          if (ids.includes('s-b')) return firstWork.promise
+          return Promise.resolve({ sessions: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      try {
+        // First archive click on s-b starts one sessions.runningWork call.
+        const first = archiveMod.confirmArchive(['s-b'])
+        await flushMicrotasks()
+        expect(runningWorkCalls).toEqual([['s-b']])
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.has('s-b')).toBe(true)
+        // Before the pending threshold, pendingIds stays empty (no spinner flash on fast responses).
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.size).toBe(0)
+
+        // Repeated clicks on s-b and overlapping batches containing s-b return null with zero extra RPCs.
+        expect(await archiveMod.confirmArchive(['s-b'])).toBeNull()
+        expect(await archiveMod.confirmArchive(['s-a', 's-b'])).toBeNull()
+        expect(runningWorkCalls).toEqual([['s-b']])
+
+        // Advancing past ARCHIVE_PENDING_DELAY_MS surfaces pending feedback for s-b.
+        await vi.advanceTimersByTimeAsync(archiveMod.ARCHIVE_PENDING_DELAY_MS)
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.has('s-b')).toBe(true)
+
+        // Disjoint session s-c can still check independently and completes quickly without pending flash.
+        const disjoint = await archiveMod.confirmArchive(['s-c'])
+        expect(disjoint).toEqual({ subSessions: true })
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.has('s-c')).toBe(false)
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.has('s-c')).toBe(false)
+
+        // Resolving s-b's runningWork opens the confirmation dialog and immediately clears pendingIds,
+        // while keeping checkingIds active until the dialog settles.
+        firstWork.resolve({
+          sessions: [
+            {
+              sessionId: 's-b',
+              agentId: 'claude-code',
+              title: 'Session s-b',
+              turn: false,
+              waiting: 0,
+              commands: ['npm run dev'],
+              tasks: [],
+              subagents: [],
+              scheduled: 0,
+              unnamed: false,
+            },
+          ],
+        })
+        await vi.advanceTimersByTimeAsync(0)
+
+        const openQuestion = archiveMod.useArchiveQuestion.getState().question
+        expect(openQuestion?.kind).toBe('running')
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.size).toBe(0)
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.has('s-b')).toBe(true)
+
+        // Another click on s-b while its dialog is open must not overwrite the dialog or re-query.
+        expect(await archiveMod.confirmArchive(['s-b'])).toBeNull()
+        expect(archiveMod.useArchiveQuestion.getState().question).toBe(openQuestion)
+        expect(runningWorkCalls).toHaveLength(2)
+
+        // Cancelling the dialog resolves null and clears checkingIds cleanly.
+        openQuestion!.answer(null)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await first).toBeNull()
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.size).toBe(0)
+
+        // Parent + listed child overlap when archiving all, but disjoint subSessions: false is allowed.
+        const parentWork = deferred<{ sessions: import('@shared/agent-host').RunningWork[] }>()
+        hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
+          if (method === 'sessions.runningWork') {
+            const ids = (params as { sessionIds: string[] }).sessionIds
+            if (ids.includes('s-parent')) return parentWork.promise
+            return Promise.resolve({ sessions: [] })
+          }
+          return Promise.resolve(undefined)
+        })
+
+        const parentFlow = archiveMod.confirmArchive(['s-parent'])
+        await flushMicrotasks()
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.has('s-child')).toBe(true)
+        expect(await archiveMod.confirmArchive(['s-child'])).toBeNull()
+        parentWork.resolve({ sessions: [] })
+        await vi.advanceTimersByTimeAsync(0)
+        const subQuestion = archiveMod.useArchiveQuestion.getState().question
+        expect(subQuestion?.kind).toBe('subSessions')
+        subQuestion!.answer({ subSessions: true })
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await parentFlow).toEqual({ subSessions: true })
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+      } finally {
+        archiveMod.resetArchiveConfirmState()
+      }
+    })
+
+    it('clears pending timers and in-flight archive state when workAtStake rejects', async () => {
+      const terminalsGate = deferred<boolean>()
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: vi.fn(() => terminalsGate.promise) },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const archiveMod = await import('@renderer/features/sidebar/archive-confirm-model')
+      sessionsMod.useSessionsStore.setState({
+        byId: { 's-err': makeSummary('s-err') },
+      })
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'sessions.runningWork') return Promise.resolve({ sessions: [] })
+        return Promise.resolve(undefined)
+      })
+
+      try {
+        const pending = archiveMod.confirmArchive(['s-err'])
+        await flushMicrotasks()
+        await vi.advanceTimersByTimeAsync(archiveMod.ARCHIVE_PENDING_DELAY_MS)
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.has('s-err')).toBe(true)
+
+        terminalsGate.reject(new Error('terminal host down'))
+        await expect(pending).rejects.toThrow('terminal host down')
+
+        // Both checkingIds and pendingIds must be completely cleared so future attempts work.
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+        expect(archiveMod.useArchiveQuestion.getState().pendingIds.size).toBe(0)
+      } finally {
+        archiveMod.resetArchiveConfirmState()
+      }
+    })
+  })
+
+  describe('fail-closed running-work checks for archive and delete (#6911)', () => {
+    const makeSummary = (id: string, parentId: string | null = null): SessionSummary => ({
+      id,
+      agentId: 'claude-code',
+      projectPath: '/project',
+      scratch: false,
+      acpSessionId: null,
+      status: 'ready',
+      title: `Session ${id}`,
+      createdAt: 100,
+      updatedAt: 200,
+      parentId,
+      origin: 'user',
+      attention: 'none',
+      permissionCount: 0,
+      archivedAt: null,
+      pinnedAt: null,
+      routine: null,
+      description: null,
+      missing: false,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: null,
+    })
+
+    it('fails closed in runningWorkOf and workAtStake on RPC errors, timeouts, unsupported hosts, malformed replies, partial host failures, and terminal list errors', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(false)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const runningWorkMod = await import('@renderer/features/sidebar/running-work')
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-local': makeSummary('s-local'),
+          's-remote': makeSummary('s-remote'),
+          's-remote-child': makeSummary('s-remote-child', 's-remote'),
+          's-legacy': makeSummary('s-legacy'),
+          's-bad': makeSummary('s-bad'),
+        },
+      })
+      sessionHosts.set('s-remote', 'host-2')
+      sessionHosts.set('s-remote-child', 'host-2')
+      sessionHosts.set('s-legacy', 'host-old')
+      sessionHosts.set('s-bad', 'host-bad')
+
+      // 1. Explicit empty list from host is verified idle.
+      hostAtMock.mockResolvedValueOnce({ sessions: [] })
+      const empty = await runningWorkMod.workAtStake(['s-local'])
+      expect(empty).toEqual({
+        items: [],
+        failedHosts: [],
+        unverifiedSessionIds: [],
+        unverified: false,
+      })
+
+      // 2. Single-host RPC failure (timeout / network error) marks session and its descendants unverified.
+      const timeoutError = new Error('request timed out')
+      hostAtMock.mockRejectedValueOnce(timeoutError)
+      const failed = await runningWorkMod.workAtStake(['s-remote'])
+      expect(failed.unverified).toBe(true)
+      expect(failed.items).toEqual([])
+      expect(failed.failedHosts).toEqual([
+        { hostId: 'host-2', sessionIds: ['s-remote'], error: timeoutError },
+      ])
+      expect(failed.unverifiedSessionIds).toEqual(['s-remote', 's-remote-child'])
+
+      // 3. Old host without sessions.runningWork (method-not-found rejection) also fails closed.
+      const unsupportedError = Object.assign(new Error('Unknown method: sessions.runningWork'), {
+        code: 'METHOD_NOT_FOUND',
+      })
+      hostAtMock.mockRejectedValueOnce(unsupportedError)
+      const legacy = await runningWorkMod.runningWorkOf(['s-legacy'])
+      expect(legacy.sessions).toEqual([])
+      expect(legacy.failures).toEqual([
+        { hostId: 'host-old', sessionIds: ['s-legacy'], error: unsupportedError },
+      ])
+
+      // 4. Malformed / missing `sessions` payload is treated as a failure, never as idle.
+      hostAtMock.mockResolvedValueOnce({})
+      const malformed = await runningWorkMod.runningWorkOf(['s-bad'])
+      expect(malformed.sessions).toEqual([])
+      expect(malformed.failures).toHaveLength(1)
+      expect(malformed.failures[0]!.hostId).toBe('host-bad')
+      expect(malformed.failures[0]!.sessionIds).toEqual(['s-bad'])
+
+      // 5. Partial multi-host failure preserves confirmed work from healthy hosts AND marks unverified.
+      const disconnectError = new Error('host-2 disconnected')
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+        if (hostId === null) {
+          return Promise.resolve({
+            sessions: [
+              {
+                sessionId: 's-local',
+                agentId: 'claude-code',
+                title: 'Local',
+                turn: false,
+                waiting: 0,
+                commands: ['pnpm dev'],
+                tasks: [],
+                subagents: [],
+                scheduled: 0,
+                unnamed: false,
+              },
+            ],
+          })
+        }
+        return Promise.reject(disconnectError)
+      })
+      const partial = await runningWorkMod.workAtStake(['s-local', 's-remote'])
+      expect(partial.unverified).toBe(true)
+      expect(partial.items.map((item) => item.name)).toEqual(['pnpm dev'])
+      expect(partial.failedHosts).toEqual([
+        { hostId: 'host-2', sessionIds: ['s-remote'], error: disconnectError },
+      ])
+      expect(partial.unverifiedSessionIds).toEqual(['s-remote', 's-remote-child'])
+
+      // 6. Terminal list RPC failure marks affected sessions unverified even when agent work is empty.
+      terminalsRunning.mockResolvedValue(true)
+      terminalsMock.mockRejectedValueOnce(new Error('terminal list failed'))
+      hostAtMock.mockResolvedValueOnce({ sessions: [] })
+      const terminalFailed = await runningWorkMod.workAtStake(['s-local'])
+      expect(terminalFailed.unverified).toBe(true)
+      expect(terminalFailed.items).toEqual([])
+      expect(terminalFailed.failedHosts).toEqual([])
+      expect(terminalFailed.unverifiedSessionIds).toEqual(['s-local'])
+    })
+
+    it('requires confirmation in confirmArchive when runningWork fails or partially fails across hosts and sub-session choices', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(false)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const archiveMod = await import('@renderer/features/sidebar/archive-confirm-model')
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-local': { ...makeSummary('s-local'), projectPath: '/repo-a' },
+          's-remote': { ...makeSummary('s-remote'), projectPath: '/repo-b' },
+          's-parent': { ...makeSummary('s-parent'), projectPath: '/repo-parent' },
+          's-child': { ...makeSummary('s-child', 's-parent'), projectPath: '/repo-child' },
+        },
+      })
+      sessionHosts.set('s-remote', 'host-2')
+
+      try {
+        // 1. Single session RPC failure must NOT auto-approve; it opens running/unverified dialog.
+        hostAtMock.mockRejectedValueOnce(new Error('RPC timeout'))
+        const failedFlow = archiveMod.confirmArchive(['s-remote'])
+        await vi.advanceTimersByTimeAsync(0)
+        const failedQ = archiveMod.useArchiveQuestion.getState().question
+        expect(failedQ?.kind).toBe('running')
+        if (failedQ?.kind === 'running') {
+          expect(failedQ.items).toEqual([])
+          expect(failedQ.unverified).toBe(true)
+          expect(failedQ.decided).toEqual({ subSessions: true })
+        }
+        // Cancelling returns null.
+        failedQ!.answer(null)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await failedFlow).toBeNull()
+
+        // Confirming explicitly returns the decided archive answer.
+        hostAtMock.mockRejectedValueOnce(new Error('Unknown method: sessions.runningWork'))
+        const confirmFlow = archiveMod.confirmArchive(['s-remote'])
+        await vi.advanceTimersByTimeAsync(0)
+        const confirmQ = archiveMod.useArchiveQuestion.getState().question
+        expect(confirmQ?.kind).toBe('running')
+        confirmQ!.answer({ subSessions: true })
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await confirmFlow).toEqual({ subSessions: true })
+
+        // 2. Partial host failure (local idle + remote failed) still requires confirmation.
+        hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+          if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+          if (hostId === null) return Promise.resolve({ sessions: [] })
+          return Promise.reject(new Error('host-2 unreachable'))
+        })
+        const partialFlow = archiveMod.confirmArchive(['s-local', 's-remote'])
+        await vi.advanceTimersByTimeAsync(0)
+        const partialQ = archiveMod.useArchiveQuestion.getState().question
+        expect(partialQ?.kind).toBe('running')
+        if (partialQ?.kind === 'running') {
+          expect(partialQ.items).toEqual([])
+          expect(partialQ.unverified).toBe(true)
+        }
+        partialQ!.answer(null)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await partialFlow).toBeNull()
+
+        // 3. Session with sub-sessions + subSessions: true (quick archive / Archive all) must NOT
+        // bypass confirmation when runningWork fails.
+        hostAtMock.mockRejectedValueOnce(new Error('host disconnected'))
+        const allFailedFlow = archiveMod.confirmArchive(['s-parent'], true)
+        await vi.advanceTimersByTimeAsync(0)
+        const allFailedQ = archiveMod.useArchiveQuestion.getState().question
+        expect(allFailedQ?.kind).toBe('subSessions')
+        if (allFailedQ?.kind === 'subSessions') {
+          expect(allFailedQ.stops).toEqual({ all: false, alone: false })
+          expect(allFailedQ.unverified).toEqual({ all: true, alone: true })
+          expect(allFailedQ.subSessions).toHaveLength(1)
+          expect(allFailedQ.subSessions[0]!.work).toBeNull()
+          expect(allFailedQ.subSessions[0]!.unverified).toBe(true)
+        }
+        allFailedQ!.answer(null)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await allFailedFlow).toBeNull()
+
+        // 4. Session with sub-sessions + subSessions: false ("Archive only this") also fails closed.
+        hostAtMock.mockRejectedValueOnce(new Error('host disconnected'))
+        const aloneFailedFlow = archiveMod.confirmArchive(['s-parent'], false)
+        await vi.advanceTimersByTimeAsync(0)
+        const aloneFailedQ = archiveMod.useArchiveQuestion.getState().question
+        expect(aloneFailedQ?.kind).toBe('running')
+        if (aloneFailedQ?.kind === 'running') {
+          expect(aloneFailedQ.items).toEqual([])
+          expect(aloneFailedQ.unverified).toBe(true)
+          expect(aloneFailedQ.decided).toEqual({ subSessions: false })
+        }
+        aloneFailedQ!.answer(null)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await aloneFailedFlow).toBeNull()
+
+        // 5. Only child's project terminal list fails: archiving parent alone stays verified idle,
+        // while archiving all (subSessions: true) requires confirmation with unverified.alone = false.
+        terminalsRunning.mockResolvedValue(true)
+        hostAtMock.mockResolvedValue({ sessions: [] })
+        terminalsMock.mockImplementation((_method: string, params: { projectPath?: string }) => {
+          if (params?.projectPath === '/repo-child') {
+            return Promise.reject(new Error('child terminal list failed'))
+          }
+          return Promise.resolve([])
+        })
+        expect(await archiveMod.confirmArchive(['s-parent'], false)).toEqual({ subSessions: false })
+
+        const childTermFlow = archiveMod.confirmArchive(['s-parent'], true)
+        await vi.advanceTimersByTimeAsync(0)
+        const childTermQ = archiveMod.useArchiveQuestion.getState().question
+        expect(childTermQ?.kind).toBe('subSessions')
+        if (childTermQ?.kind === 'subSessions') {
+          expect(childTermQ.stops).toEqual({ all: false, alone: false })
+          expect(childTermQ.unverified).toEqual({ all: true, alone: false })
+          expect(childTermQ.subSessions[0]!.unverified).toBe(true)
+        }
+        childTermQ!.answer(null)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+        expect(await childTermFlow).toBeNull()
+      } finally {
+        archiveMod.resetArchiveConfirmState()
+      }
+    })
+
+    it('blocks the delete fast path (canDeleteAtOnce) whenever running work is present, unverified, or failed', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(false)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const runningWorkMod = await import('@renderer/features/sidebar/running-work')
+      const menuModelMod = await import('@renderer/features/sidebar/session-menu-model')
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-local': makeSummary('s-local'),
+          's-remote': makeSummary('s-remote'),
+        },
+      })
+      sessionHosts.set('s-remote', 'host-2')
+
+      // Confirmed empty work + clean folder + no children allows quick delete.
+      hostAtMock.mockResolvedValueOnce({ sessions: [] })
+      const confirmedEmpty = await runningWorkMod.workAtStake(['s-local'])
+      expect(menuModelMod.canDeleteAtOnce([0], false, confirmedEmpty)).toBe(true)
+
+      // RPC failure / timeout / unsupported host blocks quick delete even with clean folders.
+      hostAtMock.mockRejectedValueOnce(new Error('sessions.runningWork failed'))
+      const failedWork = await runningWorkMod.workAtStake(['s-remote'])
+      expect(failedWork.items).toEqual([])
+      expect(failedWork.unverified).toBe(true)
+      expect(menuModelMod.canDeleteAtOnce([0], false, failedWork)).toBe(false)
+
+      // Partial host failure (local idle + remote failed) blocks quick delete.
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+        if (hostId === null) return Promise.resolve({ sessions: [] })
+        return Promise.reject(new Error('remote timeout'))
+      })
+      const partialWork = await runningWorkMod.workAtStake(['s-local', 's-remote'])
+      expect(partialWork.unverified).toBe(true)
+      expect(menuModelMod.canDeleteAtOnce([0, 0], false, partialWork)).toBe(false)
+
+      // Confirmed running work blocks quick delete.
+      hostAtMock.mockResolvedValueOnce({
+        sessions: [
+          {
+            sessionId: 's-local',
+            agentId: 'claude-code',
+            title: 'Local',
+            turn: true,
+            waiting: 0,
+            commands: [],
+            tasks: [],
+            subagents: [],
+            scheduled: 0,
+            unnamed: false,
+          },
+        ],
+      })
+      const busyWork = await runningWorkMod.workAtStake(['s-local'])
+      expect(menuModelMod.canDeleteAtOnce([0], false, busyWork)).toBe(false)
+
+      // Null fallback when workAtStake rejects unexpectedly also blocks quick delete.
+      expect(menuModelMod.canDeleteAtOnce([0], false, null)).toBe(false)
+
+      // Terminal list failure blocks quick delete even when agent runningWork succeeded empty.
+      terminalsRunning.mockResolvedValue(true)
+      hostAtMock.mockResolvedValueOnce({ sessions: [] })
+      terminalsMock.mockRejectedValueOnce(new Error('terminal host unreachable'))
+      const terminalFailed = await runningWorkMod.workAtStake(['s-local'])
+      expect(terminalFailed.unverified).toBe(true)
+      expect(menuModelMod.canDeleteAtOnce([0], false, terminalFailed)).toBe(false)
+    })
+  })
+
+  describe('config sync master_key_exists auto-refresh and key replacement cache invalidation (#6405)', () => {
+    function makeSyncState(
+      overrides: Partial<import('@shared/config-sync').ConfigSyncState> = {},
+    ): import('@shared/config-sync').ConfigSyncState {
+      return {
+        enabled: false,
+        status: 'disabled',
+        plan: 'pro',
+        cloudOff: false,
+        keyInitialized: false,
+        keyFingerprint: null,
+        lastKeyVerifiedAt: null,
+        lastSyncAt: null,
+        vaultGeneration: 1,
+        objectCount: 0,
+        syncedDomainCount: 12,
+        usedBytes: 0,
+        quotaBytes: 20 * 1024 * 1024 * 1024,
+        coreDomains: {
+          settings: true,
+          themes: true,
+          skills: true,
+          mcp: true,
+          workflows: true,
+          'commands-roles': true,
+          plugins: true,
+          memory: true,
+          secrets: true,
+          'hosts-network': true,
+          'tasks-board': true,
+          'client-prefs': true,
+        },
+        optionalDomains: {
+          botPersonas: true,
+          routines: true,
+          sshBookmarks: true,
+          modelProviders: true,
+        },
+        backendId: 'kettu-cloud',
+        availableBackends: [
+          { id: 'kettu-cloud', name: 'Kettu Cloud', kind: 'official', requiresPro: false },
+        ],
+        relayPushEnabled: true,
+        autoTrustPairedKeyHandoff: true,
+        requireExecutableGate: false,
+        pendingApprovals: [],
+        conflicts: [],
+        snapshots: [],
+        maxSnapshots: 10,
+        handoff: null,
+        onlinePeers: [],
+        managePlanUrl: 'https://www.kettu.sh/pricing',
+        error: null,
+        ...overrides,
+      }
+    }
+
+    it('auto-refreshes state and switches page mode to active when enableFresh hits master_key_exists', async () => {
+      const { SYNC_MASTER_KEY_EXISTS_MESSAGE } = await import('@shared/config-sync')
+      const refreshedState = makeSyncState({
+        enabled: false,
+        status: 'disabled',
+        keyInitialized: true,
+        keyFingerprint: 'aa11bb22cc33dd44',
+      })
+      const enableFreshMock = vi.fn(async () => {
+        throw new Error(SYNC_MASTER_KEY_EXISTS_MESSAGE)
+      })
+      const getStateMock = vi.fn(async () => refreshedState)
+
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          configSync: {
+            enableFresh: enableFreshMock,
+            getState: getStateMock,
+            onChange: vi.fn(() => () => {}),
+          },
+        },
+      })
+
+      const syncMod = await import('./config-sync')
+      syncMod.useConfigSyncStore.setState({
+        state: makeSyncState({ enabled: false, keyInitialized: false }),
+        loaded: true,
+        busy: null,
+        actionError: null,
+        actionErrorFor: null,
+        latestRecovery: null,
+      })
+
+      expect(syncMod.resolveSyncPageMode(syncMod.useConfigSyncStore.getState().state)).toBe(
+        'onboarding',
+      )
+
+      await expect(syncMod.useConfigSyncStore.getState().enableFresh()).rejects.toThrow(
+        SYNC_MASTER_KEY_EXISTS_MESSAGE,
+      )
+
+      expect(getStateMock).toHaveBeenCalledTimes(1)
+      const after = syncMod.useConfigSyncStore.getState()
+      expect(after.busy).toBeNull()
+      expect(after.actionError).toBeNull()
+      expect(after.actionErrorFor).toBeNull()
+      expect(after.latestRecovery).toBeNull()
+      expect(after.state?.keyInitialized).toBe(true)
+      expect(syncMod.resolveSyncPageMode(after.state)).toBe('active')
+    })
+
+    it('clears cached latestRecovery when replacing the local master key via restoreWithRecoveryCode or fingerprint change', async () => {
+      const replacedState = makeSyncState({
+        enabled: true,
+        status: 'idle',
+        keyInitialized: true,
+        keyFingerprint: '9988776655443322',
+      })
+      const restoreMock = vi.fn(async () => replacedState)
+      const getStateMock = vi.fn(async () =>
+        makeSyncState({
+          enabled: true,
+          status: 'idle',
+          keyInitialized: true,
+          keyFingerprint: '0011223344556677',
+        }),
+      )
+
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          configSync: {
+            restoreWithRecoveryCode: restoreMock,
+            getState: getStateMock,
+            onChange: vi.fn(() => () => {}),
+          },
+        },
+      })
+
+      const syncMod = await import('./config-sync')
+      const oldRecovery = {
+        recoveryCode: 'KTSK-OLD1-OLD2-OLD3',
+        segments: ['KTSK', 'OLD1', 'OLD2', 'OLD3'],
+        fingerprint: 'aa11bb22cc33dd44',
+        verifiedAt: 1_700_000_000_000,
+      }
+      syncMod.useConfigSyncStore.setState({
+        state: makeSyncState({
+          enabled: false,
+          keyInitialized: true,
+          keyFingerprint: oldRecovery.fingerprint,
+        }),
+        loaded: true,
+        busy: null,
+        actionError: null,
+        actionErrorFor: null,
+        latestRecovery: oldRecovery,
+      })
+
+      await syncMod.useConfigSyncStore.getState().restoreWithRecoveryCode('KTSK-NEW1-NEW2-NEW3')
+      expect(restoreMock).toHaveBeenCalledWith('KTSK-NEW1-NEW2-NEW3')
+      expect(syncMod.useConfigSyncStore.getState().latestRecovery).toBeNull()
+      expect(syncMod.useConfigSyncStore.getState().state?.keyFingerprint).toBe('9988776655443322')
+
+      // Refresh also drops cached recovery if the local key fingerprint rotated externally.
+      syncMod.useConfigSyncStore.setState({
+        latestRecovery: { ...oldRecovery, fingerprint: '9988776655443322' },
+      })
+      await syncMod.useConfigSyncStore.getState().refresh()
+      expect(syncMod.useConfigSyncStore.getState().latestRecovery).toBeNull()
+      expect(syncMod.useConfigSyncStore.getState().state?.keyFingerprint).toBe('0011223344556677')
+    })
+
+    it('tracks handoffRole on openKey and clears dialog-scoped errors when closing sync dialogs', async () => {
+      const syncMod = await import('./config-sync')
+      syncMod.useConfigSyncStore.setState({
+        state: makeSyncState({ enabled: false, keyInitialized: true }),
+        loaded: true,
+        actionError: 'Invalid recovery code checksum',
+        actionErrorFor: 'restore-code',
+      })
+
+      syncMod.useSyncDialogStore.getState().openKey('handoff')
+      expect(syncMod.useSyncDialogStore.getState().dialog).toEqual({
+        kind: 'key',
+        mode: 'handoff',
+        handoffRole: 'send',
+      })
+
+      syncMod.useSyncDialogStore.getState().close()
+      expect(syncMod.useSyncDialogStore.getState().dialog).toBeNull()
+      expect(syncMod.useConfigSyncStore.getState().actionError).toBeNull()
+
+      syncMod.useConfigSyncStore.setState({
+        state: makeSyncState({ enabled: false, keyInitialized: false }),
+        actionError: 'Network offline',
+        actionErrorFor: 'sync-now',
+      })
+      syncMod.useSyncDialogStore.getState().openKey('handoff')
+      expect(syncMod.useSyncDialogStore.getState().dialog).toEqual({
+        kind: 'key',
+        mode: 'handoff',
+        handoffRole: 'receive',
+      })
+      syncMod.useSyncDialogStore.getState().close()
+      // Non-dialog errors remain intact when closing a dialog.
+      expect(syncMod.useConfigSyncStore.getState().actionError).toBe('Network offline')
     })
   })
 })

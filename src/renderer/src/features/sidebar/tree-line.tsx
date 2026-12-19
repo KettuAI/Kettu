@@ -5,7 +5,7 @@ import { cn } from '@renderer/lib/utils'
  * with a short curve and stops. Rendered on the list item container so vertical continuation runs
  * past expanded Swarm members and nested child sessions down to the next sibling.
  */
-export function TreeLine({ last, left }: { last: boolean; left: number }) {
+export function TreeLine({ last, left }: { last: boolean; left: number | string }) {
   return (
     <span
       aria-hidden

@@ -80,8 +80,8 @@
     "toggleChats": "Show or hide {{count}} chats of {{name}}",
     "expandChats": "Show chats",
     "collapseChats": "Hide chats",
-    "moreChats_one": "+{{count}} more chat…",
-    "moreChats_other": "+{{count}} more chats…",
+    "moreChats_one": "{{count}} more · see all on the Bot page",
+    "moreChats_other": "{{count}} more · see all on the Bot page",
     "line": {
       "needsYou": "Needs you",
       "failed": "Failed",
@@ -96,7 +96,7 @@
       "offline": "{{host}} offline",
       "private": "Private · only you",
       "roleTag": "Role",
-      "emptyHint": "@{{handle}} · Ready to chat",
+      "readyHint": "· Ready to chat",
       "idle": "Idle"
     }
   },

@@ -554,7 +554,7 @@ export function PluginFacts({
       {version && (
         <span>
           <small>{t('listing.facts.version')}</small>
-          <b className="k-mkt-mono">{version}</b>
+          <b>{version}</b>
         </span>
       )}
       {updated !== null && !Number.isNaN(updated) && (

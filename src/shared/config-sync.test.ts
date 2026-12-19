@@ -1,6 +1,8 @@
 // 配置 E2EE 云同步页面状态机与多后端选择纯函数单元测试（覆盖 Free 全面解禁、自建 Relay 与第三方插件后端）。
 
 import { describe, expect, it } from 'vitest'
+import enSettings from './locales/en/settings.json'
+import zhSettings from './locales/zh-CN/settings.json'
 import {
   buildSyncBackendOptions,
   CONFIG_SYNC_COLLECTION_DOMAINS,
@@ -8,6 +10,8 @@ import {
   CONFIG_SYNC_DOMAINS,
   decodeSyncItemId,
   encodeSyncItemId,
+  isConfiguredSyncBackendAvailable,
+  isSyncMasterKeyExistsError,
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
   isValidSyncItemId,
@@ -15,13 +19,18 @@ import {
   OFFICIAL_SYNC_BACKEND_ID,
   OWN_RELAY_SYNC_BACKEND_ID,
   resolveFreePluginBackendRowState,
+  resolveSyncHandoffDialogView,
+  resolveSyncMasterStatusRowView,
   resolveSyncPageMode,
   shouldShowOnboardingBackendRow,
   SYNC_ENCODED_ITEM_ID_PREFIX,
   SYNC_HASHED_ITEM_ID_PREFIX,
   SYNC_ITEM_ID_MAX_LENGTH,
   SYNC_ITEM_ID_PATTERN,
+  SYNC_MASTER_KEY_EXISTS_CODE,
+  SYNC_MASTER_KEY_EXISTS_MESSAGE,
   type ConfigSyncBackendOption,
+  type ConfigSyncKeyHandoffRequest,
   type ConfigSyncState,
   type SyncBackendUnavailableReason,
 } from './config-sync'
@@ -161,13 +170,43 @@ describe('配置云同步设置页三态推导与多后端选择（Free/Pro 全�
     // 未登录态卸载插件后干净回退到 free（登录/选后端引导）态
     const uninstalledPlugin = makeState({
       plan: 'signedOut',
-      enabled: true,
+      enabled: false,
+      status: 'error',
+      error: 'Sync backend plugin "plugin-s3" is not installed or enabled',
       keyInitialized: true,
       backendId: PLUGIN_S3.id,
       availableBackends: [OFFICIAL_BACKEND, PLUGIN_WEBDAV],
     })
     expect(isUsingPluginSyncBackend(uninstalledPlugin)).toBe(false)
+    expect(isConfiguredSyncBackendAvailable(uninstalledPlugin)).toBe(false)
     expect(resolveSyncPageMode(uninstalledPlugin)).toBe('free')
+
+    // Signed-in accounts keep the status and backend picker view accessible when the selected
+    // plugin backend disappears so users see the error and can pick a replacement backend.
+    const signedInRemovedPlugin = makeState({
+      plan: 'free',
+      enabled: false,
+      status: 'error',
+      error: 'Sync backend plugin "plugin-s3" is not installed or enabled',
+      keyInitialized: true,
+      backendId: PLUGIN_S3.id,
+      availableBackends: [OFFICIAL_BACKEND],
+    })
+    expect(isConfiguredSyncBackendAvailable(signedInRemovedPlugin)).toBe(false)
+    expect(resolveSyncPageMode(signedInRemovedPlugin)).toBe('active')
+    expect(shouldShowOnboardingBackendRow(signedInRemovedPlugin)).toBe(true)
+
+    // Disabled plugin entries also count as unavailable.
+    const disabledPlugin = makeState({
+      plan: 'signedOut',
+      enabled: false,
+      keyInitialized: false,
+      backendId: PLUGIN_S3.id,
+      availableBackends: [OFFICIAL_BACKEND, { ...PLUGIN_S3, disabled: true }],
+    })
+    expect(isUsingPluginSyncBackend(disabledPlugin)).toBe(false)
+    expect(isConfiguredSyncBackendAvailable(disabledPlugin)).toBe(false)
+    expect(resolveSyncPageMode(disabledPlugin)).toBe('free')
   })
 
   it('能正确构建官方、自建 Relay 与插件后端选项，不再附加任何 Pro 付费墙提示', () => {
@@ -239,6 +278,248 @@ describe('配置云同步设置页三态推导与多后端选择（Free/Pro 全�
           disabled: true,
         },
       ])
+    }
+  })
+  it('keeps initialized devices on the management page when paused and returns to onboarding only when the master key is missing (#6405)', () => {
+    for (const plan of ['pro', 'free'] as const) {
+      expect(
+        resolveSyncPageMode(
+          makeState({ plan, enabled: false, status: 'disabled', keyInitialized: true }),
+        ),
+      ).toBe('active')
+      expect(
+        resolveSyncPageMode(
+          makeState({ plan, enabled: true, status: 'locked', keyInitialized: false }),
+        ),
+      ).toBe('onboarding')
+      expect(
+        resolveSyncPageMode(
+          makeState({ plan, enabled: false, status: 'disabled', keyInitialized: false }),
+        ),
+      ).toBe('onboarding')
+    }
+
+    const pausedOwnRelay = makeState({
+      plan: 'signedOut',
+      cloudOff: true,
+      enabled: false,
+      status: 'disabled',
+      keyInitialized: true,
+      backendId: OWN_RELAY_SYNC_BACKEND_ID,
+      availableBackends: [OFFICIAL_BACKEND, OWN_RELAY_BACKEND],
+    })
+    expect(resolveSyncPageMode(pausedOwnRelay)).toBe('active')
+
+    const pausedPlugin = makeState({
+      plan: 'signedOut',
+      enabled: false,
+      status: 'disabled',
+      keyInitialized: true,
+      backendId: PLUGIN_S3.id,
+      availableBackends: [OFFICIAL_BACKEND, PLUGIN_S3],
+    })
+    expect(resolveSyncPageMode(pausedPlugin)).toBe('active')
+  })
+
+  it('derives paused status row state with muted dot, disabled Sync now hint, and active master switch (#6405)', () => {
+    const pausedView = resolveSyncMasterStatusRowView(
+      makeState({ enabled: false, status: 'disabled', keyInitialized: true }),
+    )
+    expect(pausedView).toEqual({
+      dotTone: 'muted',
+      headline: 'paused',
+      isPaused: true,
+      isSyncing: false,
+      syncNowDisabled: true,
+      syncNowDisabledReason: 'paused',
+      masterSwitchDisabled: false,
+    })
+
+    const activeRelayView = resolveSyncMasterStatusRowView(
+      makeState({ enabled: true, status: 'idle', relayPushEnabled: true }),
+    )
+    expect(activeRelayView).toMatchObject({
+      dotTone: 'ok',
+      headline: 'synced_with_relay',
+      isPaused: false,
+      syncNowDisabled: false,
+      syncNowDisabledReason: null,
+      masterSwitchDisabled: false,
+    })
+
+    const activeCloudOnlyView = resolveSyncMasterStatusRowView(
+      makeState({ enabled: true, status: 'idle', relayPushEnabled: false }),
+    )
+    expect(activeCloudOnlyView).toMatchObject({
+      dotTone: 'ok',
+      headline: 'synced_cloud_only',
+      syncNowDisabled: false,
+    })
+
+    const syncingView = resolveSyncMasterStatusRowView(
+      makeState({ enabled: true, status: 'syncing' }),
+      { busy: 'sync-now' },
+    )
+    expect(syncingView).toMatchObject({
+      dotTone: 'info',
+      headline: 'syncing',
+      isSyncing: true,
+      syncNowDisabled: true,
+      syncNowDisabledReason: 'syncing',
+    })
+
+    const mismatchView = resolveSyncMasterStatusRowView(
+      makeState({ enabled: true, status: 'generation_mismatch' }),
+    )
+    expect(mismatchView).toMatchObject({
+      dotTone: 'warn',
+      headline: 'generation_mismatch',
+      isPaused: false,
+      syncNowDisabled: false,
+    })
+
+    const missingBackendView = resolveSyncMasterStatusRowView(
+      makeState({
+        enabled: false,
+        status: 'error',
+        error: 'Sync backend plugin "plugin-s3" is not installed or enabled',
+        backendId: PLUGIN_S3.id,
+        availableBackends: [OFFICIAL_BACKEND],
+      }),
+    )
+    expect(missingBackendView).toMatchObject({
+      dotTone: 'danger',
+      headline: 'error',
+      syncNowDisabled: true,
+      syncNowDisabledReason: 'backend_unavailable',
+      masterSwitchDisabled: true,
+    })
+  })
+
+  it('isolates historical outgoing receive completion when opening Transfer to new device while preserving live receive completion (#6405)', () => {
+    const completedReceive: ConfigSyncKeyHandoffRequest = {
+      requestId: 'handoff-out-1',
+      direction: 'outgoing',
+      peerDeviceId: 'host-a',
+      peerDeviceName: 'Mac A',
+      viaLabel: 'noise',
+      sasCode: '482 917',
+      createdAt: 1_700_000_000_000,
+      expiresAt: 1_700_000_060_000,
+      status: 'completed',
+    }
+    const initializedWithCompletedReceive = makeState({
+      enabled: true,
+      keyInitialized: true,
+      handoff: completedReceive,
+    })
+
+    // Opening "Transfer to new device" on an initialized device must never show historical receive state.
+    expect(resolveSyncHandoffDialogView(initializedWithCompletedReceive, 'send')).toEqual({
+      role: 'send',
+      outgoingHandoff: null,
+      pendingIncomingHandoff: null,
+      showPeerList: false,
+      showWaitingNewDeviceHint: true,
+    })
+    expect(resolveSyncHandoffDialogView(initializedWithCompletedReceive)).toEqual({
+      role: 'send',
+      outgoingHandoff: null,
+      pendingIncomingHandoff: null,
+      showPeerList: false,
+      showWaitingNewDeviceHint: true,
+    })
+
+    // When the dialog was opened from onboarding to receive and completes live, keep showing completion.
+    expect(resolveSyncHandoffDialogView(initializedWithCompletedReceive, 'receive')).toEqual({
+      role: 'receive',
+      outgoingHandoff: completedReceive,
+      pendingIncomingHandoff: null,
+      showPeerList: false,
+      showWaitingNewDeviceHint: false,
+    })
+
+    // Completed incoming handoffs from earlier transfers still show the waiting hint for new requests.
+    const approvedIncoming: ConfigSyncKeyHandoffRequest = {
+      ...completedReceive,
+      requestId: 'handoff-in-2',
+      direction: 'incoming',
+      status: 'approved',
+    }
+    expect(
+      resolveSyncHandoffDialogView(
+        makeState({ keyInitialized: true, handoff: approvedIncoming }),
+        'send',
+      ),
+    ).toEqual({
+      role: 'send',
+      outgoingHandoff: null,
+      pendingIncomingHandoff: null,
+      showPeerList: false,
+      showWaitingNewDeviceHint: true,
+    })
+
+    // Pending incoming handoff surfaces the approval card and hides the empty waiting hint.
+    const pendingIncoming: ConfigSyncKeyHandoffRequest = {
+      ...approvedIncoming,
+      status: 'pending',
+    }
+    expect(
+      resolveSyncHandoffDialogView(
+        makeState({ keyInitialized: true, handoff: pendingIncoming }),
+        'send',
+      ),
+    ).toEqual({
+      role: 'send',
+      outgoingHandoff: null,
+      pendingIncomingHandoff: pendingIncoming,
+      showPeerList: false,
+      showWaitingNewDeviceHint: false,
+    })
+
+    // Uninitialized devices never render a stale "completed" receive message if keychain lost the key.
+    expect(
+      resolveSyncHandoffDialogView(
+        makeState({ enabled: false, keyInitialized: false, handoff: completedReceive }),
+        'receive',
+      ),
+    ).toEqual({
+      role: 'receive',
+      outgoingHandoff: null,
+      pendingIncomingHandoff: null,
+      showPeerList: true,
+      showWaitingNewDeviceHint: false,
+    })
+  })
+
+  it('recognizes master_key_exists errors across direct errors, nested causes, and stripped Electron IPC messages (#6405)', () => {
+    const structured = Object.assign(new Error('already initialized'), {
+      code: SYNC_MASTER_KEY_EXISTS_CODE,
+    })
+    const wrapped = new Error('outer error', { cause: structured })
+    const strippedIpc = new Error(SYNC_MASTER_KEY_EXISTS_MESSAGE)
+    const codedText = new Error(`Failed: ${SYNC_MASTER_KEY_EXISTS_CODE}`)
+
+    expect(isSyncMasterKeyExistsError(structured)).toBe(true)
+    expect(isSyncMasterKeyExistsError(wrapped)).toBe(true)
+    expect(isSyncMasterKeyExistsError(strippedIpc)).toBe(true)
+    expect(isSyncMasterKeyExistsError(codedText)).toBe(true)
+    expect(isSyncMasterKeyExistsError(new Error('OS keychain locked'))).toBe(false)
+    expect(isSyncMasterKeyExistsError(null)).toBe(false)
+  })
+
+  it('defines paused status, master_key_exists notice, and key replacement copy in both en and zh-CN settings locales (#6405)', () => {
+    for (const locale of [enSettings, zhSettings]) {
+      expect(locale.sync.status.paused.trim().length).toBeGreaterThan(0)
+      expect(locale.sync.status.syncNowPausedHint.trim().length).toBeGreaterThan(0)
+      expect(locale.sync.status.generationMismatch.trim().length).toBeGreaterThan(0)
+      expect(locale.sync.onboarding.masterKeyExistsToast.trim().length).toBeGreaterThan(0)
+      expect(locale.sync.dialogs.key.replaceWithRecoveryCode.trim().length).toBeGreaterThan(0)
+      expect(locale.sync.dialogs.key.replaceLabel.trim().length).toBeGreaterThan(0)
+      expect(locale.sync.dialogs.key.replaceWarn.trim().length).toBeGreaterThan(0)
+      expect(locale.sync.dialogs.key.replaceSubmit.trim().length).toBeGreaterThan(0)
+      expect(locale.sync.dialogs.key.backToRecovery.trim().length).toBeGreaterThan(0)
+      expect(locale.sync.dialogs.key.replaceSuccessToast.trim().length).toBeGreaterThan(0)
     }
   })
 })

@@ -51,6 +51,7 @@ export interface CollapsedSessionNode<
 export type CollapsedSidebarRow<TNode extends CollapsedSessionNode = CollapsedSessionNode> =
   | { kind: 'session'; id: string; node: TNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
+  | { kind: 'bot-work'; id: string; nodes: readonly TNode[] }
 
 export type CollapsedFolderIndicatorKind =
   'waiting' | 'running' | 'starting' | 'background' | 'failed' | 'interrupted' | 'unread'
@@ -416,6 +417,9 @@ export function collectVisibleSidebarOrder<
     for (const row of rows) {
       if (row.kind === 'session') {
         pushTree(row.node, open)
+      } else if (row.kind === 'bot-work') {
+        // A Bot's folded row is no session of its own: its sessions show once it opens.
+        if (open && expanded(row.id)) for (const node of row.nodes) pushTree(node, true)
       } else {
         push(row.id)
         if (open && sources.isTaskExpanded(row as Extract<TRow, { kind: 'task' }>)) {
@@ -488,4 +492,166 @@ export function resolveParentRowExpansion(input: ParentRowExpansionInput): {
   const expanded = input.hasChildren && (input.userExpanded ?? autoExpand)
   const shouldLatch = input.hasChildren && autoExpand && input.userExpanded === undefined
   return { expanded, shouldLatch }
+}
+
+/**
+ * Minimal view state slice mutated when folding a single sidebar group or batch-collapsing /
+ * expanding visible groups in a scope.
+ */
+export interface SidebarCollapseState {
+  collapsedProjects: Readonly<Record<string, true>>
+  allRowsShown: Readonly<Record<string, true>>
+}
+
+export interface SidebarCollapsePatch {
+  collapsedProjects: Record<string, true>
+  allRowsShown?: Record<string, true>
+}
+
+/**
+ * Toggles a single sidebar group key in `collapsedProjects`. When folding a group, clears
+ * `allRowsShown[key]` so reopening the folder returns to the default 5 rows.
+ */
+export function toggleSidebarGroupCollapse(
+  state: SidebarCollapseState,
+  key: string,
+): SidebarCollapsePatch {
+  const collapsedProjects = { ...state.collapsedProjects }
+  if (collapsedProjects[key]) {
+    delete collapsedProjects[key]
+    return { collapsedProjects }
+  }
+  collapsedProjects[key] = true
+  if (!state.allRowsShown[key]) return { collapsedProjects }
+  const allRowsShown = { ...state.allRowsShown }
+  delete allRowsShown[key]
+  return { collapsedProjects, allRowsShown }
+}
+
+/** Visible collapsible group keys inside a sidebar scope (single-host or one host section). */
+export interface SidebarVisibleGroupsInput {
+  /** Collapse keys of projects shown in this scope (already filtered for archived / host / pins). */
+  projectKeys: readonly string[]
+  /** Collapse keys of custom project groups (`project-group:*`) in this scope. */
+  customGroupKeys: readonly string[]
+  /** Collapse keys of projects nested inside a custom group or collapsible Pinned header. */
+  nestedProjectKeys?: ReadonlySet<string>
+  /** Collapse key of the Pinned section when a collapsible Pinned header is visible in this scope. */
+  pinnedGroupKey?: string | null
+  /** Collapse key of the No project folder when visible in this scope. */
+  noProjectGroupKey?: string | null
+  /** Whether the visible No project folder sits inside the collapsible Pinned header. */
+  noProjectNestedInPinned?: boolean
+}
+
+export interface SidebarCollapsibleScope {
+  /** Every collapsible group key in this scope (used when collapsing or expanding all). */
+  allKeys: string[]
+  /**
+   * Top-level visible collapsible group keys whose open state determines whether any visible group
+   * is currently open (excludes folders hidden inside a collapsed custom group or collapsed Pinned).
+   */
+  topLevelKeys: string[]
+}
+
+/**
+ * Collects the collapsible group keys for a sidebar scope: projects, custom groups
+ * (`project-group:*`), Pinned (when rendered with its own collapsible header), and No project
+ * (when visible). Bots are intentionally excluded because Bots have their own header.
+ */
+export function collectSidebarCollapsibleScope(
+  input: SidebarVisibleGroupsInput,
+): SidebarCollapsibleScope {
+  const allKeys: string[] = []
+  const seenAll = new Set<string>()
+  const pushAll = (key: string | null | undefined) => {
+    if (!key || seenAll.has(key)) return
+    seenAll.add(key)
+    allKeys.push(key)
+  }
+
+  const topLevelKeys: string[] = []
+  const seenTop = new Set<string>()
+  const pushTop = (key: string | null | undefined) => {
+    if (!key || seenTop.has(key)) return
+    seenTop.add(key)
+    topLevelKeys.push(key)
+  }
+
+  const nested = input.nestedProjectKeys
+  if (input.pinnedGroupKey) {
+    pushAll(input.pinnedGroupKey)
+    pushTop(input.pinnedGroupKey)
+  }
+  for (const key of input.customGroupKeys) {
+    pushAll(key)
+    pushTop(key)
+  }
+  if (input.noProjectGroupKey) {
+    pushAll(input.noProjectGroupKey)
+    if (!input.noProjectNestedInPinned) pushTop(input.noProjectGroupKey)
+  }
+  for (const key of input.projectKeys) {
+    pushAll(key)
+    if (!nested?.has(key)) pushTop(key)
+  }
+
+  return { allKeys, topLevelKeys }
+}
+
+/**
+ * Returns whether at least one visible group in `scope` is currently expanded.
+ * Folders nested inside a collapsed custom group or collapsed Pinned header are represented by
+ * their parent container key in `topLevelKeys`.
+ */
+export function hasAnyOpenSidebarGroup(
+  collapsedProjects: Readonly<Record<string, true>>,
+  scope: Pick<SidebarCollapsibleScope, 'topLevelKeys'>,
+): boolean {
+  return scope.topLevelKeys.some((key) => !collapsedProjects[key])
+}
+
+/** Returns whether at least one group in `scope` is currently collapsed. */
+export function hasAnyCollapsedSidebarGroup(
+  collapsedProjects: Readonly<Record<string, true>>,
+  scope: Pick<SidebarCollapsibleScope, 'allKeys'>,
+): boolean {
+  return scope.allKeys.some((key) => Boolean(collapsedProjects[key]))
+}
+
+/**
+ * Shared state updater for collapsing or expanding every visible group in a scope.
+ * When collapsing (`collapsed === true`), clears `allRowsShown` for those keys so projects
+ * reopen at the default 5 rows. Leaves keys outside `keys` (such as Bots or other hosts) intact.
+ */
+export function setSidebarGroupsCollapsed(
+  state: SidebarCollapseState,
+  keys: readonly string[],
+  collapsed: boolean,
+): SidebarCollapsePatch | null {
+  if (keys.length === 0) return null
+  let collapsedProjects: Record<string, true> | undefined
+  let allRowsShown: Record<string, true> | undefined
+
+  for (const key of keys) {
+    if (collapsed) {
+      if (!state.collapsedProjects[key]) {
+        collapsedProjects ??= { ...state.collapsedProjects }
+        collapsedProjects[key] = true
+      }
+      if (state.allRowsShown[key]) {
+        allRowsShown ??= { ...state.allRowsShown }
+        delete allRowsShown[key]
+      }
+    } else if (state.collapsedProjects[key]) {
+      collapsedProjects ??= { ...state.collapsedProjects }
+      delete collapsedProjects[key]
+    }
+  }
+
+  if (collapsedProjects === undefined && allRowsShown === undefined) return null
+  return {
+    collapsedProjects: collapsedProjects ?? { ...state.collapsedProjects },
+    ...(allRowsShown !== undefined ? { allRowsShown } : {}),
+  }
 }

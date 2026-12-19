@@ -13,6 +13,8 @@ import {
   draftedIdsKeyForRows,
   hasDraftContent,
   isNewSessionDraft,
+  isTrackableDraftId,
+  isTrackableNewSessionDraftId,
   isTrackableSessionDraftId,
   keepInSight,
   limitSidebarRows,
@@ -20,6 +22,7 @@ import {
   NEW_SESSION_DRAFT_PREFIX,
   nodeHasDraft,
   prioritizeDraftRows,
+  resolveSidebarGroupRows,
   rowHasDraft,
   rowInSight,
   type DraftContentSummary,
@@ -248,13 +251,14 @@ afterEach(() => {
 })
 
 describe('draft ID classification and content checks', () => {
-  it('excludes New session, scoped New session, Bot, and empty draft keys', () => {
+  it('classifies real session drafts, scoped New session drafts, and excluded keys accurately', () => {
     expect(isNewSessionDraft(NEW_SESSION_DRAFT)).toBe(true)
     expect(isNewSessionDraft(`${NEW_SESSION_DRAFT_PREFIX}project:/work/a`)).toBe(true)
     expect(isNewSessionDraft(`${NEW_SESSION_DRAFT_PREFIX}scratch:local`)).toBe(true)
     expect(isNewSessionDraft(`${NEW_SESSION_DRAFT_PREFIX}sub:parent-1`)).toBe(true)
     expect(isNewSessionDraft('session-1')).toBe(false)
 
+    // Real session draft keys exclude new/new:* and bot:*.
     expect(isTrackableSessionDraftId('')).toBe(false)
     expect(isTrackableSessionDraftId(NEW_SESSION_DRAFT)).toBe(false)
     expect(isTrackableSessionDraftId(`${NEW_SESSION_DRAFT_PREFIX}project:/work/a`)).toBe(false)
@@ -262,6 +266,29 @@ describe('draft ID classification and content checks', () => {
     expect(isTrackableSessionDraftId('session-1')).toBe(true)
     expect(isTrackableSessionDraftId('newbie-session')).toBe(true)
     expect(isTrackableSessionDraftId('bot_work_1')).toBe(true)
+
+    // Valid new-session draft keys: new, new:project:<path>, new:scratch:<host|local>, new:sub:<parentId>.
+    expect(isTrackableNewSessionDraftId(NEW_SESSION_DRAFT)).toBe(true)
+    expect(isTrackableNewSessionDraftId(`${NEW_SESSION_DRAFT_PREFIX}project:/work/a`)).toBe(true)
+    expect(isTrackableNewSessionDraftId(`${NEW_SESSION_DRAFT_PREFIX}scratch:local`)).toBe(true)
+    expect(isTrackableNewSessionDraftId(`${NEW_SESSION_DRAFT_PREFIX}scratch:host-1`)).toBe(true)
+    expect(isTrackableNewSessionDraftId(`${NEW_SESSION_DRAFT_PREFIX}sub:parent-1`)).toBe(true)
+    expect(isTrackableNewSessionDraftId(NEW_SESSION_DRAFT_PREFIX)).toBe(false)
+    expect(isTrackableNewSessionDraftId(`${NEW_SESSION_DRAFT_PREFIX}project:`)).toBe(false)
+    expect(isTrackableNewSessionDraftId(`${NEW_SESSION_DRAFT_PREFIX}scratch:`)).toBe(false)
+    expect(isTrackableNewSessionDraftId(`${NEW_SESSION_DRAFT_PREFIX}sub:`)).toBe(false)
+    expect(isTrackableNewSessionDraftId(`${NEW_SESSION_DRAFT_PREFIX}other:foo`)).toBe(false)
+    expect(isTrackableNewSessionDraftId('session-1')).toBe(false)
+
+    // Reactive sidebar draft set tracks both real sessions and valid new-session draft keys.
+    expect(isTrackableDraftId('session-1')).toBe(true)
+    expect(isTrackableDraftId(NEW_SESSION_DRAFT)).toBe(true)
+    expect(isTrackableDraftId(`${NEW_SESSION_DRAFT_PREFIX}project:/work/a`)).toBe(true)
+    expect(isTrackableDraftId(`${NEW_SESSION_DRAFT_PREFIX}scratch:local`)).toBe(true)
+    expect(isTrackableDraftId(`${NEW_SESSION_DRAFT_PREFIX}sub:parent-1`)).toBe(true)
+    expect(isTrackableDraftId('')).toBe(false)
+    expect(isTrackableDraftId(`${BOT_DRAFT_PREFIX}bot-1`)).toBe(false)
+    expect(isTrackableDraftId(`${NEW_SESSION_DRAFT_PREFIX}project:`)).toBe(false)
   })
 
   it('detects non-whitespace text, attachments, comments, artifacts, and browser annotations', () => {
@@ -279,7 +306,14 @@ describe('draft ID classification and content checks', () => {
 
 describe('createDraftedSessionTracker', () => {
   it('hydrates lazily, preserves snapshot references on no-op writes, and notifies only on transitions', () => {
-    let hydratedWith = ['s-initial', NEW_SESSION_DRAFT, `${BOT_DRAFT_PREFIX}b1`, '']
+    let hydratedWith = [
+      's-initial',
+      NEW_SESSION_DRAFT,
+      `${NEW_SESSION_DRAFT_PREFIX}project:/a`,
+      `${BOT_DRAFT_PREFIX}b1`,
+      `${NEW_SESSION_DRAFT_PREFIX}project:`,
+      '',
+    ]
     const hydrate = vi.fn(() => hydratedWith)
     const tracker = createDraftedSessionTracker({ hydrate })
     const listener = vi.fn()
@@ -290,7 +324,11 @@ describe('createDraftedSessionTracker', () => {
 
     const snap1 = tracker.getSnapshot()
     expect(hydrate).toHaveBeenCalledTimes(1)
-    expect([...snap1]).toEqual(['s-initial'])
+    expect([...snap1].sort()).toEqual([
+      NEW_SESSION_DRAFT,
+      `${NEW_SESSION_DRAFT_PREFIX}project:/a`,
+      's-initial',
+    ])
 
     // No-op writes keep the exact same Set reference and skip listener notifications.
     expect(tracker.setDrafted('s-initial', true)).toBe(false)
@@ -298,6 +336,7 @@ describe('createDraftedSessionTracker', () => {
     expect(tracker.setDrafted(NEW_SESSION_DRAFT, true)).toBe(false)
     expect(tracker.setDrafted(`${NEW_SESSION_DRAFT_PREFIX}project:/a`, true)).toBe(false)
     expect(tracker.setDrafted(`${BOT_DRAFT_PREFIX}b1`, true)).toBe(false)
+    expect(tracker.setDrafted(`${NEW_SESSION_DRAFT_PREFIX}scratch:`, true)).toBe(false)
     expect(tracker.getSnapshot()).toBe(snap1)
     expect(listener).not.toHaveBeenCalled()
 
@@ -305,12 +344,21 @@ describe('createDraftedSessionTracker', () => {
     expect(tracker.setDrafted('s-2', true)).toBe(true)
     const snap2 = tracker.getSnapshot()
     expect(snap2).not.toBe(snap1)
-    expect([...snap2].sort()).toEqual(['s-2', 's-initial'])
+    expect([...snap2].sort()).toEqual([
+      NEW_SESSION_DRAFT,
+      `${NEW_SESSION_DRAFT_PREFIX}project:/a`,
+      's-2',
+      's-initial',
+    ])
     expect(listener).toHaveBeenCalledTimes(1)
 
     // Removing notifies synchronously.
     expect(tracker.setDrafted('s-2', false)).toBe(true)
-    expect([...tracker.getSnapshot()]).toEqual(['s-initial'])
+    expect([...tracker.getSnapshot()].sort()).toEqual([
+      NEW_SESSION_DRAFT,
+      `${NEW_SESSION_DRAFT_PREFIX}project:/a`,
+      's-initial',
+    ])
     expect(listener).toHaveBeenCalledTimes(2)
 
     // Rehydrating with identical membership is a no-op.
@@ -320,9 +368,12 @@ describe('createDraftedSessionTracker', () => {
     expect(listener).toHaveBeenCalledTimes(2)
 
     // Rehydrating with changed membership updates and notifies.
-    hydratedWith = ['s-rehydrated']
+    hydratedWith = ['s-rehydrated', `${NEW_SESSION_DRAFT_PREFIX}sub:p1`]
     expect(tracker.rehydrate()).toBe(true)
-    expect([...tracker.getSnapshot()]).toEqual(['s-rehydrated'])
+    expect([...tracker.getSnapshot()].sort()).toEqual([
+      `${NEW_SESSION_DRAFT_PREFIX}sub:p1`,
+      's-rehydrated',
+    ])
     expect(listener).toHaveBeenCalledTimes(3)
 
     unsubscribe()
@@ -387,33 +438,59 @@ describe('createDebouncedDraftStore (reactive drafts.ts tracking)', () => {
     expect(listener).toHaveBeenCalledTimes(4)
   })
 
-  it('tracks non-text draft payloads, excludes new/bot drafts, and flushes empty drafts cleanly', () => {
+  it('tracks non-text and scoped new-session draft payloads, excludes bot drafts, and keeps draftedSessions real-only', () => {
     vi.useFakeTimers()
     const storage = createMemoryStorage()
     const store = createTestStore(storage)
     const listener = vi.fn()
     store.subscribeDraftedIds(listener)
 
-    // Excluded draft scopes never enter draftedIds or fire notifications.
-    store.write(NEW_SESSION_DRAFT, { ...EMPTY_DRAFT, text: 'new prompt' })
-    store.write(`${NEW_SESSION_DRAFT_PREFIX}project:/work/a`, { ...EMPTY_DRAFT, text: 'scoped' })
+    // Bot drafts never enter draftedIds or fire notifications.
     store.write(`${BOT_DRAFT_PREFIX}bot-1`, { ...EMPTY_DRAFT, text: 'bot prompt' })
     expect(store.draftedIds().size).toBe(0)
     expect(listener).not.toHaveBeenCalled()
+
+    // New-session drafts enter draftedIds synchronously (text and attachment-only),
+    // while draftedSessions() remains restricted to real sessions.
+    store.write(NEW_SESSION_DRAFT, { ...EMPTY_DRAFT, text: 'new prompt' })
+    store.write(`${NEW_SESSION_DRAFT_PREFIX}project:/work/a`, {
+      ...EMPTY_DRAFT,
+      attachments: [{ id: 'a-proj' }],
+    })
+    store.write(`${NEW_SESSION_DRAFT_PREFIX}scratch:local`, {
+      ...EMPTY_DRAFT,
+      comments: [{ id: 'c-scratch' }],
+    })
+    store.write(`${NEW_SESSION_DRAFT_PREFIX}sub:parent-1`, {
+      ...EMPTY_DRAFT,
+      artifacts: [{ id: 'art-sub' }],
+    })
+    expect([...store.draftedIds()].sort()).toEqual([
+      NEW_SESSION_DRAFT,
+      `${NEW_SESSION_DRAFT_PREFIX}project:/work/a`,
+      `${NEW_SESSION_DRAFT_PREFIX}scratch:local`,
+      `${NEW_SESSION_DRAFT_PREFIX}sub:parent-1`,
+    ])
+    expect(listener).toHaveBeenCalledTimes(4)
     expect(store.draftedSessions()).toEqual([])
+
+    // Clearing a new-session draft removes it immediately from draftedIds.
+    store.clear(`${NEW_SESSION_DRAFT_PREFIX}project:/work/a`)
+    expect(store.draftedIds().has(`${NEW_SESSION_DRAFT_PREFIX}project:/work/a`)).toBe(false)
+    expect(listener).toHaveBeenCalledTimes(5)
 
     // Delegate target alone does not count as a drafted session.
     store.write('s-delegate', { ...EMPTY_DRAFT, delegateTarget: 'codex' })
     expect(store.draftedIds().has('s-delegate')).toBe(false)
-    expect(listener).not.toHaveBeenCalled()
+    expect(listener).toHaveBeenCalledTimes(5)
 
     // Attachment, comment, artifact, and browser annotation each mark the session drafted.
     store.write('s-att', { ...EMPTY_DRAFT, attachments: [{ id: 'a1' }] })
     store.write('s-com', { ...EMPTY_DRAFT, comments: [{ id: 'c1' }] })
     store.write('s-art', { ...EMPTY_DRAFT, artifacts: [{ id: 'art1' }] })
     store.write('s-ann', { ...EMPTY_DRAFT, browserAnnotations: [{ id: 'b1' }] })
-    expect([...store.draftedIds()].sort()).toEqual(['s-ann', 's-art', 's-att', 's-com'])
-    expect(listener).toHaveBeenCalledTimes(4)
+    expect(store.draftedSessions()).toEqual(['s-ann', 's-art', 's-att', 's-com'])
+    expect(listener).toHaveBeenCalledTimes(9)
 
     // Flushing an emptied draft removes its storage key and keeps draftedIds false.
     store.flush('s-att')
@@ -431,13 +508,23 @@ describe('createDebouncedDraftStore (reactive drafts.ts tracking)', () => {
       'draft:s-json': JSON.stringify({ ...EMPTY_DRAFT, text: 'persisted json' }),
       'draft:s-plain': 'legacy plain text draft',
       'draft:s-blank': '   ',
-      'draft:new': 'ignored new draft',
-      'draft:new:project:/a': 'ignored scoped draft',
+      'draft:new': 'fallback new draft',
+      'draft:new:project:/a': JSON.stringify({ ...EMPTY_DRAFT, attachments: [{ id: 'att-1' }] }),
+      'draft:new:scratch:local': 'scratch draft',
+      'draft:new:sub:p-1': 'sub draft',
       'draft:bot:b1': 'ignored bot draft',
       'unrelated:key': 'ignored',
     })
     const store = createTestStore(storage)
-    expect([...store.draftedIds()].sort()).toEqual(['s-json', 's-plain'])
+    expect([...store.draftedIds()].sort()).toEqual([
+      NEW_SESSION_DRAFT,
+      `${NEW_SESSION_DRAFT_PREFIX}project:/a`,
+      `${NEW_SESSION_DRAFT_PREFIX}scratch:local`,
+      `${NEW_SESSION_DRAFT_PREFIX}sub:p-1`,
+      's-json',
+      's-plain',
+    ])
+    expect(store.draftedSessions()).toEqual(['s-json', 's-plain'])
 
     const listener = vi.fn()
     store.subscribeDraftedIds(listener)
@@ -447,10 +534,21 @@ describe('createDebouncedDraftStore (reactive drafts.ts tracking)', () => {
     expect(store.draftedIds().has('s-other')).toBe(true)
     expect(listener).toHaveBeenCalledTimes(1)
 
+    // Cross-window storage write & removal for a scoped new-session draft updates draftedIds.
+    store.handleStorageChange(
+      'draft:new:project:/remote',
+      JSON.stringify({ ...EMPTY_DRAFT, text: 'from second window' }),
+    )
+    expect(store.draftedIds().has('new:project:/remote')).toBe(true)
+    expect(listener).toHaveBeenCalledTimes(2)
+    store.handleStorageChange('draft:new:project:/remote', null)
+    expect(store.draftedIds().has('new:project:/remote')).toBe(false)
+    expect(listener).toHaveBeenCalledTimes(3)
+
     // Cross-window removal clears it.
     store.handleStorageChange('draft:s-other', null)
     expect(store.draftedIds().has('s-other')).toBe(false)
-    expect(listener).toHaveBeenCalledTimes(2)
+    expect(listener).toHaveBeenCalledTimes(4)
 
     // Pending in-memory edit is not clobbered by a stale storage event.
     store.write('s-live', { ...EMPTY_DRAFT, text: 'typing now' })
@@ -614,6 +712,84 @@ describe('keepInSight, rowInSight, and limitSidebarRows', () => {
     // Clearing drafts immediately folds them back behind "Show more".
     const cleared = limitSidebarRows(rows, false, (row) => rowInSight(row, null, new Set()))
     expect(cleared.rows.map((r) => r.id)).toEqual(['s0', 's1', 's2', 's3', 's4'])
+  })
+
+  it('does not collapse when only one row would be hidden', () => {
+    const sixRows: FullRow[] = Array.from({ length: SIDEBAR_ROWS_SHOWN + 1 }, (_, i) =>
+      sessionRow(makeNode({ id: `s${i}` })),
+    )
+    const sixLimited = limitSidebarRows(sixRows, false, (row) => rowInSight(row, null))
+    expect(sixLimited.rows.map((r) => r.id)).toEqual(['s0', 's1', 's2', 's3', 's4', 's5'])
+    expect(sixLimited.hidden).toBe(0)
+
+    // Seven rows where one tail row is running leaves only one collapsible row, so show all.
+    const sevenWithRunning: FullRow[] = [
+      ...Array.from({ length: SIDEBAR_ROWS_SHOWN }, (_, i) =>
+        sessionRow(makeNode({ id: `s${i}` })),
+      ),
+      sessionRow(makeNode({ id: 's5' }, { running: true })),
+      sessionRow(makeNode({ id: 's6' })),
+    ]
+    const sevenLimited = limitSidebarRows(sevenWithRunning, false, (row) => rowInSight(row, null))
+    expect(sevenLimited.rows.map((r) => r.id)).toEqual(['s0', 's1', 's2', 's3', 's4', 's5', 's6'])
+    expect(sevenLimited.hidden).toBe(0)
+  })
+
+  it('keeps Show less available when selecting a tail row and collapses cleanly on explicit Show less', () => {
+    const sevenIdle: FullRow[] = Array.from({ length: SIDEBAR_ROWS_SHOWN + 2 }, (_, i) =>
+      sessionRow(makeNode({ id: `s${i}` })),
+    )
+
+    // Collapsed initially: hides the two tail rows.
+    const collapsed = resolveSidebarGroupRows(sevenIdle, { allShown: false, shownId: null })
+    expect(collapsed.rows.map((r) => r.id)).toEqual(['s0', 's1', 's2', 's3', 's4'])
+    expect(collapsed.hidden).toBe(2)
+    expect(collapsed.collapsible).toBe(true)
+
+    // Expanded and selecting the last row must keep collapsible=true so "Show less" never vanishes.
+    const expandedSelectingLast = resolveSidebarGroupRows(sevenIdle, {
+      allShown: true,
+      shownId: 's6',
+    })
+    expect(expandedSelectingLast.rows.map((r) => r.id)).toEqual([
+      's0',
+      's1',
+      's2',
+      's3',
+      's4',
+      's5',
+      's6',
+    ])
+    expect(expandedSelectingLast.hidden).toBe(0)
+    expect(expandedSelectingLast.collapsible).toBe(true)
+
+    // Explicit collapse while viewing s6 passes shownId: null and collapses back to the first 5 rows.
+    const collapsedOverActive = resolveSidebarGroupRows(sevenIdle, {
+      allShown: false,
+      shownId: null,
+    })
+    expect(collapsedOverActive.rows.map((r) => r.id)).toEqual(['s0', 's1', 's2', 's3', 's4'])
+    expect(collapsedOverActive.hidden).toBe(2)
+    expect(collapsedOverActive.collapsible).toBe(true)
+
+    // Six idle rows never offer a toggle, even if allShown was set or the 6th row is selected.
+    const sixIdle = sevenIdle.slice(0, SIDEBAR_ROWS_SHOWN + 1)
+    expect(resolveSidebarGroupRows(sixIdle, { allShown: true, shownId: 's5' }).collapsible).toBe(
+      false,
+    )
+    expect(resolveSidebarGroupRows(sixIdle, { allShown: false, shownId: null }).collapsible).toBe(
+      false,
+    )
+
+    // Seven rows with one running tail row cannot hide >= 2 rows even without shownId.
+    const sevenOneRunning: FullRow[] = [
+      ...sevenIdle.slice(0, SIDEBAR_ROWS_SHOWN),
+      sessionRow(makeNode({ id: 's5' }, { running: true })),
+      sessionRow(makeNode({ id: 's6' })),
+    ]
+    expect(
+      resolveSidebarGroupRows(sevenOneRunning, { allShown: true, shownId: 's6' }).collapsible,
+    ).toBe(false)
   })
 
   it('ignores archived drafted sessions and tasks in keepInSight and rowInSight', () => {

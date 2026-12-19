@@ -411,28 +411,113 @@ export async function writeAgyTokenFile(
   return file
 }
 
+export interface AgySignInRemovalFailure {
+  path: string
+  code: string | null
+  message: string
+  cause: unknown
+}
+
+export class AgyLocalSignInRemovalError extends Error {
+  readonly failures: readonly AgySignInRemovalFailure[]
+
+  constructor(failures: readonly AgySignInRemovalFailure[]) {
+    const detail = failures
+      .map((failure) =>
+        failure.code ? `${failure.path} (${failure.code})` : `${failure.path} (${failure.message})`,
+      )
+      .join(', ')
+    super(`Failed to remove local Antigravity sign-in files: ${detail}`, {
+      cause: failures[0]?.cause,
+    })
+    this.name = 'AgyLocalSignInRemovalError'
+    this.failures = failures
+  }
+}
+
+export interface RemoveAgyLocalSignInOptions {
+  /** Optional `rm` override for tests. */
+  rm?: typeof rm
+}
+
+function isMissingFsError(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+}
+
 /** Removes file-backed sign-in files from an isolated Antigravity folder without touching the system keyring. */
 export async function removeAgyLocalSignIn(
   targetHome: string,
   platform: Platform = process.platform as Platform,
+  options: RemoveAgyLocalSignInOptions = {},
 ): Promise<void> {
   const p = pathMod(platform)
-  const files = [
-    p.join(targetHome, '.gemini', 'antigravity-cli', AGY_UNIFIED_TOKEN_FILENAME),
-    p.join(targetHome, '.gemini', 'antigravity-cli', AGY_UNIFIED_SESSION_FILENAME),
-    p.join(targetHome, '.gemini', 'antigravity-cli', AGY_LEGACY_UNIFIED_SESSION_FILENAME),
-    p.join(targetHome, '.gemini', 'antigravity-cli', AGY_TOKEN_FILENAME),
-    p.join(targetHome, '.gemini', AGY_LEGACY_TOKEN_FILENAME),
-    p.join(targetHome, '.gemini', AGY_LEGACY_UNIFIED_SESSION_FILENAME),
-    p.join(targetHome, '.gemini', 'antigravity-cli', 'cache', 'acp-auth-state.json'),
+  const removeFn = options.rm ?? rm
+  const targets: ReadonlyArray<{ path: string; recursive: boolean }> = [
+    {
+      path: p.join(targetHome, '.gemini', 'antigravity-cli', AGY_UNIFIED_TOKEN_FILENAME),
+      recursive: false,
+    },
+    {
+      path: p.join(targetHome, '.gemini', 'antigravity-cli', AGY_UNIFIED_SESSION_FILENAME),
+      recursive: false,
+    },
+    {
+      path: p.join(targetHome, '.gemini', 'antigravity-cli', AGY_LEGACY_UNIFIED_SESSION_FILENAME),
+      recursive: false,
+    },
+    {
+      path: p.join(targetHome, '.gemini', 'antigravity-cli', AGY_TOKEN_FILENAME),
+      recursive: false,
+    },
+    {
+      path: p.join(targetHome, '.gemini', AGY_LEGACY_TOKEN_FILENAME),
+      recursive: false,
+    },
+    {
+      path: p.join(targetHome, '.gemini', AGY_LEGACY_UNIFIED_SESSION_FILENAME),
+      recursive: false,
+    },
+    {
+      path: p.join(targetHome, '.gemini', 'antigravity-cli', 'cache', 'acp-auth-state.json'),
+      recursive: false,
+    },
+    // Also clean up the isolated usage-probe directory, which temporarily holds copied token files.
+    {
+      path: antigravityUsageProbeHome(targetHome, platform),
+      recursive: true,
+    },
   ]
-  await Promise.all([
-    ...files.map((file) => rm(file, { force: true }).catch(() => {})),
-    // 登出时同步清理配额探针目录，避免残留临时日志或旧状态。
-    rm(antigravityUsageProbeHome(targetHome, platform), { recursive: true, force: true }).catch(
-      () => {},
-    ),
-  ])
+  const results = await Promise.allSettled(
+    targets.map(async (target) => {
+      try {
+        await removeFn(target.path, {
+          force: true,
+          ...(target.recursive ? { recursive: true } : {}),
+        })
+      } catch (error) {
+        if (isMissingFsError(error)) return
+        throw error
+      }
+    }),
+  )
+  const failures: AgySignInRemovalFailure[] = []
+  results.forEach((result, index) => {
+    if (result.status !== 'rejected') return
+    const error = result.reason
+    const code =
+      typeof (error as NodeJS.ErrnoException | null)?.code === 'string'
+        ? (error as NodeJS.ErrnoException).code!
+        : null
+    failures.push({
+      path: targets[index]!.path,
+      code,
+      message: error instanceof Error ? error.message : String(error),
+      cause: error,
+    })
+  })
+  if (failures.length > 0) {
+    throw new AgyLocalSignInRemovalError(failures)
+  }
 }
 
 /** Probes an existing folder selected by the user for pre-existing Antigravity tokens, config, and sessions. */

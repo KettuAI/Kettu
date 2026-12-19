@@ -473,6 +473,19 @@ export type LimitsReason =
   // Signed in with an API key or a cloud project, whose use the provider's console shows.
   | 'console-managed'
 
+/** Why a harness cannot run on a model API of the user's own, for the line on its page. */
+export type ModelApiReason =
+  // Only the vendor's own models run on it.
+  | 'vendor-models-only'
+  // Custom models are open to partners the vendor approved.
+  | 'approved-partners'
+  // Every request goes through the vendor's cloud and the account connected to it.
+  | 'vendor-cloud'
+  // Every request goes to the vendor's own gateway.
+  | 'vendor-gateway'
+  // Own keys are set on the vendor's account and run by its servers.
+  | 'vendor-account'
+
 /** Structured recovery details paired with a failed plan limits read. */
 export interface LimitsErrorAction {
   kind: 'verify-account'
@@ -860,6 +873,7 @@ export interface AgyIsolationInfo {
 export type AgentProtocol =
   | 'acp'
   | 'acp-folders'
+  | 'acp-providers'
   | 'claude-sdk'
   | 'cline-sdk'
   | 'codex-app-server'
@@ -928,6 +942,8 @@ export interface AgentStatus {
   balance?: AgentProvider['usage']
   balances?: ProviderBalance[]
   limitsReason?: LimitsReason
+  /** Why the harness cannot take a model API; set only for one that cannot. */
+  modelApiReason?: ModelApiReason
   /** Legacy flag sent by older hosts when per-agent Antigravity plan-limit reading was turned off. */
   limitsOff?: boolean
   /** True when the agent's official/native source is disabled in Model Providers settings. */

@@ -7,6 +7,7 @@ import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { errorMessage, host } from '@renderer/lib/host'
 import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
 import { focusSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
+import { normalizeSubagentModel } from './model'
 
 export { subagentRunning }
 
@@ -28,6 +29,8 @@ export interface SubagentDigest {
   durationMs: number | null
   stopReason: StopReason | null
   canCancel: boolean
+  /** The model id the sub-agent reported, or null when unknown. */
+  model: string | null
 }
 
 export interface SubagentProgress {
@@ -43,6 +46,7 @@ export function digestOf(
   entries: readonly (ThreadEntry | undefined)[],
   complete: boolean,
   canCancel: boolean,
+  model: string | null = null,
 ): SubagentDigest {
   const steps: SubagentStep[] = []
   let durationMs: number | null = null
@@ -63,7 +67,14 @@ export function digestOf(
       stopReason = entry.stopReason
     }
   }
-  return { steps, tools: complete ? steps.length : null, durationMs, stopReason, canCancel }
+  return {
+    steps,
+    tools: complete ? steps.length : null,
+    durationMs,
+    stopReason,
+    canCancel,
+    model: normalizeSubagentModel(model),
+  }
 }
 
 /**
@@ -127,6 +138,7 @@ export function readSubagent(
         snapshot.entries,
         snapshot.older === null,
         snapshot.session.subagent?.canCancel ?? false,
+        snapshot.session.subagent?.model ?? null,
       ),
     })
     // The oldest read goes first: a Map keeps the order of insertion.
@@ -159,6 +171,7 @@ export function useSubagentDigest(childId: string | undefined): SubagentDigest |
         state.order.map((id) => state.byId[id]),
         replica.older === null && replica.gap === null,
         state.session.subagent?.canCancel ?? false,
+        state.session.subagent?.model ?? null,
       )
     }
     return read?.digest ?? null
@@ -193,6 +206,7 @@ export function useSubagentDigests(ids: readonly string[]): Record<string, Subag
           state.order.map((entryId) => state.byId[entryId]),
           replica.older === null && replica.gap === null,
           state.session.subagent?.canCancel ?? false,
+          state.session.subagent?.model ?? null,
         )
         digestsOfState.set(state, digest)
       }

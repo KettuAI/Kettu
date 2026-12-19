@@ -565,3 +565,105 @@ describe('readFingerprint bounded lstat concurrency', () => {
     expect(mutatedResult.fingerprint).not.toBe(result.fingerprint)
   })
 })
+
+describe('GitService.status probe failure vs confirmed non-Git / unborn distinction (#6913)', () => {
+  it('returns stale: false without error for confirmed non-Git and unborn repos', async () => {
+    const nonGitExec: Exec = async () => ({
+      code: 128,
+      stdout: '',
+      stderr: 'fatal: not a git repository (or any of the parent directories): .git\n',
+      failure: null,
+      message: '',
+    })
+    const nonGitService = createGitService({ env: {}, log: () => {} }, { exec: nonGitExec })
+    const nonGit = await nonGitService.status('/mock/plain')
+    expect(nonGit.repo).toBeNull()
+    expect(nonGit.stale).toBe(false)
+    expect(nonGit.error).toBeUndefined()
+    await nonGitService.dispose()
+
+    const unbornExec: Exec = async (_file, args) => {
+      const cmd = args[0]
+      if (cmd === 'rev-parse') return ok(`${REPO}\n${GIT_DIR}\n${GIT_DIR}\n`)
+      if (cmd === 'status') return ok('# branch.oid (initial)\0# branch.head main\0')
+      return ok('')
+    }
+    const unbornService = createGitService({ env: {}, log: () => {} }, { exec: unbornExec })
+    const unborn = await unbornService.status(REPO)
+    expect(unborn.repo).not.toBeNull()
+    expect(unborn.head.oid).toBeNull()
+    expect(unborn.stale).toBe(false)
+    expect(unborn.error).toBeUndefined()
+    await unbornService.dispose()
+  })
+
+  it.each<{ label: string; failResult: ExecResult }>([
+    {
+      label: 'timeout',
+      failResult: {
+        code: null,
+        stdout: '',
+        stderr: '',
+        failure: 'timeout',
+        message: 'timed out',
+      },
+    },
+    {
+      label: 'permission error',
+      failResult: {
+        code: 128,
+        stdout: '',
+        stderr: 'fatal: cannot open .git/HEAD: Permission denied\n',
+        failure: null,
+        message: '',
+      },
+    },
+    {
+      label: 'index lock',
+      failResult: {
+        code: 128,
+        stdout: '',
+        stderr: "fatal: Unable to create '/mock/repo/.git/index.lock': File exists.\n",
+        failure: null,
+        message: '',
+      },
+    },
+    {
+      label: 'dubious ownership',
+      failResult: {
+        code: 128,
+        stdout: '',
+        stderr: "fatal: detected dubious ownership in repository at '/mock/repo'\n",
+        failure: null,
+        message: '',
+      },
+    },
+  ])(
+    'marks initial git status $label as stale with error and recovers on retry',
+    async ({ failResult }) => {
+      const repo = createMockGitRepo()
+      let shouldFail = true
+      const exec: Exec = async (file, args, opts) => {
+        if (shouldFail && file === 'git' && (args[0] === 'rev-parse' || args[0] === 'status')) {
+          return failResult
+        }
+        return repo.exec(file, args, opts)
+      }
+      const service = createGitService({ env: {}, log: () => {} }, { exec })
+
+      const failed = await service.status(REPO)
+      expect(failed.repo).toBeNull()
+      expect(failed.stale).toBe(true)
+      expect(failed.error).toBeTruthy()
+
+      shouldFail = false
+      const recovered = await service.status(REPO)
+      expect(recovered.repo).not.toBeNull()
+      expect(recovered.head.oid).toBe(OID_1)
+      expect(recovered.stale).toBe(false)
+      expect(recovered.error).toBeUndefined()
+
+      await service.dispose()
+    },
+  )
+})

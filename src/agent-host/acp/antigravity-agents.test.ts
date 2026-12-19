@@ -2,9 +2,10 @@
 // with `--gemini-dir` and keeps agy's token in a file there, never in the keychain entry the
 // default agent and the user's terminal `agy` share.
 
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
@@ -17,9 +18,10 @@ import {
 } from '../antigravity-token'
 import type { ProgramOptions, ProgramRun } from '../adapter-install'
 import type { LaunchSpec } from '../catalog'
-import type { AgentConnection } from '../connection'
+import type { AgentConnection, AgentInit } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { ProcessDriver } from '../driver'
+import { HostError } from '../errors'
 import type { Env } from '../find-command'
 import { EnvironmentService } from '../shell-env'
 import { TextRing } from '../ring'
@@ -828,5 +830,508 @@ describe('an added Google Antigravity agent', () => {
     await expect(agents.refreshLimits('antigravity')).resolves.toBeUndefined()
     expect(runProgram).not.toHaveBeenCalled()
     await agents.stopAll()
+  })
+
+  it('stops an idle isolated Antigravity runtime before removing local token files (#7319)', async () => {
+    const dir = await tempFolder('kettu-agy-logout-order-')
+    const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const folder = path.join(dir, 'agents', 'antigravity~work')
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const tokenFile = antigravityTokenFile(folder, platform)
+    await mkdir(path.dirname(tokenFile), { recursive: true })
+    await writeFile(
+      tokenFile,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.work',
+          refresh_token: '1//work',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        id_token_email: 'work@example.com',
+      }),
+      'utf8',
+    )
+
+    const root = await tempFolder('kettu-agy-logout-order-host-')
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const events: string[] = []
+    let tokenExistedDuringStop = false
+    const init: AgentInit = {
+      protocolVersion: 1,
+      name: 'antigravity',
+      version: '1.5.32',
+      capabilities: {
+        loadSession: true,
+        listSessions: true,
+        resumeSession: true,
+        closeSession: true,
+        deleteSession: false,
+        forkSession: true,
+        forkAtMessage: true,
+        ownTitles: null,
+        logout: true,
+        steering: true,
+        mcpHttp: true,
+        mcpSse: false,
+        mcpStdio: true,
+        prompt: { image: true, audio: false, embeddedContext: true },
+      },
+      authMethods: [
+        { id: 'oauth-personal', name: 'Sign in with Google', type: 'agent', args: [], env: {} },
+      ],
+      raw: {},
+    }
+    const settings: HostSettings = {
+      locale: 'en',
+      initialSetupDone: true,
+      agents: { antigravity: { enabled: true, binaryPath: program } },
+      addedAgents: [{ id: 'antigravity~work', name: 'Work', configDir: folder, created: true }],
+      disabledAgents: [],
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: DEFAULT_SETTINGS.startModes,
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+
+    const agents = new AgentManager({
+      catalog: [ANTIGRAVITY],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          let exit!: () => void
+          const exited = new Promise<{ code: number; signal: null }>((resolve) => {
+            exit = () => resolve({ code: 0, signal: null })
+          })
+          const run = {
+            pid: null,
+            startedAt: 0,
+            exited,
+            hasExited: false,
+            stop: async () => {
+              events.push('stop')
+              tokenExistedDuringStop = await stat(tokenFile)
+                .then(() => true)
+                .catch(() => false)
+              run.hasExited = true
+              exit()
+              return { code: 0, signal: null }
+            },
+            kill: async () => {
+              run.hasExited = true
+              exit()
+            },
+            transport: {} as never,
+          }
+          return run
+        },
+      },
+      settings: () => settings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      drivers: {
+        acp: {
+          kind: 'process',
+          connect: () =>
+            ({
+              initialize: async () => init,
+              logout: async () => {
+                events.push('connection.logout')
+              },
+              close: () => {},
+            }) as unknown as AgentConnection,
+        },
+      },
+      probeCli: async () => ({ version: '1.5.32' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    await agents.detectAll()
+    await agents.ensureReady('antigravity~work')
+    expect(agents.status('antigravity~work').signIn).toBe('signed-in')
+
+    await agents.logout('antigravity~work')
+
+    expect(events).toEqual(['connection.logout', 'stop'])
+    expect(tokenExistedDuringStop).toBe(true)
+    await expect(readFile(tokenFile, 'utf8')).rejects.toThrow()
+    const after = agents.status('antigravity~work')
+    expect(after.signIn).toBe('required')
+    expect(after.account).toBeNull()
+    expect(after.isolation?.tokenPresent).toBe(false)
+    await agents.stopAll()
+  })
+
+  it('surfaces local token deletion errors without marking isolated Antigravity signed out, and succeeds on retry (#7319)', async () => {
+    const dir = await tempFolder('kettu-agy-logout-fail-')
+    const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const folder = path.join(dir, 'agents', 'antigravity~work')
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const tokenFile = antigravityTokenFile(folder, platform)
+    await mkdir(path.dirname(tokenFile), { recursive: true })
+    await writeFile(
+      tokenFile,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.work',
+          refresh_token: '1//work',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        id_token_email: 'work@example.com',
+      }),
+      'utf8',
+    )
+
+    const { agents } = await manager(program, folder, { version: '1.5.32' })
+    const accountChanged = vi.fn(async () => {})
+    agents.hooks = {
+      liveSessions: () => 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged,
+      optionsKnown: () => true,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+    await agents.detectAll()
+    expect(agents.status('antigravity~work')).toMatchObject({
+      signIn: 'signed-in',
+      canLogout: true,
+      account: { email: 'work@example.com' },
+      isolation: { tokenPresent: true },
+    })
+
+    // Use real directory-permission EACCES on non-root POSIX so the token file itself remains
+    // readable and undeletable on disk; fall back to a blocking directory at the unified token
+    // path on Windows/root so the failure is still enforced by the real filesystem.
+    const usePosixReadOnlyDir = process.platform !== 'win32' && process.getuid?.() !== 0
+    const cliDir = path.dirname(tokenFile)
+    const blockingUnifiedDir = antigravityUnifiedTokenFile(folder, platform)
+    if (usePosixReadOnlyDir) {
+      await chmod(cliDir, 0o500)
+    } else {
+      await mkdir(blockingUnifiedDir, { recursive: true })
+    }
+
+    try {
+      let caught: unknown
+      try {
+        await agents.logout('antigravity~work')
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(HostError)
+      const hostErr = caught as HostError
+      expect(hostErr.code).toBe('agent_error')
+      const expectedPath = usePosixReadOnlyDir ? tokenFile : blockingUnifiedDir
+      expect(hostErr.message).toContain(expectedPath)
+      expect(hostErr.data).toMatchObject({
+        failedPaths: expect.arrayContaining([expectedPath]),
+        remoteLogoutSucceeded: false,
+      })
+
+      // Slot must NOT be marked signed out while local sign-in removal failed.
+      const stillSignedIn = agents.status('antigravity~work')
+      expect(stillSignedIn.signIn).toBe('signed-in')
+      expect(stillSignedIn.account?.email).toBe('work@example.com')
+      expect(stillSignedIn.isolation?.tokenPresent).toBe(true)
+      expect(stillSignedIn.canLogout).toBe(true)
+      expect(accountChanged).not.toHaveBeenCalled()
+      if (usePosixReadOnlyDir) {
+        expect((await stat(tokenFile)).isFile()).toBe(true)
+      }
+    } finally {
+      if (usePosixReadOnlyDir) {
+        await chmod(cliDir, 0o700)
+      } else {
+        await rm(blockingUnifiedDir, { recursive: true, force: true })
+      }
+    }
+
+    // Once the filesystem error is resolved, retrying logout removes the token and signs out.
+    await agents.logout('antigravity~work')
+    await expect(readFile(tokenFile, 'utf8')).rejects.toThrow()
+    const afterRetry = agents.status('antigravity~work')
+    expect(afterRetry.signIn).toBe('required')
+    expect(afterRetry.account).toBeNull()
+    expect(afterRetry.isolation?.tokenPresent).toBe(false)
+    expect(accountChanged).toHaveBeenCalledWith('antigravity~work')
+    await agents.stopAll()
+  })
+
+  it('reports partial sign-out when remote logout succeeds or fails against local cleanup (#7319)', async () => {
+    const makeRuntimeManager = async (options: {
+      remoteLogout: (hooks: { authState?: (state: 'unauthenticated') => void }) => Promise<void>
+    }) => {
+      const dir = await tempFolder('kettu-agy-logout-partial-')
+      const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+      await writeFile(program, '')
+      await chmod(program, 0o755)
+      const folder = path.join(dir, 'agents', 'antigravity~work')
+      const platform: Platform =
+        process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
+      const tokenFile = antigravityTokenFile(folder, platform)
+      await mkdir(path.dirname(tokenFile), { recursive: true })
+      await writeFile(
+        tokenFile,
+        JSON.stringify({
+          token: {
+            access_token: 'ya29.work',
+            refresh_token: '1//work',
+            expiry: '2099-01-01T00:00:00Z',
+          },
+          auth_method: 'oauth-personal',
+          id_token_email: 'work@example.com',
+        }),
+        'utf8',
+      )
+
+      const root = await tempFolder('kettu-agy-logout-partial-host-')
+      const nodeRuntime = { command: process.execPath, env: {} }
+      const init: AgentInit = {
+        protocolVersion: 1,
+        name: 'antigravity',
+        version: '1.5.32',
+        capabilities: {
+          loadSession: true,
+          listSessions: true,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: true,
+          forkAtMessage: true,
+          ownTitles: null,
+          logout: true,
+          steering: true,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [
+          { id: 'oauth-personal', name: 'Sign in with Google', type: 'agent', args: [], env: {} },
+        ],
+        raw: {},
+      }
+      const settings: HostSettings = {
+        locale: 'en',
+        initialSetupDone: true,
+        agents: { antigravity: { enabled: true, binaryPath: program } },
+        addedAgents: [{ id: 'antigravity~work', name: 'Work', configDir: folder, created: true }],
+        disabledAgents: [],
+        proxy: DEFAULT_SETTINGS.proxy,
+        git: DEFAULT_SETTINGS.git,
+        mcp: DEFAULT_SETTINGS.mcp,
+        marketplace: DEFAULT_SETTINGS.marketplace,
+        startModes: DEFAULT_SETTINGS.startModes,
+        idleSessions: DEFAULT_SETTINGS.idleSessions,
+        workflow: DEFAULT_SETTINGS.workflow,
+        startedSessions: DEFAULT_SETTINGS.startedSessions,
+        usage: { fromComputer: false },
+        sessionTitles: true,
+        promptSuggestions: true,
+        continueAfterLimit: true,
+        agentPasswords: false,
+        lightModel: { mode: 'small' },
+        defaultAgent: null,
+        computerUse: DEFAULT_SETTINGS.computerUse,
+        downloadService: false,
+      }
+      const agents = new AgentManager({
+        catalog: [ANTIGRAVITY],
+        platform,
+        nodeRuntime,
+        appVersion: '0.0.0-test',
+        env: new EnvironmentService({
+          platform,
+          nodeRuntime,
+          baseEnv: { PATH: '', HOME: root },
+          resolve: async ({ baseEnv }) => ({
+            env: baseEnv,
+            source: 'inherited',
+            shell: null,
+            durationMs: 0,
+            warning: null,
+          }),
+          probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+        }),
+        diagnostics: new Diagnostics(),
+        launcher: {
+          launch: () => {
+            let exit!: () => void
+            const exited = new Promise<{ code: number; signal: null }>((resolve) => {
+              exit = () => resolve({ code: 0, signal: null })
+            })
+            const run = {
+              pid: null,
+              startedAt: 0,
+              exited,
+              hasExited: false,
+              stop: async () => {
+                run.hasExited = true
+                exit()
+                return { code: 0, signal: null }
+              },
+              kill: async () => {
+                run.hasExited = true
+                exit()
+              },
+              transport: {} as never,
+            }
+            return run
+          },
+        },
+        settings: () => settings,
+        reportsDir: path.join(root, 'reports'),
+        adaptersDir: root,
+        drivers: {
+          acp: {
+            kind: 'process',
+            connect: (_transport, context) =>
+              ({
+                initialize: async () => init,
+                logout: () => options.remoteLogout(context.hooks),
+                close: () => {},
+              }) as unknown as AgentConnection,
+          },
+        },
+        probeCli: async () => ({ version: '1.5.32' }),
+        status: () => {},
+        processes: () => {},
+        authCommands: () => {},
+      })
+      await agents.detectAll()
+      await agents.ensureReady('antigravity~work')
+      return { agents, folder, platform, tokenFile }
+    }
+
+    // 1. Remote logout succeeds (even emitting authState('unauthenticated')), but local cleanup fails.
+    {
+      const { agents, folder, platform, tokenFile } = await makeRuntimeManager({
+        remoteLogout: async (hooks) => {
+          hooks.authState?.('unauthenticated')
+        },
+      })
+      const blockingDir = antigravityUnifiedTokenFile(folder, platform)
+      const usePosixReadOnlyDir = process.platform !== 'win32' && process.getuid?.() !== 0
+      const cliDir = path.dirname(tokenFile)
+      if (usePosixReadOnlyDir) await chmod(cliDir, 0o500)
+      else await mkdir(blockingDir, { recursive: true })
+      try {
+        let caught: unknown
+        try {
+          await agents.logout('antigravity~work')
+        } catch (error) {
+          caught = error
+        }
+        expect(caught).toBeInstanceOf(HostError)
+        const hostErr = caught as HostError
+        expect(hostErr.message).toContain('signed out remotely')
+        expect(hostErr.data).toMatchObject({ remoteLogoutSucceeded: true })
+        const status = agents.status('antigravity~work')
+        expect(status.signIn).toBe('signed-in')
+        expect(status.account?.email).toBe('work@example.com')
+        expect(status.isolation?.tokenPresent).toBe(true)
+      } finally {
+        if (usePosixReadOnlyDir) await chmod(cliDir, 0o700)
+        else await rm(blockingDir, { recursive: true, force: true })
+        await agents.stopAll()
+      }
+    }
+
+    // 2. Remote logout rejects, while local cleanup succeeds -> disk state is signed-out AND error surfaces.
+    {
+      const { agents, tokenFile } = await makeRuntimeManager({
+        remoteLogout: async () => {
+          throw new Error('remote revoke timeout')
+        },
+      })
+      let caught: unknown
+      try {
+        await agents.logout('antigravity~work')
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(HostError)
+      const hostErr = caught as HostError
+      expect(hostErr.message).toContain('remote revoke timeout')
+      expect(hostErr.data).toMatchObject({ localRemoved: true, remoteLogoutSucceeded: false })
+      await expect(readFile(tokenFile, 'utf8')).rejects.toThrow()
+      const status = agents.status('antigravity~work')
+      expect(status.signIn).toBe('required')
+      expect(status.account).toBeNull()
+      expect(status.isolation?.tokenPresent).toBe(false)
+      await agents.stopAll()
+    }
+
+    // 3. Both remote logout and local cleanup fail -> error surfaces both and slot stays signed in.
+    {
+      const { agents, folder, platform, tokenFile } = await makeRuntimeManager({
+        remoteLogout: async () => {
+          throw new Error('remote logout refused')
+        },
+      })
+      const blockingDir = antigravityUnifiedTokenFile(folder, platform)
+      const usePosixReadOnlyDir = process.platform !== 'win32' && process.getuid?.() !== 0
+      const cliDir = path.dirname(tokenFile)
+      if (usePosixReadOnlyDir) await chmod(cliDir, 0o500)
+      else await mkdir(blockingDir, { recursive: true })
+      try {
+        let caught: unknown
+        try {
+          await agents.logout('antigravity~work')
+        } catch (error) {
+          caught = error
+        }
+        expect(caught).toBeInstanceOf(HostError)
+        const hostErr = caught as HostError
+        expect(hostErr.message).toContain('remote logout refused')
+        expect(hostErr.data).toMatchObject({ remoteLogoutSucceeded: false })
+        const status = agents.status('antigravity~work')
+        expect(status.signIn).toBe('signed-in')
+        expect(status.account?.email).toBe('work@example.com')
+        expect(status.isolation?.tokenPresent).toBe(true)
+      } finally {
+        if (usePosixReadOnlyDir) await chmod(cliDir, 0o700)
+        else await rm(blockingDir, { recursive: true, force: true })
+        await agents.stopAll()
+      }
+    }
   })
 })

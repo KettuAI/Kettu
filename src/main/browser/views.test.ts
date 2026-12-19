@@ -5,11 +5,18 @@ import { join } from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/settings'
-import { MAX_SESSION_TABS, type BrowserBounds, type BrowserState } from '@shared/browser'
+import {
+  MAX_SESSION_TABS,
+  type BrowserBounds,
+  type BrowserOriginAnswer,
+  type BrowserState,
+} from '@shared/browser'
 import type { SurfaceControl } from '@shared/control'
 
 class FakeDebugger extends EventEmitter {
   private attached = false
+  sendCommandHandler:
+    ((method: string, params?: Record<string, unknown>) => Promise<unknown>) | null = null
 
   isAttached(): boolean {
     return this.attached
@@ -23,7 +30,8 @@ class FakeDebugger extends EventEmitter {
     this.attached = false
   }
 
-  async sendCommand(): Promise<unknown> {
+  async sendCommand(method: string, params?: Record<string, unknown>): Promise<unknown> {
+    if (this.sendCommandHandler) return this.sendCommandHandler(method, params)
     return {}
   }
 }
@@ -35,10 +43,22 @@ class FakeWebContents extends EventEmitter {
   readonly debugger = new FakeDebugger()
   readonly ipc = new EventEmitter() as EventEmitter & { handle: ReturnType<typeof vi.fn> }
   readonly mainFrame = { url: 'file:///overlay.html' }
+  historyEntries: { url: string }[] = []
+  historyIndex = -1
+  goBackCount = 0
+  goBackHandler: (() => void) | null = null
+  reloadCount = 0
+  reloadHandler: (() => void) | null = null
   readonly navigationHistory = {
-    canGoBack: () => false,
-    canGoForward: () => false,
-    goBack: () => {},
+    canGoBack: () => this.historyIndex > 0,
+    canGoForward: () =>
+      this.historyIndex >= 0 && this.historyIndex < this.historyEntries.length - 1,
+    getActiveIndex: () => this.historyIndex,
+    getEntryAtIndex: (index: number) => this.historyEntries[index],
+    goBack: () => {
+      this.goBackCount += 1
+      this.goBackHandler?.()
+    },
     goForward: () => {},
   }
   readonly loadedUrls: string[] = []
@@ -72,6 +92,11 @@ class FakeWebContents extends EventEmitter {
 
   async loadFile(path: string): Promise<void> {
     this.loadedUrls.push(path)
+  }
+
+  reload(): void {
+    this.reloadCount += 1
+    this.reloadHandler?.()
   }
 
   send(): void {}
@@ -263,7 +288,7 @@ vi.mock('electron', () => ({
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 
 const { BrowserOriginStore } = await import('./origins')
-const { BrowserViews } = await import('./views')
+const { BrowserViews, NAVIGATION_TIMEOUT_MS } = await import('./views')
 const { ExternalBrowserManager } = await import('./external')
 const { BrowserTools } = await import('./tools')
 
@@ -277,7 +302,10 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     }
   })
 
-  async function setup(initialWindow: FakeBrowserWindow | null = null) {
+  async function setup(
+    initialWindow: FakeBrowserWindow | null = null,
+    options?: { idleReleaseMs?: number },
+  ) {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-views-reattach-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     const origins = await BrowserOriginStore.load(dir)
@@ -286,6 +314,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     const hiddenWindows: FakeBrowserWindow[] = []
     const states: BrowserState[] = []
     const originRequests: { id: number; sessionId: string; origin: string }[] = []
+    const originAnswers: { id: number; sessionId: string; decision: BrowserOriginAnswer }[] = []
 
     const views = new BrowserViews({
       window: () => activeWindow as unknown as BrowserWindow | null,
@@ -300,10 +329,14 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       originAsked: (request) => {
         originRequests.push(request)
       },
+      originAnswered: (request) => {
+        originAnswers.push(request)
+      },
       control: () => currentControl,
       send: (state) => {
         states.push(state)
       },
+      ...(options?.idleReleaseMs !== undefined ? { idleReleaseMs: options.idleReleaseMs } : {}),
     })
 
     const external = new ExternalBrowserManager({
@@ -358,6 +391,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       states,
       hiddenWindows,
       originRequests,
+      originAnswers,
       setVisibleWindow(next: FakeBrowserWindow | null) {
         activeWindow = next
       },
@@ -902,5 +936,387 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     views.setDevToolsBounds(sessionId, null)
     views.setDevToolsBounds(sessionId, dtBounds)
     expect(dtView.visible).toBe(true)
+  })
+
+  it('load() returns closed error without allocating an orphan WebContentsView when the tab closes during askFor() (#7048)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests, originAnswers } = await setup(win)
+    const sessionId = 'sess-load-close-during-ask'
+    views.setStrictOrigins(sessionId, true)
+    views.show(sessionId, null, false)
+
+    // Keep a second tab open so closing the agent tab hits the multi-tab closeTab() path.
+    expect(views.newTab(sessionId)).toBeTruthy()
+    const agentTabId = views.agentNewTab(sessionId)!
+    expect(agentTabId).toBeTruthy()
+    expect(createdViews).toHaveLength(0)
+
+    // 1. Closing the agent tab while askFor() is pending cancels its prompt and never creates a view.
+    const pendingClose = views.load(sessionId, 'https://closed-during-ask.example/page')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(originRequests).toHaveLength(1)
+    const firstReq = originRequests[0]!
+    expect(views.origins.requestOf(sessionId)?.id).toBe(firstReq.id)
+
+    views.closeTab(sessionId, agentTabId)
+    expect(await pendingClose).toEqual({ ok: false, error: 'The page closed.' })
+    expect(originAnswers).toContainEqual(
+      expect.objectContaining({ id: firstReq.id, sessionId, decision: 'deny' }),
+    )
+    expect(views.origins.requestOf(sessionId)).toBeNull()
+    expect(createdViews).toHaveLength(0)
+    expect(win.childViews.size).toBe(0)
+
+    // A stale Allow click for the cancelled request must neither grant the origin nor allocate a view.
+    views.answerOrigin(sessionId, firstReq.id, 'session')
+    expect(views.origins.needsAsking(sessionId, 'https://closed-during-ask.example/other')).toBe(
+      true,
+    )
+    expect(createdViews).toHaveLength(0)
+
+    // 2. Same-turn race where Allow resolves right before closeTab() runs: still returns closed
+    // without calling create(tab) or attaching an orphan WebContentsView.
+    const agentTab2 = views.agentNewTab(sessionId)!
+    const pendingRace = views.load(sessionId, 'https://approved-then-closed.example/page')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(originRequests).toHaveLength(2)
+    const secondReq = originRequests[1]!
+
+    views.answerOrigin(sessionId, secondReq.id, 'session')
+    views.closeTab(sessionId, agentTab2)
+    expect(await pendingRace).toEqual({ ok: false, error: 'The page closed.' })
+    expect(createdViews).toHaveLength(0)
+    expect(win.childViews.size).toBe(0)
+  })
+
+  it('load() returns closed error before prompting if the tab closes during fix() sizing (#7048)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests } = await setup(win)
+    const sessionId = 'sess-load-fix-race'
+    views.setStrictOrigins(sessionId, true)
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 400, y: 80, width: 640, height: 720, radius: 10 })
+
+    // Open a user tab (choice: fit) and promote it to agent target without running fix() yet,
+    // plus a second tab so closing tabA takes the multi-tab path.
+    const tabA = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/a')
+    views.allowTab(sessionId, tabA, true)
+    expect(views.newTab(sessionId)).toBeTruthy()
+    views.selectTab(sessionId, tabA)
+    expect(views.agentTab(sessionId)).toBe(tabA)
+
+    const viewA = createdViews.find((v) => v.webContents.url === 'http://127.0.0.1:3000/a')!
+    let resolveSizing: (() => void) | null = null
+    viewA.webContents.debugger.sendCommandHandler = (method) => {
+      if (method === 'Emulation.setDeviceMetricsOverride') {
+        return new Promise((resolve) => {
+          resolveSizing = () => resolve({})
+        })
+      }
+      return Promise.resolve({})
+    }
+
+    const viewsBefore = createdViews.length
+    const pending = views.load(sessionId, 'https://never-asked.example/page')
+    expect(resolveSizing).not.toBeNull()
+    views.closeTab(sessionId, tabA)
+    resolveSizing!()
+
+    expect(await pending).toEqual({ ok: false, error: 'The page closed.' })
+    expect(originRequests.filter((r) => r.sessionId === sessionId)).toHaveLength(0)
+    expect(createdViews).toHaveLength(viewsBefore)
+  })
+
+  it('reloadAndWait() handles tab close, self-close, idle release during askFor(), and reload() throws without TypeError or leaking 30s timers (#7048)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests } = await setup(win, { idleReleaseMs: 50 })
+    const sessionId = 'sess-reload-liveness'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 200, y: 40, width: 800, height: 700, radius: 8 })
+
+    function trackNavigationTimers() {
+      const active = new Set<ReturnType<typeof setTimeout>>()
+      const realSetTimeout = globalThis.setTimeout
+      const realClearTimeout = globalThis.clearTimeout
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        ...args: unknown[]
+      ) => {
+        const handle = Reflect.apply(realSetTimeout, globalThis, args) as ReturnType<
+          typeof setTimeout
+        >
+        if (args[1] === NAVIGATION_TIMEOUT_MS) active.add(handle)
+        return handle
+      }) as typeof setTimeout)
+      const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((
+        handle: ReturnType<typeof setTimeout> | undefined,
+      ) => {
+        if (handle !== undefined) active.delete(handle)
+        return realClearTimeout(handle)
+      }) as typeof clearTimeout)
+      return {
+        active,
+        delay: (ms: number) => new Promise<void>((resolve) => realSetTimeout(resolve, ms)),
+        restore: () => {
+          setTimeoutSpy.mockRestore()
+          clearTimeoutSpy.mockRestore()
+        },
+      }
+    }
+
+    const navTimers = trackNavigationTimers()
+
+    try {
+      // Keep a background user tab so single-tab closes stay on the multi-tab path.
+      const keepTabId = views.newTab(sessionId)!
+
+      // 1. Tab closed via closeTab() while reloadAndWait() awaits askFor().
+      const tab1 = views.agentNewTab(sessionId)!
+      views.setStrictOrigins(sessionId, false)
+      views.navigate(sessionId, 'https://reload-close.example/app')
+      const view1 = createdViews.at(-1)!
+      views.setStrictOrigins(sessionId, true)
+
+      const pendingClose = views.reloadAndWait(sessionId)
+      expect(originRequests).toHaveLength(1)
+      views.closeTab(sessionId, tab1)
+      expect(await pendingClose).toEqual({ ok: false, error: 'The page closed.' })
+      expect(view1.webContents.reloadCount).toBe(0)
+      expect(navTimers.active.size).toBe(0)
+
+      // 2. Allow-then-self-close race (contents.close() -> closedItself()) before askFor() resumes.
+      const tab2 = views.agentNewTab(sessionId)!
+      views.setStrictOrigins(sessionId, false)
+      views.navigate(sessionId, 'https://reload-self-close.example/app')
+      const view2 = createdViews.at(-1)!
+      views.setStrictOrigins(sessionId, true)
+
+      const pendingSelfClose = views.reloadAndWait(sessionId)
+      const req2 = originRequests.at(-1)!
+      views.answerOrigin(sessionId, req2.id, 'session')
+      view2.webContents.close()
+      expect(await pendingSelfClose).toEqual({ ok: false, error: 'The page closed.' })
+      expect(view2.webContents.reloadCount).toBe(0)
+      expect(navTimers.active.size).toBe(0)
+      expect(views.agentTabs(sessionId).tabs.some((t) => t.id === tab2)).toBe(false)
+
+      // 3. Tab idle-released (tab.view === null, tab.released === true) while awaiting askFor().
+      const tab3 = views.agentNewTab(sessionId)!
+      views.setStrictOrigins(sessionId, false)
+      views.navigate(sessionId, 'https://reload-idle.example/app')
+      const view3 = createdViews.at(-1)!
+      view3.webContents.emit('did-stop-loading')
+      views.setStrictOrigins(sessionId, true)
+
+      // Switch visible selection to keepTabId so tab3 is hidden and eligible for idle release.
+      views.selectTab(sessionId, keepTabId)
+      const pendingIdle = views.reloadAndWait(sessionId)
+      const req3 = originRequests.at(-1)!
+
+      // Wait for idleReleaseMs (50ms) to release tab3's view while askFor() is pending.
+      await navTimers.delay(90)
+      expect(views.tabContents(tab3)).toBeNull()
+
+      views.answerOrigin(sessionId, req3.id, 'session')
+      expect(await pendingIdle).toEqual({
+        ok: false,
+        error: 'The page was released to save memory.',
+      })
+      expect(view3.webContents.reloadCount).toBe(0)
+      expect(navTimers.active.size).toBe(0)
+
+      // 4. Synchronous reload() failure settles and clears its 30s navigation timeout immediately.
+      const tab4 = views.agentNewTab(sessionId)!
+      views.selectTab(sessionId, tab4)
+      views.setStrictOrigins(sessionId, false)
+      views.navigate(sessionId, 'http://127.0.0.1:3000/reload-throw')
+      const view4 = createdViews.at(-1)!
+      view4.webContents.reloadHandler = () => {
+        throw new Error('reload exploded')
+      }
+      expect(await views.reloadAndWait(sessionId)).toEqual({
+        ok: false,
+        error: 'reload exploded',
+      })
+      expect(navTimers.active.size).toBe(0)
+      expect(views.agentTabs(sessionId).tabs.some((t) => t.id === tab4)).toBe(true)
+    } finally {
+      navTimers.restore()
+    }
+  })
+
+  it('backAndWait() handles tab close, idle release, destroyed webContents, lost history, and goBack() throws without leaking 30s timers (#7048)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests } = await setup(win, { idleReleaseMs: 50 })
+    const sessionId = 'sess-back-liveness'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 200, y: 40, width: 800, height: 700, radius: 8 })
+
+    const activeNavTimers = new Set<ReturnType<typeof setTimeout>>()
+    const realSetTimeout = globalThis.setTimeout
+    const realClearTimeout = globalThis.clearTimeout
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      ...args: unknown[]
+    ) => {
+      const handle = Reflect.apply(realSetTimeout, globalThis, args) as ReturnType<
+        typeof setTimeout
+      >
+      if (args[1] === NAVIGATION_TIMEOUT_MS) activeNavTimers.add(handle)
+      return handle
+    }) as typeof setTimeout)
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((
+      handle: ReturnType<typeof setTimeout> | undefined,
+    ) => {
+      if (handle !== undefined) activeNavTimers.delete(handle)
+      return realClearTimeout(handle)
+    }) as typeof clearTimeout)
+
+    const makeHistoryTab = (prevUrl: string) => {
+      const tabId = views.agentNewTab(sessionId)!
+      views.selectTab(sessionId, tabId)
+      views.setStrictOrigins(sessionId, false)
+      views.navigate(sessionId, 'http://127.0.0.1:3000/current')
+      const view = createdViews.at(-1)!
+      view.webContents.emit('did-stop-loading')
+      view.webContents.historyEntries = [{ url: prevUrl }, { url: 'http://127.0.0.1:3000/current' }]
+      view.webContents.historyIndex = 1
+      views.setStrictOrigins(sessionId, true)
+      return { tabId, view }
+    }
+
+    try {
+      const keepTabId = views.newTab(sessionId)!
+
+      // 1. Tab closed via closeTab() during askFor().
+      const c1 = makeHistoryTab('https://back-close.example/prev')
+      const pending1 = views.backAndWait(sessionId)
+      views.closeTab(sessionId, c1.tabId)
+      expect(await pending1).toEqual({ ok: false, error: 'The page closed.' })
+      expect(c1.view.webContents.goBackCount).toBe(0)
+      expect(activeNavTimers.size).toBe(0)
+
+      // 2. Allow-then-close same-turn race during askFor().
+      const c2 = makeHistoryTab('https://back-race.example/prev')
+      const pending2 = views.backAndWait(sessionId)
+      const req2 = originRequests.at(-1)!
+      views.answerOrigin(sessionId, req2.id, 'session')
+      views.closeTab(sessionId, c2.tabId)
+      expect(await pending2).toEqual({ ok: false, error: 'The page closed.' })
+      expect(c2.view.webContents.goBackCount).toBe(0)
+      expect(activeNavTimers.size).toBe(0)
+
+      // 3. Tab idle-released (tab.view === null) during askFor() before approval.
+      const c3 = makeHistoryTab('https://back-idle.example/prev')
+      views.selectTab(sessionId, keepTabId)
+      const pending3 = views.backAndWait(sessionId)
+      const req3 = originRequests.at(-1)!
+      await new Promise((resolve) => realSetTimeout(resolve, 90))
+      expect(views.tabContents(c3.tabId)).toBeNull()
+      views.answerOrigin(sessionId, req3.id, 'session')
+      expect(await pending3).toEqual({
+        ok: false,
+        error: 'The page was released to save memory.',
+      })
+      expect(c3.view.webContents.goBackCount).toBe(0)
+      expect(activeNavTimers.size).toBe(0)
+
+      // 4. WebContents marked destroyed without removing the tab during askFor().
+      const c4 = makeHistoryTab('https://back-destroyed.example/prev')
+      const pending4 = views.backAndWait(sessionId)
+      const req4 = originRequests.at(-1)!
+      c4.view.webContents.destroyed = true
+      views.answerOrigin(sessionId, req4.id, 'session')
+      expect(await pending4).toEqual({ ok: false, error: 'The page closed.' })
+      expect(c4.view.webContents.goBackCount).toBe(0)
+      expect(activeNavTimers.size).toBe(0)
+
+      // 5. History no longer has a previous entry by the time askFor() is approved.
+      const c5 = makeHistoryTab('https://back-empty-history.example/prev')
+      const pending5 = views.backAndWait(sessionId)
+      const req5 = originRequests.at(-1)!
+      c5.view.webContents.historyIndex = 0
+      views.answerOrigin(sessionId, req5.id, 'session')
+      expect(await pending5).toEqual({ ok: false, error: 'There is no page before this one.' })
+      expect(c5.view.webContents.goBackCount).toBe(0)
+      expect(activeNavTimers.size).toBe(0)
+
+      // 6. Synchronous goBack() failure settles cleanly and clears its 30s timer immediately.
+      const c6 = makeHistoryTab('http://127.0.0.1:3000/prev')
+      c6.view.webContents.goBackHandler = () => {
+        throw new Error('goBack exploded')
+      }
+      expect(await views.backAndWait(sessionId)).toEqual({
+        ok: false,
+        error: 'goBack exploded',
+      })
+      expect(activeNavTimers.size).toBe(0)
+    } finally {
+      setTimeoutSpy.mockRestore()
+      clearTimeoutSpy.mockRestore()
+    }
+  })
+
+  it('cancels only the closed tab prompt in navigationWanted() and preserves shared-origin approval for other live tabs (#7048)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests, originAnswers, setControl } = await setup(win)
+    const sessionId = 'sess-shared-origin-cancel'
+    views.setStrictOrigins(sessionId, true)
+    views.show(sessionId, null, false)
+    setControl({ kind: 'agent', acting: true })
+
+    // Tab 1 opens a local page and triggers navigationWanted() for a shared external origin.
+    const tab1 = views.agentNewTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/tab1')
+    const view1 = createdViews.at(-1)!
+    const navEvent = { preventDefault: vi.fn() }
+    view1.webContents.emit('will-navigate', navEvent, 'https://shared.example/from-tab1')
+    expect(navEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(originRequests).toHaveLength(1)
+    const tab1Req = originRequests[0]!
+
+    // Tab 2 awaits load() on the exact same shared origin, overwriting the pane's active prompt.
+    const tab2 = views.agentNewTab(sessionId)!
+    const pendingTab2 = views.load(sessionId, 'https://shared.example/from-tab2')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(originRequests).toHaveLength(2)
+    const tab2Req = originRequests[1]!
+    expect(views.origins.requestOf(sessionId)?.id).toBe(tab2Req.id)
+
+    const viewsBeforeClose = createdViews.length
+    // Closing Tab 2 cancels only Tab 2's prompt and restores Tab 1's prompt without touching Tab 1.
+    views.closeTab(sessionId, tab2)
+    expect(await pendingTab2).toEqual({ ok: false, error: 'The page closed.' })
+    expect(createdViews).toHaveLength(viewsBeforeClose)
+    expect(originAnswers).toContainEqual(
+      expect.objectContaining({ id: tab2Req.id, sessionId, decision: 'deny' }),
+    )
+    expect(views.origins.requestOf(sessionId)).toEqual({
+      id: tab1Req.id,
+      origin: 'https://shared.example',
+      decision: null,
+    })
+
+    // Approving Tab 1's restored prompt opens the shared origin in Tab 1 cleanly.
+    views.answerOrigin(sessionId, tab1Req.id, 'session')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(view1.webContents.loadedUrls.at(-1)).toBe('https://shared.example/from-tab1')
+    expect(views.origins.needsAsking(sessionId, 'https://shared.example/another')).toBe(false)
+    expect(views.agentTabs(sessionId).tabs.map((t) => t.id)).toEqual([tab1])
+
+    // Self-closing Tab 1 while another tab stays open cancels Tab 1's navigationWanted() prompt
+    // and never allocates an orphan view even if Allow raced with close in the same turn.
+    expect(views.newTab(sessionId)).toBeTruthy()
+    const navEvent2 = { preventDefault: vi.fn() }
+    view1.webContents.emit('will-navigate', navEvent2, 'https://self-closed-nav.example/next')
+    const nav2Req = originRequests.at(-1)!
+    expect(nav2Req.origin).toBe('https://self-closed-nav.example')
+    const viewsBeforeSelfClose = createdViews.length
+    view1.webContents.close()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(views.origins.requestOf(sessionId)).toBeNull()
+    expect(originAnswers).toContainEqual(
+      expect.objectContaining({ id: nav2Req.id, sessionId, decision: 'deny' }),
+    )
+    expect(createdViews).toHaveLength(viewsBeforeSelfClose)
   })
 })

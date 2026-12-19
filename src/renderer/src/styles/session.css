@@ -4738,20 +4738,28 @@
   padding-top: 5px;
   border-top: calc(var(--border-width) * 0.5) solid var(--border-subtle);
 }
-.ks-family__finished-toggle {
+.ks-family__finished-head {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  width: 100%;
+  gap: var(--space-1);
   min-width: 0;
-  padding: 6px 8px 6px 10px;
+  height: 30px;
+}
+.ks-family__finished-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px 0 10px;
   border: 0;
   border-radius: calc(var(--radius) * 4 / 3);
   background: transparent;
   font-size: calc(11.5px * var(--type-scale-caption));
   font-weight: var(--weight-medium);
   line-height: 16px;
-  color: var(--shell-muted);
+  color: var(--text-tertiary);
   text-align: left;
   cursor: pointer;
   transition:
@@ -4769,8 +4777,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 16px;
-  color: var(--shell-muted);
+  width: 14px;
+  color: inherit;
   transition: transform var(--duration-sm) ease;
 }
 .ks-family__finished-toggle[data-expanded] .ks-family__finished-chevron {
@@ -4783,10 +4791,44 @@
 }
 .ks-family__finished-count {
   flex: none;
-  margin-left: auto;
-  font-size: var(--text-caption);
-  line-height: 17px;
+  font-size: calc(11.5px * var(--type-scale-caption));
+  line-height: 16px;
   color: var(--text-tertiary);
+}
+.ks-family__finished-archive {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  height: 22px;
+  margin-right: 4px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  font-size: calc(11.5px * var(--type-scale-caption));
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ks-family__finished-archive:hover:not(:disabled) {
+  background: var(--bg-selected);
+  color: var(--fill-ink);
+}
+.ks-family__finished-archive:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ks-family__finished-archive:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .ks-family__finished-panel {
   display: flex;
@@ -6141,6 +6183,9 @@
 }
 .ks-subagent__head:hover {
   background: var(--thread-hover);
+}
+.ks-subagent__head:active {
+  background: var(--pressed);
 }
 .ks-subagent__icon {
   color: var(--thread-muted);

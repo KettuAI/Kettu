@@ -10,13 +10,22 @@ import {
   File02Icon,
   Flag02Icon,
   InformationCircleIcon,
+  LayoutLeftIcon,
+  Message01Icon,
   MoreHorizontalIcon,
+  Notification01Icon,
   PlugSocketIcon,
   RefreshIcon,
+  Search01Icon,
+  Settings01Icon,
+  SparklesIcon,
   Tick02Icon,
+  UserIcon,
   UserMultiple02Icon,
   ViewIcon,
+  Wrench01Icon,
 } from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -29,8 +38,10 @@ import {
   type BundleRef,
   type CommunityWorkflow,
 } from '@shared/market-community'
-import type { MarketListing, PublishAdds, PublishKind } from '@shared/market-publish'
+import type { MarketListing, PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer } from '@shared/marketplace'
+import { cleanItemCopy } from '@shared/marketplace-item'
+import { stepName } from '@shared/workflow'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -52,6 +63,7 @@ import {
 import { RunSettings } from './run-settings'
 import { installServer, installSkill, updateCommunityServer, updateCommunitySkill } from './actions'
 import { ConnectionControls } from './connect'
+import { DiscoverEntryItem } from './discover-views'
 import { formatPublisherLabel } from './discover-model'
 import { useBusy, useInstallsLabel } from './hooks'
 import { BundleInstallButton, BundleNote, BundleUpdateButton } from './bundle-install'
@@ -59,24 +71,29 @@ import { CommunityRow } from './community-row'
 import { McpInstallDialog } from './install-dialogs'
 import {
   backLabelForTab,
+  mcpExamplePrompts,
   mcpNeedsFromSpec,
   mcpRunsSummary,
+  mcpSignInFactText,
   pluginSandboxNeeds,
+  skillExamplePrompts,
   type NeedItem,
 } from './item-page-model'
 import {
   BeforeYouInstallBox,
-  CheckCapabilityList,
+  ItemCardList,
   ItemFactsStrip,
   ItemHero,
   ItemHostsSection,
   PublisherBox,
+  SingleColumnMoreSection,
+  TryAskingSection,
   WorkflowStepsStrip,
   WorksWithValue,
+  type CardListRow,
   type FactItem,
 } from './item-page-parts'
 import { KeptControls, Runs } from './listing'
-import { CommunityDiscoverCard } from './market-card'
 import {
   runBatchHostInstall,
   useMarketplaceScopeInfo,
@@ -239,8 +256,33 @@ export function CommunityListingPage({
       </ListingFrame>
     )
   }
+  const kindCrumb = (() => {
+    switch (page.listing.listing.kind) {
+      case 'agent-plugin':
+      case 'plugin':
+        return { label: t('page.tabs.plugins'), tab: 'plugins' as const }
+      case 'workflow':
+        return { label: t('page.tabs.workflow'), tab: 'workflow' as const }
+      case 'skill':
+        return { label: t('page.tabs.skills'), tab: 'skills' as const }
+      case 'theme':
+        return { label: t('page.tabs.themes'), tab: 'themes' as const }
+      case 'mcp-server':
+        return { label: t('sections.mcp'), tab: 'mcp' as const }
+    }
+  })()
   return (
-    <ListingFrame back={back} label={backLabel} rise>
+    <ListingFrame
+      back={back}
+      label={backLabel}
+      crumb={kindCrumb.label}
+      onCrumb={() =>
+        openMarketplace({
+          tab: tab === 'installed' ? 'installed' : kindCrumb.tab,
+        })
+      }
+      rise
+    >
       <Listed
         listing={page.listing.listing}
         server={page.listing.server}
@@ -457,27 +499,6 @@ function Unlisted({ id, takenDown, back }: { id: string; takenDown: boolean; bac
   )
 }
 
-function pluginAddsList(
-  adds: PublishAdds[] | undefined,
-  t: ReturnType<typeof useTranslation<'marketplace'>>['t'],
-): { title: string; detail: string }[] {
-  const known = new Set([
-    'skills',
-    'servers',
-    'commands',
-    'roles',
-    'workflows',
-    'themes',
-    'templates',
-  ])
-  return (adds ?? [])
-    .filter((group) => group.items.length > 0 && known.has(group.label))
-    .map((group) => ({
-      title: t(`redesign.adds.${group.label as 'skills'}`),
-      detail: group.items.join(', '),
-    }))
-}
-
 function Listed({
   listing,
   server,
@@ -630,12 +651,15 @@ function ListedOther({
         ? installsLabel(listing.installs)
         : null
   const updated = Date.parse(listing.updatedAt)
+  const formatUpdated = (ts: number) => {
+    const label = mediumAgo(ts)
+    return label ? label.charAt(0).toUpperCase() + label.slice(1) : label
+  }
 
   const ofAdds = (label: string) =>
     listing.adds?.find((group) => group.label === label)?.items ?? []
   const pluginHasScript = addsTags(listing.adds).some((tag) => tag.kind === 'script')
   const pluginScriptPerms = ofAdds('script')
-  const pluginAddItems = pluginAddsList(listing.adds, t)
 
   const wf = workflowPreview.flow?.workflow ?? null
   const localizedListing =
@@ -655,6 +679,79 @@ function ListedOther({
   const wfWaitCount = wf ? wf.steps.filter(waitsForYou).length : ofAdds('waits').length
   const wfTools = [...ofAdds('servers'), ...ofAdds('skills')]
 
+  const PLUGIN_ADD_ICONS: Readonly<Record<string, IconSvgElement>> = {
+    botChannels: Message01Icon,
+    channels: Notification01Icon,
+    settings: Settings01Icon,
+    actions: Search01Icon,
+    views: LayoutLeftIcon,
+    tools: Wrench01Icon,
+    servers: PlugSocketIcon,
+    skills: SparklesIcon,
+  }
+  const pluginAddRows: CardListRow[] = (listing.adds ?? [])
+    .filter((group) => group.items.length > 0 && group.label !== 'script')
+    .map((group) => {
+      const titleKey = `redesign.adds.${group.label as 'skills'}` as 'redesign.adds.skills'
+      const known =
+        group.label === 'skills' ||
+        group.label === 'servers' ||
+        group.label === 'tools' ||
+        group.label === 'views' ||
+        group.label === 'actions' ||
+        group.label === 'channels' ||
+        group.label === 'botChannels' ||
+        group.label === 'settings' ||
+        group.label === 'commands' ||
+        group.label === 'roles' ||
+        group.label === 'workflows' ||
+        group.label === 'themes' ||
+        group.label === 'templates'
+      return {
+        key: group.label,
+        icon: PLUGIN_ADD_ICONS[group.label] ?? SparklesIcon,
+        title: known ? t(titleKey) : group.label,
+        detail: group.items.join(', '),
+      }
+    })
+  const pluginDomains = pluginScriptPerms
+    .filter((p) => p.startsWith('network:'))
+    .map((p) => p.slice('network:'.length))
+  const hasBotChannels = ofAdds('botChannels').length > 0
+  const hasPluginSettings = ofAdds('settings').length > 0
+  const hasPluginChannels = ofAdds('channels').length > 0
+  const pluginSetupSteps: CardListRow[] =
+    listing.kind === 'agent-plugin' && (hasPluginSettings || hasBotChannels || hasPluginChannels)
+      ? [
+          {
+            key: 'step-1',
+            stepNumber: 1,
+            title: t('itemPage.plugin.setUpStep1Title'),
+            detail: t('itemPage.plugin.setUpStep1Detail'),
+          },
+          {
+            key: 'step-2',
+            stepNumber: 2,
+            title: t('itemPage.plugin.setUpStep2Title'),
+            detail: t('itemPage.plugin.setUpStep2Detail'),
+          },
+          {
+            key: 'step-3',
+            stepNumber: 3,
+            title: t('itemPage.plugin.setUpStep3Title'),
+            detail: t('itemPage.plugin.setUpStep3Detail'),
+          },
+        ]
+      : []
+
+  const firstWaitStepName = (() => {
+    if (wf) {
+      const first = wf.steps.find(waitsForYou)
+      return first ? stepName(wf, first.id, locale) : null
+    }
+    return ofAdds('waits')[0] ?? null
+  })()
+
   const facts: FactItem[] = (() => {
     if (listing.kind === 'workflow') {
       const items: FactItem[] = []
@@ -665,38 +762,59 @@ function ListedOther({
         })
       }
       items.push({
-        label: t('redesign.workflow.youDecide'),
+        label: t('itemPage.facts.waitsForYou'),
         value:
           wfWaitCount === 0
             ? t('redesign.workflow.decideNone')
             : wfWaitCount === 1
-              ? t('redesign.workflow.decideOnce')
-              : t('redesign.workflow.decideMany', { count: wfWaitCount }),
+              ? firstWaitStepName
+                ? t('itemPage.workflow.waitsAtStep', { step: firstWaitStepName })
+                : t('redesign.workflow.decideOnce')
+              : t('itemPage.workflow.waitsMany', { count: wfWaitCount }),
+      })
+      items.push({
+        label: t('itemPage.facts.agents'),
+        value: <WorksWithValue label={t('itemPage.workflow.anyAgent')} />,
       })
       items.push({
         label: t('listing.facts.version'),
-        value: <span className="mx-mono">{listing.version}</span>,
+        value: listing.version,
       })
       if (!Number.isNaN(updated)) {
-        items.push({ label: t('listing.facts.updated'), value: mediumAgo(updated) })
+        items.push({ label: t('listing.facts.updated'), value: formatUpdated(updated) })
       }
       return items
     }
 
     if (listing.kind === 'agent-plugin') {
-      const summary = pluginAddItems
-        .map((i) => i.title)
-        .slice(0, 3)
-        .join(', ')
+      const worksWith = hasBotChannels ? (
+        t('itemPage.plugin.worksWithBots')
+      ) : ofAdds('skills').length > 0 ||
+        ofAdds('servers').length > 0 ||
+        ofAdds('tools').length > 0 ? (
+        <WorksWithValue />
+      ) : (
+        t('itemPage.plugin.worksWithKettu')
+      )
       return [
-        { label: t('listing.facts.worksWith'), value: <WorksWithValue /> },
-        ...(summary ? [{ label: t('redesign.plugin.addsToKettu'), value: summary }] : []),
+        { label: t('listing.facts.worksWith'), value: worksWith },
+        {
+          label: t('redesign.item.runs'),
+          value: pluginHasScript ? t('itemPage.runs.sandbox') : t('itemPage.runs.noScript'),
+        },
+        {
+          label: t('itemPage.facts.reaches'),
+          value:
+            pluginDomains.length > 0
+              ? pluginDomains.join(', ')
+              : t('itemPage.plugin.reachesNowhere'),
+        },
         {
           label: t('listing.facts.version'),
-          value: <span className="mx-mono">{listing.version}</span>,
+          value: listing.version,
         },
         ...(!Number.isNaN(updated)
-          ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+          ? [{ label: t('listing.facts.updated'), value: formatUpdated(updated) }]
           : []),
       ]
     }
@@ -705,12 +823,13 @@ function ListedOther({
       return [
         { label: t('listing.facts.worksWith'), value: <WorksWithValue /> },
         { label: t('redesign.item.runs'), value: t('redesign.skill.textOnly') },
+        { label: t('itemPage.facts.source'), value: `@${listing.handle}` },
         {
           label: t('listing.facts.version'),
-          value: <span className="mx-mono">{listing.version}</span>,
+          value: listing.version,
         },
         ...(!Number.isNaN(updated)
-          ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+          ? [{ label: t('listing.facts.updated'), value: formatUpdated(updated) }]
           : []),
       ]
     }
@@ -719,10 +838,10 @@ function ListedOther({
       return [
         {
           label: t('listing.facts.version'),
-          value: <span className="mx-mono">{listing.version}</span>,
+          value: listing.version,
         },
         ...(!Number.isNaN(updated)
-          ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+          ? [{ label: t('listing.facts.updated'), value: formatUpdated(updated) }]
           : []),
       ]
     }
@@ -730,14 +849,23 @@ function ListedOther({
     return [
       { label: t('listing.facts.worksWith'), value: <WorksWithValue /> },
       ...(server
-        ? [{ label: t('redesign.item.runs'), value: mcpRunsSummary(server.spec, t) }]
+        ? [
+            {
+              label: t('redesign.item.runs'),
+              value: mcpRunsSummary(server.spec, t, publisherName),
+            },
+            {
+              label: t('itemPage.facts.signIn'),
+              value: mcpSignInFactText(server.spec, localizedName, t),
+            },
+          ]
         : []),
       {
         label: t('listing.facts.version'),
-        value: <span className="mx-mono">{listing.version}</span>,
+        value: listing.version,
       },
       ...(!Number.isNaN(updated)
-        ? [{ label: t('listing.facts.updated'), value: mediumAgo(updated) }]
+        ? [{ label: t('listing.facts.updated'), value: formatUpdated(updated) }]
         : []),
     ]
   })()
@@ -752,11 +880,24 @@ function ListedOther({
           tone: 'ok',
         },
       ]
-      if (wf && wf.steps.length > 1) {
+      if (wfStepCount > 1) {
         list.push({
           icon: UserMultiple02Icon,
           title: t('redesign.workflow.usesAgents'),
           detail: t('redesign.workflow.usesAgentsDetail'),
+        })
+      }
+      if (wfWaitCount > 0) {
+        list.push({
+          icon: UserIcon,
+          title:
+            wfWaitCount === 1
+              ? t('itemPage.workflow.stopsOnceTitle')
+              : t('itemPage.workflow.stopsManyTitle', { count: wfWaitCount }),
+          detail:
+            wfWaitCount === 1
+              ? t('itemPage.workflow.stopsOnceDetail')
+              : t('itemPage.workflow.stopsManyDetail'),
         })
       }
       if (wfTools.length > 0) {
@@ -769,7 +910,10 @@ function ListedOther({
       return list
     }
     if (listing.kind === 'agent-plugin') {
-      return pluginSandboxNeeds(pluginHasScript, pluginScriptPerms, t)
+      return pluginSandboxNeeds(pluginHasScript, pluginScriptPerms, t, {
+        hasBotChannels,
+        hasSettings: hasPluginSettings,
+      })
     }
     if (listing.kind === 'skill') {
       return [
@@ -1041,21 +1185,36 @@ function ListedOther({
             />
           )}
 
-          {listing.kind === 'agent-plugin' && (
-            <CheckCapabilityList heading={t('redesign.plugin.whatItAdds')} items={pluginAddItems} />
+          {listing.kind === 'agent-plugin' && pluginAddRows.length > 0 && (
+            <ItemCardList heading={t('itemPage.plugin.whatItAdds')} items={pluginAddRows} />
+          )}
+
+          {listing.kind === 'agent-plugin' && pluginSetupSteps.length > 0 && (
+            <ItemCardList heading={t('itemPage.plugin.setUpHeading')} items={pluginSetupSteps} />
+          )}
+
+          {listing.kind === 'mcp-server' && server && (
+            <TryAskingSection prompts={mcpExamplePrompts(server.id, localizedName, t)} />
           )}
 
           {listing.kind === 'skill' && (
             <>
-              <h2>{t('redesign.skill.whenAgentsUse')}</h2>
-              <p className="mx-prose">{t('skill.howItWorks')}</p>
+              <section>
+                <h2>{t('redesign.skill.whenAgentsUse')}</h2>
+                <p className="mx-prose">{t('skill.howItWorks')}</p>
+              </section>
+              <TryAskingSection prompts={skillExamplePrompts(localizedName, t)} />
             </>
           )}
 
           {resolvedAbout && (
-            <>
+            <section>
               <div className="mx-about-head">
-                <h2>{t('redesign.item.about')}</h2>
+                <h2>
+                  {listing.kind === 'workflow'
+                    ? t('itemPage.workflow.whenToUse')
+                    : t('redesign.item.about')}
+                </h2>
                 {resolvedAbout.englishFallback && (
                   <span className="mx-pill" title={t('redesign.item.originalLanguageHint')}>
                     {t('redesign.item.originalEnglish')}
@@ -1066,23 +1225,25 @@ function ListedOther({
                 className="mx-prose mx-prose--pre"
                 lang={resolvedAbout.englishFallback ? 'en' : undefined}
               >
-                {resolvedAbout.text}
+                {cleanItemCopy(resolvedAbout.text)}
               </p>
-            </>
+            </section>
           )}
 
           {listing.kind === 'mcp-server' &&
             (server ? (
-              <div style={{ marginTop: resolvedAbout ? 24 : 0 }}>
+              <section>
                 <ServerRuns listing={listing} server={server} />
-              </div>
+              </section>
             ) : bundle ? (
-              <div style={{ marginTop: resolvedAbout ? 24 : 0 }}>
+              <section>
                 <BundleRuns listing={listing} bundle={bundle} />
-              </div>
+              </section>
             ) : (
               <p className="k-mkt-section-note">{t('community.cannotRun')}</p>
             ))}
+
+          <Related listing={listing} tab={tab} />
         </div>
 
         <aside className="mx-side">
@@ -1090,7 +1251,11 @@ function ListedOther({
           <PublisherBox
             name={publisherName}
             verified={listing.official}
-            subtitle={`@${listing.handle}`}
+            subtitle={
+              listing.official
+                ? `@${listing.handle} · ${t('itemPage.officialPublisher')}`
+                : `@${listing.handle}`
+            }
             onOpenPublisher={
               preview
                 ? undefined
@@ -1119,12 +1284,11 @@ function ListedOther({
         />
       )}
       {pluginInstall.dialogs}
-      <Related listing={listing} tab={tab} />
     </>
   )
 }
 
-/** Others of the same publisher, else of the same kind, rendered with the unified 3-column card. */
+/** Related listings of the same kind, rendered as single-column Discover rows inside the main column. */
 function Related({ listing, tab }: { listing: MarketListing; tab: MarketplaceTab }) {
   const { t } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
@@ -1132,28 +1296,37 @@ function Related({ listing, tab }: { listing: MarketListing; tab: MarketplaceTab
     useShallow((s) => s.communityPages[communityScopeKey({})]?.items ?? []),
   )
   const others = items.filter((item) => item.id !== listing.id)
-  const same = others.filter((item) => item.handle === listing.handle)
-  const shown = (
-    same.length > 0 ? same : others.filter((item) => item.kind === listing.kind)
-  ).slice(0, 3)
+  const sameKind = others.filter((item) => item.kind === listing.kind)
+  const shown = (sameKind.length > 0 ? sameKind : others).slice(0, 3)
   if (shown.length === 0) return null
-  const richThemes = shown.every((item) => item.kind === 'theme')
+  const heading =
+    listing.kind === 'agent-plugin' || listing.kind === 'plugin'
+      ? t('itemPage.morePlugins')
+      : listing.kind === 'workflow'
+        ? t('itemPage.moreWorkflows')
+        : listing.kind === 'skill'
+          ? t('itemPage.moreSkills')
+          : listing.kind === 'theme'
+            ? t('itemPage.moreThemes')
+            : t('itemPage.moreLikeThis')
   return (
-    <section className="mx-sec">
-      <div className="mx-sec__head">
-        <h2>{t('redesign.item.oftenInstalled')}</h2>
-      </div>
-      <div className="mx-grid">
-        {shown.map((item) => (
-          <CommunityDiscoverCard
-            key={item.id}
-            item={item}
-            tab={tab}
-            themeCard={richThemes ? 'rich' : 'compact'}
-          />
-        ))}
-      </div>
-    </section>
+    <SingleColumnMoreSection heading={heading}>
+      {shown.map((item, idx) => (
+        <DiscoverEntryItem
+          key={item.id}
+          entry={{
+            kind: 'community',
+            key: `community:${item.id}`,
+            title: item.name,
+            subject: communitySubject(item),
+            item,
+          }}
+          tab={tab}
+          variant="row"
+          first={idx === 0}
+        />
+      ))}
+    </SingleColumnMoreSection>
   )
 }
 

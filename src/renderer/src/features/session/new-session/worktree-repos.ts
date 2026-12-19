@@ -78,9 +78,17 @@ export function collectWorktreeRepoCandidates({
     const live = statusByKey.get(key)
     const summary = summaryByKey.get(key)
 
-    // Exclude repositories known to have no commits yet or that failed git probing.
-    if (live && (!live.repo || live.head.oid === null)) continue
-    if (!live && (summary?.failed || summary?.unborn)) continue
+    // Exclude repositories confirmed to have no commits yet or that failed git probing,
+    // without letting an older stale live probe hide a fresh healthy repository summary.
+    const liveValid = Boolean(live?.repo && live.head.oid)
+    const liveConfirmedIneligible = Boolean(
+      live && !live.stale && (!live.repo || live.head.oid === null),
+    )
+    const liveProbeFailed = Boolean(live && live.stale && (!live.repo || live.head.oid === null))
+    if (liveConfirmedIneligible) continue
+    if (!liveValid && (summary?.failed || summary?.unborn || (liveProbeFailed && !summary))) {
+      continue
+    }
 
     const branch = live?.repo
       ? (live.head.branch ?? live.head.oid?.slice(0, 7) ?? null)
@@ -137,6 +145,23 @@ export function resolveSelectedWorktreeRepos(
 }
 
 /**
+ * Looks up the raw `GitStatus` entry for `repoPath` from the Git store map (including `repo: null`
+ * and `stale: true` entries), tolerating path normalization differences.
+ */
+export function findRawGitStatus(
+  statusMap: Readonly<Record<string, GitStatus>> | undefined,
+  repoPath: string | null | undefined,
+): GitStatus | undefined {
+  if (!statusMap || !repoPath) return undefined
+  const direct = statusMap[repoPath]
+  if (direct) return direct
+  for (const [key, status] of Object.entries(statusMap)) {
+    if (sameRepoPath(key, repoPath)) return status
+  }
+  return undefined
+}
+
+/**
  * Looks up a live `GitStatus` for `repoPath` from the Git store map, tolerating path
  * normalization differences (such as trailing slashes or Windows drive casing).
  */
@@ -144,15 +169,8 @@ export function findGitStatus(
   statusMap: Readonly<Record<string, GitStatus>> | undefined,
   repoPath: string | null | undefined,
 ): GitStatus | null {
-  if (!statusMap || !repoPath) return null
-  const direct = statusMap[repoPath]
-  if (direct) return direct.repo ? direct : null
-  for (const [key, status] of Object.entries(statusMap)) {
-    if (sameRepoPath(key, repoPath)) {
-      return status.repo ? status : null
-    }
-  }
-  return null
+  const status = findRawGitStatus(statusMap, repoPath)
+  return status?.repo ? status : null
 }
 
 /**

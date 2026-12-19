@@ -599,6 +599,7 @@ export function resolveSessionAlwaysAllowAction(input: {
   heuristicRisky: boolean
   options: readonly { id: string; kind: PermissionKind }[]
   allowFullAccess?: boolean
+  hasEnforcedGate?: boolean
 }): SessionAlwaysAllowAction | null {
   const {
     agentId,
@@ -613,6 +614,7 @@ export function resolveSessionAlwaysAllowAction(input: {
     heuristicRisky,
     options,
     allowFullAccess = true,
+    hasEnforcedGate = false,
   } = input
 
   if (!isPlainToolRequest) return null
@@ -636,9 +638,14 @@ export function resolveSessionAlwaysAllowAction(input: {
   const modeId = modeOptionIdFor(agentId)
   const option = config.find((o) => o.id === modeId && o.type === 'select')
   if (!option) {
-    // Legacy or minimal Pi workflow step sessions without a live mode config option still enforce
-    // tool permissions in-process through Kettu's gate, so fall back to the session gate allow.
-    return harness === 'pi' && origin === 'task' ? { kind: 'gate' } : null
+    // Kettu-gated Pi sessions without a live mode config option (workflow steps, or delegated
+    // user sub-sessions while Pi permission modes are off) still enforce tool permissions
+    // in-process through Kettu's gate, so fall back to the session gate allow (restricted to
+    // safe requests on user sub-sessions so sensitive/risky prompts stay guarded).
+    if (harness === 'pi' && origin === 'task') return { kind: 'gate' }
+    return harness === 'pi' && origin === 'user' && hasEnforcedGate && risk === 'safe'
+      ? { kind: 'gate' }
+      : null
   }
   if (option.idleOnly || typeof option.value !== 'string') return null
 

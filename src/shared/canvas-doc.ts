@@ -138,10 +138,22 @@ export type CanvasOp =
   | { op: 'remove'; id: string }
   | { op: 'order'; id: string; index: number }
 
-export class CanvasError extends Error {}
+export type CanvasErrorCode = 'invalid' | 'too_large'
 
-function fail(message: string): never {
-  throw new CanvasError(message)
+const CANVAS_TOO_LARGE = 'the canvas document is too large'
+
+export class CanvasError extends Error {
+  constructor(
+    message: string,
+    readonly code: CanvasErrorCode = 'invalid',
+  ) {
+    super(message)
+    this.name = 'CanvasError'
+  }
+}
+
+function fail(message: string, code: CanvasErrorCode = 'invalid'): never {
+  throw new CanvasError(message, code)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -448,7 +460,7 @@ function checkLinks(doc: {
  * and pages may leave out their place, which `placePages` fills in.
  */
 export function parseCanvasDoc(json: string): CanvasDoc {
-  if (json.length > CANVAS_LIMITS.chars) fail('the canvas document is too large')
+  if (json.length > CANVAS_LIMITS.chars) fail(CANVAS_TOO_LARGE, 'too_large')
   let raw: unknown
   try {
     raw = JSON.parse(json)
@@ -480,9 +492,14 @@ export function parseCanvasDoc(json: string): CanvasDoc {
   return placePages(loose)
 }
 
-/** The document as stored: stable key order, two-space indents, so versions diff well. */
+/**
+ * The document as stored: stable key order, two-space indents, so versions diff well.
+ * Refuses any document whose stored form exceeds `CANVAS_LIMITS.chars`, matching `parseCanvasDoc`.
+ */
 export function stringifyCanvasDoc(doc: CanvasDoc): string {
-  return JSON.stringify(doc, null, 2) + '\n'
+  const json = JSON.stringify(doc, null, 2) + '\n'
+  if (json.length > CANVAS_LIMITS.chars) fail(CANVAS_TOO_LARGE, 'too_large')
+  return json
 }
 
 export interface Box {
@@ -787,6 +804,8 @@ export function applyCanvasOps(start: CanvasDoc, ops: readonly CanvasOp[]): Canv
   }
   checkCounts(doc)
   checkLinks(doc)
+  // Verify the exact stored representation fits `parseCanvasDoc`'s read limit before accepting ops.
+  stringifyCanvasDoc(doc)
   return doc
 }
 

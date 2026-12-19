@@ -64,9 +64,11 @@ import {
   openWorkflowEditor,
   type MarketplaceTab,
 } from '@renderer/stores/view'
+import { cleanItemCopy } from '@shared/marketplace-item'
 import { ConfirmDialog } from './dialogs'
 import { checkCommunityListingUpdate } from './detail-update-check'
 import { useChoosableAgents } from './hooks'
+import { backLabelForTab } from './item-page-model'
 import { catalogServers, homeShort, itemKey, parentPath } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton } from './parts'
 import { PublishFolderDialog } from './publish-dialogs'
@@ -127,9 +129,17 @@ export function WorkflowListing({
   const [duplicating, setDuplicating] = useState(false)
   const [toggling, setToggling] = useState(false)
 
+  const backLabel = backLabelForTab(tab, t)
+  const wfCrumb = t('page.tabs.workflow')
+  const openWfCrumb = () =>
+    openMarketplace({
+      tab: tab === 'installed' ? 'installed' : 'workflow',
+      ...(tab === 'installed' ? { subtab: 'workflows' as const } : {}),
+    })
+
   if (!entry) {
     return (
-      <ListingFrame back={back}>
+      <ListingFrame back={back} label={backLabel} crumb={wfCrumb} onCrumb={openWfCrumb}>
         {!loaded ? (
           <ListingSkeleton />
         ) : (
@@ -158,12 +168,12 @@ export function WorkflowListing({
   const listed = listingOrigin(entry)
   const kettu = kettuPublisher(entry)
   const name = workflowName(entry, locale)
-  const description = workflowDescription(entry, locale)
+  const description = cleanItemCopy(workflowDescription(entry, locale))
   const related = entries
     .filter((e) => e.id !== entry.id && workflowGroup(e) === workflowGroup(entry))
     .slice(0, RELATED)
   return (
-    <ListingFrame back={back} rise>
+    <ListingFrame back={back} label={backLabel} crumb={wfCrumb} onCrumb={openWfCrumb} rise>
       <header className="k-mkt-head">
         <ItemTile subject={workflowSubject(entry)} size="big" />
         <span className="k-mkt-head__title">
@@ -897,7 +907,7 @@ function Facts({ entry }: { entry: WireWorkflowEntry }) {
       {origin?.kind === 'community' && (
         <span>
           <small>{t('listing.facts.version')}</small>
-          <b className="k-mkt-mono">{origin.version}</b>
+          <b>{origin.version}</b>
         </span>
       )}
       {entry.addedAt !== null && (

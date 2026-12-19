@@ -43,3 +43,33 @@ export class SharingError extends Error {
     this.name = 'SharingError'
   }
 }
+
+/**
+ * A publish failed after a remote resource may have been created, and deleting it during rollback
+ * also failed. The caller keeps `ref` for later cleanup or retry instead of losing track of it.
+ */
+export class PublishRollbackError extends SharingError {
+  constructor(
+    readonly ref: string,
+    readonly publishError: unknown,
+    readonly rollbackError: unknown,
+  ) {
+    const failure: SharingFailure =
+      publishError instanceof SharingError ? publishError.failure : 'failed'
+    const publishDetail =
+      publishError instanceof SharingError
+        ? (publishError.detail ?? publishError.message)
+        : publishError instanceof Error
+          ? publishError.message
+          : String(publishError)
+    const rollbackDetail =
+      rollbackError instanceof SharingError
+        ? (rollbackError.detail ?? rollbackError.message)
+        : rollbackError instanceof Error
+          ? rollbackError.message
+          : String(rollbackError)
+    const detail = `${publishDetail} (cleanup of Worker ${ref} also failed: ${rollbackDetail})`
+    super(failure, detail, detail)
+    this.name = 'PublishRollbackError'
+  }
+}

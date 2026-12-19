@@ -720,6 +720,12 @@ export interface SessionOptions {
    */
   enforcedPermissionMode?: WorkflowPermissionMode
   /**
+   * Allows fine-grained per-session grants (`mcp_tool`, `write_dir`, `command_prefix`) inside the
+   * adapter's permission gate for user-owned enforced sessions without an outer `routineScope`
+   * (such as delegated Pi user sub-sessions). Omitted for `routine` and `bot_work` sessions.
+   */
+  enforcedSessionGrants?: boolean
+  /**
    * Set when attaching after Kettu's own clean idle release (with no local turns, commands, or
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
    */
@@ -820,6 +826,12 @@ export interface AgentConnection {
   defaultMode?(cwd: string): Promise<string>
   /** Whether this live connection currently supports Full access mode. */
   offersFullAccess?(): boolean
+  /**
+   * How an open session titles itself, when a specific session differs from the connection-wide
+   * `capabilities.ownTitles` (for example, a Claude Code session on a custom gateway whose model
+   * cannot run `generate_session_title`). Returns `undefined` when the session is not open.
+   */
+  ownTitlesFor?(sessionId: string): OwnTitles | null | undefined
 
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */

@@ -75,13 +75,13 @@
       "exportedToast": "已导出「{{name}}」",
       "delete": "删除 Bot…"
     },
-    "chatCount_one": "{{count}} 对话",
-    "chatCount_other": "{{count}} 对话",
+    "chatCount_one": "{{count}} 个对话",
+    "chatCount_other": "{{count}} 个对话",
     "toggleChats": "展开或收起 {{name}} 的 {{count}} 个对话",
     "expandChats": "展开对话列表",
     "collapseChats": "收起对话列表",
-    "moreChats_one": "还有 {{count}} 个对话…",
-    "moreChats_other": "还有 {{count}} 个对话…",
+    "moreChats_one": "还有 {{count}} 个 · 在 Bot 页看全部",
+    "moreChats_other": "还有 {{count}} 个 · 在 Bot 页看全部",
     "line": {
       "needsYou": "等你",
       "failed": "失败",
@@ -96,7 +96,7 @@
       "offline": "{{host}} 离线",
       "private": "私密 · 只有你",
       "roleTag": "职责",
-      "emptyHint": "@{{handle}} · 随时开始对话",
+      "readyHint": "· 随时开始对话",
       "idle": "空闲"
     }
   },

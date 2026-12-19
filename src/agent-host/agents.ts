@@ -119,6 +119,7 @@ import { AntigravityLoginManager } from './antigravity-login'
 import {
   AGY_FILE_TOKEN_ENV,
   AGY_ISOLATION_MIN_VERSION,
+  AgyLocalSignInRemovalError,
   antigravityUsageProbeHome,
   isAgyTransientNetworkError,
   probeAntigravityFolder,
@@ -601,6 +602,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   clineHostPath?: string | null
   /** Where Claude Code's flag settings are written for its processes. */
   claudeSettingsDir?: string
+  /** Where the files of a session on a model provider are written, one folder per run. */
+  providerRunsDir?: string
   /** Optional home directory override (used in tests; defaults to env HOME/USERPROFILE or os.homedir). */
   homeDir?: string
   detect?(def: AgentDefinition, ctx: DetectContext): Promise<Detection>
@@ -2948,6 +2951,7 @@ export class AgentManager {
         nodeRuntime: this.deps.nodeRuntime,
         clineHostPath: this.deps.clineHostPath ?? null,
         ...(this.deps.claudeSettingsDir ? { claudeSettingsDir: this.deps.claudeSettingsDir } : {}),
+        ...(this.deps.providerRunsDir ? { providerRuns: this.deps.providerRunsDir } : {}),
         ...(folderConfigOff ? { folderConfigOff } : {}),
         ...(folderConfigOffArgs ? { folderConfigOffArgs } : {}),
         piPermissionModes: () => piPermissionModesEnabled(this.deps.settings()),
@@ -5781,7 +5785,7 @@ export class AgentManager {
     const { diagnostics, acpMessages } = this.deps
     const agentId = slot.id
     const protocol = protocolFor(slot.def, this.deps, slot.protocol)
-    const acp = protocol === 'acp' || protocol === 'acp-folders'
+    const acp = protocol === 'acp' || protocol === 'acp-folders' || protocol === 'acp-providers'
     return {
       traffic: (direction, message) => {
         diagnostics.traffic(agentId, direction, message)
@@ -5928,7 +5932,7 @@ export class AgentManager {
       account.kind === 'account' &&
       Boolean(before.label) &&
       Boolean(account.label) &&
-      (before.label !== account.label || (before.tier ?? null) !== (account.tier ?? null))
+      before.label !== account.label
     if (agyPlanChanged) {
       slot.agyStateEpoch++
       slot.agyEmail = null
@@ -5936,8 +5940,13 @@ export class AgentManager {
       slot.limitsReadAt = 0
       this.clearAntigravityLimitsDeferred(slot)
     }
+    const knownAgyEmail =
+      slot.agyEmail ??
+      (!agyPlanChanged && before?.kind === 'account' && account.kind === 'account'
+        ? before.email
+        : null)
     const enriched =
-      agyWithoutAuthStatus && slot.agyEmail ? { ...account, email: slot.agyEmail } : account
+      agyWithoutAuthStatus && knownAgyEmail ? { ...account, email: knownAgyEmail } : account
     // Grok's sign-in names no plan: the one its billing gave the same account stays.
     const named =
       enriched.label || before?.kind !== enriched.kind || before.email !== enriched.email
@@ -9406,7 +9415,7 @@ export class AgentManager {
           afterPlan !== null &&
           beforePlan.label !== '' &&
           afterPlan.label !== '' &&
-          (beforePlan.label !== afterPlan.label || beforePlan.tier !== afterPlan.tier)
+          beforePlan.label !== afterPlan.label
         const effectiveLimits =
           slot.limits.size > 0
             ? [...slot.limits.values()]
@@ -11604,12 +11613,73 @@ export class AgentManager {
     const ownHome = slot.def.id === 'antigravity' ? this.ownHome(slot) : null
     if (ownHome) {
       this.agyLogin.cancel(agentId)
+      const prevSignIn = slot.signIn
+      const prevAccount = slot.account
+      const prevTokenPresent = slot.agyTokenPresent
+      const prevEmail = slot.agyEmail
+      let remoteLogoutSucceeded = false
+      let remoteLogoutError: unknown = null
       if (slot.runtime?.init.capabilities.logout) {
-        await slot.runtime.connection.logout().catch(() => {})
+        try {
+          await slot.runtime.connection.logout()
+          remoteLogoutSucceeded = true
+        } catch (error) {
+          remoteLogoutError = error
+        }
       }
-      await removeAgyLocalSignIn(ownHome, this.deps.platform)
-      if (slot.runtime && this.hooks.liveSessions(agentId) === 0) {
+      // Stop an idle runtime before removing local credentials so the child process does not
+      // hold token files open (especially on Windows without delete sharing).
+      if (
+        (slot.runtime || slot.launched || slot.starting) &&
+        this.hooks.liveSessions(agentId) === 0
+      ) {
         await this.stopProcess(slot)
+      }
+      try {
+        await removeAgyLocalSignIn(ownHome, this.deps.platform)
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `${slot.name}: failed to remove local Antigravity sign-in files: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+        const summary = await readAgyHomeTokenSummary(ownHome, this.deps.platform)
+        let changed = false
+        if (summary.usable) {
+          if (!slot.agyTokenPresent) {
+            slot.agyTokenPresent = true
+            changed = true
+          }
+          if (slot.signIn !== 'signed-in') {
+            slot.signIn = 'signed-in'
+            changed = true
+          }
+          if (summary.email && slot.agyEmail !== summary.email) {
+            slot.agyEmail = summary.email
+            changed = true
+          }
+          if (!slot.account) {
+            slot.account =
+              prevAccount ??
+              (summary.email || summary.tierDisplayName
+                ? {
+                    kind: 'account',
+                    label: summary.tierDisplayName ?? '',
+                    email: summary.email,
+                  }
+                : null)
+            if (slot.account) changed = true
+          }
+        } else if (slot.signIn === 'required' && prevSignIn === 'signed-in') {
+          slot.signIn = prevSignIn
+          slot.account = prevAccount
+          slot.agyTokenPresent = prevTokenPresent
+          slot.agyEmail = prevEmail
+          changed = true
+        }
+        if (changed) this.emit(slot)
+        throw this.agyLocalLogoutError(slot, error, { remoteLogoutSucceeded, remoteLogoutError })
       }
       slot.signIn = 'required'
       slot.credentialExpired = false
@@ -11628,6 +11698,9 @@ export class AgentManager {
       this.clearAntigravityLimitsDeferred(slot)
       this.emit(slot)
       await this.hooks.accountChanged(agentId)
+      if (remoteLogoutError !== null) {
+        throw this.agyRemoteLogoutError(slot, remoteLogoutError)
+      }
       return
     }
     const runtime = await this.ensureReady(agentId)
@@ -11659,6 +11732,62 @@ export class AgentManager {
     }
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
+  }
+
+  private agyLocalLogoutError(
+    slot: Slot,
+    error: unknown,
+    remote: { remoteLogoutSucceeded: boolean; remoteLogoutError: unknown },
+  ): HostError {
+    const failedPaths =
+      error instanceof AgyLocalSignInRemovalError
+        ? error.failures.map((failure) => failure.path)
+        : []
+    const detail =
+      error instanceof AgyLocalSignInRemovalError
+        ? error.failures
+            .map((failure) =>
+              failure.code
+                ? `${failure.path} (${failure.code})`
+                : `${failure.path} (${failure.message})`,
+            )
+            .join(', ')
+        : error instanceof Error
+          ? error.message
+          : String(error)
+    const data = {
+      ...(failedPaths.length > 0 ? { failedPaths } : {}),
+      remoteLogoutSucceeded: remote.remoteLogoutSucceeded,
+    }
+    if (remote.remoteLogoutSucceeded) {
+      return new HostError(
+        'agent_error',
+        t('agent.agyLocalLogoutFailedAfterRemote', { agent: slot.name, detail }),
+        data,
+      )
+    }
+    if (remote.remoteLogoutError !== null) {
+      const remoteError = agentError(remote.remoteLogoutError).message
+      return new HostError(
+        'agent_error',
+        t('agent.agyLocalLogoutFailedWithRemote', { agent: slot.name, remoteError, detail }),
+        data,
+      )
+    }
+    return new HostError(
+      'agent_error',
+      t('agent.agyLocalLogoutFailed', { agent: slot.name, detail }),
+      data,
+    )
+  }
+
+  private agyRemoteLogoutError(slot: Slot, error: unknown): HostError {
+    const remoteError = agentError(error).message
+    return new HostError(
+      'agent_error',
+      t('agent.agyRemoteLogoutFailedAfterLocal', { agent: slot.name, remoteError }),
+      { localRemoved: true, remoteLogoutSucceeded: false },
+    )
   }
 
   /** Whether Kettu supports explicit local credential cleanup for this slot right now. */
@@ -12940,6 +13069,7 @@ export class AgentManager {
       ...(slot.def.id === 'deepseek' ? { balance: officialDisabled ? null : slot.balance } : {}),
       ...(!officialDisabled && slot.balances.length ? { balances: slot.balances } : {}),
       ...(limitsReason ? { limitsReason } : {}),
+      ...(slot.def.modelApi ? { modelApiReason: slot.def.modelApi.unsupported } : {}),
       ...(officialDisabled ? { officialDisabled: true } : {}),
       ...(this.hasUsableBoundProvider(slot.id) ? { hasUsableProvider: true } : {}),
       // An agent in a folder of its own keeps its sign-in and sessions apart from the vendor's apps.
@@ -13036,7 +13166,8 @@ export class AgentManager {
           // for Codex and ACP protocols, never for explicit `false` or non-ACP preferred protocols.
           return activeProtocol === 'codex-app-server' ||
             activeProtocol === 'acp' ||
-            activeProtocol === 'acp-folders'
+            activeProtocol === 'acp-folders' ||
+            activeProtocol === 'acp-providers'
             ? { listAllSessions: true }
             : {}
         })(),

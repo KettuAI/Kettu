@@ -6,6 +6,7 @@ export const DIMCODE: AgentDefinition = {
   name: 'DimCode',
   registryId: 'dimcode',
   launch: { kind: 'package', package: 'dimcode', command: 'dimcode', args: ['acp'] },
+  protocol: 'acp-providers',
   install: {
     hint: 'detect.hint.node',
     url: 'https://nodejs.org/en/download',

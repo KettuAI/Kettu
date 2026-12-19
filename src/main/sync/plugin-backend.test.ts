@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { AccountStatus } from '@shared/account'
 import {
+  isConfiguredSyncBackendAvailable,
   resolveFreePluginBackendRowState,
   resolveSyncPageMode,
   shouldShowOnboardingBackendRow,
@@ -34,7 +35,7 @@ import { HOST_FUNCTIONS } from '../../plugin-host/host-functions'
 import { PluginManager } from '../../plugin-host/plugins'
 import { InMemorySyncKeyStore } from './crypto'
 import type { LocalSyncAdapter, SyncApplyBatch } from './manager'
-import { PluginSyncStorageBackend } from './plugin-backend'
+import { createInstalledPluginSyncBackend, PluginSyncStorageBackend } from './plugin-backend'
 import {
   applyPortableSettings,
   type ExportedSyncItems,
@@ -638,5 +639,239 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
     expect(unhandledResp).toMatchObject({ ok: false })
 
     manager.clear()
+  })
+
+  it('disposes active manager, stops peer sync, and blocks startup construction when selected plugin backend is disabled or removed (#7296)', async () => {
+    const pluginId = 'p112233445577'
+    const backendId = pluginSyncBackendId(pluginId, 'webdav')
+    const { manager, dispatcher, decls } = createSandboxDispatcher({
+      [pluginId]: {
+        decl: { id: 'webdav', title: { en: 'WebDAV Vault' } },
+        source: MOCK_WEBDAV_PLUGIN_SCRIPT,
+      },
+    })
+    const originalDecl = decls.get(pluginId)!
+
+    let pluginEnabled = true
+    let invokeCount = 0
+    const createdBackendIds: string[] = []
+
+    const listPluginBackends = (): ConfigSyncBackendOption[] =>
+      pluginEnabled
+        ? [
+            {
+              id: backendId,
+              name: 'WebDAV Vault',
+              kind: 'plugin',
+              pluginId,
+              description: 'Zero-knowledge WebDAV backend',
+              requiresPro: false,
+            },
+          ]
+        : []
+
+    const officialBackend: SyncStorageBackend = {
+      id: 'kettu-cloud',
+      status: async () => ({
+        enabled: true,
+        vaultGeneration: 1,
+        cursor: 0,
+        usedBytes: 0,
+        quotaBytes: 1024 * 1024,
+      }),
+      list: async () => ({ vaultGeneration: 1, nextCursor: 0, items: [] }),
+      get: async () => null,
+      put: async () => ({
+        ok: true,
+        etag: '"off-1"',
+        revision: 1,
+        updatedAt: Date.now(),
+        vaultGeneration: 1,
+        usedBytes: 0,
+      }),
+      delete: async () => ({
+        ok: true,
+        revision: 1,
+        updatedAt: Date.now(),
+        vaultGeneration: 1,
+        usedBytes: 0,
+      }),
+      reset: async () => ({ vaultGeneration: 2, usedBytes: 0 }),
+    }
+
+    const createBackend = (id: string): SyncStorageBackend => {
+      createdBackendIds.push(id)
+      if (id === 'kettu-cloud') return officialBackend
+      return createInstalledPluginSyncBackend({
+        backendId: id,
+        availableBackends: listPluginBackends().map((item) => ({ id: item.id })),
+        invoke: (call) => {
+          invokeCount += 1
+          return dispatcher.invoke(call)
+        },
+      })
+    }
+
+    // Direct factory guard rejects missing or malformed plugin backend IDs.
+    expect(() =>
+      createInstalledPluginSyncBackend({
+        backendId,
+        availableBackends: [],
+        invoke: (call) => dispatcher.invoke(call),
+      }),
+    ).toThrow(/not installed or enabled/)
+    expect(() =>
+      createInstalledPluginSyncBackend({
+        backendId: 'plugin:invalid',
+        availableBackends: [{ id: 'plugin:invalid' }],
+        invoke: (call) => dispatcher.invoke(call),
+      }),
+    ).toThrow(/Unsupported sync storage backend/)
+
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-sync-plugin-removed-'))
+    tempDirs.push(dir)
+    const keyStore = new InMemorySyncKeyStore()
+    const adapter = new MemoryLocalAdapter()
+
+    const service = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-a',
+      getDeviceName: () => 'MacBook A',
+      getAccountStatus: () => makeFreeAccount(),
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'free-token',
+      keyStore,
+      adapter,
+      listPluginBackends,
+      createBackend,
+    })
+
+    try {
+      await service.start()
+      await service.setBackend(backendId)
+      const { state: activeState } = await service.enableFresh()
+      expect(activeState.enabled).toBe(true)
+      expect(activeState.status).toBe('idle')
+      expect(activeState.backendId).toBe(backendId)
+      expect(activeState.lastSyncAt).not.toBeNull()
+      expect(isConfiguredSyncBackendAvailable(activeState)).toBe(true)
+
+      const observed: ConfigSyncState[] = []
+      service.onChange((s) => observed.push(s))
+
+      // Disable the active plugin backend and notify the sync service.
+      pluginEnabled = false
+      decls.delete(pluginId)
+      invokeCount = 0
+      await service.onPluginBackendsChanged()
+
+      const afterDisable = observed.at(-1)!
+      expect(afterDisable.backendId).toBe(backendId)
+      expect(afterDisable.availableBackends.some((b) => b.id === backendId)).toBe(false)
+      expect(afterDisable.enabled).toBe(false)
+      expect(afterDisable.status).toBe('error')
+      expect(afterDisable.error).toContain(
+        `Sync backend plugin "${backendId}" is not installed or enabled`,
+      )
+      expect(afterDisable.lastSyncAt).toBeNull()
+      expect(isConfiguredSyncBackendAvailable(afterDisable)).toBe(false)
+      expect(resolveSyncPageMode(afterDisable)).toBe('active')
+      expect(shouldShowOnboardingBackendRow(afterDisable)).toBe(true)
+
+      // Incoming peer notifications must not invoke the removed backend.
+      service.handleIncomingPeerNotification({
+        accountId: 'acc_free_plugin',
+        sourceDeviceId: 'dev-peer',
+        vaultGeneration: 1,
+        sentAt: Date.now(),
+        changes: [
+          {
+            domain: 'settings',
+            itemId: 'appearance',
+            revision: 99,
+            deleted: false,
+            updatedAt: Date.now(),
+          },
+        ],
+      })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(invokeCount).toBe(0)
+
+      // Explicit sync actions must fail fast without calling the removed plugin backend.
+      await expect(service.syncNow()).rejects.toThrow(/not installed or enabled/)
+      await expect(service.setEnabled(true)).rejects.toThrow(/not installed or enabled/)
+      await expect(service.resetCloudVault()).rejects.toThrow(/not installed or enabled/)
+      expect(invokeCount).toBe(0)
+
+      // Restarting while the plugin is still absent must not construct a backend for it and must
+      // report the same unavailable state.
+      service.stop()
+      createdBackendIds.length = 0
+
+      const restarted = new ConfigSyncService({
+        userDataPath: dir,
+        getDeviceId: () => 'dev-a',
+        getDeviceName: () => 'MacBook A',
+        getAccountStatus: () => makeFreeAccount(),
+        isCloudEnabled: () => true,
+        getAccessToken: async () => 'free-token',
+        keyStore,
+        adapter,
+        listPluginBackends,
+        createBackend,
+      })
+
+      try {
+        await restarted.start()
+        expect(createdBackendIds).toEqual([])
+
+        const restartedState = await restarted.getState()
+        expect(restartedState.backendId).toBe(backendId)
+        expect(restartedState.enabled).toBe(false)
+        expect(restartedState.status).toBe('error')
+        expect(restartedState.error).toContain(
+          `Sync backend plugin "${backendId}" is not installed or enabled`,
+        )
+        expect(createdBackendIds).toEqual([])
+        await expect(restarted.syncNow()).rejects.toThrow(/not installed or enabled/)
+        expect(invokeCount).toBe(0)
+
+        // When the plugin finishes loading later or is re-enabled, sync recovers without losing
+        // persisted config.
+        pluginEnabled = true
+        decls.set(pluginId, originalDecl)
+        await restarted.onPluginBackendsChanged()
+        const recovered = await restarted.getState()
+        expect(recovered.enabled).toBe(true)
+        expect(recovered.status).toBe('idle')
+        expect(recovered.error).toBeNull()
+        expect(createdBackendIds).toEqual([backendId])
+
+        const syncedAfterRecovery = await restarted.syncNow()
+        expect(syncedAfterRecovery.status).toBe('idle')
+        expect(invokeCount).toBeGreaterThan(0)
+
+        // Disabling again and switching to a replacement backend clears the unavailable error.
+        pluginEnabled = false
+        decls.delete(pluginId)
+        invokeCount = 0
+        await restarted.onPluginBackendsChanged()
+        const unavailableAgain = await restarted.getState()
+        expect(unavailableAgain.enabled).toBe(false)
+        expect(unavailableAgain.status).toBe('error')
+
+        const switched = await restarted.setBackend('kettu-cloud')
+        expect(switched.backendId).toBe('kettu-cloud')
+        expect(switched.enabled).toBe(true)
+        expect(switched.status).toBe('idle')
+        expect(switched.error).toBeNull()
+        expect(invokeCount).toBe(0)
+      } finally {
+        restarted.stop()
+      }
+    } finally {
+      service.stop()
+      manager.clear()
+    }
   })
 })

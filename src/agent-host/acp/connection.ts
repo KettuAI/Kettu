@@ -280,6 +280,7 @@ import {
   describeAgyForm,
   OpenAsks,
 } from './agy-questions'
+import { DROID_ELICITATION, askDroidInCard, describeDroidForm } from './droid-questions'
 import {
   AgySubagents,
   agyStore,
@@ -365,6 +366,7 @@ import {
 import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './kettu-calls'
 import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
+import { providerModelRefusal } from './provider-model'
 import { formatRpcErrorMessage } from './rpc-error'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from './sign-in'
 
@@ -596,6 +598,7 @@ export function v1ClientCapabilities(agentId?: AgentId): Record<string, unknown>
   const harness = agentId ? harnessOf(agentId) : undefined
   if (harness === 'antigravity') return { ...CLIENT_CAPABILITIES, elicitation: AGY_ELICITATION }
   if (harness === 'omp') return { ...CLIENT_CAPABILITIES, elicitation: OMP_ELICITATION }
+  if (harness === 'droid') return { ...CLIENT_CAPABILITIES, elicitation: DROID_ELICITATION }
   if (harness === 'goose') return GOOSE_CLIENT_CAPABILITIES
   if (harness === 'cursor') return CURSOR_CLIENT_CAPABILITIES
   return CLIENT_CAPABILITIES
@@ -1032,6 +1035,8 @@ export class AcpConnection implements AgentConnection {
   private readonly ompAccess = new Map<string, OmpAccess>()
   /** Monotonic counter for synthetic tool call IDs on OMP form elicitations. */
   private ompElicitationSeq = 0
+  /** Monotonic counter for synthetic tool call IDs on Factory Droid form elicitations. */
+  private droidElicitationSeq = 0
   /** Cursor 被规范化为布尔开关的字符串下拉选项编码表，供 `setConfigOption` 还原线上字符串值。 */
   private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
   /** Sessions whose model selector came from legacy ACP `models` (`SessionModelState`) or Hermes config fallback. */
@@ -1571,6 +1576,29 @@ export class AcpConnection implements AgentConnection {
             throw RequestError.invalidParams(undefined, detail)
           }
         }
+        if (this.droid && asked && typeof sessionId === 'string') {
+          const answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
+            askDroidInCard(ctx.params, {
+              fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
+              target: asked,
+              signal,
+              agentName: this.hooks.name,
+              log: (message) => hooks.log('info', message, { sessionId }),
+            }),
+          )
+          if (answer) return answer
+          if (ctx.params.mode === 'form') {
+            const info = describeDroidForm(ctx.params)
+            const detail = `unrecognized droid form elicitation (toolCallId=${info.toolCallId ?? 'none'}, keys=${info.keys.join(',') || 'none'})`
+            hooks.ignored(sessionId, detail)
+            hooks.log('warn', detail, {
+              sessionId,
+              toolCallId: info.toolCallId,
+              keys: info.keys,
+            })
+            return { action: 'decline' }
+          }
+        }
         // Otherwise only a sign-in's page is taken, on the client that asked for that sign-in.
         const page = requestUrlElicitation(ctx.params)
         const signIn = page ? this.signInRequests.get(page.requestId) : undefined
@@ -2024,6 +2052,11 @@ export class AcpConnection implements AgentConnection {
 
   private get omp(): boolean {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'omp'
+  }
+
+  /** Whether this connection belongs to Factory Droid, including its added agents. */
+  private get droid(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'droid'
   }
 
   private get grok(): boolean {
@@ -3498,7 +3531,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(response.sessionId, cwd, options, ensuredConfig, full)
     const config = await this.openedHermes(
       response.sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         response.sessionId,
         await this.openedOmp(
           response.sessionId,
@@ -3594,7 +3627,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig)
     const config = await this.openedHermes(
       sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         sessionId,
         await this.openedOmp(
           sessionId,
@@ -3754,7 +3787,7 @@ export class AcpConnection implements AgentConnection {
     const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig, full)
     const config = await this.openedHermes(
       sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         sessionId,
         await this.openedOmp(
           sessionId,
@@ -3992,7 +4025,7 @@ export class AcpConnection implements AgentConnection {
         : baseConfig
     const config = await this.openedHermes(
       response.sessionId,
-      await this.openedGemini(
+      await this.openedProviderModel(
         response.sessionId,
         await this.openedOmp(
           response.sessionId,
@@ -6022,32 +6055,43 @@ export class AcpConnection implements AgentConnection {
   }
 
   /**
-   * Aligns a Gemini CLI provider session's ACP model config option with `GEMINI_MODEL` when the
-   * harness reports a different default model after `session/new` / `load` / `resume` / `fork`.
+   * Aligns a provider session's ACP model config option with the model its launch names
+   * (`acpModel`, and `GEMINI_MODEL` for Gemini CLI) when the harness reports a different default
+   * after `session/new` / `load` / `resume` / `fork`. A launch that names `acpModel` is held to
+   * it: a harness that stays on another model would send the prompt to that model's vendor, so
+   * the session fails instead.
    */
-  private async openedGemini(
+  private async openedProviderModel(
     sessionId: string,
     config: ConfigOption[],
     options: SessionOptions,
   ): Promise<ConfigOption[]> {
-    if (!this.gemini || options.hidden) return config
-    const wanted = options.providerLaunch?.env.GEMINI_MODEL?.trim()
+    if (options.hidden) return config
+    const launch = options.providerLaunch
+    const required = launch?.acpModel?.trim()
+    const wanted = required || (this.gemini ? launch?.env.GEMINI_MODEL?.trim() : undefined)
     if (!wanted) return config
-    const modelOption = config.find(
-      (option) =>
-        option.type === 'select' && (option.category === 'model' || option.id === 'model'),
-    )
+    const isModelOption = (option: ConfigOption): boolean =>
+      option.type === 'select' && (option.category === 'model' || option.id === 'model')
+    const modelOption = config.find(isModelOption)
     if (!modelOption || modelOption.value === wanted) return config
+    let merged: ConfigOption[]
     try {
-      const updated = await this.requestConfig(sessionId, modelOption.id, wanted)
-      return mergeConfig(config, updated)
+      merged = mergeConfig(config, await this.requestConfig(sessionId, modelOption.id, wanted))
     } catch (error) {
       this.hooks.log(
         'warn',
-        `Gemini CLI session ${sessionId} did not accept ACP model ${wanted}: ${(error as Error).message}`,
+        `Session ${sessionId} did not accept ACP model ${wanted}: ${(error as Error).message}`,
       )
+      if (required) {
+        throw new Error(providerModelRefusal(wanted, (error as Error).message), { cause: error })
+      }
       return config
     }
+    if (required && merged.find(isModelOption)?.value !== wanted) {
+      throw new Error(providerModelRefusal(wanted, null))
+    }
+    return merged
   }
 
   isAgySessionPoisoned(sessionId: string): boolean {

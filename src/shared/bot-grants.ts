@@ -1,6 +1,8 @@
 // What a Bot may touch and how far: grants, entry ceilings and the level a session runs at.
 
+import { FULL_ACCESS_MODES, harnessOf, isFullAccessMode, type AgentId } from './agents'
 import {
+  BOT_GATED_HARNESSES,
   BOT_MAX_GRANTS,
   isBotGrant,
   isBotPathEqualOrInside,
@@ -12,13 +14,24 @@ import {
   type BotGrant,
   type BotGrantLevel,
   type BotMcpToolGrant,
+  type BotRequest,
   type BotRequestSourceKind,
   type BotSshGrantLevel,
   type BotTemporaryGrant,
 } from './bots'
-import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
+import {
+  effectiveModeOf,
+  FULL_ACCESS_RANK,
+  isRankedHarness,
+  isReadOnlyModeValue,
+  normalizeModeAlias,
+  permissionModeRank,
+  type ModeRank,
+  type WorkflowPermissionMode,
+} from './permission-modes'
 import type { Platform } from './platform'
-import type { PermissionScope } from './routines'
+import { askingModeForScope, type PermissionScope } from './routines'
+import type { ConfigOption } from './thread'
 
 const RANK: Record<BotGrantLevel, number> = { read: 0, write: 1, commands: 2, full: 3 }
 
@@ -55,6 +68,154 @@ export function maxGrantLevel(
 
 function maxLevel(a: BotGrantLevel | null, b: BotGrantLevel): BotGrantLevel {
   return a === null || RANK[b] > RANK[a] ? b : a
+}
+
+/** Maps a ranked permission mode rank (1..4) to the corresponding Bot grant level. */
+export function grantLevelOfModeRank(rank: ModeRank): BotGrantLevel {
+  if (rank === FULL_ACCESS_RANK) return 'full'
+  if (rank === 3) return 'commands'
+  if (rank === 2) return 'write'
+  return 'read'
+}
+
+const FULL_ACCESS_MODE_ALIASES: ReadonlySet<string> = new Set([
+  ...FULL_ACCESS_MODES.map((mode) => mode.toLowerCase()),
+  'full_access',
+  'fullaccess',
+  'full access',
+  'always-approve',
+  'always_approve',
+])
+
+function isFullAccessModeString(value: string): boolean {
+  return isFullAccessMode(value) || FULL_ACCESS_MODE_ALIASES.has(value.toLowerCase())
+}
+
+/**
+ * Maps an explicit native or cross-harness permission mode string to its `BotGrantLevel` ceiling.
+ * Returns `null` when `mode` is empty or does not map to a known permission tier on `agentId`.
+ */
+export function requestedModeGrantLevel(
+  agentId: AgentId,
+  mode: string | null | undefined,
+): BotGrantLevel | null {
+  if (typeof mode !== 'string') return null
+  const trimmed = mode.trim()
+  if (!trimmed) return null
+  if (isReadOnlyModeValue(trimmed)) return 'read'
+  const lower = trimmed.toLowerCase()
+  if (
+    lower === 'plan' ||
+    lower === 'ask' ||
+    lower === 'default' ||
+    lower === 'dontask' ||
+    lower === 'dont-ask' ||
+    lower === 'dont_ask'
+  ) {
+    return 'read'
+  }
+  const harness = harnessOf(agentId)
+  if (isRankedHarness(harness)) {
+    const normalized = normalizeModeAlias(harness, trimmed)
+    if (isFullAccessModeString(normalized)) return 'full'
+    const rank = permissionModeRank(harness, normalized)
+    if (rank !== null) return grantLevelOfModeRank(rank)
+  }
+  if (isFullAccessModeString(trimmed)) return 'full'
+  if (
+    lower === 'accept-edits' ||
+    lower === 'accept_edits' ||
+    lower === 'accept edits' ||
+    lower === 'acceptedits' ||
+    lower === 'workspace-write' ||
+    lower === 'workspace_write'
+  ) {
+    return 'write'
+  }
+  if (lower === 'auto' || lower === 'agent') return 'commands'
+  return null
+}
+
+/**
+ * Resolves the effective grant level of a `BotRequest`, narrowing `request.level` (or legacy
+ * `request.scope.level`) by any explicit narrower `request.requestedMode`.
+ */
+export function effectiveBotRequestLevel(
+  request: Pick<BotRequest, 'agentId' | 'level' | 'scope' | 'requestedMode'>,
+): BotGrantLevel {
+  const base = request.level ?? grantLevelOfScope(request.scope.level)
+  return minGrantLevel(base, requestedModeGrantLevel(request.agentId, request.requestedMode))
+}
+
+function liveConfigGrantLevel(
+  agentId: AgentId,
+  config: readonly ConfigOption[] | undefined,
+  requestLevel: BotGrantLevel | null,
+): BotGrantLevel | null {
+  if (!config || config.length === 0) return null
+  const effective = effectiveModeOf(agentId, config)
+  const fallback =
+    effective === null
+      ? config.find((option) => option.category === 'mode' && typeof option.value === 'string')
+      : undefined
+  const rawMode = effective?.value ?? (typeof fallback?.value === 'string' ? fallback.value : null)
+  if (!rawMode) return null
+  const trimmed = rawMode.trim()
+  if (!trimmed) return null
+  const isPlanning = effective?.planning === true || trimmed.toLowerCase() === 'plan'
+  if (isPlanning || isReadOnlyModeValue(trimmed)) return 'read'
+
+  const harness = harnessOf(agentId)
+  // On scope-gated harnesses (Claude Code, Codex, Pi), non-full work sessions run in an asking
+  // mode (`default` or `workspace-write`) while Kettu's scope gate answers tool calls up to
+  // `requestLevel`; do not misread that asking mode as a narrower grant level.
+  if (BOT_GATED_HARNESSES.has(harness)) {
+    if (requestLevel === 'write' || requestLevel === 'commands') {
+      const gateMode = askingModeForScope(agentId, scopeLevelOf(requestLevel))
+      if (gateMode !== null && trimmed === gateMode) return null
+    } else if (requestLevel === null && isRankedHarness(harness)) {
+      const rank = permissionModeRank(harness, trimmed)
+      if (rank === 1) return null
+    }
+  }
+
+  return requestedModeGrantLevel(agentId, trimmed)
+}
+
+/**
+ * Resolves the Bot's actual execution permission level for a `bot_work` session, separating it
+ * from the watch-only viewing restriction in the bar. Takes the lowest (`minGrantLevel`) across
+ * `request.level` (or legacy `request.scope.level`), `request.requestedMode`, and any
+ * unambiguously narrower live mode in `config` (preserving compatibility with persisted legacy
+ * `BotRequest` records).
+ */
+export function botWorkExecutionLevel(
+  agentId: AgentId,
+  request: Pick<BotRequest, 'level' | 'scope' | 'requestedMode'> | undefined,
+  config?: readonly ConfigOption[],
+): BotGrantLevel | null {
+  const baseLevel: BotGrantLevel | null =
+    request?.level ?? (request?.scope?.level ? grantLevelOfScope(request.scope.level) : null)
+  const requestedLevel = requestedModeGrantLevel(agentId, request?.requestedMode)
+  let requestLevel: BotGrantLevel | null =
+    baseLevel !== null ? minGrantLevel(baseLevel, requestedLevel) : requestedLevel
+
+  if (
+    requestLevel === 'full' &&
+    requestedLevel === null &&
+    typeof request?.requestedMode === 'string' &&
+    request.requestedMode.trim() !== '' &&
+    !isFullAccessModeString(request.requestedMode.trim()) &&
+    !isRankedHarness(harnessOf(agentId))
+  ) {
+    requestLevel = 'commands'
+  }
+
+  const configLevel = liveConfigGrantLevel(agentId, config, requestLevel)
+  if (requestLevel !== null) {
+    return minGrantLevel(requestLevel, configLevel)
+  }
+  return configLevel
 }
 
 /** Maps a 4-tier workflow permission mode to the corresponding Bot grant level. */

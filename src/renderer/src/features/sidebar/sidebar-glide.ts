@@ -20,10 +20,14 @@ const SIDEBAR_GLIDE: GlideFillOptions = {
     return target.closest(OFF_ROWS) ? null : undefined
   },
   // A tooltip open on a row marks it popup-open too, but leaves the hover fill to the glide.
+  // Sticky folder rows paint an opaque sidebar background above the glide fill, so they keep their own fill.
   ownsFill: (row) =>
     row.matches(
       '[aria-current="page"], [data-multi-selected], [data-popup-open]:not([data-base-ui-tooltip-trigger]), .kettu-row-in-view, :focus-visible',
-    ) || !!row.parentElement?.matches(`:is(${HOLDERS}):is([data-menu], :has(:focus-visible))`),
+    ) ||
+    !!row.parentElement?.matches(
+      `:is(${HOLDERS}):is([data-menu], [data-sticky], :has(:focus-visible))`,
+    ),
 }
 
 /**

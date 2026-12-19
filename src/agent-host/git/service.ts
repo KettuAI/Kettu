@@ -1107,7 +1107,12 @@ export function createGitService(
       logChange(current, 'status', 'warn', null)
     } catch (error) {
       if (disposed)
-        return snapshotOf(current) ?? { status: emptyStatus(current.projectPath, now()), seq: 0 }
+        return (
+          snapshotOf(current) ?? {
+            status: { ...emptyStatus(current.projectPath, now()), stale: true },
+            seq: 0,
+          }
+        )
       failed = true
       if (error instanceof CommandError) {
         statusDurationMs =
@@ -1129,12 +1134,30 @@ export function createGitService(
     )
   }
 
+  function userErrorText(error: unknown): string {
+    const text = error instanceof Error ? error.message : String(error)
+    return text.trim()
+  }
+
   function failedStatus(state: ProjectState, error: unknown): GitStatus {
     const missing = error instanceof CommandError && error.result.failure === 'not-found'
     if (missing) markGitMissing()
     logChange(state, 'status', 'warn', `Could not read the git status: ${messageOf(error)}`)
-    if (state.status) return { ...state.status, stale: true, updatedAt: now() }
-    return { ...emptyStatus(state.projectPath, now()), stale: !missing }
+    const detail = userErrorText(error)
+    if (state.status) {
+      return {
+        ...state.status,
+        stale: true,
+        ...(detail ? { error: detail } : {}),
+        updatedAt: now(),
+      }
+    }
+    if (missing) return emptyStatus(state.projectPath, now())
+    return {
+      ...emptyStatus(state.projectPath, now()),
+      stale: true,
+      ...(detail ? { error: detail } : {}),
+    }
   }
 
   function commitStatus(

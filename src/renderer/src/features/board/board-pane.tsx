@@ -13,6 +13,7 @@ import {
   ArrowExpand01Icon,
   CloudUploadIcon,
   DashboardSquare02Icon,
+  GitCommitIcon,
   RefreshIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -70,6 +71,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { newSessionPanelPath } from '@renderer/stores/view'
+import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { branchName } from '@renderer/features/git/popover-keys'
 import { runStep } from '@renderer/features/git/steps'
 import { ArtifactRow } from './artifact-row'
@@ -604,22 +606,40 @@ export function BoardContent({
           rollup={joinRollup(rollupParts)}
           rollupDot={gitDot}
           headerAction={
-            gitStatus.remote ? (
+            <span className="kb-sec-header-actions">
+              {gitStatus.remote && (
+                <button
+                  type="button"
+                  className="kb-git-fetch"
+                  title={fetching ? t('git.fetching') : t('git.fetch')}
+                  aria-label={fetching ? t('git.fetching') : t('git.fetch')}
+                  disabled={gitRunning !== null}
+                  onClick={() => void runStep(gitStatus.projectPath, { kind: 'fetch' })}
+                >
+                  <PaneIcon
+                    icon={RefreshIcon}
+                    size={13}
+                    spin={fetching ? 'kb-icon-spin' : undefined}
+                  />
+                </button>
+              )}
               <button
                 type="button"
-                className="kb-git-fetch"
-                title={fetching ? t('git.fetching') : t('git.fetch')}
-                aria-label={fetching ? t('git.fetching') : t('git.fetch')}
-                disabled={gitRunning !== null}
-                onClick={() => void runStep(gitStatus.projectPath, { kind: 'fetch' })}
+                className="kb-sec-header-action"
+                title={t('git.historyHint')}
+                aria-label={t('git.historyHint')}
+                onClick={() =>
+                  openGitPane(gitStatus.projectPath, {
+                    tab: 'commits',
+                    panel: sessionId,
+                    repoRoot: gitStatus.repo?.root,
+                  })
+                }
               >
-                <PaneIcon
-                  icon={RefreshIcon}
-                  size={13}
-                  spin={fetching ? 'kb-icon-spin' : undefined}
-                />
+                <PaneIcon icon={GitCommitIcon} size={11} />
+                <span>{t('git.history')}</span>
               </button>
-            ) : undefined
+            </span>
           }
           sectionRef={setSectionRef}
           overlayMaxHeight={overlayMaxHeight}

@@ -69,6 +69,7 @@ import {
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
+import { cleanItemCopy } from '@shared/marketplace-item'
 import { PluginToolAgentsDialog } from './dialogs'
 import { useAgentName, useBusy } from './hooks'
 import { homeShort, itemKey, keptItemKey } from './model'
@@ -93,6 +94,7 @@ import {
   PluginItemsSection,
   PluginUninstallDialog,
 } from './plugin-ui'
+import { backLabelForTab } from './item-page-model'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
 import { KindTag } from './rows'
 import { kettuPluginSubject } from './tile-art'
@@ -1034,6 +1036,7 @@ function useLanding(
 /** An installed plugin's page, from the Installed tab, its listing or anywhere that opens it. */
 export function PluginHome({
   id,
+  tab,
   back,
   backLabel,
 }: {
@@ -1065,11 +1068,23 @@ export function PluginHome({
   const locale = currentLocale()
   const { contents } = plugin
   const title = pluginTitle(contents, locale)
-  const description = pluginDescription(contents, locale)
+  const description = cleanItemCopy(pluginDescription(contents, locale))
   const state = pluginState(plugin)
   const crashSummary = state === 'error' ? latestErrorSummary(logsHandle.logs) : null
+  const pluginsCrumb = t('page.tabs.plugins')
+  const openPluginsCrumb = () =>
+    openMarketplace({
+      tab: tab === 'installed' ? 'installed' : 'plugins',
+      ...(tab === 'installed' ? { subtab: 'plugins' as const } : {}),
+    })
   return (
-    <ListingFrame back={back} label={backLabel} rise>
+    <ListingFrame
+      back={back}
+      label={backLabel ?? backLabelForTab(tab, t)}
+      crumb={pluginsCrumb}
+      onCrumb={openPluginsCrumb}
+      rise
+    >
       <header className="k-mkt-head">
         <ItemTile
           subject={kettuPluginSubject({ name: contents.name, icon: contents.icon })}

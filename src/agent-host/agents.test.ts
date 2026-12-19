@@ -43,7 +43,8 @@ import {
   type DetectContext,
   type Detection,
 } from './catalog'
-import { preferredProtocol } from './drivers'
+import type { AgentDriver } from './driver'
+import { preferredProtocol, type DriverOverrides } from './drivers'
 import { hostSettings, mergeSettings, withAgentBinary } from '../main/settings-schema'
 import { BUNDLED } from './harness-versions'
 import { Diagnostics } from './diagnostics'
@@ -152,6 +153,11 @@ async function createManager(options: {
       : {}),
   })
   return { agents, program, emitted, rememberedSnapshots }
+}
+
+/** The fake that stands in for ACP also stands in for the ACP driver that wraps it. */
+function acpFake(driver: AgentDriver): NonNullable<DriverOverrides['drivers']> {
+  return { acp: driver, 'acp-providers': driver }
 }
 
 describe('AgentManager 能力缓存防闪烁与跨目录降级持久化 (#4778)', () => {
@@ -608,37 +614,35 @@ describe('AgentManager per-agent proxy lifecycle (#3108)', () => {
           return spawned
         },
       },
-      drivers: {
-        acp: {
-          kind: 'process',
-          connect: () =>
-            ({
-              initialize: async (): Promise<AgentInit> => ({
-                name: 'fake',
-                version: '1.0.0',
-                authMethods: [],
-                raw: {},
-                capabilities: {
-                  loadSession: true,
-                  listSessions: false,
-                  resumeSession: true,
-                  closeSession: false,
-                  deleteSession: false,
-                  forkSession: false,
-                  forkAtMessage: false,
-                  ownTitles: null,
-                  logout: false,
-                  steering: false,
-                  mcpHttp: false,
-                  mcpSse: false,
-                  mcpStdio: false,
-                  prompt: { image: false, audio: false, embeddedContext: false },
-                },
-              }),
-              close: () => {},
-            }) as unknown as AgentConnection,
-        },
-      },
+      drivers: acpFake({
+        kind: 'process',
+        connect: () =>
+          ({
+            initialize: async (): Promise<AgentInit> => ({
+              name: 'fake',
+              version: '1.0.0',
+              authMethods: [],
+              raw: {},
+              capabilities: {
+                loadSession: true,
+                listSessions: false,
+                resumeSession: true,
+                closeSession: false,
+                deleteSession: false,
+                forkSession: false,
+                forkAtMessage: false,
+                ownTitles: null,
+                logout: false,
+                steering: false,
+                mcpHttp: false,
+                mcpSse: false,
+                mcpStdio: false,
+                prompt: { image: false, audio: false, embeddedContext: false },
+              },
+            }),
+            close: () => {},
+          }) as unknown as AgentConnection,
+      }),
       settings: () => currentSettings,
       reportsDir: path.join(root, 'reports'),
       adaptersDir: root,
@@ -4941,94 +4945,92 @@ describe('CodeBuddy model probing and caching (#6241)', () => {
           } as unknown as SpawnedAgent
         },
       },
-      drivers: {
-        acp: {
-          kind: 'process',
-          connect: () =>
-            ({
-              closed: new Promise<void>(() => {}),
-              isClosed: false,
-              unpromptedSessions: true,
-              initialize: async (): Promise<AgentInit> => ({
-                protocolVersion: 1,
-                name: null,
-                version: null,
-                capabilities: {
-                  loadSession: true,
-                  listSessions: false,
-                  listAllSessions: false,
-                  resumeSession: false,
-                  closeSession: true,
-                  deleteSession: false,
-                  forkSession: false,
-                  forkAtMessage: false,
-                  ownTitles: null,
-                  logout: false,
-                  authStatus: false,
-                  steering: false,
-                  additionalDirectories: false,
-                  mcpHttp: true,
-                  mcpSse: true,
-                  mcpStdio: true,
-                  prompt: { image: true, audio: false, embeddedContext: true },
+      drivers: acpFake({
+        kind: 'process',
+        connect: () =>
+          ({
+            closed: new Promise<void>(() => {}),
+            isClosed: false,
+            unpromptedSessions: true,
+            initialize: async (): Promise<AgentInit> => ({
+              protocolVersion: 1,
+              name: null,
+              version: null,
+              capabilities: {
+                loadSession: true,
+                listSessions: false,
+                listAllSessions: false,
+                resumeSession: false,
+                closeSession: true,
+                deleteSession: false,
+                forkSession: false,
+                forkAtMessage: false,
+                ownTitles: null,
+                logout: false,
+                authStatus: false,
+                steering: false,
+                additionalDirectories: false,
+                mcpHttp: true,
+                mcpSse: true,
+                mcpStdio: true,
+                prompt: { image: true, audio: false, embeddedContext: true },
+              },
+              authMethods: [
+                {
+                  id: 'external',
+                  name: 'Login with Google/Github',
+                  type: 'agent',
+                  args: [],
+                  env: {},
                 },
-                authMethods: [
+              ],
+              raw: {},
+            }),
+            authenticate: async () => {
+              currentUser = {
+                userId: 'u-2',
+                userName: 'pro@example.com',
+                userNickname: 'Pro',
+              }
+            },
+            logout: async () => {},
+            close: () => {},
+            request: async <T>(method: string): Promise<T> => {
+              if (method === '_codebuddy.ai/getUserInfo') {
+                return (currentUser ? { userInfo: currentUser } : {}) as T
+              }
+              throw new Error(`unexpected ${method}`)
+            },
+            newSession: async (_cwd: string, opts?: SessionOptions) => {
+              if (opts?.hidden === 'options') hiddenProbes++
+              return {
+                sessionId: `cb-hidden-${hiddenProbes}`,
+                config: [
                   {
-                    id: 'external',
-                    name: 'Login with Google/Github',
-                    type: 'agent',
-                    args: [],
-                    env: {},
+                    id: 'mode',
+                    name: 'Permission Mode',
+                    category: 'mode' as const,
+                    type: 'select' as const,
+                    value: 'default',
+                    choices: [{ value: 'default', name: 'Always Ask' }],
+                  },
+                  {
+                    id: 'model',
+                    name: 'Model',
+                    category: 'model' as const,
+                    type: 'select' as const,
+                    value: serverChoices[0]!.value,
+                    choices: [...serverChoices],
                   },
                 ],
-                raw: {},
-              }),
-              authenticate: async () => {
-                currentUser = {
-                  userId: 'u-2',
-                  userName: 'pro@example.com',
-                  userNickname: 'Pro',
-                }
-              },
-              logout: async () => {},
-              close: () => {},
-              request: async <T>(method: string): Promise<T> => {
-                if (method === '_codebuddy.ai/getUserInfo') {
-                  return (currentUser ? { userInfo: currentUser } : {}) as T
-                }
-                throw new Error(`unexpected ${method}`)
-              },
-              newSession: async (_cwd: string, opts?: SessionOptions) => {
-                if (opts?.hidden === 'options') hiddenProbes++
-                return {
-                  sessionId: `cb-hidden-${hiddenProbes}`,
-                  config: [
-                    {
-                      id: 'mode',
-                      name: 'Permission Mode',
-                      category: 'mode' as const,
-                      type: 'select' as const,
-                      value: 'default',
-                      choices: [{ value: 'default', name: 'Always Ask' }],
-                    },
-                    {
-                      id: 'model',
-                      name: 'Model',
-                      category: 'model' as const,
-                      type: 'select' as const,
-                      value: serverChoices[0]!.value,
-                      choices: [...serverChoices],
-                    },
-                  ],
-                }
-              },
-              closeSession: async () => {},
-              removeHidden: async () => {
-                removedHidden++
-              },
-            }) as unknown as AgentConnection,
-        },
-      },
+              }
+            },
+            closeSession: async () => {},
+            removeHidden: async () => {
+              removedHidden++
+            },
+          }) as unknown as AgentConnection,
+      }),
       settings: () => makeSettings({ agents: { codebuddy: { enabled: true } } }),
       reportsDir: path.join(dir, 'reports'),
       adaptersDir: dir,

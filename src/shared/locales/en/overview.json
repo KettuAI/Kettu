@@ -37,7 +37,14 @@
       "archiveReportsHint": "Archive all open report notices",
       "archivedReportsToast": "Archived {{count}} notices",
       "refresh": "Refresh overview",
-      "refreshedToast": "Overview refreshed"
+      "refreshedToast": "Overview refreshed",
+      "refreshPartialToast": "Overview partially refreshed; some data failed to load",
+      "refreshPartialHostToast": "Partially refreshed · {{host}} failed to load",
+      "refreshPartialHostsToast_one": "Partially refreshed · {{count}} computer failed to load",
+      "refreshPartialHostsToast_other": "Partially refreshed · {{count}} computers failed to load",
+      "refreshFailedToast": "Failed to refresh overview",
+      "refreshFailedHostToast": "Failed to refresh {{host}}",
+      "refreshHostOfflineDetail": "This computer is offline."
     },
     "alerts": {
       "signInOne": "{{name}} needs you to sign in again",
@@ -395,10 +402,18 @@
       "batchSent_one": "Sent to {{count}} session",
       "batchSent_other": "Sent to {{count}} sessions",
       "undo": "Undo",
+      "undoRetry": "Retry undo",
+      "undoDismiss": "Dismiss",
+      "undoSessionOnHost": "{{session}} ({{host}})",
       "next": "Next",
       "hint": "Showing the result for 1.2 s before moving to the next item. Press {{key}} to undo.",
       "undoneToast": "Undone — asked the agent to hold off",
+      "undoPartialToast_one": "Partially undone · {{succeeded}} of {{total}} notified, {{count}} session failed",
+      "undoPartialToast_other": "Partially undone · {{succeeded}} of {{total}} notified, {{count}} sessions failed",
       "undoFailed": "Could not send undo notice",
+      "undoFailedSessions_one": "Could not send undo notice to {{count}} session",
+      "undoFailedSessions_other": "Could not send undo notice to {{count}} sessions",
+      "undoFailedDetail": "Not notified: {{sessions}}",
       "undoPrompt": "Hold on — I undid my last approval. Pause before proceeding with that action and wait for my next instruction."
     }
   },

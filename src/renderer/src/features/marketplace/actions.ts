@@ -12,6 +12,7 @@ import {
 } from '@shared/kettu-builtin'
 import {
   MCP_RUN_DEFAULTS,
+  displayTitle,
   githubSkillUpdateUrl,
   serverName,
   type CatalogServer,
@@ -128,8 +129,13 @@ function readyToast(
   name: string,
   agents: AgentChoice,
   action?: { label: string; onClick: () => void },
+  secondaryAction?: { label: string; onClick: () => void },
 ): void {
   const who = forWhom(scope, agents)
+  const opts = {
+    tone: 'success' as const,
+    ...(secondaryAction ? { secondaryAction } : {}),
+  }
   if (scope.hostId !== null) {
     const host = resolveHostLabel(scope.hostId)
     toast(
@@ -137,14 +143,14 @@ function readyToast(
         ? t('multiHost.toast.installedOnForAgents', { name, host, agents: who })
         : t('multiHost.toast.installedOnAll', { name, host }),
       action,
-      { tone: 'success' },
+      opts,
     )
     return
   }
   toast(
     who ? t('toast.readyFor', { name, agents: who }) : t('redesign.toast.installedAll', { name }),
     action,
-    { tone: 'success' },
+    opts,
   )
 }
 
@@ -214,6 +220,10 @@ export async function installServer(
         options?.changeAgents
           ? { label: t('redesign.toast.changeAgents'), onClick: options.changeAgents }
           : undefined,
+        {
+          label: t('redesign.toast.undo'),
+          onClick: () => void uninstallServer(scope, server.id).catch(() => {}),
+        },
       )
     }
     void scope.request('market.checkMcp', { serverId: server.id }).catch(() => {})
@@ -313,7 +323,7 @@ export async function installSkill(
     if (!options?.silentToast) {
       readyToast(
         scope,
-        entry.name,
+        displayTitle(entry.name),
         agents,
         options?.changeAgents
           ? {
@@ -321,6 +331,10 @@ export async function installSkill(
               onClick: () => options.changeAgents!(entry.id),
             }
           : undefined,
+        {
+          label: t('redesign.toast.undo'),
+          onClick: () => void removeSkill(scope, entry.id).catch(() => {}),
+        },
       )
     }
     return true
@@ -371,7 +385,7 @@ export async function removeSkill(scope: HostScope, id: string): Promise<void> {
   const skill = keptSkills(scope).find((s) => s.id === id)
   if (!skill) return
   await editSkills(scope, { remove: [id] })
-  toast(t('toast.uninstalled', { name: skill.name }), undefined, { tone: 'success' })
+  toast(t('toast.uninstalled', { name: displayTitle(skill.name) }), undefined, { tone: 'success' })
 }
 
 /** 切换内置 kettu-* 技能的启用状态（#3002），直接影响向 Agent 注入的内置技能集合。 */

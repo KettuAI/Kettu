@@ -760,7 +760,12 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
         : null
 
   return (
-    <ListingFrame back={back} label={backLabel ?? t('nativePlugins.backLabel')} rise>
+    <ListingFrame
+      back={back}
+      label={backLabel ?? t('v2.spaces.discover')}
+      crumb={t('page.tabs.plugins')}
+      rise
+    >
       <header className="k-mkt-head">
         <NativePluginIcon id={plugin.id} size="big" />
         <span className="k-mkt-head__title">

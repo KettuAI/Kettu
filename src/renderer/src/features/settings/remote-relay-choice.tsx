@@ -262,13 +262,15 @@ function MultiRelayCard() {
     setConfirmRemove(null)
     if (!proceed || !pending) return
     setActionError(null)
-    if (formState && formState.kind !== 'add' && formState.entry.id === pending.entry.id) {
-      setFormState(null)
-    }
     const slot = `own:${pending.entry.id}`
     setBusySlot(slot)
     void api.remote
       .removeOwnRelay(pending.entry.id)
+      .then(() => {
+        setFormState((cur) =>
+          cur && cur.kind !== 'add' && cur.entry.id === pending.entry.id ? null : cur,
+        )
+      })
       .catch((e: unknown) => setActionError(errorMessage(e)))
       .finally(() => setBusySlot((cur) => (cur === slot ? null : cur)))
   }

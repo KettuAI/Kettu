@@ -542,7 +542,8 @@
     "presentFrom": "Present from here",
     "focusPage": "Focus",
     "pngFailed": "The image could not be saved. {{error}}",
-    "fitWidth": "Fit width"
+    "fitWidth": "Fit width",
+    "tooLarge": "This canvas reached its size limit. Remove some strokes or notes to keep editing."
   },
   "history": {
     "title": "History",

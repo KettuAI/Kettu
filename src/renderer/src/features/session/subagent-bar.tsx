@@ -4,8 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { SessionSummary } from '@shared/agent-host'
-import { canonicalClaudeModel } from '@shared/agents'
-import type { ConfigOption, SessionView } from '@shared/thread'
+import type { SessionView } from '@shared/thread'
 import { backTo } from '@renderer/app/history'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
@@ -19,19 +18,11 @@ import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession, toggleSidePane, useViewStore } from '@renderer/stores/view'
 import { TrayStyles } from './composer/affect-styles'
-import { shownChoice } from './composer/model-list'
 import { ContextButton } from './composer/usage'
 import { SUBAGENT_ICON } from './subagent/icon'
+import { normalizeSubagentModel, subagentModelName } from './subagent/model'
 import { useSessionView } from './use-thread'
 import { AgentWorktreeLine } from './worktree/worktree-tag'
-
-/** The name the parent's model menu gives the model id a child reported, else the id itself. */
-function modelName(config: ConfigOption[] | undefined, id: string): string {
-  const choices = config?.find((o) => o.category === 'model')?.choices ?? []
-  const key = canonicalClaudeModel(id)
-  const choice = choices.find((c) => c.modelId && canonicalClaudeModel(c.modelId) === key)
-  return (choice && shownChoice(choices, choice.value)?.name) ?? id
-}
 
 /**
  * In place of the composer: the agent drives a sub-agent, so you can only stop it or go back. Its
@@ -47,8 +38,8 @@ export function SubagentBar({
   const { t } = useTranslation('session')
   const parent = useSessionsStore((s) => (summary.parentId ? s.byId[summary.parentId] : undefined))
   const parentConfig = useSessionView(summary.parentId ?? '')?.config
-  const ownModel = session?.subagent?.model
-  const model = ownModel ? modelName(parentConfig, ownModel) : null
+  const ownModel = normalizeSubagentModel(session?.subagent?.model)
+  const model = subagentModelName(parentConfig, ownModel)
   const [stopping, setStopping] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const running = summary.status === 'running' || summary.status === 'awaiting_permission'
@@ -169,7 +160,7 @@ export function SubagentBar({
           <span className="kettu-tray__group kettu-tray__group--end pt-1">
             <TrayStyles />
             {model && (
-              <span className="ui-as-tray-link" data-static="" title={ownModel}>
+              <span className="ui-as-tray-link" data-static="" title={ownModel ?? undefined}>
                 <AgentMark agent={summary.agentId} size={13} hostId={hostId} />
                 <span className="kettu-tray-link__text">{model}</span>
               </span>

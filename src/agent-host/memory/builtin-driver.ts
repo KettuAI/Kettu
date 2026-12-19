@@ -65,6 +65,11 @@ export function newestFirst(a: MemoryEntry, b: MemoryEntry): number {
   return b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)
 }
 
+/** Whether `botId` is a safe single-segment directory name for Layer 3 Bot memory. */
+export function isValidBotMemoryId(botId: string): boolean {
+  return /^[a-z0-9][a-z0-9_-]{0,79}$/i.test(botId)
+}
+
 /** `<basename>-<12 hex of the path's SHA-256>`, readable and unique per project. */
 export function projectDirName(project: string): string {
   const key = pathKey(project, PLATFORM)
@@ -105,7 +110,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
   }
 
   botLayer(botId: string): BuiltinLayer {
-    if (!/^[a-z0-9][a-z0-9_-]{0,79}$/i.test(botId)) {
+    if (!isValidBotMemoryId(botId)) {
       throw new MemoryError('invalid', `Invalid botId ${botId}.`)
     }
     return {
@@ -381,7 +386,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     let botTotal = 0
     const botNames = await readdir(botsDir).catch(() => [] as string[])
     for (const botId of botNames) {
-      if (!/^[a-z0-9][a-z0-9_-]{0,79}$/i.test(botId)) continue
+      if (!isValidBotMemoryId(botId)) continue
       botTotal += (await this.ids(this.botLayer(botId))).length
     }
     return {

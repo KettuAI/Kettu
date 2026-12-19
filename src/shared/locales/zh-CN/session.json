@@ -773,12 +773,15 @@
       "idle": "空闲"
     },
     "finished": {
-      "title": "已结束的子智能体",
-      "listLabel": "已结束的子智能体列表",
-      "filterPlaceholder": "筛选已结束的子智能体…",
-      "filterLabel": "筛选已结束的子智能体",
+      "title": "已结束",
+      "listLabel": "已结束的会话列表",
+      "archiveAll": "全部归档",
+      "archived_other": "已归档 {{count}} 个已结束会话",
+      "undo": "撤销",
+      "filterPlaceholder": "筛选已结束会话…",
+      "filterLabel": "筛选已结束会话",
       "clearFilter": "清除筛选",
-      "noMatches": "没有匹配的已结束子智能体",
+      "noMatches": "没有匹配的已结束会话",
       "showMore": "显示更多（还有 {{count}} 个更早的）"
     },
     "usage": {
@@ -2186,6 +2189,10 @@
     "branchInvalid": "Git 不接受这个分支名：不能有空格、..、~ ^ : ? * [ \\ 这些字符，也不能以 - 开头。",
     "templateReading": "正在读取项目的分支模板…",
     "templateFailed": "没能读到项目的分支模板：{{message}}",
+    "probeFailed": "启动工作树前没能确认 Git 状态，请重试发送。",
+    "probeFailedWithReason": "启动工作树前没能确认 Git 状态：{{message}}",
+    "fallbackNotRepo": "这个文件夹不是 Git 仓库，已在本地工作区启动会话。",
+    "fallbackUnborn": "这个仓库还没有提交，已在本地工作区启动会话。",
     "noteAuto": "从 <base/> 切出新分支，发出时由 Kettu 起名。",
     "noteAutoAt": "从 <base/> 的 <oid/> 切出新分支，发出时由 Kettu 起名。",
     "noteNamed": "从 <base/> 切出新分支 <branch/>。",

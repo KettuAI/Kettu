@@ -7,7 +7,14 @@ import { artifactFileType } from '@shared/artifact-files'
 import { CLOUDFLARE_ACCOUNT_ID, type CloudflareAccountChoice } from '@shared/sharing'
 import { createLogger } from '../log'
 import { headersFile } from './page'
-import { SharingError, type PageFile, type Published, type SharingProvider } from './provider'
+import {
+  PublishRollbackError,
+  SharingError,
+  type PageFile,
+  type Published,
+  type SharingProvider,
+} from './provider'
+import { CLOUDFLARE_WORKER } from './store'
 
 const log = createLogger('sharing')
 
@@ -268,6 +275,17 @@ export async function findAccounts(
   return found.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
 }
 
+export interface CloudflarePublishOptions {
+  /** Reuse a previously allocated Worker name instead of drawing a fresh random one. */
+  worker?: string
+  /** True when `worker` may already exist remotely from an earlier incomplete publish. */
+  reused?: boolean
+  /** Called right before the mutating script PUT is sent so the caller can persist `worker`. */
+  onBeforeScriptWrite?(worker: string): Promise<void> | void
+  /** Called when publish fails and the Worker is confirmed not to exist remotely. */
+  onConfirmedAbsent?(worker: string): void
+}
+
 export class Cloudflare implements SharingProvider {
   private readonly scripts: string
 
@@ -275,17 +293,51 @@ export class Cloudflare implements SharingProvider {
     this.scripts = `/accounts/${deps.accountId}/workers/scripts`
   }
 
-  async publish(files: readonly PageFile[], headers: Record<string, string>): Promise<Published> {
-    const worker = workerName(this.deps.random)
+  publish(files: readonly PageFile[], headers: Record<string, string>): Promise<Published> {
+    return this.publishWorker(files, headers)
+  }
+
+  async publishWorker(
+    files: readonly PageFile[],
+    headers: Record<string, string>,
+    options?: CloudflarePublishOptions,
+  ): Promise<Published> {
+    const worker = options?.worker ?? workerName(this.deps.random)
+    if (!CLOUDFLARE_WORKER.test(worker)) {
+      throw new SharingError('failed', 'Not a Cloudflare Worker name.')
+    }
+    const reused = options?.reused === true
+    let scriptWriteAttempted = false
+    let scriptDeployed = false
     try {
-      await this.deploy(worker, files, headers)
+      await this.deploy(worker, files, headers, async () => {
+        await options?.onBeforeScriptWrite?.(worker)
+        scriptWriteAttempted = true
+      })
+      scriptDeployed = true
       await this.call(
         `${this.scripts}/${worker}/subdomain`,
         json('POST', { enabled: true, previews_enabled: false }),
       )
     } catch (error) {
-      // Nothing records the Worker until this resolves, so one half made would be left behind.
-      await this.unpublish(worker).catch(() => {})
+      const definitePreCreateFailure =
+        !reused &&
+        !scriptDeployed &&
+        (!scriptWriteAttempted ||
+          (error instanceof SharingError &&
+            (error.failure === 'worker_limit' || error.failure === 'invalid_token')))
+      if (definitePreCreateFailure) {
+        options?.onConfirmedAbsent?.(worker)
+        throw error
+      }
+      // A Worker script may now exist remotely; delete it and surface rollback failures so the
+      // caller can keep tracking the Worker for retry or later cleanup.
+      try {
+        await this.unpublish(worker)
+      } catch (rollbackError) {
+        throw new PublishRollbackError(worker, error, rollbackError)
+      }
+      options?.onConfirmedAbsent?.(worker)
       throw error
     }
     // A Worker has no levels: whoever has its address opens it.
@@ -331,6 +383,7 @@ export class Cloudflare implements SharingProvider {
     worker: string,
     files: readonly PageFile[],
     headers: Record<string, string>,
+    onBeforeScriptWrite?: () => Promise<void> | void,
   ) {
     const settings = files.find((file) => SETTINGS_FILES.has(file.path))
     if (settings) {
@@ -387,6 +440,7 @@ export class Cloudflare implements SharingProvider {
       new Blob([WORKER_MODULE], { type: 'application/javascript+module' }),
       'index.js',
     )
+    await onBeforeScriptWrite?.()
     await this.call(`${this.scripts}/${worker}`, { method: 'PUT', body: form })
   }
 

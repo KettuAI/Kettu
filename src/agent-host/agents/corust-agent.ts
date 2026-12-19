@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const CORUST_AGENT: AgentDefinition = {
   id: 'corust-agent',
+  modelApi: { unsupported: 'vendor-gateway' },
   limitsReason: 'not-yet-supported',
   name: 'Corust Agent',
   registryId: 'corust-agent',

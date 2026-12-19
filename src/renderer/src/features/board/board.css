@@ -389,10 +389,10 @@
   gap: var(--space-1);
   min-width: 0;
   min-height: 26px;
-  padding-inline: 16px 10px;
+  padding-inline: 14px 10px;
 }
 
-/* Drag grip sits inside the 1..15px left gutter, leaving a clean gap before the section trigger. */
+/* Drag grip sits inside the 1..13px left gutter, leaving a clean gap before the section title. */
 .kb-sec-grip {
   position: absolute;
   top: 50%;
@@ -400,7 +400,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
+  width: 12px;
   height: 22px;
   border-radius: calc(var(--radius) * 2 / 3);
   color: var(--text-tertiary);
@@ -418,7 +418,7 @@
 }
 
 .kb-sec-top:hover .kb-sec-grip,
-.kb-sec-top:focus-within .kb-sec-grip {
+.kb-sec-top:has(:focus-visible) .kb-sec-grip {
   opacity: 1;
 }
 
@@ -434,20 +434,15 @@
   gap: calc(6px * var(--spacing-scale));
   min-width: 0;
   min-height: 26px;
-  padding-inline: 5px;
+  padding-inline: 0 6px;
   border-radius: var(--radius);
   text-align: left;
   outline: none;
-  transition: background-color var(--duration-fast) ease;
-}
-
-.kb-sec-trigger:hover {
-  background: var(--bg-hover);
 }
 
 .kb-sec-trigger:focus-visible {
   outline: var(--border-width-focus) solid var(--focus-ring-color);
-  outline-offset: -1.5px;
+  outline-offset: 2px;
 }
 
 .kb-sec-title {
@@ -480,8 +475,22 @@
 }
 
 .kb-sec-top:hover .kb-sec-caret,
-.kb-sec-top:focus-within .kb-sec-caret {
+.kb-sec-top:has(:focus-visible) .kb-sec-caret {
   opacity: 1;
+}
+
+/* No fill on hover: a pill here stops short of the header action and fights the card's own lift,
+   so the header brightens its title, caret and summary instead. */
+.kb-sec-trigger:is(:hover, :focus-visible) .kb-sec-title {
+  color: var(--text-primary);
+}
+
+.kb-sec-trigger:is(:hover, :focus-visible) .kb-sec-caret {
+  color: var(--text-secondary);
+}
+
+.kb-sec-trigger:is(:hover, :focus-visible) .kb-rollup-text {
+  color: var(--text-secondary);
 }
 
 /* 收起态摘要：使用透明度与轻位移平滑进退，淘汰 display: none 造成的生硬闪烁。 */
@@ -511,6 +520,7 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: color var(--duration-fast) ease;
 }
 
 .kb-rollup--warn {
@@ -774,20 +784,21 @@
   text-decoration: underline;
 }
 
+/* Equal columns keep the four actions a tidy 2x2 grid whatever their labels' lengths. */
 .kb-git-acts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: calc(5px * var(--spacing-scale));
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: calc(6px * var(--spacing-scale));
 }
 
 .kb-git-btn {
   display: inline-flex;
-  flex: 1 1 auto;
   align-items: center;
   justify-content: center;
   gap: calc(5px * var(--spacing-scale));
+  width: 100%;
   min-width: 0;
-  height: 26px;
+  height: 28px;
   padding: 0 8px;
   border: var(--hairline) solid var(--border-subtle);
   border-radius: calc(var(--radius) * 7 / 6);
@@ -810,14 +821,16 @@
   color: var(--text-primary);
 }
 
+/* The next step takes the primary button's look, as it does in the Git pane. */
 .kb-git-btn[data-highlight='true']:not(:disabled) {
-  border-color: color-mix(in srgb, var(--info) 24%, var(--border-default));
-  background: var(--info-tint);
-  color: var(--text-primary);
+  border-color: var(--primary-ring);
+  background: var(--primary-gradient);
+  box-shadow: var(--primary-shadow);
+  color: var(--primary-foreground);
 }
 
 .kb-git-btn[data-highlight='true']:hover:not(:disabled) {
-  background: var(--info-tint-hover);
+  background: var(--primary-gradient-hover);
 }
 
 .kb-git-btn:focus-visible {
@@ -825,23 +838,42 @@
   outline-offset: -1.5px;
 }
 
+.kb-git-btn > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* An action that cannot run now drops its outline and sinks into the card instead of fading out
+   as a ghost box; the tooltip still says why. */
 .kb-git-btn:disabled {
-  opacity: 0.45;
   cursor: default;
 }
 
-.kb-git-btn-wrap {
-  display: inline-flex;
-  flex: 1 1 auto;
-  min-width: 0;
+.kb-git-btn:disabled:not([aria-busy='true']) {
+  border-color: transparent;
+  background: var(--bg-hover);
+  color: var(--text-tertiary);
 }
 
-.kb-git-btn-wrap > .kb-git-btn {
-  width: 100%;
+.kb-git-btn:disabled:not([aria-busy='true']) > * {
+  opacity: 0.6;
+}
+
+.kb-git-btn-wrap {
+  display: flex;
+  min-width: 0;
 }
 
 .kb-git-btn-wrap > .kb-git-btn:disabled {
   pointer-events: none;
+}
+
+.kb-sec-header-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
 }
 
 /* 多仓库看板紧凑排布：无左侧彩色竖条，全量基于主题 token 适配窄宽度与明暗双主题。 */
@@ -3301,11 +3333,6 @@
 
 .kb-floating-rail .kb-rail-slot:not(:first-child) .kb-sec::before {
   display: none;
-}
-
-.kb-floating-rail .kb-sec-grip {
-  left: 2px;
-  width: 13px;
 }
 
 .kb-floating-rail .kb-mark__badge {

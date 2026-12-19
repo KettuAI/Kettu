@@ -25,6 +25,9 @@ import { MarketplaceScopeContext, useResolvedMarketplaceScope } from './multi-ho
 import './marketplace.css'
 import './plugins.css'
 import './redesign.css'
+import './marketplace-discover.css'
+import './marketplace-item.css'
+import './marketplace-installed.css'
 
 /** 详情页懒加载：避免首次点击“市场”看目录页时同步解析所有 MCP/Workflow/Plugin 详情页代码。 */
 const ListingPage = lazy(() =>

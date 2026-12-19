@@ -4,6 +4,7 @@
 
 import type { CSSProperties, ReactNode, RefObject } from 'react'
 import {
+  Alert02Icon,
   Archive01Icon,
   ArrowExpand01Icon,
   ArrowShrink01Icon,
@@ -501,17 +502,25 @@ export function HomeAgentMessageBody({
 export function HomeSentView({
   title,
   detail,
+  tone = 'success',
   activity,
   onUndo,
+  undoLabel,
   undoing,
+  onDismiss,
+  dismissLabel,
   nextPreview,
   onSkipWait,
 }: {
   title: string
   detail: string
+  tone?: 'success' | 'warning'
   activity?: string | null
   onUndo?: () => void
+  undoLabel?: string
   undoing?: boolean
+  onDismiss?: () => void
+  dismissLabel?: string
   nextPreview?: { title: string; mark?: ReactNode } | null
   onSkipWait?: () => void
 }) {
@@ -519,28 +528,41 @@ export function HomeSentView({
   const undoKey = formatShortcut('Mod+Z')
   return (
     <div className="k-ov-sent-wrap" aria-live="polite">
-      <div className="k-ov-sent">
-        <svg
-          className="k-ov-sent__mark"
-          viewBox="0 0 24 24"
-          width="24"
-          height="24"
-          aria-hidden="true"
-        >
-          <circle className="k-ov-sent__ring" cx="12" cy="12" r="10.25" />
-          <path className="k-ov-sent__tick" d="m7.6 12.3 3 3 5.8-6.2" pathLength={1} />
-        </svg>
+      <div className="k-ov-sent" data-tone={tone}>
+        {tone === 'warning' ? (
+          <span className="k-ov-sent__mark inline-flex" aria-hidden="true">
+            <Icon icon={Alert02Icon} size={20} />
+          </span>
+        ) : (
+          <svg
+            className="k-ov-sent__mark"
+            viewBox="0 0 24 24"
+            width="24"
+            height="24"
+            aria-hidden="true"
+          >
+            <circle className="k-ov-sent__ring" cx="12" cy="12" r="10.25" />
+            <path className="k-ov-sent__tick" d="m7.6 12.3 3 3 5.8-6.2" pathLength={1} />
+          </svg>
+        )}
         <div className="k-ov-sent__text">
           <b>{title}</b>
           <span dir="auto">{detail}</span>
         </div>
-        {onUndo && (
+        {(onUndo || onDismiss) && (
           <div className="k-ov-sent__undo">
-            <Button size="sm" variant="outline" disabled={undoing} onClick={onUndo}>
-              <Icon icon={RotateLeft01Icon} size={13} />
-              <span>{t('inbox.answered.undo')}</span>
-              <kbd className="k-ov-kbd">{undoKey}</kbd>
-            </Button>
+            {onDismiss && (
+              <Button size="sm" variant="ghost" disabled={undoing} onClick={onDismiss}>
+                <span>{dismissLabel ?? t('inbox.answered.undoDismiss')}</span>
+              </Button>
+            )}
+            {onUndo && (
+              <Button size="sm" variant="outline" disabled={undoing} onClick={onUndo}>
+                <Icon icon={RotateLeft01Icon} size={13} />
+                <span>{undoLabel ?? t('inbox.answered.undo')}</span>
+                <kbd className="k-ov-kbd">{undoKey}</kbd>
+              </Button>
+            )}
           </div>
         )}
       </div>

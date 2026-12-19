@@ -6,6 +6,7 @@ export const CROW_CLI: AgentDefinition = {
   name: 'crow-cli',
   registryId: 'crow-cli',
   launch: { kind: 'binary', command: 'crow-cli', args: ['acp'] },
+  protocol: 'acp-providers',
   install: {
     hint: 'detect.hint.archive',
     url: 'https://github.com/crow-cli/crow-cli',

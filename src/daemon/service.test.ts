@@ -1,12 +1,17 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { logPath } from './paths'
 import {
   inspectSystemdService,
   installService,
   isServiceInstalled,
+  LAUNCH_AGENT_LABEL,
+  LAUNCHD_BOOTSTRAP_RETRY_DELAYS_MS,
+  LAUNCHD_EXIT_TIMEOUT_S,
+  launchAgent,
   parseSystemdEnvironment,
   parseSystemdUnitDir,
   parseSystemdUnitEnvironment,
@@ -752,6 +757,336 @@ describeUnix('Linux systemd service operations', () => {
       fragmentPath: unitFile,
       unitEnv: { KETTU_DAEMON_SERVICE: '1', KETTU_DAEMON_DATA: '/srv/kettu data' },
     })
+  })
+})
+
+describeUnix('macOS LaunchAgent service operations', () => {
+  const NOT_LOADED: CommandResult = {
+    code: 113,
+    stdout: '',
+    stderr: `Could not find service "${LAUNCH_AGENT_LABEL}" in domain for user gui: 501\n`,
+  }
+  const BOOTSTRAP_IO_ERR: CommandResult = {
+    code: 5,
+    stdout: '',
+    stderr: 'Bootstrap failed: 5: Input/output error\n',
+  }
+  const OLD_PLIST = launchAgent(
+    {
+      program: '/Users/alice/.local/share/kettu/versions/0.1.82/bin/node',
+      args: ['/Users/alice/.local/share/kettu/versions/0.1.82/daemon/main.cjs', 'run'],
+      env: { KETTU_DAEMON_SERVICE: '1' },
+    },
+    '/Users/alice/Library/Logs/Kettu/daemon.log',
+  )
+
+  function makeDarwinDeps(
+    overrides: Partial<ServiceDeps> = {},
+    handler?: (call: RecordedCall) => CommandResult | Promise<CommandResult>,
+  ) {
+    const sleeps: number[] = []
+    const dir = overrides.dir ?? path.join(root, 'launch-agents')
+    const built = makeDeps(
+      {
+        platform: 'darwin',
+        uid: 501,
+        dir,
+        sleep: async (ms) => {
+          sleeps.push(ms)
+        },
+        ...overrides,
+      },
+      handler,
+    )
+    return {
+      ...built,
+      sleeps,
+      domain: `gui/${built.deps.uid}`,
+      target: `gui/${built.deps.uid}/${LAUNCH_AGENT_LABEL}`,
+    }
+  }
+
+  it('installs a fresh LaunchAgent without calling bootout and leaves no staged temp files', async () => {
+    const { deps, calls, dir, domain, target } = makeDarwinDeps({}, ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'print' && args[1] === target) return NOT_LOADED
+      return OK
+    })
+
+    const dataPath = path.join(root, 'data')
+    const installed = await installService(deps, COMMAND, dataPath)
+    expect(installed.file).toBe(path.join(dir, `${LAUNCH_AGENT_LABEL}.plist`))
+    expect(installed.warning).toBeNull()
+    expect(installed.log).toBe(logPath(dataPath))
+    expect(await readFile(installed.file, 'utf8')).toContain(COMMAND.program)
+    expect(await readdir(dir)).toEqual([`${LAUNCH_AGENT_LABEL}.plist`])
+
+    expect(calls.map((c) => [c.command, c.args[0], c.args[1]])).toEqual([
+      ['launchctl', 'print', domain],
+      ['launchctl', 'print', target],
+      ['plutil', '-lint', expect.stringContaining(`.${LAUNCH_AGENT_LABEL}.plist.`)],
+      ['launchctl', 'enable', target],
+      ['launchctl', 'bootstrap', domain],
+    ])
+  })
+
+  it('rejects before mutating an existing plist when no macOS GUI launchd domain is active', async () => {
+    const { deps, calls, dir } = makeDarwinDeps({}, () => ({
+      code: 113,
+      stdout: '',
+      stderr: 'Could not find domain for\n',
+    }))
+    const plist = serviceFile(deps)
+    await mkdir(dir, { recursive: true })
+    await writeFile(plist, OLD_PLIST)
+
+    await expect(installService(deps, COMMAND, path.join(root, 'data'))).rejects.toThrow(
+      /logged in to this Mac at its desktop/,
+    )
+    expect(await readFile(plist, 'utf8')).toBe(OLD_PLIST)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('aborts before overwriting the existing plist or booting out when plutil validation fails', async () => {
+    const { deps, calls, dir, target } = makeDarwinDeps({}, ({ command }) => {
+      if (command === 'plutil') {
+        return { code: 1, stdout: '', stderr: 'Encountered unexpected character on line 1\n' }
+      }
+      return OK
+    })
+    const plist = serviceFile(deps)
+    await mkdir(dir, { recursive: true })
+    await writeFile(plist, OLD_PLIST)
+
+    await expect(installService(deps, COMMAND, path.join(root, 'data'))).rejects.toThrow(
+      /plutil -lint .* failed with 1/,
+    )
+    expect(await readFile(plist, 'utf8')).toBe(OLD_PLIST)
+    expect(await readdir(dir)).toEqual([`${LAUNCH_AGENT_LABEL}.plist`])
+    expect(
+      calls.some(
+        (c) => c.args[0] === 'enable' || c.args[0] === 'bootout' || c.args[0] === 'bootstrap',
+      ),
+    ).toBe(false)
+    expect(
+      calls.some((c) => c.command === 'launchctl' && c.args[0] === 'print' && c.args[1] === target),
+    ).toBe(true)
+  })
+
+  it('aborts before overwriting the existing plist or booting out when launchctl enable fails', async () => {
+    const { deps, calls, dir, target } = makeDarwinDeps({}, ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'enable') {
+        return { code: 1, stdout: '', stderr: 'Permission denied\n' }
+      }
+      return OK
+    })
+    const plist = serviceFile(deps)
+    await mkdir(dir, { recursive: true })
+    await writeFile(plist, OLD_PLIST)
+
+    await expect(installService(deps, COMMAND, path.join(root, 'data'))).rejects.toThrow(
+      new RegExp(`launchctl enable ${target} failed with 1: Permission denied`),
+    )
+    expect(await readFile(plist, 'utf8')).toBe(OLD_PLIST)
+    expect(await readdir(dir)).toEqual([`${LAUNCH_AGENT_LABEL}.plist`])
+    expect(calls.some((c) => c.args[0] === 'bootout' || c.args[0] === 'bootstrap')).toBe(false)
+  })
+
+  it('waits past ExitTimeOut across slow daemon shutdowns when reinstalling a loaded service', async () => {
+    const totalRetryMs = LAUNCHD_BOOTSTRAP_RETRY_DELAYS_MS.reduce((sum, ms) => sum + ms, 0)
+    expect(totalRetryMs).toBeGreaterThan(LAUNCHD_EXIT_TIMEOUT_S * 1000)
+
+    let bootstrapAttempts = 0
+    const { deps, calls, sleeps, dir, target } = makeDarwinDeps({}, ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'bootout') {
+        // EINPROGRESS (36): launchd accepted bootout while the old daemon is still draining.
+        return { code: 36, stdout: '', stderr: 'Operation now in progress\n' }
+      }
+      if (command === 'launchctl' && args[0] === 'bootstrap') {
+        bootstrapAttempts++
+        return bootstrapAttempts <= 7 ? BOOTSTRAP_IO_ERR : OK
+      }
+      return OK
+    })
+    const plist = serviceFile(deps)
+    await mkdir(dir, { recursive: true })
+    await writeFile(plist, OLD_PLIST)
+
+    const installed = await installService(deps, COMMAND, path.join(root, 'data'))
+    expect(installed.file).toBe(plist)
+    expect(await readFile(plist, 'utf8')).toContain(COMMAND.program)
+    expect(bootstrapAttempts).toBe(8)
+    expect(sleeps).toEqual(LAUNCHD_BOOTSTRAP_RETRY_DELAYS_MS.slice(0, 7))
+    const bootoutCall = calls.find((c) => c.command === 'launchctl' && c.args[0] === 'bootout')
+    expect(bootoutCall?.args).toEqual(['bootout', target])
+    expect(bootoutCall?.timeoutMs).toBe(SERVICE_STOP_TIMEOUT_MS)
+  })
+
+  it('restores the previous plist and reloads the previous job when replacement bootstrap fails', async () => {
+    const bootstrappedContents: string[] = []
+    const { deps, dir, sleeps, domain, target } = makeDarwinDeps({}, async ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'bootstrap') {
+        const content = await readFile(args[2]!, 'utf8')
+        bootstrappedContents.push(content)
+        // Fail every bootstrap attempt for the replacement plist; succeed once the old plist is back.
+        return content === OLD_PLIST ? OK : BOOTSTRAP_IO_ERR
+      }
+      return OK
+    })
+    const plist = serviceFile(deps)
+    await mkdir(dir, { recursive: true })
+    await writeFile(plist, OLD_PLIST)
+
+    await expect(installService(deps, COMMAND, path.join(root, 'data'))).rejects.toThrow(
+      `launchctl bootstrap ${domain} ${plist} failed with 5: Bootstrap failed: 5: Input/output error`,
+    )
+    expect(await readFile(plist, 'utf8')).toBe(OLD_PLIST)
+    expect(await readdir(dir)).toEqual([`${LAUNCH_AGENT_LABEL}.plist`])
+    // 1 initial + all retries for the replacement, then 1 rollback bootstrap with the restored plist.
+    expect(bootstrappedContents).toHaveLength(LAUNCHD_BOOTSTRAP_RETRY_DELAYS_MS.length + 2)
+    expect(bootstrappedContents.slice(0, -1).every((c) => c.includes(COMMAND.program))).toBe(true)
+    expect(bootstrappedContents.at(-1)).toBe(OLD_PLIST)
+    expect(sleeps).toEqual([...LAUNCHD_BOOTSTRAP_RETRY_DELAYS_MS])
+    expect(target).toBe(`gui/501/${LAUNCH_AGENT_LABEL}`)
+  })
+
+  it('retries rollback bootstrap if launchd is still finishing teardown when restoring the old service', async () => {
+    let rollbackAttempts = 0
+    const { deps, dir } = makeDarwinDeps({}, async ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'bootstrap') {
+        const content = await readFile(args[2]!, 'utf8')
+        if (content === OLD_PLIST) {
+          rollbackAttempts++
+          return rollbackAttempts < 3 ? BOOTSTRAP_IO_ERR : OK
+        }
+        return BOOTSTRAP_IO_ERR
+      }
+      return OK
+    })
+    const plist = serviceFile(deps)
+    await mkdir(dir, { recursive: true })
+    await writeFile(plist, OLD_PLIST)
+
+    await expect(installService(deps, COMMAND, path.join(root, 'data'))).rejects.toBeInstanceOf(
+      ServiceError,
+    )
+    expect(await readFile(plist, 'utf8')).toBe(OLD_PLIST)
+    expect(rollbackAttempts).toBe(3)
+  })
+
+  it('restores the previous plist without bootstrapping when the previous service was not loaded', async () => {
+    const { deps, calls, dir, target } = makeDarwinDeps({}, ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'print' && args[1] === target) return NOT_LOADED
+      if (command === 'launchctl' && args[0] === 'bootstrap') return BOOTSTRAP_IO_ERR
+      return OK
+    })
+    const plist = serviceFile(deps)
+    await mkdir(dir, { recursive: true })
+    await writeFile(plist, OLD_PLIST)
+
+    await expect(installService(deps, COMMAND, path.join(root, 'data'))).rejects.toBeInstanceOf(
+      ServiceError,
+    )
+    expect(await readFile(plist, 'utf8')).toBe(OLD_PLIST)
+    expect(calls.some((c) => c.args[0] === 'bootout')).toBe(false)
+    // Short retry schedule (1 initial + 4 retries) and no rollback bootstrap.
+    expect(
+      calls.filter((c) => c.command === 'launchctl' && c.args[0] === 'bootstrap'),
+    ).toHaveLength(5)
+  })
+
+  it('removes the newly written plist when a fresh macOS install fails bootstrap', async () => {
+    const { deps, calls, dir, target } = makeDarwinDeps({}, ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'print' && args[1] === target) return NOT_LOADED
+      if (command === 'launchctl' && args[0] === 'bootstrap') return BOOTSTRAP_IO_ERR
+      return OK
+    })
+    const plist = serviceFile(deps)
+
+    await expect(installService(deps, COMMAND, path.join(root, 'data'))).rejects.toBeInstanceOf(
+      ServiceError,
+    )
+    await expect(readFile(plist, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readdir(dir)).toEqual([])
+    expect(calls.some((c) => c.args[0] === 'bootout')).toBe(false)
+  })
+
+  it('stops retrying immediately on non-retryable bootstrap timeouts and still rolls back', async () => {
+    const bootstrappedContents: string[] = []
+    const { deps, dir, sleeps } = makeDarwinDeps({}, async ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'bootstrap') {
+        const content = await readFile(args[2]!, 'utf8')
+        bootstrappedContents.push(content)
+        if (content === OLD_PLIST) return OK
+        return {
+          code: null,
+          stdout: '',
+          stderr: '',
+          signal: 'SIGTERM',
+          timedOut: true,
+          timeoutMs: 30_000,
+        }
+      }
+      return OK
+    })
+    const plist = serviceFile(deps)
+    await mkdir(dir, { recursive: true })
+    await writeFile(plist, OLD_PLIST)
+
+    await expect(installService(deps, COMMAND, path.join(root, 'data'))).rejects.toThrow(
+      /timed out after 30s/,
+    )
+    expect(sleeps).toEqual([])
+    expect(bootstrappedContents).toHaveLength(2)
+    expect(bootstrappedContents[1]).toBe(OLD_PLIST)
+    expect(await readFile(plist, 'utf8')).toBe(OLD_PLIST)
+  })
+
+  it('handles bootout failures without clobbering the plist and re-bootstraps only if unloaded', async () => {
+    // Case 1: bootout fails immediately while the previous service remains loaded.
+    const stillLoaded = makeDarwinDeps({}, ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'bootout') {
+        return { code: 1, stdout: '', stderr: 'Operation not permitted\n' }
+      }
+      return OK
+    })
+    const plist = serviceFile(stillLoaded.deps)
+    await mkdir(stillLoaded.dir, { recursive: true })
+    await writeFile(plist, OLD_PLIST)
+
+    await expect(
+      installService(stillLoaded.deps, COMMAND, path.join(root, 'data')),
+    ).rejects.toThrow(/launchctl bootout .* failed with 1: Operation not permitted/)
+    expect(await readFile(plist, 'utf8')).toBe(OLD_PLIST)
+    expect(await readdir(stillLoaded.dir)).toEqual([`${LAUNCH_AGENT_LABEL}.plist`])
+    expect(stillLoaded.calls.some((c) => c.args[0] === 'bootstrap')).toBe(false)
+
+    // Case 2: bootout times out after unloading the previous service; rollback re-bootstraps it.
+    let printTargetCount = 0
+    const unloadedOnTimeout = makeDarwinDeps({ dir: stillLoaded.dir }, ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'print' && args[1] === stillLoaded.target) {
+        printTargetCount++
+        return printTargetCount === 1 ? OK : NOT_LOADED
+      }
+      if (command === 'launchctl' && args[0] === 'bootout') {
+        return {
+          code: null,
+          stdout: '',
+          stderr: '',
+          signal: 'SIGTERM',
+          timedOut: true,
+          timeoutMs: SERVICE_STOP_TIMEOUT_MS,
+        }
+      }
+      return OK
+    })
+
+    await expect(
+      installService(unloadedOnTimeout.deps, COMMAND, path.join(root, 'data')),
+    ).rejects.toThrow(/launchctl bootout .* timed out after 120s/)
+    expect(await readFile(plist, 'utf8')).toBe(OLD_PLIST)
+    expect(
+      unloadedOnTimeout.calls.filter((c) => c.command === 'launchctl' && c.args[0] === 'bootstrap'),
+    ).toHaveLength(1)
   })
 })
 

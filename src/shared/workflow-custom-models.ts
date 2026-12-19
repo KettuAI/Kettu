@@ -203,10 +203,4 @@ export function setWorkflowCustomModelTier(
   return nextTiers
 }
 
-/** 判断键盘事件是否处于中文/日文/韩文 IME 组合选词阶段，避免回车误触发提交。 */
-export function isImeComposingKeyEvent(event: {
-  keyCode?: number
-  nativeEvent?: { isComposing?: boolean }
-}): boolean {
-  return Boolean(event.nativeEvent?.isComposing || event.keyCode === 229)
-}
+export { isImeComposingKeyEvent } from './ime-guard'
