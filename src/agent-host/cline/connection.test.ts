@@ -579,7 +579,9 @@ describe('Cline connection', () => {
       model: 'api-a',
       models: [{ id: 'api-a', name: 'API A', reasoning: false, images: true }],
     }
-    await connection.newSession('/work/app', { providerLaunch: { env: {}, clineProvider: modelApi } })
+    await connection.newSession('/work/app', {
+      providerLaunch: { env: {}, clineProvider: modelApi },
+    })
 
     const open = host.requests.find((request) => request.method === METHOD.open)!
     expect(open.params).toMatchObject({ modelApi })

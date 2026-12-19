@@ -111,7 +111,8 @@ async function manager(
     ...(options.sessionRouterPath !== undefined
       ? { sessionRouterPath: options.sessionRouterPath }
       : {}),
-    drivers: { acp: noting },
+    // Antigravity starts through the driver that gives a model API a process of its own.
+    drivers: { 'acp-providers': noting },
     probeCli: async () => ({ version: options.version ?? '1.5.17' }),
     status: () => {},
     processes: () => {},
@@ -961,7 +962,7 @@ describe('an added Google Antigravity agent', () => {
       reportsDir: path.join(root, 'reports'),
       adaptersDir: root,
       drivers: {
-        acp: {
+        'acp-providers': {
           kind: 'process',
           connect: () =>
             ({
@@ -1221,7 +1222,7 @@ describe('an added Google Antigravity agent', () => {
         reportsDir: path.join(root, 'reports'),
         adaptersDir: root,
         drivers: {
-          acp: {
+          'acp-providers': {
             kind: 'process',
             connect: (_transport, context) =>
               ({

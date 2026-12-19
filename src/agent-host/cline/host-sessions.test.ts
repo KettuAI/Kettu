@@ -946,7 +946,14 @@ const modelApi: ClineModelApi = {
   headers: { 'X-Team': 'blue' },
   model: 'api-a',
   models: [
-    { id: 'api-a', name: 'API A', contextWindow: 32_000, maxTokens: 4096, reasoning: false, images: true },
+    {
+      id: 'api-a',
+      name: 'API A',
+      contextWindow: 32_000,
+      maxTokens: 4096,
+      reasoning: false,
+      images: true,
+    },
     { id: 'api-b', name: 'API B', reasoning: true, images: false },
   ],
 }

@@ -1806,7 +1806,7 @@ describe('AgentManager poisoned Antigravity process recycling (#5190)', () => {
         },
       },
       drivers: {
-        acp: {
+        'acp-providers': {
           kind: 'process',
           connect: () =>
             ({
@@ -3726,7 +3726,7 @@ describe('Pre-init Claude Code terminal authMethods fallback (#6100)', () => {
         }),
       },
       drivers: {
-        acp: {
+        'acp-providers': {
           kind: 'process' as const,
           connect: () =>
             ({

@@ -954,7 +954,8 @@ export class Host {
       existing?.settings.provider ?? row?.provider ?? this.lastProvider() ?? DEFAULT_PROVIDER
     const model = existing?.settings.model ?? row?.model ?? (await this.models(provider)).model
     const mode = existing?.settings.mode ?? 'act'
-    const thinking = existing?.settings.thinking ?? (existing?.modelApi ? false : this.thinks(provider))
+    const thinking =
+      existing?.settings.thinking ?? (existing?.modelApi ? false : this.thinks(provider))
     const cwd = params.cwd || existing?.cwd || row?.cwd || process.cwd()
     const newSessionId = `${Date.now()}_${randomBytes(4).toString('hex')}_kettu`
 

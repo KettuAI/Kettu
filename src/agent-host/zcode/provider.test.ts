@@ -246,11 +246,12 @@ describe('a ZCode session on a model API', () => {
     const failure = `APICallError: Provider authentication failed. Authorization: Bearer ${KEY}`
     const { connection, authStates } = await rig({ failWith: failure })
     const { sessionId } = await connection.newSession('/repo', launch())
+    authStates.length = 0
 
     const error = await connection.prompt(sessionId, turn).catch((reason: unknown) => reason)
 
     expect(error).toBeInstanceOf(AgentRequestError)
-    expect((error as AgentRequestError).code).toBe('agent_error')
+    expect((error as AgentRequestError).kind).toBe('agent_error')
     expect((error as Error).message).toContain('Provider authentication failed')
     expect((error as Error).message).not.toContain(KEY)
     expect(authStates).not.toContain('unauthenticated')
@@ -259,18 +260,14 @@ describe('a ZCode session on a model API', () => {
   it('does not start without the built-in provider file ZCode wants beside it', async () => {
     const { connection, runs } = await rig({ builtin: false })
 
-    await expect(connection.newSession('/repo', launch())).rejects.toBeInstanceOf(
-      AgentRequestError,
-    )
+    await expect(connection.newSession('/repo', launch())).rejects.toBeInstanceOf(AgentRequestError)
     expect(await readdir(runs).catch(() => [])).toHaveLength(0)
   })
 
   it('does not start on a host with no folder for its files', async () => {
     const { connection } = await rig({ providerRuns: false })
 
-    await expect(connection.newSession('/repo', launch())).rejects.toBeInstanceOf(
-      AgentRequestError,
-    )
+    await expect(connection.newSession('/repo', launch())).rejects.toBeInstanceOf(AgentRequestError)
   })
 })
 
