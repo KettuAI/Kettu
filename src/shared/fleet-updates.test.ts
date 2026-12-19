@@ -12,6 +12,7 @@ import {
   isFleetChannelCompatible,
   isStaleRemoteUpdateStatus,
   needsRemoteUpdateCheck,
+  shouldAutoConfirmRemote,
   type FleetNodeInput,
 } from './fleet-updates'
 
@@ -443,6 +444,40 @@ describe('remote confirmation ownership, error preservation, and post-upgrade st
         'device-mac-1',
       ),
     ).toBe(false)
+  })
+
+  it('never auto-confirms confirmations owned by local or another paired device (#7740)', () => {
+    const cleanConfirmation = {
+      ...confirmation,
+      busy: {
+        sessions: 2,
+        waitableSessions: 2,
+        terminals: 0,
+        unsavedFiles: 0,
+      },
+      choices: ['whenIdle', 'now', 'cancel'] as ('now' | 'whenIdle' | 'cancel')[],
+    }
+    expect(shouldAutoConfirmRemote(cleanConfirmation, 'now', true, 'device-mac-1')).toBe('now')
+    expect(shouldAutoConfirmRemote(cleanConfirmation, 'whenIdle', true, 'device-mac-1')).toBe(
+      'whenIdle',
+    )
+    // Different paired device must never fire updates.confirm and hit forbidden.
+    expect(shouldAutoConfirmRemote(cleanConfirmation, 'now', true, 'device-other-2')).toBeNull()
+    expect(
+      shouldAutoConfirmRemote(cleanConfirmation, 'whenIdle', true, 'device-other-2'),
+    ).toBeNull()
+    // Locally initiated desktop confirmations must never be auto-confirmed remotely.
+    expect(
+      shouldAutoConfirmRemote(
+        {
+          ...cleanConfirmation,
+          initiator: { kind: 'local', deviceId: null, deviceName: null },
+        },
+        'now',
+        true,
+        'device-mac-1',
+      ),
+    ).toBeNull()
   })
 
   it('evaluates confirmation outcome satisfaction accurately across daemon and desktop transitions', () => {

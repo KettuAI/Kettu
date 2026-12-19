@@ -897,12 +897,13 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
     const confirmKey = confirmationAutoKey(hostId, status.confirmation)
     const preferNow = immediateRestartHosts.has(hostId)
     if (preferNow) immediateRestartHosts.delete(hostId)
+    const selfDeviceId = useHostsStore.getState().status?.self.deviceId ?? null
     const autoAction = preferNow
-      ? shouldAutoConfirmRemote(status.confirmation, 'now', true)
+      ? shouldAutoConfirmRemote(status.confirmation, 'now', true, selfDeviceId)
       : inBatch
-        ? shouldAutoConfirmRemote(status.confirmation, store.strategy, true)
+        ? shouldAutoConfirmRemote(status.confirmation, store.strategy, true, selfDeviceId)
         : inAutoSync
-          ? shouldAutoConfirmRemote(status.confirmation, 'whenIdle', true)
+          ? shouldAutoConfirmRemote(status.confirmation, 'whenIdle', true, selfDeviceId)
           : null
     if (autoAction && !autoConfirmedRequests.has(confirmKey)) {
       autoConfirmedRequests.add(confirmKey)

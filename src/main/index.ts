@@ -2746,19 +2746,23 @@ async function start(): Promise<void> {
     requestRestart: (confirmed, resumeAfterUpdate = true, options) =>
       quit?.request('update', confirmed, resumeAfterUpdate, options) ?? false,
     clearUpdateResume: () => clearUpdateResume(userDataPath),
-    waitableSessions: async () => {
-      const result = await agentHost.queryBusy(2000)
+    waitableSessions: async (timeoutMs = 2000) => {
+      const result = await agentHost.queryBusy(timeoutMs)
       return result.ok ? result.items.filter(restartWaitsFor).length : null
     },
-    busyTerminals: async () => {
-      const result = await terminalHost.queryBusy(2000)
+    busyTerminals: async (timeoutMs = 2000) => {
+      const result = await terminalHost.queryBusy(timeoutMs)
       return result.ok ? result.items.length : null
     },
+    confirmationBusyWork: (timeoutMs = 2000) =>
+      quit?.confirmationBusySummary(timeoutMs) ?? Promise.resolve(null),
     requestMove: (options) => quit?.request('move', false, false, options),
     respondUpdateConfirmation: (requestId, action, by) =>
       quit?.respondUpdate(requestId, action, by) ?? false,
     cancelPendingUpdateConfirmation: (requestId, code) =>
       quit?.cancelPendingUpdate(requestId, code) ?? false,
+    clearPendingUpdateConfirmation: (requestId) => quit?.clearPendingUpdate(requestId) ?? false,
+    isInitiatorOnline: (deviceId) => remoteStatus().online.includes(deviceId),
     flushRemoteEvents: () => remoteHost.flushEvents(1500),
     userDataDir: userDataPath,
     beforeCacheCleanup: waitForRunningMarked,
@@ -2800,6 +2804,8 @@ async function start(): Promise<void> {
     settings: () => settings.get(),
     busySessions: (timeoutMs) => agentHost.busy(timeoutMs),
     busyTerminals: (timeoutMs) => terminalHost.busy(timeoutMs),
+    queryBusySessions: (timeoutMs) => agentHost.queryBusy(timeoutMs),
+    queryBusyTerminals: (timeoutMs) => terminalHost.queryBusy(timeoutMs),
     captureUpdateResume: async (timeoutMs) => {
       const sessions = await agentHost.updateResumeSessions(timeoutMs)
       await saveUpdateResume(userDataPath, {

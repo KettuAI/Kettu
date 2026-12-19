@@ -548,14 +548,25 @@ export class HostAdmin {
         }
       }
     }
+    const prevOnline = this.online
     this.online = onlineSet
-    const pendingConfirmation = this.deps.updates?.getStatus().confirmation
+    const updateStatus = this.deps.updates?.getStatus()
+    const pendingConfirmation = updateStatus?.confirmation
+    const updateOwner = pendingConfirmation?.initiator ?? updateStatus?.initiator ?? null
     if (
+      updateOwner?.kind === 'remote' &&
+      updateOwner.deviceId &&
+      !this.hasUpdatePermission(updateOwner.deviceId, status)
+    ) {
+      this.deps.updates?.revokeRemoteDevice?.(updateOwner.deviceId)
+    } else if (
       pendingConfirmation?.initiator.kind === 'remote' &&
       pendingConfirmation.initiator.deviceId &&
-      !this.hasUpdatePermission(pendingConfirmation.initiator.deviceId, status)
+      (!onlineSet.has(pendingConfirmation.initiator.deviceId) ||
+        prevOnline.has(pendingConfirmation.initiator.deviceId) !==
+          onlineSet.has(pendingConfirmation.initiator.deviceId))
     ) {
-      this.deps.updates?.revokeRemoteDevice?.(pendingConfirmation.initiator.deviceId)
+      void this.deps.updates?.refreshConfirmation?.()
     }
     const sent = JSON.stringify(status)
     if (sent === this.sentRemote) return
