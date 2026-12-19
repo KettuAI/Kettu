@@ -17,6 +17,8 @@ import {
   OWN_RELAY_SYNC_BACKEND_ID,
   ownRelaySyncBackendId,
   parseOwnRelaySyncBackendId,
+  SYNC_MASTER_KEY_EXISTS_CODE,
+  SYNC_MASTER_KEY_EXISTS_MESSAGE,
   SYNC_MAX_BACKUPS,
   type ConfigSyncBackendOption,
   type ConfigSyncBotTakeoverFallback,
@@ -369,7 +371,7 @@ function conflictTitleOf(conflict: SyncConflictCopy): string {
   return conflict.itemId
 }
 
-export type ConfigSyncServiceErrorCode = 'master_key_exists'
+export type ConfigSyncServiceErrorCode = typeof SYNC_MASTER_KEY_EXISTS_CODE
 
 export class ConfigSyncServiceError extends Error {
   readonly code: ConfigSyncServiceErrorCode
@@ -381,8 +383,7 @@ export class ConfigSyncServiceError extends Error {
   }
 }
 
-const MASTER_KEY_EXISTS_MESSAGE =
-  'A sync master key is already initialized on this computer. Re-enable sync or reset the cloud vault before creating a new master key.'
+const MASTER_KEY_EXISTS_MESSAGE = SYNC_MASTER_KEY_EXISTS_MESSAGE
 
 /**
  * 配置 E2EE 云同步主进程编排服务。
@@ -718,6 +719,9 @@ export class ConfigSyncService {
       this.config.enabled = true
       this.config.lastKeyVerifiedAt = verifiedAt
       this.lastError = null
+      if (this.activeHandoff?.direction === 'outgoing') {
+        this.activeHandoff = null
+      }
       this.reconcilePeerListening(manager)
       await this.saveConfig()
 
@@ -746,6 +750,9 @@ export class ConfigSyncService {
     this.config.enabled = true
     this.config.lastKeyVerifiedAt = this.now()
     this.lastError = null
+    if (this.activeHandoff?.direction === 'outgoing') {
+      this.activeHandoff = null
+    }
     this.reconcilePeerListening(manager)
     await this.saveConfig()
 
