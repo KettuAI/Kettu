@@ -12,6 +12,7 @@ import type { BotRequest, BotView } from '@shared/bots'
 import type { FileContent } from '@shared/files'
 import type { FileDiff } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
+import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type {
   AgentId,
   Attachment,
@@ -21,6 +22,7 @@ import type {
   ThreadEntry,
   ThreadState,
   ToolEntry,
+  UserContent,
 } from '@shared/thread'
 
 const hostMock = vi.fn()
@@ -8626,6 +8628,340 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         targetHostId: null,
         status: 'queued',
       })
+    })
+  })
+
+  describe('composer restoreAttachments / resetAttachments remote host routing (#7613)', () => {
+    const REMOTE_HOST = '76137613761376137613761376137613'
+
+    const makeAttachment = (id: string, name: string): Attachment => ({
+      id,
+      type: 'image',
+      name,
+      mimeType: 'image/png',
+      size: 64,
+      thumb: null,
+      uri: null,
+      sent: null,
+      blob: null,
+    })
+
+    const attachmentRef = (attachment: Attachment): UserContent => ({
+      type: 'ref',
+      ref: { kind: 'attachment', attachment },
+    })
+
+    it('learns remote hostId in restoreAttachments, routes overflow/remove to remote host, and survives restart', async () => {
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const storeMod = await import('./attachments')
+
+      const draft = 'remote-sess-restore-1'
+      const removedRemote: string[] = []
+      const removedLocal: string[] = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'attachments.remove') removedLocal.push(String(params?.id))
+        if (method === 'attachments.held') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(
+        (hostId: string | null, method: string, params?: Record<string, unknown>) => {
+          if (method === 'attachments.remove' && hostId === REMOTE_HOST) {
+            removedRemote.push(String(params?.id))
+          }
+          if (method === 'attachments.held' && hostId === REMOTE_HOST) {
+            return Promise.resolve((params?.ids as string[]) ?? [])
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      await attachmentsMod.restoreDraftAttachments()
+
+      // Fill the draft near the attachment limit, then restore two remote attachments so one fits
+      // and the second overflows and must be removed on the remote host.
+      const existing = Array.from({ length: ATTACHMENT_LIMIT - 1 }, (_, i) =>
+        makeAttachment(`pre-${i}`, `pre-${i}.png`),
+      )
+      expect(
+        attachmentsMod.restoreAttachments(draft, existing.map(attachmentRef), REMOTE_HOST),
+      ).toBe(0)
+
+      const keptRemote = makeAttachment('remote-keep-1', 'keep.png')
+      const overflowRemote = makeAttachment('remote-overflow-1', 'overflow.png')
+      const dropped = attachmentsMod.restoreAttachments(
+        draft,
+        [attachmentRef(keptRemote), attachmentRef(overflowRemote)],
+        REMOTE_HOST,
+      )
+      expect(dropped).toBe(1)
+      expect(attachmentHosts.get(keptRemote.id)).toBe(REMOTE_HOST)
+      expect(attachmentHosts.get(overflowRemote.id)).toBe(REMOTE_HOST)
+      expect(removedRemote).toEqual([overflowRemote.id])
+      expect(removedLocal).toEqual([])
+
+      // Persisted draft entries must carry hostId so a restart queries the remote host.
+      draftsMod.flushDraft(draft)
+      const persisted = draftsMod.readDraftAttachments(draft)
+      expect(persisted).toHaveLength(ATTACHMENT_LIMIT)
+      expect(persisted.every((item) => item.hostId === REMOTE_HOST)).toBe(true)
+
+      // Removing a restored attachment from the composer routes attachments.remove to the remote host.
+      const firstTile = storeMod.draftAttachments(draft)[0]!
+      attachmentsMod.removeAttachment(draft, firstTile.key)
+      expect(removedRemote).toEqual([overflowRemote.id, firstTile.attachment!.id])
+      expect(removedLocal).toEqual([])
+      draftsMod.flushDraft(draft)
+
+      // Simulate a window restart: wipe in-memory attachment host tracking and reload modules.
+      vi.resetModules()
+      attachmentHosts.clear()
+      hostMock.mockClear()
+      hostAtMock.mockClear()
+
+      const restartedAttachments = await import('@renderer/features/session/composer/attachments')
+      const restartedStore = await import('./attachments')
+      await restartedAttachments.restoreDraftAttachments()
+
+      expect(hostMock).not.toHaveBeenCalledWith('attachments.held', expect.anything())
+      expect(hostAtMock).toHaveBeenCalledWith(REMOTE_HOST, 'attachments.held', {
+        ids: expect.arrayContaining([keptRemote.id]),
+      })
+      expect(attachmentHosts.get(keptRemote.id)).toBe(REMOTE_HOST)
+      const restoredTiles = restartedStore.draftAttachments(draft)
+      expect(restoredTiles.find((item) => item.attachment?.id === keptRemote.id)?.status).toBe(
+        'ready',
+      )
+      expect(restoredTiles.every((item) => item.status === 'ready')).toBe(true)
+    })
+
+    it('learns remote hostId in resetAttachments, cleans discarded remote attachments, and survives restart', async () => {
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const storeMod = await import('./attachments')
+
+      const draft = 'remote-sess-reset-1'
+      const removedRemote: string[] = []
+      const removedLocal: string[] = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'attachments.remove') removedLocal.push(String(params?.id))
+        if (method === 'attachments.held') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(
+        (hostId: string | null, method: string, params?: Record<string, unknown>) => {
+          if (method === 'attachments.remove' && hostId === REMOTE_HOST) {
+            removedRemote.push(String(params?.id))
+          }
+          if (method === 'attachments.held' && hostId === REMOTE_HOST) {
+            return Promise.resolve((params?.ids as string[]) ?? [])
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      await attachmentsMod.restoreDraftAttachments()
+
+      // Seed composer with a kept tile (missing host registration to cover legacy drafts) and a
+      // rewound-message tile that Put back will discard.
+      const keptAtt = makeAttachment('remote-kept', 'kept.png')
+      const discardedAtt = makeAttachment('remote-discarded', 'discarded.png')
+      const broughtBackAtt = makeAttachment('remote-back', 'back.png')
+
+      attachmentsMod.restoreAttachments(
+        draft,
+        [attachmentRef(keptAtt), attachmentRef(discardedAtt)],
+        null,
+      )
+      draftsMod.flushDraft(draft)
+      expect(attachmentHosts.get(keptAtt.id)).toBeUndefined()
+
+      // Put back wants [keptAtt, broughtBackAtt] on REMOTE_HOST and discards discardedAtt.
+      attachmentsMod.resetAttachments(
+        draft,
+        [attachmentRef(keptAtt), attachmentRef(broughtBackAtt)],
+        REMOTE_HOST,
+      )
+      draftsMod.flushDraft(draft)
+
+      expect(removedRemote).toEqual([discardedAtt.id])
+      expect(removedLocal).toEqual([])
+      expect(attachmentHosts.get(keptAtt.id)).toBe(REMOTE_HOST)
+      expect(attachmentHosts.get(broughtBackAtt.id)).toBe(REMOTE_HOST)
+      expect(draftsMod.readDraftAttachments(draft)).toEqual([
+        expect.objectContaining({
+          attachment: expect.objectContaining({ id: keptAtt.id }),
+          hostId: REMOTE_HOST,
+        }),
+        expect.objectContaining({
+          attachment: expect.objectContaining({ id: broughtBackAtt.id }),
+          hostId: REMOTE_HOST,
+        }),
+      ])
+
+      // Removing a brought-back tile also routes to the remote host.
+      const backTile = storeMod
+        .draftAttachments(draft)
+        .find((item) => item.attachment?.id === broughtBackAtt.id)!
+      attachmentsMod.removeAttachment(draft, backTile.key)
+      expect(removedRemote).toEqual([discardedAtt.id, broughtBackAtt.id])
+      expect(removedLocal).toEqual([])
+
+      // Restore broughtBackAtt again and simulate a restart.
+      attachmentsMod.resetAttachments(
+        draft,
+        [attachmentRef(keptAtt), attachmentRef(broughtBackAtt)],
+        REMOTE_HOST,
+      )
+      draftsMod.flushDraft(draft)
+
+      vi.resetModules()
+      attachmentHosts.clear()
+      hostMock.mockClear()
+      hostAtMock.mockClear()
+
+      const restartedAttachments = await import('@renderer/features/session/composer/attachments')
+      const restartedStore = await import('./attachments')
+      await restartedAttachments.restoreDraftAttachments()
+
+      expect(hostMock).not.toHaveBeenCalledWith('attachments.held', expect.anything())
+      expect(hostAtMock).toHaveBeenCalledWith(REMOTE_HOST, 'attachments.held', {
+        ids: [keptAtt.id, broughtBackAtt.id],
+      })
+      expect(attachmentHosts.get(keptAtt.id)).toBe(REMOTE_HOST)
+      expect(attachmentHosts.get(broughtBackAtt.id)).toBe(REMOTE_HOST)
+      expect(restartedStore.draftAttachments(draft).every((item) => item.status === 'ready')).toBe(
+        true,
+      )
+    })
+
+    it('propagates remote hostId through editFromMessage, putBackRewound, takeReturnedMessages, and createSession fallback', async () => {
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const actionsMod = await import('@renderer/app/actions')
+
+      const remoteSessionId = 'sess-remote-7613'
+      sessionHosts.set(remoteSessionId, REMOTE_HOST)
+
+      const rewoundAtt = makeAttachment('att-rewound-1', 'rewound.png')
+      const putBackAtt = makeAttachment('att-putback-1', 'putback.png')
+      const returnedSessAtt = makeAttachment('att-returned-sess', 'returned-sess.png')
+      const returnedNewAtt = makeAttachment('att-returned-new', 'returned-new.png')
+      const failedCreateAtt = makeAttachment('att-create-fail', 'create-fail.png')
+      const removedRemote: string[] = []
+      const removedLocal: string[] = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.rewind') {
+          return Promise.resolve({
+            content: [{ type: 'text', text: 'rewound text' }, attachmentRef(rewoundAtt)],
+          })
+        }
+        if (method === 'sessions.putBack') {
+          return Promise.resolve({
+            draft: [{ type: 'text', text: 'original draft' }, attachmentRef(putBackAtt)],
+          })
+        }
+        if (method === 'sessions.create') {
+          return Promise.reject(new Error('start failed'))
+        }
+        if (method === 'attachments.remove') {
+          removedLocal.push(String(params?.id))
+        }
+        if (method === 'attachments.held') {
+          return Promise.resolve([])
+        }
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(
+        (hostId: string | null, method: string, params?: Record<string, unknown>) => {
+          if (method === 'sessions.takeReturned' && hostId === REMOTE_HOST) {
+            if (params?.sessionId === remoteSessionId) {
+              return Promise.resolve([
+                {
+                  sessionId: remoteSessionId,
+                  content: [
+                    { type: 'text', text: 'returned session prompt' },
+                    attachmentRef(returnedSessAtt),
+                  ],
+                },
+              ])
+            }
+            if (params?.sessionId === null) {
+              return Promise.resolve([
+                {
+                  sessionId: null,
+                  content: [
+                    { type: 'text', text: 'returned new prompt' },
+                    attachmentRef(returnedNewAtt),
+                  ],
+                },
+              ])
+            }
+          }
+          if (method === 'sessions.create' && hostId === REMOTE_HOST) {
+            return Promise.reject(new Error('start failed'))
+          }
+          if (method === 'attachments.remove' && hostId === REMOTE_HOST) {
+            removedRemote.push(String(params?.id))
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      await attachmentsMod.restoreDraftAttachments()
+
+      // 1. editFromMessage restores remote message attachment with REMOTE_HOST.
+      await actionsMod.editFromMessage(remoteSessionId, 'entry-1')
+      expect(attachmentHosts.get(rewoundAtt.id)).toBe(REMOTE_HOST)
+      expect(draftsMod.readDraftAttachments(remoteSessionId)).toEqual([
+        expect.objectContaining({
+          attachment: expect.objectContaining({ id: rewoundAtt.id }),
+          hostId: REMOTE_HOST,
+        }),
+      ])
+
+      // 2. putBackRewound discards rewoundAtt on REMOTE_HOST and restores putBackAtt with REMOTE_HOST.
+      await actionsMod.putBackRewound(remoteSessionId)
+      expect(removedRemote).toEqual([rewoundAtt.id])
+      expect(removedLocal).toEqual([])
+      expect(attachmentHosts.get(putBackAtt.id)).toBe(REMOTE_HOST)
+      expect(draftsMod.readDraftAttachments(remoteSessionId)).toEqual([
+        expect.objectContaining({
+          attachment: expect.objectContaining({ id: putBackAtt.id }),
+          hostId: REMOTE_HOST,
+        }),
+      ])
+
+      // 3. takeReturnedMessages restores remote session & remote New session attachments with REMOTE_HOST.
+      await actionsMod.takeReturnedMessages(remoteSessionId, REMOTE_HOST)
+      expect(attachmentHosts.get(returnedSessAtt.id)).toBe(REMOTE_HOST)
+      expect(
+        draftsMod
+          .readDraftAttachments(remoteSessionId)
+          .some((item) => item.attachment.id === returnedSessAtt.id && item.hostId === REMOTE_HOST),
+      ).toBe(true)
+
+      await actionsMod.takeReturnedMessages(null, REMOTE_HOST)
+      expect(attachmentHosts.get(returnedNewAtt.id)).toBe(REMOTE_HOST)
+
+      // 4. Failed remote createSession fallback restores prompt attachments with REMOTE_HOST.
+      const remoteProject = `kettu-host:${REMOTE_HOST}:/srv/app`
+      const draftKey = draftsMod.newSessionDraftId({ projectPath: remoteProject })
+      await actionsMod.createSession('claude-code', remoteProject, null, [
+        { type: 'text', text: 'initial prompt' },
+        attachmentRef(failedCreateAtt),
+      ])
+      expect(attachmentHosts.get(failedCreateAtt.id)).toBe(REMOTE_HOST)
+      expect(draftsMod.readDraftAttachments(draftKey)).toEqual([
+        expect.objectContaining({
+          attachment: expect.objectContaining({ id: failedCreateAtt.id }),
+          hostId: REMOTE_HOST,
+        }),
+      ])
+      expect(removedLocal).toEqual([])
     })
   })
 })

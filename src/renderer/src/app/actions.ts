@@ -570,7 +570,7 @@ export async function createSession(
       if (parsedBrowser && parsedBrowser.annotations.length > 0) {
         restoreDraftBrowserAnnotations(draftKey, parsedBrowser.annotations)
       }
-      restoreAttachments(draftKey, prompt)
+      restoreAttachments(draftKey, prompt, hostId)
       flushDraft(draftKey)
       emitAppEvent({ kind: 'draft-written', draft: draftKey })
     }
@@ -594,12 +594,20 @@ export async function createSession(
   }
 }
 
+function resolveSessionHost(sessionId: string): string | null {
+  const direct = sessionHost(sessionId)
+  if (direct !== null) return direct
+  const summary = useSessionsStore.getState().byId[sessionId]
+  return summary ? hostOfSession(summary) : null
+}
+
 /**
  * Edit from a message: the host sets the turns from it aside and gives the message back, which goes
  * into the composer above what it held, after a blank line, with the caret at the end. What it
  * held is kept with the edit for Put back.
  */
 export async function editFromMessage(sessionId: string, entryId: string): Promise<void> {
+  const hostId = resolveSessionHost(sessionId)
   const held = draftAttachments(sessionId).filter((item) => item.status === 'ready')
   const withBrowser = formatBrowserAnnotationsPrompt(
     readDraft(sessionId),
@@ -625,7 +633,7 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
     restoreDraftBrowserAnnotations(sessionId, parsedBrowser.annotations)
   }
   const items = draftAttachments(sessionId)
-  restoreAttachments(sessionId, content)
+  restoreAttachments(sessionId, content, hostId)
   // The message's attachments go in front of those the composer held.
   const added = draftAttachments(sessionId).slice(items.length)
   setDraftAttachments(sessionId, [...added, ...items])
@@ -635,6 +643,7 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
 
 /** Put back: the turns an edit set aside return, and the composer holds what it did before it. */
 export async function putBackRewound(sessionId: string): Promise<void> {
+  const hostId = resolveSessionHost(sessionId)
   const { draft } = await host('sessions.putBack', { sessionId })
   const raw = stripLegacyBotContext(promptText(draft))
   const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
@@ -644,7 +653,7 @@ export async function putBackRewound(sessionId: string): Promise<void> {
   setDraftArtifactAttachments(sessionId, parsedArtifacts ? parsedArtifacts.artifacts : [])
   setDraftBrowserAnnotations(sessionId, parsedBrowser ? parsedBrowser.annotations : [])
   setDraftQuotes(sessionId, [])
-  resetAttachments(sessionId, draft)
+  resetAttachments(sessionId, draft, hostId)
   flushDraft(sessionId)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
 }
@@ -747,18 +756,19 @@ export async function takeReturnedMessages(
   sessionId?: string | null,
   hostId: string | null = null,
 ): Promise<void> {
+  const requestHostId = hostId ?? (sessionId ? resolveSessionHost(sessionId) : null)
   let messages: ReturnedMessage[]
   try {
     // New session's (null) are the host's that sent them back.
-    messages = await (sessionId
+    messages = await (sessionId && hostId === null
       ? host('sessions.takeReturned', { sessionId })
       : hostAt(hostId, 'sessions.takeReturned', sessionId === undefined ? {} : { sessionId }))
   } catch (error) {
     console.warn(`Could not take the returned messages: ${errorMessage(error)}`)
     return
   }
-  for (const { sessionId, content } of messages) {
-    const draft = sessionId ?? currentNewSessionDraft()
+  for (const { sessionId: messageSessionId, content } of messages) {
+    const draft = messageSessionId ?? currentNewSessionDraft()
     const raw = stripLegacyBotContext(promptText(content))
     const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
     const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
@@ -773,7 +783,9 @@ export async function takeReturnedMessages(
     if (parsedBrowser && parsedBrowser.annotations.length > 0) {
       restoreDraftBrowserAnnotations(draft, parsedBrowser.annotations)
     }
-    restoreAttachments(draft, content)
+    const messageHostId =
+      requestHostId ?? (messageSessionId ? resolveSessionHost(messageSessionId) : null)
+    restoreAttachments(draft, content, messageHostId)
     flushDraft(draft)
     emitAppEvent({ kind: 'draft-written', draft })
   }
