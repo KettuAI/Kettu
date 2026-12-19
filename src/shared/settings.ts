@@ -431,6 +431,8 @@ export interface SettingsFile {
   diagnostics: { verboseUntil: number | null }
   usage: {
     fromComputer: boolean // read the agents' own logs
+    disabledLogAgents?: AgentId[] // agents whose local log scanning is turned off
+    customLogPaths?: Partial<Record<AgentId, string[]>> // extra local log folders/files per agent
     sidebar: 'today' | 'cost' | 'limit' | 'off' // what the sidebar's Usage row shows at its end
     limits: 'used' | 'left' // plan limits as the share used or the share left
     tokenUnit: TokenUnit // how compact token and usage counts are abbreviated
@@ -1399,7 +1401,12 @@ export interface HostSettings {
   workflow: SettingsFile['workflow']
   startedSessions: SettingsFile['startedSessions']
   bots?: BotGlobalSettings
-  usage: { fromComputer: boolean; limits?: SettingsFile['usage']['limits'] }
+  usage: {
+    fromComputer: boolean
+    limits?: SettingsFile['usage']['limits']
+    disabledLogAgents?: AgentId[]
+    customLogPaths?: Partial<Record<AgentId, string[]>>
+  }
   sessionTitles: boolean // write a title for a session its agent leaves untitled
   promptSuggestions: boolean // ask the agent for a guess at the next message after each turn
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets

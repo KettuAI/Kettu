@@ -48,6 +48,7 @@
     "allAgents": "全部智能体",
     "scopeNotes": {
       "computer": "Kettu 和各智能体自己的日志",
+      "enableComputer": "开启后同时读取本机各智能体的外部日志",
       "kettu": "只算 Kettu 运行的轮次"
     },
     "computer": "电脑"
@@ -305,6 +306,18 @@
   "noUsage": "这段时间没有用量。",
   "noCost": "这段时间没有费用。",
   "noPrice": "无价格",
+  "banner": {
+    "dismiss": "关闭提示",
+    "externalOff": {
+      "title": "当前仅统计 Kettu 内对话",
+      "description": "在终端、IDE 或其他客户端运行的用量尚未计入。开启本机日志统计后将自动补齐全部历史与外部用量（仅读 token、模型与时间，不读内容）。",
+      "description_web": "在 {{host}} 的终端、IDE 或其他客户端运行的用量尚未计入。开启日志统计后将自动补齐全部历史与外部用量（仅读 token、模型与时间，不读内容）。"
+    },
+    "partialHosts": {
+      "title": "部分电脑未开启本机日志统计",
+      "description": "{{hosts}} 当前仅统计 Kettu 内对话，这些电脑上在 Kettu 之外运行的用量尚未计入。"
+    }
+  },
   "empty": {
     "title": "还没有用量",
     "description": "从现在起，Kettu 会记下它运行的每一轮对话的 token。要算上安装前和在终端里的使用，可以从本机的智能体日志统计。",
@@ -360,9 +373,17 @@
     "fromComputer": {
       "name": "统计本机用量",
       "name_web": "统计 {{host}} 上的用量",
-      "description": "同时统计 Claude Code、Codex、opencode、Pi 和 Google Antigravity 在 Kettu 之外的日志。只读 token 数、模型和时间，不读内容。",
-      "description_web": "同时统计 Claude Code、Codex、opencode、Pi 和 Google Antigravity 在 {{host}} 上、Kettu 之外的日志。只读 token 数、模型和时间，不读内容。",
+      "description": "同时统计 Claude Code、Codex、opencode、Pi、Google Antigravity、Grok 和 ZCode 在 Kettu 之外的日志。只读 token 数、模型和时间，不读内容。",
+      "description_web": "同时统计 Claude Code、Codex、opencode、Pi、Google Antigravity、Grok 和 ZCode 在 {{host}} 上、Kettu 之外的日志。只读 token 数、模型和时间，不读内容。",
       "keywords": "日志 历史 导入 token 统计"
+    },
+    "logToggle": "扫描 {{agent}} 的本地日志",
+    "logDisabled": "已关闭扫描",
+    "customPaths": {
+      "add": "添加路径",
+      "save": "添加",
+      "placeholder": "输入自定义日志目录或数据库路径",
+      "remove": "移除路径 {{path}}"
     },
     "notFound": "没有找到日志",
     "notRead": "尚未读取",

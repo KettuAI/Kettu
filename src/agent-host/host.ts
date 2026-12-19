@@ -2919,6 +2919,8 @@ export class AgentHost {
       readers: options.usageReaders ?? LOG_READERS,
       addedAgents: options.settings.addedAgents.map((agent) => agent.id),
       fromComputer: options.settings.usage.fromComputer,
+      disabledLogAgents: options.settings.usage.disabledLogAgents ?? [],
+      customLogPaths: options.settings.usage.customLogPaths ?? {},
       platform,
       home: options.homeDir ?? os.homedir(),
       env: async (agentId) => {
@@ -5396,6 +5398,10 @@ export class AgentHost {
       this.git?.setBackgroundFetch(next.git.backgroundFetch)
     }
     this.usage.setFromComputer(next.usage.fromComputer)
+    void this.usage.setLogOptions(
+      next.usage.disabledLogAgents ?? [],
+      next.usage.customLogPaths ?? {},
+    )
     if (JSON.stringify(previous.computerUse) !== JSON.stringify(next.computerUse)) {
       this.computer?.settingsChanged()
       if (previous.computerUse.enabled !== next.computerUse.enabled) {

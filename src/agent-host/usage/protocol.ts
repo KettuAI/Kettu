@@ -11,6 +11,8 @@ export interface ScanRequest {
   agents: AgentId[]
   // Each agent's own environment, which carries the configuration folder picked for it.
   envs: Partial<Record<AgentId, Record<string, string | undefined>>>
+  /** Optional extra user-configured local log paths per agent. */
+  extraPaths?: Partial<Record<AgentId, readonly string[]>>
   home: string
   platform: Platform
 }

@@ -147,11 +147,13 @@ export function startUsageService(
       for (const agentId of request.agents) {
         const reader = resolveReader(agentId)
         if (!reader) continue
+        const extraPaths = request.extraPaths?.[agentId]
         const context: ScanContext = {
           env: request.envs[agentId] ?? {},
           home: request.home,
           platform: request.platform,
           signal: controller.signal,
+          ...(extraPaths && extraPaths.length > 0 ? { extraPaths } : {}),
           cursor: (id) => store.cursor(id),
           commit: (rows, cursor) => {
             if (store.write(rows, cursor) > 0) changed.call()

@@ -58,6 +58,8 @@ export interface ScanContext {
   readonly home: string
   readonly platform: Platform
   readonly signal: AbortSignal
+  /** Optional user-configured custom log directories or files to scan alongside default paths. */
+  readonly extraPaths?: readonly string[]
   cursor(id: string): FileCursor | null
   /** Stores a file's new rows and its cursor in one transaction. */
   commit(rows: UsageRow[], cursor: FileCursor): void
@@ -71,7 +73,12 @@ export interface ScanContext {
 export interface LogReader {
   readonly agentId: AgentId
   /** The folders or files it reads, for Settings. */
-  locations(env: ScanContext['env'], home: string, platform?: Platform): string[]
+  locations(
+    env: ScanContext['env'],
+    home: string,
+    platform?: Platform,
+    extraPaths?: readonly string[],
+  ): string[]
   /** Reads what changed since the cursors; resolves false when the agent's logs were not found. */
   scan(context: ScanContext): Promise<boolean>
   /** Creates an independent reader bound to an added instance of this harness. */
