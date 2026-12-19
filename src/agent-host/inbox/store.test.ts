@@ -3,13 +3,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ALREADY_ANSWERED } from '@shared/agent-host'
-import { AGENT_INBOX_DEFAULT_LATER_MS } from '@shared/agent-inbox'
+import { AGENT_INBOX_DEFAULT_LATER_MS, AGENT_INBOX_LIMITS } from '@shared/agent-inbox'
 import { HostError } from '../errors'
 import {
   agentInboxFile,
   AgentInboxStore,
   isAutoFailureSupersededByLastTurn,
   LEGACY_AUTO_REPORT_ARCHIVE_OUTCOME,
+  OPEN_INBOX_FULL,
   reconcileOpenAgentInbox,
   type AgentInboxChangedEvent,
 } from './store'
@@ -773,5 +774,210 @@ describe('AgentInboxStore', () => {
         { reason: 'end_turn', endedAt: 2000 },
       ),
     ).toBe(false)
+  })
+
+  it('rejects reopen when open queue is at default capacity without losing the done item or its reply (#7479)', async () => {
+    const dir = await makeTempDir()
+    let now = 10_000
+    let seq = 0
+    const events: AgentInboxChangedEvent[] = []
+    const store = new AgentInboxStore({
+      file: agentInboxFile(dir, () => {}),
+      onChanged: (event) => events.push(event),
+      now: () => (now += 10),
+      random: () => `item${String(++seq).padStart(8, '0')}`,
+    })
+    await store.load()
+
+    const oldItem = store.add({
+      sessionId: 's-old',
+      kind: 'hand_off',
+      title: 'Verify production deploy',
+      taskTitle: 'Release v0.1.84',
+    })
+    const answered = store.markAnswered(
+      oldItem.id,
+      { text: 'Verified on staging and prod' },
+      { label: 'Verified', outcome: 'Sent follow-up to session' },
+    )
+
+    const openIds: string[] = []
+    for (let i = 0; i < AGENT_INBOX_LIMITS.maxOpenItems; i++) {
+      const added = store.add({
+        sessionId: 's-new',
+        kind: 'hand_off',
+        title: `Open item ${i + 1}`,
+        taskTitle: 'Queue fill',
+      })
+      openIds.push(added.id)
+    }
+    await store.flush()
+
+    expect(store.list({ status: 'open' })).toHaveLength(AGENT_INBOX_LIMITS.maxOpenItems)
+    expect(store.get(oldItem.id)).toEqual(answered)
+    events.length = 0
+
+    let reopenError: unknown
+    try {
+      store.reopen(oldItem.id)
+    } catch (error) {
+      reopenError = error
+    }
+
+    expect(reopenError).toBeInstanceOf(HostError)
+    expect((reopenError as HostError).code).toBe('conflict')
+    expect((reopenError as HostError).data).toMatchObject({
+      reason: OPEN_INBOX_FULL,
+      limit: AGENT_INBOX_LIMITS.maxOpenItems,
+    })
+    expect(events).toEqual([])
+    expect(store.get(oldItem.id)).toEqual(answered)
+    expect(store.list({ status: 'open' })).toHaveLength(AGENT_INBOX_LIMITS.maxOpenItems)
+
+    await store.flush()
+    const reloaded = new AgentInboxStore({ file: agentInboxFile(dir, () => {}) })
+    await reloaded.load()
+    expect(reloaded.get(oldItem.id)).toEqual(answered)
+    expect(reloaded.list({ status: 'open' })).toHaveLength(AGENT_INBOX_LIMITS.maxOpenItems)
+
+    // Freeing one open slot allows reopening cleanly and preserves the reopened item on reload.
+    store.archive(openIds[0]!)
+    events.length = 0
+
+    const reopened = store.reopen(oldItem.id)
+    expect(reopened.status).toBe('open')
+    expect(reopened.done).toBeUndefined()
+    expect(events).toEqual([{ type: 'agentInbox.changed', item: reopened }])
+    expect(store.get(oldItem.id)).toEqual(reopened)
+    expect(store.requireAnswerable(oldItem.id, { text: 'Second reply' })).toEqual(reopened)
+
+    await store.flush()
+    const reloadedAfterReopen = new AgentInboxStore({ file: agentInboxFile(dir, () => {}) })
+    await reloadedAfterReopen.load()
+    expect(reloadedAfterReopen.get(oldItem.id)).toEqual(reopened)
+    expect(reloadedAfterReopen.requireAnswerable(oldItem.id, { text: 'Second reply' })).toEqual(
+      reopened,
+    )
+  })
+
+  it('allows unsnoozing an already-open item even when open queue is at capacity (#7479)', async () => {
+    const dir = await makeTempDir()
+    let now = 20_000
+    const events: AgentInboxChangedEvent[] = []
+    const store = new AgentInboxStore({
+      file: agentInboxFile(dir, () => {}),
+      onChanged: (event) => events.push(event),
+      now: () => (now += 100),
+      maxOpenItems: 3,
+    })
+    await store.load()
+
+    const o1 = store.add({ sessionId: 's1', kind: 'hand_off', title: 'O1', taskTitle: 'T' })
+    const o2 = store.add({ sessionId: 's1', kind: 'hand_off', title: 'O2', taskTitle: 'T' })
+    const o3 = store.add({ sessionId: 's1', kind: 'hand_off', title: 'O3', taskTitle: 'T' })
+    store.later(o1.id, now + 60_000)
+    events.length = 0
+
+    const unsnoozed = store.reopen(o1.id)
+    expect(unsnoozed.status).toBe('open')
+    expect(unsnoozed.laterAt).toBeUndefined()
+    expect(events).toEqual([{ type: 'agentInbox.changed', item: unsnoozed }])
+    expect(store.list({ status: 'open' }).map((i) => i.id)).toEqual([o3.id, o2.id, o1.id])
+
+    // Already-open, unsnoozed item remains a no-op at capacity.
+    events.length = 0
+    expect(store.reopen(o1.id)).toEqual(unsnoozed)
+    expect(events).toEqual([])
+  })
+
+  it('never self-evicts the mutated item on clock regressions or same-ms ties across add, markAnswered, archive, and bulk resolvers', async () => {
+    const dir = await makeTempDir()
+    let now = 50_000
+    const ids = ['zzzz0001', 'zzzz0002', 'aaaa0003', 'zzzz0004', 'aaaa0005', 'aaaa0006', 'aaaa0007']
+    let idx = 0
+    const events: AgentInboxChangedEvent[] = []
+    const store = new AgentInboxStore({
+      file: agentInboxFile(dir, () => {}),
+      onChanged: (event) => events.push(event),
+      now: () => now,
+      random: () => ids[idx++] ?? `rand${String(idx).padStart(4, '0')}`,
+      maxOpenItems: 2,
+      maxDoneItems: 2,
+    })
+    await store.load()
+
+    // Same timestamp (50_000) for all open items, with the 3rd item having a lexicographically smaller id.
+    const o1 = store.add({ sessionId: 's1', kind: 'report', title: 'O1', taskTitle: 'T' })
+    const o2 = store.add({ sessionId: 's1', kind: 'report', title: 'O2', taskTitle: 'T' })
+    events.length = 0
+
+    // Clock steps backwards AND id ('ibx-aaaa0003') sorts after existing ids.
+    now = 40_000
+    const o3 = store.add({ sessionId: 's1', kind: 'report', title: 'O3', taskTitle: 'T' })
+    expect(store.get(o3.id)).toEqual(o3)
+    expect(events.some((e) => e.removedId === o3.id)).toBe(false)
+    expect(events.some((e) => e.removedId === o1.id || e.removedId === o2.id)).toBe(true)
+    expect(events.at(-1)).toEqual({ type: 'agentInbox.changed', item: o3 })
+
+    // Fill done to capacity (2) at a newer timestamp (60_000).
+    now = 60_000
+    const d1 = store.archive(o3.id)
+    const remainingOpen = store.list({ status: 'open' })[0]!
+    const d2 = store.archive(remainingOpen.id)
+    expect(
+      store
+        .list({ status: 'done' })
+        .map((i) => i.id)
+        .sort(),
+    ).toEqual([d1.id, d2.id].sort())
+
+    // markAnswered with an older meta.at must not self-evict.
+    const o4 = store.add({ sessionId: 's2', kind: 'hand_off', title: 'O4', taskTitle: 'T' })
+    events.length = 0
+    const answeredOldAt = store.markAnswered(o4.id, { text: 'Done' }, { at: 10_000 })
+    expect(store.get(o4.id)).toEqual(answeredOldAt)
+    expect(events.some((e) => e.removedId === o4.id)).toBe(false)
+    expect(events.at(-1)).toEqual({ type: 'agentInbox.changed', item: answeredOldAt })
+
+    // archive with a regressed clock must not self-evict.
+    now = 5_000
+    const o5 = store.add({ sessionId: 's2', kind: 'hand_off', title: 'O5', taskTitle: 'T' })
+    events.length = 0
+    const archivedOldClock = store.archive(o5.id)
+    expect(store.get(o5.id)).toEqual(archivedOldClock)
+    expect(events.some((e) => e.removedId === o5.id)).toBe(false)
+    expect(events.at(-1)).toEqual({ type: 'agentInbox.changed', item: archivedOldClock })
+
+    // archiveReports and resolveOpenForSessions with a regressed clock must keep the newly-done item.
+    now = 2_000
+    const o6 = store.add({ sessionId: 's3', kind: 'report', title: 'O6', taskTitle: 'T' })
+    events.length = 0
+    expect(store.archiveReports()).toBe(1)
+    expect(store.get(o6.id)?.status).toBe('done')
+    expect(events.some((e) => e.removedId === o6.id)).toBe(false)
+    expect(events.some((e) => e.item?.id === o6.id)).toBe(true)
+
+    now = 1_000
+    const o7 = store.add({ sessionId: 's4', kind: 'hand_off', title: 'O7', taskTitle: 'T' })
+    events.length = 0
+    const resolved = store.resolveOpenForSessions(['s4'])
+    expect(resolved.map((i) => i.id)).toEqual([o7.id])
+    expect(store.get(o7.id)?.status).toBe('done')
+    expect(events.some((e) => e.removedId === o7.id)).toBe(false)
+    expect(events.some((e) => e.item?.id === o7.id)).toBe(true)
+
+    const expectedDoneIds = store.list({ status: 'done' }).map((i) => i.id)
+    expect(expectedDoneIds).toContain(o7.id)
+    expect(expectedDoneIds).toHaveLength(2)
+
+    await store.flush()
+    const reloaded = new AgentInboxStore({
+      file: agentInboxFile(dir, () => {}),
+      maxOpenItems: 2,
+      maxDoneItems: 2,
+    })
+    await reloaded.load()
+    expect(reloaded.get(o7.id)?.status).toBe('done')
+    expect(reloaded.list({ status: 'done' }).map((i) => i.id)).toEqual(expectedDoneIds)
   })
 })

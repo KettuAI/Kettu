@@ -219,14 +219,16 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
   async reopen(id) {
     const prev = get().byId[id]
     const hostId = get().hosts[id] ?? null
-    if (prev) {
-      const optimistic: AgentInboxItem = {
-        ...prev,
-        status: 'open',
-        done: undefined,
-        laterAt: undefined,
-        updatedAt: Date.now(),
-      }
+    const optimistic: AgentInboxItem | null = prev
+      ? {
+          ...prev,
+          status: 'open',
+          done: undefined,
+          laterAt: undefined,
+          updatedAt: Date.now(),
+        }
+      : null
+    if (optimistic) {
       set((state) => applyAgentInboxEvent(state, hostId, { item: optimistic }))
     }
     try {
@@ -235,8 +237,12 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       set((state) => applyAgentInboxEvent(state, hostId, { item }))
       return item
     } catch (caught) {
-      if (prev) {
-        set((state) => applyAgentInboxEvent(state, hostId, { item: prev }))
+      if (prev && optimistic) {
+        set((state) =>
+          state.byId[id] === optimistic
+            ? applyAgentInboxEvent(state, hostId, { item: prev })
+            : state,
+        )
       }
       throw caught
     }
