@@ -587,3 +587,512 @@ describe('rename operations with oldPath occupancy (#7528)', () => {
     expect(gitSync(fixture.repo, 'status', '--short')).toBe('')
   })
 })
+
+describe('discarding deleted files with path occupancy conflicts (#7529)', () => {
+  const cleanups: (() => Promise<void>)[] = []
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()!()
+    }
+  })
+
+  it('refuses to discard a deleted file when a same-name directory holds unselected untracked files', async () => {
+    const fixture = await createRepoFixture({ a: 'original\n', keep: 'k0\n' })
+    cleanups.push(() => fixture.cleanup())
+
+    await rm(path.join(fixture.repo, 'a'))
+    await mkdir(path.join(fixture.repo, 'a'))
+    await writeFile(path.join(fixture.repo, 'a', 'local'), 'unselected\n')
+    await writeFile(path.join(fixture.repo, 'other'), 'other-untracked\n')
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    await expect(service.discardChanges(fixture.repo, ['a'])).rejects.toThrow(
+      /Cannot discard a alone.*a/i,
+    )
+    // Atomically refuses multi-file discard before any write runs on `other`.
+    await expect(service.discardChanges(fixture.repo, ['other', 'a'])).rejects.toThrow(
+      /Cannot discard a alone.*a/i,
+    )
+
+    const writeCalls = fixture.calls.filter(
+      (call) =>
+        call.file === 'git' &&
+        call.args.some((arg) => arg === 'rm' || arg === 'restore' || arg === 'clean'),
+    )
+    expect(writeCalls).toEqual([])
+    expect(await readFile(path.join(fixture.repo, 'a', 'local'), 'utf8')).toBe('unselected\n')
+    expect(await readFile(path.join(fixture.repo, 'other'), 'utf8')).toBe('other-untracked\n')
+    expect(gitSync(fixture.repo, 'status', '--short', '--untracked-files=all')).toBe(
+      'D a\n?? a/local\n?? other',
+    )
+
+    // Staged deletion replaced by a same-name directory is blocked too.
+    const stagedFixture = await createRepoFixture()
+    cleanups.push(() => stagedFixture.cleanup())
+    gitSync(stagedFixture.repo, 'rm', '-q', 'a')
+    await mkdir(path.join(stagedFixture.repo, 'a'))
+    await writeFile(path.join(stagedFixture.repo, 'a', 'local'), 'unselected\n')
+
+    const stagedService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: stagedFixture.exec },
+    )
+    cleanups.push(() => stagedService.dispose())
+
+    await expect(stagedService.discardChanges(stagedFixture.repo, ['a'])).rejects.toThrow(
+      /Cannot discard a alone.*a/i,
+    )
+    expect(await readFile(path.join(stagedFixture.repo, 'a', 'local'), 'utf8')).toBe('unselected\n')
+
+    // Direct `discardFiles` callers are guarded before any git command runs.
+    const directCalls: { file: string; args: readonly string[] }[] = []
+    const directExec: Exec = (file, args, opts) => {
+      directCalls.push({ file, args: [...args] })
+      return stagedFixture.exec(file, args, opts)
+    }
+    await expect(
+      discardFiles(directExec, stagedFixture.repo, [
+        { path: 'a', oldPath: null, status: 'deleted', insertions: null, deletions: null },
+      ]),
+    ).rejects.toThrow(/Cannot discard a alone.*a/i)
+    expect(directCalls).toEqual([])
+    expect(await readFile(path.join(stagedFixture.repo, 'a', 'local'), 'utf8')).toBe('unselected\n')
+  })
+
+  it('requires every descendant file (and no empty folders) inside the same-name directory to be selected', async () => {
+    const fixture = await createRepoFixture()
+    cleanups.push(() => fixture.cleanup())
+
+    await rm(path.join(fixture.repo, 'a'))
+    await mkdir(path.join(fixture.repo, 'a', 'nested'), { recursive: true })
+    await mkdir(path.join(fixture.repo, 'a', 'empty'))
+    await writeFile(path.join(fixture.repo, 'a', 'sub1'), 's1\n')
+    await writeFile(path.join(fixture.repo, 'a', 'nested', 'sub2'), 's2\n')
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    await expect(service.discardChanges(fixture.repo, ['a', 'a/sub1'])).rejects.toThrow(
+      /Cannot discard a alone.*a/i,
+    )
+    // Even with both files selected, the empty subdirectory cannot be covered by git status.
+    await expect(
+      service.discardChanges(fixture.repo, ['a', 'a/sub1', 'a/nested/sub2']),
+    ).rejects.toThrow(/Cannot discard a alone.*a/i)
+    expect(await readFile(path.join(fixture.repo, 'a', 'nested', 'sub2'), 'utf8')).toBe('s2\n')
+
+    // Once the empty directory is removed and all descendants are selected, discard succeeds.
+    await rm(path.join(fixture.repo, 'a', 'empty'), { recursive: true })
+    await service.discardChanges(fixture.repo, ['a', 'a/sub1', 'a/nested/sub2'])
+    expect(await readFile(path.join(fixture.repo, 'a'), 'utf8')).toBe('original\n')
+    expect(gitSync(fixture.repo, 'status', '--short')).toBe('')
+
+    // A standalone empty directory replacing a deleted file is also blocked.
+    const emptyDirFixture = await createRepoFixture()
+    cleanups.push(() => emptyDirFixture.cleanup())
+    await rm(path.join(emptyDirFixture.repo, 'a'))
+    await mkdir(path.join(emptyDirFixture.repo, 'a'))
+
+    const emptyDirService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: emptyDirFixture.exec },
+    )
+    cleanups.push(() => emptyDirService.dispose())
+
+    await expect(emptyDirService.discardChanges(emptyDirFixture.repo, ['a'])).rejects.toThrow(
+      /Cannot discard a alone.*a/i,
+    )
+    expect((await lstat(path.join(emptyDirFixture.repo, 'a'))).isDirectory()).toBe(true)
+  })
+
+  it('guards staged, intent-to-add, ignored, and index-only files in a same-name directory', async () => {
+    // Staged file (`1 A.`) inside same-name directory `a/`.
+    const stagedFixture = await createRepoFixture()
+    cleanups.push(() => stagedFixture.cleanup())
+    gitSync(stagedFixture.repo, 'rm', '-q', 'a')
+    await mkdir(path.join(stagedFixture.repo, 'a'))
+    await writeFile(path.join(stagedFixture.repo, 'a', 'staged'), 'staged-content\n')
+    gitSync(stagedFixture.repo, 'add', 'a/staged')
+
+    const stagedService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: stagedFixture.exec },
+    )
+    cleanups.push(() => stagedService.dispose())
+
+    await expect(stagedService.discardChanges(stagedFixture.repo, ['a'])).rejects.toThrow(
+      /Cannot discard a alone.*a/i,
+    )
+    expect(await readFile(path.join(stagedFixture.repo, 'a', 'staged'), 'utf8')).toBe(
+      'staged-content\n',
+    )
+    expect(gitSync(stagedFixture.repo, 'status', '--short')).toBe('D  a\nA  a/staged')
+
+    await stagedService.discardChanges(stagedFixture.repo, ['a', 'a/staged'])
+    expect(await readFile(path.join(stagedFixture.repo, 'a'), 'utf8')).toBe('original\n')
+    expect(gitSync(stagedFixture.repo, 'status', '--short')).toBe('')
+
+    // Intent-to-add (`git add -N`, `1 .A`) inside same-name directory `a/`.
+    const itaFixture = await createRepoFixture()
+    cleanups.push(() => itaFixture.cleanup())
+    gitSync(itaFixture.repo, 'rm', '-q', 'a')
+    await mkdir(path.join(itaFixture.repo, 'a'))
+    await writeFile(path.join(itaFixture.repo, 'a', 'ita'), 'intent-to-add\n')
+    gitSync(itaFixture.repo, 'add', '-N', 'a/ita')
+
+    const itaService = createGitService({ env: ENV, log: () => {} }, { exec: itaFixture.exec })
+    cleanups.push(() => itaService.dispose())
+
+    await expect(itaService.discardChanges(itaFixture.repo, ['a'])).rejects.toThrow(
+      /Cannot discard a alone.*a/i,
+    )
+    expect(await readFile(path.join(itaFixture.repo, 'a', 'ita'), 'utf8')).toBe('intent-to-add\n')
+
+    await itaService.discardChanges(itaFixture.repo, ['a', 'a/ita'])
+    expect(await readFile(path.join(itaFixture.repo, 'a'), 'utf8')).toBe('original\n')
+    expect(gitSync(itaFixture.repo, 'status', '--short')).toBe('')
+
+    // Ignored file inside same-name directory `a/` is hidden from `git status` but kept safe.
+    const ignoredFixture = await createRepoFixture({
+      '.gitignore': '*.log\nign\n',
+      a: 'original\n',
+      ign: 'tracked-ign\n',
+    })
+    cleanups.push(() => ignoredFixture.cleanup())
+    await rm(path.join(ignoredFixture.repo, 'a'))
+    await mkdir(path.join(ignoredFixture.repo, 'a'))
+    await writeFile(path.join(ignoredFixture.repo, 'a', 'visible'), 'vis\n')
+    await writeFile(path.join(ignoredFixture.repo, 'a', 'secret.log'), 'ignored-secret\n')
+    gitSync(ignoredFixture.repo, 'rm', '--cached', '-q', 'ign')
+    await writeFile(path.join(ignoredFixture.repo, 'ign'), 'local-ignored\n')
+
+    const ignoredService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: ignoredFixture.exec },
+    )
+    cleanups.push(() => ignoredService.dispose())
+
+    await expect(ignoredService.discardChanges(ignoredFixture.repo, ['a'])).rejects.toThrow(
+      /Cannot discard a alone.*a/i,
+    )
+    await expect(
+      ignoredService.discardChanges(ignoredFixture.repo, ['a', 'a/visible']),
+    ).rejects.toThrow(/Cannot discard a alone.*a/i)
+    expect(await readFile(path.join(ignoredFixture.repo, 'a', 'secret.log'), 'utf8')).toBe(
+      'ignored-secret\n',
+    )
+
+    // Ignored file still on disk at the deleted path itself (`git rm --cached ign`) is also guarded.
+    await expect(ignoredService.discardChanges(ignoredFixture.repo, ['ign'])).rejects.toThrow(
+      /Cannot discard ign alone.*ign/i,
+    )
+    expect(await readFile(path.join(ignoredFixture.repo, 'ign'), 'utf8')).toBe('local-ignored\n')
+
+    // Index-only staged descendant (`1 AD a/staged`, removed from worktree) is protected too.
+    const indexOnlyFixture = await createRepoFixture()
+    cleanups.push(() => indexOnlyFixture.cleanup())
+    gitSync(indexOnlyFixture.repo, 'rm', '-q', 'a')
+    await mkdir(path.join(indexOnlyFixture.repo, 'a'))
+    await writeFile(path.join(indexOnlyFixture.repo, 'a', 'staged'), 'index-only\n')
+    gitSync(indexOnlyFixture.repo, 'add', 'a/staged')
+    await rm(path.join(indexOnlyFixture.repo, 'a'), { recursive: true })
+
+    const indexOnlyService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: indexOnlyFixture.exec },
+    )
+    cleanups.push(() => indexOnlyService.dispose())
+
+    await expect(indexOnlyService.discardChanges(indexOnlyFixture.repo, ['a'])).rejects.toThrow(
+      /Cannot discard a alone.*a/i,
+    )
+    expect(gitShow(indexOnlyFixture.repo, ':a/staged')).toBe('index-only')
+
+    await indexOnlyService.discardChanges(indexOnlyFixture.repo, ['a', 'a/staged'])
+    expect(await readFile(path.join(indexOnlyFixture.repo, 'a'), 'utf8')).toBe('original\n')
+    expect(gitSync(indexOnlyFixture.repo, 'status', '--short')).toBe('')
+  })
+
+  it('guards symlinks inside same-name directories, deleted symlinks, and symlink ancestors without following them', async () => {
+    const extRoot = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-git-ext-')))
+    cleanups.push(() => rm(extRoot, { recursive: true, force: true }))
+    await writeFile(path.join(extRoot, 'keep'), 'external-data\n')
+
+    // Dangling symlink and directory symlink inside same-name directory `a/`.
+    const insideFixture = await createRepoFixture()
+    cleanups.push(() => insideFixture.cleanup())
+    await rm(path.join(insideFixture.repo, 'a'))
+    await mkdir(path.join(insideFixture.repo, 'a'))
+    await symlink('/nonexistent-kettu-7529-target', path.join(insideFixture.repo, 'a', 'broken'))
+    await symlink(extRoot, path.join(insideFixture.repo, 'a', 'dirlink'))
+
+    const insideService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: insideFixture.exec },
+    )
+    cleanups.push(() => insideService.dispose())
+
+    await expect(insideService.discardChanges(insideFixture.repo, ['a'])).rejects.toThrow(
+      /Cannot discard a alone.*a/i,
+    )
+    await expect(
+      insideService.discardChanges(insideFixture.repo, ['a', 'a/broken']),
+    ).rejects.toThrow(/Cannot discard a alone.*a/i)
+    expect(await readlink(path.join(insideFixture.repo, 'a', 'broken'))).toBe(
+      '/nonexistent-kettu-7529-target',
+    )
+    expect(await readlink(path.join(insideFixture.repo, 'a', 'dirlink'))).toBe(extRoot)
+    expect(await readFile(path.join(extRoot, 'keep'), 'utf8')).toBe('external-data\n')
+
+    await insideService.discardChanges(insideFixture.repo, ['a', 'a/broken', 'a/dirlink'])
+    expect(await readFile(path.join(insideFixture.repo, 'a'), 'utf8')).toBe('original\n')
+    expect(await readFile(path.join(extRoot, 'keep'), 'utf8')).toBe('external-data\n')
+    expect(gitSync(insideFixture.repo, 'status', '--short')).toBe('')
+
+    // Tracked symlink in HEAD deleted and replaced by same-name directory `a/local`.
+    const headLinkFixture = await createRepoFixture({ target: 'tgt\n' })
+    cleanups.push(() => headLinkFixture.cleanup())
+    await symlink('target', path.join(headLinkFixture.repo, 'a'))
+    gitSync(headLinkFixture.repo, 'add', 'a')
+    gitSync(headLinkFixture.repo, 'commit', '-q', '-m', 'Add symlink')
+    await rm(path.join(headLinkFixture.repo, 'a'))
+    await mkdir(path.join(headLinkFixture.repo, 'a'))
+    await writeFile(path.join(headLinkFixture.repo, 'a', 'local'), 'keep-me\n')
+
+    const headLinkService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: headLinkFixture.exec },
+    )
+    cleanups.push(() => headLinkService.dispose())
+
+    await expect(headLinkService.discardChanges(headLinkFixture.repo, ['a'])).rejects.toThrow(
+      /Cannot discard a alone.*a/i,
+    )
+    expect(await readFile(path.join(headLinkFixture.repo, 'a', 'local'), 'utf8')).toBe('keep-me\n')
+
+    await headLinkService.discardChanges(headLinkFixture.repo, ['a', 'a/local'])
+    expect((await lstat(path.join(headLinkFixture.repo, 'a'))).isSymbolicLink()).toBe(true)
+    expect(await readlink(path.join(headLinkFixture.repo, 'a'))).toBe('target')
+
+    // Symlink to external directory replacing ancestor `dir` of deleted `dir/a`.
+    const ancestorLinkFixture = await createRepoFixture({ 'dir/a': 'original\n' })
+    cleanups.push(() => ancestorLinkFixture.cleanup())
+    await rm(path.join(ancestorLinkFixture.repo, 'dir'), { recursive: true })
+    await symlink(extRoot, path.join(ancestorLinkFixture.repo, 'dir'))
+
+    const ancestorLinkService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: ancestorLinkFixture.exec },
+    )
+    cleanups.push(() => ancestorLinkService.dispose())
+
+    await expect(
+      ancestorLinkService.discardChanges(ancestorLinkFixture.repo, ['dir/a']),
+    ).rejects.toThrow(/Cannot discard dir\/a alone.*dir/i)
+    expect((await lstat(path.join(ancestorLinkFixture.repo, 'dir'))).isSymbolicLink()).toBe(true)
+    expect(await readFile(path.join(extRoot, 'keep'), 'utf8')).toBe('external-data\n')
+
+    await ancestorLinkService.discardChanges(ancestorLinkFixture.repo, ['dir/a', 'dir'])
+    expect(await readFile(path.join(ancestorLinkFixture.repo, 'dir', 'a'), 'utf8')).toBe(
+      'original\n',
+    )
+    expect(await readFile(path.join(extRoot, 'keep'), 'utf8')).toBe('external-data\n')
+    expect(gitSync(ancestorLinkFixture.repo, 'status', '--short')).toBe('')
+  })
+
+  it('guards files (untracked, staged, ignored, and index-only) blocking an ancestor of a deleted file', async () => {
+    const untrackedFixture = await createRepoFixture({ 'dir/sub/a': 'original\n' })
+    cleanups.push(() => untrackedFixture.cleanup())
+    await rm(path.join(untrackedFixture.repo, 'dir'), { recursive: true })
+    await writeFile(path.join(untrackedFixture.repo, 'dir'), 'blocker\n')
+
+    const untrackedService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: untrackedFixture.exec },
+    )
+    cleanups.push(() => untrackedService.dispose())
+
+    await expect(
+      untrackedService.discardChanges(untrackedFixture.repo, ['dir/sub/a']),
+    ).rejects.toThrow(/Cannot discard dir\/sub\/a alone.*dir/i)
+    expect(await readFile(path.join(untrackedFixture.repo, 'dir'), 'utf8')).toBe('blocker\n')
+
+    await untrackedService.discardChanges(untrackedFixture.repo, ['dir/sub/a', 'dir'])
+    expect(await readFile(path.join(untrackedFixture.repo, 'dir', 'sub', 'a'), 'utf8')).toBe(
+      'original\n',
+    )
+    expect(gitSync(untrackedFixture.repo, 'status', '--short')).toBe('')
+
+    // Staged ancestor file (`1 A.` and index-only `1 AD`) blocking `dir/a`.
+    const stagedFixture = await createRepoFixture({ 'dir/a': 'original\n' })
+    cleanups.push(() => stagedFixture.cleanup())
+    gitSync(stagedFixture.repo, 'rm', '-q', 'dir/a')
+    await rm(path.join(stagedFixture.repo, 'dir'), { recursive: true, force: true })
+    await writeFile(path.join(stagedFixture.repo, 'dir'), 'staged-blocker\n')
+    gitSync(stagedFixture.repo, 'add', 'dir')
+
+    const stagedService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: stagedFixture.exec },
+    )
+    cleanups.push(() => stagedService.dispose())
+
+    await expect(stagedService.discardChanges(stagedFixture.repo, ['dir/a'])).rejects.toThrow(
+      /Cannot discard dir\/a alone.*dir/i,
+    )
+    // Remove `dir` from worktree so it exists only in the index (`1 AD`).
+    await rm(path.join(stagedFixture.repo, 'dir'))
+    await expect(stagedService.discardChanges(stagedFixture.repo, ['dir/a'])).rejects.toThrow(
+      /Cannot discard dir\/a alone.*dir/i,
+    )
+    expect(gitShow(stagedFixture.repo, ':dir')).toBe('staged-blocker')
+
+    await stagedService.discardChanges(stagedFixture.repo, ['dir/a', 'dir'])
+    expect(await readFile(path.join(stagedFixture.repo, 'dir', 'a'), 'utf8')).toBe('original\n')
+    expect(gitSync(stagedFixture.repo, 'status', '--short')).toBe('')
+
+    // Ignored ancestor file blocking `dir/a`.
+    const ignoredFixture = await createRepoFixture({ '.gitignore': 'dir\n', 'dir/a': 'original\n' })
+    cleanups.push(() => ignoredFixture.cleanup())
+    await rm(path.join(ignoredFixture.repo, 'dir'), { recursive: true })
+    await writeFile(path.join(ignoredFixture.repo, 'dir'), 'ignored-blocker\n')
+
+    const ignoredService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: ignoredFixture.exec },
+    )
+    cleanups.push(() => ignoredService.dispose())
+
+    await expect(ignoredService.discardChanges(ignoredFixture.repo, ['dir/a'])).rejects.toThrow(
+      /Cannot discard dir\/a alone.*dir/i,
+    )
+    expect(await readFile(path.join(ignoredFixture.repo, 'dir'), 'utf8')).toBe('ignored-blocker\n')
+  })
+
+  it('guards case-folded directory, file, and ancestor collisions on case-insensitive filesystems', async () => {
+    const fixture = await createRepoFixture({
+      a: 'orig-a\n',
+      'foo.txt': 'orig-foo\n',
+      'dir/item': 'orig-item\n',
+    })
+    cleanups.push(() => fixture.cleanup())
+
+    if (!(await isCaseInsensitiveDir(fixture.repo))) return
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    // Deleted `a` replaced by uppercase directory `A/local` (untracked) and `A/sub` (staged).
+    gitSync(fixture.repo, 'rm', '-q', 'a')
+    await mkdir(path.join(fixture.repo, 'A'))
+    await writeFile(path.join(fixture.repo, 'A', 'local'), 'upper-untracked\n')
+    await writeFile(path.join(fixture.repo, 'A', 'sub'), 'upper-staged\n')
+    gitSync(fixture.repo, 'add', 'A/sub')
+
+    await expect(service.discardChanges(fixture.repo, ['a'])).rejects.toThrow(
+      /Cannot discard a alone.*a/i,
+    )
+    await expect(service.discardChanges(fixture.repo, ['a', 'A/local'])).rejects.toThrow(
+      /Cannot discard a alone.*a/i,
+    )
+    expect(await readFile(path.join(fixture.repo, 'A', 'local'), 'utf8')).toBe('upper-untracked\n')
+    expect(await readFile(path.join(fixture.repo, 'A', 'sub'), 'utf8')).toBe('upper-staged\n')
+
+    await service.discardChanges(fixture.repo, ['a', 'A/local', 'A/sub'])
+    expect(await readFile(path.join(fixture.repo, 'a'), 'utf8')).toBe('orig-a\n')
+
+    // Deleted `foo.txt` replaced by uppercase untracked file `FOO.txt`.
+    gitSync(fixture.repo, 'rm', '-q', 'foo.txt')
+    await writeFile(path.join(fixture.repo, 'FOO.txt'), 'upper-file\n')
+
+    await expect(service.discardChanges(fixture.repo, ['foo.txt'])).rejects.toThrow(
+      /Cannot discard foo\.txt alone.*foo\.txt/i,
+    )
+    expect(await readFile(path.join(fixture.repo, 'FOO.txt'), 'utf8')).toBe('upper-file\n')
+
+    await service.discardChanges(fixture.repo, ['foo.txt', 'FOO.txt'])
+    expect(await readFile(path.join(fixture.repo, 'foo.txt'), 'utf8')).toBe('orig-foo\n')
+
+    // Deleted `foo.txt` replaced by uppercase staged file `FOO.txt`.
+    gitSync(fixture.repo, 'rm', '-q', 'foo.txt')
+    await writeFile(path.join(fixture.repo, 'FOO.txt'), 'upper-staged-file\n')
+    gitSync(fixture.repo, 'add', 'FOO.txt')
+
+    await expect(service.discardChanges(fixture.repo, ['foo.txt'])).rejects.toThrow(
+      /Cannot discard foo\.txt alone.*foo\.txt/i,
+    )
+    expect(await readFile(path.join(fixture.repo, 'FOO.txt'), 'utf8')).toBe('upper-staged-file\n')
+
+    await service.discardChanges(fixture.repo, ['foo.txt', 'FOO.txt'])
+    expect(await readFile(path.join(fixture.repo, 'foo.txt'), 'utf8')).toBe('orig-foo\n')
+
+    // Deleted `dir/item` blocked by uppercase ancestor file `DIR`.
+    await rm(path.join(fixture.repo, 'dir'), { recursive: true })
+    await writeFile(path.join(fixture.repo, 'DIR'), 'upper-ancestor\n')
+
+    await expect(service.discardChanges(fixture.repo, ['dir/item'])).rejects.toThrow(
+      /Cannot discard dir\/item alone.*dir/i,
+    )
+    expect(await readFile(path.join(fixture.repo, 'DIR'), 'utf8')).toBe('upper-ancestor\n')
+
+    await service.discardChanges(fixture.repo, ['dir/item', 'DIR'])
+    expect(await readFile(path.join(fixture.repo, 'dir', 'item'), 'utf8')).toBe('orig-item\n')
+    expect(gitSync(fixture.repo, 'status', '--short')).toBe('')
+  })
+
+  it('still blocks when unselected children are truncated past the 500-entry status limit and allows normal sibling deletes', async () => {
+    const fixture = await createRepoFixture({
+      z: 'orig-z\n',
+      'folder/a': 'orig-a\n',
+      'folder/keep': 'keep\n',
+    })
+    cleanups.push(() => fixture.cleanup())
+
+    // Create 505 untracked files sorting before `z/local` so `readChanges` truncates `z/local`.
+    await mkdir(path.join(fixture.repo, 'bulk'))
+    await Promise.all(
+      Array.from({ length: 505 }, (_, i) =>
+        writeFile(path.join(fixture.repo, 'bulk', `f-${String(i).padStart(3, '0')}`), 'x\n'),
+      ),
+    )
+    await rm(path.join(fixture.repo, 'z'))
+    await mkdir(path.join(fixture.repo, 'z'))
+    await writeFile(path.join(fixture.repo, 'z', 'local'), 'beyond-limit\n')
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    const listed = await service.changes(fixture.repo)
+    expect(listed.some((file) => file.path === 'z')).toBe(true)
+    expect(listed.some((file) => file.path === 'z/local')).toBe(false)
+
+    await expect(service.discardChanges(fixture.repo, ['z'])).rejects.toThrow(
+      /Cannot discard z alone.*z/i,
+    )
+    expect(await readFile(path.join(fixture.repo, 'z', 'local'), 'utf8')).toBe('beyond-limit\n')
+
+    // Normal delete inside an existing folder with unselected siblings still discards cleanly.
+    await rm(path.join(fixture.repo, 'folder', 'a'))
+    await writeFile(path.join(fixture.repo, 'folder', 'extra'), 'unselected-sibling\n')
+    await service.discardChanges(fixture.repo, ['folder/a'])
+    expect(await readFile(path.join(fixture.repo, 'folder', 'a'), 'utf8')).toBe('orig-a\n')
+    expect(await readFile(path.join(fixture.repo, 'folder', 'keep'), 'utf8')).toBe('keep\n')
+    expect(await readFile(path.join(fixture.repo, 'folder', 'extra'), 'utf8')).toBe(
+      'unselected-sibling\n',
+    )
+
+    // Normal typechange (regular file replaced by a symlink to a directory) still discards cleanly.
+    const extTarget = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-git-tc-')))
+    cleanups.push(() => rm(extTarget, { recursive: true, force: true }))
+    await writeFile(path.join(extTarget, 'stay'), 'stay\n')
+    await rm(path.join(fixture.repo, 'folder', 'a'))
+    await symlink(extTarget, path.join(fixture.repo, 'folder', 'a'))
+    await service.discardChanges(fixture.repo, ['folder/a'])
+    expect((await lstat(path.join(fixture.repo, 'folder', 'a'))).isFile()).toBe(true)
+    expect(await readFile(path.join(fixture.repo, 'folder', 'a'), 'utf8')).toBe('orig-a\n')
+    expect(await readFile(path.join(extTarget, 'stay'), 'utf8')).toBe('stay\n')
+  })
+})
