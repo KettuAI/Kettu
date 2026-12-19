@@ -501,6 +501,7 @@ interface RemoteRoundRuntime {
   sawActive: boolean
   baseLastTurnAt: number | null
   inspecting: boolean
+  sendToken?: number
 }
 
 interface PrecheckedDeliverable {
@@ -881,6 +882,7 @@ export class TaskEngine implements TaskSessionHooks {
   private readonly byRemoteSession = new Map<string, { taskId: string; roundId: string }>()
   /** 活跃远端轮次的运行时状态，用于防止复用会话时将旧回复误判为新回合完结。 */
   private readonly remoteRuntime = new Map<string, RemoteRoundRuntime>()
+  private nextRemoteSendToken = 0
   private remoteTargets: HostBridgeTarget[] = []
   private remoteTargetsFetchedAt = 0
   private remoteTargetsInFlight: Promise<boolean> | null = null
@@ -4846,137 +4848,228 @@ export class TaskEngine implements TaskSessionHooks {
       }
     }
 
-    let reminderToSend: string | null = null
-    await this.locked(async () => {
-      const found = this.roundOf(taskId, roundId)
-      const rt = this.remoteRuntime.get(roundId)
-      if (rt) rt.inspecting = false
-      if (!found || found.task.status !== 'running') return
-      if (found.task.circuitBreaker?.tripped || found.round.pausedByCircuitBreaker) return
-      const resumingInterrupted =
-        found.round.state === 'stuck' && this.interruptedRemoteOnBoot.has(found.round.id)
-      if (found.round.state !== 'working' && !resumingInterrupted) return
-      const { task, round } = found
-      if (resumingInterrupted) {
-        this.interruptedRemoteOnBoot.delete(round.id)
-        round.state = 'working'
-        round.stuck = null
-      }
-      const step = stepOf(task.workflow, round.stepId)!
-
-      if (round.asking) round.asking = false
-
-      if (summary.lastTurn?.reason === 'cancelled') {
-        // 远端步骤会话被手动取消时直接收敛为 stuck，不再发送 reminder 重新拉起。
-        this.stick(round, 'no_report', null)
-        this.save(task)
-        this.syncRemoteEvents()
-        this.pump()
-        return
-      }
-
-      const remoteInteractive = isInteractiveStep(task, round.stepId)
-      if (
-        remoteInteractive &&
-        (summary.status === 'failed' || summary.lastTurn?.reason === 'failed')
-      ) {
-        // 远端交互式步骤异常报错时不吞错，直接收敛为 stuck。
-        const detail = summary.lastTurn?.error ?? 'Remote step failed'
-        this.stick(round, 'no_report', detail)
-        this.save(task)
-        this.syncRemoteEvents()
-        this.pump()
-        return
-      }
-
-      if (remoteInteractive && !parsed.ok && parsed.reason === 'missing') {
-        // 远端交互式步骤正常结束回复且未附汇报块：保持存活等待用户多轮对话，不催促也不标 stuck。
-        round.awaitingUser = true
-        round.reminded = false
-        if (rt) {
-          rt.sawActive = false
-          rt.baseLastTurnAt = summary.lastTurn?.endedAt ?? rt.baseLastTurnAt
+    const reminderToSend = await this.locked(
+      async (): Promise<{ text: string; sendToken: number } | null> => {
+        const found = this.roundOf(taskId, roundId)
+        const rt = this.remoteRuntime.get(roundId)
+        if (rt) rt.inspecting = false
+        if (!found || found.task.status !== 'running') return null
+        if (found.task.circuitBreaker?.tripped || found.round.pausedByCircuitBreaker) return null
+        const resumingInterrupted =
+          found.round.state === 'stuck' && this.interruptedRemoteOnBoot.has(found.round.id)
+        if (found.round.state !== 'working' && !resumingInterrupted) return null
+        const { task, round } = found
+        if (resumingInterrupted) {
+          this.interruptedRemoteOnBoot.delete(round.id)
+          round.state = 'working'
+          round.stuck = null
         }
-        this.save(task)
-        this.pump()
-        return
-      }
+        const step = stepOf(task.workflow, round.stepId)!
 
-      if (!parsed.ok && parsed.reason === 'missing' && remoteInteractive) {
-        // 防御性兜底：交互式结构化步骤未附汇报块时保持等待用户对话态，不追促也不标 stuck。
-        round.awaitingUser = true
-        round.reminded = false
-        this.save(task)
-        this.pump()
-        return
-      }
-      if (!parsed.ok || documentError) {
-        const failureText = documentError ?? (parsed.ok ? '' : parsed.detail)
-        if (!round.reminded) {
-          round.reminded = true
+        if (round.asking) round.asking = false
+
+        if (summary.lastTurn?.reason === 'cancelled') {
+          // 远端步骤会话被手动取消时直接收敛为 stuck，不再发送 reminder 重新拉起。
+          this.stick(round, 'no_report', null)
+          this.save(task)
+          this.syncRemoteEvents()
+          this.pump()
+          return null
+        }
+
+        const remoteInteractive = isInteractiveStep(task, round.stepId)
+        if (
+          remoteInteractive &&
+          (summary.status === 'failed' || summary.lastTurn?.reason === 'failed')
+        ) {
+          // 远端交互式步骤异常报错时不吞错，直接收敛为 stuck。
+          const detail = summary.lastTurn?.error ?? 'Remote step failed'
+          this.stick(round, 'no_report', detail)
+          this.save(task)
+          this.syncRemoteEvents()
+          this.pump()
+          return null
+        }
+
+        if (remoteInteractive && !parsed.ok && parsed.reason === 'missing') {
+          // 远端交互式步骤正常结束回复且未附汇报块：保持存活等待用户多轮对话，不催促也不标 stuck。
+          round.awaitingUser = true
+          round.reminded = false
           if (rt) {
             rt.sawActive = false
             rt.baseLastTurnAt = summary.lastTurn?.endedAt ?? rt.baseLastTurnAt
           }
           this.save(task)
-          reminderToSend = remoteReminderPrompt(step, failureText ? [failureText] : [])
-        } else {
-          this.stick(round, 'no_report', failureText || null)
-          this.save(task)
-          this.syncRemoteEvents()
           this.pump()
+          return null
         }
-        return
-      }
 
-      const reportResult = await this.applyReport(
-        task,
-        round,
-        ref.sessionId,
-        {
-          outcome: parsed.outcome,
-          note: parsed.note,
-          artifactId: prebuiltDocument?.artifactId ?? null,
-          deliverables: parsed.deliverables,
-        },
-        { remote: true, prebuiltDocument },
-      )
-      if (!reportResult.accepted) {
-        const failures = reportResult.checks.filter((c) => !c.ok).map((c) => c.detail ?? c.check)
-        if (!round.reminded) {
-          round.reminded = true
-          if (rt) {
-            rt.sawActive = false
-            rt.baseLastTurnAt = summary.lastTurn?.endedAt ?? rt.baseLastTurnAt
-          }
+        if (!parsed.ok && parsed.reason === 'missing' && remoteInteractive) {
+          // 防御性兜底：交互式结构化步骤未附汇报块时保持等待用户对话态，不追促也不标 stuck。
+          round.awaitingUser = true
+          round.reminded = false
           this.save(task)
-          reminderToSend = remoteReminderPrompt(step, failures)
-        } else {
-          this.stick(round, 'no_report', failures.join('; ') || null)
-          this.save(task)
-          this.syncRemoteEvents()
           this.pump()
+          return null
         }
-      } else {
-        this.remoteRuntime.delete(round.id)
-        this.syncRemoteEvents()
-      }
-    })
+        if (!parsed.ok || documentError) {
+          const failureText = documentError ?? (parsed.ok ? '' : parsed.detail)
+          if (!round.reminded) {
+            round.reminded = true
+            const sendToken = this.resetRemoteRuntimeForSend(
+              round.id,
+              summary.lastTurn?.endedAt ?? rt?.baseLastTurnAt ?? null,
+            )
+            this.save(task)
+            return {
+              text: remoteReminderPrompt(step, failureText ? [failureText] : []),
+              sendToken,
+            }
+          } else {
+            this.stick(round, 'no_report', failureText || null)
+            this.save(task)
+            this.syncRemoteEvents()
+            this.pump()
+          }
+          return null
+        }
+
+        const reportResult = await this.applyReport(
+          task,
+          round,
+          ref.sessionId,
+          {
+            outcome: parsed.outcome,
+            note: parsed.note,
+            artifactId: prebuiltDocument?.artifactId ?? null,
+            deliverables: parsed.deliverables,
+          },
+          { remote: true, prebuiltDocument },
+        )
+        if (!reportResult.accepted) {
+          const failures = reportResult.checks.filter((c) => !c.ok).map((c) => c.detail ?? c.check)
+          if (!round.reminded) {
+            round.reminded = true
+            const sendToken = this.resetRemoteRuntimeForSend(
+              round.id,
+              summary.lastTurn?.endedAt ?? rt?.baseLastTurnAt ?? null,
+            )
+            this.save(task)
+            return {
+              text: remoteReminderPrompt(step, failures),
+              sendToken,
+            }
+          } else {
+            this.stick(round, 'no_report', failures.join('; ') || null)
+            this.save(task)
+            this.syncRemoteEvents()
+            this.pump()
+          }
+        } else {
+          this.remoteRuntime.delete(round.id)
+          this.syncRemoteEvents()
+        }
+        return null
+      },
+    )
 
     if (reminderToSend) {
-      await this.sendRemoteMessage(ref.hostId, ref.sessionId, reminderToSend)
+      await this.deliverRemoteRoundMessage(
+        taskId,
+        roundId,
+        ref.hostId,
+        ref.sessionId,
+        reminderToSend.text,
+        { sendToken: reminderToSend.sendToken },
+      )
     }
   }
 
-  private async sendRemoteMessage(hostId: string, sessionId: string, text: string): Promise<void> {
-    if (!this.deps.remote || this.closed) return
+  private resetRemoteRuntimeForSend(roundId: string, baseLastTurnAt?: number | null): number {
+    const prev = this.remoteRuntime.get(roundId)
+    const sendToken = ++this.nextRemoteSendToken
+    this.remoteRuntime.set(roundId, {
+      sawActive: false,
+      baseLastTurnAt:
+        baseLastTurnAt !== undefined ? baseLastTurnAt : (prev?.baseLastTurnAt ?? null),
+      inspecting: false,
+      sendToken,
+    })
+    return sendToken
+  }
+
+  private async sendRemoteMessage(
+    hostId: string,
+    sessionId: string,
+    text: string,
+  ): Promise<HostBridgeAnswer> {
+    if (this.closed) {
+      return {
+        ok: false,
+        code: 'offline',
+        message: 'Task engine is closed.',
+      }
+    }
     const answer = await this.callRemote(
       { kind: 'send_session', hostId, sessionId, text },
       this.remoteCallTimeoutMs(),
     )
-    if (!answer.ok) {
+    if (!answer.ok && !this.closed) {
       this.deps.log('warn', `Could not message remote step session ${sessionId}: ${answer.message}`)
     }
+    return answer
+  }
+
+  private async deliverRemoteRoundMessage(
+    taskId: string,
+    roundId: string,
+    hostId: string,
+    sessionId: string,
+    text: string,
+    options?: { sendToken?: number; onlyOnNotFound?: boolean },
+  ): Promise<HostBridgeAnswer> {
+    const answer = await this.sendRemoteMessage(hostId, sessionId, text)
+    if (this.closed || answer.ok) return answer
+    if (options?.onlyOnNotFound && answer.code !== 'not_found') return answer
+    await this.locked(() => {
+      if (this.closed) return
+      const found = this.roundOf(taskId, roundId)
+      if (!found || found.task.status !== 'running') return
+      const { task, round } = found
+      if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
+      if (round.state !== 'working' && round.state !== 'picking') return
+      if (round.hostId !== hostId || round.sessionId !== sessionId) return
+      if (answer.code === 'not_found') {
+        this.interruptedRemoteOnBoot.delete(round.id)
+        this.byRemoteSession.delete(remoteSessionKey(hostId, sessionId))
+        round.sessionId = null
+        this.stick(round, 'session_gone', null)
+      } else {
+        const rt = this.remoteRuntime.get(round.id)
+        if (options?.sendToken !== undefined && rt?.sendToken !== options.sendToken) return
+        // An RPC timeout can lose the ack after the remote session already began executing.
+        if (answer.code === 'offline' && rt && ((rt.sawActive && !round.asking) || rt.inspecting)) {
+          return
+        }
+        this.interruptedRemoteOnBoot.delete(round.id)
+        const reason: StuckReason =
+          answer.code === 'offline' && this.deps.remote
+            ? round.picks
+              ? 'no_pick'
+              : 'no_report'
+            : 'start_failed'
+        const hostLabel = round.hostName ?? hostId
+        const detail =
+          answer.code === 'offline' && this.deps.remote
+            ? `Could not reach remote host "${hostLabel}" (${answer.message}).`
+            : answer.message || `Could not message remote step session on "${hostLabel}".`
+        this.stick(round, reason, detail)
+      }
+      this.save(task)
+      this.syncRemoteEvents()
+      this.pump()
+    })
+    return answer
   }
 
   private async stopRemoteSession(hostId: string, sessionId: string): Promise<void> {
@@ -6523,15 +6616,25 @@ export class TaskEngine implements TaskSessionHooks {
         .filter(Boolean)
         .join('\n\n')
       if (held.sessionId) {
-        if (!held.hostId) {
+        if (held.hostId) {
+          const sendToken = this.resetRemoteRuntimeForSend(held.id)
+          void this.deliverRemoteRoundMessage(
+            task.id,
+            held.id,
+            held.hostId,
+            held.sessionId,
+            message,
+            { sendToken },
+          )
+        } else {
           this.deps.agentInbox?.resolveOpenForSessions?.([held.sessionId], {
             kinds: ['failed'],
             autoGeneratedOnly: true,
             label: 'Retried',
             outcome: 'Step retried',
           })
+          void this.message(held.sessionId, message)
         }
-        void this.message(held.sessionId, message)
       }
     } else if (round?.stuck) {
       const reason = round.stuck.reason
@@ -6572,13 +6675,15 @@ export class TaskEngine implements TaskSessionHooks {
           ]
             .filter(Boolean)
             .join('\n\n')
-          const rt = this.remoteRuntime.get(round.id)
-          this.remoteRuntime.set(round.id, {
-            sawActive: false,
-            baseLastTurnAt: rt?.baseLastTurnAt ?? null,
-            inspecting: false,
-          })
-          void this.sendRemoteMessage(round.hostId, round.sessionId, message)
+          const sendToken = this.resetRemoteRuntimeForSend(round.id)
+          void this.deliverRemoteRoundMessage(
+            task.id,
+            round.id,
+            round.hostId,
+            round.sessionId,
+            message,
+            { sendToken },
+          )
         } else if (round.structuredReport) {
           const step = stepOf(task.workflow, stepId)!
           const message = [
@@ -6802,7 +6907,14 @@ export class TaskEngine implements TaskSessionHooks {
       for (const round of task.rounds) {
         if ((WORKING.has(round.state) || this.pendingDispatch.has(round.id)) && round.sessionId) {
           if (round.hostId) {
-            void this.sendRemoteMessage(round.hostId, round.sessionId, notePrompt(clean))
+            void this.deliverRemoteRoundMessage(
+              task.id,
+              round.id,
+              round.hostId,
+              round.sessionId,
+              notePrompt(clean),
+              { onlyOnNotFound: true },
+            )
           } else {
             void this.message(round.sessionId, notePrompt(clean))
           }
@@ -6922,8 +7034,19 @@ export class TaskEngine implements TaskSessionHooks {
         const msg = round.structuredReport
           ? structuredCarryOnPrompt(interactive)
           : carryOnPrompt(round.state === 'picking', interactive)
-        if (round.hostId) void this.sendRemoteMessage(round.hostId, round.sessionId, msg)
-        else void this.message(round.sessionId, msg)
+        if (round.hostId) {
+          const sendToken = this.resetRemoteRuntimeForSend(round.id)
+          void this.deliverRemoteRoundMessage(
+            task.id,
+            round.id,
+            round.hostId,
+            round.sessionId,
+            msg,
+            { sendToken },
+          )
+        } else {
+          void this.message(round.sessionId, msg)
+        }
       }
       this.save(task)
       this.pump()
@@ -6956,8 +7079,19 @@ export class TaskEngine implements TaskSessionHooks {
           ]
             .filter(Boolean)
             .join('\n\n')
-          if (round.hostId) void this.sendRemoteMessage(round.hostId, round.sessionId, msg)
-          else void this.message(round.sessionId, msg)
+          if (round.hostId) {
+            const sendToken = this.resetRemoteRuntimeForSend(round.id)
+            void this.deliverRemoteRoundMessage(
+              task.id,
+              round.id,
+              round.hostId,
+              round.sessionId,
+              msg,
+              { sendToken },
+            )
+          } else {
+            void this.message(round.sessionId, msg)
+          }
         }
         this.save(task)
         this.pump()
@@ -7110,13 +7244,15 @@ export class TaskEngine implements TaskSessionHooks {
               .filter(Boolean)
               .join('\n\n')
             if (round.hostId) {
-              const rt = this.remoteRuntime.get(round.id)
-              this.remoteRuntime.set(round.id, {
-                sawActive: false,
-                baseLastTurnAt: rt?.baseLastTurnAt ?? null,
-                inspecting: false,
-              })
-              void this.sendRemoteMessage(round.hostId, round.sessionId, message)
+              const sendToken = this.resetRemoteRuntimeForSend(round.id)
+              void this.deliverRemoteRoundMessage(
+                task.id,
+                round.id,
+                round.hostId,
+                round.sessionId,
+                message,
+                { sendToken },
+              )
             } else if (this.deps.sessions.has(round.sessionId)) {
               void this.message(round.sessionId, message)
             } else {
@@ -7181,8 +7317,19 @@ export class TaskEngine implements TaskSessionHooks {
           .filter(Boolean)
           .join('\n\n')
         if (round.sessionId) {
-          if (round.hostId) void this.sendRemoteMessage(round.hostId, round.sessionId, message)
-          else void this.message(round.sessionId, message)
+          if (round.hostId) {
+            const sendToken = this.resetRemoteRuntimeForSend(round.id)
+            void this.deliverRemoteRoundMessage(
+              task.id,
+              round.id,
+              round.hostId,
+              round.sessionId,
+              message,
+              { sendToken },
+            )
+          } else {
+            void this.message(round.sessionId, message)
+          }
         }
       }
 
