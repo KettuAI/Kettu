@@ -21,6 +21,7 @@ import {
   type HostStatus,
   type SshAddress,
   type SshRoute,
+  type WslRoute,
 } from '@shared/remote/hosts'
 import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -68,6 +69,13 @@ import {
   ReconnectNow,
   RemoveSshHost,
 } from './host-ssh-manage'
+import {
+  RemoveWslHost,
+  WslConnectionActions,
+  WslKettuRow,
+  WslKettuUpdateFailure,
+  WslStartupRow,
+} from './host-wsl-manage'
 import { openHostSettings } from './host-sections'
 import {
   changeHost,
@@ -126,12 +134,15 @@ const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
 export function HostPage({ id }: { id: string }) {
   const { t } = useTranslation('settings')
   const host = useHostsStore((s) => s.status?.hosts?.find((entry) => entry.id === id) ?? null)
-  // Kept past the host: adding it over SSH again replaces it with one of a new id.
-  const [again, setAgain] = useState<{ ssh?: SshAddress } | null>(null)
+  // Kept past the host: adding it over SSH/WSL again replaces it with one of a new id.
+  const [again, setAgain] = useState<{ ssh?: SshAddress; wsl?: boolean } | null>(null)
   return (
     <>
       {host ? (
-        <HostPageBody host={host} onAddAgain={() => setAgain({ ssh: host.ssh })} />
+        <HostPageBody
+          host={host}
+          onAddAgain={() => setAgain({ ssh: host.ssh, wsl: host.wsl !== undefined })}
+        />
       ) : (
         <>
           <ItemPageHeader
@@ -150,6 +161,7 @@ export function HostPage({ id }: { id: string }) {
           if (!open) setAgain(null)
         }}
         ssh={again?.ssh}
+        initialTab={again?.wsl ? 'wsl' : undefined}
         onAdded={(added) => openSettingsItem('hosts', added.id)}
       />
     </>
@@ -165,6 +177,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const mainRelayUrl = mainRelayOrigin(relayNodes)
   const sshHost = host.ssh ? (host as HostStatus & { ssh: SshRoute }) : null
+  const wslHost = host.wsl ? (host as HostStatus & { wsl: WslRoute }) : null
   const multiRelay = hostHasDualRelay(host, mainRelayUrl, relayNodes)
   const activeRoute = classifyHostActiveRoute(host, relayNodes, mainRelayUrl)
   const rdPath = hostRemoteDesktopPath(host, relayNodes, mainRelayUrl)
@@ -234,6 +247,38 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                   <ChangeSshAddress host={sshHost} />
                 </RowFrame>
                 {version && <KettuRow host={sshHost} version={version} />}
+              </>
+            ) : wslHost ? (
+              <>
+                <RowFrame
+                  text={
+                    <RowText name={t('hosts.page.route')} description={routeText(t, wslHost)} />
+                  }
+                >
+                  <WslConnectionActions host={wslHost} />
+                </RowFrame>
+                <RowFrame
+                  text={
+                    <RowText
+                      name={t('hosts.page.wsl.distro')}
+                      description={
+                        <span data-selectable="" className="k-mono">
+                          {wslHost.wsl.distro}
+                          {' · '}
+                          {t(
+                            wslHost.wsl.managedRun
+                              ? 'hosts.page.wsl.modeDirect'
+                              : 'hosts.page.wsl.modeSystemd',
+                          )}
+                        </span>
+                      }
+                    />
+                  }
+                >
+                  <Pill tone={online ? 'success' : 'neutral'}>{t('hosts.via.wsl')}</Pill>
+                </RowFrame>
+                <WslStartupRow host={wslHost} />
+                {version && <WslKettuRow host={wslHost} version={version} />}
               </>
             ) : (
               <>
@@ -339,12 +384,15 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             )}
           </RowGroup>
           {sshHost && <KettuUpdateFailure host={sshHost} />}
+          {wslHost && <WslKettuUpdateFailure host={wslHost} />}
           <GroupNote>
             {host.ssh
               ? t('hosts.page.sshNote', { name, target: host.ssh.target })
-              : multiRelay
-                ? `${t('hosts.page.dualRelayNote')} ${t('hosts.page.addressesNote', { name })}`
-                : t('hosts.page.addressesNote', { name })}
+              : host.wsl
+                ? t('hosts.page.wsl.note', { distro: host.wsl.distro })
+                : multiRelay
+                  ? `${t('hosts.page.dualRelayNote')} ${t('hosts.page.addressesNote', { name })}`
+                  : t('hosts.page.addressesNote', { name })}
           </GroupNote>
         </section>
         <section aria-label={t('hosts.page.self', { name })} className="k-group">
@@ -440,6 +488,8 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             >
               {sshHost ? (
                 <RemoveSshHost host={sshHost} onRemoved={back} />
+              ) : wslHost ? (
+                <RemoveWslHost host={wslHost} onRemoved={back} />
               ) : (
                 <RemoveHost host={host} />
               )}

@@ -3,7 +3,7 @@
 import { logProcessFailures, openProcessLog } from '@shared/log/process-log'
 import { spawn } from 'node:child_process'
 import { constants } from 'node:fs'
-import { copyFile, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
@@ -34,6 +34,7 @@ import { parseSettingsFile } from '../main/settings-schema'
 import { nodeSystemReleaseForRun } from '../main/system-name'
 import { accountLine, login, logout } from './account'
 import { HELP, parseCommand, PROXY_HELP, type Command } from './args'
+import { isWslLinux, runLoopbackBridge } from './bridge'
 import {
   callControl,
   connectControl,
@@ -999,7 +1000,10 @@ async function proxyCli(socket: string, data: string, command: ProxyCliCommand):
 }
 
 async function run(
-  command: Exclude<Command, { kind: 'help' | 'proxy-help' | 'version' | 'usage' | 'mcp' }>,
+  command: Exclude<
+    Command,
+    { kind: 'help' | 'proxy-help' | 'version' | 'usage' | 'mcp' | 'bridge' }
+  >,
 ) {
   const home = os.homedir()
   const cwd = process.cwd()
@@ -1096,6 +1100,16 @@ async function run(
     out(
       `Installed ${installed.file}\nThe daemon is running (pid ${started.pid}); its log: ${logs}\n`,
     )
+    if (process.platform === 'linux') {
+      const procVersion = await readFile('/proc/version', 'utf8').catch(() => undefined)
+      if (isWslLinux(process.platform, process.env, procVersion)) {
+        out(
+          'Note: WSL 2 may stop idle distributions once all Windows WSL terminals close. ' +
+            'Add this distribution in Kettu for Windows (Add computer › WSL) for automatic wake ' +
+            'and keepalive, or set vmIdleTimeout=-1 in %USERPROFILE%\\.wslconfig for standalone headless use.\n',
+        )
+      }
+    }
     if (installed.warning) {
       process.stderr.write(`kettu: ${installed.warning}\n`)
       return 1
@@ -1391,6 +1405,7 @@ async function main(argv: string[]): Promise<number> {
     return 2
   }
   if (command.kind === 'mcp') return mcpBridge(command.args)
+  if (command.kind === 'bridge') return runLoopbackBridge(command.port)
   if (!SUPPORTED.includes(process.platform)) {
     process.stderr.write('kettu: the daemon runs on macOS and Linux\n')
     return 1

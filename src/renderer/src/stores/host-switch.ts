@@ -20,7 +20,24 @@ export function switchHost(choice: string | null, connecting: boolean): void {
   if (choice === from) return
   useViewStore.setState({ hostFilter: choice })
   unpinMarketplaceHost()
-  if (connecting && choice !== null && choice !== THIS_COMPUTER && choice !== ONLINE_HOSTS) {
+  let effectiveConnecting = connecting
+  if (choice !== null && choice !== THIS_COMPUTER && choice !== ONLINE_HOSTS) {
+    const target = otherHosts(useHostsStore.getState()).find((h) => h.id === choice)
+    if (
+      target?.wsl?.startup === 'on_demand' &&
+      target.connection.state === 'offline' &&
+      target.connection.wslPaused === 'idle'
+    ) {
+      effectiveConnecting = true
+      void window.kettu.hosts.wakeWsl(choice)
+    }
+  }
+  if (
+    effectiveConnecting &&
+    choice !== null &&
+    choice !== THIS_COMPUTER &&
+    choice !== ONLINE_HOSTS
+  ) {
     useHostSwitchStore.setState({ switching: { hostId: choice, from } })
     return
   }

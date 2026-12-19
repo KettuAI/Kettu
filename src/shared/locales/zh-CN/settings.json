@@ -2807,7 +2807,8 @@
     },
     "away": {
       "reconnect": "重新连接",
-      "switchAccount": "切换账号"
+      "switchAccount": "切换账号",
+      "wakeWsl": "唤醒并连接"
     },
     "self": {
       "badge": "本机",
@@ -2830,6 +2831,8 @@
       "lanAt": "内网 · {{address}}",
       "ssh": "SSH",
       "sshAt": "SSH · {{target}}",
+      "wsl": "WSL",
+      "wslAt": "WSL · {{distro}}",
       "relay": "Kettu 中继",
       "relayAt": "Kettu 中继 · {{region}}",
       "officialRelay": "优质中继池",
@@ -2909,6 +2912,11 @@
         "unreachable": "离线 · 连不上 Kettu 中继",
         "wrong_account": "离线 · 要用那台电脑主人的账号登录",
         "signed_out": "离线 · 登录后在哪都连得上"
+      },
+      "wsl": {
+        "idle": "待唤醒",
+        "disconnected": "已手动断开",
+        "stopped_externally": "已在外部停止"
       }
     },
     "note": "要从手机或其他电脑连接这台电脑，请点击上方「连接手机…」或前往<link>远程访问</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
@@ -2958,7 +2966,8 @@
       "tabs": {
         "label": "怎么连",
         "link": "配对链接",
-        "ssh": "SSH"
+        "ssh": "SSH",
+        "wsl": "WSL"
       },
       "ssh": {
         "label": "SSH 地址",
@@ -3025,6 +3034,51 @@
           "add": "添加"
         }
       },
+      "wsl": {
+        "defaultBadge": "默认",
+        "note": "直接通过 wsl.exe 本地桥接，无需配置 sshd 或端口转发。此前手动配对过的 WSL 主机会按公钥自动原地关联，保留原有项目与会话。",
+        "state": {
+          "running": "运行中",
+          "stopped": "已停止",
+          "installing": "正在安装…"
+        },
+        "startup": {
+          "label": "启动方式"
+        },
+        "steps": {
+          "waking": "正在唤醒 WSL 发行版…",
+          "connecting": "正在检测 WSL 环境…",
+          "installing": "安装 Kettu {{version}}",
+          "updating": "把 Kettu 从 {{from}} 更新到 {{to}}",
+          "adding": "关联这台电脑",
+          "opening": "打开加密通道"
+        },
+        "list": {
+          "label": "本机 WSL 发行版",
+          "refresh": "重新读取",
+          "filter": "筛选发行版",
+          "clearFilter": "清除筛选",
+          "loading": "正在读取本机 WSL 发行版",
+          "empty": "未发现已安装的 WSL 发行版。可在 PowerShell 运行 <code>wsl --install</code> 安装后点击刷新。",
+          "noMatch": "没有和“{{query}}”匹配的发行版。",
+          "failed": "读取 WSL 发行版失败：{{detail}}",
+          "pick": "添加 {{distro}}",
+          "added": "已添加",
+          "openHost": "在 设置 › 电脑 里打开 {{distro}}",
+          "waiting": "等待中",
+          "addCount": "添加 {{count}} 个",
+          "linkedExisting": "已关联至已有主机「{{name}}」，保留全部原有项目与会话。"
+        },
+        "errors": {
+          "missing": "这台电脑尚未安装 WSL。请在 PowerShell 运行 <code>wsl --install</code> 安装后再试。",
+          "wsl1Inline": "需要 WSL 2。请在 PowerShell 运行 <code>wsl --set-version {{distro}} 2</code> 升级。",
+          "uninitialized": "{{distro}} 尚未完成首次初始化。请先在终端里打开它创建 Linux 用户名后再试。",
+          "unsupported": "{{distro}} 暂不支持 Kettu daemon（需要 x64/arm64 Linux 且 glibc 2.28+，暂不支持 Alpine 等 musl 系统）。",
+          "install": "在 {{distro}} 中安装 Kettu 失败。",
+          "notRunning": "{{distro}} 中已安装 Kettu，但 daemon 未能启动。请在 WSL 中运行 <code>kettu status</code> 查看日志。",
+          "failed": "未能添加 {{distro}}。"
+        }
+      },
       "busy": "那台电脑正在确认另一台设备，稍后再试。",
       "cooling_down": "那台电脑拒绝了好几次请求，10 分钟内不再接受。",
       "host_offline": "那台电脑已不在中继上，或不再让同一个账号的设备找到它。"
@@ -3069,6 +3123,34 @@
       },
       "sshTarget": "SSH 地址",
       "sshNote": "Kettu 用你自己的 SSH 配置和 agent 连 {{name}}，和在终端里运行 ssh {{target}} 一样。",
+      "wsl": {
+        "distro": "WSL 发行版",
+        "modeSystemd": "systemd 服务守护",
+        "modeDirect": "由 Kettu 直接托管（无 systemd）",
+        "wake": "唤醒并连接",
+        "disconnect": "断开",
+        "updating": "正在 WSL 中更新到 {{version}}…",
+        "otherHost": "{{distro}} 中的 Kettu daemon 主机密钥与 {{name}} 不一致。",
+        "note": "Kettu 通过本地 wsl.exe 加密桥接连接 {{distro}} 并在运行期间保持在线。完全退出 Kettu 或点击「断开」仅释放 Kettu 自身保活句柄，绝不执行 wsl --shutdown，不影响其他正在使用 WSL 的任务。",
+        "startup": {
+          "name": "启动方式",
+          "on_launch": "随 Kettu 启动",
+          "on_demand": "连接时唤醒",
+          "manual": "仅手动",
+          "hint": {
+            "on_launch": "打开 Kettu 时自动唤醒并连接，关闭所有 WSL 终端后仍保持在线。",
+            "on_demand": "启动时不唤醒以节省内存；切换到该主机或点击唤醒后自动拉起并保活。",
+            "manual": "不自动唤醒；始终保持待机，直到手动点击「唤醒并连接」。"
+          }
+        },
+        "failed": {
+          "update": "没能在 {{distro}} 中更新 Kettu。",
+          "wake": "没能唤醒并连接 {{distro}}。",
+          "disconnect": "没能断开 {{distro}}。",
+          "startup": "没能保存 {{distro}} 的启动方式。",
+          "uninstall": "没能从 {{distro}} 卸载 Kettu。"
+        }
+      },
       "self": "这台电脑在 {{name}} 上",
       "name": "名字",
       "nameDescription": "{{name}} 的设备列表里显示这个名字。",

@@ -46,7 +46,12 @@ export function WindowHostAway({
           {t(read ? 'windowHost.lastRead' : 'windowHost.nothingRead')}
         </small>
       </span>
-      <HostAwayAction connection={host.connection} className="shrink-0" />
+      <HostAwayAction
+        connection={host.connection}
+        hostId={host.id}
+        isWsl={host.wsl !== undefined}
+        className="shrink-0"
+      />
     </div>
   )
 }

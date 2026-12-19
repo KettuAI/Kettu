@@ -61,6 +61,7 @@ import {
   normalizeHostRelayRoute,
   PAIR_HOST_TIMEOUT_MS,
   sameSshAddress,
+  sameWslDistro,
   type ClientRelayNodes,
   type ClientRelayOfficialNode,
   type ClientRelayOwnNode,
@@ -77,6 +78,13 @@ import {
   type SshManageFailure,
   type SshManageResult,
   type SshRoute,
+  type WslAddFailure,
+  type WslManageAction,
+  type WslManageFailure,
+  type WslManageResult,
+  type WslPauseReason,
+  type WslRoute,
+  type WslStartupMode,
 } from '@shared/remote/hosts'
 import type { KeyPair } from '@shared/remote/noise'
 import {
@@ -210,6 +218,23 @@ import {
   type SshRun,
   type SshSetupReport,
 } from './ssh'
+import {
+  defaultWslProgram,
+  isWslDownloadFailure,
+  isWslUnsupportedInstallOutput,
+  parseWslSetupReport,
+  relayInstallOverWsl,
+  runWsl,
+  startSystemdServiceScript,
+  WslForward,
+  WslKeepalive,
+  wslSetupScript,
+  type WslPidListener,
+  type WslProblem,
+  type WslProgram,
+  type WslRun,
+  type WslSetupReport,
+} from './wsl'
 
 /** How long a known host has from the handshake to its welcome. */
 const WELCOME_TIMEOUT_MS = 15_000
@@ -444,6 +469,21 @@ export interface HostClientOptions {
   sshTimeoutMs?: number
   /** The ssh to run; the system's by default. */
   ssh?: SshProgram
+  /** The wsl.exe to run on Windows; `%SystemRoot%\System32\wsl.exe` by default. */
+  wsl?: WslProgram
+  /** How long a WSL bridge dial may wait for a finished handshake. */
+  wslTimeoutMs?: number
+  /** Reports spawned/exited `wsl.exe` PIDs to Main for crash-orphan cleanup. */
+  onWslPid?: WslPidListener
+  /** Optional override for local-download + WSL-pipe install fallback. */
+  relayWslInstall?: (params: {
+    distro: string
+    version: string
+    system: SshSetupReport['system']
+    noService?: boolean
+    checksums?: string
+    signal: AbortSignal
+  }) => Promise<WslRun | null>
   /**
    * The script that installs the daemon's `version`; the release's own by default, which carries
    * the checksums of its packages as verified against the release key. Rejects when none could be.
@@ -829,6 +869,10 @@ class HostLink {
   private activePeer: PeerOffer | null = null
   /** Exponential backoff after failed P2P punches (reset on network wake or explicit retry). */
   private readonly p2pBackoff: P2pBackoff
+  /** Active keepalive / non-systemd daemon supervisor for a local WSL 2 host. */
+  private wslKeepalive: WslKeepalive | null = null
+  /** Non-null when a local WSL 2 host is intentionally idle, manually disconnected, or tripped. */
+  private wslPause: WslPauseReason | null = null
 
   constructor(
     private readonly client: HostClient,
@@ -874,6 +918,11 @@ class HostLink {
       this.set({ state: 'stopped', reason: 'other_account' })
       // One that only turned this computer away may have signed back in since: asked quietly.
       if (!this.anotherAccount()) this.schedule(0)
+      return
+    }
+    if (this.host?.wsl && this.host.wsl.startup !== 'on_launch') {
+      this.wslPause = 'idle'
+      this.set({ state: 'offline', wslPaused: 'idle' })
       return
     }
     void this.connect()
@@ -927,6 +976,7 @@ class HostLink {
    */
   wake(): void {
     this.p2pBackoff.reset()
+    if (this.host?.wsl && this.wslPause !== null) return
     const session = this.session
     if (this.closed || !session?.open) return this.retry()
     session.pingNow()
@@ -936,6 +986,7 @@ class HostLink {
   /** Tries now, as after the computer woke, unless the host said not to. */
   retry(): void {
     if (this.closed || this.session || this.trying) return
+    if (this.host?.wsl && this.wslPause !== null) return
     if (this.stoppedFor('removed', 'update_client', 'other_account')) return
     this.failures = 0
     this.cancel()
@@ -949,6 +1000,9 @@ class HostLink {
    */
   async reconnectNow(): Promise<void> {
     this.askedPort = false
+    if (this.host?.wsl) {
+      return this.wakeWslNow()
+    }
     if (this.closed || this.session) return
     if (this.stoppedFor('removed', 'update_client', 'other_account')) return
     this.failures = 0
@@ -956,10 +1010,97 @@ class HostLink {
     await this.connect()
   }
 
-  /** Takes a pairing's welcomed session in place of the one it had, if any. */
-  adopt(session: HostSession): void {
+  /** Explicitly wakes a local WSL 2 host, acquires its keepalive handle, and connects. */
+  async wakeWslNow(): Promise<void> {
+    if (this.closed) return
+    const wsl = this.host?.wsl
+    if (!wsl) return
+    if (this.stoppedFor('removed', 'update_client', 'other_account')) return
+    this.wslPause = null
+    this.askedPort = false
+    this.failures = 0
+    this.cancel()
+    this.ensureWslKeepalive(wsl).resetCircuit()
+    if (this.session?.open) return
+    this.set({ state: 'connecting' })
+    await this.connect()
+  }
+
+  /** Explicitly disconnects a local WSL 2 host and releases Kettu's own keepalive handle. */
+  disconnectWslNow(): void {
+    if (this.closed || !this.host?.wsl) return
+    this.wslPause = 'disconnected'
     this.cancel()
     this.drop()
+    this.lose()
+    this.stopWslKeepalive()
+    this.set({ state: 'offline', wslPaused: 'disconnected' })
+  }
+
+  /** Releases Kettu's keepalive handle temporarily (e.g. before managed-run update/uninstall). */
+  stopWslKeepalive(): void {
+    this.wslKeepalive?.stop()
+    this.wslKeepalive = null
+  }
+
+  /** Applies an updated WSL startup policy; wakes an idle host when switched to `on_launch`. */
+  wslStartupChanged(startup: WslStartupMode): void {
+    if (this.closed || !this.host?.wsl) return
+    if (startup === 'on_launch' && this.wslPause === 'idle') {
+      void this.wakeWslNow()
+    }
+  }
+
+  private ensureWslKeepalive(route: WslRoute, adoptExisting?: WslKeepalive | null): WslKeepalive {
+    if (adoptExisting && adoptExisting !== this.wslKeepalive) {
+      this.wslKeepalive?.stop()
+      this.wslKeepalive = adoptExisting
+    }
+    if (!this.wslKeepalive) {
+      this.wslKeepalive = new WslKeepalive({
+        program: this.client.wsl,
+        distro: route.distro,
+        managedRun: route.managedRun === true,
+        onPid: this.client.options.onWslPid,
+        onUnexpectedExit: (_code, tripped) => {
+          if (this.closed || this.wslPause !== null) return
+          if (tripped) {
+            this.wslPause = 'stopped_externally'
+            this.cancel()
+            this.drop()
+            this.lose()
+            this.stopWslKeepalive()
+            this.set({ state: 'offline', wslPaused: 'stopped_externally' })
+            this.client.options.log(
+              'warn',
+              `WSL keepalive for ${route.distro} stopped externally ${3} times; pausing auto-wake`,
+            )
+            return
+          }
+          // Re-acquire keepalive if the distro restarted unexpectedly and we are still active.
+          if (this.host?.wsl && !this.closed && this.wslPause === null) {
+            this.wslKeepalive?.ensure()
+          }
+        },
+        now: this.client.options.now,
+      })
+    } else {
+      this.wslKeepalive.setManagedRun(route.managedRun === true)
+    }
+    this.wslKeepalive.ensure()
+    return this.wslKeepalive
+  }
+
+  /** Takes a pairing's welcomed session in place of the one it had, if any. */
+  adopt(session: HostSession, wslKeepalive?: WslKeepalive | null): void {
+    this.cancel()
+    this.drop()
+    this.wslPause = null
+    if (this.host?.wsl) {
+      this.ensureWslKeepalive(this.host.wsl, wslKeepalive)
+    } else if (wslKeepalive) {
+      wslKeepalive.stop()
+    }
     this.lastRelay = 'relay' in session.via ? session.via.relay : null
     this.session = session
     const preConsumed = session.consumePreCount()
@@ -1064,6 +1205,7 @@ class HostLink {
     this.joinTimer = null
     this.clearFailbackTimer()
     this.clearDaemonAttachTimer()
+    this.stopWslKeepalive()
     this.drop()
     this.lose()
   }
@@ -1093,6 +1235,10 @@ class HostLink {
   private async connect(): Promise<void> {
     const host = this.host
     if (this.closed || this.session || this.trying || !host || host.removed) return
+    if (host.wsl && this.wslPause !== null) {
+      this.set({ state: 'offline', wslPaused: this.wslPause })
+      return
+    }
     if (this.anotherAccount()) return this.set({ state: 'stopped', reason: 'other_account' })
     const { options } = this.client
     const trying = (this.trying = new AbortController())
@@ -1102,16 +1248,31 @@ class HostLink {
       : null
     const hello = { ...this.client.hello(), ...(resume ? { resume } : {}) }
     const route = host.ssh ?? null
+    const wslRoute = !route ? (host.wsl ?? null) : null
+    if (wslRoute) {
+      this.ensureWslKeepalive(wslRoute)
+    }
     const forward = route ? new SshForward(this.client.ssh, route) : null
-    const relay = route ? null : this.relayRoute(host)
+    const wslForward = wslRoute
+      ? new WslForward(this.client.wsl, wslRoute.distro, this.client.options.onWslPid)
+      : null
+    const relay = route || wslRoute ? null : this.relayRoute(host)
     const result = await dial({
-      addresses: route ? [{ host: SSH_LOOPBACK, port: route.port }] : host.addresses,
-      connect: forward?.connect ?? this.client.connect,
+      addresses: route
+        ? [{ host: SSH_LOOPBACK, port: route.port }]
+        : wslRoute
+          ? [{ host: SSH_LOOPBACK, port: wslRoute.port }]
+          : host.addresses,
+      connect: forward?.connect ?? wslForward?.connect ?? this.client.connect,
       relay: typeof relay === 'function' ? relay : null,
       start: (transport) =>
         startDeviceChannel({ transport, hostKey, key: options.key, hello: null }),
       hello,
-      timeoutMs: route ? this.client.sshTimeoutMs : this.client.timeoutMs,
+      timeoutMs: route
+        ? this.client.sshTimeoutMs
+        : wslRoute
+          ? this.client.wslTimeoutMs
+          : this.client.timeoutMs,
       signal: trying.signal,
     })
     if (this.trying !== trying) {
@@ -1122,6 +1283,7 @@ class HostLink {
     if (result.kind === 'aborted') return
     if (result.kind !== 'open') {
       if (route && this.mayAskPort(forward!.problem())) return this.askPort(route)
+      if (wslRoute && this.mayAskWslPort(wslForward!.problem())) return this.askWslPort(wslRoute)
       const problem = result.kind === 'unreachable' ? result.relay : undefined
       return this.failed(problem ?? (typeof relay === 'string' ? relay : undefined))
     }
@@ -1198,7 +1360,7 @@ class HostLink {
   private async compareNow(failing: boolean, earlySession?: HostSession): Promise<boolean> {
     const session = this.session
     const host = this.host
-    if (this.closed || this.taking || !session?.open || !host || host.ssh) return false
+    if (this.closed || this.taking || !session?.open || !host || host.ssh || host.wsl) return false
     if (!this.resumable || this.resumeToken === null) return false
     const preferred = this.preferredRelayUrl(host)
     const suspect = failing || earlySession !== undefined
@@ -1698,7 +1860,7 @@ class HostLink {
     const host = this.host
     const token = this.resumeToken
     if (this.joining || this.standby || this.aside || !this.standbys || token === null) return
-    if (!host || host.ssh || 'relay' in session.via) return
+    if (!host || host.ssh || host.wsl || 'relay' in session.via) return
     const relay = this.relayRoute(host)
     if (typeof relay !== 'function') return
     this.joining = true
@@ -1746,6 +1908,50 @@ class HostLink {
     const host = this.host
     if (host?.ssh && info && info.publicKey === host.publicKey && info.port !== host.ssh.port) {
       this.client.options.hosts.update(this.id, { ssh: { ...host.ssh, port: info.port } })
+      return this.connect()
+    }
+    this.failed()
+  }
+
+  private mayAskWslPort(problem: WslProblem | null): boolean {
+    return !this.askedPort && (problem === 'refused' || problem === null)
+  }
+
+  /**
+   * Probes the WSL distro after a refused/missed dial: starts `kettu.service` if systemd is up
+   * and the daemon hasn't booted yet, updates the loopback port or `managedRun` mode if changed,
+   * and immediately retries once.
+   */
+  private async askWslPort(route: WslRoute): Promise<void> {
+    this.askedPort = true
+    const trying = (this.trying = new AbortController())
+    let setup = await this.client.wslSetup(route.distro, null, trying.signal)
+    if (this.trying !== trying) return
+    if (setup && !setup.report.host && setup.report.systemd === true && setup.report.version) {
+      await runWsl(this.client.wsl, route.distro, startSystemdServiceScript(), {
+        timeoutMs: SETUP_TIMEOUT_MS,
+        signal: trying.signal,
+      })
+      if (this.trying !== trying) return
+      setup = await this.client.wslSetup(route.distro, null, trying.signal)
+      if (this.trying !== trying) return
+    }
+    this.trying = null
+    const info = setup?.report.host
+    const host = this.host
+    if (host?.wsl && info && info.publicKey === host.publicKey) {
+      const nextManagedRun = setup?.report.systemd === false
+      const changed =
+        info.port !== host.wsl.port || (host.wsl.managedRun === true) !== nextManagedRun
+      if (changed) {
+        this.client.options.hosts.update(this.id, {
+          wsl: {
+            ...host.wsl,
+            port: info.port,
+            ...(nextManagedRun ? { managedRun: true } : { managedRun: undefined }),
+          },
+        })
+      }
       return this.connect()
     }
     this.failed()
@@ -1800,9 +2006,9 @@ class HostLink {
     if (!resumed) this.lose()
     this.resumeToken = welcome.resume ?? null
     this.askedPort = false
-    // A host added over SSH is reached through it alone, whatever addresses it has.
+    // A host added over SSH or local WSL is reached through it alone, whatever addresses it has.
     const previous = this.host
-    const ssh = previous?.ssh !== undefined
+    const localTunnel = previous?.ssh !== undefined || previous?.wsl !== undefined
     const identity = welcomeIdentity(welcome, previous)
     const systemName = welcome.host.systemName ?? previous?.systemName
     const clearDisplayName =
@@ -1815,7 +2021,9 @@ class HostLink {
       platform: welcome.host.platform,
       version: welcome.host.version,
       deviceName: welcome.device.name,
-      addresses: ssh ? [] : merged(session.via, welcome.addresses, previous?.addresses ?? []),
+      addresses: localTunnel
+        ? []
+        : merged(session.via, welcome.addresses, previous?.addresses ?? []),
       // A host that no longer uses the relay says none, and is reached directly alone.
       relay: welcome.relay ?? ('relay' in session.via ? previous?.relay : undefined),
       lastOnlineAt: (now ?? Date.now)(),
@@ -1882,7 +2090,7 @@ class HostLink {
     if (this.closed) return
     const session = this.session
     const host = this.host
-    if (!session?.open || !('relay' in session.via) || !host?.relay || host.ssh) {
+    if (!session?.open || !('relay' in session.via) || !host?.relay || host.ssh || host.wsl) {
       this.clearFailbackTimer()
       return
     }
@@ -2066,7 +2274,7 @@ class HostLink {
     // The host moves to another relay: reached through that one from now on.
     if (type === 'relay') {
       const moved = parseRelayMoved(value)
-      if (moved === undefined || !this.host || this.host.ssh) return
+      if (moved === undefined || !this.host || this.host.ssh || this.host.wsl) return
       const main = this.client.options.relay?.main
       if (
         !moved ||
@@ -2156,7 +2364,7 @@ class HostLink {
 
   private addresses(addresses: DirectAddress[], answered: Via): void {
     const host = this.host
-    if (!host || host.ssh) return
+    if (!host || host.ssh || host.wsl) return
     this.client.options.hosts.update(this.id, {
       addresses: merged(answered, addresses, host.addresses),
     })
@@ -2223,6 +2431,9 @@ class HostLink {
     if (reason === 'update_host') {
       this.set({ state: 'stopped', reason })
       return this.schedule(MAX_RETRY_MS)
+    }
+    if (this.host?.wsl && this.wslPause !== null) {
+      return this.set({ state: 'offline', wslPaused: this.wslPause })
     }
     if (!welcomed && !taking) return this.failed()
     // Reconnecting in place: the host shows as offline only once a try fails.
@@ -2402,9 +2613,13 @@ class HostLink {
     // A host that needs an update keeps saying so, and waits the longest, between its tries.
     if (this.stoppedFor('update_host')) return this.schedule(MAX_RETRY_MS)
     if (this.stoppedFor('other_account')) return this.schedule(TURNED_AWAY_MS)
+    if (this.host?.wsl && this.wslPause !== null) {
+      return this.set({ state: 'offline', wslPaused: this.wslPause })
+    }
     this.set(relay ? { state: 'offline', relay } : { state: 'offline' })
     if (
       !this.host?.ssh &&
+      !this.host?.wsl &&
       !this.host?.removed &&
       (relay === 'host_offline' || relay === 'unreachable')
     ) {
@@ -3544,6 +3759,541 @@ class SshManaging {
   }
 }
 
+const WSL_FAILURES: Record<WslProblem, WslAddFailure> = {
+  missing: 'wsl_missing',
+  not_found: 'wsl_failed',
+  uninitialized: 'wsl_uninitialized',
+  unsupported_version: 'wsl_unsupported_version',
+  refused: 'wsl_not_running',
+}
+
+const wslManageFailure = (reason: WslManageFailure, detail?: string): WslManageResult => ({
+  ok: false,
+  reason,
+  ...(detail ? { detail } : {}),
+})
+
+const WSL_STOPPED = wslManageFailure('wsl_failed')
+
+function wslRunFailure(run: WslRun): WslManageResult | null {
+  if (run.problem) {
+    return wslManageFailure(WSL_FAILURES[run.problem], lastLines(`${run.stdout}\n${run.stderr}`))
+  }
+  if (run.code === null) return wslManageFailure('wsl_failed', lastLines(run.stderr))
+  return null
+}
+
+const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal?.aborted) return resolve()
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      resolve()
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+
+/**
+ * Adds or links a local WSL 2 distribution on Windows: wakes the distribution, probes systemd and
+ * installed Kettu daemon version, installs/upgrades if needed (with local-download relay fallback),
+ * starts the daemon (via systemd or Kettu-managed `kettu run`), registers this computer's device
+ * key, opens the `WslForward` E2EE channel, and links in-place to any already-paired host sharing
+ * the same public key.
+ */
+class WslAdding {
+  private readonly aborting = new AbortController()
+  private session: HostSession | null = null
+  private keepalive: WslKeepalive | null = null
+  private done = false
+
+  constructor(
+    private readonly client: HostClient,
+    readonly pairId: number,
+  ) {}
+
+  async run(distro: string, startup: WslStartupMode, model: string): Promise<void> {
+    const { options } = this.client
+    const wanted = options.client.version
+    const device: SshDevice = {
+      publicKey: Buffer.from(options.key.publicKey).toString('base64'),
+      name: normalizeDeviceName(options.name()) ?? 'Kettu',
+      kind: options.client.kind,
+      platform: options.client.platform,
+      model: isDeviceModel(model) ? model : '',
+    }
+
+    this.say({ state: 'wsl', step: 'waking' })
+    this.say({ state: 'wsl', step: 'connecting' })
+    let setup = await this.setup(distro, device)
+    if (!setup) return
+    const unsupported = unsupportedSystem(setup.report.system)
+    if (unsupported) return this.fail('wsl_unsupported', unsupported)
+
+    const systemd = setup.report.systemd !== false
+    const managedRun = !systemd
+    const installed = setup.report.version
+    const running = setup.report.host?.version ?? null
+    const older =
+      installed === null ||
+      compareVersions(installed, wanted) < 0 ||
+      (running !== null && compareVersions(running, wanted) < 0)
+
+    if (older && !(setup.report.service === false && setup.report.host !== null && !managedRun)) {
+      this.say(
+        installed === null
+          ? { state: 'wsl', step: 'installing', version: wanted }
+          : { state: 'wsl', step: 'updating', from: running ?? installed, to: wanted },
+      )
+      let plan: { script: string; checksums?: string }
+      try {
+        plan = await this.client.installPlan(wanted, this.aborting.signal, {
+          noService: managedRun,
+        })
+      } catch (error) {
+        if (this.done) return
+        return this.fail('wsl_install', lastLines((error as Error).message))
+      }
+      let install = await this.wsl(distro, plan.script, INSTALL_TIMEOUT_MS)
+      if (!install) return
+      if (install.code !== 0 && isWslDownloadFailure(install)) {
+        this.client.options.log(
+          'info',
+          `WSL daemon download failed in ${distro}; retrying via local download and stdin transfer`,
+        )
+        const relayed = await this.client.relayWslInstall({
+          distro,
+          version: wanted,
+          system: setup.report.system,
+          noService: managedRun,
+          checksums: plan.checksums,
+          signal: this.aborting.signal,
+        })
+        if (!relayed || this.done) return
+        if (relayed.problem) {
+          return this.fail(WSL_FAILURES[relayed.problem], lastLines(relayed.stderr))
+        }
+        if (relayed.code === null) {
+          return this.fail('wsl_failed', lastLines(relayed.stderr))
+        }
+        install = relayed
+      }
+      if (install.code !== 0) {
+        const output = `${install.stdout}\n${install.stderr}`
+        return this.fail(
+          isWslUnsupportedInstallOutput(output) ? 'wsl_unsupported' : 'wsl_install',
+          lastLines(output),
+        )
+      }
+      this.say({ state: 'wsl', step: 'adding' })
+      setup = await this.setup(distro, device)
+      if (!setup) return
+    } else {
+      this.say({ state: 'wsl', step: 'adding' })
+    }
+
+    // Ensure daemon is running inside WSL (start systemd service or launch Kettu-managed `kettu run`).
+    if (!setup.report.host) {
+      if (systemd) {
+        await runWsl(this.client.wsl, distro, startSystemdServiceScript(), {
+          timeoutMs: SETUP_TIMEOUT_MS,
+          signal: this.aborting.signal,
+        })
+        if (this.done) return
+        for (let attempt = 0; attempt < 4 && !setup.report.host && !this.done; attempt++) {
+          if (attempt > 0) await sleep(1_000, this.aborting.signal)
+          if (this.done) return
+          const next = await this.setup(distro, device)
+          if (!next) return
+          setup = next
+        }
+      } else {
+        this.keepalive = new WslKeepalive({
+          program: this.client.wsl,
+          distro,
+          managedRun: true,
+          onPid: this.client.options.onWslPid,
+          now: this.client.options.now,
+        })
+        this.keepalive.ensure()
+        for (let attempt = 0; attempt < 10 && !setup.report.host && !this.done; attempt++) {
+          await sleep(1_000, this.aborting.signal)
+          if (this.done) return
+          const next = await this.setup(distro, device)
+          if (!next) return
+          setup = next
+        }
+      }
+    }
+
+    const info = setup.report.host
+    const hostKey = info ? publicKeyBytes(info.publicKey) : null
+    if (!info || !hostKey) {
+      if (setup.report.failed === NOT_RUNNING) return this.fail('wsl_not_running')
+      return this.fail('wsl_failed', lastLines(`${setup.run.stdout}\n${setup.run.stderr}`))
+    }
+
+    this.say({ state: 'wsl', step: 'opening' })
+    const forward = new WslForward(this.client.wsl, distro, this.client.options.onWslPid)
+    const result = await dial({
+      addresses: [{ host: SSH_LOOPBACK, port: info.port }],
+      connect: forward.connect,
+      start: (transport) =>
+        startDeviceChannel({ transport, hostKey, key: options.key, hello: null }),
+      hello: this.client.hello(),
+      timeoutMs: this.client.wslTimeoutMs,
+      signal: this.aborting.signal,
+    })
+    if (result.kind === 'aborted') return
+    if (this.done) {
+      if (result.kind === 'open') result.channel.close()
+      return
+    }
+    if (result.kind !== 'open') {
+      const problem = forward.problem()
+      return this.fail(problem ? WSL_FAILURES[problem] : 'wsl_failed', forward.detail())
+    }
+    const session = new HostSession(result.channel, result.via, options.log, options.keepalive)
+    this.session = session
+    session.start(
+      {
+        welcomed: (welcome) => void this.added(session, distro, startup, managedRun, info, welcome),
+        addresses: () => {},
+        renamed: () => {},
+        hostRenamed: () => {},
+        ended: ({ reason }) =>
+          reason === 'update_client' || reason === 'update_host'
+            ? this.fail(reason)
+            : this.fail('wsl_failed', forward.detail()),
+      },
+      WELCOME_TIMEOUT_MS,
+    )
+  }
+
+  close(): void {
+    if (this.done) return
+    this.done = true
+    this.aborting.abort()
+    if (!this.session?.welcome) {
+      this.session?.close()
+      this.keepalive?.stop()
+      this.keepalive = null
+    }
+    this.client.ended(this)
+  }
+
+  private async setup(
+    distro: string,
+    device: SshDevice,
+  ): Promise<{ run: WslRun; report: WslSetupReport } | null> {
+    const run = await this.wsl(distro, wslSetupScript(device), SETUP_TIMEOUT_MS)
+    if (!run) return null
+    const report = parseWslSetupReport(run.stdout)
+    if (!report.system) {
+      const detail = lastLines(`${run.stdout}\n${run.stderr}`)
+      const problem = wslRunFailure(run)
+      if (problem && !problem.ok) this.fail(problem.reason as HostPairingFailure, problem.detail)
+      else this.fail('wsl_unsupported', detail)
+      return null
+    }
+    return { run, report }
+  }
+
+  private async wsl(distro: string, script: string, timeoutMs: number): Promise<WslRun | null> {
+    const run = await runWsl(this.client.wsl, distro, script, {
+      timeoutMs,
+      signal: this.aborting.signal,
+    })
+    if (!run || this.done) return null
+    if (run.problem) {
+      this.fail(WSL_FAILURES[run.problem], lastLines(`${run.stdout}\n${run.stderr}`))
+      return null
+    }
+    if (run.code === null) {
+      this.fail('wsl_failed', lastLines(run.stderr))
+      return null
+    }
+    return run
+  }
+
+  private async added(
+    session: HostSession,
+    distro: string,
+    startup: WslStartupMode,
+    managedRun: boolean,
+    info: SshHostInfo,
+    welcome: Welcome,
+  ): Promise<void> {
+    session.handOver(IGNORED)
+    let effectiveWelcome = welcome
+    const key = publicKeyBytes(info.publicKey)
+    const hostId = key ? await deviceId(key) : null
+    const existingById = hostId ? this.client.options.hosts.get(hostId) : null
+    const previousSameDistro = this.client.options.hosts
+      .list()
+      .find((kept) => kept.wsl && sameWslDistro(kept.wsl, { distro }))
+    const isExisting = Boolean(
+      (existingById && !existingById.removed) ||
+      (previousSameDistro && !previousSameDistro.removed),
+    )
+    const linkedExistingPaired = Boolean(existingById && !existingById.removed && !existingById.wsl)
+
+    if (this.client.needsDaemonAttach(welcome)) {
+      const mode: DaemonDelegationMode = isExisting ? 'existing' : 'new'
+      const outcome = await this.client.attachDaemonOnSession(session, welcome, mode)
+      if (outcome.kind === 'attached' || outcome.kind === 'already_signed_in') {
+        effectiveWelcome = {
+          ...welcome,
+          account: outcome.account,
+          ...(outcome.clientId ? { clientId: outcome.clientId } : {}),
+        }
+        session.welcome = effectiveWelcome
+      } else if (outcome.kind === 'device_limit') {
+        if (!isExisting) {
+          await session
+            .callBeforeAdopt(
+              'remote.removeDevice',
+              { id: welcome.device.id },
+              CLEANUP_REMOVE_TIMEOUT_MS,
+            )
+            .catch(() => undefined)
+        }
+        return this.fail('device_limit', outcome.detail)
+      } else if (outcome.kind === 'other_account') {
+        if (!isExisting) {
+          await session
+            .callBeforeAdopt(
+              'remote.removeDevice',
+              { id: welcome.device.id },
+              CLEANUP_REMOVE_TIMEOUT_MS,
+            )
+            .catch(() => undefined)
+        }
+        return this.fail('other_account')
+      } else if (outcome.kind === 'failed' && mode === 'new') {
+        await session
+          .callBeforeAdopt(
+            'remote.removeDevice',
+            { id: welcome.device.id },
+            CLEANUP_REMOVE_TIMEOUT_MS,
+          )
+          .catch(() => undefined)
+        return this.fail('wsl_failed')
+      }
+    }
+
+    const identity = welcomeIdentity(effectiveWelcome, existingById ?? previousSameDistro ?? null)
+    const inheritedSource = existingById ?? previousSameDistro
+    const inheritedDisplayName =
+      inheritedSource?.displayName && inheritedSource.displayName !== effectiveWelcome.host.name
+        ? inheritedSource.displayName
+        : undefined
+    const host = await this.client.options.hosts.add({
+      publicKey: info.publicKey,
+      name: effectiveWelcome.host.name,
+      ...(effectiveWelcome.host.systemName ? { systemName: effectiveWelcome.host.systemName } : {}),
+      ...(inheritedDisplayName ? { displayName: inheritedDisplayName } : {}),
+      platform: effectiveWelcome.host.platform,
+      version: effectiveWelcome.host.version,
+      addresses: [],
+      deviceName: effectiveWelcome.device.name,
+      wsl: {
+        distro,
+        port: info.port,
+        startup,
+        ...(managedRun ? { managedRun: true } : {}),
+      },
+      ...(identity.account !== null ? { account: identity.account } : {}),
+      ...(identity.clientId ? { clientId: identity.clientId } : {}),
+      ...(identity.aliases ? { aliases: identity.aliases } : {}),
+    })
+    if (!host) {
+      this.client.options.log('warn', 'A host added via WSL could not be kept')
+      session.close()
+      return this.fail('wsl_failed')
+    }
+    // Replace any stale host entry that targeted this exact WSL distro before a key reset.
+    for (const kept of this.client.options.hosts.list()) {
+      if (kept.id !== host.id && kept.wsl && sameWslDistro(kept.wsl, { distro })) {
+        await this.client.remove(kept.id)
+      }
+    }
+    const adoptedKeepalive = this.keepalive
+    this.keepalive = null
+    const status = this.client.adopt(host, session, adoptedKeepalive)
+    if (this.done) return
+    this.done = true
+    this.client.ended(this)
+    this.say({
+      state: 'added',
+      host: status,
+      ...(linkedExistingPaired ? { updated: true as const } : {}),
+    })
+  }
+
+  private fail(reason: HostPairingFailure, detail?: string): void {
+    if (this.done) return
+    this.done = true
+    this.aborting.abort()
+    this.session?.close()
+    this.keepalive?.stop()
+    this.keepalive = null
+    this.client.ended(this)
+    this.say({ state: 'failed', reason, ...(detail ? { detail } : {}) })
+  }
+
+  private say(state: HostPairingState): void {
+    this.client.options.pairing(this.pairId, state)
+  }
+}
+
+/**
+ * Management actions for a local WSL 2 host: update, uninstall, wake, disconnect, and startup
+ * policy changes.
+ */
+class WslManaging {
+  constructor(
+    private readonly client: HostClient,
+    private readonly host: KnownHost,
+    private readonly route: WslRoute,
+    private readonly signal: AbortSignal,
+  ) {}
+
+  run(action: WslManageAction): Promise<WslManageResult> {
+    switch (action.kind) {
+      case 'update':
+        return this.update()
+      case 'uninstall':
+        return this.uninstall(action.data)
+      case 'wake':
+        return this.client.wakeWsl(this.host.id).then(() => ({ ok: true }))
+      case 'disconnect':
+        this.client.disconnectWsl(this.host.id)
+        return Promise.resolve({ ok: true })
+      case 'startup':
+        this.client.setWslStartup(this.host.id, action.startup)
+        return Promise.resolve({ ok: true })
+    }
+  }
+
+  private async update(): Promise<WslManageResult> {
+    const wanted = this.client.options.client.version
+    const setup = await this.setup(this.route.distro)
+    if ('failed' in setup) return setup.failed
+    const { report } = setup
+    const unsupported = unsupportedSystem(report.system)
+    if (unsupported) return wslManageFailure('wsl_unsupported', unsupported)
+    if (report.host && report.host.publicKey !== this.host.publicKey) {
+      return wslManageFailure('other_host')
+    }
+    const systemd = report.systemd !== false
+    const managedRun = !systemd
+    const installed = report.version
+    const running = report.host?.version ?? null
+    const needsInstall =
+      installed === null ||
+      compareVersions(installed, wanted) < 0 ||
+      (running !== null && compareVersions(running, wanted) < 0)
+
+    if (needsInstall) {
+      if (report.service === false && !this.route.managedRun && !managedRun) {
+        return wslManageFailure('update_foreground')
+      }
+      if (this.route.managedRun || managedRun) {
+        this.client.stopWslKeepalive(this.host.id)
+      }
+      let plan: { script: string; checksums?: string }
+      try {
+        plan = await this.client.installPlan(wanted, this.signal, { noService: managedRun })
+      } catch (error) {
+        return this.signal.aborted
+          ? WSL_STOPPED
+          : wslManageFailure('wsl_install', lastLines((error as Error).message))
+      }
+      let install = await runWsl(this.client.wsl, this.route.distro, plan.script, {
+        timeoutMs: INSTALL_TIMEOUT_MS,
+        signal: this.signal,
+      })
+      if (!install) return WSL_STOPPED
+      const failed = wslRunFailure(install)
+      if (failed) return failed
+      if (install.code !== 0 && isWslDownloadFailure(install)) {
+        const relayed = await this.client.relayWslInstall({
+          distro: this.route.distro,
+          version: wanted,
+          system: report.system,
+          noService: managedRun,
+          checksums: plan.checksums,
+          signal: this.signal,
+        })
+        if (!relayed) return WSL_STOPPED
+        const relayFailed = wslRunFailure(relayed)
+        if (relayFailed) return relayFailed
+        install = relayed
+      }
+      if (install.code !== 0) {
+        const output = `${install.stdout}\n${install.stderr}`
+        return wslManageFailure(
+          isWslUnsupportedInstallOutput(output) ? 'wsl_unsupported' : 'wsl_install',
+          lastLines(output),
+        )
+      }
+      this.client.options.hosts.update(this.host.id, {
+        wsl: {
+          ...this.route,
+          ...(managedRun ? { managedRun: true } : { managedRun: undefined }),
+        },
+      })
+    }
+
+    await this.client.wakeWsl(this.host.id)
+    return { ok: true }
+  }
+
+  private async uninstall(data: boolean): Promise<WslManageResult> {
+    if (!this.client.online(this.host.id)) {
+      const setup = await this.setup(this.route.distro)
+      if ('failed' in setup) return setup.failed
+      const { host } = setup.report
+      if (host && host.publicKey !== this.host.publicKey) {
+        return wslManageFailure('other_host')
+      }
+    }
+    if (this.route.managedRun) {
+      this.client.stopWslKeepalive(this.host.id)
+    }
+    const run = await runWsl(this.client.wsl, this.route.distro, uninstallRun(data), {
+      timeoutMs: SETUP_TIMEOUT_MS,
+      signal: this.signal,
+    })
+    if (!run) return WSL_STOPPED
+    const failed = wslRunFailure(run)
+    if (failed) return failed
+    const report = parseUninstallReport(run.stdout)
+    if (report.foreign) return wslManageFailure('uninstall_foreign', report.foreign)
+    if (report.running) return wslManageFailure('uninstall_running')
+    if (report.done && run.code === 0) {
+      await this.client.remove(this.host.id)
+      return { ok: true }
+    }
+    return wslManageFailure('uninstall_failed', lastLines(`${run.stdout}\n${run.stderr}`))
+  }
+
+  private async setup(
+    distro: string,
+  ): Promise<{ failed: WslManageResult } | { run: WslRun; report: WslSetupReport }> {
+    const setup = await this.client.wslSetup(distro, null, this.signal)
+    if (!setup) return { failed: WSL_STOPPED }
+    const failed = wslRunFailure(setup.run)
+    if (failed) return { failed }
+    if (!setup.report.system) return { failed: wslManageFailure('wsl_unsupported') }
+    return setup
+  }
+}
+
 /** Live host-reported self-hosted relays, active cloud groups, and routing policy per host. */
 interface LiveOwnRelayEntry {
   id?: string
@@ -3564,11 +4314,14 @@ export class HostClient {
   readonly connect: Connect
   readonly timeoutMs: number
   readonly sshTimeoutMs: number
+  readonly wslTimeoutMs: number
   readonly ssh: SshProgram
+  readonly wsl: WslProgram
   readonly installScript: (version: string, signal: AbortSignal) => Promise<string>
   readonly installPlan: (
     version: string,
     signal: AbortSignal,
+    options?: { noService?: boolean },
   ) => Promise<{ script: string; checksums?: string }>
   readonly relayInstall: (params: {
     address: SshAddress
@@ -3577,11 +4330,19 @@ export class HostClient {
     checksums?: string
     signal: AbortSignal
   }) => Promise<SshRun | null>
+  readonly relayWslInstall: (params: {
+    distro: string
+    version: string
+    system: SshSetupReport['system']
+    noService?: boolean
+    checksums?: string
+    signal: AbortSignal
+  }) => Promise<WslRun | null>
   readonly retryDelay: (failures: number) => number
   private readonly links = new Map<string, HostLink>()
   /** 各主机按需复用、支持排空切路与 60 秒空闲回收的独立数据面连接池。 */
   private readonly dataLanes: ClientDataLanePool
-  private readonly pairings = new Map<number, Pairing | SshAdding | DiscoveryPairing>()
+  private readonly pairings = new Map<number, Pairing | SshAdding | WslAdding | DiscoveryPairing>()
   /** The hosts an action of their page runs on, which stopping the client aborts. */
   private readonly managing = new Map<string, AbortController>()
   /** Latest host-reported own relays, groups, and routing policy per paired host. */
@@ -3602,7 +4363,9 @@ export class HostClient {
     this.connect = options.connect ?? connectTransport
     this.timeoutMs = options.timeoutMs ?? PAIR_HOST_TIMEOUT_MS
     this.sshTimeoutMs = options.sshTimeoutMs ?? SSH_TIMEOUT_MS
+    this.wslTimeoutMs = options.wslTimeoutMs ?? SSH_TIMEOUT_MS
     this.ssh = options.ssh ?? SYSTEM_SSH
+    this.wsl = options.wsl ?? defaultWslProgram()
     const signedRequests = (signal: AbortSignal) => ({
       fetch,
       userAgent: updaterUserAgent(options.client.version, options.client.platform, process.arch),
@@ -3610,7 +4373,8 @@ export class HostClient {
     })
     this.installPlan = options.installScript
       ? async (version, signal) => ({ script: await options.installScript!(version, signal) })
-      : (version, signal) => verifiedInstallPlan(version, signedRequests(signal))
+      : (version, signal, planOpts) =>
+          verifiedInstallPlan(version, signedRequests(signal), process.env, planOpts)
     this.installScript =
       options.installScript ??
       (async (version, signal) => (await this.installPlan(version, signal)).script)
@@ -3622,6 +4386,20 @@ export class HostClient {
           address,
           version,
           system,
+          requests: signedRequests(signal),
+          ...(checksums ? { checksums } : {}),
+          signal,
+          log: (level, message) => options.log(level, message),
+        }))
+    this.relayWslInstall =
+      options.relayWslInstall ??
+      (({ distro, version, system, noService, checksums, signal }) =>
+        relayInstallOverWsl({
+          program: this.wsl,
+          distro,
+          version,
+          system,
+          noService,
           requests: signedRequests(signal),
           ...(checksums ? { checksums } : {}),
           signal,
@@ -5011,6 +5789,14 @@ export class HostClient {
     void adding.run(address, model)
   }
 
+  /** Adds or links a local WSL 2 distribution on Windows; progress goes to `options.pairing`. */
+  addWsl(pairId: number, distro: string, startup: WslStartupMode, model: string): void {
+    if (this.stopped || this.pairings.has(pairId)) return
+    const adding = new WslAdding(this, pairId)
+    this.pairings.set(pairId, adding)
+    void adding.run(distro, startup, model)
+  }
+
   closePairing(pairId: number): void {
     this.pairings.get(pairId)?.close()
   }
@@ -5193,7 +5979,7 @@ export class HostClient {
   ): void {
     let updatedAny = false
     for (const { host: known, relayId, relays } of spotted) {
-      if (known.removed || known.ssh) continue
+      if (known.removed || known.ssh || known.wsl) continue
       const link = this.links.get(known.id)
       if (link?.connection.state === 'online') continue
       if (
@@ -5269,7 +6055,7 @@ export class HostClient {
     for (const { host: initial, relayId, relays } of spotted) {
       // Re-read fresh record in case `healOfflineHosts` just updated cloud URLs in the same pass.
       const known = this.options.hosts.get(initial.id)
-      if (!known || known.removed || known.ssh) continue
+      if (!known || known.removed || known.ssh || known.wsl) continue
       const link = this.links.get(known.id)
       if (link?.connection.state === 'online') continue
       if (
@@ -5354,7 +6140,7 @@ export class HostClient {
   private hasOfflineNonSshHost(): boolean {
     const currentAccount = this.account()
     for (const host of this.options.hosts.list()) {
-      if (host.removed || host.ssh || foldedHost(host, currentAccount)) continue
+      if (host.removed || host.ssh || host.wsl || foldedHost(host, currentAccount)) continue
       const link = this.links.get(host.id)
       if (link?.connection.state === 'offline') return true
     }
@@ -5539,6 +6325,62 @@ export class HostClient {
     } finally {
       if (this.managing.get(id) === aborting) this.managing.delete(id)
     }
+  }
+
+  /** Runs the setup script inside a local WSL distribution. */
+  async wslSetup(
+    distro: string,
+    device: SshDevice | null,
+    signal: AbortSignal,
+  ): Promise<{ run: WslRun; report: WslSetupReport } | null> {
+    const run = await runWsl(this.wsl, distro, wslSetupScript(device), {
+      timeoutMs: SETUP_TIMEOUT_MS,
+      signal,
+    })
+    return run && { run, report: parseWslSetupReport(run.stdout) }
+  }
+
+  /** Runs a management action on a local WSL 2 host; serialized per host. */
+  async manageWsl(id: string, action: WslManageAction): Promise<WslManageResult> {
+    const host = this.options.hosts.get(id)
+    if (this.stopped || !host?.wsl) return wslManageFailure('unknown_host')
+    if (action.kind === 'disconnect' || action.kind === 'startup') {
+      return new WslManaging(this, host, host.wsl, new AbortController().signal).run(action)
+    }
+    if (this.managing.has(id)) return wslManageFailure('busy')
+    const aborting = new AbortController()
+    this.managing.set(id, aborting)
+    try {
+      return await new WslManaging(this, host, host.wsl, aborting.signal).run(action)
+    } finally {
+      if (this.managing.get(id) === aborting) this.managing.delete(id)
+    }
+  }
+
+  /** Explicitly wakes a local WSL 2 host and waits for its connection try to settle. */
+  wakeWsl(id: string): Promise<void> {
+    return this.links.get(id)?.wakeWslNow() ?? Promise.resolve()
+  }
+
+  /** Explicitly disconnects a local WSL 2 host and releases its keepalive handle. */
+  disconnectWsl(id: string): void {
+    this.links.get(id)?.disconnectWslNow()
+  }
+
+  /** Stops Kettu's keepalive handle for a local WSL 2 host without forgetting the host. */
+  stopWslKeepalive(id: string): void {
+    this.links.get(id)?.stopWslKeepalive()
+  }
+
+  /** Updates the startup policy of a local WSL 2 host. */
+  setWslStartup(id: string, startup: WslStartupMode): void {
+    const host = this.options.hosts.get(id)
+    if (!host?.wsl) return
+    if (host.wsl.startup !== startup) {
+      this.options.hosts.update(id, { wsl: { ...host.wsl, startup } })
+      this.options.changed()
+    }
+    this.links.get(id)?.wslStartupChanged(startup)
   }
 
   /** Tries a host not connected at once; settles once the try did. */
@@ -5972,16 +6814,26 @@ export class HostClient {
     const relayPolicy = resolveDataLaneRelayPolicy(dialOptions)
     const hello: Hello = { ...this.hello(), role: 'data' }
     const route = host.ssh ?? null
+    const wslRoute = !route ? (host.wsl ?? null) : null
     const forward = route ? new SshForward(this.ssh, route) : null
-    const rawRelay = route
-      ? null
-      : this.dataRelayRoute(host.relay, hostId, onRelayDrained, { relayPolicy })
-    const addresses = route ? [{ host: SSH_LOOPBACK, port: route.port }] : host.addresses
+    const wslForward = wslRoute
+      ? new WslForward(this.wsl, wslRoute.distro, this.options.onWslPid)
+      : null
+    const rawRelay =
+      route || wslRoute
+        ? null
+        : this.dataRelayRoute(host.relay, hostId, onRelayDrained, { relayPolicy })
+    const addresses = route
+      ? [{ host: SSH_LOOPBACK, port: route.port }]
+      : wslRoute
+        ? [{ host: SSH_LOOPBACK, port: wslRoute.port }]
+        : host.addresses
     const link = this.links.get(hostId) ?? null
     const linkInfo = link?.routeInfo() ?? null
     const isRemoteDesktopOrdered = relayPolicy === 'no-community' || relayPolicy === 'no-official'
     const canTryP2p =
       !route &&
+      !wslRoute &&
       isRemoteDesktopOrdered &&
       link !== null &&
       linkInfo !== null &&
@@ -6140,12 +6992,12 @@ export class HostClient {
       }
     }
 
-    let connectFn: Connect = forward?.connect ?? this.connect
+    let connectFn: Connect = forward?.connect ?? wslForward?.connect ?? this.connect
     let relayFn: RelayRoute | null = typeof rawRelay === 'function' ? rawRelay : null
 
     // Remote Desktop strict staged order:
     // 1. Direct / SSH -> 2. P2P NAT Traversal -> 3. Allowed relays (own & official ONLY, in chain order).
-    if (isRemoteDesktopOrdered && !route) {
+    if (isRemoteDesktopOrdered && !route && !wslRoute) {
       // Stage 1: Direct LAN / WAN addresses first.
       if (addresses.length > 0) {
         const directTimeoutMs =
@@ -6246,10 +7098,14 @@ export class HostClient {
       return tryP2pDataLane()
     }
 
-    const directTimeoutMs = route ? this.sshTimeoutMs : this.timeoutMs
+    const directTimeoutMs = route
+      ? this.sshTimeoutMs
+      : wslRoute
+        ? this.wslTimeoutMs
+        : this.timeoutMs
 
     // When both direct addresses and relays exist, give direct a short head start.
-    if (!route && addresses.length > 0 && relayFn) {
+    if (!route && !wslRoute && addresses.length > 0 && relayFn) {
       const headStartMs = this.options.dataLaneDirectHeadStartMs ?? DATA_LANE_DIRECT_HEAD_START_MS
       let pendingDirect = addresses.length
       let resolveAllDirectFailed!: () => void
@@ -6314,13 +7170,14 @@ export class HostClient {
   }
 
   /** A pairing's welcomed session becomes its host's connection. */
-  adopt(host: KnownHost, session: HostSession): HostStatus {
+  adopt(host: KnownHost, session: HostSession, wslKeepalive?: WslKeepalive | null): HostStatus {
     if (this.stopped) {
       session.close()
+      wslKeepalive?.stop()
       return this.status(host)
     }
     const link = this.linkFor(host.id)
-    link.adopt(session)
+    link.adopt(session, wslKeepalive)
     this.options.changed()
     return this.status(this.options.hosts.get(host.id) ?? host)
   }
