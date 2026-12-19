@@ -73,6 +73,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/device-host/ios-physical-setup.test.ts',
   'src/main/account/refresh.test.ts',
   'src/main/app-icon.test.ts',
+  'src/main/artifacts/files.test.ts',
   'src/main/browser/draft-transfer.test.ts',
   'src/main/browser/extension.test.ts',
   'src/main/browser/external.test.ts',
