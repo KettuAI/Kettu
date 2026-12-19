@@ -399,6 +399,80 @@ function muse(input: AcpProviderLaunchInput): AcpProviderLaunch {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// TRAE CLI: flags that give the process one model of a provider, which it takes with no sign-in,
+// and a variable for the key.
+
+const TRAE_MODEL = 'kettu'
+
+/** The model block that makes TRAE speak a protocol, and send the key the way that protocol does. */
+const TRAE_BLOCKS: Readonly<Record<AcpProviderLaunchInput['protocol'], string>> = {
+  chat: 'open_ai',
+  responses: 'byted_gpt',
+  anthropic: 'claude',
+  gemini: 'gemini',
+}
+
+/** A TOML value, written on one line for a `-c` flag. */
+function tomlValue(value: string | number | readonly unknown[] | object): string {
+  if (typeof value === 'string') return JSON.stringify(value).replace(/\u007f/g, '\\u007f')
+  if (typeof value === 'number') return String(Math.trunc(value))
+  if (Array.isArray(value)) return `[${value.map(tomlValue).join(', ')}]`
+  const entries = Object.entries(value).map(([name, entry]) => `${name}=${tomlValue(entry)}`)
+  return `{${entries.join(', ')}}`
+}
+
+function trae(input: AcpProviderLaunchInput): AcpProviderLaunch {
+  let baseUrl = trimSlashes(input.baseUrl)
+  switch (input.protocol) {
+    case 'anthropic':
+      baseUrl = withVersion(input.baseUrl)
+      break
+    case 'gemini': {
+      // Its requests start at the version, and a model id with a slash reads as a resource name.
+      const { base, version } = splitGeminiEndpoint(input.baseUrl)
+      if (input.model.includes('/')) return unsupported(input)
+      baseUrl = `${base}/${version}`
+      break
+    }
+  }
+  const output =
+    input.maxOutputTokens ??
+    (input.contextWindow ? Math.min(32_000, input.contextWindow >> 1) : null)
+  const model = {
+    name: TRAE_MODEL,
+    description: 'Model API',
+    ...(input.contextWindow ? { context_window: input.contextWindow } : {}),
+    ...(output ? { output_tokens_hard_limit: output } : {}),
+    [TRAE_BLOCKS[input.protocol]]: {
+      model: input.model,
+      base_url: baseUrl,
+      // It expands the reference itself, so the key is in no argument.
+      api_key: `\${${KEY_VARIABLE}}`,
+      ...(output ? { max_tokens: output } : {}),
+    },
+  }
+  return {
+    env: { [KEY_VARIABLE]: keyOf(input), ...loopbackBypass(input) },
+    args: [
+      '-c',
+      'model_provider="custom"',
+      '-c',
+      `model=${tomlValue(TRAE_MODEL)}`,
+      '-c',
+      `models=${tomlValue([model])}`,
+      // Or it reads the sign-in file of the user's, and sends the session through the vendor.
+      '-c',
+      'cli_auth_credentials_store="ephemeral"',
+      // Or the key lands in the shell snapshot it writes into the user's folder, and in the
+      // environment of every command the agent runs.
+      '-c',
+      `shell_environment_policy.exclude=${tomlValue([KEY_VARIABLE])}`,
+    ],
+    acpModel: TRAE_MODEL,
+  }
+}
+
 /** The launch for a plain ACP harness that takes a private config, or null for any other. */
 export function buildConfigLaunch(input: AcpProviderLaunchInput): AcpProviderLaunch | null {
   switch (input.harnessId) {
@@ -414,6 +488,8 @@ export function buildConfigLaunch(input: AcpProviderLaunchInput): AcpProviderLau
       return vtcode(input)
     case 'muse':
       return muse(input)
+    case 'trae':
+      return trae(input)
     default:
       return buildMirroredLaunch(input)
   }

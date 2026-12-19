@@ -1639,6 +1639,50 @@ describe('resolveProviderRoute on harnesses that take a private config', () => {
     )
   })
 
+  it('has TRAE send the scheme of each protocol, and convert a provider with headers', () => {
+    expect(
+      resolveProviderRoute('trae', { endpoints: { chat }, authKind: 'bearer', headers: {} }),
+    ).toEqual({ kind: 'direct', protocol: 'chat' })
+    expect(
+      resolveProviderRoute('trae', {
+        endpoints: { anthropic },
+        authKind: 'x-api-key',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'anthropic' })
+    expect(
+      resolveProviderRoute('trae', { endpoints: { anthropic }, authKind: 'bearer', headers: {} }),
+    ).toEqual(convert('anthropic', 'anthropic'))
+    expect(
+      resolveProviderRoute('trae', {
+        endpoints: { chat },
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual(convert('chat', 'chat'))
+  })
+
+  it('has Muse Code take Responses only, and carry headers that fit on a line', () => {
+    const responses = 'https://api.example.com/v1'
+    expect(
+      resolveProviderRoute('muse', {
+        endpoints: { responses },
+        authKind: 'bearer',
+        headers: { 'X-Tenant': 'acme' },
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'responses' })
+    expect(resolveProviderRoute('muse', { endpoints: { chat }, authKind: 'bearer' })).toEqual(
+      convert('responses', 'chat'),
+    )
+    expect(
+      resolveProviderRoute('muse', {
+        endpoints: { responses },
+        authKind: 'x-api-key',
+        headers: {},
+      }),
+    ).toEqual(convert('responses', 'responses'))
+  })
+
   it('has Qoder send any auth scheme on every protocol, and convert a provider with headers', () => {
     for (const agent of ['qoder', 'qoder-cn'] as const) {
       expect(

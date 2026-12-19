@@ -18,6 +18,7 @@ import { KIMCHI } from '../agents/kimchi'
 import { MINION } from '../agents/minion'
 import { MISTRAL_VIBE } from '../agents/mistral-vibe'
 import { MUSE } from '../agents/muse'
+import { TRAE } from '../agents/trae'
 import { POOLSIDE } from '../agents/poolside'
 import { QODER } from '../agents/qoder'
 import { QODER_CN } from '../agents/qoder-cn'
@@ -289,6 +290,7 @@ describe('a session on a model provider and one off it, per harness', () => {
     ['dimcode', DIMCODE, 'chat'],
     ['kimchi', KIMCHI, 'chat'],
     ['muse', MUSE, 'responses'],
+    ['trae', TRAE, 'chat'],
   ]
 
   it.each(harnesses)(

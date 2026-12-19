@@ -1144,6 +1144,99 @@ describe('muse', () => {
   })
 })
 
+describe('trae', () => {
+  function model(built: ReturnType<typeof launch>): Record<string, unknown> {
+    const flag = built.args!.find((arg) => arg.startsWith('models='))!
+    const parsed = parseToml(flag) as { models: Record<string, unknown>[] }
+    expect(parsed.models).toHaveLength(1)
+    return parsed.models[0]!
+  }
+
+  it('gives the process one model of the provider, with the key in the environment only', () => {
+    const built = launch('trae', 'chat', { contextWindow: 128_000, maxOutputTokens: 8192 })
+
+    expect(built.env).toEqual({ KETTU_PROVIDER_KEY: SECRET })
+    expect(built.args).toContain('model_provider="custom"')
+    expect(built.args).toContain('model="kettu"')
+    expect(model(built)).toEqual({
+      name: 'kettu',
+      description: 'Model API',
+      context_window: 128_000,
+      output_tokens_hard_limit: 8192,
+      open_ai: {
+        model: 'example-model',
+        base_url: 'https://api.example.com/v1',
+        api_key: REFERENCE,
+        max_tokens: 8192,
+      },
+    })
+    expect(built.acpModel).toBe('kettu')
+    expect(JSON.stringify(built.args)).not.toContain(SECRET)
+  })
+
+  it('keeps the sign-in file and the key out of what the session leaves behind', () => {
+    const { args } = launch('trae', 'chat')
+
+    expect(args).toContain('cli_auth_credentials_store="ephemeral"')
+    expect(args).toContain('shell_environment_policy.exclude=["KETTU_PROVIDER_KEY"]')
+  })
+
+  it('names the block of each protocol, which sends that protocol key header itself', () => {
+    expect(Object.keys(model(launch('trae', 'responses')))).toContain('byted_gpt')
+    expect(
+      model(launch('trae', 'anthropic', { baseUrl: 'https://api.example.com/anthropic' })).claude,
+    ).toMatchObject({ base_url: 'https://api.example.com/anthropic/v1', model: 'example-model' })
+    expect(
+      model(launch('trae', 'anthropic', { baseUrl: 'https://api.example.com/anthropic/v1/' }))
+        .claude,
+    ).toMatchObject({ base_url: 'https://api.example.com/anthropic/v1' })
+  })
+
+  it('starts a Gemini endpoint at its version, and takes no model id with a slash', () => {
+    const base = 'https://generativelanguage.example.com'
+    expect(model(launch('trae', 'gemini', { baseUrl: base })).gemini).toMatchObject({
+      base_url: `${base}/v1beta`,
+    })
+    expect(model(launch('trae', 'gemini', { baseUrl: `${base}/v1/` })).gemini).toMatchObject({
+      base_url: `${base}/v1`,
+    })
+    expect(() => launch('trae', 'gemini', { model: 'tunedModels/mine' })).toThrow('cannot use')
+  })
+
+  it('leaves out the limits it does not know, and halves the context for the answer', () => {
+    const unknown = model(launch('trae', 'chat')) as { open_ai: Record<string, unknown> }
+    expect(unknown).not.toHaveProperty('context_window')
+    expect(unknown).not.toHaveProperty('output_tokens_hard_limit')
+    expect(unknown.open_ai).not.toHaveProperty('max_tokens')
+
+    const long = model(launch('trae', 'chat', { contextWindow: 1_000_000 })) as {
+      output_tokens_hard_limit: number
+    }
+    expect(long.output_tokens_hard_limit).toBe(32_000)
+    const short = model(launch('trae', 'chat', { contextWindow: 8000 })) as {
+      output_tokens_hard_limit: number
+    }
+    expect(short.output_tokens_hard_limit).toBe(4000)
+  })
+
+  it('quotes a model id that holds a quote or a backslash, so it stays one value', () => {
+    const id = 'we"ird\\id'
+    expect(model(launch('trae', 'chat', { model: id })).open_ai).toMatchObject({ model: id })
+  })
+
+  it('sends a placeholder key to an endpoint with none, and keeps a local one off the proxy', () => {
+    const local = launch('trae', 'chat', {
+      baseUrl: 'http://127.0.0.1:8080/v1',
+      token: null,
+      user: { ...USER, env: { NO_PROXY: 'corp.example.com' } },
+    })
+
+    expect(local.env.KETTU_PROVIDER_KEY).toBe('local-no-key')
+    expect(local.env.NO_PROXY).toBe('corp.example.com,127.0.0.1,localhost,::1')
+    expect(launch('trae', 'chat').env.NO_PROXY).toBeUndefined()
+  })
+})
+
 describe('where the key may go', () => {
   const cases: [HarnessId, ProviderProtocol[]][] = [
     ['goose', ['chat', 'responses', 'anthropic', 'gemini']],
@@ -1164,6 +1257,7 @@ describe('where the key may go', () => {
     ['crow-cli', ['chat']],
     ['kimchi', ['chat', 'responses', 'anthropic', 'gemini']],
     ['muse', ['responses']],
+    ['trae', ['chat', 'responses', 'anthropic', 'gemini']],
   ]
   // Junie and Qoder refer to the variable only when the provider has a key, and send nothing
   // without one.

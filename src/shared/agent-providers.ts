@@ -147,6 +147,7 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     dimcode: ['chat', 'responses', 'anthropic', 'gemini'],
     kimchi: ['chat', 'responses', 'anthropic', 'gemini'],
     muse: ['responses'],
+    trae: ['chat', 'responses', 'anthropic', 'gemini'],
   }
 
 /** What a harness can send on one protocol on its own, from its own settings. */
@@ -303,6 +304,14 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
   },
   // Muse Code speaks Responses only, with a bearer key.
   muse: { responses: { auth: BEARER, headers: lineHeaders } },
+  // Each of TRAE's model blocks sends its protocol's own auth scheme, and has no setting for
+  // headers that keeps their values out of the arguments.
+  trae: {
+    chat: { auth: BEARER, headers: false },
+    responses: { auth: BEARER, headers: false },
+    anthropic: { auth: X_API_KEY, headers: false },
+    gemini: { auth: ANY_AUTH, headers: false },
+  },
   // crow-cli's OpenAI client sends a bearer key and has no setting for headers.
   'crow-cli': { chat: { auth: BEARER, headers: false } },
   // Minion's OpenAI client has no setting for headers.
