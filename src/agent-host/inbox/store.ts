@@ -22,6 +22,7 @@ import {
   type AgentInboxListStatus,
   type AgentInboxOption,
   type AgentInboxRenderKind,
+  type AgentInboxStatus,
 } from '@shared/agent-inbox'
 import { ALREADY_ANSWERED, type HostEvent, type LastTurn } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
@@ -32,6 +33,7 @@ import { JsonFile, type LogFn, type Migration } from '../storage'
 export const AGENT_INBOX_FILE_VERSION = 1
 export const AGENT_INBOX_MIGRATIONS: Readonly<Record<number, Migration>> = {}
 export const LEGACY_AUTO_REPORT_ARCHIVE_OUTCOME = 'Archived legacy turn summary'
+export const OPEN_INBOX_FULL = 'open_inbox_full'
 
 export interface AgentInboxFile {
   version: 1
@@ -99,6 +101,19 @@ function compareDone(a: AgentInboxItem, b: AgentInboxItem): number {
   const aAt = a.done?.at ?? a.updatedAt
   const bAt = b.done?.at ?? b.updatedAt
   return bAt - aAt || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)
+}
+
+function compareWithProtection(
+  compare: (a: AgentInboxItem, b: AgentInboxItem) => number,
+  protectedIds?: ReadonlySet<string>,
+): (a: AgentInboxItem, b: AgentInboxItem) => number {
+  if (!protectedIds || protectedIds.size === 0) return compare
+  return (a, b) => {
+    const aProtected = protectedIds.has(a.id)
+    const bProtected = protectedIds.has(b.id)
+    if (aProtected !== bProtected) return aProtected ? -1 : 1
+    return compare(a, b)
+  }
 }
 
 export function emptyAgentInboxFile(): AgentInboxFile {
@@ -275,7 +290,7 @@ export class AgentInboxStore {
       ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
     }
     this.items.set(id, item)
-    const evicted = this.trim()
+    const evicted = this.trim(new Set([id]))
     this.persist()
     for (const removedId of evicted) {
       this.emit({ type: 'agentInbox.changed', removedId })
@@ -344,7 +359,7 @@ export class AgentInboxStore {
     delete item.laterAt
     item.done = done
     item.updatedAt = at
-    const evicted = this.trim()
+    const evicted = this.trim(new Set([id]))
     this.persist()
     for (const removedId of evicted) {
       this.emit({ type: 'agentInbox.changed', removedId })
@@ -398,6 +413,13 @@ export class AgentInboxStore {
 
   reopen(id: string): AgentInboxItem {
     const item = this.requireItem(id)
+    if (item.status !== 'open' && this.countByStatus('open') >= this.maxOpenItems) {
+      throw new HostError(
+        'conflict',
+        `Cannot reopen inbox message while the open queue is at its ${this.maxOpenItems}-item limit. Answer or archive an open message first.`,
+        { reason: OPEN_INBOX_FULL, limit: this.maxOpenItems },
+      )
+    }
     const at = this.now()
     const changed = item.status !== 'open' || item.laterAt !== undefined || item.done !== undefined
     item.status = 'open'
@@ -405,7 +427,7 @@ export class AgentInboxStore {
     delete item.laterAt
     if (changed) {
       item.updatedAt = at
-      const evicted = this.trim()
+      const evicted = this.trim(new Set([id]))
       this.persist()
       for (const removedId of evicted) {
         this.emit({ type: 'agentInbox.changed', removedId })
@@ -441,7 +463,7 @@ export class AgentInboxStore {
         : {}),
     }
     item.updatedAt = at
-    const evicted = this.trim()
+    const evicted = this.trim(new Set([id]))
     this.persist()
     for (const removedId of evicted) {
       this.emit({ type: 'agentInbox.changed', removedId })
@@ -477,7 +499,7 @@ export class AgentInboxStore {
       archived.push(item)
     }
     if (archived.length === 0) return 0
-    const evicted = this.trim()
+    const evicted = this.trim(new Set(archived.map((item) => item.id)))
     const evictedSet = new Set(evicted)
     this.persist()
     for (const removedId of evicted) {
@@ -583,7 +605,7 @@ export class AgentInboxStore {
       resolved.push(item)
     }
     if (resolved.length === 0) return []
-    const evicted = this.trim()
+    const evicted = this.trim(new Set(resolved.map((item) => item.id)))
     const evictedSet = new Set(evicted)
     this.persist()
     for (const removedId of evicted) {
@@ -639,7 +661,15 @@ export class AgentInboxStore {
     return item
   }
 
-  private trim(): string[] {
+  private countByStatus(status: AgentInboxStatus): number {
+    let count = 0
+    for (const item of this.items.values()) {
+      if (item.status === status) count++
+    }
+    return count
+  }
+
+  private trim(protectedIds?: ReadonlySet<string>): string[] {
     const open: AgentInboxItem[] = []
     const done: AgentInboxItem[] = []
     for (const item of this.items.values()) {
@@ -648,14 +678,14 @@ export class AgentInboxStore {
     }
     const evicted: string[] = []
     if (open.length > this.maxOpenItems) {
-      open.sort(compareOpen)
+      open.sort(compareWithProtection(compareOpen, protectedIds))
       for (const drop of open.slice(this.maxOpenItems)) {
         this.items.delete(drop.id)
         evicted.push(drop.id)
       }
     }
     if (done.length > this.maxDoneItems) {
-      done.sort(compareDone)
+      done.sort(compareWithProtection(compareDone, protectedIds))
       for (const drop of done.slice(this.maxDoneItems)) {
         this.items.delete(drop.id)
         evicted.push(drop.id)

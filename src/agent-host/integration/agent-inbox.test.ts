@@ -2,8 +2,9 @@ import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { ALREADY_ANSWERED, type HostEvent } from '@shared/agent-host'
-import type { AgentInboxItem } from '@shared/agent-inbox'
+import { AGENT_INBOX_LIMITS, type AgentInboxItem } from '@shared/agent-inbox'
 import { PortRequestError } from '@shared/port-rpc'
+import { OPEN_INBOX_FULL } from '../inbox/store'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -550,4 +551,99 @@ it('reconciles persisted open auto-failed inbox cards for superseded turns and m
   expect(doneAfter.find((item) => item.id === 'ibx-stale-missing-task')?.done?.outcome).toBe(
     'Task removed',
   )
+})
+
+it('rejects agentInbox.reopen at open capacity over RPC without losing the done item or its reply (#7479)', async () => {
+  const userDataPath = await tempFolder('kettu-inbox-reopen-cap-data-')
+  const projectDir = await tempFolder('kettu-inbox-reopen-cap-project-')
+  const { host, id } = await readySession({ userDataPath, projectDir })
+
+  const inboxPath = path.join(userDataPath, 'state', 'agent-inbox.json')
+  await host.stop()
+  hosts.pop()
+
+  const baseAt = Date.now() - 100_000
+  const doneItem: AgentInboxItem = {
+    id: 'ibx-done-old',
+    sessionId: id,
+    kind: 'hand_off',
+    renderKind: 'question',
+    title: 'Confirm production rollout',
+    taskTitle: 'Release check',
+    createdAt: baseAt,
+    updatedAt: baseAt + 10,
+    unread: false,
+    status: 'done',
+    done: {
+      answer: { text: 'Rolled out cleanly' },
+      at: baseAt + 10,
+      label: 'Rolled out cleanly',
+      outcome: 'Sent follow-up to session',
+    },
+  }
+  const openItems: AgentInboxItem[] = Array.from(
+    { length: AGENT_INBOX_LIMITS.maxOpenItems },
+    (_, index) => ({
+      id: `ibx-open-${String(index + 1).padStart(3, '0')}`,
+      sessionId: id,
+      kind: 'hand_off',
+      renderKind: 'question',
+      title: `Open item ${index + 1}`,
+      taskTitle: 'Queue fill',
+      createdAt: baseAt + 1_000 + index,
+      updatedAt: baseAt + 1_000 + index,
+      unread: true,
+      status: 'open',
+    }),
+  )
+
+  await writeFile(
+    inboxPath,
+    JSON.stringify(
+      {
+        version: 1,
+        legacyAutoReportsArchivedAt: baseAt,
+        items: [doneItem, ...openItems],
+      },
+      null,
+      2,
+    ),
+  )
+
+  const restarted = await startTestHost({ userDataPath, projectDir })
+  hosts.push(restarted)
+  const nextWindow = restarted.connect()
+  nextWindow.events.length = 0
+
+  let err: unknown
+  try {
+    await nextWindow.request('agentInbox.reopen', { id: doneItem.id })
+  } catch (caught) {
+    err = caught
+  }
+  expect(err).toBeInstanceOf(PortRequestError)
+  expect((err as PortRequestError).code).toBe('conflict')
+  expect((err as PortRequestError).data).toMatchObject({
+    reason: OPEN_INBOX_FULL,
+    limit: AGENT_INBOX_LIMITS.maxOpenItems,
+  })
+  expect(inboxEvents(nextWindow)).toEqual([])
+
+  const doneList = (await nextWindow.request('agentInbox.list', { status: 'done' })).items
+  expect(doneList.find((item) => item.id === doneItem.id)).toEqual(doneItem)
+
+  // Archiving one open item frees capacity so reopening succeeds and persists across restart.
+  await nextWindow.request('agentInbox.archive', { id: openItems[0]!.id })
+  const reopened = await nextWindow.request('agentInbox.reopen', { id: doneItem.id })
+  expect(reopened.item.status).toBe('open')
+  expect(reopened.item.done).toBeUndefined()
+
+  await restarted.stop()
+  hosts.pop()
+
+  const thirdStart = await startTestHost({ userDataPath, projectDir })
+  hosts.push(thirdStart)
+  const thirdWindow = thirdStart.connect()
+  const openAfterRestart = (await thirdWindow.request('agentInbox.list', { status: 'open' })).items
+  expect(openAfterRestart.find((item) => item.id === doneItem.id)?.status).toBe('open')
 })
