@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import {
   Cancel01Icon,
   CloudIcon,
@@ -11,7 +11,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { addressKey, addressText, parseAddress } from '@shared/remote/address'
-import { DEVICE_NAME_CHARS } from '@shared/remote/device'
+import { resolveDeviceNameCommit } from '@shared/settings-draft-input'
 import {
   hostDisplayName,
   hostOriginalName,
@@ -121,11 +121,9 @@ import {
   SettingsDialogFooter,
   SettingsDialogHeader,
 } from './settings-dialog'
+import { useBlurCommitDraft } from './use-blur-commit-draft'
 
 const back = () => openSettingsItem('hosts', null)
-
-const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
-  event.nativeEvent.isComposing || event.keyCode === 229
 
 /**
  * A known host's page: whether it is online, how it is reached and at which addresses, this
@@ -576,43 +574,32 @@ function StoppedNotice({ host, onAddAgain }: { host: HostStatus; onAddAgain: () 
 function DeviceNameField({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
   const name = hostDisplayName(host)
-  const [draft, setDraft] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const online = host.connection.state === 'online'
-  const commit = (): void => {
-    if (draft === null) return
-    const next = draft.trim()
-    setDraft(null)
-    if (next === '' || next === host.deviceName || [...next].length > DEVICE_NAME_CHARS) return
-    void changeHost(t, host, () => window.kettu.hosts.rename(host.id, next)).then(setError)
-  }
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (isComposing(event)) return
-    if (event.key === 'Enter') event.currentTarget.blur()
-    else if (event.key === 'Escape') {
-      event.stopPropagation()
-      setDraft(null)
-      event.currentTarget.blur()
-    }
-  }
+  const { inputProps } = useBlurCommitDraft({
+    value: host.deviceName,
+    onBeforeFocus: () => setError(null),
+    onCommit: (currentDraft) => {
+      const resolved = resolveDeviceNameCommit(currentDraft, host.deviceName)
+      if (resolved.changed) {
+        void changeHost(t, host, () => window.kettu.hosts.rename(host.id, resolved.value)).then(
+          setError,
+        )
+      }
+      return resolved.outcome
+    },
+  })
   return (
     <>
       <ControlError error={error} />
       <SetInput
         aria-label={t('hosts.add.nameLabel', { name })}
-        value={draft ?? host.deviceName}
         disabled={!online}
         maxLength={256}
         spellCheck={false}
         autoComplete="off"
         className="k-input--wide"
-        onFocus={() => {
-          setError(null)
-          setDraft(host.deviceName)
-        }}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
+        {...inputProps}
       />
     </>
   )
