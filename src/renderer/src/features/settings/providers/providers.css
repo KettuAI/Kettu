@@ -1609,6 +1609,9 @@
   margin-top: 1px;
   color: var(--attention);
 }
+.kmp-m5-import.is-verified > svg {
+  color: var(--success);
+}
 .kmp-m5-import__body {
   display: flex;
   flex: 1;
