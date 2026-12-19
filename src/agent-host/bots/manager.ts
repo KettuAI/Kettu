@@ -164,8 +164,10 @@ import {
   botWorktreeForLevel,
   callerLevelOfRank,
   deduplicateBotGrants,
+  effectiveBotRequestLevel,
   entryCeiling,
   grantLevelForTarget,
+  grantLevelOfModeRank,
   grantLevelOfScope,
   grantLevelRank,
   grantsFromAuthorizedHosts,
@@ -176,6 +178,7 @@ import {
   minGrantLevel,
   normalizeBotGrants,
   removeBotMcpToolGrant,
+  requestedModeGrantLevel,
   scopeLevelOf,
   scopeOfLevel,
   sshGrantsAt,
@@ -194,9 +197,7 @@ import {
 } from '@shared/bot-delivery'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
 import {
-  FULL_ACCESS_RANK,
   isRankedHarness,
-  isReadOnlyModeValue,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   normalizeModeAlias,
   permissionModeRank,
@@ -1418,7 +1419,10 @@ function isQueueFull(error: unknown): error is HostError {
 }
 
 /** What decides whether work changes files in a folder without a worktree. */
-type WriterProbe = Pick<BotRequest, 'targetHostId' | 'projectPath' | 'targetPlatform' | 'scope'> & {
+type WriterProbe = Pick<
+  BotRequest,
+  'agentId' | 'targetHostId' | 'projectPath' | 'targetPlatform' | 'scope'
+> & {
   id?: string
   level?: BotGrantLevel
   requestedMode?: string | null
@@ -3372,14 +3376,6 @@ export class BotManager {
     }
   }
 
-  /** 将会话原生权限等级映射为 Bot 工作区四档权限级别（1→read, 2→write, 3→commands, 4→full）。 */
-  private grantLevelOfModeRank(rank: ModeRank): BotGrantLevel {
-    if (rank === FULL_ACCESS_RANK) return 'full'
-    if (rank === 3) return 'commands'
-    if (rank === 2) return 'write'
-    return 'read'
-  }
-
   /**
    * Resolves the grant level implied by the agent's global default start mode when a personal Bot
    * chat inherits `settings.startModes[bot.agentId]` (unopened chat with no explicit chat level).
@@ -3398,7 +3394,7 @@ export class BotManager {
     if (isFullAccessMode(normalized)) return 'full'
     if (isRankedHarness(harness)) {
       const startRank = permissionModeRank(harness, normalized)
-      return startRank !== null ? this.grantLevelOfModeRank(startRank) : null
+      return startRank !== null ? grantLevelOfModeRank(startRank) : null
     }
     return null
   }
@@ -3418,7 +3414,7 @@ export class BotManager {
     const rank = this.safeStarterRank(sessionId)
     const level =
       rank !== null
-        ? this.grantLevelOfModeRank(rank)
+        ? grantLevelOfModeRank(rank)
         : (this.inheritedAgentStartLevel(bot, resolvedChat) ?? botChatLevel(bot, resolvedChat))
     return minGrantLevel(level, ceiling)
   }
@@ -5522,45 +5518,13 @@ export class BotManager {
     return { session, hostId }
   }
 
-  /** Maps an explicit native or cross-harness permission mode string to its BotGrantLevel ceiling. */
-  private requestedModeGrantLevel(
-    agentId: AgentId,
-    mode: string | null | undefined,
-  ): BotGrantLevel | null {
-    if (typeof mode !== 'string') return null
-    const trimmed = mode.trim()
-    if (!trimmed) return null
-    if (isReadOnlyModeValue(trimmed)) return 'read'
-    const lower = trimmed.toLowerCase()
-    if (lower === 'plan' || lower === 'ask' || lower === 'default') return 'read'
-    const harness = harnessOf(agentId)
-    if (isRankedHarness(harness)) {
-      const normalized = normalizeModeAlias(harness, trimmed)
-      if (isFullAccessMode(normalized)) return 'full'
-      const rank = permissionModeRank(harness, normalized)
-      if (rank !== null) return this.grantLevelOfModeRank(rank)
-    }
-    if (isFullAccessMode(trimmed)) return 'full'
-    if (
-      lower === 'accept-edits' ||
-      lower === 'accept_edits' ||
-      lower === 'acceptedits' ||
-      lower === 'workspace-write' ||
-      lower === 'workspace_write'
-    ) {
-      return 'write'
-    }
-    if (lower === 'auto' || lower === 'agent') return 'commands'
-    return null
-  }
-
   /**
    * Resolves the effective permission ceiling declared for a Bot work request, respecting both
    * `req.level` (or legacy `req.scope.level`) and any explicit narrower `req.requestedMode`.
    */
   private workPermissionCeiling(req: BotRequest): BotGrantLevel {
     const base: BotGrantLevel = req.level ?? grantLevelOfScope(req.scope.level)
-    const modeLevel = this.requestedModeGrantLevel(req.agentId, req.requestedMode)
+    const modeLevel = requestedModeGrantLevel(req.agentId, req.requestedMode)
     if (modeLevel !== null) return minGrantLevel(base, modeLevel)
     if (
       typeof req.requestedMode === 'string' &&
@@ -9874,7 +9838,7 @@ export class BotManager {
     const callerLevel: BotGrantLevel = sourceMainBot
       ? this.workspaceBaseLevel(sourceMainBot, params.sessionId)
       : sourceWorkRequest
-        ? (sourceWorkRequest.level ?? grantLevelOfScope(sourceWorkRequest.scope.level))
+        ? effectiveBotRequestLevel(sourceWorkRequest)
         : callerLevelOfRank(this.safeStarterRank(params.sessionId))
     const title = botHandoffTitle(params.title, params.text)
     // An agent's hand-off is a job of its own; only the user's own @handle goes to the main chat.
@@ -10159,7 +10123,7 @@ export class BotManager {
   private sshSessionLevel(bot: Bot, ref: BotSessionRef, sessionId?: string): BotGrantLevel {
     if (ref.role === 'main') return this.chatLevelOf(bot, sessionId)
     const request = ref.requestId ? this.requests.get(ref.requestId) : undefined
-    return request?.level ?? (request ? grantLevelOfScope(request.scope.level) : 'read')
+    return request ? effectiveBotRequestLevel(request) : 'read'
   }
 
   /** The local work in this Bot's own folder that runs in the session, if any. */
@@ -10184,7 +10148,8 @@ export class BotManager {
 
   /** The level a grant card from work in the Bot's own folder asks for: no wider than that work. */
   folderDispatchLevel(sessionId: string): BotGrantLevel {
-    return minGrantLevel('commands', this.folderRequestOf(sessionId)?.level ?? 'read')
+    const folder = this.folderRequestOf(sessionId)
+    return minGrantLevel('commands', folder ? effectiveBotRequestLevel(folder) : 'read')
   }
 
   /**
@@ -10213,7 +10178,7 @@ export class BotManager {
     if (!bot) return null
     const request = botRef.requestId ? this.requests.get(botRef.requestId) : undefined
     const resolvedLevel: BotGrantLevel =
-      level ?? request?.level ?? (request ? grantLevelOfScope(request.scope.level) : 'commands')
+      level ?? (request ? effectiveBotRequestLevel(request) : 'commands')
     return this.buildWorkFrom(bot, request, resolvedLevel)
   }
 
@@ -10263,7 +10228,7 @@ export class BotManager {
     if (grant === null) return null
     if (ref?.role === 'work') {
       const request = ref.requestId ? this.requests.get(ref.requestId) : undefined
-      return minGrantLevel(grant, request?.level ?? 'read')
+      return minGrantLevel(grant, request ? effectiveBotRequestLevel(request) : 'read')
     }
     const outside = this.outsideChatOf(bot, sessionId)
     if (outside) return minGrantLevel(grant, botChatCeiling(bot, outside))
@@ -10314,11 +10279,11 @@ export class BotManager {
     if (entry.kind !== 'owner') return null
     if (parent) {
       if (this.isRequestFromOutside(parent) || parent.source.kind === 'routine') return null
-      return parent.level ?? grantLevelOfScope(parent.scope.level)
+      return effectiveBotRequestLevel(parent)
     }
     if (source?.kind === 'routine') return null
     const callerRank = this.safeStarterRank(callerSessionId)
-    return callerRank !== null ? this.grantLevelOfModeRank(callerRank) : null
+    return callerRank !== null ? grantLevelOfModeRank(callerRank) : null
   }
 
   /** Who a dispatch comes from, for its ceiling; a main turn answering a hand-off is that hand-off. */
@@ -10589,15 +10554,16 @@ export class BotManager {
     const entry = this.entryOf(freshBot, source, fromMainChat)
     const callerLevel = this.ownerCallerLevel(entry, source, parent, callerSessionId)
     const effectiveGrant = callerLevel !== null ? maxGrantLevel(granted, callerLevel) : granted
-    // Narrow explicitly read-only mode requests to read-only level so Kettu enforces read scope
-    // and avoids forcing worktree isolation or writer serialization.
-    const modeLevel: BotGrantLevel | null = isReadOnlyModeValue(params.mode) ? 'read' : null
+    // Narrow explicit mode requests (e.g. auto, accept-edits, workspace-write, default, plan,
+    // read-only) so BotRequest.level, receipts, worktree isolation, and writer serialization stay
+    // consistent with the session's actual permission policy.
+    const modeLevel = requestedModeGrantLevel(agentId, params.mode)
     const level = minGrantLevel(
       effectiveGrant,
       entryCeiling(entry),
       params.level,
       modeLevel,
-      parent ? (parent.level ?? grantLevelOfScope(parent.scope.level)) : null,
+      parent ? effectiveBotRequestLevel(parent) : null,
     )
     const scope = scopeOfLevel(level === 'full' ? 'commands' : level)
 
@@ -10642,7 +10608,15 @@ export class BotManager {
     const writesInPlace = isExtraFolder && level !== 'read'
     const writerAhead = offline
       ? null
-      : this.writerAhead({ targetHostId, projectPath, targetPlatform, level, scope })
+      : this.writerAhead({
+          agentId,
+          targetHostId,
+          projectPath,
+          targetPlatform,
+          level,
+          scope,
+          requestedMode,
+        })
     if (before || writerAhead || (!offline && !this.hasConcurrencySlot(bot))) {
       this.assertQueueRoom(bot)
     }
@@ -11011,7 +10985,7 @@ export class BotManager {
           ? minGrantLevel(ceiling, this.workspaceBaseLevel(bot, outsideChat.sessionId))
           : ceiling
         : this.workspaceBaseLevel(bot, targetChatSessionId)
-    const modeLevel: BotGrantLevel | null = isReadOnlyModeValue(params.mode) ? 'read' : null
+    const modeLevel = requestedModeGrantLevel(agentId, params.mode)
     const level = minGrantLevel(baseLevel, ceiling, params.level, modeLevel)
     // 仅个人主对话派发允许附带显式更窄的原生 mode，保持与项目派单一致的安全收窄语义。
     const requestedMode =
@@ -11166,9 +11140,7 @@ export class BotManager {
       const callerLevel = this.ownerCallerLevel(entry, request.source, parent, callerSessionId)
       if (callerLevel !== null) effectiveGrant = maxGrantLevel(granted, callerLevel)
     }
-    const modeLevel: BotGrantLevel | null = isReadOnlyModeValue(request.requestedMode)
-      ? 'read'
-      : null
+    const modeLevel = requestedModeGrantLevel(request.agentId, request.requestedMode)
     const level = minGrantLevel(
       request.level ?? grantLevelOfScope(request.scope.level),
       effectiveGrant,
@@ -11180,6 +11152,7 @@ export class BotManager {
       workspace: request.workspace,
       extraFolder: target.source === 'extra_folder',
     })
+    if (level === 'read') delete request.inPlace
   }
 
   /** How many of a Bot's requests wait in line, for a slot or for earlier work. */
@@ -11225,8 +11198,7 @@ export class BotManager {
   /** Whether work may change files in its folder: any level above read, outside the Bot's space. */
   private writesFiles(work: WriterProbe): boolean {
     if (work.workspace) return false
-    if (isReadOnlyModeValue(work.requestedMode)) return false
-    return (work.level ?? grantLevelOfScope(work.scope.level)) !== 'read'
+    return effectiveBotRequestLevel(work) !== 'read'
   }
 
   private folderKey(work: WriterProbe): string {
@@ -11607,9 +11579,9 @@ export class BotManager {
         ? 'bot_private'
         : (request.visibility ?? botDefaultWorkVisibility(bot)),
     }
-    const baseLevel = request.level ?? grantLevelOfScope(request.scope.level)
-    const level: BotGrantLevel = isReadOnlyModeValue(request.requestedMode) ? 'read' : baseLevel
+    const level = effectiveBotRequestLevel(request)
     request.level = level
+    if (level === 'read') delete request.inPlace
     const launchScope = scopeOfLevel(level === 'full' ? 'commands' : level)
     request.scope = launchScope
     const useWorktree = botWorktreeForLevel(level, {
@@ -19191,6 +19163,7 @@ function projectRequestForClient(request: BotRequest): BotRequest {
 
 /** A request as a row of the receipt in the chat that handed it out. */
 function receiptJobOf(request: BotRequest): BotReceiptJob {
+  const level = request.level ? effectiveBotRequestLevel(request) : undefined
   return {
     requestId: request.id,
     title: request.title,
@@ -19201,7 +19174,7 @@ function receiptJobOf(request: BotRequest): BotReceiptJob {
     projectName: request.projectName,
     ...(request.workspace ? { workspace: true as const } : {}),
     branch: request.branch,
-    ...(request.level ? { level: request.level } : {}),
+    ...(level ? { level } : {}),
     sessionId: request.sessionId,
     status: request.status,
     ...(request.status === 'queued' && request.waitsFor ? { waitsFor: request.waitsFor } : {}),

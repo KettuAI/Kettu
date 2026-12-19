@@ -2797,7 +2797,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       answer: { optionId: 'allow-once' },
     })
 
-    // 2. Explicit narrower mode: 'accept-edits' (even while req.level stays 'full') also blocks
+    // 2. Explicit narrower mode: 'accept-edits' narrows req.level to 'write' and also blocks
     //    execute/above_grant auto-approval and Bot self-approval.
     const editWork = await h.manager.dispatch({
       botId: bot.id,
@@ -2808,6 +2808,8 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       mode: 'accept-edits',
       source: { kind: 'main', sessionId: mainId },
     })
+    expect(editWork.level).toBe('write')
+    expect(editWork.scope).toEqual({ level: 'edit', web: true })
     expect(editWork.requestedMode).toBe('accept-edits')
     await h.manager.onWorkPermissionRequested(
       makePermissionSnapshot({
@@ -2830,6 +2832,32 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
         answer: { optionId: 'allow-once' },
       }),
     ).rejects.toMatchObject({ code: 'restricted' })
+
+    // 2b. Legacy persisted record with stale level='full' and requestedMode='accept-edits' stays
+    //     bounded by workPermissionCeiling too.
+    editWork.level = 'full'
+    await h.manager.onWorkPermissionRequested(
+      makePermissionSnapshot({
+        workSessionId: editWork.sessionId!,
+        botId: bot.id,
+        botRequestId: editWork.id,
+        requestId: 'edit-exec-legacy-1',
+        toolTitle: 'Run git push --force',
+        toolKind: 'execute',
+        reason: 'above_grant',
+        requiresUser: true,
+      }),
+    )
+    expect(h.forwardedAnswers.some((a) => a.requestId === 'edit-exec-legacy-1')).toBe(false)
+    await expect(
+      h.manager.answerWorkRequestFromBot({
+        botId: bot.id,
+        workSessionId: editWork.sessionId!,
+        requestId: 'edit-exec-legacy-1',
+        answer: { optionId: 'allow-once' },
+      }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+    editWork.level = 'write'
 
     // 3. Undowngraded Full access work session still auto-approves plain tool permissions while
     //    keeping questions interactive.
@@ -2861,6 +2889,364 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       requestId: 'full-exec-1',
       answer: { optionId: 'allow-once' },
     })
+  })
+
+  it('narrows BotRequest.level, receipts, writesFiles, workspace, and deferred retries for explicit modes (#7424)', async () => {
+    const extraDir = await mkdtemp(path.join(tmpdir(), 'kettu-7424-extra-'))
+    try {
+      let remoteOnline = true
+      let seq = 1
+      let clock = 1_766_000_000_000
+      const receipts: Array<{
+        sessionId: string
+        botId: string
+        job: { requestId: string; level?: string }
+      }> = []
+      const createdWork: Array<{ level: string; mode?: string; worktree: boolean; title: string }> =
+        []
+      const remoteDispatches: Array<{
+        title: string
+        permissionMode?: string | null
+        mode?: string | null
+        scope: { level: string; web: boolean }
+        worktree?: boolean
+      }> = []
+
+      const bridge: BotSessionBridge = {
+        createMainSession: vi.fn(async () => ({ sessionId: `main-${seq++}` })),
+        createWorkSession: vi.fn(async (params) => {
+          createdWork.push({
+            level: params.level,
+            mode: params.mode,
+            worktree: params.worktree,
+            title: params.title,
+          })
+          return {
+            sessionId: `work-${seq++}`,
+            branch: params.worktree ? `feat/work-${seq}` : null,
+            worktree: params.worktree,
+          }
+        }),
+        sendMessage: vi.fn(async () => {}),
+        readLatestReply: vi.fn(async () => 'Done'),
+        archiveSession: vi.fn(async () => {}),
+        deleteSession: vi.fn(async () => {}),
+        deleteBotWorkSession: vi.fn(async () => {}),
+        isWorkSessionActive: () => false,
+        stopSession: vi.fn(async () => {}),
+        countBotWorkSessions: () => 0,
+        countBotMainSessions: () => 1,
+        isBotMainNonEmpty: () => true,
+        isSessionRunning: () => false,
+        isSessionInFront: () => false,
+        markRead: vi.fn(),
+        upsertReceiptJob: vi.fn((sessionId, botId, job) => {
+          receipts.push({ sessionId, botId, job: { requestId: job.requestId, level: job.level } })
+        }),
+        addHandoffEntry: vi.fn(() => `handoff-${seq++}`),
+        updateHandoffEntry: vi.fn(),
+        starterRank: () => 4,
+      }
+
+      const manager = new BotManager({
+        userDataPath: tmpDir,
+        platform: 'darwin',
+        hostName: () => 'MacBook Pro',
+        settings: () => makeSettings(),
+        projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
+        agents: () => [
+          fakeAgent('antigravity', 'Antigravity'),
+          fakeAgent('claude-code', 'Claude Code'),
+          fakeAgent('codex', 'Codex'),
+        ],
+        sessions: bridge,
+        emit: () => {},
+        remote: async (call) => {
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-linux',
+                  name: 'Linux',
+                  platform: 'linux',
+                  online: remoteOnline,
+                  self: false,
+                  projects: [{ path: '/srv/app', name: 'app' }],
+                  agents: [
+                    { id: 'antigravity', name: 'Antigravity', ready: true, mcp: true },
+                    { id: 'claude-code', name: 'Claude Code', ready: true, mcp: true },
+                    { id: 'codex', name: 'Codex', ready: true, mcp: true },
+                  ],
+                },
+              ],
+            }
+          }
+          if (call.kind === 'dispatch_session') {
+            if (!remoteOnline) return { ok: false, code: 'offline', message: 'offline' }
+            remoteDispatches.push({
+              title: call.title,
+              permissionMode: call.permissionMode,
+              mode: call.mode,
+              scope: call.scope,
+              worktree: call.worktree,
+            })
+            return {
+              ok: true,
+              data: {
+                sessionId: `remote-${seq++}`,
+                branch: call.worktree ? `feat/remote-${seq}` : null,
+                worktree: call.worktree,
+              },
+            }
+          }
+          return { ok: true, data: null }
+        },
+        now: () => ++clock,
+        reportDebounceMs: 10,
+        log: () => {},
+      })
+      managers.push(manager)
+      await manager.load()
+
+      const bot = await manager.create({
+        name: 'NarrowBot',
+        handle: 'narrowbot-7424',
+        agentId: 'antigravity',
+        limits: { maxConcurrent: 20, maxDaily: null },
+        grants: [
+          { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'full' },
+          { kind: 'folder', hostId: null, path: extraDir, level: 'full' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/app', level: 'full' },
+        ],
+      })
+      const mainId = await manager.ensureMainSession(bot.id)
+      const latestReceiptLevel = (requestId: string) =>
+        receipts.filter((r) => r.job.requestId === requestId).at(-1)?.job.level
+
+      // 1. Project dispatches with explicit narrowed modes across Antigravity, Claude Code, and Codex.
+      const matrix: Array<{
+        agentId: 'antigravity' | 'claude-code' | 'codex'
+        mode?: string
+        expectedLevel: 'read' | 'write' | 'commands' | 'full'
+        expectedScope: 'read' | 'edit' | 'commands'
+        expectedWorktree: boolean
+      }> = [
+        {
+          agentId: 'antigravity',
+          mode: 'auto',
+          expectedLevel: 'commands',
+          expectedScope: 'commands',
+          expectedWorktree: true,
+        },
+        {
+          agentId: 'claude-code',
+          mode: 'accept-edits',
+          expectedLevel: 'write',
+          expectedScope: 'edit',
+          expectedWorktree: true,
+        },
+        {
+          agentId: 'codex',
+          mode: 'workspace-write',
+          expectedLevel: 'write',
+          expectedScope: 'edit',
+          expectedWorktree: true,
+        },
+        {
+          agentId: 'antigravity',
+          mode: 'default',
+          expectedLevel: 'read',
+          expectedScope: 'read',
+          expectedWorktree: false,
+        },
+        {
+          agentId: 'claude-code',
+          mode: 'plan',
+          expectedLevel: 'read',
+          expectedScope: 'read',
+          expectedWorktree: false,
+        },
+        {
+          agentId: 'codex',
+          mode: 'read-only',
+          expectedLevel: 'read',
+          expectedScope: 'read',
+          expectedWorktree: false,
+        },
+        {
+          agentId: 'antigravity',
+          mode: undefined,
+          expectedLevel: 'full',
+          expectedScope: 'commands',
+          expectedWorktree: true,
+        },
+        {
+          agentId: 'antigravity',
+          mode: 'full-access',
+          expectedLevel: 'full',
+          expectedScope: 'commands',
+          expectedWorktree: true,
+        },
+      ]
+
+      for (const item of matrix) {
+        const title = `${item.agentId}:${item.mode ?? 'omitted'}`
+        const req = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '/Users/dev/app',
+          agentId: item.agentId,
+          title,
+          prompt: `Run ${title}`,
+          ...(item.mode ? { mode: item.mode } : {}),
+          source: { kind: 'main', sessionId: mainId },
+        })
+        expect(req.level, title).toBe(item.expectedLevel)
+        expect(req.scope, title).toEqual({ level: item.expectedScope, web: true })
+        expect(req.worktree, title).toBe(item.expectedWorktree)
+        expect(latestReceiptLevel(req.id), title).toBe(item.expectedLevel)
+        expect(createdWork.at(-1), title).toMatchObject({
+          title,
+          level: item.expectedLevel,
+          worktree: item.expectedWorktree,
+          ...(item.mode ? { mode: item.mode } : {}),
+        })
+        await manager.cancelRequest(req.id)
+      }
+
+      // 2. Workspace dispatch also narrows BotRequest.level for explicit modes.
+      const wsAuto = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        agentId: 'antigravity',
+        title: 'Workspace auto',
+        prompt: 'Check workspace',
+        mode: 'auto',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(wsAuto.level).toBe('commands')
+      expect(latestReceiptLevel(wsAuto.id)).toBe('commands')
+      await manager.cancelRequest(wsAuto.id)
+
+      const wsPlan = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        agentId: 'claude-code',
+        title: 'Workspace plan',
+        prompt: 'Plan workspace task',
+        mode: 'plan',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(wsPlan.level).toBe('read')
+      expect(latestReceiptLevel(wsPlan.id)).toBe('read')
+      await manager.cancelRequest(wsPlan.id)
+
+      // 3. Extra folder: active in-place writer does NOT block mode="plan" or mode="default",
+      //    while mode="accept-edits" / mode="auto" still serialize as writers.
+      const activeWriter = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: extraDir,
+        title: 'Active extra writer',
+        prompt: 'Modify extra folder',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(activeWriter.status).toBe('running')
+      expect(activeWriter.inPlace).toBe(true)
+
+      for (const mode of ['plan', 'default'] as const) {
+        const roExtra = await manager.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: extraDir,
+          title: `Extra ${mode}`,
+          prompt: `Inspect in ${mode}`,
+          mode,
+          source: { kind: 'main', sessionId: mainId },
+        })
+        expect(roExtra.status, mode).toBe('running')
+        expect(roExtra.level, mode).toBe('read')
+        expect(roExtra.inPlace, mode).toBeUndefined()
+        expect(roExtra.waitsFor, mode).toBeUndefined()
+      }
+
+      const writeExtra = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: extraDir,
+        title: 'Extra accept-edits',
+        prompt: 'Edit extra folder',
+        mode: 'accept-edits',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(writeExtra.level).toBe('write')
+      expect(writeExtra.status).toBe('queued')
+      expect(writeExtra.waitsFor).toBe(activeWriter.id)
+
+      // 4. Held offline remote request + legacy persisted level='full' are narrowed across retryPending.
+      remoteOnline = false
+      const heldAuto = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/app',
+        agentId: 'antigravity',
+        title: 'Held remote auto',
+        prompt: 'Run remotely in auto',
+        mode: 'auto',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(heldAuto.status).toBe('waiting_host')
+      expect(heldAuto.level).toBe('commands')
+      // Simulate a legacy v0.1.84 persisted request that had level='full' with requestedMode='auto'.
+      heldAuto.level = 'full'
+      remoteOnline = true
+      const retriedAuto = await manager.retryPending(heldAuto.id)
+      expect(retriedAuto.level).toBe('commands')
+      expect(retriedAuto.scope).toEqual({ level: 'commands', web: true })
+      expect(latestReceiptLevel(retriedAuto.id)).toBe('commands')
+      expect(remoteDispatches.at(-1)).toMatchObject({
+        title: 'Held remote auto',
+        permissionMode: 'auto',
+        mode: 'auto',
+        scope: { level: 'commands', web: true },
+        worktree: true,
+      })
+
+      // Legacy held request with requestedMode='plan' narrows to read and skips remote worktree.
+      remoteOnline = false
+      const heldPlan = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/app',
+        agentId: 'claude-code',
+        title: 'Held remote plan',
+        prompt: 'Plan remotely',
+        mode: 'plan',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      heldPlan.level = 'full'
+      heldPlan.inPlace = true
+      remoteOnline = true
+      const retriedPlan = await manager.retryPending(heldPlan.id)
+      expect(retriedPlan.level).toBe('read')
+      expect(retriedPlan.worktree).toBe(false)
+      expect(retriedPlan.inPlace).toBeUndefined()
+      expect(latestReceiptLevel(retriedPlan.id)).toBe('read')
+      expect(remoteDispatches.at(-1)).toMatchObject({
+        title: 'Held remote plan',
+        mode: 'plan',
+        scope: { level: 'read', web: true },
+        worktree: false,
+      })
+      expect(remoteDispatches.at(-1)?.permissionMode).toBeUndefined()
+    } finally {
+      await rm(extraDir, { recursive: true, force: true })
+    }
   })
 })
 

@@ -1783,6 +1783,50 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(createDefault).not.toHaveBeenCalled()
     expect(h.newSessionCalls[1]?.fullAccess).not.toBe(true)
 
+    // Explicit plan/default modes also skip worktree allocation when passed with level: 'full' (#7424).
+    const localPlan = await h.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Plan architecture',
+      title: 'Plan-only audit',
+      level: 'full',
+      mode: 'plan',
+      worktree: true,
+      bot: {
+        botId: 'bot-ro',
+        role: 'work',
+        requestId: 'req-plan-local',
+        homeHostId: null,
+        botName: 'Auditor',
+        botHandle: 'auditor',
+        sourceKind: 'main',
+      },
+    })
+    expect(localPlan.branch).toBeNull()
+    expect(createDefault).not.toHaveBeenCalled()
+
+    const remoteDefault = await h.sessions.create({
+      agentId: 'codex',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Inspect in default mode' }],
+      title: 'Remote default mode',
+      scope: { level: 'commands', web: true },
+      permissionMode: 'full-access',
+      options: { mode: 'default' },
+      bot: {
+        botId: 'bot-ro',
+        role: 'work',
+        requestId: 'req-default-remote',
+        homeHostId: null,
+        botName: 'Auditor',
+        botHandle: 'auditor',
+        sourceKind: 'main',
+      },
+    })
+    expect(remoteDefault.branch).toBeNull()
+    expect(createDefault).not.toHaveBeenCalled()
+
     // Writable Bot work without read-only mode still creates an isolated worktree.
     const writable = await h.sessions.createBotWorkSession({
       projectPath: projectDir,

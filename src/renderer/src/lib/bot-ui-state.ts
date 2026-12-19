@@ -3,12 +3,11 @@
 
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import type { SessionSummary } from '@shared/agent-host'
-import { grantLevelOfScope } from '@shared/bot-grants'
-import type { BotAvatar, BotGrantLevel, BotRequest } from '@shared/bots'
+import { botWorkExecutionLevel } from '@shared/bot-grants'
+import type { BotAvatar, BotRequest } from '@shared/bots'
 import { modelHasNoLevels } from '@shared/effort'
-import { isRankedHarness, permissionModeRank } from '@shared/permission-modes'
 import type { ModelProvider } from '@shared/providers'
-import { harnessOf, type AgentId, type ConfigOption } from '@shared/thread'
+import type { AgentId, ConfigOption } from '@shared/thread'
 import type { SelectOption } from '@renderer/features/session/composer/levels'
 import {
   defaultUses,
@@ -267,29 +266,4 @@ export function findBotWorkRequest(
   return Object.values(requestsById).find((item) => item.sessionId === summary.id)
 }
 
-/**
- * Resolves the Bot's actual execution permission level for a `bot_work` session, separating it
- * from the watch-only viewing restriction in the bar. Prefers the spawning request's recorded
- * grant level (`request.level`, then `request.scope.level`), and falls back to unambiguous ranked
- * session modes when the request is no longer cached.
- */
-export function botWorkExecutionLevel(
-  agentId: AgentId,
-  request: Pick<BotRequest, 'level' | 'scope'> | undefined,
-  config?: readonly ConfigOption[],
-): BotGrantLevel | null {
-  if (request?.level) return request.level
-  if (request?.scope?.level) return grantLevelOfScope(request.scope.level)
-  const mode = config?.find((option) => option.category === 'mode')
-  if (mode && typeof mode.value === 'string') {
-    if (mode.value === 'plan' || mode.value === 'read-only') return 'read'
-    const harness = harnessOf(agentId)
-    if (isRankedHarness(harness)) {
-      const rank = permissionModeRank(harness, mode.value)
-      if (rank === 4) return 'full'
-      if (rank === 3) return 'commands'
-      if (rank === 2) return 'write'
-    }
-  }
-  return null
-}
+export { botWorkExecutionLevel }

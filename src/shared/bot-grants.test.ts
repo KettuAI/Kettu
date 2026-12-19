@@ -5,11 +5,14 @@ import {
   botGrantRowDisplay,
   botTargetAccessMigrationLevel,
   botTurnLevel,
+  botWorkExecutionLevel,
   botWorktreeForLevel,
   callerLevelOfRank,
   deduplicateBotGrants,
+  effectiveBotRequestLevel,
   entryCeiling,
   grantLevelForTarget,
+  grantLevelOfModeRank,
   grantLevelOfWorkflowPermission,
   grantNotHeldBy,
   grantsFromAuthorizedHosts,
@@ -20,6 +23,7 @@ import {
   minGrantLevel,
   normalizeBotGrants,
   removeBotMcpToolGrant,
+  requestedModeGrantLevel,
   scopeOfLevel,
   sshGrantsAt,
   widerGrantIndices,
@@ -32,6 +36,7 @@ import {
   type BotGrant,
   type BotHostTarget,
 } from './bots'
+import type { ConfigOption } from './thread'
 
 describe('Bot grant levels', () => {
   it('runs a session at the lowest of its grant, its entry ceiling and what was asked for', () => {
@@ -531,5 +536,289 @@ describe('Bot MCP tool grants (#4605)', () => {
         'darwin',
       ),
     ).toBe(true)
+  })
+})
+
+describe('requestedModeGrantLevel and botWorkExecutionLevel (#7424)', () => {
+  const modeOption = (value: string, extra?: Partial<ConfigOption>): ConfigOption => ({
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value,
+    choices: [],
+    ...extra,
+  })
+
+  it('maps ranked and cross-harness mode strings to exact BotGrantLevel ceilings', () => {
+    expect(grantLevelOfModeRank(1)).toBe('read')
+    expect(grantLevelOfModeRank(2)).toBe('write')
+    expect(grantLevelOfModeRank(3)).toBe('commands')
+    expect(grantLevelOfModeRank(4)).toBe('full')
+
+    // Antigravity (including added accounts)
+    expect(requestedModeGrantLevel('antigravity', 'auto')).toBe('commands')
+    expect(requestedModeGrantLevel('antigravity~max-2', 'auto')).toBe('commands')
+    expect(requestedModeGrantLevel('antigravity', 'accept-edits')).toBe('write')
+    expect(requestedModeGrantLevel('antigravity', 'acceptEdits')).toBe('write')
+    expect(requestedModeGrantLevel('antigravity', 'workspace-write')).toBe('write')
+    expect(requestedModeGrantLevel('antigravity', 'default')).toBe('read')
+    expect(requestedModeGrantLevel('antigravity', 'plan')).toBe('read')
+    expect(requestedModeGrantLevel('antigravity', 'read-only')).toBe('read')
+    expect(requestedModeGrantLevel('antigravity', 'dangerously-skip-permissions')).toBe('full')
+    expect(requestedModeGrantLevel('antigravity', 'full-access')).toBe('full')
+    expect(requestedModeGrantLevel('antigravity', 'always-approve')).toBe('full')
+    expect(requestedModeGrantLevel('antigravity', '')).toBeNull()
+    expect(requestedModeGrantLevel('antigravity', null)).toBeNull()
+    expect(requestedModeGrantLevel('antigravity', undefined)).toBeNull()
+
+    // Claude Code
+    expect(requestedModeGrantLevel('claude-code', 'auto')).toBe('commands')
+    expect(requestedModeGrantLevel('claude-code', 'acceptEdits')).toBe('write')
+    expect(requestedModeGrantLevel('claude-code', 'accept-edits')).toBe('write')
+    expect(requestedModeGrantLevel('claude-code', 'workspace-write')).toBe('write')
+    expect(requestedModeGrantLevel('claude-code', 'default')).toBe('read')
+    expect(requestedModeGrantLevel('claude-code', 'plan')).toBe('read')
+    expect(requestedModeGrantLevel('claude-code', 'dontAsk')).toBe('read')
+    expect(requestedModeGrantLevel('claude-code', 'read-only')).toBe('read')
+    expect(requestedModeGrantLevel('claude-code', 'bypassPermissions')).toBe('full')
+    expect(requestedModeGrantLevel('claude-code', 'full-access')).toBe('full')
+
+    // Codex
+    expect(requestedModeGrantLevel('codex', 'agent')).toBe('commands')
+    expect(requestedModeGrantLevel('codex', 'auto')).toBe('commands')
+    expect(requestedModeGrantLevel('codex', 'workspace-write')).toBe('write')
+    expect(requestedModeGrantLevel('codex', 'accept-edits')).toBe('write')
+    expect(requestedModeGrantLevel('codex', 'read-only')).toBe('read')
+    expect(requestedModeGrantLevel('codex', 'plan')).toBe('read')
+    expect(requestedModeGrantLevel('codex', 'default')).toBe('read')
+    expect(requestedModeGrantLevel('codex', 'agent-full-access')).toBe('full')
+    expect(requestedModeGrantLevel('codex', 'full-access')).toBe('full')
+
+    // DeepSeek, Grok, Pi, OMP (reflecting each harness's real clamped rank)
+    expect(requestedModeGrantLevel('deepseek', 'auto')).toBe('write')
+    expect(requestedModeGrantLevel('deepseek', 'workspace-write')).toBe('write')
+    expect(requestedModeGrantLevel('deepseek', 'danger-full-access')).toBe('full')
+    expect(requestedModeGrantLevel('grok', 'auto')).toBe('commands')
+    expect(requestedModeGrantLevel('grok', 'accept-edits')).toBe('read')
+    expect(requestedModeGrantLevel('grok', 'bypassPermissions')).toBe('full')
+    expect(requestedModeGrantLevel('pi', 'auto')).toBe('commands')
+    expect(requestedModeGrantLevel('pi', 'accept-edits')).toBe('write')
+    expect(requestedModeGrantLevel('pi', 'full-access')).toBe('full')
+    expect(requestedModeGrantLevel('omp', 'auto')).toBe('commands')
+    expect(requestedModeGrantLevel('omp', 'accept-edits')).toBe('read')
+
+    // Unranked / ACP harnesses
+    expect(requestedModeGrantLevel('opencode', 'plan')).toBe('read')
+    expect(requestedModeGrantLevel('opencode', 'default')).toBe('read')
+    expect(requestedModeGrantLevel('opencode', 'ask')).toBe('read')
+    expect(requestedModeGrantLevel('opencode', 'read-only')).toBe('read')
+    expect(requestedModeGrantLevel('opencode', 'accept-edits')).toBe('write')
+    expect(requestedModeGrantLevel('opencode', 'workspace-write')).toBe('write')
+    expect(requestedModeGrantLevel('opencode', 'auto')).toBe('commands')
+    expect(requestedModeGrantLevel('opencode', 'agent')).toBe('commands')
+    expect(requestedModeGrantLevel('opencode', 'full-access')).toBe('full')
+    expect(requestedModeGrantLevel('opencode', 'yolo')).toBe('full')
+    expect(requestedModeGrantLevel('opencode', 'build')).toBeNull()
+  })
+
+  it('narrows effectiveBotRequestLevel by requestedMode without ever widening', () => {
+    const scope = { level: 'commands' as const, web: true }
+    expect(
+      effectiveBotRequestLevel({
+        agentId: 'antigravity',
+        level: 'full',
+        requestedMode: 'auto',
+        scope,
+      }),
+    ).toBe('commands')
+    expect(
+      effectiveBotRequestLevel({
+        agentId: 'claude-code',
+        level: 'full',
+        requestedMode: 'accept-edits',
+        scope,
+      }),
+    ).toBe('write')
+    expect(
+      effectiveBotRequestLevel({
+        agentId: 'antigravity',
+        level: 'full',
+        requestedMode: 'plan',
+        scope,
+      }),
+    ).toBe('read')
+    expect(
+      effectiveBotRequestLevel({
+        agentId: 'antigravity',
+        level: 'write',
+        requestedMode: 'auto',
+        scope: { level: 'edit', web: true },
+      }),
+    ).toBe('write')
+    expect(
+      effectiveBotRequestLevel({
+        agentId: 'claude-code',
+        level: 'commands',
+        requestedMode: 'full-access',
+        scope,
+      }),
+    ).toBe('commands')
+    expect(
+      effectiveBotRequestLevel({
+        agentId: 'codex',
+        level: undefined,
+        requestedMode: 'workspace-write',
+        scope,
+      }),
+    ).toBe('write')
+  })
+
+  it('narrows legacy persisted BotRequest records and live session.config modes in botWorkExecutionLevel', () => {
+    const fullScope = { level: 'commands' as const, web: true }
+
+    // Legacy persisted v0.1.84 records with stale level: 'full' and explicit requestedMode
+    expect(
+      botWorkExecutionLevel('antigravity', {
+        level: 'full',
+        requestedMode: 'auto',
+        scope: fullScope,
+      }),
+    ).toBe('commands')
+    expect(
+      botWorkExecutionLevel('claude-code', {
+        level: 'full',
+        requestedMode: 'accept-edits',
+        scope: fullScope,
+      }),
+    ).toBe('write')
+    expect(
+      botWorkExecutionLevel('codex', {
+        level: 'full',
+        requestedMode: 'workspace-write',
+        scope: fullScope,
+      }),
+    ).toBe('write')
+    expect(
+      botWorkExecutionLevel('antigravity', {
+        level: 'full',
+        requestedMode: 'default',
+        scope: fullScope,
+      }),
+    ).toBe('read')
+    expect(
+      botWorkExecutionLevel('claude-code', {
+        level: 'full',
+        requestedMode: 'plan',
+        scope: fullScope,
+      }),
+    ).toBe('read')
+    expect(
+      botWorkExecutionLevel('opencode', {
+        level: 'full',
+        requestedMode: 'build',
+        scope: fullScope,
+      }),
+    ).toBe('commands')
+
+    // Live session.config narrower mode fallback when request lacks requestedMode
+    expect(
+      botWorkExecutionLevel('antigravity', { level: 'full', scope: fullScope }, [
+        modeOption('auto'),
+      ]),
+    ).toBe('commands')
+    expect(
+      botWorkExecutionLevel('claude-code', { level: 'full', scope: fullScope }, [
+        modeOption('acceptEdits'),
+      ]),
+    ).toBe('write')
+    expect(
+      botWorkExecutionLevel('claude-code', { level: 'full', scope: fullScope }, [
+        modeOption('default'),
+      ]),
+    ).toBe('read')
+    expect(
+      botWorkExecutionLevel('codex', { level: 'full', scope: fullScope }, [
+        modeOption('agent-full-access'),
+        {
+          id: 'collaboration_mode',
+          name: 'Collaboration',
+          category: 'other',
+          type: 'select',
+          value: 'plan',
+          choices: [],
+        },
+      ]),
+    ).toBe('read')
+
+    // Normal Full access requests (including pending in-turn Full access upgrades) stay 'full'
+    expect(
+      botWorkExecutionLevel('antigravity', { level: 'full', scope: fullScope }, [
+        modeOption('dangerously-skip-permissions'),
+      ]),
+    ).toBe('full')
+    expect(
+      botWorkExecutionLevel(
+        'antigravity',
+        { level: 'full', requestedMode: 'full-access', scope: fullScope },
+        [modeOption('dangerously-skip-permissions')],
+      ),
+    ).toBe('full')
+    expect(
+      botWorkExecutionLevel('antigravity', { level: 'full', scope: fullScope }, [
+        modeOption('auto', { pending: { value: 'dangerously-skip-permissions', wait: 'turn' } }),
+      ]),
+    ).toBe('full')
+
+    // Scope-gated asking modes on BOT_GATED_HARNESSES do not falsely downgrade write/commands work
+    expect(
+      botWorkExecutionLevel('claude-code', { level: 'commands', scope: fullScope }, [
+        modeOption('default'),
+      ]),
+    ).toBe('commands')
+    expect(
+      botWorkExecutionLevel(
+        'claude-code',
+        { level: 'write', scope: { level: 'edit', web: true } },
+        [modeOption('default')],
+      ),
+    ).toBe('write')
+    expect(
+      botWorkExecutionLevel('pi', { level: 'commands', scope: fullScope }, [modeOption('default')]),
+    ).toBe('commands')
+    expect(
+      botWorkExecutionLevel('codex', { level: 'commands', scope: fullScope }, [
+        modeOption('workspace-write'),
+      ]),
+    ).toBe('commands')
+    expect(
+      botWorkExecutionLevel('codex', { level: 'commands', scope: fullScope }, [
+        modeOption('workspace-write'),
+        {
+          id: 'collaboration_mode',
+          name: 'Collaboration',
+          category: 'other',
+          type: 'select',
+          value: 'plan',
+          choices: [],
+        },
+      ]),
+    ).toBe('read')
+
+    // Never widens above request.level even if live config reports a broader mode
+    expect(
+      botWorkExecutionLevel(
+        'antigravity',
+        { level: 'write', scope: { level: 'edit', web: true } },
+        [modeOption('auto')],
+      ),
+    ).toBe('write')
+
+    // Fallback without a cached request preserves unambiguous ranked mode detection
+    expect(botWorkExecutionLevel('antigravity', undefined, [modeOption('auto')])).toBe('commands')
+    expect(botWorkExecutionLevel('antigravity', undefined, [modeOption('default')])).toBe('read')
+    expect(botWorkExecutionLevel('claude-code', undefined, [modeOption('default')])).toBeNull()
+    expect(botWorkExecutionLevel('claude-code', undefined, [modeOption('plan')])).toBe('read')
+    expect(botWorkExecutionLevel('codex', undefined, [modeOption('workspace-write')])).toBe('write')
   })
 })
