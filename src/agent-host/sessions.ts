@@ -871,9 +871,9 @@ import {
 import { turnPhase } from '@shared/turn-phase'
 import {
   estimateSessionCostFromTurns,
+  hasKnownSessionTokens,
   hasReportedSessionCost,
   hasValidSessionCost,
-  isPlaceholderSessionCost,
   isSubscriptionAccount,
   resolveSessionUsageCost,
   type TurnCostSample,
@@ -888,7 +888,7 @@ import type {
   AntigravitySubagentUsageTarget,
 } from './usage/antigravity-subagents'
 import { normalizeModel, priceFor, type UsageRow } from './usage/model'
-import { buildTurnUsage, recordRows } from './usage/record'
+import { buildTurnUsage, recordRows, repriceTurnUsage } from './usage/record'
 
 /** Harnesses that keep one full CLI process per live session and share the idle process budget. */
 const PER_SESSION_IDLE_HARNESSES: ReadonlySet<string> = new Set([
@@ -13758,30 +13758,41 @@ export class SessionManager {
 
   /**
    * Fills missing `turn_end.usage` on legacy stored entries using one prefix query against the
-   * usage database; returns the input unchanged with zero I/O when all turns already carry usage.
+   * usage database and reprices any previously unpriced models against the current price list;
+   * returns the input unchanged with zero I/O when all turns already carry fully priced usage.
    */
   private async hydrateTurnEntries(
     sessionId: string,
     entries: ThreadEntry[],
   ): Promise<ThreadEntry[]> {
     const reader = this.deps.usage?.sessionTurnUsage
-    if (!reader) return entries
     const missingIds: string[] = []
+    let hasRepriceable = false
     for (const entry of entries) {
-      if (entry.kind === 'turn_end' && entry.usage === undefined) missingIds.push(entry.id)
+      if (entry.kind !== 'turn_end') continue
+      if (entry.usage === undefined) missingIds.push(entry.id)
+      else if (entry.usage.costUsd === null || entry.usage.partialCost === true) {
+        hasRepriceable = true
+      }
     }
-    if (missingIds.length === 0) return entries
-    const byTurn = await reader(sessionId, missingIds).catch(
-      () => ({}) as Record<string, TurnUsage>,
-    )
-    if (Object.keys(byTurn).length === 0) return entries
+    if (missingIds.length === 0 && !hasRepriceable) return entries
+    const byTurn =
+      missingIds.length > 0 && reader
+        ? await reader(sessionId, missingIds).catch(() => ({}) as Record<string, TurnUsage>)
+        : ({} as Record<string, TurnUsage>)
     let changed = false
     const next = entries.map((entry) => {
-      if (entry.kind !== 'turn_end' || entry.usage !== undefined) return entry
-      const usage = byTurn[entry.id]
-      if (!usage) return entry
+      if (entry.kind !== 'turn_end') return entry
+      if (entry.usage === undefined) {
+        const usage = byTurn[entry.id]
+        if (!usage) return entry
+        changed = true
+        return { ...entry, usage }
+      }
+      const repriced = repriceTurnUsage(entry.usage)
+      if (repriced === entry.usage) return entry
       changed = true
-      return { ...entry, usage }
+      return { ...entry, usage: repriced }
     })
     return changed ? next : entries
   }
@@ -13791,25 +13802,33 @@ export class SessionManager {
     thread: T,
   ): Promise<T> {
     const reader = this.deps.usage?.sessionTurnUsage
-    if (!reader) return thread
     const missingIds: string[] = []
+    let hasRepriceable = false
     for (const item of thread.entries) {
-      if (item.entry.kind === 'turn_end' && item.entry.usage === undefined) {
-        missingIds.push(item.entry.id)
+      if (item.entry.kind !== 'turn_end') continue
+      if (item.entry.usage === undefined) missingIds.push(item.entry.id)
+      else if (item.entry.usage.costUsd === null || item.entry.usage.partialCost === true) {
+        hasRepriceable = true
       }
     }
-    if (missingIds.length === 0) return thread
-    const byTurn = await reader(sessionId, missingIds).catch(
-      () => ({}) as Record<string, TurnUsage>,
-    )
-    if (Object.keys(byTurn).length === 0) return thread
+    if (missingIds.length === 0 && !hasRepriceable) return thread
+    const byTurn =
+      missingIds.length > 0 && reader
+        ? await reader(sessionId, missingIds).catch(() => ({}) as Record<string, TurnUsage>)
+        : ({} as Record<string, TurnUsage>)
     let changed = false
     const entries = thread.entries.map((item) => {
-      if (item.entry.kind !== 'turn_end' || item.entry.usage !== undefined) return item
-      const usage = byTurn[item.entry.id]
-      if (!usage) return item
+      if (item.entry.kind !== 'turn_end') return item
+      if (item.entry.usage === undefined) {
+        const usage = byTurn[item.entry.id]
+        if (!usage) return item
+        changed = true
+        return { ...item, entry: { ...item.entry, usage } }
+      }
+      const repriced = repriceTurnUsage(item.entry.usage)
+      if (repriced === item.entry.usage) return item
       changed = true
-      return { ...item, entry: { ...item.entry, usage } }
+      return { ...item, entry: { ...item.entry, usage: repriced } }
     })
     return changed ? { ...thread, entries } : thread
   }
@@ -17702,6 +17721,7 @@ export class SessionManager {
           changes.error = null
         }
         // A replay reports work the totals already hold.
+        let turnUsage: TurnUsage | null = null
         if (state.tokens && !child.replaying) {
           const usage = child.thread.session.usage
           changes.usage = {
@@ -17710,12 +17730,39 @@ export class SessionManager {
             cost: usage?.cost ?? null,
             tokens: addTokenTotals(usage?.tokens ?? null, state.tokens),
           }
+          const model =
+            state.model?.trim() ||
+            usageModelOf(child.thread.session.config) ||
+            child.record.model ||
+            null
+          if (model) {
+            const agentStatus = this.deps.agents.has(child.record.agentId)
+              ? this.deps.agents.status(child.record.agentId)
+              : null
+            const subscription = isSubscriptionAccount(
+              child.record.agentId,
+              agentStatus?.account ?? null,
+              agentStatus?.limits ?? null,
+            )
+            const previewRows = recordRows({
+              sessionId: child.id,
+              acpSessionId: child.record.acpSessionId,
+              agentId: child.record.agentId,
+              project: child.record.projectPath,
+              turnEntryId: '_',
+              at: now,
+              tokens: state.tokens,
+              models: [{ model, tokens: state.tokens }],
+              model,
+            })
+            turnUsage = buildTurnUsage(previewRows, { subscription })
+          }
         }
         if (!child.replaying) {
           this.closeOpenEntries(child)
           if (
             isStopReason(state.stopReason) &&
-            (startedAt !== null || this.hasUnendedWork(child))
+            (startedAt !== null || this.hasUnendedWork(child) || turnUsage !== null)
           ) {
             this.emit(child, [
               {
@@ -17726,6 +17773,7 @@ export class SessionManager {
                   stopReason: state.stopReason,
                   durationMs: startedAt !== null ? Math.max(0, now - startedAt) : 0,
                   after: agentEntryBefore(child.thread),
+                  ...(turnUsage ? { usage: turnUsage } : {}),
                 },
               },
             ])
@@ -24407,6 +24455,38 @@ export class SessionManager {
       return { base: nextBase, estimated: nextEstimated }
     }
 
+    const estimateStoredTurnEnds = async (
+      sessionId: string,
+      liveThread?: Live['thread'],
+    ): Promise<{ estimated: SessionUsageCost | null; hasLegacyTurnEnd: boolean } | null> => {
+      const byKind = this.deps.threads?.byKind
+      if (!byKind) return null
+      const loaded = await byKind(sessionId, 'turn_end').catch(() => null)
+      if (!loaded) return null
+      const samples: TurnCostSample[] = []
+      const seenIds = new Set<string>()
+      let hasLegacyTurnEnd = false
+      for (const item of loaded.entries) {
+        if (item.entry.kind !== 'turn_end') continue
+        seenIds.add(item.entry.id)
+        if (item.entry.usage) samples.push(repriceTurnUsage(item.entry.usage))
+        else hasLegacyTurnEnd = true
+      }
+      if (liveThread) {
+        for (const entryId of liveThread.order) {
+          if (seenIds.has(entryId)) continue
+          const entry = liveThread.byId[entryId]
+          if (entry?.kind !== 'turn_end') continue
+          if (entry.usage) samples.push(repriceTurnUsage(entry.usage))
+          else hasLegacyTurnEnd = true
+        }
+      }
+      return {
+        estimated: estimateSessionCostFromTurns(samples),
+        hasLegacyTurnEnd,
+      }
+    }
+
     return await Promise.all(
       unique.map(async (sessionId) => {
         const live = this.live.get(sessionId)
@@ -24422,6 +24502,7 @@ export class SessionManager {
             }
           }
           let estimated: SessionUsageCost | null = null
+          let fallbackEstimated: SessionUsageCost | null = null
           if (live.partial) {
             const storedCost = stored[sessionId]?.cost
             if (
@@ -24429,7 +24510,23 @@ export class SessionManager {
               hasValidSessionCost(storedCost) &&
               storedCost.source === 'estimated'
             ) {
-              estimated = storedCost
+              if (storedCost.partial !== true) {
+                estimated = storedCost
+              } else {
+                fallbackEstimated = storedCost
+              }
+            }
+            if (!estimated) {
+              const fromStored = await estimateStoredTurnEnds(sessionId, live.thread)
+              if (fromStored?.estimated) {
+                estimated = fromStored.estimated
+              } else if (fallbackEstimated && !fromStored && turnUsageReader) {
+                const byTurn = await turnUsageReader(sessionId).catch(
+                  () => ({}) as Record<string, TurnUsage>,
+                )
+                const fromUsageDb = estimateSessionCostFromTurns(Object.values(byTurn))
+                if (fromUsageDb) estimated = fromUsageDb
+              }
             }
           }
           if (!estimated) {
@@ -24438,17 +24535,24 @@ export class SessionManager {
             for (const entryId of live.thread.order) {
               const entry = live.thread.byId[entryId]
               if (entry?.kind !== 'turn_end') continue
-              if (entry.usage) samples.push(entry.usage)
+              if (entry.usage) samples.push(repriceTurnUsage(entry.usage))
               else hasLegacyTurnEnd = true
             }
             estimated = estimateSessionCostFromTurns(samples)
-            if (!estimated && (hasLegacyTurnEnd || live.partial) && turnUsageReader) {
+            if (
+              !estimated &&
+              (hasLegacyTurnEnd ||
+                live.partial ||
+                (samples.length === 0 && hasKnownSessionTokens(raw))) &&
+              turnUsageReader
+            ) {
               const byTurn = await turnUsageReader(sessionId).catch(
                 () => ({}) as Record<string, TurnUsage>,
               )
               estimated = estimateSessionCostFromTurns(Object.values(byTurn))
             }
           }
+          estimated ??= fallbackEstimated
           const enriched = await enrichAntigravityUsage(
             live.record,
             raw,
@@ -24463,10 +24567,18 @@ export class SessionManager {
         const record = this.records.get(sessionId)
         const agentId = record?.agentId ?? null
         const storedUsage = stored[sessionId] ?? null
+        if (storedUsage && hasReportedSessionCost(storedUsage.cost, agentId)) {
+          const enriched = await enrichAntigravityUsage(record, storedUsage, null, false)
+          return {
+            sessionId,
+            usage: resolveSessionUsageCost(enriched.base, enriched.estimated, { agentId }),
+          }
+        }
         if (
           storedUsage &&
           hasValidSessionCost(storedUsage.cost) &&
-          !isPlaceholderSessionCost(storedUsage.cost, agentId)
+          storedUsage.cost.source === 'estimated' &&
+          storedUsage.cost.partial !== true
         ) {
           const enriched = await enrichAntigravityUsage(record, storedUsage, null, false)
           return {
@@ -24474,13 +24586,34 @@ export class SessionManager {
             usage: resolveSessionUsageCost(enriched.base, enriched.estimated, { agentId }),
           }
         }
+        const fallbackEstimated: SessionUsageCost | null =
+          storedUsage &&
+          hasValidSessionCost(storedUsage.cost) &&
+          storedUsage.cost.source === 'estimated'
+            ? storedUsage.cost
+            : null
         let estimated: SessionUsageCost | null = null
-        if (turnUsageReader) {
+        let fromStored: { estimated: SessionUsageCost | null; hasLegacyTurnEnd: boolean } | null =
+          null
+        if (storedUsage !== null) {
+          fromStored = await estimateStoredTurnEnds(sessionId)
+          if (fromStored?.estimated) estimated = fromStored.estimated
+        }
+        if (turnUsageReader && (!estimated || fromStored?.hasLegacyTurnEnd)) {
           const byTurn = await turnUsageReader(sessionId).catch(
             () => ({}) as Record<string, TurnUsage>,
           )
-          estimated = estimateSessionCostFromTurns(Object.values(byTurn))
+          const fromUsageDb = estimateSessionCostFromTurns(Object.values(byTurn))
+          if (
+            fromUsageDb &&
+            (!estimated ||
+              (fromStored?.hasLegacyTurnEnd &&
+                (!fromUsageDb.partial || fromUsageDb.amount > estimated.amount)))
+          ) {
+            estimated = fromUsageDb
+          }
         }
+        estimated ??= fallbackEstimated
         const enriched = await enrichAntigravityUsage(record, storedUsage, estimated, false)
         return {
           sessionId,
@@ -48628,7 +48761,9 @@ function knownUsed(usage: SessionView['usage'] | undefined): number | null {
 function usageModelOf(config: readonly ConfigOption[]): string | null {
   const option = config.find((o) => o.category === 'model' && typeof o.value === 'string')
   if (!option || typeof option.value !== 'string') return null
-  return option.choices?.find((choice) => choice.value === option.value)?.modelId ?? option.value
+  const choiceModelId = option.choices?.find((choice) => choice.value === option.value)?.modelId
+  if (choiceModelId) return choiceModelId
+  return decodeProviderModelChoice(option.value)?.modelId ?? option.value
 }
 
 /**

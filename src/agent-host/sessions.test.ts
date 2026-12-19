@@ -14,6 +14,7 @@ import {
   type AgentId,
   type ConfigOption,
   type PatchBatch,
+  type SessionUsage,
   type StopReason,
   type ThreadEntry,
   type TurnUsage,
@@ -9139,6 +9140,298 @@ describe('SessionManager.usages', () => {
     expect(readAntigravitySessionSnapshot).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: 'antigravity', acpSessionId: 'agy-parent-uuid' }),
     )
+  })
+
+  it('reprices stale unpriced Codex turns, backfills token-only live turns, and prices Codex subagent turns for grouped session cards (#7580)', async () => {
+    const storedRecords: SessionRecord[] = [
+      {
+        id: 's-codex-stored-stale',
+        agentId: 'codex',
+        projectPath: '/repo',
+        acpSessionId: 'codex-stored-1',
+        title: 'Stored Codex 6.3 Astra',
+        createdAt: 10,
+        updatedAt: 20,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'user',
+        description: null,
+        branch: null,
+      },
+    ]
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: storedRecords })
+    await store.flush()
+
+    const codexTokens = {
+      total: 100_892,
+      input: 20_195,
+      output: 697,
+      thought: null,
+      cacheRead: 80_000,
+      cacheWrite: 0,
+    }
+    const staleTurnUsage: TurnUsage = {
+      models: [
+        {
+          model: 'gpt-6.3-astra-persistent',
+          input: 20_195,
+          output: 697,
+          cacheRead: 80_000,
+          cacheWrite: 0,
+          costUsd: null,
+        },
+      ],
+      costUsd: null,
+      subscription: true,
+    }
+
+    let parentTarget: SessionTarget | undefined
+    let liveTokenOnlyId = ''
+    let nextAcp = 0
+    const sessionTurnUsage = vi.fn(
+      async (sessionId: string): Promise<Record<string, TurnUsage>> => {
+        if (sessionId === liveTokenOnlyId) {
+          return {
+            'agent-1': {
+              models: [
+                {
+                  model: 'gpt-6.3-astra',
+                  input: 20_195,
+                  output: 697,
+                  cacheRead: 80_000,
+                  cacheWrite: 0,
+                  costUsd: 0.22144,
+                },
+              ],
+              costUsd: 0.22144,
+            },
+          }
+        }
+        return {}
+      },
+    )
+    const byKind = vi.fn(async (sessionId: string, kind: ThreadEntry['kind']) => {
+      if (sessionId === 's-codex-stored-stale' && kind === 'turn_end') {
+        return {
+          head: { agentId: 'codex' as const, acpSessionId: 'codex-stored-1' },
+          entries: [
+            {
+              pos: 1,
+              entry: {
+                kind: 'turn_end' as const,
+                id: 'e:1',
+                stopReason: 'end_turn' as const,
+                durationMs: 1_000,
+                usage: {
+                  models: [
+                    {
+                      model: 'claude-sonnet-4-6',
+                      input: 1_000,
+                      output: 200,
+                      cacheRead: 0,
+                      cacheWrite: 0,
+                      costUsd: 0.5,
+                    },
+                  ],
+                  costUsd: 0.5,
+                },
+              },
+            },
+            {
+              pos: 3,
+              entry: {
+                kind: 'turn_end' as const,
+                id: 'e:2',
+                stopReason: 'end_turn' as const,
+                durationMs: 1_500,
+                usage: staleTurnUsage,
+              },
+            },
+          ],
+        }
+      }
+      return null
+    })
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Codex',
+          signedIn: () => {},
+          ensureReady: async () => ({
+            init: { capabilities: {} },
+            connection: {
+              newSession: async () => ({ sessionId: `codex-acp-${++nextAcp}`, config: [] }),
+              prompt: () => new Promise(() => {}),
+              register: (acpId: string, target: SessionTarget) => {
+                if (acpId === 'codex-acp-1') parentTarget = target
+              },
+              unregister: () => {},
+              isClosed: false,
+            },
+          }),
+        },
+        threads: {
+          usages: async (ids: readonly string[]) =>
+            Object.fromEntries(
+              ids.map((id) => [
+                id,
+                id === 's-codex-stored-stale'
+                  ? {
+                      used: 100_892,
+                      size: 272_000,
+                      cost: {
+                        amount: 0.5,
+                        currency: 'USD',
+                        source: 'estimated' as const,
+                        partial: true as const,
+                      },
+                      tokens: codexTokens,
+                    }
+                  : null,
+              ]),
+            ),
+          byKind,
+          write: async () => undefined,
+        },
+        usage: {
+          record: () => {},
+          syncAgents: async () => {},
+          sessionTurnUsage,
+        },
+      },
+    )
+    await sessions.load()
+
+    const liveStale = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    const liveTokenOnly = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    liveTokenOnlyId = liveTokenOnly.id
+    const liveMap = (
+      sessions as unknown as {
+        live: Map<
+          string,
+          {
+            thread: {
+              order: string[]
+              byId: Record<string, ThreadEntry>
+              session: { usage: SessionUsage | null }
+            }
+          }
+        >
+      }
+    ).live
+
+    // 1. Live session carrying a stale unpriced gpt-6.3-astra-persistent turn_end.usage.
+    const staleEntry = liveMap.get(liveStale.id)!
+    staleEntry.thread.session.usage = {
+      used: 100_892,
+      size: 272_000,
+      cost: null,
+      tokens: codexTokens,
+    }
+    staleEntry.thread.order.push('e:1')
+    staleEntry.thread.byId['e:1'] = {
+      kind: 'turn_end',
+      id: 'e:1',
+      stopReason: 'end_turn',
+      durationMs: 2_000,
+      usage: staleTurnUsage,
+    }
+
+    // 2. Live session with known tokens but zero turn_end entries (e.g. autonomous turn in usage.db).
+    const tokenOnlyEntry = liveMap.get(liveTokenOnly.id)!
+    tokenOnlyEntry.thread.session.usage = {
+      used: 100_892,
+      size: 272_000,
+      cost: null,
+      tokens: codexTokens,
+    }
+
+    // 3. Codex subagent completing a turn with tokens and model.
+    expect(parentTarget).toBeDefined()
+    parentTarget!.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'codex-sub-1',
+          title: 'Subagent',
+          state: { kind: 'running' },
+        },
+      ],
+    })
+    parentTarget!.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'codex-sub-1',
+          state: {
+            kind: 'idle',
+            stopReason: 'end_turn',
+            error: null,
+            tokens: codexTokens,
+            model: 'gpt-6.3-astra-persistent',
+          },
+        },
+      ],
+    })
+    const subagentRecord = sessions.list().find((s) => s.parentId === liveStale.id)
+    expect(subagentRecord).toBeDefined()
+
+    const result = await sessions.usages([
+      liveStale.id,
+      liveTokenOnly.id,
+      's-codex-stored-stale',
+      subagentRecord!.id,
+    ])
+
+    // Live stale turn is repriced in memory without querying usage.db.
+    expect(result[0]?.usage?.cost).toMatchObject({ currency: 'USD', source: 'estimated' })
+    expect(result[0]?.usage?.cost?.amount).toBeGreaterThan(0)
+    expect(result[0]?.usage?.cost?.partial).toBeUndefined()
+
+    // Live token-only session falls back to sessionTurnUsage.
+    expect(result[1]?.usage?.cost).toEqual({
+      amount: 0.22144,
+      currency: 'USD',
+      source: 'estimated',
+    })
+
+    // Stored partial session reprices active-timeline turns via byKind and clears partial without calling usage.db.
+    expect(result[2]?.usage?.cost).toMatchObject({ currency: 'USD', source: 'estimated' })
+    expect(result[2]?.usage?.cost?.amount).toBeGreaterThan(0.5)
+    expect(result[2]?.usage?.cost?.partial).toBeUndefined()
+    expect(byKind).toHaveBeenCalledWith('s-codex-stored-stale', 'turn_end')
+
+    // Codex subagent gets priced turn_end.usage and estimated cost in grouped session usages.
+    expect(result[3]?.usage?.cost).toMatchObject({ currency: 'USD', source: 'estimated' })
+    expect(result[3]?.usage?.cost?.amount).toBeGreaterThan(0)
+    expect(sessionTurnUsage).toHaveBeenCalledTimes(1)
+    expect(sessionTurnUsage).toHaveBeenCalledWith(liveTokenOnly.id)
+
+    // Reopening a stored page also reprices stale turn_end.usage entries for the transcript footer.
+    const hydrated = await (
+      sessions as unknown as {
+        hydrateTurnEntries: (id: string, entries: ThreadEntry[]) => Promise<ThreadEntry[]>
+      }
+    ).hydrateTurnEntries('s-codex-stored-stale', [
+      {
+        kind: 'turn_end',
+        id: 'e:2',
+        stopReason: 'end_turn',
+        durationMs: 1_500,
+        usage: staleTurnUsage,
+      },
+    ])
+    const hydratedTurn = hydrated[0]
+    expect(hydratedTurn?.kind).toBe('turn_end')
+    if (hydratedTurn?.kind === 'turn_end') {
+      expect(hydratedTurn.usage?.costUsd).toBeGreaterThan(0)
+      expect(hydratedTurn.usage?.partialCost).toBeUndefined()
+    }
   })
 
   it('passes enforcePermissions only for routine and workflow step sessions, never ordinary user sessions', async () => {
