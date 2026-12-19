@@ -59,7 +59,7 @@ import { BUILTIN_THEME_ID } from '@shared/themes'
 import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from '../main/own-relay'
 import { OwnRelayAccessKeysStore } from '../main/remote-identity'
 import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
-import type { HostAdmin } from '../main/host-admin'
+import type { AdminStorage, HostAdmin } from '../main/host-admin'
 import { Account, NotSignedIn } from '../main/account'
 import { accountBaseUrl, AccountApi, clientInfo, DAEMON_CLIENT } from '../main/account/service'
 import { accountFile, loadAccountDeviceId } from '../main/account/store'
@@ -136,7 +136,8 @@ import { clearReports, daemonReport, reportsFolder, submitBundle } from './probl
 import { RESUME_CACHE_DIR_NAME } from './package-download'
 import { DaemonUpdater, detectContainerEnvironment } from './remote-updater'
 import { readSshPort, writeSshPort } from './ssh-port'
-import { createStorageCleanupService } from '../main/storage-cleanup'
+import { installedVersions } from './update'
+import { createStorageCleanupService, type StorageCleanupOptions } from '../main/storage-cleanup'
 
 const log = createLogger('daemon')
 
@@ -191,6 +192,45 @@ export interface RunningDaemon {
   stop(): Promise<void>
   /** 无头守护进程托管的 Tier 3 原生插件运行时（自动屏蔽桌面专属插件）。 */
   readonly nativePlugins: DaemonNativePlugins
+}
+
+export interface DaemonStorageCleanupOptions {
+  dataPath: string
+  version: string
+  bundleDir: string
+  isUpdateBusy: () => boolean
+  rebuildSearchIndex: () => Promise<void>
+  logsDir?: () => string | null
+  platform?: StorageCleanupOptions['platform']
+  daemonTmpDir?: string | null
+  daemonStaleAgeMs?: number
+  now?: () => number
+  log?: StorageCleanupOptions['log']
+}
+
+/**
+ * Builds the headless daemon's storage cleanup service, resolving `versions` from an installed
+ * `<installRoot>/versions/<version>/daemon` bundle directory so stale `.install.*` directories
+ * are scanned and cleaned while non-installed layouts remain skipped.
+ */
+export function createDaemonStorageCleanup(options: DaemonStorageCleanupOptions): AdminStorage {
+  return createStorageCleanupService({
+    userDataPath: options.dataPath,
+    logsDir: options.logsDir ?? (() => logFolder()),
+    platform: options.platform ?? process.platform,
+    currentVersion: options.version,
+    updaterCacheDir: null,
+    dmgFolder: null,
+    daemonTmpDir: options.daemonTmpDir === undefined ? os.tmpdir() : options.daemonTmpDir,
+    daemonVersionsDir: installedVersions(options.bundleDir),
+    ...(options.daemonStaleAgeMs !== undefined
+      ? { daemonStaleAgeMs: options.daemonStaleAgeMs }
+      : {}),
+    ...(options.now ? { now: options.now } : {}),
+    isUpdateBusy: options.isUpdateBusy,
+    rebuildSearchIndex: options.rebuildSearchIndex,
+    log: options.log ?? createLogger('storage-cleanup'),
+  })
 }
 
 function debugFile(): string | null {
@@ -1492,19 +1532,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     updaterRef = updater
     running.onBusyChanged(() => updater.notifyBusyChanged())
     running.onRemoteChanged(() => updater.notifyRemoteChanged())
-    const daemonVersionsDir =
-      path.basename(path.dirname(options.bundleDir)) === 'versions'
-        ? path.dirname(options.bundleDir)
-        : null
-    const storageCleanup = createStorageCleanupService({
-      userDataPath: options.dataPath,
-      logsDir: () => logFolder(),
-      platform: process.platform,
-      currentVersion: options.version,
-      updaterCacheDir: null,
-      dmgFolder: null,
-      daemonTmpDir: os.tmpdir(),
-      daemonVersionsDir,
+    const storageCleanup = createDaemonStorageCleanup({
+      dataPath: options.dataPath,
+      version: options.version,
+      bundleDir: options.bundleDir,
       isUpdateBusy: () => {
         const status = updater.getStatus()
         return (
@@ -1522,7 +1553,6 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         )
       },
       rebuildSearchIndex: () => running.rebuildSearchIndex(),
-      log: createLogger('storage-cleanup'),
     })
     admin = await startDaemonAdmin({
       dataPath: options.dataPath,
