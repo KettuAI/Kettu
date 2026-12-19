@@ -6,16 +6,13 @@ import { mcpFingerprint, type McpSpec } from '@shared/marketplace'
 import type { ComputerFacts, MatrixKind } from '@shared/marketplace-computers'
 import {
   aggregateMarketplaceHostStatus,
-  aggregateMultiHostAttention,
   isMultiHostMarketplace,
   resolveMarketplaceTargetHosts,
   summarizeBatchInstallResults,
   type BatchInstallHostResult,
-  type HostAttentionCounts,
   type MarketplaceTargetHost,
   type MultiHostInstallSummary,
 } from '@shared/marketplace-multi-host'
-import { deriveMarketplaceUpdateSummary } from '@shared/marketplace-updates'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
@@ -30,13 +27,11 @@ import {
 } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { busyKey } from '@renderer/stores/marketplace'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
 import { useHostName, useWindowHosts } from '@renderer/stores/window-host'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { useInstallFailures } from './computer-failures'
-import { useAttentionSummary } from './hooks'
-import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
+import { useNativePluginsStore } from './native-plugin-hooks'
 import { pluginBusy, sourceKey } from './plugin-actions'
 import { listingOrigin } from './workflow-model'
 
@@ -292,12 +287,6 @@ const MCP_CHANNELS: readonly Channel[] = ['settings', 'marketplace']
 const WORKFLOW_CHANNELS: readonly Channel[] = ['workflows', 'marketplace']
 const PLUGIN_CHANNELS: readonly Channel[] = ['marketplace']
 const THEME_CHANNELS: readonly Channel[] = ['themes', 'marketplace']
-const ALL_ATTENTION_CHANNELS: readonly Channel[] = [
-  'settings',
-  'marketplace',
-  'workflows',
-  'themes',
-]
 
 export interface MultiHostSkillState {
   summary: MultiHostInstallSummary
@@ -618,80 +607,6 @@ export function useMultiHostThemeStatus(listingId: string, enabled = true): Mult
 }
 
 /**
- * Aggregates Installed tab badge counts (`needsAttention` & `updatesCount`) across all visible
- * hosts in multi-host mode; delegates directly to `useAttentionSummary` in single-host mode.
- */
-export function useMultiHostAttentionBadge(): HostAttentionCounts {
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
-  const single = useAttentionSummary()
-  const { plugins: nativePlugins } = useNativePlugins()
-  const localCloudEnabled = useSettingsStore((s) => s.settings.cloud.enabled)
-  const locale = currentLocale()
-
-  const compute = (): HostAttentionCounts => {
-    const summaries: HostAttentionCounts[] = []
-    const wfByHost = useWorkflowsStore.getState().byHost
-    const localThemesState = useThemesStore.getState().state
-    for (const host of targetHosts) {
-      const scope = readScope(host.id)
-      if (!scope) continue
-      const settings = scope.useSettingsStore.getState().settings
-      const market = scope.useMarketplaceStore.getState()
-      const workflows = wfByHost[workflowsKey(host.id)]?.entries ?? []
-      const includeLocalNative = host.id === null && !isWeb
-      const includeLocalThemes = host.id === null && localCloudEnabled
-      const installedThemes = includeLocalThemes
-        ? localThemesState.installed.map((item) => ({
-            id: item.id,
-            name: item.theme.name,
-            marketplace: item.marketplace ?? null,
-          }))
-        : []
-      const core = deriveMarketplaceUpdateSummary({
-        locale,
-        servers: settings.marketplace.mcp,
-        keptSkills: settings.marketplace.skills,
-        mcpChecks: market.mcpChecks,
-        connections: market.connections,
-        toolChanges: market.mcpToolChanges,
-        terminal: market.terminal,
-        skillUpdates: market.skillUpdates,
-        plugins: market.plugins,
-        nativePlugins,
-        includeLocalNative,
-        workflows,
-        workflowUpdateRisks: market.workflowUpdateRisks,
-        standings: market.communityInstalled?.standings ?? null,
-        installedThemes,
-        themeFailed: Boolean(host.id === null && localThemesState.failed),
-        includeLocalThemes,
-      })
-      summaries.push({ needsAttention: core.attentionCount, updatesCount: core.updateCount })
-    }
-    return aggregateMultiHostAttention(summaries)
-  }
-
-  const signal = useMultiHostSignal(
-    targetHosts,
-    ALL_ATTENTION_CHANNELS,
-    () => {
-      const counts = compute()
-      return `${counts.needsAttention}:${counts.updatesCount}`
-    },
-    isMultiHost,
-  )
-
-  return useMemo(() => {
-    if (!isMultiHost) {
-      return { needsAttention: single.needsAttention, updatesCount: single.updatesCount }
-    }
-    void signal
-    return compute()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMultiHost, single.needsAttention, single.updatesCount, signal, nativePlugins, locale])
-}
-
-/**
  * Aggregates update-check running state & latest checked timestamp across all visible online hosts
  * in multi-host mode, and exposes a handler that checks updates across all visible online hosts.
  */
@@ -756,151 +671,4 @@ export function useMultiHostUpdateCheck() {
     latestCheckedAt: state.latest,
     checkAllOnline,
   }
-}
-
-export interface HostInstalledCounts {
-  all: number
-  plugins: number
-  skills: number
-  mcp: number
-  workflows: number
-  themes: number
-  attentionByKind: {
-    plugins: { attention: number; updates: number }
-    skills: { attention: number; updates: number }
-    mcp: { attention: number; updates: number }
-    workflows: { attention: number; updates: number }
-    themes: { attention: number; updates: number }
-  }
-}
-
-/** Counts installed items per kind for one host (used by multi-host Installed group headers & chips). */
-export function countInstalledOnHost(
-  hostId: string | null,
-  nativeInstalledCount: number,
-  locale: string,
-  localCloudEnabled: boolean,
-): HostInstalledCounts {
-  const scope = readScope(hostId)
-  const settings = scope?.useSettingsStore.getState().settings
-  const market = scope?.useMarketplaceStore.getState()
-  const wfEntries = useWorkflowsStore.getState().byHost[workflowsKey(hostId)]?.entries ?? []
-  const plugins = (market?.plugins?.length ?? 0) + (hostId === null ? nativeInstalledCount : 0)
-  const skills = settings?.marketplace.skills.length ?? 0
-  const mcp = settings?.marketplace.mcp.length ?? 0
-  const workflows = wfEntries.length
-  const hostThemes = getInstalledThemesForHost(hostId)
-  const themes = hostThemes.length
-  const all = plugins + skills + mcp + workflows + themes
-
-  const includeLocalNative = hostId === null && !isWeb
-  const includeLocalThemes = hostId === null && localCloudEnabled
-  const localThemesState = useThemesStore.getState().state
-  const core = deriveMarketplaceUpdateSummary({
-    locale,
-    servers: settings?.marketplace.mcp ?? [],
-    keptSkills: settings?.marketplace.skills ?? [],
-    mcpChecks: market?.mcpChecks ?? {},
-    connections: market?.connections ?? null,
-    toolChanges: market?.mcpToolChanges ?? {},
-    terminal: market?.terminal ?? null,
-    skillUpdates: market?.skillUpdates ?? {},
-    plugins: market?.plugins ?? null,
-    nativePlugins: includeLocalNative ? useNativePluginsStore.getState().plugins : [],
-    includeLocalNative,
-    workflows: wfEntries,
-    workflowUpdateRisks: market?.workflowUpdateRisks ?? {},
-    standings: market?.communityInstalled?.standings ?? null,
-    installedThemes: includeLocalThemes
-      ? localThemesState.installed.map((item) => ({
-          id: item.id,
-          name: item.theme.name,
-          marketplace: item.marketplace ?? null,
-        }))
-      : [],
-    themeFailed: Boolean(hostId === null && localThemesState.failed),
-    includeLocalThemes,
-  })
-
-  return {
-    all,
-    plugins,
-    skills,
-    mcp,
-    workflows,
-    themes,
-    attentionByKind: core.byKind,
-  }
-}
-
-/** Aggregates per-host and total installed counts across all visible hosts in multi-host Installed. */
-export function useMultiHostInstalledCounts(enabled: boolean): {
-  byHost: Map<string | null, HostInstalledCounts>
-  totals: HostInstalledCounts
-} {
-  const { targetHosts } = useMarketplaceScopeInfo()
-  const { plugins: nativeAll } = useNativePlugins()
-  const localCloudEnabled = useSettingsStore((s) => s.settings.cloud.enabled)
-  const locale = currentLocale()
-  const nativeInstalledCount = useMemo(
-    () => (isWeb ? 0 : nativeAll.filter((p) => p.installState !== 'not-installed').length),
-    [nativeAll],
-  )
-
-  const read = () => {
-    const byHost = new Map<string | null, HostInstalledCounts>()
-    const totals: HostInstalledCounts = {
-      all: 0,
-      plugins: 0,
-      skills: 0,
-      mcp: 0,
-      workflows: 0,
-      themes: 0,
-      attentionByKind: {
-        plugins: { attention: 0, updates: 0 },
-        skills: { attention: 0, updates: 0 },
-        mcp: { attention: 0, updates: 0 },
-        workflows: { attention: 0, updates: 0 },
-        themes: { attention: 0, updates: 0 },
-      },
-    }
-    for (const host of targetHosts) {
-      const c = countInstalledOnHost(host.id, nativeInstalledCount, locale, localCloudEnabled)
-      byHost.set(host.id, c)
-      totals.all += c.all
-      totals.plugins += c.plugins
-      totals.skills += c.skills
-      totals.mcp += c.mcp
-      totals.workflows += c.workflows
-      totals.themes += c.themes
-      for (const k of ['plugins', 'skills', 'mcp', 'workflows', 'themes'] as const) {
-        totals.attentionByKind[k].attention += c.attentionByKind[k].attention
-        totals.attentionByKind[k].updates += c.attentionByKind[k].updates
-      }
-    }
-    return { byHost, totals }
-  }
-
-  const signal = useMultiHostSignal(
-    targetHosts,
-    ALL_ATTENTION_CHANNELS,
-    () => {
-      const { byHost, totals } = read()
-      const parts = targetHosts.map((h) => {
-        const c = byHost.get(h.id)
-        return c ? `${h.id ?? ''}:${c.plugins},${c.skills},${c.mcp},${c.workflows},${c.themes}` : ''
-      })
-      const dots = (['plugins', 'skills', 'mcp', 'workflows', 'themes'] as const)
-        .map((k) => `${totals.attentionByKind[k].attention}/${totals.attentionByKind[k].updates}`)
-        .join(',')
-      return `${parts.join('|')}#${dots}`
-    },
-    enabled,
-  )
-
-  return useMemo(() => {
-    void signal
-    return read()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signal, targetHosts, nativeInstalledCount, locale, localCloudEnabled])
 }
