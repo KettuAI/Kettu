@@ -204,6 +204,16 @@ function isValidStoredCredential(raw: unknown): raw is SshCredentialMeta {
   )
 }
 
+function credentialMayStoreSecret(
+  cred: Pick<SshCredentialMeta, 'authType' | 'hasPassphrase'>,
+): boolean {
+  return (
+    cred.authType === 'managed_key' ||
+    cred.authType === 'managed_password' ||
+    (cred.authType === 'key_file' && cred.hasPassphrase === true)
+  )
+}
+
 export class SshVault {
   private enabled: boolean
   private configSignInMigrated: boolean
@@ -958,6 +968,9 @@ export class SshVault {
           ...(input.passphrase ? { passphrase: input.passphrase } : {}),
         })
       } else if (existing?.authType !== input.authType || !this.secrets.has(id)) {
+        if (existing?.authType === input.authType && this.secrets.isReadOnly()) {
+          this.secrets.assertWritable()
+        }
         throw new Error('Private key PEM is required.')
       }
       keyFilePath = undefined
@@ -965,6 +978,9 @@ export class SshVault {
       if (input.password) {
         await this.secrets.set(id, { password: input.password })
       } else if (existing?.authType !== input.authType || !this.secrets.has(id)) {
+        if (existing?.authType === input.authType && this.secrets.isReadOnly()) {
+          this.secrets.assertWritable()
+        }
         throw new Error('Password is required.')
       }
       keyAlgorithm = undefined
@@ -984,7 +1000,7 @@ export class SshVault {
       hasPassphrase = Boolean(input.passphrase)
       if (input.passphrase) {
         await this.secrets.set(id, { passphrase: input.passphrase })
-      } else {
+      } else if (!this.secrets.isReadOnly() || (existing && credentialMayStoreSecret(existing))) {
         await this.secrets.delete(id)
       }
     } else if (input.authType === 'ssh_agent') {
@@ -1025,7 +1041,9 @@ export class SshVault {
       agentProvider = provider
       hasPassphrase = undefined
       keyFilePath = undefined
-      await this.secrets.delete(id)
+      if (!this.secrets.isReadOnly() || (existing && credentialMayStoreSecret(existing))) {
+        await this.secrets.delete(id)
+      }
     } else {
       throw new Error('Unsupported SSH credential type.')
     }
@@ -1160,6 +1178,10 @@ export class SshVault {
   async deleteCredential(id: string): Promise<SshVaultSnapshot> {
     const cred = this.credentials.find((c) => c.id === id && !c.deletedAt)
     if (!cred) return this.snapshot()
+    if (this.secrets.isReadOnly() && credentialMayStoreSecret(cred)) {
+      // Fail before mutating ssh-servers.json so metadata stays consistent with the read-only secrets file.
+      this.secrets.assertWritable()
+    }
     const prevCredUpdatedAt = cred.updatedAt
     const detachedServers: Array<{ server: ManagedSshServer; prevUpdatedAt: number }> = []
     const now = Date.now()
@@ -1187,7 +1209,9 @@ export class SshVault {
       }
       throw error
     }
-    await this.secrets.delete(id)
+    if (!this.secrets.isReadOnly()) {
+      await this.secrets.delete(id)
+    }
     return this.snapshot()
   }
 
@@ -1244,8 +1268,10 @@ export class SshVault {
       }
       throw error
     }
-    for (const { cred } of deletedCreds) {
-      await this.secrets.delete(cred.id)
+    if (!this.secrets.isReadOnly()) {
+      for (const { cred } of deletedCreds) {
+        await this.secrets.delete(cred.id)
+      }
     }
     return this.snapshot()
   }

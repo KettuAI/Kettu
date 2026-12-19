@@ -121,6 +121,7 @@ import { isExecutableFile } from './executable'
 import { t } from './i18n'
 import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
+import { SshSecretsError } from './ssh-secrets'
 import type { SettingsStore } from './settings'
 import { assertSafeScratchRootOnDisk, SettingsError } from './settings-schema'
 import {
@@ -491,6 +492,9 @@ export class HostAdmin {
         return { error: { code: 'invalid_params', message: error.message } }
       }
       if (error instanceof MarketKeysError) {
+        return { error: { code: error.code, message: error.message } }
+      }
+      if (error instanceof SshSecretsError) {
         return { error: { code: error.code, message: error.message } }
       }
       return { error: { code: 'internal', message: (error as Error)?.message ?? String(error) } }
@@ -1638,6 +1642,7 @@ export class HostAdmin {
         try {
           return await this.deps.sshVault.upsertCredential(input as SshCredentialUpsertInput)
         } catch (error) {
+          if (error instanceof SshSecretsError) throw error
           throw invalid(error instanceof Error ? error.message : String(error))
         }
       }

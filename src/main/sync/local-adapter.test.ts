@@ -753,6 +753,7 @@ async function createDesktopDevice(params: {
     routines,
     providers,
     adapter,
+    keyStore,
     service,
     pluginSecrets,
     providerKeys,
@@ -3963,6 +3964,203 @@ describe('Single-host cross-device Bot sync (#6194)', () => {
     } finally {
       serviceA.stop()
       serviceB.stop()
+    }
+  })
+})
+
+describe('DesktopLocalSyncAdapter SSH secrets read-only isolation (#7539)', () => {
+  it('marks secrets.ssh unavailable when SshSecretsStore degrades to read-only, protecting remote SSH secrets and local encrypted file', async () => {
+    const vault = new FakeSyncVaultServer()
+    const devA = await createDesktopDevice({
+      deviceId: 'dev-ssh-ro-a',
+      deviceName: 'MacBook-SSH-RO',
+      vault,
+      marketPackages: {},
+      enableNewDomains: true,
+    })
+    const devB = await createDesktopDevice({
+      deviceId: 'dev-ssh-ro-b',
+      deviceName: 'Linux-SSH-RO',
+      vault,
+      marketPackages: {},
+      enableNewDomains: true,
+    })
+
+    const fakeCipher = (failDecrypt: boolean): import('../remote-identity').IdentityCipher => ({
+      available: async () => true,
+      encrypt: async (plain) => Buffer.from(`ENC:${plain}`, 'utf8'),
+      decrypt: async (buf) => {
+        if (failDecrypt) throw new Error('Keychain locked')
+        const text = buf.toString('utf8')
+        if (!text.startsWith('ENC:')) throw new Error('Bad ciphertext')
+        return { result: text.slice(4), shouldReEncrypt: false }
+      },
+      plainText: () => false,
+    })
+
+    try {
+      // 1. Seed a synced SSH secret from Device A and verify Device B receives it.
+      await devA.sshSecrets.set('cred-ro-1', { password: 'ssh-secret-keep-intact' })
+      const { state: stateA, recovery } = await devA.service.enableFresh()
+      expect(stateA.error).toBeNull()
+      const stateB = await devB.service.restoreWithRecoveryCode(recovery.recoveryCode)
+      expect(stateB.error).toBeNull()
+      expect(devB.sshSecrets.get('cred-ro-1')).toEqual({ password: 'ssh-secret-keep-intact' })
+
+      // 2. Replace Device A's ssh-secrets.json with an encrypted file whose decryption fails.
+      const encryptedPath = path.join(devA.userDataPath, 'ssh-secrets.json')
+      const seeded = await SshSecretsStore.load({
+        file: encryptedPath,
+        cipher: fakeCipher(false),
+        changed: () => {},
+        log: testLogger,
+      })
+      await seeded.set('cred-ro-1', { password: 'ssh-secret-keep-intact' })
+      const originalEncryptedText = await readFile(encryptedPath, 'utf8')
+
+      const degradedSecrets = await SshSecretsStore.load({
+        file: encryptedPath,
+        cipher: fakeCipher(true),
+        changed: () => {},
+        log: testLogger,
+      })
+      expect(degradedSecrets.isReadOnly()).toBe(true)
+
+      const degradedWarnings: string[] = []
+      const degradedAdapter = new DesktopLocalSyncAdapter({
+        userDataPath: devA.userDataPath,
+        settings: devA.settings,
+        sshVault: devA.sshVault,
+        sshSecrets: degradedSecrets,
+        log: {
+          info: () => {},
+          warn: (msg) => degradedWarnings.push(msg),
+          error: (msg) => degradedWarnings.push(msg),
+        },
+      })
+
+      const degradedInput = await degradedAdapter.readLocalInput()
+      expect(degradedInput.unavailableScopes).toContain('secrets.ssh')
+      expect(degradedInput.secretsVault?.sshSecrets).toBeUndefined()
+
+      // 3. Restarting Device A with the existing sync state while degraded must NOT tombstone remote secrets.
+      devA.service.stop()
+      const degradedService = new ConfigSyncService({
+        userDataPath: devA.userDataPath,
+        getDeviceId: () => 'dev-ssh-ro-a',
+        getDeviceName: () => 'MacBook-SSH-RO',
+        getAccountStatus: () => PRO_ACCOUNT,
+        isCloudEnabled: () => true,
+        getAccessToken: async () => 'fake-access-token',
+        keyStore: devA.keyStore,
+        adapter: degradedAdapter,
+        createBackend: () => vault,
+        log: {
+          info: () => {},
+          warn: (msg) => degradedWarnings.push(msg),
+          error: (msg) => degradedWarnings.push(msg),
+        },
+      })
+      await degradedService.start()
+      try {
+        expect((await degradedService.syncNow()).error).toBeNull()
+
+        // Device B adds another SSH secret and syncs; cred-ro-1 must still exist untouched.
+        await devB.sshSecrets.set('cred-ro-2', { password: 'ssh-secret-from-b' })
+        expect((await devB.service.syncNow()).error).toBeNull()
+        expect(devB.sshSecrets.get('cred-ro-1')).toEqual({ password: 'ssh-secret-keep-intact' })
+
+        // Device A syncs again while still read-only: remote updates must not overwrite disk file.
+        expect((await degradedService.syncNow()).error).toBeNull()
+        expect(await readFile(encryptedPath, 'utf8')).toBe(originalEncryptedText)
+      } finally {
+        degradedService.stop()
+      }
+
+      // 4. Direct applyRemoteChanges with ssh_secret upserts/deletes reports failed outcome and preserves disk.
+      const applyRes = await degradedAdapter.applyRemoteChanges({
+        settings: {},
+        upserts: [
+          {
+            domain: 'secrets',
+            itemId: 'ssh-secret:cred-ro-2',
+            value: {
+              kind: 'ssh_secret',
+              credentialId: 'cred-ro-2',
+              secret: { password: 'ssh-secret-from-b' },
+            },
+          },
+        ],
+        deletes: [{ domain: 'secrets', itemId: 'ssh-secret:cred-ro-1' }],
+      })
+      expect(applyRes.upserts).toContainEqual({
+        domain: 'secrets',
+        itemId: 'ssh-secret:cred-ro-2',
+        status: 'failed',
+        reason: 'ssh_secrets_read_only',
+      })
+      expect(await readFile(encryptedPath, 'utf8')).toBe(originalEncryptedText)
+
+      // 5. Once keychain recovers on restart, Device A restores cred-ro-1 and pulls cred-ro-2 cleanly.
+      const recoveredSecrets = await SshSecretsStore.load({
+        file: encryptedPath,
+        cipher: fakeCipher(false),
+        changed: () => {},
+        log: testLogger,
+      })
+      expect(recoveredSecrets.isReadOnly()).toBe(false)
+      expect(recoveredSecrets.get('cred-ro-1')).toEqual({ password: 'ssh-secret-keep-intact' })
+      const recoveredAdapter = new DesktopLocalSyncAdapter({
+        userDataPath: devA.userDataPath,
+        settings: devA.settings,
+        sshVault: devA.sshVault,
+        sshSecrets: recoveredSecrets,
+      })
+      const recoveredService = new ConfigSyncService({
+        userDataPath: devA.userDataPath,
+        getDeviceId: () => 'dev-ssh-ro-a',
+        getDeviceName: () => 'MacBook-SSH-RO',
+        getAccountStatus: () => PRO_ACCOUNT,
+        isCloudEnabled: () => true,
+        getAccessToken: async () => 'fake-access-token',
+        keyStore: devA.keyStore,
+        adapter: recoveredAdapter,
+        createBackend: () => vault,
+      })
+      await recoveredService.start()
+      try {
+        expect((await recoveredService.syncNow()).error).toBeNull()
+        expect(recoveredSecrets.get('cred-ro-1')).toEqual({ password: 'ssh-secret-keep-intact' })
+        expect(recoveredSecrets.get('cred-ro-2')).toEqual({ password: 'ssh-secret-from-b' })
+      } finally {
+        recoveredService.stop()
+      }
+
+      // 6. Newer-version ssh-secrets.json also marks secrets.ssh unavailable and preserves disk.
+      const newerDir = path.join(root, 'ssh-secrets-newer')
+      await mkdir(newerDir, { recursive: true })
+      const newerFile = path.join(newerDir, 'ssh-secrets.json')
+      const newerPayload = '{"version":2,"encrypted":true,"plainText":false,"payload":"eA=="}\n'
+      await writeFile(newerFile, newerPayload, 'utf8')
+      const newerSecrets = await SshSecretsStore.load({
+        file: newerFile,
+        cipher: fakeCipher(false),
+        changed: () => {},
+        log: testLogger,
+      })
+      expect(newerSecrets.isReadOnly()).toBe(true)
+      const newerAdapter = new DesktopLocalSyncAdapter({
+        userDataPath: newerDir,
+        settings: devA.settings,
+        sshSecrets: newerSecrets,
+      })
+      const newerInput = await newerAdapter.readLocalInput()
+      expect(newerInput.unavailableScopes).toContain('secrets.ssh')
+      expect(newerInput.secretsVault?.sshSecrets).toBeUndefined()
+      expect(await readFile(newerFile, 'utf8')).toBe(newerPayload)
+    } finally {
+      devA.service.stop()
+      devB.service.stop()
     }
   })
 })
