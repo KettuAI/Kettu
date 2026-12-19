@@ -2438,12 +2438,20 @@ export class TaskEngine implements TaskSessionHooks {
         refresh: stale,
       }
     }
+    const resolvedProject = resolveRemoteProject(target, specs.project, task.projectPath)
+    if ('blocked' in resolvedProject) {
+      return {
+        kind: 'blocked',
+        reason: resolvedProject.blocked,
+        refresh: stale,
+      }
+    }
     return {
       kind: 'remote',
       target,
       hostId: target.hostId,
       hostName: target.name,
-      projectPath: resolveRemoteProject(target, specs.project, task.projectPath),
+      projectPath: resolvedProject.projectPath,
     }
   }
 
@@ -4264,7 +4272,11 @@ export class TaskEngine implements TaskSessionHooks {
         }
         if (
           task.waiting.some((w) => {
-            if (w.blocked?.kind === 'host_offline' || w.blocked?.kind === 'host_unknown') {
+            if (
+              w.blocked?.kind === 'host_offline' ||
+              w.blocked?.kind === 'host_unknown' ||
+              w.blocked?.kind === 'project_unknown'
+            ) {
               return true
             }
             const step = stepOf(task.workflow, w.stepId)
@@ -6816,7 +6828,11 @@ export class TaskEngine implements TaskSessionHooks {
     } else {
       const waiting = task.waiting.find((w) => w.stepId === stepId)
       if (!waiting) throw new HostError('conflict', t('tasks.nothingToRetry'))
-      if (waiting.blocked?.kind === 'host_offline' || waiting.blocked?.kind === 'host_unknown') {
+      if (
+        waiting.blocked?.kind === 'host_offline' ||
+        waiting.blocked?.kind === 'host_unknown' ||
+        waiting.blocked?.kind === 'project_unknown'
+      ) {
         await this.refreshRemoteTargets(true)
       }
       waiting.blocked = null

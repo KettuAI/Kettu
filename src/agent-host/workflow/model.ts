@@ -316,6 +316,8 @@ function isBlocked(value: unknown): value is BlockedReason {
       return isString(value.host) && isNullableString(value.hostId)
     case 'host_unknown':
       return isString(value.host)
+    case 'project_unknown':
+      return isString(value.host) && isString(value.project)
     case 'pool_unavailable':
       return (
         typeof value.empty === 'boolean' &&

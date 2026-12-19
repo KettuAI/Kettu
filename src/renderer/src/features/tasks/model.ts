@@ -315,6 +315,8 @@ export function blockedText(
       return t('blocked.hostOffline', { host: reason.host })
     case 'host_unknown':
       return t('blocked.hostUnknown', { host: reason.host })
+    case 'project_unknown':
+      return t('blocked.projectUnknown', { host: reason.host, project: reason.project })
     case 'pool_unavailable': {
       if (reason.empty) return t('blocked.poolEmpty')
       const providers =

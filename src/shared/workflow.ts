@@ -598,6 +598,7 @@ export type BlockedReason =
   | { kind: 'picking'; roundId: string } // waits for that round's agent to pick
   | { kind: 'host_offline'; host: string; hostId: string | null } // 目标远端主机当前离线
   | { kind: 'host_unknown'; host: string } // 目标远端主机未找到或未配对
+  | { kind: 'project_unknown'; host: string; project: string } // Explicit remote project did not match on target host
   | { kind: 'pool_unavailable'; empty: boolean; issues: PoolCandidateDiagnostic[] }
   | {
       kind: 'pool_conflict'

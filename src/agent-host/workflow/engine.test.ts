@@ -10088,3 +10088,288 @@ steps:
     expect(h.store.get(task.id)!.rounds[0]!.state).toBe('working')
   })
 })
+
+describe('remote step explicit project guard (#7756)', () => {
+  function makeRemoteTarget(projects: { path: string; name: string }[]) {
+    return {
+      hostId: 'host-mini',
+      name: 'mac-mini',
+      platform: 'darwin' as const,
+      online: true,
+      self: false,
+      projects,
+      agents: [
+        {
+          id: 'codex' as const,
+          name: 'Codex',
+          harnessId: 'codex' as const,
+          harnessName: 'Codex',
+          ready: true,
+          status: 'ready' as const,
+          mcp: true,
+        },
+      ],
+      load: null,
+    }
+  }
+
+  function makeRemoteBridge(
+    getProjects: () => { path: string; name: string }[],
+    calls: HostBridgeCall[],
+  ) {
+    return {
+      selfHostId: () => 'host-local',
+      selfHostName: () => 'Local',
+      call: async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
+        calls.push(call)
+        if (call.kind === 'list_targets') {
+          return { ok: true, data: [makeRemoteTarget(getProjects())] }
+        }
+        if (call.kind === 'list_agents') {
+          return {
+            ok: true,
+            data: {
+              agents: [
+                {
+                  id: 'codex',
+                  name: 'Codex',
+                  harnessId: 'codex',
+                  harnessName: 'Codex',
+                  status: 'ready',
+                  offersFullAccess: true,
+                  models: [{ id: 'gpt', name: 'GPT', efforts: null }],
+                  efforts: null,
+                },
+              ],
+              roles: [],
+            },
+          }
+        }
+        if (call.kind === 'create_session') {
+          return {
+            ok: true,
+            data: {
+              id: `remote-s-${calls.length}`,
+              status: 'running',
+              projectPath: call.params.projectPath ?? '/remote/default',
+            },
+          }
+        }
+        return { ok: true, data: null }
+      },
+    }
+  }
+
+  it('blocks with project_unknown instead of falling back to a same-name remote repo, persists cleanly, and recovers on retry', async () => {
+    const workflow = [
+      'format: 1',
+      'name: Explicit remote project',
+      'steps:',
+      '  - id: build',
+      '    name: Build',
+      '    by: agent',
+      '    host: mac-mini',
+      '    project: ios-app',
+      '    prompt: Build the iOS repo remotely',
+      '    outcomes:',
+      '      - name: Done',
+      '        end: done',
+    ].join('\n')
+
+    const calls: HostBridgeCall[] = []
+    let remoteProjects = [{ path: '/remote/repo', name: 'repo' }]
+
+    const h = await harness({
+      workflows: { explicitRemote: workflow },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      projectPath: '/local/repo',
+      remote: makeRemoteBridge(() => remoteProjects, calls),
+    })
+
+    const task = await h.start('explicitRemote')
+    await h.settle()
+
+    const view = h.engine.get(task.id)
+    expect(view.rounds).toEqual([])
+    expect(calls.some((call) => call.kind === 'create_session')).toBe(false)
+    expect(view.waiting).toHaveLength(1)
+    expect(view.waiting[0]?.blocked).toEqual({
+      kind: 'project_unknown',
+      host: 'mac-mini',
+      project: 'ios-app',
+    })
+    expect(view.needs).toContainEqual({
+      kind: 'blocked',
+      stepId: 'build',
+      reason: { kind: 'project_unknown', host: 'mac-mini', project: 'ios-app' },
+    })
+    expect(view.steps.find((s) => s.id === 'build')?.state).toBe('needs_you')
+
+    // Persisted record must pass model validation so restarts preserve the blocked state.
+    const persisted = h.store.get(task.id)
+    expect(taskRecordOf(structuredClone(persisted))).not.toBeNull()
+
+    // Register the expected project on the remote host and retry: engine refreshes targets and dispatches there.
+    remoteProjects = [
+      { path: '/remote/repo', name: 'repo' },
+      { path: '/remote/mobile/ios-app', name: 'ios-app' },
+    ]
+    await h.engine.retry(task.id, 'build', null)
+    await h.settle()
+
+    const createCall = calls.find(
+      (call): call is Extract<HostBridgeCall, { kind: 'create_session' }> =>
+        call.kind === 'create_session',
+    )
+    expect(createCall).toBeDefined()
+    expect(createCall!.params.projectPath).toBe('/remote/mobile/ios-app')
+    expect(h.engine.get(task.id).waiting).toEqual([])
+  })
+
+  it('blocks when a task pin specifies an unmatched remote project even if a same-name remote repo exists', async () => {
+    const workflow = [
+      'format: 1',
+      'name: Pinned remote project',
+      'steps:',
+      '  - id: build',
+      '    name: Build',
+      '    by: agent',
+      '    host: mac-mini',
+      '    prompt: Build remotely',
+      '    outcomes:',
+      '      - name: Done',
+      '        end: done',
+    ].join('\n')
+
+    const calls: HostBridgeCall[] = []
+    const h = await harness({
+      workflows: { pinnedRemote: workflow },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      projectPath: '/local/repo',
+      remote: makeRemoteBridge(() => [{ path: '/remote/repo', name: 'repo' }], calls),
+    })
+
+    const [wf] = await h.library.list()
+    const task = await h.engine.start({
+      projectPath: '/local/repo',
+      workflowId: wf!.id,
+      text: 'Build with explicit pin project',
+      pace: 'balanced',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+      pins: {
+        build: {
+          agentId: 'codex',
+          model: 'gpt',
+          effort: null,
+          host: 'mac-mini',
+          project: 'missing-pin-project',
+        },
+      },
+    })
+    await h.settle()
+
+    expect(calls.some((call) => call.kind === 'create_session')).toBe(false)
+    expect(h.engine.get(task.id).waiting[0]?.blocked).toEqual({
+      kind: 'project_unknown',
+      host: 'mac-mini',
+      project: 'missing-pin-project',
+    })
+  })
+
+  it('preserves explicit project matches, absolute paths, and omitted-project fallback behavior', async () => {
+    const byNameWorkflow = [
+      'format: 1',
+      'name: Explicit name remote project',
+      'steps:',
+      '  - id: run',
+      '    name: Run',
+      '    by: agent',
+      '    host: mac-mini',
+      '    project: ios-app',
+      '    prompt: Build iOS',
+      '    outcomes:',
+      '      - name: Done',
+      '        end: done',
+    ].join('\n')
+    const absWorkflow = [
+      'format: 1',
+      'name: Abs remote project',
+      'steps:',
+      '  - id: run',
+      '    name: Run',
+      '    by: agent',
+      '    host: mac-mini',
+      '    project: /srv/custom-path',
+      '    prompt: Run on explicit abs path',
+      '    outcomes:',
+      '      - name: Done',
+      '        end: done',
+    ].join('\n')
+    const omittedWorkflow = [
+      'format: 1',
+      'name: Omitted remote project',
+      'steps:',
+      '  - id: run',
+      '    name: Run',
+      '    by: agent',
+      '    host: mac-mini',
+      '    prompt: Run with omitted project',
+      '    outcomes:',
+      '      - name: Done',
+      '        end: done',
+    ].join('\n')
+
+    const calls: HostBridgeCall[] = []
+    let remoteProjects = [
+      { path: '/remote/repo', name: 'repo' },
+      { path: '/remote/mobile/ios-app', name: 'ios-app' },
+    ]
+    const h = await harness({
+      workflows: {
+        byNameRemote: byNameWorkflow,
+        absRemote: absWorkflow,
+        omittedRemote: omittedWorkflow,
+      },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      projectPath: '/local/repo',
+      remote: makeRemoteBridge(() => remoteProjects, calls),
+    })
+
+    const t1 = await h.start('byNameRemote')
+    await h.settle()
+    const t2 = await h.start('absRemote')
+    await h.settle()
+    const t3 = await h.start('omittedRemote')
+    await h.settle()
+
+    // When project is omitted and remote has no matching basename, projectPath stays null.
+    remoteProjects = [{ path: '/remote/other', name: 'other' }]
+    const hNoMatch = await harness({
+      workflows: { omittedRemote: omittedWorkflow },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      projectPath: '/local/repo',
+      remote: makeRemoteBridge(() => remoteProjects, calls),
+    })
+    const t4 = await hNoMatch.start('omittedRemote')
+    await hNoMatch.settle()
+
+    const createPaths = calls
+      .filter(
+        (call): call is Extract<HostBridgeCall, { kind: 'create_session' }> =>
+          call.kind === 'create_session',
+      )
+      .map((call) => call.params.projectPath)
+
+    expect(createPaths).toEqual([
+      '/remote/mobile/ios-app',
+      '/srv/custom-path',
+      '/remote/repo',
+      null,
+    ])
+    expect(h.engine.get(t1.id).waiting).toEqual([])
+    expect(h.engine.get(t2.id).waiting).toEqual([])
+    expect(h.engine.get(t3.id).waiting).toEqual([])
+    expect(hNoMatch.engine.get(t4.id).waiting).toEqual([])
+  })
+})

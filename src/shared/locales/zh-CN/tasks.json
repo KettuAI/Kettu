@@ -147,6 +147,7 @@
     "picking": "它在等前一步选人。",
     "hostOffline": "主机“{{host}}”当前离线，重新连上后自动开始。",
     "hostUnknown": "主机“{{host}}”未与这台电脑配对，请先配对或固定到其他主机。",
+    "projectUnknown": "主机“{{host}}”上未找到项目“{{project}}”。请核对步骤的远端项目配置，或在该主机上添加该项目后重试。",
     "pin": "切换智能体 / 自定义模型…",
     "runLocal": "转到本机续跑",
     "ignoreLimit": "忽略限额继续",
