@@ -1,16 +1,24 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createUnsavedGuardController } from './unsaved-guard'
-import type { Workflow } from './workflow'
+import type { WireWorkflowEntry, Workflow } from './workflow'
 import { defaultWorkflowYaml, inspectWorkflowYaml, patchWorkflowMeta } from './workflow-ast'
 import {
   isWorkflowDraftDirty,
+  isWorkflowEditorDirty,
+  isWorkflowEditorReady,
   normalizeWorkflowDraftYaml,
   resolveWorkflowAiPlanProjectPath,
   resolveWorkflowAiRewrite,
+  resolveWorkflowEditorInitialYaml,
+  resolveWorkflowEditorLoadState,
+  resolveWorkflowEditorRead,
+  resolveWorkflowEditorReadError,
+  resolveWorkflowEditorSaveGuard,
   resolveWorkflowRunNowTarget,
   resolveWorkflowValidationError,
   selectWorkflowEditorProject,
   type WorkflowEditorProjectCandidate,
+  type WorkflowEditorReadRecord,
 } from './workflow-editor'
 
 const HOST_LINUX = '0123456789abcdef0123456789abcdef'
@@ -343,6 +351,269 @@ describe('workflow-editor shared helpers (#6398, #6410)', () => {
 
       expect(leave).not.toHaveBeenCalled()
       expect(ctrl.hasDirty('main')).toBe(true)
+    })
+  })
+
+  describe('existing workflow read failure overwrite guard (#7689)', () => {
+    const makeEntry = (overrides: Partial<WireWorkflowEntry> = {}): WireWorkflowEntry => ({
+      id: 'deploy-prod',
+      source: 'user',
+      workflow: VALID_WORKFLOW,
+      name: 'Deploy Prod',
+      problems: [],
+      approval: 'approved',
+      hash: 'a'.repeat(64),
+      origin: null,
+      file: '/workflows/deploy-prod.yaml',
+      addedAt: 1_700_000_000,
+      approvedAt: 1_700_000_000,
+      changedAt: null,
+      pins: {},
+      enabled: true,
+      ...overrides,
+    })
+
+    it('uses the default template only for new workflows and keeps existing workflows empty until loaded', () => {
+      expect(resolveWorkflowEditorInitialYaml(null)).toBe(defaultWorkflowYaml())
+      expect(resolveWorkflowEditorInitialYaml('deploy-prod')).toBe('')
+    })
+
+    it('rejects null, empty, and whitespace-only workflows.read payloads instead of falling back to the default template', () => {
+      expect(
+        resolveWorkflowEditorRead({
+          entry: makeEntry({
+            workflow: null,
+            problems: [{ at: '', message: 'Could not read workflow file: EACCES' }],
+          }),
+          text: null,
+        }),
+      ).toEqual({
+        ok: false,
+        reason: 'empty',
+        message: 'Could not read workflow file: EACCES',
+      })
+
+      expect(
+        resolveWorkflowEditorRead({
+          entry: makeEntry({ workflow: null, problems: [{ at: '', message: '   ' }] }),
+          text: '',
+        }),
+      ).toEqual({
+        ok: false,
+        reason: 'empty',
+        message: null,
+      })
+
+      expect(
+        resolveWorkflowEditorRead({
+          entry: makeEntry({ workflow: null, problems: [] }),
+          text: '   \n\t  ',
+        }),
+      ).toEqual({
+        ok: false,
+        reason: 'empty',
+        message: null,
+      })
+
+      expect(resolveWorkflowEditorReadError('  Request timed out  ')).toEqual({
+        ok: false,
+        reason: 'error',
+        message: 'Request timed out',
+      })
+      expect(resolveWorkflowEditorReadError('   ')).toEqual({
+        ok: false,
+        reason: 'error',
+        message: null,
+      })
+    })
+
+    it('accepts non-empty workflows.read payloads including files carrying validation problems', () => {
+      const brokenYaml = 'format: 2\nname: Deploy Prod\nsteps: []\n'
+      const entry = makeEntry({
+        workflow: null,
+        problems: [{ at: 'steps', message: 'must have at least one step' }],
+      })
+      expect(resolveWorkflowEditorRead({ entry, text: brokenYaml })).toEqual({
+        ok: true,
+        entry,
+        text: brokenYaml,
+      })
+    })
+
+    it('blocks save, save-as-copy, run-now, and dirty prompts while loading or after read failure', () => {
+      const loadKey = ':deploy-prod'
+      const loadingState = resolveWorkflowEditorLoadState(loadKey, null)
+      expect(loadingState).toEqual({ kind: 'loading' })
+      expect(isWorkflowEditorReady(loadingState)).toBe(false)
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: loadingState,
+          workflowId: 'deploy-prod',
+          entryId: null,
+          isPlugin: false,
+          asCopy: false,
+        }),
+      ).toEqual({ allowed: false })
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: loadingState,
+          workflowId: 'deploy-prod',
+          entryId: 'deploy-prod',
+          isPlugin: false,
+          asCopy: true,
+        }),
+      ).toEqual({ allowed: false })
+      expect(isWorkflowEditorDirty(loadingState, defaultWorkflowYaml(), '')).toBe(false)
+
+      const failedReadRecord: WorkflowEditorReadRecord = {
+        key: loadKey,
+        status: 'error',
+        reason: 'error',
+        message: 'Host disconnected',
+      }
+      const errorState = resolveWorkflowEditorLoadState(loadKey, failedReadRecord)
+      expect(errorState).toEqual({
+        kind: 'error',
+        reason: 'error',
+        message: 'Host disconnected',
+      })
+      expect(isWorkflowEditorReady(errorState)).toBe(false)
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: errorState,
+          workflowId: 'deploy-prod',
+          entryId: 'deploy-prod',
+          isPlugin: false,
+          asCopy: false,
+        }),
+      ).toEqual({ allowed: false })
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: errorState,
+          workflowId: 'deploy-prod',
+          entryId: 'deploy-prod',
+          isPlugin: false,
+          asCopy: true,
+        }),
+      ).toEqual({ allowed: false })
+      expect(isWorkflowEditorDirty(errorState, defaultWorkflowYaml(), '')).toBe(false)
+
+      const emptyReadRecord: WorkflowEditorReadRecord = {
+        key: loadKey,
+        status: 'error',
+        reason: 'empty',
+        message: 'The workflow file is gone.',
+      }
+      const emptyState = resolveWorkflowEditorLoadState(loadKey, emptyReadRecord)
+      expect(emptyState).toEqual({
+        kind: 'error',
+        reason: 'empty',
+        message: 'The workflow file is gone.',
+      })
+      expect(isWorkflowEditorReady(emptyState)).toBe(false)
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: emptyState,
+          workflowId: 'deploy-prod',
+          entryId: null,
+          isPlugin: false,
+          asCopy: false,
+        }),
+      ).toEqual({ allowed: false })
+
+      // A ready record for another workflow never unlocks the newly opened workflow.
+      const staleReadyRecord: WorkflowEditorReadRecord = {
+        key: ':other-workflow',
+        status: 'ready',
+      }
+      const switchedState = resolveWorkflowEditorLoadState(loadKey, staleReadyRecord)
+      expect(switchedState).toEqual({ kind: 'loading' })
+      expect(isWorkflowEditorReady(switchedState)).toBe(false)
+    })
+
+    it('preserves new workflow creation and normal existing workflow edit/retry/save flows', () => {
+      // Brand-new workflow is immediately ready and creates a new ID on save.
+      const newState = resolveWorkflowEditorLoadState(null, null)
+      expect(newState).toEqual({ kind: 'ready' })
+      expect(isWorkflowEditorReady(newState)).toBe(true)
+      const initialNewYaml = resolveWorkflowEditorInitialYaml(null)
+      expect(isWorkflowEditorDirty(newState, initialNewYaml, initialNewYaml)).toBe(false)
+      expect(
+        isWorkflowEditorDirty(
+          newState,
+          patchWorkflowMeta(initialNewYaml, { name: 'Custom Flow' }),
+          initialNewYaml,
+        ),
+      ).toBe(true)
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: newState,
+          workflowId: null,
+          entryId: null,
+          isPlugin: false,
+          asCopy: false,
+        }),
+      ).toEqual({ allowed: true, targetId: undefined })
+
+      // Existing workflow: failed read -> retry (loading) -> successful read -> edit -> save.
+      const loadKey = `${HOST_LINUX}:deploy-prod`
+      let record: WorkflowEditorReadRecord | null = {
+        key: loadKey,
+        status: 'error',
+        reason: 'error',
+        message: 'Temporary timeout',
+      }
+      expect(resolveWorkflowEditorLoadState(loadKey, record).kind).toBe('error')
+
+      // Retry clears the error record back to loading.
+      record = null
+      expect(resolveWorkflowEditorLoadState(loadKey, record)).toEqual({ kind: 'loading' })
+
+      // Retry succeeds with real file YAML.
+      const diskYaml = patchWorkflowMeta(defaultWorkflowYaml(), { name: 'Deploy Prod' })
+      const readOutcome = resolveWorkflowEditorRead({ entry: makeEntry(), text: diskYaml })
+      expect(readOutcome.ok).toBe(true)
+      record = { key: loadKey, status: 'ready' }
+      const readyState = resolveWorkflowEditorLoadState(loadKey, record)
+      expect(readyState).toEqual({ kind: 'ready' })
+      expect(isWorkflowEditorReady(readyState)).toBe(true)
+      expect(isWorkflowEditorDirty(readyState, diskYaml, diskYaml)).toBe(false)
+      expect(
+        isWorkflowEditorDirty(
+          readyState,
+          patchWorkflowMeta(diskYaml, { name: 'Deploy Prod v2' }),
+          diskYaml,
+        ),
+      ).toBe(true)
+
+      // Regular save targets the loaded workflow ID; save-as-copy and plugin saves omit workflowId.
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: readyState,
+          workflowId: 'deploy-prod',
+          entryId: 'deploy-prod',
+          isPlugin: false,
+          asCopy: false,
+        }),
+      ).toEqual({ allowed: true, targetId: 'deploy-prod' })
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: readyState,
+          workflowId: 'deploy-prod',
+          entryId: 'deploy-prod',
+          isPlugin: false,
+          asCopy: true,
+        }),
+      ).toEqual({ allowed: true, targetId: undefined })
+      expect(
+        resolveWorkflowEditorSaveGuard({
+          loadState: readyState,
+          workflowId: 'deploy-prod',
+          entryId: 'deploy-prod',
+          isPlugin: true,
+          asCopy: false,
+        }),
+      ).toEqual({ allowed: true, targetId: undefined })
     })
   })
 })
