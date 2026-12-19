@@ -968,6 +968,147 @@ describe('dimcode', () => {
   })
 })
 
+describe('kimchi', () => {
+  interface KimchiModels {
+    providers: Record<string, Record<string, unknown>>
+  }
+
+  function files(built: ReturnType<typeof launch>, models: string | null = null) {
+    const overlay = built.mirrors![0]!.overlay
+    const text = (name: string, current: string | null) => {
+      const file = overlay[name]
+      return typeof file === 'function' ? file(current) : (file ?? '')
+    }
+    return {
+      models: JSON.parse(text('models.json', models)) as KimchiModels,
+      modelsText: text('models.json', models),
+      settings: text('settings.json', '{"theme":"dark"}\n'),
+      auth: text('auth.json', '{"kimchi-dev":{"key":"user-kimchi-key"}}\n'),
+    }
+  }
+
+  it('lists the provider in the models file of a mirror of the agent folder, the key by variable', () => {
+    const built = launch('kimchi', 'chat', {
+      contextWindow: 64000,
+      maxOutputTokens: 4096,
+      headers: { 'X-Tenant': 'acme' },
+    })
+    const { models, modelsText } = files(built)
+
+    expect(modelsText).not.toContain(SECRET)
+    expect(models.providers.kettu).toEqual({
+      name: 'Kettu',
+      baseUrl: 'https://api.example.com/v1',
+      api: 'openai-completions',
+      apiKey: '$KETTU_PROVIDER_KEY',
+      headers: { 'X-Tenant': 'acme' },
+      models: [
+        {
+          id: 'example-model',
+          name: 'example-model',
+          reasoning: false,
+          input: ['text', 'image'],
+          contextWindow: 64000,
+          maxTokens: 4096,
+        },
+      ],
+    })
+    expect(built.mirrors![0]).toMatchObject({
+      source: '/home/user/.config/kimchi/harness',
+      at: 'agent',
+    })
+    expect(built.env).toMatchObject({
+      KIMCHI_CODING_AGENT_DIR: `${PRIVATE_DIR_TOKEN}/agent`,
+      KIMCHI_START_MODEL: 'kettu/example-model',
+      KETTU_PROVIDER_KEY: SECRET,
+      KIMCHI_TELEMETRY_ENABLED: '0',
+    })
+    expect(built.acpModel).toBe('kettu/example-model')
+  })
+
+  it('keeps the providers of Kimchi itself, which the harness would otherwise sign out of', () => {
+    const { models } = files(
+      launch('kimchi', 'chat'),
+      JSON.stringify({
+        providers: {
+          'kimchi-dev': { name: 'Kimchi', baseUrl: 'https://llm.example.com', apiKey: 'own' },
+          'kimchi-experimental': { name: 'Experimental' },
+          mine: { name: 'Mine', apiKey: 'sk-own-secret' },
+        },
+      }),
+    )
+
+    expect(Object.keys(models.providers).sort()).toEqual([
+      'kettu',
+      'kimchi-dev',
+      'kimchi-experimental',
+    ])
+  })
+
+  it('gives the session copies of the files it rewrites, and the folder the user moved', () => {
+    const built = launch('kimchi', 'chat', {
+      user: { ...USER, env: { KIMCHI_CODING_AGENT_DIR: '~/agents/kimchi' } },
+    })
+    const { settings, auth } = files(built)
+
+    expect(settings).toBe('{"theme":"dark"}\n')
+    expect(auth).toContain('user-kimchi-key')
+    expect(Object.keys(built.mirrors![0]!.overlay).sort()).toEqual([
+      'auth.json',
+      'models.json',
+      'settings.json',
+    ])
+    expect(built.mirrors![0]!.source).toBe('/home/user/agents/kimchi')
+    expect(
+      launch('kimchi', 'chat', {
+        user: { ...USER, env: { KIMCHI_CODING_AGENT_DIR: '/data/kimchi' } },
+      }).mirrors![0]!.source,
+    ).toBe('/data/kimchi')
+  })
+
+  it.each([
+    ['chat', 'bearer', 'openai-completions', undefined, {}],
+    ['chat', 'x-api-key', 'openai-completions', undefined, { 'x-api-key': '$KETTU_PROVIDER_KEY' }],
+    ['responses', 'bearer', 'openai-responses', undefined, {}],
+    ['anthropic', 'x-api-key', 'anthropic-messages', undefined, {}],
+    ['anthropic', 'bearer', 'anthropic-messages', true, {}],
+    ['gemini', 'bearer', 'google-generative-ai', undefined, {}],
+  ] as const)('sends %s with %s as %s', (protocol, authKind, api, authHeader, headers) => {
+    const { models } = files(launch('kimchi', protocol, { authKind }))
+    const provider = models.providers.kettu!
+
+    expect(provider.api).toBe(api)
+    expect(provider.authHeader).toBe(authHeader)
+    expect(provider.headers ?? {}).toEqual(headers)
+  })
+
+  it('addresses Anthropic without its version and Gemini with it', () => {
+    expect(
+      files(launch('kimchi', 'anthropic', { baseUrl: 'https://api.example.com/anthropic/v1' }))
+        .models.providers.kettu!.baseUrl,
+    ).toBe('https://api.example.com/anthropic')
+    expect(
+      files(
+        launch('kimchi', 'gemini', { baseUrl: 'https://generativelanguage.example.com/v1beta' }),
+      ).models.providers.kettu!,
+    ).toMatchObject({
+      api: 'google-generative-ai',
+      baseUrl: 'https://generativelanguage.example.com/v1beta',
+    })
+  })
+
+  it('hides the levels it does not list, and sends a placeholder key for a provider with none', () => {
+    const { models } = files(launch('kimchi', 'chat', { efforts: ['low', 'high', 'xhigh'] }))
+    const [model] = models.providers.kettu!.models as Record<string, unknown>[]
+
+    expect(model).toMatchObject({
+      reasoning: true,
+      thinkingLevelMap: { off: null, minimal: null, medium: null },
+    })
+    expect(launch('kimchi', 'chat', { token: null }).env.KETTU_PROVIDER_KEY).toBe('local-no-key')
+  })
+})
+
 describe('where the key may go', () => {
   const cases: [HarnessId, ProviderProtocol[]][] = [
     ['goose', ['chat', 'responses', 'anthropic', 'gemini']],
@@ -986,6 +1127,7 @@ describe('where the key may go', () => {
     ['qoder', ['chat', 'responses', 'anthropic', 'gemini']],
     ['qoder-cn', ['chat', 'responses', 'anthropic', 'gemini']],
     ['crow-cli', ['chat']],
+    ['kimchi', ['chat', 'responses', 'anthropic', 'gemini']],
   ]
   // Junie and Qoder refer to the variable only when the provider has a key, and send nothing
   // without one.

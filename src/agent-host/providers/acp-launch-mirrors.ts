@@ -10,12 +10,14 @@ import { parse } from 'jsonc-parser'
 import { isMap, parseDocument } from 'yaml'
 import type { AcpProviderLaunch, AcpProviderLaunchInput } from './acp-launch'
 import {
+  hasHeader,
   KEY_VARIABLE,
   keyOf,
   keyed,
   requireUser,
   trimSlashes,
   unsupported,
+  withoutVersion,
 } from './acp-launch-common'
 import { PRIVATE_DIR_TOKEN } from './private-run'
 
@@ -274,12 +276,136 @@ function dimcode(input: AcpProviderLaunchInput): AcpProviderLaunch {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Kimchi: `models.json` of its agent folder, which the session gets a mirror of. The harness
+// takes its start model from a variable and carries on with the user's own model when it cannot
+// honour it, and deletes a sign-in whose provider its models file does not list, so the launch
+// names the model it needs and keeps the user's Kimchi providers in the file.
+
+const KIMCHI_HOME_FOLDER = 'agent'
+const KIMCHI_PROVIDER = 'kettu'
+const KIMCHI_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
+
+/** The user's models file reduced to the providers of Kimchi's own, whose sign-ins hang on them. */
+function kimchiOwnProviders(current: string | null): Record<string, unknown> {
+  const providers = settingsOf(current).providers
+  if (typeof providers !== 'object' || providers === null || Array.isArray(providers)) return {}
+  return Object.fromEntries(
+    Object.entries(providers as Record<string, unknown>).filter(([name]) =>
+      name.startsWith('kimchi-'),
+    ),
+  )
+}
+
+function kimchi(input: AcpProviderLaunchInput): AcpProviderLaunch {
+  const user = requireUser(input)
+  const hasKey = keyed(input)
+  let api: string
+  let baseUrl = trimSlashes(input.baseUrl)
+  switch (input.protocol) {
+    case 'chat':
+      api = 'openai-completions'
+      break
+    case 'responses':
+      api = 'openai-responses'
+      break
+    case 'anthropic':
+      api = 'anthropic-messages'
+      // It adds `/v1/messages` to the base.
+      baseUrl = withoutVersion(input.baseUrl)
+      break
+    case 'gemini': {
+      api = 'google-generative-ai'
+      const { base, version } = splitGeminiEndpoint(input.baseUrl)
+      baseUrl = `${base}/${version}`
+      break
+    }
+  }
+  const reference = `$${KEY_VARIABLE}`
+  const headers: Record<string, string> = { ...input.headers }
+  // The harness sends a bearer key on the OpenAI protocols and its own header on Anthropic's, and
+  // another scheme is added to that one. Gemini's key is always its own header.
+  const openAi = input.protocol === 'chat' || input.protocol === 'responses'
+  if (hasKey && input.authKind === 'x-api-key' && openAi && !hasHeader(headers, 'x-api-key')) {
+    headers['x-api-key'] = reference
+  }
+  const efforts = (input.efforts ?? []).filter((level) =>
+    (KIMCHI_LEVELS as readonly string[]).includes(level),
+  )
+  const model: Record<string, unknown> = {
+    id: input.model,
+    name: input.model,
+    reasoning: efforts.length > 0,
+    input: ['text', 'image'],
+    ...(input.contextWindow ? { contextWindow: input.contextWindow } : {}),
+    ...(input.maxOutputTokens ? { maxTokens: input.maxOutputTokens } : {}),
+    ...(efforts.length > 0
+      ? {
+          // The levels left out are hidden from the picker.
+          thinkingLevelMap: Object.fromEntries(
+            KIMCHI_LEVELS.filter((level) => !efforts.includes(level)).map((level) => [level, null]),
+          ),
+        }
+      : {}),
+  }
+  const provider: Record<string, unknown> = {
+    name: 'Kettu',
+    baseUrl,
+    api,
+    // The harness expands the variable; a provider's models are hidden when it comes out empty.
+    apiKey: reference,
+    ...(hasKey && input.authKind === 'bearer' && input.protocol === 'anthropic'
+      ? { authHeader: true }
+      : {}),
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    models: [model],
+  }
+  const moved = user.env.KIMCHI_CODING_AGENT_DIR?.trim()
+  const source = moved
+    ? moved.startsWith('~')
+      ? path.join(user.home, moved.slice(1))
+      : moved
+    : path.join(user.home, '.config', 'kimchi', 'harness')
+  const modelName = `${KIMCHI_PROVIDER}/${input.model}`
+  return {
+    env: {
+      KIMCHI_CODING_AGENT_DIR: `${PRIVATE_DIR_TOKEN}/${KIMCHI_HOME_FOLDER}`,
+      KIMCHI_START_MODEL: modelName,
+      [KEY_VARIABLE]: keyOf(input),
+      // What it would send to its own servers with the user's account.
+      KIMCHI_NO_UPDATE_CHECK: '1',
+      KIMCHI_TELEMETRY_ENABLED: '0',
+      KIMCHI_PERF_TELEMETRY: '0',
+      KIMCHI_MEMORY_CAPTURE: 'off',
+      KIMCHI_PR_COST_REPORTING: '0',
+      KIMCHI_REMOTE_RUN: '0',
+    },
+    mirrors: [
+      {
+        source,
+        at: KIMCHI_HOME_FOLDER,
+        overlay: {
+          'models.json': (current) =>
+            `${JSON.stringify({ providers: { ...kimchiOwnProviders(current), [KIMCHI_PROVIDER]: provider } }, null, 2)}\n`,
+          // It rewrites these two at every start, and a model change writes its choice to the
+          // settings, so the session gets copies of its own.
+          'settings.json': (current) => current ?? '{}\n',
+          'auth.json': (current) => current ?? '{}\n',
+        },
+      },
+    ],
+    acpModel: modelName,
+  }
+}
+
 export function buildMirroredLaunch(input: AcpProviderLaunchInput): AcpProviderLaunch | null {
   switch (input.harnessId) {
     case 'qoder':
       return qoder(input, QODER_EDITIONS.qoder)
     case 'qoder-cn':
       return qoder(input, QODER_EDITIONS['qoder-cn'])
+    case 'kimchi':
+      return kimchi(input)
     case 'crow-cli':
       return crowCli(input)
     case 'dimcode':

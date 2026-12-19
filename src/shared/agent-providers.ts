@@ -145,6 +145,7 @@ export const HARNESS_SUPPORTED_PROTOCOLS: Partial<Record<HarnessId, readonly Pro
     'qoder-cn': ['chat', 'responses', 'anthropic', 'gemini'],
     'crow-cli': ['chat'],
     dimcode: ['chat', 'responses', 'anthropic', 'gemini'],
+    kimchi: ['chat', 'responses', 'anthropic', 'gemini'],
   }
 
 /** What a harness can send on one protocol on its own, from its own settings. */
@@ -189,6 +190,16 @@ function noEnvNames(headers: Readonly<Record<string, string>>): boolean {
 /** Junie expands `${NAME}` in a header's value, so a value that holds one cannot be sent as it is. */
 function noReferences(headers: Readonly<Record<string, string>>): boolean {
   return Object.values(headers).every((value) => !value.includes('${'))
+}
+
+/**
+ * Kimchi runs a header value that starts with `!` as a command, and replaces one that is the name
+ * of a variable, written with a `$`, by what the variable holds.
+ */
+function noKimchiExpansion(headers: Readonly<Record<string, string>>): boolean {
+  return Object.values(headers).every(
+    (value) => !value.startsWith('!') && !/^\$[A-Za-z_]/.test(value),
+  )
 }
 
 /**
@@ -280,6 +291,14 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
       headers: true,
       endpoint: (url) => splitGeminiEndpoint(url).version.toLowerCase() === 'v1beta',
     },
+  },
+  // It sends a bearer key on the OpenAI protocols and its own header on the others, and the other
+  // scheme as well when a provider needs it.
+  kimchi: {
+    chat: { auth: ANY_AUTH, headers: noKimchiExpansion },
+    responses: { auth: ANY_AUTH, headers: noKimchiExpansion },
+    anthropic: { auth: ANY_AUTH, headers: noKimchiExpansion },
+    gemini: { auth: ANY_AUTH, headers: noKimchiExpansion },
   },
   // crow-cli's OpenAI client sends a bearer key and has no setting for headers.
   'crow-cli': { chat: { auth: BEARER, headers: false } },
@@ -790,6 +809,8 @@ const CODEBUDDY_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'hi
 const QODER_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
 const QODER_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const DIMCODE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+const KIMCHI_EFFORT_LEVELS: readonly string[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
+const KIMCHI_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
 const VIBE_EFFORT_LEVELS: readonly string[] = ['off', 'low', 'medium', 'high', 'max']
 const VIBE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
 
@@ -826,6 +847,8 @@ export function providerEffortOptionId(harnessId: HarnessId): string | null {
       return 'reasoning_effort'
     case 'dimcode':
       return 'thought_level'
+    case 'kimchi':
+      return 'reasoning_effort'
     default:
       return null
   }
@@ -931,6 +954,14 @@ export function providerModelEffortLevels(
         if (levels.length > 0) return levels
       }
       if (model?.reasoning === true) return [...QODER_DEFAULT_EFFORT_LEVELS]
+      return []
+    }
+    case 'kimchi': {
+      if (model?.reasoningLevels && model.reasoningLevels.length > 0) {
+        const levels = normalize(model.reasoningLevels, KIMCHI_EFFORT_LEVELS, { none: 'off' })
+        if (levels.length > 0) return levels
+      }
+      if (model?.reasoning === true) return [...KIMCHI_DEFAULT_EFFORT_LEVELS]
       return []
     }
     case 'dimcode': {

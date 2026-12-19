@@ -14,6 +14,7 @@ import { DIMCODE } from '../agents/dimcode'
 import { FAST_AGENT } from '../agents/fast-agent'
 import { GOOSE } from '../agents/goose'
 import { JUNIE } from '../agents/junie'
+import { KIMCHI } from '../agents/kimchi'
 import { MINION } from '../agents/minion'
 import { MISTRAL_VIBE } from '../agents/mistral-vibe'
 import { POOLSIDE } from '../agents/poolside'
@@ -285,6 +286,7 @@ describe('a session on a model provider and one off it, per harness', () => {
     ['qoder-cn', QODER_CN, 'chat'],
     ['crow-cli', CROW_CLI, 'chat'],
     ['dimcode', DIMCODE, 'chat'],
+    ['kimchi', KIMCHI, 'chat'],
   ]
 
   it.each(harnesses)(
