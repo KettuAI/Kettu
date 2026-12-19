@@ -379,4 +379,30 @@ describe('removeLinks', () => {
       expect(await readFile(path.join(user, 'sessions', 'one.jsonl'), 'utf8')).toBe('turn')
     },
   )
+
+  it('falls back to rmdir when unlinking a Windows directory junction throws EPERM or EISDIR', async () => {
+    const root = path.join(os.tmpdir(), 'virtual-win-mirror')
+    const rmdirs: string[] = []
+    const unlinks: string[] = []
+    await removeLinks(root, {
+      readdir: async () => ['hermes-agent', 'skills', 'SOUL.md'],
+      lstat: async () => ({ isSymbolicLink: () => true, isDirectory: () => false }),
+      unlink: async (entry) => {
+        const name = path.basename(entry)
+        if (name === 'hermes-agent') {
+          throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' })
+        }
+        if (name === 'skills') {
+          throw Object.assign(new Error('illegal operation on a directory'), { code: 'EISDIR' })
+        }
+        unlinks.push(name)
+      },
+      rmdir: async (entry) => {
+        rmdirs.push(path.basename(entry))
+      },
+    })
+
+    expect(rmdirs).toEqual(['hermes-agent', 'skills'])
+    expect(unlinks).toEqual(['SOUL.md'])
+  })
 })

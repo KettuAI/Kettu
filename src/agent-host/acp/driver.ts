@@ -492,6 +492,7 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
                   run.env,
                   platform,
                 ),
+                platform,
                 log: (level, message) => context.hooks.log(level, message),
               }),
           },

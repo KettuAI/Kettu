@@ -4695,6 +4695,7 @@ export class AgentHost {
     // A daemon such a session left running reads its folder, so it is stopped first.
     const runsFolder = privateRunsFolder(options.userDataPath)
     await stopLeftoverGateways(runsFolder, {
+      platform: options.platform,
       log: (level, message) => writeLog(level, 'host', message),
     }).catch((error: unknown) =>
       writeLog(

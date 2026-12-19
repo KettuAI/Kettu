@@ -14,6 +14,7 @@ import {
   readdir,
   readFile,
   readlink,
+  rmdir,
   stat,
   symlink,
   unlink,
@@ -275,6 +276,7 @@ export interface RemoveLinksOps {
   readdir?: (dir: string) => Promise<string[]>
   lstat?: (entry: string) => Promise<Pick<Stats, 'isSymbolicLink' | 'isDirectory'>>
   unlink?: (entry: string) => Promise<void>
+  rmdir?: (entry: string) => Promise<void>
 }
 
 /**
@@ -286,6 +288,7 @@ export async function removeLinks(folder: string, ops: RemoveLinksOps = {}): Pro
   const list = ops.readdir ?? readEntries
   const statEntry = ops.lstat ?? lstat
   const unlinkEntry = ops.unlink ?? unlink
+  const rmdirEntry = ops.rmdir ?? rmdir
   let names: string[]
   try {
     names = await list(folder)
@@ -301,7 +304,13 @@ export async function removeLinks(folder: string, ops: RemoveLinksOps = {}): Pro
       continue
     }
     if (info.isSymbolicLink()) {
-      await unlinkEntry(entry).catch(() => {})
+      await unlinkEntry(entry).catch(async (error: unknown) => {
+        const code = errorCode(error)
+        // On Windows, NTFS directory junctions and directory symlinks are removed with rmdir.
+        if (code === 'EPERM' || code === 'EISDIR') {
+          await rmdirEntry(entry).catch(() => {})
+        }
+      })
     } else if (info.isDirectory()) {
       await removeLinks(entry, ops)
     }

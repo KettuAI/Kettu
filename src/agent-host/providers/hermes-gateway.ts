@@ -5,11 +5,13 @@
 // left behind. Nothing here ever stops a daemon that is not recorded in a home of Kettu's own, and
 // a recorded process is only signalled once it proves to be the gateway of that very home.
 
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import type { Env } from '../find-command'
+import { spawnArguments } from '../agent-process'
+import { deleteEnv, needsShell, type Env } from '../find-command'
+import { runTool } from '../process-tree'
 
 /** A process a harness starts on its own for a session on a model provider and leaves running. */
 export interface ProviderDaemon {
@@ -35,12 +37,17 @@ const CONTROL_FILES: readonly string[] = [
 
 /** How long `hermes gateway stop` may take, it being given up on after that. */
 const STOP_COMMAND_TIMEOUT_MS = 20_000
-/** How long a gateway has to leave after SIGTERM, and after SIGKILL. */
+/** How long a Windows CIM query or `taskkill` call may take before timing out. */
+const WINDOWS_INSPECT_TIMEOUT_MS = 10_000
+const WINDOWS_TASKKILL_TIMEOUT_MS = 10_000
+/** How long a gateway has to leave after SIGTERM, and after SIGKILL / taskkill. */
 const TERM_GRACE_MS = 5_000
 const KILL_GRACE_MS = 2_000
 const POLL_MS = 100
 /** The start of a process is read in whole seconds, so a record's time gets this much room. */
 const START_TOLERANCE_MS = 2_000
+// Windows file times count 100 ns intervals from 1601-01-01T00:00:00Z.
+const FILETIME_EPOCH_MS = 11_644_473_600_000
 
 export interface GatewayRecord {
   pid: number
@@ -66,6 +73,8 @@ export interface GatewayDeps {
   /** Whether a process with `pid` runs. */
   alive(pid: number): boolean
   signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void
+  /** Ends a process and its descendants on Windows (`taskkill /T /F /PID`). */
+  killTree?(pid: number): Promise<void>
   sleep(ms: number): Promise<void>
   /** Runs `hermes` and resolves once it ended or `timeoutMs` passed; never rejects. */
   run(
@@ -78,20 +87,32 @@ export interface GatewayDeps {
   ownPid: number
 }
 
+function stripWindowsExtendedPrefix(value: string): string {
+  if (value.startsWith('\\\\?\\UNC\\') || value.startsWith('\\\\?\\unc\\')) {
+    return `\\\\${value.slice('\\\\?\\UNC\\'.length)}`
+  }
+  if (value.startsWith('\\\\?\\')) return value.slice('\\\\?\\'.length)
+  return value
+}
+
 function samePath(a: string, b: string, platform: Platform): boolean {
   const paths = platform === 'win32' ? path.win32 : path.posix
-  const left = paths.resolve(a)
-  const right = paths.resolve(b)
+  const left = paths.resolve(platform === 'win32' ? stripWindowsExtendedPrefix(a) : a)
+  const right = paths.resolve(platform === 'win32' ? stripWindowsExtendedPrefix(b) : b)
   return platform === 'win32' || platform === 'darwin'
     ? left.toLowerCase() === right.toLowerCase()
     : left === right
 }
 
-async function realOrResolved(target: string): Promise<string> {
+async function realOrResolved(
+  target: string,
+  platform: Platform = process.platform as Platform,
+): Promise<string> {
   try {
     return await realpath(target)
   } catch {
-    return path.resolve(target)
+    const paths = platform === 'win32' ? path.win32 : path.posix
+    return paths.resolve(platform === 'win32' ? stripWindowsExtendedPrefix(target) : target)
   }
 }
 
@@ -124,15 +145,33 @@ export async function readGatewayRecord(
   const recordedHome = record.hermes_home
   if (kind !== RECORD_KIND || typeof recordedHome !== 'string' || recordedHome === '') return null
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 1) return null
-  const recorded = await realOrResolved(recordedHome)
-  const own = await realOrResolved(home)
+  const recorded = await realOrResolved(recordedHome, platform)
+  const own = await realOrResolved(home, platform)
   if (!samePath(recorded, own, platform)) return null
   return { pid, home: recordedHome, writtenAt: info.mtimeMs }
 }
 
 /** Whether a command line is the one of a gateway that serves, as `python -m hermes_cli.main ... gateway run`. */
 export function isGatewayCommand(command: string): boolean {
-  return /\bhermes/i.test(command) && /(?:^|\s)gateway\s+run(?:\s|$)/.test(command)
+  return (
+    /\bhermes/i.test(command) && /(?:^|\s)["']*gateway["']*\s+["']*run["']*(?:\s|$)/.test(command)
+  )
+}
+
+async function matchesGatewayRecord(
+  home: string,
+  record: GatewayRecord,
+  deps: GatewayDeps,
+): Promise<boolean> {
+  if (record.pid === deps.ownPid || !deps.alive(record.pid)) return false
+  const own = await realOrResolved(home, deps.platform)
+  const info = await deps.inspect(record.pid, own)
+  if (!info || !isGatewayCommand(info.command)) return false
+  if (info.home !== null) {
+    return samePath(await realOrResolved(info.home, deps.platform), own, deps.platform)
+  }
+  if (info.startedAt === null) return false
+  return info.startedAt <= record.writtenAt + START_TOLERANCE_MS
 }
 
 /**
@@ -143,15 +182,8 @@ export function isGatewayCommand(command: string): boolean {
  */
 export async function ownedGatewayPid(home: string, deps: GatewayDeps): Promise<number | null> {
   const record = await readGatewayRecord(home, deps.platform)
-  if (!record || record.pid === deps.ownPid) return null
-  const own = await realOrResolved(home)
-  const info = await deps.inspect(record.pid, own)
-  if (!info || !isGatewayCommand(info.command)) return null
-  if (info.home !== null) {
-    return samePath(await realOrResolved(info.home), own, deps.platform) ? record.pid : null
-  }
-  if (info.startedAt === null) return null
-  return info.startedAt <= record.writtenAt + START_TOLERANCE_MS ? record.pid : null
+  if (!record) return null
+  return (await matchesGatewayRecord(home, record, deps)) ? record.pid : null
 }
 
 async function waitGone(pid: number, ms: number, deps: GatewayDeps): Promise<boolean> {
@@ -162,9 +194,28 @@ async function waitGone(pid: number, ms: number, deps: GatewayDeps): Promise<boo
   return !deps.alive(pid)
 }
 
+async function forceStopGatewayPid(pid: number, deps: GatewayDeps): Promise<'killed' | 'left'> {
+  if (deps.platform === 'win32') {
+    try {
+      if (deps.killTree) await deps.killTree(pid)
+      else deps.signal(pid, 'SIGKILL')
+    } catch {
+      return deps.alive(pid) ? 'left' : 'killed'
+    }
+    return (await waitGone(pid, KILL_GRACE_MS, deps)) ? 'killed' : 'left'
+  }
+  try {
+    deps.signal(pid, 'SIGKILL')
+  } catch {
+    return 'left'
+  }
+  return (await waitGone(pid, KILL_GRACE_MS, deps)) ? 'killed' : 'left'
+}
+
 /**
- * Ends the gateway a home records: SIGTERM, then SIGKILL once it did not leave in time, each time
- * after proving again that the process is the gateway of that home. Resolves to what was done.
+ * Ends the gateway a home records: on POSIX, SIGTERM then SIGKILL once it did not leave in time;
+ * on Windows, `taskkill /T /F /PID` for its process tree after proving the recorded process is the
+ * gateway of that home. Resolves to what was done.
  */
 export async function endGateway(
   home: string,
@@ -172,6 +223,7 @@ export async function endGateway(
 ): Promise<'none' | 'stopped' | 'killed' | 'left'> {
   const pid = await ownedGatewayPid(home, deps)
   if (pid === null) return 'none'
+  if (deps.platform === 'win32') return forceStopGatewayPid(pid, deps)
   try {
     deps.signal(pid, 'SIGTERM')
   } catch {
@@ -179,12 +231,7 @@ export async function endGateway(
   }
   if (await waitGone(pid, TERM_GRACE_MS, deps)) return 'stopped'
   if ((await ownedGatewayPid(home, deps)) !== pid) return 'left'
-  try {
-    deps.signal(pid, 'SIGKILL')
-  } catch {
-    return 'left'
-  }
-  return (await waitGone(pid, KILL_GRACE_MS, deps)) ? 'killed' : 'left'
+  return forceStopGatewayPid(pid, deps)
 }
 
 async function hasControlFiles(home: string): Promise<boolean> {
@@ -208,6 +255,7 @@ export interface StopGatewayOptions {
   args: readonly string[]
   /** The environment the session's process had. */
   env: Env
+  platform?: Platform
   deps?: Partial<GatewayDeps>
   log?: (level: 'info' | 'warn', message: string) => void
 }
@@ -219,12 +267,20 @@ export interface StopGatewayOptions {
  * recorded is ended by its pid after the checks above.
  */
 export async function stopHermesGateway(options: StopGatewayOptions): Promise<void> {
-  const deps = gatewayDeps(options.deps)
+  const deps = gatewayDeps({
+    ...(options.platform ? { platform: options.platform } : {}),
+    ...options.deps,
+  })
   const { home } = options
   if (!(await hasControlFiles(home))) return
+  const priorRecord = await readGatewayRecord(home, deps.platform)
   // The command is Hermes' own, which starts the way a session does: it must not publish launchers
   // or install anything either.
-  const env: Env = { ...options.env, HERMES_HOME: home, HERMES_DISABLE_LAZY_INSTALLS: '1' }
+  const env: Env = { ...options.env }
+  deleteEnv(env, 'HERMES_HOME', deps.platform)
+  deleteEnv(env, 'HERMES_DISABLE_LAZY_INSTALLS', deps.platform)
+  env.HERMES_HOME = home
+  env.HERMES_DISABLE_LAZY_INSTALLS = '1'
   await deps.run(
     options.command,
     [...options.args, 'gateway', 'stop', '--yes'],
@@ -232,7 +288,23 @@ export async function stopHermesGateway(options: StopGatewayOptions): Promise<vo
     path.dirname(home),
     STOP_COMMAND_TIMEOUT_MS,
   )
-  const outcome = await endGateway(home, deps)
+  let outcome = await endGateway(home, deps)
+  // `hermes gateway stop` may unlink `gateway.pid` while the daemon is still shutting down and
+  // holding file handles in `home`; wait for that verified process to exit (or force-stop it if
+  // it hangs) before the caller deletes the session folder.
+  if (
+    outcome === 'none' &&
+    priorRecord !== null &&
+    priorRecord.pid !== deps.ownPid &&
+    deps.alive(priorRecord.pid) &&
+    (await matchesGatewayRecord(home, priorRecord, deps))
+  ) {
+    if (!(await waitGone(priorRecord.pid, TERM_GRACE_MS, deps))) {
+      outcome = (await matchesGatewayRecord(home, priorRecord, deps))
+        ? await forceStopGatewayPid(priorRecord.pid, deps)
+        : 'left'
+    }
+  }
   if (outcome === 'killed' || outcome === 'left') {
     options.log?.(
       'warn',
@@ -249,10 +321,17 @@ export async function stopHermesGateway(options: StopGatewayOptions): Promise<vo
  */
 export async function stopLeftoverGateways(
   runsFolder: string,
-  options: { deps?: Partial<GatewayDeps>; log?: StopGatewayOptions['log'] } = {},
+  options: {
+    platform?: Platform
+    deps?: Partial<GatewayDeps>
+    log?: StopGatewayOptions['log']
+  } = {},
 ): Promise<number> {
-  const deps = gatewayDeps(options.deps)
-  const root = await realOrResolved(runsFolder)
+  const deps = gatewayDeps({
+    ...(options.platform ? { platform: options.platform } : {}),
+    ...options.deps,
+  })
+  const root = await realOrResolved(runsFolder, deps.platform)
   let runs: string[]
   try {
     runs = await readdir(root)
@@ -263,7 +342,8 @@ export async function stopLeftoverGateways(
   await Promise.all(
     runs.map(async (name) => {
       const home = path.join(root, name, HERMES_HOME_FOLDER)
-      const real = await realOrResolved(home)
+      const real = await realpath(home).catch(() => null)
+      if (!real) return
       const relation = path.relative(root, real)
       if (relation === '' || relation.startsWith('..') || path.isAbsolute(relation)) return
       const outcome = await endGateway(real, deps)
@@ -337,37 +417,222 @@ async function inspectPosix(pid: number, expected: string): Promise<ProcessInfo 
   }
 }
 
-function runCommand(
+function windowsSystemTool(
+  subpath: readonly string[],
+  fallback: string,
+  systemRoot?: string,
+): string {
+  const root = systemRoot ?? process.env.SystemRoot ?? process.env.SYSTEMROOT
+  return root ? path.win32.join(root, ...subpath) : fallback
+}
+
+function windowsPowerShellPath(systemRoot?: string): string {
+  return windowsSystemTool(
+    ['System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'],
+    'powershell.exe',
+    systemRoot,
+  )
+}
+
+function windowsTaskkillPath(systemRoot?: string): string {
+  return windowsSystemTool(['System32', 'taskkill.exe'], 'taskkill', systemRoot)
+}
+
+/** PowerShell CIM query for a single Windows process's creation time and command line. */
+export function buildWindowsInspectScript(pid: number): string {
+  return (
+    `Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" ` +
+    '-Property ProcessId,CreationDate,CommandLine | ' +
+    'ForEach-Object { ' +
+    "$cmd = if ($_.CommandLine) { ($_.CommandLine -replace '[\\r\\n\\t]+', ' ') } else { '' }; " +
+    '$ft = if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }; ' +
+    '"{0}`t{1}`t{2}" -f $_.ProcessId, $ft, $cmd }'
+  )
+}
+
+/** Parses `pid\tfileTimeUtc\tcommandLine` emitted by `buildWindowsInspectScript`. */
+export function parseWindowsProcessInfo(text: string, expectedPid: number): ProcessInfo | null {
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.replace(/^\uFEFF/, '').trimEnd()
+    if (!line) continue
+    const parts = line.split('\t')
+    if (parts.length < 3) continue
+    const pidText = parts[0]?.trim() ?? ''
+    const fileTimeText = parts[1]?.trim() ?? ''
+    if (!/^\d+$/.test(pidText) || !/^\d+$/.test(fileTimeText)) continue
+    if (Number(pidText) !== expectedPid) continue
+    const command = parts.slice(2).join('\t').trim()
+    if (!command) return null
+    const ticks = BigInt(fileTimeText)
+    const startedAt = ticks > 0n ? Number(ticks / 10_000n) - FILETIME_EPOCH_MS : null
+    return { command, startedAt, home: null }
+  }
+  return null
+}
+
+export interface WindowsToolOptions {
+  runToolFn?: typeof runTool
+  timeoutMs?: number
+  systemRoot?: string
+}
+
+/** Inspects a single Windows process via CIM; fails closed (null) on any query or parse error. */
+export async function inspectWindowsProcess(
+  pid: number,
+  options: WindowsToolOptions = {},
+): Promise<ProcessInfo | null> {
+  if (!Number.isInteger(pid) || pid <= 1) return null
+  const run = options.runToolFn ?? runTool
+  const file = windowsPowerShellPath(options.systemRoot)
+  const encoded = Buffer.from(buildWindowsInspectScript(pid), 'utf16le').toString('base64')
+  const timeoutMs = options.timeoutMs ?? WINDOWS_INSPECT_TIMEOUT_MS
+  try {
+    const stdout = await run(
+      file,
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      timeoutMs,
+    )
+    return parseWindowsProcessInfo(stdout, pid)
+  } catch {
+    return null
+  }
+}
+
+/** Terminates a Windows process tree with `taskkill.exe /T /F /PID <pid>`. */
+export async function killWindowsProcessTree(
+  pid: number,
+  options: WindowsToolOptions = {},
+): Promise<void> {
+  if (!Number.isInteger(pid) || pid <= 1) return
+  const run = options.runToolFn ?? runTool
+  const file = windowsTaskkillPath(options.systemRoot)
+  const timeoutMs = options.timeoutMs ?? WINDOWS_TASKKILL_TIMEOUT_MS
+  await run(file, ['/T', '/F', '/PID', String(pid)], timeoutMs).catch(
+    (error: NodeJS.ErrnoException) => {
+      // `taskkill` exits non-zero when the pid already exited; propagate timeouts and launch errors.
+      if (error.code === 'ETIMEDOUT' || error.code === 'ENOENT' || error.code === 'EACCES') {
+        throw error
+      }
+    },
+  )
+}
+
+export interface RunCommandOptions {
+  platform?: Platform
+  spawnProcess?: typeof spawn
+  killTree?: (pid: number) => Promise<void>
+  killGraceMs?: number
+}
+
+/**
+ * Runs `hermes gateway stop --yes`, routing Windows `.cmd`/`.bat` shims through `cmd.exe` via
+ * `spawnArguments` just like `HostedRun.spawn`. Kills the whole process tree if it times out.
+ */
+export function runGatewayStopCommand(
   command: string,
   args: readonly string[],
   env: Env,
   cwd: string,
   timeoutMs: number,
+  options: RunCommandOptions = {},
 ): Promise<void> {
+  const platform = options.platform ?? (process.platform as Platform)
+  const spawnProcess = options.spawnProcess ?? spawn
+  const killTree = options.killTree ?? ((pid: number) => killWindowsProcessTree(pid))
+  const killGraceMs = options.killGraceMs ?? KILL_GRACE_MS
   return new Promise((resolve) => {
     const clean = Object.fromEntries(
       Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
     )
+    const shell = needsShell(command, platform)
+    const { file, args: spawnArgs } = spawnArguments({
+      command,
+      args: [...args],
+      env: {},
+      shell,
+      display: { command, args: [...args], env: {} },
+    })
+    let child
     try {
-      const child = execFile(
-        command,
-        [...args],
-        { env: clean, cwd, timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true },
-        () => resolve(),
-      )
-      child.stdin?.end()
+      child = spawnProcess(file, spawnArgs, {
+        env: clean,
+        cwd,
+        stdio: 'ignore',
+        detached: platform !== 'win32',
+        windowsHide: true,
+        shell,
+      })
     } catch {
       resolve()
+      return
     }
+    let settled = false
+    let timedOut = false
+    let killDone = false
+    let childExited = false
+    let killTimer: ReturnType<typeof setTimeout> | null = null
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (killTimer !== null) clearTimeout(killTimer)
+      child.removeListener('error', onError)
+      child.removeListener('exit', onExit)
+      child.removeListener('close', onExit)
+      resolve()
+    }
+    const onExit = (): void => {
+      childExited = true
+      if (!timedOut || killDone) finish()
+    }
+    const onError = (): void => {
+      if (!child.pid) finish()
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      timedOut = true
+      const pid = child.pid
+      let killing: Promise<void> = Promise.resolve()
+      if (pid) {
+        if (platform === 'win32') {
+          killing = Promise.resolve(killTree(pid)).catch(() => {})
+        } else {
+          try {
+            process.kill(-pid, 'SIGKILL')
+          } catch {
+            try {
+              child.kill('SIGKILL')
+            } catch {
+              // Already gone.
+            }
+          }
+        }
+      }
+      void killing.finally(() => {
+        killDone = true
+        if (childExited) {
+          finish()
+          return
+        }
+        killTimer = setTimeout(finish, killGraceMs)
+        killTimer.unref?.()
+      })
+    }, timeoutMs)
+    timer.unref?.()
+    child.once('error', onError)
+    child.once('exit', onExit)
+    child.once('close', onExit)
   })
 }
 
 export function gatewayDeps(overrides: Partial<GatewayDeps> = {}): GatewayDeps {
   const platform = overrides.platform ?? (process.platform as Platform)
+  const killTree =
+    overrides.killTree ??
+    (platform === 'win32' ? (pid: number) => killWindowsProcessTree(pid) : undefined)
   return {
     platform,
-    // Windows has no way here to prove what a process is, so it never gets a signal.
-    inspect: platform === 'win32' ? () => Promise.resolve(null) : inspectPosix,
+    inspect: platform === 'win32' ? (pid) => inspectWindowsProcess(pid) : inspectPosix,
     alive: (pid) => {
       try {
         process.kill(pid, 0)
@@ -377,8 +642,13 @@ export function gatewayDeps(overrides: Partial<GatewayDeps> = {}): GatewayDeps {
       }
     },
     signal: (pid, signal) => process.kill(pid, signal),
+    ...(killTree ? { killTree } : {}),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    run: runCommand,
+    run: (command, args, env, cwd, timeoutMs) =>
+      runGatewayStopCommand(command, args, env, cwd, timeoutMs, {
+        platform,
+        ...(killTree ? { killTree } : {}),
+      }),
     ownPid: process.pid,
     ...overrides,
   }
