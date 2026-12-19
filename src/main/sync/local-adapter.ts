@@ -2696,10 +2696,15 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       enabledDomains: [...restoreDomains],
       optionalDomains: effectiveOptional,
     })
-    const unavailableScopes = new Set<SyncUnavailableScope>(currentExported.unavailableScopes ?? [])
+    // Exclude scopes unavailable at capture or restore time from destructive deletes so
+    // existing local items survive rollback when the snapshot could not read that scope.
+    const unavailableScopes = new Set<SyncUnavailableScope>([
+      ...(currentExported.unavailableScopes ?? []),
+      ...(Array.isArray(snapshotState.unavailableScopes) ? snapshotState.unavailableScopes : []),
+    ])
 
     const batch: SyncApplyBatch = {
-      settings: restoreDomains.has('settings') ? snapshotState.settings : {},
+      settings: restoreDomains.has('settings') ? (snapshotState.settings ?? {}) : {},
       upserts: [],
       deletes: [],
     }
