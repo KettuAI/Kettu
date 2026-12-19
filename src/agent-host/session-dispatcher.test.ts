@@ -1,10 +1,10 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
+import type { RemoteDelegationRecordParams, SessionSummary } from '@shared/agent-host'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeTarget } from '@shared/host-dispatch'
-import { SessionDispatcher } from './session-dispatcher'
+import { type PersistedRemoteDispatch, SessionDispatcher } from './session-dispatcher'
 
 const cleanups: (() => Promise<void>)[] = []
 
@@ -42,6 +42,7 @@ function makeSummary(
 }
 
 async function createDispatcher(options: {
+  userDataPath?: string
   otherTaskKeepsEvents?: boolean
   bridge: (
     call: HostBridgeCall,
@@ -49,11 +50,15 @@ async function createDispatcher(options: {
   ) => Promise<HostBridgeAnswer>
   now?: () => number
 }) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-dispatcher-'))
+  const ownsDir = options.userDataPath === undefined
+  const dir = options.userDataPath ?? (await mkdtemp(path.join(os.tmpdir(), 'kettu-dispatcher-')))
   let watching = options.otherTaskKeepsEvents === true
   let forwardedRunning = 0
   const eventsNeededTransitions: boolean[] = []
   const reports: { round: number; targetSessionId: string; stopReason: string | null }[] = []
+  const delegations: RemoteDelegationRecordParams[] = []
+  const storedDelegations: RemoteDelegationRecordParams[] = []
+  const seenDelegationKeys = new Set<string>()
 
   const emitSummary = (summary: SessionSummary): void => {
     if (!watching) return
@@ -76,7 +81,15 @@ async function createDispatcher(options: {
     sessionTitle: () => 'Origin',
     log: () => {},
     now: options.now ?? (() => 1000),
-    recordDelegation: async () => ({ entryId: 'notice' }),
+    recordDelegation: async (params) => {
+      delegations.push(params)
+      const dedupeKey = `${params.delegationId}\0${params.phase}`
+      if (!seenDelegationKeys.has(dedupeKey)) {
+        seenDelegationKeys.add(dedupeKey)
+        storedDelegations.push(params)
+      }
+      return { entryId: `notice-${storedDelegations.length}` }
+    },
     deliverRemoteReport: async (report) => {
       reports.push({
         round: report.round,
@@ -96,14 +109,23 @@ async function createDispatcher(options: {
 
   cleanups.push(async () => {
     await dispatcher.flush()
-    await rm(dir, { recursive: true, force: true })
+    if (ownsDir) await rm(dir, { recursive: true, force: true })
   })
 
   return {
+    userDataPath: dir,
     dispatcher,
     emitSummary,
     reports,
+    delegations,
+    storedDelegations,
     eventsNeededTransitions,
+    async readLedger(): Promise<PersistedRemoteDispatch[]> {
+      await dispatcher.flush()
+      const raw = await readFile(path.join(dir, 'state', 'dispatches.json'), 'utf8')
+      const parsed = JSON.parse(raw) as { dispatches: PersistedRemoteDispatch[] }
+      return parsed.dispatches
+    },
     get watching() {
       return watching
     },
@@ -435,5 +457,328 @@ describe('SessionDispatcher remote follow-up tracking (#5985)', () => {
         remoteCode: 'invalid_params',
       },
     })
+  })
+
+  it('assigns monotonic rounds and unique delegationIds across consecutive follow-up rounds 2, 3, and 4 (#7594)', async () => {
+    let currentEndedAt = 100
+    let currentReply = 'round 1 reply'
+    let tick = 1000
+
+    const env = await createDispatcher({
+      now: () => (tick += 10),
+      bridge: async (call, emitSummary) => {
+        if (call.kind === 'create_session') {
+          return { ok: true, data: makeSummary('running', currentEndedAt) }
+        }
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: { summary: makeSummary('ready', currentEndedAt), lastReply: currentReply },
+          }
+        }
+        if (call.kind === 'send_session') {
+          emitSummary(makeSummary('running', currentEndedAt))
+          return { ok: true, data: { delivered: 'sent' } }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    const started = await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: '/srv/app',
+      targetProjectName: 'app',
+      agentId: 'pi',
+      agentName: 'Pi',
+      prompt: 'Round 1 task',
+      report: true,
+    })
+    const rootId = started.delegationId
+    expect(rootId).toMatch(/^rdisp-/)
+
+    env.emitSummary(makeSummary('ready', 100))
+    await new Promise((res) => setImmediate(res))
+
+    for (const round of [2, 3, 4]) {
+      await env.dispatcher.sendRemoteFromTool({
+        originSessionId: 'origin',
+        targetHost: REMOTE_TARGET,
+        targetSessionId: 'child',
+        text: `Round ${round} follow-up`,
+        now: false,
+        report: true,
+      })
+      currentEndedAt = round * 100
+      currentReply = `round ${round} reply`
+      env.emitSummary(makeSummary('ready', currentEndedAt))
+      await new Promise((res) => setImmediate(res))
+    }
+
+    expect(env.reports.map((r) => r.round)).toEqual([1, 2, 3, 4])
+
+    const expectedIds = [rootId, `${rootId}-r2`, `${rootId}-r3`, `${rootId}-r4`]
+    const reportCards = env.storedDelegations.filter((entry) => entry.phase === 'report')
+    expect(reportCards.map((entry) => entry.delegationId)).toEqual(expectedIds)
+    expect(reportCards.map((entry) => entry.summary)).toEqual([
+      'round 1 reply',
+      'round 2 reply',
+      'round 3 reply',
+      'round 4 reply',
+    ])
+
+    const ledger = await env.readLedger()
+    expect(
+      ledger.map((item) => ({ id: item.id, round: item.round, settled: item.settled })),
+    ).toEqual([
+      { id: rootId, round: 1, settled: true },
+      { id: `${rootId}-r2`, round: 2, settled: true },
+      { id: `${rootId}-r3`, round: 3, settled: true },
+      { id: `${rootId}-r4`, round: 4, settled: true },
+    ])
+  })
+
+  it('does not overwrite an in-flight round-2 follow-up when round 3 and round 4 are queued (#7594)', async () => {
+    let currentEndedAt = 100
+    let tick = 1000
+
+    const env = await createDispatcher({
+      now: () => (tick += 10),
+      bridge: async (call, emitSummary) => {
+        if (call.kind === 'create_session') {
+          return { ok: true, data: makeSummary('running', currentEndedAt) }
+        }
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: { summary: makeSummary('running', currentEndedAt), lastReply: 'still running' },
+          }
+        }
+        if (call.kind === 'send_session') {
+          emitSummary(makeSummary('running', currentEndedAt))
+          return { ok: true, data: { delivered: 'queued' } }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    const started = await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'pi',
+      agentName: 'Pi',
+      prompt: 'Round 1 task',
+      report: true,
+    })
+    const rootId = started.delegationId
+
+    env.emitSummary(makeSummary('ready', 100))
+    await new Promise((res) => setImmediate(res))
+
+    // Queue round 2, round 3, and round 4 while round 2 is still running.
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Round 2 while running',
+      now: false,
+      report: true,
+    })
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Round 3 queued before round 2 settles',
+      now: false,
+      report: true,
+    })
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Round 4 queued before round 2 settles',
+      now: false,
+      report: true,
+    })
+
+    const ledgerBeforeSettle = await env.readLedger()
+    expect(
+      ledgerBeforeSettle.map((item) => ({ id: item.id, round: item.round, settled: item.settled })),
+    ).toEqual([
+      { id: rootId, round: 1, settled: true },
+      { id: `${rootId}-r2`, round: 2, settled: false },
+      { id: `${rootId}-r3`, round: 3, settled: false },
+      { id: `${rootId}-r4`, round: 4, settled: false },
+    ])
+
+    currentEndedAt = 200
+    env.emitSummary(makeSummary('ready', currentEndedAt))
+    await new Promise((res) => setImmediate(res))
+
+    const reportCards = env.storedDelegations.filter((entry) => entry.phase === 'report')
+    expect(reportCards.map((entry) => entry.delegationId)).toEqual([
+      rootId,
+      `${rootId}-r2`,
+      `${rootId}-r3`,
+      `${rootId}-r4`,
+    ])
+    expect(env.reports.map((r) => r.round)).toEqual([1, 2, 3, 4])
+  })
+
+  it('keeps flat root-based delegationIds after ledger reload even when round 1 was pruned (#7594)', async () => {
+    let currentEndedAt = 200
+    let currentReply = 'round 2 reply'
+    let tick = 2000
+
+    const firstEnv = await createDispatcher({
+      now: () => (tick += 10),
+      bridge: async (call, emitSummary) => {
+        if (call.kind === 'create_session') {
+          return { ok: true, data: makeSummary('running', 100) }
+        }
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: { summary: makeSummary('ready', currentEndedAt), lastReply: currentReply },
+          }
+        }
+        if (call.kind === 'send_session') {
+          emitSummary(makeSummary('running', currentEndedAt))
+          return { ok: true, data: { delivered: 'sent' } }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    const started = await firstEnv.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: '/srv/app',
+      targetProjectName: 'app',
+      agentId: 'pi',
+      agentName: 'Pi',
+      prompt: 'Round 1 task',
+      report: true,
+    })
+    const rootId = started.delegationId
+    firstEnv.emitSummary(makeSummary('ready', 100))
+    await new Promise((res) => setImmediate(res))
+
+    await firstEnv.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Round 2 task',
+      now: false,
+      report: true,
+    })
+    firstEnv.emitSummary(makeSummary('ready', 200))
+    await new Promise((res) => setImmediate(res))
+
+    // Simulate round 1 being pruned from dispatches.json while round 2 remains on disk.
+    const persisted = await firstEnv.readLedger()
+    const onlyRound2 = persisted.filter((item) => item.round === 2)
+    expect(onlyRound2).toHaveLength(1)
+    await writeFile(
+      path.join(firstEnv.userDataPath, 'state', 'dispatches.json'),
+      JSON.stringify({ version: 1, dispatches: onlyRound2 }, null, 2),
+      'utf8',
+    )
+
+    const reloadedEnv = await createDispatcher({
+      userDataPath: firstEnv.userDataPath,
+      now: () => (tick += 10),
+      bridge: async (call, emitSummary) => {
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: { summary: makeSummary('ready', currentEndedAt), lastReply: currentReply },
+          }
+        }
+        if (call.kind === 'send_session') {
+          emitSummary(makeSummary('running', currentEndedAt))
+          return { ok: true, data: { delivered: 'sent' } }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    for (const round of [3, 4]) {
+      await reloadedEnv.dispatcher.sendRemoteFromTool({
+        originSessionId: 'origin',
+        targetHost: REMOTE_TARGET,
+        targetSessionId: 'child',
+        text: `Round ${round} after reload`,
+        now: false,
+        report: true,
+      })
+      currentEndedAt = round * 100
+      currentReply = `round ${round} reply`
+      reloadedEnv.emitSummary(makeSummary('ready', currentEndedAt))
+      await new Promise((res) => setImmediate(res))
+    }
+
+    expect(reloadedEnv.reports.map((r) => r.round)).toEqual([3, 4])
+    const reportCards = reloadedEnv.storedDelegations.filter((entry) => entry.phase === 'report')
+    expect(reportCards.map((entry) => entry.delegationId)).toEqual([`${rootId}-r3`, `${rootId}-r4`])
+
+    const ledgerAfterReload = await reloadedEnv.readLedger()
+    expect(ledgerAfterReload.map((item) => ({ id: item.id, round: item.round }))).toEqual([
+      { id: `${rootId}-r2`, round: 2 },
+      { id: `${rootId}-r3`, round: 3 },
+      { id: `${rootId}-r4`, round: 4 },
+    ])
+  })
+
+  it('tracks monotonic rounds and unique ids across 4 follow-ups to a pre-existing remote session (#7594)', async () => {
+    let currentEndedAt = 100
+    let tick = 1000
+
+    const env = await createDispatcher({
+      now: () => (tick += 10),
+      bridge: async (call, emitSummary) => {
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: { summary: makeSummary('ready', currentEndedAt), lastReply: 'ok' },
+          }
+        }
+        if (call.kind === 'send_session') {
+          emitSummary(makeSummary('running', currentEndedAt))
+          return { ok: true, data: { delivered: 'sent' } }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    for (const round of [1, 2, 3, 4]) {
+      await env.dispatcher.sendRemoteFromTool({
+        originSessionId: 'origin',
+        targetHost: REMOTE_TARGET,
+        targetSessionId: 'child',
+        text: `Pre-existing round ${round}`,
+        now: false,
+        report: true,
+      })
+      currentEndedAt = (round + 1) * 100
+      env.emitSummary(makeSummary('ready', currentEndedAt))
+      await new Promise((res) => setImmediate(res))
+    }
+
+    expect(env.reports.map((r) => r.round)).toEqual([1, 2, 3, 4])
+    expect(env.storedDelegations).toHaveLength(0)
+
+    const ledger = await env.readLedger()
+    expect(ledger).toHaveLength(4)
+    const rootId = ledger[0]!.id
+    expect(rootId).toMatch(/^rsend-/)
+    expect(ledger.map((item) => ({ id: item.id, round: item.round }))).toEqual([
+      { id: rootId, round: 1 },
+      { id: `${rootId}-r2`, round: 2 },
+      { id: `${rootId}-r3`, round: 3 },
+      { id: `${rootId}-r4`, round: 4 },
+    ])
   })
 })

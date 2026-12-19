@@ -144,6 +144,14 @@ function isLocalHostRef(value: string | null | undefined, localName: string): bo
   return localName.trim() !== '' && norm === localName.trim().toLowerCase()
 }
 
+function dispatchRootId(id: string): string {
+  return id.replace(/(?:-r\d+)+$/, '') || id
+}
+
+function normalizedDispatchRound(round: number): number {
+  return Number.isFinite(round) && round >= 1 ? Math.floor(round) : 1
+}
+
 export class SessionDispatcher {
   private readonly now: () => number
   private readonly ledgerFile: string
@@ -653,6 +661,35 @@ export class SessionDispatcher {
     return { summary: created, delegationId }
   }
 
+  private findLatestAgentDispatch(
+    originSessionId: string,
+    targetHostId: string,
+    targetSessionId: string,
+  ): PersistedRemoteDispatch | undefined {
+    let latest: PersistedRemoteDispatch | undefined
+    let latestRound = 0
+    for (const item of this.dispatches.values()) {
+      if (
+        item.kind !== 'agent' ||
+        item.originSessionId !== originSessionId ||
+        item.targetHostId !== targetHostId ||
+        item.targetSessionId !== targetSessionId
+      ) {
+        continue
+      }
+      const round = normalizedDispatchRound(item.round)
+      if (
+        !latest ||
+        round > latestRound ||
+        (round === latestRound && item.startedAt >= latest.startedAt)
+      ) {
+        latest = item
+        latestRound = round
+      }
+    }
+    return latest
+  }
+
   /** Sends to a session on a paired host, now or queued; tracks its next turn for a report. */
   async sendRemoteFromTool(params: {
     originSessionId: string
@@ -713,15 +750,19 @@ export class SessionDispatcher {
       })
 
       if (params.report) {
-        const existing = [...this.dispatches.values()].find(
-          (item) =>
-            item.kind === 'agent' &&
-            item.originSessionId === params.originSessionId &&
-            item.targetHostId === params.targetHost.hostId &&
-            item.targetSessionId === params.targetSessionId,
+        const latest = this.findLatestAgentDispatch(
+          params.originSessionId,
+          params.targetHost.hostId,
+          params.targetSessionId,
         )
         const now = this.now()
-        const nextRound = existing ? existing.round + 1 : 1
+        const rootId = latest ? dispatchRootId(latest.id) : null
+        let nextRound = latest ? normalizedDispatchRound(latest.round) + 1 : 1
+        let recordId = rootId ? `${rootId}-r${nextRound}` : `rsend-${randomUUID()}`
+        while (this.dispatches.has(recordId)) {
+          nextRound++
+          recordId = rootId ? `${rootId}-r${nextRound}` : `rsend-${randomUUID()}`
+        }
         const targetSummary = inspectBefore?.summary
         const inspectTurnAt = targetSummary?.lastTurn?.endedAt ?? null
         const cachedTurnAt = cachedBefore?.summary.lastTurn?.endedAt ?? null
@@ -732,25 +773,25 @@ export class SessionDispatcher {
         const cachedAfter = this.recentSummaries.get(cacheKey)
         const sawActiveAfterSend = (cachedAfter?.lastActiveSeq ?? 0) > minSummarySeq
         const record: PersistedRemoteDispatch = {
-          id: existing ? `${existing.id}-r${nextRound}` : `rsend-${randomUUID()}`,
+          id: recordId,
           kind: 'agent',
           originSessionId: params.originSessionId,
           targetHostId: params.targetHost.hostId,
           targetHostName: params.targetHost.name,
           targetHostPlatform: params.targetHost.platform,
           targetSessionId: params.targetSessionId,
-          targetProjectPath: targetSummary?.projectPath ?? existing?.targetProjectPath ?? null,
+          targetProjectPath: targetSummary?.projectPath ?? latest?.targetProjectPath ?? null,
           targetProjectName:
-            existing?.targetProjectName ??
+            latest?.targetProjectName ??
             (targetSummary?.projectPath ? basenameOf(targetSummary.projectPath) : null),
           targetAgentId:
-            targetSummary?.agentId ?? existing?.targetAgentId ?? ('claude-code' as AgentId),
+            targetSummary?.agentId ?? latest?.targetAgentId ?? ('claude-code' as AgentId),
           targetAgentName:
-            existing?.targetAgentName ??
+            latest?.targetAgentName ??
             params.targetHost.agents.find((a) => a.id === targetSummary?.agentId)?.name ??
             targetSummary?.agentId ??
             'Agent',
-          targetTitle: targetSummary?.title ?? existing?.targetTitle ?? 'Untitled session',
+          targetTitle: targetSummary?.title ?? latest?.targetTitle ?? 'Untitled session',
           report: true,
           startedAt: now,
           sawActive: sawActiveAfterSend,
