@@ -428,9 +428,12 @@
     },
     "appIcon": {
       "name": "App icon",
-      "description": "Shown in the Dock and inside Kettu.",
+      "description": "Shown in the Dock and inside Kettu. To keep the app signature intact, custom icons apply to the Dock only and do not change Finder or Launchpad.",
       "descriptionWindows": "Shown on the taskbar, window and inside Kettu.",
       "descriptionLinux": "Shown on the taskbar, window and inside Kettu.",
+      "legacyDockPinTitle": "Re-pin Kettu to the Dock to keep this icon after quitting",
+      "legacyDockPinHint": "Your current Dock pin was created by an older version before the icon plug-in was added. Right-click Kettu in the Dock, uncheck Options › Keep in Dock, then pin it again.",
+      "recheckDockPin": "Re-check",
       "keywords": "app icon dock taskbar window logo kettu ink paper orange flat sheets origami warm night sage indigo rose",
       "groups": {
         "classic": "Classic",
