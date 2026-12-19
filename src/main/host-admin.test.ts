@@ -1645,6 +1645,37 @@ describe('host-admin-remote', () => {
       expect(malformed).toMatchObject({ error: { code: 'invalid_params' } })
     })
 
+    it('returns unavailable when SSH secret writes fail against a read-only SshSecretsStore', async () => {
+      const settings = await SettingsStore.load(dir)
+      const secretsPath = sshSecretsFile(dir)
+      await writeFile(
+        secretsPath,
+        JSON.stringify({ version: 2, encrypted: true, plainText: false, payload: 'eA==' }),
+      )
+      const secrets = await SshSecretsStore.load({
+        file: secretsPath,
+        cipher: null,
+        changed: () => {},
+        log: createLogger('host-admin-ssh-ro'),
+      })
+      const sshVault = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('host-admin-ssh-vault-ro'),
+      })
+      const { admin } = createAdmin(settings, {}, { sshVault })
+
+      const res = await admin.answer(CALLER_ID, 'sshVault.upsertCredential', {
+        input: {
+          name: 'ops-pw',
+          authType: 'managed_password',
+          password: 'secret-value',
+        },
+      })
+      expect(res).toMatchObject({ error: { code: 'unavailable' } })
+    })
+
     it('returns invalid_params instead of internal error for invalid marketplace.setAgentEnv params', async () => {
       const settings = await SettingsStore.load(dir)
       const setAgentEnv = vi.fn(async () => {})

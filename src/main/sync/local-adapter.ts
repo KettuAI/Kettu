@@ -111,7 +111,7 @@ export interface DesktopLocalSyncAdapterDeps {
   /** 可选：本机市场/模型服务商/MCP/Bot/插件凭据存储（用于 `secrets` E2EE 凭据库域）。 */
   marketKeys?: Pick<MarketKeys, 'contentsForHost' | 'isReadOnly' | 'applySyncSecrets'>
   /** 可选：本机 SSH 凭据密钥库（用于 `secrets` E2EE 凭据库域）。 */
-  sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'set' | 'delete'>
+  sshSecrets?: Pick<SshSecretsStore, 'pushPayload' | 'isReadOnly' | 'set' | 'delete'>
   /** Legacy single self-hosted relay access key reader/writer (kept for older callers). */
   ownRelayKey?: {
     read(): Promise<string | null>
@@ -575,10 +575,14 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
       }
       if (this.deps.sshSecrets) {
-        try {
-          vault.sshSecrets = this.deps.sshSecrets.pushPayload().byId
-        } catch {
+        if (this.deps.sshSecrets.isReadOnly()) {
           unavailableScopes.push('secrets.ssh')
+        } else {
+          try {
+            vault.sshSecrets = this.deps.sshSecrets.pushPayload().byId
+          } catch {
+            unavailableScopes.push('secrets.ssh')
+          }
         }
       }
       if (this.deps.ownRelayKeys) {
@@ -793,6 +797,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
     let hasMarketSecretsChange = false
     const sshSecretsUpserts: Array<{
+      itemId: string
       id: string
       secret: import('@shared/ssh-vault').SshCredentialSecret
     }> = []
@@ -1079,7 +1084,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsPatch.botChannelSecrets[sec.connectionId] = { ...sec.values }
           hasMarketSecretsChange = true
         } else if (sec.kind === 'ssh_secret') {
-          sshSecretsUpserts.push({ id: sec.credentialId, secret: { ...sec.secret } })
+          sshSecretsUpserts.push({
+            itemId: upsert.itemId,
+            id: sec.credentialId,
+            secret: { ...sec.secret },
+          })
         } else if (sec.kind === 'own_relay_key') {
           const itemId = decodeSyncItemId(upsert.itemId) ?? upsert.itemId
           const relayId =
@@ -1737,13 +1746,34 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
     // Apply SSH secrets before credential metadata and bookmarks so private keys and passwords are
     // ready before SshVault emits updated snapshots and server credential bindings resolve cleanly.
-    if (this.deps.sshSecrets) {
-      for (const item of sshSecretsUpserts) {
-        await this.deps.sshSecrets.set(item.id, item.secret).catch((error: unknown) => {
-          this.deps.log?.warn(
-            `Failed to apply synced SSH secret "${item.id}": ${errorMessage(error)}`,
-          )
-        })
+    if (this.deps.sshSecrets && sshSecretsUpserts.length > 0) {
+      if (this.deps.sshSecrets.isReadOnly()) {
+        this.deps.log?.warn(
+          `Skipped ${sshSecretsUpserts.length} synced SSH secret update(s) because ssh-secrets.json is read-only`,
+        )
+        for (const item of sshSecretsUpserts) {
+          upsertOutcomes.push({
+            domain: 'secrets',
+            itemId: item.itemId,
+            status: 'failed',
+            reason: 'ssh_secrets_read_only',
+          })
+        }
+      } else {
+        for (const item of sshSecretsUpserts) {
+          try {
+            await this.deps.sshSecrets.set(item.id, item.secret)
+          } catch (error: unknown) {
+            const reason = errorMessage(error)
+            this.deps.log?.warn(`Failed to apply synced SSH secret "${item.id}": ${reason}`)
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId: item.itemId,
+              status: 'failed',
+              reason,
+            })
+          }
+        }
       }
     }
     if (sshCredentialUpserts.length > 0) {
@@ -1898,11 +1928,19 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           this.deps.log?.warn(`Failed to delete synced SSH credentials: ${errorMessage(error)}`)
         })
     }
-    if (this.deps.sshSecrets) {
-      for (const id of sshSecretsDeletes) {
-        await this.deps.sshSecrets.delete(id).catch((error: unknown) => {
-          this.deps.log?.warn(`Failed to delete synced SSH secret "${id}": ${errorMessage(error)}`)
-        })
+    if (this.deps.sshSecrets && sshSecretsDeletes.length > 0) {
+      if (this.deps.sshSecrets.isReadOnly()) {
+        this.deps.log?.warn(
+          `Skipped ${sshSecretsDeletes.length} synced SSH secret deletion(s) because ssh-secrets.json is read-only`,
+        )
+      } else {
+        for (const id of sshSecretsDeletes) {
+          await this.deps.sshSecrets.delete(id).catch((error: unknown) => {
+            this.deps.log?.warn(
+              `Failed to delete synced SSH secret "${id}": ${errorMessage(error)}`,
+            )
+          })
+        }
       }
     }
     if (this.deps.ownRelayKeys) {
