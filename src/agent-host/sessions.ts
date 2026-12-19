@@ -13223,9 +13223,10 @@ export class SessionManager {
       replace || live.setAsideDirty
         ? prepareEntryImagesForWrite(live.setAside ?? [], blobs, { seenData: seenImageData })
         : null
-    const inboxKeepBlobs = replace
-      ? [...(this.deps.agentInbox?.blobHashesForSession(live.id) ?? [])]
-      : []
+    const inboxKeepBlobs =
+      replace || setAsidePrepared !== null
+        ? [...(this.deps.agentInbox?.blobHashesForSession(live.id) ?? [])]
+        : []
     const change: ThreadWrite = {
       head: { agentId: live.record.agentId, acpSessionId: live.record.acpSessionId },
       entries: prepared.entries,

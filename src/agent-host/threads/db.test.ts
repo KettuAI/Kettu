@@ -23,10 +23,12 @@ import { schemaAt, SCHEMA_VERSION, ThreadDb, ThreadDbError } from './db'
 import {
   changesStored,
   EMPTY_SESSION,
+  imageBlobs,
   INLINE_MEDIA_LIMIT,
   LEFT_KINDS,
   PAGE_ENTRIES,
   PAGE_LIMIT,
+  storedBlobs,
   storedSession,
   type PositionedEntry,
   type StoredSession,
@@ -1241,6 +1243,279 @@ describe('the thread database', () => {
     expect(db.blob('s1', sharedHash)?.data).toEqual(sharedData)
     expect(db.blob('s1', asideOnlyHash)).toBeNull()
     db.close()
+  })
+
+  it('collects image, audio and video blob refs in storedBlobs while keeping imageBlobs image-only', () => {
+    const imgHash = '1'.repeat(64)
+    const audioHash = '2'.repeat(64)
+    const videoHash = '3'.repeat(64)
+    const attHash = '4'.repeat(64)
+    const entries = [
+      {
+        kind: 'user',
+        id: 'u1',
+        content: [
+          {
+            type: 'ref',
+            ref: {
+              kind: 'attachment',
+              attachment: {
+                id: 'att-1',
+                type: 'image',
+                name: 'shot.png',
+                uri: null,
+                mimeType: 'image/png',
+                size: 4,
+                sent: 'image',
+                thumb: null,
+                blob: attHash,
+              },
+            },
+          },
+          { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', blob: imgHash } },
+        ],
+      },
+      {
+        kind: 'agent',
+        id: 'a1',
+        markdown: 'Media',
+        attachments: [
+          { kind: 'audio', mimeType: 'audio/wav', size: 40_000, name: null, blob: audioHash },
+        ],
+        streaming: false,
+      },
+      {
+        ...(tool('t1') as Extract<ThreadEntry, { kind: 'tool' }>),
+        content: [
+          {
+            type: 'ref',
+            ref: {
+              kind: 'video',
+              mimeType: 'video/webm',
+              size: 50_000,
+              name: 'clip.webm',
+              blob: videoHash,
+            },
+          },
+        ],
+      },
+    ] as unknown as ThreadEntry[]
+
+    expect([...storedBlobs(entries)].sort()).toEqual([imgHash, audioHash, videoHash, attHash])
+    expect([...imageBlobs(entries)]).toEqual([imgHash])
+  })
+
+  it('preserves keepBlobs when clearing set-aside entries while dropping unreferenced blobs', () => {
+    const db = open()
+    const inboxBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 16, 0x2a)
+    const inboxHash = createHash('sha256').update(inboxBytes).digest('hex')
+    const inboxAttData = new Uint8Array([9, 8, 7, 6])
+    const inboxAttHash = 'e'.repeat(64)
+    const asideOnlyBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 16, 0x3b)
+    const asideOnlyHash = createHash('sha256').update(asideOnlyBytes).digest('hex')
+
+    const aside: PositionedEntry[] = [
+      {
+        pos: 3,
+        entry: {
+          kind: 'user',
+          id: 'u-inbox',
+          content: [
+            { type: 'text', text: 'Inspect' },
+            {
+              type: 'ref',
+              ref: {
+                kind: 'attachment',
+                attachment: {
+                  id: 'att-inbox',
+                  type: 'image',
+                  name: 'card.png',
+                  uri: null,
+                  mimeType: 'image/png',
+                  size: inboxAttData.byteLength,
+                  sent: 'image',
+                  thumb: null,
+                  blob: inboxAttHash,
+                },
+              },
+            },
+          ],
+        },
+      },
+      {
+        pos: 4,
+        entry: {
+          kind: 'agent',
+          id: 'a-inbox',
+          markdown: 'Posted to inbox',
+          attachments: [
+            { kind: 'image', mimeType: 'image/png', data: inboxBytes.toString('base64') },
+            { kind: 'image', mimeType: 'image/png', data: asideOnlyBytes.toString('base64') },
+          ],
+          streaming: false,
+        },
+      },
+    ]
+
+    db.write('s1', {
+      head,
+      entries: [...turns(1, 0), ...aside],
+      blobs: [{ hash: inboxAttHash, mime: 'image/png', data: inboxAttData }],
+    })
+    db.write('s1', {
+      head,
+      entries: [],
+      cut: 3,
+      setAside: aside,
+      keepBlobs: [inboxHash, inboxAttHash],
+    })
+    db.write('s1', {
+      head,
+      entries: [{ pos: 5, entry: user('u2') }],
+      setAside: [],
+      keepBlobs: [inboxHash, inboxAttHash],
+    })
+
+    expect(db.blob('s1', inboxHash)?.data).toEqual(new Uint8Array(inboxBytes))
+    expect(db.blob('s1', inboxAttHash)?.data).toEqual(inboxAttData)
+    expect(db.blob('s1', asideOnlyHash)).toBeNull()
+    db.close()
+  })
+
+  it('reclaims large audio and video blobs when set-aside is cleared and preserves them while retained', () => {
+    const file = tempFile()
+    const db = open(file)
+    const audioBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 32, 0x11)
+    const audioHash = createHash('sha256').update(audioBytes).digest('hex')
+    const videoBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 32, 0x22)
+    const videoHash = createHash('sha256').update(videoBytes).digest('hex')
+    const sharedAudioBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 32, 0x33)
+    const sharedAudioHash = createHash('sha256').update(sharedAudioBytes).digest('hex')
+    const userAudioBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 32, 0x44)
+    const userAudioHash = createHash('sha256').update(userAudioBytes).digest('hex')
+
+    const kept: PositionedEntry[] = [
+      { pos: 0, entry: user('u0') },
+      {
+        pos: 1,
+        entry: {
+          kind: 'agent',
+          id: 'a0',
+          markdown: 'Shared clip',
+          attachments: [
+            {
+              kind: 'audio',
+              mimeType: 'audio/wav',
+              data: sharedAudioBytes.toString('base64'),
+              size: sharedAudioBytes.byteLength,
+              name: 'shared.wav',
+            },
+          ],
+          streaming: false,
+        },
+      },
+      { pos: 2, entry: turnEnd('end0') },
+    ]
+    const aside: PositionedEntry[] = [
+      {
+        pos: 3,
+        entry: {
+          kind: 'user',
+          id: 'u1',
+          content: [
+            { type: 'text', text: 'Listen' },
+            {
+              type: 'ref',
+              ref: {
+                kind: 'audio',
+                mimeType: 'audio/ogg',
+                data: userAudioBytes.toString('base64'),
+                size: userAudioBytes.byteLength,
+                name: 'voice.ogg',
+              },
+            },
+          ],
+        },
+      },
+      {
+        pos: 4,
+        entry: {
+          ...(tool('t1') as Extract<ThreadEntry, { kind: 'tool' }>),
+          content: [
+            {
+              type: 'ref',
+              ref: {
+                kind: 'video',
+                mimeType: 'video/webm',
+                data: videoBytes.toString('base64'),
+                size: videoBytes.byteLength,
+                name: 'demo.webm',
+              },
+            },
+          ],
+        },
+      },
+      {
+        pos: 5,
+        entry: {
+          kind: 'agent',
+          id: 'a1',
+          markdown: 'Reply with audio',
+          attachments: [
+            {
+              kind: 'audio',
+              mimeType: 'audio/wav',
+              data: audioBytes.toString('base64'),
+              size: audioBytes.byteLength,
+              name: 'reply.wav',
+            },
+            {
+              kind: 'audio',
+              mimeType: 'audio/wav',
+              data: sharedAudioBytes.toString('base64'),
+              size: sharedAudioBytes.byteLength,
+              name: 'shared.wav',
+            },
+          ],
+          streaming: false,
+        },
+      },
+      { pos: 6, entry: turnEnd('end1') },
+    ]
+
+    db.write('s1', { head, entries: [...kept, ...aside] })
+    db.setOutlineTitles('s1', [{ pos: 3, title: 'Voice note' }])
+
+    // Move turn 1 into set_aside.
+    db.write('s1', { head, entries: [], cut: 3, setAside: aside })
+    expect(db.blob('s1', audioHash)).not.toBeNull()
+    expect(db.blob('s1', videoHash)).not.toBeNull()
+    expect(db.blob('s1', userAudioHash)).not.toBeNull()
+
+    // Rewriting set_aside with inline audio/video still present (e.g. cutting earlier) keeps blobs.
+    db.write('s1', { head, entries: [], cut: 3, setAside: aside })
+    expect(db.blob('s1', audioHash)).not.toBeNull()
+    expect(db.blob('s1', videoHash)).not.toBeNull()
+    expect(db.blob('s1', userAudioHash)).not.toBeNull()
+    expect(db.load('s1')!.setAside).toEqual(aside)
+
+    // Clearing set_aside on resend reclaims unreferenced audio/video and user outline title,
+    // while keeping audio still referenced in main entries.
+    db.write('s1', { head, entries: [{ pos: 7, entry: user('u2') }], setAside: [] })
+    expect(db.blob('s1', audioHash)).toBeNull()
+    expect(db.blob('s1', videoHash)).toBeNull()
+    expect(db.blob('s1', userAudioHash)).toBeNull()
+    expect(db.blob('s1', sharedAudioHash)?.data).toEqual(new Uint8Array(sharedAudioBytes))
+    db.close()
+
+    const raw = new DatabaseSync(file)
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM blobs WHERE session_id = ?').get('s1')).toEqual({
+      n: 1,
+    })
+    expect(
+      raw.prepare('SELECT COUNT(*) AS n FROM outline_titles WHERE session_id = ?').get('s1'),
+    ).toEqual({ n: 0 })
+    raw.close()
   })
 
   it('tells a write that finds no room apart, and keeps what was stored', () => {
