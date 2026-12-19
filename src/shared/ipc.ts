@@ -406,11 +406,15 @@ export interface PowerState {
 
 export type AppIconDockStatus = 'unsupported' | 'not-pinned' | 'active' | 'legacy-pin' | 'unknown'
 
+export type AppIconBundleStatus =
+  'unsupported' | 'idle' | 'applied' | 'reset' | 'unwritable' | 'not-packaged' | 'failed'
+
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
   'app:get-info': { args: []; result: AppInfo }
   'app:default-browser': { args: []; result: DefaultBrowser }
   'app:dock-icon-status': { args: []; result: AppIconDockStatus }
+  'app:bundle-icon-status': { args: []; result: AppIconBundleStatus }
   'app:capture-rect': { args: [rect: PageRect]; result: Uint8Array | null }
   // true stops the work and goes on, false stays, 'background' closes the windows and keeps it running.
   'app:respond-quit': {
@@ -1322,6 +1326,8 @@ export interface KettuApi {
     defaultBrowser(): Promise<DefaultBrowser>
     /** Read-only check of whether Kettu's macOS Dock pin has `dock-extra` enabled. */
     dockIconStatus(): Promise<AppIconDockStatus>
+    /** Status of the opt-in macOS `.app` bundle icon sync (after any in-flight update settles). */
+    bundleIconStatus(): Promise<AppIconBundleStatus>
     /** That part of this window as it is on screen, as PNG bytes; null where it cannot be read. */
     captureRect(rect: PageRect): Promise<Uint8Array | null>
     respondQuit(id: number, answer: boolean | 'background' | 'when-idle'): Promise<void>

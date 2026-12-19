@@ -500,8 +500,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       getInfo: () => hostInfo(),
       // Links open in this browser itself, which the page cannot name.
       defaultBrowser: async () => ({ name: null, icon: null }),
-      // macOS Dock tile inspection applies only to the macOS desktop app.
+      // macOS Dock tile and bundle icon inspection apply only to the macOS desktop app.
       dockIconStatus: async () => 'unsupported',
+      bundleIconStatus: async () => 'unsupported',
       // A page cannot read its own pixels.
       captureRect: async () => null,
       respondQuit: async () => {},

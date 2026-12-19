@@ -449,9 +449,13 @@ async function start(): Promise<void> {
   initAppIcon(appWindows, {
     onWindowTaskbarChanged: applyBadgeTo,
     initialPinnedAppId: appState.get().windowsPinnedAppId,
+    initialMacSyncAppBundleIcon: settings.get().appearance.macSyncAppBundleIcon,
     onPinnedAppIdChanged: (windowsPinnedAppId) => appState.update({ windowsPinnedAppId }),
   })
-  applyAppIcon(settings.get().appearance.appIcon, { deferShortcutSync: true })
+  applyAppIcon(settings.get().appearance.appIcon, {
+    deferShortcutSync: true,
+    macSyncAppBundleIcon: settings.get().appearance.macSyncAppBundleIcon,
+  })
   applyTheme(settings.get().appearance.theme)
   applyZoom(settings.get().appearance.zoom)
   applyAlwaysOnTop(settings.get().appearance.alwaysOnTop)
@@ -3263,7 +3267,9 @@ async function start(): Promise<void> {
       computerOverlay.settingsChanged()
     }
     if (changed.has('appearance')) {
-      applyAppIcon(next.appearance.appIcon)
+      applyAppIcon(next.appearance.appIcon, {
+        macSyncAppBundleIcon: next.appearance.macSyncAppBundleIcon,
+      })
       tray.setAppearance(next.appearance)
       applyTheme(next.appearance.theme)
       applyZoom(next.appearance.zoom)
