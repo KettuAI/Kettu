@@ -170,12 +170,20 @@ function whereText(round: RoundRecord, folder: string, branch: string | null): s
     )
   }
   if (round.merge && (round.merge.conflicts.length > 0 || round.merge.lanes.length > 0)) {
-    lines.push(
-      'Kettu is merging the parallel branches into this folder. These files conflict: ' +
-        round.merge.conflicts.map((file) => `\`${file}\``).join(', ') +
-        '. Resolve the conflicts, keeping what both branches meant, and commit the merge before ' +
-        'anything else; Kettu refuses your report until the merge is committed.',
-    )
+    if (round.merge.conflicts.length > 0) {
+      lines.push(
+        'Kettu is merging the parallel branches into this folder. These files conflict: ' +
+          round.merge.conflicts.map((file) => `\`${file}\``).join(', ') +
+          '. Resolve the conflicts, keeping what both branches meant, and commit the merge before ' +
+          'anything else; Kettu refuses your report until the merge is committed.',
+      )
+    } else {
+      lines.push(
+        'Kettu is merging the parallel branches into this folder, and an uncommitted merge is ' +
+          'still in progress. Review and commit the merge before anything else; Kettu refuses ' +
+          'your report until the merge is committed.',
+      )
+    }
   }
   return lines.join(' ')
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Workflow } from '@shared/workflow'
 import type { RoundRecord, TaskRecord } from './model'
-import { againPrompt, localStructuredAgainPrompt, remoteAgainPrompt } from './prompts'
+import { againPrompt, localStructuredAgainPrompt, remoteAgainPrompt, stepPrompt } from './prompts'
 
 const LOOP_WORKFLOW: Workflow = {
   format: 1,
@@ -310,5 +310,38 @@ describe('workflow round 2+ reuse prompt builders', () => {
       expect(prompt).toContain('## From the user')
       expect(prompt).toContain('- [file] spec.md (`/repo/spec.md`)')
     }
+  })
+
+  it('formats merge prompt cleanly for both listed conflicts and uncommitted staged merges', () => {
+    const withConflicts = makeRound({
+      id: 'r1',
+      stepId: 'draft',
+      n: 1,
+      state: 'working',
+      outcome: null,
+      endedAt: null,
+      merge: { lanes: ['b~2'], conflicts: ['shared.txt'], error: null },
+    })
+    const conflictPrompt = stepPrompt(makeTask([withConflicts]), withConflicts, {
+      folder: '/wt/task',
+      branch: 'kettu/task',
+    })
+    expect(conflictPrompt).toContain('These files conflict: `shared.txt`.')
+
+    const stagedMerge = makeRound({
+      id: 'r2',
+      stepId: 'draft',
+      n: 2,
+      state: 'working',
+      outcome: null,
+      endedAt: null,
+      merge: { lanes: ['b~2'], conflicts: [], error: null },
+    })
+    const stagedPrompt = stepPrompt(makeTask([stagedMerge]), stagedMerge, {
+      folder: '/wt/task',
+      branch: 'kettu/task',
+    })
+    expect(stagedPrompt).toContain('an uncommitted merge is still in progress')
+    expect(stagedPrompt).not.toContain('These files conflict: .')
   })
 })
