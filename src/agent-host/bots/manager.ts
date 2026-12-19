@@ -14130,56 +14130,81 @@ export class BotManager {
       headerToken(call.headers['x-kettu-delivery'])
     // GitHub (and callers passing X-Kettu-Delivery) reuse the delivery id across retries.
     const dedupKey = deliveryKey ? `webhook:${hook.id}:${deliveryKey}` : null
-    const delivered = dedupKey
-      ? [...this.requests.values()].find((r) => r.dedupKey === dedupKey && r.status === 'delivered')
-      : undefined
+    const findDelivered = () =>
+      dedupKey
+        ? [...this.requests.values()].find(
+            (r) => r.dedupKey === dedupKey && r.status === 'delivered',
+          )
+        : undefined
+    const delivered = findDelivered()
     if (delivered) {
       return { answer: { status: 'accepted' }, outcome: 'repeat', requestId: delivered.id }
     }
     const slot = key ? `${hook.id}\n${key}` : null
-    const starting = slot ? this.webhookStarts.get(slot) : undefined
-    if (starting) await starting
+    if (slot) {
+      while (true) {
+        const starting = this.webhookStarts.get(slot)
+        if (!starting) break
+        await starting
+      }
+      const deliveredAfterWait = findDelivered()
+      if (deliveredAfterWait) {
+        return {
+          answer: { status: 'accepted' },
+          outcome: 'repeat',
+          requestId: deliveredAfterWait.id,
+        }
+      }
+    }
     const open = key ? this.openWebhookWork(bot.id, hook.id, key) : undefined
     if (open) {
       await this.joinWebhookWork(open, hook, call, key, redactSecret)
       return { answer: { status: 'accepted' }, outcome: 'joined', requestId: open.id }
     }
-    const started = this.dispatch({
-      botId: bot.id,
-      ...(hook.project
-        ? { targetHostId: hook.project.hostId, projectPath: hook.project.path }
-        : { targetHostId: null, projectPath: '', workspace: true }),
-      title: hook.name,
-      prompt: webhookPrompt({
-        bot,
-        role: (await this.refreshRole(bot.id)).markdown.trim(),
-        hook,
-        call,
-        key,
-        redactSecret,
-      }),
-      ...(dedupKey ? { dedupKey } : {}),
-      source: {
-        kind: 'webhook',
-        webhookId: hook.id,
-        webhookKey: key,
-        deliveryId: call.deliveryId,
-        channelTitle: hook.name,
-        senderLabel: hook.name,
-        asked: hook.instruction.trim().slice(0, ASKED_CHARS),
-      },
-    })
+    // Claim the singleflight slot synchronously before any async work (such as refreshRole)
+    // so concurrent calls with the same key serialize behind this start.
+    let releaseSlot: (() => void) | undefined
+    let settled: Promise<void> | undefined
     if (slot) {
-      const settled = started.then(
-        () => undefined,
-        () => undefined,
-      )
-      this.webhookStarts.set(slot, settled)
-      void settled.then(() => {
-        if (this.webhookStarts.get(slot) === settled) this.webhookStarts.delete(slot)
+      settled = new Promise<void>((resolve) => {
+        releaseSlot = resolve
       })
+      this.webhookStarts.set(slot, settled)
     }
-    const request = await started
+    let request: BotRequest
+    try {
+      const role = (await this.refreshRole(bot.id)).markdown.trim()
+      request = await this.dispatch({
+        botId: bot.id,
+        ...(hook.project
+          ? { targetHostId: hook.project.hostId, projectPath: hook.project.path }
+          : { targetHostId: null, projectPath: '', workspace: true }),
+        title: hook.name,
+        prompt: webhookPrompt({
+          bot,
+          role,
+          hook,
+          call,
+          key,
+          redactSecret,
+        }),
+        ...(dedupKey ? { dedupKey } : {}),
+        source: {
+          kind: 'webhook',
+          webhookId: hook.id,
+          webhookKey: key,
+          deliveryId: call.deliveryId,
+          channelTitle: hook.name,
+          senderLabel: hook.name,
+          asked: hook.instruction.trim().slice(0, ASKED_CHARS),
+        },
+      })
+    } finally {
+      if (slot && settled && this.webhookStarts.get(slot) === settled) {
+        this.webhookStarts.delete(slot)
+      }
+      releaseSlot?.()
+    }
     if (request.status === 'failed') {
       void this.sendWebhookResult(bot, request)
       return {
