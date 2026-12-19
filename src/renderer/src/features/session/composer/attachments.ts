@@ -18,6 +18,7 @@ import {
   resolveRemoteFolderAttachmentPath,
 } from '@shared/composer-attachments'
 import { resolveProjectRelativeAttachmentPath } from '@shared/composer-restore'
+import type { Platform } from '@shared/platform'
 import type { Attachment, UserContent } from '@shared/thread'
 import { fileUrlPath } from '@renderer/lib/format'
 import {
@@ -40,6 +41,7 @@ import {
   type DraftAttachment,
 } from '@renderer/stores/attachments'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { stashedAttachmentIdsByHost, stashedPrompts } from '@renderer/stores/prompt-stash'
 import { base64Bytes } from '../media/carried'
@@ -922,10 +924,15 @@ export function restoreSavedAttachments(
   return saved.length - taken.length
 }
 
-function platformForHost(hostId: string | null) {
+export function platformForHost(hostId: string | null): Platform {
   if (hostId !== null) {
-    const remote = useHostsStore.getState().status?.hosts?.find((item) => item.id === hostId)
+    const state = useHostsStore.getState()
+    const remote =
+      state.status?.hosts?.find((item) => item.id === hostId) ??
+      state.kept.find((item) => item.id === hostId)
     if (remote) return remote.platform
+    const cached = hostPlatformById(useHostPlatformsStore.getState(), hostId)
+    if (cached) return cached
   }
   return hostPlatform()
 }
@@ -1250,6 +1257,7 @@ export function releaseUnusedSavedAttachments(saved: readonly SavedAttachment[])
   for (const { attachment, hostId } of saved) {
     if (seen.has(attachment.id) || activeIds.has(attachment.id)) continue
     seen.add(attachment.id)
+    attachmentSourceHints.delete(attachment.id)
     void on(hostId ?? null, 'attachments.remove', { id: attachment.id }).catch((error: unknown) =>
       console.warn(`Could not remove attachment ${attachment.id}`, error),
     )

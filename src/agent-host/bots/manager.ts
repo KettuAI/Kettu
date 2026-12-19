@@ -17,6 +17,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from '@shared/agents'
+import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
 import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
 import {
   BOT_DESCRIPTION_CHARS,
@@ -986,6 +987,7 @@ export interface BotHandoffParams {
   botId: string
   sessionId: string
   text: string
+  content?: UserContent[]
   contextSummary?: string
   title?: string
   /** The user's own @handle, which goes to the main chat; an agent's hand-off is a job of its own. */
@@ -9878,19 +9880,48 @@ export class BotManager {
         ? sourceWorkRequest.id
         : undefined
     const parentHandoffId = activeMainHandoff?.id
-    const title = botHandoffTitle(params.title, params.text)
+    const contentText = params.content
+      ? params.content
+          .flatMap((block) =>
+            block.type === 'text' && block.text.trim() !== '' ? [block.text] : [],
+          )
+          .join('\n\n')
+      : ''
+    const extraBlocks = params.content
+      ? params.content.filter((block) => block.type !== 'text')
+      : []
+    const fullText = contentText.trim() !== '' ? contentText : params.text
+    if (fullText.trim() === '' && extraBlocks.length === 0) {
+      throw invalidParams('Message cannot be empty.')
+    }
+    const attachmentNames = extraBlocks.flatMap((block) =>
+      block.type === 'ref' &&
+      block.ref.kind === 'attachment' &&
+      block.ref.attachment.name.trim() !== ''
+        ? [block.ref.attachment.name.trim()]
+        : [],
+    )
+    const fallbackPrompt =
+      attachmentNames.length > 0 ? attachmentNames.join(', ') : 'Attached content'
+    const summaryText = params.text.trim() !== '' ? params.text : fullText.trim()
+    const displayPrompt = (summaryText || fallbackPrompt).slice(0, BOT_HANDOFF_TEXT_LIMIT)
+    const title = botHandoffTitle(params.title, displayPrompt)
     // An agent's hand-off is a job of its own; only the user's own @handle goes to the main chat.
     if (!params.byUser) {
-      return this.handoffToWork(bot, params, {
-        title,
-        callerLevel,
-        fromBotId: sourceBotId,
-        fromChat: sourceMainBotId !== null,
-        chain: [...trail.chain, bot.id],
-        origin: trail.origin === 'routine' ? 'routine' : 'owner',
-        sourceRequestId,
-        parentHandoffId,
-      })
+      return this.handoffToWork(
+        bot,
+        { ...params, text: fullText || displayPrompt },
+        {
+          title,
+          callerLevel,
+          fromBotId: sourceBotId,
+          fromChat: sourceMainBotId !== null,
+          chain: [...trail.chain, bot.id],
+          origin: trail.origin === 'routine' ? 'routine' : 'owner',
+          sourceRequestId,
+          parentHandoffId,
+        },
+      )
     }
     // A chat this hand-off opens is named for the job, as its notices are.
     const botSessionId = await this.ensureMainSession(bot.id, title, { autoTitle: false })
@@ -9900,7 +9931,7 @@ export class BotManager {
         botName: bot.name,
         botHandle: bot.handle,
         botSessionId,
-        prompt: params.text,
+        prompt: displayPrompt,
         title,
         ...(sourceMainBotId ? { fromBot: true as const } : {}),
       }) ?? makeId('req')
@@ -9912,7 +9943,7 @@ export class BotManager {
       ...(sourceRequestId ? { sourceRequestId } : {}),
       ...(parentHandoffId ? { parentHandoffId } : {}),
       entryId,
-      prompt: params.text,
+      prompt: displayPrompt,
       phase: 'awaiting_main',
       requestIds: [],
       callerLevel,
@@ -9926,7 +9957,17 @@ export class BotManager {
     this.handoffs.set(record.id, record)
     await this.persistHandoffs()
     await this.emitHandoffBots(record)
-    const forwarded = this.handoffPrompt(record, params)
+    const forwardedBody =
+      fullText.trim() !== ''
+        ? fullText
+        : attachmentNames.length > 0
+          ? `Attached: ${attachmentNames.join(', ')}`
+          : 'See attached content.'
+    const forwarded = this.handoffPrompt(record, { ...params, text: forwardedBody })
+    const forwardedContent: UserContent[] | undefined =
+      extraBlocks.length > 0 || params.content !== undefined
+        ? [{ type: 'text', text: forwarded }, ...extraBlocks]
+        : undefined
     this.enqueueMainTurn(bot.id, botSessionId, {
       kind: 'handoff_initial',
       handoffId: record.id,
@@ -9936,6 +9977,7 @@ export class BotManager {
         {
           botId: bot.id,
           text: forwarded,
+          ...(forwardedContent ? { content: forwardedContent } : {}),
           sourceSessionId: params.sessionId,
           sourceHostId: null,
         },

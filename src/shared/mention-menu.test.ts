@@ -236,6 +236,22 @@ describe('formatBotHandoffResources', () => {
   it('returns the original body unchanged when there are no resources', () => {
     expect(formatBotHandoffResources('Hello', [])).toBe('Hello')
   })
+
+  it('preserves Windows UNC backslash separator for folder resources', () => {
+    expect(
+      formatBotHandoffResources('Check docs', [
+        { path: '\\\\fileserver\\share\\docs', folder: true },
+        { path: '\\\\fileserver\\share\\docs\\', folder: true },
+      ]),
+    ).toBe(
+      [
+        'Check docs',
+        '',
+        'Referenced workspace resource:',
+        '- Folder: `\\\\fileserver\\share\\docs\\`',
+      ].join('\n'),
+    )
+  })
 })
 
 describe('workspaceEntriesInFolder', () => {

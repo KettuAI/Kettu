@@ -23,6 +23,11 @@ import {
   type PendingProviderSwitch,
   type ProviderDownNoticeState,
 } from '@shared/agent-providers'
+import {
+  buildBotHandoffRequest,
+  executeBotHandoff,
+  planBotHandoffAttachments,
+} from '@shared/bot-handoff'
 import { serializeSessionMentionsPrompt } from '@shared/bot-session-mentions'
 import {
   botChatCeiling,
@@ -57,11 +62,11 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
 import { BranchTrayLink } from '@renderer/features/git/git-status'
-import { fileUrlPath, limitPhrase, relativePath, resetTime } from '@renderer/lib/format'
+import { limitPhrase, resetTime } from '@renderer/lib/format'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
-import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { attachmentHost, botHost, errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
-import { hostPlatform, isMac, isMod, isWeb } from '@renderer/lib/platform'
+import { isMac, isMod, isWeb } from '@renderer/lib/platform'
 import { selectionPrompt } from '@renderer/features/artifacts/anchors'
 import { SelectionChip } from '@renderer/features/artifacts/selection-chip'
 import { usePane } from '@renderer/features/split/pane-context'
@@ -119,7 +124,13 @@ import { CommentList } from './comment-list'
 import { awaitsAnswer, endedOnRejection } from '../turn-phase'
 import { TrayStyles } from './affect-styles'
 import { formatAttachedArtifactsPrompt } from './artifact-attachments'
-import { attachmentContent, attachmentsBlock, type AttachmentsBlock } from './attachments'
+import {
+  attachmentContent,
+  attachmentsBlock,
+  platformForHost,
+  releaseUnusedSavedAttachments,
+  type AttachmentsBlock,
+} from './attachments'
 import { formatBrowserAnnotationsPrompt } from './browser-annotations'
 import {
   cancelTurnWithRestore,
@@ -1659,8 +1670,8 @@ function ComposerInner({
   }, [editingNonce, box.editor])
 
   // Hand off messages starting with @handle in a normal session directly to the matching Bot,
-  // carrying any workspace file/folder references, browser annotations, and artifacts attached to
-  // the same message.
+  // carrying workspace file/folder references, images, pasted long text, browser annotations, and
+  // artifacts attached to the same message.
   const handoffToBot = (): boolean => {
     if (isBotMain || isSwarmWorker) return false
     const raw = box.editor.current?.text() ?? box.source.text
@@ -1672,31 +1683,66 @@ function ComposerInner({
       preferredHostId: hostId,
     })
     if (!target) return false
+    if (attachmentsBlock(attachments, raw)) return false
+    const readyAttachments = attachments.filter(
+      (item) => item.status === 'ready' && item.attachment !== null,
+    )
     const hasResources =
-      attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0
+      readyAttachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0
     if (!parsed.body && !hasResources) return false
     const taken = box.take()
-    const resources = taken.held.flatMap((item) => {
-      const att = item.attachment
-      if (!att || (att.type !== 'file' && att.type !== 'folder')) return []
-      const rawFilePath = att.uri ? fileUrlPath(att.uri, hostPlatform()) : null
-      const displayPath =
-        rawFilePath && folder
-          ? relativePath(rawFilePath, hostPath(folder)).replace(/\\/g, '/')
-          : rawFilePath || item.name
-      return [{ path: displayPath, folder: att.type === 'folder' }]
+    const botHome = botsState.homes[target.id] ?? botHost(target.id)
+    const plan = planBotHandoffAttachments({
+      attachments: taken.held.flatMap((item) => {
+        if (item.status !== 'ready' || !item.attachment) return []
+        const attHostId = attachmentHost(item.attachment.id) ?? hostId
+        return [
+          {
+            name: item.name,
+            attachment: item.attachment,
+            hostId: attHostId,
+            platform: platformForHost(attHostId),
+          },
+        ]
+      }),
+      workspaceFolder: folder ? hostPath(folder) : null,
+      botHostId: botHome,
     })
-    const withResources = formatBotHandoffResources(parsed.body, resources)
+    const withResources = formatBotHandoffResources(parsed.body, plan.resources)
     const withBrowser = formatBrowserAnnotationsPrompt(withResources, taken.browserAnnotations)
     const handoffText = formatAttachedArtifactsPrompt(withBrowser, taken.artifacts)
-    useBotsStore
-      .getState()
-      .handoff({
-        botId: target.id,
-        sessionId,
-        text: handoffText,
-        ...(session.title ? { contextSummary: session.title } : {}),
-      })
+    const requestOnHost = <M extends 'attachments.read' | 'attachments.add' | 'attachments.remove'>(
+      targetHostId: string | null,
+      method: M,
+      params: Parameters<typeof host<M>>[1],
+    ) => (targetHostId === null ? host(method, params) : hostAt(targetHostId, method, params))
+    void executeBotHandoff({
+      plan,
+      botHostId: botHome,
+      buildRequest: (carriedAttachments) =>
+        buildBotHandoffRequest({
+          botId: target.id,
+          sessionId,
+          text: handoffText,
+          carriedAttachments,
+          ...(session.title ? { contextSummary: session.title } : {}),
+        }),
+      readAttachment: (sourceHostId, id) => requestOnHost(sourceHostId, 'attachments.read', { id }),
+      addAttachment: (targetHostId, params) =>
+        requestOnHost(targetHostId, 'attachments.add', params),
+      removeAttachment: (targetHostId, id) =>
+        requestOnHost(targetHostId, 'attachments.remove', { id }),
+      sendHandoff: (payload) => useBotsStore.getState().handoff(payload),
+      releaseOriginals: (items) =>
+        releaseUnusedSavedAttachments(
+          items.map(({ attachment, sourceHostId }) => ({
+            attachment,
+            pixels: null,
+            scaled: null,
+            ...(sourceHostId !== null ? { hostId: sourceHostId } : {}),
+          })),
+        ),
+    })
       .then(() => {
         toast(tBots('handoff.sent', { name: target.name, handle: target.handle }), undefined, {
           tone: 'success',

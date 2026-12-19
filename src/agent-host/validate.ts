@@ -5443,10 +5443,16 @@ export function createValidators(platform: Platform): Validators {
     },
     'bots.handoff': (params) => {
       const o = fields(params)
+      const text = boundedText(o, 'text', TEXT_CHARS)
+      const content = o.content === undefined ? undefined : promptContent(o.content)
+      if (content === undefined && text.trim() === '') {
+        throw invalidParams(t('validate.promptEmpty'))
+      }
       return {
         botId: string(o, 'botId', ID_CHARS),
         sessionId: sessionId(o),
-        text: string(o, 'text', TEXT_CHARS),
+        text,
+        ...(content === undefined ? {} : { content }),
         ...(o.contextSummary === undefined
           ? {}
           : { contextSummary: boundedText(o, 'contextSummary', 8_000) }),
