@@ -16,7 +16,7 @@ function hasControlChar(value: string): boolean {
   return false
 }
 
-/** 校验 http(s) 上游地址，剔除末尾多余斜杠。 */
+/** 校验 http(s) 上游地址，剔除路径末尾多余斜杠并保留查询参数。 */
 export function validateBaseUrl(raw: string): string {
   const trimmed = raw.trim()
   if (trimmed.length === 0 || trimmed.length > MAX_URL_CHARS) {
@@ -31,7 +31,12 @@ export function validateBaseUrl(raw: string): string {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Provider base URL must use http or https')
   }
-  return trimmed.replace(/\/+$/, '')
+  const cleanPath = parsed.pathname.replace(/\/+$/, '')
+  const auth =
+    parsed.username || parsed.password
+      ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@`
+      : ''
+  return `${parsed.protocol}//${auth}${parsed.host}${cleanPath}${parsed.search}${parsed.hash}`
 }
 
 /** 校验模型 ID 为非空、无空白与控制字符的单个标识。 */

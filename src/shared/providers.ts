@@ -638,9 +638,26 @@ export function isLocalEndpoints(endpoints: ProviderEndpoints): boolean {
  * SDKs add `v1beta` to a base without one, so that is the version assumed then.
  */
 export function splitGeminiEndpoint(url: string): { base: string; version: string } {
-  const trimmed = url.trim().replace(/\/+$/, '')
-  const match = /^(.*)\/(v\d+(?:alpha|beta)?\d*)$/i.exec(trimmed)
-  return match ? { base: match[1]!, version: match[2]! } : { base: trimmed, version: 'v1beta' }
+  const trimmed = url.trim()
+  try {
+    const parsed = new URL(trimmed)
+    const cleanPath = parsed.pathname.replace(/\/+$/, '')
+    const match = /^(.*)\/(v\d+(?:alpha|beta)?\d*)$/i.exec(cleanPath)
+    const basePath = match ? match[1]! : cleanPath
+    const version = match ? match[2]! : 'v1beta'
+    const auth =
+      parsed.username || parsed.password
+        ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@`
+        : ''
+    return {
+      base: `${parsed.protocol}//${auth}${parsed.host}${basePath}${parsed.search}${parsed.hash}`,
+      version,
+    }
+  } catch {
+    const clean = trimmed.replace(/\/+$/, '')
+    const match = /^(.*)\/(v\d+(?:alpha|beta)?\d*)$/i.exec(clean)
+    return match ? { base: match[1]!, version: match[2]! } : { base: clean, version: 'v1beta' }
+  }
 }
 
 /** Protocols that a provider has a non-empty endpoint for. */

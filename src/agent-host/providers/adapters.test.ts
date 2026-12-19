@@ -25,6 +25,7 @@ import {
   terminalConfigPath,
   writeTerminalProviderConfig,
 } from './adapters'
+import { validateBaseUrl } from './backup'
 import { deriveProtocolEndpointsFromBaseUrl } from './probe'
 
 const tempDirs: string[] = []
@@ -1550,6 +1551,49 @@ describe('buildSessionProviderLaunch on plain ACP harnesses', () => {
     })
     expect(spec.args).toBeUndefined()
     expect(spec.files).toBeUndefined()
+  })
+
+  it('preserves query parameters in validateBaseUrl and session launches for Junie and Goose', () => {
+    const queryUrl = 'https://example.org/proxy/v1?api-version=2025-01-01'
+    expect(validateBaseUrl(queryUrl)).toBe(queryUrl)
+    expect(validateBaseUrl('https://example.org/proxy/v1/?api-version=2025-01-01')).toBe(queryUrl)
+    expect(validateBaseUrl('https://example.org/proxy/v1?scope=a/')).toBe(
+      'https://example.org/proxy/v1?scope=a/',
+    )
+
+    const provider = makeProvider({
+      endpoints: { chat: queryUrl },
+      authKind: 'none',
+      headers: {},
+    })
+
+    const junieSpec = buildSessionProviderLaunch({
+      harnessId: 'junie',
+      provider,
+      binding: { providerId: provider.id, mainModel: 'demo' },
+      protocol: 'chat',
+      model: 'demo',
+      baseUrl: queryUrl,
+      apiKey: null,
+    })
+    const junieProfile = JSON.parse(junieSpec.files?.['models/kettu.json'] ?? '{}') as {
+      baseUrl?: string
+    }
+    expect(junieProfile.baseUrl).toBe(
+      'https://example.org/proxy/v1/chat/completions?api-version=2025-01-01',
+    )
+
+    const gooseSpec = buildSessionProviderLaunch({
+      harnessId: 'goose',
+      provider,
+      binding: { providerId: provider.id, mainModel: 'demo' },
+      protocol: 'chat',
+      model: 'demo',
+      baseUrl: queryUrl,
+      apiKey: null,
+    })
+    expect(gooseSpec.env.OPENAI_HOST).toBe('https://example.org')
+    expect(gooseSpec.env.OPENAI_BASE_PATH).toBe('proxy/v1/chat/completions?api-version=2025-01-01')
   })
 
   it('hands over the files of a harness that reads its endpoint from one', () => {

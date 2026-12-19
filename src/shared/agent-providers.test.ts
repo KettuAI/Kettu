@@ -1461,6 +1461,64 @@ describe('resolveProviderRoute on plain ACP harnesses', () => {
     ).toEqual({ kind: 'convert', agentProtocol: 'gemini', upstreamProtocol: 'gemini' })
   })
 
+  it('keeps Goose direct for standard OpenAI query params and bridges unsupported query forms', () => {
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { chat: 'https://example.org/proxy/v1?api-version=2025-01-01' },
+        authKind: 'none',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'chat' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { responses: 'https://example.org/proxy/v1?api-version=2025-01-01' },
+        authKind: 'bearer',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'direct', protocol: 'responses' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { chat: 'https://example.org/proxy/v1?scope=a/' },
+        authKind: 'none',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'chat', upstreamProtocol: 'chat' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { chat: 'https://example.org/proxy/v1?next=/responses' },
+        authKind: 'none',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'chat', upstreamProtocol: 'chat' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: { anthropic: 'https://example.org/anthropic?api-version=2025-01-01' },
+        authKind: 'x-api-key',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'anthropic', upstreamProtocol: 'anthropic' })
+    expect(
+      resolveProviderRoute('goose', {
+        endpoints: {
+          gemini: 'https://generativelanguage.example.com/v1beta?api-version=2025-01-01',
+        },
+        authKind: 'none',
+        headers: {},
+      }),
+    ).toEqual({ kind: 'convert', agentProtocol: 'gemini', upstreamProtocol: 'gemini' })
+    for (const agent of ['dimcode', 'qwen', 'kimi', 'antigravity'] as const) {
+      expect(
+        resolveProviderRoute(agent, {
+          endpoints: {
+            gemini: 'https://generativelanguage.example.com/v1beta?api-version=2025-01-01',
+          },
+          authKind: 'none',
+          headers: {},
+        }),
+      ).toEqual({ kind: 'convert', agentProtocol: 'gemini', upstreamProtocol: 'gemini' })
+    }
+  })
+
   it('carries headers where the harness has a setting for them and not where it has none', () => {
     const headers = { 'X-Tenant': 'acme' }
     for (const agent of ['fast-agent', 'codewhale'] as const) {
