@@ -41,12 +41,17 @@ export function mcpSignInFactText(
   spec: McpSpec,
   serviceTitle: string,
   t: TFunction<'marketplace'>,
+  several = false,
 ): string {
   switch (classifyMcpSignIn(spec)) {
     case 'device':
-      return t('itemPage.signIn.device', { name: serviceTitle })
+      return several
+        ? t('computers.fact.signInEach')
+        : t('itemPage.signIn.device', { name: serviceTitle })
     case 'browser':
-      return t('itemPage.signIn.browser', { name: serviceTitle })
+      return several
+        ? t('computers.fact.signInEach')
+        : t('itemPage.signIn.browser', { name: serviceTitle })
     case 'key-required':
       return t('itemPage.signIn.keyRequired')
     case 'key-optional':
@@ -63,6 +68,7 @@ export function mcpNeedsFromSpec(
   spec: McpSpec,
   title: string,
   t: TFunction<'marketplace'>,
+  several = false,
 ): NeedItem[] {
   const items: NeedItem[] = []
   const oauth = oauthFlow(spec)
@@ -72,20 +78,30 @@ export function mcpNeedsFromSpec(
     const host = spec.type === 'http' ? extractHostname(spec.url, title) : title
     items.push({
       icon: Login02Icon,
-      title: t('redesign.needs.signInTo', { name: title }),
-      detail: t('redesign.needs.signInBrowserDetail', { host }),
+      title: several
+        ? t('computers.needs.signInEach')
+        : t('redesign.needs.signInTo', { name: title }),
+      detail: several
+        ? t('computers.needs.signInEachBrowser', { host })
+        : t('redesign.needs.signInBrowserDetail', { host }),
     })
   } else if (oauth === 'device') {
     items.push({
       icon: Login02Icon,
-      title: t('redesign.needs.signInTo', { name: title }),
-      detail: t('redesign.needs.signInDeviceDetail', { name: title }),
+      title: several
+        ? t('computers.needs.signInEach')
+        : t('redesign.needs.signInTo', { name: title }),
+      detail: several
+        ? t('computers.needs.signInEachDevice', {
+            host: spec.type === 'http' ? extractHostname(spec.url, title) : title,
+          })
+        : t('redesign.needs.signInDeviceDetail', { name: title }),
     })
   } else if (hasInputs) {
     items.push({
       icon: Key01Icon,
       title: t('redesign.needs.asksForKeys'),
-      detail: t('redesign.needs.asksForKeysDetail'),
+      detail: several ? t('computers.needs.keysEach') : t('redesign.needs.asksForKeysDetail'),
     })
   } else {
     items.push({
@@ -108,7 +124,9 @@ export function mcpNeedsFromSpec(
           }
         : {
             icon: Globe02Icon,
-            title: t('redesign.needs.nothingRunsHere'),
+            title: several
+              ? t('computers.needs.nothingRunsOnComputers')
+              : t('redesign.needs.nothingRunsHere'),
             detail: t('redesign.needs.remoteDetail', { host }),
           },
     )

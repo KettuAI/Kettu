@@ -1,6 +1,6 @@
 // Marketplace theme cards: drawn from MarketThemeSummary without downloading the package.
 
-import { useState, type KeyboardEvent } from 'react'
+import { type KeyboardEvent } from 'react'
 import { Alert02Icon, CheckmarkBadge01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { communityDescription, communityName, type CommunityItem } from '@shared/market-community'
@@ -10,13 +10,11 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
-import { installMarketplaceThemeOnHost, useHostScope } from '@renderer/stores/host-scope'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { useInstallsLabel } from './hooks'
 import { itemKey } from './model'
-import { runBatchHostInstall, useMarketplaceScopeInfo, useMultiHostThemeStatus } from './multi-host'
-import { MultiHostInstallAction } from './multi-host-ui'
 import { themePartsOf, useMarketplaceThemeAction } from './theme-hooks'
 
 const CARD_PARTS_SHOWN = 4
@@ -99,27 +97,10 @@ export function ThemeDiscoverCard({
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
 
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
-  const [batchBusy, setBatchBusy] = useState(false)
+  // A theme follows the account to every computer, so it has no picker of computers.
   const action = useMarketplaceThemeAction(item.id, name)
-  const multi = useMultiHostThemeStatus(item.id, isMultiHost)
   const summary = item.theme
   const installed = action.installed
-
-  const handleMultiInstallAll = (hostIds: (string | null)[]) => {
-    if (batchBusy) return
-    setBatchBusy(true)
-    void runBatchHostInstall(name, targetHosts, hostIds, async (targetScope) => {
-      const res = await installMarketplaceThemeOnHost(targetScope.hostId, item.id, {
-        use: false,
-      })
-      if (res.status === 'installed') {
-        void targetScope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-        return true
-      }
-      return false
-    }).finally(() => setBatchBusy(false))
-  }
 
   const lightPreview =
     summary?.preview.light ??
@@ -221,19 +202,7 @@ export function ThemeDiscoverCard({
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           >
-            {isMultiHost ? (
-              <MultiHostInstallAction
-                itemName={name}
-                hosts={targetHosts}
-                summary={multi.summary}
-                busy={batchBusy || action.busy !== null}
-                allowInstallAllOnline={!action.cloudOff}
-                onInstallHost={(targetHostId) =>
-                  void action.installOnHost(targetHostId, { use: targetHostId === null })
-                }
-                onInstallAllOnline={handleMultiInstallAll}
-              />
-            ) : action.inUse ? (
+            {action.inUse ? (
               <span className="mx-done">
                 <Icon icon={Tick02Icon} size={14} />
                 {t('themes.inUse')}

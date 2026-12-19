@@ -23,6 +23,7 @@ import { displayTitle, type CatalogServer, type CatalogSkill } from '@shared/mar
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
 import { themeVariant } from '@shared/themes'
 import type { WireWorkflowEntry } from '@shared/workflow'
+import { thingKey } from '@shared/marketplace-computers'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -30,11 +31,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { errorMessage } from '@renderer/lib/host'
-import {
-  installMarketplaceThemeOnHost,
-  scopeOfHost,
-  useHostScope,
-} from '@renderer/stores/host-scope'
+import { scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
 import { installServer, installSkill, updateCommunitySkill, updateManagedSkill } from './actions'
@@ -72,14 +69,18 @@ import {
   useMultiHostMcpStatus,
   useMultiHostPluginStatus,
   useMultiHostSkillStatus,
-  useMultiHostThemeStatus,
   useMultiHostWorkflowStatus,
 } from './multi-host'
 import { MultiHostInstallAction } from './multi-host-ui'
 import { nativePluginItemKey } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
 import { applyAvailablePluginUpdate, pluginBusy } from './plugin-actions'
-import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin-hooks'
+import {
+  installOnComputers,
+  usePluginInstall,
+  usePluginOfListing,
+  useSourceReading,
+} from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-install'
 import { requestQuickAgents } from './quick-agents'
 import { useMarketplaceThemeAction } from './theme-hooks'
@@ -416,9 +417,10 @@ function McpDiscoverItem({
   const busy = useInstalling(server.id)
   const flow = useConnectFlow(server.id)
   const multi = useMultiHostMcpStatus(server.id, server.spec, isMultiHost)
-  const [dialogTarget, setDialogTarget] = useState<{ open: boolean; hostId?: string | null }>({
-    open: false,
-  })
+  const [dialogTarget, setDialogTarget] = useState<{
+    open: boolean
+    hostIds: (string | null)[]
+  }>({ open: false, hostIds: [] })
 
   const installed = Boolean(matched && !flow?.fresh)
   const needsDialog = Boolean(oauthFlow(server.spec) || asksFirst(server.spec))
@@ -434,7 +436,7 @@ function McpDiscoverItem({
 
   const installOn = (targetHostId: string | null) => {
     if (needsDialog) {
-      setDialogTarget({ open: true, hostId: targetHostId })
+      setDialogTarget({ open: true, hostIds: [targetHostId] })
       return
     }
     const targetScope = scopeOfHost(targetHostId)
@@ -451,8 +453,27 @@ function McpDiscoverItem({
   }
 
   const installAllOnline = (hostIds: (string | null)[]) => {
-    void runBatchHostInstall(server.title, targetHosts, hostIds, (targetScope) =>
-      installServer(targetScope, server, 'all', {}, { silentToast: true, silentError: true }),
+    if (needsDialog) {
+      setDialogTarget({ open: true, hostIds })
+      return
+    }
+    void runBatchHostInstall(
+      server.title,
+      targetHosts,
+      hostIds,
+      (targetScope, _host, fail) =>
+        installServer(
+          targetScope,
+          server,
+          'all',
+          {},
+          {
+            silentToast: true,
+            silentError: true,
+            onError: fail,
+          },
+        ),
+      { key: thingKey('mcp', server.id), kind: 'mcp' },
     )
   }
 
@@ -475,12 +496,11 @@ function McpDiscoverItem({
           isMultiHost ? (
             <MultiHostInstallAction
               itemName={server.title}
-              hosts={targetHosts}
               summary={multi.summary}
               busy={multi.busy}
-              allowInstallAllOnline={!needsDialog}
               onInstallHost={installOn}
               onInstallAllOnline={installAllOnline}
+              onOpen={open}
             />
           ) : installed ? (
             <GetPill
@@ -501,9 +521,8 @@ function McpDiscoverItem({
       />
       {needsDialog && (
         <McpInstallDialog
-          key={dialogTarget.hostId ?? 'local'}
           server={server}
-          initialHostId={dialogTarget.hostId}
+          initialHostIds={dialogTarget.hostIds}
           open={dialogTarget.open}
           onOpenChange={(openNext) => setDialogTarget((prev) => ({ ...prev, open: openNext }))}
         />
@@ -569,11 +588,17 @@ function SkillDiscoverItem({
   }
 
   const handleMultiInstallAll = (hostIds: (string | null)[]) => {
-    void runBatchHostInstall(title, targetHosts, hostIds, (targetScope) =>
-      installSkill(targetScope, { kind: 'catalog', id: skill.id }, 'all', skill.id, {
-        silentToast: true,
-        silentError: true,
-      }),
+    void runBatchHostInstall(
+      title,
+      targetHosts,
+      hostIds,
+      (targetScope, _host, fail) =>
+        installSkill(targetScope, { kind: 'catalog', id: skill.id }, 'all', skill.id, {
+          silentToast: true,
+          silentError: true,
+          onError: fail,
+        }),
+      { key: thingKey('skills', skill.id), kind: 'skills' },
     )
   }
 
@@ -595,16 +620,15 @@ function SkillDiscoverItem({
         isMultiHost ? (
           <MultiHostInstallAction
             itemName={title}
-            hosts={targetHosts}
             summary={multi.summary}
             busy={multi.busy}
-            allowInstallAllOnline
             hostReason={(hostId) => {
               const clash = multi.conflictNameForHost(hostId)
               return clash ? t('multiHost.detail.nameTaken', { name: clash }) : null
             }}
             onInstallHost={handleMultiInstallHost}
             onInstallAllOnline={handleMultiInstallAll}
+            onOpen={open}
           />
         ) : kept ? (
           hasSkillUpdate && keptRecord ? (
@@ -699,10 +723,8 @@ function WorkflowDiscoverItem({
         isMultiHost && communityListingId ? (
           <MultiHostInstallAction
             itemName={name}
-            hosts={targetHosts}
             summary={multi.summary}
             busy={multi.busy}
-            allowInstallAllOnline
             onInstallHost={(targetHostId) =>
               void addCommunityWorkflow(
                 scopeOfHost(targetHostId),
@@ -711,15 +733,29 @@ function WorkflowDiscoverItem({
               )
             }
             onInstallAllOnline={(hostIds) =>
-              void runBatchHostInstall(name, targetHosts, hostIds, async (targetScope) => {
-                const outcome = await addCommunityWorkflow(
-                  targetScope,
-                  { id: communityListingId, name },
-                  { tab, stay: true, approve: true, silentSuccess: true, silentError: true },
-                )
-                return outcome === 'updated'
-              })
+              void runBatchHostInstall(
+                name,
+                targetHosts,
+                hostIds,
+                async (targetScope, _host, fail) => {
+                  const outcome = await addCommunityWorkflow(
+                    targetScope,
+                    { id: communityListingId, name },
+                    {
+                      tab,
+                      stay: true,
+                      approve: true,
+                      silentSuccess: true,
+                      silentError: true,
+                      onError: fail,
+                    },
+                  )
+                  return outcome === 'updated'
+                },
+                { key: thingKey('workflows', communityListingId), kind: 'workflows' },
+              )
             }
+            onOpen={open}
           />
         ) : update ? (
           <WorkflowUpdateButton entry={entry} name={name} tab={tab} size="sm" />
@@ -792,7 +828,6 @@ function CommunityThemeDiscoverItem({
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
   const name = communityName(item, locale)
   const description = communityDescription(item, locale)
   const publisher = formatPublisherLabel(item.handle, item.official)
@@ -801,21 +836,9 @@ function CommunityThemeDiscoverItem({
     !item.official && item.installs !== null && item.installs > 0
       ? installsLabel(item.installs)
       : null
+  // A theme follows the account to every computer, so it has no picker of computers.
   const action = useMarketplaceThemeAction(item.id, name)
-  const multi = useMultiHostThemeStatus(item.id, isMultiHost)
-  const [batchBusy, setBatchBusy] = useState(false)
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
-
-  const handleMultiInstallAll = (hostIds: (string | null)[]) => {
-    setBatchBusy(true)
-    void runBatchHostInstall(name, targetHosts, hostIds, (targetScope) =>
-      installMarketplaceThemeOnHost(targetScope.hostId, item.id, {
-        use: false,
-      })
-        .then((res) => res.status === 'installed')
-        .catch(() => false),
-    ).finally(() => setBatchBusy(false))
-  }
 
   return (
     <EntryPresentationFrame
@@ -833,19 +856,7 @@ function CommunityThemeDiscoverItem({
       first={first}
       onOpen={open}
       action={
-        isMultiHost ? (
-          <MultiHostInstallAction
-            itemName={name}
-            hosts={targetHosts}
-            summary={multi.summary}
-            busy={batchBusy || action.busy !== null}
-            allowInstallAllOnline={!action.cloudOff}
-            onInstallHost={(targetHostId) =>
-              void action.installOnHost(targetHostId, { use: false })
-            }
-            onInstallAllOnline={handleMultiInstallAll}
-          />
-        ) : action.inUse ? (
+        action.inUse ? (
           <GetPill
             state="done"
             label={t('themes.inUse')}
@@ -1043,10 +1054,8 @@ function CommunitySkillPill({
     return (
       <MultiHostInstallAction
         itemName={name}
-        hosts={targetHosts}
         summary={multi.summary}
         busy={multi.busy}
-        allowInstallAllOnline
         onInstallHost={(targetHostId) =>
           void installSkill(scopeOfHost(targetHostId), { kind: 'kettu', id: item.id }, 'all', id, {
             changeAgents: (installedId) =>
@@ -1054,13 +1063,20 @@ function CommunitySkillPill({
           })
         }
         onInstallAllOnline={(hostIds) =>
-          void runBatchHostInstall(name, targetHosts, hostIds, (targetScope) =>
-            installSkill(targetScope, { kind: 'kettu', id: item.id }, 'all', id, {
-              silentToast: true,
-              silentError: true,
-            }),
+          void runBatchHostInstall(
+            name,
+            targetHosts,
+            hostIds,
+            (targetScope, _host, fail) =>
+              installSkill(targetScope, { kind: 'kettu', id: item.id }, 'all', id, {
+                silentToast: true,
+                silentError: true,
+                onError: fail,
+              }),
+            { key: thingKey('skills', id), kind: 'skills' },
           )
         }
+        onOpen={onOpen}
       />
     )
   }
@@ -1123,10 +1139,8 @@ function CommunityWorkflowPill({
     return (
       <MultiHostInstallAction
         itemName={name}
-        hosts={targetHosts}
         summary={multi.summary}
         busy={multi.busy}
-        allowInstallAllOnline
         onInstallHost={(targetHostId) =>
           void addCommunityWorkflow(scopeOfHost(targetHostId), item, {
             tab,
@@ -1135,17 +1149,25 @@ function CommunityWorkflowPill({
           })
         }
         onInstallAllOnline={(hostIds) =>
-          void runBatchHostInstall(name, targetHosts, hostIds, async (targetScope) => {
-            const outcome = await addCommunityWorkflow(targetScope, item, {
-              tab,
-              stay: true,
-              approve: true,
-              silentSuccess: true,
-              silentError: true,
-            })
-            return outcome === 'updated'
-          })
+          void runBatchHostInstall(
+            name,
+            targetHosts,
+            hostIds,
+            async (targetScope, _host, fail) => {
+              const outcome = await addCommunityWorkflow(targetScope, item, {
+                tab,
+                stay: true,
+                approve: true,
+                silentSuccess: true,
+                silentError: true,
+                onError: fail,
+              })
+              return outcome === 'updated'
+            },
+            { key: thingKey('workflows', item.id), kind: 'workflows' },
+          )
         }
+        onOpen={onOpen}
       />
     )
   }
@@ -1186,7 +1208,7 @@ function CommunityPluginPill({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const { isMultiHost } = useMarketplaceScopeInfo()
   const install = usePluginInstall()
   const plugin = usePluginOfListing(item.id)
   const [reviewOpen, setReviewOpen] = useState(false)
@@ -1200,16 +1222,21 @@ function CommunityPluginPill({
       <>
         <MultiHostInstallAction
           itemName={name}
-          hosts={targetHosts}
           summary={multi.summary}
           busy={multi.busy}
-          allowInstallAllOnline={false}
           onInstallHost={(targetHostId) =>
             void install.start(source, {
               scope: scopeOfHost(targetHostId),
               meta: { publisher: item.handle, official: item.official },
             })
           }
+          onInstallAllOnline={(hostIds) =>
+            installOnComputers(install, source, hostIds, {
+              publisher: item.handle,
+              official: item.official,
+            })
+          }
+          onOpen={onOpen}
         />
         {install.dialogs}
       </>
@@ -1285,7 +1312,7 @@ function CommunityServerPill({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const { isMultiHost } = useMarketplaceScopeInfo()
   const id = kettuId(item.id)
   const keptRecord = scope.useSettingsStore((s) =>
     s.settings.marketplace.mcp.find((x) => x.id === id),
@@ -1299,11 +1326,11 @@ function CommunityServerPill({
     return (
       <MultiHostInstallAction
         itemName={name}
-        hosts={targetHosts}
         summary={multi.summary}
         busy={multi.busy}
-        allowInstallAllOnline={false}
+        item={{ oneAtATime: true }}
         onInstallHost={() => onOpen()}
+        onOpen={onOpen}
       />
     )
   }

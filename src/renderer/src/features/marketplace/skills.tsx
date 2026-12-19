@@ -30,6 +30,7 @@ import {
   toggleAgentCardChoice,
 } from '@shared/marketplace-item'
 import { displayTitle } from '@shared/marketplace'
+import { thingKey } from '@shared/marketplace-computers'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -56,6 +57,7 @@ import {
 } from './actions'
 import { ConfirmDialog, SkillAgentsDialog } from './dialogs'
 import { checkInstalledSkillUpdate } from './detail-update-check'
+import { ComputerRail } from './computer-rail'
 import { DiscoverEntryItem } from './discover-views'
 import { useAgentName, useBusy, useChoosableAgents, useKeptSkill } from './hooks'
 import { AgentPicker } from './install'
@@ -65,7 +67,6 @@ import {
   InstalledStatePill,
   ItemFactsStrip,
   ItemHero,
-  ItemHostsSection,
   PublisherBox,
   SingleColumnMoreSection,
   TryAskingSection,
@@ -656,11 +657,17 @@ function ManagedSkillListing({
 
   const installSkillAllOnline = (hostIds: (string | null)[]) => {
     if (!entry) return
-    void runBatchHostInstall(title, targetHosts, hostIds, (targetScope) =>
-      installSkill(targetScope, { kind: 'catalog', id: entry.id }, 'all', entry.id, {
-        silentToast: true,
-        silentError: true,
-      }),
+    void runBatchHostInstall(
+      title,
+      targetHosts,
+      hostIds,
+      (targetScope, _host, fail) =>
+        installSkill(targetScope, { kind: 'catalog', id: entry.id }, 'all', entry.id, {
+          silentToast: true,
+          silentError: true,
+          onError: fail,
+        }),
+      { key: thingKey('skills', entry.id), kind: 'skills' },
     )
   }
 
@@ -677,12 +684,10 @@ function ManagedSkillListing({
           showMultiHost ? (
             <MultiHostInstallAction
               itemName={title}
-              hosts={targetHosts}
               summary={multi.summary}
               busy={multi.busy}
               size="md"
               heroPrimary
-              allowInstallAllOnline
               hostReason={(hostId) => {
                 const clash = multi.conflictNameForHost(hostId)
                 return clash ? t('multiHost.detail.nameTaken', { name: clash }) : null
@@ -736,26 +741,6 @@ function ManagedSkillListing({
         }
       />
 
-      {showMultiHost && (
-        <ItemHostsSection
-          hosts={targetHosts}
-          isHostInstalled={multi.isHostInstalled}
-          isHostBusy={multi.isHostBusy}
-          hostReason={(hostId) => {
-            const clash = multi.conflictNameForHost(hostId)
-            return clash ? t('multiHost.detail.nameTaken', { name: clash }) : null
-          }}
-          onInstallHost={installSkillOnHost}
-          onManageHost={(targetHostId) =>
-            openMarketplace({
-              item: keptItemKey('skill', id),
-              tab,
-              hostId: targetHostId,
-            })
-          }
-        />
-      )}
-
       {!showMultiHost && sameName && !kept && (
         <div className="mx-note" data-tone="warn">
           <Icon icon={Alert02Icon} size={15} />
@@ -805,6 +790,30 @@ function ManagedSkillListing({
         </div>
 
         <aside className="mx-side">
+          {showMultiHost && (
+            <ComputerRail
+              itemKey={thingKey('skills', id)}
+              facts={{}}
+              installedKey={(hostId) =>
+                multi.isHostInstalled(hostId) ? thingKey('skills', id) : null
+              }
+              isBusy={multi.isHostBusy}
+              conflicts={
+                new Map(
+                  targetHosts.flatMap((host): [string | null, string][] => {
+                    const clash = multi.conflictNameForHost(host.id)
+                    return clash
+                      ? [[host.id, t('multiHost.detail.nameTaken', { name: clash })]]
+                      : []
+                  }),
+                )
+              }
+              onInstall={installSkillOnHost}
+              onManage={(hostId) =>
+                openMarketplace({ item: keptItemKey('skill', id), tab, hostId })
+              }
+            />
+          )}
           {kept && <SkillAgentsRailCard skill={kept} />}
           <BeforeYouInstallBox
             title={kept ? t('redesign.item.whatItNeeds') : t('redesign.item.beforeYouInstall')}

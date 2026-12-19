@@ -8,7 +8,12 @@ import { pluginItem } from '@shared/plugins'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
-import { HostScopeContext, useHostScope, type HostScope } from '@renderer/stores/host-scope'
+import {
+  HostScopeContext,
+  scopeOfHost,
+  useHostScope,
+  type HostScope,
+} from '@renderer/stores/host-scope'
 import { setBusy as markBusy } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useBusy } from './hooks'
@@ -24,13 +29,16 @@ interface Waiting {
   plan: PluginPlan
   meta: PluginMeta
   scope: HostScope
+  /** Other computers the same consent also installs on. */
+  others: readonly HostScope[]
   onInstalled?: (plugin: InstalledKettuPlugin) => void
 }
 
 /**
  * Starts the install of a source: the host reads the package, then the consent card shows what it
  * holds. `dialogs` is the card, which the caller draws once. `start` answers whether the card
- * is showing, and says why on a toast when it is not.
+ * is showing, and says why on a toast when it is not. With `others`, the one consent covers the
+ * package on those computers too, each of which reads it again before it installs.
  */
 export function usePluginInstall(): PluginInstall {
   const defaultScope = useHostScope()
@@ -41,6 +49,7 @@ export function usePluginInstall(): PluginInstall {
     source: PluginSource,
     options: {
       scope?: HostScope
+      others?: readonly HostScope[]
       meta?: PluginMeta
       onInstalled?: (plugin: InstalledKettuPlugin) => void
     } = {},
@@ -58,6 +67,7 @@ export function usePluginInstall(): PluginInstall {
         plan,
         meta: options.meta ?? {},
         scope: targetScope,
+        others: options.others ?? [],
         onInstalled: options.onInstalled,
       })
       return true
@@ -79,12 +89,26 @@ export function usePluginInstall(): PluginInstall {
           key={`${waiting.scope.hostId ?? 'local'}:${waiting.plan.token}`}
           plan={waiting.plan}
           meta={waiting.meta}
+          others={waiting.others}
+          retry={(scope) => void start(waiting.plan.source, { scope, meta: waiting.meta })}
           onInstalled={waiting.onInstalled}
           onClose={() => setWaiting(null)}
         />
       </HostScopeContext.Provider>
     ),
   }
+}
+
+/** Starts one install, with one consent, on every computer given; the first is read first. */
+export function installOnComputers(
+  install: PluginInstall,
+  source: PluginSource,
+  hostIds: readonly (string | null)[],
+  meta?: PluginMeta,
+): void {
+  const [first, ...rest] = hostIds.map((id) => scopeOfHost(id))
+  if (!first) return
+  void install.start(source, { scope: first, others: rest, meta })
 }
 
 /** Whether a source's package is being read, for the control that asked. */

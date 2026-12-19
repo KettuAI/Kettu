@@ -42,6 +42,9 @@ import type { MarketListing, PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer } from '@shared/marketplace'
 import { cleanItemCopy } from '@shared/marketplace-item'
 import { stepName } from '@shared/workflow'
+import { thingKey } from '@shared/marketplace-computers'
+import { ComputerRail } from './computer-rail'
+import { pluginListingKey, workflowListingKey } from './computer-things'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -84,7 +87,6 @@ import {
   ItemCardList,
   ItemFactsStrip,
   ItemHero,
-  ItemHostsSection,
   PublisherBox,
   SingleColumnMoreSection,
   TryAskingSection,
@@ -112,7 +114,7 @@ import { ReportDialog } from './report-dialog'
 import { QuietNote, type ItemKind } from './rows'
 import { KeptSkillControls } from './skills'
 import { PluginListingAction, PluginControls } from './plugin-ui'
-import { usePluginInstall, usePluginOfListing } from './plugin-hooks'
+import { installOnComputers, usePluginInstall, usePluginOfListing } from './plugin-hooks'
 import { openPluginPage } from './plugin-landing'
 import { addsTags, pluginTitle } from './plugin-model'
 import { communitySubject } from './tile-art'
@@ -584,8 +586,8 @@ function ListedOther({
   const pluginInstall = usePluginInstall()
   const [mcpDialogTarget, setMcpDialogTarget] = useState<{
     open: boolean
-    hostId?: string | null
-  }>({ open: false })
+    hostIds: (string | null)[]
+  }>({ open: false, hostIds: [] })
 
   const multiSkill = useMultiHostSkillStatus(
     id,
@@ -856,7 +858,7 @@ function ListedOther({
             },
             {
               label: t('itemPage.facts.signIn'),
-              value: mcpSignInFactText(server.spec, localizedName, t),
+              value: mcpSignInFactText(server.spec, localizedName, t, showMultiHost),
             },
           ]
         : []),
@@ -930,7 +932,7 @@ function ListedOther({
         },
       ]
     }
-    if (server) return mcpNeedsFromSpec(server.spec, localizedName, t)
+    if (server) return mcpNeedsFromSpec(server.spec, localizedName, t, showMultiHost)
     return []
   })()
 
@@ -963,9 +965,11 @@ function ListedOther({
     if (!showMultiHost) return null
     if (listing.kind === 'skill') {
       return {
+        itemKey: thingKey('skills', id),
+        installedKey: (hostId: string | null) =>
+          multiSkill.isHostInstalled(hostId) ? thingKey('skills', id) : null,
         summary: multiSkill.summary,
         busy: multiSkill.busy,
-        allowInstallAllOnline: true,
         isHostInstalled: multiSkill.isHostInstalled,
         isHostBusy: multiSkill.isHostBusy,
         installedSubtitle: () => t('multiHost.detail.installedReady'),
@@ -981,11 +985,17 @@ function ListedOther({
             },
           ),
         onInstallAllOnline: (hostIds: (string | null)[]) =>
-          void runBatchHostInstall(localizedName, targetHosts, hostIds, (targetScope) =>
-            installSkill(targetScope, { kind: 'kettu', id: listing.id }, 'all', id, {
-              silentToast: true,
-              silentError: true,
-            }),
+          void runBatchHostInstall(
+            localizedName,
+            targetHosts,
+            hostIds,
+            (targetScope, _host, fail) =>
+              installSkill(targetScope, { kind: 'kettu', id: listing.id }, 'all', id, {
+                silentToast: true,
+                silentError: true,
+                onError: fail,
+              }),
+            { key: thingKey('skills', id), kind: 'skills' },
           ),
         onManageHost: (targetHostId: string | null) =>
           openMarketplace({ item: keptItemKey('skill', id), tab, hostId: targetHostId }),
@@ -993,9 +1003,11 @@ function ListedOther({
     }
     if (listing.kind === 'workflow') {
       return {
+        itemKey: workflowListingKey(listing.id),
+        installedKey: (hostId: string | null) =>
+          multiWorkflow.isHostInstalled(hostId) ? workflowListingKey(listing.id) : null,
         summary: multiWorkflow.summary,
         busy: multiWorkflow.busy,
-        allowInstallAllOnline: true,
         isHostInstalled: multiWorkflow.isHostInstalled,
         isHostBusy: multiWorkflow.isHostBusy,
         installedSubtitle: () => t('multiHost.detail.installedSimple'),
@@ -1006,16 +1018,23 @@ function ListedOther({
             approve: true,
           }),
         onInstallAllOnline: (hostIds: (string | null)[]) =>
-          void runBatchHostInstall(localizedName, targetHosts, hostIds, async (targetScope) => {
-            const outcome = await addCommunityWorkflow(targetScope, listing, {
-              tab,
-              stay: true,
-              approve: true,
-              silentSuccess: true,
-              silentError: true,
-            })
-            return outcome === 'updated'
-          }),
+          void runBatchHostInstall(
+            localizedName,
+            targetHosts,
+            hostIds,
+            async (targetScope, _host, fail) => {
+              const outcome = await addCommunityWorkflow(targetScope, listing, {
+                tab,
+                stay: true,
+                approve: true,
+                silentSuccess: true,
+                silentError: true,
+                onError: fail,
+              })
+              return outcome === 'updated'
+            },
+            { key: workflowListingKey(listing.id), kind: 'workflows' },
+          ),
         onManageHost: (targetHostId: string | null) => {
           const wfId = multiWorkflow.workflowIdForHost(targetHostId)
           if (wfId) {
@@ -1030,9 +1049,11 @@ function ListedOther({
     }
     if (listing.kind === 'agent-plugin') {
       return {
+        itemKey: pluginListingKey(listing.id),
+        installedKey: (hostId: string | null) =>
+          multiPlugin.isHostInstalled(hostId) ? pluginListingKey(listing.id) : null,
         summary: multiPlugin.summary,
         busy: multiPlugin.busy,
-        allowInstallAllOnline: false,
         isHostInstalled: multiPlugin.isHostInstalled,
         isHostBusy: multiPlugin.isHostBusy,
         installedSubtitle: () => t('multiHost.detail.installedSimple'),
@@ -1044,7 +1065,11 @@ function ListedOther({
               meta: { publisher: listing.handle, official: listing.official },
             },
           ),
-        onInstallAllOnline: undefined,
+        onInstallAllOnline: (hostIds: (string | null)[]) =>
+          installOnComputers(pluginInstall, { kind: 'kettu', id: listing.id }, hostIds, {
+            publisher: listing.handle,
+            official: listing.official,
+          }),
         onManageHost: (targetHostId: string | null) => {
           const pluginId = multiPlugin.pluginIdForHost(targetHostId)
           if (pluginId) openPluginPage(pluginId, { tab, hostId: targetHostId })
@@ -1053,16 +1078,20 @@ function ListedOther({
     }
     if (listing.kind === 'mcp-server') {
       return {
+        itemKey: thingKey('mcp', server?.id ?? id),
+        installedKey: (hostId: string | null) => {
+          const matched = multiMcp.matchedIdForHost(hostId)
+          return matched ? thingKey('mcp', matched) : null
+        },
         summary: multiMcp.summary,
         busy: multiMcp.busy,
-        allowInstallAllOnline: Boolean(server && !mcpNeedsDialog),
         isHostInstalled: multiMcp.isHostInstalled,
         isHostBusy: multiMcp.isHostBusy,
         installedSubtitle: () => t('multiHost.detail.installedReady'),
         onInstallHost: (targetHostId: string | null) => {
           if (server) {
             if (mcpNeedsDialog) {
-              setMcpDialogTarget({ open: true, hostId: targetHostId })
+              setMcpDialogTarget({ open: true, hostIds: [targetHostId] })
               return
             }
             void installServer(
@@ -1084,22 +1113,33 @@ function ListedOther({
             hostId: targetHostId,
           })
         },
-        onInstallAllOnline:
-          server && !mcpNeedsDialog
-            ? (hostIds: (string | null)[]) =>
-                void runBatchHostInstall(localizedName, targetHosts, hostIds, (targetScope) =>
-                  installServer(
-                    targetScope,
-                    server,
-                    'all',
-                    {},
-                    {
-                      silentToast: true,
-                      silentError: true,
-                    },
-                  ),
-                )
-            : undefined,
+        // A bundle asks for values on its own page, one computer at a time.
+        item: server ? undefined : { oneAtATime: true },
+        onInstallAllOnline: (hostIds: (string | null)[]) => {
+          if (!server) return
+          if (mcpNeedsDialog) {
+            setMcpDialogTarget({ open: true, hostIds })
+            return
+          }
+          void runBatchHostInstall(
+            localizedName,
+            targetHosts,
+            hostIds,
+            (targetScope, _host, fail) =>
+              installServer(
+                targetScope,
+                server,
+                'all',
+                {},
+                {
+                  silentToast: true,
+                  silentError: true,
+                  onError: fail,
+                },
+              ),
+            { key: thingKey('mcp', server.id), kind: 'mcp' },
+          )
+        },
         onManageHost: (targetHostId: string | null) => {
           const matchedId = multiMcp.matchedIdForHost(targetHostId)
           if (matchedId) {
@@ -1128,12 +1168,11 @@ function ListedOther({
             ) : multiConfig ? (
               <MultiHostInstallAction
                 itemName={localizedName}
-                hosts={targetHosts}
                 summary={multiConfig.summary}
                 busy={multiConfig.busy}
                 size="md"
                 heroPrimary
-                allowInstallAllOnline={multiConfig.allowInstallAllOnline}
+                item={multiConfig.item}
                 onInstallHost={multiConfig.onInstallHost}
                 onInstallAllOnline={multiConfig.onInstallAllOnline}
               />
@@ -1160,17 +1199,6 @@ function ListedOther({
           </>
         }
       />
-
-      {multiConfig && (
-        <ItemHostsSection
-          hosts={targetHosts}
-          isHostInstalled={multiConfig.isHostInstalled}
-          isHostBusy={multiConfig.isHostBusy}
-          installedSubtitle={multiConfig.installedSubtitle}
-          onInstallHost={multiConfig.onInstallHost}
-          onManageHost={multiConfig.onManageHost}
-        />
-      )}
 
       <ItemFactsStrip facts={facts} />
 
@@ -1247,6 +1275,16 @@ function ListedOther({
         </div>
 
         <aside className="mx-side">
+          {multiConfig && (
+            <ComputerRail
+              itemKey={multiConfig.itemKey}
+              facts={multiConfig.item ?? {}}
+              installedKey={multiConfig.installedKey}
+              isBusy={multiConfig.isHostBusy}
+              onInstall={multiConfig.onInstallHost}
+              onManage={multiConfig.onManageHost}
+            />
+          )}
           <BeforeYouInstallBox items={needs} />
           <PublisherBox
             name={publisherName}
@@ -1276,9 +1314,8 @@ function ListedOther({
       )}
       {showMultiHost && server && mcpNeedsDialog && (
         <McpInstallDialog
-          key={mcpDialogTarget.hostId ?? 'local'}
           server={server}
-          initialHostId={mcpDialogTarget.hostId}
+          initialHostIds={mcpDialogTarget.hostIds}
           open={mcpDialogTarget.open}
           onOpenChange={(openNext) => setMcpDialogTarget((prev) => ({ ...prev, open: openNext }))}
         />
