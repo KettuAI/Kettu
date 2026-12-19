@@ -179,7 +179,7 @@ export function startUsageService(
           }
           const message = (error as Error)?.message ?? String(error)
           log('warn', `Reading ${agentId}'s logs failed: ${message}`)
-          results.push({ agentId, found: true, error: message })
+          results.push({ agentId, found: null, error: message })
         }
       }
     } finally {

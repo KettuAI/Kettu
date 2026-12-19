@@ -113,7 +113,7 @@ export interface UsageLogStatus {
   agentId: AgentId
   /** The folders or files its reader looks at. */
   locations: string[]
-  /** null until a scan this run has looked. */
+  /** null until a scan this run succeeds, or when the latest scan failed. */
   found: boolean | null
   /** Requests imported, and the first and last moments they cover. */
   rows: number

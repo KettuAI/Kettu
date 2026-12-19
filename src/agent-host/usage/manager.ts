@@ -655,7 +655,7 @@ export class UsageManager {
 
     const state = this.logs.get(agentId)
     if (state) {
-      // Before this run's first scan, logs imported earlier still count.
+      // Before this run's first scan, or after a scan failure, logs imported earlier still count.
       if (state.found === null) {
         return this.stats.some((s) => s.agentId === agentId && s.source === 'log')
       }
