@@ -29,12 +29,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
-import {
-  DEFAULT_SEND_BACK_LIMIT,
-  type StepMode,
-  type WireWorkflowEntry,
-  type WorkflowProblem,
-} from '@shared/workflow'
+import { DEFAULT_SEND_BACK_LIMIT, type StepMode, type WireWorkflowEntry } from '@shared/workflow'
 import {
   addParallelSplit,
   addWorkflowStep,
@@ -50,19 +45,26 @@ import {
   type WorkflowAstView,
 } from '@shared/workflow-ast'
 import {
-  isWorkflowDraftDirty,
-  isWorkflowEditorDirty,
+  beginWorkflowEditorSave,
+  createWorkflowEditorDraftState,
+  editWorkflowEditorDraft,
+  failWorkflowEditorSave,
+  hydrateWorkflowEditorDraft,
+  isWorkflowEditorDraftDirty,
   isWorkflowEditorReady,
+  needsWorkflowEditorSave,
   resolveWorkflowAiPlanProjectPath,
   resolveWorkflowAiRewrite,
-  resolveWorkflowEditorInitialYaml,
   resolveWorkflowEditorLoadState,
   resolveWorkflowEditorRead,
   resolveWorkflowEditorReadError,
-  resolveWorkflowEditorSaveGuard,
+  resolveWorkflowEditorRunNow,
   resolveWorkflowRunNowTarget,
   resolveWorkflowValidationError,
+  settleWorkflowEditorSave,
+  type WorkflowEditorDraftState,
   type WorkflowEditorReadRecord,
+  type WorkflowEditorSaveSnapshot,
 } from '@shared/workflow-editor'
 import { canShow } from '@renderer/app/history'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -157,20 +159,21 @@ export default function WorkflowEditorPage({
   // 宽屏在画布模式默认展开属性面板；切分屏/YAML 自动收起以消除 4 列挤压，用户可随时手动开关。
   const [inspectorOpen, setInspectorOpen] = useState(true)
   const [narrowInspectorOpen, setNarrowInspectorOpen] = useState(false)
-  const [initialYaml] = useState<string>(() => resolveWorkflowEditorInitialYaml(workflowId))
-  const [yamlText, setYamlText] = useState<string>(initialYaml)
-  const [baselineYaml, setBaselineYaml] = useState<string>(initialYaml)
-  const [fallbackView, setFallbackView] = useState<WorkflowAstView | null>(() =>
-    workflowId === null ? inspectWorkflowYamlCached(initialYaml).view : null,
+  const [draft, setDraft] = useState<WorkflowEditorDraftState>(() =>
+    createWorkflowEditorDraftState(workflowId),
   )
-  const [serverProblems, setServerProblems] = useState<WorkflowProblem[]>([])
-  const [entry, setEntry] = useState<WireWorkflowEntry | null>(null)
+  const yamlText = draft.yaml
+  const entry = draft.entry
+  const serverProblems = useMemo(() => [...draft.serverProblems], [draft.serverProblems])
+  const saving = draft.inFlightSaves.length > 0
+  const [fallbackView, setFallbackView] = useState<WorkflowAstView | null>(() =>
+    workflowId === null ? inspectWorkflowYamlCached(draft.yaml).view : null,
+  )
   const [selectedStepId, setSelectedStepId] = useState<string>(() =>
     workflowId === null ? 'plan' : '',
   )
   const [history, setHistory] = useState<HistoryStack>({ past: [], future: [] })
 
-  const [saving, setSaving] = useState(false)
   const loadKey = workflowId ? `${hostId ?? ''}:${workflowId}` : null
   const [readRecord, setReadRecord] = useState<WorkflowEditorReadRecord | null>(null)
   const [readAttempt, setReadAttempt] = useState(0)
@@ -182,12 +185,20 @@ export default function WorkflowEditorPage({
   const loadError = loadState.kind === 'error' ? loadState : null
   const editorReady = isWorkflowEditorReady(loadState)
 
-  const yamlRef = useRef(yamlText)
-  const baselineRef = useRef(baselineYaml)
+  const draftRef = useRef(draft)
   const historyRef = useRef(history)
   const loadStateRef = useRef(loadState)
-  const savingRef = useRef(false)
+  const activeSaveRef = useRef<{
+    promise: Promise<WireWorkflowEntry | null>
+    snapshot: WorkflowEditorSaveSnapshot
+    navigateOnIdChange: boolean
+  } | null>(null)
   const mountedRef = useRef(true)
+
+  const commitDraft = useCallback((next: WorkflowEditorDraftState) => {
+    draftRef.current = next
+    setDraft(next)
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
@@ -196,12 +207,6 @@ export default function WorkflowEditorPage({
     }
   }, [])
 
-  useLayoutEffect(() => {
-    yamlRef.current = yamlText
-  }, [yamlText])
-  useLayoutEffect(() => {
-    baselineRef.current = baselineYaml
-  }, [baselineYaml])
   useLayoutEffect(() => {
     loadStateRef.current = loadState
   }, [loadState])
@@ -266,16 +271,12 @@ export default function WorkflowEditorPage({
     if (!workflowId || !loadKey) return
     let active = true
     loadStateRef.current = { kind: 'loading' }
+    activeSaveRef.current = null
     const markReadError = (reason: 'empty' | 'error', message: string | null) => {
-      yamlRef.current = ''
-      baselineRef.current = ''
       const emptyHistory: HistoryStack = { past: [], future: [] }
       historyRef.current = emptyHistory
       loadStateRef.current = { kind: 'error', reason, message }
-      setEntry(null)
-      setServerProblems([])
-      setYamlText('')
-      setBaselineYaml('')
+      commitDraft(hydrateWorkflowEditorDraft(draftRef.current, { ok: false, reason, message }))
       setFallbackView(null)
       setSelectedStepId('')
       setHistory(emptyHistory)
@@ -289,12 +290,7 @@ export default function WorkflowEditorPage({
           markReadError(outcome.reason, outcome.message)
           return
         }
-        setEntry(outcome.entry)
-        setServerProblems(outcome.entry.problems)
-        yamlRef.current = outcome.text
-        baselineRef.current = outcome.text
-        setYamlText(outcome.text)
-        setBaselineYaml(outcome.text)
+        commitDraft(hydrateWorkflowEditorDraft(draftRef.current, outcome))
         const emptyHistory: HistoryStack = { past: [], future: [] }
         historyRef.current = emptyHistory
         setHistory(emptyHistory)
@@ -312,7 +308,7 @@ export default function WorkflowEditorPage({
     return () => {
       active = false
     }
-  }, [workflowId, hostId, loadKey, readAttempt])
+  }, [commitDraft, workflowId, hostId, loadKey, readAttempt])
 
   useEffect(() => {
     if (!editingTitle) return
@@ -356,7 +352,7 @@ export default function WorkflowEditorPage({
   const applyYaml = useCallback(
     (nextText: string, nextSelectedStepId?: string) => {
       if (!isWorkflowEditorReady(loadStateRef.current)) return
-      const prevText = yamlRef.current
+      const prevText = draftRef.current.yaml
       if (nextText !== prevText) {
         const nextHistory: HistoryStack = {
           past: [...historyRef.current.past.slice(-99), prevText],
@@ -365,12 +361,10 @@ export default function WorkflowEditorPage({
         historyRef.current = nextHistory
         setHistory(nextHistory)
       }
-      yamlRef.current = nextText
-      setYamlText(nextText)
-      setServerProblems([])
+      commitDraft(editWorkflowEditorDraft(draftRef.current, loadStateRef.current, nextText))
       syncParsedSelection(nextText, nextSelectedStepId)
     },
-    [syncParsedSelection],
+    [commitDraft, syncParsedSelection],
   )
 
   // 纯函数状态迁移撤销/重做，彻底消除 updater 内嵌套 setState 导致的 StrictMode 双重弹出问题。
@@ -379,43 +373,36 @@ export default function WorkflowEditorPage({
     const currentHistory = historyRef.current
     if (currentHistory.past.length === 0) return
     const previous = currentHistory.past[currentHistory.past.length - 1]!
-    const current = yamlRef.current
+    const current = draftRef.current.yaml
     const nextHistory: HistoryStack = {
       past: currentHistory.past.slice(0, -1),
       future: [current, ...currentHistory.future.slice(0, 99)],
     }
     historyRef.current = nextHistory
     setHistory(nextHistory)
-    yamlRef.current = previous
-    setYamlText(previous)
-    setServerProblems([])
+    commitDraft(editWorkflowEditorDraft(draftRef.current, loadStateRef.current, previous))
     syncParsedSelection(previous)
-  }, [syncParsedSelection])
+  }, [commitDraft, syncParsedSelection])
 
   const handleRedo = useCallback(() => {
     if (!isWorkflowEditorReady(loadStateRef.current)) return
     const currentHistory = historyRef.current
     if (currentHistory.future.length === 0) return
     const next = currentHistory.future[0]!
-    const current = yamlRef.current
+    const current = draftRef.current.yaml
     const nextHistory: HistoryStack = {
       past: [...currentHistory.past.slice(-99), current],
       future: currentHistory.future.slice(1),
     }
     historyRef.current = nextHistory
     setHistory(nextHistory)
-    yamlRef.current = next
-    setYamlText(next)
-    setServerProblems([])
+    commitDraft(editWorkflowEditorDraft(draftRef.current, loadStateRef.current, next))
     syncParsedSelection(next)
-  }, [syncParsedSelection])
+  }, [commitDraft, syncParsedSelection])
 
-  const dirty = useMemo(
-    () => isWorkflowEditorDirty(loadState, yamlText, baselineYaml),
-    [loadState, yamlText, baselineYaml],
-  )
+  const dirty = useMemo(() => isWorkflowEditorDraftDirty(draft, loadState), [draft, loadState])
   const isLiveDirty = useCallback(
-    () => isWorkflowEditorDirty(loadStateRef.current, yamlRef.current, baselineRef.current),
+    () => isWorkflowEditorDraftDirty(draftRef.current, loadStateRef.current),
     [],
   )
   const validationError = useMemo(
@@ -425,7 +412,7 @@ export default function WorkflowEditorPage({
 
   const updateMeta = useCallback(
     (patch: WorkflowAstMetaPatch) => {
-      const current = yamlRef.current
+      const current = draftRef.current.yaml
       const next = patchWorkflowMeta(current, patch)
       if (next !== current) applyYaml(next)
     },
@@ -452,62 +439,103 @@ export default function WorkflowEditorPage({
       asCopy = false,
       options?: { navigateOnIdChange?: boolean },
     ): Promise<WireWorkflowEntry | null> => {
-      if (savingRef.current || !isWorkflowEditorReady(loadState)) return null
-      const saveGuard = resolveWorkflowEditorSaveGuard({
-        loadState: loadStateRef.current,
-        workflowId,
-        entryId: entry?.id ?? null,
-        isPlugin,
-        asCopy,
-      })
-      if (!saveGuard.allowed) return null
-      const savedYaml = yamlRef.current
-      const liveInspection = inspectWorkflowYamlCached(savedYaml)
+      if (!isWorkflowEditorReady(loadStateRef.current)) return null
+      if (editingTitleRef.current) commitTitleEditRef.current()
+
+      while (activeSaveRef.current) {
+        if (asCopy) return null
+        const inFlight = activeSaveRef.current
+        if (options?.navigateOnIdChange === false) {
+          inFlight.navigateOnIdChange = false
+        }
+        if (
+          !inFlight.snapshot.asCopy &&
+          draftRef.current.canonicalYaml === inFlight.snapshot.canonicalYaml
+        ) {
+          return inFlight.promise
+        }
+        await inFlight.promise
+        if (!mountedRef.current || !isWorkflowEditorReady(loadStateRef.current)) return null
+        if (
+          !activeSaveRef.current &&
+          !needsWorkflowEditorSave(draftRef.current, loadStateRef.current)
+        ) {
+          return draftRef.current.entry
+        }
+      }
+
+      const liveInspection = inspectWorkflowYamlCached(draftRef.current.yaml)
       if (liveInspection.syntaxError) {
         toast(liveInspection.syntaxError, undefined, { tone: 'warning' })
         return null
       }
-      savingRef.current = true
-      setSaving(true)
-      try {
-        const targetId = saveGuard.targetId
-        const res = await hostAt(hostId, 'workflows.save', {
-          ...(targetId ? { workflowId: targetId } : {}),
-          text: savedYaml,
-          approve: true,
-        })
-        if (!mountedRef.current) return null
-        setEntry(res.entry)
-        setServerProblems(res.problems)
-        await useWorkflowsStore.getState().load(hostId)
-        if (!mountedRef.current) return null
-        if (res.problems.length > 0) {
-          toast(res.problems[0]!.message, undefined, { tone: 'warning' })
-          return null
-        }
-        baselineRef.current = savedYaml
-        setBaselineYaml(savedYaml)
-        const stillDirty = isWorkflowDraftDirty(yamlRef.current, savedYaml)
-        toast(t('editor.savedToast', { name: res.entry.name }), undefined, { tone: 'success' })
-        if (
-          (options?.navigateOnIdChange ?? true) &&
-          !stillDirty &&
-          (!targetId || targetId !== res.entry.id)
-        ) {
-          runWithoutUnsavedGuard(() => openWorkflowEditor(res.entry.id, hostId))
-        }
-        return res.entry
-      } catch (error) {
-        if (mountedRef.current) {
-          toast(errorMessage(error), undefined, { tone: 'warning' })
-        }
-        return null
-      } finally {
-        savingRef.current = false
-        if (mountedRef.current) setSaving(false)
+
+      const begun = beginWorkflowEditorSave(draftRef.current, {
+        loadState: loadStateRef.current,
+        workflowId,
+        asCopy,
+      })
+      if (!begun.allowed) return null
+
+      const { snapshot } = begun
+      commitDraft(begun.state)
+
+      let finished = false
+      const saveControl = {
+        snapshot,
+        navigateOnIdChange: options?.navigateOnIdChange ?? true,
       }
+      const runSave = async (): Promise<WireWorkflowEntry | null> => {
+        try {
+          const res = await hostAt(hostId, 'workflows.save', {
+            ...(snapshot.targetId ? { workflowId: snapshot.targetId } : {}),
+            text: snapshot.yaml,
+            approve: true,
+          })
+          if (!mountedRef.current) return null
+          await useWorkflowsStore.getState().load(hostId)
+          if (!mountedRef.current) return null
+          const settled = settleWorkflowEditorSave(draftRef.current, {
+            loadState: loadStateRef.current,
+            snapshot,
+            workflowId,
+            entry: res.entry,
+            problems: res.problems,
+            navigateOnIdChange: saveControl.navigateOnIdChange,
+          })
+          commitDraft(settled.state)
+          if (!settled.applied) return null
+          if (!settled.saved) {
+            toast(res.problems[0]!.message, undefined, { tone: 'warning' })
+            return null
+          }
+          toast(t('editor.savedToast', { name: res.entry.name }), undefined, { tone: 'success' })
+          if (settled.shouldNavigateToEntry) {
+            runWithoutUnsavedGuard(() => openWorkflowEditor(res.entry.id, hostId))
+          }
+          return res.entry
+        } catch (error) {
+          if (mountedRef.current) {
+            const failed = failWorkflowEditorSave(draftRef.current, snapshot)
+            commitDraft(failed.state)
+            toast(errorMessage(error), undefined, { tone: 'warning' })
+          }
+          return null
+        } finally {
+          finished = true
+          if (activeSaveRef.current?.snapshot.requestId === snapshot.requestId) {
+            activeSaveRef.current = null
+          }
+        }
+      }
+
+      const promise = runSave()
+      if (!finished) {
+        activeSaveRef.current = Object.assign(saveControl, { promise })
+      }
+      return promise
     },
-    [entry, hostId, isPlugin, loadState, t, workflowId],
+    [commitDraft, hostId, t, workflowId],
   )
 
   // 全局保存、撤销/重做快捷键与窄屏属性面板 Escape 关闭（不抢占输入框与 CodeMirror 原生撤销栈）。
@@ -594,7 +622,7 @@ export default function WorkflowEditorPage({
 
   const handleConnectSteps = useCallback(
     (sourceStepId: string, targetNodeId: string) => {
-      const result = connectWorkflowSteps(yamlRef.current, sourceStepId, targetNodeId)
+      const result = connectWorkflowSteps(draftRef.current.yaml, sourceStepId, targetNodeId)
       if (!result.changed) return
       applyYaml(result.yaml, sourceStepId)
       const toastKey =
@@ -614,7 +642,7 @@ export default function WorkflowEditorPage({
     (patch: Partial<WorkflowAstStep>) => {
       if (!selectedStep) return
       const targetId = selectedStep.id
-      const current = yamlRef.current
+      const current = draftRef.current.yaml
       const next = patchWorkflowStep(current, targetId, patch)
       if (next !== current) {
         applyYaml(next, patch.id && patch.id !== targetId ? patch.id : targetId)
@@ -625,7 +653,7 @@ export default function WorkflowEditorPage({
 
   const moveStep = useCallback(
     (stepId: string, dir: -1 | 1) => {
-      const current = yamlRef.current
+      const current = draftRef.current.yaml
       const next = moveWorkflowStep(current, stepId, dir)
       if (next !== current) applyYaml(next, stepId)
     },
@@ -638,7 +666,7 @@ export default function WorkflowEditorPage({
         toast(t('editor.minStepsToast'), undefined, { tone: 'warning' })
         return
       }
-      const current = yamlRef.current
+      const current = draftRef.current.yaml
       const next = removeWorkflowStep(current, stepId)
       if (next !== current) applyYaml(next)
     },
@@ -647,7 +675,7 @@ export default function WorkflowEditorPage({
 
   const addStep = useCallback(
     (mode: StepMode) => {
-      const current = yamlRef.current
+      const current = draftRef.current.yaml
       const { yaml: next, stepId } = addWorkflowStep(current, {
         afterStepId: selectedStep?.id ?? null,
         mode,
@@ -661,7 +689,7 @@ export default function WorkflowEditorPage({
   )
 
   const handleUpgradeToV2 = useCallback(() => {
-    const current = yamlRef.current
+    const current = draftRef.current.yaml
     const upgraded = upgradeWorkflowYamlToV2(current)
     if (upgraded !== current) {
       applyYaml(upgraded)
@@ -672,7 +700,7 @@ export default function WorkflowEditorPage({
   const handleAddParallelSplit = useCallback(() => {
     const anchor = selectedStep?.id ?? steps[0]?.id
     if (!anchor) return
-    const current = yamlRef.current
+    const current = draftRef.current.yaml
     const { yaml: next, stepId } = addParallelSplit(current, anchor)
     if (next !== current && stepId) applyYaml(next, stepId)
   }, [selectedStep, steps, applyYaml])
@@ -684,15 +712,22 @@ export default function WorkflowEditorPage({
   }
 
   const runNow = async () => {
-    if (!isWorkflowEditorReady(loadState) || !isWorkflowEditorReady(loadStateRef.current)) return
-    let target = entry
-    if (dirty || !target || target.approval !== 'approved') {
-      target = await saveAndApprove(false, { navigateOnIdChange: false })
+    if (!isWorkflowEditorReady(loadStateRef.current)) return
+    if (editingTitleRef.current) commitTitleEditRef.current()
+    let action = resolveWorkflowEditorRunNow(draftRef.current, loadStateRef.current)
+    if (action.kind === 'blocked') return
+    if (action.kind === 'save-and-run') {
+      const saved = await saveAndApprove(false, { navigateOnIdChange: false })
+      if (!saved || !mountedRef.current) return
+      action = resolveWorkflowEditorRunNow(draftRef.current, loadStateRef.current)
+      if (action.kind !== 'run') return
     }
-    if (!target) return
-    const runTarget = resolveWorkflowRunNowTarget(projects, hostId)
+    const runTarget = resolveWorkflowRunNowTarget(useProjectsStore.getState().projects, hostId)
     if (runTarget.projectPath) {
-      chooseWorkflowSelection(runTarget.projectPath, { kind: 'library', workflowId: target.id })
+      chooseWorkflowSelection(runTarget.projectPath, {
+        kind: 'library',
+        workflowId: action.entry.id,
+      })
     }
     openNewSession(runTarget.projectPath, null, false, runTarget.hostId)
   }
@@ -720,7 +755,7 @@ export default function WorkflowEditorPage({
       const res = await hostAt(hostId, 'workflows.plan', {
         planId,
         prompt: text,
-        currentYaml: yamlRef.current,
+        currentYaml: draftRef.current.yaml,
         language: i18n.language,
         ...(projectPath ? { projectPath } : {}),
         agentId: pickedAgent,
@@ -749,7 +784,7 @@ export default function WorkflowEditorPage({
 
   const copyYaml = useCallback(() => {
     if (!isWorkflowEditorReady(loadStateRef.current)) return
-    void navigator.clipboard.writeText(yamlRef.current).then(() => {
+    void navigator.clipboard.writeText(draftRef.current.yaml).then(() => {
       toast(t('editor.copiedYaml'), undefined, { tone: 'success' })
     })
   }, [t])
@@ -760,7 +795,7 @@ export default function WorkflowEditorPage({
   const workflowTitle = editorReady
     ? activeView?.name?.trim() || t('editor.newTitle')
     : (workflowId ?? t('editor.newTitle'))
-  const needsSave = editorReady && (dirty || entry?.approval !== 'approved')
+  const needsSave = useMemo(() => needsWorkflowEditorSave(draft, loadState), [draft, loadState])
 
   const handleGuardSave = useCallback(async (): Promise<boolean> => {
     const saved = await saveAndApprove(false, { navigateOnIdChange: false })
