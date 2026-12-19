@@ -2470,4 +2470,51 @@ describe('ExtensionServer multi-instance socket protection (#5593)', () => {
     })
     expect((ext.receivedStates.at(-1) as Record<string, unknown>).extensionUpdate).toBeNull()
   })
+
+  it('logs a warning instead of silently swallowing errors when startExtensionHost registration throws (#7550)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-reg-warn-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const log = vi.fn()
+    const external = new ExternalBrowserManager({
+      env: {
+        platform: 'darwin',
+        home: dir,
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      },
+      appVersion: '0.1.85',
+      settings: () => ({ ...DEFAULT_SETTINGS }),
+      control: () => IDLE_CONTROL,
+      isInjecting: () => false,
+      gateControl: () => Promise.resolve(),
+      checkOrigin: async () => 'allow',
+      needsOriginApproval: () => false,
+      watchTarget: vi.fn(),
+      reattachedTarget: vi.fn(),
+      forgetTarget: vi.fn(),
+      dialogOpened: vi.fn(),
+      userTakeOver: vi.fn(),
+      userHandBack: vi.fn(),
+      userAnswerAsk: vi.fn(),
+      agentTabClosed: vi.fn(),
+      onSessionState: vi.fn(),
+      log,
+      registerHost: async () => {
+        throw new Error('EPERM: rename failed')
+      },
+      extensionServerOptions: {
+        transport: 'tcp',
+        connectFilePath: join(dir, 'browser-host.txt'),
+      },
+    })
+    await external.startExtensionHost()
+    cleanups.push(() => external.shutdown())
+
+    expect(log).toHaveBeenCalledWith(
+      'warn',
+      expect.stringContaining('Could not register Native Messaging host: EPERM: rename failed'),
+    )
+    expect((await external.status()).nativeHostRegistered).toBe(false)
+  })
 })

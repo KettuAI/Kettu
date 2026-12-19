@@ -2,8 +2,18 @@
 // Uses only async fs/child_process APIs so the Electron main process is never blocked.
 
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { chmod, copyFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -16,6 +26,185 @@ import type { Platform } from '@shared/platform'
 
 const execFileAsync = promisify(execFile)
 const EXTENSION_ID_RE = /^[a-p]{32}$/
+const WIN_LOCK_ERROR_CODES: ReadonlySet<string> = new Set(['EPERM', 'EBUSY', 'EACCES'])
+const WIN_RENAME_RETRIES = 3
+const WIN_RENAME_BASE_DELAY_MS = 25
+const syncLocks = new Map<string, Promise<void>>()
+
+export interface NativeHostFsDeps {
+  chmod?: (path: string, mode: number) => Promise<void>
+  copyFile?: (src: string, dest: string) => Promise<void>
+  mkdir?: (
+    path: string,
+    options?: { recursive?: boolean; mode?: number },
+  ) => Promise<string | undefined>
+  readdir?: (path: string) => Promise<string[]>
+  readFile?: (path: string) => Promise<Buffer>
+  rename?: (oldPath: string, newPath: string) => Promise<void>
+  rm?: (path: string, options?: { force?: boolean }) => Promise<void>
+  stat?: (path: string) => Promise<{ isFile(): boolean }>
+  sleep?: (ms: number) => Promise<void>
+}
+
+export interface NativeHostRegistrationDeps extends NativeHostFsDeps {
+  execFile?: (file: string, args: readonly string[]) => Promise<unknown>
+}
+
+interface ResolvedNativeHostFsDeps {
+  chmod: NonNullable<NativeHostFsDeps['chmod']>
+  copyFile: NonNullable<NativeHostFsDeps['copyFile']>
+  mkdir: NonNullable<NativeHostFsDeps['mkdir']>
+  readdir: NonNullable<NativeHostFsDeps['readdir']>
+  readFile: NonNullable<NativeHostFsDeps['readFile']>
+  rename: NonNullable<NativeHostFsDeps['rename']>
+  rm: NonNullable<NativeHostFsDeps['rm']>
+  stat: NonNullable<NativeHostFsDeps['stat']>
+  sleep: NonNullable<NativeHostFsDeps['sleep']>
+}
+
+function resolveNativeHostFsDeps(deps: NativeHostFsDeps = {}): ResolvedNativeHostFsDeps {
+  return {
+    chmod: deps.chmod ?? chmod,
+    copyFile: deps.copyFile ?? copyFile,
+    mkdir: deps.mkdir ?? mkdir,
+    readdir: deps.readdir ?? ((dir) => readdir(dir)),
+    readFile: deps.readFile ?? ((filePath) => readFile(filePath)),
+    rename: deps.rename ?? rename,
+    rm: deps.rm ?? rm,
+    stat: deps.stat ?? stat,
+    sleep: deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+  }
+}
+
+function errorCode(error: unknown): string {
+  return (error as NodeJS.ErrnoException | undefined)?.code ?? ''
+}
+
+function isWinLockError(error: unknown): boolean {
+  return WIN_LOCK_ERROR_CODES.has(errorCode(error))
+}
+
+async function withDestPathLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = syncLocks.get(key) ?? Promise.resolve()
+  let release!: () => void
+  const current = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const tail = previous.then(() => current)
+  syncLocks.set(key, tail)
+  await previous
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (syncLocks.get(key) === tail) {
+      syncLocks.delete(key)
+    }
+  }
+}
+
+function isStaleNativeHostArtifact(
+  entryName: string,
+  binaryFileName: string,
+  platform: Platform,
+): boolean {
+  const name = platform === 'win32' ? entryName.toLowerCase() : entryName
+  const bin = platform === 'win32' ? binaryFileName.toLowerCase() : binaryFileName
+  return name === `${bin}.old` || name.startsWith(`${bin}.old-`) || name.startsWith(`${bin}.tmp-`)
+}
+
+async function cleanupStaleNativeHostArtifacts(
+  destDir: string,
+  binaryFileName: string,
+  platform: Platform,
+  fsDeps: ResolvedNativeHostFsDeps,
+): Promise<void> {
+  const entries = await fsDeps.readdir(destDir).catch(() => [] as string[])
+  await Promise.all(
+    entries.map(async (entry) => {
+      if (!isStaleNativeHostArtifact(entry, binaryFileName, platform)) return
+      await fsDeps.rm(join(destDir, entry), { force: true }).catch(() => {})
+    }),
+  )
+}
+
+async function fileExists(path: string, fsDeps: ResolvedNativeHostFsDeps): Promise<boolean> {
+  try {
+    return (await fsDeps.stat(path)).isFile()
+  } catch {
+    return false
+  }
+}
+
+async function renameWithWinRetry(
+  from: string,
+  to: string,
+  fsDeps: ResolvedNativeHostFsDeps,
+): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await fsDeps.rename(from, to)
+      return
+    } catch (error) {
+      if (!isWinLockError(error) || attempt >= WIN_RENAME_RETRIES) throw error
+      await fsDeps.sleep(WIN_RENAME_BASE_DELAY_MS * attempt)
+    }
+  }
+}
+
+async function replaceBinaryOnWindows(
+  tmp: string,
+  destPath: string,
+  nonce: string,
+  destExisted: boolean,
+  fsDeps: ResolvedNativeHostFsDeps,
+): Promise<boolean> {
+  if (!destExisted) {
+    await renameWithWinRetry(tmp, destPath, fsDeps)
+    return true
+  }
+
+  try {
+    await fsDeps.rename(tmp, destPath)
+    return true
+  } catch (directError) {
+    if (!isWinLockError(directError)) throw directError
+  }
+
+  // NTFS refuses to overwrite a mapped running .exe, but permits renaming it to an unused name.
+  const backup = `${destPath}.old-${nonce}`
+  try {
+    await renameWithWinRetry(destPath, backup, fsDeps)
+  } catch (moveAsideError) {
+    if (errorCode(moveAsideError) === 'ENOENT') {
+      await renameWithWinRetry(tmp, destPath, fsDeps)
+      return true
+    }
+    if (isWinLockError(moveAsideError) && (await fileExists(destPath, fsDeps))) {
+      // Keep the intact installed binary when an exclusive lock blocks even rename-aside.
+      return false
+    }
+    throw moveAsideError
+  }
+
+  try {
+    await renameWithWinRetry(tmp, destPath, fsDeps)
+  } catch (installError) {
+    try {
+      await renameWithWinRetry(backup, destPath, fsDeps)
+    } catch {
+      throw installError
+    }
+    if (isWinLockError(installError)) {
+      return false
+    }
+    throw installError
+  }
+
+  // Best-effort cleanup: if a browser still runs the old image, a later sync removes this backup.
+  await fsDeps.rm(backup, { force: true }).catch(() => {})
+  return true
+}
 
 export interface NativeHostEnv {
   platform: Platform
@@ -181,9 +370,9 @@ export function buildNativeMessagingManifest(
   return `${JSON.stringify(manifest, null, 2)}\n`
 }
 
-async function fileSha256(path: string): Promise<string | null> {
+async function fileSha256(path: string, fsDeps: ResolvedNativeHostFsDeps): Promise<string | null> {
   try {
-    const data = await readFile(path)
+    const data = await fsDeps.readFile(path)
     return createHash('sha256').update(data).digest('hex')
   } catch {
     return null
@@ -205,26 +394,50 @@ async function dirExists(path: string): Promise<boolean> {
 export async function syncNativeHostBinary(
   sourceBinaryPath: string,
   env: NativeHostEnv = currentNativeHostEnv(),
+  deps?: NativeHostFsDeps,
 ): Promise<string | null> {
-  const srcHash = await fileSha256(sourceBinaryPath)
+  const fsDeps = resolveNativeHostFsDeps(deps)
+  const srcHash = await fileSha256(sourceBinaryPath, fsDeps)
   if (!srcHash) return null
 
   const destDir = stableNativeHostDir(env)
   const destPath = stableNativeHostBinaryPath(env)
-  await mkdir(destDir, { recursive: true, mode: 0o700 })
+  const lockKey = env.platform === 'win32' ? destPath.toLowerCase() : destPath
 
-  const dstHash = await fileSha256(destPath)
-  if (dstHash !== srcHash) {
-    const tmp = `${destPath}.tmp-${process.pid}-${Date.now()}`
-    await copyFile(sourceBinaryPath, tmp)
-    if (env.platform !== 'win32') {
-      await chmod(tmp, 0o755)
+  return withDestPathLock(lockKey, async () => {
+    await fsDeps.mkdir(destDir, { recursive: true, mode: 0o700 })
+    await cleanupStaleNativeHostArtifacts(
+      destDir,
+      browserHostFile(env.platform),
+      env.platform,
+      fsDeps,
+    )
+
+    const dstHash = await fileSha256(destPath, fsDeps)
+    if (dstHash !== srcHash) {
+      const destExisted = dstHash !== null || (await fileExists(destPath, fsDeps))
+      const nonce = `${process.pid}-${Date.now()}-${randomBytes(4).toString('hex')}`
+      const tmp = `${destPath}.tmp-${nonce}`
+      let tmpMoved = false
+      try {
+        await fsDeps.copyFile(sourceBinaryPath, tmp)
+        if (env.platform !== 'win32') {
+          await fsDeps.chmod(tmp, 0o755)
+          await fsDeps.rename(tmp, destPath)
+          tmpMoved = true
+        } else {
+          tmpMoved = await replaceBinaryOnWindows(tmp, destPath, nonce, destExisted, fsDeps)
+        }
+      } finally {
+        if (!tmpMoved) {
+          await fsDeps.rm(tmp, { force: true }).catch(() => {})
+        }
+      }
+    } else if (env.platform !== 'win32') {
+      await fsDeps.chmod(destPath, 0o755).catch(() => {})
     }
-    await rename(tmp, destPath)
-  } else if (env.platform !== 'win32') {
-    await chmod(destPath, 0o755).catch(() => {})
-  }
-  return destPath
+    return destPath
+  })
 }
 
 export interface NativeHostRegistrationResult {
@@ -243,9 +456,20 @@ export async function registerNativeMessagingHosts(options: {
   env?: NativeHostEnv
   /** When true, register every browser target whose profile folder exists (plus Chrome). */
   registerAllIfMissing?: boolean
+  deps?: NativeHostRegistrationDeps
 }): Promise<NativeHostRegistrationResult> {
   const env = options.env ?? currentNativeHostEnv()
-  const hostPath = await syncNativeHostBinary(options.sourceBinaryPath, env)
+  const execFileFn = options.deps?.execFile ?? execFileAsync
+  let hostPath: string | null
+  try {
+    hostPath = await syncNativeHostBinary(options.sourceBinaryPath, env, options.deps)
+  } catch (error) {
+    return {
+      hostPath: null,
+      registeredBrowsers: [],
+      error: `Failed to sync native host helper binary: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
   if (!hostPath) {
     return {
       hostPath: null,
@@ -261,10 +485,18 @@ export async function registerNativeMessagingHosts(options: {
   if (env.platform === 'win32') {
     const manifestPath = targets[0]?.manifestPath
     if (manifestPath) {
-      await mkdir(dirname(manifestPath), { recursive: true })
-      const existing = await readFile(manifestPath, 'utf8').catch(() => null)
-      if (existing !== content) {
-        await writeFile(manifestPath, content, 'utf8')
+      try {
+        await mkdir(dirname(manifestPath), { recursive: true })
+        const existing = await readFile(manifestPath, 'utf8').catch(() => null)
+        if (existing !== content) {
+          await writeFile(manifestPath, content, 'utf8')
+        }
+      } catch (error) {
+        return {
+          hostPath,
+          registeredBrowsers: [],
+          error: `Failed to write native host manifest: ${error instanceof Error ? error.message : String(error)}`,
+        }
       }
       for (const target of targets) {
         if (!target.registryKey) continue
@@ -274,7 +506,7 @@ export async function registerNativeMessagingHosts(options: {
           (await dirExists(target.probeDir))
         if (!installed) continue
         try {
-          await execFileAsync('reg', [
+          await execFileFn('reg', [
             'add',
             target.registryKey,
             '/ve',
