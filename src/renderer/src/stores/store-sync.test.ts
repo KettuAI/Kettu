@@ -8964,4 +8964,342 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(removedLocal).toEqual([])
     })
   })
+
+  describe('marketplace store loadMcpChecks and loadMcpToolChanges snapshot merge (#7556)', () => {
+    const connectedCheck = (tools = 4): import('@shared/mcp-discovery').McpCheck => ({
+      state: 'connected',
+      tools,
+      startMs: 10,
+      initializeMs: 8,
+      toolsMs: 12,
+    })
+
+    const makeToolChanges = (
+      serverId: string,
+      added: string[],
+      since = 100,
+    ): import('@shared/mcp-insight').McpToolChanges => ({
+      serverId,
+      guard: 'hold',
+      added,
+      changed: [],
+      removed: [],
+      since,
+    })
+
+    it('overwrites stale cached error, needs-sign-in, and checking states with the host snapshot and prunes removed entries', async () => {
+      const marketMod = await import('./marketplace')
+
+      const snapshots: Record<string, import('@shared/mcp-discovery').McpCheck>[] = [
+        {
+          'server-err': connectedCheck(5),
+          'server-auth': connectedCheck(3),
+          'server-stuck': connectedCheck(2),
+          'server-added': connectedCheck(1),
+        },
+        {},
+        {},
+      ]
+      let call = 0
+      const request = vi.fn((method: string) => {
+        if (method === 'market.mcpChecks') {
+          return Promise.resolve(snapshots[call++] ?? {})
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // Seed stale failure/checking states from earlier pushes, plus an entry that will be removed.
+      store.getState().mcpCheckChanged('server-err', {
+        state: 'error',
+        reason: 'timeout',
+        seconds: 30,
+      })
+      store.getState().mcpCheckChanged('server-auth', { state: 'needs-sign-in' })
+      store.getState().mcpCheckChanged('server-stuck', { state: 'checking' })
+      store.getState().mcpCheckChanged('server-removed', { state: 'error', reason: 'exited' })
+
+      // Fresh host snapshot replaces every stale entry and removes server-removed.
+      await store.getState().loadMcpChecks()
+      expect(store.getState().mcpChecks).toEqual({
+        'server-err': connectedCheck(5),
+        'server-auth': connectedCheck(3),
+        'server-stuck': connectedCheck(2),
+        'server-added': connectedCheck(1),
+      })
+
+      // Empty snapshot after host restart or uninstall clears all previously cached checks.
+      await store.getState().loadMcpChecks()
+      expect(store.getState().mcpChecks).toEqual({})
+
+      // A subsequent empty snapshot when cache is already empty does not notify subscribers.
+      const listener = vi.fn()
+      const unsub = store.subscribe(listener)
+      await store.getState().loadMcpChecks()
+      unsub()
+      expect(listener).not.toHaveBeenCalled()
+      expect(store.getState().mcpChecks).toEqual({})
+    })
+
+    it('preserves newer mid-flight mcpCheckChanged pushes while dropping stale entries and guarding out-of-order loads', async () => {
+      vi.setSystemTime(0)
+      const marketMod = await import('./marketplace')
+
+      const read1 = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      const read2 = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      const read3 = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      const read4 = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      let calls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.mcpChecks') {
+          calls++
+          if (calls === 1) return read1.promise
+          if (calls === 2) return read2.promise
+          if (calls === 3) return read3.promise
+          return read4.promise
+        }
+        if (method === 'market.connections') return Promise.resolve({})
+        if (method === 'market.mcpToolChanges') return Promise.resolve([])
+        if (method === 'market.discoverMcp') return Promise.resolve({ servers: [], agents: [] })
+        if (method === 'market.mcpTerminal') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // Seed prior stale entries before read1 starts.
+      store.getState().mcpCheckChanged('server-a', { state: 'error', reason: 'cannot-connect' })
+      store.getState().mcpCheckChanged('server-stale', { state: 'checking' })
+
+      const pendingRead1 = store.getState().loadMcpChecks()
+
+      // Newer pushes arrive while read1 is in flight.
+      store.getState().mcpCheckChanged('server-a', connectedCheck(6))
+      store.getState().mcpCheckChanged('server-new', { state: 'checking' })
+
+      // read1 resolves with a stale snapshot captured before the mid-flight pushes.
+      read1.resolve({
+        'server-a': { state: 'error', reason: 'cannot-connect' },
+        'server-b': connectedCheck(2),
+      })
+      await pendingRead1
+
+      // Mid-flight pushes win over read1, server-b is applied, and unpushed server-stale is pruned.
+      expect(store.getState().mcpChecks).toEqual({
+        'server-a': connectedCheck(6),
+        'server-b': connectedCheck(2),
+        'server-new': { state: 'checking' },
+      })
+
+      // Overlapping read2 and read3 started after those pushes: read3 settles first, read2 last.
+      const pendingRead2 = store.getState().loadMcpChecks()
+      const pendingRead3 = store.getState().loadMcpChecks()
+
+      read3.resolve({
+        'server-b': connectedCheck(2),
+      })
+      await pendingRead3
+
+      // Subsequent snapshot is authoritative and drops server-a and server-new.
+      expect(store.getState().mcpChecks).toEqual({
+        'server-b': connectedCheck(2),
+      })
+
+      // Out-of-order older read2 must be discarded.
+      read2.resolve({
+        'server-a': { state: 'error', reason: 'timeout' },
+      })
+      await pendingRead2
+      expect(store.getState().mcpChecks).toEqual({
+        'server-b': connectedCheck(2),
+      })
+
+      // A failing read on a fresh store keeps pushed checks intact and leaves visitAuxiliary eligible.
+      const failDeferred = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      const freshCalls: string[] = []
+      const freshStore = marketMod.createMarketplaceStore(
+        vi.fn((method: string) => {
+          freshCalls.push(method)
+          if (method === 'market.mcpChecks') {
+            return freshCalls.filter((m) => m === 'market.mcpChecks').length === 1
+              ? failDeferred.promise
+              : read4.promise
+          }
+          if (method === 'market.connections') return Promise.resolve({})
+          if (method === 'market.mcpToolChanges') return Promise.resolve([])
+          if (method === 'market.discoverMcp') return Promise.resolve({ servers: [], agents: [] })
+          if (method === 'market.mcpTerminal') return Promise.resolve([])
+          return Promise.resolve(undefined)
+        }) as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      freshStore.getState().mcpCheckChanged('server-z', connectedCheck(9))
+      const failedLoad = freshStore.getState().loadMcpChecks()
+      failDeferred.reject(new Error('host offline'))
+      await failedLoad
+
+      expect(freshStore.getState().mcpChecks).toEqual({
+        'server-z': connectedCheck(9),
+      })
+
+      // Because the failed load did not record auxReadAt.mcpChecks, visitAuxiliary retries.
+      freshStore.getState().visitAuxiliary()
+      expect(freshCalls.filter((m) => m === 'market.mcpChecks')).toHaveLength(2)
+      read4.resolve({})
+      await flushMicrotasks()
+      expect(freshStore.getState().mcpChecks).toEqual({})
+    })
+
+    it('routes remote hostScopeEvent market.mcpCheckChanged through push-version tracking without touching LOCAL_SCOPE', async () => {
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          hosts: {
+            request: vi.fn().mockResolvedValue({}),
+          },
+        },
+      })
+
+      const snapshot1 = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      const snapshot2 = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      let checkCalls = 0
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'market.mcpChecks') {
+          checkCalls++
+          return checkCalls === 1 ? snapshot1.promise : snapshot2.promise
+        }
+        if (method === 'plugins.list') return Promise.resolve({ plugins: [] })
+        return Promise.resolve({})
+      })
+
+      const hostScopeMod = await import('./host-scope')
+      const remoteScope = hostScopeMod.hostScope('remote-scope-7556')
+      await flushMicrotasks()
+
+      // Seed a stale error on the remote scope before snapshot1 starts.
+      hostScopeMod.hostScopeEvent('remote-scope-7556', {
+        type: 'market.mcpCheckChanged',
+        serverId: 'server-stale',
+        check: { state: 'error', reason: 'timeout' },
+      })
+
+      const pending1 = remoteScope.useMarketplaceStore.getState().loadMcpChecks()
+
+      // Mid-flight remote push arrives via hostScopeEvent.
+      hostScopeMod.hostScopeEvent('remote-scope-7556', {
+        type: 'market.mcpCheckChanged',
+        serverId: 'server-a',
+        check: connectedCheck(7),
+      })
+
+      snapshot1.resolve({
+        'server-a': { state: 'error', reason: 'cannot-connect' },
+        'server-b': connectedCheck(2),
+      })
+      await pending1
+
+      expect(remoteScope.useMarketplaceStore.getState().mcpChecks).toEqual({
+        'server-a': connectedCheck(7),
+        'server-b': connectedCheck(2),
+      })
+      expect(hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.getState().mcpChecks).toEqual({})
+
+      // A later empty snapshot from the remote host clears cached checks cleanly.
+      const pending2 = remoteScope.useMarketplaceStore.getState().loadMcpChecks()
+      snapshot2.resolve({})
+      await pending2
+      expect(remoteScope.useMarketplaceStore.getState().mcpChecks).toEqual({})
+    })
+
+    it('merges loadMcpToolChanges snapshots with mid-flight mcpToolsChanged updates, null clearances, and revision guards', async () => {
+      vi.setSystemTime(0)
+      const marketMod = await import('./marketplace')
+
+      const read1 = deferred<import('@shared/mcp-insight').McpToolChanges[]>()
+      const read2 = deferred<import('@shared/mcp-insight').McpToolChanges[]>()
+      const read3 = deferred<import('@shared/mcp-insight').McpToolChanges[]>()
+      let calls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.mcpToolChanges') {
+          calls++
+          if (calls === 1) return read1.promise
+          if (calls === 2) return read2.promise
+          return read3.promise
+        }
+        if (method === 'market.connections') return Promise.resolve({})
+        if (method === 'market.mcpChecks') return Promise.resolve({})
+        if (method === 'market.discoverMcp') return Promise.resolve({ servers: [], agents: [] })
+        if (method === 'market.mcpTerminal') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // Seed prior stale entries before read1 starts.
+      store
+        .getState()
+        .mcpToolsChanged('server-stale', makeToolChanges('server-stale', ['old-tool'], 10))
+      store
+        .getState()
+        .mcpToolsChanged(
+          'server-accepted-cached',
+          makeToolChanges('server-accepted-cached', ['t1'], 20),
+        )
+
+      const pendingRead1 = store.getState().loadMcpToolChanges()
+
+      // Mid-flight: two servers are accepted (one cached, one not yet in local cache) and one drifts.
+      store.getState().mcpToolsChanged('server-accepted-cached', null)
+      store.getState().mcpToolsChanged('server-accepted-uncached', null)
+      const freshDrift = makeToolChanges('server-drifted', ['new-tool'], 200)
+      store.getState().mcpToolsChanged('server-drifted', freshDrift)
+
+      const hostOnly = makeToolChanges('server-host', ['host-tool'], 150)
+      read1.resolve([
+        makeToolChanges('server-accepted-cached', ['t1'], 20),
+        makeToolChanges('server-accepted-uncached', ['t2'], 30),
+        makeToolChanges('server-drifted', ['stale-tool'], 50),
+        hostOnly,
+      ])
+      await pendingRead1
+
+      // Cleared servers stay absent, mid-flight drift wins, host-only is added, stale entry is pruned.
+      expect(store.getState().mcpToolChanges).toEqual({
+        'server-drifted': freshDrift,
+        'server-host': hostOnly,
+      })
+
+      // Overlapping read2 and read3: older read2 settling first must not clear auxInFlight or write state.
+      const pendingRead2 = store.getState().loadMcpToolChanges()
+      const pendingRead3 = store.getState().loadMcpToolChanges()
+      expect(calls).toBe(3)
+
+      read2.resolve([makeToolChanges('server-stale', ['resurrected'], 1)])
+      await pendingRead2
+      expect(store.getState().mcpToolChanges).toEqual({
+        'server-drifted': freshDrift,
+        'server-host': hostOnly,
+      })
+
+      // Because read3 is still in flight, visitAuxiliary must not issue a duplicate read4.
+      store.getState().visitAuxiliary()
+      expect(calls).toBe(3)
+
+      // read3 settles as authoritative empty snapshot and clears all tool-change alerts.
+      read3.resolve([])
+      await pendingRead3
+      expect(store.getState().mcpToolChanges).toEqual({})
+    })
+  })
 })
