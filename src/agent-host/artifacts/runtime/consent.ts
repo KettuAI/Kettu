@@ -26,13 +26,20 @@ export interface ConsentDeps {
   now?: () => number
 }
 
+interface Waiter {
+  resolve: (outcome: ConsentOutcome) => void
+  reject: (error: unknown) => void
+}
+
 interface Pending {
   requestId: string
   artifactId: string
   capability: ConsentCapability
   client: string
   ports: Set<string>
-  waiters: Set<(outcome: ConsentOutcome) => void>
+  waiters: Set<Waiter>
+  asked: boolean
+  settled: boolean
 }
 
 export class ArtifactConsents {
@@ -71,11 +78,11 @@ export class ArtifactConsents {
     let pending = [...this.pending.values()].find(
       (p) => p.artifactId === artifact.id && p.capability === capability && p.client === client,
     )
+    let created = false
     if (!pending) {
       const ports = this.portsOf(artifact.id, client)
       // No window shows it, as for a thumbnail: nobody can answer.
       if (ports.length === 0) return 'denied'
-      const agent = capability === 'sample' ? await this.deps.agentName(artifact.project) : null
       pending = {
         requestId: randomBytes(16).toString('base64url'),
         artifactId: artifact.id,
@@ -83,8 +90,63 @@ export class ArtifactConsents {
         client,
         ports: new Set(ports),
         waiters: new Set(),
+        asked: false,
+        settled: false,
       }
+      // Register before awaiting agentName so concurrent calls join the same prompt.
       this.pending.set(pending.requestId, pending)
+      created = true
+    }
+    const open = pending
+    const wait = new Promise<ConsentOutcome>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        open.waiters.delete(waiter)
+        resolve('waiting')
+      }, waitMs)
+      const waiter: Waiter = {
+        resolve: (outcome) => {
+          clearTimeout(timer)
+          resolve(outcome)
+        },
+        reject: (error) => {
+          clearTimeout(timer)
+          reject(error)
+        },
+      }
+      open.waiters.add(waiter)
+    })
+    if (created) {
+      if (capability === 'sample') {
+        void this.askWithAgent(open, artifact)
+      } else {
+        this.emitAsked(open, artifact, null)
+      }
+    }
+    return wait
+  }
+
+  private async askWithAgent(pending: Pending, artifact: DeclaredArtifact): Promise<void> {
+    try {
+      const agent = await this.deps.agentName(artifact.project)
+      if (pending.settled || this.pending.get(pending.requestId) !== pending) return
+      const livePorts = new Set(this.portsOf(pending.artifactId, pending.client))
+      for (const portId of [...pending.ports]) {
+        if (!livePorts.has(portId)) pending.ports.delete(portId)
+      }
+      if (pending.ports.size === 0) {
+        this.settle(pending, 'denied')
+        return
+      }
+      this.emitAsked(pending, artifact, agent)
+    } catch (error) {
+      this.fail(pending, error)
+    }
+  }
+
+  private emitAsked(pending: Pending, artifact: DeclaredArtifact, agent: string | null): void {
+    const ports = [...pending.ports]
+    pending.asked = true
+    try {
       this.deps.send(ports, {
         type: 'artifacts.consentAsked',
         ask: {
@@ -92,29 +154,22 @@ export class ArtifactConsents {
           artifactId: artifact.id,
           title: artifact.title,
           project: artifact.project,
-          capability,
+          capability: pending.capability,
           agent,
         },
       })
-    }
-    const open = pending
-    return new Promise<ConsentOutcome>((resolve) => {
-      const timer = setTimeout(() => {
-        open.waiters.delete(settle)
-        resolve('waiting')
-      }, waitMs)
-      const settle = (outcome: ConsentOutcome): void => {
-        clearTimeout(timer)
-        resolve(outcome)
+    } catch (error) {
+      if (!pending.settled) {
+        pending.asked = false
+        this.fail(pending, error)
       }
-      open.waiters.add(settle)
-    })
+    }
   }
 
   /** A port's answer to a question it was asked; the first answer settles it everywhere. */
   async answer(requestId: string, allow: boolean, portId: string): Promise<void> {
     const pending = this.pending.get(requestId)
-    if (!pending || !pending.ports.has(portId)) {
+    if (!pending || !pending.asked || !pending.ports.has(portId)) {
       throw new HostError('not_found', t('artifacts.noQuestion'))
     }
     this.pending.delete(requestId)
@@ -139,17 +194,28 @@ export class ArtifactConsents {
   }
 
   private settle(pending: Pending, outcome: ConsentOutcome): void {
+    if (pending.settled) return
+    pending.settled = true
     this.pending.delete(pending.requestId)
     // A page that stopped waiting loads again to use what it may now.
     const reload = outcome === 'allowed' && pending.waiters.size === 0
-    for (const settle of pending.waiters) settle(outcome)
+    for (const waiter of pending.waiters) waiter.resolve(outcome)
     pending.waiters.clear()
+    if (!pending.asked || pending.ports.size === 0) return
     this.deps.send([...pending.ports], {
       type: 'artifacts.consentSettled',
       requestId: pending.requestId,
       artifactId: pending.artifactId,
       reload,
     })
+  }
+
+  private fail(pending: Pending, error: unknown): void {
+    if (pending.settled) return
+    pending.settled = true
+    this.pending.delete(pending.requestId)
+    for (const waiter of pending.waiters) waiter.reject(error)
+    pending.waiters.clear()
   }
 
   /** Nothing shows the artifact now: its open questions end, and its refusals with them. */
