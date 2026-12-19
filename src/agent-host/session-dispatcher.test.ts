@@ -29,7 +29,9 @@ function makeSummary(
   status: SessionSummary['status'],
   endedAt: number,
   reason: NonNullable<SessionSummary['lastTurn']>['reason'] = 'end_turn',
+  extra?: Partial<SessionSummary> & { lastTurnError?: string },
 ): SessionSummary {
+  const { lastTurnError, ...rest } = extra ?? {}
   return {
     id: 'child',
     title: 'Child',
@@ -37,7 +39,8 @@ function makeSummary(
     projectPath: null,
     status,
     attention: 'none',
-    lastTurn: { endedAt, reason },
+    lastTurn: { endedAt, reason, ...(lastTurnError ? { error: lastTurnError } : {}) },
+    ...rest,
   } as unknown as SessionSummary
 }
 
@@ -617,6 +620,20 @@ describe('SessionDispatcher remote follow-up tracking (#5985)', () => {
     env.emitSummary(makeSummary('ready', currentEndedAt))
     await new Promise((res) => setImmediate(res))
 
+    // Serial per-session queue (#7767): round 2 settles on turn 2, leaving rounds 3 and 4 open.
+    expect(env.reports.map((r) => r.round)).toEqual([1, 2])
+
+    currentEndedAt = 300
+    env.emitSummary(makeSummary('running', 200))
+    env.emitSummary(makeSummary('ready', currentEndedAt))
+    await new Promise((res) => setImmediate(res))
+    expect(env.reports.map((r) => r.round)).toEqual([1, 2, 3])
+
+    currentEndedAt = 400
+    env.emitSummary(makeSummary('running', 300))
+    env.emitSummary(makeSummary('ready', currentEndedAt))
+    await new Promise((res) => setImmediate(res))
+
     const reportCards = env.storedDelegations.filter((entry) => entry.phase === 'report')
     expect(reportCards.map((entry) => entry.delegationId)).toEqual([
       rootId,
@@ -779,6 +796,580 @@ describe('SessionDispatcher remote follow-up tracking (#5985)', () => {
       { id: `${rootId}-r2`, round: 2 },
       { id: `${rootId}-r3`, round: 3 },
       { id: `${rootId}-r4`, round: 4 },
+    ])
+  })
+})
+
+describe('SessionDispatcher serial queue, interrupt, and stale error guards (#7767)', () => {
+  it('advances queued dispatches serially per remote session so turn 1 never settles queued turn 2', async () => {
+    let currentEndedAt = 100
+    let currentReply = 'round 1 reply'
+    let tick = 1000
+
+    const env = await createDispatcher({
+      now: () => (tick += 10),
+      bridge: async (call, emitSummary) => {
+        if (call.kind === 'create_session') {
+          return { ok: true, data: makeSummary('running', 0) }
+        }
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: { summary: makeSummary('running', currentEndedAt), lastReply: currentReply },
+          }
+        }
+        if (call.kind === 'send_session') {
+          // Turn 1 emits a running heartbeat during send_session while round 2 is queued.
+          emitSummary(makeSummary('running', currentEndedAt))
+          return { ok: true, data: { delivered: 'queued' } }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    const started = await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'pi',
+      agentName: 'Pi',
+      prompt: 'Round 1 task',
+      report: true,
+    })
+
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Round 2 queued behind round 1',
+      now: false,
+      report: true,
+    })
+
+    // Additional running updates from round 1 must not mark round 2 active.
+    env.emitSummary(makeSummary('running', 0))
+    await new Promise((res) => setImmediate(res))
+    const ledgerDuringRound1 = await env.readLedger()
+    expect(
+      ledgerDuringRound1.map((item) => ({ round: item.round, sawActive: item.sawActive })),
+    ).toEqual([
+      { round: 1, sawActive: true },
+      { round: 2, sawActive: false },
+    ])
+
+    // Round 1 ends: only round 1 settles and receives round 1's reply.
+    currentEndedAt = 100
+    currentReply = 'round 1 reply'
+    env.emitSummary(makeSummary('ready', 100))
+    await new Promise((res) => setImmediate(res))
+
+    expect(env.reports).toEqual([{ round: 1, targetSessionId: 'child', stopReason: 'end_turn' }])
+    expect(
+      env.storedDelegations
+        .filter((entry) => entry.phase === 'report')
+        .map((entry) => ({ id: entry.delegationId, summary: entry.summary })),
+    ).toEqual([{ id: started.delegationId, summary: 'round 1 reply' }])
+    expect(env.watching).toBe(true)
+
+    // A duplicate ready summary from round 1 before round 2 starts must not settle round 2.
+    env.emitSummary(makeSummary('ready', 100))
+    await new Promise((res) => setImmediate(res))
+    expect(env.reports).toHaveLength(1)
+
+    // Round 2 actually runs and finishes with its own reply.
+    env.emitSummary(makeSummary('running', 100))
+    currentEndedAt = 200
+    currentReply = 'round 2 reply'
+    env.emitSummary(makeSummary('ready', 200))
+    await new Promise((res) => setImmediate(res))
+
+    expect(env.reports).toEqual([
+      { round: 1, targetSessionId: 'child', stopReason: 'end_turn' },
+      { round: 2, targetSessionId: 'child', stopReason: 'end_turn' },
+    ])
+    expect(
+      env.storedDelegations
+        .filter((entry) => entry.phase === 'report')
+        .map((entry) => ({ id: entry.delegationId, summary: entry.summary })),
+    ).toEqual([
+      { id: started.delegationId, summary: 'round 1 reply' },
+      { id: `${started.delegationId}-r2`, summary: 'round 2 reply' },
+    ])
+    expect(env.watching).toBe(false)
+  })
+
+  it('settles a steered follow-up with the active head turn while keeping queued turns behind it', async () => {
+    let currentEndedAt = 100
+    let currentReply = 'steered turn 1 reply'
+    let nextDelivery: 'steered' | 'queued' = 'steered'
+    let tick = 1000
+
+    const env = await createDispatcher({
+      now: () => (tick += 10),
+      bridge: async (call) => {
+        if (call.kind === 'create_session') {
+          return { ok: true, data: makeSummary('running', 0) }
+        }
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: { summary: makeSummary('running', currentEndedAt), lastReply: currentReply },
+          }
+        }
+        if (call.kind === 'send_session') {
+          return { ok: true, data: { delivered: nextDelivery } }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'pi',
+      agentName: 'Pi',
+      prompt: 'Round 1',
+      report: true,
+    })
+
+    nextDelivery = 'steered'
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Steered into round 1',
+      now: false,
+      report: true,
+    })
+
+    nextDelivery = 'queued'
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Queued for turn 2',
+      now: false,
+      report: true,
+    })
+
+    currentEndedAt = 150
+    currentReply = 'steered turn 1 reply'
+    env.emitSummary(makeSummary('ready', 150))
+    await new Promise((res) => setImmediate(res))
+
+    expect(env.reports.map((r) => r.round)).toEqual([1, 2])
+    expect(env.watching).toBe(true)
+
+    env.emitSummary(makeSummary('running', 150))
+    currentEndedAt = 250
+    currentReply = 'queued turn 2 reply'
+    env.emitSummary(makeSummary('ready', 250))
+    await new Promise((res) => setImmediate(res))
+
+    expect(env.reports.map((r) => r.round)).toEqual([1, 2, 3])
+    expect(
+      env.storedDelegations
+        .filter((entry) => entry.phase === 'report')
+        .map((entry) => entry.summary),
+    ).toEqual(['steered turn 1 reply', 'steered turn 1 reply', 'queued turn 2 reply'])
+  })
+
+  it('skips the interrupted prior turn cancelled snapshot and settles on the new turn result', async () => {
+    let currentReply = 'interrupted turn 2 reply'
+    let tick = 1000
+
+    const env = await createDispatcher({
+      now: () => (tick += 10),
+      bridge: async (call, emitSummary) => {
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: {
+              summary: makeSummary('running', 100, 'end_turn', { turnStartedAt: 1000 }),
+              lastReply: currentReply,
+            },
+          }
+        }
+        if (call.kind === 'send_session') {
+          // Simulate cancel() touching the still-running turn 1 before returning `interrupted`.
+          emitSummary(makeSummary('running', 100, 'end_turn', { turnStartedAt: 1000 }))
+          return { ok: true, data: { delivered: 'interrupted' } }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Urgent interrupt message',
+      now: true,
+      report: true,
+    })
+    await new Promise((res) => setImmediate(res))
+
+    // In-flight running update from turn 1 and turn 1's cancelled snapshot must not settle turn 2.
+    env.emitSummary(makeSummary('running', 100, 'end_turn', { turnStartedAt: 1000 }))
+    env.emitSummary(makeSummary('ready', 150, 'cancelled'))
+    await new Promise((res) => setImmediate(res))
+    expect(env.reports).toHaveLength(0)
+    expect(env.watching).toBe(true)
+
+    // Duplicate cancelled snapshot from turn 1 must also be ignored.
+    env.emitSummary(makeSummary('ready', 150, 'cancelled'))
+    await new Promise((res) => setImmediate(res))
+    expect(env.reports).toHaveLength(0)
+
+    // Turn 2 starts and completes cleanly.
+    env.emitSummary(makeSummary('running', 150, 'cancelled', { turnStartedAt: 2000 }))
+    currentReply = 'interrupted turn 2 reply'
+    env.emitSummary(makeSummary('ready', 250, 'end_turn'))
+    await new Promise((res) => setImmediate(res))
+
+    expect(env.reports).toEqual([{ round: 1, targetSessionId: 'child', stopReason: 'end_turn' }])
+    expect(env.watching).toBe(false)
+  })
+
+  it('settles an interrupted dispatch as stopped if the new turn itself is later cancelled', async () => {
+    const env = await createDispatcher({
+      bridge: async (call) => {
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: { summary: makeSummary('running', 100), lastReply: '' },
+          }
+        }
+        if (call.kind === 'send_session') {
+          return { ok: true, data: { delivered: 'interrupted' } }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Urgent interrupt',
+      now: true,
+      report: true,
+    })
+
+    // Prior turn cancelled -> skipped.
+    env.emitSummary(makeSummary('ready', 150, 'cancelled'))
+    await new Promise((res) => setImmediate(res))
+    expect(env.reports).toHaveLength(0)
+
+    // New turn starts and is then cancelled itself -> settles as stopped/cancelled.
+    env.emitSummary(makeSummary('running', 150, 'cancelled'))
+    env.emitSummary(makeSummary('ready', 250, 'cancelled'))
+    await new Promise((res) => setImmediate(res))
+
+    expect(env.reports).toEqual([{ round: 1, targetSessionId: 'child', stopReason: 'cancelled' }])
+  })
+
+  it('runs an urgent interrupted dispatch ahead of previously queued dispatches after the active head cancels', async () => {
+    let currentReply = 'round 1 partial'
+    let tick = 1000
+
+    const env = await createDispatcher({
+      now: () => (tick += 10),
+      bridge: async (call) => {
+        if (call.kind === 'create_session') {
+          return { ok: true, data: makeSummary('running', 0) }
+        }
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: { summary: makeSummary('running', 0), lastReply: currentReply },
+          }
+        }
+        if (call.kind === 'send_session') {
+          return { ok: true, data: { delivered: call.now ? 'interrupted' : 'queued' } }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    const started = await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'pi',
+      agentName: 'Pi',
+      prompt: 'Round 1',
+      report: true,
+    })
+
+    // Round 2 queued normally, then round 3 interrupts round 1 and jumps ahead of round 2.
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Round 2 queued',
+      now: false,
+      report: true,
+    })
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Round 3 urgent interrupt',
+      now: true,
+      report: true,
+    })
+
+    // Turn 1 cancels -> only round 1 settles as stopped.
+    env.emitSummary(makeSummary('ready', 150, 'cancelled'))
+    await new Promise((res) => setImmediate(res))
+    expect(env.reports).toEqual([{ round: 1, targetSessionId: 'child', stopReason: 'cancelled' }])
+
+    // Urgent round 3 executes next.
+    env.emitSummary(makeSummary('running', 150, 'cancelled'))
+    currentReply = 'urgent round 3 reply'
+    env.emitSummary(makeSummary('ready', 250, 'end_turn'))
+    await new Promise((res) => setImmediate(res))
+    expect(env.reports.map((r) => r.round)).toEqual([1, 3])
+
+    // Queued round 2 executes last.
+    env.emitSummary(makeSummary('running', 250, 'end_turn'))
+    currentReply = 'queued round 2 reply'
+    env.emitSummary(makeSummary('ready', 350, 'end_turn'))
+    await new Promise((res) => setImmediate(res))
+    expect(env.reports.map((r) => r.round)).toEqual([1, 3, 2])
+
+    const reportCards = env.storedDelegations.filter((entry) => entry.phase === 'report')
+    expect(
+      reportCards.map((c) => ({ id: c.delegationId, outcome: c.outcome, summary: c.summary })),
+    ).toEqual([
+      { id: started.delegationId, outcome: 'stopped', summary: undefined },
+      { id: `${started.delegationId}-r3`, outcome: 'completed', summary: 'urgent round 3 reply' },
+      { id: `${started.delegationId}-r2`, outcome: 'completed', summary: 'queued round 2 reply' },
+    ])
+  })
+
+  it('does not let a prior cancelled snapshot emitted during send_session settle an interrupted dispatch', async () => {
+    const env = await createDispatcher({
+      bridge: async (call, emitSummary) => {
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: { summary: makeSummary('running', 100), lastReply: 'turn 2 reply' },
+          }
+        }
+        if (call.kind === 'send_session') {
+          emitSummary(makeSummary('ready', 150, 'cancelled'))
+          return { ok: true, data: { delivered: 'interrupted' } }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Interrupt while cancel resolves immediately',
+      now: true,
+      report: true,
+    })
+    await new Promise((res) => setImmediate(res))
+    expect(env.reports).toHaveLength(0)
+
+    env.emitSummary(makeSummary('running', 150, 'cancelled'))
+    env.emitSummary(makeSummary('ready', 250, 'end_turn'))
+    await new Promise((res) => setImmediate(res))
+    expect(env.reports).toEqual([{ round: 1, targetSessionId: 'child', stopReason: 'end_turn' }])
+  })
+
+  it('does not let stale attention=error kill a retry before the new turn starts, and settles limit turns as failed', async () => {
+    let tick = 1000
+    let sendCount = 0
+
+    const env = await createDispatcher({
+      now: () => (tick += 10),
+      bridge: async (call, emitSummary) => {
+        if (call.kind === 'create_session') {
+          return { ok: true, data: makeSummary('running', 0) }
+        }
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: {
+              summary: makeSummary('ready', 100, 'failed', {
+                attention: 'error',
+                lastTurnError: 'previous failure',
+              }),
+              lastReply: 'retry succeeded',
+            },
+          }
+        }
+        if (call.kind === 'send_session') {
+          sendCount++
+          if (sendCount === 1) {
+            // Remote touches the session while still showing the previous turn's error attention.
+            emitSummary(
+              makeSummary('ready', 100, 'failed', {
+                attention: 'error',
+                lastTurnError: 'previous failure',
+              }),
+            )
+            return { ok: true, data: { delivered: 'queued' } }
+          }
+          return { ok: true, data: { delivered: 'sent' } }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    const started = await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'pi',
+      agentName: 'Pi',
+      prompt: 'Initial failing turn',
+      report: true,
+    })
+
+    // Turn 1 fails and leaves attention: 'error'.
+    env.emitSummary(
+      makeSummary('ready', 100, 'failed', {
+        attention: 'error',
+        lastTurnError: 'previous failure',
+      }),
+    )
+    await new Promise((res) => setImmediate(res))
+    expect(env.reports).toEqual([{ round: 1, targetSessionId: 'child', stopReason: null }])
+
+    // Retry round 2: stale attention=error summaries before turn 2 runs must not kill it.
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Retry after failure',
+      now: false,
+      report: true,
+    })
+    env.emitSummary(
+      makeSummary('ready', 100, 'failed', {
+        attention: 'error',
+        lastTurnError: 'previous failure',
+      }),
+    )
+    await new Promise((res) => setImmediate(res))
+    expect(env.reports).toHaveLength(1)
+    expect(env.watching).toBe(true)
+
+    // Retry round 2 starts and succeeds.
+    env.emitSummary(makeSummary('running', 100, 'failed', { attention: 'none' }))
+    env.emitSummary(makeSummary('ready', 200, 'end_turn', { attention: 'unread' }))
+    await new Promise((res) => setImmediate(res))
+    expect(env.reports).toEqual([
+      { round: 1, targetSessionId: 'child', stopReason: null },
+      { round: 2, targetSessionId: 'child', stopReason: 'end_turn' },
+    ])
+
+    // Round 3 hits a plan limit with attention already cleared to 'none': must settle as failed, not completed.
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Round 3 hits plan limit',
+      now: false,
+      report: true,
+    })
+    env.emitSummary(makeSummary('running', 200, 'end_turn', { attention: 'none' }))
+    env.emitSummary(
+      makeSummary('ready', 300, 'limit', {
+        attention: 'none',
+        lastTurnError: '5-hour limit reached',
+      }),
+    )
+    await new Promise((res) => setImmediate(res))
+
+    expect(env.reports).toEqual([
+      { round: 1, targetSessionId: 'child', stopReason: null },
+      { round: 2, targetSessionId: 'child', stopReason: 'end_turn' },
+      { round: 3, targetSessionId: 'child', stopReason: null },
+    ])
+    const reportCards = env.storedDelegations.filter((entry) => entry.phase === 'report')
+    expect(
+      reportCards.map((c) => ({ id: c.delegationId, outcome: c.outcome, error: c.error })),
+    ).toEqual([
+      { id: started.delegationId, outcome: 'failed', error: 'previous failure' },
+      { id: `${started.delegationId}-r2`, outcome: 'completed', error: undefined },
+      { id: `${started.delegationId}-r3`, outcome: 'failed', error: '5-hour limit reached' },
+    ])
+  })
+
+  it('reconciles only the head dispatch on host_online reconnect when another dispatch is queued behind it', async () => {
+    let tick = 1000
+    const env = await createDispatcher({
+      now: () => (tick += 10),
+      bridge: async (call) => {
+        if (call.kind === 'create_session') {
+          return { ok: true, data: makeSummary('running', 0) }
+        }
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: { summary: makeSummary('running', 0), lastReply: 'turn 1 reply' },
+          }
+        }
+        if (call.kind === 'send_session') {
+          return { ok: true, data: { delivered: 'queued' } }
+        }
+        if (call.kind === 'list_sessions') {
+          return { ok: true, data: [makeSummary('ready', 200, 'end_turn')] }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'pi',
+      agentName: 'Pi',
+      prompt: 'Round 1',
+      report: true,
+    })
+    await env.dispatcher.sendRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Round 2 queued',
+      now: false,
+      report: true,
+    })
+
+    await env.dispatcher.onHostBridgeEvent({
+      kind: 'host_online',
+      hostId: 'remote',
+      hostName: 'Remote',
+    })
+    await new Promise((res) => setImmediate(res))
+
+    expect(env.reports).toEqual([{ round: 1, targetSessionId: 'child', stopReason: 'end_turn' }])
+    const ledger = await env.readLedger()
+    expect(
+      ledger.map((item) => ({
+        round: item.round,
+        settled: item.settled,
+        baseLastTurnAt: item.baseLastTurnAt,
+      })),
+    ).toEqual([
+      { round: 1, settled: true, baseLastTurnAt: 0 },
+      { round: 2, settled: false, baseLastTurnAt: 200 },
     ])
   })
 })
