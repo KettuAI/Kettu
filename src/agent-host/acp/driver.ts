@@ -7,6 +7,7 @@ import { harnessOf } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import type { AgentDefinition } from '../catalog'
+import { STOP_TIMINGS } from '../agent-process'
 import type { ConnectionHooks } from '../connection'
 import type { AgentTransport, DriverContext, HostedDriver, ProcessDriver } from '../driver'
 import { deleteEnv, type Env } from '../find-command'
@@ -66,30 +67,71 @@ function geminiDirFromArgs(args: readonly string[] | undefined): string | undefi
   return found || undefined
 }
 
-function waitForChildExit(child: ChildProcess | undefined, timeoutMs = 2_000): Promise<void> {
+/**
+ * Maximum time to wait for a provider child process to exit after its ACP connection closes before
+ * tearing down its private run directory. Covers `STOP_TIMINGS.eofMs` plus termination fallback
+ * (`taskkill /T /F` on Windows or SIGTERM/SIGKILL on POSIX).
+ */
+export const PROVIDER_CHILD_EXIT_WAIT_MS = STOP_TIMINGS.eofMs + STOP_TIMINGS.termMs * 2
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+interface ChildExitTracker {
+  wait(timeoutMs: number): Promise<void>
+}
+
+function trackChildExit(child: ChildProcess | undefined): ChildExitTracker {
   if (
     !child ||
     typeof child.once !== 'function' ||
     child.exitCode !== null ||
     child.signalCode !== null
   ) {
-    return Promise.resolve()
+    return { wait: () => Promise.resolve() }
   }
-  return new Promise<void>((resolve) => {
-    let settled = false
-    const done = (): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      child.removeListener?.('exit', done)
-      child.removeListener?.('close', done)
-      resolve()
-    }
-    const timer = setTimeout(done, timeoutMs)
-    timer.unref?.()
-    child.once('exit', done)
-    child.once('close', done)
-  })
+  let exited = false
+  let onWaitDone: (() => void) | null = null
+  const cleanup = (): void => {
+    child.removeListener?.('exit', onExit)
+    child.removeListener?.('close', onExit)
+    child.removeListener?.('error', onError)
+  }
+  const onExit = (): void => {
+    if (exited) return
+    exited = true
+    cleanup()
+    const resolve = onWaitDone
+    onWaitDone = null
+    resolve?.()
+  }
+  const onError = (): void => {
+    // 'error' without a pid means spawn itself failed and 'exit' will not follow.
+    if (!child.pid) onExit()
+  }
+  child.once('exit', onExit)
+  child.once('close', onExit)
+  if (typeof child.on === 'function') child.on('error', onError)
+  return {
+    wait(timeoutMs: number): Promise<void> {
+      if (exited || child.exitCode !== null || child.signalCode !== null || timeoutMs <= 0) {
+        cleanup()
+        return Promise.resolve()
+      }
+      return new Promise<void>((resolve) => {
+        const finishWait = (): void => {
+          clearTimeout(timer)
+          onWaitDone = null
+          cleanup()
+          resolve()
+        }
+        const timer = setTimeout(finishWait, timeoutMs)
+        timer.unref?.()
+        onWaitDone = finishWait
+      })
+    },
+  }
 }
 
 function restoreConfig(
@@ -162,16 +204,22 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
           ? start(mergeEnv(context.env, off, platform), undefined, undefined, offArgs)
           : start(context.env),
       makeForProvider: (held, launch, cwd, signal) =>
-        startOnRun(context.providerRuns, launch, platform, (resolved, onSpawn) => {
-          const base = held ? mergeEnv(context.env, off, platform) : context.env
-          const args = held ? [...offArgs, ...(resolved.args ?? [])] : resolved.args
-          return start(mergeEnv(base, resolved.env, platform), cwd, signal, args, {
-            ...(resolved.argsBefore ? { argsBefore: resolved.argsBefore } : {}),
-            // The process runs on the provider's key, so it says nothing of the user's account.
-            hooks: providerHooks(context.hooks),
-            onSpawn,
-          })
-        }),
+        startOnRun(
+          context.providerRuns,
+          launch,
+          platform,
+          (resolved, onSpawn) => {
+            const base = held ? mergeEnv(context.env, off, platform) : context.env
+            const args = held ? [...offArgs, ...(resolved.args ?? [])] : resolved.args
+            return start(mergeEnv(base, resolved.env, platform), cwd, signal, args, {
+              ...(resolved.argsBefore ? { argsBefore: resolved.argsBefore } : {}),
+              // The process runs on the provider's key, so it says nothing of the user's account.
+              hooks: providerHooks(context.hooks),
+              onSpawn,
+            })
+          },
+          { log: context.hooks.log },
+        ),
     })
   },
 }
@@ -185,13 +233,22 @@ function needsPrivateRun(launch: ProviderProcessLaunch): boolean {
   )
 }
 
+export interface StartOnRunOptions {
+  log?: ConnectionHooks['log']
+  stopDaemon?: (daemon: ProviderDaemon, run: PrivateRun) => Promise<void>
+  /** Injectable private-run factory, for deterministic cleanup tests. */
+  createRun?: typeof createPrivateRun
+  /** Maximum time (ms) to wait for the spawned child to exit before removing the private run dir. */
+  childExitTimeoutMs?: number
+}
+
 /**
  * Starts the process of a session on a model provider. A launch with files, mirrors or checks
  * gets a folder of a run of its own, which replaces the token in its environment and arguments and
  * is removed once the process ends. A daemon the process leaves running is stopped first, with
  * `stopDaemon`, since it still reads that folder.
  */
-async function startOnRun<C extends { closed: Promise<void> }>(
+export async function startOnRun<C extends { closed: Promise<void> }>(
   runs: string | undefined,
   launch: ProviderProcessLaunch,
   platform: Platform,
@@ -203,15 +260,22 @@ async function startOnRun<C extends { closed: Promise<void> }>(
     },
     onSpawn: (child: ChildProcess) => void,
   ) => C,
-  stopDaemon?: (daemon: ProviderDaemon, run: PrivateRun) => Promise<void>,
+  options: StartOnRunOptions = {},
 ): Promise<C> {
+  const {
+    log,
+    stopDaemon,
+    createRun = createPrivateRun,
+    childExitTimeoutMs = PROVIDER_CHILD_EXIT_WAIT_MS,
+  } = options
   let run: PrivateRun | null = null
-  let childProcess: ChildProcess | undefined
+  let childSpawned = false
+  let childTracker: ChildExitTracker | undefined
   if (needsPrivateRun(launch)) {
     if (!runs) {
       throw new Error('This host has no folder for the files of a session on a model provider')
     }
-    run = await createPrivateRun(runs, {
+    run = await createRun(runs, {
       files: launch.files ?? {},
       ...(launch.mirrors ? { mirrors: launch.mirrors } : {}),
       ...(launch.checks ? { checks: launch.checks } : {}),
@@ -221,6 +285,27 @@ async function startOnRun<C extends { closed: Promise<void> }>(
       platform,
     })
   }
+  let finishing: Promise<void> | null = null
+  const finish = (owned: PrivateRun): Promise<void> => {
+    finishing ??= (async () => {
+      // Wait for the child to exit so any mirrored SQLite WAL flushes cleanly and Windows file
+      // handles release before removing the private run folder.
+      await childTracker?.wait(childExitTimeoutMs)
+      if (launch.daemon && stopDaemon) {
+        await Promise.resolve()
+          .then(() => stopDaemon(launch.daemon!, owned))
+          .catch((error: unknown) => {
+            log?.('warn', `Failed to stop provider daemon: ${errorMessage(error)}`)
+          })
+      }
+      await Promise.resolve()
+        .then(() => owned.remove())
+        .catch((error: unknown) => {
+          log?.('warn', `Failed to remove private provider run folder: ${errorMessage(error)}`)
+        })
+    })()
+    return finishing
+  }
   try {
     const connection = start(
       {
@@ -229,22 +314,42 @@ async function startOnRun<C extends { closed: Promise<void> }>(
         args: run?.args ?? launch.args,
       },
       (child) => {
-        childProcess = child
+        childSpawned = true
+        if (run) childTracker = trackChildExit(child)
       },
     )
     const owned = run
-    if (owned) void connection.closed.then(() => finish(owned))
+    if (owned) {
+      void connection.closed
+        .catch(() => {})
+        .then(() => finish(owned))
+        .catch((error: unknown) => {
+          log?.('warn', `Failed to clean up private provider run folder: ${errorMessage(error)}`)
+        })
+    }
     return connection
   } catch (error) {
-    if (run) await finish(run)
+    if (run) {
+      const owned = run
+      if (childSpawned) {
+        // FolderConnections aborts the spawn signal once makeForProvider rejects; wait for exit
+        // and clean up without blocking that abort.
+        void finish(owned).catch((cleanupError: unknown) => {
+          log?.(
+            'warn',
+            `Failed to clean up private provider run folder: ${errorMessage(cleanupError)}`,
+          )
+        })
+      } else {
+        await finish(owned).catch((cleanupError: unknown) => {
+          log?.(
+            'warn',
+            `Failed to clean up private provider run folder: ${errorMessage(cleanupError)}`,
+          )
+        })
+      }
+    }
     throw error
-  }
-
-  async function finish(owned: PrivateRun): Promise<void> {
-    // Wait for the child to exit so any mirrored SQLite WAL flushes cleanly before sync-back.
-    await waitForChildExit(childProcess)
-    if (launch.daemon && stopDaemon) await stopDaemon(launch.daemon, owned).catch(() => {})
-    await owned.remove().catch(() => {})
   }
 }
 
@@ -373,18 +478,23 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
               ...(agyGeminiDir ? { agyGeminiDir } : {}),
             })
           },
-          (daemon, run) =>
-            stopHermesGateway({
-              home: path.join(run.dir, daemon.home),
-              command: context.spec.command,
-              args: launchPrefix(context.spec.args, context.def.launch),
-              env: mergeEnv(
-                context.spec.env ? mergeEnv(context.env, context.spec.env, platform) : context.env,
-                run.env,
-                platform,
-              ),
-              log: (level, message) => context.hooks.log(level, message),
-            }),
+          {
+            log: context.hooks.log,
+            stopDaemon: (daemon, run) =>
+              stopHermesGateway({
+                home: path.join(run.dir, daemon.home),
+                command: context.spec.command,
+                args: launchPrefix(context.spec.args, context.def.launch),
+                env: mergeEnv(
+                  context.spec.env
+                    ? mergeEnv(context.env, context.spec.env, platform)
+                    : context.env,
+                  run.env,
+                  platform,
+                ),
+                log: (level, message) => context.hooks.log(level, message),
+              }),
+          },
         ),
     })
   },

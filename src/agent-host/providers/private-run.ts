@@ -15,13 +15,16 @@ import {
   readFile,
   rename,
   rm,
+  unlink,
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  errorCode,
   mirrorFolder,
   removeLinks,
   type MirrorOptions,
+  type RemoveLinksOps,
   type SqliteMirrorEntry,
   type SymlinkFn,
 } from './mirrored-home'
@@ -32,6 +35,21 @@ export const PRIVATE_DIR_TOKEN = '<kettu-private-dir>'
 
 const SQLITE_MIRRORS_MANIFEST = '.sqlite-mirrors.json'
 const SQLITE_BASELINES_DIR = '.sqlite-baselines'
+const RETRYABLE_REMOVE_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'])
+
+/** Backoff delays (ms) when removing a private run folder hits transient Windows handle locks. */
+export const DEFAULT_REMOVE_RETRY_DELAYS_MS = [50, 100, 200, 400, 800, 1_500] as const
+
+export interface RemoveRunOptions {
+  /** Backoff delays (ms) between retries on transient lock or permission errors. */
+  retryDelaysMs?: readonly number[]
+  /** Injectable recursive removal implementation, for deterministic retry tests. */
+  removeDir?: (folder: string) => Promise<void>
+  /** Injectable sleep implementation, for deterministic retry tests. */
+  sleep?: (ms: number) => Promise<void>
+  /** Injectable fs operations for `removeLinks`, for deterministic error-isolation tests. */
+  removeLinksOps?: RemoveLinksOps
+}
 
 /** A folder of the run that mirrors one of the user's own. */
 export interface PrivateRunMirror extends Pick<
@@ -67,6 +85,8 @@ export interface PrivateRunInput {
   args: readonly string[]
   platform?: NodeJS.Platform
   createSymlink?: SymlinkFn
+  /** Optional overrides for cleanup retries and link removal (primarily for deterministic tests). */
+  cleanup?: RemoveRunOptions
 }
 
 export interface PrivateRun {
@@ -114,13 +134,76 @@ async function makeRemovable(folder: string): Promise<void> {
   }
 }
 
-/** Removes a folder of a run; one a harness made read-only is made removable first. */
-async function removeRunFolder(folder: string): Promise<void> {
-  try {
-    await rm(folder, { recursive: true, force: true })
-  } catch {
-    await makeRemovable(folder)
-    await rm(folder, { recursive: true, force: true })
+function isRetryableRemoveError(error: unknown): boolean {
+  const code = errorCode(error)
+  return code !== undefined && RETRYABLE_REMOVE_CODES.has(code)
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
+}
+
+/**
+ * Best-effort removal of individual private files (such as plaintext API-key configs and mirror
+ * overlays) inside `dir` when recursive folder deletion fails on an unrelated locked entry.
+ */
+async function scrubPrivateFiles(dir: string, files: readonly string[]): Promise<void> {
+  for (const file of files) {
+    if (!isInsideDir(dir, file)) continue
+    const info = await lstat(file).catch(() => null)
+    if (!info) continue
+    if (info.isSymbolicLink()) {
+      await unlink(file).catch(() => {})
+      continue
+    }
+    if (!info.isFile()) continue
+    try {
+      await unlink(file)
+    } catch {
+      await chmod(file, 0o600).catch(() => {})
+      await unlink(file).catch(() => {})
+    }
+  }
+}
+
+interface RemoveRunFolderOptions extends RemoveRunOptions {
+  beforeRemove?: () => Promise<void>
+  privateFiles?: readonly string[]
+}
+
+/**
+ * Removes a folder of a run, unlinking mirror links before each attempt and retrying with backoff
+ * on transient Windows handle locks (`EBUSY`/`EPERM`/`ENOTEMPTY`/`EACCES`) or read-only files.
+ */
+async function removeRunFolder(
+  folder: string,
+  options: RemoveRunFolderOptions = {},
+): Promise<void> {
+  const retryDelays = options.retryDelaysMs ?? DEFAULT_REMOVE_RETRY_DELAYS_MS
+  const removeDir =
+    options.removeDir ?? ((target: string) => rm(target, { recursive: true, force: true }))
+  const sleep = options.sleep ?? defaultSleep
+  const privateFiles = options.privateFiles ?? []
+
+  for (let attempt = 0; ; attempt++) {
+    if (options.beforeRemove) await options.beforeRemove()
+    try {
+      await removeDir(folder)
+      return
+    } catch (error) {
+      if (privateFiles.length > 0) {
+        await scrubPrivateFiles(folder, privateFiles)
+      }
+      if (!isRetryableRemoveError(error) || attempt >= retryDelays.length) {
+        throw error
+      }
+      await makeRemovable(folder)
+      await sleep(retryDelays[attempt]!)
+    }
   }
 }
 
@@ -186,21 +269,46 @@ export async function createPrivateRun(root: string, input: PrivateRunInput): Pr
   // A folder that was already there keeps its mode otherwise.
   await chmod(root, 0o700)
   const dir = await mkdtemp(path.join(root, 'run-'))
+  const privateFiles = new Set<string>([
+    ...Object.keys(input.files).map((relative) => path.join(dir, relative)),
+    ...(input.mirrors ?? []).flatMap((mirror) =>
+      Object.keys(mirror.overlay).map((relative) =>
+        path.join(dir, mirror.at, ...relative.split('/')),
+      ),
+    ),
+    path.join(dir, SQLITE_MIRRORS_MANIFEST),
+  ])
   const sqliteMirrors: SqliteMirrorEntry[] = []
   let setupComplete = false
+  let sqliteSynced = false
+  let removed = false
   let removing: Promise<void> | null = null
   const remove = (): Promise<void> => {
+    if (removed) return Promise.resolve()
     removing ??= (async () => {
-      if (setupComplete) {
-        for (const entry of sqliteMirrors) {
-          await syncSqliteMirrorBack(entry).catch(() => {})
+      try {
+        if (setupComplete && !sqliteSynced) {
+          sqliteSynced = true
+          for (const entry of sqliteMirrors) {
+            await syncSqliteMirrorBack(entry).catch(() => {})
+          }
         }
+        await removeRunFolder(dir, {
+          ...input.cleanup,
+          beforeRemove: async () => {
+            // The links of a mirror go first, so that nothing of the user's is ever reached from here.
+            for (const mirror of input.mirrors ?? []) {
+              await removeLinks(path.join(dir, mirror.at), input.cleanup?.removeLinksOps).catch(
+                () => {},
+              )
+            }
+          },
+          privateFiles: [...privateFiles],
+        })
+        removed = true
+      } finally {
+        removing = null
       }
-      // The links of a mirror go first, so that nothing of the user's is ever reached from here.
-      for (const mirror of input.mirrors ?? []) {
-        await removeLinks(path.join(dir, mirror.at)).catch(() => {})
-      }
-      await removeRunFolder(dir)
     })()
     return removing
   }
@@ -244,6 +352,7 @@ export async function createPrivateRun(root: string, input: PrivateRunInput): Pr
       throw new Error(`Provider run file path is not allowed: ${relative}`)
     }
     const file = path.join(dir, relative)
+    privateFiles.add(file)
     // Written beside the file and moved over it, so a process that reads it never sees half of it.
     const staged = `${file}.${randomBytes(4).toString('hex')}.tmp`
     await writeFile(staged, content, { mode: 0o600, flag: 'wx' })
@@ -267,7 +376,7 @@ export async function createPrivateRun(root: string, input: PrivateRunInput): Pr
 }
 
 /** Removes every run's folder, as when the host starts and no process of a run before it is left. */
-export async function sweepPrivateRuns(root: string): Promise<void> {
+export async function sweepPrivateRuns(root: string, options?: RemoveRunOptions): Promise<void> {
   // Recover any SQLite mirrors left behind by a crashed run before deleting the run folders.
   for (const name of await readdir(root).catch(() => [])) {
     const entry = path.join(root, name)
@@ -276,7 +385,11 @@ export async function sweepPrivateRuns(root: string): Promise<void> {
       await recoverRunSqliteMirrors(entry).catch(() => {})
     }
   }
-  // A run a crash left behind may still hold the links of a mirror.
-  await removeLinks(root).catch(() => {})
-  await removeRunFolder(root)
+  await removeRunFolder(root, {
+    ...options,
+    beforeRemove: async () => {
+      // A run a crash left behind may still hold the links of a mirror.
+      await removeLinks(root, options?.removeLinksOps).catch(() => {})
+    },
+  })
 }

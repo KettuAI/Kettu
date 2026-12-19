@@ -6,6 +6,7 @@
 // what it would save in its own folder, its sessions and history; a file that is an overlay or is
 // kept out never reaches the user's.
 
+import type { Stats } from 'node:fs'
 import {
   copyFile,
   lstat,
@@ -270,15 +271,39 @@ export async function mirrorFolder(
   return sqliteMirrors
 }
 
+export interface RemoveLinksOps {
+  readdir?: (dir: string) => Promise<string[]>
+  lstat?: (entry: string) => Promise<Pick<Stats, 'isSymbolicLink' | 'isDirectory'>>
+  unlink?: (entry: string) => Promise<void>
+}
+
 /**
  * Removes every link in a mirror, leaving its own folders and files, so that deleting the rest
- * never walks into the user's folder through one.
+ * never walks into the user's folder through one. Errors on individual entries are isolated so
+ * one locked or vanished entry never stops the remaining links from being unlinked.
  */
-export async function removeLinks(folder: string): Promise<void> {
-  for (const name of await readEntries(folder)) {
+export async function removeLinks(folder: string, ops: RemoveLinksOps = {}): Promise<void> {
+  const list = ops.readdir ?? readEntries
+  const statEntry = ops.lstat ?? lstat
+  const unlinkEntry = ops.unlink ?? unlink
+  let names: string[]
+  try {
+    names = await list(folder)
+  } catch {
+    return
+  }
+  for (const name of names) {
     const entry = path.join(folder, name)
-    const info = await lstat(entry)
-    if (info.isSymbolicLink()) await unlink(entry)
-    else if (info.isDirectory()) await removeLinks(entry)
+    let info: Pick<Stats, 'isSymbolicLink' | 'isDirectory'>
+    try {
+      info = await statEntry(entry)
+    } catch {
+      continue
+    }
+    if (info.isSymbolicLink()) {
+      await unlinkEntry(entry).catch(() => {})
+    } else if (info.isDirectory()) {
+      await removeLinks(entry, ops)
+    }
   }
 }
