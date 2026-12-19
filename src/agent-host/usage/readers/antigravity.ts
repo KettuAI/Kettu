@@ -32,7 +32,7 @@ import {
   isSafeAgySessionId,
 } from '../../acp/agy-store'
 import { normalizeLocalPath } from '../../paths'
-import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
+import { eachLine, openLog, resumeOffset, tailHash, unchanged, type OpenedLog } from '../lines'
 import {
   normalizeModel,
   type FileCursor,
@@ -1129,24 +1129,61 @@ function dedupeRowsAndSummarize(
   }
 }
 
-/** 读取单个 `transcript.jsonl` 文件并提取归属本会话的用量步骤。 */
-async function readTranscriptSteps(
-  file: string,
+/** 持久化在 `FileCursor.state` 中的 Antigravity `transcript.jsonl` 回退增量游标状态。 */
+interface TranscriptCursorState {
+  v: 1
+  nextLineIndex: number
+  lastResolvedModel: string | null
+  /** 存在尚未解析模型的步骤；一旦后续增量行提供真实模型则回退全量补齐。 */
+  hasUnresolved: boolean
+}
+
+function parseTranscriptCursorState(raw: string | null | undefined): TranscriptCursorState | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const obj = parsed as Record<string, unknown>
+    if (obj.v !== 1) return null
+    if (
+      typeof obj.nextLineIndex !== 'number' ||
+      !Number.isInteger(obj.nextLineIndex) ||
+      obj.nextLineIndex < 0
+    ) {
+      return null
+    }
+    if (obj.lastResolvedModel !== null && typeof obj.lastResolvedModel !== 'string') {
+      return null
+    }
+    const lastResolvedModel =
+      typeof obj.lastResolvedModel === 'string' && isResolvedUsageModel(obj.lastResolvedModel)
+        ? obj.lastResolvedModel
+        : null
+    return {
+      v: 1,
+      nextLineIndex: obj.nextLineIndex,
+      lastResolvedModel,
+      hasUnresolved: obj.hasUnresolved === true,
+    }
+  } catch {
+    return null
+  }
+}
+
+async function scanTranscriptLines(
+  log: OpenedLog,
+  start: number,
+  initialLineIndex: number,
   normCid: string,
-  cursor: FileCursor | null,
   signal?: AbortSignal,
 ): Promise<{
   steps: ExtractedStep[]
-  logSize: number
-  mtimeNs: bigint
+  nextLineIndex: number
   offset: number
-  tail: number | null
 }> {
-  const log = await openLog(file)
-  const start = await resumeOffset(log.source, cursor)
   const fallbackAt = Number(log.mtimeNs / 1_000_000n)
   const extracted: ExtractedStep[] = []
-  let lineIndex = 0
+  let lineIndex = initialLineIndex
 
   const offset = await eachLine(
     log.source,
@@ -1174,10 +1211,15 @@ async function readTranscriptSteps(
         nonNegInt(record.cache_write_tokens) || nonNegInt(record.cache_creation_tokens)
       if (input === 0 && output === 0 && cacheRead === 0 && cacheWrite === 0) return
 
-      const stepIndex =
-        typeof record.step_index === 'number' && Number.isFinite(record.step_index)
-          ? Math.trunc(record.step_index)
-          : lineIndex++
+      let stepIndex: number
+      if (typeof record.step_index === 'number' && Number.isFinite(record.step_index)) {
+        stepIndex = Math.trunc(record.step_index)
+        if (stepIndex >= 0 && stepIndex < Number.MAX_SAFE_INTEGER) {
+          lineIndex = Math.max(lineIndex, stepIndex + 1)
+        }
+      } else {
+        stepIndex = lineIndex++
+      }
       const rawModel = resolveAgyModelName({
         responseModel: typeof record.response_model === 'string' ? record.response_model : null,
         model: typeof record.model === 'string' ? record.model : null,
@@ -1201,12 +1243,47 @@ async function readTranscriptSteps(
     { contains: TOKEN_NEEDLE, ...(signal ? { signal } : {}) },
   )
 
+  return { steps: extracted, nextLineIndex: lineIndex, offset }
+}
+
+/** 读取单个 `transcript.jsonl` 文件并提取归属本会话的用量步骤。 */
+async function readTranscriptSteps(
+  file: string,
+  normCid: string,
+  cursor: FileCursor | null,
+  signal?: AbortSignal,
+): Promise<{
+  log: OpenedLog
+  steps: ExtractedStep[]
+  nextLineIndex: number
+  seedPrevModel: string | null
+  prevHasUnresolved: boolean
+  resumed: boolean
+  logSize: number
+  mtimeNs: bigint
+  offset: number
+}> {
+  const log = await openLog(file)
+  const resumedOffset = await resumeOffset(log.source, cursor)
+  const prevState = resumedOffset > 0 ? parseTranscriptCursorState(cursor?.state) : null
+  // 若游标无有效状态（如旧版遗留 state: null）或文件被截断/重写，则回退从头读取以保证行号与模型上下文完整。
+  const resumed = resumedOffset > 0 && prevState !== null
+  const start = resumed ? resumedOffset : 0
+  const initialLineIndex = resumed ? prevState.nextLineIndex : 0
+  const seedPrevModel = resumed ? prevState.lastResolvedModel : null
+
+  const scanned = await scanTranscriptLines(log, start, initialLineIndex, normCid, signal)
+
   return {
-    steps: extracted,
+    log,
+    steps: scanned.steps,
+    nextLineIndex: scanned.nextLineIndex,
+    seedPrevModel,
+    prevHasUnresolved: resumed ? prevState.hasUnresolved : false,
+    resumed,
     logSize: log.size,
     mtimeNs: log.mtimeNs,
-    offset,
-    tail: await tailHash(log.source, offset),
+    offset: scanned.offset,
   }
 }
 
@@ -1218,17 +1295,39 @@ async function readTranscriptFallback(
 ): Promise<{ rows: UsageRow[]; cursor: FileCursor }> {
   const normCid = item.sessionId.toLowerCase()
   const read = await readTranscriptSteps(item.file, normCid, item.cursor, signal)
+  let built = toUsageRowsWithStats(read.steps, item.agentId, normCid, project, read.seedPrevModel)
+  let nextLineIndex = read.nextLineIndex
+  let offset = read.offset
+  let lastResolvedModel = built.lastResolvedModel ?? read.seedPrevModel
+  let hasUnresolved = read.prevHasUnresolved || built.hasUnresolved
+
+  // 若早期增量块存在未解析模型的步骤且本次增量块解析出了真实模型，回退全量重扫以补齐早期行的模型名。
+  if (read.resumed && read.prevHasUnresolved && built.lastResolvedModel !== null) {
+    const full = await scanTranscriptLines(read.log, 0, 0, normCid, signal)
+    built = toUsageRowsWithStats(full.steps, item.agentId, normCid, project, null)
+    nextLineIndex = full.nextLineIndex
+    offset = full.offset
+    lastResolvedModel = built.lastResolvedModel
+    hasUnresolved = built.hasUnresolved
+  }
+
+  const nextState: TranscriptCursorState = {
+    v: 1,
+    nextLineIndex,
+    lastResolvedModel,
+    hasUnresolved,
+  }
 
   return {
-    rows: toUsageRows(read.steps, item.agentId, normCid, project),
+    rows: built.rows,
     cursor: {
       id: item.file,
       agentId: item.agentId,
       size: read.logSize,
       mtimeNs: read.mtimeNs,
-      offset: read.offset,
-      tail: read.tail,
-      state: null,
+      offset,
+      tail: await tailHash(read.log.source, offset),
+      state: JSON.stringify(nextState),
     },
   }
 }
@@ -1591,9 +1690,12 @@ export const antigravityReader: LogReader = {
         if (size <= 0) continue
         const cursor = context.cursor(file)
         const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
-        if (unchanged(effectiveCursor, size, info.mtimeNs)) continue
+        const prevState = parseTranscriptCursorState(effectiveCursor?.state)
+        if (unchanged(effectiveCursor, size, info.mtimeNs) && prevState !== null) continue
         const bytes =
-          effectiveCursor && effectiveCursor.offset <= size ? size - effectiveCursor.offset : size
+          effectiveCursor && effectiveCursor.offset <= size && prevState !== null
+            ? size - effectiveCursor.offset
+            : size
         pendingTranscripts.push({
           kind: 'transcript',
           agentId,

@@ -1,12 +1,13 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentId } from '@shared/thread'
 import { inUsageWorker } from '../testing/usage-worker'
+import { UsageDb } from './db'
 import { UsageManager } from './manager'
-import type { FileCursor, ScanContext, UsageRow } from './model'
+import { estimateRowCost, type FileCursor, type ScanContext, type UsageRow } from './model'
 import { antigravityReader } from './readers/antigravity'
 import { claudeReader } from './readers/claude'
 import { grokReader } from './readers/grok'
@@ -433,6 +434,404 @@ describe('Antigravity fallback & custom/third-party paths', () => {
       output: 300,
       cacheRead: 400,
     })
+  })
+
+  it('persists line index and model context across incremental transcript.jsonl scans without overwriting earlier rows (#7755)', async () => {
+    const root = tempDir('kettu-agy-transcript-inc-')
+    const sid = '22222222-3333-4444-5555-666666666666'
+    const logDir = path.join(
+      root,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      sid,
+      '.system_generated',
+      'logs',
+    )
+    mkdirSync(logDir, { recursive: true })
+    const transcriptFile = path.join(logDir, 'transcript.jsonl')
+    const dbFile = path.join(root, 'state', 'usage.db')
+
+    const db = UsageDb.open(dbFile, () => {})
+    const controller = new AbortController()
+    let commits = 0
+    const ctx: ScanContext = {
+      platform: process.platform,
+      home: root,
+      env: {},
+      signal: controller.signal,
+      cursor: (id) => db.cursor(id),
+      commit: (batch, cursor) => {
+        commits++
+        db.write(batch, cursor)
+      },
+      plan: () => {},
+      done: () => {},
+      log: () => {},
+    }
+
+    const readStoredRows = () => {
+      const raw = new DatabaseSync(dbFile, { readOnly: true })
+      try {
+        return raw
+          .prepare('SELECT key, model, input, output FROM usage ORDER BY key ASC')
+          .all() as { key: string; model: string; input: number; output: number }[]
+      } finally {
+        raw.close()
+      }
+    }
+
+    try {
+      // Scan 1: two usage lines without step_index establish lineIndex=2 and model='gemini-3-pro'.
+      writeFileSync(
+        transcriptFile,
+        [
+          JSON.stringify({
+            created_at: '2026-12-19T10:00:00.000Z',
+            model: 'gemini-3-pro',
+            input_tokens: 1000,
+            output_tokens: 200,
+          }),
+          JSON.stringify({
+            created_at: '2026-12-19T10:01:00.000Z',
+            model: 'gemini-3-pro',
+            input_tokens: 1500,
+            output_tokens: 300,
+          }),
+        ].join('\n') + '\n',
+        'utf8',
+      )
+      await antigravityReader.scan(ctx)
+
+      expect(readStoredRows()).toEqual([
+        { key: `antigravity:${sid}:0`, model: 'gemini-3-pro', input: 1000, output: 200 },
+        { key: `antigravity:${sid}:1`, model: 'gemini-3-pro', input: 1500, output: 300 },
+      ])
+      expect(JSON.parse(db.cursor(transcriptFile)?.state ?? 'null')).toEqual({
+        v: 1,
+        nextLineIndex: 2,
+        lastResolvedModel: 'gemini-3-pro',
+        hasUnresolved: false,
+      })
+
+      // Scan 2: appending a non-usage line must advance offset without losing lineIndex or model.
+      appendFileSync(
+        transcriptFile,
+        JSON.stringify({ type: 'USER_INPUT', text: 'next turn' }) + '\n',
+        'utf8',
+      )
+      await antigravityReader.scan(ctx)
+      expect(readStoredRows()).toHaveLength(2)
+      expect(JSON.parse(db.cursor(transcriptFile)?.state ?? 'null')).toEqual({
+        v: 1,
+        nextLineIndex: 2,
+        lastResolvedModel: 'gemini-3-pro',
+        hasUnresolved: false,
+      })
+
+      // Scan 3: append two larger turns without step_index and with missing / placeholder models.
+      // Line index must continue at 2 and 3 (never colliding with 0 and 1) and inherit gemini-3-pro.
+      appendFileSync(
+        transcriptFile,
+        [
+          JSON.stringify({
+            created_at: '2026-12-19T10:02:00.000Z',
+            input_tokens: 2000,
+            output_tokens: 500,
+          }),
+          JSON.stringify({
+            created_at: '2026-12-19T10:03:00.000Z',
+            model: 'MODEL_PLACEHOLDER_M99',
+            input_tokens: 2500,
+            output_tokens: 600,
+          }),
+        ].join('\n') + '\n',
+        'utf8',
+      )
+      await antigravityReader.scan(ctx)
+
+      const storedAfterScan3 = readStoredRows()
+      expect(storedAfterScan3).toEqual([
+        { key: `antigravity:${sid}:0`, model: 'gemini-3-pro', input: 1000, output: 200 },
+        { key: `antigravity:${sid}:1`, model: 'gemini-3-pro', input: 1500, output: 300 },
+        { key: `antigravity:${sid}:2`, model: 'gemini-3-pro', input: 2000, output: 500 },
+        { key: `antigravity:${sid}:3`, model: 'gemini-3-pro', input: 2500, output: 600 },
+      ])
+      for (const row of storedAfterScan3) {
+        const priced = estimateRowCost({
+          model: row.model,
+          input: row.input,
+          output: row.output,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+        })
+        expect(priced.costUsd).toBeGreaterThan(0)
+      }
+
+      // Scan 4 & 5: mid-session model switch updates persisted model context for subsequent lines.
+      appendFileSync(
+        transcriptFile,
+        JSON.stringify({
+          created_at: '2026-12-19T10:04:00.000Z',
+          model: 'claude-sonnet-4-6',
+          input_tokens: 900,
+          output_tokens: 180,
+        }) + '\n',
+        'utf8',
+      )
+      await antigravityReader.scan(ctx)
+
+      appendFileSync(
+        transcriptFile,
+        JSON.stringify({
+          created_at: '2026-12-19T10:05:00.000Z',
+          model: '',
+          input_tokens: 1100,
+          output_tokens: 210,
+        }) + '\n',
+        'utf8',
+      )
+      await antigravityReader.scan(ctx)
+
+      expect(readStoredRows().slice(-2)).toEqual([
+        { key: `antigravity:${sid}:4`, model: 'claude-sonnet-4-6', input: 900, output: 180 },
+        { key: `antigravity:${sid}:5`, model: 'claude-sonnet-4-6', input: 1100, output: 210 },
+      ])
+
+      // Scan 6: unchanged file is skipped without extra commits.
+      const commitsBefore = commits
+      await antigravityReader.scan(ctx)
+      expect(commits).toBe(commitsBefore)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('resets transcript.jsonl line index and model context on truncation or rewrite and backfills initially unresolved models (#7755)', async () => {
+    const root = tempDir('kettu-agy-transcript-reset-')
+    const sid = '33333333-4444-5555-6666-777777777777'
+    const logDir = path.join(
+      root,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      sid,
+      '.system_generated',
+      'logs',
+    )
+    mkdirSync(logDir, { recursive: true })
+    const transcriptFile = path.join(logDir, 'transcript.jsonl')
+    const { ctx, rows, cursors } = createScanContext(root)
+
+    // Initial file with 3 turns attributed to gemini-3-pro.
+    writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({ model: 'gemini-3-pro', input_tokens: 100, output_tokens: 20 }),
+        JSON.stringify({ model: 'gemini-3-pro', input_tokens: 200, output_tokens: 30 }),
+        JSON.stringify({ model: 'gemini-3-pro', input_tokens: 300, output_tokens: 40 }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    await antigravityReader.scan(ctx)
+    expect(rows.map((r) => [r.key, r.model])).toEqual([
+      [`antigravity:${sid}:0`, 'gemini-3-pro'],
+      [`antigravity:${sid}:1`, 'gemini-3-pro'],
+      [`antigravity:${sid}:2`, 'gemini-3-pro'],
+    ])
+
+    // Truncate to a shorter file whose first line omits model: must reset lineIndex=0 and NOT leak gemini-3-pro.
+    rows.length = 0
+    writeFileSync(
+      transcriptFile,
+      JSON.stringify({ input_tokens: 400, output_tokens: 90 }) + '\n',
+      'utf8',
+    )
+    await antigravityReader.scan(ctx)
+    expect(rows.map((r) => [r.key, r.model, r.input, r.output])).toEqual([
+      [`antigravity:${sid}:0`, '', 400, 90],
+    ])
+    expect(JSON.parse(cursors.get(transcriptFile)?.state ?? 'null')).toEqual({
+      v: 1,
+      nextLineIndex: 1,
+      lastResolvedModel: null,
+      hasUnresolved: true,
+    })
+
+    // Appending a resolved model line backfills the earlier unresolved row from offset 0.
+    rows.length = 0
+    appendFileSync(
+      transcriptFile,
+      JSON.stringify({ model: 'claude-sonnet-4-6', input_tokens: 500, output_tokens: 120 }) + '\n',
+      'utf8',
+    )
+    await antigravityReader.scan(ctx)
+    expect(rows.map((r) => [r.key, r.model, r.input, r.output])).toEqual([
+      [`antigravity:${sid}:0`, 'claude-sonnet-4-6', 400, 90],
+      [`antigravity:${sid}:1`, 'claude-sonnet-4-6', 500, 120],
+    ])
+    expect(JSON.parse(cursors.get(transcriptFile)?.state ?? 'null')).toEqual({
+      v: 1,
+      nextLineIndex: 2,
+      lastResolvedModel: 'claude-sonnet-4-6',
+      hasUnresolved: false,
+    })
+
+    // Rotate/rewrite to a LARGER file with different prefix bytes (tailHash mismatch, not shorter size):
+    // must reset lineIndex=0 and clear stale claude-sonnet-4-6 context.
+    rows.length = 0
+    writeFileSync(
+      transcriptFile,
+      JSON.stringify({
+        note: 'rotated-transcript-larger-than-previous-cursor-offset-' + 'x'.repeat(200),
+        input_tokens: 700,
+        output_tokens: 140,
+      }) + '\n',
+      'utf8',
+    )
+    await antigravityReader.scan(ctx)
+    expect(rows.map((r) => [r.key, r.model, r.input, r.output])).toEqual([
+      [`antigravity:${sid}:0`, '', 700, 140],
+    ])
+    expect(JSON.parse(cursors.get(transcriptFile)?.state ?? 'null')).toEqual({
+      v: 1,
+      nextLineIndex: 1,
+      lastResolvedModel: null,
+      hasUnresolved: true,
+    })
+
+    // Rotate/rewrite again to an even larger file with a new model, then append an incremental placeholder line.
+    rows.length = 0
+    writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({
+          note: 'fresh-rotated-session-' + 'y'.repeat(260),
+          model: 'gemini-3-flash',
+          input_tokens: 800,
+          output_tokens: 160,
+        }),
+        JSON.stringify({
+          input_tokens: 850,
+          output_tokens: 170,
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    await antigravityReader.scan(ctx)
+    expect(rows.map((r) => [r.key, r.model])).toEqual([
+      [`antigravity:${sid}:0`, 'gemini-3-flash'],
+      [`antigravity:${sid}:1`, 'gemini-3-flash'],
+    ])
+
+    rows.length = 0
+    appendFileSync(
+      transcriptFile,
+      JSON.stringify({ model: 'MODEL_PLACEHOLDER_M99', input_tokens: 900, output_tokens: 190 }) +
+        '\n',
+      'utf8',
+    )
+    await antigravityReader.scan(ctx)
+    expect(rows.map((r) => [r.key, r.model])).toEqual([[`antigravity:${sid}:2`, 'gemini-3-flash']])
+  })
+
+  it('recovers safely from legacy transcript.jsonl cursors without state and avoids mixed step_index collisions (#7755)', async () => {
+    const root = tempDir('kettu-agy-transcript-legacy-')
+    const sid = '44444444-5555-6666-7777-888888888888'
+    const logDir = path.join(
+      root,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      sid,
+      '.system_generated',
+      'logs',
+    )
+    mkdirSync(logDir, { recursive: true })
+    const transcriptFile = path.join(logDir, 'transcript.jsonl')
+    const { ctx, rows, cursors } = createScanContext(root)
+
+    writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({ model: 'gemini-3-pro', input_tokens: 100, output_tokens: 20 }),
+        JSON.stringify({ model: 'gemini-3-pro', input_tokens: 200, output_tokens: 30 }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    await antigravityReader.scan(ctx)
+    const saved = cursors.get(transcriptFile)!
+    expect(saved.offset).toBeGreaterThan(0)
+
+    // Simulate a legacy cursor persisted with state: null before this fix.
+    cursors.set(transcriptFile, { ...saved, state: null })
+    rows.length = 0
+    await antigravityReader.scan(ctx)
+    // Unchanged file with legacy state: null rescans once to populate cursor.state.
+    expect(rows).toHaveLength(2)
+    expect(JSON.parse(cursors.get(transcriptFile)?.state ?? 'null')).toEqual({
+      v: 1,
+      nextLineIndex: 2,
+      lastResolvedModel: 'gemini-3-pro',
+      hasUnresolved: false,
+    })
+
+    // Simulate legacy state: null followed by an incremental append with no step_index or model.
+    cursors.set(transcriptFile, { ...cursors.get(transcriptFile)!, state: null })
+    rows.length = 0
+    appendFileSync(
+      transcriptFile,
+      JSON.stringify({ input_tokens: 300, output_tokens: 45 }) + '\n',
+      'utf8',
+    )
+    await antigravityReader.scan(ctx)
+    expect(rows.map((r) => [r.key, r.model])).toEqual([
+      [`antigravity:${sid}:0`, 'gemini-3-pro'],
+      [`antigravity:${sid}:1`, 'gemini-3-pro'],
+      [`antigravity:${sid}:2`, 'gemini-3-pro'],
+    ])
+
+    // Mixed explicit step_index followed by an incremental line without step_index must not collide.
+    const sidMixed = '55555555-6666-7777-8888-999999999999'
+    const mixedLogDir = path.join(
+      root,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      sidMixed,
+      '.system_generated',
+      'logs',
+    )
+    mkdirSync(mixedLogDir, { recursive: true })
+    const mixedFile = path.join(mixedLogDir, 'transcript.jsonl')
+    writeFileSync(
+      mixedFile,
+      JSON.stringify({
+        step_index: 1,
+        model: 'gemini-3-pro',
+        input_tokens: 150,
+        output_tokens: 25,
+      }) + '\n',
+      'utf8',
+    )
+    rows.length = 0
+    await antigravityReader.scan(ctx)
+    expect(rows.map((r) => [r.key, r.model])).toEqual([
+      [`antigravity:${sidMixed}:1`, 'gemini-3-pro'],
+    ])
+
+    rows.length = 0
+    appendFileSync(
+      mixedFile,
+      JSON.stringify({ input_tokens: 250, output_tokens: 35 }) + '\n',
+      'utf8',
+    )
+    await antigravityReader.scan(ctx)
+    expect(rows.map((r) => [r.key, r.model])).toEqual([
+      [`antigravity:${sidMixed}:2`, 'gemini-3-pro'],
+    ])
   })
 })
 
