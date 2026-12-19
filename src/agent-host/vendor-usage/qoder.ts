@@ -1,6 +1,7 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
+import type { Platform } from '@shared/platform'
 import { t } from '../i18n'
 import {
   amountLimit,
@@ -9,6 +10,8 @@ import {
   object,
   percentLimit,
   time,
+  vendorSpawnSpec,
+  type VendorSpawnFn,
   type VendorUsage,
 } from './common'
 import { requestOverStdio } from './stdio-rpc'
@@ -56,7 +59,12 @@ export type QoderStatusRunner = (
   timeoutMs: number,
 ) => Promise<QoderCommandOutput>
 
-export interface ReadQoderStatusOptions {
+export interface QoderSpawnRuntime {
+  platform?: Platform
+  spawn?: VendorSpawnFn
+}
+
+export interface ReadQoderStatusOptions extends QoderSpawnRuntime {
   timeoutMs?: number
   statusTimeoutMs?: number
   runStatus?: QoderStatusRunner
@@ -110,8 +118,31 @@ async function requestQoderControlUsage(
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
   handshakeTimeoutMs: number,
+  runtime: QoderSpawnRuntime = {},
 ): Promise<unknown> {
-  const child = spawn(command, args, { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+  const { file, args: spawnArgs, shell } = vendorSpawnSpec(command, args, runtime.platform)
+  let child: ChildProcess
+  try {
+    child = (runtime.spawn ?? spawn)(file, spawnArgs, {
+      env,
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+      ...(shell ? { shell: true } : {}),
+    })
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(String(error))
+  }
+  const { stdin, stdout } = child
+  if (!stdin || !stdout) {
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill()
+      } catch {
+        // Process already exited or failed to start.
+      }
+    }
+    throw new Error(t('usageRead.rpc.failed'))
+  }
   const decoder = new StringDecoder('utf8')
   const deadline = Date.now() + timeoutMs
 
@@ -260,17 +291,17 @@ async function requestQoderControlUsage(
     }
     return new Promise<unknown>((resolve, reject) => {
       pending = { id, isInitialize, resolve, reject }
-      child.stdin.write(`${JSON.stringify(frame)}\n`)
+      stdin.write(`${JSON.stringify(frame)}\n`)
     })
   }
 
   // Suppress EPIPE when the child exits before stdin finishes flushing; the close event reports it.
-  child.stdin.on('error', () => {})
-  child.stdout.on('data', (chunk: Buffer) => {
+  stdin.on('error', () => {})
+  stdout.on('data', (chunk: Buffer) => {
     buffer += decoder.write(chunk)
     drainLines(false)
   })
-  child.stdout.once('end', () => {
+  stdout.once('end', () => {
     drainLines(true)
   })
   child.once('error', (error) => {
@@ -308,8 +339,14 @@ async function requestQoderControlUsage(
     }
   } finally {
     clearTimer()
-    child.stdin.end()
-    if (child.exitCode === null && child.signalCode === null) child.kill()
+    stdin.end()
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill()
+      } catch {
+        // Process already exited or failed to start.
+      }
+    }
   }
 }
 
@@ -543,13 +580,35 @@ function defaultRunStatusCommand(
   args: string[],
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  runtime: QoderSpawnRuntime = {},
 ): Promise<QoderCommandOutput> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+    const { file, args: spawnArgs, shell } = vendorSpawnSpec(command, args, runtime.platform)
+    let child: ChildProcess
+    try {
+      child = (runtime.spawn ?? spawn)(file, spawnArgs, {
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        ...(shell ? { shell: true } : {}),
+      })
+    } catch (error) {
+      reject(error instanceof Error ? error : new Error(String(error)))
+      return
+    }
+    const stdoutStream = child.stdout
+    const stderrStream = child.stderr
+    if (!stdoutStream || !stderrStream) {
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill()
+        } catch {
+          // Process already exited or failed to start.
+        }
+      }
+      reject(new Error(t('usageRead.rpc.failed')))
+      return
+    }
     let stdout = ''
     let stderr = ''
     let settled = false
@@ -557,18 +616,24 @@ function defaultRunStatusCommand(
       () => {
         if (settled) return
         settled = true
-        if (child.exitCode === null && child.signalCode === null) child.kill()
+        if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill()
+          } catch {
+            // Process already exited or failed to start.
+          }
+        }
         reject(new Error(t('usageRead.rpc.timedOut')))
       },
       Math.max(1, timeoutMs),
     )
 
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => {
+    stdoutStream.setEncoding('utf8')
+    stderrStream.setEncoding('utf8')
+    stdoutStream.on('data', (chunk: string) => {
       stdout += chunk
     })
-    child.stderr.on('data', (chunk: string) => {
+    stderrStream.on('data', (chunk: string) => {
       stderr += chunk
     })
     child.once('error', (error) => {
@@ -595,14 +660,19 @@ export async function readQoderCliStatus(
   args: string[],
   env: NodeJS.ProcessEnv,
   timeoutMs = DEFAULT_STATUS_TIMEOUT_MS,
-  runner: QoderStatusRunner = defaultRunStatusCommand,
+  runner?: QoderStatusRunner,
+  runtime: QoderSpawnRuntime = {},
 ): Promise<QoderStatusSnapshot | null> {
+  const execStatus: QoderStatusRunner =
+    runner ??
+    ((prog, runArgs, runEnv, runTimeoutMs) =>
+      defaultRunStatusCommand(prog, runArgs, runEnv, runTimeoutMs, runtime))
   const deadline = Date.now() + timeoutMs
   const runOnce = async (extraArgs: string[]): Promise<QoderCommandOutput | null> => {
     const remaining = deadline - Date.now()
     if (remaining <= 0) return null
     try {
-      return await runner(command, [...args, ...extraArgs], env, remaining)
+      return await execStatus(command, [...args, ...extraArgs], env, remaining)
     } catch {
       return null
     }
@@ -738,12 +808,20 @@ export async function readQoderUsage(
   env: NodeJS.ProcessEnv,
   now: number,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  runtime: QoderSpawnRuntime = {},
 ): Promise<VendorUsage | null> {
   const deadline = Date.now() + timeoutMs
   const handshakeTimeoutMs = Math.min(timeoutMs, Math.max(1, Math.floor(timeoutMs * 0.6)))
   let reply: unknown
   try {
-    reply = await requestQoderControlUsage(command, args, env, timeoutMs, handshakeTimeoutMs)
+    reply = await requestQoderControlUsage(
+      command,
+      args,
+      env,
+      timeoutMs,
+      handshakeTimeoutMs,
+      runtime,
+    )
   } catch (error) {
     if (!(error instanceof LegacyProtocolFallback)) throw error
     const remainingMs = deadline - Date.now()
@@ -755,6 +833,7 @@ export async function readQoderUsage(
         env,
         [{ method: 'daemon.initialize' }, { method: 'daemon.get_usage_info' }],
         remainingMs,
+        runtime,
       )
     } catch (legacyError) {
       if (
@@ -794,13 +873,18 @@ export async function readQoderStatus(
     options.statusTimeoutMs !== undefined
       ? Math.min(timeoutMs, Math.max(1, options.statusTimeoutMs))
       : Math.min(DEFAULT_STATUS_TIMEOUT_MS, Math.max(1, Math.floor(timeoutMs * 0.4)))
+  const runtime: QoderSpawnRuntime = {
+    ...(options.platform !== undefined ? { platform: options.platform } : {}),
+    ...(options.spawn !== undefined ? { spawn: options.spawn } : {}),
+  }
   const deadline = Date.now() + timeoutMs
   const status = await readQoderCliStatus(
     command,
     args,
     env,
     statusTimeoutMs,
-    options.runStatus ?? defaultRunStatusCommand,
+    options.runStatus,
+    runtime,
   )
 
   if (status && !status.loggedIn) {
@@ -811,7 +895,7 @@ export async function readQoderStatus(
   let usage: VendorUsage | null = null
   let quotaError: string | null = null
   try {
-    usage = await readQoderUsage(command, [...args, '--sdk'], env, now, remainingMs)
+    usage = await readQoderUsage(command, [...args, '--sdk'], env, now, remainingMs, runtime)
   } catch (error) {
     quotaError = error instanceof Error ? error.message : String(error)
   }
