@@ -195,12 +195,14 @@ function SetUpLikeBody({
     let done = 0
     let asks = 0
     let failed = 0
-    for (const read of targets) {
-      const outcome = await installer.install(read, toFacts, { silentToast: true })
-      if (outcome === 'done') done += 1
-      else if (outcome === 'asks') asks += 1
-      else failed += 1
-    }
+    await installer.runBatch(async () => {
+      for (const read of targets) {
+        const outcome = await installer.install(read, toFacts, { silentToast: true })
+        if (outcome === 'done') done += 1
+        else if (outcome === 'asks') asks += 1
+        else failed += 1
+      }
+    })
     const parts = [
       done > 0 ? t('marketplace:computers.setup.toast.installed', { count: done }) : null,
       asks > 0 ? t('marketplace:computers.setup.toast.waiting', { count: asks }) : null,

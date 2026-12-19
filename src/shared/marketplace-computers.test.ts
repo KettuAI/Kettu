@@ -1,16 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import {
+  beginThingAskBatch,
   buildMatrix,
   canRunOn,
   collectNeedsYou,
   countMatrix,
   countUpdates,
+  createThingAskQueue,
   defaultPickedIds,
   defaultSetUpPicks,
+  endThingAskBatch,
+  enqueueThingAsk,
+  finishThingAsk,
   missingOn,
   pickSetUpGap,
   resolveComputerChoices,
   shapeRailRow,
+  shouldLandAfterPluginInstall,
+  shouldStayAfterPluginAsk,
   summarizePresence,
   type ComputerFacts,
   type ComputerThing,
@@ -443,5 +450,119 @@ describe('Set up like', () => {
   it('leaves a thing that needs its own token for the person to pick', () => {
     const missing = missingOn(byComputer.get(null)!, byComputer.get('mini')!, MINI)
     expect(defaultSetUpPicks(missing)).toEqual(['mcp:registry:context7'])
+  })
+})
+
+describe('Set up like ask queue and plugin landing', () => {
+  it('lands on the plugin page for non-queued single installs unless stay is requested', () => {
+    expect(shouldLandAfterPluginInstall()).toBe(true)
+    expect(shouldLandAfterPluginInstall(false)).toBe(true)
+    expect(shouldLandAfterPluginInstall(() => false)).toBe(true)
+    expect(shouldLandAfterPluginInstall(true)).toBe(false)
+    expect(shouldLandAfterPluginInstall(() => true)).toBe(false)
+  })
+
+  it('stays on Installed while multi-plugin asks remain and lands only when the queue ends', () => {
+    let queue = beginThingAskBatch(createThingAskQueue<{ kind: 'plugin' | 'mcp'; id: string }>())
+    const first = enqueueThingAsk(queue, { kind: 'plugin', id: 'plugin-a' })
+    queue = first.state
+    const second = enqueueThingAsk(queue, { kind: 'plugin', id: 'plugin-b' })
+    queue = second.state
+    queue = endThingAskBatch(queue)
+
+    expect(queue.entries.map((entry) => entry.value.id)).toEqual(['plugin-a', 'plugin-b'])
+
+    // Installing the first plugin must stay so the second consent stays mounted.
+    const stayForFirst = () => shouldStayAfterPluginAsk(queue, first.entry.id)
+    expect(shouldLandAfterPluginInstall(stayForFirst)).toBe(false)
+
+    // Finishing the first ask advances the queue head to the second plugin.
+    queue = finishThingAsk(queue, first.entry.id)
+    expect(queue.entries.map((entry) => entry.value.id)).toEqual(['plugin-b'])
+
+    // Once the last queued plugin installs with no pending batch, landing is allowed.
+    const stayForSecond = () => shouldStayAfterPluginAsk(queue, second.entry.id)
+    expect(shouldLandAfterPluginInstall(stayForSecond)).toBe(true)
+  })
+
+  it('keeps the queue mounted when a plugin precedes an interactive MCP ask', () => {
+    let queue = beginThingAskBatch(createThingAskQueue<{ kind: 'plugin' | 'mcp'; id: string }>())
+    const plugin = enqueueThingAsk(queue, { kind: 'plugin', id: 'plugin-a' })
+    queue = plugin.state
+    const mcp = enqueueThingAsk(queue, { kind: 'mcp', id: 'linear' })
+    queue = mcp.state
+    queue = endThingAskBatch(queue)
+
+    expect(shouldStayAfterPluginAsk(queue, plugin.entry.id)).toBe(true)
+    queue = finishThingAsk(queue, plugin.entry.id)
+    expect(queue.entries.map((entry) => entry.value)).toEqual([{ kind: 'mcp', id: 'linear' }])
+  })
+
+  it('lands when a plugin is the sole queued item or finishes after an earlier MCP ask', () => {
+    let single = createThingAskQueue<{ kind: 'plugin' | 'mcp'; id: string }>()
+    const only = enqueueThingAsk(single, { kind: 'plugin', id: 'plugin-solo' })
+    single = only.state
+    expect(shouldStayAfterPluginAsk(single, only.entry.id)).toBe(false)
+    expect(
+      shouldLandAfterPluginInstall(() => shouldStayAfterPluginAsk(single, only.entry.id)),
+    ).toBe(true)
+
+    let mixed = beginThingAskBatch(createThingAskQueue<{ kind: 'plugin' | 'mcp'; id: string }>())
+    const mcp = enqueueThingAsk(mixed, { kind: 'mcp', id: 'linear' })
+    mixed = mcp.state
+    const plugin = enqueueThingAsk(mixed, { kind: 'plugin', id: 'plugin-last' })
+    mixed = plugin.state
+    mixed = endThingAskBatch(mixed)
+
+    mixed = finishThingAsk(mixed, mcp.entry.id)
+    expect(shouldStayAfterPluginAsk(mixed, plugin.entry.id)).toBe(false)
+    expect(
+      shouldLandAfterPluginInstall(() => shouldStayAfterPluginAsk(mixed, plugin.entry.id)),
+    ).toBe(true)
+  })
+
+  it('stays while a batch is still enqueueing subsequent targets across async installs', () => {
+    let queue = beginThingAskBatch(createThingAskQueue<string>())
+    const first = enqueueThingAsk(queue, 'plugin-a')
+    queue = first.state
+
+    // Even when only one ask has been queued so far, an active batch may enqueue more after an
+    // async non-interactive install finishes, so the first plugin must not unmount the queue.
+    const landFirst = () =>
+      shouldLandAfterPluginInstall(() => shouldStayAfterPluginAsk(queue, first.entry.id))
+    expect(landFirst()).toBe(false)
+
+    queue = finishThingAsk(queue, first.entry.id)
+    expect(queue.entries).toEqual([])
+
+    const second = enqueueThingAsk(queue, 'plugin-b')
+    queue = second.state
+    expect(shouldStayAfterPluginAsk(queue, second.entry.id)).toBe(true)
+
+    queue = endThingAskBatch(queue)
+    expect(shouldStayAfterPluginAsk(queue, second.entry.id)).toBe(false)
+    expect(
+      shouldLandAfterPluginInstall(() => shouldStayAfterPluginAsk(queue, second.entry.id)),
+    ).toBe(true)
+  })
+
+  it('tracks nested batches safely and ignores duplicate finish calls', () => {
+    let queue = createThingAskQueue<string>()
+    expect(endThingAskBatch(queue)).toBe(queue)
+
+    queue = beginThingAskBatch(beginThingAskBatch(queue))
+    const item = enqueueThingAsk(queue, 'plugin-a')
+    queue = item.state
+    expect(queue.pendingBatches).toBe(2)
+
+    queue = endThingAskBatch(queue)
+    expect(shouldStayAfterPluginAsk(queue, item.entry.id)).toBe(true)
+
+    queue = endThingAskBatch(queue)
+    expect(shouldStayAfterPluginAsk(queue, item.entry.id)).toBe(false)
+
+    const cleared = finishThingAsk(queue, item.entry.id)
+    expect(cleared.entries).toEqual([])
+    expect(finishThingAsk(cleared, item.entry.id)).toBe(cleared)
   })
 })

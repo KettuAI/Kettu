@@ -3,6 +3,7 @@
 
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { PluginInstallStay } from '@shared/marketplace-computers'
 import type { InstalledKettuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
 import { pluginItem } from '@shared/plugins'
 import { toast } from '@renderer/components/ui/toast'
@@ -31,6 +32,8 @@ interface Waiting {
   scope: HostScope
   /** Other computers the same consent also installs on. */
   others: readonly HostScope[]
+  /** Keeps the current page open instead of opening the plugin's page after installing. */
+  stay?: PluginInstallStay
   onInstalled?: (plugin: InstalledKettuPlugin) => void
 }
 
@@ -51,6 +54,7 @@ export function usePluginInstall(): PluginInstall {
       scope?: HostScope
       others?: readonly HostScope[]
       meta?: PluginMeta
+      stay?: PluginInstallStay
       onInstalled?: (plugin: InstalledKettuPlugin) => void
     } = {},
   ): Promise<boolean> => {
@@ -68,6 +72,7 @@ export function usePluginInstall(): PluginInstall {
         meta: options.meta ?? {},
         scope: targetScope,
         others: options.others ?? [],
+        stay: options.stay,
         onInstalled: options.onInstalled,
       })
       return true
@@ -90,7 +95,10 @@ export function usePluginInstall(): PluginInstall {
           plan={waiting.plan}
           meta={waiting.meta}
           others={waiting.others}
-          retry={(scope) => void start(waiting.plan.source, { scope, meta: waiting.meta })}
+          stay={waiting.stay}
+          retry={(scope) =>
+            void start(waiting.plan.source, { scope, meta: waiting.meta, stay: waiting.stay })
+          }
           onInstalled={waiting.onInstalled}
           onClose={() => setWaiting(null)}
         />
