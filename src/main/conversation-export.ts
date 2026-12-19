@@ -1,10 +1,10 @@
 // Export conversation: the renderer writes the Markdown from the thread, and main saves it where
 // the user says.
 
-import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, type BrowserWindow, dialog } from 'electron'
 import { safeName } from '@shared/file-name'
+import { writeExportFileAtomic } from './export-write'
 import { t } from './i18n'
 
 const MAX_TITLE_CHARS = 1000
@@ -32,6 +32,6 @@ export async function exportConversationFile(
     ? await dialog.showSaveDialog(window, options)
     : await dialog.showSaveDialog(options)
   if (result.canceled || !result.filePath) return false
-  await writeFile(result.filePath, markdown, 'utf8')
+  await writeExportFileAtomic(result.filePath, markdown)
   return result.filePath
 }

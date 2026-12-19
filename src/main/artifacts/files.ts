@@ -1,7 +1,7 @@
 // What the user does with an artifact's files: open them in the browser, export them, or import a
 // file or folder.
 
-import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -23,6 +23,7 @@ import {
 } from '@shared/artifacts'
 import type { ArtifactContentFile, ArtifactContentResult } from '@shared/host-control'
 import { safeName } from '@shared/file-name'
+import { copyExportFileAtomic, writeExportFileAtomic } from '../export-write'
 import { t } from '../i18n'
 import { canvasExportOf, writeArtifactFolder } from './overview'
 import { isInside, isStored } from './protocol'
@@ -157,7 +158,7 @@ export class ArtifactFiles {
       ? await dialog.showSaveDialog(window, options)
       : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return false
-    if (single) await copyFile(found.files[0]!.file, result.filePath)
+    if (single) await copyExportFileAtomic(found.files[0]!.file, result.filePath)
     else {
       await copyInto(result.filePath, found.files, canvasExport)
     }
@@ -204,13 +205,13 @@ export class ArtifactFiles {
     if (result.canceled || !result.filePath) return false
     const files = await make(wanted, type, format)
     if (!folder) {
-      await writeFile(result.filePath, files[0]!.bytes)
+      await writeExportFileAtomic(result.filePath, files[0]!.bytes)
       return result.filePath
     }
     const targets = placed(result.filePath, files)
     for (const [i, file] of files.entries()) {
       await mkdir(path.dirname(targets[i]!), { recursive: true })
-      await writeFile(targets[i]!, file.bytes)
+      await writeExportFileAtomic(targets[i]!, file.bytes)
     }
     return result.filePath
   }

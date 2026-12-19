@@ -1,7 +1,7 @@
 // What the viewer does with a media item: copy the picture, save a copy, show the file. A file is
 // named by its media URL and resolved through the grants; carried media arrives as its bytes.
 
-import { copyFile, readFile, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   app,
@@ -22,6 +22,7 @@ import {
   type MediaType,
 } from '@shared/media'
 import { safeName } from '@shared/file-name'
+import { copyExportFileAtomic, writeExportFileAtomic } from './export-write'
 import type { HostMedia } from './host-media'
 import { t } from './i18n'
 import { grantedFile, type MediaGrants } from './media'
@@ -189,11 +190,11 @@ export async function saveMediaAs(
   } else if (typeof source === 'string') {
     const grant = await grantedFile(source, grants)
     name = path.basename(grant.path)
-    save = (to) => copyFile(grant.path, to)
+    save = (to) => copyExportFileAtomic(grant.path, to)
   } else {
     const carried = carriedMedia(source)
     name = savedName(carried)
-    save = (to) => writeFile(to, carried.bytes)
+    save = (to) => writeExportFileAtomic(to, carried.bytes)
   }
   const options: Electron.SaveDialogOptions = {
     defaultPath: path.join(app.getPath('downloads'), name),
