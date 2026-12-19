@@ -455,6 +455,59 @@ describe('droidAskContent', () => {
     })!
     expect(droidAskContent(optionalOnly, [])).toBeNull()
   })
+
+  it('preserves a valid required empty-string choice while still handling skipped answers', () => {
+    const strictEmptyConst = parseDroidAskForm({
+      type: 'object',
+      required: ['question_1'],
+      properties: {
+        question_1: {
+          type: 'string',
+          title: 'Prefix',
+          oneOf: [
+            { const: '', title: 'None' },
+            { const: 'dev', title: 'Dev' },
+          ],
+        },
+      },
+    })!
+    expect(strictEmptyConst.questions[0]?.options).toEqual([{ label: 'None' }, { label: 'Dev' }])
+    expect(droidAskContent(strictEmptyConst, [{ question: 0, choices: [0] }])).toEqual({
+      question_1: '',
+    })
+    expect(droidAskContent(strictEmptyConst, [])).toBeNull()
+    expect(droidAskContent(strictEmptyConst, [{ question: 0, choices: [] }])).toBeNull()
+
+    const emptyConstWithOther = parseDroidAskForm({
+      type: 'object',
+      required: ['question_1'],
+      properties: {
+        question_1: {
+          type: 'string',
+          title: 'Prefix',
+          oneOf: [
+            { const: '', title: 'None' },
+            { const: 'dev', title: 'Dev' },
+            { const: 'other', title: 'Other' },
+          ],
+        },
+        question_1_other: { type: 'string', title: 'Prefix: Other' },
+      },
+    })!
+    expect(droidAskContent(emptyConstWithOther, [{ question: 0, choices: [0] }])).toEqual({
+      question_1: '',
+    })
+    expect(droidAskContent(emptyConstWithOther, [])).toEqual({
+      question_1: 'other',
+      question_1_other: '(skipped)',
+    })
+    expect(
+      droidAskContent(emptyConstWithOther, [{ question: 0, choices: [], text: '   ' }]),
+    ).toEqual({
+      question_1: 'other',
+      question_1_other: '(skipped)',
+    })
+  })
 })
 
 describe('describeDroidForm', () => {
@@ -624,6 +677,93 @@ describe('Factory Droid AskUser over ACP v1', () => {
     expect(responses).toEqual([
       { action: 'accept', content: { question_1: 'option_2' } },
       { action: 'decline' },
+    ])
+    conn.close()
+  })
+
+  it('accepts an empty-string required choice without declining or skipping, while preserving real cancel and skip', async () => {
+    const strictEmptyConst = {
+      type: 'object',
+      required: ['question_1'],
+      properties: {
+        question_1: {
+          type: 'string',
+          title: 'Prefix',
+          oneOf: [
+            { const: '', title: 'None' },
+            { const: 'dev', title: 'Dev' },
+          ],
+        },
+      },
+    }
+    const emptyConstWithOther = {
+      type: 'object',
+      required: ['question_1'],
+      properties: {
+        question_1: {
+          type: 'string',
+          title: 'Prefix',
+          oneOf: [
+            { const: '', title: 'None' },
+            { const: 'dev', title: 'Dev' },
+            { const: 'other', title: 'Other' },
+          ],
+        },
+        question_1_other: { type: 'string', title: 'Prefix: Other' },
+      },
+    }
+
+    const responses: CreateElicitationResponse[] = []
+    const app = v1Agent({ name: 'Factory Droid' })
+      .onRequest(v1Methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Factory Droid', version: '1.36.0' },
+      }))
+      .onRequest(v1Methods.agent.session.new, () => ({ sessionId: 's1' }))
+      .onRequest(v1Methods.agent.session.prompt, async (ctx) => {
+        for (const schema of [
+          strictEmptyConst,
+          strictEmptyConst,
+          strictEmptyConst,
+          emptyConstWithOther,
+          emptyConstWithOther,
+          emptyConstWithOther,
+        ]) {
+          responses.push(
+            await ctx.client.request(v1Methods.client.elicitation.create, {
+              sessionId: 's1',
+              mode: 'form',
+              message: 'Pick prefix',
+              requestedSchema: schema,
+            }),
+          )
+        }
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const scripted: PermissionAnswer[] = [
+      { answers: [{ question: 0, choices: [0] }] },
+      { answers: [] },
+      'cancelled',
+      { answers: [{ question: 0, choices: [0] }] },
+      { answers: [] },
+      'cancelled',
+    ]
+    let call = 0
+    const conn = AcpConnection.connect(inProcessTransport(app), makeHooks())
+    await conn.initialize('1.0.0')
+    const { sessionId } = await conn.newSession('/repo')
+    const { target } = makeTarget('droid', async () => scripted[call++]!)
+    conn.register(sessionId, target)
+
+    await conn.prompt(sessionId, [{ type: 'text', text: 'go' }])
+    expect(responses).toEqual([
+      { action: 'accept', content: { question_1: '' } },
+      { action: 'decline' },
+      { action: 'cancel' },
+      { action: 'accept', content: { question_1: '' } },
+      { action: 'accept', content: { question_1: 'other', question_1_other: '(skipped)' } },
+      { action: 'cancel' },
     ])
     conn.close()
   })
