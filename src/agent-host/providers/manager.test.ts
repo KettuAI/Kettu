@@ -302,6 +302,451 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     expect(cfg2.provider.kettu_deepseek.models['deepseek-reasoner']).toBeDefined()
   })
 
+  it('refreshOpenCodeCache honors probed protocol availability, keeps session dynamic models, and avoids spurious restarts (#7752)', async () => {
+    const root = await makeTempDir()
+    let secret = 'sk-multi-v1'
+    let provider = makeProvider({
+      id: 'multi-proto',
+      name: 'Multi Protocol Gateway',
+      kind: 'custom',
+      isLocal: false,
+      endpoints: {
+        anthropic: 'https://gw.example.com/anthropic',
+        chat: 'https://gw.example.com/v1',
+      },
+      models: [
+        {
+          id: 'model-default',
+          name: 'Default Model',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+      status: {
+        state: 'connected',
+        checkedAt: 1,
+        latencyMs: 12,
+        error: null,
+        protocols: {
+          anthropic: {
+            protocol: 'anthropic',
+            status: 'error',
+            url: 'https://gw.example.com/anthropic',
+            latencyMs: null,
+            error: '502',
+          },
+          chat: {
+            protocol: 'chat',
+            status: 'ok',
+            url: 'https://gw.example.com/v1',
+            latencyMs: 12,
+            error: null,
+          },
+        },
+      },
+    })
+    const listeners = new Set<() => void>()
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      opencode: {
+        bindings: [{ providerId: 'multi-proto', mainModel: 'model-default' }],
+      },
+    }
+    const onOpenCodeEnvChanged = vi.fn()
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'opencode' ? 'opencode' : null),
+        nameOf: () => 'OpenCode',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['opencode'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [provider],
+        getProvider: async (id) => (id === provider.id ? provider : null),
+        listPresets: async () => [],
+        readProviderKey: async () => secret,
+        importProvider: async () => provider,
+        onProvidersChanged: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+      onOpenCodeEnvChanged,
+    })
+
+    // 1) Initial cache refresh picks the verified chat endpoint instead of failing anthropic.
+    await manager.refreshOpenCodeCache(false)
+    const initialCfg = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
+    expect(initialCfg.provider['kettu_multi-proto']).toMatchObject({
+      npm: '@ai-sdk/openai-compatible',
+      options: {
+        baseURL: 'https://gw.example.com/v1',
+        apiKey: 'sk-multi-v1',
+      },
+    })
+    expect(onOpenCodeEnvChanged).not.toHaveBeenCalled()
+
+    // 2) Preparing the default model reuses the exact cached entry without triggering a restart.
+    await manager.ensureOpenCodeProviderCached('opencode', {
+      providerId: 'multi-proto',
+      model: 'model-default',
+    })
+    await manager.prepareSessionLaunch({
+      agentId: 'opencode',
+      providerId: 'multi-proto',
+      model: 'model-default',
+    })
+    expect(onOpenCodeEnvChanged).not.toHaveBeenCalled()
+
+    // 3) Sessions launching unlisted dynamic models add them on the verified chat protocol.
+    await manager.ensureOpenCodeProviderCached('opencode', {
+      providerId: 'multi-proto',
+      model: 'session-dyn-b',
+    })
+    await manager.prepareSessionLaunch({
+      agentId: 'opencode',
+      providerId: 'multi-proto',
+      model: 'session-dyn-a',
+    })
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(2)
+
+    // 4) Unrelated provider broadcasts (e.g. balance update) keep chat and dynamic models with no restart.
+    provider = {
+      ...provider,
+      balance: {
+        total: 42,
+        currency: 'USD',
+        unlimited: false,
+        fetchedAt: 2,
+        error: null,
+      },
+    }
+    for (const listener of listeners) listener()
+    await manager.refreshOpenCodeCache(true)
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(2)
+    const afterBroadcast = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
+    expect(afterBroadcast.provider['kettu_multi-proto']).toMatchObject({
+      npm: '@ai-sdk/openai-compatible',
+      options: {
+        baseURL: 'https://gw.example.com/v1',
+        apiKey: 'sk-multi-v1',
+      },
+    })
+    expect(afterBroadcast.provider['kettu_multi-proto'].models['model-default']).toBeDefined()
+    expect(afterBroadcast.provider['kettu_multi-proto'].models['session-dyn-a']).toBeDefined()
+    expect(afterBroadcast.provider['kettu_multi-proto'].models['session-dyn-b']).toBeDefined()
+
+    // 5) Real credential updates still trigger a refresh while keeping chat and dynamic models.
+    secret = 'sk-multi-v2'
+    for (const listener of listeners) listener()
+    await vi.waitFor(() => expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(3))
+    const afterKeyChange = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
+    expect(afterKeyChange.provider['kettu_multi-proto']).toMatchObject({
+      npm: '@ai-sdk/openai-compatible',
+      options: {
+        baseURL: 'https://gw.example.com/v1',
+        apiKey: 'sk-multi-v2',
+      },
+    })
+    expect(afterKeyChange.provider['kettu_multi-proto'].models['session-dyn-a']).toBeDefined()
+    expect(afterKeyChange.provider['kettu_multi-proto'].models['session-dyn-b']).toBeDefined()
+    manager.dispose()
+  })
+
+  it('refreshOpenCodeCache respects model protocol constraints and retains active session protocol until unavailable (#7752)', async () => {
+    const root = await makeTempDir()
+    let provider = makeProvider({
+      id: 'dual-model',
+      name: 'Dual Model Provider',
+      kind: 'custom',
+      isLocal: false,
+      endpoints: {
+        anthropic: 'https://dual.example.com/anthropic',
+        chat: 'https://dual.example.com/v1',
+      },
+      models: [
+        {
+          id: 'claude-native',
+          name: 'Claude Native',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+          protocols: ['anthropic'],
+        },
+        {
+          id: 'gpt-chat-only',
+          name: 'GPT Chat Only',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+          protocols: ['chat'],
+        },
+      ],
+      status: {
+        state: 'connected',
+        checkedAt: 1,
+        latencyMs: 10,
+        error: null,
+        protocols: {
+          anthropic: {
+            protocol: 'anthropic',
+            status: 'ok',
+            url: 'https://dual.example.com/anthropic',
+            latencyMs: 10,
+            error: null,
+          },
+          chat: {
+            protocol: 'chat',
+            status: 'ok',
+            url: 'https://dual.example.com/v1',
+            latencyMs: 12,
+            error: null,
+          },
+        },
+      },
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      opencode: {
+        bindings: [{ providerId: 'dual-model', mainModel: 'gpt-chat-only' }],
+      },
+    }
+    const onOpenCodeEnvChanged = vi.fn()
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'opencode' ? 'opencode' : null),
+        nameOf: () => 'OpenCode',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['opencode'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [provider],
+        getProvider: async (id) => (id === provider.id ? provider : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-dual',
+        importProvider: async () => provider,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+      onOpenCodeEnvChanged,
+    })
+
+    // 1) Binding whose mainModel restricts protocols to ['chat'] uses chat even when anthropic is ok.
+    await manager.refreshOpenCodeCache(false)
+    const cfg1 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
+    expect(cfg1.provider['kettu_dual-model']).toMatchObject({
+      npm: '@ai-sdk/openai-compatible',
+      options: { baseURL: 'https://dual.example.com/v1' },
+    })
+
+    // 2) Switching binding mainModel to claude-native switches cache to anthropic.
+    await manager.updateBinding('opencode', {
+      providerId: 'dual-model',
+      mainModel: 'claude-native',
+    })
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(1)
+    const cfg2 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
+    expect(cfg2.provider['kettu_dual-model']).toMatchObject({
+      npm: '@ai-sdk/anthropic',
+      options: { baseURL: 'https://dual.example.com/anthropic/v1' },
+    })
+
+    // 3) Starting a session on gpt-chat-only switches the cached entry to chat; background refresh
+    // must keep chat instead of reverting to binding.mainModel's anthropic protocol.
+    await manager.ensureOpenCodeProviderCached('opencode', {
+      providerId: 'dual-model',
+      model: 'gpt-chat-only',
+    })
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(2)
+    await manager.refreshOpenCodeCache(true)
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(2)
+    const cfg3 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
+    expect(cfg3.provider['kettu_dual-model']).toMatchObject({
+      npm: '@ai-sdk/openai-compatible',
+      options: { baseURL: 'https://dual.example.com/v1' },
+    })
+
+    // 4) If chat later probes as error while anthropic stays ok, refresh falls back to anthropic.
+    provider = {
+      ...provider,
+      status: {
+        ...provider.status,
+        protocols: {
+          anthropic: {
+            protocol: 'anthropic',
+            status: 'ok',
+            url: 'https://dual.example.com/anthropic',
+            latencyMs: 10,
+            error: null,
+          },
+          chat: {
+            protocol: 'chat',
+            status: 'error',
+            url: 'https://dual.example.com/v1',
+            latencyMs: null,
+            error: '503',
+          },
+        },
+      },
+    }
+    await manager.refreshOpenCodeCache(true)
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(3)
+    const cfg4 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
+    expect(cfg4.provider['kettu_dual-model']).toMatchObject({
+      npm: '@ai-sdk/anthropic',
+      options: { baseURL: 'https://dual.example.com/anthropic/v1' },
+    })
+    manager.dispose()
+  })
+
+  it('retains unbound session-cached OpenCode entries across provider refreshes and evicts them on disconnect or removal (#7752)', async () => {
+    const root = await makeTempDir()
+    let available: ModelProvider | null = makeProvider({
+      id: 'ephemeral',
+      name: 'Ephemeral Provider',
+      kind: 'custom',
+      isLocal: false,
+      endpoints: {
+        anthropic: 'https://ephemeral.example.com/anthropic',
+        chat: 'https://ephemeral.example.com/v1',
+      },
+      models: [
+        {
+          id: 'm-base',
+          name: 'Base Model',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+      status: {
+        state: 'connected',
+        checkedAt: 1,
+        latencyMs: 8,
+        error: null,
+        protocols: {
+          anthropic: {
+            protocol: 'anthropic',
+            status: 'unsupported',
+            url: null,
+            latencyMs: null,
+            error: '404',
+          },
+          chat: {
+            protocol: 'chat',
+            status: 'ok',
+            url: 'https://ephemeral.example.com/v1',
+            latencyMs: 8,
+            error: null,
+          },
+        },
+      },
+    })
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {}
+    const onOpenCodeEnvChanged = vi.fn()
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'opencode' ? 'opencode' : null),
+        nameOf: () => 'OpenCode',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['opencode'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => (available ? [available] : []),
+        getProvider: async (id) => (available?.id === id ? available : null),
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-ephemeral',
+        importProvider: async () => available!,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+      onOpenCodeEnvChanged,
+    })
+
+    await manager.refreshOpenCodeCache(false)
+    await manager.ensureOpenCodeProviderCached('opencode', {
+      providerId: 'ephemeral',
+      model: 'm-dynamic',
+    })
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(1)
+
+    // Background refresh keeps the unbound session entry on verified chat without restarting.
+    await manager.refreshOpenCodeCache(true)
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(1)
+    const cfg1 = JSON.parse(manager.launchEnv('opencode', {}).OPENCODE_CONFIG_CONTENT!)
+    expect(cfg1.provider.kettu_ephemeral.npm).toBe('@ai-sdk/openai-compatible')
+    expect(cfg1.provider.kettu_ephemeral.models['m-dynamic']).toBeDefined()
+
+    // Binding and then disconnecting removes the provider from openCodeCache cleanly.
+    await manager.setSelectedProviders('opencode', [{ providerId: 'ephemeral' }])
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(1)
+    await manager.disconnectProvider('opencode', 'ephemeral')
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(2)
+    expect(manager.launchEnv('opencode', {})).toEqual({})
+
+    // Re-caching as unbound and then deleting the provider evicts it on refresh.
+    await manager.ensureOpenCodeProviderCached('opencode', {
+      providerId: 'ephemeral',
+      model: 'm-dynamic',
+    })
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(3)
+    available = null
+    await manager.refreshOpenCodeCache(true)
+    expect(onOpenCodeEnvChanged).toHaveBeenCalledTimes(4)
+    expect(manager.launchEnv('opencode', {})).toEqual({})
+    manager.dispose()
+  })
+
   it('只读导入保留本机反代令牌与 authKind，且终端直写对本机反代完整落盘令牌并加密备份', async () => {
     const root = await makeTempDir()
     const claudeDir = path.join(root, '.claude')
