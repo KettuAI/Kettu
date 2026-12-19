@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import { PortRequestError } from '@shared/port-rpc'
+import {
+  botRoutineRunSessionPath,
+  botRoutineWorkspaces,
+  botRoutineWorkspaceValue,
+} from '@shared/bot-routine-workspace'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
 import type { BotChannelView, BotRequest, BotView } from '@shared/bots'
 import {
@@ -2999,5 +3004,86 @@ describe('ssh.revokeLease host routing contract', () => {
     })
     expect(fromHost(HOST_A, 'ssh.revokeLease', { revoked: 1 })).toEqual({ revoked: 1 })
     expect(fromHost(HOST_A, 'ssh.revokeLease', { revoked: 0 })).toEqual({ revoked: 0 })
+  })
+})
+
+describe('remote Bot routine workspace and run-session host-path alignment', () => {
+  it('aligns fromHost remote bots, projects, routines, and run sessions without losing grants or double-prefixing', () => {
+    const remoteProjects = fromHost(HOST_A, 'projects.list', [
+      { path: '/srv/app', name: 'Remote App', lastOpenedAt: 100, missing: false },
+      { path: '/srv/extra', name: 'Remote Extra', lastOpenedAt: 90, missing: false },
+    ]) as Array<{ path: string; name: string; lastOpenedAt: number; missing: boolean }>
+    const localProjects = [
+      { path: '/srv/app', name: 'Local Shadow', lastOpenedAt: 200, missing: false },
+    ]
+    const [remoteBot] = fromHost(HOST_A, 'bots.list', [
+      {
+        id: 'bot-remote-1',
+        handle: 'ops',
+        name: 'Ops Bot',
+        grants: [
+          { kind: 'project', hostId: null, path: '/srv/app', level: 'commands' },
+          { kind: 'folder', hostId: null, path: '/srv/notes', name: 'Notes', level: 'read' },
+          {
+            kind: 'project',
+            hostId: HOST_B,
+            path: '/peer/repo',
+            name: 'Peer Repo',
+            level: 'write',
+          },
+        ],
+      },
+    ]) as [Pick<BotView, 'grants'>]
+    const routineList = fromHost(HOST_A, 'routines.list', {
+      routines: [
+        {
+          id: 'r-remote-1',
+          botId: 'bot-remote-1',
+          projectPath: '/srv/app',
+        },
+      ],
+      problem: null,
+    }) as { routines: Array<{ id: string; botId: string; projectPath: string | null }> }
+    const runsPage = fromHost(HOST_A, 'routines.runs', {
+      runs: [
+        {
+          id: 'run-remote-1',
+          routineId: 'r-remote-1',
+          session: {
+            id: 'sess-remote-run-1',
+            agentId: 'codex',
+            projectPath: '/srv/app',
+          },
+        },
+      ],
+      older: null,
+    }) as {
+      runs: Array<{
+        id: string
+        session: { id: string; agentId: string; projectPath: string } | null
+      }>
+    }
+
+    const routinePath = routineList.routines[0]!.projectPath
+    expect(routinePath).toBe(onHost(HOST_A, '/srv/app'))
+
+    const choices = botRoutineWorkspaces(
+      remoteBot,
+      [...localProjects, ...remoteProjects],
+      HOST_A,
+      routinePath,
+    )
+    expect(choices).toEqual([
+      { path: '/srv/app', name: 'Remote App' },
+      { path: '/srv/notes', name: 'Notes' },
+    ])
+    expect(botRoutineWorkspaceValue(routinePath)).toBe('/srv/app')
+    expect(choices.some((c) => c.path === botRoutineWorkspaceValue(routinePath))).toBe(true)
+
+    const runSession = runsPage.runs[0]!.session!
+    expect(runSession.projectPath).toBe(onHost(HOST_A, '/srv/app'))
+    expect(botRoutineRunSessionPath(HOST_A, runSession.projectPath)).toBe(
+      onHost(HOST_A, '/srv/app'),
+    )
   })
 })
