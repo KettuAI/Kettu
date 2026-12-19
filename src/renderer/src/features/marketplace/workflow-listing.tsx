@@ -71,8 +71,7 @@ import { useChoosableAgents } from './hooks'
 import { backLabelForTab } from './item-page-model'
 import { catalogServers, homeShort, itemKey, parentPath } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton } from './parts'
-import { PublishFolderDialog } from './publish-dialogs'
-import type { FolderChoice } from './published-hooks'
+import { openPublishFolder } from './publish-flow'
 import { ReportDialog } from './report-dialog'
 import { KettuMark, KindTag } from './rows'
 import {
@@ -318,7 +317,6 @@ function WorkflowMenu({
   const cloudOff = useCloudOffHere()
   const [removing, setRemoving] = useState(false)
   const [checking, setChecking] = useState(false)
-  const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
   // An older host's own workflows are neither removed nor updated.
   if (entry.source === LEGACY_OFFICIAL) return null
   // A plugin's workflow leaves with the plugin; the host refuses to remove it alone.
@@ -377,7 +375,7 @@ function WorkflowMenu({
                   label: t('v2.publishHere'),
                   icon: Upload04Icon,
                   onSelect: () =>
-                    setPublishChoice({ path: parentPath(entry.file!), draftId: null }),
+                    openPublishFolder({ path: parentPath(entry.file!), draftId: null }),
                 },
               ]
             : []),
@@ -409,7 +407,6 @@ function WorkflowMenu({
         onOpenChange={setRemoving}
         onRemoved={onRemoved}
       />
-      <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
     </>
   )
 }

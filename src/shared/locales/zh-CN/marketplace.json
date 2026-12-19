@@ -1280,7 +1280,8 @@
           "unlisted": "不在市场里了。装了的人照常能用，也照常收到更新。"
         },
         "lineInvalid": "一行，最多 {{count}} 个字。",
-        "save": "保存"
+        "save": "保存",
+        "lineKept": "超过 {{count}} 个字符；修改前保持不变，下次编辑时按新限制。"
       },
       "unlist": {
         "title": "下架 {{name}}？",
@@ -3681,6 +3682,170 @@
     },
     "fact": {
       "signInEach": "每台电脑登录一次"
+    }
+  },
+  "publishFlow": {
+    "listings": {
+      "noHandle": "第一次发布时定发布者名。",
+      "ask": "让 Agent 发布",
+      "installsTotal": "总安装",
+      "storage": "私有存储",
+      "storageOf": "/ {{limit}}",
+      "weekBars": "近 7 天安装趋势",
+      "everyoneCaption": "已在市场中列出",
+      "onlyMeCaption": "不在市场列出 · 仅装在登录你账号的电脑上",
+      "unlistedCaption": "未在市场列出 · 已安装的人仍会收到更新",
+      "notApproved": "{{version}} 未通过审核",
+      "fixWithAgent": "让 Agent 修复",
+      "asked": "{{agent}} 请求发布 {{version}}",
+      "ready": "版本 {{version}} 已准备好发布",
+      "inSession": "来自会话“{{session}}”。",
+      "review": "审阅",
+      "inReview": "{{version}} 审核中",
+      "listed": "{{version}} 已上架",
+      "noVersion": "暂无版本",
+      "unlistedWord": "已下架",
+      "installs": "{{count}} 次安装",
+      "onComputers": "在你的 {{count}} 台电脑上",
+      "onNone": "尚未安装",
+      "foot": "Agent 也可以通过 Kettu 市场工具发起发布，每次都会在会话中等你确认。",
+      "empty": {
+        "text": "发布 Skill、插件、工作流、主题或 MCP 服务器——面向所有人，或仅限你自己的电脑。",
+        "who": "所有人，或仅自己",
+        "whoLine": "仅自己：只出现在登录你账号的电脑上，别处不可见。",
+        "checked": "上架前先检查",
+        "checkedLine": "检查清单文件、遗漏的密钥以及安装时运行的内容。",
+        "versions": "版本更新",
+        "versionsLine": "新版本会在已安装用户下次更新时推送给他们。"
+      }
+    },
+    "sheet": {
+      "title": "发布到市场",
+      "subtitle": "选择要发布的内容。上传前 Kettu 会先完成本地检查。",
+      "here": "这台电脑上",
+      "found": "找到 {{count}} 项",
+      "newVersion": "新版本",
+      "elsewhere": "从其他位置",
+      "state": {
+        "public": "已上架",
+        "private": "仅自己",
+        "unlisted": "已下架"
+      },
+      "source": {
+        "folderOrZip": "文件夹或 .zip",
+        "folderOnly": "文件夹",
+        "zipOnly": ".zip 压缩包",
+        "folderLine": "在这台电脑上",
+        "folderRemoteLine": "在那台电脑上",
+        "zipLine": "从你的电脑上传",
+        "github": "GitHub 仓库",
+        "githubLine": "仓库、子目录或标签",
+        "agent": "让 Agent 发布",
+        "agentLine": "先检查并自动修复"
+      },
+      "menu": {
+        "folder": "选择文件夹",
+        "zip": "选择 .zip 文件"
+      },
+      "githubPlaceholder": "粘贴 GitHub 仓库、子目录或标签地址",
+      "fetch": "拉取并检查",
+      "foundIn": "在 {{source}} 中找到 {{count}} 个包",
+      "pickOne": "选择一个",
+      "manifests": "Kettu 通过清单文件识别类型：SKILL.md、plugin.json、theme.json、workflow.yaml 或 server.json。",
+      "formatGuide": "格式说明",
+      "noUpload": "点击发布前不会上传任何文件。",
+      "error": {
+        "fetch": "无法拉取该仓库",
+        "zip": "无法读取该压缩包",
+        "nothing": "未找到可发布的内容",
+        "nothingText": "请确认仓库或文件夹中包含有效的清单文件。",
+        "again": "重试"
+      }
+    },
+    "review": {
+      "back": "你的发布",
+      "crumb": "发布",
+      "closedTitle": "此次发布已关闭",
+      "closedText": "请从“你的发布”或发布菜单重新开始检查并发布。",
+      "installs": "{{count}} 次安装",
+      "asked": "{{agent}} 请求发布此版本",
+      "askedIn": "来自会话“{{session}}”。",
+      "askedAnywhere": "由会话中的 Agent 准备。",
+      "waits": "正在等待你确认。",
+      "checkFailed": "无法检查 {{source}}",
+      "refused": "版本 {{version}} 未通过审核",
+      "problemsTitle": "发布前有 {{count}} 项问题需要修复",
+      "problemsText": "Kettu 检查后在{{where}}中发现了问题，尚未上传任何内容。",
+      "publishFailed": "无法发布 {{name}}",
+      "fixWithAgent": "让 Agent 修复",
+      "checkAgain": "重新检查",
+      "look": "展示效果",
+      "lookWhere": "在发现和搜索中",
+      "listing": "条目信息",
+      "name": "名称",
+      "line": "一行简介",
+      "lineHint": "显示在列表中，控制在单行内不会被截断。",
+      "lineEmpty": "请填写简短的一行简介。",
+      "lineMulti": "一行简介不能换行。",
+      "lineLong": "请控制在 {{count}} 个字符以内，以免在列表中换行。",
+      "about": "详细介绍",
+      "optional": "可选",
+      "who": "谁能看到",
+      "visibilityLine": {
+        "public": "对所有登录 Kettu 的用户公开列出",
+        "private": "仅限你自己的电脑，别处不可见"
+      },
+      "scanPublic": "发布时会运行安全扫描；被标记的版本将等待人工审核，通常一天内完成。",
+      "whatsNew": "更新内容",
+      "writtenBy": "由 {{agent}} 撰写 · 可编辑",
+      "changes": "文件变更",
+      "changedFiles": "{{count}} 个文件",
+      "noChanges": "与当前版本相比没有文件变更。",
+      "lines": "+{{added}} −{{removed}} 行",
+      "changed": "已修改",
+      "whoGets": "谁会收到",
+      "peopleHave": "{{count}} 人已安装",
+      "nobodyYet": "还没有人安装",
+      "nextUpdate": "他们会在下次更新时收到 {{version}}。",
+      "whoInstalls": "之后安装的人会收到 {{version}}。",
+      "visible": {
+        "public": "所有人可见",
+        "private": "仅自己可见",
+        "unlisted": "已下架"
+      },
+      "asBefore": "与之前一致，可在“编辑详情”中更改。",
+      "checks": "检查",
+      "checking": "检查中",
+      "allPassed": "全部通过",
+      "toFix": "{{count}} 项待修复",
+      "uploads": "待上传文件",
+      "viewFiles": "查看",
+      "hideFiles": "收起",
+      "steps": "步骤",
+      "details": "包含内容",
+      "themeChecks": "主题检查",
+      "check": {
+        "manifest": "清单文件",
+        "manifestOk": "包含名称与简介",
+        "secrets": "无敏感密钥",
+        "secretsOk": "{{count}} 个文件中未发现密钥或令牌",
+        "paths": "文件路径",
+        "pathsOk": "均为相对路径，不含 .git 目录",
+        "runsNothing": "安装时不执行脚本",
+        "runs": "安装时运行",
+        "limits": "大小与数量合规",
+        "limitsOk": "{{count}} 个文件，{{size}}",
+        "other": "其他检查",
+        "scan": "安全扫描",
+        "scanWait": "发布时运行"
+      }
+    },
+    "live": {
+      "title": "{{name}} 已上架",
+      "body": "版本 {{version}} 已上架到市场“{{section}}”分区，所有登录 Kettu 的用户都可以安装。",
+      "privateBody": "版本 {{version}} 已就绪，可在登录你账号的电脑上安装。",
+      "heldTitle": "{{name}} 正在审核中",
+      "heldBody": "版本 {{version}} 被安全扫描标记，正在等待人工审核，通常一天内完成。"
     }
   }
 }

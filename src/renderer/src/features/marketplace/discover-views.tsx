@@ -364,6 +364,42 @@ function EntryPresentationFrame({
   )
 }
 
+/**
+ * A listing drawn as Discover draws a row of its list, at the width of one column, for a page that
+ * shows how a listing will look; it can be neither opened nor focused.
+ */
+export function DiscoverRowPreview({
+  tile,
+  name,
+  publisher,
+  kindLabel,
+  description,
+}: {
+  tile: ReactNode
+  name: string
+  publisher: string
+  kindLabel: string
+  description: string
+}) {
+  return (
+    <div className="mx-rowpreview" inert>
+      <EntryPresentationFrame
+        variant="row"
+        first
+        tile={tile}
+        name={name}
+        verified={false}
+        isCommunity
+        publisher={publisher}
+        kindLabel={kindLabel}
+        description={description}
+        action={null}
+        onOpen={() => {}}
+      />
+    </div>
+  )
+}
+
 function useFeaturedWhyText(entry: DiscoverEntry): string {
   const { t } = useTranslation('marketplace')
   const why = entryFeaturedWhy(entry)

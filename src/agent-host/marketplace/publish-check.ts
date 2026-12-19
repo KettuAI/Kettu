@@ -12,7 +12,7 @@ import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-
 import {
   HANDLE,
   LISTING_ABOUT_CHARS,
-  LISTING_DESCRIPTION_CHARS,
+  LISTING_LINE_CHARS,
   LISTING_NAME_CHARS,
   PUBLISH_LIMITS,
   VERSION,
@@ -320,19 +320,23 @@ function text(value: unknown): string | null {
 }
 
 /**
- * One line of a description for the listing's row, its first sentence or else cut at a word, and
- * the whole when that is longer.
+ * One line of a description for the listing's row, in at most `LISTING_LINE_CHARS` characters: its
+ * first sentence when that fits, else cut at a word, and the whole as the listing's about text when
+ * the line is shorter than it.
  */
 export function describe(full: string): { description: string; about: string | null } {
   const flat = full.replace(/\s+/g, ' ').trim()
-  if (flat.length <= LISTING_DESCRIPTION_CHARS) return { description: flat, about: null }
-  const sentence = flat.indexOf('. ') + 1
-  const space = flat.lastIndexOf(' ', LISTING_DESCRIPTION_CHARS - 1)
-  const description =
-    sentence > 0 && sentence <= LISTING_DESCRIPTION_CHARS
-      ? flat.slice(0, sentence)
-      : `${flat.slice(0, space > 0 ? space : LISTING_DESCRIPTION_CHARS - 1).trimEnd()}…`
-  return { description, about: full.trim() }
+  const chars = Array.from(flat)
+  if (chars.length <= LISTING_LINE_CHARS) return { description: flat, about: null }
+  const stop = chars.findIndex(
+    (char, at) => ('.!?'.includes(char) && chars[at + 1] === ' ') || '。！？'.includes(char),
+  )
+  if (stop >= 0 && stop < LISTING_LINE_CHARS) {
+    return { description: chars.slice(0, stop + 1).join(''), about: full.trim() }
+  }
+  const space = chars.lastIndexOf(' ', LISTING_LINE_CHARS - 1)
+  const cut = chars.slice(0, space > 0 ? space : LISTING_LINE_CHARS - 1).join('')
+  return { description: `${cut.replace(/[\s,;:，；：、-]+$/u, '')}…`, about: full.trim() }
 }
 
 function json(file: CheckedFile | undefined, problems: MarketProblem[]): Fields | null {
@@ -396,6 +400,7 @@ function readWorkflow(check: FolderCheck, file: CheckedFile): void {
       check.problems.push({
         path: WORKFLOW_FILE,
         ...problemOf(`${at}${found.message}`, `${at}${problemText(found)}`),
+        check: 'manifest',
       })
     }
     return
@@ -742,8 +747,11 @@ function scan(check: FolderCheck, files: readonly CheckedFile[]): void {
     for (const { line, what } of findSecrets(file.data.toString('utf8'))) {
       const named = SECRET_NAMES[what]
       check.problems.push(
-        problemWith(file.path, (say) =>
-          say('marketPublish.check.secret.found', { line, what: named ? say(named) : what }),
+        problemWith(
+          file.path,
+          (say) =>
+            say('marketPublish.check.secret.found', { line, what: named ? say(named) : what }),
+          'secrets',
         ),
       )
     }

@@ -22,6 +22,7 @@ import { Directory } from './directory'
 import { QuickAgentsHost } from './install-dialogs'
 import type { MarketSpace } from './market-shell'
 import { MarketplaceScopeContext, useResolvedMarketplaceScope } from './multi-host'
+import { PublishSheetHost } from './publish-sheet-host'
 import './marketplace.css'
 import './plugins.css'
 import './redesign.css'
@@ -33,6 +34,11 @@ import './marketplace-computers.css'
 /** 详情页懒加载：避免首次点击“市场”看目录页时同步解析所有 MCP/Workflow/Plugin 详情页代码。 */
 const ListingPage = lazy(() =>
   import('./listing').then((module) => ({ default: module.ListingPage })),
+)
+
+/** Your listings 页面懒加载：只有进入个人页时才解析发布相关代码。 */
+const YourListingsPage = lazy(() =>
+  import('./your-listings').then((module) => ({ default: module.YourListingsPage })),
 )
 
 const MARKETPLACE_STYLES: readonly PersistentStyleSheet[] = [
@@ -54,7 +60,7 @@ function rememberScroll(key: string, top: number): void {
 }
 
 /** 将市场页签归类到顶层三大空间，用于判断跨空间切换。 */
-function spaceOfTab(tab: MarketplaceTab): MarketSpace {
+function spaceOfTab(tab: MarketplaceTab): MarketSpace | 'you' {
   return tab === 'installed' ? 'installed' : tab === 'published' ? 'you' : 'discover'
 }
 
@@ -76,7 +82,7 @@ export default function MarketplacePage({
   const space = spaceOfTab(tab)
   const scope = useMarketplaceScope(hostId)
   const scopeInfo = useResolvedMarketplaceScope(hostId)
-  const prevSpace = useRef<{ scope: typeof scope; space: MarketSpace }>({ scope, space })
+  const prevSpace = useRef<{ scope: typeof scope; space: MarketSpace | 'you' }>({ scope, space })
   const hostAway = useHostAway(scope.hostId)
   const away = !scopeInfo.isMultiHost && hostAway !== null
   const { useMarketplaceStore } = scope
@@ -244,6 +250,10 @@ export default function MarketplacePage({
                   from={from}
                 />
               </Suspense>
+            ) : tab === 'published' ? (
+              <Suspense fallback={null}>
+                <YourListingsPage key={scope.hostId ?? 'local'} />
+              </Suspense>
             ) : (
               <Directory
                 key={scopeInfo.isMultiHost ? 'multi' : (scope.hostId ?? 'local')}
@@ -252,6 +262,7 @@ export default function MarketplacePage({
               />
             )}
             <QuickAgentsHost />
+            <PublishSheetHost />
           </div>
         </MarketplaceScopeContext.Provider>
       </AgentMarkHost.Provider>

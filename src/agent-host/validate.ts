@@ -144,14 +144,17 @@ import {
   LISTING_ABOUT_CHARS,
   LISTING_DESCRIPTION_CHARS,
   LISTING_ID,
+  LISTING_LINE_CHARS,
   LISTING_NAME_CHARS,
   LISTING_NOTES_CHARS,
   VERSION,
   isPublishableKind,
+  lineLength,
   type ListingChange,
   type ListingVisibility,
   type MarketDirectorySort,
   type MarketRuntimeTier,
+  type PublishListingText,
 } from '@shared/market-publish'
 import {
   GIT_GRAPH_MAX_LIMIT,
@@ -2722,12 +2725,39 @@ function listingLine(o: Fields, key: string, max: number): string | undefined {
   return value
 }
 
+/** The text a first publish lists the item with: a name, a one line that fits, and an about. */
+function publishListingText(value: unknown): PublishListingText {
+  const o = fields(value)
+  const name = listingLine(o, 'name', LISTING_NAME_CHARS)
+  const description = listingLine(o, 'description', LISTING_DESCRIPTION_CHARS)
+  if (description !== undefined && lineLength(description.trim()) > LISTING_LINE_CHARS) {
+    throw invalidParams(`listing.description must be at most ${LISTING_LINE_CHARS} characters`)
+  }
+  if (
+    o.about !== undefined &&
+    (typeof o.about !== 'string' || o.about.length > LISTING_ABOUT_CHARS)
+  ) {
+    throw invalidParams(
+      `listing.about must be a string of at most ${LISTING_ABOUT_CHARS} characters`,
+    )
+  }
+  return {
+    ...(name !== undefined ? { name: name.trim() } : {}),
+    ...(description !== undefined ? { description: description.trim() } : {}),
+    ...(o.about !== undefined ? { about: o.about as string } : {}),
+  }
+}
+
 const LISTING_VISIBILITIES: readonly unknown[] = ['public', 'private', 'unlisted']
 
 function listingChange(value: unknown): ListingChange {
   const o = fields(value)
   const name = listingLine(o, 'name', LISTING_NAME_CHARS)
   const description = listingLine(o, 'description', LISTING_DESCRIPTION_CHARS)
+  // A line already listed may be longer, but one that is changed has to fit.
+  if (description !== undefined && lineLength(description.trim()) > LISTING_LINE_CHARS) {
+    throw invalidParams(`description must be at most ${LISTING_LINE_CHARS} characters`)
+  }
   if (
     o.about !== undefined &&
     (typeof o.about !== 'string' || o.about.length > LISTING_ABOUT_CHARS)
@@ -3819,12 +3849,14 @@ export function createValidators(platform: Platform): Validators {
         throw invalidParams(`notes must be a string of at most ${LISTING_NOTES_CHARS} characters`)
       }
       const handle = publisherHandle(o, 'handle')
+      const listing = o.listing === undefined ? undefined : publishListingText(o.listing)
       return {
         path: absolutePath(o, 'path', platform),
         ...(draftId !== undefined ? { draftId } : {}),
         ...(o.visibility !== undefined ? { visibility: o.visibility } : {}),
         ...(o.notes !== undefined ? { notes: o.notes as string } : {}),
         ...(handle !== undefined ? { handle } : {}),
+        ...(listing !== undefined ? { listing } : {}),
       }
     },
     'agents.listSessions': (params) => {
