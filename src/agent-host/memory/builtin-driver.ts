@@ -106,6 +106,8 @@ export interface BuiltinMarkdownDriverDeps {
   log: LogFn
   projects(): { path: string; name: string }[]
   now(): number
+  /** Overrides `rm(file, { force: true })` for tests that inject entry unlink failures. */
+  removeFile?(file: string): Promise<void>
 }
 
 export class BuiltinMarkdownDriver implements MemoryBackendDriver {
@@ -286,6 +288,35 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     return { entry, existing: existing !== null, before, after: text }
   }
 
+  private unlinkEntry(file: string): Promise<void> {
+    return this.deps.removeFile ? this.deps.removeFile(file) : rm(file, { force: true })
+  }
+
+  /**
+   * Removes an entry file after updating `MEMORY.md` so an index write failure leaves the entry
+   * file intact. If unlinking fails afterwards, restores `MEMORY.md` to include the entry again.
+   */
+  async removeEntry(layer: BuiltinLayer, id: string): Promise<void> {
+    if (!MEMORY_ID.test(id)) {
+      throw new MemoryError('not_found', `No memory entry has the id ${id}.`)
+    }
+    const file = path.join(layer.dir, `${id}.md`)
+    const entries = await this.readLayer(layer)
+    const remaining = entries.filter((other) => other.id !== id)
+    await this.writeIndex(layer, remaining)
+    try {
+      await this.unlinkEntry(file)
+    } catch (error) {
+      await this.writeIndex(layer, entries).catch((rollbackErr: unknown) => {
+        this.deps.log(
+          'warn',
+          `Failed to roll back memory index after delete error for ${id}: ${(rollbackErr as Error).message}`,
+        )
+      })
+      throw error
+    }
+  }
+
   /** Removes an entry and returns its raw pre-delete Markdown text for v1 undo. */
   async removeWithRaw(layer: BuiltinLayer, id: string): Promise<{ title: string; before: string }> {
     const file = path.join(layer.dir, `${id}.md`)
@@ -294,9 +325,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     if (!entry || before === null) {
       throw new MemoryError('not_found', `No memory entry has the id ${id}.`)
     }
-    await rm(file, { force: true })
-    const entries = await this.readLayer(layer)
-    await this.writeIndex(layer, entries)
+    await this.removeEntry(layer, id)
     return { title: entry.title, before }
   }
 
@@ -379,8 +408,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     const layer = this.layerFor(scope)
     const entry = await this.readEntry(layer, id)
     if (!entry) return false
-    await rm(path.join(layer.dir, `${id}.md`), { force: true })
-    await this.writeIndex(layer, await this.readLayer(layer))
+    await this.removeEntry(layer, id)
     return true
   }
 

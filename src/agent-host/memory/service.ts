@@ -1198,14 +1198,9 @@ export class MemoryService {
   async syncDelete(scope: MemoryScope, id: string): Promise<void> {
     if (!MEMORY_ID.test(id)) return
     const driverScope = await this.toDriverScope(scope, false)
-    const layer = this.builtin.layerFor(driverScope)
     await this.exclusive(async () => {
-      const file = path.join(layer.dir, `${id}.md`)
-      const existing = await this.builtin.readEntry(layer, id)
-      if (!existing) return
-      await rm(file, { force: true })
-      const entries = await this.builtin.readLayer(layer)
-      await this.builtin.writeIndex(layer, entries)
+      const deleted = await this.builtin.delete(driverScope, id)
+      if (!deleted) return
       this.changed(scope)
     })
   }
@@ -1251,7 +1246,8 @@ export class MemoryService {
           { createdAt: entry.createdAt, updatedAt: entry.updatedAt },
         )
         try {
-          await rm(path.join(from.dir, `${id}.md`), { force: true })
+          const deleted = await this.builtin.delete(fromScope, id)
+          if (!deleted) throw this.missing(id)
         } catch (error) {
           await this.builtin.delete(toScope, moved.id).catch((rollbackErr: unknown) => {
             this.deps.log(
@@ -1261,7 +1257,6 @@ export class MemoryService {
           })
           throw error
         }
-        await this.builtin.writeIndex(from, await this.builtin.readLayer(from))
         this.changed()
         return moved
       }
@@ -1495,7 +1490,11 @@ export class MemoryService {
           : current !== null && sha256(current) === record.after
       if (!asLeft) return 'changed'
       if (record.before === null) {
-        await rm(file, { force: true })
+        if (current !== null) {
+          await this.builtin.removeEntry(layer, record.memoryId)
+        } else {
+          await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
+        }
       } else {
         const entries = await this.builtin.readLayer(layer)
         if (current === null && entries.length >= MEMORY_ENTRIES_PER_LAYER) {
@@ -1516,8 +1515,8 @@ export class MemoryService {
         }
         await this.builtin.prepare(layer)
         await writeFileAtomic(file, record.before)
+        await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
       }
-      await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
       await rm(path.join(this.undoDir, `${undoId}.json`), { force: true }).catch(
         (error: unknown) => {
           this.deps.log(
