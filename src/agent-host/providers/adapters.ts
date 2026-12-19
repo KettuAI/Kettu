@@ -153,6 +153,14 @@ export interface DshProviderLaunchPayload {
 export interface SessionBridgeLease {
   readonly token: string
   readonly upstreamProtocol: ProviderProtocol
+  /** Bridge origin baked into the session launch configuration when the lease was issued. */
+  readonly launchOrigin?: string
+  /** Live loopback origin of the local protocol bridge; updates if an unavoidable port fallback happens. */
+  readonly origin?: string
+  /** Live protocol-formatted base URL on the local bridge; updates alongside `origin`. */
+  readonly baseUrl?: string
+  /** Subscribes to unavoidable bridge origin changes while this lease remains active. */
+  onOriginChange?: (listener: (nextOrigin: string, previousOrigin: string) => void) => () => void
   release(): void
 }
 
