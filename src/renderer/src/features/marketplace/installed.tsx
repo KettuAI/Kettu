@@ -88,6 +88,7 @@ import { buildAgentImportSummary, formatSourceList } from './import-model'
 import { cardKeyDown, subtabToFilter } from './installed-common'
 import { InstalledComputersView } from './installed-computers'
 import { InstalledThemesSection, ThemeCard } from './installed-themes'
+import { InstalledAvatarPacksSection } from './avatar-packs-ui'
 import { collectUpdateCandidates, runUpdates, type UpdateCandidate } from './installed-updates'
 import { McpSignIn } from './mcp-library'
 import { DriftDialog } from './mcp-terminal'
@@ -1235,17 +1236,23 @@ function HostInstalledView({
 
       {showThemesSection &&
         (scope.hostId === null ? (
-          <InstalledThemesSection
-            query={query}
-            compact={filter === 'all'}
-            liftedIds={needsYou.liftedThemes}
-          />
+          <>
+            <InstalledThemesSection
+              query={query}
+              compact={filter === 'all'}
+              liftedIds={needsYou.liftedThemes}
+            />
+            <InstalledAvatarPacksSection query={query} compact={filter === 'all'} />
+          </>
         ) : (
-          <RemoteInstalledThemesSection
-            themes={installedThemes}
-            query={query}
-            liftedIds={needsYou.liftedThemes}
-          />
+          <>
+            <RemoteInstalledThemesSection
+              themes={installedThemes}
+              query={query}
+              liftedIds={needsYou.liftedThemes}
+            />
+            <InstalledAvatarPacksSection query={query} compact={filter === 'all'} />
+          </>
         ))}
 
       {showBuiltIn && <BuiltIntoKettuSection />}

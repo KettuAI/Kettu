@@ -135,6 +135,7 @@ const KIND = {
   'mcp-server': 'mcp',
   'agent-plugin': 'plugin',
   theme: 'theme',
+  'avatar-pack': 'avatarPack',
 } as const satisfies Record<PublishKind, ItemKind>
 
 /** A listing's page as the host gave it; `fresh` reads it again even when one was read before. */
@@ -268,6 +269,7 @@ export function CommunityListingPage({
       case 'skill':
         return { label: t('page.tabs.skills'), tab: 'skills' as const }
       case 'theme':
+      case 'avatar-pack':
         return { label: t('page.tabs.themes'), tab: 'themes' as const }
       case 'mcp-server':
         return { label: t('sections.mcp'), tab: 'mcp' as const }

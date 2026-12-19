@@ -83,6 +83,7 @@ import {
   type BotMoveBundle,
   type BotMoveFile,
   type BotTargetAccessDecision,
+  isBotAvatarPalette,
   type BotWebhookInput,
 } from '@shared/bots'
 import { isBotDeliveryAction, parseBotDelivery } from '@shared/bot-delivery'
@@ -5418,7 +5419,52 @@ export function createValidators(platform: Platform): Validators {
         ...(crop ? { crop } : {}),
       }
     },
-    'bots.readAvatar': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.applyPackAvatar': (params) => {
+      const o = fields(params)
+      const palette = optionalString(o, 'palette', 32)
+      if (palette !== undefined && !isBotAvatarPalette(palette)) {
+        throw invalidParams('Invalid Bot avatar palette')
+      }
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        packId: string(o, 'packId', 64),
+        avatarId: string(o, 'avatarId', 64),
+        ...(palette !== undefined ? { palette } : {}),
+      }
+    },
+    'bots.readAvatar': (params) => {
+      const o = fields(params)
+      const file = optionalString(o, 'file', 120)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        ...(file !== undefined ? { file } : {}),
+      }
+    },
+    'avatarPacks.list': (params) => {
+      if (params !== undefined && params !== null) fields(params)
+      return undefined
+    },
+    'avatarPacks.installFolder': (params) => {
+      const o = fields(params)
+      const folderPath = string(o, 'path', PATH_CHARS)
+      if (!folderPath.trim() || folderPath.includes('\0')) {
+        throw invalidParams('path must be a non-empty folder path')
+      }
+      return { path: folderPath }
+    },
+    'avatarPacks.installMarketplace': (params) => ({
+      id: string(fields(params), 'id', 64),
+    }),
+    'avatarPacks.remove': (params) => ({
+      id: string(fields(params), 'id', 64),
+    }),
+    'avatarPacks.asset': (params) => {
+      const o = fields(params)
+      return {
+        packId: string(o, 'packId', 64),
+        path: string(o, 'path', 256),
+      }
+    },
     'bots.listTargets': (params) => {
       if (params === undefined || params === null) return undefined
       const o = fields(params)

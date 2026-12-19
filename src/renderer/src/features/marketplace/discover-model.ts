@@ -126,7 +126,7 @@ export interface DiscoverSectionModel {
   /** Whether the community backing this section has more pages on the server. */
   hasMorePages?: boolean
   communityScope?: {
-    kind?: 'agent-plugin' | 'skill' | 'mcp-server' | 'workflow' | 'theme'
+    kind?: 'agent-plugin' | 'skill' | 'mcp-server' | 'workflow' | 'theme' | 'avatar-pack'
     q?: string
   }
 }
@@ -324,7 +324,7 @@ export function entryFeaturedWhy(entry: DiscoverEntry): FeaturedWhy {
           : { kind: 'plugin-local' }
       }
       if (item.kind === 'skill') return { kind: 'skill' }
-      if (item.kind === 'theme') return { kind: 'theme' }
+      if (item.kind === 'theme' || item.kind === 'avatar-pack') return { kind: 'theme' }
       return { kind: 'mcp-remote' }
     }
   }
@@ -369,7 +369,7 @@ function skillUseGroup(skill: CatalogSkill): DiscoverUseGroup {
 
 /** Maps a community listing to a Discover use group, or null when uncategorized. */
 function communityUseGroup(item: CommunityItem): DiscoverUseGroup | null {
-  if (item.kind === 'theme') return 'design'
+  if (item.kind === 'theme' || item.kind === 'avatar-pack') return 'design'
   const cat = (item.category ?? '').toLowerCase()
   const text =
     `${item.slug} ${item.name} ${item.description} ${(item.tags ?? []).join(' ')}`.toLowerCase()

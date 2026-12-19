@@ -65,6 +65,7 @@ function kindLabelFor(
   if (kind === 'workflow') return t('kind.workflow')
   if (kind === 'mcp-server') return t('kind.mcp')
   if (kind === 'theme') return t('kind.theme')
+  if (kind === 'avatar-pack') return t('kind.avatarPack')
   return t('kind.plugin')
 }
 

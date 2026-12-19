@@ -167,7 +167,7 @@ export function communitySubject(
     )
   }
   if (item.kind === 'workflow') return workflowSubject({ id: item.slug, source: 'community' })
-  if (item.kind === 'theme') return themeSubject(item.slug)
+  if (item.kind === 'theme' || item.kind === 'avatar-pack') return themeSubject(item.slug)
   if (item.kind === 'agent-plugin') {
     return kettuPluginSubject({ name: item.slug, official, icon: item.icon })
   }

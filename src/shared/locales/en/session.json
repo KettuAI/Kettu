@@ -2616,7 +2616,8 @@
       "mcp-server": "MCP server",
       "agent-plugin": "Plugin",
       "workflow": "Workflow",
-      "theme": "Theme"
+      "theme": "Theme",
+      "avatar-pack": "Bot avatar pack"
     },
     "visibility": {
       "public": "Everyone",

@@ -1,3 +1,4 @@
+import type { AvatarPackProblem, InstalledAvatarPack } from './avatar-packs'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -91,6 +92,7 @@ import type { SheetResults } from './artifact-sheet'
 import type { BotDeliveryAction } from './bot-delivery'
 import type {
   BotAvatarMimeType,
+  BotAvatarPalette,
   BotChannelBindingPatch,
   BotChannelConfig,
   BotChannelView,
@@ -2662,7 +2664,39 @@ export interface HostContract {
     }
     result: BotView
   }
-  'bots.readAvatar': { params: { botId: string }; result: { dataUrl: string } | null }
+  'bots.applyPackAvatar': {
+    params: {
+      botId: string
+      packId: string
+      avatarId: string
+      palette?: BotAvatarPalette
+    }
+    result: BotView
+  }
+  'bots.readAvatar': {
+    params: { botId: string; file?: string }
+    result: { dataUrl: string } | null
+  }
+  'avatarPacks.list': {
+    params: undefined
+    result: { packs: InstalledAvatarPack[] }
+  }
+  'avatarPacks.installFolder': {
+    params: { path: string }
+    result: { ok: true; pack: InstalledAvatarPack } | { ok: false; problems: AvatarPackProblem[] }
+  }
+  'avatarPacks.installMarketplace': {
+    params: { id: string }
+    result: { pack: InstalledAvatarPack }
+  }
+  'avatarPacks.remove': {
+    params: { id: string }
+    result: void
+  }
+  'avatarPacks.asset': {
+    params: { packId: string; path: string }
+    result: { dataUrl: string } | null
+  }
   'bots.listTargets': {
     params: { botId?: string; force?: boolean } | void
     result: { targets: BotHostTarget[] }
@@ -4842,7 +4876,13 @@ export const HOST_METHODS = [
   'bots.answerChange',
   'bots.dismissIdle',
   'bots.uploadAvatar',
+  'bots.applyPackAvatar',
   'bots.readAvatar',
+  'avatarPacks.list',
+  'avatarPacks.installFolder',
+  'avatarPacks.installMarketplace',
+  'avatarPacks.remove',
+  'avatarPacks.asset',
   'bots.listTargets',
   'bots.checkFolder',
   'bots.handoff',

@@ -82,7 +82,14 @@ export const BOT_AVATAR_PALETTES = [
 ] as const
 export type BotAvatarPalette = (typeof BOT_AVATAR_PALETTES)[number]
 
-/** Bot avatar descriptor: flagship origami preset, monogram tile, or cropped local image. */
+/** Expression states supported by Bot avatar packs (aligns with built-in origami figure states). */
+export const BOT_AVATAR_STATES = ['idle', 'working', 'needs', 'paused', 'done'] as const
+export type BotAvatarExpressionState = (typeof BOT_AVATAR_STATES)[number]
+
+/** Rendering mode for a character inside an installed Bot avatar pack. */
+export type BotAvatarPackMode = 'tinted' | 'fullBleed'
+
+/** Bot avatar descriptor: flagship origami preset, monogram tile, uploaded image, or installed pack copy. */
 export type BotAvatar =
   | { kind: 'preset'; preset: BotAvatarPreset; palette: BotAvatarPalette }
   | { kind: 'monogram'; text: string; palette: BotAvatarPalette }
@@ -91,6 +98,17 @@ export type BotAvatar =
       /** File name relative to the Bot directory, e.g. avatar.webp. */
       file: string
       crop?: { x: number; y: number; scale: number }
+    }
+  | {
+      kind: 'pack'
+      packId: string
+      avatarId: string
+      mode: BotAvatarPackMode
+      palette?: BotAvatarPalette
+      /** Idle primary image file copied inside the Bot folder (fallback for older clients & pack removal). */
+      file: string
+      /** Optional per-state image files copied inside the Bot folder. */
+      stateFiles?: Partial<Record<BotAvatarExpressionState, string>>
     }
 
 /** Bot status ordered by visual priority: needs_you > running > paused > idle. */
@@ -2754,6 +2772,34 @@ export function isBotAvatar(value: unknown): value is BotAvatar {
         c.scale > 4
       ) {
         return false
+      }
+    }
+    return true
+  }
+  if (o.kind === 'pack') {
+    if (
+      typeof o.packId !== 'string' ||
+      !/^[a-z0-9][a-z0-9-]{0,47}$/i.test(o.packId) ||
+      typeof o.avatarId !== 'string' ||
+      !/^[a-z0-9][a-z0-9_-]{0,47}$/i.test(o.avatarId) ||
+      (o.mode !== 'tinted' && o.mode !== 'fullBleed') ||
+      typeof o.file !== 'string' ||
+      !/^[a-z0-9._-]+$/i.test(o.file)
+    ) {
+      return false
+    }
+    if (o.palette !== undefined && !isBotAvatarPalette(o.palette)) return false
+    if (o.stateFiles !== undefined) {
+      if (
+        typeof o.stateFiles !== 'object' ||
+        o.stateFiles === null ||
+        Array.isArray(o.stateFiles)
+      ) {
+        return false
+      }
+      for (const [key, val] of Object.entries(o.stateFiles as Record<string, unknown>)) {
+        if (!(BOT_AVATAR_STATES as readonly string[]).includes(key)) return false
+        if (typeof val !== 'string' || !/^[a-z0-9._-]+$/i.test(val)) return false
       }
     }
     return true

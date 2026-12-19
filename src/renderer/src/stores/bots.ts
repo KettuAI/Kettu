@@ -16,6 +16,7 @@ import {
   channelModeOf,
   effectiveAuthorizedHosts,
   isBotAvatarPalette,
+  type BotAvatarPalette,
   isBotLimits,
   isBotWorkReadOnly,
   normalizeBotAvatar,
@@ -476,6 +477,12 @@ interface BotsStore {
     mimeType: BotAvatarMimeType,
     dataBase64: string,
     crop?: { x: number; y: number; scale: number },
+  ): Promise<BotView>
+  applyPackAvatar(
+    botId: string,
+    packId: string,
+    avatarId: string,
+    palette?: BotAvatarPalette,
   ): Promise<BotView>
   ensureAvatarLoaded(botId: string, fileKey: string): Promise<void>
   handoff(params: {
@@ -1686,13 +1693,38 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return bot
   },
 
+  async applyPackAvatar(botId, packId, avatarId, palette) {
+    const home = get().homes[botId] ?? botHost(botId)
+    if (home !== null && !hasBotOnHost(botId, home)) learnBotHost(botId, home)
+    const bot = scopeBotView(
+      home,
+      await hostAt(home, 'bots.applyPackAvatar', {
+        botId,
+        packId,
+        avatarId,
+        ...(palette ? { palette } : {}),
+      }),
+    )
+    get().receiveBot(bot, home)
+    // Clear stale cached avatar data URLs for this Bot so freshly copied state images load cleanly.
+    const prefix = `${bot.id}:`
+    set((state) => {
+      const nextAvatars: Record<string, string> = {}
+      for (const [k, v] of Object.entries(state.avatars)) {
+        if (!k.startsWith(prefix)) nextAvatars[k] = v
+      }
+      return { avatars: nextAvatars }
+    })
+    return bot
+  },
+
   async ensureAvatarLoaded(botId, fileKey) {
     const cacheKey = `${botId}:${fileKey}`
     if (get().avatars[cacheKey] || loadingAvatars.has(cacheKey)) return
     loadingAvatars.add(cacheKey)
     try {
       const home = get().homes[botId] ?? botHost(botId)
-      const res = await hostAt(home, 'bots.readAvatar', { botId })
+      const res = await hostAt(home, 'bots.readAvatar', { botId, file: fileKey })
       if (res?.dataUrl) {
         set((state) => ({ avatars: { ...state.avatars, [cacheKey]: res.dataUrl } }))
       }

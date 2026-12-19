@@ -1319,9 +1319,7 @@ function parseAvatarArg(o: Record<string, unknown>, fallback: BotAvatar): BotAva
   const palette =
     o.avatarPalette !== undefined
       ? o.avatarPalette
-      : fallback.kind !== 'image'
-        ? fallback.palette
-        : 'fox'
+      : ((fallback.kind !== 'image' ? fallback.palette : undefined) ?? 'fox')
   return { kind: 'preset', preset, palette }
 }
 
@@ -1497,6 +1495,17 @@ function sanitizeAvatarForInspect(avatar: BotAvatar): BotAvatar {
   }
   if (avatar.kind === 'monogram') {
     return { kind: 'monogram', text: avatar.text, palette: avatar.palette }
+  }
+  if (avatar.kind === 'pack') {
+    return {
+      kind: 'pack',
+      packId: avatar.packId,
+      avatarId: avatar.avatarId,
+      mode: avatar.mode,
+      ...(avatar.palette ? { palette: avatar.palette } : {}),
+      file: avatar.file,
+      ...(avatar.stateFiles ? { stateFiles: { ...avatar.stateFiles } } : {}),
+    }
   }
   return {
     kind: 'image',

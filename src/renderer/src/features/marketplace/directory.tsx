@@ -48,6 +48,7 @@ import {
 import { useHostAway, useHostName } from '@renderer/stores/window-host'
 import { installSkill } from './actions'
 import type { SmartAddTab } from './add-dialogs'
+import { AppearanceDiscoverView } from './avatar-packs-ui'
 import {
   buildDiscoverAllSections,
   buildKindDiscoverSections,
@@ -688,6 +689,17 @@ function DiscoverBody({
   const { useMarketplaceStore } = useHostScope()
   const isSearching = query.length > 0
 
+  useEffect(() => {
+    if (kind === 'themes') {
+      void useMarketplaceStore.getState().loadCommunity({ kind: 'avatar-pack' })
+    }
+  }, [kind, useMarketplaceStore])
+
+  const communityAvatarPacks = useMemo(() => {
+    const scopeKey = communityScopeKey({ kind: 'avatar-pack' })
+    return src.communityPages[scopeKey]?.items ?? []
+  }, [src.communityPages])
+
   const sections = useMemo(() => {
     if (isSearching || kind === 'skills') return []
     if (kind === 'all') return buildDiscoverAllSections(src, locale)
@@ -721,6 +733,39 @@ function DiscoverBody({
         />
       ) : kind === 'skills' ? (
         <SkillsKindPage src={src} />
+      ) : kind === 'themes' && !expandedSection ? (
+        <AppearanceDiscoverView
+          communityAvatarPacks={communityAvatarPacks}
+          themesCount={sections.reduce((sum, s) => sum + s.entries.length, 0)}
+          themesContent={
+            sections.length === 0 ? (
+              <div className="ui-as-rise ui-as-int-empty">
+                <EmptyState
+                  title={t('empty.themesTitle')}
+                  text={t('empty.themes')}
+                  action={
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setMarketplaceTab('installed', 'themes')}
+                    >
+                      {t('themes.manageInstalled')}
+                    </Button>
+                  }
+                />
+              </div>
+            ) : (
+              sections.map((section) => (
+                <DiscoverSection
+                  key={section.id}
+                  section={section}
+                  kind={kind}
+                  onSeeAll={() => onExpandSection(section.id)}
+                />
+              ))
+            )
+          }
+        />
       ) : expandedSection ? (
         <section className="mx-dsec">
           <button type="button" className="mx-back" onClick={() => onExpandSection(null)}>

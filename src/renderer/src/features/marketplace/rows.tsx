@@ -49,7 +49,7 @@ export function KettuMark() {
   return <OfficialBadge label={t('community.kettu')} />
 }
 
-export type ItemKind = 'mcp' | 'plugin' | 'skill' | 'workflow' | 'theme'
+export type ItemKind = 'mcp' | 'plugin' | 'skill' | 'workflow' | 'theme' | 'avatarPack'
 
 const KIND_ICON: Record<ItemKind, IconSvgElement> = {
   mcp: PlugSocketIcon,
@@ -57,6 +57,7 @@ const KIND_ICON: Record<ItemKind, IconSvgElement> = {
   skill: SparklesIcon,
   workflow: Flowchart01Icon,
   theme: PaintBoardIcon,
+  avatarPack: PaintBoardIcon,
 }
 
 /** The kind of an item behind its kind's glyph; a plugin's behind the mark of its harness. */
