@@ -391,4 +391,181 @@ describe('remote-host/wsl', () => {
     expect(keepalive.active).toBe(true)
     expect(onUnexpectedExit).not.toHaveBeenCalled()
   })
+
+  it('WslKeepalive stopAndWait() awaits child exit before resolving without firing onUnexpectedExit', async () => {
+    const activePids = new Set<number>()
+    const onUnexpectedExit = vi.fn()
+    const sleeper: WslProgram = {
+      command: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)', '--'],
+    }
+    const keepalive = new WslKeepalive({
+      program: sleeper,
+      distro: 'Ubuntu',
+      managedRun: true,
+      onPid: (pid, alive) => {
+        if (alive) activePids.add(pid)
+        else activePids.delete(pid)
+      },
+      onUnexpectedExit,
+      platform: 'linux',
+    })
+    cleanups.push(() => keepalive.stop())
+
+    keepalive.ensure()
+    await vi.waitFor(() => expect(activePids.size).toBe(1))
+    await keepalive.stopAndWait(3_000)
+
+    expect(keepalive.active).toBe(false)
+    expect(keepalive.hasLiveChildren).toBe(false)
+    expect(activePids.size).toBe(0)
+    expect(onUnexpectedExit).not.toHaveBeenCalled()
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'WslKeepalive stopAndWait() waits for delayed exit, awaits prior stop(), and falls back on timeout',
+    async () => {
+      interface ChildConn {
+        pid: number
+        socket: net.Socket
+        sigtermReceived: Promise<void>
+      }
+      const readyQueue: ChildConn[] = []
+      const sockets = new Set<net.Socket>()
+      const waitingResolvers: Array<(conn: ChildConn) => void> = []
+      const server = net.createServer((socket) => {
+        sockets.add(socket)
+        socket.once('close', () => sockets.delete(socket))
+        let buf = ''
+        let resolveSigterm!: () => void
+        const sigtermReceived = new Promise<void>((resolve) => {
+          resolveSigterm = resolve
+        })
+        socket.setEncoding('utf8')
+        socket.on('data', (chunk) => {
+          buf += chunk
+          let idx: number
+          while ((idx = buf.indexOf('\n')) !== -1) {
+            const line = buf.slice(0, idx).trim()
+            buf = buf.slice(idx + 1)
+            if (line.startsWith('ready:')) {
+              const pid = Number(line.slice('ready:'.length))
+              const conn: ChildConn = { pid, socket, sigtermReceived }
+              const next = waitingResolvers.shift()
+              if (next) next(conn)
+              else readyQueue.push(conn)
+            } else if (line.startsWith('sigterm:')) {
+              resolveSigterm()
+            }
+          }
+        })
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+      cleanups.push(async () => {
+        for (const s of sockets) {
+          if (!s.destroyed) s.end('exit\n')
+        }
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      })
+      const port = (server.address() as net.AddressInfo).port
+      const nextConnection = (): Promise<ChildConn> => {
+        const queued = readyQueue.shift()
+        if (queued) return Promise.resolve(queued)
+        return new Promise((resolve) => waitingResolvers.push(resolve))
+      }
+
+      const controlledScript = `
+        const net = require('node:net');
+        let sock = null;
+        process.on('SIGTERM', () => {
+          if (sock && !sock.destroyed) sock.write('sigterm:' + process.pid + '\\n');
+        });
+        sock = net.createConnection({ host: '127.0.0.1', port: ${port} }, () => {
+          sock.write('ready:' + process.pid + '\\n');
+        });
+        let buf = '';
+        sock.setEncoding('utf8');
+        sock.on('data', (chunk) => {
+          buf += chunk;
+          if (buf.includes('exit\\n')) process.exit(0);
+        });
+        sock.on('close', () => process.exit(0));
+        sock.on('error', () => process.exit(0));
+        setInterval(() => {}, 1000);
+      `
+      const activePids = new Set<number>()
+      const onUnexpectedExit = vi.fn()
+      const keepalive = new WslKeepalive({
+        program: { command: process.execPath, args: ['-e', controlledScript, '--'] },
+        distro: 'Ubuntu',
+        managedRun: true,
+        onPid: (pid, alive) => {
+          if (alive) activePids.add(pid)
+          else activePids.delete(pid)
+        },
+        onUnexpectedExit,
+        platform: 'linux',
+      })
+      cleanups.push(() => keepalive.stop())
+
+      // 1. Delayed exit: stopAndWait() must stay pending until the child actually exits.
+      const firstReady = nextConnection()
+      keepalive.ensure()
+      const first = await firstReady
+      await vi.waitFor(() => expect(activePids.has(first.pid)).toBe(true))
+
+      let settled = false
+      const stopPromise = keepalive.stopAndWait(5_000).then(() => {
+        settled = true
+      })
+      await first.sigtermReceived
+      await new Promise((r) => setTimeout(r, 80))
+      expect(settled).toBe(false)
+      expect(activePids.has(first.pid)).toBe(true)
+
+      first.socket.write('exit\n')
+      await stopPromise
+      expect(settled).toBe(true)
+      expect(activePids.has(first.pid)).toBe(false)
+      expect(keepalive.hasLiveChildren).toBe(false)
+
+      // 2. Synchronous stop() followed by stopAndWait() still waits for the already-stopping child.
+      const secondReady = nextConnection()
+      keepalive.ensure()
+      const second = await secondReady
+      await vi.waitFor(() => expect(activePids.has(second.pid)).toBe(true))
+
+      keepalive.stop()
+      await second.sigtermReceived
+      let secondSettled = false
+      const waitAfterStop = keepalive.stopAndWait(5_000).then(() => {
+        secondSettled = true
+      })
+      await new Promise((r) => setTimeout(r, 60))
+      expect(secondSettled).toBe(false)
+      second.socket.write('exit\n')
+      await waitAfterStop
+      expect(secondSettled).toBe(true)
+      expect(activePids.size).toBe(0)
+
+      // 3. Timeout fallback: a child that ignores termination must not hang stopAndWait() forever.
+      const thirdReady = nextConnection()
+      keepalive.ensure()
+      const third = await thirdReady
+      await vi.waitFor(() => expect(activePids.has(third.pid)).toBe(true))
+
+      const startedAt = Date.now()
+      await keepalive.stopAndWait(120)
+      const elapsed = Date.now() - startedAt
+      expect(elapsed).toBeGreaterThanOrEqual(90)
+      expect(elapsed).toBeLessThan(2_000)
+      expect(keepalive.active).toBe(false)
+      // Child was still alive when timeout fired; clean it up now and confirm exit bookkeeping.
+      expect(keepalive.hasLiveChildren).toBe(true)
+      third.socket.write('exit\n')
+      await vi.waitFor(() => expect(keepalive.hasLiveChildren).toBe(false))
+      expect(activePids.size).toBe(0)
+      expect(onUnexpectedExit).not.toHaveBeenCalled()
+    },
+  )
 })

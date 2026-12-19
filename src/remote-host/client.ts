@@ -226,6 +226,7 @@ import {
   relayInstallOverWsl,
   runWsl,
   startSystemdServiceScript,
+  WSL_KEEPALIVE_STOP_TIMEOUT_MS,
   WslForward,
   WslKeepalive,
   wslSetupScript,
@@ -288,6 +289,12 @@ const MAX_QUEUED = 1000
 
 /** How long a try through SSH has, which may log in through jump hosts first. */
 const SSH_TIMEOUT_MS = 45_000
+
+/** Interval (ms) between WSL cold-start port probes while a freshly launched daemon boots. */
+const WSL_COLD_START_PROBE_INTERVAL_MS = 500
+
+/** Maximum additional WSL cold-start port probes on initial boot/restart before backing off. */
+const WSL_COLD_START_PROBES = 10
 
 /** How `kettu ssh-setup` exits when the daemon is not running, as `kettu status` does. */
 const NOT_RUNNING = 3
@@ -473,6 +480,12 @@ export interface HostClientOptions {
   wsl?: WslProgram
   /** How long a WSL bridge dial may wait for a finished handshake. */
   wslTimeoutMs?: number
+  /** How long stopping a WSL keepalive waits for its child tree to exit before continuing. */
+  wslKeepaliveStopTimeoutMs?: number
+  /** Interval (ms) between WSL cold-start port probes while a newly started daemon boots. */
+  wslProbeIntervalMs?: number
+  /** Maximum additional WSL cold-start port probes before falling back to retry backoff. */
+  wslColdStartProbes?: number
   /** Reports spawned/exited `wsl.exe` PIDs to Main for crash-orphan cleanup. */
   onWslPid?: WslPidListener
   /** Optional override for local-download + WSL-pipe install fallback. */
@@ -871,8 +884,12 @@ class HostLink {
   private readonly p2pBackoff: P2pBackoff
   /** Active keepalive / non-systemd daemon supervisor for a local WSL 2 host. */
   private wslKeepalive: WslKeepalive | null = null
+  /** Previously stopped keepalive instances that still have exiting child processes. */
+  private readonly stoppingWslKeepalives = new Set<WslKeepalive>()
   /** Non-null when a local WSL 2 host is intentionally idle, manually disconnected, or tripped. */
   private wslPause: WslPauseReason | null = null
+  /** Active maintenance tokens (update/uninstall); non-empty suspends auto-reconnect and keepalive respawn. */
+  private readonly wslMaintenance = new Set<symbol>()
 
   constructor(
     private readonly client: HostClient,
@@ -904,6 +921,10 @@ class HostLink {
 
   private get host(): KnownHost | null {
     return this.client.options.hosts.get(this.id)
+  }
+
+  private get wslMaintaining(): boolean {
+    return this.wslMaintenance.size > 0
   }
 
   private nextStream(): number {
@@ -965,6 +986,7 @@ class HostLink {
       }
       return
     }
+    if (this.host?.wsl && (this.wslPause !== null || this.wslMaintaining)) return
     this.failures = 0
     this.set({ state: 'connecting' })
     void this.connect()
@@ -976,7 +998,7 @@ class HostLink {
    */
   wake(): void {
     this.p2pBackoff.reset()
-    if (this.host?.wsl && this.wslPause !== null) return
+    if (this.host?.wsl && (this.wslPause !== null || this.wslMaintaining)) return
     const session = this.session
     if (this.closed || !session?.open) return this.retry()
     session.pingNow()
@@ -986,7 +1008,7 @@ class HostLink {
   /** Tries now, as after the computer woke, unless the host said not to. */
   retry(): void {
     if (this.closed || this.session || this.trying) return
-    if (this.host?.wsl && this.wslPause !== null) return
+    if (this.host?.wsl && (this.wslPause !== null || this.wslMaintaining)) return
     if (this.stoppedFor('removed', 'update_client', 'other_account')) return
     this.failures = 0
     this.cancel()
@@ -1010,9 +1032,48 @@ class HostLink {
     await this.connect()
   }
 
+  /**
+   * Suspends auto-reconnect, cancels pending timers/dials, and drops any live session for a local
+   * WSL 2 host while update or uninstall runs.
+   */
+  beginWslMaintenance(): symbol {
+    const token = Symbol('wsl-maintenance')
+    this.wslMaintenance.add(token)
+    this.cancel()
+    this.drop()
+    this.lose()
+    if (this.host?.wsl && !this.stoppedFor('removed', 'update_client', 'other_account')) {
+      this.set(
+        this.wslPause !== null
+          ? { state: 'offline', wslPaused: this.wslPause }
+          : { state: 'offline' },
+      )
+    }
+    return token
+  }
+
+  /**
+   * Ends WSL maintenance suspension for `token`. When `resume` is true and no other maintenance
+   * token remains active, resumes normal connection behavior while honoring any `wslPause`.
+   */
+  endWslMaintenance(token: symbol, options?: { resume?: boolean }): void {
+    if (!this.wslMaintenance.delete(token)) return
+    if (this.wslMaintaining || this.closed || !this.host?.wsl) return
+    if (!options?.resume) return
+    if (this.wslPause !== null) {
+      this.set({ state: 'offline', wslPaused: this.wslPause })
+      return
+    }
+    if (this.stoppedFor('removed', 'update_client', 'other_account')) return
+    this.failures = 0
+    this.askedPort = false
+    this.set({ state: 'connecting' })
+    void this.connect()
+  }
+
   /** Explicitly wakes a local WSL 2 host, acquires its keepalive handle, and connects. */
-  async wakeWslNow(): Promise<void> {
-    if (this.closed) return
+  async wakeWslNow(options?: { forceRestartKeepalive?: boolean }): Promise<void> {
+    if (this.closed || this.wslMaintaining) return
     const wsl = this.host?.wsl
     if (!wsl) return
     if (this.stoppedFor('removed', 'update_client', 'other_account')) return
@@ -1020,7 +1081,15 @@ class HostLink {
     this.askedPort = false
     this.failures = 0
     this.cancel()
-    this.ensureWslKeepalive(wsl).resetCircuit()
+    if (options?.forceRestartKeepalive) {
+      this.drop()
+      this.lose()
+      await this.stopWslKeepalive()
+      if (this.closed || this.wslMaintaining || this.wslPause !== null) return
+    }
+    const currentWsl = this.host?.wsl
+    if (!currentWsl) return
+    this.ensureWslKeepalive(currentWsl).resetCircuit()
     if (this.session?.open) return
     this.set({ state: 'connecting' })
     await this.connect()
@@ -1033,19 +1102,42 @@ class HostLink {
     this.cancel()
     this.drop()
     this.lose()
-    this.stopWslKeepalive()
+    this.detachWslKeepalive()
     this.set({ state: 'offline', wslPaused: 'disconnected' })
   }
 
-  /** Releases Kettu's keepalive handle temporarily (e.g. before managed-run update/uninstall). */
-  stopWslKeepalive(): void {
-    this.wslKeepalive?.stop()
+  private detachWslKeepalive(): void {
+    const keepalive = this.wslKeepalive
     this.wslKeepalive = null
+    if (keepalive) this.trackStoppingWslKeepalive(keepalive)
+  }
+
+  private trackStoppingWslKeepalive(keepalive: WslKeepalive): void {
+    keepalive.stop()
+    if (!keepalive.hasLiveChildren) return
+    this.stoppingWslKeepalives.add(keepalive)
+    void keepalive.waitForLiveExits().finally(() => {
+      this.stoppingWslKeepalives.delete(keepalive)
+    })
+  }
+
+  /**
+   * Releases Kettu's keepalive handle temporarily and waits for its child tree (and any
+   * previously stopped keepalive children for this host) to exit, bounded by `timeoutMs`.
+   */
+  async stopWslKeepalive(timeoutMs: number = this.client.wslKeepaliveStopTimeoutMs): Promise<void> {
+    this.detachWslKeepalive()
+    if (this.stoppingWslKeepalives.size === 0) return
+    const pending = [...this.stoppingWslKeepalives]
+    await Promise.all(pending.map((item) => item.stopAndWait(timeoutMs)))
+    for (const item of pending) {
+      this.stoppingWslKeepalives.delete(item)
+    }
   }
 
   /** Applies an updated WSL startup policy; wakes an idle host when switched to `on_launch`. */
   wslStartupChanged(startup: WslStartupMode): void {
-    if (this.closed || !this.host?.wsl) return
+    if (this.closed || !this.host?.wsl || this.wslMaintaining) return
     if (startup === 'on_launch' && this.wslPause === 'idle') {
       void this.wakeWslNow()
     }
@@ -1053,7 +1145,7 @@ class HostLink {
 
   private ensureWslKeepalive(route: WslRoute, adoptExisting?: WslKeepalive | null): WslKeepalive {
     if (adoptExisting && adoptExisting !== this.wslKeepalive) {
-      this.wslKeepalive?.stop()
+      if (this.wslKeepalive) this.trackStoppingWslKeepalive(this.wslKeepalive)
       this.wslKeepalive = adoptExisting
     }
     if (!this.wslKeepalive) {
@@ -1063,13 +1155,13 @@ class HostLink {
         managedRun: route.managedRun === true,
         onPid: this.client.options.onWslPid,
         onUnexpectedExit: (_code, tripped) => {
-          if (this.closed || this.wslPause !== null) return
+          if (this.closed || this.wslPause !== null || this.wslMaintaining) return
           if (tripped) {
             this.wslPause = 'stopped_externally'
             this.cancel()
             this.drop()
             this.lose()
-            this.stopWslKeepalive()
+            this.detachWslKeepalive()
             this.set({ state: 'offline', wslPaused: 'stopped_externally' })
             this.client.options.log(
               'warn',
@@ -1078,7 +1170,7 @@ class HostLink {
             return
           }
           // Re-acquire keepalive if the distro restarted unexpectedly and we are still active.
-          if (this.host?.wsl && !this.closed && this.wslPause === null) {
+          if (this.host?.wsl && !this.closed && this.wslPause === null && !this.wslMaintaining) {
             this.wslKeepalive?.ensure()
           }
         },
@@ -1199,13 +1291,18 @@ class HostLink {
   /** Forgotten, or the client stops: the connection ends and is not tried again. */
   close(): void {
     this.closed = true
+    this.wslMaintenance.clear()
     this.cancel()
     this.compares.stop()
     if (this.joinTimer) clearTimeout(this.joinTimer)
     this.joinTimer = null
     this.clearFailbackTimer()
     this.clearDaemonAttachTimer()
-    this.stopWslKeepalive()
+    if (this.wslKeepalive) {
+      this.wslKeepalive.stop()
+      this.wslKeepalive = null
+    }
+    this.stoppingWslKeepalives.clear()
     this.drop()
     this.lose()
   }
@@ -1235,6 +1332,7 @@ class HostLink {
   private async connect(): Promise<void> {
     const host = this.host
     if (this.closed || this.session || this.trying || !host || host.removed) return
+    if (host.wsl && this.wslMaintaining) return
     if (host.wsl && this.wslPause !== null) {
       this.set({ state: 'offline', wslPaused: this.wslPause })
       return
@@ -1919,24 +2017,43 @@ class HostLink {
 
   /**
    * Probes the WSL distro after a refused/missed dial: starts `kettu.service` if systemd is up
-   * and the daemon hasn't booted yet, updates the loopback port or `managedRun` mode if changed,
-   * and immediately retries once.
+   * and the daemon hasn't booted yet, polls through the cold-start window when Kettu supervises
+   * `kettu run` directly, updates the loopback port or `managedRun` mode if changed, and retries.
    */
   private async askWslPort(route: WslRoute): Promise<void> {
     this.askedPort = true
     const trying = (this.trying = new AbortController())
     let setup = await this.client.wslSetup(route.distro, null, trying.signal)
     if (this.trying !== trying) return
-    if (setup && !setup.report.host && setup.report.systemd === true && setup.report.version) {
-      await runWsl(this.client.wsl, route.distro, startSystemdServiceScript(), {
-        timeoutMs: SETUP_TIMEOUT_MS,
-        signal: trying.signal,
-      })
-      if (this.trying !== trying) return
-      setup = await this.client.wslSetup(route.distro, null, trying.signal)
-      if (this.trying !== trying) return
+    if (setup && !setup.report.host && setup.report.version) {
+      if (setup.report.systemd === true) {
+        await runWsl(this.client.wsl, route.distro, startSystemdServiceScript(), {
+          timeoutMs: SETUP_TIMEOUT_MS,
+          signal: trying.signal,
+        })
+        if (this.trying !== trying) return
+        const probes = this.failures === 0 ? Math.min(4, this.client.wslColdStartProbes) : 1
+        for (let attempt = 0; attempt < probes && !setup?.report.host; attempt++) {
+          if (attempt > 0) await sleep(this.client.wslProbeIntervalMs, trying.signal)
+          if (this.trying !== trying) return
+          setup = await this.client.wslSetup(route.distro, null, trying.signal)
+          if (this.trying !== trying) return
+        }
+      } else if (setup.report.systemd === false || route.managedRun) {
+        if (!this.wslMaintaining && this.wslPause === null) {
+          this.ensureWslKeepalive({ ...route, managedRun: true })
+        }
+        const probes = this.failures === 0 ? this.client.wslColdStartProbes : 0
+        for (let attempt = 0; attempt < probes && !setup?.report.host; attempt++) {
+          await sleep(this.client.wslProbeIntervalMs, trying.signal)
+          if (this.trying !== trying) return
+          setup = await this.client.wslSetup(route.distro, null, trying.signal)
+          if (this.trying !== trying) return
+        }
+      }
     }
     this.trying = null
+    if (this.closed || this.wslMaintaining) return
     const info = setup?.report.host
     const host = this.host
     if (host?.wsl && info && info.publicKey === host.publicKey) {
@@ -1954,6 +2071,7 @@ class HostLink {
       }
       return this.connect()
     }
+    if (!info) this.askedPort = false
     this.failed()
   }
 
@@ -2383,6 +2501,10 @@ class HostLink {
     // A move or a promotion that failed before its welcome leaves the session the host kept.
     const taking = this.taking === session
     if (taking) this.taking = null
+    if (this.host?.wsl && this.wslMaintaining) {
+      if (welcomed || taking) this.lose()
+      return
+    }
     const { hosts } = this.client.options
     if (welcomed) hosts.online(this.id)
     if (reason === null) {
@@ -2613,6 +2735,7 @@ class HostLink {
     // A host that needs an update keeps saying so, and waits the longest, between its tries.
     if (this.stoppedFor('update_host')) return this.schedule(MAX_RETRY_MS)
     if (this.stoppedFor('other_account')) return this.schedule(TURNED_AWAY_MS)
+    if (this.host?.wsl && this.wslMaintaining) return
     if (this.host?.wsl && this.wslPause !== null) {
       return this.set({ state: 'offline', wslPaused: this.wslPause })
     }
@@ -2630,6 +2753,7 @@ class HostLink {
 
   private schedule(delay: number): void {
     if (this.closed) return
+    if (this.host?.wsl && this.wslMaintaining) return
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
       this.timer = null
@@ -4202,54 +4326,74 @@ class WslManaging {
       if (report.service === false && !this.route.managedRun && !managedRun) {
         return wslManageFailure('update_foreground')
       }
-      if (this.route.managedRun || managedRun) {
-        this.client.stopWslKeepalive(this.host.id)
-      }
-      let plan: { script: string; checksums?: string }
+      const maintenance = this.client.beginWslMaintenance(this.host.id)
+      let installedOk = false
       try {
-        plan = await this.client.installPlan(wanted, this.signal, { noService: managedRun })
-      } catch (error) {
-        return this.signal.aborted
-          ? WSL_STOPPED
-          : wslManageFailure('wsl_install', lastLines((error as Error).message))
-      }
-      let install = await runWsl(this.client.wsl, this.route.distro, plan.script, {
-        timeoutMs: INSTALL_TIMEOUT_MS,
-        signal: this.signal,
-      })
-      if (!install) return WSL_STOPPED
-      const failed = wslRunFailure(install)
-      if (failed) return failed
-      if (install.code !== 0 && isWslDownloadFailure(install)) {
-        const relayed = await this.client.relayWslInstall({
-          distro: this.route.distro,
-          version: wanted,
-          system: report.system,
-          noService: managedRun,
-          checksums: plan.checksums,
+        if (this.route.managedRun || managedRun) {
+          await this.client.stopWslKeepalive(this.host.id)
+          if (this.signal.aborted) return WSL_STOPPED
+        }
+        let plan: { script: string; checksums?: string }
+        try {
+          plan = await this.client.installPlan(wanted, this.signal, { noService: managedRun })
+        } catch (error) {
+          return this.signal.aborted
+            ? WSL_STOPPED
+            : wslManageFailure('wsl_install', lastLines((error as Error).message))
+        }
+        let install = await runWsl(this.client.wsl, this.route.distro, plan.script, {
+          timeoutMs: INSTALL_TIMEOUT_MS,
           signal: this.signal,
         })
-        if (!relayed) return WSL_STOPPED
-        const relayFailed = wslRunFailure(relayed)
-        if (relayFailed) return relayFailed
-        install = relayed
+        if (!install) return WSL_STOPPED
+        const failed = wslRunFailure(install)
+        if (failed) return failed
+        if (install.code !== 0 && isWslDownloadFailure(install)) {
+          const relayed = await this.client.relayWslInstall({
+            distro: this.route.distro,
+            version: wanted,
+            system: report.system,
+            noService: managedRun,
+            checksums: plan.checksums,
+            signal: this.signal,
+          })
+          if (!relayed) return WSL_STOPPED
+          const relayFailed = wslRunFailure(relayed)
+          if (relayFailed) return relayFailed
+          install = relayed
+        }
+        if (install.code !== 0) {
+          const output = `${install.stdout}\n${install.stderr}`
+          return wslManageFailure(
+            isWslUnsupportedInstallOutput(output) ? 'wsl_unsupported' : 'wsl_install',
+            lastLines(output),
+          )
+        }
+        const currentRoute = this.client.options.hosts.get(this.host.id)?.wsl ?? this.route
+        this.client.options.hosts.update(this.host.id, {
+          wsl: {
+            ...currentRoute,
+            ...(managedRun ? { managedRun: true } : { managedRun: undefined }),
+          },
+        })
+        installedOk = true
+      } finally {
+        this.client.endWslMaintenance(this.host.id, maintenance, { resume: !installedOk })
       }
-      if (install.code !== 0) {
-        const output = `${install.stdout}\n${install.stderr}`
-        return wslManageFailure(
-          isWslUnsupportedInstallOutput(output) ? 'wsl_unsupported' : 'wsl_install',
-          lastLines(output),
-        )
-      }
+    } else if ((this.route.managedRun === true) !== managedRun) {
+      const currentRoute = this.client.options.hosts.get(this.host.id)?.wsl ?? this.route
       this.client.options.hosts.update(this.host.id, {
         wsl: {
-          ...this.route,
+          ...currentRoute,
           ...(managedRun ? { managedRun: true } : { managedRun: undefined }),
         },
       })
     }
 
-    await this.client.wakeWsl(this.host.id)
+    if (this.signal.aborted) return WSL_STOPPED
+    await this.client.wakeWsl(this.host.id, {
+      forceRestartKeepalive: needsInstall && (this.route.managedRun === true || managedRun),
+    })
     return { ok: true }
   }
 
@@ -4262,24 +4406,30 @@ class WslManaging {
         return wslManageFailure('other_host')
       }
     }
-    if (this.route.managedRun) {
-      this.client.stopWslKeepalive(this.host.id)
+    const maintenance = this.client.beginWslMaintenance(this.host.id)
+    let removed = false
+    try {
+      await this.client.stopWslKeepalive(this.host.id)
+      if (this.signal.aborted) return WSL_STOPPED
+      const run = await runWsl(this.client.wsl, this.route.distro, uninstallRun(data), {
+        timeoutMs: SETUP_TIMEOUT_MS,
+        signal: this.signal,
+      })
+      if (!run) return WSL_STOPPED
+      const failed = wslRunFailure(run)
+      if (failed) return failed
+      const report = parseUninstallReport(run.stdout)
+      if (report.foreign) return wslManageFailure('uninstall_foreign', report.foreign)
+      if (report.running) return wslManageFailure('uninstall_running')
+      if (report.done && run.code === 0) {
+        await this.client.remove(this.host.id)
+        removed = true
+        return { ok: true }
+      }
+      return wslManageFailure('uninstall_failed', lastLines(`${run.stdout}\n${run.stderr}`))
+    } finally {
+      this.client.endWslMaintenance(this.host.id, maintenance, { resume: !removed })
     }
-    const run = await runWsl(this.client.wsl, this.route.distro, uninstallRun(data), {
-      timeoutMs: SETUP_TIMEOUT_MS,
-      signal: this.signal,
-    })
-    if (!run) return WSL_STOPPED
-    const failed = wslRunFailure(run)
-    if (failed) return failed
-    const report = parseUninstallReport(run.stdout)
-    if (report.foreign) return wslManageFailure('uninstall_foreign', report.foreign)
-    if (report.running) return wslManageFailure('uninstall_running')
-    if (report.done && run.code === 0) {
-      await this.client.remove(this.host.id)
-      return { ok: true }
-    }
-    return wslManageFailure('uninstall_failed', lastLines(`${run.stdout}\n${run.stderr}`))
   }
 
   private async setup(
@@ -4315,6 +4465,9 @@ export class HostClient {
   readonly timeoutMs: number
   readonly sshTimeoutMs: number
   readonly wslTimeoutMs: number
+  readonly wslKeepaliveStopTimeoutMs: number
+  readonly wslProbeIntervalMs: number
+  readonly wslColdStartProbes: number
   readonly ssh: SshProgram
   readonly wsl: WslProgram
   readonly installScript: (version: string, signal: AbortSignal) => Promise<string>
@@ -4364,6 +4517,10 @@ export class HostClient {
     this.timeoutMs = options.timeoutMs ?? PAIR_HOST_TIMEOUT_MS
     this.sshTimeoutMs = options.sshTimeoutMs ?? SSH_TIMEOUT_MS
     this.wslTimeoutMs = options.wslTimeoutMs ?? SSH_TIMEOUT_MS
+    this.wslKeepaliveStopTimeoutMs =
+      options.wslKeepaliveStopTimeoutMs ?? WSL_KEEPALIVE_STOP_TIMEOUT_MS
+    this.wslProbeIntervalMs = options.wslProbeIntervalMs ?? WSL_COLD_START_PROBE_INTERVAL_MS
+    this.wslColdStartProbes = options.wslColdStartProbes ?? WSL_COLD_START_PROBES
     this.ssh = options.ssh ?? SYSTEM_SSH
     this.wsl = options.wsl ?? defaultWslProgram()
     const signedRequests = (signal: AbortSignal) => ({
@@ -6357,9 +6514,24 @@ export class HostClient {
     }
   }
 
+  /**
+   * Suspends auto-reconnect, cancels pending timers/dials, and drops active sessions and data
+   * lanes for a local WSL 2 host while update or uninstall runs.
+   */
+  beginWslMaintenance(id: string): symbol | null {
+    this.dataLanes.closeHost(id)
+    return this.links.get(id)?.beginWslMaintenance() ?? null
+  }
+
+  /** Ends WSL maintenance suspension started by `beginWslMaintenance`. */
+  endWslMaintenance(id: string, token: symbol | null, options?: { resume?: boolean }): void {
+    if (!token) return
+    this.links.get(id)?.endWslMaintenance(token, options)
+  }
+
   /** Explicitly wakes a local WSL 2 host and waits for its connection try to settle. */
-  wakeWsl(id: string): Promise<void> {
-    return this.links.get(id)?.wakeWslNow() ?? Promise.resolve()
+  wakeWsl(id: string, options?: { forceRestartKeepalive?: boolean }): Promise<void> {
+    return this.links.get(id)?.wakeWslNow(options) ?? Promise.resolve()
   }
 
   /** Explicitly disconnects a local WSL 2 host and releases its keepalive handle. */
@@ -6367,9 +6539,9 @@ export class HostClient {
     this.links.get(id)?.disconnectWslNow()
   }
 
-  /** Stops Kettu's keepalive handle for a local WSL 2 host without forgetting the host. */
-  stopWslKeepalive(id: string): void {
-    this.links.get(id)?.stopWslKeepalive()
+  /** Stops Kettu's keepalive handle for a local WSL 2 host and waits for its child tree to exit. */
+  stopWslKeepalive(id: string, timeoutMs?: number): Promise<void> {
+    return this.links.get(id)?.stopWslKeepalive(timeoutMs) ?? Promise.resolve()
   }
 
   /** Updates the startup policy of a local WSL 2 host. */

@@ -575,6 +575,7 @@ export class WslForward {
 
 export const WSL_CIRCUIT_WINDOW_MS = 30_000
 export const WSL_CIRCUIT_MAX_EXITS = 3
+export const WSL_KEEPALIVE_STOP_TIMEOUT_MS = 5_000
 
 export interface WslKeepaliveOptions {
   program: WslProgram
@@ -592,6 +593,8 @@ interface WslKeepaliveHandle {
   readonly child: ChildProcess
   trackedPid: number | null
   stoppedIntentionally: boolean
+  readonly exited: Promise<void>
+  readonly markExited: () => void
 }
 
 /**
@@ -599,11 +602,13 @@ interface WslKeepaliveHandle {
  * - With systemd: `exec /bin/sleep infinity` (prevents WSLService idle shutdown when terminals close).
  * - Without systemd (`managedRun`): `exec "$k" run` (supervises the daemon and keeps WSL alive).
  *
- * Stopping only kills this instance's own child process tree — never `wsl --shutdown` / `--terminate`.
+ * Stopping only kills this instance's own child process tree -- never `wsl --shutdown` / `--terminate`.
  * Includes an external-termination circuit breaker (3 unexpected exits within 30s).
  */
 export class WslKeepalive {
   private current: WslKeepaliveHandle | null = null
+  /** Every spawned handle that has not yet emitted `exit` or `error` (including stopped ones). */
+  private readonly live = new Set<WslKeepaliveHandle>()
   private unexpectedExits: number[] = []
   private managedRun: boolean
 
@@ -617,6 +622,10 @@ export class WslKeepalive {
 
   get isManagedRun(): boolean {
     return this.managedRun
+  }
+
+  get hasLiveChildren(): boolean {
+    return this.live.size > 0
   }
 
   setManagedRun(managedRun: boolean): void {
@@ -659,12 +668,19 @@ export class WslKeepalive {
     })
     child.stdin?.on('error', () => {})
 
+    let resolveExited!: () => void
+    const exited = new Promise<void>((resolve) => {
+      resolveExited = resolve
+    })
     const handle: WslKeepaliveHandle = {
       child,
       trackedPid: null,
       stoppedIntentionally: false,
+      exited,
+      markExited: resolveExited,
     }
     this.current = handle
+    this.live.add(handle)
 
     const untrack = (): void => {
       if (handle.trackedPid !== null) {
@@ -672,6 +688,13 @@ export class WslKeepalive {
         handle.trackedPid = null
         this.options.onPid?.(pid, false)
       }
+    }
+
+    const settle = (): void => {
+      if (this.current === handle) this.current = null
+      this.live.delete(handle)
+      untrack()
+      handle.markExited()
     }
 
     child.once('spawn', () => {
@@ -686,13 +709,11 @@ export class WslKeepalive {
     })
 
     child.once('error', () => {
-      if (this.current === handle) this.current = null
-      untrack()
+      settle()
     })
 
     child.once('exit', (code) => {
-      if (this.current === handle) this.current = null
-      untrack()
+      settle()
       if (handle.stoppedIntentionally) return
       const now = (this.options.now ?? Date.now)()
       this.unexpectedExits = this.unexpectedExits.filter((ts) => now - ts <= WSL_CIRCUIT_WINDOW_MS)
@@ -714,6 +735,34 @@ export class WslKeepalive {
       // Ignore closed pipe.
     }
     killWslChildTree(handle.child, this.options.platform)
+  }
+
+  /**
+   * Stops the active keepalive handle (if any) and waits for all live child processes owned by
+   * this instance to exit, bounded by `timeoutMs` so callers never hang.
+   */
+  async stopAndWait(timeoutMs: number = WSL_KEEPALIVE_STOP_TIMEOUT_MS): Promise<void> {
+    this.stop()
+    const pending = [...this.live].map((handle) => handle.exited)
+    if (pending.length === 0 || timeoutMs <= 0) return
+    const waitAll = Promise.all(pending).then(() => undefined)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    try {
+      await Promise.race([
+        waitAll,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs)
+        }),
+      ])
+    } finally {
+      if (timer !== null) clearTimeout(timer)
+    }
+  }
+
+  /** Resolves once every currently live child handle has emitted `exit` or `error`. */
+  waitForLiveExits(): Promise<void> {
+    const pending = [...this.live].map((handle) => handle.exited)
+    return pending.length === 0 ? Promise.resolve() : Promise.all(pending).then(() => undefined)
   }
 }
 
