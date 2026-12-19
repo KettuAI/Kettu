@@ -796,6 +796,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       botChannelSecrets: {},
     }
     let hasMarketSecretsChange = false
+    const marketSecretsUpsertIds: string[] = []
     const sshSecretsUpserts: Array<{
       itemId: string
       id: string
@@ -809,9 +810,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     let legacySingleOwnRelayEnabled: boolean | undefined = undefined
     let legacyOwnRelays: OwnRelayConfig[] | undefined = undefined
     let nextOwnRelayKey: string | null | undefined = undefined
-    const ownRelayKeyUpserts = new Map<string, string>()
+    const legacyOwnRelayKeyUpsertIds: string[] = []
+    const ownRelayKeyUpserts = new Map<string, { key: string; itemIds: string[] }>()
     const ownRelayKeyDeletes = new Set<string>()
     let nextCloudflareToken: string | null | undefined = undefined
+    const cloudflareTokenUpsertIds: string[] = []
 
     const ensureMcpServers = (): MarketServer[] => {
       if (!nextMcpServers) nextMcpServers = structuredClone(current.marketplace.mcp)
@@ -1061,27 +1064,42 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
       if (upsert.domain === 'secrets') {
         const sec = upsert.value as PortableSecretItem
-        if (!sec || typeof sec !== 'object') continue
+        if (!sec || typeof sec !== 'object') {
+          upsertOutcomes.push({
+            domain: 'secrets',
+            itemId: upsert.itemId,
+            status: 'failed',
+            reason: 'invalid_payload',
+          })
+          continue
+        }
         if (sec.kind === 'provider_key') {
           marketSecretsPatch.providerKeys[sec.providerId] = sec.apiKey
+          marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'mcp_values') {
           marketSecretsPatch.mcpValues[sec.serverId] = { ...sec.values }
+          marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'mcp_oauth') {
           marketSecretsPatch.mcpOauth[sec.serverId] = sec.state
+          marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'agent_env') {
           marketSecretsPatch.agentEnv[sec.agentId] = { ...sec.env }
+          marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'plugin_secret') {
           marketSecretsPatch.pluginSecrets[sec.pluginId] = { ...sec.values }
+          marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'bot_webhook_secret') {
           marketSecretsPatch.botWebhookSecrets[sec.entryId] = sec.secret
+          marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'bot_channel_secret') {
           marketSecretsPatch.botChannelSecrets[sec.connectionId] = { ...sec.values }
+          marketSecretsUpsertIds.push(upsert.itemId)
           hasMarketSecretsChange = true
         } else if (sec.kind === 'ssh_secret') {
           sshSecretsUpserts.push({
@@ -1097,14 +1115,34 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
               ? itemId.slice('service:own-relay-key:'.length)
               : 'default')
           if (relayId) {
-            ownRelayKeyUpserts.set(relayId, sec.accessKey)
+            const prev = ownRelayKeyUpserts.get(relayId)
+            ownRelayKeyUpserts.set(relayId, {
+              key: sec.accessKey,
+              itemIds: prev ? [...prev.itemIds, upsert.itemId] : [upsert.itemId],
+            })
             ownRelayKeyDeletes.delete(relayId)
-          }
-          if (relayId === 'default' || !sec.relayId) {
-            nextOwnRelayKey = sec.accessKey
+            if (relayId === 'default' || !sec.relayId) {
+              nextOwnRelayKey = sec.accessKey
+              legacyOwnRelayKeyUpsertIds.push(upsert.itemId)
+            }
+          } else {
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId: upsert.itemId,
+              status: 'failed',
+              reason: 'invalid_payload',
+            })
           }
         } else if (sec.kind === 'cloudflare_token') {
           nextCloudflareToken = sec.apiToken
+          cloudflareTokenUpsertIds.push(upsert.itemId)
+        } else {
+          upsertOutcomes.push({
+            domain: 'secrets',
+            itemId: upsert.itemId,
+            status: 'failed',
+            reason: 'invalid_payload',
+          })
         }
         continue
       }
@@ -1349,6 +1387,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           sshSecretsDeletes.push(itemId.slice('ssh-secret:'.length))
         } else if (itemId === 'service:own-relay-key') {
           nextOwnRelayKey = null
+          legacyOwnRelayKeyUpsertIds.length = 0
           ownRelayKeyDeletes.add('default')
           ownRelayKeyUpserts.delete('default')
         } else if (itemId.startsWith('service:own-relay-key:')) {
@@ -1356,10 +1395,14 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           if (relayId) {
             ownRelayKeyDeletes.add(relayId)
             ownRelayKeyUpserts.delete(relayId)
-            if (relayId === 'default') nextOwnRelayKey = null
+            if (relayId === 'default') {
+              nextOwnRelayKey = null
+              legacyOwnRelayKeyUpsertIds.length = 0
+            }
           }
         } else if (itemId === 'service:cloudflare-token') {
           nextCloudflareToken = null
+          cloudflareTokenUpsertIds.length = 0
         }
       } else if (del.domain === 'hosts-network') {
         if (itemId.startsWith('ssh-bookmark:')) {
@@ -1739,15 +1782,66 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
       }
     }
-    if (hasMarketSecretsChange && this.deps.marketKeys) {
-      await this.deps.marketKeys.applySyncSecrets(marketSecretsPatch).catch((error: unknown) => {
-        this.deps.log?.warn(`Failed to apply synced market secrets: ${errorMessage(error)}`)
-      })
+    if (hasMarketSecretsChange) {
+      if (!this.deps.marketKeys) {
+        if (marketSecretsUpsertIds.length > 0) {
+          this.deps.log?.warn(
+            `Skipped ${marketSecretsUpsertIds.length} synced market secret update(s) because MarketKeys is unavailable`,
+          )
+          for (const itemId of marketSecretsUpsertIds) {
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason: 'market_keys_unavailable',
+            })
+          }
+        }
+      } else if (this.deps.marketKeys.isReadOnly()) {
+        this.deps.log?.warn(
+          'Skipped synced market secrets update because market-keys.json is read-only',
+        )
+        for (const itemId of marketSecretsUpsertIds) {
+          upsertOutcomes.push({
+            domain: 'secrets',
+            itemId,
+            status: 'failed',
+            reason: 'market_keys_read_only',
+          })
+        }
+      } else {
+        try {
+          await this.deps.marketKeys.applySyncSecrets(marketSecretsPatch)
+        } catch (error: unknown) {
+          const reason = errorMessage(error)
+          this.deps.log?.warn(`Failed to apply synced market secrets: ${reason}`)
+          for (const itemId of marketSecretsUpsertIds) {
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason,
+            })
+          }
+        }
+      }
     }
     // Apply SSH secrets before credential metadata and bookmarks so private keys and passwords are
     // ready before SshVault emits updated snapshots and server credential bindings resolve cleanly.
-    if (this.deps.sshSecrets && sshSecretsUpserts.length > 0) {
-      if (this.deps.sshSecrets.isReadOnly()) {
+    if (sshSecretsUpserts.length > 0) {
+      if (!this.deps.sshSecrets) {
+        this.deps.log?.warn(
+          `Skipped ${sshSecretsUpserts.length} synced SSH secret update(s) because SshSecretsStore is unavailable`,
+        )
+        for (const item of sshSecretsUpserts) {
+          upsertOutcomes.push({
+            domain: 'secrets',
+            itemId: item.itemId,
+            status: 'failed',
+            reason: 'ssh_secrets_unavailable',
+          })
+        }
+      } else if (this.deps.sshSecrets.isReadOnly()) {
         this.deps.log?.warn(
           `Skipped ${sshSecretsUpserts.length} synced SSH secret update(s) because ssh-secrets.json is read-only`,
         )
@@ -1944,12 +2038,21 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
     if (this.deps.ownRelayKeys) {
-      for (const [relayId, key] of ownRelayKeyUpserts) {
-        await this.deps.ownRelayKeys.set(relayId, key).catch((error: unknown) => {
-          this.deps.log?.warn(
-            `Failed to apply synced own-relay key "${relayId}": ${errorMessage(error)}`,
-          )
-        })
+      for (const [relayId, entry] of ownRelayKeyUpserts) {
+        try {
+          await this.deps.ownRelayKeys.set(relayId, entry.key)
+        } catch (error: unknown) {
+          const reason = errorMessage(error)
+          this.deps.log?.warn(`Failed to apply synced own-relay key "${relayId}": ${reason}`)
+          for (const itemId of entry.itemIds) {
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason,
+            })
+          }
+        }
       }
       for (const relayId of ownRelayKeyDeletes) {
         await this.deps.ownRelayKeys.delete(relayId).catch((error: unknown) => {
@@ -1958,15 +2061,84 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           )
         })
       }
-    } else if (nextOwnRelayKey !== undefined && this.deps.ownRelayKey) {
-      await this.deps.ownRelayKey.write(nextOwnRelayKey).catch((error: unknown) => {
-        this.deps.log?.warn(`Failed to apply synced own-relay key: ${errorMessage(error)}`)
-      })
+    } else if (this.deps.ownRelayKey) {
+      if (nextOwnRelayKey !== undefined) {
+        try {
+          await this.deps.ownRelayKey.write(nextOwnRelayKey)
+        } catch (error: unknown) {
+          const reason = errorMessage(error)
+          this.deps.log?.warn(`Failed to apply synced own-relay key: ${reason}`)
+          for (const itemId of legacyOwnRelayKeyUpsertIds) {
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason,
+            })
+          }
+        }
+      }
+      const legacyHandled = new Set(legacyOwnRelayKeyUpsertIds)
+      for (const [relayId, entry] of ownRelayKeyUpserts) {
+        for (const itemId of entry.itemIds) {
+          if (legacyHandled.has(itemId)) continue
+          this.deps.log?.warn(
+            `Skipped synced own-relay key "${relayId}" because per-ID ownRelayKeys storage is unavailable`,
+          )
+          upsertOutcomes.push({
+            domain: 'secrets',
+            itemId,
+            status: 'failed',
+            reason: 'own_relay_keys_unavailable',
+          })
+        }
+      }
+    } else if (ownRelayKeyUpserts.size > 0) {
+      this.deps.log?.warn(
+        `Skipped ${ownRelayKeyUpserts.size} synced own-relay key update(s) because ownRelayKeys storage is unavailable`,
+      )
+      for (const entry of ownRelayKeyUpserts.values()) {
+        for (const itemId of entry.itemIds) {
+          upsertOutcomes.push({
+            domain: 'secrets',
+            itemId,
+            status: 'failed',
+            reason: 'own_relay_keys_unavailable',
+          })
+        }
+      }
     }
-    if (nextCloudflareToken !== undefined && this.deps.cloudflareToken) {
-      await this.deps.cloudflareToken.write(nextCloudflareToken).catch((error: unknown) => {
-        this.deps.log?.warn(`Failed to apply synced Cloudflare token: ${errorMessage(error)}`)
-      })
+    if (nextCloudflareToken !== undefined) {
+      if (!this.deps.cloudflareToken) {
+        if (cloudflareTokenUpsertIds.length > 0) {
+          this.deps.log?.warn(
+            'Skipped synced Cloudflare token update because Cloudflare token storage is unavailable',
+          )
+          for (const itemId of cloudflareTokenUpsertIds) {
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason: 'cloudflare_token_unavailable',
+            })
+          }
+        }
+      } else {
+        try {
+          await this.deps.cloudflareToken.write(nextCloudflareToken)
+        } catch (error: unknown) {
+          const reason = errorMessage(error)
+          this.deps.log?.warn(`Failed to apply synced Cloudflare token: ${reason}`)
+          for (const itemId of cloudflareTokenUpsertIds) {
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason,
+            })
+          }
+        }
+      }
     }
     if (this.deps.hostAliases) {
       for (const alias of hostAliasUpserts) {

@@ -389,11 +389,10 @@ export class Sharing {
         await this.keep(preferred.id, preferred.subdomain, trimmed)
         return
       }
-      log.warn('Synced Cloudflare token matched accounts with no workers.dev subdomain')
-      return
+      throw new Error('Synced Cloudflare token matched accounts with no workers.dev subdomain')
     }
     if ('failed' in result) {
-      log.warn(`Could not apply synced Cloudflare token: ${result.message ?? result.failed}`)
+      throw new Error(result.message ?? result.failed)
     }
   }
 

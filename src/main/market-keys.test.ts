@@ -530,6 +530,34 @@ describe('applySyncSecrets store limit parity', () => {
     const names = await readdir(dir)
     expect(names.some((name) => name.startsWith('market-keys.corrupt-'))).toBe(false)
   })
+
+  it('rejects applySyncSecrets with unavailable when loaded read-only and preserves disk file', async () => {
+    const seeded = await load()
+    await seeded.setProviderKey('deepseek', 'sk-keep-encrypted-on-disk')
+    const originalFile = await fileText()
+
+    const readOnlyKeys = await load({ cipher: cipher(false) })
+    expect(readOnlyKeys.isReadOnly()).toBe(true)
+
+    await expect(
+      readOnlyKeys.applySyncSecrets({
+        providerKeys: { openai: 'sk-remote-secret' },
+      }),
+    ).rejects.toMatchObject({ code: 'unavailable' })
+    expect(readOnlyKeys.contentsForHost().providerKeys).toBeUndefined()
+    expect(await fileText()).toBe(originalFile)
+
+    const newerText = '{"version":4,"encrypted":true,"contents":"x"}'
+    await writeFile(marketKeysFile(dir), newerText)
+    const newerKeys = await load()
+    expect(newerKeys.isReadOnly()).toBe(true)
+    await expect(
+      newerKeys.applySyncSecrets({
+        providerKeys: { openai: 'sk-remote-secret' },
+      }),
+    ).rejects.toMatchObject({ code: 'unavailable' })
+    expect(await fileText()).toBe(newerText)
+  })
 })
 
 describe('the secrets of plugins in the key store', () => {

@@ -847,7 +847,7 @@ export class MarketKeys {
     botChannelSecrets?: Record<string, Record<string, string> | null>
   }): Promise<void> {
     await this.run(async () => {
-      if (this.readOnly) return
+      if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
       const keys: Keys = new Map(Array.from(this.contents.keys, ([k, v]) => [k, new Map(v)]))
       const oauth = new Map(this.contents.oauth)
       const agentEnv: Keys = new Map(
