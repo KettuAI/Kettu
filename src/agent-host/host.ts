@@ -6917,6 +6917,8 @@ export class AgentHost {
         next.username !== oldServer.username ||
         next.signIn !== oldServer.signIn ||
         next.credentialId !== oldServer.credentialId ||
+        next.jumpServerId !== oldServer.jumpServerId ||
+        next.proxyJump !== oldServer.proxyJump ||
         hostKeyChanged
       ) {
         invalidated.push(oldServer.id)
