@@ -62,10 +62,12 @@ export function AttachmentTile({
             data-attachment-tile={image ? 'image' : 'file'}
             className={cn(
               'group/tile relative shrink-0 cursor-default rounded-2xl outline-none select-none focus-ring',
+              // Pure-length max-w-56 (no %) caps intrinsic width in auto-width flex items; narrow
+              // columns still shrink via the listitem max-w-full wrapper and img max-w-full.
               image
                 ? picture === 'large'
                   ? view.thumb
-                    ? 'inline-flex max-w-[min(calc(var(--spacing)*56),100%)] overflow-hidden rounded-code align-top'
+                    ? 'inline-flex max-w-56 overflow-hidden rounded-code align-top'
                     : 'h-16 w-23 rounded-code'
                   : view.thumb
                     ? 'inline-flex'
@@ -85,7 +87,7 @@ export function AttachmentTile({
                 draggable={false}
                 className={
                   picture === 'large'
-                    ? 'block max-h-40 max-w-[min(calc(var(--spacing)*56),100%)] min-h-12 min-w-12 rounded-[inherit] object-cover'
+                    ? 'block max-h-40 max-w-full min-h-12 min-w-12 rounded-[inherit] object-cover'
                     : 'block max-h-28 max-w-[min(calc(var(--spacing)*56),100%)] rounded-[inherit]'
                 }
               />
