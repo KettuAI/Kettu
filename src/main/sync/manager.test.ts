@@ -379,6 +379,7 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
           revision: string | null
           origin: string | null
           enabled: boolean
+          values?: InstalledKettuPlugin['values']
         }
         this.plugins.set(u.itemId, {
           id: `p${createHash('sha256').update(val.id).digest('hex').slice(0, 12)}`,
@@ -424,7 +425,7 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
           previous: null,
           held: null,
           updateError: null,
-          values: {},
+          values: structuredClone(val.values ?? {}),
           secretsSet: [],
         })
       } else if (u.domain === 'optional') {
@@ -4448,5 +4449,209 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     const retryRes = await manager.sync()
     expect(retryRes.status).toBe('ok')
     expect(retryRes.pushed).toBe(1)
+  })
+
+  it('syncs plugins with non-sensitive setting keys, skips only PEM-containing free-text items without tombstoning, and respects enabledDomains (#7542)', async () => {
+    const dirA = await makeTempDir('kettu-sync-7542-a-')
+    const dirB = await makeTempDir('kettu-sync-7542-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud')
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    const adapterA = new InMemoryHostAdapter()
+    const adapterB = new InMemoryHostAdapter()
+    const warningsA: string[] = []
+    let clock = 1_705_000_000_000
+
+    adapterA.settings = { appearance: { theme: 'dark' } }
+    adapterA.plugins.set('kettu:acme/cli-helper', {
+      id: 'p112233445566',
+      source: { kind: 'kettu', id: 'acme/cli-helper' },
+      development: false,
+      enabled: true,
+      installedAt: 1000,
+      updatedAt: 2000,
+      revision: '1.0.0',
+      origin: '@acme/cli-helper',
+      contents: {
+        name: 'cli-helper',
+        title: 'CLI Helper',
+        description: 'Plugin with common non-sensitive setting keys',
+        version: '1.0.0',
+        author: 'Acme',
+        homepage: null,
+        repository: null,
+        license: 'MIT',
+        titles: {},
+        descriptions: {},
+        kettu: null,
+        icon: null,
+        skills: [],
+        servers: [],
+        commands: [],
+        roles: [],
+        workflows: [],
+        themes: [],
+        templates: [],
+        script: null,
+        permissions: [],
+        events: [],
+        settings: [],
+        tools: [],
+        views: [],
+        mentions: [],
+        links: [],
+        hooks: false,
+        warnings: [],
+      },
+      kept: { skills: [], servers: [], workflows: [] },
+      previous: null,
+      held: null,
+      updateError: null,
+      values: {
+        binaryPath: '/opt/acme/bin/helper',
+        shellPath: '/bin/zsh',
+        configDir: '.acme-helper',
+        memory: true,
+        sessions: '12',
+        threads: '4',
+        accessToken: 'must-be-stripped-token',
+      },
+      secretsSet: [],
+    })
+    adapterA.memories.set('global:ssh-prose', {
+      kind: 'memory',
+      layer: 'global',
+      id: 'ssh-prose',
+      title: 'SSH prose guide',
+      description: 'Inline PEM reference',
+      body: 'Confirm keys start with `-----BEGIN RSA PRIVATE KEY-----` when debugging.',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1_705_000_000_001,
+    })
+    adapterA.memories.set('global:ssh-pem-block', {
+      kind: 'memory',
+      layer: 'global',
+      id: 'ssh-pem-block',
+      title: 'Example PEM block',
+      description: 'Should skip without blocking other domains',
+      body: 'Example:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0123456789abcdef0123456789abcdef\n-----END RSA PRIVATE KEY-----',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1_705_000_000_002,
+    })
+    adapterA.commandsRoles.set('command:clean-cmd', {
+      id: 'clean-cmd',
+      kind: 'command',
+      name: 'clean-cmd',
+      content: 'Run tests cleanly.',
+    })
+    adapterA.commandsRoles.set('command:pem-cmd', {
+      id: 'pem-cmd',
+      kind: 'command',
+      name: 'pem-cmd',
+      content: '-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-material',
+    })
+
+    const activeDomains: ConfigSyncDomain[] = ['settings', 'plugins', 'memory', 'commands-roles']
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-7542',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      keyStore: keyStoreA,
+      backend: vault,
+      adapter: adapterA,
+      enabledDomains: activeDomains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+      log: { warn: (msg) => warningsA.push(msg) },
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-7542',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      keyStore: keyStoreB,
+      backend: vault,
+      adapter: adapterB,
+      enabledDomains: activeDomains,
+      requireExecutableGate: false,
+      now: () => (clock += 100),
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    const pushA = await managerA.sync()
+    expect(pushA.status).toBe('ok')
+    expect(warningsA.some((w) => w.includes('global:ssh-pem-block'))).toBe(true)
+    expect(warningsA.some((w) => w.includes('command:pem-cmd'))).toBe(true)
+
+    const pullB = await managerB.sync()
+    expect(pullB.status).toBe('ok')
+    expect((adapterB.settings.appearance as Record<string, unknown>)?.theme).toBe('dark')
+    expect(adapterB.plugins.get('kettu:acme/cli-helper')?.values).toEqual({
+      binaryPath: '/opt/acme/bin/helper',
+      shellPath: '/bin/zsh',
+      configDir: '.acme-helper',
+      memory: true,
+      sessions: '12',
+      threads: '4',
+    })
+    expect(adapterB.memories.get('global:ssh-prose')?.body).toContain(
+      '-----BEGIN RSA PRIVATE KEY-----',
+    )
+    expect(adapterB.memories.has('global:ssh-pem-block')).toBe(false)
+    expect(adapterB.commandsRoles.has('command:clean-cmd')).toBe(true)
+    expect(adapterB.commandsRoles.has('command:pem-cmd')).toBe(false)
+
+    // Editing a previously-synced memory to contain a PEM block skips it without emitting a DELETE tombstone.
+    adapterA.memories.set('global:ssh-prose', {
+      kind: 'memory',
+      layer: 'global',
+      id: 'ssh-prose',
+      title: 'SSH prose guide',
+      description: 'Edited with PEM block',
+      body: '-----BEGIN RSA PRIVATE KEY-----\nlocal-only-secret',
+      source: { agentId: null, sessionId: null },
+      updatedAt: 1_705_000_000_999,
+    })
+    const editSyncA = await managerA.sync()
+    expect(editSyncA.status).toBe('ok')
+    expect(editSyncA.deleted).toBe(0)
+    const pullBAfterSkip = await managerB.sync()
+    expect(pullBAfterSkip.status).toBe('ok')
+    expect(adapterB.memories.has('global:ssh-prose')).toBe(true)
+
+    // Disabling a broken domain isolates it so remaining enabled domains keep syncing.
+    adapterA.secretsVault = {
+      sshSecrets: {
+        bad: {
+          privateKey: 'ok',
+          hostIdentityKey: 'forbidden-ed25519-private',
+        } as unknown as { privateKey: string },
+      },
+    }
+    const disabledSecretsSync = await managerA.sync()
+    expect(disabledSecretsSync.status).toBe('ok')
+
+    // Re-enabling secrets triggers the vault guard; turning it back off recovers other domains immediately.
+    managerA.updateDomainConfig([...activeDomains, 'secrets'], {
+      botPersonas: false,
+      routines: false,
+      sshBookmarks: false,
+      modelProviders: false,
+    })
+    const enabledSecretsSync = await managerA.sync()
+    expect(enabledSecretsSync.status).toBe('error')
+    expect(enabledSecretsSync.error).toContain('forbidden identity key')
+
+    managerA.updateDomainConfig(activeDomains, {
+      botPersonas: false,
+      routines: false,
+      sshBookmarks: false,
+      modelProviders: false,
+    })
+    ;(adapterA.settings.appearance as Record<string, unknown>).theme = 'light'
+    const recoveredSync = await managerA.sync()
+    expect(recoveredSync.status).toBe('ok')
+    expect(recoveredSync.pushed).toBeGreaterThanOrEqual(1)
   })
 })
