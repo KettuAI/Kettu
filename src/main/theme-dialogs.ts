@@ -14,6 +14,7 @@ import {
   type ThemeTweakAssetResult,
 } from '@shared/theme-tweaks'
 import { THEME_ASSET_MAX_BYTES, themeSlug, type ThemeInstallResult } from '@shared/themes'
+import { writeExportFileAtomic } from './export-write'
 import { t } from './i18n'
 import {
   readCapped,
@@ -98,7 +99,7 @@ export async function exportThemeFile(
     ? await dialog.showSaveDialog(window, options)
     : await dialog.showSaveDialog(options)
   if (result.canceled || !result.filePath) return null
-  await writeFile(result.filePath, text as string, 'utf8')
+  await writeExportFileAtomic(result.filePath, text as string)
   return result.filePath
 }
 
@@ -182,7 +183,7 @@ export async function exportThemePackage(
       : await dialog.showSaveDialog(dialogOpts)
     if (result.canceled || !result.filePath) return { status: 'cancelled' }
     const zipBytes = await zipThemePackageFiles(built.pkg.files)
-    await writeFile(result.filePath, zipBytes)
+    await writeExportFileAtomic(result.filePath, zipBytes)
     return {
       status: 'exported',
       path: result.filePath,
