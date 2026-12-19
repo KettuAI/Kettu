@@ -5,8 +5,13 @@ import {
   classifyCollapsedFolderSession,
   classifyCollapsedFolderTask,
   collectCollapsedFolderStatus,
+  collectSidebarCollapsibleScope,
   collectVisibleSidebarOrder,
+  hasAnyCollapsedSidebarGroup,
+  hasAnyOpenSidebarGroup,
   resolveParentRowExpansion,
+  setSidebarGroupsCollapsed,
+  toggleSidebarGroupCollapse,
   type CollapsedSessionNode,
   type CollapsedSidebarRow,
   type VisibleOrderHostEntry,
@@ -671,5 +676,173 @@ describe('resolveParentRowExpansion', () => {
         swarmActive: true,
       }),
     ).toEqual({ expanded: false, shouldLatch: false })
+  })
+})
+
+describe('toggleSidebarGroupCollapse', () => {
+  it('clears allRowsShown[key] when folding a project so reopening returns to 5 rows', () => {
+    const patch = toggleSidebarGroupCollapse(
+      {
+        collapsedProjects: { '/work/other': true },
+        allRowsShown: { '/work/alpha': true, '/work/beta': true },
+      },
+      '/work/alpha',
+    )
+
+    expect(patch).toEqual({
+      collapsedProjects: { '/work/other': true, '/work/alpha': true },
+      allRowsShown: { '/work/beta': true },
+    })
+  })
+
+  it('omits allRowsShown when folding a group without expanded rows or when reopening', () => {
+    const foldWithoutExpanded = toggleSidebarGroupCollapse(
+      {
+        collapsedProjects: {},
+        allRowsShown: { '/work/beta': true },
+      },
+      '/work/alpha',
+    )
+    expect(foldWithoutExpanded).toEqual({
+      collapsedProjects: { '/work/alpha': true },
+    })
+    expect('allRowsShown' in foldWithoutExpanded).toBe(false)
+
+    const reopen = toggleSidebarGroupCollapse(
+      {
+        collapsedProjects: { '/work/alpha': true },
+        allRowsShown: { '/work/beta': true },
+      },
+      '/work/alpha',
+    )
+    expect(reopen).toEqual({ collapsedProjects: {} })
+    expect('allRowsShown' in reopen).toBe(false)
+  })
+})
+
+describe('sidebar collapse/expand all groups helpers', () => {
+  it('collects projects, custom groups, Pinned, and No project while separating nested folders', () => {
+    const groupKey = projectGroupCollapseKey(null, 'core')
+    const noProj = noProjectGroupKey(null)
+    const scope = collectSidebarCollapsibleScope({
+      projectKeys: ['/work/pinned', '/work/grouped', '/work/ungrouped'],
+      customGroupKeys: [groupKey],
+      nestedProjectKeys: new Set(['/work/pinned', '/work/grouped']),
+      pinnedGroupKey: SIDEBAR_PINNED_GROUP,
+      noProjectGroupKey: noProj,
+      noProjectNestedInPinned: false,
+    })
+
+    expect(scope.allKeys).toEqual([
+      SIDEBAR_PINNED_GROUP,
+      groupKey,
+      noProj,
+      '/work/pinned',
+      '/work/grouped',
+      '/work/ungrouped',
+    ])
+    expect(scope.topLevelKeys).toEqual([SIDEBAR_PINNED_GROUP, groupKey, noProj, '/work/ungrouped'])
+  })
+
+  it('tracks open/collapsed state accurately across collapsed containers and mixed states', () => {
+    const groupKey = projectGroupCollapseKey(null, 'core')
+    const scope = collectSidebarCollapsibleScope({
+      projectKeys: ['/work/grouped', '/work/ungrouped'],
+      customGroupKeys: [groupKey],
+      nestedProjectKeys: new Set(['/work/grouped']),
+      pinnedGroupKey: SIDEBAR_PINNED_GROUP,
+      noProjectGroupKey: null,
+    })
+
+    // All top-level containers collapsed even though a nested project key is not explicitly marked.
+    const allTopCollapsed: Record<string, true> = {
+      [SIDEBAR_PINNED_GROUP]: true,
+      [groupKey]: true,
+      '/work/ungrouped': true,
+    }
+    expect(hasAnyOpenSidebarGroup(allTopCollapsed, scope)).toBe(false)
+    expect(hasAnyCollapsedSidebarGroup(allTopCollapsed, scope)).toBe(true)
+
+    // Mixed state: custom group is open while its child project is collapsed.
+    const mixed: Record<string, true> = {
+      [SIDEBAR_PINNED_GROUP]: true,
+      '/work/grouped': true,
+      '/work/ungrouped': true,
+    }
+    expect(hasAnyOpenSidebarGroup(mixed, scope)).toBe(true)
+    expect(hasAnyCollapsedSidebarGroup(mixed, scope)).toBe(true)
+
+    // Everything expanded.
+    expect(hasAnyOpenSidebarGroup({}, scope)).toBe(true)
+    expect(hasAnyCollapsedSidebarGroup({}, scope)).toBe(false)
+  })
+
+  it('collapses and expands all visible keys in scope while preserving Bots and other hosts', () => {
+    const groupKey = projectGroupCollapseKey(null, 'core')
+    const noProj = noProjectGroupKey(null)
+    const botsKey = 'bots:local'
+    const remoteProject = onRemoteHost('/remote/app')
+    const keys = [SIDEBAR_PINNED_GROUP, groupKey, noProj, '/work/a', '/work/b']
+
+    const collapsedPatch = setSidebarGroupsCollapsed(
+      {
+        collapsedProjects: { [botsKey]: true },
+        allRowsShown: { '/work/a': true, [remoteProject]: true },
+      },
+      keys,
+      true,
+    )
+    expect(collapsedPatch).toEqual({
+      collapsedProjects: {
+        [botsKey]: true,
+        [SIDEBAR_PINNED_GROUP]: true,
+        [groupKey]: true,
+        [noProj]: true,
+        '/work/a': true,
+        '/work/b': true,
+      },
+      allRowsShown: { [remoteProject]: true },
+    })
+
+    // Collapsing again when already collapsed and allRowsShown cleared is a no-op.
+    expect(
+      setSidebarGroupsCollapsed(
+        {
+          collapsedProjects: collapsedPatch!.collapsedProjects,
+          allRowsShown: collapsedPatch!.allRowsShown!,
+        },
+        keys,
+        true,
+      ),
+    ).toBeNull()
+
+    // Expanding removes only this scope's keys and keeps Bots and remote host state untouched.
+    const expandedPatch = setSidebarGroupsCollapsed(
+      {
+        collapsedProjects: {
+          ...collapsedPatch!.collapsedProjects,
+          [remoteProject]: true,
+        },
+        allRowsShown: {},
+      },
+      keys,
+      false,
+    )
+    expect(expandedPatch).toEqual({
+      collapsedProjects: {
+        [botsKey]: true,
+        [remoteProject]: true,
+      },
+    })
+    expect('allRowsShown' in expandedPatch!).toBe(false)
+
+    // Expanding an already expanded scope is a no-op.
+    expect(
+      setSidebarGroupsCollapsed(
+        { collapsedProjects: expandedPatch!.collapsedProjects, allRowsShown: {} },
+        keys,
+        false,
+      ),
+    ).toBeNull()
   })
 })

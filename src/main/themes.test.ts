@@ -7,15 +7,18 @@ import JSZip from 'jszip'
 import { afterEach, describe, expect, it } from 'vitest'
 import { PLUGIN_THEMES_VERSION } from '@shared/plugin-themes'
 import type { MarketCall, MarketListing } from '@shared/market-publish'
-import { BUILTIN_THEME_ID } from '@shared/themes'
+import { BUILTIN_THEME_ID, THEME_MAX_BYTES, THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import {
   checkThemeZipBytes,
+  readCapped,
+  readCappedHandle,
   readPluginThemes,
   readThemeFile,
   readThemeFolder,
   readThemePackageFolder,
   readThemeSources,
   ThemeStore,
+  type CappedReadHandle,
   type ThemeMarketClient,
 } from './themes'
 
@@ -568,6 +571,161 @@ describe('ThemeStore and theme package installation', () => {
     expect(await checkThemeZipBytes(badCrcZip)).toEqual({
       ok: false,
       error: { code: 'not-package', file: 'theme.css', line: 1 },
+    })
+  })
+
+  it('does not retain oversized backing ArrayBuffers when reading small theme package files', async () => {
+    const env = await makeEnv()
+    const pkgDir = path.join(env.root, 'small-files-pack')
+    await mkdir(path.join(pkgDir, 'assets'), { recursive: true })
+
+    const rawManifest = JSON.stringify({
+      kettuTheme: 2,
+      name: 'Small Files Pack',
+      version: '1.0.0',
+      dark: { colors: { 'bg-app': '#101218', 'text-primary': '#eef2f6' } },
+    })
+    const manifest = rawManifest.padEnd(1024, ' ')
+    await writeFile(path.join(pkgDir, 'theme.json'), manifest, 'utf8')
+
+    const svgPrefix =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/>'
+    const svgSuffix = '</svg>'
+    const svg = `${svgPrefix}${' '.repeat(1024 - svgPrefix.length - svgSuffix.length)}${svgSuffix}`
+    for (let i = 1; i <= 7; i++) {
+      await writeFile(path.join(pkgDir, 'assets', `icon-${i}.svg`), svg, 'utf8')
+    }
+
+    const res = await readThemePackageFolder(pkgDir)
+    expect(res.ok).toBe(true)
+    if (!res.ok || res.payload.kind !== 'package') return
+
+    expect(res.payload.files).toHaveLength(8)
+    const stores = new Set(res.payload.files.map((f) => f.data.buffer))
+    const logicalBytes = res.payload.files.reduce((sum, f) => sum + f.data.byteLength, 0)
+    const backingBytes = [...stores].reduce((sum, buf) => sum + buf.byteLength, 0)
+
+    expect(logicalBytes).toBe(8 * 1024)
+    expect(backingBytes).toBe(logicalBytes)
+    for (const file of res.payload.files) {
+      expect(file.data.buffer.byteLength).toBe(file.data.byteLength)
+    }
+  })
+
+  it('enforces byte caps, exact backing sizes, and symlink/type guards in readCapped', async () => {
+    const env = await makeEnv()
+    const payload = Buffer.from('hello-theme-bytes', 'utf8')
+    const filePath = path.join(env.root, 'sample.txt')
+    await writeFile(filePath, payload)
+
+    // Large cap still allocates only the file's exact size.
+    const exact = await readCapped(filePath, THEME_PACKAGE_MAX_BYTES)
+    expect(exact).toEqual(payload)
+    expect(exact?.buffer.byteLength).toBe(payload.byteLength)
+
+    // Exact cap succeeds; 1 byte over or negative cap returns null.
+    expect(await readCapped(filePath, payload.byteLength)).toEqual(payload)
+    expect(await readCapped(filePath, payload.byteLength - 1)).toBeNull()
+    expect(await readCapped(filePath, -1)).toBeNull()
+
+    // Empty files succeed even when max === 0 and retain 0 backing bytes.
+    const emptyPath = path.join(env.root, 'empty.txt')
+    await writeFile(emptyPath, Buffer.alloc(0))
+    const emptyZero = await readCapped(emptyPath, 0)
+    expect(emptyZero?.byteLength).toBe(0)
+    expect(emptyZero?.buffer.byteLength).toBe(0)
+    const emptyLarge = await readCapped(emptyPath, THEME_PACKAGE_MAX_BYTES)
+    expect(emptyLarge?.byteLength).toBe(0)
+    expect(emptyLarge?.buffer.byteLength).toBe(0)
+
+    // Directories are refused.
+    const dirPath = path.join(env.root, 'not-a-file')
+    await mkdir(dirPath)
+    await expect(readCapped(dirPath, 1024)).rejects.toThrow()
+
+    // Symlinks are refused without following on POSIX.
+    if (process.platform !== 'win32') {
+      const linkPath = path.join(env.root, 'link.txt')
+      await symlink(filePath, linkPath)
+      await expect(readCapped(linkPath, 1024)).rejects.toThrow()
+    }
+  })
+
+  it('handles files that grow or shrink after stat without retaining excess backing memory', async () => {
+    const makeFakeHandle = (
+      reportedSize: number,
+      actual: Buffer,
+      maxReadStep = 64,
+      isFile = true,
+    ): CappedReadHandle => ({
+      stat: async () => ({ isFile: () => isFile, size: reportedSize }),
+      read: async (buffer, offset, length, position) => {
+        if (position >= actual.byteLength) return { bytesRead: 0 }
+        const count = Math.min(length, maxReadStep, actual.byteLength - position)
+        actual.copy(buffer, offset, position, position + count)
+        return { bytesRead: count }
+      },
+    })
+
+    // File grows after stat() while staying within `max` (read across multiple chunks).
+    const grown = Buffer.alloc(300, 0x61)
+    for (let i = 0; i < grown.byteLength; i++) grown[i] = i % 251
+    const grownResult = await readCappedHandle(makeFakeHandle(100, grown, 37), 500)
+    expect(grownResult).toEqual(grown)
+    expect(grownResult?.buffer.byteLength).toBe(grown.byteLength)
+
+    // File grows after stat() past `max` -> rejected with null.
+    expect(await readCappedHandle(makeFakeHandle(100, Buffer.alloc(501, 0x62), 64), 500)).toBeNull()
+
+    // File grows from 0 bytes to 1 byte when `max === 0` -> rejected with null.
+    expect(await readCappedHandle(makeFakeHandle(0, Buffer.from([0x41]), 64), 0)).toBeNull()
+
+    // File shrinks dramatically after stat() -> compacted to actual length.
+    const shrunk = Buffer.from('tiny-after-truncate', 'utf8')
+    const shrunkResult = await readCappedHandle(makeFakeHandle(256 * 1024, shrunk, 64), 1024 * 1024)
+    expect(shrunkResult).toEqual(shrunk)
+    expect(shrunkResult?.buffer.byteLength).toBe(shrunk.byteLength)
+
+    // File truncated to 0 bytes after stat() -> 0 backing bytes.
+    const truncated = await readCappedHandle(makeFakeHandle(4096, Buffer.alloc(0), 64), 1024 * 1024)
+    expect(truncated?.byteLength).toBe(0)
+    expect(truncated?.buffer.byteLength).toBe(0)
+
+    // Non-regular file handle is rejected.
+    await expect(
+      readCappedHandle(makeFakeHandle(10, Buffer.alloc(10), 64, false), 1024),
+    ).rejects.toThrow()
+  })
+
+  it('scans many installed theme packages cleanly under bounded concurrency and still rejects oversized themes', async () => {
+    const env = await makeEnv()
+    await mkdir(env.dir, { recursive: true })
+
+    // Create 10 multi-file theme packages (exceeding the scan concurrency cap of 4).
+    const expectedIds: string[] = []
+    for (let i = 1; i <= 10; i++) {
+      const id = `pack-${String(i).padStart(2, '0')}`
+      expectedIds.push(id)
+      const pkgDir = path.join(env.dir, id)
+      await mkdir(path.join(pkgDir, 'assets'), { recursive: true })
+      await writeFile(
+        path.join(pkgDir, 'theme.json'),
+        V2_MANIFEST(`Pack ${String(i).padStart(2, '0')}`),
+        'utf8',
+      )
+      await writeFile(path.join(pkgDir, 'theme.css'), V2_CSS, 'utf8')
+      await writeFile(path.join(pkgDir, 'assets', 'bg.png'), PNG_BYTES)
+      await writeFile(path.join(pkgDir, 'assets', 'font.woff2'), WOFF2_BYTES)
+    }
+
+    // Also include one oversized single-file theme to verify cap enforcement during folder scan.
+    await writeFile(path.join(env.dir, 'too-big.json'), Buffer.alloc(THEME_MAX_BYTES + 1, 0x20))
+
+    const scanned = await readThemeFolder(env.dir)
+    expect(scanned.installed.map((t) => t.id)).toEqual(expectedIds)
+    expect(scanned.failed.get('too-big')).toEqual({
+      code: 'invalid',
+      error: { code: 'too-large', file: 'too-big.json', line: 1 },
     })
   })
 })

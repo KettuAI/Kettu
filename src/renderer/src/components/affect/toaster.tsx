@@ -51,6 +51,8 @@ export type ToastOptions = {
   id?: ToastId;
   description?: ReactNode;
   action?: ToastAction;
+  /** Optional second action button shown beside `action` (e.g. Change agents + Undo). */
+  secondaryAction?: ToastAction;
   /** In ms – Infinity keeps the toast until it's dismissed. Defaults to the Toaster's duration */
   duration?: number;
   /** Replaces the status icon */
@@ -108,6 +110,7 @@ type ToastData = {
   title: ReactNode;
   description?: ReactNode;
   action?: ToastAction;
+  secondaryAction?: ToastAction;
   duration?: number;
   icon?: ReactNode;
   toaster?: string;
@@ -449,25 +452,56 @@ function ToastItem({
                 </div>
               )}
             </div>
-            {t.action && (
-              <button
-                type="button"
-                className="ui-ts__action"
-                title={typeof t.action.label === "string" ? t.action.label : undefined}
-                onClick={(e) => {
-                  t.action!.onClick(e);
-                  if (!e.defaultPrevented) dismiss(t.id);
-                }}
+            {(t.action || t.secondaryAction) && (
+              <div
+                className="ui-ts__actions"
+                data-multi-action={t.action && t.secondaryAction ? "" : undefined}
               >
-                {t.action.icon && (
-                  <span className="ui-ts__action-icon" aria-hidden="true">
-                    {t.action.icon}
-                  </span>
+                {t.action && (
+                  <button
+                    type="button"
+                    className="ui-ts__action"
+                    title={typeof t.action.label === "string" ? t.action.label : undefined}
+                    onClick={(e) => {
+                      t.action!.onClick(e);
+                      if (!e.defaultPrevented) dismiss(t.id);
+                    }}
+                  >
+                    {t.action.icon && (
+                      <span className="ui-ts__action-icon" aria-hidden="true">
+                        {t.action.icon}
+                      </span>
+                    )}
+                    <span className="ui-ts__action-label" dir="auto">
+                      {t.action.label}
+                    </span>
+                  </button>
                 )}
-                <span className="ui-ts__action-label" dir="auto">
-                  {t.action.label}
-                </span>
-              </button>
+                {t.secondaryAction && (
+                  <button
+                    type="button"
+                    className="ui-ts__action"
+                    title={
+                      typeof t.secondaryAction.label === "string"
+                        ? t.secondaryAction.label
+                        : undefined
+                    }
+                    onClick={(e) => {
+                      t.secondaryAction!.onClick(e);
+                      if (!e.defaultPrevented) dismiss(t.id);
+                    }}
+                  >
+                    {t.secondaryAction.icon && (
+                      <span className="ui-ts__action-icon" aria-hidden="true">
+                        {t.secondaryAction.icon}
+                      </span>
+                    )}
+                    <span className="ui-ts__action-label" dir="auto">
+                      {t.secondaryAction.label}
+                    </span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
           {hairline && timed && (
@@ -830,6 +864,22 @@ export const css = /* css */ `
 .ui-ts__icon[data-type="error"] .ui-ts__x2 { animation-delay: 260ms; }
 .ui-ts__icon[data-type="info"] .ui-ts__info { opacity: 1; }
 
+.ui-ts:has([data-multi-action]) {
+  --ui-ts-width: 540px;
+  width: min(540px, calc(100% - 2 * var(--ui-ts-offset)));
+}
+.ui-ts__toast:has([data-multi-action]) .ui-ts__title {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+.ui-ts__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  align-self: center;
+}
 .ui-ts__action {
   flex: none;
   align-self: center;
@@ -845,7 +895,8 @@ export const css = /* css */ `
   transition: background-color 160ms ease;
 }
 /* A long label shortens instead of squeezing the text or leaving the card */
-.ui-ts__action { flex: 0 1 auto; min-width: 0; max-width: 50%; }
+.ui-ts__actions:not([data-multi-action]) { flex: 0 1 auto; min-width: 0; max-width: 50%; }
+.ui-ts__actions:not([data-multi-action]) .ui-ts__action { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .ui-ts__action-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-ts__action:hover { background: var(--ui-ts-button-hover); }
 

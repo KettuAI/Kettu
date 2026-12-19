@@ -4,40 +4,92 @@
 // folder's sessions. Both read and write the same stored sessions, so a session moves between
 // them by attaching again. A session on a model provider runs on a process of its own, started
 // with the provider's environment, since the harness takes its endpoint for the whole process.
+// A harness with no switch for folder config, which still takes its endpoint for the whole
+// process, runs the one for every session but those on a model provider (`shared`).
 
-import type {
-  AgentConnection,
-  AgentInit,
-  CollectedTurn,
-  CollectOptions,
-  ForkPoint,
-  ListedSession,
-  OpenedSession,
-  PromptBlock,
-  PromptOptions,
-  PromptResult,
-  SessionOptions,
-  SessionSetup,
-  SessionTarget,
-  SignInClient,
+import {
+  AgentRequestError,
+  type AgentConnection,
+  type AgentInit,
+  type CollectedTurn,
+  type CollectOptions,
+  type ForkPoint,
+  type ListedSession,
+  type OpenedSession,
+  type PromptBlock,
+  type PromptOptions,
+  type PromptResult,
+  type SessionOptions,
+  type SessionSetup,
+  type SessionTarget,
+  type SignInClient,
 } from './connection'
 import type { ConfigOption } from '@shared/thread'
+import type { PrivateRunCheck, PrivateRunMirror } from './providers/private-run'
+
+/** What the process of a session on a model provider is started with, beside the harness's own launch. */
+export interface ProviderProcessLaunch {
+  env: Readonly<Record<string, string>>
+  /** Placed before the harness's own launch arguments, where a flag must come ahead of its subcommand. */
+  argsBefore?: readonly string[]
+  /** Placed after them. */
+  args?: readonly string[]
+  /** Files, and mirrors of the user's folders, for the folder of the process's own that only the user can read. */
+  files?: Readonly<Record<string, string>>
+  mirrors?: readonly PrivateRunMirror[]
+  /** Files of the user's the start is refused over. */
+  checks?: readonly PrivateRunCheck[]
+}
+
+function carriesLaunch(launch: ProviderProcessLaunch): boolean {
+  return (
+    Object.keys(launch.env).length > 0 ||
+    (launch.argsBefore?.length ?? 0) > 0 ||
+    (launch.args?.length ?? 0) > 0 ||
+    Object.keys(launch.files ?? {}).length > 0 ||
+    (launch.mirrors?.length ?? 0) > 0
+  )
+}
+
+function abortReasonError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason
+  const error = new Error(
+    typeof signal.reason === 'string' && signal.reason !== '' ? signal.reason : 'Aborted',
+  )
+  error.name = 'AbortError'
+  return error
+}
+
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(abortReasonError(signal))
+  let onAbort: (() => void) | null = null
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(abortReasonError(signal))
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  aborted.catch(() => {})
+  return Promise.race([promise, aborted]).finally(() => {
+    if (onAbort) signal.removeEventListener('abort', onAbort)
+  })
+}
 
 export interface FolderConnectionsOptions<C extends AgentConnection> {
   /** A connection that loads no folder's own config (`held`), or one that does. */
   make(held: boolean): C
   /**
    * A connection for one session on a model provider, its process started in the session's folder
-   * `cwd` with the provider's `env`, and the folder's own config held back as for `held`. Its
+   * `cwd` with the provider's launch, and the folder's own config held back as for `held`. Its
    * process stops once `signal` aborts, since closing a connection leaves the process running.
    */
   makeForProvider?(
     held: boolean,
-    env: Readonly<Record<string, string>>,
+    launch: ProviderProcessLaunch,
     cwd: string,
     signal: AbortSignal,
-    args?: readonly string[],
-  ): C
+  ): C | Promise<C>
+  /** Whether the one process serves every session that is not on a model provider. */
+  shared?: boolean
   /** Whether a connection runs a session, for ids the host never attached, such as a subagent's. */
   has?(connection: C, sessionId: string): boolean
 }
@@ -72,6 +124,9 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   protected readonly held: C
   protected open: C | null = null
   private opening: Promise<C> | null = null
+  private readonly starting = new Set<C>()
+  private readonly closing = new AbortController()
+  private closedSelf = false
   private appVersion = ''
   /** Which connection runs each session the host opened through this one. */
   private readonly on = new Map<string, C>()
@@ -89,6 +144,9 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     const held = options.make(true)
     this.held = held
     this.closed = held.closed
+    void held.closed.then(() => {
+      this.close()
+    })
     if (held.ownInstructions !== undefined) this.ownInstructions = held.ownInstructions
     if (held.systemPromptAppend !== undefined) this.systemPromptAppend = held.systemPromptAppend
     if (held.reportsBack !== undefined) this.reportsBack = held.reportsBack
@@ -138,9 +196,17 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   }
 
   close(): void {
+    if (this.closedSelf) return
+    this.closedSelf = true
+    this.closing.abort(new AgentRequestError('closed', 'Connection closed'))
     for (const own of [...this.own]) this.release(own)
-    this.open?.close()
-    this.held.close()
+    for (const pending of [...this.starting]) {
+      this.starting.delete(pending)
+      if (this.stops.has(pending)) this.stopOwn(pending)
+      else if (!pending.isClosed) pending.close()
+    }
+    if (this.open && !this.open.isClosed) this.open.close()
+    if (!this.held.isClosed) this.held.close()
   }
 
   initialize(appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
@@ -161,53 +227,88 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
    * the second once the folder may load.
    */
   private async connectionFor(options: SessionOptions | undefined, cwd: string): Promise<C> {
-    const providerEnv = options?.providerLaunch?.env
-    const providerArgs = options?.providerLaunch?.args
-    if (
-      ((providerEnv && Object.keys(providerEnv).length > 0) ||
-        (providerArgs && providerArgs.length > 0)) &&
-      this.options.makeForProvider
-    ) {
+    if (options?.signal?.aborted) throw abortReasonError(options.signal)
+    const launch = options?.providerLaunch
+    if (launch && this.options.makeForProvider && carriesLaunch(launch)) {
+      if (this.isClosed || this.closing.signal.aborted) {
+        throw new AgentRequestError('closed', 'Connection closed')
+      }
       const stop = new AbortController()
-      const own = this.options.makeForProvider(
-        !options?.projectTrusted,
-        providerEnv ?? {},
-        cwd,
-        stop.signal,
-        providerArgs,
-      )
-      this.stops.set(own, stop)
-      return this.startOwn(own)
-    }
-    if (!options?.projectTrusted) return this.held
-    if (this.open && !this.open.isClosed) return this.open
-    this.opening ??= (async () => {
-      const open = this.options.make(false)
+      let own: C
       try {
-        await open.initialize(this.appVersion)
+        own = await this.options.makeForProvider(!options?.projectTrusted, launch, cwd, stop.signal)
       } catch (error) {
-        open.close()
+        stop.abort()
         throw error
       }
-      for (const [id, target] of this.targets) open.register(id, target)
-      // Its sessions end with it, as they do when the first one stops.
-      void open.closed.then(() => {
-        if (this.open === open) this.close()
+      this.stops.set(own, stop)
+      return this.startOwn(own, options?.signal)
+    }
+    if (this.options.shared || !options?.projectTrusted) return this.held
+    if (this.open && !this.open.isClosed) return this.open
+    if (this.isClosed || this.closing.signal.aborted) {
+      throw new AgentRequestError('closed', 'Connection closed')
+    }
+    if (!this.opening) {
+      const opening: Promise<C> = (async () => {
+        const open = this.options.make(false)
+        this.starting.add(open)
+        try {
+          const initializing = open.initialize(this.appVersion, this.closing.signal)
+          initializing.catch(() => {})
+          await raceAbort(initializing, this.closing.signal)
+          if (this.isClosed || this.closing.signal.aborted || open.isClosed) {
+            if (!open.isClosed) open.close()
+            throw new AgentRequestError('closed', 'Connection closed')
+          }
+        } catch (error) {
+          if (!open.isClosed) open.close()
+          throw error
+        } finally {
+          this.starting.delete(open)
+        }
+        for (const [id, target] of this.targets) open.register(id, target)
+        // Its sessions end with it, as they do when the first one stops.
+        void open.closed.then(() => {
+          if (this.open === open) this.close()
+        })
+        this.open = open
+        return open
+      })().finally(() => {
+        if (this.opening === opening) this.opening = null
       })
-      this.open = open
-      return open
-    })().finally(() => {
-      this.opening = null
-    })
-    return this.opening
+      // Avoid unhandled rejections if every caller aborts before the shared open settles.
+      opening.catch(() => {})
+      this.opening = opening
+    }
+    return raceAbort(this.opening, options?.signal)
   }
 
-  private async startOwn(own: C): Promise<C> {
+  private async startOwn(own: C, signal?: AbortSignal): Promise<C> {
+    if (this.isClosed || this.closing.signal.aborted) {
+      this.stopOwn(own)
+      throw new AgentRequestError('closed', 'Connection closed')
+    }
+    if (signal?.aborted) {
+      this.stopOwn(own)
+      throw abortReasonError(signal)
+    }
+    const initSignal = signal ? AbortSignal.any([this.closing.signal, signal]) : this.closing.signal
+    this.starting.add(own)
     try {
-      await own.initialize(this.appVersion)
+      const initializing = own.initialize(this.appVersion, initSignal)
+      initializing.catch(() => {})
+      await raceAbort(initializing, initSignal)
+      if (this.isClosed || this.closing.signal.aborted || signal?.aborted || own.isClosed) {
+        this.stopOwn(own)
+        if (signal?.aborted) throw abortReasonError(signal)
+        throw new AgentRequestError('closed', 'Connection closed')
+      }
     } catch (error) {
       this.stopOwn(own)
       throw error
+    } finally {
+      this.starting.delete(own)
     }
     for (const [id, target] of this.targets) own.register(id, target)
     this.own.add(own)
@@ -221,7 +322,7 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
   }
 
   private stopOwn(own: C): void {
-    own.close()
+    if (!own.isClosed) own.close()
     this.stops.get(own)?.abort()
     this.stops.delete(own)
   }

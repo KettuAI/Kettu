@@ -32,9 +32,21 @@ export type MediaCacheInvalidation =
   | { kind: 'session'; sessionId: string; forgotten?: boolean }
   | { kind: 'project'; projectPath: string }
 
+export interface InvalidateAllMediaOptions {
+  /**
+   * Minimum interval in ms between focus-driven full invalidations (and recently settled entries).
+   * Omit or pass 0 for explicit invalidations such as host reconnects.
+   */
+  minIntervalMs?: number
+}
+
 const MAX_GRANTS = 500
 /** Coalesces rapid bursts of tool completions or file watcher events before background revalidation. */
 const REVALIDATE_DEBOUNCE_MS = 120
+/** Cooldown for window-focus full media revalidation so brief blur-focus switches stay quiet. */
+export const FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS = 5_000
+/** Caps concurrent background `media.open` revalidations so mounted threads never storm the host. */
+export const MAX_REVALIDATE_CONCURRENCY = 4
 
 interface GrantEntry {
   projectPath: string
@@ -46,10 +58,12 @@ interface GrantEntry {
   lastResult: MediaOpenResult | null
   /** Invalidation version at which the last settled result was fetched. */
   version: number
+  /** Timestamp when the latest request settled, used to skip fresh entries on focus revalidation. */
+  settledAt: number
   /** Monotonic sequence number of the latest outgoing request for this key. */
   latestRequestId: number
   /** Active in-flight `media.open` request, if any. */
-  inFlight: { version: number; promise: Promise<MediaOpenResult> } | null
+  inFlight: { version: number; startedAt: number; promise: Promise<MediaOpenResult> } | null
 }
 
 interface SubscribedTarget {
@@ -86,8 +100,12 @@ const sessionVersions = new Map<string, number>()
 let nextRequestId = 0
 
 const pendingRevalidateKeys = new Set<string>()
+const revalidateQueue = new Set<string>()
 const pendingProjectNotifications = new Set<string>()
 let revalidateTimer: ReturnType<typeof setTimeout> | null = null
+let activeRevalidations = 0
+let revalidateEpoch = 0
+let lastAllInvalidatedAt: number | null = null
 
 /** 按会话、项目与规范化路径构造缓存键，合并等价路径的授权缓存与在途请求。 */
 function grantKey(sessionId: string, projectPath: string, path: string): string {
@@ -122,6 +140,30 @@ function notifySubscribers(key: string, result: MediaOpenResult, forced: boolean
   for (const listener of [...listeners.keys()]) listener(result, { forced })
 }
 
+function drainRevalidationQueue(): void {
+  const epoch = revalidateEpoch
+  while (activeRevalidations < MAX_REVALIDATE_CONCURRENCY && revalidateQueue.size > 0) {
+    const next = revalidateQueue.values().next()
+    if (next.done) break
+    const key = next.value
+    revalidateQueue.delete(key)
+    const target = subscribedTargets.get(key)
+    if (!target) continue
+    const targetVersion = effectiveVersion(target.sessionId, target.projectPath)
+    const entry = entries.get(key)
+    if (entry && entry.version >= targetVersion) continue
+    if (entry?.inFlight && entry.inFlight.version >= targetVersion) continue
+    activeRevalidations++
+    void openMedia(target.projectPath, target.path, target.sessionId)
+      .catch(() => {})
+      .finally(() => {
+        if (revalidateEpoch !== epoch) return
+        activeRevalidations = Math.max(0, activeRevalidations - 1)
+        drainRevalidationQueue()
+      })
+  }
+}
+
 function flushRevalidations(): void {
   revalidateTimer = null
   const keys = [...pendingRevalidateKeys]
@@ -136,14 +178,9 @@ function flushRevalidations(): void {
   }
 
   for (const key of keys) {
-    const target = subscribedTargets.get(key)
-    if (!target) continue
-    const targetVersion = effectiveVersion(target.sessionId, target.projectPath)
-    const entry = entries.get(key)
-    if (entry && entry.version >= targetVersion) continue
-    if (entry?.inFlight && entry.inFlight.version >= targetVersion) continue
-    void openMedia(target.projectPath, target.path, target.sessionId).catch(() => {})
+    if (subscribedTargets.has(key)) revalidateQueue.add(key)
   }
+  drainRevalidationQueue()
 }
 
 function scheduleFlush(): void {
@@ -195,6 +232,7 @@ export function subscribeMedia(
     subscribers.delete(key)
     subscribedTargets.delete(key)
     pendingRevalidateKeys.delete(key)
+    revalidateQueue.delete(key)
     const entry = entries.get(key)
     if (entry && entry.grant === null && entry.lastResult === null && entry.inFlight === null) {
       entries.delete(key)
@@ -264,22 +302,85 @@ export function invalidateMediaForProject(projectPath: string): void {
 }
 
 /** Marks all cached media stale (for example on window focus or host reconnect). */
-export function invalidateAllMedia(): void {
+export function invalidateAllMedia(options: InvalidateAllMediaOptions = {}): boolean {
+  const minIntervalMs = options.minIntervalMs ?? 0
+  const now = Date.now()
+  if (minIntervalMs > 0) {
+    if (lastAllInvalidatedAt !== null && now - lastAllInvalidatedAt < minIntervalMs) {
+      return false
+    }
+    const freshEntries: { entry: GrantEntry; settledFresh: boolean; inFlightFresh: boolean }[] = []
+    const freshKeys = new Set<string>()
+    let hasStaleEntry = false
+    for (const [key, entry] of entries) {
+      const prevVersion = effectiveVersion(entry.sessionId, entry.projectPath)
+      const settledFresh = entry.version >= prevVersion && now - entry.settledAt < minIntervalMs
+      const inFlightFresh =
+        entry.inFlight !== null &&
+        entry.inFlight.version >= prevVersion &&
+        now - entry.inFlight.startedAt < minIntervalMs
+      if (settledFresh || inFlightFresh) {
+        freshKeys.add(key)
+        freshEntries.push({ entry, settledFresh, inFlightFresh })
+      } else {
+        hasStaleEntry = true
+      }
+    }
+    const staleSubscribedKeys: string[] = []
+    for (const key of subscribedTargets.keys()) {
+      if (!freshKeys.has(key)) staleSubscribedKeys.push(key)
+    }
+    if (
+      staleSubscribedKeys.length === 0 &&
+      !hasStaleEntry &&
+      projectListeners.size === 0 &&
+      (subscribedTargets.size > 0 || entries.size > 0)
+    ) {
+      return false
+    }
+    const nextVersion = ++versionCounter
+    globalVersion = nextVersion
+    lastAllInvalidatedAt = now
+    for (const { entry, settledFresh, inFlightFresh } of freshEntries) {
+      if (settledFresh) entry.version = nextVersion
+      if (inFlightFresh && entry.inFlight) entry.inFlight.version = nextVersion
+    }
+    for (const key of staleSubscribedKeys) pendingRevalidateKeys.add(key)
+    for (const projectPath of projectListeners.keys()) pendingProjectNotifications.add(projectPath)
+    notifyInvalidation({ kind: 'all' })
+    scheduleFlush()
+    return true
+  }
+
   globalVersion = ++versionCounter
+  lastAllInvalidatedAt = now
   for (const key of subscribedTargets.keys()) pendingRevalidateKeys.add(key)
   for (const projectPath of projectListeners.keys()) pendingProjectNotifications.add(projectPath)
   notifyInvalidation({ kind: 'all' })
   scheduleFlush()
+  return true
 }
 
 /** Drops cached media entries and invalidation tracking for a removed session. */
 export function forgetSessionMedia(sessionId: string): void {
   sessionVersions.delete(sessionId)
+  const prefix = `${sessionId}\0`
   for (const [key, entry] of entries) {
     if (entry.sessionId === sessionId) entries.delete(key)
   }
-  for (const [key, target] of subscribedTargets) {
-    if (target.sessionId === sessionId) pendingRevalidateKeys.delete(key)
+  for (const key of pendingRevalidateKeys) {
+    if (key.startsWith(prefix)) pendingRevalidateKeys.delete(key)
+  }
+  for (const key of revalidateQueue) {
+    if (key.startsWith(prefix)) revalidateQueue.delete(key)
+  }
+  if (
+    pendingRevalidateKeys.size === 0 &&
+    pendingProjectNotifications.size === 0 &&
+    revalidateTimer !== null
+  ) {
+    clearTimeout(revalidateTimer)
+    revalidateTimer = null
   }
   notifyInvalidation({ kind: 'session', sessionId, forgotten: true })
 }
@@ -329,6 +430,7 @@ export function openMedia(
       grant: null,
       lastResult: null,
       version: -1,
+      settledAt: -Infinity,
       latestRequestId: 0,
       inFlight: null,
     }
@@ -340,10 +442,15 @@ export function openMedia(
   const requestId = ++nextRequestId
   entry.latestRequestId = requestId
   const requestVersion = targetVersion
+  const startedAt = Date.now()
 
   const promise = host('media.open', { projectPath, path, sessionId }).then(
     (result): MediaOpenResult => {
       const current = entries.get(key) ?? entry
+      const settledVersion =
+        current.inFlight?.promise === promise
+          ? Math.max(requestVersion, current.inFlight.version)
+          : requestVersion
       if (current.inFlight?.promise === promise) current.inFlight = null
       if (current.latestRequestId !== requestId) {
         // Seed the baseline grant if a superseded request finished first so the newer
@@ -358,7 +465,8 @@ export function openMedia(
 
       const prevGrant = current.grant
       const prevResult = current.lastResult
-      current.version = requestVersion
+      current.version = Math.max(current.version, settledVersion)
+      current.settledAt = Date.now()
 
       if (result.kind === 'granted') {
         if (!fresh && prevGrant !== null && sameMediaGrant(prevGrant, result.grant)) {
@@ -391,7 +499,7 @@ export function openMedia(
     },
   )
 
-  entry.inFlight = { version: requestVersion, promise }
+  entry.inFlight = { version: requestVersion, startedAt, promise }
   return promise
 }
 
@@ -404,11 +512,15 @@ export function clearMediaGrantCache(): void {
   projectVersions.clear()
   sessionVersions.clear()
   pendingRevalidateKeys.clear()
+  revalidateQueue.clear()
   pendingProjectNotifications.clear()
   if (revalidateTimer !== null) {
     clearTimeout(revalidateTimer)
     revalidateTimer = null
   }
+  activeRevalidations = 0
+  revalidateEpoch++
+  lastAllInvalidatedAt = null
   versionCounter = 0
   globalVersion = 0
   nextRequestId = 0

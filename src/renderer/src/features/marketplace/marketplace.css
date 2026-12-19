@@ -2144,6 +2144,17 @@
   color: var(--text-secondary);
 }
 
+.k-mcp-server-card .k-mcp-error {
+  margin-block: 0;
+  font-size: var(--text-ui);
+}
+
+.k-mcp-error[data-stale] {
+  background: var(--warning-tint);
+  border-color: var(--border-subtle);
+  color: var(--warning);
+}
+
 .k-mcp-agent-marks,
 .k-mcp-state,
 .k-mcp-source,

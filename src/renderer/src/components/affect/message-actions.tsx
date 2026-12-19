@@ -2,6 +2,7 @@
 "use client";
 
 import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from "@shared/ime-guard";
 
 /*
  * Message Actions (Clean) – the small bar under an AI chat message, in one self-contained file.
@@ -193,6 +194,7 @@ export function MessageActions({
   const [panel, setPanel] = useState(false);
   const [reason, setReason] = useState<string | null>(null);
   const [other, setOther] = useState("");
+  const [otherIme] = useState(createImeCompositionGuard);
   const [sent, setSent] = useState(false);
   if (seenCount !== count) {
     // A new version arrived: show it, and its vote starts fresh
@@ -266,6 +268,7 @@ export function MessageActions({
     setSent(false);
     setReason(null);
     setOther("");
+    otherIme.reset();
     onFeedback?.("down");
     announce("Marked as bad response. Tell us what went wrong below");
   };
@@ -570,8 +573,13 @@ export function MessageActions({
                       dir="auto"
                       aria-label="What went wrong, in your words"
                       onChange={(e) => setOther(e.target.value)}
+                      onBlur={() => otherIme.reset()}
+                      onCompositionStart={() => otherIme.onCompositionStart()}
+                      onCompositionEnd={() => otherIme.onCompositionEnd()}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") send();
+                        if (shouldSubmitOnEnterKeyDown(e, { allowShift: true, imeGuard: otherIme })) {
+                          send();
+                        }
                       }}
                     />
                   </div>

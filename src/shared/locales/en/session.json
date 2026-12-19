@@ -800,12 +800,16 @@
       "idle": "Idle"
     },
     "finished": {
-      "title": "Finished sub-agents",
-      "listLabel": "Finished sub-agents",
-      "filterPlaceholder": "Filter finished sub-agents…",
-      "filterLabel": "Filter finished sub-agents",
+      "title": "Finished",
+      "listLabel": "Finished sessions",
+      "archiveAll": "Archive all",
+      "archived_one": "Archived {{count}} finished session",
+      "archived_other": "Archived {{count}} finished sessions",
+      "undo": "Undo",
+      "filterPlaceholder": "Filter finished sessions…",
+      "filterLabel": "Filter finished sessions",
       "clearFilter": "Clear filter",
-      "noMatches": "No matching finished sub-agents",
+      "noMatches": "No matching finished sessions",
       "showMore": "Show more ({{count}} older)"
     },
     "usage": {
@@ -2275,6 +2279,10 @@
     "branchInvalid": "Git can't take this as a branch name: no spaces, no .., none of ~ ^ : ? * [ \\, and no - at the start.",
     "templateReading": "Reading the project's branch template…",
     "templateFailed": "Couldn't read the project's branch template: {{message}}",
+    "probeFailed": "Couldn't check Git status before starting a worktree. Try sending again.",
+    "probeFailedWithReason": "Couldn't check Git status before starting a worktree: {{message}}",
+    "fallbackNotRepo": "Started in the project folder because this folder isn't a Git repository.",
+    "fallbackUnborn": "Started in the project folder because this repository has no commits yet.",
     "noteAuto": "Starts on a new branch, cut from <base/>. Kettu names it when you send.",
     "noteAutoAt": "Starts on a new branch, cut from <base/> at <oid/>. Kettu names it when you send.",
     "noteNamed": "Starts on <branch/>, cut from <base/>.",

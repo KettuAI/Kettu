@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const SIGIT: AgentDefinition = {
   id: 'sigit',
+  protocol: 'acp-providers',
   limitsReason: 'model-provider-managed',
   name: 'siGit Code',
   registryId: 'sigit',

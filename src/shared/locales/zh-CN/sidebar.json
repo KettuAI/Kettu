@@ -18,6 +18,8 @@
     "emptyInline": "· 暂无",
     "openShort": "打开",
     "openProject": "打开项目…",
+    "collapseAllGroups": "收起全部分组",
+    "expandAllGroups": "展开全部分组",
     "locateSession": "定位当前会话",
     "locateSessionUnavailable": {
       "noSession": "当前没有可定位的会话",
@@ -309,11 +311,14 @@
       "noSessions": "项目会从侧边栏隐藏，可随时在「设置 › 已归档」中恢复。",
       "running_other": "正在运行的 {{count}} 个会话会先停止。",
       "runningWork": "归档会停止以下正在运行的工作：",
+      "runningWorkUnknown": "Kettu 没能确认这里是否还有正在运行的工作。归档会停止仍在运行的工作。",
+      "runningWorkPartialUnknown": "Kettu 没能检查全部会话，其他正在运行的工作也可能会停止。",
       "folderStays": "本地文件夹和文件不会被删除。",
       "folderStaysOn": "{{host}} 上的文件夹和文件不会被删除。",
       "separator": "",
       "confirm": "归档项目",
       "confirmStop": "停止并归档",
+      "confirmAnyway": "仍要归档",
       "archived": "已归档项目 {{name}}",
       "restored": "已恢复项目 {{name}}"
     },
@@ -431,18 +436,29 @@
     "archiveRunningTitle": "停止正在运行的工作并归档？",
     "archiveRunningBody": "归档会停止以下内容，撤销也不会恢复：",
     "archiveRunningConfirm": "停止并归档",
+    "archiveUnknownTitle": "无法确认运行中的工作，仍要归档？",
+    "archiveUnknownBody": "Kettu 没能确认这里是否还有正在运行的工作。归档会停止仍在运行的工作，撤销也不会恢复。",
+    "archiveUnknownConfirm": "仍要归档",
+    "archivePartialUnknown": "Kettu 没能检查所有电脑，其他正在运行的工作也可能会停止。",
     "archiveTreeTitle": "归档“{{title}}”？",
     "archiveTreeTitleCount_other": "归档 {{count}} 个会话？",
     "archiveSubList_other": "它下面有 {{count}} 个子会话：",
     "archiveSubListCount_other": "它们下面有 {{count}} 个子会话：",
     "archiveStopsAll": "全部归档会停掉子会话正在跑的工作，撤销也不会恢复。",
     "archiveStopsBoth": "归档会停掉正在跑的工作，撤销也不会恢复。",
+    "archiveStopsAllAndUnknown": "全部归档会停掉子会话正在跑的工作，且 Kettu 没能检查全部会话的状态。撤销也不会恢复。",
+    "archiveStopsBothAndUnknown": "归档会停掉正在跑的工作，且 Kettu 没能检查所有电脑的状态。撤销也不会恢复。",
+    "archiveUnknownAll": "Kettu 没能确认子会话是否还有正在运行的工作。全部归档会停止仍在运行的工作，撤销也不会恢复。",
+    "archiveUnknownBoth": "Kettu 没能确认这里是否还有正在运行的工作。归档会停止仍在运行的工作，撤销也不会恢复。",
     "archiveAll": "全部归档",
     "archiveAllStop": "停止并全部归档",
+    "archiveAllAnyway": "仍要全部归档",
     "archiveAlone": "只归档这个会话",
     "archiveAloneButton": "只归档这个会话",
     "archiveAloneCount_other": "只归档这 {{count}} 个",
     "deleteStops": "删除会停止以下内容：",
+    "deleteWorkUnknown": "Kettu 没能确认这里是否还有正在运行的工作。删除会停止仍在运行的工作。",
+    "deleteWorkPartialUnknown": "Kettu 没能检查所有电脑，其他正在运行的工作也可能会停止。",
     "open": "打开",
     "forkFromHere": "从这里另开会话",
     "runItWith": "换个智能体来做",
@@ -472,6 +488,16 @@
     "botWorkTooltip": "由 {{bot}} 执行",
     "draft": "草稿",
     "draftTooltip": "有未发送的草稿"
+  },
+  "botWork": {
+    "groupTitle_other": "{{bot}} 在这个项目里开的 {{count}} 段会话",
+    "open": "打开 {{bot}}",
+    "expand": "展开这 {{count}} 段",
+    "collapse": "收起",
+    "archiveFinished": "归档做完的 {{count}} 段",
+    "moveAllPrivate": "全部收回 Bot 私有",
+    "movedAllPrivate_other": "已把 {{count}} 段会话收回 Bot 私有",
+    "movedSomePrivate": "{{total}} 段中已收回 {{done}} 段。{{error}}"
   },
   "export": {
     "menu": "导出对话…",
@@ -503,7 +529,8 @@
     "subagent": "子智能体",
     "scheduled_other": "{{count}} 个定时唤醒",
     "background": "后台任务",
-    "terminal": "终端"
+    "terminal": "终端",
+    "unknown": "状态未知"
   },
   "import": {
     "title": "将会话导入 {{project}}",
@@ -682,7 +709,6 @@
     "empty": "这台电脑上还没有会话。",
     "new": "新建",
     "newOn": "在{{name, cjkSpaced}}上",
-    "foldAll": "折叠全部项目",
     "settings": "电脑设置…"
   },
   "account": {

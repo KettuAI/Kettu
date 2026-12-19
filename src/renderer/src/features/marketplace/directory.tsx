@@ -1,6 +1,5 @@
-// Marketplace directory shell: two spaces (Discover / Installed), top-right @handle chip for
-// Your page, one 3-column card everywhere, Discover organized by purpose with search counts and
-// Workflows intro.
+// Marketplace directory shell: Discover and Installed spaces sharing one sticky toolbar,
+// top-right Add and Account menus, Discover home shelves, Skills scenario page, and search.
 
 import {
   lazy,
@@ -13,30 +12,23 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import {
-  Add01Icon,
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
-  InformationCircleIcon,
-  RefreshIcon,
-  Search01Icon,
-} from '@hugeicons/core-free-icons'
+import { ArrowLeft01Icon, ArrowRight01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BundlePlan } from '@shared/market-community'
 import type { MarketInspectItem } from '@shared/market-inspect'
 import type { PublishableKind } from '@shared/market-publish'
 import { PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import type { ThemeInstallResult } from '@shared/themes'
-import { EmptyState, Icon, SearchField } from '@renderer/components/affect/app-shell'
+import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-section'
 import { useReason } from '@renderer/features/settings/theme-reason'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { basename, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { useAccountStore } from '@renderer/stores/account'
 import { HostScopeContext, scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import {
@@ -61,13 +53,20 @@ import {
   buildKindDiscoverSections,
   buildSearchBuckets,
   buildWorkflowDiscoverSections,
+  installedSubtabToDiscoverKind,
   type DiscoverKind,
   type DiscoverSectionModel,
   type DiscoverSources,
+  type SearchBuckets,
 } from './discover-model'
+import {
+  DiscoverRowColumns,
+  DiscoverSearchView,
+  FeaturedRow,
+  SkillsKindPage,
+} from './discover-views'
 import { useAgentName } from './hooks'
 import { buildAgentImportSummary, formatSourceList } from './import-model'
-import { DiscoverCard, MarketCardSkeleton } from './market-card'
 import { MarketShellHeader, type MarketSpace } from './market-shell'
 import { itemKey } from './model'
 import { useMarketplaceScopeInfo, useMultiHostUpdateCheck } from './multi-host'
@@ -107,14 +106,6 @@ const PublishWizardDialog = lazy(() =>
   import('./publish-dialogs').then((module) => ({ default: module.PublishWizardDialog })),
 )
 
-const DISCOVER_KINDS: readonly DiscoverKind[] = [
-  'all',
-  'plugins',
-  'skills',
-  'mcp',
-  'workflow',
-  'themes',
-]
 const SEARCH_DELAY_MS = 260
 
 const tabToPublishKind = (tab: MarketplaceTab): PublishableKind | null =>
@@ -133,7 +124,7 @@ const tabToPublishKind = (tab: MarketplaceTab): PublishableKind | null =>
 function communityScopeFor(tab: MarketplaceTab, query: string): CommunityScope {
   const kind = tabToPublishKind(tab)
   const q = query.slice(0, SEARCH_MAX)
-  // Search always loads the unified community scope so kind chips can show true counts across all kinds.
+  // Search always loads the unified community scope so kind filters show true counts across all kinds.
   if (q) return { q }
   return kind ? { kind } : {}
 }
@@ -191,13 +182,14 @@ export function Directory({
   tab: MarketplaceTab
   subtab: MarketplaceInstalledTab
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
   const { isMultiHost } = useMarketplaceScopeInfo()
   const hostAway = useHostAway(scope.hostId)
   const singleHostAway = !isMultiHost && hostAway !== null
   const { useMarketplaceStore } = scope
   const query = useMarketplaceStore((s) => s.query)
+  const [installedQuery, setInstalledQuery] = useState('')
   const canPublish = useCanPublishNow()
   const themeReason = useReason()
   const [smartAddTab, setSmartAddTab] = useState<SmartAddTab | null>(null)
@@ -243,6 +235,8 @@ export function Directory({
     tab === 'plugins' || tab === 'skills' || tab === 'mcp' || tab === 'workflow' || tab === 'themes'
       ? tab
       : 'all'
+  const activeKind: DiscoverKind =
+    space === 'installed' ? installedSubtabToDiscoverKind(subtab) : discoverKind
 
   const prefetchInstalled = useCallback(() => {
     void loadInstalledView()
@@ -338,6 +332,16 @@ export function Directory({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountState, cloudOff, scope.hostId, useMarketplaceStore])
+
+  const discoverSources = useDiscoverSources()
+  const isSearchingDiscover = space === 'discover' && filter.length > 0
+  const searchBuckets = useMemo(
+    () =>
+      isSearchingDiscover
+        ? buildSearchBuckets(discoverSources, filter, registry, i18n.language)
+        : null,
+    [isSearchingDiscover, discoverSources, filter, registry, i18n.language],
+  )
 
   const openPublishWizard = useCallback(
     (init?: {
@@ -551,67 +555,25 @@ export function Directory({
     })
   }
 
-  const barEnd: ReactNode =
-    space === 'discover' ? (
-      <>
-        <SearchField
-          placeholder={
-            discoverKind === 'workflow' ? t('redesign.search.workflows') : t('page.search')
-          }
-          width={260}
-          value={query}
-          onChange={(next) => useMarketplaceStore.setState({ query: next })}
-        />
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={singleHostAway}
-          icon={<Icon icon={Add01Icon} size={14} />}
-          onClick={() => setSmartAddTab('github')}
-        >
-          {t('add.button')}
-        </Button>
-      </>
-    ) : space === 'installed' ? (
-      <>
-        <span className="mx-check-meta">
-          {latestCheckedAt && !checkingUpdates && (
-            <span className="mx-check-meta__ago">
-              {t('updates.checkedAgo', { time: mediumAgo(latestCheckedAt) })}
-            </span>
-          )}
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={checkingUpdates || singleHostAway}
-            className="mx-check-btn"
-            icon={
-              <span className={checkingUpdates ? 'mx-spin inline-flex' : 'inline-flex'}>
-                <Icon icon={RefreshIcon} size={14} />
-              </span>
-            }
-            onClick={handleCheckAllUpdates}
-          >
-            {checkingUpdates ? t('updates.checking') : t('updates.checkUpdates')}
-          </Button>
-        </span>
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={singleHostAway}
-          icon={<Icon icon={Add01Icon} size={14} />}
-          onClick={() => setSmartAddTab('github')}
-        >
-          {t('add.button')}
-        </Button>
-      </>
-    ) : null
-
   return (
     <div className="ui-as-integrations k-mkt mx">
       <MarketShellHeader
         space={space}
-        end={barEnd}
+        currentTab={tab}
+        activeKind={activeKind}
+        searchQuery={space === 'installed' ? installedQuery : query}
+        onSearchChange={
+          space === 'installed'
+            ? setInstalledQuery
+            : (next) => useMarketplaceStore.setState({ query: next })
+        }
+        searchCounts={searchBuckets ? searchBuckets.counts : null}
+        importCount={importSummary.total}
+        disabled={singleHostAway}
+        onAddGithub={() => setSmartAddTab('github')}
+        onAddLocal={() => setSmartAddTab('local')}
+        onAddMcp={() => setMcpDialog({ open: true, initialText: '' })}
+        onImportAgents={() => setImportHostId(scope.hostId)}
         onPublish={() => openPublishWizard()}
         publishHintOpen={publishHintOpen}
         onPublishHintOpenChange={setPublishHintOpen}
@@ -631,7 +593,7 @@ export function Directory({
             <div key="installed">
               <Suspense fallback={<SkeletonSection />}>
                 <InstalledView
-                  query=""
+                  query={installedQuery}
                   subtab={subtab}
                   onSubtabChange={(next) => setMarketplaceSubtab(next)}
                   onOpenImport={(targetHostId) =>
@@ -639,6 +601,10 @@ export function Directory({
                   }
                   onOpenDiscover={() => setMarketplaceTab('all')}
                   onPublishPath={(path) => openPublishWizard({ choice: { path, draftId: null } })}
+                  checkingUpdates={checkingUpdates}
+                  latestCheckedAt={latestCheckedAt}
+                  checkUpdatesDisabled={singleHostAway}
+                  onCheckAllUpdates={handleCheckAllUpdates}
                 />
               </Suspense>
             </div>
@@ -647,10 +613,11 @@ export function Directory({
               kind={discoverKind}
               query={filter}
               registry={registry}
+              src={discoverSources}
+              searchBuckets={searchBuckets}
               expandedSectionId={expandedSectionId}
               onExpandSection={onExpandSection}
-              onOpenSmartAdd={() => setSmartAddTab('github')}
-              onOpenPublish={() => openPublishWizard()}
+              onOpenAddGithub={() => setSmartAddTab('github')}
             />
           )}
         </div>
@@ -761,32 +728,28 @@ function DiscoverBody({
   kind,
   query,
   registry,
+  src,
+  searchBuckets,
   expandedSectionId,
   onExpandSection,
-  onOpenSmartAdd,
-  onOpenPublish,
+  onOpenAddGithub,
 }: {
   kind: DiscoverKind
   query: string
   registry: string | null
+  src: DiscoverSources
+  searchBuckets: SearchBuckets | null
   expandedSectionId: string | null
   onExpandSection: (id: string | null) => void
-  onOpenSmartAdd: () => void
-  onOpenPublish: () => void
+  onOpenAddGithub: () => void
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
   const { useMarketplaceStore } = useHostScope()
-  const src = useDiscoverSources()
   const isSearching = query.length > 0
 
-  const searchBuckets = useMemo(
-    () => (isSearching ? buildSearchBuckets(src, query, registry, locale) : null),
-    [isSearching, src, query, registry, locale],
-  )
-
   const sections = useMemo(() => {
-    if (isSearching) return []
+    if (isSearching || kind === 'skills') return []
     if (kind === 'all') return buildDiscoverAllSections(src, locale)
     if (kind === 'workflow') return buildWorkflowDiscoverSections(src, locale)
     return buildKindDiscoverSections(src, kind, locale)
@@ -796,72 +759,52 @@ function DiscoverBody({
     ? (sections.find((s) => s.id === expandedSectionId) ?? null)
     : null
 
-  const chipLabel = (id: DiscoverKind): string => {
-    if (id === 'mcp') return t('sections.mcp')
-    return t(`page.tabs.${id}`)
+  const kindIntro: Partial<Record<DiscoverKind, string>> = {
+    workflow: t('redesign.workflows.intro'),
+    plugins: t('kindIntro.plugins'),
+    mcp: t('kindIntro.mcp'),
+    themes: t('kindIntro.themes'),
   }
+  const kindHeading =
+    kind === 'mcp' ? t('sections.mcp') : kind !== 'all' ? t(`page.tabs.${kind}`) : null
 
   return (
     <>
-      <div className="mx-chips" role="group" aria-label={t('v2.discoverFilter')}>
-        {DISCOVER_KINDS.map((id) => {
-          const count = searchBuckets ? searchBuckets.counts[id] : null
-          const disabled = isSearching && id !== 'all' && count === 0
-          return (
-            <button
-              key={id}
-              type="button"
-              className="mx-chip"
-              aria-pressed={kind === id}
-              disabled={disabled}
-              onClick={() => setMarketplaceTab(id)}
-            >
-              <span>{chipLabel(id)}</span>
-              {count !== null && <small>{count}</small>}
-            </button>
-          )
-        })}
-      </div>
-
       <DiscoverNotes kind={kind} registry={registry} query={query} src={src} />
 
       {isSearching && searchBuckets ? (
-        <SearchResultsView
+        <DiscoverSearchView
           kind={kind}
           query={query}
           buckets={searchBuckets}
-          onOpenSmartAdd={onOpenSmartAdd}
+          onOpenAddGithub={onOpenAddGithub}
         />
+      ) : kind === 'skills' ? (
+        <SkillsKindPage src={src} />
       ) : expandedSection ? (
-        <section className="mx-sec">
+        <section className="mx-dsec">
           <button type="button" className="mx-back" onClick={() => onExpandSection(null)}>
             <Icon icon={ArrowLeft01Icon} size={14} />
             <span>{t('v2.spaces.discover')}</span>
           </button>
-          <div className="mx-sec__head" style={{ marginTop: 10 }}>
-            <div>
-              <h2>
-                {t(expandedSection.titleKey as 'sections.featured')}
-                {expandedSection.showCount && <small>{expandedSection.entries.length}</small>}
-              </h2>
-              {expandedSection.subtitleKey && (
-                <p>{t(expandedSection.subtitleKey as 'redesign.sections.featuredSub')}</p>
-              )}
-            </div>
+          <div className="mx-sechead" style={{ marginTop: 12 }}>
+            <h2>{t(expandedSection.titleKey as 'sections.featured')}</h2>
+            {expandedSection.showCount && (
+              <span className="mx-sechead__n">{expandedSection.entries.length}</span>
+            )}
+            {expandedSection.subtitleKey && (
+              <span className="mx-sechead__sub">
+                {t(expandedSection.subtitleKey as 'redesign.sections.featuredSub')}
+              </span>
+            )}
           </div>
-          <div className="mx-grid">
-            {expandedSection.entries.map((entry) => (
-              <DiscoverCard
-                key={entry.key}
-                entry={entry}
-                tab={kind}
-                hideKind={kind !== 'all'}
-                themeCard={kind === 'themes' ? 'rich' : 'compact'}
-              />
-            ))}
-          </div>
+          <DiscoverRowColumns
+            entries={expandedSection.entries}
+            tab={kind}
+            hideKind={kind !== 'all'}
+          />
           {expandedSection.hasMorePages && expandedSection.communityScope && (
-            <div style={{ marginTop: 16 }}>
+            <div className="mx-loadmore">
               <Button
                 size="sm"
                 variant="secondary"
@@ -878,10 +821,12 @@ function DiscoverBody({
         </section>
       ) : (
         <>
-          {kind === 'workflow' && (
-            <div className="mx-note">
-              <Icon icon={InformationCircleIcon} size={16} />
-              <span className="mx-note__text">{t('redesign.workflows.intro')}</span>
+          {kind !== 'all' && kindHeading && (
+            <div className="mx-pagehead">
+              <div className="mx-pagehead__copy">
+                <h2>{kindHeading}</h2>
+                {kindIntro[kind] && <p>{kindIntro[kind]}</p>}
+              </div>
             </div>
           )}
 
@@ -889,26 +834,22 @@ function DiscoverBody({
             <div className="ui-as-rise ui-as-int-empty">
               <EmptyState
                 title={
-                  kind === 'skills'
-                    ? t('empty.skillsTitle')
-                    : kind === 'plugins'
-                      ? t('empty.pluginsTitle')
-                      : kind === 'workflow'
-                        ? t('page.tabs.workflow')
-                        : kind === 'themes'
-                          ? t('empty.themesTitle')
-                          : t('catalog.emptyTitle')
+                  kind === 'plugins'
+                    ? t('empty.pluginsTitle')
+                    : kind === 'workflow'
+                      ? t('page.tabs.workflow')
+                      : kind === 'themes'
+                        ? t('empty.themesTitle')
+                        : t('catalog.emptyTitle')
                 }
                 text={
-                  kind === 'skills'
-                    ? t('empty.skills')
-                    : kind === 'plugins'
-                      ? t(isWeb ? 'empty.pluginsWeb' : 'empty.plugins')
-                      : kind === 'workflow'
-                        ? t('workflow.communityEmpty')
-                        : kind === 'themes'
-                          ? t('empty.themes')
-                          : t('catalog.emptyText')
+                  kind === 'plugins'
+                    ? t(isWeb ? 'empty.pluginsWeb' : 'empty.plugins')
+                    : kind === 'workflow'
+                      ? t('workflow.communityEmpty')
+                      : kind === 'themes'
+                        ? t('empty.themes')
+                        : t('catalog.emptyText')
                 }
                 action={
                   kind === 'themes' ? (
@@ -924,27 +865,14 @@ function DiscoverBody({
               />
             </div>
           ) : (
-            <>
-              {sections.map((section) => (
-                <DiscoverSection
-                  key={section.id}
-                  section={section}
-                  kind={kind}
-                  onSeeAll={() => onExpandSection(section.id)}
-                />
-              ))}
-              <div className="mx-quiet-banner mx-discover-cta">
-                <span>{t('redesign.discover.creatorBanner')}</span>
-                <div className="mx-quiet-banner__acts">
-                  <Button size="sm" variant="secondary" onClick={onOpenSmartAdd}>
-                    {t('redesign.discover.creatorAdd')}
-                  </Button>
-                  <Button size="sm" variant="primary" onClick={onOpenPublish}>
-                    {t('redesign.discover.creatorPublish')}
-                  </Button>
-                </div>
-              </div>
-            </>
+            sections.map((section) => (
+              <DiscoverSection
+                key={section.id}
+                section={section}
+                kind={kind}
+                onSeeAll={() => onExpandSection(section.id)}
+              />
+            ))
           )}
         </>
       )}
@@ -963,55 +891,52 @@ function DiscoverSection({
 }) {
   const { t } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
+  const isFeatured = section.id === 'featured'
   const limit = section.previewLimit
   const shown = limit ? section.entries.slice(0, limit) : section.entries
   const hasOverflow =
-    Boolean(limit && section.entries.length > limit) || Boolean(limit && section.hasMorePages)
+    !isFeatured &&
+    (Boolean(limit && section.entries.length > limit) || Boolean(limit && section.hasMorePages))
 
   return (
-    <section className="mx-sec">
-      <div className="mx-sec__head">
-        <div>
-          <h2>
-            {t(section.titleKey as 'sections.featured')}
-            {section.showCount && section.entries.length > 0 && (
-              <small>
-                {section.hasMorePages
-                  ? t('sections.countOpen', { count: section.entries.length })
-                  : section.entries.length}
-              </small>
-            )}
-          </h2>
-          {section.subtitleKey && (
-            <p>{t(section.subtitleKey as 'redesign.sections.featuredSub')}</p>
-          )}
-        </div>
+    <section className="mx-dsec">
+      <div className="mx-sechead">
+        <h2>{t(section.titleKey as 'sections.featured')}</h2>
+        {section.showCount && section.entries.length > 0 && (
+          <span className="mx-sechead__n">
+            {section.hasMorePages
+              ? t('sections.countOpen', { count: section.entries.length })
+              : section.entries.length}
+          </span>
+        )}
+        {section.subtitleKey && (
+          <span className="mx-sechead__sub">
+            {t(section.subtitleKey as 'redesign.sections.featuredSub')}
+          </span>
+        )}
         {hasOverflow && (
-          <button type="button" className="mx-sec__more" onClick={onSeeAll}>
-            <span>{t('redesign.sections.seeAll')}</span>
-            <Icon icon={ArrowRight01Icon} size={14} />
-          </button>
+          <div className="mx-sechead__end">
+            <button type="button" className="mx-more" onClick={onSeeAll}>
+              <span>{t('redesign.sections.seeAll')}</span>
+              <Icon icon={ArrowRight01Icon} size={14} />
+            </button>
+          </div>
         )}
       </div>
 
-      <div className="mx-grid">
-        {shown.map((entry) => (
-          <DiscoverCard
-            key={entry.key}
-            entry={entry}
-            tab={kind}
-            hideKind={kind !== 'all'}
-            themeCard={kind === 'themes' ? 'rich' : 'compact'}
-          />
-        ))}
-        {shown.length === 0 &&
-          Array.from({ length: section.pending }, (_, i) => (
-            <MarketCardSkeleton key={i} variant={kind === 'themes' ? 'rich' : 'compact'} />
-          ))}
-      </div>
+      {isFeatured ? (
+        <FeaturedRow entries={shown} pending={section.pending} tab={kind} />
+      ) : (
+        <DiscoverRowColumns
+          entries={shown}
+          pending={section.pending}
+          tab={kind}
+          hideKind={kind !== 'all'}
+        />
+      )}
 
       {!limit && section.hasMorePages && section.communityScope && (
-        <div style={{ marginTop: 16 }}>
+        <div className="mx-loadmore">
           <Button
             size="sm"
             variant="secondary"
@@ -1023,57 +948,6 @@ function DiscoverSection({
           </Button>
         </div>
       )}
-    </section>
-  )
-}
-
-function SearchResultsView({
-  kind,
-  query,
-  buckets,
-  onOpenSmartAdd,
-}: {
-  kind: DiscoverKind
-  query: string
-  buckets: ReturnType<typeof buildSearchBuckets>
-  onOpenSmartAdd: () => void
-}) {
-  const { t } = useTranslation('marketplace')
-  const entries = kind === 'all' ? buckets.all : buckets.byKind[kind]
-
-  return (
-    <section className="mx-sec">
-      {entries.length > 0 ? (
-        <div className="mx-grid">
-          {entries.map((entry) => (
-            <DiscoverCard
-              key={entry.key}
-              entry={entry}
-              tab={kind}
-              hideKind={kind !== 'all'}
-              themeCard={kind === 'themes' ? 'rich' : 'compact'}
-            />
-          ))}
-        </div>
-      ) : buckets.pending ? (
-        <div className="mx-grid">
-          {Array.from({ length: 6 }, (_, i) => (
-            <MarketCardSkeleton key={i} variant={kind === 'themes' ? 'rich' : 'compact'} />
-          ))}
-        </div>
-      ) : (
-        <div className="ui-as-rise ui-as-int-empty">
-          <EmptyState title={t('search.noneTitle')} text={t('search.none', { query })} />
-        </div>
-      )}
-
-      <div className="mx-note">
-        <Icon icon={Search01Icon} size={16} />
-        <span className="mx-note__text">{t('redesign.search.addManuallyPrompt')}</span>
-        <Button size="sm" variant="secondary" onClick={onOpenSmartAdd}>
-          {t('redesign.search.addManually')}
-        </Button>
-      </div>
     </section>
   )
 }

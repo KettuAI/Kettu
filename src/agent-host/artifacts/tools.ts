@@ -1199,7 +1199,15 @@ export class ArtifactTools {
       if (error instanceof ArtifactError) return failure(await this.refusal(caller, error, input))
       // A canvas the live document refused, such as an operation that would break it.
       if (error instanceof HostError && error.code === 'invalid_params') {
-        return failure(invalid(error.message))
+        const reason =
+          typeof error.data === 'object' && error.data !== null
+            ? (error.data as { reason?: unknown }).reason
+            : undefined
+        return failure(
+          reason === 'too_large'
+            ? new ToolError('too_large', error.message)
+            : invalid(error.message),
+        )
       }
       throw error
     }
@@ -1503,7 +1511,7 @@ export class ArtifactTools {
    */
   private async canvasDoc(
     base: FoundVersion | null,
-    sizes: ReadonlyMap<string, number>,
+    sizes: Map<string, number>,
     changed: Map<string, Buffer | null>,
   ): Promise<CanvasDoc> {
     const stored = base?.files.find((file) => file.path === CANVAS_FILE)
@@ -1511,12 +1519,19 @@ export class ArtifactTools {
       ? changed.get(CANVAS_FILE)!
       : await this.deps.store.bytes(base!, stored!)
     let doc: CanvasDoc
+    let encoded: Buffer | null = null
     try {
       const text = utf8(bytes)
       if (text === null) throw invalid(`${CANVAS_FILE} is not UTF-8 text.`)
       doc = parseCanvasDoc(text)
+      if (changed.has(CANVAS_FILE)) encoded = Buffer.from(stringifyCanvasDoc(doc), 'utf8')
     } catch (error) {
-      if (error instanceof CanvasError) throw invalid(`${CANVAS_FILE}: ${error.message}.`)
+      if (error instanceof CanvasError) {
+        throw new ToolError(
+          error.code === 'too_large' ? 'too_large' : 'invalid',
+          `${CANVAS_FILE}: ${error.message}.`,
+        )
+      }
       throw error
     }
     const missing = missingPageFiles(doc, (path) => sizes.has(path))
@@ -1526,8 +1541,10 @@ export class ArtifactTools {
           'each page file in the same call, or remove its page.',
       )
     }
-    if (changed.has(CANVAS_FILE))
-      changed.set(CANVAS_FILE, Buffer.from(stringifyCanvasDoc(doc), 'utf8'))
+    if (encoded) {
+      sizes.set(CANVAS_FILE, encoded.length)
+      changed.set(CANVAS_FILE, encoded)
+    }
     return doc
   }
 

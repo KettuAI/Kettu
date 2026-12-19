@@ -945,7 +945,7 @@ export function SentAttachments({
       className="ks-user__attachments flex max-w-[85%] flex-wrap justify-end gap-1.5"
     >
       {shown.map((attachment) => (
-        <div key={attachment.id} role="listitem">
+        <div key={attachment.id} role="listitem" className="max-w-full min-w-0">
           <SentAttachment
             sessionId={sessionId}
             attachment={attachment}

@@ -121,6 +121,7 @@ export class Projects {
   private readonly repositories: ProjectRepositoryIndex
   private readonly iconCache: ProjectIconCache | null
   private readonly iconDataUrls = new Map<string, string>()
+  private readonly inFlightResolve = new Map<string, Promise<string>>()
   private readonly activeDeepScans = new Map<
     string,
     { scanId: string; controller: AbortController }
@@ -937,21 +938,32 @@ export class Projects {
 
   /**
    * The canonical path of an existing folder, for any request that names one. Rejects
-   * relative paths, missing paths and files with `invalid_params`.
+   * relative paths, missing paths and files with `invalid_params`. Coalesces identical
+   * in-flight resolutions so bursts (such as `media.open`) do not flood libuv `realpath`/`stat`.
    */
-  async resolveDirectory(value: string): Promise<string> {
+  resolveDirectory(value: string): Promise<string> {
     if (!isAbsolutePath(value, this.deps.platform)) {
-      throw invalidParams(t('project.notAbsolute'))
+      return Promise.reject(invalidParams(t('project.notAbsolute')))
     }
-    let canonical: string
-    try {
-      canonical = await canonicalizePath(value, this.deps.platform, this.realpath)
-    } catch {
-      throw invalidParams(t('project.notExist', { path: value }))
-    }
-    if (!(await this.isDirectory(canonical)))
-      throw invalidParams(t('project.notFolder', { path: value }))
-    return canonical
+    const existing = this.inFlightResolve.get(value)
+    if (existing) return existing
+    const pending = (async (): Promise<string> => {
+      let canonical: string
+      try {
+        canonical = await canonicalizePath(value, this.deps.platform, this.realpath)
+      } catch {
+        throw invalidParams(t('project.notExist', { path: value }))
+      }
+      if (!(await this.isDirectory(canonical)))
+        throw invalidParams(t('project.notFolder', { path: value }))
+      return canonical
+    })().finally(() => {
+      if (this.inFlightResolve.get(value) === pending) {
+        this.inFlightResolve.delete(value)
+      }
+    })
+    this.inFlightResolve.set(value, pending)
+    return pending
   }
 
   /** Adds a folder, or marks an existing project (primary or additional folder) as opened now. */

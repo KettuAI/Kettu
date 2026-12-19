@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const CURSOR: AgentDefinition = {
   id: 'cursor',
+  modelApi: { unsupported: 'vendor-models-only' },
   name: 'Cursor',
   reportsAccount: true,
   registryId: 'cursor',

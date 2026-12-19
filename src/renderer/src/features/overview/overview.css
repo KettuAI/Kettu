@@ -1582,9 +1582,18 @@
   background: var(--bg-surface);
 }
 
+.k-ov-sent[data-tone='warning'] {
+  border-color: var(--tone-amber-edge);
+  background: var(--warning-tint);
+}
+
 .k-ov-sent__mark {
   flex: none;
   color: var(--success);
+}
+
+.k-ov-sent[data-tone='warning'] .k-ov-sent__mark {
+  color: var(--warning);
 }
 
 .k-ov-sent__ring {
@@ -1622,7 +1631,10 @@
 }
 
 .k-ov-sent__undo {
+  display: flex;
   flex: none;
+  align-items: center;
+  gap: 6px;
 }
 
 .k-ov-live-pill {

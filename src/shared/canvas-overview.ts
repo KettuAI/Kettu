@@ -4,6 +4,8 @@
 
 import { ARTIFACT_ENTRY } from './artifact-files'
 import {
+  CANVAS_LIMITS,
+  CanvasError,
   joinedEnds,
   noteBox,
   NOTE_COLORS,
@@ -396,10 +398,21 @@ export function planCanvasExport(
       page.file === ARTIFACT_ENTRY ? { ...page, file: remappedIndexPath } : page,
     ),
   }
+  let canvasJson: string
+  try {
+    canvasJson = stringifyCanvasDoc(remappedDoc)
+  } catch (error) {
+    if (!(error instanceof CanvasError) || error.code !== 'too_large') throw error
+    // Remapping `index.html` to a longer sibling name can tip a near-limit canvas past the pretty
+    // threshold; fall back to compact JSON so the exported document still parses back cleanly.
+    const compact = JSON.stringify(remappedDoc) + '\n'
+    if (compact.length > CANVAS_LIMITS.chars) throw error
+    canvasJson = compact
+  }
   return {
     overview: canvasOverview(remappedDoc, title, words),
     remappedIndexPath,
-    canvasJson: stringifyCanvasDoc(remappedDoc),
+    canvasJson,
   }
 }
 

@@ -294,13 +294,29 @@ function newSessionStart(
 const promptText = (content: readonly UserContent[]): string =>
   content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n\n')
 
+/** Resolves the draft key for the currently shown or remembered New session target. */
+export function resolveCurrentNewSessionDraft(
+  state: {
+    main: { kind: string } | null
+    newSessionDraft: Parameters<typeof newSessionPaneDraft>[0] | null
+    projectPath: string | null
+  },
+  projects: Parameters<typeof newSessionPaneDraft>[2],
+): string {
+  const { main, newSessionDraft, projectPath } = state
+  const view =
+    main && main.kind === 'new'
+      ? { ...(main as Parameters<typeof newSessionPaneDraft>[0]), projectPath }
+      : newSessionDraft
+  if (view?.kind === 'new') return newSessionPaneDraft(view, projectPath, projects)
+  return newSessionDraftId({ projectPath })
+}
+
 /** Draft key for the currently shown or remembered New session target. */
 export function currentNewSessionDraft(): string {
   const { main, newSessionDraft, projectPath } = useViewStore.getState()
   const projects = useProjectsStore.getState().projects
-  const view = main.kind === 'new' ? { ...main, projectPath } : newSessionDraft
-  if (view?.kind === 'new') return newSessionPaneDraft(view, projectPath, projects)
-  return newSessionDraftId({ projectPath })
+  return resolveCurrentNewSessionDraft({ main, newSessionDraft, projectPath }, projects)
 }
 
 /**
@@ -1010,6 +1026,41 @@ export async function unarchiveSession(sessionId: string): Promise<void> {
 }
 
 /**
+ * Archives every completed/failed non-running sub-session under `parentId`, excluding `excludeIds`,
+ * and cleans up local renderer caches and split panes for the archived sessions.
+ */
+export async function archiveCompletedSubsessions(
+  parentId: string,
+  options: { includeFailed?: boolean; excludeIds?: readonly string[] } = {},
+): Promise<{
+  archived: Array<{ id: string; title: string }>
+  skipped: Array<{ id: string; title: string; reason: string }>
+}> {
+  const targetHost = sessionHost(parentId)
+  const result = await hostAt(targetHost, 'sessions.archiveCompletedSubsessions', {
+    sessionId: parentId,
+    ...(options.includeFailed === undefined ? {} : { includeFailed: options.includeFailed }),
+    ...(options.excludeIds === undefined ? {} : { excludeIds: [...options.excludeIds] }),
+  })
+  if (result.archived.length > 0) {
+    const archivedIds = new Set(
+      archivedWith(
+        result.archived.map((item) => item.id),
+        true,
+      ),
+    )
+    for (const item of result.archived) archivedIds.add(item.id)
+    for (const id of archivedIds) {
+      forgetSession(id)
+      clearFloatingBoardAutoHidden(id)
+      closeSessionInSplit(id)
+    }
+    scheduleArchivedStatsRefresh(targetHost)
+  }
+  return result
+}
+
+/**
  * Archives a project so it leaves the sidebar while keeping its sessions and history.
  * Closes split panes showing its active sessions and moves a single pane off them.
  */
@@ -1307,28 +1358,43 @@ export function archivedWith(sessionIds: readonly string[], subSessions: boolean
   return [...new Set(result)]
 }
 
+/** Busy terminals at stake for a session set, plus any sessions whose terminal list failed. */
+export interface TerminalsAtStake {
+  terminals: TerminalState[]
+  unverifiedSessionIds: string[]
+}
+
 /**
  * The terminals with a command running that archiving these sessions would end, read from their
  * projects' hosts first, since a window lists a project's terminals only once it shows them.
+ * Any project whose terminal list fails to load marks its sessions unverified so callers fail closed.
  */
-export async function terminalsAtStake(sessionIds: readonly string[]): Promise<TerminalState[]> {
-  const all = sessionIds.flatMap((id) => [id, ...descendantIds(id)])
+export async function terminalsAtStake(sessionIds: readonly string[]): Promise<TerminalsAtStake> {
+  const all = [...new Set(sessionIds.flatMap((id) => [id, ...descendantIds(id)]))]
   const { byId } = useSessionsStore.getState()
-  const paths = new Set(
-    all.flatMap((id) => {
-      const path = byId[id]?.projectPath
-      return path && allowsTerminal(hostOfPath(path)) ? [path] : []
-    }),
-  )
+  const sessionsByPath = new Map<string, string[]>()
+  for (const id of all) {
+    const path = byId[id]?.projectPath
+    if (!path || !allowsTerminal(hostOfPath(path))) continue
+    const list = sessionsByPath.get(path)
+    if (list) list.push(id)
+    else sessionsByPath.set(path, [id])
+  }
   // Starting this computer's terminal host only to list nothing would hold the archive back.
-  const local = [...paths].some((path) => hostOfPath(path) === null)
+  const local = [...sessionsByPath.keys()].some((path) => hostOfPath(path) === null)
   const listLocal = local && (await window.kettu.terminals.running())
+  const unverified = new Set<string>()
   await Promise.all(
-    [...paths]
-      .filter((path) => listLocal || hostOfPath(path) !== null)
-      .map((path) => loadTerminals(path)),
+    [...sessionsByPath]
+      .filter(([path]) => listLocal || hostOfPath(path) !== null)
+      .map(async ([path, ids]) => {
+        const ok = await loadTerminals(path)
+        if (!ok) {
+          for (const id of ids) unverified.add(id)
+        }
+      }),
   )
-  return busyTerminalsOf(all)
+  return { terminals: busyTerminalsOf(all), unverifiedSessionIds: [...unverified] }
 }
 
 function descendantIds(sessionId: string): string[] {

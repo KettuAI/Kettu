@@ -179,4 +179,44 @@ describe('WindowVisibilityTracker blur grace (#5160)', () => {
 
     tracker.dispose()
   })
+
+  it('keeps the window visible while an attached child WebContentsView holds focus (#7064)', () => {
+    const win = makeWindow(1)
+    let childFocused = false
+    const sent: WindowVisibilityCommand[] = []
+    const tracker = new WindowVisibilityTracker<FakeWindow>({
+      getWindows: () => [win],
+      isHiddenOnClose: () => false,
+      isAppHidden: () => false,
+      isWindowFocused: (w) => w.isFocused?.() === true || childFocused,
+      sendCommand: (_w, command) => sent.push(command),
+    })
+
+    tracker.registerWindow(win)
+
+    // Focus moves from BrowserWindow into an embedded child WebContentsView (built-in browser / DevTools).
+    win.focused = false
+    childFocused = true
+    tracker.onWindowBlur(win)
+    tracker.onChildViewFocus(win)
+
+    vi.advanceTimersByTime(WINDOW_BLUR_GRACE_MS * 2)
+    expect(sent).toEqual([])
+    expect(tracker.isWindowHidden(win)).toBe(false)
+
+    // Focus leaves the child view to another OS app -> blur grace now applies normally.
+    childFocused = false
+    tracker.onChildViewBlur(win)
+    vi.advanceTimersByTime(WINDOW_BLUR_GRACE_MS)
+    expect(sent).toEqual(['window-hidden'])
+    expect(tracker.isWindowHidden(win)).toBe(true)
+
+    // Clicking back into the child view restores visibility immediately.
+    childFocused = true
+    tracker.onChildViewFocus(win)
+    expect(sent).toEqual(['window-hidden', 'window-shown'])
+    expect(tracker.isWindowHidden(win)).toBe(false)
+
+    tracker.dispose()
+  })
 })

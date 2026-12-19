@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Archive01Icon } from '@hugeicons/core-free-icons'
+import { AlertCircleIcon, Archive01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { Project } from '@shared/agent-host'
@@ -15,6 +15,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
@@ -25,7 +26,7 @@ import {
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { projectGroupSummaries, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useHostLabel } from './host-label'
-import { workAtStake, type WorkItem } from './running-work'
+import { EMPTY_WORK_AT_STAKE, workAtStake, type WorkAtStake } from './running-work'
 import { RunningWorkList } from './running-work-list'
 import { isRunning } from './session-menu-model'
 
@@ -72,9 +73,9 @@ export function ArchiveProjectDialog({
     }),
   )
   const sessions = activeSessions + (archivedStats?.byProject[project.path] ?? 0)
-  const [workState, setWorkState] = useState<{ key: string; items: WorkItem[] }>({
+  const [workState, setWorkState] = useState<{ key: string; stake: WorkAtStake }>({
     key: '',
-    items: [],
+    stake: EMPTY_WORK_AT_STAKE,
   })
 
   useEffect(() => {
@@ -82,18 +83,31 @@ export function ArchiveProjectDialog({
     const ids = sessionIdsKey.split('\n')
     let cancelled = false
     void workAtStake(ids)
-      .then((items) => {
-        if (!cancelled) setWorkState({ key: sessionIdsKey, items })
+      .then((stake) => {
+        if (!cancelled) setWorkState({ key: sessionIdsKey, stake })
       })
-      .catch(() => {
-        if (!cancelled) setWorkState({ key: sessionIdsKey, items: [] })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setWorkState({
+            key: sessionIdsKey,
+            stake: {
+              items: [],
+              failedHosts: [{ hostId, sessionIds: ids, error }],
+              unverifiedSessionIds: ids,
+              unverified: true,
+            },
+          })
+        }
       })
     return () => {
       cancelled = true
     }
-  }, [open, sessionIdsKey])
+  }, [open, sessionIdsKey, hostId])
 
-  const work = open && sessionIdsKey && workState.key === sessionIdsKey ? workState.items : []
+  const stake =
+    open && sessionIdsKey && workState.key === sessionIdsKey ? workState.stake : EMPTY_WORK_AT_STAKE
+  const work = stake.items
+  const workUnverified = stake.unverified
   const stopsRunning = running > 0 || work.length > 0
 
   const archive = async () => {
@@ -143,13 +157,25 @@ export function ArchiveProjectDialog({
             <RunningWorkList items={work} />
           </div>
         )}
+        {workUnverified && (
+          <p className="flex gap-1.75 text-hint text-pretty text-(--shell-muted)">
+            <Glyph icon={AlertCircleIcon} size={14} className="mt-0.5 shrink-0 text-warning" />
+            {work.length > 0
+              ? t('project.archive.runningWorkPartialUnknown')
+              : t('project.archive.runningWorkUnknown')}
+          </p>
+        )}
         <AlertDialogFooter className="pt-1">
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction
-            variant={stopsRunning ? 'destructive' : 'default'}
+            variant={stopsRunning || workUnverified ? 'destructive' : 'default'}
             onClick={() => void archive()}
           >
-            {stopsRunning ? t('project.archive.confirmStop') : t('project.archive.confirm')}
+            {stopsRunning
+              ? t('project.archive.confirmStop')
+              : workUnverified
+                ? t('project.archive.confirmAnyway')
+                : t('project.archive.confirm')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

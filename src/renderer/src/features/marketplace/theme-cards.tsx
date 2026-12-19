@@ -111,7 +111,7 @@ export function ThemeDiscoverCard({
     setBatchBusy(true)
     void runBatchHostInstall(name, targetHosts, hostIds, async (targetScope) => {
       const res = await installMarketplaceThemeOnHost(targetScope.hostId, item.id, {
-        use: targetScope.hostId === null,
+        use: false,
       })
       if (res.status === 'installed') {
         void targetScope.useMarketplaceStore.getState().loadCommunityInstalled(true)
@@ -324,7 +324,7 @@ export function ThemeRowAction({ item, name }: { item: CommunityItem; name: stri
           variant="secondary"
           disabled={action.cloudOff}
           loading={action.busy === 'install'}
-          onClick={() => void action.install({ use: true })}
+          onClick={() => void action.install({ use: false })}
         >
           {t('row.install')}
         </Button>

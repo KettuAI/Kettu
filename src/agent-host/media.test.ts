@@ -147,6 +147,129 @@ describe('MediaService.open', () => {
     expect(sameMediaGrant(overwrittenSameMeta.grant, overwrittenNewer.grant)).toBe(false)
     expect(overwrittenNewer.grant.url).toContain(`?v=${newerTime.getTime()}`)
   })
+
+  it('bounds concurrent media.open operations and coalesces identical in-flight calls (#7136)', async () => {
+    const files: string[] = []
+    for (let i = 0; i < 8; i++) {
+      const file = path.join(outside, `burst-${i}.png`)
+      await writeFile(file, PNG)
+      files.push(file)
+    }
+    thread = files.join('\n')
+
+    let active = 0
+    let maxActive = 0
+    let nameCalls = 0
+    const pending: Array<() => void> = []
+
+    const svc = new MediaService({
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      homeDir: base,
+      maxConcurrent: 2,
+      names: async (_sessionId, text) => {
+        nameCalls++
+        active++
+        maxActive = Math.max(maxActive, active)
+        await new Promise<void>((resolve) => {
+          pending.push(() => {
+            active--
+            resolve()
+          })
+        })
+        return thread.includes(text)
+      },
+      grant: () => {},
+    })
+
+    // Fire 8 distinct files plus 3 duplicate concurrent requests for burst-0.png.
+    let settled = 0
+    const requests = [
+      ...files.map((file) => svc.open(root, file, 's-burst')),
+      svc.open(root, files[0]!, 's-burst'),
+      svc.open(root, files[0]!, 's-burst'),
+      svc.open(root, files[0]!, 's-burst'),
+    ].map((promise) =>
+      promise.finally(() => {
+        settled++
+      }),
+    )
+
+    // Drain queued `names()` gates as each bounded slot finishes its async fs calls.
+    while (settled < requests.length) {
+      if (pending.length > 0) {
+        expect(maxActive).toBeLessThanOrEqual(2)
+        pending.shift()!()
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2))
+    }
+
+    const results = await Promise.all(requests)
+    for (const result of results) expect(result.kind).toBe('granted')
+    // Duplicate concurrent opens of burst-0.png shared a single in-flight grant.
+    expect(results[8]).toEqual(results[0])
+    expect(results[9]).toEqual(results[0])
+    expect(results[10]).toEqual(results[0])
+    expect(nameCalls).toBe(8)
+    expect(maxActive).toBe(2)
+  })
+
+  it('uses cached folder mentions to skip redundant full-path scans and guards forgetSession races (#7136)', async () => {
+    const fileA = path.join(outside, 'alpha.png')
+    const fileB = path.join(outside, 'beta.png')
+    const fileC = path.join(outside, 'gamma.png')
+    await writeFile(fileA, PNG)
+    await writeFile(fileB, PNG)
+    await writeFile(fileC, PNG)
+    const folder = outside + path.sep
+    thread = `Saved in \`${folder}\`: \`alpha.png\`, \`beta.png\`, \`gamma.png\`.`
+
+    const queried: string[] = []
+    const svc = new MediaService({
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      homeDir: base,
+      names: async (_sessionId, text) => {
+        queried.push(text)
+        return thread.includes(text)
+      },
+      grant: () => {},
+    })
+
+    // First file learns `folder` via the normal fallback.
+    expect((await svc.open(root, fileA, 's-folder')).kind).toBe('granted')
+    queried.length = 0
+
+    // Sibling files hit the cached folder fast-path and query only their short filenames.
+    expect((await svc.open(root, fileB, 's-folder')).kind).toBe('granted')
+    expect((await svc.open(root, fileC, 's-folder')).kind).toBe('granted')
+    expect(queried).toEqual(['beta.png', 'gamma.png'])
+
+    // forgetSession() mid-flight must prevent an old names() response from repopulating cache.
+    let releaseStale!: (hit: boolean) => void
+    let staleCalls = 0
+    const raced = new MediaService({
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      homeDir: base,
+      names: () => {
+        staleCalls++
+        if (staleCalls === 1) {
+          return new Promise<boolean>((resolve) => {
+            releaseStale = resolve
+          })
+        }
+        return Promise.resolve(false)
+      },
+      grant: () => {},
+    })
+    const first = raced.open(root, fileA, 's-race')
+    await new Promise((resolve) => setImmediate(resolve))
+    raced.forgetSession('s-race')
+    releaseStale(true)
+    await first
+
+    // After forgetSession, a fresh lookup must re-query and see the revoked state.
+    expect((await raced.open(root, fileA, 's-race')).kind).toBe('forbidden')
+    expect(staleCalls).toBeGreaterThan(1)
+  })
 })
 
 const PDF = Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n', 'latin1')

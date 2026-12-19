@@ -26,6 +26,7 @@ export interface AgentImportSummary {
   skills: ExternalSkillCandidate[]
   total: number
   sourceNames: string[]
+  agentIds: AgentId[]
 }
 
 export interface ImportSelectionOverrides {
@@ -100,6 +101,7 @@ export function buildAgentImportSummary(
 ): AgentImportSummary {
   const listFormat = new Intl.ListFormat(locale, { type: 'conjunction' })
   const sourceNames = new Set<string>()
+  const agentIds = new Set<AgentId>()
   const mcp: ExternalMcpCandidate[] = []
 
   const actionableRows = (discovery?.servers ?? []).filter(
@@ -114,6 +116,9 @@ export function buildAgentImportSummary(
   }
 
   for (const row of actionableRows) {
+    for (const source of row.sources) {
+      if (source.agentId) agentIds.add(source.agentId)
+    }
     const rowSources = [
       ...new Set(
         row.sources.map((source) =>
@@ -138,7 +143,10 @@ export function buildAgentImportSummary(
 
   const skills = collectExternalSkills(ownSkills, keptSkills)
   for (const skill of skills) {
-    for (const id of skill.agents) sourceNames.add(agentName(id))
+    for (const id of skill.agents) {
+      agentIds.add(id)
+      sourceNames.add(agentName(id))
+    }
   }
 
   return {
@@ -146,6 +154,7 @@ export function buildAgentImportSummary(
     skills,
     total: mcp.length + skills.length,
     sourceNames: [...sourceNames],
+    agentIds: [...agentIds],
   }
 }
 

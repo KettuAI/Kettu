@@ -258,6 +258,8 @@
     "createPrUnpublishedHint": "未发布分支：提交 PR 时会自动先推送",
     "openPr": "PR #{{number}}",
     "diff": "Diff",
+    "history": "提交记录",
+    "historyHint": "查看这个仓库的提交记录",
     "diffCount_other": "Diff · {{count}}",
     "viewLog": "查看日志",
     "rollupClean": "已同步",

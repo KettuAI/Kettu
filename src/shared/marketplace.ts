@@ -558,32 +558,72 @@ export interface AgentOwnPlugins {
 const CASED: Record<string, string> = {
   ai: 'AI',
   api: 'API',
+  aspnet: 'ASP.NET',
   aws: 'AWS',
+  cd: 'CD',
+  cf: 'CF',
+  chatgpt: 'ChatGPT',
+  ci: 'CI',
   claude: 'Claude',
+  cli: 'CLI',
   codex: 'Codex',
   css: 'CSS',
+  csv: 'CSV',
+  devops: 'DevOps',
   docx: 'DOCX',
+  gh: 'gh',
   github: 'GitHub',
   gitlab: 'GitLab',
+  graphql: 'GraphQL',
   html: 'HTML',
+  http: 'HTTP',
+  https: 'HTTPS',
   ios: 'iOS',
+  js: 'JS',
   json: 'JSON',
+  k8s: 'K8s',
+  llm: 'LLM',
   lsp: 'LSP',
+  macos: 'macOS',
   mcp: 'MCP',
   md: 'MD',
+  nextjs: 'Next.js',
+  nodejs: 'Node.js',
+  oauth: 'OAuth',
+  openai: 'OpenAI',
   pdf: 'PDF',
+  postgres: 'Postgres',
+  postgresql: 'PostgreSQL',
   pptx: 'PPTX',
   pr: 'PR',
+  react: 'React',
+  rest: 'REST',
   sdk: 'SDK',
+  seo: 'SEO',
   sql: 'SQL',
+  ssh: 'SSH',
+  svg: 'SVG',
+  ts: 'TS',
+  typescript: 'TypeScript',
   ui: 'UI',
   url: 'URL',
+  ux: 'UX',
   xlsx: 'XLSX',
+  yaml: 'YAML',
+}
+
+const SLUG_TITLES: Record<string, string> = {
+  'aspnet-core': 'ASP.NET Core',
+  'chatgpt-apps': 'ChatGPT Apps',
+  'next-js': 'Next.js',
+  'node-js': 'Node.js',
 }
 
 /** A name to show for a slug such as `code-review` (Code review); other names stay as they are. */
 export function displayTitle(name: string): string {
   if (!/^[a-z0-9][a-z0-9._-]*$/.test(name)) return name
+  const normalized = name.replace(/_/g, '-')
+  if (Object.hasOwn(SLUG_TITLES, normalized)) return SLUG_TITLES[normalized]!
   const words = name.split(/[-_]+/).filter(Boolean)
   return words
     .map((word, i) => CASED[word] ?? (i === 0 ? word[0].toUpperCase() + word.slice(1) : word))

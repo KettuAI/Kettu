@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import enSession from './locales/en/session.json'
+import zhSession from './locales/zh-CN/session.json'
 import {
+  classifyEmptyMultiRepoWorktree,
+  classifyWorktreeGitStatus,
   DEFAULT_NEW_SESSION_WORKSPACE,
   DEFAULT_PROJECT_NEW_SESSION_WORKSPACE,
   isNewSessionWorkspace,
@@ -9,7 +13,9 @@ import {
   normalizeProjectNewSessionWorkspace,
   resolveDesiredNewSessionWorkspace,
   resolveNewSessionWorkspace,
+  resolveNewSessionWorkspaceForSend,
   shouldRememberWorkspaceChoice,
+  type WorktreeGitStatusSnapshot,
 } from './worktree-workspace'
 
 describe('worktree-workspace policy and precedence', () => {
@@ -195,5 +201,297 @@ describe('worktree-workspace policy and precedence', () => {
     expect(
       shouldRememberWorkspaceChoice({ projectOverride: 'local', globalPolicy: 'remember' }),
     ).toBe(false)
+  })
+})
+
+function makeSnapshot(
+  overrides: Partial<WorktreeGitStatusSnapshot> = {},
+): WorktreeGitStatusSnapshot {
+  return {
+    repo: { root: '/repo', gitDir: '/repo/.git' },
+    head: { oid: 'a'.repeat(40) },
+    stale: false,
+    ...overrides,
+  }
+}
+
+describe('worktree git probe classification and send resolution (#6913)', () => {
+  it('distinguishes eligible, confirmed non-Git, unborn, failed, and unknown status snapshots', () => {
+    expect(classifyWorktreeGitStatus(undefined)).toBe('unknown')
+    expect(classifyWorktreeGitStatus(null)).toBe('unknown')
+    expect(classifyWorktreeGitStatus(makeSnapshot())).toBe('eligible')
+    expect(classifyWorktreeGitStatus(makeSnapshot({ stale: true }))).toBe('eligible')
+    expect(classifyWorktreeGitStatus(makeSnapshot({ repo: null, head: { oid: null } }))).toBe(
+      'not-repo',
+    )
+    expect(classifyWorktreeGitStatus(makeSnapshot({ head: { oid: null } }))).toBe('unborn')
+    expect(
+      classifyWorktreeGitStatus(
+        makeSnapshot({
+          repo: null,
+          head: { oid: null },
+          stale: true,
+          error: 'git status: timed out',
+        }),
+      ),
+    ).toBe('probe-failed')
+    expect(classifyWorktreeGitStatus(makeSnapshot({ head: { oid: null }, stale: true }))).toBe(
+      'probe-failed',
+    )
+  })
+
+  it('refuses silent local fallback when live git.status RPC rejects, and succeeds on retry', async () => {
+    const onLiveStatus = vi.fn()
+    const probeStatus = vi
+      .fn<() => Promise<WorktreeGitStatusSnapshot>>()
+      .mockRejectedValueOnce(new Error('Host disconnected'))
+      .mockResolvedValueOnce(makeSnapshot())
+
+    const first = await resolveNewSessionWorkspaceForSend({
+      structurallyIneligible: false,
+      desiredWhere: 'worktree',
+      alreadyEligible: false,
+      knownNonGit: false,
+      cachedStatus: undefined,
+      probeStatus,
+      onLiveStatus,
+    })
+    expect(first).toEqual({ kind: 'probe-failed', error: 'Host disconnected' })
+    expect(onLiveStatus).not.toHaveBeenCalled()
+
+    const retry = await resolveNewSessionWorkspaceForSend({
+      structurallyIneligible: false,
+      desiredWhere: 'worktree',
+      alreadyEligible: false,
+      knownNonGit: false,
+      cachedStatus: undefined,
+      probeStatus,
+      onLiveStatus,
+    })
+    expect(retry).toEqual({
+      kind: 'start',
+      where: 'worktree',
+      status: makeSnapshot(),
+      fallbackReason: null,
+    })
+    expect(onLiveStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses silent local fallback when host returns a stale failed git.status snapshot', async () => {
+    const staleWithError = makeSnapshot({
+      repo: null,
+      head: { oid: null },
+      stale: true,
+      error: 'git rev-parse: Permission denied',
+    })
+    const onLiveStatus = vi.fn()
+    const result = await resolveNewSessionWorkspaceForSend({
+      structurallyIneligible: false,
+      desiredWhere: 'worktree',
+      alreadyEligible: false,
+      knownNonGit: false,
+      cachedStatus: undefined,
+      probeStatus: vi.fn().mockResolvedValue(staleWithError),
+      onLiveStatus,
+    })
+    expect(result).toEqual({
+      kind: 'probe-failed',
+      error: 'git rev-parse: Permission denied',
+    })
+    expect(onLiveStatus).toHaveBeenCalledWith(staleWithError)
+
+    // Older hosts without GitStatus.error still report stale: true and must not fall back silently.
+    const staleWithoutError = makeSnapshot({ repo: null, head: { oid: null }, stale: true })
+    const legacy = await resolveNewSessionWorkspaceForSend({
+      structurallyIneligible: false,
+      desiredWhere: 'worktree',
+      alreadyEligible: false,
+      knownNonGit: false,
+      cachedStatus: undefined,
+      probeStatus: vi.fn().mockResolvedValue(staleWithoutError),
+    })
+    expect(legacy).toEqual({ kind: 'probe-failed', error: null })
+  })
+
+  it('re-probes when cached status is a stale failure instead of treating it as non-Git', async () => {
+    const cachedFailure = makeSnapshot({ repo: null, head: { oid: null }, stale: true })
+    const recovered = makeSnapshot()
+    const probeStatus = vi.fn().mockResolvedValue(recovered)
+
+    const result = await resolveNewSessionWorkspaceForSend({
+      structurallyIneligible: false,
+      desiredWhere: 'worktree',
+      alreadyEligible: false,
+      knownNonGit: false,
+      cachedStatus: cachedFailure,
+      probeStatus,
+    })
+    expect(probeStatus).toHaveBeenCalledTimes(1)
+    expect(result).toEqual({
+      kind: 'start',
+      where: 'worktree',
+      status: recovered,
+      fallbackReason: null,
+    })
+  })
+
+  it('adopts a valid cached status that arrived after render without an extra probe', async () => {
+    const probeStatus = vi.fn()
+    const cachedValid = makeSnapshot()
+
+    const result = await resolveNewSessionWorkspaceForSend({
+      structurallyIneligible: false,
+      desiredWhere: 'worktree',
+      alreadyEligible: false,
+      knownNonGit: false,
+      cachedStatus: cachedValid,
+      probeStatus,
+    })
+    expect(probeStatus).not.toHaveBeenCalled()
+    expect(result).toEqual({
+      kind: 'start',
+      where: 'worktree',
+      status: cachedValid,
+      fallbackReason: null,
+    })
+  })
+
+  it('falls back to local with an explicit reason only for host-confirmed non-Git or unborn repos', async () => {
+    const nonGit = makeSnapshot({ repo: null, head: { oid: null }, stale: false })
+    expect(
+      await resolveNewSessionWorkspaceForSend({
+        structurallyIneligible: false,
+        desiredWhere: 'worktree',
+        alreadyEligible: false,
+        knownNonGit: false,
+        cachedStatus: undefined,
+        probeStatus: vi.fn().mockResolvedValue(nonGit),
+      }),
+    ).toEqual({ kind: 'start', where: 'local', status: null, fallbackReason: 'not-repo' })
+
+    const unborn = makeSnapshot({ head: { oid: null }, stale: false })
+    expect(
+      await resolveNewSessionWorkspaceForSend({
+        structurallyIneligible: false,
+        desiredWhere: 'worktree',
+        alreadyEligible: false,
+        knownNonGit: false,
+        cachedStatus: undefined,
+        probeStatus: vi.fn().mockResolvedValue(unborn),
+      }),
+    ).toEqual({ kind: 'start', where: 'local', status: null, fallbackReason: 'unborn' })
+
+    // Cached confirmed non-Git, unborn, or knownNonGit skip probing and report the reason.
+    const probeStatus = vi.fn()
+    expect(
+      await resolveNewSessionWorkspaceForSend({
+        structurallyIneligible: false,
+        desiredWhere: 'worktree',
+        alreadyEligible: false,
+        knownNonGit: false,
+        cachedStatus: nonGit,
+        probeStatus,
+      }),
+    ).toEqual({ kind: 'start', where: 'local', status: null, fallbackReason: 'not-repo' })
+    expect(
+      await resolveNewSessionWorkspaceForSend({
+        structurallyIneligible: false,
+        desiredWhere: 'worktree',
+        alreadyEligible: false,
+        knownNonGit: false,
+        cachedStatus: unborn,
+        probeStatus,
+      }),
+    ).toEqual({ kind: 'start', where: 'local', status: null, fallbackReason: 'unborn' })
+    expect(
+      await resolveNewSessionWorkspaceForSend({
+        structurallyIneligible: false,
+        desiredWhere: 'worktree',
+        alreadyEligible: false,
+        knownNonGit: true,
+        cachedStatus: undefined,
+        probeStatus,
+      }),
+    ).toEqual({ kind: 'start', where: 'local', status: null, fallbackReason: 'not-repo' })
+    expect(probeStatus).not.toHaveBeenCalled()
+  })
+
+  it('skips probing for local intent, structurally ineligible sessions, and already-eligible targets', async () => {
+    const probeStatus = vi.fn()
+    expect(
+      await resolveNewSessionWorkspaceForSend({
+        structurallyIneligible: false,
+        desiredWhere: 'local',
+        alreadyEligible: false,
+        knownNonGit: false,
+        cachedStatus: undefined,
+        probeStatus,
+      }),
+    ).toEqual({ kind: 'start', where: 'local', status: null, fallbackReason: null })
+
+    expect(
+      await resolveNewSessionWorkspaceForSend({
+        structurallyIneligible: true,
+        desiredWhere: 'worktree',
+        alreadyEligible: false,
+        knownNonGit: false,
+        cachedStatus: undefined,
+        probeStatus,
+      }),
+    ).toEqual({ kind: 'start', where: 'local', status: null, fallbackReason: null })
+
+    expect(
+      await resolveNewSessionWorkspaceForSend({
+        structurallyIneligible: false,
+        desiredWhere: 'worktree',
+        alreadyEligible: true,
+        knownNonGit: false,
+        cachedStatus: undefined,
+        probeStatus,
+      }),
+    ).toEqual({ kind: 'start', where: 'worktree', status: null, fallbackReason: null })
+    expect(probeStatus).not.toHaveBeenCalled()
+  })
+
+  it('classifies empty multi-repo worktree candidates fail-closed on probe failure', () => {
+    expect(classifyEmptyMultiRepoWorktree([])).toBe('not-repo')
+    expect(
+      classifyEmptyMultiRepoWorktree([
+        { live: makeSnapshot({ repo: null, head: { oid: null }, stale: false }) },
+      ]),
+    ).toBe('not-repo')
+    expect(classifyEmptyMultiRepoWorktree([{ summary: { unborn: true, failed: false } }])).toBe(
+      'unborn',
+    )
+    expect(classifyEmptyMultiRepoWorktree([{ summary: { failed: true } }])).toBe('probe-failed')
+    expect(
+      classifyEmptyMultiRepoWorktree([
+        { live: makeSnapshot({ repo: null, head: { oid: null }, stale: true }) },
+      ]),
+    ).toBe('probe-failed')
+    expect(
+      classifyEmptyMultiRepoWorktree([
+        { summary: { unborn: true, failed: false } },
+        { summary: { failed: true } },
+      ]),
+    ).toBe('probe-failed')
+    expect(
+      classifyEmptyMultiRepoWorktree([
+        {
+          live: makeSnapshot({ repo: null, head: { oid: null }, stale: true }),
+          summary: { unborn: true, failed: false },
+        },
+      ]),
+    ).toBe('unborn')
+    expect(classifyEmptyMultiRepoWorktree([{}])).toBe('probe-failed')
+  })
+
+  it('defines probe failure and confirmed fallback copy in both en and zh-CN session locales', () => {
+    for (const locale of [enSession, zhSession]) {
+      expect(locale.worktree.probeFailed.trim().length).toBeGreaterThan(0)
+      expect(locale.worktree.probeFailedWithReason).toContain('{{message}}')
+      expect(locale.worktree.fallbackNotRepo.trim().length).toBeGreaterThan(0)
+      expect(locale.worktree.fallbackUnborn.trim().length).toBeGreaterThan(0)
+    }
   })
 })

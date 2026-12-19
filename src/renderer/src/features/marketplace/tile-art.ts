@@ -35,6 +35,7 @@ import {
   PuzzleIcon,
   Rocket01Icon,
   Shield01Icon,
+  SmartPhone01Icon,
   SparklesIcon,
   TestTube01Icon,
   Wrench01Icon,
@@ -42,6 +43,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import type { McpSpec, PluginHarness } from '@shared/marketplace'
+import { inferSkillScenario, type SkillScenario } from '@shared/marketplace-discover'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { kettuId, type CommunityItem } from '@shared/market-community'
 import { brandMark, type Mark } from './brand-marks'
@@ -57,6 +59,8 @@ export type TileSubject =
       brand: string | null
       /** The address a remote server connects to, whose site's icon stands for it. */
       site?: string | null
+      /** False for unreviewed Registry servers, which get a neutral tile and no borrowed brand mark. */
+      official?: boolean
     }
   | {
       kind: 'plugin'
@@ -66,7 +70,7 @@ export type TileSubject =
       /** False for a plugin anyone may publish, whose name earns it no maker's mark. */
       marks?: boolean
     }
-  | { kind: 'skill'; name: string }
+  | { kind: 'skill'; name: string; scenario?: SkillScenario }
   | { kind: 'workflow'; id: string; source: WireWorkflowEntry['source'] }
   | { kind: 'theme'; name: string }
   | {
@@ -86,12 +90,14 @@ export const serverSubject = (server: {
   name?: string | null
   brand: string | null
   spec?: McpSpec
+  official?: boolean
 }): TileSubject => ({
   kind: 'mcp',
   id: server.id,
   name: server.name ?? null,
   brand: server.brand,
   site: server.spec?.type === 'http' ? server.spec.url : null,
+  ...(server.official !== undefined ? { official: server.official } : {}),
 })
 
 export const pluginSubject = (plugin: {
@@ -107,7 +113,11 @@ export const pluginSubject = (plugin: {
   ...(plugin.marks === false ? { marks: false } : {}),
 })
 
-export const skillSubject = (name: string): TileSubject => ({ kind: 'skill', name })
+export const skillSubject = (name: string, scenario?: SkillScenario): TileSubject => ({
+  kind: 'skill',
+  name,
+  ...(scenario ? { scenario } : {}),
+})
 
 export const kettuPluginSubject = (plugin: {
   name: string
@@ -136,10 +146,25 @@ export const themeSubject = (name: string): TileSubject => ({ kind: 'theme', nam
  * own publisher, since anyone else may take a name.
  */
 export function communitySubject(
-  item: Pick<CommunityItem, 'id' | 'kind' | 'harness' | 'slug' | 'icon'> & { official?: boolean },
+  item: Pick<CommunityItem, 'id' | 'kind' | 'harness' | 'slug' | 'icon'> & {
+    official?: boolean
+    description?: string
+    category?: string | null
+    tags?: readonly string[]
+  },
 ): TileSubject {
   const official = item.official === true
-  if (item.kind === 'skill') return skillSubject(item.slug)
+  if (item.kind === 'skill') {
+    return skillSubject(
+      item.slug,
+      inferSkillScenario({
+        name: item.slug,
+        description: item.description,
+        category: item.category,
+        tags: item.tags,
+      }),
+    )
+  }
   if (item.kind === 'workflow') return workflowSubject({ id: item.slug, source: 'community' })
   if (item.kind === 'theme') return themeSubject(item.slug)
   if (item.kind === 'agent-plugin') {
@@ -152,7 +177,7 @@ export function communitySubject(
       marks: false,
     })
   }
-  return serverSubject({ id: kettuId(item.id), brand: null })
+  return serverSubject({ id: kettuId(item.id), brand: null, official })
 }
 
 interface Glyph {
@@ -243,7 +268,16 @@ const HARNESS_COLOR: Record<PluginHarness, string> = {
 type Art =
   | { type: 'image'; src: string }
   | { type: 'mark'; mark: Mark }
-  | { type: 'glyph'; icon: IconSvgElement; color: string }
+  | { type: 'glyph'; icon: IconSvgElement; color: string; neutral?: boolean }
+
+const SKILL_SCENARIO_GLYPHS: Record<SkillScenario, { icon: IconSvgElement; color: string }> = {
+  docs: { icon: Doc01Icon, color: 'var(--tile-sky)' },
+  frontend: { icon: PaintBrush01Icon, color: 'var(--tile-pink)' },
+  backend: { icon: Database01Icon, color: 'var(--tile-teal)' },
+  mobile: { icon: SmartPhone01Icon, color: 'var(--tile-cyan)' },
+  dev: { icon: CommandLineIcon, color: 'var(--tile-violet)' },
+  security: { icon: Shield01Icon, color: 'var(--tile-amber)' },
+}
 
 function categoryGlyph(category: string | null): IconSvgElement {
   const words = category?.toLowerCase() ?? ''
@@ -319,6 +353,9 @@ export function tileArt(subject: TileSubject): Art {
     return { type: 'glyph', icon: PuzzleIcon, color: nameColor(subject.name) }
   }
   if (subject.kind === 'mcp') {
+    if (subject.official === false) {
+      return { type: 'glyph', icon: PlugSocketIcon, color: 'var(--tile-slate)', neutral: true }
+    }
     const mark =
       brandMark(subject.brand) ??
       inferBrandToken(subject.name) ??
@@ -338,9 +375,11 @@ export function tileArt(subject: TileSubject): Art {
   }
   if (subject.kind === 'skill') {
     const glyph = SKILLS[subject.name]
-    return glyph
-      ? { type: 'glyph', icon: glyph.icon, color: glyph.color ?? 'var(--tile-violet)' }
-      : { type: 'glyph', icon: SparklesIcon, color: 'var(--tile-violet)' }
+    if (glyph)
+      return { type: 'glyph', icon: glyph.icon, color: glyph.color ?? 'var(--tile-violet)' }
+    const fallback =
+      SKILL_SCENARIO_GLYPHS[subject.scenario ?? inferSkillScenario({ name: subject.name })]
+    return { type: 'glyph', icon: fallback.icon, color: fallback.color }
   }
   const name = pluginName(subject.id)
   const marks = subject.marks !== false

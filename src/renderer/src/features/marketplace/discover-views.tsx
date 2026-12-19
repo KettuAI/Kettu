@@ -1,0 +1,1987 @@
+// Discover presentation components: quiet GetPill, 3-up Featured cards, borderless 2-column
+// column-first rows, Skills scenario page, and relevance-ranked Search results with Best matches.
+
+import { useState, type KeyboardEvent, type ReactNode } from 'react'
+import {
+  Add01Icon,
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  InformationCircleIcon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import {
+  communityDescription,
+  communityName,
+  kettuId,
+  mergeCommunityLocales,
+  pluginContentsLocales,
+  type CommunityItem,
+} from '@shared/market-community'
+import type { PublishKind } from '@shared/market-publish'
+import { displayTitle, type CatalogServer, type CatalogSkill } from '@shared/marketplace'
+import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
+import { themeVariant } from '@shared/themes'
+import type { WireWorkflowEntry } from '@shared/workflow'
+import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
+import { Button } from '@renderer/components/affect/button'
+import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { Skeleton } from '@renderer/components/ui/skeleton'
+import { toast } from '@renderer/components/ui/toast'
+import { ThemePreview } from '@renderer/features/settings/theme-preview'
+import { errorMessage } from '@renderer/lib/host'
+import {
+  installMarketplaceThemeOnHost,
+  scopeOfHost,
+  useHostScope,
+} from '@renderer/stores/host-scope'
+import { busyKey } from '@renderer/stores/marketplace'
+import { openMarketplace, setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
+import { installServer, installSkill, updateCommunitySkill, updateManagedSkill } from './actions'
+import {
+  SKILL_SCENARIO_ORDER,
+  buildSkillsPageModel,
+  entryDescription,
+  entryFeaturedWhy,
+  formatCatalogPublisher,
+  formatPublisherLabel,
+  inferSkillScenario,
+  splitHighlightSegments,
+  type DiscoverEntry,
+  type DiscoverKind,
+  type DiscoverSources,
+  type SearchBuckets,
+  type SkillScenario,
+  type SkillSort,
+} from './discover-model'
+import { summarizeListDescription } from '@shared/marketplace-discover'
+import {
+  useBusy,
+  useConnectFlow,
+  useInstalling,
+  useInstallsLabel,
+  useKeptSkill,
+  useMatchedServer,
+} from './hooks'
+import { McpInstallDialog } from './install-dialogs'
+import { VerifiedBadge } from './market-card'
+import { asksFirst, itemKey, keptItemKey, oauthFlow, updateFor } from './model'
+import {
+  runBatchHostInstall,
+  useMarketplaceScopeInfo,
+  useMultiHostMcpStatus,
+  useMultiHostPluginStatus,
+  useMultiHostSkillStatus,
+  useMultiHostThemeStatus,
+  useMultiHostWorkflowStatus,
+} from './multi-host'
+import { MultiHostInstallAction } from './multi-host-ui'
+import { nativePluginItemKey } from './native-plugin-hooks'
+import { NativePluginIcon } from './native-plugin-icon'
+import { applyAvailablePluginUpdate, pluginBusy } from './plugin-actions'
+import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin-hooks'
+import { PluginUpdateDialog } from './plugin-install'
+import { requestQuickAgents } from './quick-agents'
+import { useMarketplaceThemeAction } from './theme-hooks'
+import { communitySubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
+import { ItemTile } from './tiles'
+import { NativePluginSessionGuardDialog } from './update-dialogs'
+import { addCommunityWorkflow, useListingWorkflow, useWorkflowStanding } from './workflow-actions'
+import {
+  communityWorkflowDescription,
+  communityWorkflowName,
+  kettuPublisher,
+  workflowName,
+} from './workflow-model'
+import { WorkflowUpdateButton } from './workflows'
+
+const COMMUNITY_KIND_KEY: Record<PublishKind, 'skill' | 'workflow' | 'plugin' | 'mcp' | 'theme'> = {
+  skill: 'skill',
+  workflow: 'workflow',
+  plugin: 'plugin',
+  'agent-plugin': 'plugin',
+  'mcp-server': 'mcp',
+  theme: 'theme',
+}
+
+const SCENARIO_SWATCH_VAR: Record<SkillScenario, string> = {
+  docs: 'var(--tile-sky)',
+  frontend: 'var(--tile-pink)',
+  backend: 'var(--tile-teal)',
+  mobile: 'var(--tile-cyan)',
+  dev: 'var(--tile-violet)',
+  security: 'var(--tile-amber)',
+}
+
+const SEARCH_GROUP_ORDER: readonly Exclude<DiscoverKind, 'all'>[] = [
+  'plugins',
+  'skills',
+  'mcp',
+  'workflow',
+  'themes',
+]
+
+const SKILLS_PAGE_INITIAL = 12
+const SKILLS_PAGE_STEP = 24
+const SEARCH_GROUP_PREVIEW = 4
+
+/** Highlights case-insensitive occurrences of `query` in `text` without altering casing. */
+export function HighlightedText({ text, query }: { text: string; query?: string }) {
+  if (!query?.trim()) return <>{text}</>
+  const parts = splitHighlightSegments(text, query)
+  return (
+    <>
+      {parts.map((part, idx) =>
+        part.match ? (
+          <mark key={idx} className="mx-mark">
+            {part.text}
+          </mark>
+        ) : (
+          <span key={idx}>{part.text}</span>
+        ),
+      )}
+    </>
+  )
+}
+
+export type GetPillState = 'install' | 'busy' | 'done' | 'update' | 'use'
+
+/** Quiet grey action pill shared across Featured cards, Discover rows, and Best matches. */
+export function GetPill({
+  state,
+  label,
+  ariaLabel,
+  onClick,
+}: {
+  state: GetPillState
+  label: string
+  ariaLabel: string
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className="mx-get"
+      data-state={state}
+      disabled={state === 'busy'}
+      aria-label={ariaLabel}
+      onClick={(event) => {
+        event.stopPropagation()
+        onClick()
+      }}
+    >
+      {state === 'busy' && <span className="mx-get__spin" aria-hidden="true" />}
+      {state === 'done' && <Icon icon={Tick02Icon} size={13} />}
+      <span>{label}</span>
+    </button>
+  )
+}
+
+type PresentationVariant = 'featured' | 'row' | 'hit'
+
+interface PresentationFrameProps {
+  variant: PresentationVariant
+  tile: ReactNode
+  name: string
+  verified: boolean
+  isCommunity: boolean
+  publisher: string
+  kindLabel: string | null
+  installsText?: string | null
+  description: string | null
+  whyText?: string | null
+  query?: string
+  first?: boolean
+  action: ReactNode
+  onOpen: () => void
+}
+
+function MetaLine({
+  isCommunity,
+  publisher,
+  kindLabel,
+  installsText,
+}: {
+  isCommunity: boolean
+  publisher: string
+  kindLabel: string | null
+  installsText?: string | null
+}) {
+  const { t } = useTranslation('marketplace')
+  const parts: ReactNode[] = []
+  if (isCommunity) {
+    parts.push(<b key="community">{t('discover.communityLabel')}</b>)
+  }
+  if (publisher) parts.push(<span key="pub">{publisher}</span>)
+  if (kindLabel) parts.push(<span key="kind">{kindLabel}</span>)
+  if (isCommunity && installsText) parts.push(<span key="inst">{installsText}</span>)
+
+  return (
+    <>
+      {parts.map((part, idx) => (
+        <span key={idx}>
+          {idx > 0 && ' · '}
+          {part}
+        </span>
+      ))}
+    </>
+  )
+}
+
+function EntryPresentationFrame({
+  variant,
+  tile,
+  name,
+  verified,
+  isCommunity,
+  publisher,
+  kindLabel,
+  installsText,
+  description: rawDescription,
+  whyText,
+  query,
+  first,
+  action,
+  onOpen,
+}: PresentationFrameProps) {
+  const description = summarizeListDescription(rawDescription)
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget) return
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      onOpen()
+    }
+  }
+
+  if (variant === 'featured') {
+    return (
+      <article className="mx-fcard" tabIndex={0} role="link" onClick={onOpen} onKeyDown={onKeyDown}>
+        <div className="mx-fcard__top">
+          {tile}
+          <div className="mx-fcard__head">
+            <div className="mx-fcard__name">{name}</div>
+            <div className="mx-fcard__meta">
+              <MetaLine
+                isCommunity={isCommunity}
+                publisher={publisher}
+                kindLabel={kindLabel}
+                installsText={installsText}
+              />
+            </div>
+          </div>
+          <div
+            className="mx-drow__end"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            {action}
+          </div>
+        </div>
+        {description && <p className="mx-fcard__desc">{description}</p>}
+        {whyText && (
+          <div className="mx-fcard__why">
+            <Icon icon={InformationCircleIcon} size={13} />
+            <span>{whyText}</span>
+          </div>
+        )}
+      </article>
+    )
+  }
+
+  if (variant === 'hit') {
+    return (
+      <article className="mx-hit" tabIndex={0} role="link" onClick={onOpen} onKeyDown={onKeyDown}>
+        {tile}
+        <div className="mx-hit__head">
+          <div className="mx-hit__name">
+            <span>
+              <HighlightedText text={name} query={query} />
+            </span>
+            {verified && <VerifiedBadge />}
+          </div>
+          <div className="mx-hit__meta">
+            <MetaLine
+              isCommunity={isCommunity}
+              publisher={publisher}
+              kindLabel={kindLabel}
+              installsText={installsText}
+            />
+          </div>
+        </div>
+        <div
+          className="mx-drow__end"
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          {action}
+        </div>
+        {description && (
+          <p className="mx-hit__desc">
+            <HighlightedText text={description} query={query} />
+          </p>
+        )}
+      </article>
+    )
+  }
+
+  return (
+    <div
+      className="mx-drow"
+      data-first={first ? 'true' : undefined}
+      tabIndex={0}
+      role="link"
+      onClick={onOpen}
+      onKeyDown={onKeyDown}
+    >
+      {tile}
+      <div className="mx-drow__text">
+        <div className="mx-drow__name">
+          <HighlightedText text={name} query={query} />
+        </div>
+        {description && (
+          <div className="mx-drow__desc">
+            <HighlightedText text={description} query={query} />
+          </div>
+        )}
+        <div className="mx-drow__meta">
+          <MetaLine
+            isCommunity={isCommunity}
+            publisher={publisher}
+            kindLabel={kindLabel}
+            installsText={installsText}
+          />
+        </div>
+      </div>
+      <div
+        className="mx-drow__end"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+      >
+        {action}
+      </div>
+    </div>
+  )
+}
+
+function useFeaturedWhyText(entry: DiscoverEntry): string {
+  const { t } = useTranslation('marketplace')
+  const why = entryFeaturedWhy(entry)
+  switch (why.kind) {
+    case 'oauth':
+      return t('featuredWhy.oauth')
+    case 'mcp-remote':
+      return t('featuredWhy.mcpRemote')
+    case 'mcp-local':
+      return t('featuredWhy.mcpLocal')
+    case 'workflow':
+      if (why.steps > 0 && why.waits > 0) {
+        return t('featuredWhy.workflowWithApproval', { steps: why.steps })
+      }
+      if (why.steps > 0) {
+        return t('featuredWhy.workflowSteps', { steps: why.steps })
+      }
+      return t('featuredWhy.workflowGeneric')
+    case 'plugin-sandbox':
+      return t('featuredWhy.pluginSandbox')
+    case 'plugin-local':
+      return t('featuredWhy.pluginLocal')
+    case 'skill':
+      return t('featuredWhy.skill')
+    case 'theme':
+      return t('featuredWhy.theme')
+  }
+}
+
+function McpDiscoverItem({
+  server,
+  tab,
+  variant,
+  hideKind,
+  query,
+  first,
+  whyText,
+}: {
+  server: CatalogServer
+  tab: MarketplaceTab
+  variant: PresentationVariant
+  hideKind: boolean
+  query?: string
+  first?: boolean
+  whyText?: string | null
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const matched = useMatchedServer(server.id, server.spec)
+  const busy = useInstalling(server.id)
+  const flow = useConnectFlow(server.id)
+  const multi = useMultiHostMcpStatus(server.id, server.spec, isMultiHost)
+  const [dialogTarget, setDialogTarget] = useState<{ open: boolean; hostId?: string | null }>({
+    open: false,
+  })
+
+  const installed = Boolean(matched && !flow?.fresh)
+  const needsDialog = Boolean(oauthFlow(server.spec) || asksFirst(server.spec))
+  const working = busy || Boolean(flow && flow.phase !== 'failed')
+
+  const open = () => {
+    if (!isMultiHost && matched && matched.id !== server.id) {
+      openMarketplace({ item: keptItemKey('mcp', matched.id), tab })
+    } else {
+      openMarketplace({ item: itemKey({ kind: 'mcp', id: server.id }), tab })
+    }
+  }
+
+  const installOn = (targetHostId: string | null) => {
+    if (needsDialog) {
+      setDialogTarget({ open: true, hostId: targetHostId })
+      return
+    }
+    const targetScope = scopeOfHost(targetHostId)
+    void installServer(
+      targetScope,
+      server,
+      'all',
+      {},
+      {
+        changeAgents: () =>
+          requestQuickAgents({ kind: 'mcp', id: server.id, hostId: targetHostId }),
+      },
+    )
+  }
+
+  const installAllOnline = (hostIds: (string | null)[]) => {
+    void runBatchHostInstall(server.title, targetHosts, hostIds, (targetScope) =>
+      installServer(targetScope, server, 'all', {}, { silentToast: true, silentError: true }),
+    )
+  }
+
+  return (
+    <>
+      <EntryPresentationFrame
+        variant={variant}
+        tile={<ItemTile subject={serverSubject(server)} />}
+        name={server.title}
+        verified={server.official}
+        isCommunity={!server.official}
+        publisher={formatCatalogPublisher(server.publisher, server.id)}
+        kindLabel={hideKind ? null : t('kind.mcp')}
+        description={server.description || null}
+        whyText={whyText}
+        query={query}
+        first={first}
+        onOpen={open}
+        action={
+          isMultiHost ? (
+            <MultiHostInstallAction
+              itemName={server.title}
+              hosts={targetHosts}
+              summary={multi.summary}
+              busy={multi.busy}
+              allowInstallAllOnline={!needsDialog}
+              onInstallHost={installOn}
+              onInstallAllOnline={installAllOnline}
+            />
+          ) : installed ? (
+            <GetPill
+              state="done"
+              label={t('listing.installed')}
+              ariaLabel={t('mcp.openNamed', { name: server.title })}
+              onClick={open}
+            />
+          ) : (
+            <GetPill
+              state={working ? 'busy' : 'install'}
+              label={working ? t('row.installing') : t('row.install')}
+              ariaLabel={t('row.action', { action: t('row.install'), name: server.title })}
+              onClick={() => installOn(scope.hostId)}
+            />
+          )
+        }
+      />
+      {needsDialog && (
+        <McpInstallDialog
+          key={dialogTarget.hostId ?? 'local'}
+          server={server}
+          initialHostId={dialogTarget.hostId}
+          open={dialogTarget.open}
+          onOpenChange={(openNext) => setDialogTarget((prev) => ({ ...prev, open: openNext }))}
+        />
+      )}
+    </>
+  )
+}
+
+function SkillDiscoverItem({
+  skill,
+  tab,
+  variant,
+  hideKind,
+  query,
+  first,
+  whyText,
+}: {
+  skill: CatalogSkill
+  tab: MarketplaceTab
+  variant: PresentationVariant
+  hideKind: boolean
+  query?: string
+  first?: boolean
+  whyText?: string | null
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const kept = useKeptSkill(skill.id)
+  const keptRecord = scope.useSettingsStore((s) =>
+    s.settings.marketplace.skills.find((x) => x.id === skill.id),
+  )
+  const hasSkillUpdate = scope.useMarketplaceStore((s) =>
+    Boolean(s.skillUpdates[skill.id]?.hasUpdate),
+  )
+  const busy = useBusy(busyKey('skill', skill.id))
+  const sameName = scope.useSettingsStore((s) =>
+    s.settings.marketplace.skills.some((x) => x.name === skill.name && x.id !== skill.id),
+  )
+  const multi = useMultiHostSkillStatus(skill.id, skill.name, isMultiHost)
+
+  const title = displayTitle(skill.name)
+  const verified = skill.official || skill.trust === 'official' || skill.trust === 'verified'
+  const open = () => openMarketplace({ item: itemKey({ kind: 'skill', id: skill.id }), tab })
+
+  const handleInstall = () => {
+    if (sameName) {
+      open()
+      return
+    }
+    void installSkill(scope, { kind: 'catalog', id: skill.id }, 'all', skill.id, {
+      changeAgents: (installedId) =>
+        requestQuickAgents({ kind: 'skill', id: installedId, hostId: scope.hostId }),
+    })
+  }
+
+  const handleMultiInstallHost = (targetHostId: string | null) => {
+    const targetScope = scopeOfHost(targetHostId)
+    void installSkill(targetScope, { kind: 'catalog', id: skill.id }, 'all', skill.id, {
+      changeAgents: (installedId) =>
+        requestQuickAgents({ kind: 'skill', id: installedId, hostId: targetHostId }),
+    })
+  }
+
+  const handleMultiInstallAll = (hostIds: (string | null)[]) => {
+    void runBatchHostInstall(title, targetHosts, hostIds, (targetScope) =>
+      installSkill(targetScope, { kind: 'catalog', id: skill.id }, 'all', skill.id, {
+        silentToast: true,
+        silentError: true,
+      }),
+    )
+  }
+
+  return (
+    <EntryPresentationFrame
+      variant={variant}
+      tile={<ItemTile subject={skillSubject(skill.name, inferSkillScenario(skill))} />}
+      name={title}
+      verified={verified}
+      isCommunity={!verified}
+      publisher={formatCatalogPublisher(skill.publisher)}
+      kindLabel={hideKind ? null : t('kind.skill')}
+      description={skill.description || null}
+      whyText={whyText}
+      query={query}
+      first={first}
+      onOpen={open}
+      action={
+        isMultiHost ? (
+          <MultiHostInstallAction
+            itemName={title}
+            hosts={targetHosts}
+            summary={multi.summary}
+            busy={multi.busy}
+            allowInstallAllOnline
+            hostReason={(hostId) => {
+              const clash = multi.conflictNameForHost(hostId)
+              return clash ? t('multiHost.detail.nameTaken', { name: clash }) : null
+            }}
+            onInstallHost={handleMultiInstallHost}
+            onInstallAllOnline={handleMultiInstallAll}
+          />
+        ) : kept ? (
+          hasSkillUpdate && keptRecord ? (
+            <GetPill
+              state={busy ? 'busy' : 'update'}
+              label={busy ? t('row.updating') : t('workflow.update.button')}
+              ariaLabel={t('row.action', { action: t('workflow.update.button'), name: title })}
+              onClick={() => void updateManagedSkill(scope, keptRecord)}
+            />
+          ) : (
+            <GetPill
+              state="done"
+              label={t('listing.installed')}
+              ariaLabel={t('mcp.openNamed', { name: title })}
+              onClick={open}
+            />
+          )
+        ) : (
+          <GetPill
+            state={busy ? 'busy' : 'install'}
+            label={busy ? t('row.installing') : t('row.install')}
+            ariaLabel={t('row.action', { action: t('row.install'), name: title })}
+            onClick={handleInstall}
+          />
+        )
+      }
+    />
+  )
+}
+
+function WorkflowDiscoverItem({
+  entry,
+  tab,
+  variant,
+  hideKind,
+  query,
+  first,
+  whyText,
+}: {
+  entry: WireWorkflowEntry
+  tab: MarketplaceTab
+  variant: PresentationVariant
+  hideKind: boolean
+  query?: string
+  first?: boolean
+  whyText?: string | null
+}) {
+  const { t, i18n } = useTranslation('marketplace')
+  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const name = workflowName(entry, i18n.language)
+  const kettu = kettuPublisher(entry)
+  const communityListingId = entry.origin?.kind === 'community' ? entry.origin.listingId : null
+  const multi = useMultiHostWorkflowStatus(
+    communityListingId,
+    isMultiHost && Boolean(communityListingId),
+  )
+  const publisher = kettu
+    ? 'Kettu'
+    : entry.origin?.kind === 'community'
+      ? formatPublisherLabel(entry.origin.handle, false)
+      : t('workflow.by.you')
+  const open = () =>
+    isMultiHost && communityListingId
+      ? openMarketplace({ item: itemKey({ kind: 'community', id: communityListingId }), tab })
+      : openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab })
+  const { update } = useWorkflowStanding(entry)
+
+  return (
+    <EntryPresentationFrame
+      variant={variant}
+      tile={<ItemTile subject={workflowSubject(entry)} />}
+      name={name}
+      verified={kettu !== null}
+      isCommunity={kettu === null}
+      publisher={publisher}
+      kindLabel={hideKind ? null : t('kind.workflow')}
+      description={entryDescription(
+        {
+          kind: 'workflow',
+          key: entry.id,
+          title: name,
+          subject: workflowSubject(entry),
+          workflow: entry,
+        },
+        i18n.language,
+      )}
+      whyText={whyText}
+      query={query}
+      first={first}
+      onOpen={open}
+      action={
+        isMultiHost && communityListingId ? (
+          <MultiHostInstallAction
+            itemName={name}
+            hosts={targetHosts}
+            summary={multi.summary}
+            busy={multi.busy}
+            allowInstallAllOnline
+            onInstallHost={(targetHostId) =>
+              void addCommunityWorkflow(
+                scopeOfHost(targetHostId),
+                { id: communityListingId, name },
+                { tab, stay: true, approve: true },
+              )
+            }
+            onInstallAllOnline={(hostIds) =>
+              void runBatchHostInstall(name, targetHosts, hostIds, async (targetScope) => {
+                const outcome = await addCommunityWorkflow(
+                  targetScope,
+                  { id: communityListingId, name },
+                  { tab, stay: true, approve: true, silentSuccess: true, silentError: true },
+                )
+                return outcome === 'updated'
+              })
+            }
+          />
+        ) : update ? (
+          <WorkflowUpdateButton entry={entry} name={name} tab={tab} size="sm" />
+        ) : (
+          <GetPill
+            state="done"
+            label={t('listing.installed')}
+            ariaLabel={t('mcp.openNamed', { name })}
+            onClick={open}
+          />
+        )
+      }
+    />
+  )
+}
+
+function CommunityThemeCompactTile({
+  item,
+  installedTheme,
+}: {
+  item: CommunityItem
+  installedTheme?: Parameters<typeof themeVariant>[0]
+}) {
+  const summary = item.theme
+  const lightPreview =
+    summary?.preview.light ??
+    (installedTheme ? themeVariant(installedTheme, 'light')?.colors : undefined)
+  const darkPreview =
+    summary?.preview.dark ??
+    (installedTheme ? themeVariant(installedTheme, 'dark')?.colors : undefined)
+  return (
+    <span aria-hidden className="mx-theme-tile">
+      {item.themeImage ? (
+        <img
+          src={item.themeImage}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          className="mx-theme-tile__img"
+        />
+      ) : (
+        <ThemePreview
+          light={lightPreview}
+          dark={darkPreview}
+          compact
+          className="mx-theme-tile__swatch"
+        />
+      )}
+    </span>
+  )
+}
+
+function CommunityThemeDiscoverItem({
+  item,
+  tab,
+  variant,
+  hideKind,
+  query,
+  first,
+  whyText,
+}: {
+  item: CommunityItem
+  tab: MarketplaceTab
+  variant: PresentationVariant
+  hideKind: boolean
+  query?: string
+  first?: boolean
+  whyText?: string | null
+}) {
+  const { t, i18n } = useTranslation('marketplace')
+  const locale = i18n.language
+  const scope = useHostScope()
+  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const name = communityName(item, locale)
+  const description = communityDescription(item, locale)
+  const publisher = formatPublisherLabel(item.handle, item.official)
+  const installsLabel = useInstallsLabel()
+  const installsText =
+    !item.official && item.installs !== null && item.installs > 0
+      ? installsLabel(item.installs)
+      : null
+  const action = useMarketplaceThemeAction(item.id, name)
+  const multi = useMultiHostThemeStatus(item.id, isMultiHost)
+  const [batchBusy, setBatchBusy] = useState(false)
+  const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
+
+  const handleMultiInstallAll = (hostIds: (string | null)[]) => {
+    setBatchBusy(true)
+    void runBatchHostInstall(name, targetHosts, hostIds, (targetScope) =>
+      installMarketplaceThemeOnHost(targetScope.hostId, item.id, {
+        use: false,
+      })
+        .then((res) => res.status === 'installed')
+        .catch(() => false),
+    ).finally(() => setBatchBusy(false))
+  }
+
+  return (
+    <EntryPresentationFrame
+      variant={variant}
+      tile={<CommunityThemeCompactTile item={item} installedTheme={action.installed?.theme} />}
+      name={name}
+      verified={item.official}
+      isCommunity={!item.official}
+      publisher={publisher}
+      kindLabel={hideKind ? null : t('kind.theme')}
+      installsText={installsText}
+      description={description}
+      whyText={whyText}
+      query={query}
+      first={first}
+      onOpen={open}
+      action={
+        isMultiHost ? (
+          <MultiHostInstallAction
+            itemName={name}
+            hosts={targetHosts}
+            summary={multi.summary}
+            busy={batchBusy || action.busy !== null}
+            allowInstallAllOnline={!action.cloudOff}
+            onInstallHost={(targetHostId) =>
+              void action.installOnHost(targetHostId, { use: false })
+            }
+            onInstallAllOnline={handleMultiInstallAll}
+          />
+        ) : action.inUse ? (
+          <GetPill
+            state="done"
+            label={t('themes.inUse')}
+            ariaLabel={t('mcp.openNamed', { name })}
+            onClick={open}
+          />
+        ) : action.updateVersion ? (
+          <GetPill
+            state={action.busy === 'update' ? 'busy' : 'update'}
+            label={action.busy === 'update' ? t('row.updating') : t('themes.update')}
+            ariaLabel={t('row.action', { action: t('themes.update'), name })}
+            onClick={() => void action.install({ update: true })}
+          />
+        ) : action.installed ? (
+          scope.hostId === null ? (
+            <GetPill
+              state={action.busy === 'use' ? 'busy' : 'use'}
+              label={t('themes.home.useTheme')}
+              ariaLabel={t('row.action', { action: t('themes.home.useTheme'), name })}
+              onClick={() => void action.useTheme()}
+            />
+          ) : (
+            <GetPill
+              state="done"
+              label={t('listing.installed')}
+              ariaLabel={t('mcp.openNamed', { name })}
+              onClick={open}
+            />
+          )
+        ) : (
+          <GetPill
+            state={action.busy === 'install' ? 'busy' : 'install'}
+            label={action.busy === 'install' ? t('row.installing') : t('row.install')}
+            ariaLabel={t('row.action', { action: t('row.install'), name })}
+            onClick={() => void action.install({ use: false })}
+          />
+        )
+      }
+    />
+  )
+}
+
+function CommunityDiscoverItem({
+  item,
+  tab,
+  variant,
+  hideKind,
+  query,
+  first,
+  whyText,
+}: {
+  item: CommunityItem
+  tab: MarketplaceTab
+  variant: PresentationVariant
+  hideKind: boolean
+  query?: string
+  first?: boolean
+  whyText?: string | null
+}) {
+  if (item.kind === 'theme') {
+    return (
+      <CommunityThemeDiscoverItem
+        item={item}
+        tab={tab}
+        variant={variant}
+        hideKind={hideKind}
+        query={query}
+        first={first}
+        whyText={whyText}
+      />
+    )
+  }
+  return (
+    <CommunityNonThemeDiscoverItem
+      item={item}
+      tab={tab}
+      variant={variant}
+      hideKind={hideKind}
+      query={query}
+      first={first}
+      whyText={whyText}
+    />
+  )
+}
+
+function CommunityNonThemeDiscoverItem({
+  item,
+  tab,
+  variant,
+  hideKind,
+  query,
+  first,
+  whyText,
+}: {
+  item: CommunityItem
+  tab: MarketplaceTab
+  variant: PresentationVariant
+  hideKind: boolean
+  query?: string
+  first?: boolean
+  whyText?: string | null
+}) {
+  const { t, i18n } = useTranslation('marketplace')
+  const locale = i18n.language
+  const addedWorkflow = useListingWorkflow(item.kind === 'workflow' ? item.id : null)
+  const installedPlugin = usePluginOfListing(item.kind === 'agent-plugin' ? item.id : null)
+  const localizedItem =
+    item.kind === 'agent-plugin'
+      ? mergeCommunityLocales(item, pluginContentsLocales(installedPlugin?.contents))
+      : item
+  const name =
+    item.kind === 'workflow'
+      ? communityWorkflowName(item, addedWorkflow?.workflow, locale)
+      : communityName(localizedItem, locale)
+  const description =
+    item.kind === 'workflow'
+      ? communityWorkflowDescription(item, addedWorkflow?.workflow, locale)
+      : communityDescription(localizedItem, locale)
+  const installsLabel = useInstallsLabel()
+  const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
+  const publisher = formatPublisherLabel(item.handle, item.official)
+  const kindKey = COMMUNITY_KIND_KEY[item.kind]
+  const installsText =
+    !item.official && item.installs !== null && item.installs > 0
+      ? installsLabel(item.installs)
+      : null
+
+  return (
+    <EntryPresentationFrame
+      variant={variant}
+      tile={<ItemTile subject={communitySubject(item)} />}
+      name={name}
+      verified={item.official}
+      isCommunity={!item.official}
+      publisher={publisher}
+      kindLabel={hideKind ? null : t(`kind.${kindKey}`)}
+      installsText={installsText}
+      description={description}
+      whyText={whyText}
+      query={query}
+      first={first}
+      onOpen={open}
+      action={<CommunityPillAction item={item} name={name} tab={tab} onOpen={open} />}
+    />
+  )
+}
+
+function CommunityPillAction({
+  item,
+  name,
+  tab,
+  onOpen,
+}: {
+  item: CommunityItem
+  name: string
+  tab: MarketplaceTab
+  onOpen: () => void
+}) {
+  if (item.kind === 'skill') return <CommunitySkillPill item={item} name={name} onOpen={onOpen} />
+  if (item.kind === 'workflow') {
+    return <CommunityWorkflowPill item={item} name={name} tab={tab} onOpen={onOpen} />
+  }
+  if (item.kind === 'agent-plugin') {
+    return <CommunityPluginPill item={item} name={name} onOpen={onOpen} />
+  }
+  if (item.kind === 'mcp-server') {
+    return <CommunityServerPill item={item} name={name} onOpen={onOpen} />
+  }
+  return null
+}
+
+function CommunitySkillPill({
+  item,
+  name,
+  onOpen,
+}: {
+  item: CommunityItem
+  name: string
+  onOpen: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const id = kettuId(item.id)
+  const kept = useKeptSkill(id)
+  const keptRecord = scope.useSettingsStore((s) =>
+    s.settings.marketplace.skills.find((x) => x.id === id),
+  )
+  const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[item.id])
+  const nextVer = keptRecord ? updateFor(standing, keptRecord.version) : null
+  const busy = useBusy(busyKey('skill', id))
+  const multi = useMultiHostSkillStatus(id, undefined, isMultiHost)
+
+  if (isMultiHost) {
+    return (
+      <MultiHostInstallAction
+        itemName={name}
+        hosts={targetHosts}
+        summary={multi.summary}
+        busy={multi.busy}
+        allowInstallAllOnline
+        onInstallHost={(targetHostId) =>
+          void installSkill(scopeOfHost(targetHostId), { kind: 'kettu', id: item.id }, 'all', id, {
+            changeAgents: (installedId) =>
+              requestQuickAgents({ kind: 'skill', id: installedId, hostId: targetHostId }),
+          })
+        }
+        onInstallAllOnline={(hostIds) =>
+          void runBatchHostInstall(name, targetHosts, hostIds, (targetScope) =>
+            installSkill(targetScope, { kind: 'kettu', id: item.id }, 'all', id, {
+              silentToast: true,
+              silentError: true,
+            }),
+          )
+        }
+      />
+    )
+  }
+
+  if (kept) {
+    if (nextVer && keptRecord) {
+      return (
+        <GetPill
+          state={busy ? 'busy' : 'update'}
+          label={busy ? t('row.updating') : t('workflow.update.button')}
+          ariaLabel={t('row.action', { action: t('workflow.update.button'), name })}
+          onClick={() => void updateCommunitySkill(scope, keptRecord)}
+        />
+      )
+    }
+    return (
+      <GetPill
+        state="done"
+        label={t('listing.installed')}
+        ariaLabel={t('mcp.openNamed', { name })}
+        onClick={onOpen}
+      />
+    )
+  }
+  return (
+    <GetPill
+      state={busy ? 'busy' : 'install'}
+      label={busy ? t('row.installing') : t('row.install')}
+      ariaLabel={t('row.action', { action: t('row.install'), name })}
+      onClick={() =>
+        void installSkill(scope, { kind: 'kettu', id: item.id }, 'all', id, {
+          changeAgents: (installedId) =>
+            requestQuickAgents({ kind: 'skill', id: installedId, hostId: scope.hostId }),
+        })
+      }
+    />
+  )
+}
+
+function CommunityWorkflowPill({
+  item,
+  name,
+  tab,
+  onOpen,
+}: {
+  item: CommunityItem
+  name: string
+  tab: MarketplaceTab
+  onOpen: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const added = useListingWorkflow(item.id)
+  const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[item.id])
+  const busy = useBusy(busyKey('community', item.id))
+  const multi = useMultiHostWorkflowStatus(item.id, isMultiHost)
+
+  if (isMultiHost) {
+    return (
+      <MultiHostInstallAction
+        itemName={name}
+        hosts={targetHosts}
+        summary={multi.summary}
+        busy={multi.busy}
+        allowInstallAllOnline
+        onInstallHost={(targetHostId) =>
+          void addCommunityWorkflow(scopeOfHost(targetHostId), item, {
+            tab,
+            stay: true,
+            approve: true,
+          })
+        }
+        onInstallAllOnline={(hostIds) =>
+          void runBatchHostInstall(name, targetHosts, hostIds, async (targetScope) => {
+            const outcome = await addCommunityWorkflow(targetScope, item, {
+              tab,
+              stay: true,
+              approve: true,
+              silentSuccess: true,
+              silentError: true,
+            })
+            return outcome === 'updated'
+          })
+        }
+      />
+    )
+  }
+
+  if (added) {
+    const installedVer = added.origin?.kind === 'community' ? added.origin.version : null
+    const nextVer = updateFor(standing, installedVer)
+    if (nextVer) {
+      return <WorkflowUpdateButton entry={added} name={name} tab={tab} size="sm" />
+    }
+    return (
+      <GetPill
+        state="done"
+        label={t('listing.installed')}
+        ariaLabel={t('mcp.openNamed', { name })}
+        onClick={onOpen}
+      />
+    )
+  }
+  return (
+    <GetPill
+      state={busy ? 'busy' : 'install'}
+      label={busy ? t('row.installing') : t('row.install')}
+      ariaLabel={t('row.action', { action: t('row.install'), name })}
+      onClick={() => void addCommunityWorkflow(scope, item, { tab, stay: true, approve: true })}
+    />
+  )
+}
+
+function CommunityPluginPill({
+  item,
+  name,
+  onOpen,
+}: {
+  item: CommunityItem
+  name: string
+  onOpen: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const install = usePluginInstall()
+  const plugin = usePluginOfListing(item.id)
+  const [reviewOpen, setReviewOpen] = useState(false)
+  const source = { kind: 'kettu', id: item.id } as const
+  const reading = useSourceReading(source)
+  const updating = useBusy(plugin ? pluginBusy(plugin.id) : '')
+  const multi = useMultiHostPluginStatus(item.id, isMultiHost)
+
+  if (isMultiHost) {
+    return (
+      <>
+        <MultiHostInstallAction
+          itemName={name}
+          hosts={targetHosts}
+          summary={multi.summary}
+          busy={multi.busy}
+          allowInstallAllOnline={false}
+          onInstallHost={(targetHostId) =>
+            void install.start(source, {
+              scope: scopeOfHost(targetHostId),
+              meta: { publisher: item.handle, official: item.official },
+            })
+          }
+        />
+        {install.dialogs}
+      </>
+    )
+  }
+
+  if (plugin) {
+    if (plugin.held) {
+      return (
+        <>
+          <GetPill
+            state="update"
+            label={t('mcp.review')}
+            ariaLabel={t('row.action', { action: t('mcp.review'), name })}
+            onClick={() => setReviewOpen(true)}
+          />
+          {reviewOpen && (
+            <PluginUpdateDialog plugin={plugin} open={reviewOpen} onOpenChange={setReviewOpen} />
+          )}
+        </>
+      )
+    }
+    if (plugin.availableUpdate) {
+      return (
+        <>
+          <GetPill
+            state={updating ? 'busy' : 'update'}
+            label={updating ? t('row.updating') : t('workflow.update.button')}
+            ariaLabel={t('row.action', { action: t('workflow.update.button'), name })}
+            onClick={() =>
+              void applyAvailablePluginUpdate(scope, plugin, () => setReviewOpen(true))
+            }
+          />
+          {reviewOpen && (
+            <PluginUpdateDialog plugin={plugin} open={reviewOpen} onOpenChange={setReviewOpen} />
+          )}
+        </>
+      )
+    }
+    return (
+      <GetPill
+        state="done"
+        label={t('listing.installed')}
+        ariaLabel={t('mcp.openNamed', { name })}
+        onClick={onOpen}
+      />
+    )
+  }
+
+  return (
+    <>
+      <GetPill
+        state={reading ? 'busy' : 'install'}
+        label={reading ? t('row.installing') : t('row.install')}
+        ariaLabel={t('row.action', { action: t('row.install'), name })}
+        onClick={() =>
+          void install.start(source, { meta: { publisher: item.handle, official: item.official } })
+        }
+      />
+      {install.dialogs}
+    </>
+  )
+}
+
+function CommunityServerPill({
+  item,
+  name,
+  onOpen,
+}: {
+  item: CommunityItem
+  name: string
+  onOpen: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const id = kettuId(item.id)
+  const keptRecord = scope.useSettingsStore((s) =>
+    s.settings.marketplace.mcp.find((x) => x.id === id),
+  )
+  const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[item.id])
+  const nextVer = keptRecord ? updateFor(standing, keptRecord.version) : null
+  const busy = useInstalling(id)
+  const multi = useMultiHostMcpStatus(id, null, isMultiHost)
+
+  if (isMultiHost) {
+    return (
+      <MultiHostInstallAction
+        itemName={name}
+        hosts={targetHosts}
+        summary={multi.summary}
+        busy={multi.busy}
+        allowInstallAllOnline={false}
+        onInstallHost={() => onOpen()}
+      />
+    )
+  }
+
+  if (keptRecord) {
+    if (nextVer) {
+      return (
+        <GetPill
+          state={busy ? 'busy' : 'update'}
+          label={busy ? t('row.updating') : t('workflow.update.button')}
+          ariaLabel={t('row.action', { action: t('workflow.update.button'), name })}
+          onClick={onOpen}
+        />
+      )
+    }
+    return (
+      <GetPill
+        state="done"
+        label={t('listing.installed')}
+        ariaLabel={t('mcp.openNamed', { name })}
+        onClick={onOpen}
+      />
+    )
+  }
+  return (
+    <GetPill
+      state={busy ? 'busy' : 'install'}
+      label={busy ? t('row.installing') : t('row.install')}
+      ariaLabel={t('row.action', { action: t('row.install'), name })}
+      onClick={onOpen}
+    />
+  )
+}
+
+function NativePluginDiscoverItem({
+  plugin,
+  tab,
+  variant,
+  hideKind,
+  query,
+  first,
+  whyText,
+}: {
+  plugin: NativePluginRecord
+  tab: MarketplaceTab
+  variant: PresentationVariant
+  hideKind: boolean
+  query?: string
+  first?: boolean
+  whyText?: string | null
+}) {
+  const { t, i18n } = useTranslation('marketplace')
+  const locale = i18n.language
+  const [busy, setBusy] = useState(false)
+  const [guardOpen, setGuardOpen] = useState(false)
+  const text = nativePluginLocaleText(plugin.manifest, locale)
+  const open = () => openMarketplace({ item: nativePluginItemKey(plugin.id), tab, hostId: null })
+  const installed = plugin.installState === 'installed'
+  const installing =
+    busy || plugin.installState === 'downloading' || plugin.installState === 'verifying'
+  const hasUpdate = installed && Boolean(plugin.updateAvailable)
+
+  const install = async () => {
+    setBusy(true)
+    try {
+      await window.kettu.nativePlugins.install(plugin.id)
+      toast(t('nativePlugins.toast.installed', { name: text.title }), undefined, {
+        tone: 'success',
+      })
+    } catch (err) {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+        tone: 'warning',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const update = async () => {
+    if ((plugin.activeSessionCount ?? 0) > 0) {
+      setGuardOpen(true)
+      return
+    }
+    setBusy(true)
+    try {
+      const next = await window.kettu.nativePlugins.update(plugin.id)
+      toast(
+        t('nativePlugins.toast.updated', {
+          name: text.title,
+          version: next.installedVersion ?? next.manifest.version,
+        }),
+        undefined,
+        { tone: 'success' },
+      )
+    } catch (err) {
+      toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
+        tone: 'warning',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <EntryPresentationFrame
+        variant={variant}
+        tile={<NativePluginIcon id={plugin.id} size="row" />}
+        name={text.title}
+        verified={plugin.manifest.official}
+        isCommunity={!plugin.manifest.official}
+        publisher={
+          plugin.manifest.official ? 'Kettu' : formatCatalogPublisher(plugin.manifest.publisher)
+        }
+        kindLabel={hideKind ? null : t('kind.plugin')}
+        description={text.summary ?? text.description ?? null}
+        whyText={whyText}
+        query={query}
+        first={first}
+        onOpen={open}
+        action={
+          installed ? (
+            hasUpdate ? (
+              plugin.updateDeferred ? (
+                <span className="mx-deferred-pill">{t('updates.afterDisconnectShort')}</span>
+              ) : (
+                <GetPill
+                  state={installing ? 'busy' : 'update'}
+                  label={installing ? t('row.updating') : t('workflow.update.button')}
+                  ariaLabel={t('row.action', {
+                    action: t('workflow.update.button'),
+                    name: text.title,
+                  })}
+                  onClick={() => void update()}
+                />
+              )
+            ) : (
+              <GetPill
+                state="done"
+                label={t('listing.installed')}
+                ariaLabel={t('mcp.openNamed', { name: text.title })}
+                onClick={open}
+              />
+            )
+          ) : (
+            <GetPill
+              state={installing ? 'busy' : 'install'}
+              label={installing ? t('row.installing') : t('row.install')}
+              ariaLabel={t('row.action', { action: t('row.install'), name: text.title })}
+              onClick={() => void install()}
+            />
+          )
+        }
+      />
+      {guardOpen && (
+        <NativePluginSessionGuardDialog
+          plugin={plugin}
+          open={guardOpen}
+          onOpenChange={setGuardOpen}
+        />
+      )}
+    </>
+  )
+}
+
+export function DiscoverEntryItem({
+  entry,
+  tab,
+  variant,
+  hideKind = false,
+  query,
+  first,
+}: {
+  entry: DiscoverEntry
+  tab: MarketplaceTab
+  variant: PresentationVariant
+  hideKind?: boolean
+  query?: string
+  first?: boolean
+}) {
+  const whyText = useFeaturedWhyText(entry)
+  const resolvedWhy = variant === 'featured' ? whyText : null
+  switch (entry.kind) {
+    case 'mcp':
+      return (
+        <McpDiscoverItem
+          server={entry.server}
+          tab={tab}
+          variant={variant}
+          hideKind={hideKind}
+          query={query}
+          first={first}
+          whyText={resolvedWhy}
+        />
+      )
+    case 'skill':
+      return (
+        <SkillDiscoverItem
+          skill={entry.skill}
+          tab={tab}
+          variant={variant}
+          hideKind={hideKind}
+          query={query}
+          first={first}
+          whyText={resolvedWhy}
+        />
+      )
+    case 'workflow':
+      return (
+        <WorkflowDiscoverItem
+          entry={entry.workflow}
+          tab={tab}
+          variant={variant}
+          hideKind={hideKind}
+          query={query}
+          first={first}
+          whyText={resolvedWhy}
+        />
+      )
+    case 'community':
+      return (
+        <CommunityDiscoverItem
+          item={entry.item}
+          tab={tab}
+          variant={variant}
+          hideKind={hideKind}
+          query={query}
+          first={first}
+          whyText={resolvedWhy}
+        />
+      )
+    case 'native':
+      return (
+        <NativePluginDiscoverItem
+          plugin={entry.plugin}
+          tab={tab}
+          variant={variant}
+          hideKind={hideKind}
+          query={query}
+          first={first}
+          whyText={resolvedWhy}
+        />
+      )
+  }
+}
+
+/** 3-up Featured card grid for Discover > All. */
+export function FeaturedRow({
+  entries,
+  pending,
+  tab,
+}: {
+  entries: DiscoverEntry[]
+  pending: number
+  tab: MarketplaceTab
+}) {
+  return (
+    <div className="mx-feat">
+      {entries.map((entry) => (
+        <DiscoverEntryItem key={entry.key} entry={entry} tab={tab} variant="featured" />
+      ))}
+      {entries.length === 0 &&
+        Array.from({ length: pending }, (_, idx) => (
+          <div key={idx} className="mx-fcard mx-fcard--skeleton" aria-hidden="true">
+            <div className="mx-fcard__top">
+              <Skeleton className="k-mkt-skeleton__tile" />
+              <div className="mx-fcard__head">
+                <Skeleton className="k-mkt-skeleton__name" />
+                <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 6 }} />
+              </div>
+            </div>
+            <Skeleton className="k-mkt-skeleton__line" />
+          </div>
+        ))}
+    </div>
+  )
+}
+
+/** Borderless 2-column rows filling column by column (first half left, second half right). */
+export function DiscoverRowColumns({
+  entries,
+  pending = 0,
+  tab,
+  hideKind = false,
+  query,
+}: {
+  entries: DiscoverEntry[]
+  pending?: number
+  tab: MarketplaceTab
+  hideKind?: boolean
+  query?: string
+}) {
+  if (entries.length === 0 && pending > 0) {
+    const split = Math.ceil(pending / 2)
+    return (
+      <div className="mx-rows" aria-hidden="true">
+        <div className="mx-rows__col">
+          {Array.from({ length: split }, (_, idx) => (
+            <div
+              key={idx}
+              className="mx-drow mx-drow--skeleton"
+              data-first={idx === 0 ? 'true' : undefined}
+            >
+              <Skeleton className="k-mkt-skeleton__tile" />
+              <div className="mx-drow__text">
+                <Skeleton className="k-mkt-skeleton__name" />
+                <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 6 }} />
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="mx-rows__col">
+          {Array.from({ length: pending - split }, (_, idx) => (
+            <div
+              key={idx}
+              className="mx-drow mx-drow--skeleton"
+              data-first={idx === 0 ? 'true' : undefined}
+            >
+              <Skeleton className="k-mkt-skeleton__tile" />
+              <div className="mx-drow__text">
+                <Skeleton className="k-mkt-skeleton__name" />
+                <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 6 }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  const split = Math.ceil(entries.length / 2)
+  const left = entries.slice(0, split)
+  const right = entries.slice(split)
+
+  return (
+    <div className="mx-rows">
+      <div className="mx-rows__col">
+        {left.map((entry, idx) => (
+          <DiscoverEntryItem
+            key={entry.key}
+            entry={entry}
+            tab={tab}
+            variant="row"
+            hideKind={hideKind}
+            query={query}
+            first={idx === 0}
+          />
+        ))}
+      </div>
+      {right.length > 0 && (
+        <div className="mx-rows__col">
+          {right.map((entry, idx) => (
+            <DiscoverEntryItem
+              key={entry.key}
+              entry={entry}
+              tab={tab}
+              variant="row"
+              hideKind={hideKind}
+              query={query}
+              first={idx === 0}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Skills kind page: title + intro, Publisher/Sort dropdowns, 6 scenario chips, 2-col rows, pagination. */
+export function SkillsKindPage({ src }: { src: DiscoverSources }) {
+  const { t, i18n } = useTranslation('marketplace')
+  const { useMarketplaceStore } = useHostScope()
+  const [scenario, setScenario] = useState<SkillScenario | 'all'>('all')
+  const [publisher, setPublisher] = useState<string>('all')
+  const [sort, setSort] = useState<SkillSort>('popular')
+  const [visibleCount, setVisibleCount] = useState(SKILLS_PAGE_INITIAL)
+  const [pubOpen, setPubOpen] = useState(false)
+  const [sortOpen, setSortOpen] = useState(false)
+
+  const model = buildSkillsPageModel(src, { scenario, publisher, sort }, i18n.language)
+  const shown = model.entries.slice(0, visibleCount)
+  const remaining = Math.max(0, model.entries.length - shown.length)
+
+  const selectScenario = (next: SkillScenario | 'all') => {
+    setScenario(next)
+    setVisibleCount(SKILLS_PAGE_INITIAL)
+  }
+
+  const selectPublisher = (next: string) => {
+    setPublisher(next)
+    setPubOpen(false)
+    setVisibleCount(SKILLS_PAGE_INITIAL)
+  }
+
+  const selectSort = (next: SkillSort) => {
+    setSort(next)
+    setSortOpen(false)
+    setVisibleCount(SKILLS_PAGE_INITIAL)
+  }
+
+  const scenarioLabel = (id: SkillScenario | 'all'): string =>
+    id === 'all' ? t('skillsPage.scenarios.all') : t(`skillsPage.scenarios.${id}`)
+
+  const sortLabel = (id: SkillSort): string => t(`skillsPage.sort.${id}`)
+
+  const headingLabel =
+    scenario === 'all' ? t('skillsPage.allSkillsHeading') : scenarioLabel(scenario)
+
+  return (
+    <>
+      <div className="mx-pagehead">
+        <div className="mx-pagehead__copy">
+          <h2>{t('page.tabs.skills')}</h2>
+          <p>{t('skillsPage.intro')}</p>
+        </div>
+        <div className="mx-pagehead__end">
+          <Popover open={pubOpen} onOpenChange={setPubOpen}>
+            <PopoverTrigger
+              render={<button type="button" className="mx-drop" aria-expanded={pubOpen} />}
+            >
+              <span>{t('skillsPage.publisherLabel')}</span>
+              <b>{publisher === 'all' ? t('page.tabs.all') : publisher}</b>
+              <Icon icon={ArrowDown01Icon} size={14} />
+            </PopoverTrigger>
+            <PopoverContent align="end" sideOffset={6} className="mx-menu">
+              <div role="menu" aria-label={t('skillsPage.publisherLabel')}>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={publisher === 'all'}
+                  className="mx-mi"
+                  data-selected={publisher === 'all' || undefined}
+                  onClick={() => selectPublisher('all')}
+                >
+                  <span>{t('page.tabs.all')}</span>
+                </button>
+                {model.publishers.map((item) => (
+                  <button
+                    key={item.name}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={publisher === item.name}
+                    className="mx-mi"
+                    data-selected={publisher === item.name || undefined}
+                    onClick={() => selectPublisher(item.name)}
+                  >
+                    <span>{item.name}</span>
+                    <span className="mx-mi__badge">{item.count}</span>
+                  </button>
+                ))}
+              </div>
+            </PopoverContent>
+          </Popover>
+
+          <Popover open={sortOpen} onOpenChange={setSortOpen}>
+            <PopoverTrigger
+              render={<button type="button" className="mx-drop" aria-expanded={sortOpen} />}
+            >
+              <span>{t('skillsPage.sortLabel')}</span>
+              <b>{sortLabel(sort)}</b>
+              <Icon icon={ArrowDown01Icon} size={14} />
+            </PopoverTrigger>
+            <PopoverContent align="end" sideOffset={6} className="mx-menu">
+              <div role="menu" aria-label={t('skillsPage.sortLabel')}>
+                {(['popular', 'official', 'az'] as const).map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={sort === option}
+                    className="mx-mi"
+                    data-selected={sort === option || undefined}
+                    onClick={() => selectSort(option)}
+                  >
+                    <span>{sortLabel(option)}</span>
+                  </button>
+                ))}
+              </div>
+            </PopoverContent>
+          </Popover>
+        </div>
+      </div>
+
+      <div className="mx-filters" role="group" aria-label={t('skillsPage.scenariosLabel')}>
+        <button
+          type="button"
+          className="mx-fchip"
+          aria-pressed={scenario === 'all'}
+          onClick={() => selectScenario('all')}
+        >
+          <span>{t('page.tabs.all')}</span>
+          <small>{model.scenarioCounts.all}</small>
+        </button>
+        {SKILL_SCENARIO_ORDER.map((id) => {
+          const count = model.scenarioCounts[id]
+          if (count === 0 && scenario !== id) return null
+          return (
+            <button
+              key={id}
+              type="button"
+              className="mx-fchip"
+              aria-pressed={scenario === id}
+              onClick={() => selectScenario(id)}
+            >
+              <span
+                className="mx-fchip__sw"
+                style={{ background: SCENARIO_SWATCH_VAR[id] }}
+                aria-hidden="true"
+              />
+              <span>{scenarioLabel(id)}</span>
+              <small>{count}</small>
+            </button>
+          )
+        })}
+      </div>
+
+      {!model.pending && model.entries.length === 0 ? (
+        <div className="ui-as-rise ui-as-int-empty">
+          <EmptyState title={t('empty.skillsTitle')} text={t('empty.skills')} />
+        </div>
+      ) : (
+        <section className="mx-dsec">
+          <div className="mx-sechead">
+            <h2>{headingLabel}</h2>
+            {!model.pending && <span className="mx-sechead__n">{model.entries.length}</span>}
+          </div>
+          <DiscoverRowColumns
+            entries={shown}
+            pending={model.pending ? 6 : 0}
+            tab="skills"
+            hideKind
+          />
+          {(remaining > 0 || model.hasMorePages) && (
+            <div className="mx-loadmore">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  if (remaining > 0) {
+                    setVisibleCount((prev) => prev + SKILLS_PAGE_STEP)
+                  }
+                  if (remaining <= SKILLS_PAGE_STEP && model.hasMorePages) {
+                    void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
+                  }
+                }}
+              >
+                {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+    </>
+  )
+}
+
+/** Relevance-ranked search results: Best matches (3 cards) + per-kind groups + closing tail note. */
+export function DiscoverSearchView({
+  kind,
+  query,
+  buckets,
+  onOpenAddGithub,
+}: {
+  kind: DiscoverKind
+  query: string
+  buckets: SearchBuckets
+  onOpenAddGithub: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const effectiveKind: DiscoverKind = kind !== 'all' && buckets.counts[kind] === 0 ? 'all' : kind
+  const kindTitle = (id: Exclude<DiscoverKind, 'all'>): string =>
+    id === 'mcp' ? t('sections.mcp') : t(`page.tabs.${id}`)
+
+  const activeEntries = effectiveKind === 'all' ? buckets.all : buckets.byKind[effectiveKind]
+
+  if (activeEntries.length === 0 && buckets.pending) {
+    return (
+      <section className="mx-dsec">
+        <FeaturedRow entries={[]} pending={3} tab={effectiveKind} />
+      </section>
+    )
+  }
+
+  return (
+    <>
+      {activeEntries.length === 0 ? (
+        <div className="ui-as-rise ui-as-int-empty">
+          <EmptyState title={t('search.noneTitle')} text={t('search.none', { query })} />
+        </div>
+      ) : effectiveKind === 'all' ? (
+        <>
+          {buckets.bestMatches.length > 0 && (
+            <section className="mx-dsec">
+              <div className="mx-sechead">
+                <h2>{t('search.bestMatches')}</h2>
+              </div>
+              <div className="mx-best">
+                {buckets.bestMatches.map((entry) => (
+                  <DiscoverEntryItem
+                    key={entry.key}
+                    entry={entry}
+                    tab="all"
+                    variant="hit"
+                    query={query}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {SEARCH_GROUP_ORDER.map((groupKind) => {
+            const entries = buckets.remainingByKind[groupKind]
+            if (entries.length === 0) return null
+            const totalForKind = buckets.counts[groupKind]
+            const showAllBtn =
+              entries.length > SEARCH_GROUP_PREVIEW || entries.length < totalForKind
+            const preview = entries.slice(0, SEARCH_GROUP_PREVIEW)
+            return (
+              <section key={groupKind} className="mx-dsec">
+                <div className="mx-sechead">
+                  <h2>{kindTitle(groupKind)}</h2>
+                  <span className="mx-sechead__n">{totalForKind}</span>
+                  {groupKind === 'mcp' && buckets.hasUnreviewedRegistryMcp && (
+                    <span className="mx-sechead__sub">{t('search.registryNote')}</span>
+                  )}
+                  {showAllBtn && (
+                    <div className="mx-sechead__end">
+                      <button
+                        type="button"
+                        className="mx-more"
+                        onClick={() => setMarketplaceTab(groupKind)}
+                      >
+                        <span>{t('search.showAllCount', { count: totalForKind })}</span>
+                        <Icon icon={ArrowRight01Icon} size={14} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <DiscoverRowColumns
+                  entries={preview}
+                  tab={groupKind}
+                  hideKind={groupKind !== 'mcp'}
+                  query={query}
+                />
+              </section>
+            )
+          })}
+        </>
+      ) : (
+        <section className="mx-dsec">
+          <div className="mx-sechead">
+            <h2>{kindTitle(effectiveKind)}</h2>
+            <span className="mx-sechead__n">{activeEntries.length}</span>
+            {effectiveKind === 'mcp' && buckets.hasUnreviewedRegistryMcp && (
+              <span className="mx-sechead__sub">{t('search.registryNote')}</span>
+            )}
+          </div>
+          <DiscoverRowColumns
+            entries={activeEntries}
+            tab={effectiveKind}
+            hideKind={effectiveKind !== 'mcp'}
+            query={query}
+          />
+        </section>
+      )}
+
+      <div className="mx-tailnote">
+        <Icon icon={InformationCircleIcon} size={16} />
+        <span className="mx-tailnote__text">{t('search.tailNote')}</span>
+        <Button
+          size="sm"
+          variant="secondary"
+          icon={<Icon icon={Add01Icon} size={14} />}
+          onClick={onOpenAddGithub}
+        >
+          {t('search.addFromGithub')}
+        </Button>
+      </div>
+    </>
+  )
+}

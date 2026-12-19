@@ -42,6 +42,7 @@ import {
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
 } from './adapters'
+import type { ProviderUserContext } from './acp-launch'
 import { managedProviderKey } from './backup'
 import { geminiProviderHome } from './gemini-home'
 import type { ProviderLibraryPort } from './port'
@@ -1185,6 +1186,7 @@ export class AgentProviderManager {
           model: resolvedModel,
           baseUrl: endpoint,
           apiKey,
+          user: this.userContext(params.agentId),
         }),
         params.projectTrusted,
       )
@@ -1231,7 +1233,7 @@ export class AgentProviderManager {
     })
 
     const bridgeBaseUrl =
-      route.agentProtocol === 'responses'
+      route.agentProtocol === 'responses' || route.agentProtocol === 'chat'
         ? `${lease.origin}/v1`
         : route.agentProtocol === 'gemini'
           ? `${lease.origin}/v1beta`
@@ -1256,6 +1258,7 @@ export class AgentProviderManager {
           model: resolvedModel,
           baseUrl: bridgeBaseUrl,
           apiKey: lease.token,
+          user: this.userContext(params.agentId),
         }),
         params.projectTrusted,
       )
@@ -1486,6 +1489,16 @@ export class AgentProviderManager {
       }
     } finally {
       firstLaunch?.bridgeLease?.release()
+    }
+  }
+
+  /** Where the agent's own folders are, for a harness that runs on a mirror of one of them. */
+  private userContext(agentId: AgentId): ProviderUserContext {
+    return {
+      home: this.deps.home ?? os.homedir(),
+      env: this.deps.agents.envOf(agentId),
+      platform: this.deps.platform,
+      configDir: this.deps.agents.configDirOf(agentId),
     }
   }
 

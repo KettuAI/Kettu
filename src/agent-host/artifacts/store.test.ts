@@ -6,7 +6,9 @@ import { CONTENT_MISSING } from '@shared/artifacts'
 import {
   applyCanvasOps,
   CANVAS_FILE,
+  CANVAS_LIMITS,
   parseCanvasDoc,
+  parseCanvasOps,
   stringifyCanvasDoc,
   type CanvasDoc,
 } from '@shared/canvas-doc'
@@ -760,5 +762,827 @@ describe('live canvas conflict retries, failure backoff, and account switch isol
     const countAfterSwitch = writingEvents.length
     await new Promise((resolve) => setTimeout(resolve, 120))
     expect(writingEvents.length).toBe(countAfterSwitch)
+  })
+
+  it('flushes dirty live canvas edits on sign-out and preserves them on immediate re-login (#7471)', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-signout-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    const logs: [string, string][] = []
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      log: (level, message) => logs.push([level, message]),
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: () => {},
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    store.setAccount('A')
+    const empty = stringifyCanvasDoc(parseCanvasDoc('{}'))
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(empty, 'utf8') }],
+      pages: 0,
+      note: null,
+    })
+    await store.watch(id, 'viewer')
+
+    const op = {
+      op: 'add',
+      object: {
+        type: 'note',
+        kind: 'text',
+        id: 'n1',
+        x: 0,
+        y: 0,
+        text: 'hello',
+        color: 'ink',
+        canvas: 'canvas-1',
+      },
+    }
+    const ack = await store.canvases.apply(id, parseCanvasOps([op]), 'v', 1)
+    expect(ack.seq).toBe(2)
+    const before = await store.canvases.state(id)
+    expect(before.doc?.notes).toHaveLength(1)
+
+    // Keep the viewer open within the default 30s autosave debounce window and switch accounts
+    // synchronously back-to-back without awaiting.
+    store.setAccount(null)
+    store.setAccount('A')
+
+    await store.watch(id, 'viewer')
+    const reopened = await store.canvases.state(id)
+    const versions = await store.versions(id)
+    const stored = await store.get(id)
+    const canvasFile = stored.files.find((f) => f.path === CANVAS_FILE)!
+    const storedDoc = parseCanvasDoc((await store.bytes(stored, canvasFile)).toString('utf8'))
+
+    expect(reopened.version).toBe(2)
+    expect(reopened.doc?.notes).toHaveLength(1)
+    expect(reopened.doc?.notes[0]).toMatchObject({ id: 'n1', kind: 'text', text: 'hello' })
+    expect(versions.map((v) => v.version)).toEqual([2, 1])
+    expect(stored.artifact.head).toBe(2)
+    expect(storedDoc.notes).toHaveLength(1)
+    expect(storedDoc.notes[0]).toMatchObject({ id: 'n1', text: 'hello' })
+    expect(logs.some(([, message]) => message.includes('were not saved'))).toBe(false)
+  })
+
+  it('flushes dirty canvases strictly under outgoing account ownership across A -> B -> A switches', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-switch-aba-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    const writes: Array<{ id: string; accountId: string | null }> = []
+    const versionEvents: Array<{ id: string; version: number; active: string | null }> = []
+    let storeRef: ArtifactStore | null = null
+
+    const wrappedThreads: ThreadStore = {
+      ...threads.store,
+      artifact: async (name, params) => {
+        if (name === 'write') {
+          const writeParams = params as { id: string; accountId?: string | null }
+          writes.push({ id: writeParams.id, accountId: writeParams.accountId ?? null })
+        }
+        return threads.store.artifact(name, params as never)
+      },
+    } as ThreadStore
+
+    const store = new ArtifactStore({
+      threads: wrappedThreads,
+      contentDir: path.join(folder, 'content'),
+      initialAccountId: 'acct-a',
+      log: () => {},
+      changed: () => {},
+      version: (_ports, id, version) =>
+        versionEvents.push({ id, version, active: storeRef?.account() ?? null }),
+      activity: () => {},
+      canvas: () => {},
+    })
+    storeRef = store
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    const initial: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'c1', name: 'Canvas' }],
+      pages: [],
+      notes: [],
+    }
+    const { id: idA } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Canvas A',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(initial)) }],
+      pages: 0,
+      note: null,
+    })
+    await store.watch(idA, 'viewer-a')
+    await store.canvases.apply(idA, [textNoteOp('na1', 'Private A note')], 'client-a', 1)
+
+    // Switch A -> B: A's dirty canvas must flush under acct-a and remain invisible to acct-b.
+    store.setAccount('acct-b')
+    expect((await store.list()).map((item) => item.id)).toEqual([])
+    await expect(store.get(idA)).rejects.toMatchObject({ reason: 'not_found' })
+    await expect(store.versions(idA)).rejects.toMatchObject({ reason: 'not_found' })
+    await expect(store.canvases.state(idA)).rejects.toMatchObject({ reason: 'not_found' })
+    await expect(store.watch(idA, 'viewer-b')).rejects.toMatchObject({ reason: 'not_found' })
+    expect(writes).toEqual([{ id: idA, accountId: 'acct-a' }])
+    expect(versionEvents.filter((event) => event.active === 'acct-b')).toEqual([])
+
+    // Account B edits its own canvas.
+    const { id: idB } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Canvas B',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(initial)) }],
+      pages: 0,
+      note: null,
+    })
+    await store.watch(idB, 'viewer-b')
+    await store.canvases.apply(idB, [textNoteOp('nb1', 'Private B note')], 'client-b', 1)
+
+    // Switch B -> A: A's note is persisted at version 2 and B's canvas flushes under acct-b only.
+    store.setAccount('acct-a')
+    const stateA = await store.canvases.state(idA)
+    expect(stateA.version).toBe(2)
+    expect(stateA.doc?.notes).toHaveLength(1)
+    expect(stateA.doc?.notes[0]).toMatchObject({ id: 'na1', text: 'Private A note' })
+    expect((await store.versions(idA)).map((v) => v.version)).toEqual([2, 1])
+    await expect(store.get(idB)).rejects.toMatchObject({ reason: 'not_found' })
+    expect(writes).toEqual([
+      { id: idA, accountId: 'acct-a' },
+      { id: idB, accountId: 'acct-b' },
+    ])
+
+    // Switch back to B: B's note is persisted at version 2.
+    store.setAccount('acct-b')
+    const stateB = await store.canvases.state(idB)
+    expect(stateB.version).toBe(2)
+    expect(stateB.doc?.notes).toHaveLength(1)
+    expect(stateB.doc?.notes[0]).toMatchObject({ id: 'nb1', text: 'Private B note' })
+  })
+
+  it('rejects concurrent in-flight apply() and serializes new-account apply() behind outgoing flush', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-concurrent-switch-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    const getEntered = gate()
+    const releaseGet = gate()
+    let pauseNextGet = false
+    let pauseWrites = false
+    const writeGates: Array<{
+      entered: ReturnType<typeof gate>
+      release: ReturnType<typeof gate>
+    }> = []
+    let pausedWriteCount = 0
+
+    const wrappedThreads: ThreadStore = {
+      ...threads.store,
+      artifact: async (name, params) => {
+        if (name === 'get' && pauseNextGet) {
+          pauseNextGet = false
+          getEntered.resolve()
+          await releaseGet.promise
+        }
+        if (name === 'write' && pauseWrites) {
+          const slot = writeGates[pausedWriteCount++]
+          if (slot) {
+            slot.entered.resolve()
+            await slot.release.promise
+          }
+        }
+        return threads.store.artifact(name, params as never)
+      },
+    } as ThreadStore
+
+    const store = new ArtifactStore({
+      threads: wrappedThreads,
+      contentDir: path.join(folder, 'content'),
+      initialAccountId: null,
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: () => {},
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    const initial: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'c1', name: 'Canvas' }],
+      pages: [],
+      notes: [],
+    }
+    // Create an unowned local canvas first (visible to both accounts), then an acct-a canvas.
+    const { id: localId } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Local Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(initial)) }],
+      pages: 0,
+      note: null,
+    })
+
+    store.setAccount('acct-a')
+    const { id: ownedId } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Owned Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(initial)) }],
+      pages: 0,
+      note: null,
+    })
+
+    await store.watch(ownedId, 'viewer')
+    await store.watch(localId, 'viewer')
+    await store.canvases.apply(ownedId, [textNoteOp('owned-a', 'Acked owned A')], 'client-a', 1)
+    await store.canvases.apply(localId, [textNoteOp('local-a', 'Acked local A')], 'client-a', 2)
+
+    // Start an unacknowledged apply() on the already-dirty owned canvas and pause its load.
+    pauseNextGet = true
+    const staleApply = store.canvases.apply(
+      ownedId,
+      [textNoteOp('stale-a', 'Should reject')],
+      'client-a',
+      3,
+    )
+    await getEntered.promise
+
+    // Pause both outgoing flush writes so we can issue concurrent acct-b applies mid-transition.
+    writeGates.push({ entered: gate(), release: gate() }, { entered: gate(), release: gate() })
+    pauseWrites = true
+
+    const switching = store.setAccount('acct-b')
+    releaseGet.resolve()
+    await expect(staleApply).rejects.toMatchObject({ code: 'conflict' })
+    await Promise.all(writeGates.map((slot) => slot.entered.promise))
+
+    // While acct-a's outgoing flush is still mid-write, acct-b attempts to edit both canvases.
+    const leakedApply = store.canvases.apply(
+      ownedId,
+      [textNoteOp('bad-b', 'Must not leak')],
+      'client-b',
+      1,
+    )
+    const localApplyB = store.canvases.apply(
+      localId,
+      [textNoteOp('local-b', 'Valid local B')],
+      'client-b',
+      2,
+    )
+
+    // Release acct-a's outgoing writes and verify strict ordering & isolation.
+    pauseWrites = false
+    for (const slot of writeGates) slot.release.resolve()
+    await switching
+
+    await expect(leakedApply).rejects.toMatchObject({ reason: 'not_found' })
+    await expect(localApplyB).resolves.toMatchObject({ seq: 2 })
+
+    // Switch back to acct-a: ownedId has only the acknowledged note; localId merges both A and B.
+    store.setAccount('acct-a')
+    const ownedState = await store.canvases.state(ownedId)
+    expect(ownedState.version).toBe(2)
+    expect(ownedState.doc?.notes.map((n) => n.id)).toEqual(['owned-a'])
+
+    const localState = await store.canvases.state(localId)
+    expect(localState.version).toBe(3)
+    expect(localState.doc?.notes.map((n) => n.id)).toEqual(['local-a', 'local-b'])
+  })
+
+  it('does not write a duplicate version when an active flush is already mid-write on setAccount()', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-midwrite-switch-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    const writeEntered = gate()
+    const releaseWrite = gate()
+    let pauseNextWrite = false
+    let writeCount = 0
+
+    const wrappedThreads: ThreadStore = {
+      ...threads.store,
+      artifact: async (name, params) => {
+        if (name === 'write') {
+          writeCount += 1
+          if (pauseNextWrite) {
+            pauseNextWrite = false
+            writeEntered.resolve()
+            await releaseWrite.promise
+          }
+        }
+        return threads.store.artifact(name, params as never)
+      },
+    } as ThreadStore
+
+    const store = new ArtifactStore({
+      threads: wrappedThreads,
+      contentDir: path.join(folder, 'content'),
+      initialAccountId: 'acct-a',
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: () => {},
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    const initial: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'c1', name: 'Canvas' }],
+      pages: [],
+      notes: [],
+    }
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(initial)) }],
+      pages: 0,
+      note: null,
+    })
+    await store.watch(id, 'viewer')
+    await store.canvases.apply(id, [textNoteOp('n1', 'Single commit')], 'client', 1)
+
+    pauseNextWrite = true
+    const activeFlush = store.canvases.flush(id)
+    await writeEntered.promise
+
+    store.setAccount(null)
+    store.setAccount('acct-a')
+    releaseWrite.resolve()
+    await activeFlush
+
+    const state = await store.canvases.state(id)
+    const versions = await store.versions(id)
+    expect(writeCount).toBe(1)
+    expect(state.version).toBe(2)
+    expect(state.doc?.notes).toHaveLength(1)
+    expect(versions.map((v) => v.version)).toEqual([2, 1])
+  })
+
+  it('logs flush failures on account change without crashing or leaking edits across accounts and recovers when storage returns', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-fail-switch-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    const logs: [string, string][] = []
+    const writeAccounts: Array<string | null> = []
+    let failWrites = false
+
+    const wrappedThreads: ThreadStore = {
+      ...threads.store,
+      artifact: async (name, params) => {
+        if (name === 'write') {
+          writeAccounts.push((params as { accountId?: string | null }).accountId ?? null)
+          if (failWrites) throw new Error('simulated disk error')
+        }
+        return threads.store.artifact(name, params as never)
+      },
+    } as ThreadStore
+
+    const store = new ArtifactStore({
+      threads: wrappedThreads,
+      contentDir: path.join(folder, 'content'),
+      initialAccountId: 'acct-a',
+      log: (level, message) => logs.push([level, message]),
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: () => {},
+      canvasRetryMs: 10_000,
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    const initial: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'c1', name: 'Canvas' }],
+      pages: [],
+      notes: [],
+    }
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Canvas A',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(initial)) }],
+      pages: 0,
+      note: null,
+    })
+    await store.watch(id, 'viewer')
+    await store.canvases.apply(id, [textNoteOp('n1', 'Survive disk outage')], 'client', 1)
+
+    failWrites = true
+    await store.setAccount('acct-b')
+
+    const liveMap = (store.canvases as unknown as { live: Map<string, unknown> }).live
+    expect(liveMap.size).toBe(0)
+    expect(
+      logs.some(
+        ([level, message]) =>
+          level === 'warn' &&
+          message.includes('were not saved before account change') &&
+          message.includes('simulated disk error'),
+      ),
+    ).toBe(true)
+    expect(writeAccounts).toEqual(['acct-a'])
+
+    // Account B sees nothing of A's canvas or unsaved edits.
+    expect(await store.list()).toEqual([])
+    await expect(store.get(id)).rejects.toMatchObject({ reason: 'not_found' })
+    await expect(store.canvases.state(id)).rejects.toMatchObject({ reason: 'not_found' })
+
+    // Re-signing into A while storage is still failing still restores A's unsaved edits safely.
+    await store.setAccount('acct-a')
+    const stillUnsaved = await store.canvases.state(id)
+    expect(stillUnsaved.version).toBe(1)
+    expect(stillUnsaved.doc?.notes).toHaveLength(1)
+    expect(stillUnsaved.doc?.notes[0]).toMatchObject({ id: 'n1', text: 'Survive disk outage' })
+
+    // Switching back to B again still does not leak A's edits.
+    await store.setAccount('acct-b')
+    await expect(store.canvases.state(id)).rejects.toMatchObject({ reason: 'not_found' })
+
+    // Once storage recovers, signing back into A immediately flushes and persists version 2.
+    failWrites = false
+    store.setAccount('acct-a')
+    const versions = await store.versions(id)
+    const recovered = await store.canvases.state(id)
+    expect(versions.map((v) => v.version)).toEqual([2, 1])
+    expect(recovered.version).toBe(2)
+    expect(recovered.doc?.notes).toHaveLength(1)
+    expect(recovered.doc?.notes[0]).toMatchObject({ id: 'n1', text: 'Survive disk outage' })
+    expect(writeAccounts.every((accountId) => accountId === 'acct-a')).toBe(true)
+  })
+
+  it('retries failed outgoing canvas flush in the background under original account without leaking while signed out', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-bg-retry-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    let failWrites = false
+
+    const wrappedThreads: ThreadStore = {
+      ...threads.store,
+      artifact: async (name, params) => {
+        if (name === 'write' && failWrites) throw new Error('temporary lock')
+        return threads.store.artifact(name, params as never)
+      },
+    } as ThreadStore
+
+    const store = new ArtifactStore({
+      threads: wrappedThreads,
+      contentDir: path.join(folder, 'content'),
+      initialAccountId: 'acct-a',
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: () => {},
+      canvasRetryMs: 25,
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    const initial: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'c1', name: 'Canvas' }],
+      pages: [],
+      notes: [],
+    }
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Canvas A',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(initial)) }],
+      pages: 0,
+      note: null,
+    })
+    await store.watch(id, 'viewer')
+    await store.canvases.apply(id, [textNoteOp('n1', 'Background retry')], 'client', 1)
+
+    failWrites = true
+    await store.setAccount(null)
+    await expect(store.get(id)).rejects.toMatchObject({ reason: 'not_found' })
+
+    const retainedMap = (store.canvases as unknown as { retained: Map<string, unknown> }).retained
+    expect(retainedMap.size).toBe(1)
+
+    // Storage recovers while signed out: retry saves under acct-a and clears retained state.
+    failWrites = false
+    const cleared = await waitUntil(async () => retainedMap.size === 0)
+    expect(cleared).toBe(true)
+    await expect(store.get(id)).rejects.toMatchObject({ reason: 'not_found' })
+
+    store.setAccount('acct-a')
+    const stored = await store.get(id)
+    expect(stored.version.version).toBe(2)
+    const file = stored.files.find((f) => f.path === CANVAS_FILE)!
+    const doc = parseCanvasDoc((await store.bytes(stored, file)).toString('utf8'))
+    expect(doc.notes).toHaveLength(1)
+    expect(doc.notes[0]).toMatchObject({ id: 'n1', text: 'Background retry' })
+  })
+})
+
+describe('canvas serialized size limits and recovery (#7470)', () => {
+  const penPoints = Array.from({ length: 9000 }, (_, j) => (j % 3 === 2 ? 0.5 : j))
+
+  function penStrokeOp(id: string) {
+    return parseCanvasOps([
+      {
+        op: 'add',
+        object: {
+          type: 'note',
+          kind: 'pen',
+          canvas: 'canvas-1',
+          id,
+          points: penPoints,
+          color: 'ink',
+        },
+      },
+    ])
+  }
+
+  it('rejects the 43rd stroke before acknowledgement and keeps the 42-stroke canvas flushable and reopenable', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-limit-7470-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    const events: unknown[] = []
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: (_ports, event) => events.push(event),
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Pen Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(parseCanvasDoc('{}'))) }],
+      pages: 0,
+      note: null,
+    })
+    await store.watch(id, 'viewer')
+
+    for (let i = 0; i < 42; i++) {
+      const ack = await store.canvases.apply(id, penStrokeOp(`n${i}`), 'v', i)
+      expect(ack.seq).toBe(i + 2)
+    }
+    const eventsAfter42 = events.length
+
+    await expect(store.canvases.apply(id, penStrokeOp('n42'), 'v', 42)).rejects.toMatchObject({
+      code: 'invalid_params',
+      message: 'the canvas document is too large',
+      data: { reason: 'too_large', limit: CANVAS_LIMITS.chars },
+    })
+    expect(events.length).toBe(eventsAfter42)
+
+    const liveBeforeClose = await store.canvases.state(id)
+    expect(liveBeforeClose.seq).toBe(43)
+    expect(liveBeforeClose.doc?.notes).toHaveLength(42)
+
+    store.unwatch(id, 'viewer')
+    await store.canvases.flush(id)
+
+    const stored = await store.get(id)
+    const canvasFile = stored.files.find((f) => f.path === CANVAS_FILE)!
+    expect(stored.artifact.head).toBe(2)
+    expect(canvasFile.size).toBeLessThanOrEqual(CANVAS_LIMITS.chars)
+
+    const reopened = await store.canvases.state(id)
+    expect(reopened.version).toBe(2)
+    expect(reopened.doc?.notes).toHaveLength(42)
+
+    // Removing a stroke makes room to add another and save cleanly.
+    await store.watch(id, 'viewer')
+    await store.canvases.apply(id, [{ op: 'remove', id: 'n0' }], 'v', 43)
+    const added = await store.canvases.apply(id, penStrokeOp('n42'), 'v', 44)
+    expect(added.seq).toBe(3)
+    store.unwatch(id, 'viewer')
+    await store.canvases.flush(id)
+    const reopenedAgain = await store.canvases.state(id)
+    expect(reopenedAgain.version).toBe(3)
+    expect(reopenedAgain.doc?.notes).toHaveLength(42)
+    expect(reopenedAgain.doc?.notes.some((n) => n.id === 'n42')).toBe(true)
+  })
+
+  it('drops overflowing pending ops during concurrent reload-and-merge so the persisted version stays readable', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-merge-limit-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    let injectedConflict = false
+    const agentDoc: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'canvas-1', name: 'Page 1' }],
+      pages: [],
+      notes: Array.from({ length: 25 }, (_, i) => ({
+        id: `agent-${i}`,
+        canvas: 'canvas-1',
+        color: 'ink',
+        locked: false,
+        by: 'agent',
+        kind: 'pen',
+        points: penPoints,
+        width: 4,
+        marker: false,
+      })),
+    }
+
+    const wrappedThreads: ThreadStore = {
+      ...threads.store,
+      artifact: async (name, params) => {
+        if (
+          name === 'write' &&
+          !injectedConflict &&
+          (params as { author: string | null }).author === null
+        ) {
+          injectedConflict = true
+          await threads.store.artifact('write', {
+            id: (params as { id: string }).id,
+            baseVersion: 1,
+            changes: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(agentDoc)) }],
+            pages: 0,
+            author: 'agent',
+            note: null,
+            project: null,
+            accountId: null,
+            at: Date.now(),
+          } as never)
+        }
+        return threads.store.artifact(name, params as never)
+      },
+    } as ThreadStore
+
+    const store = new ArtifactStore({
+      threads: wrappedThreads,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: () => {},
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Concurrent Pen Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(parseCanvasDoc('{}'))) }],
+      pages: 0,
+      note: null,
+    })
+    await store.watch(id, 'viewer')
+
+    // User adds 25 strokes (valid on v1); combined with the agent's 25 strokes (50 total) overflows.
+    for (let i = 0; i < 25; i++) {
+      await store.canvases.apply(id, penStrokeOp(`user-${i}`), 'v', i)
+    }
+
+    store.unwatch(id, 'viewer')
+    await store.canvases.flush(id)
+
+    const reopened = await store.canvases.state(id)
+    expect(reopened.version).toBe(3)
+    expect(reopened.doc?.notes.length).toBe(42)
+    expect(reopened.doc?.notes.filter((n) => n.id.startsWith('agent-'))).toHaveLength(25)
+    expect(reopened.doc?.notes.filter((n) => n.id.startsWith('user-'))).toHaveLength(17)
+  })
+
+  it('blocks direct store persistence of oversized canvas.json and recovers pre-existing oversized versions via restore', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-store-guard-'))
+    dirs.push(folder)
+    const threads = threadsAt(folder)
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: () => {},
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+    })
+
+    const oversizedDoc: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'canvas-1', name: 'Page 1' }],
+      pages: [],
+      notes: Array.from({ length: 43 }, (_, i) => ({
+        id: `n${i}`,
+        canvas: 'canvas-1',
+        color: 'ink',
+        locked: false,
+        by: null,
+        kind: 'pen',
+        points: penPoints,
+        width: 4,
+        marker: false,
+      })),
+    }
+    const oversizedBytes = Buffer.from(JSON.stringify(oversizedDoc, null, 2) + '\n', 'utf8')
+    expect(oversizedBytes.length).toBeGreaterThan(CANVAS_LIMITS.chars)
+
+    await expect(
+      store.create({
+        project: folder,
+        sessionId: 'agent',
+        title: 'Too Big',
+        files: [{ path: CANVAS_FILE, data: oversizedBytes }],
+        pages: 0,
+        note: null,
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_params',
+      data: { reason: 'too_large', limit: CANVAS_LIMITS.chars },
+    })
+
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 'agent',
+      title: 'Recoverable Canvas',
+      files: [{ path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(parseCanvasDoc('{}'))) }],
+      pages: 0,
+      note: null,
+    })
+
+    await expect(
+      store.write({
+        id,
+        baseVersion: 1,
+        changes: [{ path: CANVAS_FILE, data: oversizedBytes }],
+        pages: 0,
+        author: 'agent',
+        note: null,
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_params',
+      data: { reason: 'too_large', limit: CANVAS_LIMITS.chars },
+    })
+    expect((await store.get(id)).artifact.head).toBe(1)
+
+    // Seed a pre-existing oversized head version directly in storage (simulating an older release).
+    await threads.store.artifact('write', {
+      id,
+      baseVersion: 1,
+      changes: [{ path: CANVAS_FILE, data: oversizedBytes }],
+      pages: 0,
+      author: null,
+      note: null,
+      project: null,
+      accountId: null,
+      at: Date.now(),
+    } as never)
+
+    await expect(store.canvases.state(id)).rejects.toMatchObject({
+      code: 'invalid_params',
+      data: { reason: 'too_large', limit: CANVAS_LIMITS.chars },
+    })
+
+    // Restoring v1 recovers the canvas cleanly as v3.
+    const restored = await store.restore({ id, version: 1, baseVersion: 2, author: null })
+    expect(restored.version).toBe(3)
+    const recovered = await store.canvases.state(id)
+    expect(recovered.version).toBe(3)
+    expect(recovered.doc?.notes).toEqual([])
   })
 })

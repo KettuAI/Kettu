@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const DIRAC: AgentDefinition = {
   id: 'dirac',
+  protocol: 'acp-providers',
   limitsReason: 'model-provider-managed',
   name: 'Dirac',
   registryId: 'dirac',

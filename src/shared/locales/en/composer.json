@@ -95,7 +95,10 @@
     "undo": "Undo",
     "stopTitle": "Stop background work and switch to {{agent}}?",
     "stopBody": "These run in {{current}} and stop when the session switches:",
-    "stopConfirm": "Stop and switch"
+    "stopConfirm": "Stop and switch",
+    "stopUnknownTitle": "Switch to {{agent}} without checking background work?",
+    "stopUnknownBody": "Kettu couldn’t check whether {{current}} still has background work running. Switching stops any running work.",
+    "stopUnknownConfirm": "Switch anyway"
   },
   "agentPicker": {
     "label": "Agent and model: {{agent}}, {{model}}",

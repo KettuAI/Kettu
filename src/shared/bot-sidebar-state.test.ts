@@ -9,7 +9,6 @@ import {
   resolveBotPanelStatus,
   resolveBotRowRunningHeader,
   resolveBotTasksEmptyState,
-  resolveTaskBotOwner,
   shouldShowBotsSectionRunningBadge,
 } from './bot-sidebar-state'
 import enBotsLocale from './locales/en/bots.json'
@@ -181,42 +180,6 @@ describe('bot sidebar live working state & workflow attribution (#3981)', () => 
     }
     const found = collectBotWorkflowTasks(bot, requests, summaries)
     expect(found.map((t) => t.id).sort()).toEqual(['t1', 't2'])
-  })
-
-  it('resolves Bot owner for Bot-created Workflow tasks from session, chat, or request', () => {
-    const bot = makeBot()
-    const botsById = { [bot.id]: bot }
-    const sessionsById = {
-      'work-s9': makeSummary('work-s9', {
-        origin: 'bot_work',
-        bot: { botId: 'bot-pm', botName: 'PM Bot', role: 'work' },
-      }),
-    }
-    const requestsById = {
-      r1: { id: 'r1', botId: 'bot-pm', sessionId: 'work-unloaded' } as BotRequest,
-    }
-
-    expect(
-      resolveTaskBotOwner({ from: { sessionId: 'work-s9' } }, sessionsById, botsById, requestsById),
-    ).toEqual({ botId: 'bot-pm', botName: 'PM Bot' })
-
-    expect(resolveTaskBotOwner({ from: { sessionId: 'main-s1' } }, {}, botsById, {})).toEqual({
-      botId: 'bot-pm',
-      botName: 'PM Bot',
-    })
-
-    expect(
-      resolveTaskBotOwner({ from: { sessionId: 'work-unloaded' } }, {}, botsById, requestsById),
-    ).toEqual({ botId: 'bot-pm', botName: 'PM Bot' })
-
-    expect(
-      resolveTaskBotOwner(
-        { from: { sessionId: 'regular-user-session' } },
-        {},
-        botsById,
-        requestsById,
-      ),
-    ).toBeNull()
   })
 
   it('shows the Bots section header running badge only when collapsed with active runs (#4940)', () => {

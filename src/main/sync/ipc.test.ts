@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AccountStatus } from '@shared/account'
 import {
   isValidSyncItemId,
+  resolveSyncHandoffDialogView,
+  resolveSyncPageMode,
   type ConfigSyncDomain,
   type ConfigSyncState,
   type SyncDeleteResult,
@@ -2272,6 +2274,193 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       })
       expect(rejectedState.pendingApprovals).toHaveLength(0)
       expect(adapterB.workflows.has('wf-reject-conflict-dev-a')).toBe(false)
+    } finally {
+      serviceA.stop()
+      serviceB.stop()
+    }
+  })
+
+  it('keeps domain switches, recovery code, handoff, and local snapshots usable while paused and supports replacing an existing key after remote vault reset (#6405)', async () => {
+    const backend = new FakeCloudVaultBackend()
+    const dirA = await makeTempDir()
+    const dirB = await makeTempDir()
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    const adapterA = new MemoryLocalAdapter()
+    const adapterB = new MemoryLocalAdapter()
+    adapterA.settings.general = { language: 'en' }
+    adapterB.settings.general = { language: 'zh-CN' }
+    adapterB.commandsRoles.clear()
+
+    const incomingAnswers: Array<{
+      confirmId: number
+      approved: boolean
+      masterKeyBase64?: string
+    }> = []
+
+    const serviceA = new ConfigSyncService({
+      userDataPath: dirA,
+      getDeviceId: () => 'dev-a-6405',
+      getDeviceName: () => 'Mac A',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: keyStoreA,
+      adapter: adapterA,
+      createBackend: () => backend,
+    })
+
+    let resolveHandoffCompleted!: (state: ConfigSyncState) => void
+    const handoffCompleted = new Promise<ConfigSyncState>((resolve) => {
+      resolveHandoffCompleted = resolve
+    })
+
+    const serviceB = new ConfigSyncService({
+      userDataPath: dirB,
+      getDeviceId: () => 'dev-b-6405',
+      getDeviceName: () => 'Mac B',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore: keyStoreB,
+      adapter: adapterB,
+      createBackend: () => backend,
+      listOnlinePeers: () => [{ hostId: 'host-a', name: 'Mac A', platform: 'darwin' }],
+      requestRemoteKeyHandoff: async ({ accountId, targetDeviceId, nonce }) => {
+        const keyA = (await keyStoreA.loadKey(accountId))!.masterKey
+        const masterKeyBase64 = Buffer.from(keyA).toString('base64')
+        const now = Date.now()
+        return {
+          ok: true,
+          masterKeyBase64,
+          envelope: {
+            version: 1,
+            accountId,
+            sourceDeviceId: 'dev-a-6405',
+            targetDeviceId,
+            nonce,
+            issuedAt: now,
+            expiresAt: now + 60_000,
+            masterKeyBase64,
+            keyFingerprint: masterKeyFingerprint(keyA),
+          },
+        }
+      },
+      answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) => {
+        incomingAnswers.push({ confirmId, approved, masterKeyBase64 })
+        return true
+      },
+    })
+
+    try {
+      await serviceA.start()
+      await serviceB.start()
+
+      const { recovery: originalRecovery } = await serviceA.enableFresh()
+
+      // Device B receives its master key through online handoff so activeHandoff ends in
+      // direction: 'outgoing', status: 'completed', and a pre-sync local snapshot is recorded.
+      serviceB.onChange((next) => {
+        if (
+          next.handoff?.direction === 'outgoing' &&
+          next.handoff.status === 'completed' &&
+          next.status === 'idle'
+        ) {
+          resolveHandoffCompleted(next)
+        }
+      })
+      await serviceB.requestKeyHandoff('host-a')
+      const completedB = await handoffCompleted
+      expect(completedB.keyInitialized).toBe(true)
+      expect(completedB.snapshots.length).toBeGreaterThanOrEqual(1)
+
+      // Pausing Device B keeps it on the management page while disabling active syncing.
+      const pausedB = await serviceB.setEnabled(false)
+      expect(pausedB.enabled).toBe(false)
+      expect(pausedB.status).toBe('disabled')
+      expect(pausedB.keyInitialized).toBe(true)
+      expect(resolveSyncPageMode(pausedB)).toBe('active')
+      expect(resolveSyncHandoffDialogView(pausedB, 'send')).toEqual({
+        role: 'send',
+        outgoingHandoff: null,
+        pendingIncomingHandoff: null,
+        showPeerList: false,
+        showWaitingNewDeviceHint: true,
+      })
+
+      // While paused: syncNow is a no-op, but domain switches, recovery code, incoming handoff,
+      // and local snapshot rollback all continue working.
+      adapterA.commandsRoles.set('while-paused', {
+        id: 'while-paused',
+        kind: 'command',
+        name: 'while-paused',
+        content: 'Created while B is paused',
+      })
+      await serviceA.syncNow()
+      const syncWhilePaused = await serviceB.syncNow()
+      expect(syncWhilePaused.enabled).toBe(false)
+      expect(adapterB.commandsRoles.has('while-paused')).toBe(false)
+
+      const toggledDomainB = await serviceB.setDomainEnabled('themes', false)
+      expect(toggledDomainB.enabled).toBe(false)
+      expect(toggledDomainB.coreDomains.themes).toBe(false)
+
+      const recoveryWhilePaused = await serviceB.getRecoveryCode()
+      expect(recoveryWhilePaused.recoveryCode).toBe(originalRecovery.recoveryCode)
+
+      serviceB.handleIncomingKeyHandoffConfirm({
+        confirmId: 42,
+        accountId: 'acc_pro_1',
+        targetDeviceId: 'dev-c-6405',
+        requestingDeviceId: 'dev-c-6405',
+        requestingDeviceName: 'Mac C',
+        sasCode: '913 204',
+        via: 'relay',
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      })
+      await vi.waitFor(() => expect(incomingAnswers).toHaveLength(1))
+      expect(incomingAnswers[0]?.approved).toBe(true)
+
+      const snapshotId = pausedB.snapshots[0]!.id
+      const afterRollback = await serviceB.restoreSnapshot(snapshotId)
+      expect(afterRollback.enabled).toBe(false)
+      expect(adapterB.settings.general).toEqual({ language: 'zh-CN' })
+
+      // Re-enabling resumes sync cleanly using the preserved master key.
+      const resumedB = await serviceB.setEnabled(true)
+      expect(resumedB.enabled).toBe(true)
+      expect(resumedB.status).toBe('idle')
+      expect(adapterB.commandsRoles.get('while-paused')?.content).toBe('Created while B is paused')
+
+      // Device A resets the cloud vault and initializes a brand-new master key.
+      await serviceA.resetCloudVault()
+      const { recovery: rotatedRecovery } = await serviceA.enableFresh()
+      expect(rotatedRecovery.fingerprint).not.toBe(originalRecovery.fingerprint)
+      adapterA.commandsRoles.set('post-reset-cmd', {
+        id: 'post-reset-cmd',
+        kind: 'command',
+        name: 'post-reset-cmd',
+        content: 'Encrypted with rotated vault key',
+      })
+      await serviceA.syncNow()
+
+      // Invalid recovery code must fail without overwriting Device B's existing key.
+      await expect(serviceB.restoreWithRecoveryCode('KTSK-0000-0000-0000')).rejects.toThrow()
+      expect((await serviceB.getRecoveryCode()).fingerprint).toBe(originalRecovery.fingerprint)
+
+      // Replacing Device B's local key with Device A's new recovery code succeeds, adopts the
+      // rotated vault generation, and decrypts new items cleanly.
+      const replacedB = await serviceB.restoreWithRecoveryCode(rotatedRecovery.recoveryCode)
+      expect(replacedB.enabled).toBe(true)
+      expect(replacedB.status).toBe('idle')
+      expect(replacedB.error).toBeNull()
+      expect(replacedB.keyFingerprint).toBe(rotatedRecovery.fingerprint)
+      expect(replacedB.vaultGeneration).toBe(2)
+      expect(adapterB.commandsRoles.get('post-reset-cmd')?.content).toBe(
+        'Encrypted with rotated vault key',
+      )
+      expect((await serviceB.getRecoveryCode()).recoveryCode).toBe(rotatedRecovery.recoveryCode)
     } finally {
       serviceA.stop()
       serviceB.stop()

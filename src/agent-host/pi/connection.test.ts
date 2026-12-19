@@ -3581,6 +3581,133 @@ describe('Pi managed-session gate decoupling when permissionModes is disabled (#
     await connection.closeSession(fullSession.sessionId)
     await connection.closeSession(autoOn.sessionId)
   })
+
+  it('auto-allows workspace reads and settles fine-grained session grants for enforced ask-mode sessions without outer scope (#7281)', async () => {
+    const { connection, spawned, cwd } = await connect({
+      version: '1.10.0',
+      piPermissionModes: () => false,
+    })
+    await writeFile(path.join(cwd, 'README.md'), '# demo\n')
+
+    // 1. Scope-gated session (no enforcedPermissionMode) still defers workspace reads to outer scope.
+    const scoped = await connection.newSession(cwd, { enforcePermissions: true })
+    const scopedPi = spawned[0]!
+    const scopedNonce = scopedPi.options.env[PERMISSION_NONCE_VARIABLE]!
+    const scopedSeen = watch(() => Promise.resolve({ optionId: 'reject' }))
+    connection.register(scoped.sessionId, scopedSeen.target)
+    scopedPi.send({
+      type: 'extension_ui_request',
+      id: 'scoped-read',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: scopedNonce,
+        toolCallId: 'c-scoped-read',
+        toolName: 'read',
+        input: { path: 'README.md' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(scopedPi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'scoped-read',
+        confirmed: false,
+      }),
+    )
+    expect(scopedSeen.asked).toHaveLength(1)
+
+    // 2. Delegated ask-mode session (enforcedPermissionMode: 'ask', enforcedSessionGrants: true)
+    //    auto-allows workspace reads while prompting on edits/MCP and settling queued MCP gates on grant.
+    const askSession = await connection.newSession(cwd, {
+      enforcePermissions: true,
+      enforcedPermissionMode: 'ask',
+      enforcedSessionGrants: true,
+    })
+    expect(askSession.config.some((o) => o.category === 'mode')).toBe(false)
+    const askPi = spawned[1]!
+    const askNonce = askPi.options.env[PERMISSION_NONCE_VARIABLE]!
+    const pendingAnswers: Array<{
+      request: PermissionRequest
+      resolve: (answer: PermissionAnswer) => void
+    }> = []
+    const askSeen = watch(
+      (request, signal) =>
+        new Promise<PermissionAnswer>((resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          pendingAnswers.push({ request, resolve })
+        }),
+    )
+    connection.register(askSession.sessionId, askSeen.target)
+
+    askPi.send({
+      type: 'extension_ui_request',
+      id: 'ask-read',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: askNonce,
+        toolCallId: 'c-ask-read',
+        toolName: 'read',
+        input: { path: 'README.md' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() =>
+      expect(askPi.sent('extension_ui_response')).toContainEqual({
+        type: 'extension_ui_response',
+        id: 'ask-read',
+        confirmed: true,
+      }),
+    )
+    expect(askSeen.asked).toHaveLength(0)
+
+    // Two concurrent third-party MCP calls queue with PI_SESSION_ALLOW_OPTION_ID; granting the
+    // first settles the second immediately via recheckPendingGates even though session.mode is null.
+    askPi.send({
+      type: 'extension_ui_request',
+      id: 'ask-mcp-1',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: askNonce,
+        toolCallId: 'c-ask-mcp-1',
+        toolName: 'mcp__github__create_issue',
+        input: { title: 'first' },
+        parentToolCallId: null,
+      }),
+    })
+    askPi.send({
+      type: 'extension_ui_request',
+      id: 'ask-mcp-2',
+      method: 'confirm',
+      title: PERMISSION_TITLE,
+      message: JSON.stringify({
+        nonce: askNonce,
+        toolCallId: 'c-ask-mcp-2',
+        toolName: 'mcp__github__create_issue',
+        input: { title: 'second' },
+        parentToolCallId: null,
+      }),
+    })
+    await vi.waitFor(() => expect(pendingAnswers).toHaveLength(2))
+    expect(
+      pendingAnswers[0]!.request.options.some((o) => o.id === PI_SESSION_ALLOW_OPTION_ID),
+    ).toBe(true)
+
+    pendingAnswers[0]!.resolve({ optionId: PI_SESSION_ALLOW_OPTION_ID })
+    await vi.waitFor(() =>
+      expect(askPi.sent('extension_ui_response')).toEqual(
+        expect.arrayContaining([
+          { type: 'extension_ui_response', id: 'ask-mcp-1', confirmed: true },
+          { type: 'extension_ui_response', id: 'ask-mcp-2', confirmed: true },
+        ]),
+      ),
+    )
+
+    await connection.closeSession(scoped.sessionId)
+    await connection.closeSession(askSession.sessionId)
+  })
 })
 
 describe('Pi pi-subagents RPC contract, local .jsonl tailing, and standalone offline load (#5556)', () => {

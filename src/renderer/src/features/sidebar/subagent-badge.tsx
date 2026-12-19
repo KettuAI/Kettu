@@ -11,11 +11,19 @@ import { RingSpinner } from '@renderer/components/ui/spinner'
 import { Switch } from '@renderer/components/ui/switch'
 import { revealSubagent } from '@renderer/features/session/reveal-subagent'
 import { SUBAGENT_ICON } from '@renderer/features/session/subagent/icon'
-import { subagentRunning, useSubagentProgress } from '@renderer/features/session/subagent/progress'
+import { subagentModelName } from '@renderer/features/session/subagent/model'
+import {
+  subagentRunning,
+  useLoadSubagent,
+  useProgressOf,
+  useSubagentDigest,
+} from '@renderer/features/session/subagent/progress'
+import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { duration } from '@renderer/lib/format'
 import { isMac } from '@renderer/lib/platform'
-import { sessionTitle } from '@renderer/stores/sessions'
+import { agentName } from '@renderer/stores/agents'
+import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { setShowFinishedSubagents, useViewStore } from '@renderer/stores/view'
 import { SessionMenuItems } from './session-menu'
 import { runSessionMenuAccelerator } from './session-menu-model'
@@ -119,13 +127,23 @@ export function SubagentBadge({
 
 function SubagentItem({ parent, child }: { parent: SessionSummary; child: SessionSummary }) {
   const { t } = useTranslation('sidebar')
-  const progress = useSubagentProgress(child)
+  useLoadSubagent(child, true)
+  const digest = useSubagentDigest(child.id)
+  const progress = useProgressOf(child, digest)
+  const parentConfig = useSessionView(parent.id)?.config
+  const model = subagentModelName(parentConfig, digest?.model)
+  const agent = agentName(child.agentId, hostOfSession(child))
   const running = subagentRunning(child)
   const failed = subagentFailed(child)
   const elapsed = progress.elapsedMs === null ? null : duration(progress.elapsedMs)
   const meta = running
-    ? [progress.tools === null ? null : t('subagents.tools', { count: progress.tools }), elapsed]
-    : [t(failed ? 'subagents.failed' : 'subagents.done'), elapsed]
+    ? [
+        agent,
+        model,
+        progress.tools === null ? null : t('subagents.tools', { count: progress.tools }),
+        elapsed,
+      ]
+    : [agent, model, t(failed ? 'subagents.failed' : 'subagents.done'), elapsed]
 
   return (
     <ContextMenu>

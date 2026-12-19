@@ -50,9 +50,9 @@ function setup() {
   }[] = []
   const folders = new FolderConnections({
     make: () => held.connection,
-    makeForProvider: (_held, env, cwd, signal, args) => {
+    makeForProvider: (_held, launch, cwd, signal) => {
       const fake = fakeConnection()
-      own.push({ fake, env, cwd, signal, args })
+      own.push({ fake, env: launch.env, cwd, signal, args: launch.args })
       return fake.connection
     },
   })
@@ -121,5 +121,151 @@ describe('FolderConnections on a model provider', () => {
     await settle()
 
     expect(own[0]!.signal.aborted).toBe(false)
+  })
+})
+
+describe('FolderConnections with a shared process', () => {
+  function sharedSetup() {
+    const made: boolean[] = []
+    const held = fakeConnection()
+    const own: {
+      fake: Fake
+      env: Readonly<Record<string, string>>
+      args?: readonly string[]
+      files?: Readonly<Record<string, string>>
+    }[] = []
+    const folders = new FolderConnections({
+      shared: true,
+      make: (isHeld) => {
+        made.push(isHeld)
+        return held.connection
+      },
+      makeForProvider: async (_held, launch) => {
+        await settle()
+        const fake = fakeConnection()
+        own.push({ fake, env: launch.env, args: launch.args, files: launch.files })
+        return fake.connection
+      },
+    })
+    return { folders, held, own, made }
+  }
+  const trusted = { projectTrusted: true } as unknown as SessionOptions
+
+  it('keeps every session off a provider on the one process, whether or not its folder is trusted', async () => {
+    const { folders, held, made } = sharedSetup()
+    const first = await folders.newSession('/trusted', trusted)
+    const second = await folders.newSession('/other')
+    await folders.prompt(first.sessionId, [])
+    await folders.prompt(second.sessionId, [])
+
+    expect(made).toEqual([true])
+    expect(held.prompt).toHaveBeenCalledTimes(2)
+  })
+
+  it('starts a process of its own for a launch with only files, handing the files over', async () => {
+    const { folders, held, own } = sharedSetup()
+    const onFiles = {
+      providerLaunch: { env: {}, files: { 'config.toml': 'x = 1' } },
+    } as unknown as SessionOptions
+    const { sessionId } = await folders.newSession('/work', onFiles)
+    await folders.prompt(sessionId, [])
+
+    expect(own).toHaveLength(1)
+    expect(own[0]!.files).toEqual({ 'config.toml': 'x = 1' })
+    expect(own[0]!.fake.prompt).toHaveBeenCalledOnce()
+    expect(held.prompt).not.toHaveBeenCalled()
+  })
+
+  it('does not start a process for a launch that carries nothing', async () => {
+    const { folders, held, own } = sharedSetup()
+    const empty = { providerLaunch: { env: {} } } as unknown as SessionOptions
+    const { sessionId } = await folders.newSession('/work', empty)
+    await folders.prompt(sessionId, [])
+
+    expect(own).toHaveLength(0)
+    expect(held.prompt).toHaveBeenCalledOnce()
+  })
+})
+
+describe('FolderConnections trusted folder opening lifecycle', () => {
+  it('clears the opening lock and recovers when trusted connection initialization fails', async () => {
+    const held = fakeConnection()
+    const opened: Fake[] = []
+    let trustedAttempts = 0
+    const folders = new FolderConnections({
+      make: (isHeld) => {
+        if (isHeld) return held.connection
+        trustedAttempts++
+        const fake = fakeConnection()
+        if (trustedAttempts === 1) {
+          fake.connection.initialize = () => Promise.reject(new Error('early exit'))
+        }
+        opened.push(fake)
+        return fake.connection
+      },
+    })
+
+    await expect(folders.newSession('/work', { projectTrusted: true })).rejects.toThrow(
+      'early exit',
+    )
+    expect(opened[0]!.close).toHaveBeenCalledOnce()
+    expect(folders.isClosed).toBe(false)
+
+    const session = await folders.newSession('/work', { projectTrusted: true })
+    expect(session.sessionId).toBe('s1')
+    expect(opened).toHaveLength(2)
+    expect(opened[1]!.close).not.toHaveBeenCalled()
+  })
+
+  it('aborts and closes an in-flight trusted connection when FolderConnections closes', async () => {
+    const held = fakeConnection()
+    const pending = fakeConnection()
+    let seenSignal: AbortSignal | undefined
+    pending.connection.initialize = (_appVersion, signal) => {
+      seenSignal = signal
+      return new Promise(() => {})
+    }
+    const folders = new FolderConnections({
+      make: (isHeld) => (isHeld ? held.connection : pending.connection),
+    })
+
+    const opening = folders.newSession('/work', { projectTrusted: true })
+    await settle()
+    folders.close()
+
+    await expect(opening).rejects.toMatchObject({ kind: 'closed' })
+    expect(seenSignal?.aborted).toBe(true)
+    expect(pending.close).toHaveBeenCalledOnce()
+    expect(held.close).toHaveBeenCalledOnce()
+  })
+
+  it('rejects an aborted caller without leaking or locking shared trusted initialization', async () => {
+    const held = fakeConnection()
+    const shared = fakeConnection()
+    let finishInit!: () => void
+    shared.connection.initialize = () =>
+      new Promise((resolve) => {
+        finishInit = () => resolve({ capabilities: {} } as never)
+      })
+    const folders = new FolderConnections({
+      make: (isHeld) => (isHeld ? held.connection : shared.connection),
+    })
+
+    const abort = new AbortController()
+    const abortedCaller = folders.newSession('/work', {
+      projectTrusted: true,
+      signal: abort.signal,
+    })
+    const waitingCaller = folders.newSession('/work', { projectTrusted: true })
+    await settle()
+
+    const reason = new Error('caller cancelled')
+    abort.abort(reason)
+    await expect(abortedCaller).rejects.toBe(reason)
+
+    finishInit()
+    const opened = await waitingCaller
+    expect(opened.sessionId).toBe('s1')
+    expect(shared.close).not.toHaveBeenCalled()
   })
 })

@@ -620,6 +620,11 @@
       "description": "通过搜索、前进/后退或关联入口切换会话时，自动在侧边栏展开并滚动到对应项；关闭后保持手动浏览与折叠位置。",
       "keywords": "侧边栏 自动跟随 跟随 当前会话 定位 展开 滚动 sidebar auto follow reveal locate"
     },
+    "sidebarActivityTime": {
+      "name": "在会话行显示最近活动时间",
+      "description": "空闲会话在行尾显示 5m、2h 这样的简写；有状态标记时不显示。",
+      "keywords": "侧边栏 会话 最近活动时间 活动时间 活跃时间 相对时间 时间 简写 sidebar activity time last active relative timestamp"
+    },
     "closeSidePanelWithLastTab": {
       "name": "关闭最后一个标签页时收起侧边栏",
       "description": "关掉侧边栏最后一个标签页时直接收起侧边栏，不再停留在面板列表。",
@@ -1588,6 +1593,13 @@
       "model-provider-managed": "套餐用量由你的模型 API 管理。",
       "not-yet-supported": "Kettu 暂时还不能读取这个智能体的套餐用量。",
       "console-managed": "用这种方式登录时，用量在 Google AI Studio 或 Google Cloud 里查看。"
+    },
+    "modelApiReasons": {
+      "vendor-models-only": "{{name}} 只能用 {{vendor}} 账号自带的模型，接不了模型 API。",
+      "approved-partners": "{{name}} 只接受其厂商审核过的合作方自定义模型，接不了模型 API。",
+      "vendor-cloud": "{{name}} 的每个请求都经厂商的云端和你连接的账号发出，接不了模型 API。",
+      "vendor-gateway": "{{name}} 的每个请求都发往厂商自己的网关，接不了模型 API。",
+      "vendor-account": "{{name}} 的自备密钥配在厂商账号上，由厂商的服务器运行，接不了模型 API。"
     },
     "verifyAccount": {
       "antigravityTitle": "需要先验证 Google 账号",
@@ -3374,7 +3386,9 @@
         "copied": "已复制 {{url}}",
         "copyUrl": "复制本地地址",
         "openBrowser": "在浏览器中打开",
-        "close": "关闭隧道"
+        "close": "关闭隧道",
+        "refreshFailed": "无法刷新隧道列表，当前保留上次已知隧道，可能与主机状态不一致。",
+        "refreshFailedReason": "无法刷新隧道列表：{{error}}"
       }
     },
     "inbox": {
@@ -4544,6 +4558,13 @@
       "user": "用户名",
       "password": "密码",
       "saveAndCheck": "保存并检测",
+      "retryBindAndCheck": "重试绑定",
+      "updateAndBind": "更新并绑定",
+      "saveFailedTitle": "凭据创建失败",
+      "updateFailedTitle": "已保存的凭据“{{name}}”更新失败",
+      "bindFailedTitle": "凭据“{{name}}”已保存，但未能绑定到该服务器",
+      "savedReuseNote": "凭据“{{name}}”已保存，重试会直接复用该凭据完成绑定，不会重复创建。",
+      "savedUpdateNote": "凭据“{{name}}”已保存，提交会原地更新该凭据并重试绑定，不会重复创建。",
       "keepMacKeychain": "保存在这台 Mac 的钥匙串中，智能体看不到。",
       "keepKeychain": "保存在这台电脑的系统钥匙串中，智能体看不到。",
       "keepFile": "以 0600 权限保存在 Kettu 数据目录中，智能体看不到。"
@@ -5318,7 +5339,10 @@
       "group": "云同步状态",
       "masterName": "端到端加密云同步",
       "syncNow": "立即同步",
+      "syncNowPausedHint": "请先开启云同步总开关后再立即同步",
       "syncing": "正在端到端加密同步…",
+      "paused": "已暂停 · 本机配置与同步主密钥已保留，随时可重新开启",
+      "generationMismatch": "云端加密库已由其他设备重置 · 请在「查看恢复码」中使用新恢复码替换本机密钥",
       "neverSynced": "尚未同步",
       "syncedWithRelay": "已同步 · {{age}} · 在线设备实时经中继热推 · 离线走官方云端",
       "syncedCloudOnly": "已同步 · {{age}} · 离线经云端密文库同步",
@@ -5467,7 +5491,10 @@
       "ownRelayStorageDescStateful": "端到端加密库固定绑定在「{{relay}}」，中继优先级调整或故障切换不会迁移或漂移同步库。",
       "ownRelayStatefulNote": "配置同步是有状态的加密存储库，将固定绑定在你选定的自建中继上，不会随中继故障切换自动漂移。",
       "syncSupportedBadge": "支持同步",
-      "syncUnsupportedBadge": "暂不支持同步"
+      "syncUnsupportedBadge": "暂不支持同步",
+      "pluginUnavailableBadge": "插件不可用",
+      "pluginUnavailableDesc": "当前配置的存储后端插件已禁用或卸载。请更换其他存储后端，或重新启用该插件。",
+      "selectBackendPlaceholder": "选择存储后端"
     },
     "danger": {
       "group": "危险操作",
@@ -5483,6 +5510,7 @@
       "title": "开启端到端加密工作环境同步",
       "description": "偏好设置、主题、Skills、全局/项目/Bot 记忆、E2EE 凭据库、MCP、Workflows、斜杠命令、角色、主机偏好与插件清单在你的所有设备间自动同步。",
       "startFresh": "开启全新云同步",
+      "masterKeyExistsToast": "本机已存在同步主密钥，已刷新状态并切回管理页。",
       "handoffFromPeer": "从在线电脑转交密钥",
       "restoreWithCode": "输入恢复码恢复",
       "webHostOnlyNote": "全新生成主密钥或用恢复码恢复需在主机本机执行（桌面端设置页或执行 `kettu sync init`）。",
@@ -5551,6 +5579,12 @@
         "copied": "已复制",
         "loadingCode": "正在从本机系统钥匙串读取恢复码…",
         "zeroKnowledgeWarn": "请保存到你的密码管理器。Kettu 服务端只保存密文，绝无法为你找回此恢复码；若所有已开启同步的设备丢失且忘记恢复码，只能重置云端加密库。",
+        "replaceWithRecoveryCode": "使用其他恢复码替换本机密钥",
+        "replaceLabel": "使用其他恢复码替换本机主密钥",
+        "replaceWarn": "如果其他设备重置了云端加密库并生成了新密钥，在此输入新的 256-bit 恢复码即可替换本机旧密钥并重新同步；不会删除本机现有配置。",
+        "replaceSubmit": "验证并替换密钥",
+        "backToRecovery": "返回查看恢复码",
+        "replaceSuccessToast": "已替换本机同步主密钥并重新同步。",
         "restoreLabel": "输入 256-bit 同步恢复码",
         "restorePlaceholder": "例如：KTSK-7N4P-9W2K-...",
         "restoreSubmit": "验证并恢复同步",

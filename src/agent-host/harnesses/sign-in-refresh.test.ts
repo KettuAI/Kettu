@@ -211,6 +211,7 @@ async function createTestHarness(options: {
     detect,
     drivers: {
       acp: driver,
+      'acp-providers': driver,
       'acp-folders': driver,
       'cline-sdk': driver,
       'pi-rpc': driver,

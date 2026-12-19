@@ -22,6 +22,8 @@ import {
 } from '@renderer/lib/protected-surface'
 import {
   computeClippedViewportRect,
+  PROTECTED_DOCKED_ATTR,
+  PROTECTED_ROOT_CLASS,
   PROTECTED_SLOT_FRAME_CLASS,
   PROTECTED_TOP_LAYER_CLASS,
   resolveClippedVisibleRect,
@@ -104,6 +106,18 @@ function wrapWithScope(scope: ProtectedSurfaceScope, children: ReactNode): React
   }
   if (scope === 'device') return <div className="kp-device-ask">{children}</div>
   return children
+}
+
+// `:scope` matches no element in a shadow root's own querySelector, so a node an earlier run of an
+// effect left in the shadow root is found among its children instead, and reused.
+function findShadowChild<T extends HTMLElement>(
+  shadowRoot: ShadowRoot,
+  className: string,
+): T | null {
+  for (const child of shadowRoot.children) {
+    if (child.classList.contains(className)) return child as T
+  }
+  return null
 }
 
 interface OverlayHostRecord {
@@ -305,7 +319,7 @@ function InlineShadowSurface({
     const host = hostRef.current
     if (!host) return
     const shadowRoot = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
-    let root = shadowRoot.querySelector<HTMLDivElement>(':scope > .kettu-protected-root')
+    let root = findShadowChild<HTMLDivElement>(shadowRoot, PROTECTED_ROOT_CLASS)
     if (!root) {
       root = createProtectedRootElement()
       shadowRoot.appendChild(root)
@@ -379,6 +393,22 @@ const LAYOUT_TRANSITION_PROPERTIES = new Set([
   'column-gap',
 ])
 
+// Moving a surface between the Top Layer and its slot restarts its CSS animations. Finite ones
+// (entry fades and slides) already played, so they jump to their end instead of replaying;
+// looping ones keep running.
+function finishReplayedAnimations(root: HTMLElement): void {
+  if (typeof root.getAnimations !== 'function') return
+  for (const animation of root.getAnimations({ subtree: true })) {
+    if (!('animationName' in animation)) continue
+    if (animation.effect?.getComputedTiming().endTime === Infinity) continue
+    try {
+      animation.finish()
+    } catch {
+      // A detached or zero-playback-rate animation cannot finish; it is left as it is.
+    }
+  }
+}
+
 interface ElevatedSurfaceNodes {
   topHost: HTMLDivElement
   topLayer: HTMLDivElement
@@ -415,7 +445,7 @@ function ElevatedInlineSurface({
 
     // Shadow root on the flow placeholder blocks theme CSS from hiding or collapsing the slot.
     const slotShadow = slotHost.shadowRoot ?? slotHost.attachShadow({ mode: 'open' })
-    let spacer = slotShadow.querySelector<HTMLDivElement>(':scope > .kettu-protected-spacer')
+    let spacer = findShadowChild<HTMLDivElement>(slotShadow, 'kettu-protected-spacer')
     if (!spacer) {
       spacer = document.createElement('div')
       spacer.className = 'kettu-protected-spacer'
@@ -423,7 +453,7 @@ function ElevatedInlineSurface({
       spacer.style.width = '100%'
       slotShadow.appendChild(spacer)
     }
-    const cleanupSlotMirror = attachProtectedShadowMirror(slotShadow, 'slot', null)
+    let cleanupSlotMirror = attachProtectedShadowMirror(slotShadow, 'slot', null)
 
     // Dedicated top-layer shadow host on <html> stays immune to body opacity/display and overlays.
     const topHost = document.createElement('div')
@@ -457,6 +487,8 @@ function ElevatedInlineSurface({
     let lastSpacerHeight = ''
     let lastTransform = ''
     let lastClipPath = ''
+    let docked = false
+    let replayed = false
 
     const readVisibleRect = (): RectBox | null => visibleRect
     const setVisibleRect = (next: RectBox | null): void => {
@@ -486,11 +518,45 @@ function ElevatedInlineSurface({
       }
     }
 
+    // Under a cover such as Settings, a modal dialog or a closed sidebar, the Top Layer would paint
+    // over it, so the surface moves into its flow slot and is covered and dimmed with the rest of
+    // the window, instead of leaving a blank gap. The same nodes move, so React keeps its state;
+    // the slot's shadow root then carries the built-in styles, as an inline surface's does.
+    const dock = (): void => {
+      if (docked || !slotHost.isConnected) return
+      docked = true
+      cleanupSlotMirror()
+      cleanupSlotMirror = attachProtectedShadowMirror(slotShadow, 'inline', root)
+      spacer.style.display = 'none'
+      frame.setAttribute(PROTECTED_DOCKED_ATTR, '')
+      frame.style.width = ''
+      frame.style.transform = ''
+      frame.style.clipPath = ''
+      lastFrameWidth = ''
+      lastTransform = ''
+      lastClipPath = ''
+      slotShadow.appendChild(root)
+      finishReplayedAnimations(root)
+    }
+
+    const undock = (): void => {
+      if (!docked) return
+      docked = false
+      frame.removeAttribute(PROTECTED_DOCKED_ATTR)
+      topLayer.appendChild(root)
+      spacer.style.display = 'block'
+      cleanupSlotMirror()
+      cleanupSlotMirror = attachProtectedShadowMirror(slotShadow, 'slot', null)
+      replayed = true
+    }
+
     const syncGeometry = (): void => {
       if (isPlaceholderSuppressed(slotHost, ownerModalId)) {
         hideElevated()
+        dock()
         return
       }
+      undock()
       // Phase 1: perform all DOM layout reads before any style or top-layer writes.
       const rect = slotHost.getBoundingClientRect()
       if (rect.width <= 0) {
@@ -518,6 +584,10 @@ function ElevatedInlineSurface({
         showTopLayer(topLayer)
         topLayerShown = true
         measuredHeight = Math.ceil(content.getBoundingClientRect().height)
+      }
+      if (replayed && topLayerShown) {
+        replayed = false
+        finishReplayedAnimations(root)
       }
 
       const height = measuredHeight > 0 ? measuredHeight : rect.height
@@ -577,7 +647,8 @@ function ElevatedInlineSurface({
     }
 
     const onWheel = (event: WheelEvent): void => {
-      if (!shouldForwardWheel(event, frame)) return
+      // Docked in its slot, the wheel already scrolls the surface's own ancestors.
+      if (docked || !shouldForwardWheel(event, frame)) return
       const scroller = findScrollableAncestor(slotHost)
       if (!scroller) return
       scroller.scrollBy({ top: event.deltaY, left: event.deltaX, behavior: 'instant' })
@@ -671,6 +742,11 @@ function ElevatedInlineSurface({
       slotObserver.disconnect()
       nodesRef.current = null
       hideElevated()
+      if (docked) {
+        // The slot's shadow root outlives this effect when only its surface kind changes.
+        root.remove()
+        spacer.style.display = 'block'
+      }
       deactivateTopLayer(layerId)
       hideTopLayer(topLayer)
       cleanupRegistry()

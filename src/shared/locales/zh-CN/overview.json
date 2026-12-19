@@ -36,7 +36,13 @@
       "archiveReportsHint": "归档全部普通汇报通知",
       "archivedReportsToast": "已归档 {{count}} 条通知",
       "refresh": "刷新态势",
-      "refreshedToast": "已刷新运行态势"
+      "refreshedToast": "已刷新运行态势",
+      "refreshPartialToast": "部分刷新失败，部分数据未能加载",
+      "refreshPartialHostToast": "部分刷新失败 · {{host}} 加载失败",
+      "refreshPartialHostsToast_other": "部分刷新失败 · {{count}} 台电脑加载失败",
+      "refreshFailedToast": "刷新运行态势失败",
+      "refreshFailedHostToast": "刷新 {{host}} 失败",
+      "refreshHostOfflineDetail": "该电脑当前已断连。"
     },
     "alerts": {
       "signInOne": "{{name}} 登录已过期，需要重新登录",
@@ -383,10 +389,16 @@
       "sentTo": "已经发回「{{session}}」，{{agent}} 开始做了",
       "batchSent_other": "已经发回 {{count}} 个会话",
       "undo": "撤回",
+      "undoRetry": "重试撤回",
+      "undoDismiss": "关闭",
+      "undoSessionOnHost": "{{session}}（{{host}}）",
       "next": "下一条",
       "hint": "答完停 1.2 秒给你看结果，再跳到下一条；在这 1.2 秒里按 {{key}} 撤回。",
       "undoneToast": "已撤回，已通知 Agent 先别做",
+      "undoPartialToast_other": "部分撤回失败 · 已通知 {{succeeded}}/{{total}} 个会话，{{count}} 个未收到",
       "undoFailed": "未能发送撤回通知",
+      "undoFailedSessions_other": "未能向 {{count}} 个会话发送撤回通知",
+      "undoFailedDetail": "未收到通知：{{sessions}}",
       "undoPrompt": "先别做，我撤回了刚才的批准，请暂停该操作并等待我下一步指示。"
     }
   },

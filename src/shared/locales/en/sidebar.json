@@ -18,6 +18,8 @@
     "emptyInline": "· None",
     "openShort": "Open",
     "openProject": "Open project…",
+    "collapseAllGroups": "Collapse all groups",
+    "expandAllGroups": "Expand all groups",
     "locateSession": "Locate current session",
     "locateSessionUnavailable": {
       "noSession": "No active session to locate",
@@ -321,11 +323,14 @@
       "running_one": "The one running now stops.",
       "running_other": "The {{count}} running now stop.",
       "runningWork": "Archiving stops what is running here:",
+      "runningWorkUnknown": "Kettu couldn’t check whether work is running here. Archiving stops any running work.",
+      "runningWorkPartialUnknown": "Kettu couldn’t check all sessions, so other running work may also stop.",
       "folderStays": "The folder and its files stay untouched on this computer.",
       "folderStaysOn": "The folder and its files stay untouched on {{host}}.",
       "separator": " ",
       "confirm": "Archive",
       "confirmStop": "Stop and archive",
+      "confirmAnyway": "Archive anyway",
       "archived": "Archived {{name}}",
       "restored": "Restored {{name}}"
     },
@@ -452,6 +457,10 @@
     "archiveRunningTitle": "Stop running work and archive?",
     "archiveRunningBody": "Archiving stops these, and Undo does not bring them back:",
     "archiveRunningConfirm": "Stop and archive",
+    "archiveUnknownTitle": "Archive without checking running work?",
+    "archiveUnknownBody": "Kettu couldn’t check whether work is running here. Archiving stops any running work, and Undo does not bring it back.",
+    "archiveUnknownConfirm": "Archive anyway",
+    "archivePartialUnknown": "Kettu couldn’t check all hosts, so other running work may also stop.",
     "archiveTreeTitle": "Archive “{{title}}”?",
     "archiveTreeTitleCount_one": "Archive {{count}} session?",
     "archiveTreeTitleCount_other": "Archive {{count}} sessions?",
@@ -461,13 +470,20 @@
     "archiveSubListCount_other": "They have {{count}} sub-sessions:",
     "archiveStopsAll": "Archiving all stops what the sub-sessions are running, and Undo does not bring it back.",
     "archiveStopsBoth": "Archiving stops what is running here, and Undo does not bring it back.",
+    "archiveStopsAllAndUnknown": "Archiving all stops what the sub-sessions are running, and Kettu couldn’t check every session’s running work. Undo does not bring stopped work back.",
+    "archiveStopsBothAndUnknown": "Archiving stops what is running here, and Kettu couldn’t check all hosts. Undo does not bring stopped work back.",
+    "archiveUnknownAll": "Kettu couldn’t check whether the sub-sessions are running work. Archiving all stops any running work, and Undo does not bring it back.",
+    "archiveUnknownBoth": "Kettu couldn’t check whether work is running here. Archiving stops any running work, and Undo does not bring it back.",
     "archiveAll": "Archive all",
     "archiveAllStop": "Stop and archive all",
+    "archiveAllAnyway": "Archive all anyway",
     "archiveAlone": "Archive only this session",
     "archiveAloneButton": "Archive only this",
     "archiveAloneCount_one": "Archive only this session",
     "archiveAloneCount_other": "Archive only these {{count}}",
     "deleteStops": "Deleting stops these:",
+    "deleteWorkUnknown": "Kettu couldn’t check whether work is running here. Deleting stops any running work.",
+    "deleteWorkPartialUnknown": "Kettu couldn’t check all hosts, so other running work may also stop.",
     "open": "Open",
     "forkFromHere": "Fork from here",
     "runItWith": "Run it with",
@@ -499,6 +515,18 @@
     "botWorkTooltip": "Run by {{bot}}",
     "draft": "Draft",
     "draftTooltip": "Unsent draft"
+  },
+  "botWork": {
+    "groupTitle_one": "{{count}} session {{bot}} started in this project",
+    "groupTitle_other": "{{count}} sessions {{bot}} started in this project",
+    "open": "Open {{bot}}",
+    "expand": "Expand these {{count}} sessions",
+    "collapse": "Collapse",
+    "archiveFinished": "Archive {{count}} finished",
+    "moveAllPrivate": "Move all back to Bot private",
+    "movedAllPrivate_one": "Moved {{count}} session back to Bot private",
+    "movedAllPrivate_other": "Moved {{count}} sessions back to Bot private",
+    "movedSomePrivate": "Moved {{done}} of {{total}} back to Bot private. {{error}}"
   },
   "export": {
     "menu": "Export conversation…",
@@ -532,7 +560,8 @@
     "scheduled_one": "{{count}} scheduled job",
     "scheduled_other": "{{count}} scheduled jobs",
     "background": "Background work",
-    "terminal": "Terminal"
+    "terminal": "Terminal",
+    "unknown": "Status unknown"
   },
   "import": {
     "title": "Import sessions into {{project}}",
@@ -744,7 +773,6 @@
     "empty": "No sessions on this host yet.",
     "new": "New",
     "newOn": "On {{name}}",
-    "foldAll": "Collapse all projects",
     "settings": "Host settings…"
   },
   "account": {

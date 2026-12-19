@@ -1,7 +1,9 @@
 import {
   Children,
+  cloneElement,
   isValidElement,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -202,10 +204,12 @@ function measureCellFontSize(frame: HTMLElement, envKey: string): number {
 function useContainerMetrics(frameRef: React.RefObject<HTMLDivElement | null>): {
   width: number
   fontSizePx: number
+  measured: boolean
 } {
   const [metrics, setMetrics] = useState({
     width: DEFAULT_CONTAINER_WIDTH,
     fontSizePx: DEFAULT_CELL_FONT_SIZE,
+    measured: false,
   })
   useEffect(() => {
     const frame = frameRef.current
@@ -216,9 +220,11 @@ function useContainerMetrics(frameRef: React.RefObject<HTMLDivElement | null>): 
       const nextWidth = measureContentWidth(host, envKey)
       const nextFont = measureCellFontSize(frame, envKey)
       setMetrics((prev) =>
-        Math.abs(prev.width - nextWidth) < 4 && Math.abs(prev.fontSizePx - nextFont) < 0.4
+        prev.measured &&
+        Math.abs(prev.width - nextWidth) < 4 &&
+        Math.abs(prev.fontSizePx - nextFont) < 0.4
           ? prev
-          : { width: nextWidth, fontSizePx: nextFont },
+          : { width: nextWidth, fontSizePx: nextFont, measured: true },
       )
     }
     const stopObserving = observeTable([host], measure)
@@ -318,6 +324,8 @@ type TableElementProps = {
   children?: ReactNode
   node?: HastNode
   className?: string
+  id?: string
+  scope?: string
   'data-streamdown'?: string
 }
 
@@ -592,21 +600,30 @@ function TableExpandDialog({
  */
 export function MarkdownTable({ node, children, className }: ComponentProps<'table'> & ExtraProps) {
   const { t } = useTranslation('session')
+  const tableId = useId()
   const frameRef = useRef<HTMLDivElement>(null)
   const tableRef = useRef<HTMLTableElement>(null)
   const scrollerRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(false)
+  const [lastDemoted, setLastDemoted] = useState<boolean | undefined>(undefined)
 
   const hastNode = node as HastNode | undefined
-  const { width: containerWidth, fontSizePx } = useContainerMetrics(frameRef)
+  const { width: containerWidth, fontSizePx, measured } = useContainerMetrics(frameRef)
 
   const decomposed = useMemo(() => decomposeTableChildren(children), [children])
   const hastData = useMemo(() => extractTableDataFromNode(hastNode), [hastNode])
   const subrow = useMemo(
-    () => pickSubrowColumns(hastNode, containerWidth, fontSizePx),
-    [hastNode, containerWidth, fontSizePx],
+    () =>
+      pickSubrowColumns(hastNode, containerWidth, fontSizePx, {
+        previouslyDemoted: measured ? lastDemoted : undefined,
+      }),
+    [hastNode, containerWidth, fontSizePx, measured, lastDemoted],
   )
-  const useSubrow = decomposed !== null && subrow.demotedIndices.length > 0
+  const isDemoted = subrow.demotedIndices.length > 0
+  if (measured && lastDemoted !== isDemoted) {
+    setLastDemoted(isDemoted)
+  }
+  const useSubrow = decomposed !== null && isDemoted
 
   const layout = useMemo(
     () =>
@@ -666,12 +683,15 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
             <>
               <thead data-streamdown="table-header">
                 <tr data-streamdown="table-row">
-                  {subrow.mainIndices.map(
-                    (colIdx) =>
-                      decomposed.headerCells[colIdx] ?? (
-                        <th key={colIdx} data-streamdown="table-header-cell" />
-                      ),
-                  )}
+                  {subrow.mainIndices.map((colIdx) => {
+                    const headerCell = decomposed.headerCells[colIdx]
+                    if (!headerCell) {
+                      return <th key={colIdx} scope="col" data-streamdown="table-header-cell" />
+                    }
+                    return headerCell.props.scope
+                      ? headerCell
+                      : cloneElement(headerCell, { scope: 'col' })
+                  })}
                 </tr>
               </thead>
               {decomposed.bodyRows.map((row, rowIndex) => {
@@ -681,30 +701,57 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
                     const rawText = hastData?.rows[rowIndex]?.[colIdx] ?? ''
                     if (!cellEl || rawText === '') return null
                     const label = hastData?.headers[colIdx] ?? ''
-                    return { colIdx, label, content: cellEl.props.children }
+                    const labelId = label !== '' ? `${tableId}-r${rowIndex}-c${colIdx}` : undefined
+                    return { colIdx, label, labelId, content: cellEl.props.children }
                   })
                   .filter((item): item is NonNullable<typeof item> => item !== null)
+                const firstMainIdx = subrow.mainIndices[0]
+                const firstMainCell =
+                  firstMainIdx !== undefined ? row.cells[firstMainIdx] : undefined
+                const rowKeyId =
+                  detailItems.length > 0
+                    ? (firstMainCell?.props.id ?? `${tableId}-r${rowIndex}-key`)
+                    : undefined
+                const detailLabelIds =
+                  detailItems
+                    .map((item) => item.labelId)
+                    .filter((id): id is string => id !== undefined)
+                    .join(' ') || undefined
                 return (
                   <tbody key={row.rowEl.key ?? rowIndex} data-table-row-group="">
                     <tr data-streamdown="table-row" data-subrow-main="">
-                      {subrow.mainIndices.map(
-                        (colIdx) =>
-                          row.cells[colIdx] ?? <td key={colIdx} data-streamdown="table-cell" />,
-                      )}
+                      {subrow.mainIndices.map((colIdx, pos) => {
+                        const cell = row.cells[colIdx]
+                        if (pos === 0 && rowKeyId) {
+                          if (!cell) {
+                            return <td key={colIdx} id={rowKeyId} data-streamdown="table-cell" />
+                          }
+                          return cell.props.id ? cell : cloneElement(cell, { id: rowKeyId })
+                        }
+                        return cell ?? <td key={colIdx} data-streamdown="table-cell" />
+                      })}
                     </tr>
                     {detailItems.length > 0 && (
-                      <tr data-subrow-detail="">
-                        <td colSpan={subrow.mainIndices.length} data-subrow-cell="">
-                          <div data-subrow-stack="">
+                      <tr data-subrow-detail="" aria-labelledby={rowKeyId}>
+                        <td
+                          colSpan={subrow.mainIndices.length}
+                          data-subrow-cell=""
+                          aria-labelledby={detailLabelIds}
+                        >
+                          <dl data-subrow-stack="">
                             {detailItems.map((item) => (
                               <div key={item.colIdx} data-subrow-note="">
                                 {item.label !== '' && (
-                                  <span data-subrow-label="">{item.label}</span>
+                                  <dt id={item.labelId} data-subrow-label="">
+                                    {item.label}
+                                  </dt>
                                 )}
-                                <span data-subrow-text="">{item.content}</span>
+                                <dd data-subrow-text="" aria-labelledby={item.labelId}>
+                                  {item.content}
+                                </dd>
                               </div>
                             ))}
-                          </div>
+                          </dl>
                         </td>
                       </tr>
                     )}

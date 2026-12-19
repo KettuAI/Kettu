@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { FrontSessionsTracker } from './front-sessions'
+import { FrontBotTracker, FrontSessionsTracker } from './front-sessions'
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -151,5 +151,133 @@ describe('FrontSessionsTracker', () => {
         send,
       }),
     ).toBe(false)
+  })
+})
+
+describe('FrontBotTracker (#7064)', () => {
+  it('commits bots.show only after resolution and retries after transient failure', async () => {
+    const tracker = new FrontBotTracker()
+    const first = deferred()
+    const second = deferred()
+    const send = vi
+      .fn<
+        (
+          hostId: string | null,
+          params: { botId: string | null; chatSessionId?: string | null },
+        ) => Promise<void>
+      >()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+
+    expect(
+      tracker.sync({
+        hostId: null,
+        botId: 'bot-1',
+        chatSessionId: 'sess-1',
+        send,
+      }),
+    ).toBe(true)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenLastCalledWith(null, { botId: 'bot-1', chatSessionId: 'sess-1' })
+
+    // Coalesces identical in-flight non-forced sync.
+    expect(
+      tracker.sync({
+        hostId: null,
+        botId: 'bot-1',
+        chatSessionId: 'sess-1',
+        send,
+      }),
+    ).toBe(false)
+    expect(send).toHaveBeenCalledTimes(1)
+
+    // Failure leaves the key uncommitted so the next sync retries.
+    first.reject(new Error('host restarting'))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(
+      tracker.sync({
+        hostId: null,
+        botId: 'bot-1',
+        chatSessionId: 'sess-1',
+        send,
+      }),
+    ).toBe(true)
+    expect(send).toHaveBeenCalledTimes(2)
+
+    second.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(
+      tracker.sync({
+        hostId: null,
+        botId: 'bot-1',
+        chatSessionId: 'sess-1',
+        send,
+      }),
+    ).toBe(false)
+  })
+
+  it('clears previous hosts on host switch or leave and retries failed clears', async () => {
+    const tracker = new FrontBotTracker()
+    const calls: Array<{
+      hostId: string | null
+      params: { botId: string | null; chatSessionId?: string | null }
+    }> = []
+    let failNextClear = false
+    const send = vi.fn(
+      async (
+        hostId: string | null,
+        params: { botId: string | null; chatSessionId?: string | null },
+      ) => {
+        calls.push({ hostId, params })
+        if (params.botId === null && failNextClear) {
+          failNextClear = false
+          throw new Error('clear failed')
+        }
+      },
+    )
+
+    // Showing nothing initially is a no-op.
+    expect(tracker.sync({ hostId: null, botId: null, chatSessionId: null, send })).toBe(false)
+
+    // Show Bot on remote host-a.
+    expect(tracker.sync({ hostId: 'host-a', botId: 'bot-a', chatSessionId: 's-a', send })).toBe(
+      true,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Switch to local Bot while clearing host-a fails once.
+    failNextClear = true
+    expect(tracker.sync({ hostId: null, botId: 'bot-local', chatSessionId: 's-l', send })).toBe(
+      true,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(calls.slice(-2)).toEqual([
+      { hostId: 'host-a', params: { botId: null } },
+      { hostId: null, params: { botId: 'bot-local', chatSessionId: 's-l' } },
+    ])
+
+    // Next sync retries clearing host-a because its clear failed.
+    expect(tracker.sync({ hostId: null, botId: 'bot-local', chatSessionId: 's-l', send })).toBe(
+      true,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(calls.slice(-2)).toEqual([
+      { hostId: 'host-a', params: { botId: null } },
+      { hostId: null, params: { botId: 'bot-local', chatSessionId: 's-l' } },
+    ])
+
+    // Leaving Bot workbench clears the local host once.
+    expect(tracker.sync({ hostId: null, botId: null, chatSessionId: null, send })).toBe(true)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(calls.at(-1)).toEqual({ hostId: null, params: { botId: null } })
+    expect(tracker.sync({ hostId: null, botId: null, chatSessionId: null, send })).toBe(false)
   })
 })

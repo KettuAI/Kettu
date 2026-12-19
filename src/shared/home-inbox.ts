@@ -960,6 +960,159 @@ export function resolveOverviewRefreshHosts(
   return targets
 }
 
+/** Result of loading a single Overview data source on one host. */
+export type OverviewLoadResult = { ok: true } | { ok: false; error: string }
+
+/** Data sources refreshed together by Overview's manual refresh action. */
+export type OverviewRefreshSource = 'agentInbox' | 'routines' | 'bots'
+
+/** Settled outcome of refreshing one `(hostId, source)` pair. */
+export interface OverviewRefreshCheck {
+  hostId: string | null
+  source: OverviewRefreshSource
+  result: OverviewLoadResult
+}
+
+/** Aggregated refresh failures for a single host (`null` = local host). */
+export interface OverviewHostRefreshFailure {
+  hostId: string | null
+  sources: OverviewRefreshSource[]
+  errors: string[]
+}
+
+/** Overall outcome of an Overview manual refresh across target hosts. */
+export type OverviewRefreshStatus = 'ok' | 'partial' | 'failed'
+
+export interface OverviewRefreshSummary {
+  status: OverviewRefreshStatus
+  totalHosts: number
+  succeededHosts: Array<string | null>
+  failedHosts: OverviewHostRefreshFailure[]
+  totalChecks: number
+  succeededChecks: number
+  failedChecks: number
+}
+
+export interface OverviewRefreshLoaders {
+  loadAgentInbox(hostId: string | null): Promise<OverviewLoadResult>
+  loadRoutines(hostId: string | null): Promise<OverviewLoadResult>
+  loadBots(hostId: string | null): Promise<OverviewLoadResult>
+}
+
+/** Error thrown inside `useRefresh().run()` when Overview refresh fails partially or completely. */
+export class OverviewRefreshError extends Error {
+  readonly summary: OverviewRefreshSummary
+
+  constructor(summary: OverviewRefreshSummary) {
+    super(`Overview refresh ${summary.status}`)
+    this.name = 'OverviewRefreshError'
+    this.summary = summary
+  }
+}
+
+/**
+ * Aggregates per-(host, source) load outcomes from an Overview manual refresh into `'ok'`,
+ * `'partial'`, or `'failed'`, preserving host order and deduplicating per-host error messages.
+ */
+export function summarizeOverviewRefresh(
+  checks: readonly OverviewRefreshCheck[],
+): OverviewRefreshSummary {
+  const perHost = new Map<string | null, { sources: OverviewRefreshSource[]; errors: string[] }>()
+  let succeededChecks = 0
+  let failedChecks = 0
+
+  for (const check of checks) {
+    let record = perHost.get(check.hostId)
+    if (!record) {
+      record = { sources: [], errors: [] }
+      perHost.set(check.hostId, record)
+    }
+    if (check.result.ok) {
+      succeededChecks += 1
+      continue
+    }
+    failedChecks += 1
+    if (!record.sources.includes(check.source)) {
+      record.sources.push(check.source)
+    }
+    const message = check.result.error.trim()
+    if (message && !record.errors.includes(message)) {
+      record.errors.push(message)
+    }
+  }
+
+  const succeededHosts: Array<string | null> = []
+  const failedHosts: OverviewHostRefreshFailure[] = []
+  for (const [hostId, record] of perHost) {
+    if (record.sources.length === 0) {
+      succeededHosts.push(hostId)
+    } else {
+      failedHosts.push({
+        hostId,
+        sources: record.sources,
+        errors: record.errors,
+      })
+    }
+  }
+
+  const totalChecks = succeededChecks + failedChecks
+  const status: OverviewRefreshStatus =
+    totalChecks === 0
+      ? 'failed'
+      : failedChecks === 0
+        ? 'ok'
+        : succeededChecks === 0
+          ? 'failed'
+          : 'partial'
+
+  return {
+    status,
+    totalHosts: perHost.size,
+    succeededHosts,
+    failedHosts,
+    totalChecks,
+    succeededChecks,
+    failedChecks,
+  }
+}
+
+/**
+ * Refreshes Agent Inbox, Routines, and Bots across every host in `targetHosts` and aggregates
+ * both structured `{ ok: false }` store results and unexpected rejections.
+ */
+export async function refreshOverviewHosts(
+  targetHosts: readonly (string | null)[],
+  loaders: OverviewRefreshLoaders,
+  formatError: (error: unknown) => string = (error) =>
+    error instanceof Error ? error.message : String(error),
+): Promise<OverviewRefreshSummary> {
+  if (targetHosts.length === 0) {
+    return summarizeOverviewRefresh([])
+  }
+  const tasks: Array<{
+    hostId: string | null
+    source: OverviewRefreshSource
+    promise: Promise<OverviewLoadResult>
+  }> = []
+  for (const hostId of targetHosts) {
+    tasks.push(
+      { hostId, source: 'agentInbox', promise: loaders.loadAgentInbox(hostId) },
+      { hostId, source: 'routines', promise: loaders.loadRoutines(hostId) },
+      { hostId, source: 'bots', promise: loaders.loadBots(hostId) },
+    )
+  }
+  const settled = await Promise.allSettled(tasks.map((task) => task.promise))
+  const checks: OverviewRefreshCheck[] = settled.map((outcome, index) => {
+    const task = tasks[index]!
+    const result: OverviewLoadResult =
+      outcome.status === 'fulfilled'
+        ? outcome.value
+        : { ok: false, error: formatError(outcome.reason) }
+    return { hostId: task.hostId, source: task.source, result }
+  })
+  return summarizeOverviewRefresh(checks)
+}
+
 export interface OverviewSignInAgent<T = { id: string }> {
   hostId: string | null
   agent: T
@@ -1106,4 +1259,196 @@ export function groupOverviewDecisions<T>(
       total: blocking.length + delivery.length + failure.length,
     },
   }
+}
+
+/* ---------- Overview Blocking Answer Undo Settlement ---------- */
+
+/** A single session target that an Overview undo notice needs to reach. */
+export interface OverviewUndoTarget {
+  sessionId: string
+  sessionTitle: string
+  hostId: string | null
+}
+
+/** A session that failed to receive an Overview undo notice. */
+export interface OverviewUndoFailure {
+  target: OverviewUndoTarget
+  error: string
+}
+
+/** Overall outcome of sending an Overview undo notice across target sessions. */
+export type OverviewUndoStatus = 'ok' | 'partial' | 'failed'
+
+/** Settled summary of one Overview undo attempt across deduplicated target sessions. */
+export interface OverviewUndoSummary {
+  status: OverviewUndoStatus
+  total: number
+  succeeded: OverviewUndoTarget[]
+  failed: OverviewUndoFailure[]
+  /** Failed targets ready to be retained for a follow-up retry. */
+  remainingTargets: OverviewUndoTarget[]
+}
+
+/** Retained failure state on an Overview undo hold after a partial or failed undo attempt. */
+export interface OverviewUndoHoldFailure {
+  status: 'partial' | 'failed'
+  failed: OverviewUndoFailure[]
+  /** Number of unique sessions from this hold that have been notified across attempts. */
+  notifiedCount: number
+  /** Total unique sessions originally targeted by this hold. */
+  totalCount: number
+}
+
+/** Minimal hold shape needed to transition an Overview undo hold after an attempt settles. */
+export interface OverviewUndoableHold {
+  targets: OverviewUndoTarget[]
+  /** Original number of unique sessions in the hold before any partial retries. */
+  initialTargetCount?: number
+  /** Sessions already notified on earlier partial attempts (never retried again). */
+  notifiedSessionIds?: string[]
+  /** Present when the last undo attempt failed for one or more sessions. */
+  undoFailure?: OverviewUndoHoldFailure | null
+}
+
+/** Deduplicates undo targets by `sessionId` while preserving first-seen order. */
+export function dedupeOverviewUndoTargets(
+  targets: readonly OverviewUndoTarget[],
+): OverviewUndoTarget[] {
+  const seen = new Set<string>()
+  const unique: OverviewUndoTarget[] = []
+  for (const target of targets) {
+    if (seen.has(target.sessionId)) continue
+    seen.add(target.sessionId)
+    unique.push(target)
+  }
+  return unique
+}
+
+/**
+ * Sends an Overview undo notice to every unique session in `targets` and aggregates the settled
+ * results into `'ok'`, `'partial'`, or `'failed'`.
+ *
+ * - `'ok'`: every target session succeeded (and at least one target was provided).
+ * - `'partial'`: at least one target succeeded and at least one failed; `remainingTargets` holds
+ *   only the failed targets so retrying never re-notifies sessions that already succeeded.
+ * - `'failed'`: no target succeeded (including when `targets` is empty).
+ */
+export async function undoOverviewSessions(
+  targets: readonly OverviewUndoTarget[],
+  sendPrompt: (sessionId: string) => Promise<unknown>,
+  formatError: (error: unknown) => string = (error) =>
+    error instanceof Error ? error.message : String(error),
+): Promise<OverviewUndoSummary> {
+  const uniqueTargets = dedupeOverviewUndoTargets(targets)
+  if (uniqueTargets.length === 0) {
+    return {
+      status: 'failed',
+      total: 0,
+      succeeded: [],
+      failed: [],
+      remainingTargets: [],
+    }
+  }
+
+  const settled = await Promise.allSettled(
+    uniqueTargets.map((target) => {
+      try {
+        return Promise.resolve(sendPrompt(target.sessionId))
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    }),
+  )
+
+  const succeeded: OverviewUndoTarget[] = []
+  const failed: OverviewUndoFailure[] = []
+  const remainingTargets: OverviewUndoTarget[] = []
+
+  settled.forEach((outcome, index) => {
+    const target = uniqueTargets[index]!
+    if (outcome.status === 'fulfilled') {
+      succeeded.push(target)
+      return
+    }
+    failed.push({ target, error: formatError(outcome.reason).trim() })
+    remainingTargets.push(target)
+  })
+
+  const status: OverviewUndoStatus =
+    failed.length === 0 ? 'ok' : succeeded.length === 0 ? 'failed' : 'partial'
+
+  return {
+    status,
+    total: uniqueTargets.length,
+    succeeded,
+    failed,
+    remainingTargets,
+  }
+}
+
+/**
+ * Computes the next hold state after an Overview undo attempt settles:
+ * - Returns `null` when every remaining session succeeded (or no retryable sessions remain),
+ *   signaling the caller to clear the undo entry.
+ * - Returns an updated hold containing only the failed sessions and their failure metadata when
+ *   one or more sessions still need to be retried.
+ */
+export function applyOverviewUndoResult<T extends OverviewUndoableHold>(
+  hold: T,
+  summary: OverviewUndoSummary,
+):
+  | (T & {
+      initialTargetCount: number
+      notifiedSessionIds: string[]
+      undoFailure: OverviewUndoHoldFailure
+    })
+  | null {
+  if (summary.status === 'ok' || summary.remainingTargets.length === 0) {
+    return null
+  }
+  const notifiedSet = new Set(hold.notifiedSessionIds ?? [])
+  for (const target of summary.succeeded) {
+    notifiedSet.add(target.sessionId)
+  }
+  const notifiedSessionIds = [...notifiedSet]
+  const totalCount =
+    hold.initialTargetCount ??
+    Math.max(
+      dedupeOverviewUndoTargets(hold.targets).length,
+      notifiedSessionIds.length + summary.remainingTargets.length,
+    )
+  const overallStatus: 'partial' | 'failed' = notifiedSessionIds.length > 0 ? 'partial' : 'failed'
+
+  return {
+    ...hold,
+    targets: summary.remainingTargets,
+    initialTargetCount: totalCount,
+    notifiedSessionIds,
+    undoFailure: {
+      status: overallStatus,
+      failed: summary.failed,
+      notifiedCount: notifiedSessionIds.length,
+      totalCount,
+    },
+  }
+}
+
+/**
+ * Formats failed undo targets for toast descriptions and retained undo banners:
+ * - Single failed target with a non-empty error: `<target><separator><error>`
+ * - Single failed target without error, or multiple failed targets: `<target1><separator><target2>...`
+ */
+export function formatOverviewUndoFailures(
+  failed: readonly OverviewUndoFailure[],
+  formatTarget: (target: OverviewUndoTarget) => string,
+  separator = ', ',
+): string {
+  if (failed.length === 0) return ''
+  if (failed.length === 1) {
+    const only = failed[0]!
+    const label = formatTarget(only.target)
+    const error = only.error.trim()
+    return error ? `${label}${separator}${error}` : label
+  }
+  return failed.map((entry) => formatTarget(entry.target)).join(separator)
 }

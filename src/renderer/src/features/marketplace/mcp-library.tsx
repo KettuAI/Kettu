@@ -116,7 +116,15 @@ export function McpCheckButton({
   )
 }
 
-export function McpSignIn({ server }: { server: MarketServer }) {
+export function McpSignIn({
+  server,
+  label,
+  variant = 'secondary',
+}: {
+  server: MarketServer
+  label?: string
+  variant?: 'primary' | 'secondary'
+}) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const [busy, setBusy] = useState(false)
@@ -156,10 +164,19 @@ export function McpSignIn({ server }: { server: MarketServer }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [remote, oauth, scope.hostId, server.id])
   if (!remote) return null
-  if (oauth) return <ConnectButton server={server} kept={server} label={t('mcp.signIn')} />
+  if (oauth) {
+    return (
+      <ConnectButton
+        server={server}
+        kept={server}
+        label={label ?? t('mcp.signIn')}
+        variant={variant}
+      />
+    )
+  }
   return (
-    <Button size="sm" variant="secondary" loading={busy} onClick={() => void detect()}>
-      {t('mcp.signIn')}
+    <Button size="sm" variant={variant} loading={busy} onClick={() => void detect()}>
+      {label ?? t('mcp.signIn')}
     </Button>
   )
 }

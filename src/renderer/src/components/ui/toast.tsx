@@ -55,6 +55,8 @@ export interface ToastOptions {
   duration?: number
   /** A line under the title, such as what went wrong for each of several items. */
   description?: string
+  /** Optional second action button shown beside the primary action. */
+  secondaryAction?: ToastActionSpec
 }
 
 // The toasts on screen, so the layer can tell the browser pane it is covered.
@@ -126,7 +128,7 @@ export function showToast(
   action?: ToastActionSpec,
   options: ToastOptions = {},
 ): ToastId {
-  const { tone, icon, duration, description } = options
+  const { tone, icon, duration, description, secondaryAction } = options
   const show =
     tone === 'success' ? affectToast.success : tone === 'info' ? affectToast.info : affectToast
   const mark =
@@ -144,7 +146,8 @@ export function showToast(
     icon: mark,
     ...(description !== undefined && { description }),
     ...(action && { action: actionOf(action) }),
-    ...((duration !== undefined || action) && { duration: duration ?? 6000 }),
+    ...(secondaryAction && { secondaryAction: actionOf(secondaryAction) }),
+    ...((duration !== undefined || action || secondaryAction) && { duration: duration ?? 6000 }),
   })
 }
 
@@ -164,7 +167,14 @@ export function toast(title: string, action?: ToastActionSpec, options: ToastOpt
 export function undoToast(
   content: { title: string; description?: string },
   action: ToastActionSpec,
-  options: { id?: ToastId; duration?: number; tone?: ToastTone; onDismiss?: () => void } = {},
+  options: {
+    id?: ToastId
+    duration?: number
+    tone?: ToastTone
+    /** The icon of a toast without a tone, as `toast` takes it. */
+    icon?: IconSvgElement
+    onDismiss?: () => void
+  } = {},
 ): ToastId {
   const { tone } = options
   const show =
@@ -176,6 +186,13 @@ export function undoToast(
         strokeWidth={1.9}
         aria-hidden
         className="size-3.75 text-warning"
+      />
+    ) : options.icon ? (
+      <HugeiconsIcon
+        icon={options.icon}
+        strokeWidth={1.9}
+        aria-hidden
+        className="size-3.75 text-icon"
       />
     ) : undefined
   const id = show(content.title, {

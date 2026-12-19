@@ -2,12 +2,22 @@
 
 import os from 'node:os'
 import { describe, expect, it } from 'vitest'
-import { applyPatches, threadEntries, threadFromSnapshot, type ThreadState } from '@shared/thread'
+import {
+  applyPatches,
+  threadEntries,
+  threadFromSnapshot,
+  type ThreadEntry,
+  type ThreadState,
+} from '@shared/thread'
 import { newTurnScope, type MapperContext, type MapperEffect } from '../session-updates'
 import { ClaudeMapper } from './mapper'
 import type { SdkMessage, StoredMessage } from './sdk'
 
-function run(messages: Record<string, unknown>[], usage: ThreadState['session']['usage'] = null) {
+function run(
+  messages: Record<string, unknown>[],
+  usage: ThreadState['session']['usage'] = null,
+  initialEntries: ThreadEntry[] = [],
+) {
   let thread: ThreadState = threadFromSnapshot({
     session: {
       id: 's',
@@ -31,8 +41,8 @@ function run(messages: Record<string, unknown>[], usage: ThreadState['session'][
       queue: [],
       queuePaused: false,
     },
-    entries: [],
-    seq: 0,
+    entries: initialEntries,
+    seq: initialEntries.length,
   })
   const mapper = new ClaudeMapper('claude-1', os.tmpdir())
   const scope = newTurnScope()
@@ -701,5 +711,82 @@ describe('an artifact write whose arguments stream', () => {
     ])
     expect(writes(effects).at(-1)).toMatchObject({ call: 'tu1', phase: 'failed' })
     expect(writes(effects).some((e) => 'call' in e && e.call === 'tu2')).toBe(false)
+  })
+})
+
+describe('system/session_title_changed', () => {
+  it('maps session_title_changed updates, cleans preambles and whitespace, and ignores empty or duplicate titles', () => {
+    const mapper = new ClaudeMapper('claude-1', os.tmpdir())
+    expect(
+      mapper.live({
+        type: 'system',
+        subtype: 'session_title_changed',
+        title: '   ',
+        session_id: 'claude-1',
+      } as SdkMessage),
+    ).toEqual([])
+    expect(
+      mapper.live({
+        type: 'system',
+        subtype: 'session_title_changed',
+        title: null,
+        session_id: 'claude-1',
+      } as SdkMessage),
+    ).toEqual([])
+
+    const { thread, effects } = run(
+      [
+        // Exact repeat of the first user message is skipped.
+        {
+          type: 'system',
+          subtype: 'session_title_changed',
+          title: 'Investigate auth timeout on custom gateway',
+          session_id: 'claude-1',
+        },
+        // Pure summary of Kettu's injected preamble is skipped.
+        {
+          type: 'system',
+          subtype: 'session_title_changed',
+          title: 'Kettu Memory Guide',
+          session_id: 'claude-1',
+        },
+        // Valid title with leading Kettu preamble and irregular whitespace is normalized and emitted.
+        {
+          type: 'system',
+          subtype: 'session_title_changed',
+          title: '<kettu-guide>Use tools.</kettu-guide>\n\n  Auth   Gateway\nTimeout  ',
+          session_id: 'claude-1',
+        },
+        // Identical repeat emits no duplicate effect.
+        {
+          type: 'system',
+          subtype: 'session_title_changed',
+          title: 'Auth Gateway Timeout',
+          session_id: 'claude-1',
+        },
+        // Subsequent rename updates the title again (including legacy session_title field fallback).
+        {
+          type: 'system',
+          subtype: 'session_title_changed',
+          session_title: 'Renamed By Hook',
+          session_id: 'claude-1',
+        },
+      ],
+      null,
+      [
+        {
+          kind: 'user',
+          id: 'e:0',
+          content: [{ type: 'text', text: 'Investigate auth timeout on custom gateway' }],
+          at: 1,
+        },
+      ],
+    )
+
+    expect(thread.session.title).toBe('Renamed By Hook')
+    expect(effects.filter((effect) => effect.kind === 'title')).toEqual([
+      { kind: 'title', title: 'Auth Gateway Timeout' },
+      { kind: 'title', title: 'Renamed By Hook' },
+    ])
   })
 })

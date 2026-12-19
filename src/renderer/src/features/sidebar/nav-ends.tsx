@@ -200,6 +200,20 @@ export function NavShortcut({ keys }: { keys: string }) {
   )
 }
 
+/** Unsent draft pill replacing the trailing shortcut on the global New session nav row. */
+export function NavDraftPill({ active = false }: { active?: boolean }) {
+  const { t } = useTranslation('sidebar')
+  return (
+    <span
+      data-nav-draft-cue=""
+      data-surface={active ? '' : undefined}
+      className="kettu-draft-tag ml-auto"
+    >
+      {t('row.draft')}
+    </span>
+  )
+}
+
 export function TodayTokens() {
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()

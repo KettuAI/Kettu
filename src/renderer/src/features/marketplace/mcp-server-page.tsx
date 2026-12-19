@@ -67,6 +67,8 @@ import {
   useMcpState,
   useMcpToolChanges,
 } from './hooks'
+import { cleanItemCopy } from '@shared/marketplace-item'
+import { InstalledStatePill } from './item-page-parts'
 import { VerifiedBadge } from './market-card'
 import { McpSignIn } from './mcp-library'
 import { McpCallsTab, McpLogsTab, McpProjectsChoice, McpRunning } from './mcp-server-tabs'
@@ -455,6 +457,19 @@ export function McpInstalledPage({
   const computerName = hostName(scope.hostId)
   const showAccountCard = hasOAuth || inputs.length > 0
 
+  const heroPillLabel =
+    hasOAuth && connection?.state === 'connected' && connection.account && server.on && !hasError
+      ? t('marketplace:itemPage.state.signedInAs', { account: connection.account })
+      : statePill.label
+  const heroPillTone: 'ok' | 'warn' | 'bad' | 'off' = !server.on
+    ? 'off'
+    : statePill.tone === 'bad'
+      ? 'bad'
+      : statePill.tone === 'warn'
+        ? 'warn'
+        : 'ok'
+  const cleanDesc = cleanItemCopy(listing.description)
+
   return (
     <div className="mx-installed-page">
       <header className="mx-hero">
@@ -463,7 +478,7 @@ export function McpInstalledPage({
           <h1>{server.title}</h1>
           <div className="mx-hero__by">
             {effectivePublisher && (
-              <span>
+              <span className="mx-hero__pub">
                 {effectivePublisher}
                 {effectiveVerified && <VerifiedBadge />}
               </span>
@@ -471,13 +486,12 @@ export function McpInstalledPage({
             <span>{t('marketplace:kind.mcp')}</span>
             {fromPlugin && <FromPlugin itemId={server.id} />}
           </div>
-          <div className="mx-hero__state">
-            <span className="mx-pill" data-tone={statePill.tone}>
-              <i aria-hidden />
-              {statePill.label}
-            </span>
-            {lastUsedText && <span>{lastUsedText}</span>}
-          </div>
+          {cleanDesc && <p className="mx-hero__desc">{cleanDesc}</p>}
+          {lastUsedText && (
+            <div className="mx-hero__state">
+              <span>{lastUsedText}</span>
+            </div>
+          )}
         </div>
         <div className="mx-hero__act">
           {inlineUpdateAction}
@@ -492,6 +506,7 @@ export function McpInstalledPage({
               {t('common:actions.retry')}
             </Button>
           )}
+          <InstalledStatePill label={heroPillLabel} tone={heroPillTone} />
           <SettingSwitch
             label={t('marketplace:listing.switch', { name: server.title })}
             checked={server.on}

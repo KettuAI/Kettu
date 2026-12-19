@@ -721,6 +721,7 @@ const SECTION_FIELDS = {
     alwaysOnTop: isBoolean,
     sidebarHover: isBoolean,
     sidebarAutoFollow: isBoolean,
+    sidebarActivityTime: isBoolean,
     closeSidePanelWithLastTab: isBoolean,
     sidebarPins: oneOf(...SIDEBAR_PINS_MODES),
     projectSort: oneOf(...PROJECT_SORT_MODES),

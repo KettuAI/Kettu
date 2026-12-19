@@ -41,6 +41,10 @@ async function evaluate(
     mode: overrides.mode ?? 'auto',
     cwd: overrides.cwd ?? CWD,
     enforced: overrides.enforced ?? false,
+    ...(overrides.outerScope !== undefined ? { outerScope: overrides.outerScope } : {}),
+    ...(overrides.allowSessionGrants !== undefined
+      ? { allowSessionGrants: overrides.allowSessionGrants }
+      : {}),
     grants: overrides.grants,
     autoAllow: overrides.autoAllow,
     additionalDirectories: overrides.additionalDirectories,
@@ -290,6 +294,82 @@ describe('evaluatePiPermission', () => {
     expect(
       await evaluate('bash', { command: 'rm -rf tmp' }, { mode: 'full-access', enforced: true }),
     ).toEqual({ action: 'allow', source: 'full_access' })
+  })
+
+  it('allows workspace reads and optional fine-grained grants for tiered enforced default-mode sessions without an outer scope (#7281)', async () => {
+    // Tiered enforced session with outerScope: false (e.g. delegated Pi user sub-session pinned to 'ask').
+    expect(
+      await evaluate(
+        'read',
+        { path: 'src/index.ts' },
+        { mode: 'default', enforced: true, outerScope: false, allowSessionGrants: true },
+      ),
+    ).toEqual({ action: 'allow', source: 'auto' })
+    expect(
+      await evaluate(
+        'grep',
+        { pattern: 'foo' },
+        { mode: 'default', enforced: true, outerScope: false, allowSessionGrants: true },
+      ),
+    ).toEqual({ action: 'allow', source: 'auto' })
+    expect(
+      await evaluate(
+        'read',
+        { path: `${HOME}/.agents/skills/demo/SKILL.md` },
+        {
+          mode: 'default',
+          enforced: true,
+          outerScope: false,
+          allowSessionGrants: true,
+          skillRoots: ['/data/marketplace/skills/demo-123'],
+        },
+      ),
+    ).toEqual({ action: 'allow', source: 'auto' })
+    // Sensitive reads, workspace edits, and bash commands still prompt.
+    expect(
+      await evaluate(
+        'read',
+        { path: `${HOME}/.ssh/id_ed25519` },
+        { mode: 'default', enforced: true, outerScope: false, allowSessionGrants: true },
+      ),
+    ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+    expect(
+      await evaluate(
+        'edit',
+        { path: 'src/index.ts' },
+        { mode: 'default', enforced: true, outerScope: false, allowSessionGrants: true },
+      ),
+    ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+    expect(
+      await evaluate(
+        'bash',
+        { command: 'git status' },
+        { mode: 'default', enforced: true, outerScope: false, allowSessionGrants: true },
+      ),
+    ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+    // Third-party MCP tools synthesize fine-grained session grants only when allowSessionGrants is true.
+    expect(
+      await evaluate(
+        'mcp__github__create_issue',
+        { title: 'bug' },
+        { mode: 'default', enforced: true, outerScope: false, allowSessionGrants: true },
+      ),
+    ).toMatchObject({
+      action: 'ask',
+      risk: 'risky',
+      sessionGrant: {
+        kind: 'mcp_tool',
+        tool: 'mcp__github__create_issue',
+        label: 'github/create_issue',
+      },
+    })
+    expect(
+      await evaluate(
+        'mcp__github__create_issue',
+        { title: 'bug' },
+        { mode: 'default', enforced: true, outerScope: false, allowSessionGrants: false },
+      ),
+    ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
   })
 
   it('auto-allows read-only access to installed user, Kettu-managed, and plugin skill directories in default and accept-edits modes', async () => {

@@ -89,6 +89,7 @@ function useScopedRemoteData() {
   const liveInbox = scoped?.inbox ?? (scopeKey === 'local' ? fallbackInbox : null)
   const ports = scoped?.ports ?? EMPTY_PORTS
   const clientTunnels = scoped?.clientTunnels ?? EMPTY_TUNNELS
+  const clientTunnelsError = scoped?.clientTunnelsError ?? null
   const busy = scoped?.busy ?? (scopeKey === 'local' ? fallbackBusy : false)
 
   useEffect(() => {
@@ -115,6 +116,7 @@ function useScopedRemoteData() {
     snapshot,
     ports,
     clientTunnels,
+    clientTunnelsError,
     busy,
   }
 }
@@ -267,11 +269,18 @@ export function PortDiscoveryRow() {
     allowLanForwards,
     ports,
     clientTunnels,
+    clientTunnelsError,
     busy,
   } = useScopedRemoteData()
   const [refreshing, setRefreshing] = useState(false)
   const [customTarget, setCustomTarget] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const tunnelRefreshError =
+    clientTunnelsError === null
+      ? null
+      : clientTunnelsError
+        ? t('remote.tunnels.client.refreshFailedReason', { error: clientTunnelsError })
+        : t('remote.tunnels.client.refreshFailed')
 
   const handleRefresh = async () => {
     setRefreshing(true)
@@ -485,7 +494,8 @@ export function PortDiscoveryRow() {
             </>
           )}
 
-          <ControlError error={error} />
+          <ControlError error={error} wrap />
+          {canOpenClientTunnels && <ControlError error={tunnelRefreshError} wrap />}
         </div>
       )}
     </div>

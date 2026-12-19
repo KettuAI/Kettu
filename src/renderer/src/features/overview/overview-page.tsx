@@ -41,13 +41,17 @@ import type { BotDeliveryAction } from '@shared/bot-delivery'
 import type { BotRequest } from '@shared/bots'
 import { decisionOptionHeading } from '@shared/decision'
 import {
+  applyOverviewUndoResult,
   blockingTagToneOf,
   classifyOverviewDecisionGroup,
+  formatOverviewUndoFailures,
   groupOverviewDecisions,
   homeMessageViewModeOf,
   messageTagToneOf,
   orderBlockingItems,
+  OverviewRefreshError,
   overviewHostFilterTarget,
+  refreshOverviewHosts,
   resolveDefaultOverviewTab,
   resolveHomeKeyAction,
   resolveHomeMessagePrimary,
@@ -56,9 +60,12 @@ import {
   selectDoneAgentInboxItems,
   selectOpenAgentInboxItems,
   selectPendingBotWorktreeDeliveries,
+  undoOverviewSessions,
   type HomeTagTone,
   type OverviewDecisionGroup,
   type OverviewTab,
+  type OverviewUndoFailure,
+  type OverviewUndoTarget,
 } from '@shared/home-inbox'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -289,6 +296,9 @@ export default function OverviewPage() {
   const replyRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
   const headRef = useRef<HTMLHeadingElement>(null)
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const holdEpochRef = useRef(0)
+  const undoInFlightEpochRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
   const msgSentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevResetSeqRef = useRef(resetSeq)
   const smartAppliedRef = useRef(false)
@@ -329,10 +339,13 @@ export default function OverviewPage() {
   }, [])
 
   const clearBlockingHold = useCallback(() => {
+    holdEpochRef.current += 1
+    undoInFlightEpochRef.current = null
     if (holdTimerRef.current !== null) {
       clearTimeout(holdTimerRef.current)
       holdTimerRef.current = null
     }
+    setUndoing(false)
     setAnsweredHold(null)
   }, [])
 
@@ -344,13 +357,14 @@ export default function OverviewPage() {
     setMessageSentHold(null)
   }, [])
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
       if (holdTimerRef.current !== null) clearTimeout(holdTimerRef.current)
       if (msgSentTimerRef.current !== null) clearTimeout(msgSentTimerRef.current)
-    },
-    [],
-  )
+    }
+  }, [])
 
   // ---- Review queue items across blocking requests, pending Bot worktree deliveries, and agentInbox ----
   const hostFilteredBlocking = useMemo(
@@ -647,10 +661,15 @@ export default function OverviewPage() {
   // ---- Blocking settle hold & Undo ----
   const startBlockingHold = useCallback(
     (hold: AnsweredHold) => {
+      const epoch = ++holdEpochRef.current
+      undoInFlightEpochRef.current = null
       if (holdTimerRef.current !== null) clearTimeout(holdTimerRef.current)
+      setUndoing(false)
       setAnsweredHold(hold)
       holdTimerRef.current = setTimeout(() => {
         holdTimerRef.current = null
+        if (holdEpochRef.current !== epoch) return
+        holdEpochRef.current += 1
         setAnsweredHold(null)
         if (hold.nextKey) setPicked('review', hold.nextKey)
       }, ANSWERED_HOLD_MS)
@@ -761,11 +780,19 @@ export default function OverviewPage() {
     const nextMessage = openMessagesRaw[0] ? messageKey(openMessagesRaw[0].id) : null
     const nextKey = nextBlocking ?? nextBot ?? nextMessage ?? null
 
+    const undoTarget: OverviewUndoTarget = {
+      sessionId: acted.item.sessionId,
+      sessionTitle: acted.item.subtitleSession,
+      hostId: acted.item.hostId,
+    }
     startBlockingHold({
       key: acted.item.key,
       item: acted.item,
       index: acted.index,
-      sessionIds: [acted.item.sessionId],
+      targets: [undoTarget],
+      initialTargetCount: 1,
+      notifiedSessionIds: [],
+      undoFailure: null,
       outcome: resolved,
       nextKey,
       startedAt: Date.now(),
@@ -1066,25 +1093,97 @@ export default function OverviewPage() {
       effectiveHostFilter,
       remotes.map((remote) => ({ id: remote.id, online: isHostOnline(remote.connection) })),
     )
+    if (targetHosts.length === 0) {
+      if (effectiveHostFilter && effectiveHostFilter !== THIS_COMPUTER) {
+        toast(
+          t('workbench.topbar.refreshFailedHostToast', { host: hostName(effectiveHostFilter) }),
+          undefined,
+          {
+            tone: 'warning',
+            description: t('workbench.topbar.refreshHostOfflineDetail'),
+          },
+        )
+      } else {
+        toast(t('workbench.topbar.refreshFailedToast'), undefined, { tone: 'warning' })
+      }
+      return
+    }
     void refresh
       .run(async () => {
         for (const hostId of targetHosts) {
           refreshHostArtifacts(hostId)
         }
-        if (targetHosts.length > 0) {
-          refreshOpenCodeLimits({ force: true, hostIds: targetHosts })
-        }
-        await Promise.allSettled(
-          targetHosts.flatMap((hostId) => [
-            useAgentInboxStore.getState().load(hostId),
-            useRoutinesStore.getState().load(hostId),
-            useBotsStore.getState().load(hostId),
-          ]),
+        refreshOpenCodeLimits({ force: true, hostIds: targetHosts })
+        const summary = await refreshOverviewHosts(
+          targetHosts,
+          {
+            loadAgentInbox: (hostId) => useAgentInboxStore.getState().load(hostId),
+            loadRoutines: (hostId) => useRoutinesStore.getState().load(hostId),
+            loadBots: (hostId) => useBotsStore.getState().load(hostId),
+          },
+          errorMessage,
         )
+        if (summary.status !== 'ok') {
+          throw new OverviewRefreshError(summary)
+        }
+        return summary
       })
-      .then(() => toast(t('workbench.topbar.refreshedToast')))
-      .catch(() => {})
-  }, [effectiveHostFilter, remotes, refresh, t])
+      .then(() => {
+        toast(t('workbench.topbar.refreshedToast'))
+      })
+      .catch((caught: unknown) => {
+        if (caught instanceof OverviewRefreshError) {
+          const { summary } = caught
+          const failed = summary.failedHosts
+          if (summary.status === 'partial') {
+            if (failed.length === 1) {
+              const only = failed[0]!
+              const title =
+                namesHosts || only.hostId !== null
+                  ? t('workbench.topbar.refreshPartialHostToast', { host: hostName(only.hostId) })
+                  : t('workbench.topbar.refreshPartialToast')
+              toast(title, undefined, {
+                tone: 'warning',
+                ...(only.errors[0] ? { description: only.errors[0] } : {}),
+              })
+            } else {
+              toast(
+                t('workbench.topbar.refreshPartialHostsToast', { count: failed.length }),
+                undefined,
+                {
+                  tone: 'warning',
+                  description: failed.map((item) => hostName(item.hostId)).join(t('separator')),
+                },
+              )
+            }
+            return
+          }
+          if (failed.length === 1) {
+            const only = failed[0]!
+            const title =
+              namesHosts || only.hostId !== null
+                ? t('workbench.topbar.refreshFailedHostToast', { host: hostName(only.hostId) })
+                : t('workbench.topbar.refreshFailedToast')
+            toast(title, undefined, {
+              tone: 'warning',
+              ...(only.errors[0] ? { description: only.errors[0] } : {}),
+            })
+          } else {
+            toast(t('workbench.topbar.refreshFailedToast'), undefined, {
+              tone: 'warning',
+              ...(failed.length > 0
+                ? { description: failed.map((item) => hostName(item.hostId)).join(t('separator')) }
+                : {}),
+            })
+          }
+          return
+        }
+        toast(t('workbench.topbar.refreshFailedToast'), undefined, {
+          tone: 'warning',
+          description: errorMessage(caught),
+        })
+      })
+  }, [effectiveHostFilter, hostName, namesHosts, remotes, refresh, t])
 
   // ---- Batch safe permissions handlers ----
   const toggleBatchKey = useCallback(
@@ -1128,18 +1227,24 @@ export default function OverviewPage() {
         }),
       )
       let failed = 0
-      const answeredSessions = new Set<string>()
+      const answeredSessions = new Map<string, OverviewUndoTarget>()
       const answeredKeys = new Set<string>()
       results.forEach((res, i) => {
         const item = targets[i]!
         if (res.status === 'fulfilled' || answeredBy(res.reason) !== undefined) {
-          answeredSessions.add(item.sessionId)
+          if (!answeredSessions.has(item.sessionId)) {
+            answeredSessions.set(item.sessionId, {
+              sessionId: item.sessionId,
+              sessionTitle: item.subtitleSession,
+              hostId: item.hostId,
+            })
+          }
           answeredKeys.add(item.key)
         } else {
           failed++
         }
       })
-      for (const sessionId of answeredSessions) refreshSessionRequests(sessionId)
+      for (const sessionId of answeredSessions.keys()) refreshSessionRequests(sessionId)
       setBatchBusy(false)
       if (failed > 0) {
         setBatchError(t('inbox.batch.partialError', { count: failed }))
@@ -1148,11 +1253,15 @@ export default function OverviewPage() {
       }
       setBatchKeys([])
       const nextKey = flatVisibleQueue.find((i) => !answeredKeys.has(i.key))?.key ?? null
+      const undoTargets = [...answeredSessions.values()]
       startBlockingHold({
         key: 'batch',
         item: null,
         index: 0,
-        sessionIds: [...answeredSessions],
+        targets: undoTargets,
+        initialTargetCount: undoTargets.length,
+        notifiedSessionIds: [],
+        undoFailure: null,
         outcome: { kind: decision === 'allow' ? 'allowed' : 'denied', deviceName: null },
         batchCount: targets.length,
         nextKey,
@@ -1162,11 +1271,42 @@ export default function OverviewPage() {
     [batchBusy, pickedBatchItems, flatVisibleQueue, startBlockingHold, t],
   )
 
+  const formatUndoTarget = useCallback(
+    (target: OverviewUndoTarget): string => {
+      const session =
+        target.sessionTitle.trim() ||
+        sessionsById[target.sessionId]?.title?.trim() ||
+        target.sessionId
+      if (namesHosts || target.hostId !== null) {
+        return t('inbox.answered.undoSessionOnHost', {
+          session,
+          host: hostName(target.hostId),
+        })
+      }
+      return session
+    },
+    [hostName, namesHosts, sessionsById, t],
+  )
+
+  const formatUndoFailureDetail = useCallback(
+    (failed: readonly OverviewUndoFailure[]): string => {
+      const sessions = formatOverviewUndoFailures(failed, formatUndoTarget, t('separator'))
+      return sessions ? t('inbox.answered.undoFailedDetail', { sessions }) : ''
+    },
+    [formatUndoTarget, t],
+  )
+
   const handleUndo = useCallback(async () => {
     if (!answeredHold || undoing) return
+    const epoch = holdEpochRef.current
+    if (undoInFlightEpochRef.current === epoch) return
+    undoInFlightEpochRef.current = epoch
     setUndoing(true)
     const hold = answeredHold
-    clearBlockingHold()
+    if (holdTimerRef.current !== null) {
+      clearTimeout(holdTimerRef.current)
+      holdTimerRef.current = null
+    }
     try {
       if (hold.item?.source === 'entry' && hold.item.entry.kind === 'decision') {
         try {
@@ -1175,29 +1315,89 @@ export default function OverviewPage() {
             entryId: hold.item.entryId,
           })
           refreshSessionRequests(hold.item.sessionId)
-          setPicked('review', hold.item.key)
-        } catch {
-          toast(t('inbox.answered.undoFailed'))
+          if (mountedRef.current && holdEpochRef.current === epoch) {
+            clearBlockingHold()
+            setPicked('review', hold.item.key)
+          }
+        } catch (caught) {
+          const target: OverviewUndoTarget = hold.targets[0] ?? {
+            sessionId: hold.item.sessionId,
+            sessionTitle: hold.item.subtitleSession,
+            hostId: hold.item.hostId,
+          }
+          const failure: OverviewUndoFailure = { target, error: errorMessage(caught).trim() }
+          const description = formatUndoFailureDetail([failure])
+          toast(t('inbox.answered.undoFailed'), undefined, {
+            tone: 'warning',
+            ...(description ? { description } : {}),
+          })
+          if (mountedRef.current && holdEpochRef.current === epoch) {
+            setAnsweredHold({
+              ...hold,
+              targets: [target],
+              initialTargetCount: 1,
+              notifiedSessionIds: [],
+              undoFailure: {
+                status: 'failed',
+                failed: [failure],
+                notifiedCount: 0,
+                totalCount: 1,
+              },
+            })
+          }
         }
         return
       }
-      const uniqueSessions = [...new Set(hold.sessionIds)]
+
       const prompt = t('inbox.answered.undoPrompt')
-      const results = await Promise.allSettled(
-        uniqueSessions.map((sessionId) =>
+      const summary = await undoOverviewSessions(
+        hold.targets,
+        (sessionId) =>
           host('sessions.prompt', {
             sessionId,
             content: [{ type: 'text', text: prompt }],
           }),
-        ),
+        errorMessage,
       )
-      const anyOk = results.some((r) => r.status === 'fulfilled')
-      toast(t(anyOk ? 'inbox.answered.undoneToast' : 'inbox.answered.undoFailed'))
-      if (hold.nextKey) setPicked('review', hold.nextKey)
+      const nextHold = applyOverviewUndoResult(hold, summary)
+      if (summary.status === 'ok') {
+        toast(t('inbox.answered.undoneToast'))
+        if (mountedRef.current && holdEpochRef.current === epoch) {
+          clearBlockingHold()
+          if (hold.nextKey) setPicked('review', hold.nextKey)
+        }
+        return
+      }
+
+      const description = formatUndoFailureDetail(summary.failed)
+      const failureTitle =
+        summary.status === 'partial' && nextHold?.undoFailure
+          ? t('inbox.answered.undoPartialToast', {
+              succeeded: nextHold.undoFailure.notifiedCount,
+              total: nextHold.undoFailure.totalCount,
+              count: summary.failed.length,
+            })
+          : summary.failed.length > 1
+            ? t('inbox.answered.undoFailedSessions', { count: summary.failed.length })
+            : t('inbox.answered.undoFailed')
+      toast(failureTitle, undefined, {
+        tone: 'warning',
+        ...(description ? { description } : {}),
+      })
+      if (mountedRef.current && holdEpochRef.current === epoch) {
+        if (nextHold) {
+          setAnsweredHold(nextHold)
+        } else {
+          clearBlockingHold()
+        }
+      }
     } finally {
-      setUndoing(false)
+      if (undoInFlightEpochRef.current === epoch) {
+        undoInFlightEpochRef.current = null
+        if (mountedRef.current) setUndoing(false)
+      }
     }
-  }, [answeredHold, undoing, clearBlockingHold, setPicked, t])
+  }, [answeredHold, undoing, clearBlockingHold, formatUndoFailureDetail, setPicked, t])
 
   // ---- Full keyboard pipeline (J/K, 1-4, Mod+Enter, L, R, F, I, E, Mod+Z, layered Esc) ----
   const canEnlargeSelected = Boolean(
@@ -1502,7 +1702,7 @@ export default function OverviewPage() {
   ) : null
 
   // ---- Live session activity for blocking 1.2s Undo hold ----
-  const holdFirstSessionId = answeredHold?.sessionIds[0] ?? null
+  const holdFirstSessionId = answeredHold?.targets[0]?.sessionId ?? null
   const holdReplica = useThreadsStore((s) =>
     holdFirstSessionId ? s.replicas[holdFirstSessionId] : undefined,
   )
@@ -2188,21 +2388,53 @@ export default function OverviewPage() {
                         </>
                       )}
                       <HomeSentView
-                        title={t('home.sentTitle')}
-                        detail={
-                          answeredHold.batchCount !== undefined
-                            ? answeredHold.outcome.kind === 'denied'
-                              ? t('inbox.answered.batchDenied', { count: answeredHold.batchCount })
-                              : t('inbox.answered.batchAllowed', { count: answeredHold.batchCount })
-                            : answeredHold.outcome.kind === 'denied'
-                              ? t('inbox.answered.denied')
-                              : answeredHold.outcome.kind === 'allowed'
-                                ? t('inbox.answered.allowed')
-                                : t('inbox.answered.answered')
+                        tone={answeredHold.undoFailure ? 'warning' : 'success'}
+                        title={
+                          answeredHold.undoFailure
+                            ? answeredHold.undoFailure.status === 'partial'
+                              ? t('inbox.answered.undoPartialToast', {
+                                  succeeded: answeredHold.undoFailure.notifiedCount,
+                                  total: answeredHold.undoFailure.totalCount,
+                                  count: answeredHold.undoFailure.failed.length,
+                                })
+                              : answeredHold.undoFailure.failed.length > 1
+                                ? t('inbox.answered.undoFailedSessions', {
+                                    count: answeredHold.undoFailure.failed.length,
+                                  })
+                                : t('inbox.answered.undoFailed')
+                            : t('home.sentTitle')
                         }
-                        activity={holdActivity}
+                        detail={
+                          answeredHold.undoFailure
+                            ? formatUndoFailureDetail(answeredHold.undoFailure.failed)
+                            : answeredHold.batchCount !== undefined
+                              ? answeredHold.outcome.kind === 'denied'
+                                ? t('inbox.answered.batchDenied', {
+                                    count: answeredHold.batchCount,
+                                  })
+                                : t('inbox.answered.batchAllowed', {
+                                    count: answeredHold.batchCount,
+                                  })
+                              : answeredHold.outcome.kind === 'denied'
+                                ? t('inbox.answered.denied')
+                                : answeredHold.outcome.kind === 'allowed'
+                                  ? t('inbox.answered.allowed')
+                                  : t('inbox.answered.answered')
+                        }
+                        activity={answeredHold.undoFailure ? null : holdActivity}
                         onUndo={() => void handleUndo()}
+                        undoLabel={
+                          answeredHold.undoFailure
+                            ? t('inbox.answered.undoRetry')
+                            : t('inbox.answered.undo')
+                        }
                         undoing={undoing}
+                        onDismiss={
+                          answeredHold.undoFailure && !holdNextItem
+                            ? () => clearBlockingHold()
+                            : undefined
+                        }
+                        dismissLabel={t('inbox.answered.undoDismiss')}
                         nextPreview={holdNextItem}
                         onSkipWait={() => {
                           const next = answeredHold.nextKey

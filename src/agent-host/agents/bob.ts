@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const BOB: AgentDefinition = {
   id: 'bob',
+  modelApi: { unsupported: 'vendor-gateway' },
   limitsReason: 'not-yet-supported',
   name: 'Bob',
   registryId: 'bob',

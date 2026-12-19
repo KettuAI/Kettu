@@ -69,6 +69,8 @@
   },
   "row": {
     "install": "安装",
+    "installing": "正在安装",
+    "updating": "正在更新",
     "manage": "管理 {{name}}",
     "manageTitle": "已安装，点开管理",
     "setUp": "设置",
@@ -95,7 +97,12 @@
   "search": {
     "noneTitle": "没有找到",
     "none": "没有结果匹配“{{query}}”。",
-    "failedTitle": "无法搜索 MCP Registry"
+    "failedTitle": "无法搜索 MCP Registry",
+    "bestMatches": "最佳匹配",
+    "registryNote": "来自官方 MCP Registry · 由个人发布，未经 Kettu 审核",
+    "showAllCount": "查看全部 {{count}}",
+    "tailNote": "没找到？可通过地址或命令添加 MCP 服务器，或从 GitHub 仓库添加技能、插件或工作流。",
+    "addFromGithub": "从 GitHub 添加"
   },
   "install": {
     "title": "安装 {{name}}",
@@ -134,6 +141,7 @@
   },
   "listing": {
     "back": "市场",
+    "breadcrumb": "导航路径",
     "backToSession": "返回会话",
     "kind": "MCP 服务器",
     "official": "官方",
@@ -322,11 +330,87 @@
     }
   },
   "kind": {
-    "mcp": "MCP",
+    "mcp": "MCP 服务器",
     "plugin": "插件",
     "skill": "技能",
     "workflow": "工作流",
     "theme": "主题"
+  },
+  "toolbar": {
+    "search": "搜索",
+    "filterInstalled": "筛选已安装"
+  },
+  "discover": {
+    "communityLabel": "社区"
+  },
+  "addMenu": {
+    "githubTitle": "从 GitHub 仓库…",
+    "githubDesc": "插件、技能、主题、工作流或 MCP 服务器",
+    "localTitle": "从文件夹或文件…",
+    "localDesc": "这台电脑上的文件夹、.zip 或 .mcpb",
+    "mcpTitle": "通过地址或命令添加 MCP 服务器…",
+    "mcpDesc": "粘贴地址、命令或 mcpServers JSON",
+    "importTitle": "从你的智能体导入…",
+    "importFound": "发现 {{count}} 项",
+    "publishTitle": "发布到市场…"
+  },
+  "accountMenu": {
+    "yourListings": "你发布的项目",
+    "needsYou": "{{count}} 项需要处理",
+    "publicProfile": "公开主页",
+    "publish": "发布…",
+    "signOut": "退出 Kettu 登录"
+  },
+  "publishGate": {
+    "title": "登录后即可发布",
+    "subtitle": "浏览和安装永远不需要账号。",
+    "shareTitle": "面向所有人公开",
+    "shareDesc": "以你的名字展示在发现页。Kettu 会先做审核，通常在一天内完成。",
+    "privateTitle": "或仅自己可见",
+    "privateDesc": "私有项目会同步到你的其他电脑，其他人看不到。",
+    "statsTitle": "查看使用情况",
+    "statsDesc": "按天和按版本统计安装量，绝不记录是谁安装的。",
+    "notNow": "暂不",
+    "signIn": "登录"
+  },
+  "featuredWhy": {
+    "oauth": "一次登录，所有智能体共用",
+    "mcpRemote": "通过 HTTPS 连接 · 无需本地配置",
+    "mcpLocal": "在这台电脑上为所有智能体运行",
+    "workflowWithApproval": "{{steps}} 个步骤 · 关键节点等你确认",
+    "workflowSteps": "{{steps}} 个步骤",
+    "workflowGeneric": "以分步工作流引导完成",
+    "pluginSandbox": "沙盒隔离 · 按声明权限运行",
+    "pluginLocal": "在这台电脑上运行",
+    "skill": "适用于你的所有智能体",
+    "theme": "包含浅色与深色配色"
+  },
+  "skillsPage": {
+    "intro": "智能体在任务需要时读取的指导说明。技能本身不执行代码，在真正用到前几乎不占上下文。",
+    "publisherLabel": "发布者",
+    "sortLabel": "排序",
+    "scenariosLabel": "按场景筛选技能",
+    "allSkillsHeading": "全部技能",
+    "showMore": "再显示 {{count}} 项",
+    "sort": {
+      "popular": "热门",
+      "official": "官方优先",
+      "az": "名称 A–Z"
+    },
+    "scenarios": {
+      "all": "全部",
+      "docs": "文档与办公",
+      "frontend": "前端与设计",
+      "backend": "后端与云",
+      "mobile": "移动端",
+      "dev": "开发工程",
+      "security": "安全"
+    }
+  },
+  "kindIntro": {
+    "plugins": "为你的所有智能体增加消息频道、工具与集成能力的扩展。",
+    "mcp": "将你的智能体连接到外部工具、数据库和在线服务的服务器。",
+    "themes": "为浅色与深色模式精心调校的配色与排版方案。"
   },
   "notes": {
     "agentPlugins": "无法读取 {{agent}} 的插件：{{error}}",
@@ -490,6 +574,7 @@
       "noneNote": "它只添加自己的内容，自己不会运行任何东西。"
     },
     "risk": {
+      "caution": "注意",
       "high": "高"
     },
     "note": {
@@ -1739,6 +1824,9 @@
       "searchCalls": "按工具搜索",
       "noCalls": "这段时间没有调用。",
       "noFailed": "这段时间没有失败的调用。",
+      "callsLoadFailed": "无法加载调用记录。",
+      "callsRefreshFailed": "刷新调用记录失败，当前显示的为上次加载的内容，可能已过期。",
+      "retry": "重试",
       "col": {
         "time": "时间",
         "tool": "工具",
@@ -1771,6 +1859,8 @@
       "openInSession": "在会话里打开",
       "callsKept": "调用记录留 30 天。发了什么、回了什么留在会话里。",
       "noLogs": "还没有日志。每个进程启动后，这里留它最后 1 MB。",
+      "logsLoadFailed": "无法加载日志。",
+      "logsRefreshFailed": "刷新日志失败，当前显示的为上次加载的内容，可能已过期。",
       "instance": "进程",
       "live": "运行中",
       "ended": "已结束",
@@ -2131,10 +2221,10 @@
       "development": "开发",
       "design": "设计",
       "documents": "文档与数据",
-      "bots": "Bot 与提醒",
+      "bots": "Bot 与通知",
       "botsSub": "从你常用的聊天工具联系你的 Bot",
       "community": "来自社区",
-      "communitySub": "由 Kettu 用户发布",
+      "communitySub": "由 Kettu 用户发布 · 未经 Kettu 审核",
       "seeAll": "查看全部"
     },
     "workflows": {
@@ -2143,8 +2233,9 @@
       "fromCommunity": "来自社区"
     },
     "toast": {
-      "installedAll": "{{name}} 已安装 · 所有智能体均可使用",
-      "changeAgents": "更改智能体"
+      "installedAll": "{{name}} 已为全部智能体就绪",
+      "changeAgents": "更改智能体",
+      "undo": "撤销"
     },
     "install": {
       "whoCanUse": "哪些智能体可以使用",
@@ -3060,6 +3151,378 @@
       "remove": "移除",
       "removed": "已从 {{host}} 移除主题「{{name}}」",
       "conflict": "{{host}} 上已存在同名主题"
+    }
+  },
+  "itemPage": {
+    "allAgents": "所有智能体",
+    "agentsCount": "{{picked}} / {{total}}",
+    "verifiedPublisher": "已认证发布者",
+    "officialPublisher": "官方",
+    "tryAsking": "可以这样问",
+    "tryIt": "试一句",
+    "worksOnceInstalled": "安装后即可使用",
+    "copyPrompt": "复制提示词",
+    "moreFor": "更多{{category}}推荐",
+    "moreLikeThis": "更多同类推荐",
+    "moreSkills": "更多技能",
+    "morePlugins": "更多插件",
+    "moreWorkflows": "更多工作流",
+    "moreThemes": "更多主题",
+    "facts": {
+      "signIn": "登录方式",
+      "source": "来源",
+      "reaches": "访问目标",
+      "waitsForYou": "等待你确认",
+      "agents": "智能体",
+      "changes": "调整范围",
+      "fonts": "字体"
+    },
+    "runs": {
+      "thisComputer": "在这台电脑运行",
+      "publisherServers": "在 {{publisher}} 服务器运行",
+      "sandbox": "在 Kettu 沙箱中运行",
+      "noScript": "不运行脚本"
+    },
+    "signIn": {
+      "device": "{{name}} · 一次性验证码",
+      "browser": "{{name}} · 浏览器登录",
+      "keyRequired": "API 密钥",
+      "keyOptional": "API 密钥 · 可选",
+      "values": "配置参数",
+      "none": "无需登录"
+    },
+    "needs": {
+      "localHttpDetail": "连接到这台电脑上的 {{host}}。",
+      "canChangeThings": "它可能会执行修改操作",
+      "canChangeAccountDetail": "可执行范围与你的 {{name}} 账号权限一致。",
+      "canChangeKeyDetail": "可执行范围取决于你为 {{name}} 提供的密钥权限。",
+      "canChangeLocalDetail": "在本地运行，并可访问你在本机授予的资源。"
+    },
+    "state": {
+      "signedInAs": "已登录 {{account}}",
+      "onForAllAgents": "已对所有智能体开启",
+      "onForAgents": "已对 {{count}} 个智能体开启",
+      "onForOneAgent": "仅对 {{agent}} 开启",
+      "off": "已关闭"
+    },
+    "skill": {
+      "moreFiles_other": "及另外 {{count}} 个文件 · {{size}}",
+      "fileSizeOnly": "{{size}}",
+      "newAgentsGetIt": "之后新添加的智能体也会自动可用。",
+      "excludedAgentsNote": "随时可在这里重新开启 {{agents}}。"
+    },
+    "plugin": {
+      "worksWithBots": "你的 Bot",
+      "worksWithKettu": "Kettu",
+      "reachesNowhere": "无外网访问",
+      "whatItAdds": "它会给 Kettu 增加什么",
+      "setUpHeading": "一分钟完成配置",
+      "setUpStep1Title": "安装插件",
+      "setUpStep1Detail": "Kettu 会在隔离沙箱中加载插件提供的能力。",
+      "setUpStep2Title": "填写配置项",
+      "setUpStep2Detail": "安装后按提示填入令牌或选项，敏感密钥保存在系统钥匙串中。",
+      "setUpStep3Title": "按需接入工作区",
+      "setUpStep3Detail": "随时选择让哪些 Bot、会话或通知使用它。"
+    },
+    "pluginNeeds": {
+      "botMessagesTitle": "收发 Bot 消息",
+      "botMessagesDetail": "仅限你主动接入的聊天会话。",
+      "settingsTitle": "需要填写配置",
+      "settingsDetail": "敏感密钥保存在系统钥匙串中。"
+    },
+    "workflow": {
+      "anyAgent": "你已安装的任意智能体",
+      "stepAnotherAgent": "另一智能体",
+      "whenToUse": "适用场景",
+      "stopsOnceTitle": "暂停等你确认一次",
+      "stopsOnceDetail": "在你批准审核步骤之前，不会继续往下执行。",
+      "stopsManyTitle": "暂停等你确认 {{count}} 次",
+      "stopsManyDetail": "每个人工审核节点都会暂停，经你确认后再继续。",
+      "waitsAtStep": "1 次，在「{{step}}」处",
+      "waitsMany": "{{count}} 次"
+    },
+    "theme": {
+      "previewHeading": "预览",
+      "fontsKeepsYours": "沿用你的设置",
+      "fontsCustom": "自带字体",
+      "colorsOnlyTitle": "仅改配色",
+      "colorsOnlyDetail": "不含脚本；Kettu 会在应用前校验所有主题文件。",
+      "warningsTitle": "重要提示保持清晰",
+      "warningsDetail": "权限弹窗与错误提示始终保留 Kettu 自带的对比度。",
+      "staysOnTitle": "不会切走当前主题",
+      "staysOnDetail": "安装后仍保留你现在的主题，随时可以手动切换。",
+      "previewNote": "强调色与代码高亮跟随该主题；开关与审批弹窗保留 Kettu 原色。",
+      "previewSessions": "会话",
+      "previewSession1": "设计评审",
+      "previewSession2": "修复单元测试",
+      "previewSession3": "发版清单",
+      "previewUserBubble": "跑一下解析器的单元测试。",
+      "previewReplyBefore": "42 条测试全部通过，最慢的是 ",
+      "previewReplyCode": "parse_large_file",
+      "previewReplyAfter": "（310 ms）。",
+      "previewCodeCmd": "pnpm test parser",
+      "previewCodeComment": "# 42 passed",
+      "previewComposer": "随便问点什么",
+      "toastInstalledStaysOn": "{{name}} 已安装 · 当前主题保持不变",
+      "toastUseNow": "立即使用"
+    },
+    "prompts": {
+      "github": [
+        "列出正在等我评审的 Pull Request",
+        "为偶发失败的上传测试新建一个 Issue 并附上最近的 CI 日志",
+        "排查一下 main 分支上一次 Actions 构建为什么失败了"
+      ],
+      "linear": [
+        "查看当前迭代分配给我的高优先级工单",
+        "为结账超时问题创建一张 Linear 工单并附上报错堆栈",
+        "总结上一个已完成迭代都交付了哪些内容"
+      ],
+      "sentry": [
+        "看看过去 24 小时线上新增最多的几个报错",
+        "检查支付 Webhook 失败的最新堆栈信息",
+        "定位是哪次发布引入了登录令牌异常"
+      ],
+      "stripe": [
+        "列出最近 7 天扣款失败的订阅账单",
+        "查看 checkout.session.completed 的 Webhook 投递记录",
+        "列出测试模式下处于启用状态的产品和价格"
+      ],
+      "context7": [
+        "查一下 React 19 中 useActionState 的最新官方文档",
+        "重构前先核对当前 Next.js App Router 的缓存接口",
+        "获取 Vitest 官方文档里 mock 定时器的示例"
+      ],
+      "supabase": [
+        "列出 public schema 中的数据表和行级安全策略",
+        "检查最近的数据库迁移脚本，看看有没有漏建索引",
+        "执行只读查询，按套餐统计活跃用户数"
+      ],
+      "notion": [
+        "找到本季度发版清单页面并汇总未完成事项",
+        "根据本周合入的提交在 Notion 里起草更新日志",
+        "在工程 RFC 文档里搜索缓存架构评审结论"
+      ],
+      "figma": [
+        "读取当前选中 Figma 画板的间距和色值 token",
+        "把这个组件的实现和 Figma 设计稿逐项对照",
+        "提取引导页画板中的文案和布局结构"
+      ],
+      "playwright": [
+        "打开本地开发服务器并端到端验证登录流程",
+        "在 1280px 宽度下分别检查设置页的浅色和深色效果",
+        "复现下拉菜单错位问题并保存截图"
+      ],
+      "chromeDevtools": [
+        "检查当前打开标签页的控制台报错和失败请求",
+        "排查首屏加载时页面布局抖动的原因",
+        "分析列表滚动时较慢的绘制帧"
+      ],
+      "vercel": [
+        "查看最近一次预览部署的状态和构建日志",
+        "对比 preview 与 production 环境的变量差异",
+        "检查上一次部署在构建阶段为什么失败"
+      ],
+      "gitlab": [
+        "列出等待我评审的 Merge Request",
+        "查看 main 分支最近一次流水线失败任务的日志",
+        "为偶发失败的集成测试创建一条 Issue"
+      ],
+      "neon": [
+        "列出数据库分支并检查当前连接信息",
+        "查看主分支的慢查询记录和各表容量",
+        "新建一个临时分支用来验证即将执行的 schema 迁移"
+      ],
+      "prisma": [
+        "检查当前的 Prisma schema 和待执行迁移",
+        "查看哪些模型关联了 User 表",
+        "生成客户端前先校验 schema 完整性"
+      ],
+      "cloudflare": [
+        "查一下 Cloudflare Workers Durable Objects 的存储配额",
+        "在官方文档里找最新的 R2 预签名链接示例",
+        "查看 Wrangler 中 cron 定时触发器的配置说明"
+      ],
+      "jira": [
+        "列出我在当前冲刺中未关闭的工单",
+        "把本次会话定位出的复现步骤整理成一条缺陷单",
+        "汇总移动端发版看板上的阻塞项"
+      ],
+      "genericInspect": "查看我在 {{name}} 中的最新动态并汇总需要关注的事项",
+      "genericSummarize": "在改动当前项目前，先用 {{name}} 收集相关上下文",
+      "genericSkill": "在当前仓库任务中应用「{{name}}」技能"
+    }
+  },
+  "installSheet": {
+    "whatHappensNext": "接下来会发生什么",
+    "deviceStepTitle": "使用一次性验证码登录 {{name}}",
+    "deviceStepDetail": "Kettu 会打开 {{url}}，大约需要 30 秒。",
+    "deviceStepDetailGeneric": "Kettu 会在浏览器中打开登录页，大约需要 30 秒。",
+    "browserStepTitle": "在浏览器中登录 {{name}}",
+    "browserStepDetail": "Kettu 会在浏览器中打开 {{host}} 供你授权访问。",
+    "browserStepDetailOnHost": "Kettu 会在 {{computer}} 上打开 {{host}} 供你授权访问。",
+    "remoteThroughKettu": "智能体通过 Kettu 访问 {{name}}",
+    "remoteThroughKettuDetail": "不会在这台电脑运行程序；令牌保存在系统钥匙串中。",
+    "localThroughKettu": "在这台电脑上运行",
+    "connectsToHost": "连接到 {{host}}",
+    "nothingRunsHere": "不会在这台电脑上运行程序。",
+    "nothingAddedUntilSignIn": "在你完成登录前不会添加任何内容。",
+    "kettuKeepsSignIn": "登录态由 Kettu 保管，智能体无法看到令牌。",
+    "keysGoToKeychain": "密钥保存在系统钥匙串中，绝不会传给智能体。",
+    "optionalTag": "可选",
+    "placeholderSecret": "粘贴你的{{label}}",
+    "placeholderValue": "输入你的{{label}}",
+    "requiredError": "请输入{{label}}以继续安装。{{service}} 需要它才能访问你的账号。",
+    "getKeyAt": "前往 {{host}} 获取密钥",
+    "createTokenAt": "前往 {{host}} 创建令牌",
+    "newAgentsGetIt": "之后新添加的智能体也会自动可用。",
+    "excludedAgentsCanAdd": "之后可随时在「已安装」中为 {{agents}} 开启。",
+    "enterCodeAt": "请在以下页面输入验证码：",
+    "waitingExpires": "正在等待你在 {{service}} 完成登录 · {{time}} 后过期",
+    "waitingExpired": "验证码已过期 · 请取消后重试",
+    "signInFailedTitle": "无法登录 {{name}}",
+    "installFailedTitle": "无法安装 {{name}}",
+    "readySignedInAll": "已登录 {{account}}。你的所有智能体从下一条消息起即可使用。",
+    "readySignedInSome": "已登录 {{account}}。{{agents}} 从下一条消息起即可使用。",
+    "readyInstalledAll": "你的所有智能体从下一条消息起即可使用。",
+    "readyInstalledSome": "{{agents}} 从下一条消息起即可使用。",
+    "plugin": {
+      "itAdds": "它会添加",
+      "itsScriptCan": "它的脚本可以",
+      "runsInSandbox": "运行在 Kettu 的沙箱中。",
+      "noScriptRuns": "不会在这台电脑上运行任何脚本。",
+      "connectDomainTitle": "连接到 {{domain}}",
+      "connectDomainDetail": "仅通过 HTTPS 连接，不访问其他地址。",
+      "blockedTitle": "无法安装 {{name}}",
+      "failedTitle": "安装 {{name}} 失败"
+    }
+  },
+  "installedView": {
+    "onThisComputer": "这台电脑已安装 {{count}} 项",
+    "onComputer": "{{host}} 已安装 {{count}} 项",
+    "checkedAgo": "{{time}}检查过",
+    "checkNow": "检查更新",
+    "needsYou": "需要你处理",
+    "signInAgain": "重新登录",
+    "reviewAndImport": "查看并导入",
+    "importHintPrefix": "{{agents}} 还有 ",
+    "importHintGenericPrefix": "你的智能体还有 ",
+    "importHintSuffix": " 尚未由 Kettu 管理。",
+    "importSkills_one": "{{count}} 个技能",
+    "importSkills_other": "{{count}} 个技能",
+    "importMcp_one": "{{count}} 个 MCP 服务器",
+    "importMcp_other": "{{count}} 个 MCP 服务器",
+    "alsoInTerminalFor": "同时用于终端",
+    "onlyOneAgent": "仅 {{name}}",
+    "agentsCount_one": "{{count}} 个智能体",
+    "agentsCount_other": "{{count}} 个智能体",
+    "connectedTools_one": "已连接 · {{count}} 个工具",
+    "connectedTools_other": "已连接 · {{count}} 个工具",
+    "signedInTools_one": "已登录 {{account}} · {{count}} 个工具",
+    "signedInTools_other": "已登录 {{account}} · {{count}} 个工具",
+    "signedInAs": "已登录 {{account}}",
+    "workflowSteps_one": "{{count}} 个步骤",
+    "workflowSteps_other": "{{count}} 个步骤",
+    "updating": "正在更新",
+    "updatingTo": "正在更新至 {{version}}",
+    "themeUpdateReady": "有可用更新",
+    "themeLightAndDark": "浅色与深色",
+    "themeLightOnly": "浅色",
+    "themeDarkOnly": "深色",
+    "off": "已关闭",
+    "kettuToolsName": "Kettu 工具",
+    "kettuToolsStatus": "{{tools}} 个工具 · {{skills}} 项技能 · 所有智能体",
+    "kettuToolsStatusSome": "{{tools}} 个工具 · {{skills}} 项技能 · {{on}} / {{total}} 个智能体",
+    "kettuToolsStatusNoSkills": "{{tools}} 个工具 · 所有智能体",
+    "kettuToolsStatusNoSkillsSome": "{{tools}} 个工具 · {{on}} / {{total}} 个智能体",
+    "kettuToolsOff": "已对所有智能体关闭",
+    "popularFirstInstalls": "大家常先安装",
+    "importFromAgentsAction": "从智能体导入",
+    "emptyBody": "在这里安装的能力可用于这台电脑上的每个智能体——大家共用同一份配置。",
+    "pluginAsksNewPermissions": "{{version}} 请求了新的权限。",
+    "noMatchingItems": "没有与“{{query}}”匹配的已安装项。"
+  },
+  "builtinPage": {
+    "title": "Kettu 工具",
+    "updatesWithKettu": "随 Kettu 更新",
+    "summary": "让你的智能体直接操作 Kettu 本身：发起和读取会话、创建产物，以及使用浏览器、终端和手机设备。",
+    "onForAllAgents": "已对所有智能体开启",
+    "onForSomeAgents": "已对 {{on}} / {{total}} 个智能体开启",
+    "offForAllAgents": "已对所有智能体关闭",
+    "facts": {
+      "turnedOn": "已开启",
+      "groupsOfTotal": "{{on}} / {{total}} 组",
+      "upFront": "首屏加载",
+      "aboutTokens": "约 {{tokens}} tokens",
+      "insideKettu": "在 Kettu 内运行",
+      "insideKettuOn": "在 {{host}} 的 Kettu 内运行",
+      "kettuVersion": "Kettu {{version}}"
+    },
+    "whatAgentsCanDo": "智能体可以做什么",
+    "presetLabel": "预设",
+    "presets": {
+      "full": "全部开启",
+      "coding": "编码常用",
+      "minimal": "极简模式",
+      "custom": "自定义"
+    },
+    "showMore": "展开其余 {{count}} 项",
+    "showFewer": "收起",
+    "groupOffSaves": "已关闭 · 每次会话约省 {{tokens}} tokens",
+    "groupPartial": "已开 {{on}} / {{total}}",
+    "guideNote": "每组都自带使用说明，让智能体知道何时调用；关闭整组时会同时移出说明。",
+    "whoCanUse": "谁可以使用",
+    "whoCanUseHelp": "为某个智能体关闭后，它的会话将拿不到这些工具。",
+    "contextHeading": "上下文开销",
+    "tokensPerSession": "tokens 随每次会话加载",
+    "upFrontKey": "首屏加载 {{tokens}}",
+    "whenUsedKey": "按需加载 {{tokens}}",
+    "contextHelp": "智能体先看到一份简短目录，需要某组能力时再加载具体工具。",
+    "otherAppsHeading": "本机其他应用",
+    "letOtherApps": "允许其他应用使用这些工具",
+    "letOtherAppsDesc": "开启后，Claude Desktop、Cursor 等本机 MCP 客户端即可驱动你的会话与产物。",
+    "connectionDetails": "连接详情",
+    "connectionDetailsTitle": "本机其他应用接入",
+    "turnAllOn": "开启全部能力组",
+    "openGuide": "查看说明",
+    "groupNames": {
+      "sessions": "会话",
+      "artifacts": "产物",
+      "browser": "浏览器",
+      "terminal": "终端",
+      "routines": "定时任务",
+      "bots": "Bots",
+      "devices": "手机与模拟器",
+      "marketplace": "市场",
+      "memory": "记忆",
+      "workflows": "工作流",
+      "genui": "交互卡片",
+      "plan": "任务计划",
+      "mcp": "MCP 服务器",
+      "settings": "设置",
+      "computer": "电脑操作",
+      "ssh": "SSH 服务器",
+      "reports": "问题反馈",
+      "plugins": "插件工具"
+    },
+    "groupDescriptions": {
+      "sessions": "发起新会话、读取历史记录，并把任务转交给其他智能体",
+      "artifacts": "创建可在对话旁打开的页面、草稿和文档",
+      "browser": "在 Kettu 内置浏览器中打开并检查网页",
+      "terminal": "在可见终端中运行开发服务器和耗时命令",
+      "routines": "按你要求设置定时运行的提示词任务",
+      "bots": "管理你的后台 Bot 及其聊天频道",
+      "devices": "启动并操作 iOS 模拟器、Android 模拟器和已连接手机",
+      "marketplace": "按你要求查找并安装扩展 · 仅在登录时可用",
+      "memory": "跨会话记住你的偏好和重要信息",
+      "workflows": "发起并协调跨智能体的多步骤工作流",
+      "genui": "在对话中直接展示交互式卡片和表单",
+      "plan": "在执行任务时编写和更新分步计划",
+      "mcp": "查看和管理连接到 Kettu 的 MCP 服务器",
+      "settings": "按你的要求读取或调整 Kettu 设置",
+      "computer": "按要求查看屏幕并操作这台电脑上的应用",
+      "ssh": "在已保存的 SSH 服务器上执行命令和查看文件",
+      "reports": "出问题时整理诊断信息并提交问题反馈",
+      "plugins": "由你安装的 Kettu 插件提供的工具"
     }
   }
 }

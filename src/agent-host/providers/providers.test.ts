@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { resolveProviderRoute } from '@shared/agent-providers'
 import { redactLogText } from '@shared/log/process-log'
 import type { ProviderPresetManifest } from '@shared/providers'
 import { detectProviderBalance, readProviderBalance } from './balance'
@@ -13,7 +14,13 @@ import {
   parseProviderManifest,
   verifyProviderManifest,
 } from './manifest'
-import { deriveProtocolEndpointsFromBaseUrl, fetchProviderModels } from './probe'
+import {
+  NON_CHAT_MODEL_RE,
+  deriveProtocolEndpointsFromBaseUrl,
+  fetchProviderModels,
+  pickProbeModelForProtocol,
+  pickProbeModelsForProtocol,
+} from './probe'
 import {
   validateProviderCreate,
   validateProviderRefreshModels,
@@ -3330,5 +3337,289 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     expect(afterCompleteEmpty.models.find((m) => m.id === 'manual-only')?.missingUpstream).toBe(
       true,
     )
+  })
+
+  it('excludes gpt-image and other non-chat/image-generation models from protocol probes and prefers enabled models (#7295)', async () => {
+    const nonChatIds = [
+      'gpt-image-1',
+      'gpt-image-1-mini',
+      'gpt-image-1.5',
+      'gpt-image-2.5-flare',
+      'openai/gpt-image-1',
+      'openai.gpt-image-1',
+      'chatgpt-image-latest',
+      'imagine-image',
+      'grok-imagine-image',
+      'imagine-video',
+      'grok-imagine-video',
+      'grok-2-image-1212',
+      'image-gen-1',
+      'gemini-2.0-flash-preview-image-generation',
+      'gemini-2.5-flash-image',
+      'imagen-3.0-generate-002',
+      'veo-3.1-generate-preview',
+      'gpt-4o-transcribe',
+      'gpt-realtime-mini',
+      'gpt-audio',
+      'gpt-4o-audio-preview',
+      'gpt-3.5-turbo-instruct',
+    ]
+    for (const id of nonChatIds) {
+      expect(NON_CHAT_MODEL_RE.test(id), `expected ${id} to be excluded`).toBe(true)
+    }
+
+    const chatIds = [
+      'gpt-6.3-astra',
+      'gpt-5.4',
+      'gpt-5.3-codex',
+      'gpt-4-vision-preview',
+      'chatgpt-4o-latest',
+      'o3-mini',
+      'claude-sonnet-4-6',
+      'gemini-2.5-pro',
+      'llama-3.3-70b-instruct',
+      'qwen2.5-vl-72b-instruct',
+      'databricks-inkling',
+    ]
+    for (const id of chatIds) {
+      expect(NON_CHAT_MODEL_RE.test(id), `expected ${id} to remain probeable`).toBe(false)
+    }
+
+    const discovered = [
+      { id: 'gpt-image-2.5-flare', contextWindow: null },
+      { id: 'gpt-image-1.5', contextWindow: null },
+      { id: 'grok-imagine-image', contextWindow: null },
+      { id: 'gpt-4o-transcribe', contextWindow: null },
+      { id: 'gpt-5.4', contextWindow: null },
+      { id: 'gpt-6.3-astra', contextWindow: null },
+      { id: 'claude-sonnet-4-6', contextWindow: null },
+    ]
+    expect(pickProbeModelForProtocol('responses', discovered)).toBe('gpt-5.4')
+    expect(pickProbeModelForProtocol('chat', discovered)).toBe('gpt-5.4')
+    expect(pickProbeModelForProtocol('anthropic', discovered)).toBe('claude-sonnet-4-6')
+
+    // Enabled configured models take precedence over arbitrary `/v1/models` order while
+    // respecting protocol affinity and still filtering out non-chat models even if enabled.
+    expect(
+      pickProbeModelsForProtocol('responses', discovered, {
+        preferredModels: [
+          { id: 'gpt-image-2.5-flare', enabled: true },
+          { id: 'claude-sonnet-4-6', enabled: true },
+          { id: 'gpt-6.3-astra', enabled: true },
+          { id: 'gpt-5.4', enabled: false },
+        ],
+      }),
+    ).toEqual(['gpt-6.3-astra', 'gpt-5.4', 'claude-sonnet-4-6'])
+
+    // When only a Claude model is enabled, responses probing still prefers a GPT model over Claude.
+    expect(
+      pickProbeModelForProtocol('responses', discovered, {
+        preferredModels: [{ id: 'claude-sonnet-4-6', enabled: true }],
+      }),
+    ).toBe('gpt-5.4')
+
+    // Fall back to the catalog when every model is image-only so the probe still sends a valid id.
+    expect(
+      pickProbeModelForProtocol('responses', [{ id: 'gpt-image-1.5', contextWindow: null }]),
+    ).toBe('gpt-image-1.5')
+
+    // End-to-end Case 1: Gateway lists `gpt-image-*` ahead of text models and returns 503 for
+    // image models on `/v1/responses`. Both single-address detection and existing provider tests
+    // must succeed on `/v1/responses` so Codex stays on direct Responses (not protocol-bridge).
+    const responsesProbeModels: string[] = []
+    const dir = await makeTempDir()
+    const gatewayLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        if (url === 'https://cliproxy.example.com/v1/models') {
+          return new Response(
+            JSON.stringify({
+              data: [
+                { id: 'gpt-image-2.5-flare' },
+                { id: 'gpt-image-1.5' },
+                { id: 'imagine-image' },
+                { id: 'gpt-5.4' },
+                { id: 'gpt-6.3-astra' },
+                { id: 'claude-sonnet-4-6' },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        const parsed = init?.body ? (JSON.parse(String(init.body)) as { model?: string }) : {}
+        if (url === 'https://cliproxy.example.com/v1/messages') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        if (url === 'https://cliproxy.example.com/v1/chat/completions') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        if (url === 'https://cliproxy.example.com/v1/responses') {
+          if (parsed.model) responsesProbeModels.push(parsed.model)
+          if (parsed.model?.includes('image')) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  message: `model ${parsed.model} is only supported on /v1/images/generations and /v1/images/edits`,
+                },
+              }),
+              { status: 503 },
+            )
+          }
+          return new Response(
+            JSON.stringify({ error: { message: "Missing required parameter: 'input'." } }),
+            { status: 400 },
+          )
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await gatewayLib.load()
+
+    const singleRes = await gatewayLib.test({
+      baseUrl: 'https://cliproxy.example.com',
+      apiKey: 'sk-cliproxy',
+      authKind: 'bearer',
+    })
+    expect(singleRes.outcome).toBe('ok')
+    expect(singleRes.protocols?.responses?.status).toBe('ok')
+    expect(singleRes.detectedEndpoints?.responses).toBe('https://cliproxy.example.com/v1')
+    expect(responsesProbeModels).toEqual(['gpt-5.4'])
+
+    // Existing provider with `gpt-6.3-astra` enabled prefers it over `gpt-5.4` and keeps Codex direct.
+    responsesProbeModels.length = 0
+    const provider = await gatewayLib.create({
+      name: 'CLIProxy Gateway',
+      endpoints: {
+        chat: 'https://cliproxy.example.com/v1',
+        responses: 'https://cliproxy.example.com/v1',
+      },
+      apiKey: 'sk-cliproxy',
+      models: [
+        {
+          id: 'gpt-6.3-astra',
+          contextWindow: 400_000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+        {
+          id: 'gpt-image-2.5-flare',
+          contextWindow: null,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+      ],
+    })
+    const existingRes = await gatewayLib.test({ providerId: provider.id })
+    expect(existingRes.outcome).toBe('ok')
+    expect(existingRes.protocols?.chat?.status).toBe('ok')
+    expect(existingRes.protocols?.responses?.status).toBe('ok')
+    expect(responsesProbeModels).toEqual(['gpt-6.3-astra'])
+    const storedProvider = gatewayLib.get(provider.id)!
+    expect(resolveProviderRoute('codex', storedProvider)).toEqual({
+      kind: 'direct',
+      protocol: 'responses',
+    })
+
+    // End-to-end Case 2: Unrecognized specialized model returns a model-specific 503 on
+    // `/v1/responses` -> probe retries the next candidate model and succeeds without downgrading.
+    const retrySeen: string[] = []
+    const retryLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        if (url === 'https://retry-gw.example.com/v1/models') {
+          return new Response(
+            JSON.stringify({
+              data: [{ id: 'gpt-canvas-2' }, { id: 'gpt-6.3-astra' }],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        const parsed = init?.body ? (JSON.parse(String(init.body)) as { model?: string }) : {}
+        if (url === 'https://retry-gw.example.com/v1/responses') {
+          if (parsed.model) retrySeen.push(parsed.model)
+          if (parsed.model === 'gpt-canvas-2') {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  message:
+                    'model gpt-canvas-2 is only supported on /v1/images/generations and /v1/images/edits',
+                },
+              }),
+              { status: 503 },
+            )
+          }
+          return new Response(
+            JSON.stringify({ error: { message: "Missing required parameter: 'input'." } }),
+            { status: 400 },
+          )
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await retryLib.load()
+
+    const retryProvider = await retryLib.create({
+      name: 'Retry Gateway',
+      endpoints: {
+        chat: 'https://retry-gw.example.com/v1',
+        responses: 'https://retry-gw.example.com/v1',
+      },
+      apiKey: 'sk-retry',
+    })
+    const retryRes = await retryLib.test({ providerId: retryProvider.id })
+    expect(retryRes.outcome).toBe('ok')
+    expect(retryRes.protocols?.responses?.status).toBe('ok')
+    expect(retrySeen).toEqual(['gpt-canvas-2', 'gpt-6.3-astra'])
+    expect(resolveProviderRoute('codex', retryLib.get(retryProvider.id)!)).toEqual({
+      kind: 'direct',
+      protocol: 'responses',
+    })
+
+    // End-to-end Case 3: Generic 503 (server outage, not model-specific) must not retry repeatedly.
+    let generic503Calls = 0
+    const outageLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://outage.example.com/v1/models') {
+          return new Response(
+            JSON.stringify({
+              data: [{ id: 'gpt-5.4' }, { id: 'gpt-6.3-astra' }],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (url === 'https://outage.example.com/v1/responses') {
+          generic503Calls += 1
+          return new Response('Service Unavailable', { status: 503 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await outageLib.load()
+
+    const outageProvider = await outageLib.create({
+      name: 'Outage Gateway',
+      endpoints: {
+        chat: 'https://outage.example.com/v1',
+        responses: 'https://outage.example.com/v1',
+      },
+      apiKey: 'sk-outage',
+    })
+    const outageRes = await outageLib.test({ providerId: outageProvider.id })
+    expect(outageRes.protocols?.responses?.status).toBe('error')
+    expect(outageRes.protocols?.responses?.httpStatus).toBe(503)
+    expect(generic503Calls).toBe(1)
   })
 })

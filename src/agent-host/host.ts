@@ -497,6 +497,7 @@ import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
 import { createHostProviderLibraryPort } from './providers/port'
+import { privateRunsFolder, sweepPrivateRuns } from './providers/private-run'
 import { hasDeviceTools } from '../device-host/discovery'
 import {
   agentProcessesFile,
@@ -2953,6 +2954,7 @@ export class AgentHost {
       sessionRouterPath: options.sessionRouterPath ?? null,
       clineHostPath: options.clineHostPath ?? null,
       claudeSettingsDir: flagSettingsFolder(options.userDataPath),
+      providerRunsDir: privateRunsFolder(options.userDataPath),
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
       ...(options.detect ? { detect: options.detect } : {}),
       ...(options.protocols ? { protocols: options.protocols } : {}),
@@ -4681,6 +4683,14 @@ export class AgentHost {
     await clearFlagSettings(flagSettingsFolder(options.userDataPath)).catch((error: unknown) =>
       writeLog('warn', 'host', `Could not clear Claude Code's settings files: ${String(error)}`),
     )
+    // Likewise the files of a session on a model provider, which hold its endpoint and headers.
+    await sweepPrivateRuns(privateRunsFolder(options.userDataPath)).catch((error: unknown) =>
+      writeLog(
+        'warn',
+        'host',
+        `Could not clear the files of sessions on model providers: ${String(error)}`,
+      ),
+    )
     const host = new AgentHost(options)
     options.onCreated?.(host)
     const [
@@ -5553,7 +5563,7 @@ export class AgentHost {
 
   /** `host:account`: updates the active Kettu account scoping artifact ownership and isolation. */
   setAccount(accountId: string | null): void {
-    this.artifacts.setAccount(accountId)
+    void this.artifacts.setAccount(accountId)
     if (accountId === this.accountId) return
     this.accountId = accountId
     this.syncWebhookRoute()
@@ -6337,7 +6347,13 @@ export class AgentHost {
    * computer's windows. False when no such window shows it.
    */
   private openSettings(sessionId: string, target: SettingsTarget): boolean {
-    const ports = this.sessions.showing(sessionId).filter((portId) => {
+    const page = this.sessions.browserSession(sessionId)
+    const candidates = new Set(this.sessions.showing(sessionId))
+    if (candidates.size === 0 && page && page !== sessionId) {
+      for (const portId of this.sessions.showing(page)) candidates.add(portId)
+    }
+    const ports = [...candidates].filter((portId) => {
+      if (!this.hub.isInteractivePort(portId)) return false
       const device = this.hub.deviceOf(portId)
       return device === null || (!target.desktop && device.browser === true)
     })
@@ -9340,8 +9356,10 @@ export class AgentHost {
         this.computerRouter.shutdown(),
         stopAgyWorker(),
       ])
+      await this.artifactService.stop()
+      await this.artifacts.flush()
+      this.artifacts.canvases.dropAll()
       await Promise.all([
-        this.artifactService.stop(),
         this.htmlPreviews.stop(),
         this.providerLibrary.flush(),
         this.projects.flush(),
@@ -9442,6 +9460,7 @@ export class AgentHost {
   private async assertOpenFolder(canonical: string): Promise<void> {
     if (
       this.scratch.contains(canonical) ||
+      this.projects.find(canonical) !== undefined ||
       this.sessions.isSessionWorktree(canonical) ||
       this.sessions.isSessionProjectPath(canonical)
     ) {

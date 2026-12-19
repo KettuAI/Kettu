@@ -1594,6 +1594,8 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
     readLiveLimits?: (existing?: readonly PlanLimit[]) => Promise<PlanLimit[] | null>
     liveRef?: { count: number }
     activeTurnRef?: { count: number }
+    logEmail?: string | null
+    restoredAccount?: { label: string; email: string | null; tier?: string }
   }) {
     const root = await tempFolder('kettu-agy-6339-')
     const program = path.join(root, 'agy')
@@ -1602,11 +1604,14 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
     await chmod(program, 0o755)
     const logDir = path.join(root, '.gemini', 'antigravity-cli', 'log')
     await mkdir(logDir, { recursive: true })
-    await writeFile(
-      path.join(logDir, 'cli-20261217_090000.log'),
-      'I1217 09:00:00.100000 1 server_oauth.go:221] applyAuthResult: email=same@example.com\n',
-      'utf8',
-    )
+    const logEmail = options.logEmail === undefined ? 'same@example.com' : options.logEmail
+    if (logEmail !== null) {
+      await writeFile(
+        path.join(logDir, 'cli-20261217_090000.log'),
+        `I1217 09:00:00.100000 1 server_oauth.go:221] applyAuthResult: email=${logEmail}\n`,
+        'utf8',
+      )
+    }
 
     const platform = process.platform === 'win32' ? 'win32' : process.platform
     const nodeRuntime = { command: process.execPath, env: {} }
@@ -1773,6 +1778,10 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
       configChanged: () => {},
     }
 
+    const restoredAccount = options.restoredAccount ?? {
+      label: 'Antigravity Starter Quota',
+      email: 'same@example.com',
+    }
     await agents.detectAll()
     agents.restore({
       version: 1,
@@ -1780,8 +1789,7 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
         antigravity: {
           account: {
             kind: 'account',
-            label: 'Antigravity Starter Quota',
-            email: 'same@example.com',
+            ...restoredAccount,
           },
           limits: [
             {
@@ -2040,6 +2048,107 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
         ?.config.find((o) => o.category === 'model')
         ?.choices?.map((c) => c.value),
     ).toEqual(['gemini-4-hydrogen'])
+
+    await ctx.agents.stopAll()
+  })
+
+  it('preserves agy email and limits when readPlan reports the same plan label with a different or added tier (#7316)', async () => {
+    const liveRef = { count: 1 }
+    const activeTurnRef = { count: 0 }
+    const runProgram = vi.fn(async () => usageRun(PAID_USAGE_JSON))
+    let reportedTier: string | undefined = '5x'
+
+    const ctx = await createUpgradeAgyHarness({
+      liveRef,
+      activeTurnRef,
+      runProgram,
+      onHiddenNewSession: (hooks, attempt) => {
+        hooks.account({
+          kind: 'account',
+          label: 'Google AI Ultra',
+          email: null,
+          ...(reportedTier ? { tier: reportedTier } : {}),
+        })
+        return {
+          sessionId: `hidden-ultra-${attempt}`,
+          config: FULL_PAID_CONFIG(),
+        }
+      },
+    })
+
+    // First probe establishes Google AI Ultra with email and tier `5x`.
+    await ctx.agents.refreshLimits('antigravity', { force: true })
+    expect(ctx.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Ultra',
+      email: 'same@example.com',
+      tier: '5x',
+    })
+    expect(ctx.agents.status('antigravity').limits).toHaveLength(2)
+
+    // Subsequent probe reporting the same plan label with a differing multiplier (`20x`) must NOT
+    // wipe `agyEmail` or clear existing limits.
+    reportedTier = '20x'
+    await ctx.agents.refreshLimits('antigravity', { force: true })
+    expect(ctx.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Ultra',
+      email: 'same@example.com',
+      tier: '20x',
+    })
+    expect(ctx.agents.status('antigravity').limits).toHaveLength(2)
+
+    // Probe omitting `tier` keeps both email and previously known tier intact.
+    reportedTier = undefined
+    await ctx.agents.refreshLimits('antigravity', { force: true })
+    expect(ctx.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Ultra',
+      email: 'same@example.com',
+      tier: '20x',
+    })
+    expect(ctx.agents.status('antigravity').limits).toHaveLength(2)
+
+    await ctx.agents.stopAll()
+  })
+
+  it('preserves a restored agy email when readPlan reports the same plan label without local log email (#7316)', async () => {
+    const liveRef = { count: 1 }
+    const activeTurnRef = { count: 0 }
+    const runProgram = vi.fn(async () => usageRun(PAID_USAGE_JSON))
+
+    const ctx = await createUpgradeAgyHarness({
+      liveRef,
+      activeTurnRef,
+      runProgram,
+      logEmail: null,
+      restoredAccount: {
+        label: 'Google AI Ultra',
+        email: 'restored@example.com',
+        tier: '5x',
+      },
+      onHiddenNewSession: (hooks, attempt) => {
+        hooks.account({
+          kind: 'account',
+          label: 'Google AI Ultra',
+          email: null,
+          tier: '5x',
+        })
+        return {
+          sessionId: `hidden-restored-${attempt}`,
+          config: FULL_PAID_CONFIG(),
+        }
+      },
+    })
+
+    await ctx.agents.refreshLimits('antigravity', { force: true })
+    expect(ctx.agents.status('antigravity').account).toEqual({
+      kind: 'account',
+      label: 'Google AI Ultra',
+      email: 'restored@example.com',
+      tier: '5x',
+    })
+    expect(ctx.agents.status('antigravity').limits).toHaveLength(2)
 
     await ctx.agents.stopAll()
   })

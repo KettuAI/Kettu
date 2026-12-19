@@ -135,15 +135,28 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
     if (result.status === 'installed') {
       void scopeOfHost(targetHostId).useMarketplaceStore.getState().loadCommunityInstalled(true)
       const remoteHost = targetHostId !== null ? resolveHostLabel(targetHostId) : null
-      toast(
-        mode === 'update'
-          ? t('themes.toast.updated', { name })
-          : remoteHost
-            ? t('multiHost.toast.themeInstalledOn', { name, host: remoteHost })
-            : t('themes.toast.installed', { name }),
-        undefined,
-        { tone: 'success' },
-      )
+      if (mode === 'update') {
+        toast(t('themes.toast.updated', { name }), undefined, { tone: 'success' })
+      } else if (remoteHost) {
+        toast(t('multiHost.toast.themeInstalledOn', { name, host: remoteHost }), undefined, {
+          tone: 'success',
+        })
+      } else {
+        const installedId = result.id
+        toast(
+          t('itemPage.theme.toastInstalledStaysOn', { name }),
+          {
+            label: t('itemPage.theme.toastUseNow'),
+            onClick: () => {
+              void useSettingsStore
+                .getState()
+                .update({ appearance: { colorTheme: installedId } })
+                .catch((error) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+            },
+          },
+          { tone: 'success' },
+        )
+      }
     }
   }
 
@@ -155,8 +168,8 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
     const mode = options?.update ? 'update' : 'install'
     setBusy(mode)
     try {
-      const effectiveOptions =
-        targetHostId === null ? options : { ...options, use: options?.use ?? false }
+      // Installing a theme never switches the active theme automatically unless `use: true` is explicitly passed.
+      const effectiveOptions = { ...options, use: options?.use ?? false }
       const result = await installMarketplaceThemeOnHost(targetHostId, listingId, effectiveOptions)
       await handleInstallResult(targetHostId, result, mode)
     } catch (error) {
@@ -184,13 +197,26 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
       } else if (result.status === 'installed') {
         void scopeOfHost(targetHostId).useMarketplaceStore.getState().loadCommunityInstalled(true)
         const remoteHost = targetHostId !== null ? resolveHostLabel(targetHostId) : null
-        toast(
-          remoteHost
-            ? t('multiHost.toast.themeInstalledOn', { name, host: remoteHost })
-            : t('themes.toast.installed', { name }),
-          undefined,
-          { tone: 'success' },
-        )
+        if (remoteHost) {
+          toast(t('multiHost.toast.themeInstalledOn', { name, host: remoteHost }), undefined, {
+            tone: 'success',
+          })
+        } else {
+          const installedId = result.id
+          toast(
+            t('itemPage.theme.toastInstalledStaysOn', { name }),
+            {
+              label: t('itemPage.theme.toastUseNow'),
+              onClick: () => {
+                void useSettingsStore
+                  .getState()
+                  .update({ appearance: { colorTheme: installedId } })
+                  .catch((error) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+              },
+            },
+            { tone: 'success' },
+          )
+        }
       }
     } catch (error) {
       toast(t('themes.installFailed', { name, reason: errorMessage(error) }), undefined, {

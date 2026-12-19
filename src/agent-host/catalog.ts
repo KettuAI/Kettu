@@ -8,6 +8,7 @@ import type {
   HarnessReason,
   InstalledCli,
   LimitsReason,
+  ModelApiReason,
   UnusedProgramReason,
 } from '@shared/agent-host'
 import type { NodeRuntime } from '@shared/host-control'
@@ -210,6 +211,8 @@ export interface AgentDefinition {
    */
   movedAccounts?: MovedAccounts
   limitsReason?: LimitsReason
+  /** Why no model API of the user's own runs on it, for its page; absent when one can. */
+  modelApi?: { unsupported: ModelApiReason }
   /**
    * Its agent sign-in methods that send their page as a URL elicitation, which opens on the client
    * that asked, so a paired device may run them.

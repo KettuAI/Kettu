@@ -25,6 +25,7 @@ import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-
 import { collectKnownFolders, insideAny, isWithin, movedPath } from '@renderer/features/files/paths'
 import { parseRootFileTabId, rootFileTabId } from '@renderer/features/files/multi-root'
 import {
+  FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS,
   invalidateAllMedia,
   invalidateMediaForProject,
 } from '@renderer/features/session/media/grants'
@@ -1117,7 +1118,7 @@ export function rewatchFiles(hostId: string | null = null): void {
 
 /** Refreshes every currently watched or session-active project root on window focus. */
 export function refreshWatchedFiles(): void {
-  invalidateAllMedia()
+  invalidateAllMedia({ minIntervalMs: FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS })
   invalidateFilePreviewCache()
   const targets = new Set<string>([...watchers.keys(), ...activeSessions.keys()])
   for (const projectPath of targets) refreshFiles(projectPath)

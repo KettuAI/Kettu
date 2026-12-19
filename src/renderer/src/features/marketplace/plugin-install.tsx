@@ -7,18 +7,19 @@ import {
   Alert02Icon,
   ArrowDown01Icon,
   AtIcon,
+  Cancel01Icon,
   CloudUploadIcon,
   GlobeIcon,
   InformationCircleIcon,
   LayoutLeftIcon,
   Link01Icon,
-  LockIcon,
   Message01Icon,
   Notification01Icon,
   PlugSocketIcon,
   Search01Icon,
   Settings01Icon,
   Shield01Icon,
+  ViewIcon,
   Wrench01Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
@@ -98,26 +99,28 @@ export function Line({
   icon: IconSvgElement
   title: ReactNode
   note?: ReactNode
-  risk?: 'high'
+  risk?: 'high' | 'caution'
   tag?: ReactNode
   end?: ReactNode
 }) {
   return (
-    <div className="k-mkt-item k-plug-line" data-risk={risk}>
-      <Icon icon={icon} size={15} />
-      <span>
-        <b>
-          {title}
-          {tag}
-        </b>
-        {note && <small>{note}</small>}
+    <div className="mx-sheet-li" data-risk={risk}>
+      <span className="mx-sheet-li__ic" aria-hidden="true">
+        <Icon icon={icon} size={15} />
       </span>
+      <div>
+        <div className="mx-sheet-li__t">
+          <span>{title}</span>
+          {tag}
+        </div>
+        {note && <div className="mx-sheet-li__s">{note}</div>}
+      </div>
       {end && <span className="k-plug-line__end">{end}</span>}
     </div>
   )
 }
 
-/** A titled list of lines on the card's ground. */
+/** A titled list of lines on the sheet's soft panel. */
 export function Group({
   heading,
   icon,
@@ -128,34 +131,59 @@ export function Group({
   children: ReactNode
 }) {
   return (
-    <section className="k-plug-group">
-      <h3>
-        {icon && <Icon icon={icon} size={13} />}
-        {heading}
-      </h3>
-      <div className="k-mkt-list">{children}</div>
+    <section className="mx-sheet-sec">
+      <div className="mx-sheet-lbl">
+        <span>
+          {icon && <Icon icon={icon} size={13} />}
+          {heading}
+        </span>
+      </div>
+      <div className="mx-sheet-list">{children}</div>
     </section>
   )
 }
 
-/** A permission as the card lists it; the high ones in red with their tag. */
+/** A permission as the consent sheet lists it; caution and high risk carry inline risk labels. */
 export function PermissionLine({ row }: { row: PermissionRow }) {
   const { t } = useTranslation('marketplace')
   const high = row.risk === 'high'
+  const caution = row.risk === 'caution'
+  const icon = row.domain
+    ? GlobeIcon
+    : row.permission.includes('session') || row.permission.includes('read')
+      ? ViewIcon
+      : high
+        ? Shield01Icon
+        : InformationCircleIcon
   return (
     <Line
-      icon={row.domain ? GlobeIcon : high ? Shield01Icon : InformationCircleIcon}
-      risk={high ? 'high' : undefined}
+      icon={icon}
+      risk={high ? 'high' : caution ? 'caution' : undefined}
       title={
-        <>
-          {t(row.nameKey as 'plugin.permission.tools.name')}
-          {row.domain && <span className="k-plug-domain">{row.domain}</span>}
-        </>
+        row.domain
+          ? t('installSheet.plugin.connectDomainTitle', { domain: row.domain })
+          : t(row.nameKey as 'plugin.permission.tools.name')
       }
-      tag={high ? <span className="k-plug-high">{t('plugin.risk.high')}</span> : undefined}
-      note={t(row.descriptionKey as 'plugin.permission.tools.description', {
-        domain: row.domain ?? undefined,
-      })}
+      tag={
+        high ? (
+          <span className="mx-risk">
+            <Icon icon={Alert02Icon} size={12} />
+            <span>{t('plugin.risk.high')}</span>
+          </span>
+        ) : caution ? (
+          <span className="mx-risk" data-tone="warn">
+            <Icon icon={Alert02Icon} size={12} />
+            <span>{t('plugin.risk.caution')}</span>
+          </span>
+        ) : undefined
+      }
+      note={
+        row.domain
+          ? t('installSheet.plugin.connectDomainDetail')
+          : t(row.descriptionKey as 'plugin.permission.tools.description', {
+              domain: row.domain ?? undefined,
+            })
+      }
     />
   )
 }
@@ -326,7 +354,7 @@ function AddsLines({ contents }: { contents: PluginContents }) {
       />,
     )
   }
-  return lines.length > 0 ? <Group heading={t('plugin.holds.heading')}>{lines}</Group> : null
+  return lines.length > 0 ? <Group heading={t('installSheet.plugin.itAdds')}>{lines}</Group> : null
 }
 
 /** Where its MCP servers connect, or what they run. */
@@ -366,6 +394,7 @@ function useByline(plan: PluginPlan, meta: PluginMeta, remoteHost: string | null
         : t('plugin.install.fromFolder')
   return [
     from,
+    t('kind.plugin'),
     contents.version,
     source.kind === 'local' ? t('plugin.install.dev') : null,
     remoteHost,
@@ -379,12 +408,40 @@ function ConsentHeader({
   meta,
   title,
   line,
+  onClose,
 }: {
   contents: PluginContents
   meta: PluginMeta
   title: string
   line: string
+  onClose?: () => void
 }) {
+  const { t } = useTranslation('common')
+  if (onClose) {
+    return (
+      <header className="mx-sheet-head">
+        <ItemTile
+          subject={kettuPluginSubject({
+            name: contents.name,
+            official: meta.official,
+            icon: contents.icon,
+          })}
+        />
+        <div className="mx-sheet-head__text">
+          <h2 className="mx-sheet-head__title">{title}</h2>
+          {line && <p className="mx-sheet-head__sub">{line}</p>}
+        </div>
+        <button
+          type="button"
+          className="mx-sheet-head__close"
+          aria-label={t('actions.close')}
+          onClick={onClose}
+        >
+          <Icon icon={Cancel01Icon} size={16} />
+        </button>
+      </header>
+    )
+  }
   return (
     <SettingsDialogHeader
       title={
@@ -463,7 +520,7 @@ export function PluginConsent({
         if (!open && !busy) close()
       }}
     >
-      <SettingsDialogContent>
+      <SettingsDialogContent className="mx-sheet-dialog">
         <ConsentHeader
           contents={contents}
           meta={meta}
@@ -471,13 +528,19 @@ export function PluginConsent({
             name,
           })}
           line={byline}
+          onClose={() => !busy && close()}
         />
-        <SettingsDialogBody className="k-plug-body">
+        <div className="mx-sheet-body">
           {plan.blocked && (
-            <p className="k-plug-problem" role="alert" data-selectable="">
-              <Icon icon={Alert02Icon} size={14} />
-              {plan.blocked}
-            </p>
+            <div className="mx-errbox" role="alert">
+              <span className="mx-errbox__ic" aria-hidden="true">
+                <Icon icon={Alert02Icon} size={16} />
+              </span>
+              <div className="mx-errbox__body">
+                <b>{t('installSheet.plugin.blockedTitle', { name })}</b>
+                <p data-selectable="">{plan.blocked}</p>
+              </div>
+            </div>
           )}
           <AddsLines contents={contents} />
           {plan.skipped?.map((skill) => (
@@ -488,7 +551,7 @@ export function PluginConsent({
           ))}
           <ConnectsLines contents={contents} />
           {contents.script && (
-            <Group heading={t('plugin.script.heading')} icon={SCRIPT_ICON}>
+            <Group heading={t('installSheet.plugin.itsScriptCan')}>
               {rows.length > 0 ? (
                 rows.map((row) => <PermissionLine key={row.permission} row={row} />)
               ) : (
@@ -508,31 +571,44 @@ export function PluginConsent({
               {t('plugin.note.warnings', { list: contents.warnings.slice(0, 3).join('; ') })}
             </p>
           )}
-          <div className="k-plug-note">
-            <Icon icon={contents.script ? LockIcon : InformationCircleIcon} size={15} />
-            <span>{t(contents.script ? 'plugin.note.script' : 'plugin.note.noScript')}</span>
-          </div>
           {error && (
-            <p className="k-plug-problem" role="alert" data-selectable="">
-              <Icon icon={Alert02Icon} size={14} />
-              {t('plugin.install.failed', { error })}
-            </p>
+            <div className="mx-errbox" role="alert">
+              <span className="mx-errbox__ic" aria-hidden="true">
+                <Icon icon={Alert02Icon} size={16} />
+              </span>
+              <div className="mx-errbox__body">
+                <b>{t('installSheet.plugin.failedTitle', { name })}</b>
+                <p data-selectable="">{error}</p>
+              </div>
+            </div>
           )}
-        </SettingsDialogBody>
-        <SettingsDialogFooter>
-          <SetButton size="md" variant="ghost" disabled={busy} onClick={close}>
-            {t('common:actions.cancel')}
-          </SetButton>
-          <SetButton
-            size="md"
-            variant="primary"
-            loading={busy}
-            disabled={plan.blocked !== null}
-            onClick={() => void install()}
-          >
-            {t('install.submit')}
-          </SetButton>
-        </SettingsDialogFooter>
+        </div>
+        <div className="mx-sheet-foot">
+          <span className="mx-sheet-foot__note">
+            <Icon icon={contents.script ? Shield01Icon : InformationCircleIcon} size={14} />
+            <span>
+              {t(
+                contents.script
+                  ? 'installSheet.plugin.runsInSandbox'
+                  : 'installSheet.plugin.noScriptRuns',
+              )}
+            </span>
+          </span>
+          <div className="mx-sheet-foot__acts">
+            <SetButton size="md" variant="ghost" disabled={busy} onClick={close}>
+              {t('common:actions.cancel')}
+            </SetButton>
+            <SetButton
+              size="md"
+              variant="primary"
+              loading={busy}
+              disabled={plan.blocked !== null}
+              onClick={() => void install()}
+            >
+              {t('install.submit')}
+            </SetButton>
+          </div>
+        </div>
       </SettingsDialogContent>
     </Dialog>
   )

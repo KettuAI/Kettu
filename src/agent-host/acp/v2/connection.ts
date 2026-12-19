@@ -171,6 +171,7 @@ import {
   describeAgyForm,
   OpenAsks,
 } from '../agy-questions'
+import { DROID_ELICITATION, askDroidInCard, describeDroidForm } from '../droid-questions'
 import { OMP_AUTO_MODE } from '../omp-access'
 import {
   OMP_ELICITATION,
@@ -216,6 +217,11 @@ const V2_OMP_CLIENT_CAPABILITIES = {
   elicitation: OMP_ELICITATION,
 }
 
+const V2_DROID_CLIENT_CAPABILITIES = {
+  ...V2_CLIENT_CAPABILITIES,
+  elicitation: DROID_ELICITATION,
+}
+
 const V2_GOOSE_CLIENT_CAPABILITIES = {
   ...V2_CLIENT_CAPABILITIES,
   _meta: { ...V2_CLIENT_CAPABILITIES._meta, goose: { customNotifications: true } },
@@ -234,6 +240,7 @@ export function v2ClientCapabilities(agentId?: AgentId): Record<string, unknown>
   const harness = agentId ? harnessOf(agentId) : undefined
   if (harness === 'antigravity') return V2_AGY_CLIENT_CAPABILITIES
   if (harness === 'omp') return V2_OMP_CLIENT_CAPABILITIES
+  if (harness === 'droid') return V2_DROID_CLIENT_CAPABILITIES
   if (harness === 'goose') return V2_GOOSE_CLIENT_CAPABILITIES
   if (harness === 'cursor') return V2_CURSOR_CLIENT_CAPABILITIES
   return V2_CLIENT_CAPABILITIES
@@ -533,6 +540,7 @@ export class AcpV2Connection implements AgentConnection {
   private readonly codebuddySyncInFlight = new Map<string, Promise<CodebuddyModelSyncResult>>()
   private readonly openAsks = new OpenAsks()
   private ompElicitationSeq = 0
+  private droidElicitationSeq = 0
   private version: string | null = null
   private canCloseSession = false
   private fullAccess = false
@@ -564,6 +572,11 @@ export class AcpV2Connection implements AgentConnection {
   /** 判断当前 ACP v2 连接是否属于 OMP（含多账号实例）。 */
   private get omp(): boolean {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'omp'
+  }
+
+  /** Whether this connection belongs to Factory Droid, including its added agents. */
+  private get droid(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'droid'
   }
 
   private get codebuddy(): boolean {
@@ -745,6 +758,29 @@ export class AcpV2Connection implements AgentConnection {
             hooks.ignored(sessionId, detail)
             hooks.log('warn', detail, { sessionId, keys: info.keys })
             throw RequestError.invalidParams(undefined, detail)
+          }
+        }
+        if (this.droid && asked && typeof sessionId === 'string') {
+          const answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
+            askDroidInCard(ctx.params, {
+              fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
+              target: asked,
+              signal,
+              agentName: this.hooks.name,
+              log: (message) => hooks.log('info', message, { sessionId }),
+            }),
+          )
+          if (answer) return toV2ElicitationResponse(answer)
+          if (ctx.params.mode === 'form') {
+            const info = describeDroidForm(ctx.params)
+            const detail = `unrecognized droid form elicitation (toolCallId=${info.toolCallId ?? 'none'}, keys=${info.keys.join(',') || 'none'})`
+            hooks.ignored(sessionId, detail)
+            hooks.log('warn', detail, {
+              sessionId,
+              toolCallId: info.toolCallId,
+              keys: info.keys,
+            })
+            return { action: 'decline' as const }
           }
         }
         const page = requestUrlElicitation(ctx.params)

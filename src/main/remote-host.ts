@@ -583,19 +583,22 @@ export class RemoteHost {
     return answer.tunnel
   }
 
-  /** 关闭一条内置客户端端口隧道。 */
+  /** Closes a built-in client-side port tunnel. */
   async closeClientTunnel(tunnelId: string): Promise<void> {
     if (!this.host) return
     const answer = await this.request(
       (requestId) => ({ type: 'remote-host:client-tunnel-close', requestId, tunnelId }),
       5_000,
     )
-    if (answer?.type === 'remote-host:client-tunnel-result' && !answer.ok) {
+    if (answer?.type !== 'remote-host:client-tunnel-result') {
+      throw new Error('Timed out closing port tunnel')
+    }
+    if (!answer.ok) {
       throw new Error(answer.error || 'Could not close port tunnel')
     }
   }
 
-  /** 查询当前打开的内置客户端端口隧道列表。 */
+  /** Lists currently open built-in client-side port tunnels. */
   async listClientTunnels(hostId?: string): Promise<ClientForwardTunnel[]> {
     if (!this.host) return []
     const answer = await this.request(
@@ -607,7 +610,7 @@ export class RemoteHost {
       5_000,
     )
     if (answer?.type !== 'remote-host:client-tunnels-list' || !Array.isArray(answer.tunnels)) {
-      return []
+      throw new Error('Timed out listing port tunnels')
     }
     return answer.tunnels
   }
