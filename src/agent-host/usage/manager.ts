@@ -25,6 +25,8 @@ import {
 import type { LogFn } from '../storage'
 import {
   AntigravitySubagentUsageCollector,
+  type AntigravitySessionUsageSnapshot,
+  type AntigravitySessionUsageTarget,
   type AntigravitySubagentUsageTarget,
 } from './antigravity-subagents'
 import type { DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
@@ -327,6 +329,43 @@ export class UsageManager {
         `Could not read per-turn usage for session ${sessionId}: ${(error as Error).message}`,
       )
       return {}
+    }
+  }
+
+  /**
+   * Returns aggregated Kettu-recorded usage for an Antigravity subagent stored under
+   * `ob-sub:<agentId>:<acpSessionId>:` keys.
+   */
+  async subagentTurnUsage(agentId: AgentId, acpSessionId: string): Promise<TurnUsage | null> {
+    const { store } = this.deps
+    if (!store || this.unavailable || !acpSessionId.trim()) return null
+    try {
+      return await store.subagentTurnUsage(agentId, acpSessionId)
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not read subagent usage for ${agentId}/${acpSessionId}: ${(error as Error).message}`,
+      )
+      return null
+    }
+  }
+
+  /**
+   * Reads an Antigravity session's current on-disk cumulative tokens and API-estimated cost
+   * without writing to `usage.db` (used for live `waitingBackground` parents and subagent fallback).
+   */
+  async readAntigravitySessionSnapshot(
+    target: AntigravitySessionUsageTarget,
+  ): Promise<AntigravitySessionUsageSnapshot | null> {
+    if (this.stopped) return null
+    try {
+      return await this.agySubagents.readSessionSnapshot(target)
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not read Antigravity session snapshot for ${target.acpSessionId}: ${(error as Error).message}`,
+      )
+      return null
     }
   }
 

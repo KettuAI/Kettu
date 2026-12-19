@@ -303,6 +303,75 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
 
     mock.connection.close()
   })
+
+  it('adopts streamed ### Quota chunks when agy 1.6.0 hangs without replying to session/prompt (#7227)', async () => {
+    let seq = 0
+    let cancelCalled = false
+    const app = agent({ name: 'Antigravity ACP Server' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          sessionCapabilities: { close: {}, list: {}, resume: {}, load: {} },
+        },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.0' },
+      }))
+      .onRequest(methods.agent.session.new, () => {
+        seq++
+        return {
+          sessionId: `agy-s-${seq}`,
+          configOptions: [],
+          _meta: { 'sh.kettu/session-process': { pid: 4242, startedAt: 1000 } },
+        }
+      })
+      .onNotification(methods.agent.session.cancel, () => {
+        cancelCalled = true
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        const p = ctx.params as {
+          sessionId: string
+          prompt: Array<{ type: string; text?: string }>
+        }
+        const text = p.prompt.map((b) => b.text ?? '').join('')
+        if (text.trim() === '/usage') {
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId: p.sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: USAGE_MARKDOWN_1 },
+            },
+          })
+          // Simulate agy 1.6.0 hanging indefinitely without resolving session/prompt.
+          return await new Promise<never>(() => {})
+        }
+        return { stopReason: 'end_turn' as const }
+      })
+      .onRequest(methods.agent.session.close, () => ({}))
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+    })
+    try {
+      await connection.initialize('1.0.0')
+      const { target } = makeTarget()
+      const main = await connection.newSession('/repo', {})
+      connection.register(main.sessionId, target)
+
+      const startedAt = Date.now()
+      const limits = await connection.readLiveLimits!()
+      const elapsedMs = Date.now() - startedAt
+      expect(elapsedMs).toBeLessThan(3_000)
+      expect(limits).toHaveLength(2)
+      expect(limits?.find((l) => l.window === 'five_hour_gemini_models')?.usedPercent).toBe(25)
+      expect(cancelCalled).toBe(true)
+    } finally {
+      connection.close()
+    }
+  })
 })
 
 describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flush', () => {
@@ -1161,6 +1230,65 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(28)
 
     await agents.stopAll()
+  })
+
+  it('retries ACP /usage after the 5-minute cooldown during continuous busy sessions instead of locking out permanently (#7227)', async () => {
+    const busyRef = { count: 1 }
+    const activeTurnRef = { count: 1 }
+    const liveRef = { count: 1 }
+    let clock = 1_765_100_000_000
+    let attempt = 0
+    const readLiveLimits = vi.fn(async (): Promise<PlanLimit[] | null> => {
+      attempt++
+      if (attempt === 1) return null
+      return [
+        {
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 14,
+          resetsAt: clock + 4 * 3_600_000,
+          state: 'ok',
+          observedAt: clock,
+        },
+      ]
+    })
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      return { code: 0, signal: null, timedOut: false, aborted: false, output, stdout: '{}' }
+    })
+
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      const agents = await createAgyManager({
+        version: '1.6.0',
+        busyRef,
+        liveRef,
+        activeTurnRef,
+        readLiveLimits,
+        runProgram,
+      })
+
+      // First busy attempt fails transiently (e.g. startup ensureGuest race) and defers.
+      await agents.refreshLimits('antigravity')
+      expect(readLiveLimits).toHaveBeenCalledTimes(1)
+      expect(runProgram).not.toHaveBeenCalled()
+
+      // Still inside cooldown (+2m): stays deferred.
+      clock += 2 * 60_000
+      await agents.refreshLimits('antigravity')
+      expect(readLiveLimits).toHaveBeenCalledTimes(1)
+
+      // Past 5-minute cooldown (+4m more = +6m total): retries ACP /usage even while still busy.
+      clock += 4 * 60_000
+      await agents.refreshLimits('antigravity')
+      expect(readLiveLimits).toHaveBeenCalledTimes(2)
+      expect(runProgram).not.toHaveBeenCalled()
+      expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(14)
+
+      await agents.stopAll()
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 })
 

@@ -882,7 +882,11 @@ import {
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
 import { markPageDigested } from './threads/digest'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
-import type { AntigravitySubagentUsageTarget } from './usage/antigravity-subagents'
+import type {
+  AntigravitySessionUsageSnapshot,
+  AntigravitySessionUsageTarget,
+  AntigravitySubagentUsageTarget,
+} from './usage/antigravity-subagents'
 import { normalizeModel, priceFor, type UsageRow } from './usage/model'
 import { buildTurnUsage, recordRows } from './usage/record'
 
@@ -1363,6 +1367,12 @@ export interface SessionManagerDeps {
     recordAntigravitySubagents?(
       target: AntigravitySubagentUsageTarget,
     ): Promise<Record<string, TokenTotals>>
+    /** Reads aggregated Antigravity subagent usage stored under `ob-sub:` keys, for cost estimates. */
+    subagentTurnUsage?(agentId: AgentId, acpSessionId: string): Promise<TurnUsage | null>
+    /** Reads cumulative Antigravity tokens and estimated cost from disk without writing to the DB. */
+    readAntigravitySessionSnapshot?(
+      target: AntigravitySessionUsageTarget,
+    ): Promise<AntigravitySessionUsageSnapshot | null>
   }
   /** Reads how long a session's prompt cache lasts from the agent's own transcript. */
   cacheTtl?: CacheTtlReader
@@ -24323,14 +24333,88 @@ export class SessionManager {
     const stored =
       storedIds.length > 0 && this.deps.threads ? await this.deps.threads.usages(storedIds) : {}
     const turnUsageReader = this.deps.usage?.sessionTurnUsage
+    const subagentUsageReader = this.deps.usage?.subagentTurnUsage
+    const agySnapshotReader = this.deps.usage?.readAntigravitySessionSnapshot
+
+    const enrichAntigravityUsage = async (
+      record: SessionRecord | undefined,
+      base: SessionUsage | null,
+      estimated: SessionUsageCost | null,
+      waitingBackground: boolean,
+    ): Promise<{ base: SessionUsage | null; estimated: SessionUsageCost | null }> => {
+      if (!record || harnessOf(record.agentId) !== 'antigravity' || !record.acpSessionId) {
+        return { base, estimated }
+      }
+      const agentId = record.agentId
+      let nextBase = base
+      let nextEstimated = estimated
+      const hasReported = hasReportedSessionCost(nextBase?.cost, agentId)
+
+      // 1. Antigravity subagents write rows under `ob-sub:<agentId>:<acpSessionId>:` rather than `ob:<kettuSessionId>:`.
+      if (record.origin === 'subagent' && !hasReported && !nextEstimated && subagentUsageReader) {
+        const subUsage = await subagentUsageReader(agentId, record.acpSessionId).catch(() => null)
+        if (subUsage) {
+          nextEstimated = estimateSessionCostFromTurns([subUsage])
+        }
+      }
+
+      // 2. Backfill cumulative tokens & estimated cost from on-disk trajectory when:
+      //    - an Antigravity parent is in `waitingBackground` (mid-turn while subagents run) or missing tokens, or
+      //    - an Antigravity subagent still has missing tokens or missing estimated cost.
+      const needsSnapshot =
+        record.origin === 'subagent'
+          ? !nextBase?.tokens || (!hasReported && !nextEstimated)
+          : waitingBackground || !nextBase?.tokens
+      if (needsSnapshot && agySnapshotReader) {
+        const configDir =
+          record.configDir ??
+          this.deps.agents.runningConfig?.(agentId)?.chosen ??
+          this.deps.agents.environmentConfig?.(agentId) ??
+          null
+        const snapshot = await agySnapshotReader({
+          agentId,
+          configDir,
+          acpSessionId: record.acpSessionId,
+          project: record.projectPath,
+        }).catch(() => null)
+        if (snapshot) {
+          const prevTotal = nextBase?.tokens?.total ?? 0
+          const grew = snapshot.totals.total > prevTotal
+          if (!nextBase?.tokens || grew) {
+            nextBase = {
+              used: nextBase?.used ?? 0,
+              size: nextBase?.size ?? 0,
+              cost: nextBase?.cost ?? null,
+              tokens: snapshot.totals,
+              ...(nextBase?.cache ? { cache: nextBase.cache } : {}),
+              ...(nextBase?.pending ? { pending: true } : {}),
+            }
+          }
+          if (!hasReported && snapshot.costUsd !== null && (grew || !nextEstimated)) {
+            nextEstimated = {
+              amount: snapshot.costUsd,
+              currency: 'USD',
+              source: 'estimated',
+            }
+          }
+        }
+      }
+      return { base: nextBase, estimated: nextEstimated }
+    }
+
     return await Promise.all(
       unique.map(async (sessionId) => {
         const live = this.live.get(sessionId)
         if (live) {
           const agentId = live.record.agentId
           const raw = live.thread.session.usage
+          const waitingBackground = live.thread.session.waitingBackground === true
           if (raw && hasReportedSessionCost(raw.cost, agentId)) {
-            return { sessionId, usage: resolveSessionUsageCost(raw, null, { agentId }) }
+            const enriched = await enrichAntigravityUsage(live.record, raw, null, waitingBackground)
+            return {
+              sessionId,
+              usage: resolveSessionUsageCost(enriched.base, enriched.estimated, { agentId }),
+            }
           }
           let estimated: SessionUsageCost | null = null
           if (live.partial) {
@@ -24360,16 +24444,30 @@ export class SessionManager {
               estimated = estimateSessionCostFromTurns(Object.values(byTurn))
             }
           }
-          return { sessionId, usage: resolveSessionUsageCost(raw, estimated, { agentId }) }
+          const enriched = await enrichAntigravityUsage(
+            live.record,
+            raw,
+            estimated,
+            waitingBackground,
+          )
+          return {
+            sessionId,
+            usage: resolveSessionUsageCost(enriched.base, enriched.estimated, { agentId }),
+          }
         }
-        const agentId = this.records.get(sessionId)?.agentId ?? null
+        const record = this.records.get(sessionId)
+        const agentId = record?.agentId ?? null
         const storedUsage = stored[sessionId] ?? null
         if (
           storedUsage &&
           hasValidSessionCost(storedUsage.cost) &&
           !isPlaceholderSessionCost(storedUsage.cost, agentId)
         ) {
-          return { sessionId, usage: resolveSessionUsageCost(storedUsage, null, { agentId }) }
+          const enriched = await enrichAntigravityUsage(record, storedUsage, null, false)
+          return {
+            sessionId,
+            usage: resolveSessionUsageCost(enriched.base, enriched.estimated, { agentId }),
+          }
         }
         let estimated: SessionUsageCost | null = null
         if (turnUsageReader) {
@@ -24378,7 +24476,11 @@ export class SessionManager {
           )
           estimated = estimateSessionCostFromTurns(Object.values(byTurn))
         }
-        return { sessionId, usage: resolveSessionUsageCost(storedUsage, estimated, { agentId }) }
+        const enriched = await enrichAntigravityUsage(record, storedUsage, estimated, false)
+        return {
+          sessionId,
+          usage: resolveSessionUsageCost(enriched.base, enriched.estimated, { agentId }),
+        }
       }),
     )
   }

@@ -484,6 +484,78 @@ describe('UsageDb.sessionTurnUsage', () => {
       await store.close()
     }
   })
+
+  it('aggregates Antigravity ob-sub:<agentId>:<acpSessionId>: rows via subagentTurnUsage for cost estimation (#7521)', async () => {
+    const file = tempFile()
+    const db = UsageDb.open(file, () => {})
+    try {
+      const at = Date.UTC(2026, 11, 18, 12, 0, 0)
+      db.write([
+        {
+          key: 'ob-sub:antigravity:child-uuid-1:1',
+          source: 'kettu',
+          agentId: 'antigravity',
+          sessionId: 'child-uuid-1',
+          project: '/repo',
+          model: 'gemini-3-pro',
+          at,
+          input: 100_000,
+          output: 20_000,
+          reasoning: null,
+          cacheRead: 50_000,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+        {
+          key: 'ob-sub:antigravity:child-uuid-1:2',
+          source: 'kettu',
+          agentId: 'antigravity',
+          sessionId: 'child-uuid-1',
+          project: '/repo',
+          model: 'gemini-3-pro',
+          at: at + 1000,
+          input: 50_000,
+          output: 10_000,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+        {
+          key: 'ob-sub:antigravity:child-uuid-2:1',
+          source: 'kettu',
+          agentId: 'antigravity',
+          sessionId: 'child-uuid-2',
+          project: '/repo',
+          model: 'gemini-3-pro',
+          at: at + 2000,
+          input: 999_000,
+          output: 100_000,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+      ])
+
+      const sub = db.subagentTurnUsage('antigravity', 'CHILD-UUID-1')
+      expect(sub).not.toBeNull()
+      expect(sub!.models).toHaveLength(1)
+      expect(sub!.models[0]).toMatchObject({
+        model: 'gemini-3-pro',
+        input: 150_000,
+        output: 30_000,
+        cacheRead: 50_000,
+      })
+      expect(sub!.costUsd).toBeGreaterThan(0)
+      expect(db.subagentTurnUsage('antigravity', 'missing-child')).toBeNull()
+    } finally {
+      db.close()
+    }
+  })
 })
 
 describe('placeholder model overwrite and usage.db v5 migration', () => {
