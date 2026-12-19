@@ -8,6 +8,7 @@ import {
   type AcpProviderLaunchInput,
   type ProviderUserContext,
 } from './acp-launch'
+import { appendUrlPath, trimSlashes, withoutVersion, withVersion } from './acp-launch-common'
 import { PRIVATE_DIR_TOKEN } from './private-run'
 
 // A parsed settings file, read by path in the assertions below.
@@ -96,6 +97,63 @@ describe('goose', () => {
 
   it('gives a provider without a key a placeholder, since it wants one set', () => {
     expect(launch('goose', 'chat', { token: null }).env.OPENAI_API_KEY).toBe('local-no-key')
+  })
+
+  it('preserves query parameters on OpenAI paths instead of silently dropping them', () => {
+    const chat = launch('goose', 'chat', {
+      baseUrl: 'https://example.org/proxy/v1?api-version=2025-01-01',
+      model: 'demo',
+      token: null,
+      authKind: 'none',
+    })
+    expect(chat.env.OPENAI_HOST).toBe('https://example.org')
+    expect(chat.env.OPENAI_BASE_PATH).toBe('proxy/v1/chat/completions?api-version=2025-01-01')
+    expect(new URL(chat.env.OPENAI_BASE_PATH, chat.env.OPENAI_HOST).toString()).toBe(
+      'https://example.org/proxy/v1/chat/completions?api-version=2025-01-01',
+    )
+
+    const trailingSlash = launch('goose', 'chat', {
+      baseUrl: 'https://example.org/proxy/v1/?api-version=2025-01-01&tier=fast',
+    })
+    expect(trailingSlash.env.OPENAI_BASE_PATH).toBe(
+      'proxy/v1/chat/completions?api-version=2025-01-01&tier=fast',
+    )
+
+    const responses = launch('goose', 'responses', {
+      baseUrl: 'https://example.org/proxy/v1?api-version=2025-01-01',
+    })
+    expect(responses.env.OPENAI_BASE_PATH).toBe('proxy/v1/responses?api-version=2025-01-01')
+
+    const rootResponses = launch('goose', 'responses', {
+      baseUrl: 'https://example.org?api-version=2025-01-01',
+    })
+    expect(rootResponses.env.OPENAI_BASE_PATH).toBe('/responses?api-version=2025-01-01')
+    expect(
+      new URL(rootResponses.env.OPENAI_BASE_PATH, rootResponses.env.OPENAI_HOST).toString(),
+    ).toBe('https://example.org/responses?api-version=2025-01-01')
+  })
+
+  it('rejects query parameters that Goose cannot carry directly instead of dropping or mangling them', () => {
+    expect(() =>
+      launch('goose', 'anthropic', {
+        baseUrl: 'https://example.org/anthropic?api-version=2025-01-01',
+      }),
+    ).toThrow('query parameters')
+    expect(() =>
+      launch('goose', 'gemini', {
+        baseUrl: 'https://example.org/v1beta?api-version=2025-01-01',
+      }),
+    ).toThrow('query parameters')
+    expect(() =>
+      launch('goose', 'chat', {
+        baseUrl: 'https://example.org/proxy/v1?scope=a/',
+      }),
+    ).toThrow('query string')
+    expect(() =>
+      launch('goose', 'chat', {
+        baseUrl: 'https://example.org/proxy/v1?next=/responses',
+      }),
+    ).toThrow('query string')
   })
 })
 
@@ -279,6 +337,92 @@ describe('junie', () => {
     expect(profile(built).efforts).toEqual(['low', 'medium', 'high'])
     expect(profile(built).defaultEffort).toBe('medium')
     expect(profile(launch('junie', 'responses'))).not.toHaveProperty('efforts')
+  })
+
+  it('appends endpoint paths to URL.pathname while preserving query parameters across protocols', () => {
+    const chat = profile(
+      launch('junie', 'chat', {
+        baseUrl: 'https://example.org/proxy/v1?api-version=2025-01-01',
+        model: 'demo',
+        token: null,
+        authKind: 'none',
+      }),
+    )
+    expect(chat.baseUrl).toBe(
+      'https://example.org/proxy/v1/chat/completions?api-version=2025-01-01',
+    )
+    const parsedChat = new URL(chat.baseUrl as string)
+    expect(parsedChat.pathname).toBe('/proxy/v1/chat/completions')
+    expect(parsedChat.search).toBe('?api-version=2025-01-01')
+
+    expect(
+      profile(
+        launch('junie', 'chat', {
+          baseUrl: 'https://example.org/proxy/v1/?api-version=2025-01-01&tier=fast',
+        }),
+      ).baseUrl,
+    ).toBe('https://example.org/proxy/v1/chat/completions?api-version=2025-01-01&tier=fast')
+
+    expect(
+      profile(
+        launch('junie', 'responses', {
+          baseUrl: 'https://example.org/proxy/v1?api-version=2025-01-01',
+        }),
+      ).baseUrl,
+    ).toBe('https://example.org/proxy/v1/responses?api-version=2025-01-01')
+
+    expect(
+      profile(
+        launch('junie', 'anthropic', {
+          baseUrl: 'https://example.org/proxy?api-version=2025-01-01',
+        }),
+      ).baseUrl,
+    ).toBe('https://example.org/proxy/v1/messages?api-version=2025-01-01')
+
+    expect(
+      profile(
+        launch('junie', 'anthropic', {
+          baseUrl: 'https://example.org/proxy/v1?api-version=2025-01-01',
+        }),
+      ).baseUrl,
+    ).toBe('https://example.org/proxy/v1/messages?api-version=2025-01-01')
+
+    expect(
+      profile(
+        launch('junie', 'gemini', {
+          baseUrl: 'https://generativelanguage.example.com/v1beta?api-version=2025-01-01',
+          model: 'models/gemini-x',
+        }),
+      ).baseUrl,
+    ).toBe(
+      'https://generativelanguage.example.com/v1beta/models/gemini-x:generateContent?api-version=2025-01-01',
+    )
+  })
+})
+
+describe('acp-launch-common URL helpers', () => {
+  it('manipulates pathname without corrupting or dropping query parameters', () => {
+    expect(trimSlashes('https://example.org/proxy/v1/?api-version=2025-01-01')).toBe(
+      'https://example.org/proxy/v1?api-version=2025-01-01',
+    )
+    expect(trimSlashes('https://example.org/proxy/v1?scope=a/')).toBe(
+      'https://example.org/proxy/v1?scope=a/',
+    )
+    expect(appendUrlPath('https://example.org?api-version=2025-01-01', 'chat/completions')).toBe(
+      'https://example.org/chat/completions?api-version=2025-01-01',
+    )
+    expect(withVersion('https://example.org/proxy?api-version=2025-01-01')).toBe(
+      'https://example.org/proxy/v1?api-version=2025-01-01',
+    )
+    expect(withVersion('https://example.org/proxy/v1?api-version=2025-01-01')).toBe(
+      'https://example.org/proxy/v1?api-version=2025-01-01',
+    )
+    expect(withoutVersion('https://example.org/proxy/v1?api-version=2025-01-01')).toBe(
+      'https://example.org/proxy?api-version=2025-01-01',
+    )
+    expect(withoutVersion('https://example.org/proxy?tag=/v1')).toBe(
+      'https://example.org/proxy?tag=/v1',
+    )
   })
 })
 

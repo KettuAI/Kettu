@@ -39,22 +39,61 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function stripTrailingSlash(url: string): string {
-  return url.replace(/\/+$/, '')
+function rewriteEndpointPath(
+  rawUrl: string,
+  transform: (pathname: string) => string,
+  extraQuery?: Readonly<Record<string, string>>,
+): string {
+  const trimmed = rawUrl.trim()
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    const fallback = transform(trimmed.replace(/\/+$/, ''))
+    if (!extraQuery) return fallback
+    const params = new URLSearchParams(extraQuery).toString()
+    return params ? `${fallback}${fallback.includes('?') ? '&' : '?'}${params}` : fallback
+  }
+  const nextPath = transform(parsed.pathname.replace(/\/+$/, '')).replace(/\/+$/, '')
+  const normalizedPath = nextPath && !nextPath.startsWith('/') ? `/${nextPath}` : nextPath
+  let search = parsed.search
+  if (extraQuery) {
+    const existing = new URLSearchParams(search)
+    const added: string[] = []
+    for (const [key, value] of Object.entries(extraQuery)) {
+      if (!existing.has(key)) {
+        added.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+      }
+    }
+    if (added.length > 0) {
+      search = search ? `${search}&${added.join('&')}` : `?${added.join('&')}`
+    }
+  }
+  const auth =
+    parsed.username || parsed.password
+      ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@`
+      : ''
+  return `${parsed.protocol}//${auth}${parsed.host}${normalizedPath}${search}${parsed.hash}`
 }
 
 /** Builds the `/models` URL from a protocol base URL. */
 export function modelsEndpointUrl(baseUrl: string, protocol: ProviderProtocol): string {
-  const base = stripTrailingSlash(baseUrl)
   if (protocol === 'gemini') {
-    const { base: root, version } = splitGeminiEndpoint(base)
-    return `${root}/${version}/models?pageSize=${GEMINI_MODELS_PAGE_SIZE}`
+    const { base: root, version } = splitGeminiEndpoint(baseUrl)
+    return rewriteEndpointPath(root, (pathname) => `${pathname}/${version}/models`, {
+      pageSize: String(GEMINI_MODELS_PAGE_SIZE),
+    })
   }
   if (protocol === 'anthropic') {
-    return base.endsWith('/v1') ? `${base}/models` : `${base}/v1/models`
+    return rewriteEndpointPath(baseUrl, (pathname) =>
+      pathname.endsWith('/v1') ? `${pathname}/models` : `${pathname}/v1/models`,
+    )
   }
-  if (/\/v\d+(?:beta\d*)?(?:\/openai)?$/i.test(base)) return `${base}/models`
-  return `${base}/v1/models`
+  return rewriteEndpointPath(baseUrl, (pathname) =>
+    /\/v\d+(?:beta\d*)?(?:\/openai)?$/i.test(pathname)
+      ? `${pathname}/models`
+      : `${pathname}/v1/models`,
+  )
 }
 
 /** Builds the inference endpoint URL for a protocol probe; Gemini names the model in its path. */
@@ -63,18 +102,22 @@ export function inferenceEndpointUrl(
   protocol: ProviderProtocol,
   model = 'test',
 ): string {
-  const base = stripTrailingSlash(baseUrl)
   switch (protocol) {
     case 'gemini': {
-      const { base: root, version } = splitGeminiEndpoint(base)
-      return `${root}/${version}/models/${encodeURIComponent(model)}:generateContent`
+      const { base: root, version } = splitGeminiEndpoint(baseUrl)
+      return rewriteEndpointPath(
+        root,
+        (pathname) => `${pathname}/${version}/models/${encodeURIComponent(model)}:generateContent`,
+      )
     }
     case 'anthropic':
-      return base.endsWith('/v1') ? `${base}/messages` : `${base}/v1/messages`
+      return rewriteEndpointPath(baseUrl, (pathname) =>
+        pathname.endsWith('/v1') ? `${pathname}/messages` : `${pathname}/v1/messages`,
+      )
     case 'chat':
-      return `${base}/chat/completions`
+      return rewriteEndpointPath(baseUrl, (pathname) => `${pathname}/chat/completions`)
     case 'responses':
-      return `${base}/responses`
+      return rewriteEndpointPath(baseUrl, (pathname) => `${pathname}/responses`)
   }
 }
 
@@ -88,21 +131,27 @@ export function deriveProtocolEndpointsFromBaseUrl(rawBaseUrl: string): {
   responses: string
   modelsUrl: string
 } {
-  let clean = stripTrailingSlash(rawBaseUrl.trim())
-  clean = clean
-    .replace(/\/v1\/(?:messages|chat\/completions|responses|models)$/i, '/v1')
-    .replace(/\/(?:messages|chat\/completions|responses|models)$/i, '')
-  clean = stripTrailingSlash(clean)
+  const cleanPath = (pathname: string): string =>
+    pathname
+      .replace(/\/+$/, '')
+      .replace(/\/v1\/(?:messages|chat\/completions|responses|models)$/i, '/v1')
+      .replace(/\/(?:messages|chat\/completions|responses|models)$/i, '')
+      .replace(/\/+$/, '')
 
-  const hasVersionSuffix = /\/v\d+(?:beta\d*)?(?:\/openai)?$/i.test(clean)
-  const openaiBase = hasVersionSuffix ? clean : `${clean}/v1`
-  const anthropicBase = /\/v1$/i.test(clean) ? clean.replace(/\/v1$/i, '') : clean
+  const openaiBase = rewriteEndpointPath(rawBaseUrl, (pathname) => {
+    const cleaned = cleanPath(pathname)
+    return /\/v\d+(?:beta\d*)?(?:\/openai)?$/i.test(cleaned) ? cleaned : `${cleaned}/v1`
+  })
+  const anthropicBase = rewriteEndpointPath(rawBaseUrl, (pathname) => {
+    const cleaned = cleanPath(pathname)
+    return /\/v1$/i.test(cleaned) ? cleaned.replace(/\/v1$/i, '') : cleaned
+  })
 
   return {
     anthropic: anthropicBase,
     chat: openaiBase,
     responses: openaiBase,
-    modelsUrl: `${openaiBase}/models`,
+    modelsUrl: rewriteEndpointPath(openaiBase, (pathname) => `${pathname}/models`),
   }
 }
 

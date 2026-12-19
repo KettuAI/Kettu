@@ -65,7 +65,7 @@ import type { ProviderDaemon } from './hermes-gateway'
 import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
 import type { ClineApiProvider, ClineModelApi } from '../cline/protocol'
 import { zcodeApiType, type ZCodeProviderPayload } from '../zcode/provider-file'
-import { KEYLESS, withVersion } from './acp-launch-common'
+import { appendUrlPath, KEYLESS, withVersion } from './acp-launch-common'
 import {
   PROVIDER_EXTENSION_FILE,
   PROVIDER_EXTENSION_SOURCE,
@@ -345,7 +345,7 @@ function normalizeOpenCodeBaseUrl(baseUrl: string, protocol: ProviderProtocol): 
   const cleanPath = parsed.pathname.replace(/\/+$/, '')
   if (/\/v\d+(?:(?:alpha|beta)\d*)?$/i.test(cleanPath)) return baseUrl
   parsed.pathname = `${cleanPath}/v1`
-  return parsed.toString().replace(/\/+$/, '')
+  return parsed.toString()
 }
 
 const OPENCODE_ANTHROPIC_THINKING_BUDGETS: Readonly<Record<string, number>> = {
@@ -673,7 +673,7 @@ function buildExtensionLaunch(params: {
   if (protocol === 'gemini') {
     // Its Google client takes the version as part of the base.
     const { base, version } = splitGeminiEndpoint(baseUrl)
-    baseUrl = `${base}/${version}`
+    baseUrl = appendUrlPath(base, version)
   }
   const payload: ExtensionProviderPayload = {
     providerKey,
@@ -1053,7 +1053,7 @@ export function buildSessionProviderLaunch(
         case 'gemini': {
           const { base, version } = splitGeminiEndpoint(baseUrl)
           providerId = 'gemini'
-          url = `${base}/${version}`
+          url = appendUrlPath(base, version)
           break
         }
       }

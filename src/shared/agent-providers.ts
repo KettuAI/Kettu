@@ -245,6 +245,32 @@ function noDollar(headers: Readonly<Record<string, string>>): boolean {
   return Object.values(headers).every((value) => !value.includes('$'))
 }
 
+/** Whether an endpoint URL carries no query string, for harnesses whose URL joining drops or mangles one. */
+function noQuery(url: string): boolean {
+  try {
+    return new URL(url.trim()).search === ''
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Goose carries OpenAI query parameters on `OPENAI_BASE_PATH` (resolved via `Url::join`), except
+ * when the query string ends with `/` (which Goose's path normalization trims) or a Chat query
+ * contains `/responses` (which Goose classifies as the Responses wire).
+ */
+function gooseOpenAiEndpoint(url: string, protocol: 'chat' | 'responses'): boolean {
+  try {
+    const { search } = new URL(url.trim())
+    if (!search) return true
+    if (search.endsWith('/')) return false
+    if (protocol === 'chat' && search.toLowerCase().includes('/responses')) return false
+    return true
+  } catch {
+    return true
+  }
+}
+
 /**
  * Harnesses whose own settings cannot express every provider on every protocol. A provider the
  * harness cannot carry exactly, with another auth scheme or custom headers, is reached through
@@ -255,14 +281,23 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
   Record<HarnessId, Partial<Record<ProviderProtocol, HarnessProtocolLimits>>>
 > = {
   goose: {
-    chat: { auth: BEARER, headers: noCommas },
-    responses: { auth: BEARER, headers: noCommas },
-    anthropic: { auth: X_API_KEY, headers: false },
-    // Goose's Google provider adds `v1beta` to the host itself.
+    chat: {
+      auth: BEARER,
+      headers: noCommas,
+      endpoint: (url) => gooseOpenAiEndpoint(url, 'chat'),
+    },
+    responses: {
+      auth: BEARER,
+      headers: noCommas,
+      endpoint: (url) => gooseOpenAiEndpoint(url, 'responses'),
+    },
+    anthropic: { auth: X_API_KEY, headers: false, endpoint: noQuery },
+    // Goose's Google provider adds `v1beta` to the host itself (via `Url::join`, which drops queries).
     gemini: {
       auth: ['bearer', 'x-api-key', 'none'],
       headers: false,
-      endpoint: (url) => splitGeminiEndpoint(url).version.toLowerCase() === 'v1beta',
+      endpoint: (url) =>
+        noQuery(url) && splitGeminiEndpoint(url).version.toLowerCase() === 'v1beta',
     },
   },
   'fast-agent': {
@@ -332,7 +367,8 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
     gemini: {
       auth: ANY_AUTH,
       headers: true,
-      endpoint: (url) => splitGeminiEndpoint(url).version.toLowerCase() === 'v1beta',
+      endpoint: (url) =>
+        noQuery(url) && splitGeminiEndpoint(url).version.toLowerCase() === 'v1beta',
     },
   },
   // It sends a bearer key on the OpenAI protocols and its own header on the others, and the other
@@ -373,7 +409,8 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
       auth: ANY_AUTH,
       headers: noDollar,
       // It joins the version to the host itself.
-      endpoint: (url) => splitGeminiEndpoint(url).version.toLowerCase() === 'v1beta',
+      endpoint: (url) =>
+        noQuery(url) && splitGeminiEndpoint(url).version.toLowerCase() === 'v1beta',
     },
   },
   // Grok sends a bearer key, and the header a provider names as well, on every backend.
@@ -398,7 +435,8 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
     gemini: {
       auth: ANY_AUTH,
       headers: lineHeaders,
-      endpoint: (url) => splitGeminiEndpoint(url).version.toLowerCase() === 'v1beta',
+      endpoint: (url) =>
+        noQuery(url) && splitGeminiEndpoint(url).version.toLowerCase() === 'v1beta',
     },
   },
   // Factory Droid sends a bearer key on the OpenAI protocols and its own header, or a bearer token,
@@ -427,7 +465,8 @@ export const HARNESS_PROTOCOL_LIMITS: Partial<
     gemini: {
       auth: ANY_AUTH,
       headers: true,
-      endpoint: (url) => agyTakesGateway(url) && splitGeminiEndpoint(url).version === 'v1beta',
+      endpoint: (url) =>
+        noQuery(url) && agyTakesGateway(url) && splitGeminiEndpoint(url).version === 'v1beta',
     },
     // Its client adds `/v1/chat/completions`, so an address that does not end in `/v1` is not one.
     chat: {

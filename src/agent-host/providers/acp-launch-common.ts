@@ -27,18 +27,41 @@ export function hasHeader(headers: Readonly<Record<string, string>>, name: strin
   return Object.keys(headers).some((header) => header.toLowerCase() === wanted)
 }
 
+function rewriteUrlPath(raw: string, transform: (pathname: string) => string): string {
+  const trimmed = raw.trim()
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return transform(trimmed.replace(/\/+$/, ''))
+  }
+  const nextPath = transform(parsed.pathname.replace(/\/+$/, '')).replace(/\/+$/, '')
+  const normalizedPath = nextPath && !nextPath.startsWith('/') ? `/${nextPath}` : nextPath
+  const auth =
+    parsed.username || parsed.password
+      ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@`
+      : ''
+  return `${parsed.protocol}//${auth}${parsed.host}${normalizedPath}${parsed.search}${parsed.hash}`
+}
+
 export function trimSlashes(url: string): string {
-  return url.replace(/\/+$/, '')
+  return rewriteUrlPath(url, (pathname) => pathname)
+}
+
+/** Appends `suffix` to `url`'s pathname while preserving any query parameters. */
+export function appendUrlPath(url: string, suffix: string): string {
+  const cleanSuffix = suffix.replace(/^\/+/, '')
+  if (!cleanSuffix) return trimSlashes(url)
+  return rewriteUrlPath(url, (pathname) => `${pathname}/${cleanSuffix}`)
 }
 
 /** An Anthropic endpoint's base with its `/v1`, which Kettu's own endpoints may leave out. */
 export function withVersion(url: string): string {
-  const base = trimSlashes(url)
-  return /\/v1$/i.test(base) ? base : `${base}/v1`
+  return rewriteUrlPath(url, (pathname) => (/\/v1$/i.test(pathname) ? pathname : `${pathname}/v1`))
 }
 
 export function withoutVersion(url: string): string {
-  return trimSlashes(url).replace(/\/v1$/i, '')
+  return rewriteUrlPath(url, (pathname) => pathname.replace(/\/v1$/i, ''))
 }
 
 /** What a harness takes as the key of a provider that needs none. */

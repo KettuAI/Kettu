@@ -8,6 +8,7 @@ import path from 'node:path'
 import { splitGeminiEndpoint } from '@shared/providers'
 import type { AcpProviderLaunch, AcpProviderLaunchInput, ProviderUserContext } from './acp-launch'
 import {
+  appendUrlPath,
   hasHeader,
   keyOf,
   KEYLESS,
@@ -45,17 +46,17 @@ function junie(input: AcpProviderLaunchInput): AcpProviderLaunch {
   switch (input.protocol) {
     case 'chat':
       apiType = 'OpenAICompletion'
-      baseUrl = `${trimSlashes(input.baseUrl)}/chat/completions`
+      baseUrl = appendUrlPath(input.baseUrl, 'chat/completions')
       scheme = input.authKind === 'x-api-key' ? 'x-api-key' : 'bearer'
       break
     case 'responses':
       apiType = 'OpenAIResponses'
-      baseUrl = `${trimSlashes(input.baseUrl)}/responses`
+      baseUrl = appendUrlPath(input.baseUrl, 'responses')
       scheme = input.authKind === 'x-api-key' ? 'x-api-key' : 'bearer'
       break
     case 'anthropic':
       apiType = 'Anthropic'
-      baseUrl = `${withVersion(input.baseUrl)}/messages`
+      baseUrl = appendUrlPath(withVersion(input.baseUrl), 'messages')
       scheme = input.authKind === 'x-api-key' ? 'x-api-key' : 'bearer'
       break
     case 'gemini': {
@@ -63,7 +64,7 @@ function junie(input: AcpProviderLaunchInput): AcpProviderLaunch {
       // The model is only in the address; the profile's own id is not put into it.
       const { base, version } = splitGeminiEndpoint(input.baseUrl)
       const model = input.model.replace(/^models\//, '')
-      baseUrl = `${base}/${version}/models/${model}:generateContent`
+      baseUrl = appendUrlPath(base, `${version}/models/${model}:generateContent`)
       scheme = 'x-goog-api-key'
       break
     }
@@ -345,7 +346,7 @@ function vtcode(input: AcpProviderLaunchInput): AcpProviderLaunch {
   const env: Record<string, string> = {
     ANTHROPIC_BASE_URL: withVersion(input.baseUrl),
     ANTHROPIC_API_KEY: key,
-    GEMINI_BASE_URL: `${host}/${version}`,
+    GEMINI_BASE_URL: appendUrlPath(host, version),
     GEMINI_API_KEY: key,
     GOOGLE_API_KEY: key,
     Z_AI_API_KEY: key,
@@ -419,7 +420,7 @@ function trae(input: AcpProviderLaunchInput): AcpProviderLaunch {
       // Its requests start at the version, and a model id with a slash reads as a resource name.
       const { base, version } = splitGeminiEndpoint(input.baseUrl)
       if (input.model.includes('/')) return unsupported(input)
-      baseUrl = `${base}/${version}`
+      baseUrl = appendUrlPath(base, version)
       break
     }
   }

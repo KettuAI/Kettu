@@ -18,6 +18,8 @@ import {
   NON_CHAT_MODEL_RE,
   deriveProtocolEndpointsFromBaseUrl,
   fetchProviderModels,
+  inferenceEndpointUrl,
+  modelsEndpointUrl,
   pickProbeModelForProtocol,
   pickProbeModelsForProtocol,
 } from './probe'
@@ -941,6 +943,46 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
         modelsUrl: 'http://127.0.0.1:8317/v1/models',
       },
     )
+    expect(
+      deriveProtocolEndpointsFromBaseUrl(
+        'https://example.org/proxy/v1/chat/completions?api-version=2025-01-01',
+      ),
+    ).toEqual({
+      anthropic: 'https://example.org/proxy?api-version=2025-01-01',
+      chat: 'https://example.org/proxy/v1?api-version=2025-01-01',
+      responses: 'https://example.org/proxy/v1?api-version=2025-01-01',
+      modelsUrl: 'https://example.org/proxy/v1/models?api-version=2025-01-01',
+    })
+    expect(
+      inferenceEndpointUrl('https://example.org/proxy/v1?api-version=2025-01-01', 'chat'),
+    ).toBe('https://example.org/proxy/v1/chat/completions?api-version=2025-01-01')
+    expect(
+      inferenceEndpointUrl('https://example.org/proxy/v1?api-version=2025-01-01', 'responses'),
+    ).toBe('https://example.org/proxy/v1/responses?api-version=2025-01-01')
+    expect(
+      inferenceEndpointUrl('https://example.org/proxy?api-version=2025-01-01', 'anthropic'),
+    ).toBe('https://example.org/proxy/v1/messages?api-version=2025-01-01')
+    expect(
+      inferenceEndpointUrl(
+        'https://example.org/proxy/v1beta?api-version=2025-01-01',
+        'gemini',
+        'gemini-x',
+      ),
+    ).toBe(
+      'https://example.org/proxy/v1beta/models/gemini-x:generateContent?api-version=2025-01-01',
+    )
+    expect(modelsEndpointUrl('https://example.org/proxy/v1?api-version=2025-01-01', 'chat')).toBe(
+      'https://example.org/proxy/v1/models?api-version=2025-01-01',
+    )
+    expect(
+      modelsEndpointUrl('https://example.org/proxy/v1beta?api-version=2025-01-01', 'gemini'),
+    ).toBe('https://example.org/proxy/v1beta/models?api-version=2025-01-01&pageSize=1000')
+    expect(
+      validateProviderCreate({
+        name: 'Query Gateway',
+        endpoints: { chat: 'https://example.org/proxy/v1?api-version=2025-01-01' },
+      }).endpoints.chat,
+    ).toBe('https://example.org/proxy/v1?api-version=2025-01-01')
 
     const dir = await makeTempDir()
     const requests: Array<{ url: string; method: string; auth?: string }> = []
