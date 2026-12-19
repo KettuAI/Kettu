@@ -540,6 +540,22 @@ const KILO_KEY_REFERENCE = `{env:${KILO_KEY_VARIABLE}}`
  * environment, which the config names, and each auth scheme is sent as it is: Anthropic's bearer
  * token alone, `x-api-key` on the OpenAI protocols as a header.
  */
+/** What Kilo asks for when a model has no limit of its own. */
+const KILO_OUTPUT_TOKENS = 32_000
+
+/** Kilo drops a model whose `limit` has a context but no output, and a provider left with no model fails every prompt. */
+function withOutputLimits(models: unknown): unknown {
+  if (typeof models !== 'object' || models === null) return models
+  return Object.fromEntries(
+    Object.entries(models as Record<string, Record<string, unknown>>).map(([id, entry]) => {
+      const limit = entry.limit as { context?: unknown; output?: unknown } | undefined
+      if (typeof limit?.context !== 'number' || limit.output !== undefined) return [id, entry]
+      const output = Math.max(1, Math.min(KILO_OUTPUT_TOKENS, Math.floor(limit.context / 2)))
+      return [id, { ...entry, limit: { ...limit, output } }]
+    }),
+  )
+}
+
 function buildKiloLaunch(params: {
   provider: ModelProvider
   binding: AgentProviderBinding
@@ -573,7 +589,13 @@ function buildKiloLaunch(params: {
   }
   if (Object.keys(headers).length > 0) options.headers = headers
   const content = {
-    provider: { [built.providerKey]: { ...built.config, options } },
+    provider: {
+      [built.providerKey]: {
+        ...built.config,
+        options,
+        models: withOutputLimits(built.config.models),
+      },
+    },
     model: `${built.modelRef.providerID}/${built.modelRef.id}`,
     // Without it Kilo's own gateway is asked for its models when a session opens.
     enabled_providers: [built.providerKey],
@@ -581,6 +603,9 @@ function buildKiloLaunch(params: {
   return {
     env: {
       KILO_CONFIG_CONTENT: JSON.stringify(content),
+      // A session on a model API of the user's own neither reports usage nor asks for a catalog.
+      KILO_TELEMETRY_LEVEL: 'off',
+      KILO_DISABLE_MODELS_FETCH: '1',
       ...(keyed ? { [KILO_KEY_VARIABLE]: token } : {}),
     },
   }

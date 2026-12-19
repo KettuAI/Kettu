@@ -1652,6 +1652,7 @@ describe('buildSessionProviderLaunch on Kilo Code', () => {
     })
     expect(spec.env.KETTU_PROVIDER_KEY).toBe(secret)
     expect(spec.env.KILO_CONFIG_CONTENT).not.toContain(secret)
+    expect(spec.env).toMatchObject({ KILO_TELEMETRY_LEVEL: 'off', KILO_DISABLE_MODELS_FETCH: '1' })
     expect(spec.args).toBeUndefined()
     expect(spec.files).toBeUndefined()
   })
@@ -1714,6 +1715,25 @@ describe('buildSessionProviderLaunch on Kilo Code', () => {
       'max',
     ])
     expect(spec.effortLevels).toEqual(['low', 'medium', 'high', 'max'])
+  })
+
+  it('gives a model with a context window the output limit that Kilo needs to keep it', () => {
+    const model = (id: string, contextWindow: number) => ({
+      id,
+      name: id,
+      contextWindow,
+      price: null,
+      enabled: true,
+      source: 'preset' as const,
+    })
+    const provider = makeProvider({
+      models: [model('deepseek-chat', 128_000), model('small', 8_000)],
+    })
+    const { entry } = kilo('chat', provider)
+    const { models } = entry as unknown as { models: Record<string, { limit?: object }> }
+
+    expect(models['deepseek-chat']!.limit).toEqual({ context: 128_000, output: 32_000 })
+    expect(models.small!.limit).toEqual({ context: 8_000, output: 4_000 })
   })
 
   it('has no direct Gemini endpoint', () => {
