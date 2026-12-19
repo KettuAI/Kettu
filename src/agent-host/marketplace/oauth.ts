@@ -15,7 +15,7 @@ import type {
 } from '@modelcontextprotocol/sdk/shared/auth.js'
 import { addLogSecret } from '@shared/log/process-log'
 import type { McpOAuth } from '@shared/marketplace'
-import { t } from '../i18n'
+import { renderOAuthLanding, type OAuthLandingKind } from './oauth-landing'
 import { LocalizedError } from '../localized-error'
 import {
   assertMcpUrl,
@@ -380,6 +380,7 @@ export interface Login {
 
 export interface BrowserLogin extends Login {
   url: string
+  expiresAt: number
 }
 
 export interface DeviceLogin extends Login {
@@ -398,21 +399,64 @@ export function isCancelled(error: unknown): boolean {
   return error instanceof LoginCancelled
 }
 
-/** The page the browser lands on after the service, which says where to go next. */
-function landing(ok: boolean): string {
-  const said = ok ? t('marketConnect.landing.done') : t('marketConnect.landing.failed')
-  return `<!doctype html><meta charset="utf-8"><title>Kettu</title><body style="font:16px system-ui;margin:4rem">${said}</body>`
+interface LandingContext {
+  serverTitle?: string
+  serverHost?: string
 }
 
-/** Waits for the service to send the browser back to a loopback port, for one sign-in. */
-async function callback(): Promise<{
+function sendLanding(
+  res: http.ServerResponse,
+  status: number,
+  kind: OAuthLandingKind,
+  context: LandingContext,
+  detail?: string,
+): Promise<void> {
+  if (res.destroyed || res.writableEnded) return Promise.resolve()
+  const { html, headers } = renderOAuthLanding({
+    kind,
+    ...(context.serverTitle ? { serverTitle: context.serverTitle } : {}),
+    ...(context.serverHost ? { serverHost: context.serverHost } : {}),
+    ...(detail ? { detail } : {}),
+  })
+  return new Promise((done) => {
+    const finish = (): void => {
+      clearTimeout(guard)
+      done()
+    }
+    const guard = setTimeout(finish, 400)
+    res.once('error', finish)
+    res.writeHead(status, headers)
+    res.end(html, finish)
+  })
+}
+
+function sanitizeLandingError(error: unknown): string {
+  const err = error as { message?: string; errorCode?: string; name?: string } | null
+  const message = typeof err?.message === 'string' ? err.message.trim() : ''
+  const code = typeof err?.errorCode === 'string' ? err.errorCode.trim() : ''
+  const raw =
+    message && code && !message.includes(code)
+      ? `${code}: ${message}`
+      : message || code || (error instanceof Error ? error.name : String(error ?? ''))
+  return raw.replace(/\s+/g, ' ').trim().slice(0, 260)
+}
+
+/**
+ * Waits for the service to send the browser back to a loopback port, for one sign-in.
+ * When an authorization code arrives, holds the HTTP response open until token exchange finishes
+ * so the browser only sees the success page once tokens are actually obtained.
+ */
+async function callback(context: LandingContext): Promise<{
   redirectUrl: string
   code: (state: string) => Promise<string>
+  answer: (status: number, kind: OAuthLandingKind, detail?: string) => Promise<void>
   close(): void
 }> {
   let resolve: (code: string) => void = () => {}
   let reject: (error: Error) => void = () => {}
   let expected = ''
+  let settled = false
+  let waiting: http.ServerResponse | null = null
   const arrived = new Promise<string>((done, fail) => {
     resolve = done
     reject = fail
@@ -423,31 +467,55 @@ async function callback(): Promise<{
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     if (req.method !== 'GET' || url.pathname !== '/callback') {
-      res.writeHead(404).end()
+      res
+        .writeHead(404, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          Connection: 'close',
+        })
+        .end('Not found')
+      return
+    }
+    if (settled) {
+      void sendLanding(res, 410, 'expired', context)
       return
     }
     const state = url.searchParams.get('state')
     const code = url.searchParams.get('code')
     const error = url.searchParams.get('error')
     // Another page's request to this port proves nothing without the state it was given.
-    if (state !== expected) {
-      res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' }).end(landing(false))
+    if (!expected || state !== expected) {
+      void sendLanding(res, 400, 'expired', context)
       return
     }
-    res
-      .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-      .end(landing(!error && !!code))
+    settled = true
     if (error || !code) {
-      const reason = url.searchParams.get('error_description') ?? error ?? 'no code'
-      reject(
-        new LocalizedError({
-          key: 'marketConnect.refused',
-          params: { reason: reason.slice(0, 300) },
-        }),
+      const denied = error === 'access_denied'
+      const reason = (url.searchParams.get('error_description') ?? error ?? 'no code').slice(0, 300)
+      void sendLanding(
+        res,
+        200,
+        denied ? 'cancelled' : 'failed',
+        context,
+        denied ? undefined : reason,
       )
-    } else {
-      resolve(code)
+      reject(
+        denied
+          ? new LocalizedError({ key: 'marketConnect.denied' })
+          : new LocalizedError({
+              key: 'marketConnect.refused',
+              params: { reason },
+            }),
+      )
+      return
     }
+    // Hold the response until browserLogin finishes exchanging the authorization code.
+    waiting = res
+    res.once('close', () => {
+      if (waiting === res) waiting = null
+    })
+    resolve(code)
   })
   await new Promise<void>((done, fail) => {
     server.once('error', fail)
@@ -461,9 +529,21 @@ async function callback(): Promise<{
       expected = state
       return arrived
     },
+    answer: async (status, kind, detail) => {
+      const res = waiting
+      waiting = null
+      if (res) await sendLanding(res, status, kind, context, detail)
+    },
     close: () => {
-      server.closeAllConnections()
-      server.close()
+      settled = true
+      const res = waiting
+      waiting = null
+      const shutdown = (): void => {
+        server.closeAllConnections()
+        server.close()
+      }
+      if (res) void sendLanding(res, 410, 'expired', context).finally(shutdown)
+      else shutdown()
       reject(new LoginCancelled())
     },
   }
@@ -476,6 +556,10 @@ export interface BrowserOptions {
   now: () => number
   timeoutMs?: number
   allowLocalFetch?: boolean
+  /** Display name of the MCP server shown on the browser callback landing page. */
+  serverTitle?: string
+  /** Optional hook invoked once a browser callback settles (used to bring the desktop app forward). */
+  onCallbackSettled?: (outcome: 'success' | 'cancelled' | 'failed') => void
 }
 
 type ClientAuthMethod = 'none' | 'client_secret_basic' | 'client_secret_post'
@@ -514,7 +598,11 @@ export async function browserLogin(options: BrowserOptions): Promise<BrowserLogi
   }
   const resource = resourceFor(sdk, options.url, info.resourceMetadata?.resource)
   const scope = options.probe.scope ?? info.resourceMetadata?.scopes_supported?.join(' ')
-  const back = await callback()
+  const serverHost = URL.parse(options.url)?.host ?? undefined
+  const back = await callback({
+    ...(options.serverTitle ? { serverTitle: options.serverTitle } : {}),
+    ...(serverHost ? { serverHost } : {}),
+  })
   try {
     const clientMetadata: OAuthClientMetadata & { application_type: string } = {
       client_name: 'Kettu',
@@ -584,26 +672,47 @@ export async function browserLogin(options: BrowserOptions): Promise<BrowserLogi
       state,
       resource,
     })
+    const timeoutMs = options.timeoutMs ?? LOGIN_MS
+    const expiresAt = options.now() + timeoutMs
     let timer: ReturnType<typeof setTimeout> | null = null
     const done = (async (): Promise<SignIn> => {
       const timeout = new Promise<never>((_, fail) => {
         timer = setTimeout(
           () => fail(new LocalizedError({ key: 'marketConnect.timedOut' })),
-          options.timeoutMs ?? LOGIN_MS,
+          timeoutMs,
         )
       })
       try {
-        const code = await Promise.race([back.code(state), timeout])
-        const tokens = await sdk.exchangeAuthorization(info.authorizationServerUrl, {
-          metadata,
-          clientInformation: client,
-          authorizationCode: code,
-          codeVerifier: started.codeVerifier,
-          redirectUri: back.redirectUrl,
-          resource,
-          fetchFn,
-        })
-        return {
+        let code: string
+        try {
+          code = await Promise.race([back.code(state), timeout])
+        } catch (error) {
+          if (error instanceof LocalizedError) {
+            if (error.key === 'marketConnect.denied') {
+              options.onCallbackSettled?.('cancelled')
+            } else if (error.key === 'marketConnect.refused') {
+              options.onCallbackSettled?.('failed')
+            }
+          }
+          throw error
+        }
+        let tokens: OAuthTokens
+        try {
+          tokens = await sdk.exchangeAuthorization(info.authorizationServerUrl, {
+            metadata,
+            clientInformation: client,
+            authorizationCode: code,
+            codeVerifier: started.codeVerifier,
+            redirectUri: back.redirectUrl,
+            resource,
+            fetchFn,
+          })
+        } catch (error) {
+          await back.answer(502, 'failed', sanitizeLandingError(error))
+          options.onCallbackSettled?.('failed')
+          throw error
+        }
+        const sign: SignIn = {
           v: 1,
           url: options.url,
           savedAt: options.now(),
@@ -617,12 +726,15 @@ export async function browserLogin(options: BrowserOptions): Promise<BrowserLogi
           },
           tokens: keptTokens(tokens, options.now()),
         }
+        await back.answer(200, 'success')
+        options.onCallbackSettled?.('success')
+        return sign
       } finally {
         if (timer) clearTimeout(timer)
         back.close()
       }
     })()
-    return { url: started.authorizationUrl.href, done, cancel: () => back.close() }
+    return { url: started.authorizationUrl.href, expiresAt, done, cancel: () => back.close() }
   } catch (error) {
     back.close()
     throw error

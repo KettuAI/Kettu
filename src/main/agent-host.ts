@@ -204,6 +204,8 @@ export interface AgentHostDeps {
   ensureProtocolBridge?: (onProgress: (percent: number) => void) => Promise<string>
   /** 在宿主机系统默认浏览器中打开经 http/https 校验的 OAuth 登录页（默认 `shell.openExternal`）。 */
   openBrowser?: (url: string) => Promise<void>
+  /** Brings the main desktop window back to the foreground after a browser OAuth callback settles. */
+  focusWindow?: () => void
   /** Renders a decision card's HTML or artifact frame preview to a PNG in main. */
   renderDecisionPreview?: (
     target:
@@ -1449,6 +1451,10 @@ export class AgentHost {
         void openExternalHttpUrl(url, this.deps.openBrowser).then((ok) =>
           this.host.post({ type: 'open-browser-result', callId, ok }),
         )
+        break
+      }
+      case 'host:focus-window': {
+        this.deps.focusWindow?.()
         break
       }
       case 'host:decision-render': {

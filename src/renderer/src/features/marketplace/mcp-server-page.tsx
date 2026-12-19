@@ -5,7 +5,6 @@
 
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import {
-  Alert02Icon,
   ArrowReloadHorizontalIcon,
   CommandLineIcon,
   Copy01Icon,
@@ -49,19 +48,14 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { setMarketplaceTab } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
-import {
-  changeServer,
-  disconnectServer,
-  setServerAgents,
-  setServerOn,
-  updateCommunityServer,
-} from './actions'
+import { changeServer, setServerAgents, setServerOn, updateCommunityServer } from './actions'
 import { BundleUpdateButton } from './bundle-install'
 import { checkInstalledMcpUpdate } from './detail-update-check'
 import { KeysDialog, UninstallDialog } from './dialogs'
 import {
   useAgentName,
   useChoosableAgents,
+  useConnectFlow,
   useConnection,
   useMcpInsight,
   useMcpState,
@@ -70,6 +64,7 @@ import {
 import { cleanItemCopy } from '@shared/marketplace-item'
 import { InstalledStatePill } from './item-page-parts'
 import { VerifiedBadge } from './market-card'
+import { McpConnectionStage } from './mcp-connection-stage'
 import { McpSignIn } from './mcp-library'
 import { McpCallsTab, McpLogsTab, McpProjectsChoice, McpRunning } from './mcp-server-tabs'
 import { TerminalManageDialog } from './mcp-terminal'
@@ -137,6 +132,7 @@ export function McpInstalledPage({
   const allAgents = useChoosableAgents()
   const check = useMcpState(server)
   const connection = useConnection(server.id)
+  const connectFlow = useConnectFlow(server.id)
   const insight = useMcpInsight(server)
   const changes = useMcpToolChanges(server.id)
   const keys = scope.useMarketplaceStore((s) => s.keys?.[server.id])
@@ -455,7 +451,8 @@ export function McpInstalledPage({
   const effectivePublisher = publisherLabel ?? listing.publisher
   const effectiveVerified = verified ?? listing.official
   const computerName = hostName(scope.hostId)
-  const showAccountCard = hasOAuth || inputs.length > 0
+  const showProminentOAuth = hasOAuth && (Boolean(connectFlow) || connection?.state !== 'connected')
+  const showAccountCard = (hasOAuth && !showProminentOAuth) || inputs.length > 0
 
   const heroPillLabel =
     hasOAuth && connection?.state === 'connected' && connection.account && server.on && !hasError
@@ -495,7 +492,7 @@ export function McpInstalledPage({
         </div>
         <div className="mx-hero__act">
           {inlineUpdateAction}
-          {needsSignIn && <McpSignIn server={server} />}
+          {needsSignIn && !hasOAuth && <McpSignIn server={server} />}
           {!needsSignIn && changes && (
             <Button size="sm" variant="primary" onClick={() => setReviewingTools(true)}>
               {t('marketplace:mcp.review')}
@@ -530,6 +527,13 @@ export function McpInstalledPage({
           />
         </div>
       </header>
+
+      {showProminentOAuth && (
+        <section className="mx-group">
+          <h3>{t('marketplace:redesign.mcpPage.account')}</h3>
+          <McpConnectionStage server={server} />
+        </section>
+      )}
 
       <section className="mx-group">
         <h3>{t('marketplace:redesign.mcpPage.whoCanUse')}</h3>
@@ -709,43 +713,8 @@ export function McpInstalledPage({
         <section className="mx-group">
           <h3>{t('marketplace:redesign.mcpPage.account')}</h3>
           <div className="mx-list">
-            {hasOAuth && (
-              <div className="mx-row" data-plain="">
-                <div className="mx-row__text">
-                  <b>{t('marketplace:redesign.mcpPage.signedInWith', { name: server.title })}</b>
-                  <small>
-                    {connection?.state === 'connected' ? (
-                      connection.account ? (
-                        t('marketplace:redesign.mcpPage.accountLabel', {
-                          account: connection.account,
-                        })
-                      ) : (
-                        t('marketplace:connection.connected')
-                      )
-                    ) : signInExpired ? (
-                      <span className="mx-warn">
-                        <Icon icon={Alert02Icon} size={13} />
-                        {t('marketplace:redesign.installed.signInExpired')}
-                      </span>
-                    ) : (
-                      t('marketplace:redesign.installed.needsSignIn')
-                    )}
-                  </small>
-                </div>
-                <div className="mx-row__end">
-                  {connection?.state === 'connected' ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => void disconnectServer(scope, server)}
-                    >
-                      {t('marketplace:mcp.signOut')}
-                    </Button>
-                  ) : (
-                    <McpSignIn server={server} />
-                  )}
-                </div>
-              </div>
+            {hasOAuth && !showProminentOAuth && (
+              <McpConnectionStage server={server} compactConnected />
             )}
             {inputs.length > 0 && (
               <div className="mx-row" data-plain="">

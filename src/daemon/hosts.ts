@@ -2898,6 +2898,9 @@ export class Hosts {
           )
         }
         break
+      case 'host:focus-window':
+        // Headless daemon has no desktop window to focus.
+        break
       case 'host:decision-render':
         if (Number.isSafeInteger(message.callId)) {
           // Headless daemon has no offscreen Electron renderer; reply null immediately.
