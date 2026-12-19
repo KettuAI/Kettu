@@ -914,15 +914,20 @@ export class DeviceManager {
     return this.toolsLoading
   }
 
+  /**
+   * Polls a single discovery provider with per-provider exponential backoff.
+   * Returns `null` when skipped during backoff or on transient failure so `refresh()` preserves
+   * previously discovered devices instead of treating the error as an empty device list.
+   */
   private async pollProvider(
     provider: DiscoveryProvider,
     what: string,
     fromPoll: boolean,
     discover: () => Promise<FoundDevice[]>,
-  ): Promise<FoundDevice[]> {
+  ): Promise<FoundDevice[] | null> {
     const state = this.providerStates[provider]
     if (fromPoll && state.failures > 0 && this.now() < state.nextAttemptAt) {
-      return []
+      return null
     }
     try {
       const devices = await discover()
@@ -946,53 +951,71 @@ export class DeviceManager {
         state.lastError = detail
         this.deps.log(`Cannot list ${what}: ${detail}`)
       }
-      return []
+      return null
     }
   }
 
   private async refresh(fromPoll: boolean): Promise<DeviceInfo[]> {
     const tools = await this.loadTools()
     const env = await this.deps.env()
-    const lists = await Promise.all([
+    const [simulators, physicalIos, android] = await Promise.all([
       tools.xcrun
         ? this.pollProvider('simulators', 'simulators', fromPoll, () =>
             listSimulators(tools.xcrun!, env),
           )
-        : [],
+        : Promise.resolve<FoundDevice[]>([]),
       tools.xcrun
         ? this.pollProvider('physicalIos', 'iOS devices', fromPoll, () =>
             listPhysicalIos(tools.xcrun!, env),
           )
-        : [],
+        : Promise.resolve<FoundDevice[]>([]),
       tools.adb || tools.emulator
         ? this.pollProvider('android', 'Android devices', fromPoll, () => listAndroid(tools, env))
-        : [],
+        : Promise.resolve<FoundDevice[]>([]),
     ])
-    const physicalIos = lists[1]
-    if (physicalIos.length > 0) {
-      const findTeam =
-        this.deps.findIosSigningTeam ??
-        (this.deps.platform === 'darwin' ? findDevelopmentTeam : null)
-      this.iosSigningTeam = findTeam
-        ? await findTeam(env).catch((error: unknown) => {
-            this.deps.log(`Cannot inspect iOS signing team: ${reasonOf(error)}`)
-            return null
-          })
-        : null
-    } else {
-      this.iosSigningTeam = null
+    const results: Record<DiscoveryProvider, FoundDevice[] | null> = {
+      simulators,
+      physicalIos,
+      android,
+    }
+    if (physicalIos !== null) {
+      if (physicalIos.length > 0) {
+        const findTeam =
+          this.deps.findIosSigningTeam ??
+          (this.deps.platform === 'darwin' ? findDevelopmentTeam : null)
+        this.iosSigningTeam = findTeam
+          ? await findTeam(env).catch((error: unknown) => {
+              this.deps.log(`Cannot inspect iOS signing team: ${reasonOf(error)}`)
+              return null
+            })
+          : null
+      } else {
+        this.iosSigningTeam = null
+      }
     }
     const next = new Map<DeviceId, FoundDevice>()
-    for (const device of lists.flat()) {
-      next.set(device.id, this.unbooted.has(device.id) ? { ...device, state: 'booting' } : device)
+    for (const [id, existing] of this.found) {
+      if (results[providerOf(existing)] === null) {
+        next.set(id, this.unbooted.has(id) ? { ...existing, state: 'booting' } : existing)
+      }
+    }
+    for (const list of [simulators, physicalIos, android]) {
+      if (list === null) continue
+      for (const device of list) {
+        next.set(device.id, this.unbooted.has(device.id) ? { ...device, state: 'booting' } : device)
+      }
     }
     this.found = next
-    this.reconcilePhysicalIosRunners(next)
+    if (physicalIos !== null) {
+      this.reconcilePhysicalIosRunners(next)
+    }
     // One that went down is no longer ours: started again by the user, it stays on. An emulator
     // is down once its AVD is listed and its serial is not; adb lists an offline one as both.
     let forgot = false
     for (const [id, down] of this.booted) {
-      const shutDown = next.get(down)?.state === 'shutdown' && (down === id || !next.has(id))
+      const downDevice = next.get(down)
+      if (!downDevice || results[providerOf(downDevice)] === null) continue
+      const shutDown = downDevice.state === 'shutdown' && (down === id || !next.has(id))
       if (shutDown && !this.booting.has(id)) {
         this.booted.delete(id)
         forgot = true
@@ -1000,7 +1023,9 @@ export class DeviceManager {
     }
     if (forgot) this.saveLeases()
     for (const id of [...this.live.keys()]) if (!next.has(id)) void this.stopLive(id)
-    for (const device of physicalIos) this.maybeProbePhysicalIos(device)
+    if (physicalIos !== null) {
+      for (const device of physicalIos) this.maybeProbePhysicalIos(device)
+    }
     return this.broadcastList()
   }
 
@@ -1324,6 +1349,11 @@ export class DeviceManager {
       this.deps.emit(port, { type: 'device.stream', deviceId: id, state: 'stopped' })
     }
   }
+}
+
+function providerOf(device: FoundDevice): DiscoveryProvider {
+  if (device.platform === 'android') return 'android'
+  return device.kind === 'physical' ? 'physicalIos' : 'simulators'
 }
 
 function order(device: DeviceInfo): number {
