@@ -1194,6 +1194,33 @@ export class UsageDb {
     }, {})
   }
 
+  /**
+   * Returns aggregated Kettu-recorded usage for an Antigravity subagent stored under
+   * `ob-sub:<agentId>:<acpSessionId>:` keys, enabling cost estimation in `sessions.usages()`.
+   */
+  subagentTurnUsage(agentId: AgentId, acpSessionId: string): TurnUsage | null {
+    const norm = acpSessionId.trim().toLowerCase()
+    if (!agentId || !norm) return null
+    return this.guard((sql) => {
+      const from = `ob-sub:${agentId}:${norm}:`
+      const to = `ob-sub:${agentId}:${norm};`
+      const rows = sql.sessionKettuRows.all(from, to)
+      if (rows.length === 0) return null
+      return buildTurnUsage(
+        rows.map((row) => ({
+          model: String(row.model),
+          input: num(row.input),
+          output: num(row.output),
+          reasoning: row.reasoning === null ? null : num(row.reasoning),
+          cacheRead: num(row.cache_read),
+          cacheWrite: num(row.cache_write),
+          cacheWrite1h: num(row.cache_write_1h),
+          cost: row.cost === null || row.cost === undefined ? null : num(row.cost),
+        })),
+      )
+    }, null)
+  }
+
   /** Forgets an agent's imported rows and cursors, so the next scan reads its logs afresh. */
   removeLogs(agentId: AgentId, includeAdded = !agentId.includes('~')): void {
     this.guard((sql, db) => {

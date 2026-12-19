@@ -8979,6 +8979,168 @@ describe('SessionManager.usages', () => {
     ])
   })
 
+  it('backfills Antigravity parent tokens during waitingBackground and estimates subagent cost via ob-sub: (#7521)', async () => {
+    const storedRecords: SessionRecord[] = [
+      {
+        id: 's-agy-sub-stored',
+        agentId: 'antigravity',
+        projectPath: '/repo',
+        acpSessionId: 'agy-child-stored-uuid',
+        title: 'Stored Antigravity subagent',
+        createdAt: 10,
+        updatedAt: 20,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'subagent',
+        description: null,
+        branch: null,
+      },
+    ]
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: storedRecords })
+    await store.flush()
+
+    const subagentTurnUsage = vi.fn(async (_agentId: AgentId, acpSessionId: string) => {
+      if (acpSessionId === 'agy-child-stored-uuid') {
+        return {
+          models: [
+            {
+              model: 'gemini-3-pro',
+              input: 100_000,
+              output: 20_000,
+              cacheRead: 50_000,
+              cacheWrite: 0,
+              costUsd: 0.42,
+            },
+          ],
+          costUsd: 0.42,
+        }
+      }
+      return null
+    })
+    const readAntigravitySessionSnapshot = vi.fn(async (target: { acpSessionId: string }) => {
+      if (target.acpSessionId === 'agy-parent-uuid') {
+        return {
+          totals: {
+            total: 120_000,
+            input: 80_000,
+            output: 10_000,
+            thought: null,
+            cacheRead: 30_000,
+            cacheWrite: 0,
+          },
+          costUsd: 0.35,
+        }
+      }
+      return null
+    })
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Antigravity',
+          signedIn: () => {},
+          ensureReady: async () => ({
+            init: { capabilities: {} },
+            connection: {
+              newSession: async () => ({ sessionId: 'agy-parent-uuid', config: [] }),
+              prompt: () => new Promise(() => {}),
+              register: () => {},
+              unregister: () => {},
+              isClosed: false,
+            },
+          }),
+        },
+        threads: {
+          usages: async () => ({
+            's-agy-sub-stored': {
+              used: 0,
+              size: 0,
+              cost: null,
+              tokens: {
+                total: 170_000,
+                input: 100_000,
+                output: 20_000,
+                thought: null,
+                cacheRead: 50_000,
+                cacheWrite: 0,
+              },
+            },
+          }),
+          write: async () => undefined,
+        },
+        usage: {
+          record: () => {},
+          syncAgents: async () => {},
+          subagentTurnUsage,
+          readAntigravitySessionSnapshot,
+        },
+      },
+    )
+    await sessions.load()
+
+    const parent = await sessions.create({ agentId: 'antigravity', projectPath: '/repo' })
+    const liveMap = (
+      sessions as unknown as {
+        live: Map<
+          string,
+          {
+            thread: {
+              session: { waitingBackground?: boolean; usage: unknown }
+            }
+          }
+        >
+      }
+    ).live
+    const parentLive = liveMap.get(parent.id)!
+    parentLive.thread.session.waitingBackground = true
+    parentLive.thread.session.usage = { used: 80_000, size: 1_048_576, cost: null, tokens: null }
+
+    const result = await sessions.usages([parent.id, 's-agy-sub-stored'])
+
+    // Parent waitingBackground session gets cumulative tokens & estimated cost without mutating live.thread.session.usage.tokens.
+    expect(result[0]).toEqual({
+      sessionId: parent.id,
+      usage: {
+        used: 80_000,
+        size: 1_048_576,
+        tokens: {
+          total: 120_000,
+          input: 80_000,
+          output: 10_000,
+          thought: null,
+          cacheRead: 30_000,
+          cacheWrite: 0,
+        },
+        cost: { amount: 0.35, currency: 'USD', source: 'estimated' },
+      },
+    })
+    expect((parentLive.thread.session.usage as { tokens: unknown }).tokens).toBeNull()
+
+    // Subagent gets estimated cost from ob-sub: via subagentTurnUsage.
+    expect(result[1]).toEqual({
+      sessionId: 's-agy-sub-stored',
+      usage: {
+        used: 0,
+        size: 0,
+        tokens: {
+          total: 170_000,
+          input: 100_000,
+          output: 20_000,
+          thought: null,
+          cacheRead: 50_000,
+          cacheWrite: 0,
+        },
+        cost: { amount: 0.42, currency: 'USD', source: 'estimated' },
+      },
+    })
+    expect(subagentTurnUsage).toHaveBeenCalledWith('antigravity', 'agy-child-stored-uuid')
+    expect(readAntigravitySessionSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: 'antigravity', acpSessionId: 'agy-parent-uuid' }),
+    )
+  })
+
   it('passes enforcePermissions only for routine and workflow step sessions, never ordinary user sessions', async () => {
     const seenOptions: { label: string; options: SessionOptions | undefined }[] = []
     let nextId = 0

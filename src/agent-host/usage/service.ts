@@ -267,6 +267,9 @@ export function startUsageService(
       case 'sessionTurnUsage':
         answer(() => store.sessionTurnUsage(request.sessionId, request.turnEntryIds))
         return
+      case 'subagentTurnUsage':
+        answer(() => store.subagentTurnUsage(request.agentId, request.acpSessionId))
+        return
       case 'stats':
         answer(() => store.stats())
         return

@@ -888,10 +888,11 @@ class Slot {
    */
   limitsDeferred = false
   /**
-   * Whether an in-process ACP `/usage` read already returned no usable limits during the current
-   * busy period, keeping ACP `/usage` deferred until sessions become idle.
+   * Cooldown deadline (epoch ms) after an in-process ACP `/usage` read returned no usable limits
+   * during a busy period; prevents tight retry loops (#6661) without locking out quota refreshes
+   * indefinitely across long multi-turn sessions (#7227).
    */
-  limitsDeferredAfterAcp = false
+  limitsDeferredAfterAcpUntil = 0
   /** Timestamp of the last deferred-limits diagnostic event; 0 when not currently deferred. */
   limitsDeferredLoggedAt = 0
   claudeAuthStatusRun: Promise<void> | null = null
@@ -7946,24 +7947,24 @@ export class AgentManager {
 
   /**
    * Whether reading Antigravity limits right now must stay deferred due to busy sessions:
-   * either ACP `/usage` is unavailable, or an earlier busy-period ACP `/usage` read already
-   * returned no usable limits and deferred until sessions become idle.
+   * either ACP `/usage` is unavailable, or an earlier busy-period ACP `/usage` read returned
+   * no usable limits and is still within its retry cooldown window.
    */
-  private shouldDeferAntigravityUsage(slot: Slot): boolean {
+  private shouldDeferAntigravityUsage(slot: Slot, now = Date.now()): boolean {
     if (!this.antigravityUsageBusy(slot)) return false
-    return !this.canReadAntigravityOverAcp(slot) || slot.limitsDeferredAfterAcp
+    return !this.canReadAntigravityOverAcp(slot) || now < slot.limitsDeferredAfterAcpUntil
   }
 
   private clearAntigravityLimitsDeferred(slot: Slot): void {
     slot.limitsDeferred = false
-    slot.limitsDeferredAfterAcp = false
+    slot.limitsDeferredAfterAcpUntil = 0
     slot.limitsDeferredLoggedAt = 0
   }
 
   private deferAntigravityLimits(slot: Slot, afterAcp = false): void {
     slot.agyWasBusy = true
-    if (afterAcp) slot.limitsDeferredAfterAcp = true
     const now = Date.now()
+    if (afterAcp) slot.limitsDeferredAfterAcpUntil = now + AGY_ACP_DEFER_COOLDOWN_MS
     if (!slot.limitsDeferred) {
       slot.limitsDeferred = true
       slot.limitsDeferredLoggedAt = now
@@ -13588,6 +13589,8 @@ const LIMITS_BACKOFF_MAX_MS = 15 * 60_000
 const IDLE_ANTIGRAVITY_STALE_MS = 15 * 60_000
 /** Rate limit for repeated diagnostic events while Antigravity plan limit reads remain deferred. */
 const DEFERRED_LIMITS_LOG_INTERVAL_MS = 15 * 60_000
+/** Retry cooldown after a busy-period ACP `/usage` attempt yields no usable limits (#7227). */
+const AGY_ACP_DEFER_COOLDOWN_MS = 5 * 60_000
 
 /** Waits for `promise`, which never rejects, for at most `ms`. */
 function settledWithin(promise: Promise<void>, ms: number): Promise<void> {

@@ -466,6 +466,8 @@ const SESSION_PROCESS_META = 'sh.kettu/session-process'
 const REUSE_CHILD_META = 'sh.kettu/reuse-child'
 /** Timeout for in-process `agy acp` `/usage` quota reads. */
 const AGY_ACP_USAGE_TIMEOUT_MS = 15_000
+/** Short quiet window after receiving a complete `### Quota` reply before cancelling a hung `session/prompt` (agy 1.6.0+). */
+const AGY_ACP_USAGE_SETTLE_MS = 400
 /** Default interval (ms) for reconciling running agy background commands against process/transcript state. */
 const DEFAULT_AGY_COMMAND_RECONCILE_MS = 5_000
 
@@ -5380,45 +5382,115 @@ export class AcpConnection implements AgentConnection {
           this.agyUsageGuest = { sessionId: created.sessionId, pid: proc?.pid ?? null }
           this.pending.delete(created.sessionId)
           return created.sessionId
-        } catch {
+        } catch (error) {
+          this.hooks.log(
+            'warn',
+            `Could not open agy acp /usage guest session: ${(error as Error).message}`,
+          )
           return null
         }
       }
 
-      const queryGuest = async (guestId: string): Promise<string> => {
+      const queryGuest = (guestId: string): Promise<{ text: string; hung: boolean }> => {
         const chunks: string[] = []
         this.unregistered.delete(guestId)
         this.pending.delete(guestId)
-        const collector: HiddenCollector = {
-          onUpdate: (update) => {
-            if (update.sessionUpdate !== 'agent_message_chunk' || update.content.type !== 'text') {
+        return new Promise<{ text: string; hung: boolean }>((resolve, reject) => {
+          let settled = false
+          let timeoutTimer: ReturnType<typeof setTimeout> | null = null
+          let settleTimer: ReturnType<typeof setTimeout> | null = null
+
+          const cleanup = (): void => {
+            if (timeoutTimer) {
+              clearTimeout(timeoutTimer)
+              timeoutTimer = null
+            }
+            if (settleTimer) {
+              clearTimeout(settleTimer)
+              settleTimer = null
+            }
+            this.collectors.delete(guestId)
+            this.pending.delete(guestId)
+          }
+
+          const finish = (result: { text: string; hung: boolean }): void => {
+            if (settled) return
+            settled = true
+            cleanup()
+            resolve(result)
+          }
+
+          const fail = (error: unknown): void => {
+            if (settled) return
+            settled = true
+            cleanup()
+            reject(error)
+          }
+
+          const armSettleTimer = (): void => {
+            if (settleTimer) {
+              clearTimeout(settleTimer)
+              settleTimer = null
+            }
+            const joined = chunks.join('')
+            const preview = parseAntigravityAcpUsage(joined, Date.now(), existingLimits)
+            if (
+              !preview ||
+              (preview.usage.limits.length === 0 &&
+                preview.usage.balances.length === 0 &&
+                !preview.adminManaged)
+            ) {
               return
             }
-            chunks.push(update.content.text)
-          },
-          hadDenial: false,
-          deniedTools: new Set(),
-          cancelled: false,
-        }
-        this.collectors.set(guestId, collector)
-        let timer: ReturnType<typeof setTimeout> | null = null
-        try {
-          await Promise.race([
-            this.sendPrompt(guestId, [{ type: 'text', text: '/usage' }]),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => {
-                void this.cancel(guestId).catch(() => {})
-                reject(new Error('agy acp /usage timed out'))
-              }, AGY_ACP_USAGE_TIMEOUT_MS)
-              timer.unref?.()
-            }),
-          ])
-          return chunks.join('')
-        } finally {
-          if (timer) clearTimeout(timer)
-          this.collectors.delete(guestId)
-          this.pending.delete(guestId)
-        }
+            settleTimer = setTimeout(() => {
+              void this.cancel(guestId).catch(() => {})
+              finish({ text: chunks.join(''), hung: true })
+            }, AGY_ACP_USAGE_SETTLE_MS)
+            settleTimer.unref?.()
+          }
+
+          const collector: HiddenCollector = {
+            onUpdate: (update) => {
+              if (
+                update.sessionUpdate !== 'agent_message_chunk' ||
+                update.content.type !== 'text'
+              ) {
+                return
+              }
+              chunks.push(update.content.text)
+              armSettleTimer()
+            },
+            hadDenial: false,
+            deniedTools: new Set(),
+            cancelled: false,
+          }
+          this.collectors.set(guestId, collector)
+
+          timeoutTimer = setTimeout(() => {
+            void this.cancel(guestId).catch(() => {})
+            const joined = chunks.join('')
+            if (joined.trim().length > 0) {
+              finish({ text: joined, hung: true })
+            } else {
+              fail(new Error('agy acp /usage timed out'))
+            }
+          }, AGY_ACP_USAGE_TIMEOUT_MS)
+          timeoutTimer.unref?.()
+
+          this.sendPrompt(guestId, [{ type: 'text', text: '/usage' }]).then(
+            () => {
+              finish({ text: chunks.join(''), hung: false })
+            },
+            (error) => {
+              const joined = chunks.join('')
+              if (joined.trim().length > 0) {
+                finish({ text: joined, hung: true })
+              } else {
+                fail(error)
+              }
+            },
+          )
+        })
       }
 
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -5426,7 +5498,8 @@ export class AcpConnection implements AgentConnection {
         const guestId = await ensureGuest()
         if (!guestId) return null
         try {
-          const text = await queryGuest(guestId)
+          const { text, hung } = await queryGuest(guestId)
+          if (hung) this.agyUsageGuest = null
           const now = Date.now()
           const parsed = parseAntigravityAcpUsage(text, now, existingLimits)
           if (!parsed) return null
