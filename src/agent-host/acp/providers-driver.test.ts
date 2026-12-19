@@ -42,6 +42,7 @@ import { ACP_FOLDERS_DRIVER, ACP_PROVIDERS_DRIVER } from './driver'
 interface Rpc {
   id?: number | string
   method?: string
+  params?: Record<string, unknown>
 }
 
 interface Spawned {
@@ -70,6 +71,17 @@ function fakeProcess(announce: string): { child: ChildProcess; end(): void } {
   const stdout = new PassThrough()
   let buffer = ''
   let sessions = 0
+  let currentModel = 'default'
+  const modelConfig = (value: string) => [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: value,
+      options: [{ value, name: value }],
+    },
+  ]
   const send = (message: unknown): void => {
     stdout.write(`${JSON.stringify(message)}\n`)
   }
@@ -97,7 +109,18 @@ function fakeProcess(announce: string): { child: ChildProcess; end(): void } {
           params: { authStatus: { kind: 'api_key', label: announce } },
         })
       } else if (message.method === 'session/new') {
-        send({ jsonrpc: '2.0', id: message.id, result: { sessionId: `session-${++sessions}` } })
+        send({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: { sessionId: `session-${++sessions}`, configOptions: modelConfig(currentModel) },
+        })
+      } else if (message.method === 'session/set_config_option') {
+        currentModel = String(message.params?.value ?? currentModel)
+        send({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: { configOptions: modelConfig(currentModel) },
+        })
       } else if (message.id !== undefined) {
         send({ jsonrpc: '2.0', id: message.id, result: {} })
       }

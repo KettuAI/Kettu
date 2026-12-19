@@ -181,6 +181,7 @@ import {
   promptOmpPlanApproval,
 } from '../omp-elicitation'
 import { ownTitles } from '../own-titles'
+import { applyOpenedProviderModel } from '../provider-model'
 import { formatRpcErrorMessage } from '../rpc-error'
 import { DELEGATED_SIGN_IN, delegatedSignInStart, requestUrlElicitation } from '../sign-in'
 import type { AcpHooks, AcpTransport } from '../connection'
@@ -847,6 +848,10 @@ export class AcpV2Connection implements AgentConnection {
 
   private get cursor(): boolean {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'cursor'
+  }
+
+  private get gemini(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'gemini'
   }
 
   private async handleOmpElicitation(
@@ -2032,7 +2037,39 @@ export class AcpV2Connection implements AgentConnection {
     }
   }
 
+  /**
+   * A model API for a harness Kettu runs through a driver of its own, which this ACP process is
+   * not, such as Cline when its SDK did not start: the session fails rather than run on the
+   * user's own account.
+   */
+  private refuseDriverProvider(options: SessionOptions): void {
+    if (options.providerLaunch?.clineProvider) {
+      throw new AgentRequestError('agent_error', t('cline.provider.needsSdk'))
+    }
+  }
+
+  /**
+   * Aligns a provider session's ACP model config option with the model its launch names
+   * (`acpModel`, and `GEMINI_MODEL` for Gemini CLI) when the harness reports a different default
+   * after `session/new` / `load` / `resume` / `fork`.
+   */
+  private openedProviderModel(
+    sessionId: string,
+    config: ConfigOption[],
+    options: SessionOptions,
+  ): Promise<ConfigOption[]> {
+    return applyOpenedProviderModel({
+      sessionId,
+      config,
+      options,
+      gemini: this.gemini,
+      setModel: (optionId, model) => this.setConfigOption(sessionId, optionId, model),
+      log: (level, message) => this.hooks.log(level, message),
+    })
+  }
+
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
+    this.refuseDriverProvider(options)
     const baseMeta = sessionMeta(this.hooks.agentId, options)
     const meta =
       this.codebuddyNoPersist && options.hidden !== undefined
@@ -2065,7 +2102,7 @@ export class AcpV2Connection implements AgentConnection {
     }
     // In v2, setup responses carry the authoritative `availableCommands` (omitted means none).
     this.applySetupCommands(response.sessionId, mapV2Commands(response.availableCommands))
-    const config = await this.ensureAgyModelForSession(
+    const ensuredConfig = await this.ensureAgyModelForSession(
       response.sessionId,
       this.mapConfig(response.configOptions),
       {
@@ -2073,6 +2110,7 @@ export class AcpV2Connection implements AgentConnection {
         requireModelOption: !options.hidden,
       },
     )
+    const config = await this.openedProviderModel(response.sessionId, ensuredConfig, options)
     if (!options.hidden) {
       this.rememberAgyMode(response.sessionId, config)
       this.syncFullAccessState(response.sessionId, config, options.fullAccess === true)
@@ -2089,6 +2127,7 @@ export class AcpV2Connection implements AgentConnection {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
+    this.refuseDriverProvider(options)
     const agyStoreMeta = this.agy ? await this.agySessionArgsMeta(sessionId) : undefined
     const mergedMeta = {
       ...(sessionMeta(this.hooks.agentId, options) ?? {}),
@@ -2122,11 +2161,12 @@ export class AcpV2Connection implements AgentConnection {
     }
     this.recordSessionProcess(sessionId, response._meta)
     this.applySetupCommands(sessionId, mapV2Commands(response.availableCommands))
-    const config = await this.ensureAgyModelForSession(
+    const ensuredConfig = await this.ensureAgyModelForSession(
       sessionId,
       this.mapConfig(response.configOptions),
       { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
     )
+    const config = await this.openedProviderModel(sessionId, ensuredConfig, options)
     if (!options.hidden) {
       this.rememberAgyMode(sessionId, config)
       this.syncFullAccessState(sessionId, config, options.fullAccess === true)
@@ -2140,6 +2180,7 @@ export class AcpV2Connection implements AgentConnection {
     cwd: string,
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
+    this.refuseDriverProvider(options)
     const agyStoreMeta = this.agy ? await this.agySessionArgsMeta(sessionId, true) : undefined
     const meta = { ...(sessionMeta(this.hooks.agentId, options) ?? {}), ...(agyStoreMeta ?? {}) }
     const hasMeta = Object.keys(meta).length > 0
@@ -2161,7 +2202,7 @@ export class AcpV2Connection implements AgentConnection {
     const previousModel = this.agy
       ? agyModelOptionOf(this.knownAgyConfig(sessionId))?.value
       : undefined
-    const config = await this.ensureAgyModelForSession(
+    const ensuredConfig = await this.ensureAgyModelForSession(
       sessionId,
       this.mapConfig(response.configOptions),
       {
@@ -2169,6 +2210,7 @@ export class AcpV2Connection implements AgentConnection {
         preferredModel: previousModel,
       },
     )
+    const config = await this.openedProviderModel(sessionId, ensuredConfig, options)
     if (!options.hidden) {
       this.rememberAgyMode(sessionId, config)
       this.syncFullAccessState(sessionId, config, options.fullAccess === true)
@@ -2183,6 +2225,7 @@ export class AcpV2Connection implements AgentConnection {
     options: SessionOptions = {},
     point?: ForkPoint,
   ): Promise<OpenedSession> {
+    this.refuseDriverProvider(options)
     const agyStoreMeta = this.agy ? await this.agySessionArgsMeta(sessionId, true) : undefined
     const agyStoreDir = this.agy ? (this.agyAppDataDirs.get(sessionId) ?? null) : null
     if (this.agy && options.hidden) {
@@ -2279,13 +2322,17 @@ export class AcpV2Connection implements AgentConnection {
     const sourceModel = this.agy
       ? agyModelOptionOf(this.knownAgyConfig(sessionId))?.value
       : undefined
-    let config = await this.ensureAgyModelForSession(
+    let config = await this.openedProviderModel(
       response.sessionId,
-      this.mapConfig(response.configOptions),
-      {
-        applyRemote: options.hidden !== 'options' && options.hidden !== 'limits',
-        preferredModel: sourceModel,
-      },
+      await this.ensureAgyModelForSession(
+        response.sessionId,
+        this.mapConfig(response.configOptions),
+        {
+          applyRemote: options.hidden !== 'options' && options.hidden !== 'limits',
+          preferredModel: sourceModel,
+        },
+      ),
+      options,
     )
     if (
       this.agy &&
