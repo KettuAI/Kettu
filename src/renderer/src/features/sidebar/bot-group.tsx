@@ -1119,7 +1119,10 @@ function BotSubChats({
     for (const reply of bot.channelReplies ?? []) waiting.add(reply.chatId)
     for (const req of requests) {
       if (req.archivedAt !== null) continue
-      const sid = botRequestChatSession(bot, req)
+      const sid =
+        req.status === 'waiting_user'
+          ? (req.escalatedSessionId ?? botRequestChatSession(bot, req))
+          : botRequestChatSession(bot, req)
       const matched = openChats.find((c) => c.sessionId !== null && c.sessionId === sid)
       if (!matched) continue
       if (req.status === 'waiting_user') waiting.add(matched.id)

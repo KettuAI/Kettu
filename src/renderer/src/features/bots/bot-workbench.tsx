@@ -1302,7 +1302,10 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
       if (state) state.waiting = true
     }
     for (const request of requests) {
-      const sessionId = botRequestChatSession(bot, request)
+      const sessionId =
+        request.status === 'waiting_user'
+          ? (request.escalatedSessionId ?? botRequestChatSession(bot, request))
+          : botRequestChatSession(bot, request)
       const chat = chats.find((item) => item.sessionId !== null && item.sessionId === sessionId)
       const state = chat ? states[chat.id] : undefined
       if (!state) continue

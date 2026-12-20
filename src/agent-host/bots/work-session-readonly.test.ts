@@ -4315,4 +4315,376 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       await rm(tmp, { recursive: true, force: true })
     }
   })
+
+  it('routes cross-bot handoff completion strictly to caller without leaking reportTurn into target Bot main or promoted sibling chat, while preserving owner bot_work reporting (#7976)', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-handoff-7976-'))
+    const proj = path.join(tmp, 'proj')
+    await mkdir(proj, { recursive: true })
+
+    let acpSeq = 0
+    const promptsByAcp = new Map<string, string[]>()
+    const acpToReply = new Map<string, string>()
+    let botManagerRef: BotManager | null = null
+    let holdWorkPrompt: Promise<void> | null = null
+    let releaseWorkPrompt: (() => void) | null = null
+    const armWorkGate = () => {
+      holdWorkPrompt = new Promise<void>((resolve) => {
+        releaseWorkPrompt = resolve
+      })
+    }
+    const releaseWorkGate = () => {
+      const done = releaseWorkPrompt
+      holdWorkPrompt = null
+      releaseWorkPrompt = null
+      done?.()
+    }
+
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      register: () => {},
+      unregister: () => {},
+      newSession: async () => ({
+        sessionId: `acp-7976-${++acpSeq}`,
+        config: [],
+        commands: [],
+      }),
+      loadSession: async () => ({ config: [], commands: [] }),
+      setConfigOption: async () => [],
+      prompt: async (acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        const text = blocks.map((b) => b.text ?? '').join('\n')
+        promptsByAcp.set(acpId, [...(promptsByAcp.get(acpId) ?? []), text])
+        const gate = holdWorkPrompt
+        if (gate) await gate
+        if (!acpToReply.has(acpId)) {
+          acpToReply.set(acpId, `Reply from ${acpId}`)
+        }
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+    }
+    const runtime = {
+      agentId: 'codex' as const,
+      init: {
+        capabilities: {
+          loadSession: true,
+          closeSession: true,
+          forkSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      has: () => true,
+      assertEnabled: () => {},
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      name: () => 'Codex',
+      isDisabled: () => false,
+      signedIn: () => {},
+      authRequired: () => {},
+      hasContext: () => false,
+      refreshLimits: async () => {},
+    } as unknown as AgentManager
+
+    const events = new Proxy(
+      {
+        summary: (summary: {
+          id: string
+          status: SessionSummary['status']
+          permissionCount: number
+          directPermissionCount?: number
+          error?: string | null
+          branch: string | null
+          archivedAt: number | null
+          origin: SessionSummary['origin']
+          workPending?: boolean
+          lastTurn?: SessionSummary['lastTurn']
+          interrupted?: SessionSummary['interrupted']
+        }) => {
+          void botManagerRef?.onLocalSessionUpdate({
+            sessionId: summary.id,
+            status: summary.status,
+            permissionCount: summary.permissionCount,
+            ...(summary.directPermissionCount !== undefined
+              ? { directPermissionCount: summary.directPermissionCount }
+              : {}),
+            error: summary.error ?? null,
+            branch: summary.branch,
+            archivedAt: summary.archivedAt,
+            origin: summary.origin,
+            workPending: summary.workPending === true,
+            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            lastTurnReason: summary.lastTurn?.reason ?? null,
+            interrupted: summary.interrupted ?? null,
+          })
+        },
+      } as unknown as SessionEvents,
+      {
+        get: (target, prop) => (prop in target ? target[prop as keyof SessionEvents] : () => {}),
+      },
+    )
+
+    const sessions = new SessionManager({
+      platform: process.platform,
+      agents,
+      projects: {
+        has: (folder: string) => folder === proj,
+        list: () => [{ path: proj, name: 'proj', missing: false, lastOpenedAt: 1 }],
+        find: (folder: string) =>
+          folder === proj
+            ? { path: proj, name: 'proj', missing: false, lastOpenedAt: 1 }
+            : undefined,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(tmp, () => {}),
+      returned: returnedFile(tmp, () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(tmp, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events,
+      settings: () => ({ startModes: {}, startedSessions: { reports: 10 } }) as never,
+      botWorkReportsTo: (workSessionId, callerSessionId) =>
+        botManagerRef?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
+      botWorkFrom: (bot, level) => botManagerRef?.workFrom(bot, level) ?? null,
+    })
+
+    const repliesBySession = new Map<string, string>()
+    const botManager = new BotManager({
+      userDataPath: tmp,
+      platform: process.platform,
+      homeDir: tmp,
+      hostName: () => 'Test Mac',
+      settings: makeSettings,
+      projects: () => [{ path: proj, name: 'proj', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('codex', 'Codex')],
+      sessions: {
+        createMainSession: (params) => sessions.createBotMainSession(params),
+        createWorkSession: (params) => sessions.createBotWorkSession(params),
+        sendMessage: async (sid, content, options) => {
+          const { portId, device, ...queueOptions } = options ?? {}
+          await sessions.queue(
+            sid,
+            content,
+            portId,
+            device,
+            undefined,
+            Object.keys(queueOptions).length > 0 ? queueOptions : undefined,
+          )
+        },
+        deliverReport: (sid, text, from) => sessions.deliverBotReport(sid, text, from),
+        readLatestReply: async (sid) => {
+          const explicit = repliesBySession.get(sid)
+          if (explicit !== undefined) return explicit
+          const snap = await sessions.snapshot(sid)
+          const acpId = snap.session.acpSessionId
+          return (acpId && acpToReply.get(acpId)) || 'Completed work reply'
+        },
+        archiveSession: async (sid) => {
+          await sessions.archive(sid, true)
+        },
+        deleteSession: async (sid) => {
+          await sessions.delete(sid)
+        },
+        botRefOf: (sid) => sessions.botRefOf(sid),
+        countBotWorkSessions: () => 0,
+        isSessionRunning: (sid) => sessions.summary(sid).status === 'running',
+        refreshRelease: (sid) => sessions.refreshSessionRelease(sid),
+        upsertReceiptJob: () => {},
+        addHandoffEntry: () => null,
+        updateHandoffEntry: () => {},
+      },
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+    botManagerRef = botManager
+
+    try {
+      await sessions.load()
+      await botManager.load()
+
+      const botA = await botManager.create({
+        name: 'Bot A',
+        handle: 'bot-a-7976',
+        agentId: 'codex',
+        grants: [],
+      })
+      const botB = await botManager.create({
+        name: 'Bot B',
+        handle: 'bot-b-7976',
+        agentId: 'codex',
+        grants: [{ kind: 'project', hostId: null, path: proj, level: 'read' }],
+      })
+
+      const { sessionId: botAMainId } = await botManager.sendMain({
+        botId: botA.id,
+        text: 'Ask Bot B for help',
+      })
+      const { sessionId: botBMainId } = await botManager.sendMain({
+        botId: botB.id,
+        text: 'Bot B personal main chat',
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(botAMainId).status).toBe('ready')
+        expect(sessions.summary(botBMainId).status).toBe('ready')
+      })
+
+      const botBSibling = await botManager.openSiblingChat({
+        callerSessionId: botBMainId,
+        title: 'Bot B Personal Sibling',
+        brief: 'Separate sibling chat',
+        startTurn: true,
+      })
+      await vi.waitFor(() => {
+        expect(sessions.summary(botBSibling.sessionId).status).toBe('ready')
+      })
+
+      const botBMainSnapBefore = await sessions.snapshot(botBMainId)
+      const botBSiblingSnapBefore = await sessions.snapshot(botBSibling.sessionId)
+      const botBMainEntriesBefore = botBMainSnapBefore.entries.length
+      const botBSiblingEntriesBefore = botBSiblingSnapBefore.entries.length
+      const botBMainPromptsBefore = (
+        promptsByAcp.get(botBMainSnapBefore.session.acpSessionId!) ?? []
+      ).length
+      const botBSiblingPromptsBefore = (
+        promptsByAcp.get(botBSiblingSnapBefore.session.acpSessionId!) ?? []
+      ).length
+
+      // 1. Bot A hands off to Bot B while Bot B has an active mainSessionId.
+      armWorkGate()
+      const h1 = await botManager.handoff({
+        botId: botB.id,
+        sessionId: botAMainId,
+        title: 'Handoff round 1',
+        text: 'Investigate handoff issue #1',
+      })
+      repliesBySession.set(h1.botSessionId!, 'Handoff #1 result for Bot A')
+      releaseWorkGate()
+
+      await vi.waitFor(async () => {
+        const snapA = await sessions.snapshot(botAMainId)
+        expect(
+          snapA.entries.some(
+            (e) =>
+              e.kind === 'user' &&
+              e.from?.handoff?.title === 'Handoff round 1' &&
+              e.from.handoff.status === 'completed' &&
+              e.from.handoff.result?.includes('Handoff #1 result for Bot A'),
+          ),
+        ).toBe(true)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 120))
+
+      // Zero reportTurn / wakeup leakage into Bot B's main or sibling chat.
+      const botBMainAfter1 = await sessions.snapshot(botBMainId)
+      const botBSiblingAfter1 = await sessions.snapshot(botBSibling.sessionId)
+      expect(botBMainAfter1.entries).toHaveLength(botBMainEntriesBefore)
+      expect(botBMainAfter1.session.queue).toEqual([])
+      expect(promptsByAcp.get(botBMainAfter1.session.acpSessionId!) ?? []).toHaveLength(
+        botBMainPromptsBefore,
+      )
+      expect(botBSiblingAfter1.entries).toHaveLength(botBSiblingEntriesBefore)
+      expect(botBSiblingAfter1.session.queue).toEqual([])
+      expect(promptsByAcp.get(botBSiblingAfter1.session.acpSessionId!) ?? []).toHaveLength(
+        botBSiblingPromptsBefore,
+      )
+
+      // 2. Archive Bot B's original main chat so syncDefaultChat() promotes the sibling chat.
+      const storedB = await botManager.get(botB.id)
+      const origMain = storedB.chats!.find((c) => c.sessionId === botBMainId)!
+      await botManager.archiveChat(botB.id, origMain.id)
+      expect((await botManager.get(botB.id)).mainSessionId).toBe(botBSibling.sessionId)
+
+      armWorkGate()
+      const h2 = await botManager.handoff({
+        botId: botB.id,
+        sessionId: botAMainId,
+        title: 'Handoff round 2',
+        text: 'Investigate handoff issue #2',
+      })
+      repliesBySession.set(h2.botSessionId!, 'Handoff #2 result for Bot A')
+      releaseWorkGate()
+
+      await vi.waitFor(async () => {
+        const snapA = await sessions.snapshot(botAMainId)
+        expect(
+          snapA.entries.some(
+            (e) =>
+              e.kind === 'user' &&
+              e.from?.handoff?.title === 'Handoff round 2' &&
+              e.from.handoff.status === 'completed' &&
+              e.from.handoff.result?.includes('Handoff #2 result for Bot A'),
+          ),
+        ).toBe(true)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 120))
+
+      // Promoted sibling chat (now mainSessionId) must still receive ZERO leaked wakeups.
+      const botBSiblingAfter2 = await sessions.snapshot(botBSibling.sessionId)
+      expect(botBSiblingAfter2.entries).toHaveLength(botBSiblingEntriesBefore)
+      expect(botBSiblingAfter2.session.queue).toEqual([])
+      expect(promptsByAcp.get(botBSiblingAfter2.session.acpSessionId!) ?? []).toHaveLength(
+        botBSiblingPromptsBefore,
+      )
+
+      // 3. Regular Bot B owner-initiated bot_work still properly reports back to Bot B's chat
+      // via BotManager ([Bot work report]) without any duplicate generic reportTurn message.
+      armWorkGate()
+      const ownerWork = await botManager.dispatch({
+        botId: botB.id,
+        targetHostId: null,
+        projectPath: proj,
+        title: 'Owner repo check',
+        prompt: 'Inspect repository files',
+        source: { kind: 'main', sessionId: botBSibling.sessionId },
+      })
+      repliesBySession.set(ownerWork.sessionId!, 'Owner check summary')
+      releaseWorkGate()
+
+      await vi.waitFor(async () => {
+        const snapSibling = await sessions.snapshot(botBSibling.sessionId)
+        expect(
+          snapSibling.entries.some(
+            (e) =>
+              e.kind === 'user' &&
+              e.content.some(
+                (block) =>
+                  block.type === 'text' &&
+                  block.text.includes('[Bot work report — 1 item finished]'),
+              ),
+          ),
+        ).toBe(true)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 120))
+
+      const finalSiblingSnap = await sessions.snapshot(botBSibling.sessionId)
+      const genericReportEntries = finalSiblingSnap.entries.filter(
+        (e) =>
+          e.kind === 'user' &&
+          e.content.some(
+            (block) => block.type === 'text' && block.text.includes('Kettu: the turn (round'),
+          ),
+      )
+      expect(genericReportEntries).toEqual([])
+    } finally {
+      releaseWorkGate()
+      await botManager.dispose()
+      sessions.shutdown()
+      await sessions.flush()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })

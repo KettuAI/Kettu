@@ -1765,6 +1765,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     expect(lastLocalCall?.from).toEqual({
       sessionId: sibling.sessionId,
       title: 'Issue #6594 Triage',
+      report: false,
       bot: {
         id: bot.id,
         name: 'Github Issue',
@@ -1782,6 +1783,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     ).toEqual({
       sessionId: sibling.sessionId,
       title: 'Issue #6594 Triage',
+      report: false,
       bot: {
         id: bot.id,
         name: 'Github Issue',
@@ -1792,6 +1794,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     expect(manager.workFrom({ botId: bot.id, role: 'work', homeHostId: null })).toEqual({
       sessionId: mainId,
       title: 'Start triage',
+      report: false,
       bot: {
         id: bot.id,
         name: 'Github Issue',
@@ -1809,6 +1812,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     expect(manager.workFrom({ botId: freshBot.id, role: 'work', homeHostId: null })).toEqual({
       sessionId: '',
       title: 'Fresh Bot',
+      report: false,
       bot: {
         id: freshBot.id,
         name: 'Fresh Bot',
@@ -1834,6 +1838,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
           sessionId: sibling.sessionId,
           title: 'Issue #6594 Triage',
           hostName: 'Studio Mac',
+          report: false,
           bot: {
             id: bot.id,
             name: 'Github Issue',
@@ -1843,6 +1848,142 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
         },
       },
     ])
+  })
+
+  it('never targets target Bot main or promoted sibling chat in handoff workFrom and reports only to caller (#7976)', async () => {
+    const deliveredReports: Array<{ sessionId: string; text: string; from?: FromSession }> = []
+    h.bridge.deliverReport = vi.fn(async (sessionId, text, from) => {
+      deliveredReports.push({ sessionId, text, from })
+      return true
+    })
+    const repliesBySession = new Map<string, string>()
+    h.bridge.readLatestReply = vi.fn(async (sessionId) => repliesBySession.get(sessionId) ?? null)
+
+    const manager = h.makeManager()
+    const botA = await manager.create({
+      name: 'Bot A',
+      handle: 'bot-a',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const botB = await manager.create({
+      name: 'Bot B',
+      handle: 'bot-b',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const { sessionId: botAMainId } = await manager.sendMain({
+      botId: botA.id,
+      text: 'Coordinate with Bot B',
+    })
+    const { sessionId: botBMainId } = await manager.sendMain({
+      botId: botB.id,
+      text: 'Original Bot B main chat',
+    })
+    const botBSibling = await manager.openSiblingChat({
+      callerSessionId: botBMainId,
+      title: 'Unrelated Sibling Chat',
+      brief: 'Separate personal topic',
+      startTurn: false,
+    })
+
+    // Case 1: Bot B has active mainSessionId.
+    const handoff1 = await manager.handoff({
+      botId: botB.id,
+      sessionId: botAMainId,
+      title: 'Check status 1',
+      text: 'Run isolated check 1',
+    })
+    const call1 = vi.mocked(h.bridge.createWorkSession).mock.calls.at(-1)?.[0]
+    expect(call1?.from).toEqual({
+      sessionId: '',
+      title: 'Bot B',
+      report: false,
+      bot: {
+        id: botB.id,
+        name: 'Bot B',
+        avatar: botB.avatar,
+        level: expect.any(String),
+      },
+    })
+    expect(
+      manager.workFrom({
+        botId: botB.id,
+        role: 'work',
+        requestId: handoff1.requestId!,
+        sourceKind: 'handoff',
+        homeHostId: null,
+      }),
+    ).toMatchObject({ sessionId: '', title: 'Bot B', report: false })
+    // Even if the request record is absent, sourceKind: 'handoff' must not fall back to mainSessionId.
+    expect(
+      manager.workFrom({
+        botId: botB.id,
+        role: 'work',
+        sourceKind: 'handoff',
+        homeHostId: null,
+      }),
+    ).toMatchObject({ sessionId: '', title: 'Bot B', report: false })
+
+    const storedBotB = await manager.get(botB.id)
+    const req1 = (await manager.workOf(botB.id)).find((r) => r.id === handoff1.requestId)!
+    expect(botRequestChatSession(storedBotB, req1)).toBeNull()
+
+    repliesBySession.set(handoff1.botSessionId!, 'Handoff 1 answer')
+    await manager.onLocalSessionUpdate({
+      sessionId: handoff1.botSessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now(),
+    })
+    expect(deliveredReports).toHaveLength(1)
+    expect(deliveredReports[0]?.sessionId).toBe(botAMainId)
+    expect(deliveredReports[0]?.from?.handoff?.status).toBe('completed')
+    expect(deliveredReports[0]?.text).toContain('Handoff 1 answer')
+
+    // Case 2: Archive Bot B's original main chat so syncDefaultChat() promotes the sibling chat.
+    const originalMainChat = storedBotB.chats!.find((c) => c.sessionId === botBMainId)!
+    await manager.archiveChat(botB.id, originalMainChat.id)
+    const promotedBotB = await manager.get(botB.id)
+    expect(promotedBotB.mainSessionId).toBe(botBSibling.sessionId)
+
+    const handoff2 = await manager.handoff({
+      botId: botB.id,
+      sessionId: botAMainId,
+      title: 'Check status 2',
+      text: 'Run isolated check 2',
+    })
+    const call2 = vi.mocked(h.bridge.createWorkSession).mock.calls.at(-1)?.[0]
+    expect(call2?.from).toEqual({
+      sessionId: '',
+      title: 'Bot B',
+      report: false,
+      bot: {
+        id: botB.id,
+        name: 'Bot B',
+        avatar: botB.avatar,
+        level: expect.any(String),
+      },
+    })
+    const req2 = (await manager.workOf(botB.id)).find((r) => r.id === handoff2.requestId)!
+    expect(botRequestChatSession(promotedBotB, req2)).toBeNull()
+
+    repliesBySession.set(handoff2.botSessionId!, 'Handoff 2 answer')
+    await manager.onLocalSessionUpdate({
+      sessionId: handoff2.botSessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: Date.now() + 1000,
+    })
+    expect(deliveredReports).toHaveLength(2)
+    expect(deliveredReports[1]?.sessionId).toBe(botAMainId)
+    expect(deliveredReports[1]?.from?.handoff?.status).toBe('completed')
+    expect(deliveredReports[1]?.text).toContain('Handoff 2 answer')
+    expect(
+      deliveredReports.some(
+        (item) => item.sessionId === botBMainId || item.sessionId === botBSibling.sessionId,
+      ),
+    ).toBe(false)
   })
 })
 
