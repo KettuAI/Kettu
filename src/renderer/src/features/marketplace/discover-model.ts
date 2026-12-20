@@ -1064,6 +1064,7 @@ function entryScore(entry: DiscoverEntry, query: string, locale: string): number
           slug: entry.server.id,
           publisher,
           description,
+          tags: entry.server.keywords,
           official,
         },
         query,
