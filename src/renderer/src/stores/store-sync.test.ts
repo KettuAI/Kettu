@@ -494,6 +494,250 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('mixed line endings in CodeMirror editor buffer and save (#7248)', () => {
+    async function createTrackedEditor(raw: string) {
+      const { Text } = await import('@codemirror/state')
+      const { history } = await import('@codemirror/commands')
+      const lineBreaksMod = await import('@renderer/features/files/code-editor-line-breaks')
+      const { splitEditorText } = await import('@renderer/features/files/editor-text')
+      const parsed = splitEditorText(raw)
+      const state = EditorState.create({
+        doc: Text.of(parsed.lines),
+        extensions: [history(), lineBreaksMod.createLineBreaksExtension(parsed)],
+      })
+      return { state, baseDoc: state.doc, baseBreaks: parsed.breaks, lineBreaksMod }
+    }
+
+    it('splits mixed CRLF+LF into 4 physical lines, jumps to line 3, quotes single lines cleanly, and round-trips unmodified bytes', async () => {
+      const raw = 'one\r\ntwo\nthree\r\nfour'
+      const { state, baseDoc, baseBreaks, lineBreaksMod } = await createTrackedEditor(raw)
+      const { fileQuote, lineRef, linesPassage, selectedPassage } =
+        await import('@renderer/features/files/file-quote')
+
+      expect(state.doc.lines).toBe(4)
+      expect(state.doc.toJSON()).toEqual(['one', 'two', 'three', 'four'])
+
+      // Jumping to search result line 3 lands at the start of "three", not "four".
+      const line3 = state.doc.line(3)
+      expect(line3.text).toBe('three')
+      expect(state.doc.lineAt(line3.from).number).toBe(3)
+
+      // Single-line gutter review references stay strictly on the single physical line.
+      const line2Passage = linesPassage(state.doc, 2, 2)
+      expect(line2Passage).toEqual({ lines: [2, 2], text: 'two' })
+      expect(lineRef('sample.txt', line2Passage!.lines!)).toBe('sample.txt#L2')
+      expect(fileQuote('sample.txt', line2Passage!)).toBe(
+        '`sample.txt#L2`\n```txt startLine=2\ntwo\n```',
+      )
+
+      const line3Passage = linesPassage(state.doc, 3, 3)
+      expect(line3Passage).toEqual({ lines: [3, 3], text: 'three' })
+      expect(selectedPassage(state.doc, line3.from, line3.to)).toEqual({
+        lines: [3, 3],
+        text: 'three',
+      })
+
+      // Unmodified buffer is clean and serializes back to the exact disk bytes.
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+    })
+
+    it('round-trips uniform CRLF, LF, CR and mixed LF+CRLF cleanly with primary endings for new lines', async () => {
+      for (const { raw, expectedNewBreak } of [
+        { raw: 'one\r\ntwo\r\nthree\r\nfour', expectedNewBreak: '\r\n' },
+        { raw: 'one\ntwo\nthree\nfour', expectedNewBreak: '\n' },
+        { raw: 'one\rtwo\rthree', expectedNewBreak: '\r' },
+        { raw: 'one\ntwo\r\nthree\nfour', expectedNewBreak: '\n' },
+      ]) {
+        const { state, baseDoc, baseBreaks, lineBreaksMod } = await createTrackedEditor(raw)
+        expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+        expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+        expect(state.doc.line(2).text).toBe('two')
+
+        // Pressing Enter at EOF appends the file's primary line ending.
+        const next = state.update({
+          changes: { from: state.doc.length, insert: '\nfive' },
+        }).state
+        expect(lineBreaksMod.isEditorStateDirty(next, baseDoc, baseBreaks)).toBe(true)
+        expect(lineBreaksMod.serializeEditorState(next)).toBe(`${raw}${expectedNewBreak}five`)
+      }
+    })
+
+    it('preserves untouched mixed line endings on edits, Enter+Backspace, and undo/redo', async () => {
+      const { insertNewline, redo, undo } = await import('@codemirror/commands')
+      const raw = 'one\r\ntwo\nthree\r\nfour'
+      const { baseDoc, baseBreaks, lineBreaksMod } = await createTrackedEditor(raw)
+      let { state } = await createTrackedEditor(raw)
+      const dispatch = (tr: import('@codemirror/state').Transaction) => {
+        state = tr.state
+      }
+      const backspace = () => {
+        const head = state.selection.main.head
+        state = state.update({
+          changes: { from: head - 1, to: head, insert: '' },
+          selection: { anchor: head - 1 },
+          userEvent: 'delete.backward',
+        }).state
+      }
+
+      // Editing inside line 3 preserves every original line break.
+      const line3 = state.doc.line(3)
+      state = state.update({
+        changes: { from: line3.from, to: line3.to, insert: 'THREE' },
+      }).state
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwo\nTHREE\r\nfour')
+      expect(undo({ state, dispatch })).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+
+      // Pressing Enter at the end of line 2 ("two\n") keeps line 2's LF intact and gives the new
+      // line the primary CRLF ending; immediately pressing Backspace returns to a clean state.
+      const endOfTwo = state.doc.line(2).to
+      state = state.update({ selection: { anchor: endOfTwo } }).state
+      expect(insertNewline({ state, dispatch })).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwo\n\r\nthree\r\nfour')
+      backspace()
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+
+      // Typing on the newly inserted line after "two\n" keeps line 2 untouched.
+      state = state.update({ selection: { anchor: state.doc.line(2).to } }).state
+      expect(insertNewline({ state, dispatch })).toBe(true)
+      state = state.update({
+        changes: { from: state.selection.main.from, insert: 'two-b' },
+      }).state
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwo\ntwo-b\r\nthree\r\nfour')
+      while (undo({ state, dispatch })) {
+        if (lineBreaksMod.serializeEditorState(state) === raw) break
+      }
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+
+      // Deleting the LF break between line 2 and line 3, then undoing and redoing restores exact breaks.
+      const break2Pos = state.doc.line(2).to
+      state = state.update({
+        changes: { from: break2Pos, to: break2Pos + 1, insert: '' },
+        userEvent: 'delete.backward',
+      }).state
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwothree\r\nfour')
+      expect(undo({ state, dispatch })).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+      expect(redo({ state, dispatch })).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwothree\r\nfour')
+      expect(undo({ state, dispatch })).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+
+      // Deleting the entire document and undoing restores every mixed break.
+      state = state.update({
+        changes: { from: 0, to: state.doc.length, insert: '' },
+        userEvent: 'delete.selection',
+      }).state
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('')
+      expect(undo({ state, dispatch })).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+
+      // Deleting the LF break and manually re-inserting a newline with Enter changes only that
+      // break to the primary CRLF, which stays dirty even though doc lines match baseDoc.
+      const break2 = state.doc.line(2).to
+      state = state.update({
+        changes: { from: break2, to: break2 + 1, insert: '' },
+        selection: { anchor: break2 },
+      }).state
+      expect(insertNewline({ state, dispatch })).toBe(true)
+      expect(state.doc.eq(baseDoc)).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwo\r\nthree\r\nfour')
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(true)
+    })
+
+    it('splits pasted CRLF text cleanly inside an LF file and updates breaks on disk reload', async () => {
+      const { state: lfState, lineBreaksMod } = await createTrackedEditor('alpha\nbeta\n')
+      const pasted = lfState.update({
+        changes: { from: lfState.doc.line(1).to, insert: '\r\nmid\r\nnext' },
+      }).state
+      expect(pasted.doc.toJSON()).toEqual(['alpha', 'mid', 'next', 'beta', ''])
+      expect(lineBreaksMod.serializeEditorState(pasted)).toBe('alpha\nmid\nnext\nbeta\n')
+
+      // Disk reload updating only a line ending syncs breaks cleanly without dirtying the buffer.
+      const mixed = await createTrackedEditor('one\r\ntwo\nthree\r\nfour')
+      const reloadSpec = lineBreaksMod.createReloadSpec(
+        mixed.state.doc,
+        'one\r\ntwo\r\nthree\r\nfour',
+      )
+      expect(reloadSpec.changes).toBeUndefined()
+      const reloaded = mixed.state.update({ effects: reloadSpec.effect }).state
+      expect(lineBreaksMod.serializeEditorState(reloaded)).toBe('one\r\ntwo\r\nthree\r\nfour')
+      expect(
+        lineBreaksMod.isEditorStateDirty(
+          reloaded,
+          reloaded.doc,
+          lineBreaksMod.editorLineBreaks(reloaded),
+        ),
+      ).toBe(false)
+    })
+
+    it('saves mixed line endings through files store without rewriting untouched breaks, including concurrent edits', async () => {
+      const filesMod = await import('./files')
+      const raw = 'one\r\ntwo\nthree\r\nfour'
+      const { state, baseDoc, baseBreaks, lineBreaksMod } = await createTrackedEditor(raw)
+
+      const project = '/project'
+      const path = 'sample.txt'
+      const write1 = deferred<{ version: string; size: number }>()
+      const write2 = deferred<{ version: string; size: number }>()
+      const writtenTexts: string[] = []
+
+      hostMock.mockImplementation((method: string, params?: { text?: string }) => {
+        if (method === 'files.read') return Promise.resolve(makeTextContent(path, raw, 'v0'))
+        if (method === 'files.write') {
+          writtenTexts.push(params?.text ?? '')
+          return writtenTexts.length === 1 ? write1.promise : write2.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      let savedBreaks: readonly import('@renderer/features/files/editor-text').LineBreak[] =
+        baseBreaks
+      const edited1 = state.update({
+        changes: { from: state.doc.line(3).from, to: state.doc.line(3).to, insert: 'THREE' },
+      }).state
+      const buffer: import('./files').Buffer = {
+        path,
+        version: 'v0',
+        base: baseDoc,
+        state: edited1,
+        serialize: (s) => lineBreaksMod.serializeEditorState(s),
+        isDirty: (s, base) => lineBreaksMod.isEditorStateDirty(s, base, savedBreaks),
+        markSaved: (s) => {
+          savedBreaks = lineBreaksMod.editorLineBreaks(s)
+        },
+        scroll: null,
+        jumped: 0,
+      }
+      filesMod.putBuffer(project, buffer)
+      filesMod.setDirty(project, path, true)
+
+      const saving = filesMod.saveFile(project, path)
+      // Simulate another edit arriving while the first save is in flight.
+      buffer.state = buffer.state.update({
+        changes: { from: buffer.state.doc.line(3).to, insert: '!' },
+      }).state
+
+      write1.resolve({ version: 'v1', size: 20 })
+      await flushMicrotasks()
+      expect(writtenTexts).toEqual(['one\r\ntwo\nTHREE\r\nfour', 'one\r\ntwo\nTHREE!\r\nfour'])
+
+      write2.resolve({ version: 'v2', size: 21 })
+      expect(await saving).toBe(true)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.dirty).toBe(false)
+      expect(buffer.isDirty?.(buffer.state, buffer.base)).toBe(false)
+    })
+  })
+
   describe('files store read generation guard (#5992)', () => {
     it('discards an older file read that resolves after a save installs a newer version', async () => {
       const filesMod = await import('./files')
