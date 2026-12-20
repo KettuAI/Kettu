@@ -134,6 +134,7 @@ import {
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRemoteEvent,
+  type BotRemoteRequestSessionMatch,
   type BotRequest,
   type BotMemoryProposal,
   type BotSpaceList,
@@ -557,6 +558,9 @@ const WEBHOOK_RESULT_CHARS = 100_000
 
 /** How long remote host target discovery results stay warm for Bot main-session preambles. */
 const REMOTE_TARGETS_TTL_MS = 30_000
+
+/** Interval (ms) to reconcile persisted `waiting_host` work against already-online remote hosts. */
+const WAITING_HOST_RECONCILE_MS = 15_000
 
 /** Cap on remote host discovery during Bot main-session startup so slow peers cannot stall the first turn. */
 const PREAMBLE_REMOTE_TARGETS_TIMEOUT_MS = 3_000
@@ -1005,6 +1009,8 @@ export interface BotManagerDeps {
   workStallNoticeMs?: number
   /** How long work waits for an offline computer before it expires; tests shorten it. */
   waitHostMs?: number
+  /** Interval (ms) between background reconciliations of `waiting_host` requests; tests shorten it. */
+  waitingHostReconcileMs?: number
   /** How long work waits in line before it expires; tests shorten it. */
   queueExpireMs?: number
   /** How long work waits for the user's answer before it gives its slot up; tests shorten it. */
@@ -1799,6 +1805,30 @@ export class BotManager {
   private readonly chatTitleTokens = new Map<string, symbol>()
   /** Fires when the soonest work waiting for a computer expires. */
   private waitTimer: ReturnType<typeof setTimeout> | null = null
+  /** Periodically reconciles `waiting_host` work so online peers never stay stranded without an edge event. */
+  private waitingHostReconcileTimer: ReturnType<typeof setTimeout> | null = null
+  /** Request IDs currently executing start/retry/move/waiting-host reconciliation. */
+  private readonly activeRequestStarts = new Set<string>()
+  /** Request IDs with an in-flight remote `dispatch_session` call. */
+  private readonly dispatchingRemote = new Set<string>()
+  /** Remote `session_update` payloads observed while `dispatch_session` was still awaiting its RPC reply. */
+  private readonly observedRemoteDispatches = new Map<
+    string,
+    {
+      sessionId: string
+      branch?: string | null
+      worktree?: boolean
+      baseBranch?: string | null
+      createdAt?: number
+      state: BotWorkSessionState
+      deliveryAt?: number | null
+    }
+  >()
+  /** Previously bound remote session IDs explicitly replaced by a user restart so reconciliation never re-adopts them. */
+  private readonly ignoredRemoteSessions = new Map<string, Set<string>>()
+  /** Serializes `startWaitingFor(hostId)` per target host so concurrent online/list triggers never duplicate launches. */
+  private readonly waitingHostFlushes = new Map<string, Promise<void>>()
+  private readonly waitingHostFlushAgain = new Set<string>()
   /** Fires when the soonest work waiting for the user gives its slot up or expires. */
   private approvalTimer: ReturnType<typeof setTimeout> | null = null
   /** Clears what lay in the Bots' temporary folders too long. */
@@ -2015,6 +2045,7 @@ export class BotManager {
     }
     this.cancelSupersededContinuations()
     this.armWaitExpiry()
+    this.armWaitingHostReconcile()
     this.armApprovalTimer()
     this.startTempSweep()
     for (const botId of this.pendingReports.keys()) this.armReportTimer(botId)
@@ -2038,6 +2069,12 @@ export class BotManager {
     for (const botId of this.bots.keys()) {
       void this.drainQueue(botId).catch((error: unknown) => {
         this.deps.log('warn', `Could not start queued work of bot ${botId}: ${String(error)}`)
+      })
+    }
+    if (this.disposed) return
+    if (this.hasWaitingHostRequests()) {
+      void this.reconcileWaitingHosts().catch((error: unknown) => {
+        this.deps.log('warn', `Could not reconcile waiting Bot work on startup: ${String(error)}`)
       })
     }
   }
@@ -2303,6 +2340,14 @@ export class BotManager {
     this.workStallSessionToRequest.clear()
     if (this.waitTimer) clearTimeout(this.waitTimer)
     this.waitTimer = null
+    if (this.waitingHostReconcileTimer) clearTimeout(this.waitingHostReconcileTimer)
+    this.waitingHostReconcileTimer = null
+    this.activeRequestStarts.clear()
+    this.dispatchingRemote.clear()
+    this.observedRemoteDispatches.clear()
+    this.ignoredRemoteSessions.clear()
+    this.waitingHostFlushes.clear()
+    this.waitingHostFlushAgain.clear()
     if (this.approvalTimer) clearTimeout(this.approvalTimer)
     this.approvalTimer = null
     if (this.tempSweepTimer) clearInterval(this.tempSweepTimer)
@@ -5660,6 +5705,7 @@ export class BotManager {
       this.syncApprovalWait(request)
     }
     this.armWaitExpiry()
+    this.armWaitingHostReconcile()
     this.armApprovalTimer()
     return this.requestsWriter.request()
   }
@@ -8330,7 +8376,11 @@ export class BotManager {
     })
   }
 
-  private applyRemoteTargets(rawRemotes: BotHostTarget[], markFresh = true): BotHostTarget[] {
+  private applyRemoteTargets(
+    rawRemotes: BotHostTarget[],
+    markFresh = true,
+    options?: { skipWaitingTrigger?: boolean },
+  ): BotHostTarget[] {
     const prevById = new Map(this.remoteTargetsCache.map((t) => [t.hostId, t]))
     const remotes = rawRemotes.map((remote) => {
       if (!remote.online && remote.projects.length === 0) {
@@ -8343,6 +8393,19 @@ export class BotManager {
     })
     this.remoteTargetsCache = remotes
     this.remoteTargetsCacheAt = markFresh ? this.now() : 0
+    if (markFresh && !options?.skipWaitingTrigger && !this.disposed) {
+      for (const remote of remotes) {
+        if (!remote.online || !remote.hostId) continue
+        if (this.hasReconcilableWaitingForHost(remote.hostId)) {
+          void this.startWaitingFor(remote.hostId).catch((error: unknown) => {
+            this.deps.log(
+              'warn',
+              `Could not reconcile waiting Bot work for ${remote.hostId}: ${String(error)}`,
+            )
+          })
+        }
+      }
+    }
     return remotes
   }
 
@@ -8367,6 +8430,7 @@ export class BotManager {
     skipRemote?: boolean
     allowCached?: boolean
     remoteTimeoutMs?: number
+    skipWaitingTrigger?: boolean
   }): Promise<BotHostTarget[]> {
     const { targets } = await this.discoverAllTargetsWithStatus(options)
     return targets
@@ -8376,6 +8440,7 @@ export class BotManager {
     skipRemote?: boolean
     allowCached?: boolean
     remoteTimeoutMs?: number
+    skipWaitingTrigger?: boolean
   }): Promise<{ targets: BotHostTarget[]; remoteOk: boolean }> {
     await this.load()
     // Count all listed active sessions on this host so local and remote `load.workingSessions`
@@ -8477,7 +8542,9 @@ export class BotManager {
           : (remoteRes.data as BotHostTarget[])
       return { targets: [selfTarget, ...remotes], remoteOk: true }
     }
-    const remotes = this.applyRemoteTargets(remoteRes.data as BotHostTarget[], true)
+    const remotes = this.applyRemoteTargets(remoteRes.data as BotHostTarget[], true, {
+      skipWaitingTrigger: options?.skipWaitingTrigger,
+    })
     return { targets: [selfTarget, ...remotes], remoteOk: true }
   }
 
@@ -13568,6 +13635,16 @@ export class BotManager {
 
   /** 重启或重新发起任务前，清空旧尝试残留的终态、归档与中断字段，避免脏状态污染新会话。 */
   private resetRequestForRestart(request: BotRequest): void {
+    if (request.targetHostId !== null && request.sessionId) {
+      let ignored = this.ignoredRemoteSessions.get(request.id)
+      if (!ignored) {
+        ignored = new Set()
+        this.ignoredRemoteSessions.set(request.id, ignored)
+      }
+      ignored.add(request.sessionId)
+    }
+    request.sessionId = null
+    request.startedAt = null
     request.archivedAt = null
     request.endedAt = null
     request.error = null
@@ -13589,6 +13666,258 @@ export class BotManager {
     delete request.askedAt
     delete request.interruptions
     delete request.workedMs
+  }
+
+  private shouldProbeRemoteAfterDispatchError(
+    answer: Extract<BotRemoteAnswer, { ok: false }>,
+  ): boolean {
+    return (
+      answer.code === 'offline' ||
+      answer.code === 'timeout' ||
+      /timed?\s*out|timeout/i.test(answer.message)
+    )
+  }
+
+  private parseRemoteRequestMatch(
+    raw: unknown,
+    excluded?: ReadonlySet<string>,
+  ): BotRemoteRequestSessionMatch | null {
+    if (!raw || typeof raw !== 'object') return null
+    const record = raw as Partial<BotRemoteRequestSessionMatch>
+    if (typeof record.sessionId !== 'string' || record.sessionId.trim().length === 0) return null
+    if (excluded?.has(record.sessionId)) return null
+    const rawState =
+      record.state && typeof record.state === 'object'
+        ? (record.state as Partial<BotWorkSessionState>)
+        : null
+    const state: BotWorkSessionState = {
+      status: typeof rawState?.status === 'string' ? rawState.status : 'running',
+      permissionCount: typeof rawState?.permissionCount === 'number' ? rawState.permissionCount : 0,
+      error: typeof rawState?.error === 'string' ? rawState.error : null,
+      lastTurnEndedAt:
+        typeof rawState?.lastTurnEndedAt === 'number' ? rawState.lastTurnEndedAt : null,
+      ...(rawState?.lastTurnReason !== undefined
+        ? { lastTurnReason: rawState.lastTurnReason }
+        : {}),
+      workPending: rawState?.workPending === true,
+      ...(rawState?.archivedAt !== undefined ? { archivedAt: rawState.archivedAt } : {}),
+      ...(rawState?.pinnedAt !== undefined ? { pinnedAt: rawState.pinnedAt } : {}),
+      ...(rawState?.interrupted !== undefined ? { interrupted: rawState.interrupted } : {}),
+    }
+    return {
+      sessionId: record.sessionId,
+      branch: typeof record.branch === 'string' ? record.branch : null,
+      ...(typeof record.worktree === 'boolean' ? { worktree: record.worktree } : {}),
+      ...(typeof record.baseBranch === 'string' || record.baseBranch === null
+        ? { baseBranch: record.baseBranch }
+        : {}),
+      createdAt: typeof record.createdAt === 'number' ? record.createdAt : 0,
+      state,
+      ...(typeof record.deliveryAt === 'number' || record.deliveryAt === null
+        ? { deliveryAt: record.deliveryAt }
+        : {}),
+    }
+  }
+
+  private async findExistingRemoteSession(
+    request: BotRequest,
+  ): Promise<
+    | { kind: 'found'; match: BotRemoteRequestSessionMatch }
+    | { kind: 'not_found' }
+    | { kind: 'offline'; message: string }
+    | { kind: 'failed'; message: string }
+  > {
+    if (request.targetHostId === null || !this.deps.remote) return { kind: 'not_found' }
+    const excluded = this.ignoredRemoteSessions.get(request.id)
+    const res = await this.callRemote({
+      kind: 'find_request_session',
+      hostId: request.targetHostId,
+      botId: request.botId,
+      requestId: request.id,
+      ...(excluded && excluded.size > 0 ? { excludeSessionIds: [...excluded] } : {}),
+    })
+    if (!res.ok) {
+      if (res.code === 'not_found') return { kind: 'not_found' }
+      if (res.code === 'offline' || res.code === 'timeout') {
+        return { kind: 'offline', message: res.message }
+      }
+      return { kind: 'failed', message: res.message }
+    }
+    const match = this.parseRemoteRequestMatch(res.data, excluded)
+    return match ? { kind: 'found', match } : { kind: 'not_found' }
+  }
+
+  /** Applies a reconciled remote session state, settling terminal status before applying `archivedAt`. */
+  private async applyAdoptedSessionState(
+    request: BotRequest,
+    update: {
+      status: string
+      permissionCount: number
+      directPermissionCount?: number
+      error?: string | null
+      branch?: string | null
+      archivedAt?: number | null
+      workPending?: boolean
+      lastTurnEndedAt?: number | null
+      lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      interrupted?: SessionInterrupted | null
+    },
+  ): Promise<void> {
+    if (update.archivedAt != null && !BOT_TERMINAL_STATUSES.has(request.status)) {
+      await this.applySessionState(request, { ...update, archivedAt: null })
+      if (!this.disposed && request.archivedAt === null) {
+        await this.applySessionState(request, update)
+      }
+      return
+    }
+    await this.applySessionState(request, update)
+  }
+
+  /** Adopts an already-created remote session for a request whose dispatch timed out or dropped. */
+  private async adoptRemoteSession(
+    bot: Bot,
+    request: BotRequest,
+    match: {
+      sessionId: string
+      branch?: string | null
+      worktree?: boolean
+      baseBranch?: string | null
+      createdAt?: number
+      state?: BotWorkSessionState | null
+      deliveryAt?: number | null
+    },
+    options?: {
+      inLaunch?: boolean
+      skipApplyState?: boolean
+    },
+  ): Promise<boolean> {
+    if (this.disposed) return false
+    if (this.requests.get(request.id) !== request) return false
+    if (
+      request.archivedAt !== null ||
+      request.supersededBy ||
+      BOT_TERMINAL_STATUSES.has(request.status)
+    ) {
+      return false
+    }
+    if (request.sessionId !== null) return false
+    if (this.ignoredRemoteSessions.get(request.id)?.has(match.sessionId)) return false
+
+    const st = match.state ?? null
+    const alreadyTerminal =
+      st !== null &&
+      (st.status === 'failed' ||
+        updateTurnFailureError(st) !== null ||
+        ((st.status === 'ready' || st.status === 'closed') &&
+          st.permissionCount === 0 &&
+          st.workPending !== true &&
+          st.interrupted == null &&
+          (st.lastTurnReason === 'cancelled' ||
+            st.lastTurnEndedAt !== null ||
+            st.status === 'closed')))
+    const now = this.now()
+    const level = effectiveBotRequestLevel(request)
+    const useWorktree = botWorktreeForLevel(level, {
+      workspace: request.workspace,
+      extraFolder: request.extraFolder,
+    })
+    request.sessionId = match.sessionId
+    request.branch = typeof match.branch === 'string' ? match.branch : null
+    request.worktree =
+      useWorktree &&
+      (typeof match.worktree === 'boolean' ? match.worktree : request.branch !== null)
+    const resolvedBase = normalizeWorktreeBaseBranch(match.baseBranch ?? null)
+    if (resolvedBase !== null) request.worktreeBase = resolvedBase
+    else delete request.worktreeBase
+    request.status = 'running'
+    request.startedAt =
+      typeof match.createdAt === 'number' &&
+      Number.isFinite(match.createdAt) &&
+      match.createdAt >= request.createdAt &&
+      match.createdAt <= now
+        ? match.createdAt
+        : now
+    request.endedAt = null
+    request.error = null
+    request.summary = null
+    delete request.cutAt
+    delete request.reconnectedAt
+    if (alreadyTerminal) {
+      delete request.waitingSince
+    } else {
+      this.noteWaitOver(bot, request)
+    }
+    request.updatedAt = now
+
+    if (options?.inLaunch) return true
+
+    await this.persistRequests()
+    if (this.disposed) return true
+    const latestBot = this.bots.get(bot.id) ?? bot
+    this.syncMainDispatchCard(latestBot, request)
+    this.emitRequest(request)
+    await this.emitBotChanged(latestBot)
+    await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+    if (options?.skipApplyState || this.disposed) return true
+
+    if (
+      typeof match.deliveryAt === 'number' &&
+      match.deliveryAt !== (request.delivery?.reportedAt ?? null)
+    ) {
+      await this.pullRemoteDelivery(request)
+    }
+    if (this.disposed) return true
+    if (match.state) {
+      await this.applyAdoptedSessionState(request, match.state)
+    } else {
+      const probe = await this.readWorkStateProbe(request)
+      if (!this.disposed && probe.kind === 'found') {
+        await this.applyAdoptedSessionState(request, probe.state)
+      }
+    }
+    return true
+  }
+
+  /** Adopts a remote session when its `dispatch_session` response arrives after bridge timeout. */
+  async onLateRemoteDispatchResult(params: {
+    hostId: string
+    botId: string
+    requestId: string
+    data: {
+      sessionId?: unknown
+      branch?: unknown
+      worktree?: unknown
+      baseBranch?: unknown
+    }
+  }): Promise<void> {
+    await this.load()
+    if (this.disposed) return
+    const sessionId = typeof params.data.sessionId === 'string' ? params.data.sessionId.trim() : ''
+    if (!sessionId) return
+    const request = this.requests.get(params.requestId)
+    if (
+      !request ||
+      request.targetHostId !== params.hostId ||
+      request.botId !== params.botId ||
+      request.sessionId !== null ||
+      (request.status !== 'waiting_host' && request.status !== 'received') ||
+      request.archivedAt !== null ||
+      request.supersededBy ||
+      this.activeRequestStarts.has(request.id) ||
+      this.dispatchingRemote.has(request.id)
+    ) {
+      return
+    }
+    const bot = this.bots.get(request.botId)
+    if (!bot) return
+    await this.adoptRemoteSession(bot, request, {
+      sessionId,
+      branch: typeof params.data.branch === 'string' ? params.data.branch : null,
+      ...(typeof params.data.worktree === 'boolean' ? { worktree: params.data.worktree } : {}),
+      ...(typeof params.data.baseBranch === 'string' || params.data.baseBranch === null
+        ? { baseBranch: params.data.baseBranch }
+        : {}),
+    })
   }
 
   /** Step 5: launches the actual local or remote work session. */
@@ -13628,6 +13957,10 @@ export class BotManager {
     const workFrom = this.buildWorkFrom(bot, request, level)
     const writer = this.writesFiles(request)
     if (writer) this.launchingWriters.add(request.id)
+    let postLaunchRemoteUpdate: {
+      state: BotWorkSessionState
+      deliveryAt?: number | null
+    } | null = null
     try {
       if (request.targetHostId === null) {
         const extraOptions: Record<string, string | boolean> = {}
@@ -13687,46 +14020,84 @@ export class BotManager {
           ...workFrom,
           ...(localHostName ? { hostName: localHostName } : {}),
         }
-        const remoteRes = await this.callRemote({
-          kind: 'dispatch_session',
-          hostId: request.targetHostId,
-          projectPath: request.projectPath,
-          agentId: request.agentId,
-          model: request.model,
-          ...(request.effort ? { effort: request.effort } : {}),
-          prompt: request.prompt,
-          title: request.title,
-          scope: launchScope,
-          ...(remotePermissionMode ? { permissionMode: remotePermissionMode } : {}),
-          ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
-          ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
-          ...(request.role ? { role: request.role } : {}),
-          worktree: useWorktree,
-          ...(request.repositories && request.repositories.length > 0
-            ? { repositories: request.repositories }
-            : {}),
-          ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
-          ...(request.extraFolder ? { extraFolder: true } : {}),
-          bot: botRef,
-          from: remoteFrom,
-          ...(useWorktree
-            ? {
-                context: deliveryContext({
-                  botName: bot.name,
-                  botHandle: bot.handle,
-                  branch: null,
-                  role: (await this.refreshRole(bot.id)).markdown.trim(),
-                }),
-              }
-            : {}),
-        })
+        const dispatchContext = useWorktree
+          ? deliveryContext({
+              botName: bot.name,
+              botHandle: bot.handle,
+              branch: null,
+              role: (await this.refreshRole(bot.id)).markdown.trim(),
+            })
+          : undefined
+        this.dispatchingRemote.add(request.id)
+        this.observedRemoteDispatches.delete(request.id)
+        let remoteRes: BotRemoteAnswer
+        try {
+          remoteRes = await this.callRemote({
+            kind: 'dispatch_session',
+            hostId: request.targetHostId,
+            projectPath: request.projectPath,
+            agentId: request.agentId,
+            model: request.model,
+            ...(request.effort ? { effort: request.effort } : {}),
+            prompt: request.prompt,
+            title: request.title,
+            scope: launchScope,
+            ...(remotePermissionMode ? { permissionMode: remotePermissionMode } : {}),
+            ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
+            ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
+            ...(request.role ? { role: request.role } : {}),
+            worktree: useWorktree,
+            ...(request.repositories && request.repositories.length > 0
+              ? { repositories: request.repositories }
+              : {}),
+            ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
+            ...(request.extraFolder ? { extraFolder: true } : {}),
+            bot: botRef,
+            from: remoteFrom,
+            ...(dispatchContext !== undefined ? { context: dispatchContext } : {}),
+          })
+        } finally {
+          this.dispatchingRemote.delete(request.id)
+        }
+        const observed = this.observedRemoteDispatches.get(request.id)
+        this.observedRemoteDispatches.delete(request.id)
         if (!remoteRes.ok) {
-          if (remoteRes.code === 'offline') {
-            this.holdForHost(request)
-          } else {
-            request.status = 'failed'
-            request.error = remoteRes.message
-            request.endedAt = this.now()
+          let adopted = false
+          if (observed) {
+            adopted = await this.adoptRemoteSession(bot, request, observed, {
+              inLaunch: true,
+              skipApplyState: true,
+            })
+            if (adopted) {
+              postLaunchRemoteUpdate = {
+                state: observed.state,
+                deliveryAt: observed.deliveryAt,
+              }
+            }
+          }
+          if (!adopted && this.shouldProbeRemoteAfterDispatchError(remoteRes)) {
+            const probe = await this.findExistingRemoteSession(request)
+            if (probe.kind === 'found') {
+              adopted = await this.adoptRemoteSession(bot, request, probe.match, {
+                inLaunch: true,
+                skipApplyState: true,
+              })
+              if (adopted) {
+                postLaunchRemoteUpdate = {
+                  state: probe.match.state,
+                  deliveryAt: probe.match.deliveryAt,
+                }
+              }
+            }
+          }
+          if (!adopted) {
+            if (remoteRes.code === 'offline' || remoteRes.code === 'timeout') {
+              this.holdForHost(request)
+            } else {
+              request.status = 'failed'
+              request.error = remoteRes.message
+              request.endedAt = this.now()
+            }
           }
         } else {
           const data = remoteRes.data as {
@@ -13750,6 +14121,12 @@ export class BotManager {
           request.error = null
           request.summary = null
           this.noteWaitOver(bot, request)
+          if (observed && observed.sessionId === request.sessionId) {
+            postLaunchRemoteUpdate = {
+              state: observed.state,
+              deliveryAt: observed.deliveryAt,
+            }
+          }
         }
       }
     } catch (error) {
@@ -13773,6 +14150,16 @@ export class BotManager {
     }
     if (request.status === 'failed' || request.status === 'waiting_host') {
       this.refreshReleaseForRequest(latestBot, request)
+    } else if (postLaunchRemoteUpdate && request.status === 'running' && request.sessionId) {
+      if (
+        typeof postLaunchRemoteUpdate.deliveryAt === 'number' &&
+        postLaunchRemoteUpdate.deliveryAt !== (request.delivery?.reportedAt ?? null)
+      ) {
+        await this.pullRemoteDelivery(request)
+      }
+      if (!this.disposed) {
+        await this.applyAdoptedSessionState(request, postLaunchRemoteUpdate.state)
+      }
     } else if (
       request.targetHostId === null &&
       request.status === 'running' &&
@@ -13842,6 +14229,23 @@ export class BotManager {
       delete request.queueAt
       this.queuedResumeOptions.delete(request.id)
       return this.resumeInterruptedWaiting(bot, request)
+    }
+    if (
+      request.status === 'waiting_host' &&
+      request.targetHostId !== null &&
+      request.sessionId === null
+    ) {
+      this.activeRequestStarts.add(request.id)
+      try {
+        const existing = await this.findExistingRemoteSession(request)
+        if (existing.kind === 'found') {
+          const adopted = await this.adoptRemoteSession(bot, request, existing.match)
+          if (adopted) return request
+        }
+        return await this.restartPendingInternal(bot, request, { keepWaiting: false })
+      } finally {
+        this.activeRequestStarts.delete(request.id)
+      }
     }
     return this.restartPending(bot, request, { keepWaiting: false })
   }
@@ -13923,6 +14327,19 @@ export class BotManager {
     request: BotRequest,
     options: { keepWaiting: boolean },
   ): Promise<BotRequest> {
+    this.activeRequestStarts.add(request.id)
+    try {
+      return await this.restartPendingInternal(bot, request, options)
+    } finally {
+      this.activeRequestStarts.delete(request.id)
+    }
+  }
+
+  private async restartPendingInternal(
+    bot: Bot,
+    request: BotRequest,
+    options: { keepWaiting: boolean },
+  ): Promise<BotRequest> {
     if (bot.paused) {
       throw new HostError('conflict', `Bot "${bot.name}" is paused.`)
     }
@@ -13954,7 +14371,9 @@ export class BotManager {
       }
       return this.launchRequest(bot, request)
     }
-    const { targets: allTargets, remoteOk } = await this.discoverAllTargetsWithStatus()
+    const { targets: allTargets, remoteOk } = await this.discoverAllTargetsWithStatus({
+      skipWaitingTrigger: true,
+    })
     const freshBot = this.bots.get(bot.id) ?? bot
     const temporary = this.requestTemporaryGrants(freshBot, request)
     const verdict = await this.authorizeTarget(
@@ -17576,7 +17995,71 @@ export class BotManager {
       return
     }
     if (event.kind === 'session_update') {
-      const request = this.findLatestRequestForSession(event.hostId, event.sessionId)
+      const eventState: BotWorkSessionState = {
+        status: event.status,
+        permissionCount: event.permissionCount,
+        error: event.error ?? null,
+        lastTurnEndedAt: event.lastTurnEndedAt ?? null,
+        ...(event.lastTurnReason !== undefined ? { lastTurnReason: event.lastTurnReason } : {}),
+        workPending: event.workPending === true,
+        ...(event.archivedAt !== undefined ? { archivedAt: event.archivedAt } : {}),
+        ...(event.interrupted !== undefined ? { interrupted: event.interrupted } : {}),
+      }
+      if (event.botRequestId && this.dispatchingRemote.has(event.botRequestId)) {
+        const inFlight = this.requests.get(event.botRequestId)
+        if (
+          inFlight &&
+          inFlight.targetHostId === event.hostId &&
+          (!event.botId || inFlight.botId === event.botId) &&
+          !this.ignoredRemoteSessions.get(inFlight.id)?.has(event.sessionId)
+        ) {
+          this.observedRemoteDispatches.set(event.botRequestId, {
+            sessionId: event.sessionId,
+            branch: event.branch,
+            ...(event.worktree !== undefined ? { worktree: event.worktree } : {}),
+            ...(event.baseBranch !== undefined ? { baseBranch: event.baseBranch } : {}),
+            ...(event.createdAt !== undefined ? { createdAt: event.createdAt } : {}),
+            state: eventState,
+            ...(event.deliveryAt !== undefined ? { deliveryAt: event.deliveryAt } : {}),
+          })
+        }
+        return
+      }
+      let request = this.findLatestRequestForSession(event.hostId, event.sessionId)
+      let adopted = false
+      if (!request && event.botRequestId) {
+        const candidate = this.requests.get(event.botRequestId)
+        if (
+          candidate &&
+          candidate.targetHostId === event.hostId &&
+          (!event.botId || candidate.botId === event.botId) &&
+          candidate.sessionId === null &&
+          (candidate.status === 'waiting_host' || candidate.status === 'received') &&
+          candidate.archivedAt === null &&
+          !candidate.supersededBy &&
+          !this.activeRequestStarts.has(candidate.id) &&
+          !this.ignoredRemoteSessions.get(candidate.id)?.has(event.sessionId)
+        ) {
+          const bot = this.bots.get(candidate.botId)
+          if (bot) {
+            adopted = await this.adoptRemoteSession(
+              bot,
+              candidate,
+              {
+                sessionId: event.sessionId,
+                branch: event.branch,
+                ...(event.worktree !== undefined ? { worktree: event.worktree } : {}),
+                ...(event.baseBranch !== undefined ? { baseBranch: event.baseBranch } : {}),
+                ...(event.createdAt !== undefined ? { createdAt: event.createdAt } : {}),
+                state: eventState,
+                ...(event.deliveryAt !== undefined ? { deliveryAt: event.deliveryAt } : {}),
+              },
+              { skipApplyState: true },
+            )
+            if (adopted) request = candidate
+          }
+        }
+      }
       if (!request) return
       // Read a newer delivery first, so the turn that reported it ends with its card.
       if (
@@ -17585,7 +18068,11 @@ export class BotManager {
       ) {
         await this.pullRemoteDelivery(request)
       }
-      await this.applySessionState(request, event)
+      if (adopted) {
+        await this.applyAdoptedSessionState(request, event)
+      } else {
+        await this.applySessionState(request, event)
+      }
     }
   }
 
@@ -17957,6 +18444,14 @@ export class BotManager {
       if (this.disposed) return
       const bot = this.bots.get(request.botId)
       if (!bot || BOT_TERMINAL_STATUSES.has(request.status) || request.archivedAt !== null) continue
+      if (request.targetHostId !== null && request.sessionId === null && this.deps.remote) {
+        const probe = await this.findExistingRemoteSession(request)
+        if (this.disposed) return
+        if (probe.kind === 'found') {
+          const adopted = await this.adoptRemoteSession(bot, request, probe.match)
+          if (adopted) continue
+        }
+      }
       const prevStatus = request.status
       const now = this.now()
       delete request.cutAt
@@ -18279,7 +18774,7 @@ export class BotManager {
     if (res.code === 'not_found' || /session not found/i.test(res.message)) {
       return { kind: 'missing' }
     }
-    if (res.code === 'offline') {
+    if (res.code === 'offline' || res.code === 'timeout') {
       return { kind: 'offline', message: res.message }
     }
     return { kind: 'failed', message: res.message }
@@ -18564,7 +19059,7 @@ export class BotManager {
           text: resumeText,
           from,
         })
-        if (!res.ok && res.code === 'offline') {
+        if (!res.ok && (res.code === 'offline' || res.code === 'timeout')) {
           // Gone again before it could resume: settled on the next return.
           this.wakeBoundaries.delete(request.id)
           if (countedInterruption) {
@@ -18879,6 +19374,98 @@ export class BotManager {
     this.waitTimer.unref?.()
   }
 
+  private waitingHostReconcileMs(): number {
+    return this.deps.waitingHostReconcileMs ?? WAITING_HOST_RECONCILE_MS
+  }
+
+  private hasWaitingHostRequests(): boolean {
+    for (const req of this.requests.values()) {
+      if (
+        req.targetHostId !== null &&
+        req.status === 'waiting_host' &&
+        req.archivedAt === null &&
+        !req.supersededBy
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private hasReconcilableWaitingForHost(hostId: string): boolean {
+    for (const req of this.requests.values()) {
+      if (
+        req.targetHostId !== hostId ||
+        req.status !== 'waiting_host' ||
+        req.archivedAt !== null ||
+        req.supersededBy ||
+        this.activeRequestStarts.has(req.id)
+      ) {
+        continue
+      }
+      const bot = this.bots.get(req.botId)
+      if (bot && !bot.paused) return true
+    }
+    return false
+  }
+
+  /** Arms a periodic sweep while `waiting_host` requests exist so already-online hosts never stay stuck. */
+  private armWaitingHostReconcile(): void {
+    if (this.disposed || !this.deps.remote || !this.hasWaitingHostRequests()) {
+      if (this.waitingHostReconcileTimer) {
+        clearTimeout(this.waitingHostReconcileTimer)
+        this.waitingHostReconcileTimer = null
+      }
+      return
+    }
+    if (this.waitingHostReconcileTimer) return
+    const delay = this.waitingHostReconcileMs()
+    if (!(delay > 0)) return
+    this.waitingHostReconcileTimer = setTimeout(() => {
+      this.waitingHostReconcileTimer = null
+      void this.reconcileWaitingHosts()
+        .catch((error: unknown) => {
+          this.deps.log('warn', `Could not reconcile waiting Bot work: ${String(error)}`)
+        })
+        .finally(() => {
+          this.armWaitingHostReconcile()
+        })
+    }, delay)
+    this.waitingHostReconcileTimer.unref?.()
+  }
+
+  /** Reconciles all `waiting_host` requests whose paired target hosts are already online. */
+  private async reconcileWaitingHosts(): Promise<void> {
+    if (this.disposed || !this.deps.remote) return
+    await this.expireWaiting()
+    if (this.disposed) return
+    const hostIds = new Set<string>()
+    for (const req of this.requests.values()) {
+      if (
+        req.targetHostId !== null &&
+        req.status === 'waiting_host' &&
+        req.archivedAt === null &&
+        !req.supersededBy &&
+        !this.activeRequestStarts.has(req.id)
+      ) {
+        hostIds.add(req.targetHostId)
+      }
+    }
+    if (hostIds.size === 0) return
+    const { targets, remoteOk } = await this.discoverAllTargetsWithStatus({
+      skipWaitingTrigger: true,
+    })
+    if (this.disposed || !remoteOk) return
+    const onlineIds = new Set(
+      targets.filter((target) => target.hostId !== null && target.online).map((t) => t.hostId!),
+    )
+    for (const hostId of hostIds) {
+      if (this.disposed) return
+      if (!onlineIds.has(hostId)) continue
+      await this.startWaitingFor(hostId)
+    }
+  }
+
   /** Work that waited a day for its computer or in line expires, with one notification each. */
   private async expireWaiting(): Promise<void> {
     if (this.disposed) return
@@ -18909,20 +19496,76 @@ export class BotManager {
       await this.finishRequest(bot, request, 'waiting_host')
     }
     this.armWaitExpiry()
+    this.armWaitingHostReconcile()
   }
 
-  /** Starts, in order, the work that waited for a computer that came back online. */
-  private async startWaitingFor(hostId: string): Promise<void> {
+  /** Starts or adopts, in order, the work that waited for a computer that is online. */
+  private startWaitingFor(hostId: string): Promise<void> {
+    const existing = this.waitingHostFlushes.get(hostId)
+    if (existing) {
+      this.waitingHostFlushAgain.add(hostId)
+      return existing
+    }
+    const run = (async () => {
+      try {
+        do {
+          this.waitingHostFlushAgain.delete(hostId)
+          await this.startWaitingForOnce(hostId)
+        } while (this.waitingHostFlushAgain.has(hostId) && !this.disposed)
+      } finally {
+        this.waitingHostFlushes.delete(hostId)
+        this.waitingHostFlushAgain.delete(hostId)
+      }
+    })()
+    this.waitingHostFlushes.set(hostId, run)
+    return run
+  }
+
+  private async startWaitingForOnce(hostId: string): Promise<void> {
     await this.expireWaiting()
+    if (this.disposed) return
     const waiting = [...this.requests.values()]
-      .filter((r) => r.targetHostId === hostId && r.status === 'waiting_host')
+      .filter(
+        (r) =>
+          r.targetHostId === hostId &&
+          r.status === 'waiting_host' &&
+          r.archivedAt === null &&
+          !r.supersededBy,
+      )
       .sort((a, b) => a.createdAt - b.createdAt)
     for (const request of waiting) {
+      if (this.disposed) return
+      if (
+        this.requests.get(request.id) !== request ||
+        request.status !== 'waiting_host' ||
+        request.archivedAt !== null ||
+        request.supersededBy ||
+        this.activeRequestStarts.has(request.id)
+      ) {
+        continue
+      }
       const bot = this.bots.get(request.botId)
-      if (!bot || bot.paused) continue
+      if (!bot) continue
+      this.activeRequestStarts.add(request.id)
       try {
-        await this.restartPending(bot, request, { keepWaiting: true })
+        // Adopt any already-created remote session first (even if paused or slots are full)
+        // so timed-out/disconnected dispatches never spawn duplicate remote sessions.
+        if (request.sessionId === null) {
+          const probe = await this.findExistingRemoteSession(request)
+          if (this.disposed) return
+          if (probe.kind === 'found') {
+            await this.adoptRemoteSession(bot, request, probe.match)
+            continue
+          }
+          if (probe.kind === 'offline') {
+            break
+          }
+        }
+        const freshBot = this.bots.get(request.botId)
+        if (!freshBot || freshBot.paused) continue
+        await this.restartPendingInternal(freshBot, request, { keepWaiting: true })
       } catch (error) {
+        if (this.disposed) return
         const prevStatus = request.status
         request.status = 'failed'
         request.error = error instanceof Error ? error.message : String(error)
@@ -18930,6 +19573,8 @@ export class BotManager {
         request.updatedAt = this.now()
         delete request.waitingSince
         await this.finishRequest(bot, request, prevStatus)
+      } finally {
+        this.activeRequestStarts.delete(request.id)
       }
     }
   }
@@ -18945,34 +19590,39 @@ export class BotManager {
       throw new HostError('conflict', `Request ${requestId} is not waiting for its computer.`)
     }
     if (hostId === request.targetHostId) return request
-    const targets = await this.discoverAllTargets()
-    const host = targets.find((target) => target.hostId === hostId)
-    if (!host) throw notFound(`Computer ${hostId ?? 'this computer'} not found`)
-    if (!host.online) throw new HostError('conflict', `${host.name} is offline.`)
-    // The grant check when it starts decides whether the Bot may work there.
-    const project =
-      host.projects.find((p) => p.path === request.projectPath) ??
-      host.projects.find((p) => p.name === request.projectName) ??
-      null
-    const before = {
-      targetHostId: request.targetHostId,
-      targetHostName: request.targetHostName,
-      targetPlatform: request.targetPlatform,
-      projectPath: request.projectPath,
-      projectName: request.projectName,
-    }
-    request.targetHostId = hostId
-    request.targetHostName = host.name
-    request.targetPlatform = host.platform
-    if (project) {
-      request.projectPath = project.path
-      request.projectName = project.name
-    }
+    this.activeRequestStarts.add(request.id)
     try {
-      return await this.restartPending(bot, request, { keepWaiting: false })
-    } catch (error) {
-      Object.assign(request, before)
-      throw error
+      const targets = await this.discoverAllTargets({ skipWaitingTrigger: true })
+      const host = targets.find((target) => target.hostId === hostId)
+      if (!host) throw notFound(`Computer ${hostId ?? 'this computer'} not found`)
+      if (!host.online) throw new HostError('conflict', `${host.name} is offline.`)
+      // The grant check when it starts decides whether the Bot may work there.
+      const project =
+        host.projects.find((p) => p.path === request.projectPath) ??
+        host.projects.find((p) => p.name === request.projectName) ??
+        null
+      const before = {
+        targetHostId: request.targetHostId,
+        targetHostName: request.targetHostName,
+        targetPlatform: request.targetPlatform,
+        projectPath: request.projectPath,
+        projectName: request.projectName,
+      }
+      request.targetHostId = hostId
+      request.targetHostName = host.name
+      request.targetPlatform = host.platform
+      if (project) {
+        request.projectPath = project.path
+        request.projectName = project.name
+      }
+      try {
+        return await this.restartPendingInternal(bot, request, { keepWaiting: false })
+      } catch (error) {
+        Object.assign(request, before)
+        throw error
+      }
+    } finally {
+      this.activeRequestStarts.delete(request.id)
     }
   }
 

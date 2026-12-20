@@ -2571,6 +2571,13 @@ export type BotRemoteCall =
     }
   | { kind: 'copy_work_session'; hostId: string; sessionId: string }
   | { kind: 'session_state'; hostId: string; sessionId: string }
+  | {
+      kind: 'find_request_session'
+      hostId: string
+      botId: string
+      requestId: string
+      excludeSessionIds?: string[]
+    }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
 
@@ -2613,7 +2620,7 @@ export interface BotAccountContextData {
 /** Result returned by the main/remote-host bridge. */
 export type BotRemoteAnswer =
   | { ok: true; data: unknown }
-  | { ok: false; code: 'offline' | 'not_found' | 'failed'; message: string }
+  | { ok: false; code: 'offline' | 'timeout' | 'not_found' | 'failed'; message: string }
 
 /**
  * 从 `account_context` 桥接结果中提取主机标识、访问令牌与可选的 Webhook 路由目标。
@@ -2700,6 +2707,16 @@ export type BotRemoteEvent =
       interrupted?: SessionInterrupted | null
       /** When the work session last reported its change ready to deliver. */
       deliveryAt?: number | null
+      /** Owning Bot id when this summary belongs to a Bot work session. */
+      botId?: string
+      /** Owning Bot request id when this summary belongs to a Bot work session. */
+      botRequestId?: string
+      /** Session creation timestamp (ms) reported by the remote host. */
+      createdAt?: number
+      /** Whether the remote work session runs in an active git worktree. */
+      worktree?: boolean
+      /** Base branch/ref of the remote worktree, when applicable. */
+      baseBranch?: string | null
     }
   | { kind: 'session_removed'; hostId: string; sessionId: string }
 
@@ -2714,6 +2731,17 @@ export interface BotWorkSessionState {
   archivedAt?: number | null
   pinnedAt?: number | null
   interrupted?: SessionInterrupted | null
+}
+
+/** Remote Bot work session matched by `(botId, requestId)` during dispatch reconciliation. */
+export interface BotRemoteRequestSessionMatch {
+  sessionId: string
+  branch: string | null
+  worktree?: boolean
+  baseBranch?: string | null
+  createdAt: number
+  state: BotWorkSessionState
+  deliveryAt?: number | null
 }
 
 /** A file of a Bot's folder or memory carried to its new home computer. */

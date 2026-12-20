@@ -3618,6 +3618,8 @@ export class SessionManager {
   >()
   /** In-flight command probes deduplicated by agent, folder, and provider key. */
   private readonly commandProbes = new Map<string, Promise<SlashCommand[]>>()
+  /** In-flight remote Bot work session creates deduplicated by `(homeHostId, botId, requestId)`. */
+  private readonly inFlightBotWorkCreates = new Map<string, Promise<SessionSummary>>()
   /** Monotonic per-host turn sequence for unique `Turn.turnId` generation. */
   private turnSeq = 0
   /** 按 parentId 维护的增量反向索引，将 children()/descendants() 从 O(N) 全表扫描降为 O(子节点数)。 */
@@ -19515,6 +19517,28 @@ export class SessionManager {
        */
       modeStarterId?: string
     },
+    portId?: string,
+  ): Promise<SessionSummary> {
+    const botCreateKey =
+      params.bot?.role === 'work' && params.bot.requestId
+        ? `${params.bot.homeHostId ?? ''}\0${params.bot.botId}\0${params.bot.requestId}`
+        : null
+    if (botCreateKey !== null) {
+      const existing = this.inFlightBotWorkCreates.get(botCreateKey)
+      if (existing) return existing
+      const run = this.createInner(params, portId).finally(() => {
+        if (this.inFlightBotWorkCreates.get(botCreateKey) === run) {
+          this.inFlightBotWorkCreates.delete(botCreateKey)
+        }
+      })
+      this.inFlightBotWorkCreates.set(botCreateKey, run)
+      return run
+    }
+    return this.createInner(params, portId)
+  }
+
+  private async createInner(
+    params: Parameters<SessionManager['create']>[0],
     portId?: string,
   ): Promise<SessionSummary> {
     const { agents, projects, scratch } = this.deps

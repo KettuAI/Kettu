@@ -48062,3 +48062,89 @@ describe('model wait and Antigravity stream retry visibility (#6811)', () => {
     }
   })
 })
+
+describe('remote Bot work session create deduplication (#7705)', () => {
+  it('coalesces concurrent sessions.create calls sharing (homeHostId, botId, requestId) into one session', async () => {
+    let newSessionCalls = 0
+    let releaseNewSession!: () => void
+    const app = agent({ name: 'Slow Create Agent' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Slow Create Agent', version: '1.0.0' },
+        agentCapabilities: { loadSession: true },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, async () => {
+        newSessionCalls += 1
+        await new Promise<void>((resolve) => {
+          releaseNewSession = resolve
+        })
+        return { sessionId: `acp-bot-${newSessionCalls}` }
+      })
+      .onRequest(methods.agent.session.prompt, async () => ({ stopReason: 'end_turn' }))
+      .onNotification(methods.agent.session.cancel, () => {})
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'claude-code',
+      name: 'Claude Code',
+    })
+    try {
+      const init = await connection.initialize('1.0.0')
+      const runtime = { agentId: 'claude-code' as const, init, connection }
+      const { sessions } = manager(
+        {},
+        {
+          agents: {
+            name: () => 'Claude Code',
+            signedIn: () => {},
+            authRequired: () => {},
+            offersFullAccess: () => true,
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+          },
+        },
+      )
+      await sessions.load()
+      const botRef = {
+        botId: 'bot-1',
+        role: 'work' as const,
+        requestId: 'req-dedup-7705',
+        homeHostId: 'mac-home',
+        botName: 'Ops Bot',
+        botHandle: 'ops',
+        sourceKind: 'main' as const,
+      }
+      const p1 = sessions.create({
+        agentId: 'claude-code',
+        projectPath: dir,
+        prompt: [{ type: 'text', text: 'Run work once' }],
+        title: 'Dedup test',
+        bot: botRef,
+        scope: { level: 'read', web: true },
+      })
+      const p2 = sessions.create({
+        agentId: 'claude-code',
+        projectPath: dir,
+        prompt: [{ type: 'text', text: 'Run work once' }],
+        title: 'Dedup test',
+        bot: botRef,
+        scope: { level: 'read', web: true },
+      })
+
+      await vi.waitFor(() => expect(newSessionCalls).toBe(1))
+      releaseNewSession()
+      const [s1, s2] = await Promise.all([p1, p2])
+      expect(s1.id).toBe(s2.id)
+      expect(newSessionCalls).toBe(1)
+      expect(sessions.list().filter((s) => s.bot?.requestId === 'req-dedup-7705')).toHaveLength(1)
+      sessions.shutdown()
+    } finally {
+      connection.close()
+    }
+  })
+})
