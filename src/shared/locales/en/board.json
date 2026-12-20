@@ -221,6 +221,8 @@
     "downloadLog": "Download .log file",
     "loadEarlier": "Load earlier lines",
     "loadingEarlier": "Loading...",
+    "retryLoadEarlier": "Retry",
+    "loadEarlierFailed": "Could not load earlier lines: {{error}}",
     "showingRange": "Showing {{shown}} of {{total}} (scroll up or load earlier)",
     "showingTailOnly": "Showing latest output slice",
     "metaSource": "Source:",

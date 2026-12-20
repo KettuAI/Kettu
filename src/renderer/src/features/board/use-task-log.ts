@@ -1,69 +1,56 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorMessage, host } from '@renderer/lib/host'
+import type { TaskLogResult } from '@shared/agent-host'
+import {
+  EMPTY_REMOTE_LOG,
+  LOG_PAGE_BYTES,
+  MAX_GAP_BACKFILL_ATTEMPTS,
+  joinLogChunks,
+  mergeEarlierSlice,
+  mergeTailSlice,
+  planEarlierMerge,
+  shownLogBytes,
+  utf8ByteLength,
+  type LogBackfillRequest,
+  type RemoteLogState,
+} from '@shared/board-run-log'
 import type { SessionCommandRun } from './command-runs-model'
 
-const LOG_PAGE_BYTES = 64 * 1024
 const POLL_MS = 2_000
 
 export interface CommandLogViewState {
-  /** 当前展示的完整日志文本（含已向上加载的更早历史段）。 */
+  /** Contiguous displayed log text, including any loaded earlier history pages. */
   text: string
-  /** 当前展示区最前段的字节偏移（> 0 时可点击加载更早日志）。 */
+  /** Starting byte offset of the displayed contiguous range (> 0 when earlier bytes exist). */
   startOffset: number
-  /** 日志总字节数。 */
+  /** Ending byte offset of the displayed contiguous range. */
+  endOffset: number
+  /** Byte count covered by the displayed contiguous range. */
+  shownBytes: number
+  /** Total byte length reported by the host log source. */
   totalBytes: number
-  /** 是否还有更早的日志片段可供分页加载。 */
+  /** Whether earlier log pages are available to load. */
   hasEarlier: boolean
-  /** 脱敏展示用的本地日志路径（如 `~/.gemini/.../task-88.log`）。 */
+  /** Display-formatted local log file path, if available. */
   logPath: string | null
-  /** 初次加载中状态。 */
+  /** Initial load state before any content has arrived. */
   loading: boolean
-  /** 正在向前分页加载更早日志。 */
+  /** True while loading an earlier history page. */
   loadingEarlier: boolean
-  /** 最近一次读取失败的错误信息。 */
+  /** Latest error from initial or live tail reads. */
   error: string | null
-  /** 触发向前加载更早一页日志。 */
+  /** Latest error from "Load earlier lines", kept separate from tail polling. */
+  earlierError: string | null
+  /** Requests the next earlier page of logs. */
   loadEarlier: () => void
 }
 
-interface RemoteLogSnapshot {
-  /** 当前快照归属的 `sessionId:taskId` 键，用于无 effect 同步重置不同任务的视图状态。 */
-  key: string | null
-  /** 用户通过「加载更早日志」拼出的历史前缀文本（对应 `[startOffset, tailAnchorOffset)`）。 */
-  earlierPrefix: string
-  startOffset: number
-  /** 尾部刷新锚点：最新一次非分页拉取的起始偏移，用于安全保留更早历史段。 */
-  tailAnchorOffset: number
-  tailText: string
-  totalBytes: number
-  hasEarlier: boolean
-  logPath: string | null
-  loadingEarlier: boolean
-  error: string | null
-}
-
-const EMPTY_REMOTE: RemoteLogSnapshot = {
-  key: null,
-  earlierPrefix: '',
-  startOffset: 0,
-  tailAnchorOffset: 0,
-  tailText: '',
-  totalBytes: 0,
-  hasEarlier: false,
-  logPath: null,
-  loadingEarlier: false,
-  error: null,
-}
-
-function utf8ByteLength(text: string): number {
-  return new TextEncoder().encode(text).length
-}
-
 /**
- * 居中完整运行记录弹窗的日志读取 Hook：
- * - 对于支持实时日志的后台任务：走 `sessions.taskLog` 分段加载（自动兼容旧远端主机降级到 `sessions.taskOutput`），
- *   运行中每 2 秒增量刷新尾部并保留用户已经向上翻出的更早日志；
- * - 对于会话内的普通 shell 命令：直接响应 `run.entryOutput`，零多余网络请求。
+ * Log reader hook for the Command Runs dialog:
+ * - For background tasks with readable output: streams via `sessions.taskLog` (falling back to
+ *   `sessions.taskOutput` on older hosts), preserves loaded history across live tail polls, and
+ *   bridges byte gaps when tail refreshes race with earlier-page loads.
+ * - For inline session shell commands: returns `run.entryOutput` directly with no host requests.
  */
 export function useCommandLog(
   sessionId: string,
@@ -76,19 +63,44 @@ export function useCommandLog(
   const taskId = run?.taskId ?? null
   const activeKey = canPollRemote && taskId ? `${sessionId}:${taskId}` : null
   const live = run?.status === 'running'
-  const [remote, setRemote] = useState<RemoteLogSnapshot>(EMPTY_REMOTE)
-  const latestRef = useRef<RemoteLogSnapshot>(EMPTY_REMOTE)
+
+  const [remote, setRemote] = useState<RemoteLogState>(EMPTY_REMOTE_LOG)
+  const stateRef = useRef<RemoteLogState>(EMPTY_REMOTE_LOG)
+  const epochRef = useRef(0)
+  const loadingEarlierRef = useRef(false)
+
+  const applyRemote = useCallback(
+    (updater: (cur: RemoteLogState) => RemoteLogState): RemoteLogState => {
+      const next = updater(stateRef.current)
+      if (next !== stateRef.current) {
+        stateRef.current = next
+        setRemote(next)
+      }
+      return next
+    },
+    [],
+  )
 
   useEffect(() => {
-    latestRef.current = remote
-  }, [remote])
+    epochRef.current += 1
+    loadingEarlierRef.current = false
+    if (stateRef.current.key !== activeKey) {
+      stateRef.current = EMPTY_REMOTE_LOG
+    }
+    return () => {
+      epochRef.current += 1
+      loadingEarlierRef.current = false
+      stateRef.current = EMPTY_REMOTE_LOG
+      setRemote(EMPTY_REMOTE_LOG)
+    }
+  }, [activeKey])
 
   const fetchSlice = useCallback(
     async (
       targetSessionId: string,
       targetTaskId: string,
       params: { maxBytes?: number; beforeOffset?: number },
-    ) => {
+    ): Promise<TaskLogResult> => {
       try {
         return await host('sessions.taskLog', {
           sessionId: targetSessionId,
@@ -96,7 +108,7 @@ export function useCommandLog(
           ...params,
         })
       } catch (err) {
-        // 兼容未升级 `sessions.taskLog` 的旧远端主机，仅在首屏尾部拉取时降级回退 `sessions.taskOutput`。
+        // Fall back to `sessions.taskOutput` on older remote hosts for initial/tail reads only.
         if (params.beforeOffset === undefined) {
           const msg = errorMessage(err)
           if (/unknown method|not found|unsupported/i.test(msg)) {
@@ -125,58 +137,44 @@ export function useCommandLog(
     if (!activeKey || !taskId) return
     let active = true
     let inFlight = false
+    const pollEpoch = epochRef.current
 
     const pollTail = () => {
       if (inFlight) return
       inFlight = true
-      const prev = latestRef.current.key === activeKey ? latestRef.current : EMPTY_REMOTE
-      const windowBytes =
-        prev.earlierPrefix !== '' && prev.totalBytes > prev.tailAnchorOffset
-          ? Math.min(
-              512 * 1024,
-              Math.max(LOG_PAGE_BYTES, prev.totalBytes - prev.tailAnchorOffset + LOG_PAGE_BYTES),
-            )
-          : LOG_PAGE_BYTES
-      void fetchSlice(sessionId, taskId, { maxBytes: windowBytes })
-        .then((res) => {
-          if (!active) return
-          setRemote((cur) => {
-            const same = cur.key === activeKey
-            const keepEarlier =
-              same && cur.earlierPrefix !== '' && res.startOffset === cur.tailAnchorOffset
-            if (keepEarlier) {
-              return {
-                ...cur,
-                tailText: res.output,
-                totalBytes: res.totalBytes,
-                logPath: res.logPath ?? cur.logPath,
-                error: null,
-              }
-            }
-            return {
-              key: activeKey,
-              earlierPrefix: '',
-              startOffset: res.startOffset,
-              tailAnchorOffset: res.startOffset,
-              tailText: res.output,
-              totalBytes: res.totalBytes,
-              hasEarlier: res.hasEarlier,
-              logPath: res.logPath ?? null,
-              loadingEarlier: same ? cur.loadingEarlier : false,
-              error: null,
-            }
+      void (async () => {
+        try {
+          const res = await fetchSlice(sessionId, taskId, { maxBytes: LOG_PAGE_BYTES })
+          if (!active || epochRef.current !== pollEpoch) return
+
+          let backfill: LogBackfillRequest | null = null
+          applyRemote((cur) => {
+            const outcome = mergeTailSlice(cur, activeKey, res)
+            backfill = outcome.backfillRequest
+            return outcome.state
           })
-        })
-        .catch((err: unknown) => {
-          if (!active) return
-          setRemote((cur) => ({
-            ...(cur.key === activeKey ? cur : { ...EMPTY_REMOTE, key: activeKey }),
-            error: errorMessage(err),
+
+          if (backfill !== null) {
+            const bridge = await fetchSlice(sessionId, taskId, backfill)
+            if (!active || epochRef.current !== pollEpoch) return
+            applyRemote((cur) => {
+              const afterBridge = mergeTailSlice(cur, activeKey, bridge, {
+                allowBackfill: false,
+              }).state
+              return mergeTailSlice(afterBridge, activeKey, res, { allowBackfill: false }).state
+            })
+          }
+        } catch (err: unknown) {
+          if (!active || epochRef.current !== pollEpoch) return
+          const msg = errorMessage(err)
+          applyRemote((cur) => ({
+            ...(cur.key === activeKey ? cur : { ...EMPTY_REMOTE_LOG, key: activeKey }),
+            error: msg,
           }))
-        })
-        .finally(() => {
+        } finally {
           inFlight = false
-        })
+        }
+      })()
     }
 
     pollTail()
@@ -185,96 +183,164 @@ export function useCommandLog(
       active = false
       if (timer !== undefined) clearInterval(timer)
     }
-  }, [activeKey, sessionId, taskId, live, fetchSlice])
+  }, [activeKey, sessionId, taskId, live, fetchSlice, applyRemote])
 
   const loadEarlier = useCallback(() => {
-    if (!activeKey || !taskId) return
-    const cur = latestRef.current
+    if (!activeKey || !taskId || loadingEarlierRef.current) return
+    const cur = stateRef.current
     if (cur.key !== activeKey || !cur.hasEarlier || cur.loadingEarlier || cur.startOffset <= 0) {
       return
     }
-    const beforeOffset = cur.startOffset
-    setRemote((prev) =>
-      prev.key === activeKey ? { ...prev, loadingEarlier: true, error: null } : prev,
+
+    const requestEpoch = epochRef.current
+    const initialBeforeOffset = cur.startOffset
+    loadingEarlierRef.current = true
+    applyRemote((prev) =>
+      prev.key === activeKey ? { ...prev, loadingEarlier: true, earlierError: null } : prev,
     )
-    void fetchSlice(sessionId, taskId, {
-      maxBytes: LOG_PAGE_BYTES,
-      beforeOffset,
-    })
-      .then((res) => {
-        setRemote((prev) => {
-          if (prev.key !== activeKey) return prev
-          const combinedEarlier = prev.earlierPrefix
-            ? `${res.output}${prev.earlierPrefix}`
-            : res.output
-          return {
-            ...prev,
-            earlierPrefix: combinedEarlier,
-            startOffset: res.startOffset,
-            hasEarlier: res.hasEarlier,
-            totalBytes: Math.max(prev.totalBytes, res.totalBytes),
-            logPath: res.logPath ?? prev.logPath,
-            loadingEarlier: false,
-            error: null,
-          }
+
+    void (async () => {
+      try {
+        let pendingEarlier: TaskLogResult = await fetchSlice(sessionId, taskId, {
+          maxBytes: LOG_PAGE_BYTES,
+          beforeOffset: initialBeforeOffset,
         })
-      })
-      .catch((err: unknown) => {
-        setRemote((prev) =>
-          prev.key === activeKey
-            ? { ...prev, loadingEarlier: false, error: errorMessage(err) }
-            : prev,
+        if (epochRef.current !== requestEpoch) return
+
+        let attempts = 0
+        while (true) {
+          if (epochRef.current !== requestEpoch) return
+          const snapshot = stateRef.current
+          if (snapshot.key !== activeKey) return
+
+          const plan = planEarlierMerge(snapshot, activeKey, pendingEarlier)
+          if (plan.kind === 'merge') {
+            applyRemote((prev) => {
+              if (prev.key !== activeKey) return prev
+              const outcome = mergeEarlierSlice(prev, activeKey, pendingEarlier)
+              if (outcome.kind === 'merged') return outcome.state
+              return { ...prev, loadingEarlier: false }
+            })
+            return
+          }
+
+          attempts += 1
+          if (attempts > MAX_GAP_BACKFILL_ATTEMPTS) {
+            applyRemote((prev) =>
+              prev.key === activeKey ? { ...prev, loadingEarlier: false } : prev,
+            )
+            return
+          }
+
+          if (plan.discardDisconnected) {
+            // Gap exceeds single-slice backfill window: load the contiguous page directly before
+            // the current displayed start instead of stitching across a hole.
+            pendingEarlier = await fetchSlice(sessionId, taskId, {
+              maxBytes: plan.maxBytes,
+              beforeOffset: plan.beforeOffset,
+            })
+            continue
+          }
+
+          const bridge = await fetchSlice(sessionId, taskId, {
+            maxBytes: plan.maxBytes,
+            beforeOffset: plan.beforeOffset,
+          })
+          if (epochRef.current !== requestEpoch) return
+
+          const prevStart = stateRef.current.startOffset
+          let bridgeMerged = false
+          applyRemote((prev) => {
+            if (prev.key !== activeKey) return prev
+            const outcome = mergeEarlierSlice(prev, activeKey, bridge, {
+              keepLoadingEarlier: true,
+            })
+            if (outcome.kind === 'merged') {
+              bridgeMerged = true
+              return outcome.state
+            }
+            return prev
+          })
+
+          if (bridgeMerged && stateRef.current.startOffset >= prevStart) {
+            // Host returned no earlier bytes before `plan.beforeOffset`; stop cleanly.
+            applyRemote((prev) =>
+              prev.key === activeKey ? { ...prev, loadingEarlier: false } : prev,
+            )
+            return
+          }
+        }
+      } catch (err: unknown) {
+        if (epochRef.current !== requestEpoch) return
+        const msg = errorMessage(err)
+        applyRemote((prev) =>
+          prev.key === activeKey ? { ...prev, loadingEarlier: false, earlierError: msg } : prev,
         )
-      })
-  }, [activeKey, sessionId, taskId, fetchSlice])
+      } finally {
+        if (epochRef.current === requestEpoch) {
+          loadingEarlierRef.current = false
+        }
+      }
+    })()
+  }, [activeKey, sessionId, taskId, fetchSlice, applyRemote])
 
   if (!run) {
     return {
       text: '',
       startOffset: 0,
+      endOffset: 0,
+      shownBytes: 0,
       totalBytes: 0,
       hasEarlier: false,
       logPath: null,
       loading: false,
       loadingEarlier: false,
       error: null,
+      earlierError: null,
       loadEarlier,
     }
   }
 
   if (activeKey) {
     const matched = remote.key === activeKey
-    const current = matched ? remote : EMPTY_REMOTE
-    const mergedRemote = current.earlierPrefix
-      ? `${current.earlierPrefix}${current.tailText}`
-      : current.tailText
-    // 远端尚未落盘或为空时，若有对话流静态输出则平滑兜底展示。
+    const current = matched ? remote : EMPTY_REMOTE_LOG
+    const mergedRemote = joinLogChunks(current.chunks)
+    // Fall back to static transcript output when remote log is not yet flushed or empty.
     const text = mergedRemote !== '' ? mergedRemote : (run.entryOutput ?? '')
     const fallbackBytes =
       text !== '' && current.totalBytes === 0 ? utf8ByteLength(text) : current.totalBytes
+    const shownBytes =
+      mergedRemote !== '' ? shownLogBytes(current) : text !== '' ? utf8ByteLength(text) : 0
     return {
       text,
       startOffset: current.startOffset,
+      endOffset: current.endOffset,
+      shownBytes,
       totalBytes: fallbackBytes,
       hasEarlier: current.hasEarlier,
       logPath: current.logPath,
       loading: !matched && text === '',
       loadingEarlier: current.loadingEarlier,
       error: current.error,
+      earlierError: current.earlierError,
       loadEarlier,
     }
   }
 
   const staticText = run.entryOutput ?? ''
+  const staticBytes = staticText ? utf8ByteLength(staticText) : 0
   return {
     text: staticText,
     startOffset: 0,
-    totalBytes: staticText ? utf8ByteLength(staticText) : 0,
+    endOffset: staticBytes,
+    shownBytes: staticBytes,
+    totalBytes: staticBytes,
     hasEarlier: false,
     logPath: null,
     loading: false,
     loadingEarlier: false,
     error: null,
+    earlierError: null,
     loadEarlier,
   }
 }

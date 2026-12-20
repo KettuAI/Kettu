@@ -204,6 +204,8 @@
     "downloadLog": "下载 .log 日志",
     "loadEarlier": "加载更早日志",
     "loadingEarlier": "加载中...",
+    "retryLoadEarlier": "重试",
+    "loadEarlierFailed": "加载更早日志失败：{{error}}",
     "showingRange": "已显示末尾 {{shown}} / 共 {{total}}",
     "showingTailOnly": "正在显示最新输出片段",
     "metaSource": "来源：",

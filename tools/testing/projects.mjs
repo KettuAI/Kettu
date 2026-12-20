@@ -105,6 +105,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/remote-host/relay-regions-rules.test.ts',
   'src/remote-host/start.test.ts',
   'src/renderer/src/app/host-sessions.test.ts',
+  'src/renderer/src/features/board/use-task-log.test.ts',
   'src/renderer/src/features/git/use-git-data.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/features/session/composer/use-pick.test.ts',
