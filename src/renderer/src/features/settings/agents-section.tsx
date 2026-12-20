@@ -21,6 +21,14 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentAccount, AgentStatus, AgyFolderProbe } from '@shared/agent-host'
 import {
+  addAgentPartialFailureMessageKey,
+  INITIAL_ADD_AGENT_FLOW_STATE,
+  rollbackAddAgentCheckpoint,
+  runAddAgentFlow,
+  type AddAgentFlowState,
+  type AddAgentPlan,
+} from '@shared/add-agent-flow'
+import {
   formatProviderBalance,
   isProviderKeyQuota,
   resolveProviderRoute,
@@ -453,21 +461,60 @@ function AddAgentDialog({
   const [probingFolder, setProbingFolder] = useState(false)
   const [officialEnabled, setOfficialEnabled] = useState(true)
   const [selectedProviderIds, setSelectedProviderIds] = useState<string[]>([])
+  const [flowState, setFlowState] = useState<AddAgentFlowState>(INITIAL_ADD_AGENT_FLOW_STATE)
   const [busy, setBusy] = useState(false)
+  const [rollingBack, setRollingBack] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const folderProbeSeq = useRef(0)
+  const activeTokenRef = useRef({ active: true })
+  const flowStateRef = useRef<AddAgentFlowState>(INITIAL_ADD_AGENT_FLOW_STATE)
+  const busyRef = useRef(false)
+  const rollingBackRef = useRef(false)
   const { providers: hostProviders } = useHostModelProviders(hostId)
   const globalProxy = useSettingsStore((s) => s.settings.proxy ?? DEFAULT_SETTINGS.proxy)
-  const chosen = harnesses.find((h) => h.harnessId === harness) ?? harnesses[0]
-  const canUseDefault = chosen?.registered === false
+  const checkpoint = flowState.checkpoint
+  const hasPartialFailure = checkpoint !== null && flowState.lastErrorPhase !== null
+  const creationLocked = checkpoint !== null
+  const lockedIdentity = checkpoint?.identity ?? null
+  const lockedHarnessStatus = useAgentsStore((s) =>
+    lockedIdentity ? s.byId[lockedIdentity.harnessId] : undefined,
+  )
+  const createdAgentStatus = useAgentsStore((s) =>
+    checkpoint ? s.byId[checkpoint.agentId] : undefined,
+  )
+  const canOpenCreated = Boolean(
+    checkpoint && createdAgentStatus && createdAgentStatus.registered !== false,
+  )
+  const chosen = lockedIdentity
+    ? (harnesses.find((h) => h.harnessId === lockedIdentity.harnessId) ??
+      lockedHarnessStatus ??
+      harnesses[0])
+    : (harnesses.find((h) => h.harnessId === harness) ?? harnesses[0])
+  const harnessOptions =
+    chosen && !harnesses.some((h) => h.harnessId === chosen.harnessId)
+      ? [chosen, ...harnesses]
+      : harnesses
+  const canUseDefault = lockedIdentity ? lockedIdentity.useDefault : chosen?.registered === false
   const multiple = !!chosen && MULTI_AGENT_HARNESSES.includes(chosen.harnessId)
-  const selectedFolder = folder === 'default' && !canUseDefault ? 'new' : folder
-  const useDefault = selectedFolder === 'default'
+  const selectedFolder = lockedIdentity
+    ? lockedIdentity.folder
+    : folder === 'default' && !canUseDefault
+      ? 'new'
+      : folder
+  const useDefault = lockedIdentity ? lockedIdentity.useDefault : selectedFolder === 'default'
   const isAddedAgy = !useDefault && chosen?.harnessId === 'antigravity'
   const agyTooOld = isAddedAgy && !!chosen?.isolation && !chosen.isolation.supported
+  const existingFolderPath = lockedIdentity ? lockedIdentity.existingFolder : picked
   const existingHasUsableToken =
-    isAddedAgy && selectedFolder === 'existing' && picked !== null && folderProbe?.usable === true
-  const trimmed = useDefault ? (chosen?.harnessName ?? '') : name.trim()
+    isAddedAgy &&
+    selectedFolder === 'existing' &&
+    existingFolderPath !== null &&
+    folderProbe?.usable === true
+  const trimmed = lockedIdentity
+    ? lockedIdentity.name
+    : useDefault
+      ? (chosen?.harnessName ?? '')
+      : name.trim()
   const tooLong = [...trimmed].length > AGENT_NAME_CHARS
   const supportsProviders = !!chosen && supportsModelProviders(chosen.harnessId)
   const usableSelectedProviderIds = supportsProviders
@@ -502,7 +549,7 @@ function AddAgentDialog({
     trimmed.length > 0 &&
     !tooLong &&
     (useDefault || multiple) &&
-    (selectedFolder !== 'existing' || picked !== null) &&
+    (selectedFolder !== 'existing' || existingFolderPath !== null) &&
     (useDefault ||
       !showLoginField ||
       loginMode === 'terminal' ||
@@ -510,24 +557,7 @@ function AddAgentDialog({
       key.key.trim().length > 0) &&
     (proxyMode !== 'custom' || proxyUrlIssue === null)
 
-  const runFolderProbe = (folderPath: string): void => {
-    const seq = ++folderProbeSeq.current
-    setFolderProbe(null)
-    setProbingFolder(true)
-    void request('agents.probeAgyFolder', { folder: folderPath })
-      .then((result) => {
-        if (folderProbeSeq.current === seq) setFolderProbe(result)
-      })
-      .catch(() => {
-        if (folderProbeSeq.current === seq) setFolderProbe(null)
-      })
-      .finally(() => {
-        if (folderProbeSeq.current === seq) setProbingFolder(false)
-      })
-  }
-
-  const reset = (): void => {
-    folderProbeSeq.current++
+  const resetFormState = (): void => {
     setName('')
     setPickedColor('teal')
     setColorTouched(false)
@@ -545,8 +575,65 @@ function AddAgentDialog({
     setProbingFolder(false)
     setOfficialEnabled(true)
     setSelectedProviderIds([])
+    setFlowState(INITIAL_ADD_AGENT_FLOW_STATE)
+    setRollingBack(false)
     setError(null)
     setBusy(false)
+  }
+
+  const hostScopeKey = hostId ?? '__local__'
+  const scopeKey = `${open ? 'open' : 'closed'}:${hostScopeKey}`
+  const [seenScopeKey, setSeenScopeKey] = useState(scopeKey)
+  if (seenScopeKey !== scopeKey) {
+    setSeenScopeKey(scopeKey)
+    const prevHostKey = seenScopeKey.slice(seenScopeKey.indexOf(':') + 1)
+    if (!open || prevHostKey !== hostScopeKey) {
+      resetFormState()
+    }
+  }
+
+  useEffect(() => {
+    const token = { active: true }
+    activeTokenRef.current.active = false
+    activeTokenRef.current = token
+    flowStateRef.current = INITIAL_ADD_AGENT_FLOW_STATE
+    busyRef.current = false
+    rollingBackRef.current = false
+    return () => {
+      token.active = false
+    }
+  }, [open, hostId])
+
+  const updateFlowState = (next: AddAgentFlowState): void => {
+    flowStateRef.current = next
+    setFlowState(next)
+  }
+
+  const runFolderProbe = (folderPath: string): void => {
+    const token = activeTokenRef.current
+    const seq = ++folderProbeSeq.current
+    setFolderProbe(null)
+    setProbingFolder(true)
+    void request('agents.probeAgyFolder', { folder: folderPath })
+      .then((result) => {
+        if (token.active && folderProbeSeq.current === seq) setFolderProbe(result)
+      })
+      .catch(() => {
+        if (token.active && folderProbeSeq.current === seq) setFolderProbe(null)
+      })
+      .finally(() => {
+        if (token.active && folderProbeSeq.current === seq) setProbingFolder(false)
+      })
+  }
+
+  const reset = (): void => {
+    activeTokenRef.current.active = false
+    activeTokenRef.current = { active: true }
+    folderProbeSeq.current++
+    flowStateRef.current = INITIAL_ADD_AGENT_FLOW_STATE
+    busyRef.current = false
+    rollingBackRef.current = false
+    resetFormState()
   }
 
   const toggleProviderSelection = (providerId: string, nextOn: boolean): void => {
@@ -557,21 +644,26 @@ function AddAgentDialog({
   }
 
   const pick = async (): Promise<void> => {
+    if (creationLocked || busyRef.current || rollingBackRef.current) return
+    const token = activeTokenRef.current
     try {
       const path = await api.dialogs.chooseAgentFolder()
+      if (!token.active || flowStateRef.current.checkpoint !== null) return
       if (path) {
         setPicked(path)
         setFolder('existing')
         if (chosen?.harnessId === 'antigravity') runFolderProbe(path)
       }
     } catch (e) {
-      setError(errorMessage(e))
+      if (token.active) setError(errorMessage(e))
     }
   }
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
-    if (!valid || busy || !chosen) return
+    if (!valid || busyRef.current || rollingBackRef.current || !chosen) return
+    const token = activeTokenRef.current
+    busyRef.current = true
     setBusy(true)
     setError(null)
     try {
@@ -581,76 +673,161 @@ function AddAgentDialog({
           : proxyMode === 'custom'
             ? { mode: 'custom', url: trimmedProxyUrl, noProxy: proxyNoProxy.trim() }
             : null
-      const id = useDefault
-        ? chosen.harnessId
-        : await api.settings.addAgent(
-            chosen.harnessId,
-            trimmed,
-            selectedFolder === 'new' ? null : picked,
-            isAddedAgy ? { sharedConfig: agyConfigMode === 'shared' } : undefined,
-          )
-      if (useDefault) {
-        await useSettingsStore.getState().update({
-          agents: { [chosen.harnessId]: { enabled: true, hidden: false } },
-          ...(agentProxy ? { agentProxies: { [chosen.harnessId]: agentProxy } } : {}),
-        })
-      } else {
-        if (agentProxy) {
-          await useSettingsStore.getState().update({
-            agentProxies: { [id]: agentProxy },
-          })
-        }
-        if (colorTouched) {
-          await api.settings.setAgentColor(id, pickedColor).catch(() => {})
-        }
+      const identity = lockedIdentity ?? {
+        hostId,
+        harnessId: chosen.harnessId,
+        useDefault,
+        name: trimmed,
+        folder: selectedFolder,
+        existingFolder: selectedFolder === 'existing' ? picked : null,
+        agySharedConfig: isAddedAgy && agyConfigMode === 'shared',
       }
-      await listed(useAgentsStore, id)
-      if (supportsProviders) {
-        if (usableSelectedProviderIds.length > 0) {
+      const plan: AddAgentPlan = {
+        identity,
+        config: {
+          agentProxy,
+          color: !identity.useDefault && colorTouched ? pickedColor : null,
+          supportsProviders,
+          selectedProviderIds: usableSelectedProviderIds,
+          officialEnabled,
+          codebuddySite: keyOnly ? site : null,
+          apiKey:
+            !identity.useDefault &&
+            showLoginField &&
+            loginMode === 'api-key' &&
+            key.key.trim().length > 0
+              ? key.key.trim()
+              : null,
+        },
+      }
+      const outcome = await runAddAgentFlow(flowStateRef.current, plan, {
+        addAgent: ({ harnessId, name: agentLabel, folder: targetFolder, sharedConfig }) =>
+          api.settings.addAgent(
+            harnessId,
+            agentLabel,
+            targetFolder,
+            sharedConfig !== undefined ? { sharedConfig } : undefined,
+          ),
+        enableDefaultAgent: (harnessId, proxy) =>
+          useSettingsStore.getState().update({
+            agents: { [harnessId]: { enabled: true, hidden: false } },
+            ...(proxy ? { agentProxies: { [harnessId]: proxy } } : {}),
+          }),
+        setAgentProxy: (agentId, proxy) =>
+          useSettingsStore.getState().update({
+            agentProxies: { [agentId]: proxy },
+          }),
+        setAgentColor: (agentId, color) => api.settings.setAgentColor(agentId, color),
+        waitForListed: (agentId) => listed(useAgentsStore, agentId),
+        bindProviders: async (agentId, providerIds) => {
           const nextCfg = await request('agentProviders.setSelected', {
-            agentId: id,
-            selections: usableSelectedProviderIds.map((providerId) => ({ providerId })),
+            agentId,
+            selections: providerIds.map((providerId) => ({ providerId })),
           })
-          setAgentProviderConfig(hostId, id, nextCfg)
-          const needsBridge = usableSelectedProviderIds.some((providerId) => {
+          setAgentProviderConfig(hostId, agentId, nextCfg)
+          const needsBridge = providerIds.some((providerId) => {
             const provider = hostProviders.find((p) => p.id === providerId)
             if (!provider) return false
             const binding = nextCfg.bindings.find((b) => b.providerId === providerId) ?? null
-            return resolveProviderRoute(chosen.harnessId, provider, binding).kind === 'convert'
+            return resolveProviderRoute(identity.harnessId, provider, binding).kind === 'convert'
           })
           if (needsBridge) ensureProtocolBridge(hostId)
+        },
+        setOfficialDisabled: (agentId, disabled) =>
+          setAgentOfficialDisabled(hostId, agentId, disabled),
+        setCodebuddySite: (agentId, nextSite) =>
+          request('agents.setCodebuddySite', { agentId, change: { site: nextSite } }),
+        setApiKey: (agentId, apiKeyValue) =>
+          request('agents.setApiKey', { agentId, key: apiKeyValue }),
+        onCheckpoint: (nextCheckpoint) => {
+          if (!token.active) return
+          updateFlowState({
+            checkpoint: nextCheckpoint,
+            lastErrorPhase: flowStateRef.current.lastErrorPhase,
+          })
+        },
+      })
+      if (!token.active) return
+      if (outcome.kind === 'completed') {
+        updateFlowState(outcome.state)
+        if (isAddedAgy && !existingHasUsableToken) {
+          requestAgyLoginDialog(outcome.agentId)
         }
-        if (!officialEnabled) {
-          await setAgentOfficialDisabled(hostId, id, true)
-        }
+        clearFirstRead(hostId, outcome.agentId)
+        busyRef.current = false
+        onOpenChange(false)
+        reset()
+        openAgentSettings(outcome.agentId)
+        return
       }
-      if (keyOnly) {
-        await request('agents.setCodebuddySite', { agentId: id, change: { site } })
+      updateFlowState(outcome.state)
+      if (outcome.kind === 'create_failed') {
+        setError(errorMessage(outcome.error))
+      } else if (outcome.kind === 'partial_failure') {
+        const messageKey = addAgentPartialFailureMessageKey(
+          outcome.phase,
+          usesModelProviders(chosen),
+        )
+        setError(t(messageKey, { error: errorMessage(outcome.error) }))
+      } else {
+        setError(t('agents.add.partialCreatedHint'))
       }
-      if (!useDefault && showLoginField && loginMode === 'api-key' && key.key.trim().length > 0) {
-        await request('agents.setApiKey', {
-          agentId: id,
-          key: key.key.trim(),
-        })
+    } finally {
+      if (token.active) {
+        busyRef.current = false
+        setBusy(false)
       }
-      if (isAddedAgy && !existingHasUsableToken) {
-        requestAgyLoginDialog(id)
-      }
-      clearFirstRead(hostId, id)
-      onOpenChange(false)
-      reset()
-      openAgentSettings(id)
-    } catch (e) {
-      setError(errorMessage(e))
-      setBusy(false)
     }
   }
 
-  const submitLabel = isAddedAgy
-    ? existingHasUsableToken
-      ? t('agents.add.submit')
-      : t('agents.antigravity.submitAndSignIn')
-    : t('agents.add.submit')
+  const rollbackCreated = async (): Promise<void> => {
+    const activeCheckpoint = flowStateRef.current.checkpoint
+    if (!activeCheckpoint || busyRef.current || rollingBackRef.current) return
+    const token = activeTokenRef.current
+    rollingBackRef.current = true
+    setRollingBack(true)
+    setError(null)
+    try {
+      const outcome = await rollbackAddAgentCheckpoint(flowStateRef.current, {
+        removeAgent: (agentId, trash) => api.settings.removeAgent(agentId, trash),
+      })
+      if (!token.active) return
+      updateFlowState(outcome.state)
+      if (outcome.kind === 'rollback_failed') {
+        setError(
+          t('agents.add.removeCreatedFailed', {
+            name: activeCheckpoint.identity.name,
+            error: errorMessage(outcome.error),
+          }),
+        )
+      }
+    } finally {
+      if (token.active) {
+        rollingBackRef.current = false
+        setRollingBack(false)
+      }
+    }
+  }
+
+  const openCreatedAgent = (): void => {
+    const activeCheckpoint = flowStateRef.current.checkpoint
+    if (!activeCheckpoint || busyRef.current || rollingBackRef.current) return
+    clearFirstRead(hostId, activeCheckpoint.agentId)
+    onOpenChange(false)
+    reset()
+    openAgentSettings(activeCheckpoint.agentId)
+  }
+
+  const controlsBusy = busy || rollingBack
+  const identityDisabled = creationLocked || controlsBusy
+
+  const submitLabel = hasPartialFailure
+    ? t('agents.add.retrySetup')
+    : isAddedAgy
+      ? existingHasUsableToken
+        ? t('agents.add.submit')
+        : t('agents.antigravity.submitAndSignIn')
+      : t('agents.add.submit')
 
   return (
     <Dialog
@@ -658,6 +835,7 @@ function AddAgentDialog({
       surface="secret-entry"
       open={open}
       onOpenChange={(next) => {
+        if (!next && (busyRef.current || rollingBackRef.current)) return
         onOpenChange(next)
         if (!next) reset()
       }}
@@ -691,6 +869,7 @@ function AddAgentDialog({
                   <button
                     type="button"
                     className="ui-as-icon-btn"
+                    disabled={controlsBusy}
                     aria-label={t('common:actions.close')}
                   />
                 }
@@ -708,8 +887,9 @@ function AddAgentDialog({
               <SettingSelect
                 label={t('agents.add.harness')}
                 fullWidth
+                disabled={identityDisabled}
                 value={chosen?.harnessId ?? harness}
-                options={harnesses.map((h) => {
+                options={harnessOptions.map((h) => {
                   const ver = harnessVersion(h)
                   return {
                     value: h.harnessId,
@@ -725,6 +905,7 @@ function AddAgentDialog({
                   }
                 })}
                 onChange={(next) => {
+                  if (creationLocked) return
                   setHarness(next)
                   setPicked(null)
                   setFolder('default')
@@ -758,18 +939,22 @@ function AddAgentDialog({
                 <div className="k-agy-name-row">
                   <input
                     id="agent-name"
-                    value={name}
+                    value={lockedIdentity ? lockedIdentity.name : name}
                     autoFocus
                     autoComplete="off"
                     spellCheck={false}
+                    disabled={identityDisabled}
                     placeholder={t('agents.add.namePlaceholder')}
                     aria-invalid={tooLong || undefined}
                     className="ui-sg-input k-agy-input"
-                    onChange={(event) => setName(event.target.value)}
+                    onChange={(event) => {
+                      if (!creationLocked) setName(event.target.value)
+                    }}
                   />
                   <RadioGroup
                     aria-label={t('agents.color.name')}
                     value={pickedColor}
+                    disabled={controlsBusy}
                     onValueChange={(next) => {
                       if (isAgentColor(next)) {
                         setPickedColor(next)
@@ -854,8 +1039,11 @@ function AddAgentDialog({
                           role="radio"
                           aria-checked={agyConfigMode === 'isolated'}
                           data-active={agyConfigMode === 'isolated' || undefined}
+                          disabled={identityDisabled}
                           className="k-agy-card"
-                          onClick={() => setAgyConfigMode('isolated')}
+                          onClick={() => {
+                            if (!creationLocked) setAgyConfigMode('isolated')
+                          }}
                         >
                           <span className="k-agy-card__top">
                             <span className="k-agy-card__title">
@@ -873,8 +1061,11 @@ function AddAgentDialog({
                           role="radio"
                           aria-checked={agyConfigMode === 'shared'}
                           data-active={agyConfigMode === 'shared' || undefined}
+                          disabled={identityDisabled}
                           className="k-agy-card"
-                          onClick={() => setAgyConfigMode('shared')}
+                          onClick={() => {
+                            if (!creationLocked) setAgyConfigMode('shared')
+                          }}
                         >
                           <span className="k-agy-card__top">
                             <span className="k-agy-card__title">
@@ -896,11 +1087,13 @@ function AddAgentDialog({
                           {t('agents.antigravity.storageLabel')}
                         </span>
                         <div className="flex items-center gap-2">
-                          {canUseDefault && (
+                          {canUseDefault && !creationLocked && (
                             <button
                               type="button"
                               className="k-agy-link-btn"
+                              disabled={identityDisabled}
                               onClick={() => {
+                                if (creationLocked) return
                                 setFolder('default')
                                 setPicked(null)
                                 setFolderProbe(null)
@@ -912,7 +1105,9 @@ function AddAgentDialog({
                           <button
                             type="button"
                             className="k-agy-link-btn"
+                            disabled={identityDisabled}
                             onClick={() => {
+                              if (creationLocked) return
                               if (selectedFolder === 'existing') {
                                 setFolder('new')
                                 setPicked(null)
@@ -929,7 +1124,7 @@ function AddAgentDialog({
                         </div>
                       </div>
 
-                      {selectedFolder === 'existing' && picked ? (
+                      {selectedFolder === 'existing' && existingFolderPath ? (
                         <div
                           className="k-agy-slot"
                           data-tone={folderProbe?.usable ? 'ok' : undefined}
@@ -954,10 +1149,14 @@ function AddAgentDialog({
                                       : t('agents.antigravity.folderHasTokenUnknown')
                                     : t('agents.antigravity.folderEmpty')}
                               </span>
-                              <span className="k-agy-slot__sub k-mono">{picked}</span>
+                              <span className="k-agy-slot__sub k-mono">{existingFolderPath}</span>
                             </div>
                           </div>
-                          <SetButton size="sm" onClick={() => void pick()}>
+                          <SetButton
+                            size="sm"
+                            disabled={identityDisabled}
+                            onClick={() => void pick()}
+                          >
                             {t('agents.antigravity.changeFolder')}
                           </SetButton>
                         </div>
@@ -966,7 +1165,7 @@ function AddAgentDialog({
                           <div className="k-agy-slot__lead">
                             <Icon icon={FolderOpenIcon} size={15} />
                             <span className="k-agy-slot__title k-mono font-normal text-secondary">
-                              {agySlugPreview(name)}
+                              {agySlugPreview(trimmed)}
                             </span>
                           </div>
                           <span className="k-agy-tag">{t('agents.antigravity.autoManaged')}</span>
@@ -981,7 +1180,10 @@ function AddAgentDialog({
                 <RadioGroup
                   aria-label={t('agents.add.folder')}
                   value={selectedFolder}
-                  onValueChange={(next) => setFolder(next as typeof folder)}
+                  disabled={identityDisabled}
+                  onValueChange={(next) => {
+                    if (!creationLocked) setFolder(next as typeof folder)
+                  }}
                   className="kettu-sd__choices"
                 >
                   {canUseDefault && (
@@ -1010,9 +1212,10 @@ function AddAgentDialog({
                         extra={
                           selectedFolder === 'existing' && (
                             <span className="k-end k-shrink">
-                              {picked && <PathText path={picked} />}
+                              {existingFolderPath && <PathText path={existingFolderPath} />}
                               <SetButton
                                 icon={<Icon icon={FolderOpenIcon} size={14} />}
+                                disabled={identityDisabled}
                                 onClick={() => void pick()}
                               >
                                 {t('agents.add.choose')}
@@ -1081,6 +1284,7 @@ function AddAgentDialog({
                             <SettingSwitch
                               label={officialTitle}
                               checked={officialEnabled}
+                              disabled={controlsBusy}
                               onChange={setOfficialEnabled}
                             />
                           </span>
@@ -1156,7 +1360,7 @@ function AddAgentDialog({
                                   <SettingSwitch
                                     label={provider.name}
                                     checked={checked}
-                                    disabled={isUnavailable}
+                                    disabled={isUnavailable || controlsBusy}
                                     onChange={(next) => toggleProviderSelection(provider.id, next)}
                                   />
                                 </span>
@@ -1175,6 +1379,7 @@ function AddAgentDialog({
                 <SettingSelect
                   label={t('agents.add.site')}
                   fullWidth
+                  disabled={controlsBusy}
                   value={site}
                   options={CODEBUDDY_SITES.map((value) => ({
                     value,
@@ -1193,6 +1398,7 @@ function AddAgentDialog({
                 <RadioGroup
                   aria-label={t('agents.add.login')}
                   value={loginMode}
+                  disabled={controlsBusy}
                   onValueChange={(next) => setLogin(next as Login)}
                   className="kettu-sd__choices"
                 >
@@ -1221,7 +1427,14 @@ function AddAgentDialog({
                     )}
                     extra={
                       loginMode === 'api-key' &&
-                      chosen && <ApiKeyFields status={chosen} value={key} onChange={setKey} />
+                      chosen && (
+                        <ApiKeyFields
+                          status={chosen}
+                          value={key}
+                          disabled={controlsBusy}
+                          onChange={setKey}
+                        />
+                      )
                     }
                   />
                 </RadioGroup>
@@ -1259,6 +1472,7 @@ function AddAgentDialog({
                   <Segmented<AgentProxyMode>
                     label={t('agents.proxy.name')}
                     value={proxyMode}
+                    disabled={controlsBusy}
                     options={[
                       { value: 'follow', label: t('agents.proxy.follow') },
                       { value: 'direct', label: t('agents.proxy.direct') },
@@ -1275,6 +1489,7 @@ function AddAgentDialog({
                         value={proxyUrl}
                         autoComplete="off"
                         spellCheck={false}
+                        disabled={controlsBusy}
                         aria-label={t('agents.proxy.url')}
                         aria-invalid={shownProxyIssue !== null || undefined}
                         placeholder="http://proxy.example.com:8080"
@@ -1286,6 +1501,7 @@ function AddAgentDialog({
                         value={proxyNoProxy}
                         autoComplete="off"
                         spellCheck={false}
+                        disabled={controlsBusy}
                         aria-label={t('agents.proxy.noProxyFor')}
                         placeholder="localhost, 127.0.0.1, .internal"
                         className={DIALOG_MONO_FIELD}
@@ -1297,7 +1513,54 @@ function AddAgentDialog({
               </SettingsField>
             )}
 
-            {error && <p className="kettu-sd__error">{error}</p>}
+            {hasPartialFailure ? (
+              <div
+                className="k-agy-slot flex-col items-stretch gap-3"
+                data-tone="warn"
+                role="alert"
+              >
+                <div className="k-agy-slot__lead items-start">
+                  <span className="mt-0.5 text-warning">
+                    <Icon icon={Alert02Icon} size={15} />
+                  </span>
+                  <div className="k-agy-slot__text">
+                    <span className="k-agy-slot__title whitespace-normal">
+                      {t(
+                        checkpoint.identity.useDefault
+                          ? 'agents.add.partialAddedTitle'
+                          : 'agents.add.partialCreatedTitle',
+                        { name: checkpoint.identity.name },
+                      )}
+                    </span>
+                    {error && <span className="k-agy-slot__sub text-danger">{error}</span>}
+                    <span className="k-agy-slot__sub">{t('agents.add.partialCreatedHint')}</span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap justify-end gap-2">
+                  {canOpenCreated && (
+                    <SetButton
+                      size="sm"
+                      variant="secondary"
+                      disabled={controlsBusy}
+                      onClick={openCreatedAgent}
+                    >
+                      {t('agents.add.openCreated')}
+                    </SetButton>
+                  )}
+                  <SetButton
+                    size="sm"
+                    variant="destructive"
+                    loading={rollingBack}
+                    disabled={busy}
+                    onClick={() => void rollbackCreated()}
+                  >
+                    {t('agents.add.removeCreated')}
+                  </SetButton>
+                </div>
+              </div>
+            ) : (
+              error && <p className="kettu-sd__error">{error}</p>
+            )}
           </div>
 
           <div className="k-agy-foot">
@@ -1310,15 +1573,17 @@ function AddAgentDialog({
               )}
             </div>
             <div className="k-agy-foot__actions">
-              <DialogClose render={<SetButton size="md" variant="secondary" />}>
-                {t('common:actions.cancel')}
+              <DialogClose
+                render={<SetButton size="md" variant="secondary" disabled={controlsBusy} />}
+              >
+                {hasPartialFailure ? t('common:actions.close') : t('common:actions.cancel')}
               </DialogClose>
               <SetButton
                 size="md"
                 variant="primary"
                 type="submit"
                 loading={busy}
-                disabled={!valid && !busy}
+                disabled={(!valid && !busy) || rollingBack}
               >
                 {submitLabel}
               </SetButton>
@@ -1338,10 +1603,12 @@ interface KeyValue {
 function ApiKeyFields({
   status,
   value,
+  disabled,
   onChange,
 }: {
   status: AgentStatus
   value: KeyValue
+  disabled?: boolean
   onChange: (value: KeyValue) => void
 }) {
   const { t } = useTranslation('settings')
@@ -1351,6 +1618,7 @@ function ApiKeyFields({
         id="agent-key"
         type="password"
         value={value.key}
+        disabled={disabled}
         autoComplete="off"
         spellCheck={false}
         aria-label={t('agents.key.key')}

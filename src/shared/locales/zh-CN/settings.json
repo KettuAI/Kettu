@@ -1981,7 +1981,21 @@
         "effectNone": "已关闭官方来源且尚未选择模型 API，建好后可在智能体详情页添加并开启模型 API。",
         "effectBoth_other": "将同时启用官方来源与已选的 {{count}} 个模型 API。"
       },
-      "submit": "添加智能体"
+      "submit": "添加智能体",
+      "retrySetup": "重试配置",
+      "openCreated": "前往配置",
+      "removeCreated": "移除已创建智能体",
+      "partialCreatedTitle": "智能体“{{name}}”已创建，但后续配置失败",
+      "partialAddedTitle": "智能体“{{name}}”已添加，但后续配置失败",
+      "partialCreatedHint": "点击「重试配置」将复用该智能体并仅补齐未完成步骤，不会重复创建。",
+      "partialFailedProxy": "设置代理失败：{{error}}",
+      "partialFailedListed": "等待主机刷新智能体列表失败：{{error}}",
+      "partialFailedProviders": "绑定所选模型 API 失败：{{error}}",
+      "partialFailedOfficialDisabled": "关闭官方来源失败：{{error}}",
+      "partialFailedNativeDisabled": "关闭 CLI 原生模型失败：{{error}}",
+      "partialFailedCodebuddySite": "设置 Codebuddy 站点失败：{{error}}",
+      "partialFailedApiKey": "写入 API key 失败：{{error}}",
+      "removeCreatedFailed": "移除“{{name}}”失败：{{error}}"
     },
     "key": {
       "row": "API key",
