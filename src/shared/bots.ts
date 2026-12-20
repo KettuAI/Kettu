@@ -1893,6 +1893,10 @@ export interface BotRequest {
   worktree: boolean
   /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
   repositories?: string[]
+  /** Optional explicit base branch/ref requested via `start_session(baseBranch: ...)`. */
+  baseBranch?: string
+  /** Source base branch the created worktree was actually cut from (e.g. `dev`), persisted for delivery. */
+  worktreeBase?: string | null
   branch: string | null
   /** Real session ID created on the target host once dispatched. */
   sessionId: string | null
@@ -2459,6 +2463,8 @@ export type BotRemoteCall =
       worktree?: boolean
       /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
       repositories?: string[]
+      /** Optional explicit base branch/ref requested via `start_session(baseBranch: ...)`. */
+      baseBranch?: string
       /** True when dispatching to a Bot-only extra folder (must not be added to sidebar projects). */
       extraFolder?: boolean
       bot: BotSessionRef

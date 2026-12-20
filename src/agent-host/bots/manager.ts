@@ -244,6 +244,7 @@ import type {
   ToolKind,
   UserContent,
 } from '@shared/thread'
+import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import {
   FROM_CHANNEL_QUOTE_CHARS,
   FROM_EVENT_LABEL_CHARS,
@@ -254,6 +255,7 @@ import type { RenderedTurn } from '../carried-context'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sessions'
 import type { ToolDelivery } from '../session-tools'
 import { HostError, invalidParams, isHostError, notFound } from '../errors'
+import { checkWorktreeBase } from '../worktrees/names'
 import { t, tEnglish } from '../i18n'
 import { canonicalizePath, pathKey, samePath } from '../paths'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
@@ -279,6 +281,7 @@ import {
   deliveryMerged,
   deliveryNextText,
   deliveryStopped,
+  isMissingWorktreeOrRepoError,
   type BotDeliveryReport,
   type BotWorkChange,
 } from './delivery'
@@ -616,12 +619,19 @@ export interface BotSessionBridge {
     worktree: boolean
     /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
     repositories?: string[]
+    /** Optional explicit base branch/ref for the new worktree. */
+    baseBranch?: string
     /** Set false for Bot-only extra folders so they are never added to the sidebar project list. */
     registerProject?: boolean
     bot: BotSessionRef
     /** Authoritative origin attribution for the work session's opening prompt. */
     from?: FromSession
-  }): Promise<{ sessionId: string; branch: string | null; worktree?: boolean }>
+  }): Promise<{
+    sessionId: string
+    branch: string | null
+    worktree?: boolean
+    baseBranch?: string | null
+  }>
   /** Sends user or Kettu system content to a local session. */
   sendMessage(
     sessionId: string,
@@ -972,6 +982,8 @@ export interface DispatchParams {
   worktree?: boolean
   /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
   repositories?: string[]
+  /** Optional explicit base branch/ref for the new worktree. */
+  baseBranch?: string
   /** Placement/visibility override for this work session (`bot_private` or `project`). */
   visibility?: BotWorkVisibility
   dedupKey?: string | null
@@ -11116,6 +11128,10 @@ export class BotManager {
         : null
     const requestedRole =
       typeof params.role === 'string' && params.role.trim() !== '' ? params.role.trim() : null
+    const requestedBaseBranch =
+      typeof params.baseBranch === 'string' && params.baseBranch.trim() !== ''
+        ? checkWorktreeBase(params.baseBranch.trim(), 'baseBranch')
+        : undefined
 
     // Re-evaluate `after` and check for cycles after all earlier awaits, right before registering
     // or superseding so concurrent dispatches cannot slip a cycle in across async boundaries.
@@ -11179,6 +11195,7 @@ export class BotManager {
       ...(params.repositories && params.repositories.length > 0
         ? { repositories: [...params.repositories] }
         : {}),
+      ...(requestedBaseBranch !== undefined ? { baseBranch: requestedBaseBranch } : {}),
       ...(writesInPlace ? { inPlace: true as const } : {}),
       branch: null,
       sessionId: null,
@@ -12083,6 +12100,7 @@ export class BotManager {
     this.cleanedUndeliveredWorktrees.delete(request.id)
     this.releaseStartupAutoResumeSlot(request.id)
     delete request.delivery
+    delete request.worktreeBase
     delete request.cutAt
     delete request.reconnectedAt
     delete request.releasedAt
@@ -12159,6 +12177,7 @@ export class BotManager {
           ...(request.repositories && request.repositories.length > 0
             ? { repositories: request.repositories }
             : {}),
+          ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
           ...(request.extraFolder || request.workspace ? { registerProject: false } : {}),
           bot: botRef,
           from: workFrom,
@@ -12166,6 +12185,9 @@ export class BotManager {
         request.sessionId = created.sessionId
         request.branch = created.branch
         request.worktree = useWorktree && (created.worktree ?? created.branch !== null)
+        const resolvedBase = normalizeWorktreeBaseBranch(created.baseBranch)
+        if (resolvedBase !== null) request.worktreeBase = resolvedBase
+        else delete request.worktreeBase
         request.status = 'running'
         request.startedAt = this.now()
         request.error = null
@@ -12202,6 +12224,7 @@ export class BotManager {
           ...(request.repositories && request.repositories.length > 0
             ? { repositories: request.repositories }
             : {}),
+          ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
           ...(request.extraFolder ? { extraFolder: true } : {}),
           bot: botRef,
           from: remoteFrom,
@@ -12229,12 +12252,18 @@ export class BotManager {
             sessionId?: string
             branch?: string | null
             worktree?: boolean
+            baseBranch?: string | null
           }
           request.sessionId = typeof data?.sessionId === 'string' ? data.sessionId : null
           request.branch = typeof data?.branch === 'string' ? data.branch : null
           request.worktree =
             useWorktree &&
             (typeof data?.worktree === 'boolean' ? data.worktree : request.branch !== null)
+          const resolvedBase = normalizeWorktreeBaseBranch(
+            typeof data?.baseBranch === 'string' ? data.baseBranch : null,
+          )
+          if (resolvedBase !== null) request.worktreeBase = resolvedBase
+          else delete request.worktreeBase
           request.status = 'running'
           request.startedAt = this.now()
           request.error = null
@@ -13497,7 +13526,9 @@ export class BotManager {
             (!botDeliveryMerged(req.delivery) && req.delivery.cleanedAt === undefined))
         let wtResult: 'removed' | 'gone' | 'kept' | 'merged_kept' = 'gone'
         if (shouldDiscardWorktree) {
-          wtResult = await this.removeWorkWorktree(req, 'discarded').catch(() => 'kept' as const)
+          wtResult = await this.removeWorkWorktree(req, 'discarded').catch((error) =>
+            isMissingWorktreeOrRepoError(error) ? ('gone' as const) : ('kept' as const),
+          )
         }
         if (req.delivery && botDeliveryWaits(req.delivery) && req.delivery.choice !== 'discard') {
           const discarded = deliveryAfterAction(req.delivery, 'discard')
@@ -18043,7 +18074,9 @@ export class BotManager {
     if (!checksPassed(report)) return CHECKS_FAILED_TEXT
     const change = (await this.deps.sessions.botWorkChange?.(sessionId)) ?? null
     const waited = this.deliveryStuckWaits(request)
-    const delivery = deliveryFromReport(previous, report, change, this.now())
+    const fallbackBase = normalizeWorktreeBaseBranch(request.worktreeBase ?? request.baseBranch)
+    const delivery = deliveryFromReport(previous, report, change, this.now(), fallbackBase)
+    if (delivery.base && !request.worktreeBase) request.worktreeBase = delivery.base
     request.delivery = delivery
     request.updatedAt = this.now()
     await this.persistRequests()
@@ -18130,11 +18163,19 @@ export class BotManager {
     delete reported.cleanedAt
     // A newer report starts the steps afresh; this computer marks a turn that stopped short.
     delete reported.stoppedAt
+    const fallbackBase = normalizeWorktreeBaseBranch(latest.worktreeBase ?? latest.baseBranch)
+    const resolvedBase =
+      normalizeWorktreeBaseBranch(reported.base) ??
+      normalizeWorktreeBaseBranch(previous?.base) ??
+      fallbackBase ??
+      null
     latest.delivery = {
       ...reported,
+      base: resolvedBase,
       ...(previous?.held ? { held: true as const } : {}),
       ...(previous?.choice ? { choice: previous.choice } : {}),
     }
+    if (resolvedBase && !latest.worktreeBase) latest.worktreeBase = resolvedBase
     latest.updatedAt = this.now()
     await this.persistRequests()
     this.syncDeliveryCard(bot, latest)
@@ -18159,7 +18200,16 @@ export class BotManager {
       op: 'clean',
       why,
     })
-    const data = answer.ok ? (answer.data as { result?: unknown; merged?: unknown } | null) : null
+    if (!answer.ok) {
+      if (
+        why === 'discarded' &&
+        (answer.code === 'not_found' || isMissingWorktreeOrRepoError(new Error(answer.message)))
+      ) {
+        return 'gone'
+      }
+      return 'kept'
+    }
+    const data = answer.data as { result?: unknown; merged?: unknown } | null
     const result = data?.result
     if (result === 'removed' || result === 'gone') return result
     if (result === 'kept' && data?.merged === true) return 'merged_kept'
@@ -18261,17 +18311,35 @@ export class BotManager {
         'This work does not change code in a worktree of its own, so it has nothing to deliver.',
       )
     }
-    if (delivery.cleanedAt !== undefined || delivery.choice === 'discard') {
-      throw new HostError('conflict', 'This change was already merged or discarded.')
-    }
-    const choosing = action === 'discard' || action === 'push_pr' || action === 'merge'
-    if (choosing && !botDeliveryWaits(delivery)) {
-      throw new HostError('conflict', 'This change already has a way to be delivered.')
-    }
     const bot = this.bots.get(request.botId)
     if (!bot) throw notFound(`Bot ${request.botId} not found`)
     if (action === 'discard') {
-      const result = await this.removeWorkWorktree(request, 'discarded')
+      if (delivery.cleanedAt !== undefined) {
+        this.syncDeliveryCard(bot, request)
+        this.emitRequest(request)
+        return this.requests.get(request.id) ?? request
+      }
+      if (botDeliveryMerged(delivery)) {
+        throw new HostError('conflict', 'This change was already merged or discarded.')
+      }
+      let result: 'removed' | 'merged_kept' | 'kept' | 'gone'
+      try {
+        result = await this.removeWorkWorktree(request, 'discarded')
+      } catch (error) {
+        if (isMissingWorktreeOrRepoError(error)) {
+          this.deps.log(
+            'warn',
+            `Worktree for ${request.id} is already missing during discard; clearing delivery card state: ${error instanceof Error ? error.message : String(error)}`,
+          )
+          result = 'gone'
+        } else {
+          this.deps.log(
+            'warn',
+            `Could not remove worktree for ${request.id} during discard; clearing delivery card state with worktree kept: ${error instanceof Error ? error.message : String(error)}`,
+          )
+          result = 'kept'
+        }
+      }
       const discarded = deliveryAfterAction(delivery, 'discard')
       request.delivery =
         result === 'kept' || result === 'merged_kept'
@@ -18279,6 +18347,13 @@ export class BotManager {
           : { ...discarded, cleanedAt: this.now() }
       await this.syncRemoteDelivery(request)
     } else {
+      if (delivery.cleanedAt !== undefined || delivery.choice === 'discard') {
+        throw new HostError('conflict', 'This change was already merged or discarded.')
+      }
+      const choosing = action === 'push_pr' || action === 'merge'
+      if (choosing && !botDeliveryWaits(delivery)) {
+        throw new HostError('conflict', 'This change already has a way to be delivered.')
+      }
       if (action === 'merge' && request.worktree && request.sessionId) {
         const held = this.workSessionCleanupHold(request)
         const precheck: 'removed' | 'merged_kept' | 'kept' | 'gone' =
@@ -18305,7 +18380,11 @@ export class BotManager {
           return this.requests.get(request.id) ?? request
         }
       }
-      const next = deliveryAfterAction(delivery, action)
+      const fallbackBase = normalizeWorktreeBaseBranch(request.worktreeBase ?? request.baseBranch)
+      const effectiveBase = normalizeWorktreeBaseBranch(delivery.base) ?? fallbackBase
+      const baseAwareDelivery =
+        effectiveBase !== delivery.base ? { ...delivery, base: effectiveBase } : delivery
+      const next = deliveryAfterAction(baseAwareDelivery, action)
       const text = deliveryActionText(action, next)
       request.delivery = next
       // The session there answers its next report with what the user chose here.

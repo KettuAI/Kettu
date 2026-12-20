@@ -4,6 +4,7 @@
 
 import path from 'node:path'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import {
   botProjectBasename,
   checkBotExtraFolderSafety,
@@ -207,6 +208,7 @@ function remoteDispatchResult(created: SessionSummary): {
   sessionId: string
   branch: string | null
   worktree?: boolean
+  baseBranch?: string | null
 } {
   const wt = created.worktree
   const worktree =
@@ -215,10 +217,12 @@ function remoteDispatchResult(created: SessionSummary): {
       : 'origin' in created
         ? false
         : undefined
+  const baseBranch = wt ? normalizeWorktreeBaseBranch(wt.base) : undefined
   return {
     sessionId: created.id,
     branch: created.branch,
     ...(worktree !== undefined ? { worktree } : {}),
+    ...(baseBranch !== undefined && baseBranch !== null ? { baseBranch } : {}),
   }
 }
 
@@ -316,7 +320,7 @@ export async function dispatchRemoteBotSession(params: {
     ...(useWorktree
       ? {
           worktree: {
-            base: 'HEAD',
+            base: call.baseBranch ?? 'HEAD',
             ...(resolvedRepositories ? { repositories: resolvedRepositories } : {}),
           },
         }
@@ -354,7 +358,9 @@ export async function dispatchRemoteBotSession(params: {
       isPortError(error) &&
       error.code === 'invalid_params' &&
       isRestrictedBotScope(call.scope) &&
-      !/worktree|repositor|role|工作树|仓库|角色/i.test(error.message)
+      !/worktree|repositor|role|base|branch|ref|commit|工作树|仓库|角色|基准|分支|提交/i.test(
+        error.message,
+      )
     ) {
       return {
         ok: false,

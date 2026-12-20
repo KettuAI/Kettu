@@ -239,7 +239,7 @@ import {
   THUMB_CHARS,
   sentBytes,
 } from '@shared/attachments'
-import { branchFormatProblem } from '@shared/branch-name'
+import { baseRefProblem, branchFormatProblem, MAX_BASE_REF_LENGTH } from '@shared/branch-name'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import {
   QUEUED_COMMENTS_TEXT,
@@ -867,9 +867,8 @@ const MAX_TEMPLATE = 200
 
 /** A ref to cut a worktree from: never an option, a pathspec or anything with control chars. */
 function baseRef(o: Fields, key: string): string {
-  const value = string(o, key, 250)
-  // eslint-disable-next-line no-control-regex
-  if (value.startsWith('-') || /[\s\x00-\x1f\x7f~^:?*[\\]/.test(value)) {
+  const value = string(o, key, MAX_BASE_REF_LENGTH)
+  if (baseRefProblem(value) !== null) {
     throw invalidParams(`${key} is not a branch or commit`)
   }
   return value

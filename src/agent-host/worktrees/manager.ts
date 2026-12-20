@@ -136,12 +136,14 @@ export class WorktreeManager {
   }
 
   /**
-   * Creates a worktree cut from each repository's default branch when `projectPath` has at least
-   * one committed Git repository; returns `null` for plain non-Git folders and unborn repos.
+   * Creates a worktree cut from `request.base` when supplied, or each repository's currently
+   * checked-out branch (falling back to its default branch when detached). Returns `null` for plain
+   * non-Git folders and unborn repos when no explicit `base` was requested.
    */
   async createDefault(
     projectPath: string,
     request: {
+      base?: string
       branch?: string
       repositories?: string[]
       projectRoot?: string
@@ -164,9 +166,10 @@ export class WorktreeManager {
       }
     }
     if (projectRepositories !== undefined) {
-      // Explicit repositories bypass shallow-discovery short-circuits and are validated directly by
-      // create(), allowing valid deep sub-repositories inside ownerRoot even when shallow scan is empty.
-      if (request.repositories === undefined) {
+      // Explicit repositories or base bypass shallow-discovery non-Git short-circuits and are
+      // validated directly by create(), allowing valid deep sub-repositories and failing clearly
+      // on invalid explicit base branches.
+      if (request.repositories === undefined && request.base === undefined) {
         if (projectRepositories.length === 0) return null
         const defaultSetting = this.settings(projectPath).repositories
         const hasDefaultCap =
@@ -197,7 +200,7 @@ export class WorktreeManager {
         }
         if (validRepos.length === 0) return null
       }
-    } else if (request.repositories === undefined) {
+    } else if (request.repositories === undefined && request.base === undefined) {
       const base = await this.deps.git.defaultBase(projectPath).catch(() => null)
       if (base === null) return null
     }

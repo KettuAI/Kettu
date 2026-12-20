@@ -15,6 +15,7 @@ import type {
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { harnessOf, START_MODE_CHARS, type HarnessId } from '@shared/agents'
 import { longer } from '@shared/artifacts'
+import { baseRefProblem, MAX_BASE_REF_LENGTH } from '@shared/branch-name'
 import { callerLevelOfRank, grantLevelRank } from '@shared/bot-grants'
 import {
   BOT_FOLDER_ACCESS_LEVELS,
@@ -231,6 +232,8 @@ export interface SessionToolsDeps {
       worktree?: boolean
       /** Optional Git repositories to include when creating a multi-repo worktree. */
       repositories?: string[]
+      /** Optional explicit base branch/ref for the new worktree. */
+      baseBranch?: string
       /** 外部 MCP 发起时的来源展示名。 */
       externalTitle?: string
     },
@@ -425,6 +428,8 @@ export interface SessionToolsDeps {
     role?: string
     worktree?: boolean
     repositories?: string[]
+    /** Optional explicit base branch/ref for the new worktree. */
+    baseBranch?: string
     /** Optional visibility override (`bot_private` or `project`). */
     visibility?: BotWorkVisibility
     sourceSessionId: string
@@ -683,6 +688,11 @@ const REPOSITORIES: Schema = {
   items: { type: 'string', minLength: 1, maxLength: PROJECT_CHARS },
   maxItems: 64,
   description: 'Git repos for multi-repo worktree (relative/full paths).',
+}
+// Kept short: start_session is a core tool under a tool-declaration budget; baseBranchArg checks it.
+const BASE_BRANCH: Schema = {
+  type: 'string',
+  description: 'Worktree base branch/ref (default: current).',
 }
 const TITLE: Schema = {
   type: 'string',
@@ -1206,6 +1216,7 @@ export const SESSION_TOOLS: Tool[] = [
         project: PROJECT_TARGET,
         worktree: WORKTREE,
         repositories: REPOSITORIES,
+        baseBranch: BASE_BRANCH,
         title: TITLE,
         agent: AGENT,
         model: MODEL,
@@ -1659,6 +1670,21 @@ function repositoriesArg(o: Args): string[] | undefined {
     list.push(trimmed)
   }
   return list
+}
+
+function baseBranchArg(o: Args): string | undefined {
+  const value = o.baseBranch
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') {
+    throw invalid('baseBranch must be a non-empty git branch or ref string.')
+  }
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed !== value || baseRefProblem(trimmed) !== null) {
+    throw invalid(
+      `baseBranch must be a valid git branch or ref (1 to ${MAX_BASE_REF_LENGTH} chars, no leading "-" or revision operators).`,
+    )
+  }
+  return trimmed
 }
 
 function title(o: Args): string {
@@ -2427,6 +2453,7 @@ export class SessionTools {
             'project',
             'worktree',
             'repositories',
+            'baseBranch',
             'title',
             'agent',
             'model',
@@ -4634,6 +4661,7 @@ export class SessionTools {
     const projectParam = projectTargetArg(o)
     const explicitWorktreeFalse = o.worktree === false
     const repositories = repositoriesArg(o)
+    const baseBranch = baseBranchArg(o)
     const useWorktree = worktreeArg(o)
     const retryOf = retryOfArg(o)
     const after = afterArg(o)
@@ -4681,6 +4709,9 @@ export class SessionTools {
     if (repositories && explicitWorktreeFalse) {
       throw new SessionToolError('invalid', 'repositories cannot be combined with worktree: false.')
     }
+    if (baseBranch !== undefined && explicitWorktreeFalse) {
+      throw new SessionToolError('invalid', 'baseBranch cannot be combined with worktree: false.')
+    }
 
     // Bot main conversations share `start_session`, routing through Bot quotas, offline queue, and ledger.
     if (botDispatchId && this.deps.botDispatch) {
@@ -4699,6 +4730,7 @@ export class SessionTools {
         worktree: useWorktree,
         explicitWorktreeFalse,
         ...(repositories ? { repositories } : {}),
+        ...(baseBranch !== undefined ? { baseBranch } : {}),
         ...(visibility ? { visibility } : {}),
         ...(retryOf ? { retryOf } : {}),
         ...(after ? { after } : {}),
@@ -4714,7 +4746,10 @@ export class SessionTools {
     if (visibility) {
       throw new SessionToolError('invalid', 'visibility applies only to work a Bot starts.')
     }
-    const effectiveWorktree = useWorktree || repositories !== undefined
+    if (baseBranch !== undefined && projectParam === null) {
+      throw new SessionToolError('invalid', 'baseBranch requires a git project path or name.')
+    }
+    const effectiveWorktree = useWorktree || repositories !== undefined || baseBranch !== undefined
 
     // A started session may not start another, which rules out loops across hosts; a Bot work
     // session (or Bot-bound Routine in a project) may start only a local sub-session in that project.
@@ -4760,6 +4795,7 @@ export class SessionTools {
           roleRef: named,
           worktree: effectiveWorktree,
           ...(repositories ? { repositories } : {}),
+          ...(baseBranch !== undefined ? { baseBranch } : {}),
           ...(replaces ? { replaces } : {}),
           report: reported,
           onStarted: () => this.releaseChildSlot(startSlot),
@@ -4906,6 +4942,7 @@ export class SessionTools {
           ...(targetProjectPath === undefined ? {} : { projectPath: targetProjectPath }),
           ...(effectiveWorktree ? { worktree: true } : {}),
           ...(repositories ? { repositories } : {}),
+          ...(baseBranch !== undefined ? { baseBranch } : {}),
           ...(caller.external ? { externalTitle: caller.external.label } : {}),
           options,
           report: reported,
@@ -5038,6 +5075,7 @@ export class SessionTools {
       worktree: boolean
       explicitWorktreeFalse: boolean
       repositories?: string[]
+      baseBranch?: string
       visibility?: BotWorkVisibility
       fromFolderWork?: true
       retryOf?: string
@@ -5070,6 +5108,9 @@ export class SessionTools {
       }
       if (params.repositories && params.repositories.length > 0) {
         throw new SessionToolError('invalid', 'repositories requires a git project path or name.')
+      }
+      if (params.baseBranch !== undefined) {
+        throw new SessionToolError('invalid', 'baseBranch requires a git project path or name.')
       }
       dispatchWorkspace = true
     } else if (this.deps.botTargets) {
@@ -5259,6 +5300,7 @@ export class SessionTools {
       ...(resolvedRoleRef ? { role: resolvedRoleRef } : {}),
       worktree: dispatchWorkspace ? false : params.worktree,
       ...(params.repositories ? { repositories: params.repositories } : {}),
+      ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
       ...(params.visibility ? { visibility: params.visibility } : {}),
       sourceSessionId: caller.sessionId,
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
@@ -5343,6 +5385,7 @@ export class SessionTools {
       roleRef?: string
       worktree: boolean
       repositories?: string[]
+      baseBranch?: string
       replaces?: string[]
       report: boolean
       onStarted?: () => void
@@ -5506,6 +5549,7 @@ export class SessionTools {
         ...(params.roleRef ? { role: params.roleRef } : {}),
         worktree: params.worktree,
         ...(params.repositories ? { repositories: params.repositories } : {}),
+        ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
         report: params.report,
       })
       this.noteStartSuccess(remoteFailureKey)

@@ -2,6 +2,8 @@
 // session next, and what the user's choice on the delivery card sends into it. Kettu adds no rules
 // of its own: the steps are the ones the role file asks for.
 
+import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { isHostError } from '../errors'
 import {
   BOT_DELIVERY_CHECK_CHARS,
   BOT_DELIVERY_MAX_CHECKS,
@@ -22,6 +24,26 @@ import {
 
 export const REPORT_DELIVERY = 'report_delivery'
 
+const MISSING_WORKTREE_ERRNO = new Set(['ENOENT', 'ENOTDIR'])
+const MISSING_WORKTREE_RE =
+  /no such file or directory|not a git repository|is not a working tree|unable to read current working directory|cannot chdir to|does not exist|is not a directory|not a registered working tree/i
+
+/** Whether a worktree/repo cleanup error indicates the worktree, branch, or repo directory is already gone. */
+export function isMissingWorktreeOrRepoError(error: unknown): boolean {
+  if (isHostError(error) && error.code === 'not_found') return true
+  if (error && typeof error === 'object') {
+    const code = (error as NodeJS.ErrnoException).code
+    if (
+      typeof code === 'string' &&
+      (code === 'not_found' || MISSING_WORKTREE_ERRNO.has(code.toUpperCase()))
+    ) {
+      return true
+    }
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return MISSING_WORKTREE_RE.test(message)
+}
+
 /** What a work session reports through `report_delivery`. */
 export interface BotDeliveryReport {
   summary: string
@@ -34,7 +56,7 @@ export interface BotDeliveryReport {
 
 /** The change in the worktree, as Kettu reads it. */
 export interface BotWorkChange {
-  base: string
+  base: string | null
   added: number | null
   removed: number | null
   files: number | null
@@ -113,6 +135,7 @@ export function deliveryFromReport(
   report: BotDeliveryReport,
   change: BotWorkChange | null,
   now: number,
+  fallbackBase?: string | null,
 ): BotDelivery {
   const choice = previous?.choice
   const cleanedAt = previous?.cleanedAt
@@ -128,13 +151,18 @@ export function deliveryFromReport(
   const mergedReported = known.get('merge')?.state === 'done'
   const ruled = report.rule !== null || choice === 'push_pr' || choice === 'merge' || mergedReported
   const steps = ruled && !empty ? withCleanup(orderedSteps([...known.values()]), cleanedAt) : []
+  const base =
+    normalizeWorktreeBaseBranch(change?.base) ??
+    normalizeWorktreeBaseBranch(previous?.base) ??
+    normalizeWorktreeBaseBranch(fallbackBase) ??
+    null
   return {
     summary: report.summary,
     checks: report.checks,
     checksMs: report.checksMs,
     rule: report.rule,
     steps,
-    base: change?.base ?? previous?.base ?? null,
+    base,
     added: change?.added ?? previous?.added ?? null,
     removed: change?.removed ?? previous?.removed ?? null,
     files: change?.files ?? previous?.files ?? null,
