@@ -155,22 +155,28 @@ export function CreateProjectGroupDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="gap-3.5 px-5.5 sm:max-w-96">
-        <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-3.5">
+      <DialogContent showCloseButton={false}>
+        <form onSubmit={(event) => void submit(event)} className="contents">
           <DialogHeader>
             <DialogTitle>{t('projectGroup.createTitle')}</DialogTitle>
             {assignProject && (
-              <DialogDescription className="text-small text-tertiary">
+              <DialogDescription>
                 {t('projectGroup.createAssignHint', { project: assignProject.name })}
               </DialogDescription>
             )}
           </DialogHeader>
           <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="project-group-name-input"
+              className="text-hint font-medium text-(--shell-muted)"
+            >
+              {t('projectGroup.nameLabel')}
+            </label>
             <Input
+              id="project-group-name-input"
               ref={inputRef}
               value={name}
               maxLength={MAX_PROJECT_GROUP_NAME}
-              aria-label={t('projectGroup.nameLabel')}
               aria-invalid={error !== null || undefined}
               placeholder={t('projectGroup.namePlaceholder')}
               onChange={(event) => {
@@ -180,17 +186,17 @@ export function CreateProjectGroupDialog({
             />
             {error && <p className="text-small text-danger">{error}</p>}
           </div>
-          <DialogFooter className="pt-1">
+          <DialogFooter>
             <Button
               type="button"
               variant="outline"
-              size="sm"
+              size="md"
               disabled={saving}
               onClick={() => handleOpenChange(false)}
             >
               {t('common:actions.cancel')}
             </Button>
-            <Button type="submit" size="sm" disabled={saving || name.trim().length === 0}>
+            <Button type="submit" size="md" disabled={saving || name.trim().length === 0}>
               {t('projectGroup.createConfirm')}
             </Button>
           </DialogFooter>
@@ -226,16 +232,16 @@ export function DissolveProjectGroupDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-105">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t('projectGroup.dissolveTitle', { name: group.name })}
           </AlertDialogTitle>
+          <AlertDialogDescription>
+            {t('projectGroup.dissolveBody', { count: projectCount })}
+          </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogDescription className="text-small text-tertiary">
-          {t('projectGroup.dissolveBody', { count: projectCount })}
-        </AlertDialogDescription>
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction onClick={() => void confirm()}>
             {t('projectGroup.dissolveConfirm')}

@@ -104,7 +104,6 @@ import {
 import { Input } from '@renderer/components/ui/input'
 import { toast, useToastArea } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { CONFIRM } from '@renderer/features/settings/controls'
 import { DropOverlay } from '@renderer/features/session/attachments/drop-overlay'
 import { useFileDrop } from '@renderer/features/session/attachments/use-file-drop'
 import { useAddMenu } from '@renderer/features/session/composer/add-menu'
@@ -1423,7 +1422,7 @@ function TopBarHistoryMenu({
           if (!open && !deleting) setDeleteTarget(null)
         }}
       >
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {deleteTarget ? t('chats.deleteTitle', { title: titleOf(deleteTarget) }) : ''}
@@ -1433,6 +1432,22 @@ function TopBarHistoryMenu({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
+            {deleteTarget && !deleteTarget.archived && (
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                className="sm:mr-auto"
+                disabled={deleting}
+                onClick={() => {
+                  const target = deleteTarget
+                  setDeleteTarget(null)
+                  void handleArchive(target)
+                }}
+              >
+                {t('chats.deleteInsteadArchive')}
+              </Button>
+            )}
             <AlertDialogCancel disabled={deleting}>{t('chats.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
@@ -1705,12 +1720,12 @@ function ChatStripRow({
           if (!open && !renaming) setRenameTarget(null)
         }}
       >
-        <DialogContent>
+        <DialogContent showCloseButton={false}>
           <DialogHeader>
             <DialogTitle>{t('chats.renameTitle')}</DialogTitle>
           </DialogHeader>
           <form
-            className="flex flex-col gap-3"
+            className="flex flex-col gap-3.5"
             onSubmit={(event) => {
               event.preventDefault()
               void submitRename()
@@ -1728,7 +1743,7 @@ function ChatStripRow({
               <Button
                 type="button"
                 variant="outline"
-                size="dialog"
+                size="md"
                 disabled={renaming}
                 onClick={() => setRenameTarget(null)}
               >
@@ -1736,7 +1751,7 @@ function ChatStripRow({
               </Button>
               <Button
                 type="submit"
-                size="dialog"
+                size="md"
                 disabled={renaming || renameDraft.trim().length === 0}
               >
                 {t('chats.renameSave')}
@@ -1753,7 +1768,7 @@ function ChatStripRow({
           if (!open && !deleting) setDeleteTarget(null)
         }}
       >
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {deleteTarget ? t('chats.deleteTitle', { title: titleOf(deleteTarget) }) : ''}
@@ -1763,12 +1778,12 @@ function ChatStripRow({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t('chats.cancel')}</AlertDialogCancel>
             {deleteTarget && !deleteTarget.archived && (
               <Button
                 type="button"
                 variant="outline"
-                size="dialog"
+                size="md"
+                className="sm:mr-auto"
                 disabled={deleting}
                 onClick={() => {
                   const target = deleteTarget
@@ -1779,6 +1794,7 @@ function ChatStripRow({
                 {t('chats.deleteInsteadArchive')}
               </Button>
             )}
+            <AlertDialogCancel disabled={deleting}>{t('chats.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               disabled={deleting}

@@ -97,6 +97,7 @@ export function ListingDialogs({
         title={t('published.dialogs.unlist.title', { name: listing?.name ?? '' })}
         body={t('published.dialogs.unlist.body', { count: listing?.installs.total ?? 0 })}
         confirm={t('published.dialogs.unlist.confirm')}
+        variant="default"
         action={async () => {
           if (!listing) return
           await scope.request('market.updateListing', {

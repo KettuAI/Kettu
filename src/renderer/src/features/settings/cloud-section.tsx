@@ -30,7 +30,7 @@ import {
 import { errorMessage } from '@renderer/lib/host'
 import { signOut, useAccountStore } from '@renderer/stores/account'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { CONFIRM, ControlError, SettingSwitch } from './controls'
+import { ControlError, SettingSwitch } from './controls'
 import { BlockLine } from './rows'
 
 const MASK = '•'.repeat(8)
@@ -128,7 +128,7 @@ export function CloudSwitchRow() {
         </span>
       </div>
       <AlertDialog open={asking} onOpenChange={setAsking}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('general.cloud.offTitle')}</AlertDialogTitle>
             <AlertDialogDescription>{t('general.cloud.offBody')}</AlertDialogDescription>

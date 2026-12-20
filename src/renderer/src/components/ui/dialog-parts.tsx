@@ -82,12 +82,14 @@ export function DialogList({ className, ...props }: React.ComponentProps<'div'>)
 
 export function DialogListItem({
   icon,
+  mono,
   meta,
   onClick,
   className,
   children,
 }: {
   icon?: IconSvgElement
+  mono?: boolean
   meta?: React.ReactNode
   onClick?: () => void
   className?: string
@@ -103,7 +105,12 @@ export function DialogListItem({
           className="size-[15px] shrink-0 text-(--shell-muted)"
         />
       )}
-      <span className="min-w-0 truncate text-ui leading-5 text-(--shell-text) [&_b]:font-medium [&_b]:text-(--shell-strong)">
+      <span
+        className={cn(
+          'min-w-0 truncate text-ui leading-5 text-(--shell-text) [&_b]:font-medium [&_b]:text-(--shell-strong)',
+          mono && 'font-mono text-code',
+        )}
+      >
         {children}
       </span>
       {meta != null && (

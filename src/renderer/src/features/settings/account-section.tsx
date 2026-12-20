@@ -29,7 +29,6 @@ import {
   useAccountStore,
 } from '@renderer/stores/account'
 import {
-  CONFIRM,
   ControlError,
   DangerButton,
   LinkButton,
@@ -225,7 +224,7 @@ function SignOutAndClear() {
       <ControlError error={open ? null : error} />
       <DangerButton onClick={() => setOpen(true)}>{t('account.clear.button')}</DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('account.clear.title')}</AlertDialogTitle>
             <AlertDialogDescription>{t('account.clear.body')}</AlertDialogDescription>

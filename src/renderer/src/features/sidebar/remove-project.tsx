@@ -70,25 +70,25 @@ export function RemoveProjectDialog({
   }
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-105">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('project.remove.title', { name: project.name })}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {[
+              sessions > 0
+                ? t('project.remove.sessions', { count: sessions })
+                : t('project.remove.noSessions'),
+              running > 0 && t('project.remove.running', { count: running }),
+              !project.missing &&
+                (hostId === null
+                  ? t('project.remove.folderStays')
+                  : t('project.remove.folderStaysOn', { host: hostName })),
+            ]
+              .filter(Boolean)
+              .join(t('project.remove.separator'))}
+          </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogDescription className="text-small text-tertiary">
-          {[
-            sessions > 0
-              ? t('project.remove.sessions', { count: sessions })
-              : t('project.remove.noSessions'),
-            running > 0 && t('project.remove.running', { count: running }),
-            !project.missing &&
-              (hostId === null
-                ? t('project.remove.folderStays')
-                : t('project.remove.folderStaysOn', { host: hostName })),
-          ]
-            .filter(Boolean)
-            .join(t('project.remove.separator'))}
-        </AlertDialogDescription>
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => void remove()}>
             {t('project.remove.confirm')}

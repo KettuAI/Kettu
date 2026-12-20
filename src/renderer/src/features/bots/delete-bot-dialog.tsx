@@ -211,7 +211,7 @@ export function DeleteBotDialog({
         onOpenChange(next)
       }}
     >
-      <AlertDialogContent className="kbd data-[size=default]:sm:max-w-md">
+      <AlertDialogContent className="kbd">
         <AlertDialogHeader>
           <AlertDialogTitle>{t('delete.title', { name: bot.name })}</AlertDialogTitle>
           <AlertDialogDescription>

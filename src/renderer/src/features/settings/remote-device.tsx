@@ -23,7 +23,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSettingsItem } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { Fact } from './agent-parts'
-import { CONFIRM, ControlError, DangerButton, IconAction, Pill, Skel } from './controls'
+import { ControlError, DangerButton, IconAction, Pill, Skel } from './controls'
 import { useDeviceRemove } from './device-remove'
 import { DeviceIcon, DeviceTile, ThisBrowserBadge } from './remote-parts'
 import { changeDevice, deviceLine, nextDeviceName, whenAt } from './remote-text'
@@ -448,7 +448,7 @@ function RemoveDevice({ device }: { device: PairedDevice }) {
       <ControlError error={open ? null : error} />
       <DangerButton onClick={() => setOpen(true)}>{t('remote.device.remove.button')}</DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {own

@@ -52,7 +52,7 @@ import {
   type SyncHandoffDialogRole,
 } from '@renderer/stores/config-sync'
 import { formatStorageBytes } from '@renderer/stores/remote-data-services'
-import { CONFIRM, ControlError, Pill, SetButton } from './controls'
+import { ControlError, Pill, SetButton } from './controls'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
@@ -809,7 +809,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
         open={confirmSnapshot !== null}
         onOpenChange={(next) => !next && setConfirmSnapshot(null)}
       >
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('sync.dialogs.conflict.confirmRestoreTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
@@ -821,6 +821,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
           <AlertDialogFooter>
             <AlertDialogCancel>{t('sync.dialogs.cancel')}</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={() => {
                 if (!confirmSnapshot) return
                 const targetId = confirmSnapshot.id
@@ -861,7 +862,7 @@ function SyncResetVaultDialog({ open, onClose }: { open: boolean; onClose: () =>
         if (!next && !resetting) onClose()
       }}
     >
-      <AlertDialogContent className={CONFIRM}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('sync.danger.confirmTitle')}</AlertDialogTitle>
           <AlertDialogDescription>{t('sync.danger.confirmDescription')}</AlertDialogDescription>

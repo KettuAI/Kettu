@@ -25,7 +25,7 @@ import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHost } from '@renderer/stores/hosts'
-import { CONFIRM, ControlError, IconAction, SetButton, SetInput } from './controls'
+import { ControlError, IconAction, SetButton, SetInput } from './controls'
 import { BlockLine } from './rows'
 import { DIRECT_PORT_FIELD } from './remote-text'
 import { useApply } from './use-apply'
@@ -79,7 +79,7 @@ export function DirectPortField({ label }: { label: string }) {
         {...inputProps}
       />
       <AlertDialog open={asking !== null} onOpenChange={(open) => !open && settle(false)}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('remote.direct.port.confirmTitle', { port: asking ?? '' })}

@@ -43,7 +43,7 @@ export function SwitchConfirm({
   const unknownOnly = (shown?.unverified ?? false) && items.length === 0
   return (
     <AlertDialog open={work !== null} onOpenChange={(open) => !open && onAnswer(false)}>
-      <AlertDialogContent className="gap-0 px-5.5 pt-5 pb-4.5 data-[size=default]:sm:max-w-[440px]">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {unknownOnly
@@ -56,10 +56,10 @@ export function SwitchConfirm({
               : t('switchAgent.stopBody', { current: currentName })}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        {items.length > 0 && <RunningWorkList items={items} className="mt-3.5" />}
-        <AlertDialogFooter className="mt-4.5">
+        {items.length > 0 && <RunningWorkList items={items} />}
+        <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={() => onAnswer(true)}>
+          <AlertDialogAction onClick={() => onAnswer(true)}>
             {unknownOnly ? t('switchAgent.stopUnknownConfirm') : t('switchAgent.stopConfirm')}
           </AlertDialogAction>
         </AlertDialogFooter>

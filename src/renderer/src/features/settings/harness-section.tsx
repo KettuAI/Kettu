@@ -35,7 +35,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { Checkbox } from '@renderer/components/ui/checkbox'
+import { DialogOption } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import {
   cliOutdated,
@@ -751,7 +751,7 @@ function UninstallRow({ status }: { status: AgentStatus }) {
         </DangerButton>
       </RowFrame>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className="sm:max-w-120">
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('harnesses.uninstall.title', { name: status.harnessName })}
@@ -761,21 +761,16 @@ function UninstallRow({ status }: { status: AgentStatus }) {
             </AlertDialogDescription>
           </AlertDialogHeader>
           {status.uninstallCommand && (
-            <label className="flex items-start gap-2.5 rounded-code bg-subtle px-3 py-2.5 text-left">
-              <Checkbox
-                checked={removeProgram}
-                onCheckedChange={(value) => setRemoveProgram(value === true)}
-                className="mt-0.5"
-              />
-              <span className="flex min-w-0 flex-col gap-px">
-                <span className="text-ui font-medium text-primary">
-                  {t('harnesses.uninstall.program')}
-                </span>
-                <code className="font-mono text-xs break-all text-secondary" data-selectable="">
+            <DialogOption
+              checked={removeProgram}
+              onCheckedChange={setRemoveProgram}
+              label={t('harnesses.uninstall.program')}
+              hint={
+                <code className="font-mono break-all" data-selectable="">
                   {status.uninstallCommand}
                 </code>
-              </span>
-            </label>
+              }
+            />
           )}
           {error && <p className="text-xs text-danger">{error}</p>}
           <AlertDialogFooter>

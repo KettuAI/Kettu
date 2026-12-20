@@ -4,14 +4,12 @@
 import { useState, type ReactNode } from 'react'
 import {
   Add01Icon,
-  AlertCircleIcon,
   ArrowDown01Icon,
   ArrowUp01Icon,
   BookOpen01Icon,
   Delete02Icon,
   DragDropVerticalIcon,
   Edit02Icon,
-  InformationCircleIcon,
   Key01Icon,
   MoreHorizontalIcon,
   SquareLock01Icon,
@@ -45,10 +43,10 @@ import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
-  CONFIRM,
   ControlError,
   IconAction,
   LinkButton,
@@ -576,14 +574,9 @@ function MultiRelayCard() {
           open={confirmDisable !== null}
           onOpenChange={(open) => !open && settleDisable(false)}
         >
-          <AlertDialogContent className={CONFIRM}>
+          <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle className="flex items-center gap-2">
-                {confirmDisable?.leavesNone === false && (
-                  <span className="inline-flex shrink-0 text-warning" aria-hidden>
-                    <Icon icon={AlertCircleIcon} size={17} />
-                  </span>
-                )}
+              <AlertDialogTitle>
                 {confirmDisable?.leavesNone
                   ? t('remote.relay.confirm.offTitle')
                   : t('remote.relay.combo.disableOneTitle')}
@@ -606,17 +599,11 @@ function MultiRelayCard() {
               </AlertDialogDescription>
             </AlertDialogHeader>
             {confirmDisable?.leavesNone === false && (
-              <div className="k-inset k-inset--callout k-inset--warn">
-                <Icon icon={InformationCircleIcon} size={15} />
-                <span>{t('remote.relay.combo.disableOneWarning')}</span>
-              </div>
+              <DialogNote tone="warn">{t('remote.relay.combo.disableOneWarning')}</DialogNote>
             )}
             <AlertDialogFooter>
               <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-              <AlertDialogAction
-                variant={confirmDisable?.leavesNone === false ? 'destructive' : undefined}
-                onClick={() => settleDisable(true)}
-              >
+              <AlertDialogAction onClick={() => settleDisable(true)}>
                 {confirmDisable?.leavesNone
                   ? t('remote.relay.confirm.offConfirm')
                   : t('remote.relay.combo.disableOneConfirm')}
@@ -631,7 +618,7 @@ function MultiRelayCard() {
           open={confirmRemove !== null}
           onOpenChange={(open) => !open && settleRemove(false)}
         >
-          <AlertDialogContent className={CONFIRM}>
+          <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>{t('remote.relay.combo.removeTitle')}</AlertDialogTitle>
               <AlertDialogDescription>
@@ -1483,14 +1470,9 @@ function LegacyRelayCard() {
       </RowGroup>
       {!readOnly && (
         <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && settle(false)}>
-          <AlertDialogContent className={CONFIRM}>
+          <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle className="flex items-center gap-2">
-                {confirm?.leavesNone === false && (
-                  <span className="inline-flex shrink-0 text-warning" aria-hidden>
-                    <Icon icon={AlertCircleIcon} size={17} />
-                  </span>
-                )}
+              <AlertDialogTitle>
                 {confirm?.leavesNone === false
                   ? t(
                       confirm.target === 'own'
@@ -1519,23 +1501,17 @@ function LegacyRelayCard() {
               </AlertDialogDescription>
             </AlertDialogHeader>
             {confirm?.leavesNone === false && (
-              <div className="k-inset k-inset--callout k-inset--warn">
-                <Icon icon={InformationCircleIcon} size={15} />
-                <span>
-                  {t(
-                    confirm.target === 'own'
-                      ? 'remote.relay.confirm.dualOffWarningOwn'
-                      : 'remote.relay.confirm.dualOffWarningOfficial',
-                  )}
-                </span>
-              </div>
+              <DialogNote tone="warn">
+                {t(
+                  confirm.target === 'own'
+                    ? 'remote.relay.confirm.dualOffWarningOwn'
+                    : 'remote.relay.confirm.dualOffWarningOfficial',
+                )}
+              </DialogNote>
             )}
             <AlertDialogFooter>
               <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-              <AlertDialogAction
-                variant={confirm?.leavesNone === false ? 'destructive' : undefined}
-                onClick={() => settle(true)}
-              >
+              <AlertDialogAction onClick={() => settle(true)}>
                 {confirm?.leavesNone === false
                   ? t(
                       confirm.target === 'own'

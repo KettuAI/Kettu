@@ -133,24 +133,24 @@ export function ArchiveProjectDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-[440px]">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('project.archive.title', { name: project.name })}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {[
+              sessions > 0
+                ? t('project.archive.sessions', { count: sessions })
+                : t('project.archive.noSessions'),
+              running > 0 && work.length === 0 && t('project.archive.running', { count: running }),
+              !project.missing &&
+                (hostId === null
+                  ? t('project.archive.folderStays')
+                  : t('project.archive.folderStaysOn', { host: hostName })),
+            ]
+              .filter(Boolean)
+              .join(t('project.archive.separator'))}
+          </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogDescription className="text-small text-tertiary">
-          {[
-            sessions > 0
-              ? t('project.archive.sessions', { count: sessions })
-              : t('project.archive.noSessions'),
-            running > 0 && work.length === 0 && t('project.archive.running', { count: running }),
-            !project.missing &&
-              (hostId === null
-                ? t('project.archive.folderStays')
-                : t('project.archive.folderStaysOn', { host: hostName })),
-          ]
-            .filter(Boolean)
-            .join(t('project.archive.separator'))}
-        </AlertDialogDescription>
         {work.length > 0 && (
           <div className="flex flex-col gap-1.5">
             <p className="text-small text-secondary">{t('project.archive.runningWork')}</p>
@@ -165,12 +165,9 @@ export function ArchiveProjectDialog({
               : t('project.archive.runningWorkUnknown')}
           </p>
         )}
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction
-            variant={stopsRunning || workUnverified ? 'destructive' : 'default'}
-            onClick={() => void archive()}
-          >
+          <AlertDialogAction onClick={() => void archive()}>
             {stopsRunning
               ? t('project.archive.confirmStop')
               : workUnverified

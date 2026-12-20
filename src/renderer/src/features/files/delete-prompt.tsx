@@ -36,7 +36,7 @@ export function DeletePrompt({
   const trash = t(isMac ? 'tree.trash.mac' : isWindows ? 'tree.trash.windows' : 'tree.trash.linux')
   return (
     <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && onAnswer(false)}>
-      <AlertDialogContent className="sm:max-w-[400px]">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {deleting?.permanently
@@ -55,7 +55,10 @@ export function DeletePrompt({
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={() => onAnswer(true)}>
+          <AlertDialogAction
+            variant={deleting?.permanently ? 'destructive' : 'default'}
+            onClick={() => onAnswer(true)}
+          >
             {deleting?.permanently ? t('tree.deleteForGood') : t('tree.moveToTrash', { trash })}
           </AlertDialogAction>
         </AlertDialogFooter>

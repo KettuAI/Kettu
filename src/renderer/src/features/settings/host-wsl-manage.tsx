@@ -26,6 +26,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { errorMessage } from '@renderer/lib/host'
@@ -34,7 +35,7 @@ import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import { dismissWslUpdate, updateWslHost, useHostsStore } from '@renderer/stores/hosts'
 import { Log } from './agent-parts'
-import { CONFIRM, DangerButton, Segmented, SetButton } from './controls'
+import { DangerButton, Segmented, SetButton } from './controls'
 import { WorkList } from './host-ssh-manage'
 import { readHostWork, useHostWork, type HostWork } from './host-work'
 import { Notice, RowFrame, RowText } from './rows'
@@ -295,7 +296,7 @@ export function WslKettuRow({ host, version }: { host: WslHost; version: string 
         )}
       </RowFrame>
       <AlertDialog open={confirming !== null} onOpenChange={(open) => !open && setConfirming(null)}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('hosts.page.kettu.confirmTitle', { name: hostDisplayName(host), version })}
@@ -314,18 +315,17 @@ export function WslKettuRow({ host, version }: { host: WslHost; version: string 
                 ]}
               />
               {(confirming.backgroundProcesses.length > 0 || confirming.systemdCgroupKill) && (
-                <p className="rounded-code border border-(--danger-border) bg-(--danger-tint) px-3 py-2 text-xs text-primary">
+                <DialogNote tone="danger">
                   {confirming.systemdCgroupKill
                     ? t('hosts.page.kettu.confirmCgroupWarning')
                     : t('hosts.page.kettu.confirmBackgroundWarning')}
-                </p>
+                </DialogNote>
               )}
             </>
           )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
             <AlertDialogAction
-              variant={confirming?.backgroundProcesses.length ? 'destructive' : 'default'}
               onClick={() => {
                 setConfirming(null)
                 void updateWslHost(host.id, version)
@@ -429,7 +429,7 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
     <>
       <DangerButton onClick={openDialog}>{t('hosts.page.remove.button')}</DangerButton>
       <AlertDialog open={open} onOpenChange={(next) => busy === null && setOpen(next)}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('hosts.page.remove.title', { name })}</AlertDialogTitle>
             <AlertDialogDescription>
@@ -478,11 +478,11 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
                 </p>
                 <WorkList items={[...work.turns, ...work.terminals, ...work.backgroundProcesses]} />
                 {(work.backgroundProcesses.length > 0 || work.systemdCgroupKill) && (
-                  <p className="rounded-code border border-(--danger-border) bg-(--danger-tint) px-3 py-2 text-xs text-primary">
+                  <DialogNote tone="danger">
                     {work.systemdCgroupKill
                       ? t('hosts.page.kettu.confirmCgroupWarning')
                       : t('hosts.page.kettu.confirmBackgroundWarning')}
-                  </p>
+                  </DialogNote>
                 )}
               </div>
             )}
@@ -504,19 +504,20 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
           )}
           {error && <p className="text-xs text-danger">{error}</p>}
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={busy !== null}>
-              {t('common:actions.cancel')}
-            </AlertDialogCancel>
             {failed && (
               <Button
                 variant="outline"
-                size="dialog"
+                size="md"
+                className="sm:mr-auto"
                 disabled={busy !== null}
                 onClick={() => void removeHere()}
               >
                 {t('hosts.page.uninstall.removeOnly')}
               </Button>
             )}
+            <AlertDialogCancel disabled={busy !== null}>
+              {t('common:actions.cancel')}
+            </AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               disabled={busy !== null}

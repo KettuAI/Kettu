@@ -45,7 +45,6 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
-import { CONFIRM } from '@renderer/features/settings/controls'
 import {
   BUILTIN_COLORS,
   themeColors,
@@ -636,7 +635,7 @@ export function ThemeListingPage({
       {action.conflictDialog}
 
       <AlertDialog surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('settings:appearance.theme.removeTitle', { name: installed?.theme.name })}

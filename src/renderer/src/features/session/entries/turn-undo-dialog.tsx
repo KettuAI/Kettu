@@ -109,7 +109,7 @@ export function TurnUndoDialog({
 }: TurnUndoDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="ks-undo-dialog w-3xl max-w-[92vw] gap-3 sm:max-w-3xl">
+      <DialogContent size="wide" showCloseButton={false} className="ks-undo-dialog">
         {open && (
           <TurnUndoDialogBody
             sessionId={sessionId}
@@ -250,7 +250,7 @@ function TurnUndoDialogBody({
 
   return (
     <>
-      <DialogHeader className="pr-8">
+      <DialogHeader>
         <DialogTitle>{t('session:undoTurn.title')}</DialogTitle>
         <DialogDescription>{t('session:undoTurn.description')}</DialogDescription>
       </DialogHeader>
@@ -402,11 +402,12 @@ function TurnUndoDialogBody({
         ) : null}
       </div>
 
-      <DialogFooter className="items-center sm:justify-between">
+      <DialogFooter>
         <Button
           type="button"
           variant="outline"
-          size="dialog"
+          size="md"
+          className="sm:mr-auto"
           disabled={loading || applying}
           onClick={recheck}
           data-undo-recheck=""
@@ -415,28 +416,19 @@ function TurnUndoDialogBody({
           {t('session:undoTurn.recheck')}
         </Button>
 
-        <div className="flex items-center gap-1.5">
-          <Button
-            type="button"
-            variant="outline"
-            size="dialog"
-            disabled={applying}
-            onClick={onClose}
-          >
-            {t('common:actions.cancel')}
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            size="dialog"
-            disabled={confirmDisabled}
-            onClick={() => void apply()}
-            data-undo-confirm=""
-          >
-            {applying ? <Spinner className="size-3.5" /> : <Icon icon={Undo02Icon} size={13} />}
-            {applying ? t('session:undoTurn.applying') : t('session:undoTurn.confirm')}
-          </Button>
-        </div>
+        <Button type="button" variant="outline" size="md" disabled={applying} onClick={onClose}>
+          {t('common:actions.cancel')}
+        </Button>
+        <Button
+          type="button"
+          size="md"
+          disabled={confirmDisabled}
+          onClick={() => void apply()}
+          data-undo-confirm=""
+        >
+          {applying ? <Spinner className="size-3.5" /> : <Icon icon={Undo02Icon} size={13} />}
+          {applying ? t('session:undoTurn.applying') : t('session:undoTurn.confirm')}
+        </Button>
       </DialogFooter>
     </>
   )

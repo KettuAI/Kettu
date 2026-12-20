@@ -31,6 +31,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { Button } from '@renderer/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { SetButton } from '@renderer/features/settings/controls'
@@ -866,30 +874,25 @@ export function FleetTaskDialog({
       node.manualCommand ??
       (variant === 'container' ? containerManualUpdateCommand(node.targetVersion) : 'kettu update')
     return (
-      <AlertDialog open={open} onOpenChange={(next) => !next && onClose()}>
-        <AlertDialogContent className="gap-0 px-5.5 pt-5 pb-4.5 data-[size=default]:sm:max-w-[460px]">
-          <AlertDialogHeader>
-            <AlertDialogTitle>
+      <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+        <DialogContent size="confirm" showCloseButton>
+          <DialogHeader>
+            <DialogTitle>
               {variant === 'foreground'
                 ? t('fleet.dialogForegroundTitle', { host })
                 : t('fleet.taskOldDaemonTitle', { host })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
+            </DialogTitle>
+            <DialogDescription>
               {variant === 'container'
                 ? t('fleet.dialogContainerBody', { host })
                 : variant === 'foreground'
                   ? t('fleet.dialogForegroundBody', { host })
                   : t('fleet.dialogOldDaemonBody', { host })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <div className="mt-3.5">
-            <CommandLine command={command} wrap />
-          </div>
-          <AlertDialogFooter className="mt-4.5">
-            <AlertDialogAction onClick={onClose}>{t('close')}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+            </DialogDescription>
+          </DialogHeader>
+          <CommandLine command={command} wrap />
+        </DialogContent>
+      </Dialog>
     )
   }
 
@@ -898,19 +901,16 @@ export function FleetTaskDialog({
     const host = node.isSelf ? t('fleet.thisComputer') : node.name
     const version = node.targetVersion ?? ''
     return (
-      <AlertDialog open={open} onOpenChange={(next) => !next && onClose()}>
-        <AlertDialogContent className="gap-0 px-5.5 pt-5 pb-4.5 data-[size=default]:sm:max-w-[440px]">
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('fleet.taskLinkOnlyTitle', { host, version })}</AlertDialogTitle>
-            <AlertDialogDescription>
+      <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+        <DialogContent size="confirm" showCloseButton>
+          <DialogHeader>
+            <DialogTitle>{t('fleet.taskLinkOnlyTitle', { host, version })}</DialogTitle>
+            <DialogDescription>
               {t('fleet.dialogLinkOnlyBody', { host, version })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter className="mt-4.5">
-            <AlertDialogAction onClick={onClose}>{t('close')}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+            </DialogDescription>
+          </DialogHeader>
+        </DialogContent>
+      </Dialog>
     )
   }
 
@@ -954,16 +954,19 @@ export function FleetTaskDialog({
     if (skipped) onClose()
   }
 
+  const offersWhenIdle = !hasUnsaved && Boolean(conf?.choices.includes('whenIdle'))
+  const offersNow = Boolean(conf?.choices.includes('now'))
+
   return (
     <AlertDialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <AlertDialogContent className="gap-0 px-5.5 pt-5 pb-4.5 data-[size=default]:sm:max-w-[460px]">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{body}</AlertDialogDescription>
         </AlertDialogHeader>
 
         {node.terminalDetails.length > 0 && (
-          <ul className="mt-3.5 flex max-h-56 flex-col gap-1.5 overflow-y-auto rounded-lg border border-border-subtle bg-subtle px-3 py-2 text-caption">
+          <ul className="flex max-h-56 flex-col gap-1.5 overflow-y-auto rounded-lg border border-border-subtle bg-subtle px-3 py-2 text-caption">
             {node.terminalDetails.map((detail, index) => {
               const project = detail.projectPath
                 ? detail.projectPath.split(/[\\/]/).filter(Boolean).at(-1)
@@ -1011,25 +1014,39 @@ export function FleetTaskDialog({
         )}
 
         {confirmError && (
-          <p role="alert" className="mt-3 text-caption text-danger">
+          <p role="alert" className="text-caption text-danger">
             {confirmError}
           </p>
         )}
 
-        <AlertDialogFooter className="mt-4.5">
-          <AlertDialogCancel disabled={busy}>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogFooter className="sm:flex-wrap">
           {node.id && (
-            <SetButton
-              variant="secondary"
+            <Button
+              variant="outline"
               size="md"
-              loading={pendingAction === 'confirm:cancel'}
+              className="sm:mr-auto"
               disabled={busy && pendingAction !== 'confirm:cancel'}
               onClick={() => void handleSkip()}
             >
+              {pendingAction === 'confirm:cancel' && (
+                <TurnDots phase="working" className="size-3" />
+              )}
               {t('fleet.skipHost')}
-            </SetButton>
+            </Button>
           )}
-          {!hasUnsaved && conf?.choices.includes('whenIdle') && (
+          <AlertDialogCancel disabled={busy}>{t('common:actions.cancel')}</AlertDialogCancel>
+          {offersNow && offersWhenIdle && (
+            <Button
+              variant="outline"
+              size="md"
+              disabled={busy}
+              onClick={() => void handleConfirm('now')}
+            >
+              {pendingAction === 'confirm:now' && <TurnDots phase="working" className="size-3" />}
+              {hasBackground ? t('fleet.stopAndRestart') : t('fleet.restartNow')}
+            </Button>
+          )}
+          {offersWhenIdle && (
             <AlertDialogAction disabled={busy} onClick={() => void handleConfirm('whenIdle')}>
               {pendingAction === 'confirm:whenIdle' && (
                 <TurnDots phase="working" className="size-3" />
@@ -1037,12 +1054,8 @@ export function FleetTaskDialog({
               {t('fleet.restartWhenIdle')}
             </AlertDialogAction>
           )}
-          {conf?.choices.includes('now') && (
-            <AlertDialogAction
-              variant={hasUnsaved || hasBackground ? 'destructive' : 'default'}
-              disabled={busy}
-              onClick={() => void handleConfirm('now')}
-            >
+          {offersNow && !offersWhenIdle && (
+            <AlertDialogAction disabled={busy} onClick={() => void handleConfirm('now')}>
               {pendingAction === 'confirm:now' && <TurnDots phase="working" className="size-3" />}
               {hasUnsaved
                 ? t('fleet.restartWithoutSaving')

@@ -40,17 +40,17 @@ export function CloseAllTerminalsDialog() {
   }))
   return (
     <AlertDialog open={!!question} onOpenChange={(open) => !open && answer(false)}>
-      <AlertDialogContent className="gap-0 px-5.5 pt-5 pb-4.5 data-[size=default]:sm:max-w-[440px]">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('closeAll.title', { count: running.length })}</AlertDialogTitle>
           <AlertDialogDescription>
             {t('closeAll.body', { count: running.length })}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <RunningWorkList items={items} className="mt-3.5" />
-        <AlertDialogFooter className="mt-4.5">
+        <RunningWorkList items={items} />
+        <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={() => answer(true)}>
+          <AlertDialogAction onClick={() => answer(true)}>
             {t('closeAll.confirm')}
           </AlertDialogAction>
         </AlertDialogFooter>

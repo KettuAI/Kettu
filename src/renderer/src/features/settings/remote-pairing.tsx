@@ -185,7 +185,7 @@ export function PairFlow({
   const ended = shown.kind === 'pairing' && shown.pairing.state === 'void'
   const failedRevoked = shown.kind === 'failed' && (shown.revoked === true || connectionRevoked)
   return (
-    <SettingsDialogContent className={confirm ? 'sm:max-w-110' : 'sm:max-w-115'}>
+    <SettingsDialogContent>
       {confirm ? (
         <Confirm ref={confirmRef} pairing={confirm} onAnswer={answer} />
       ) : (
@@ -554,7 +554,9 @@ export function Confirm({
       : t('remote.pair.confirm.body')
   return (
     <form className="contents" onSubmit={submit}>
-      <SettingsDialogHeader title={title}>{body}</SettingsDialogHeader>
+      <SettingsDialogHeader title={title} showCloseButton={false}>
+        {body}
+      </SettingsDialogHeader>
       <SettingsDialogBody>
         <div className="k-inset kettu-sd__row">
           <DeviceTile large icon={<DeviceIcon device={device} />} />
@@ -609,7 +611,7 @@ export function Confirm({
             <SetButton
               size="md"
               type="button"
-              variant="ghost"
+              variant="secondary"
               disabled={answered}
               onClick={() => answer(false)}
             >

@@ -60,7 +60,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { toast } from '@renderer/components/ui/toast'
-import { CONFIRM, IconAction, SelectFace, SetButton } from '@renderer/features/settings/controls'
+import { IconAction, SelectFace, SetButton } from '@renderer/features/settings/controls'
 import { Group, ItemLine, PageHeader } from '@renderer/features/settings/rows'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { clockTime, monthDay } from '@renderer/lib/format'
@@ -649,14 +649,14 @@ function DeleteWorkRecordsDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className={cn('gap-3.5 px-5.5', CONFIRM)}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {several
               ? t('bots:record.deleteManyTitle', { count: shown.length })
               : t('bots:record.deleteOneTitle', { title: first?.title ?? '' })}
           </AlertDialogTitle>
-          <AlertDialogDescription className="text-small text-secondary">
+          <AlertDialogDescription>
             {several
               ? t('bots:record.deleteManyBody', { count: shown.length })
               : t('bots:record.deleteOneBody')}
@@ -685,7 +685,7 @@ function DeleteWorkRecordsDialog({
             })}
           </div>
         )}
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={handleConfirm}>
             {several

@@ -84,7 +84,6 @@ import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useEntry } from '@renderer/features/session/use-thread'
 import {
-  CONFIRM,
   DangerButton,
   Pill,
   SetButton,
@@ -1953,7 +1952,7 @@ function ComputerSection({
         </PlainRow>
       </RowGroup>
       <AlertDialog open={moveTo !== null} onOpenChange={(open) => !open && setMoveTo(null)}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('manage.moveConfirmTitle', { name: bot.name, host: moveToName })}

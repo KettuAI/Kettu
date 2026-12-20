@@ -134,12 +134,16 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
     doing === branch && <Spinner data-icon="inline-start" />
 
   return (
-    <AlertDialogContent
-      initialFocus={keep}
-      className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-132"
-    >
+    <AlertDialogContent initialFocus={keep}>
       <AlertDialogHeader>
         <AlertDialogTitle>{t('worktree.removeTitle')}</AlertDialogTitle>
+        <AlertDialogDescription>
+          {reason === 'archived'
+            ? t('worktree.afterArchive', { title })
+            : reason === 'deleting'
+              ? t('worktree.afterDelete', { title })
+              : t('worktree.keepsConversation')}
+        </AlertDialogDescription>
       </AlertDialogHeader>
       <div
         className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-control text-secondary"
@@ -156,13 +160,6 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
           <span className="truncate font-mono text-xs text-primary">{worktree.branch}</span>
         </span>
       </div>
-      <AlertDialogDescription className="text-small text-tertiary">
-        {reason === 'archived'
-          ? t('worktree.afterArchive', { title })
-          : reason === 'deleting'
-            ? t('worktree.afterDelete', { title })
-            : t('worktree.keepsConversation')}
-      </AlertDialogDescription>
 
       {inspected === null && readError === null && (
         <div aria-busy className="flex flex-col gap-2 py-1">
@@ -237,11 +234,12 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
       )}
       {failure?.kind === 'other' && <Note tone="danger">{failure.message}</Note>}
 
-      <AlertDialogFooter className="pt-1 sm:flex-wrap">
+      <AlertDialogFooter className="sm:flex-wrap">
         {choice === 'branch' && failure?.kind !== 'conflict' && (
           <Button
-            variant="ghost"
-            className="mr-auto text-secondary"
+            variant="outline"
+            size="md"
+            className="sm:mr-auto"
             disabled={!ready || busy}
             onClick={() => void remove('keep')}
           >
@@ -250,18 +248,17 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
           </Button>
         )}
         <AlertDialogCancel ref={keep} disabled={busy}>
-          {t('worktree.keep')}
+          {t('common:actions.cancel')}
         </AlertDialogCancel>
         {(readError !== null || failure?.kind === 'conflict') && (
-          <Button size="dialog" variant="outline" onClick={checkAgain}>
+          <Button size="md" variant="outline" onClick={checkAgain}>
             {t('worktree.checkAgain')}
           </Button>
         )}
         {failure?.kind !== 'conflict' && readError === null && (
           <Button
-            size="dialog"
-            // Clean and unshared, removing loses nothing; otherwise it reads as the risk it is.
-            variant={choice !== null && choice !== 'atStake' && !shared ? 'default' : 'destructive'}
+            size="md"
+            variant="destructive"
             disabled={!ready || busy}
             onClick={() => void remove(choice === 'branch' ? 'delete' : 'keep')}
           >

@@ -246,7 +246,7 @@ export function IdleBotsReviewDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent showCloseButton>
         <DialogHeader>
           <DialogTitle>{t('idle.dialogTitle', { count: bots.length })}</DialogTitle>
           <DialogDescription>{t('idle.dialogDesc')}</DialogDescription>
@@ -281,7 +281,7 @@ export function IdleBotsReviewDialog({
           <Button
             type="button"
             variant="outline"
-            size="dialog"
+            size="md"
             disabled={busy}
             onClick={() => void handleKeepAll()}
           >
@@ -290,7 +290,7 @@ export function IdleBotsReviewDialog({
           <Button
             type="button"
             variant="destructive"
-            size="dialog"
+            size="md"
             disabled={busy || selectedIds.length === 0}
             onClick={() => void handleDelete()}
           >

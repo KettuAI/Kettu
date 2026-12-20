@@ -1433,13 +1433,21 @@ function DeleteSessionDialogInner({
   }
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-105">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {several
               ? t('row.deleteCountTitle', { count: targets.length })
               : t('row.deleteTitle', { title })}
           </AlertDialogTitle>
+          <AlertDialogDescription>
+            {count > 0
+              ? t('row.deleteBodyWithSub', { count })
+              : several
+                ? t('row.deleteBodyCount')
+                : t('row.deleteBody')}
+            {sharedWith && ` ${t('row.deleteKeepsAppCopy', { agent: sharedWith })}`}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         {stake &&
           [...stake.entries()]
@@ -1499,19 +1507,11 @@ function DeleteSessionDialogInner({
             </span>
           </div>
         )}
-        <AlertDialogDescription className="text-small text-tertiary">
-          {count > 0
-            ? t('row.deleteBodyWithSub', { count })
-            : several
-              ? t('row.deleteBodyCount')
-              : t('row.deleteBody')}
-          {sharedWith && ` ${t('row.deleteKeepsAppCopy', { agent: sharedWith })}`}
-        </AlertDialogDescription>
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           {canArchive && (
             <Button
               variant="outline"
-              size="dialog"
+              size="md"
               className="sm:mr-auto"
               disabled={archiveChecking}
               onClick={() => {

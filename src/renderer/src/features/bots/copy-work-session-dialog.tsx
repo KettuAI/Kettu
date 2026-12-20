@@ -12,7 +12,6 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
-import { CONFIRM } from '@renderer/features/settings/controls'
 import { errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openSession } from '@renderer/stores/view'
@@ -59,7 +58,7 @@ export function CopyWorkSessionDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={(next) => !copying && onOpenChange(next)}>
-      <AlertDialogContent className={CONFIRM}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('work.copyConfirmTitle')}</AlertDialogTitle>
           <AlertDialogDescription>

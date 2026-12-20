@@ -15,7 +15,6 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace } from '@renderer/stores/view'
-import { CONFIRM } from './controls'
 import { RowText } from './rows'
 
 export type Conflict = Extract<ThemeInstallResult, { status: 'conflict' }>
@@ -80,7 +79,7 @@ export function ReplaceDialog({
   const { t } = useTranslation(['settings', 'common'])
   return (
     <AlertDialog surface="install" open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className={CONFIRM}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t('appearance.theme.replaceTitle', { name: conflict?.installedName })}

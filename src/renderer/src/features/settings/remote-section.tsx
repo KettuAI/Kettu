@@ -25,7 +25,6 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { nextLocalHostName } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
 import {
-  CONFIRM,
   ControlError,
   DangerButton,
   LoadingDots,
@@ -528,7 +527,7 @@ export function ResetRemote() {
         {t('remote.reset.button')}
       </DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('remote.reset.title')}</AlertDialogTitle>
             <AlertDialogDescription>

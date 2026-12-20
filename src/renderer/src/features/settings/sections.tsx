@@ -117,7 +117,6 @@ import { browserDevice } from '@renderer/web/device-name'
 import { browserNotifications, notificationsProblem } from '@renderer/web/notifications'
 import { pushProblem } from '@renderer/web/push'
 import {
-  CONFIRM,
   ControlError,
   CopyAction,
   DangerButton,
@@ -2341,7 +2340,7 @@ export function ClearBrowsingData() {
         {t('browser.clearData.button')}
       </SetButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('browser.clearData.dialogTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
@@ -2535,7 +2534,7 @@ export function RemoveAll() {
         {t('advanced.removeSessions.button')}
       </DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('advanced.removeSessions.dialogTitle', { count: dialogCount })}

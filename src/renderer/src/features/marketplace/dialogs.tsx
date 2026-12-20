@@ -369,6 +369,7 @@ export function ConfirmDialog({
   title,
   body,
   confirm,
+  variant = 'destructive',
   action,
 }: {
   open: boolean
@@ -376,6 +377,7 @@ export function ConfirmDialog({
   title: string
   body: ReactNode
   confirm: string
+  variant?: 'destructive' | 'default'
   action: () => Promise<void>
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
@@ -414,7 +416,7 @@ export function ConfirmDialog({
         )}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void run()}>
+          <AlertDialogAction variant={variant} disabled={busy} onClick={() => void run()}>
             {confirm}
           </AlertDialogAction>
         </AlertDialogFooter>

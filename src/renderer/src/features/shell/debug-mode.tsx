@@ -67,7 +67,7 @@ export function DebugRestartDialog() {
   }
   return (
     <AlertDialog open={open} onOpenChange={(next) => !next && confirmDebugRestart(false)}>
-      <AlertDialogContent className="data-[size=default]:sm:max-w-105">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('advanced.debugMode.confirm.title')}</AlertDialogTitle>
           <AlertDialogDescription>{t('advanced.debugMode.confirm.body')}</AlertDialogDescription>

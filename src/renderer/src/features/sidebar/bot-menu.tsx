@@ -56,7 +56,6 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Input } from '@renderer/components/ui/input'
 import { toast } from '@renderer/components/ui/toast'
-import { CONFIRM } from '@renderer/features/settings/controls'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
@@ -437,12 +436,12 @@ export function BotSubChatDialogs({
           if (!open && !renaming) onCloseRename()
         }}
       >
-        <DialogContent>
+        <DialogContent showCloseButton={false}>
           <DialogHeader>
             <DialogTitle>{t('chats.renameTitle')}</DialogTitle>
           </DialogHeader>
           <form
-            className="flex flex-col gap-3"
+            className="flex flex-col gap-3.5"
             onSubmit={(event) => {
               event.preventDefault()
               void submitRename()
@@ -460,13 +459,13 @@ export function BotSubChatDialogs({
               <Button
                 type="button"
                 variant="outline"
-                size="dialog"
+                size="md"
                 disabled={renaming}
                 onClick={onCloseRename}
               >
                 {t('chats.cancel')}
               </Button>
-              <Button type="submit" size="dialog" disabled={renaming || draft.trim().length === 0}>
+              <Button type="submit" size="md" disabled={renaming || draft.trim().length === 0}>
                 {t('chats.renameSave')}
               </Button>
             </DialogFooter>
@@ -480,7 +479,7 @@ export function BotSubChatDialogs({
           if (!open && !deleting) onCloseDelete()
         }}
       >
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {deleteTarget ? t('chats.deleteTitle', { title: titleOf(deleteTarget) }) : ''}
@@ -490,12 +489,12 @@ export function BotSubChatDialogs({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t('chats.cancel')}</AlertDialogCancel>
             {deleteTarget && !deleteTarget.archived && (
               <Button
                 type="button"
                 variant="outline"
-                size="dialog"
+                size="md"
+                className="sm:mr-auto"
                 disabled={deleting}
                 onClick={() => {
                   const target = deleteTarget
@@ -506,6 +505,7 @@ export function BotSubChatDialogs({
                 {t('chats.deleteInsteadArchive')}
               </Button>
             )}
+            <AlertDialogCancel disabled={deleting}>{t('chats.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               disabled={deleting}

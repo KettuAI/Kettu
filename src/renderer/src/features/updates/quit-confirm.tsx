@@ -79,9 +79,9 @@ export function QuitConfirmView({
     <AlertDialog open={open} onOpenChange={(next) => !next && !saving && onAnswer(false)}>
       <AlertDialogContent
         initialFocus={keepRunning ? keepRef : whenIdle ? waitRef : true}
-        className="flex flex-col gap-0 overflow-hidden px-0 pt-5 pb-4.5 data-[size=default]:sm:max-w-[440px]"
+        className="flex max-h-[calc(100%-64px)] flex-col overflow-hidden"
       >
-        <AlertDialogHeader className="shrink-0 px-5.5">
+        <AlertDialogHeader className="shrink-0">
           <AlertDialogTitle>{title}</AlertDialogTitle>
           {!keepRunning && (
             <AlertDialogDescription>
@@ -96,10 +96,7 @@ export function QuitConfirmView({
           )}
         </AlertDialogHeader>
         {hasBody && (
-          <div
-            data-slot="quit-confirm-body"
-            className={cn(busy ? 'mt-3.5' : 'mt-3', 'min-h-0 flex-1 overflow-y-auto px-5.5')}
-          >
+          <div data-slot="quit-confirm-body" className="min-h-0 flex-1 overflow-y-auto">
             {busy && (
               <RunningWorkList
                 sessions={sessions}
@@ -162,21 +159,21 @@ export function QuitConfirmView({
             )}
           </div>
         )}
-        <AlertDialogFooter className="mt-4.5 shrink-0 items-center px-5.5">
-          <AlertDialogCancel variant="ghost" disabled={saving} onClick={() => onAnswer(false)}>
-            {t('common:actions.cancel')}
-          </AlertDialogCancel>
-          <span aria-hidden className="hidden flex-1 sm:block" />
+        <AlertDialogFooter className="shrink-0">
           {unsaved.length > 0 ? (
             <>
               <Button
                 variant="outline"
-                size="dialog"
+                size="md"
+                className="sm:mr-auto"
                 disabled={saving}
                 onClick={() => onAnswer(true)}
               >
                 {t('quit.dontSave')}
               </Button>
+              <AlertDialogCancel disabled={saving} onClick={() => onAnswer(false)}>
+                {t('common:actions.cancel')}
+              </AlertDialogCancel>
               <AlertDialogAction disabled={saving} onClick={onSaveThenAnswer}>
                 {saving && <Spinner />}
                 {restarts
@@ -188,26 +185,47 @@ export function QuitConfirmView({
             </>
           ) : keepRunning ? (
             <>
-              <Button variant="outline" size="dialog" onClick={() => onAnswer(true)}>
+              <Button
+                variant="outline"
+                size="md"
+                className="sm:mr-auto"
+                onClick={() => onAnswer(true)}
+              >
                 {t('quit.stopAndQuit')}
               </Button>
+              <AlertDialogCancel disabled={saving} onClick={() => onAnswer(false)}>
+                {t('common:actions.cancel')}
+              </AlertDialogCancel>
               <AlertDialogAction ref={keepRef} onClick={() => onAnswer('background')}>
                 {t('quit.keepRunningAction')}
               </AlertDialogAction>
             </>
           ) : whenIdle ? (
             <>
-              <Button variant="outline" size="dialog" onClick={() => onAnswer(true)}>
+              <Button
+                variant="outline"
+                size="md"
+                className="sm:mr-auto"
+                onClick={() => onAnswer(true)}
+              >
                 {t('quit.restartNow')}
               </Button>
+              <AlertDialogCancel disabled={saving} onClick={() => onAnswer(false)}>
+                {t('common:actions.cancel')}
+              </AlertDialogCancel>
               <AlertDialogAction ref={waitRef} onClick={() => onAnswer('when-idle')}>
                 {t('quit.restartWhenIdle')}
               </AlertDialogAction>
             </>
           ) : (
-            <AlertDialogAction onClick={() => onAnswer(true)}>
-              {restarts ? t('quit.restart') : t('quit.quit')}
-            </AlertDialogAction>
+            <>
+              <AlertDialogCancel disabled={saving} onClick={() => onAnswer(false)}>
+                {t('common:actions.cancel')}
+              </AlertDialogCancel>
+              <AlertDialogAction onClick={() => onAnswer(true)}>
+                {restarts ? t('quit.restart') : t('quit.quit')}
+              </AlertDialogAction>
+            </>
           )}
         </AlertDialogFooter>
       </AlertDialogContent>

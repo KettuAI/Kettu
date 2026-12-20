@@ -1,7 +1,12 @@
 import { lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Badge } from '@renderer/components/ui/badge'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
 import { closeBotDiffPreview, useBotPanelStore } from '@renderer/stores/bot-panel'
 
 const DiffPreview = lazy(() =>
@@ -25,12 +30,10 @@ export function BotDiffDialog({ botId }: { botId: string }) {
         if (!open) closeBotDiffPreview(botId)
       }}
     >
-      <DialogContent className="kbp-diff-dialog sm:max-w-[min(92vw,960px)]">
-        <DialogHeader className="kbp-diff-dialog__head">
-          <DialogTitle className="flex min-w-0 items-center gap-2">
-            <span className="truncate font-mono">{target.tab.path}</span>
-            <Badge variant="neutral">{t('openTarget.diffReadOnly')}</Badge>
-          </DialogTitle>
+      <DialogContent size="viewer" showCloseButton className="kbp-diff-dialog">
+        <DialogHeader>
+          <DialogTitle className="truncate font-mono">{target.tab.path}</DialogTitle>
+          <DialogDescription>{t('openTarget.diffReadOnly')}</DialogDescription>
         </DialogHeader>
         <div className="kp-pane kbp-diff-dialog__body">
           <Suspense fallback={<div className="min-h-0 flex-1" />}>

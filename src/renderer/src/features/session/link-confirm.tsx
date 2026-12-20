@@ -13,11 +13,12 @@ import {
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
+  AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { SiteIconImage } from '@renderer/components/site-icon-image'
 import { Badge } from '@renderer/components/ui/badge'
-import { Checkbox } from '@renderer/components/ui/checkbox'
+import { DialogOption } from '@renderer/components/ui/dialog-parts'
 import { RadioGroup, RadioGroupTile } from '@renderer/components/ui/radio-group'
 import { addressParts, readableRest } from '@renderer/features/browser/address'
 import { CopyButton } from '@renderer/features/git/copy-button'
@@ -112,13 +113,12 @@ export function LinkConfirm({
           : t('link.alwaysSite', { site, browser: browserName })
   return (
     <AlertDialog surface="permission" open={open} onOpenChange={(next) => !next && onClose()}>
-      <AlertDialogContent
-        initialFocus={userinfo ? cancel : confirm}
-        className="gap-0 p-0 data-[size=default]:sm:max-w-105"
-      >
-        <AlertDialogTitle className="px-5.5 pt-5">{t('link.title')}</AlertDialogTitle>
+      <AlertDialogContent initialFocus={userinfo ? cancel : confirm}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t('link.title')}</AlertDialogTitle>
+        </AlertDialogHeader>
         {/* Without min-w-0 a long path's nowrap width would widen the dialog's grid column. */}
-        <div className="min-w-0 px-5.5 pt-3.5">
+        <div className="min-w-0">
           <div className="flex items-start gap-3 rounded-xl bg-subtle py-3 pr-2.5 pl-3">
             <SiteIcon url={url} />
             <div dir="ltr" className="min-w-0 flex-1" data-selectable="">
@@ -188,13 +188,12 @@ export function LinkConfirm({
             </div>
           )}
           {always && (
-            <label className="mt-3.5 flex items-center gap-2.25 text-control text-primary">
-              <Checkbox checked={remember} onCheckedChange={setRemember} />
-              {always}
-            </label>
+            <div className="mt-3">
+              <DialogOption checked={remember} onCheckedChange={setRemember} label={always} />
+            </div>
           )}
         </div>
-        <AlertDialogFooter className="px-5.5 pt-4.5 pb-4.5">
+        <AlertDialogFooter>
           <AlertDialogCancel ref={cancel}>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction
             ref={confirm}

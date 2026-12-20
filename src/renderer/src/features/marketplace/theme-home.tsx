@@ -82,7 +82,7 @@ import {
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { isCodeTheme } from '@renderer/features/session/markdown/code-themes'
-import { CONFIRM, SettingSelect, SettingSwitch } from '@renderer/features/settings/controls'
+import { SettingSelect, SettingSwitch } from '@renderer/features/settings/controls'
 import {
   BUILTIN_COLORS,
   themeColors,
@@ -1800,7 +1800,7 @@ function ThemeHomeInner({
 
       {!isBuiltIn && !baseInstalled?.plugin && (
         <AlertDialog surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
-          <AlertDialogContent className={CONFIRM}>
+          <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
                 {t('settings:appearance.theme.removeTitle', { name: themeName })}

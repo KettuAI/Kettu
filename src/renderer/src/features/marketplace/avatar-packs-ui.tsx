@@ -23,6 +23,7 @@ import type { BotAvatarPalette } from '@shared/bots'
 import type { CommunityItem } from '@shared/market-community'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { Button as UiButton } from '@renderer/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -31,6 +32,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { BotFigureMark } from '@renderer/features/bots/bot-figure'
@@ -328,7 +330,7 @@ function AvatarPackDetailDialog({
   onOpenChange: (open: boolean) => void
   onPickToApply: (avatar: AvatarPackAvatar) => void
 }) {
-  const { t, i18n } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation(['marketplace', 'common'])
   const [state, setState] = useState<AvatarPackState>('working')
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
@@ -342,7 +344,7 @@ function AvatarPackDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-[660px]">
+      <DialogContent size="wide" showCloseButton>
         <DialogHeader>
           <DialogTitle>{pack.name}</DialogTitle>
           <DialogDescription>
@@ -426,19 +428,15 @@ function AvatarPackDetailDialog({
         </div>
 
         <DialogFooter>
-          <Button variant="secondary" size="sm" onClick={() => onOpenChange(false)}>
-            {t('common:close', { defaultValue: 'Close' })}
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
+          <UiButton
+            size="md"
             onClick={() => {
               onOpenChange(false)
               onPickToApply(activeAvatar)
             }}
           >
             {t('appearance.applyNamed', { name: activeName })}
-          </Button>
+          </UiButton>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -459,7 +457,7 @@ function ApplyAvatarToBotDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const { t, i18n } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation(['marketplace', 'common'])
   const botsById = useBotsStore((s) => s.byId)
   const homes = useBotsStore((s) => s.homes)
   const bots = useMemo(
@@ -495,7 +493,7 @@ function ApplyAvatarToBotDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-[520px]">
+      <DialogContent size="wide" showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>{t('appearance.applyTitle', { name: avatarName })}</DialogTitle>
           <DialogDescription>
@@ -549,25 +547,20 @@ function ApplyAvatarToBotDialog({
               </div>
             </button>
           </div>
-          <p className="mt-3 text-caption text-(--text-tertiary)">
+          <DialogNote tone="info" className="mt-3">
             {t('appearance.removeSafeNote')}
-          </p>
+          </DialogNote>
         </div>
 
         <DialogFooter>
-          <Button variant="secondary" size="sm" onClick={() => onOpenChange(false)}>
-            {t('common:cancel', { defaultValue: 'Cancel' })}
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={!pickedBot || busy}
-            onClick={() => void apply()}
-          >
+          <UiButton variant="outline" size="md" onClick={() => onOpenChange(false)}>
+            {t('common:actions.cancel')}
+          </UiButton>
+          <UiButton size="md" disabled={!pickedBot || busy} onClick={() => void apply()}>
             {pickedBot
               ? t('appearance.applyToBot', { bot: pickedBot.name })
               : t('appearance.apply')}
-          </Button>
+          </UiButton>
         </DialogFooter>
       </DialogContent>
     </Dialog>

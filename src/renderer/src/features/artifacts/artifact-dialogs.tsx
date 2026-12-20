@@ -14,7 +14,6 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
-import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   Dialog,
   DialogClose,
@@ -24,15 +23,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
-import {
-  Field,
-  FieldContent,
-  FieldDescription,
-  FieldError,
-  FieldLabel,
-} from '@renderer/components/ui/field'
+import { DialogOption } from '@renderer/components/ui/dialog-parts'
+import { Field, FieldDescription, FieldError, FieldLabel } from '@renderer/components/ui/field'
 import { Input } from '@renderer/components/ui/input'
-import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
 import { basename } from '@renderer/lib/format'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
@@ -58,19 +51,19 @@ export function ArtifactDialogs() {
   return (
     <>
       <Dialog open={dialog?.kind === 'rename'} onOpenChange={(open) => !open && close()}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent showCloseButton={false}>
           {dialog?.kind === 'rename' && <RenameForm key={dialog.id} dialog={dialog} />}
         </DialogContent>
       </Dialog>
       <Dialog open={dialog?.kind === 'saveToProject'} onOpenChange={(open) => !open && close()}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent showCloseButton={false}>
           {dialog?.kind === 'saveToProject' && (
             <SaveToProjectForm key={dialog.id} dialog={dialog} />
           )}
         </DialogContent>
       </Dialog>
       <Dialog open={dialog?.kind === 'saveBack'} onOpenChange={(open) => !open && close()}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent size="confirm" showCloseButton={false}>
           {dialog?.kind === 'saveBack' && <SaveBackForm key={dialog.id} dialog={dialog} />}
         </DialogContent>
       </Dialog>
@@ -133,10 +126,10 @@ function RenameForm({ dialog }: { dialog: Extract<ArtifactDialog, { kind: 'renam
         {failed !== null && <FieldError>{failed}</FieldError>}
       </Field>
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>
+        <DialogClose render={<Button variant="outline" size="md" />}>
           {t('common:actions.cancel')}
         </DialogClose>
-        <Button type="submit" disabled={!valid || busy}>
+        <Button type="submit" size="md" disabled={!valid || busy}>
           {t('dialog.rename')}
         </Button>
       </DialogFooter>
@@ -223,18 +216,17 @@ function SaveToProjectForm({
         )}
         {failed !== null && <FieldError>{failed}</FieldError>}
       </Field>
-      <Field orientation="horizontal">
-        <FieldContent>
-          <FieldLabel htmlFor="artifact-project-sync">{t('saveToProject.sync')}</FieldLabel>
-          <FieldDescription>{t('saveToProject.syncDescription')}</FieldDescription>
-        </FieldContent>
-        <Switch id="artifact-project-sync" checked={sync} onCheckedChange={setSync} />
-      </Field>
+      <DialogOption
+        checked={sync}
+        onCheckedChange={setSync}
+        label={t('saveToProject.sync')}
+        hint={t('saveToProject.syncDescription')}
+      />
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>
+        <DialogClose render={<Button variant="outline" size="md" />}>
           {t('common:actions.cancel')}
         </DialogClose>
-        <Button type="submit" disabled={!valid || busy}>
+        <Button type="submit" size="md" disabled={!valid || busy}>
           {taken === trimmed ? t('saveToProject.replace') : t('saveToProject.save')}
         </Button>
       </DialogFooter>
@@ -295,20 +287,12 @@ function SaveBackForm({ dialog }: { dialog: Extract<ArtifactDialog, { kind: 'sav
         <FieldDescription>{t(`saveBack.lost.${dialog.file.format}`)}</FieldDescription>
         {failed !== null && <FieldError>{failed}</FieldError>}
       </Field>
-      <Field orientation="horizontal">
-        <Checkbox id="artifact-save-back-ask" checked={dontAsk} onCheckedChange={setDontAsk} />
-        <FieldLabel htmlFor="artifact-save-back-ask">{t('saveBack.dontAsk')}</FieldLabel>
-      </Field>
+      <DialogOption checked={dontAsk} onCheckedChange={setDontAsk} label={t('saveBack.dontAsk')} />
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>
+        <DialogClose render={<Button variant="outline" size="md" />}>
           {t('common:actions.cancel')}
         </DialogClose>
-        <Button
-          type="submit"
-          autoFocus
-          disabled={busy}
-          variant={changed ? 'destructive' : 'default'}
-        >
+        <Button type="submit" size="md" autoFocus disabled={busy}>
           {t(changed ? 'saveBack.replaceAnyway' : 'saveBack.replace')}
         </Button>
       </DialogFooter>
@@ -329,23 +313,16 @@ function UnpublishToo({
 }) {
   const { t } = useTranslation('artifacts')
   return (
-    <label className="flex items-start gap-2.5 rounded-code bg-subtle px-3 py-2.5 text-left">
-      <Checkbox
-        checked={checked}
-        onCheckedChange={(value) => onChange(value === true)}
-        className="mt-0.5"
-      />
-      <span className="flex flex-col gap-px">
-        <span className="text-ui font-medium text-primary">
-          {count === undefined ? t('dialog.unpublishToo') : t('dialog.unpublishMany', { count })}
-        </span>
-        <span className="text-xs text-secondary">
-          {count === undefined
-            ? t('dialog.unpublishTooDescription')
-            : t('dialog.unpublishManyDescription')}
-        </span>
-      </span>
-    </label>
+    <DialogOption
+      checked={checked}
+      onCheckedChange={onChange}
+      label={count === undefined ? t('dialog.unpublishToo') : t('dialog.unpublishMany', { count })}
+      hint={
+        count === undefined
+          ? t('dialog.unpublishTooDescription')
+          : t('dialog.unpublishManyDescription')
+      }
+    />
   )
 }
 
@@ -409,7 +386,7 @@ function DeleteDialog({
         {error && <p className="text-xs text-danger">{error}</p>}
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>
+          <AlertDialogAction disabled={busy} onClick={() => void remove()}>
             {t('dialog.delete')}
           </AlertDialogAction>
         </AlertDialogFooter>
@@ -464,7 +441,7 @@ function BatchDeleteDialog({
         )}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void confirm()}>
+          <AlertDialogAction disabled={busy} onClick={() => void confirm()}>
             {busy && <TurnDots phase="working" />}
             {busy ? t('dialog.deleting') : t('batch.moveToTrash', { count })}
           </AlertDialogAction>

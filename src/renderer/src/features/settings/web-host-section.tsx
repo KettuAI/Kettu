@@ -18,7 +18,7 @@ import { isRelayPage } from '@renderer/lib/platform'
 import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
 import { useWebHostStore, type WebHost } from '@renderer/stores/web-host'
 import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-desktop-entry'
-import { CONFIRM, ControlError, DangerButton, LoadingDots, SetButton, SetInput } from './controls'
+import { ControlError, DangerButton, LoadingDots, SetButton, SetInput } from './controls'
 import { LoadColumns } from './host-load'
 import { webHostLine } from './host-text'
 import { HostState, OtherAccountHosts } from './hosts-section'
@@ -169,7 +169,7 @@ export function ForgetHost() {
       <ControlError error={open ? null : error} />
       <DangerButton onClick={() => setOpen(true)}>{t('hosts.web.forget.button')}</DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('hosts.web.forget.title', { name })}</AlertDialogTitle>
             <AlertDialogDescription>{t('hosts.web.forget.body', { name })}</AlertDialogDescription>

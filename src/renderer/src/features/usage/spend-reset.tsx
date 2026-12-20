@@ -58,17 +58,17 @@ export function SpendResetDialog({
   }
   return (
     <AlertDialog open onOpenChange={(open) => !open && !busy && onClose()}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-105">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('resets.confirm.title')}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {t('resets.confirm.body', { account })}{' '}
+            {each.length === 1 &&
+              (each[0]!.until === null
+                ? t('resets.confirm.oneNever')
+                : t('resets.confirm.one', { time: monthDayTime(each[0]!.until) }))}
+          </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogDescription className="text-small text-tertiary">
-          {t('resets.confirm.body', { account })}{' '}
-          {each.length === 1 &&
-            (each[0]!.until === null
-              ? t('resets.confirm.oneNever')
-              : t('resets.confirm.one', { time: monthDayTime(each[0]!.until) }))}
-        </AlertDialogDescription>
         {each.length > 1 && (
           <RadioGroup
             aria-label={t('resets.confirm.which')}
@@ -86,7 +86,7 @@ export function SpendResetDialog({
             ))}
           </RadioGroup>
         )}
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction disabled={busy} onClick={() => void spend()}>
             {busy && <Spinner data-icon="inline-start" />}

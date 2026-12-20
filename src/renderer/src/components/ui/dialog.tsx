@@ -143,7 +143,7 @@ function DialogContent({
   className,
   children,
   size = 'form',
-  showCloseButton = true,
+  showCloseButton = false,
   forceOverlay = true,
   protected: isProtected,
   surface,

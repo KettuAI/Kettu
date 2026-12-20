@@ -74,7 +74,7 @@ import {
   useUnsavedGuard,
 } from '@renderer/stores/unsaved-guard'
 import { openSession, openSettingsItem } from '@renderer/stores/view'
-import { CONFIRM, ControlError, Pill, SetButton, Skel } from './controls'
+import { ControlError, Pill, SetButton, Skel } from './controls'
 import { useMemoryEntry, useMemoryOverview, useProjectName, writerName } from './memory-data'
 import { memoryItemKey, NEW_MEMORY, parseMemoryItem } from './memory-items'
 import {
@@ -495,7 +495,7 @@ function RemoveDialog({
         onOpenChange(next)
       }}
     >
-      <AlertDialogContent className={CONFIRM}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t('memory.entry.remove.title', { title: entry.title })}

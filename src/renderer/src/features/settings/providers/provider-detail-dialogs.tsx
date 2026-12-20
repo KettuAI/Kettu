@@ -34,7 +34,6 @@ import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { errorMessage } from '@renderer/lib/host'
 import {
-  CONFIRM,
   ControlError,
   DangerButton,
   Pill,
@@ -1002,7 +1001,7 @@ export function RemoveProviderConfirmDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className={CONFIRM}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t('providers.detail.remove.confirmTitle', { name: provider.name })}

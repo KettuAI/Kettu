@@ -122,7 +122,7 @@ import {
   type ArchivedProjectEntry,
   type FacetOption,
 } from './archived-model'
-import { CONFIRM, ControlError, IconAction, LoadingDots, Segmented, SetButton } from './controls'
+import { ControlError, IconAction, LoadingDots, Segmented, SetButton } from './controls'
 import { EmptyCard } from './rows'
 
 /** Rows drawn in full on first paint; the rest upgrade as they near the viewport or when idle. */
@@ -2140,16 +2140,14 @@ function DeleteArchivedDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className={cn('gap-3.5 px-5.5', CONFIRM)}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {several
               ? t('archived.deleteManyTitle', { count: shown.length })
               : t('archived.deleteOneTitle', { title: first?.title ?? '' })}
           </AlertDialogTitle>
-          <AlertDialogDescription className="text-small text-secondary">
-            {description}
-          </AlertDialogDescription>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
           {shownSkipped > 0 && (
             <p className="min-w-0 max-w-full text-small wrap-anywhere text-secondary">
               {t('archived.deleteBotWorkRunningSkipped', { count: shownSkipped })}
@@ -2217,7 +2215,7 @@ function DeleteArchivedDialog({
             ))}
           </div>
         )}
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => void confirmDelete()}>
             {several

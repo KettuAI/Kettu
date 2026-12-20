@@ -52,7 +52,6 @@ import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-d
 import { PairedHostKettuRow } from '@renderer/features/updates/remote-host-update'
 import { uploadHostFiles } from '@renderer/stores/transfers'
 import {
-  CONFIRM,
   ControlError,
   DangerButton,
   IconAction,
@@ -1126,7 +1125,7 @@ function RemoveHost({ host }: { host: HostStatus }) {
       <ControlError error={open ? null : error} />
       <DangerButton onClick={() => setOpen(true)}>{t('hosts.page.remove.button')}</DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('hosts.page.remove.title', { name: hostDisplayName(host) })}

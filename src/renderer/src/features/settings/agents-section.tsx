@@ -76,8 +76,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
+import { DialogNote, DialogOption } from '@renderer/components/ui/dialog-parts'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { RadioGroup, RadioGroupItem } from '@renderer/components/ui/radio-group'
 import { AgentStateLine } from '@renderer/features/agents/agent-state'
@@ -147,7 +147,6 @@ import {
   VENDORS,
 } from './agent-helpers'
 import {
-  CONFIRM,
   CommandLine,
   ControlError,
   DangerButton,
@@ -2231,7 +2230,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
       )}
       {/* Signing out of an agent that shares its sign-in signs its vendor's own apps out too. */}
       <AlertDialog open={signingOut} onOpenChange={setSigningOut}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('agents.signOutShared.title', { name: status.name })}
@@ -2307,7 +2306,7 @@ function EnableGroup({ status }: { status: AgentStatus }) {
         </RowShell>
       </RowGroup>
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('agents.enable.confirmTitle', { name: status.name })}
@@ -2319,7 +2318,6 @@ function EnableGroup({ status }: { status: AgentStatus }) {
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
             <AlertDialogAction
-              variant="destructive"
               onClick={() => {
                 setConfirming(false)
                 set(true)
@@ -2818,31 +2816,21 @@ function RemoveDialog({
   }
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className={CONFIRM}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('agents.remove.title', { name: status.name })}</AlertDialogTitle>
           <AlertDialogDescription>{t('agents.remove.body')}</AlertDialogDescription>
         </AlertDialogHeader>
         {created ? (
           <div className="flex flex-col gap-2">
-            <label className="flex items-start gap-2.5 rounded-code bg-subtle px-3 py-2.5 text-left">
-              <Checkbox
-                checked={trash}
-                onCheckedChange={(value) => setTrash(value === true)}
-                className="mt-0.5"
-              />
-              <span className="flex flex-col gap-px">
-                <span className="text-ui font-medium text-primary">{t('agents.remove.trash')}</span>
-                <span className="text-xs text-secondary">{t('agents.remove.trashHint')}</span>
-              </span>
-            </label>
+            <DialogOption
+              checked={trash}
+              onCheckedChange={setTrash}
+              label={t('agents.remove.trash')}
+              hint={t('agents.remove.trashHint')}
+            />
             {status.harnessId === 'antigravity' && !status.isDefault && trash && (
-              <div className="k-agy-remove-safe">
-                <span className="k-agy-remove-safe__icon" aria-hidden="true">
-                  <Icon icon={Shield01Icon} size={14} />
-                </span>
-                <span>{t('agents.antigravity.removeSafeHint')}</span>
-              </div>
+              <DialogNote tone="info">{t('agents.antigravity.removeSafeHint')}</DialogNote>
             )}
           </div>
         ) : status.isDefault ? (

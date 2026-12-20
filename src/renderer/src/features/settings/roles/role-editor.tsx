@@ -43,14 +43,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { runWithoutUnsavedGuard, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
 import { settingsBack } from '@renderer/stores/view'
-import {
-  CONFIRM,
-  ControlError,
-  DangerButton,
-  SetButton,
-  SetInput,
-  SettingSelect,
-} from '../controls'
+import { ControlError, DangerButton, SetButton, SetInput, SettingSelect } from '../controls'
 import { Group, ItemPageHeader } from '../rows'
 import {
   ROLE_EDITOR_ITEM_COPY_PREFIX,
@@ -808,7 +801,7 @@ export function RoleEditorPage({
       </div>
 
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('roles.deleteConfirm.title', { title: title.trim() || effectivePreviousSlug })}

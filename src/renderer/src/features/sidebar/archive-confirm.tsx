@@ -81,7 +81,7 @@ export function ArchiveConfirmDialog() {
   const runningUnknownOnly = runningUnverified && runningItems.length === 0
   return (
     <AlertDialog open={!!question} onOpenChange={(open) => !open && answer(null)}>
-      <AlertDialogContent className="gap-0 px-5.5 pt-5 pb-4.5 data-[size=default]:sm:max-w-[440px]">
+      <AlertDialogContent>
         {shown?.kind === 'subSessions' ? (
           <>
             <AlertDialogHeader>
@@ -101,26 +101,22 @@ export function ArchiveConfirmDialog() {
               shown.stops.all ||
               shown.unverified.alone ||
               shown.unverified.all) && (
-              <p className="mt-2.5 flex gap-1.75 text-hint text-pretty text-(--shell-muted)">
+              <p className="flex gap-1.75 text-hint text-pretty text-(--shell-muted)">
                 <Glyph icon={AlertCircleIcon} size={14} className="mt-0.5 shrink-0 text-warning" />
                 {t(subSessionsWarningKey(shown))}
               </p>
             )}
-            <AlertDialogFooter className="mt-4.5">
-              <AlertDialogCancel variant="ghost" className="mr-auto text-secondary">
-                {t('common:actions.cancel')}
-              </AlertDialogCancel>
+            <AlertDialogFooter>
               <Button
                 variant="outline"
-                size="dialog"
+                size="md"
+                className="sm:mr-auto"
                 onClick={() => answer({ subSessions: false })}
               >
                 {t('row.archiveAloneButton')}
               </Button>
-              <AlertDialogAction
-                variant={shown.stops.all || shown.unverified.all ? 'destructive' : 'default'}
-                onClick={() => answer({ subSessions: true })}
-              >
+              <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+              <AlertDialogAction onClick={() => answer({ subSessions: true })}>
                 {shown.stops.all
                   ? t('row.archiveAllStop')
                   : shown.unverified.all
@@ -139,19 +135,16 @@ export function ArchiveConfirmDialog() {
                 {runningUnknownOnly ? t('row.archiveUnknownBody') : t('row.archiveRunningBody')}
               </AlertDialogDescription>
             </AlertDialogHeader>
-            {runningItems.length > 0 && <RunningWorkList items={runningItems} className="mt-3.5" />}
+            {runningItems.length > 0 && <RunningWorkList items={runningItems} />}
             {runningUnverified && runningItems.length > 0 && (
-              <p className="mt-2.5 flex gap-1.75 text-hint text-pretty text-(--shell-muted)">
+              <p className="flex gap-1.75 text-hint text-pretty text-(--shell-muted)">
                 <Glyph icon={AlertCircleIcon} size={14} className="mt-0.5 shrink-0 text-warning" />
                 {t('row.archivePartialUnknown')}
               </p>
             )}
-            <AlertDialogFooter className="mt-4.5">
+            <AlertDialogFooter>
               <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                onClick={() => shown && answer(shown.decided)}
-              >
+              <AlertDialogAction onClick={() => shown && answer(shown.decided)}>
                 {runningUnknownOnly
                   ? t('row.archiveUnknownConfirm')
                   : t('row.archiveRunningConfirm')}
