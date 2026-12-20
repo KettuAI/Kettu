@@ -7,11 +7,12 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import type { SelectedLineRange } from '@pierre/diffs'
+import type { FileDiffMetadata, SelectedLineRange } from '@pierre/diffs'
 import { ArrowDown01Icon, ArrowUp01Icon, AtIcon, File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { FileDiff } from '@shared/git'
+import { prepareDiffTabView, type DiffTabView } from '@shared/inline-diff-model'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
+import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { LineCounts } from '@renderer/features/git/rows'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
@@ -31,7 +32,7 @@ import type { DocTab } from '@renderer/stores/view'
 import { PathCopy } from './file-header'
 import type { AnchorRect } from './file-note-model'
 import { Lines, Notice } from './file-preview'
-import { stepChange, useParsedDiff } from './diff-nav'
+import { stepChange, useParsedDiffTab } from './diff-nav'
 import {
   extractDiffSelectionContext,
   measureSelectedDiffLinesRect,
@@ -65,25 +66,35 @@ export function DiffPreview({
     showOpenDiff(projectPath, { path, oldPath, ref, projectFile, ...(repoPath && { repoPath }) })
   }, [projectPath, path, oldPath, ref, projectFile, repoPath])
   const { result, error } = view
-  const drawn =
-    result && !result.binary && !result.tooLarge && result.oldText !== result.newText
-      ? result
-      : null
+  const tabView = useMemo(() => prepareDiffTabView(result, error), [result, error])
+  const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView)
+  const fallbackView: DiffTabView =
+    tabView.kind === 'patch' && !parsed
+      ? { kind: 'too-large', reason: result?.tooLargeReason ?? 'file-too-large' }
+      : tabView
   return (
     <div className="kp-doc">
-      {drawn ? (
+      {parsed ? (
         <Changes
-          key={`${drawn.path}\0${ref ?? ''}`}
+          key={`${result?.path ?? path}\0${ref ?? ''}`}
           projectPath={projectPath}
           panel={panel}
           diff={tab}
-          result={drawn}
+          fileDiff={parsed.fileDiff}
+          partialPatch={parsed.partialPatch}
         />
       ) : (
         <>
           <Bar projectPath={projectPath} diff={tab} />
           <div className="kp-doc__body">
-            <Body result={result} error={error} />
+            <Body
+              view={fallbackView}
+              onOpenFile={
+                projectFile !== null
+                  ? () => openFile(projectPath, projectFile, null, FROM_PANEL)
+                  : undefined
+              }
+            />
           </div>
         </>
       )}
@@ -173,15 +184,35 @@ function DiffStyleToggle() {
   )
 }
 
-function Body({ result, error }: DiffView) {
+function Body({ view, onOpenFile }: { view: DiffTabView; onOpenFile?: () => void }) {
   const { t } = useTranslation('files')
-  if (error && !result) return <Notice title={t('diff.failed')} description={error} />
-  if (!result) return <Lines />
-  if (result.binary) {
+  if (view.kind === 'error') return <Notice title={t('diff.failed')} description={view.error} />
+  if (view.kind === 'loading') return <Lines />
+  if (view.kind === 'binary') {
     return <Notice title={t('preview.binaryTitle')} description={t('diff.binaryDescription')} />
   }
-  if (result.tooLarge) {
-    return <Notice title={t('diff.tooLargeTitle')} description={t('diff.tooLargeDescription')} />
+  if (view.kind === 'too-large') {
+    const title =
+      view.reason === 'diff-too-large'
+        ? t('diff.tooLargeDiffTitle')
+        : view.reason === 'long-lines'
+          ? t('diff.tooLargeLongLinesTitle')
+          : t('diff.tooLargeTitle')
+    const description =
+      view.reason === 'diff-too-large'
+        ? t('diff.tooLargeDiffDescription')
+        : view.reason === 'long-lines'
+          ? t('diff.tooLargeLongLinesDescription')
+          : t('diff.tooLargeDescription')
+    return (
+      <Notice title={title} description={description}>
+        {onOpenFile && (
+          <Button variant="outline" size="sm" onClick={onOpenFile}>
+            {t('diff.openFile')}
+          </Button>
+        )}
+      </Notice>
+    )
   }
   return <Notice title={t('diff.sameTitle')} description={t('diff.sameDescription')} />
 }
@@ -190,18 +221,19 @@ function Changes({
   projectPath,
   panel,
   diff,
-  result,
+  fileDiff,
+  partialPatch,
 }: {
   projectPath: string
   panel?: string
   diff: DiffTarget
-  result: FileDiff
+  fileDiff: FileDiffMetadata
+  partialPatch: boolean
 }) {
   const { t } = useTranslation(['files', 'composer'])
   const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const floatingChat = usePreviewFloatingChat()
-  const fileDiff = useParsedDiff(result.path, result.oldText, result.newText ?? '')
   const [selected, setSelected] = useState<SelectedLineRange | null>(null)
   const [lineAnchor, setLineAnchor] = useState<AnchorRect | null>(null)
   const [domSelection, setDomSelection] = useState<DiffDomSelection | null>(null)
@@ -378,15 +410,34 @@ function Changes({
           }
         }}
       >
-        {/* Focusable, so a click on a line focuses it and Esc reaches the handler above. */}
-        <div
-          ref={scroller}
-          tabIndex={-1}
-          data-selectable=""
-          data-diff-scroller=""
-          className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-9 outline-none"
-        >
-          <FilesDiff fileDiff={fileDiff} selected={selected} onSelect={onSelect} />
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {/* Focusable, so a click on a line focuses it and Esc reaches the handler above. */}
+          <div
+            ref={scroller}
+            tabIndex={-1}
+            data-selectable=""
+            data-diff-scroller=""
+            className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-9 outline-none"
+          >
+            <FilesDiff fileDiff={fileDiff} selected={selected} onSelect={onSelect} />
+          </div>
+          {!floatingChat.active &&
+            (miss ? (
+              <span className="kp-doc__hint" data-tone="error">
+                {miss === 'full' ? t('composer:attachments.limit') : t('diff.noComposer')}
+              </span>
+            ) : lines ? (
+              <button type="button" className="kp-lines" onClick={mention}>
+                <PaneIcon icon={AtIcon} size={13} />
+                {lines[0] === lines[1]
+                  ? t('diff.mentionLine', { line: lines[0] })
+                  : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
+              </button>
+            ) : (
+              <span className="kp-doc__hint">
+                {mentionable ? t('diff.selectHint') : t('diff.atCommit')}
+              </span>
+            ))}
         </div>
         {activeToolbar && (
           <PreviewSelectionToolbar
@@ -396,23 +447,28 @@ function Changes({
             onQuoteToChat={() => attachToFloatingChat(false)}
           />
         )}
-        {!floatingChat.active &&
-          (miss ? (
-            <span className="kp-doc__hint" data-tone="error">
-              {miss === 'full' ? t('composer:attachments.limit') : t('diff.noComposer')}
-            </span>
-          ) : lines ? (
-            <button type="button" className="kp-lines" onClick={mention}>
-              <PaneIcon icon={AtIcon} size={13} />
-              {lines[0] === lines[1]
-                ? t('diff.mentionLine', { line: lines[0] })
-                : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
-            </button>
-          ) : (
-            <span className="kp-doc__hint">
-              {mentionable ? t('diff.selectHint') : t('diff.atCommit')}
-            </span>
-          ))}
+        {partialPatch && (
+          <div
+            role="status"
+            data-partial-patch-footer=""
+            className="flex flex-none items-center justify-between gap-2 border-t border-subtle bg-subtle/60 px-3 py-1.5 text-small text-tertiary"
+          >
+            <span className="min-w-0 truncate">{t('files:diff.partialPatchNotice')}</span>
+            {diff.projectFile !== null && (
+              <Button
+                variant="quiet"
+                size="xs"
+                className="shrink-0"
+                onClick={() =>
+                  diff.projectFile !== null &&
+                  openFile(projectPath, diff.projectFile, null, FROM_PANEL)
+                }
+              >
+                {t('files:diff.openFile')}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
     </>
   )

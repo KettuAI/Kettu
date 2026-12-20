@@ -21,6 +21,35 @@ export type StructuredDiffInput = Pick<
 >
 
 /**
+ * Parses a git unified patch string into `@pierre/diffs` `FileDiffMetadata` while preserving
+ * `isPartial: true`, faithful line numbers, exact file path, and syntax-highlighting language.
+ * Returns `null` when the patch has no hunks or fails strict parsing.
+ */
+export function parseUnifiedFileDiff(
+  path: string,
+  patch: string,
+  oldPath?: string | null,
+): FileDiffMetadata | null {
+  try {
+    const patches = parsePatchFiles(patch, { throwOnError: true })
+    const fileDiff = patches[0]?.files[0]
+    if (!fileDiff || fileDiff.hunks.length === 0) return null
+    // Override parsed paths so spaces, quotes, or non-ASCII characters never distort display or language detection.
+    fileDiff.name = path
+    if (oldPath && oldPath !== path) {
+      fileDiff.prevName = oldPath
+    } else if (fileDiff.prevName !== undefined) {
+      delete fileDiff.prevName
+    }
+    const lang = customCodeLanguageFromFilePath(path)
+    if (lang) fileDiff.lang = lang
+    return fileDiff
+  } catch {
+    return null
+  }
+}
+
+/**
  * 若输入为结构化 Diff（单 Hunk 内联或多 Hunk 数组），将其转为标准 git unified patch 并用
  * `@pierre/diffs` 的 `parsePatchFiles(patch, { throwOnError: true })` 解析为 `FileDiffMetadata`：
  * - 自动保留 `isPartial: true`、真实行号与静态未改动行分隔条；
@@ -48,19 +77,5 @@ export function parseStructuredFileDiff(input: StructuredDiffInput): FileDiffMet
   const patch = structuredDiffToPatch(diff)
   if (!patch) return null
 
-  try {
-    const patches = parsePatchFiles(patch, { throwOnError: true })
-    const fileDiff = patches[0]?.files[0]
-    if (!fileDiff || fileDiff.hunks.length === 0) return null
-    // 强制覆写原始路径，避免含空格、引号或非 ASCII 字符的路径经 git C-quoting 解析后产生偏差。
-    fileDiff.name = input.path
-    if (fileDiff.prevName !== undefined) {
-      delete fileDiff.prevName
-    }
-    const lang = customCodeLanguageFromFilePath(input.path)
-    if (lang) fileDiff.lang = lang
-    return fileDiff
-  } catch {
-    return null
-  }
+  return parseUnifiedFileDiff(input.path, patch)
 }
