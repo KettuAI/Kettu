@@ -221,6 +221,8 @@
       "empty": "{{field}}: choose at least one day."
     },
     "unvalid": "Not saved. The routine still runs on its last valid schedule: {{schedule}}",
+    "remoteChanged": "Updated on another device",
+    "remoteChangedDetail": "The saved schedule is now {{schedule}}. Your unsaved edit is kept.",
     "runs": "Runs",
     "runsOnce": "Runs once",
     "dstNote": "Clocks moving for daylight saving shift a run by the hour, never skip it.",

@@ -39,7 +39,7 @@ import {
   type Schedule,
   type TimeLimitMinutes,
 } from '@shared/routines'
-import type { ScheduleProblem } from '@shared/schedule'
+import { validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -358,6 +358,7 @@ export function NewBotRoutinePage({
   const [prompt, setPrompt] = useState('')
   const [schedule, setSchedule] = useState<Schedule>(() => cloneSchedule(DEFAULT_SCHEDULE))
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
+  const [scheduleValidatedAt, setScheduleValidatedAt] = useState<number | undefined>(undefined)
   const [projectPath, setProjectPath] = useState<string | null>(null)
   const [scope, setScope] = useState<PermissionScope>(() => ({ ...DEFAULT_SCOPE }))
   const [allowSubsessions, setAllowSubsessions] = useState(false)
@@ -376,6 +377,14 @@ export function NewBotRoutinePage({
 
   const create = async () => {
     if (!canCreate) return
+    const submitNow = Date.now()
+    const liveProblem = validateSchedule(schedule, submitNow)
+    if (liveProblem !== null) {
+      setScheduleProblem(liveProblem)
+      setScheduleValidatedAt(submitNow)
+      setError(tr('routine.createMissingSchedule'))
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -479,8 +488,16 @@ export function NewBotRoutinePage({
             schedule={schedule}
             saved={null}
             {...(hostTimeZone ? { timeZone: hostTimeZone } : {})}
+            {...(scheduleValidatedAt !== undefined ? { validatedAt: scheduleValidatedAt } : {})}
             onSchedule={setSchedule}
-            onProblem={setScheduleProblem}
+            onProblem={(nextProblem) => {
+              setScheduleProblem(nextProblem)
+              if (nextProblem === null) {
+                setError((current) =>
+                  current === tr('routine.createMissingSchedule') ? null : current,
+                )
+              }
+            }}
           />
         </section>
 

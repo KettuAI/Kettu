@@ -1,0 +1,826 @@
+import { describe, expect, it } from 'vitest'
+import { DEFAULT_SCHEDULE, type Schedule } from '@shared/routines'
+import { nextRuns } from '@shared/schedule'
+import {
+  acceptRemoteSchedule,
+  blurScheduleEveryFromText,
+  chooseScheduleSegment,
+  createScheduleEditorState,
+  editorEditTimeZone,
+  editorNow,
+  isScheduleEditorDirty,
+  revalidateScheduleEditor,
+  schedulesEqual,
+  setScheduleCronExpression,
+  setScheduleDate,
+  setScheduleEveryFromText,
+  setScheduleEveryMinutes,
+  setScheduleTime,
+  syncExternalSchedule,
+  syncScheduleEditorClock,
+  toggleScheduleWeekday,
+  validateScheduleEditor,
+} from './routine-schedule-editor'
+
+describe('routine schedule editor: one-shot clock consistency (#7145)', () => {
+  const TZ = 'Asia/Shanghai'
+  const BEFORE_NINE = Date.parse('2026-12-21T08:59:50+08:00')
+  const AFTER_NINE = Date.parse('2026-12-21T09:00:05+08:00')
+
+  it('rejects Once at 09:00 after 09:00 even before the shared clock ticks and never leaves parent on weekdays', () => {
+    let parentSchedule: Schedule = { ...DEFAULT_SCHEDULE }
+    let state = createScheduleEditorState({
+      schedule: parentSchedule,
+      saved: null,
+      clockNow: BEFORE_NINE,
+      liveNow: BEFORE_NINE,
+      systemZone: TZ,
+    })
+
+    // Shared clock is still 08:59:50, while real wall time has advanced to 09:00:05.
+    const switched = chooseScheduleSegment(state, 'once', {
+      saved: null,
+      liveNow: AFTER_NINE,
+      systemZone: TZ,
+    })
+    state = switched.state
+
+    expect(switched.problem).toEqual({ reason: 'past', field: 'time' })
+    expect(validateScheduleEditor(state, null, undefined, TZ)).toEqual({
+      reason: 'past',
+      field: 'time',
+    })
+    expect(editorNow(state)).toBe(AFTER_NINE)
+    expect(state.draft).toEqual({ kind: 'once', at: '2026-12-21T09:00', timeZone: TZ })
+
+    // Parent form receives the current Once draft (never retains weekday recurrence).
+    expect(switched.emitSchedule).toEqual({ kind: 'once', at: '2026-12-21T09:00', timeZone: TZ })
+    parentSchedule = switched.emitSchedule!
+    expect(parentSchedule.kind).toBe('once')
+
+    // Re-syncing the echoed parent schedule keeps the exact same past problem and instant.
+    state = syncExternalSchedule(state, parentSchedule, { saved: null, systemZone: TZ })
+    expect(validateScheduleEditor(state, null, undefined, TZ)).toEqual({
+      reason: 'past',
+      field: 'time',
+    })
+  })
+
+  it('rejects changing Once date from tomorrow 09:00 to today 09:00 after 09:00 without keeping tomorrow', () => {
+    const tomorrowOnce: Schedule = { kind: 'once', at: '2026-12-22T09:00', timeZone: TZ }
+    let parentSchedule: Schedule = tomorrowOnce
+    const state = createScheduleEditorState({
+      schedule: parentSchedule,
+      saved: null,
+      clockNow: BEFORE_NINE,
+      liveNow: BEFORE_NINE,
+      systemZone: TZ,
+    })
+
+    const pickedToday = setScheduleDate(state, '2026-12-21', {
+      saved: null,
+      liveNow: AFTER_NINE,
+      systemZone: TZ,
+    })
+
+    expect(pickedToday.problem).toEqual({ reason: 'past', field: 'time' })
+    expect(pickedToday.emitSchedule).toEqual({
+      kind: 'once',
+      at: '2026-12-21T09:00',
+      timeZone: TZ,
+    })
+    parentSchedule = pickedToday.emitSchedule!
+    expect(parentSchedule).not.toEqual(tomorrowOnce)
+  })
+
+  it('revalidates immediately when submit-time check catches an expired Once draft and recovers after picking a future time', () => {
+    let state = createScheduleEditorState({
+      schedule: { ...DEFAULT_SCHEDULE },
+      saved: null,
+      clockNow: BEFORE_NINE,
+      liveNow: BEFORE_NINE,
+      systemZone: TZ,
+    })
+
+    // Pick Once today 09:00 while it is still valid at 08:59:50.
+    const validOnce = chooseScheduleSegment(state, 'once', {
+      saved: null,
+      liveNow: BEFORE_NINE,
+      systemZone: TZ,
+    })
+    state = validOnce.state
+    expect(validOnce.problem).toBeNull()
+    expect(validOnce.emitSchedule).toEqual({ kind: 'once', at: '2026-12-21T09:00', timeZone: TZ })
+
+    // 15 seconds pass before shared clock ticks; parent submits and forces revalidation at 09:00:05.
+    state = revalidateScheduleEditor(state, AFTER_NINE)
+    expect(editorNow(state)).toBe(AFTER_NINE)
+    expect(validateScheduleEditor(state, null, undefined, TZ)).toEqual({
+      reason: 'past',
+      field: 'time',
+    })
+    // Draft stays intact so the user can adjust the time.
+    expect(state.draft).toEqual({ kind: 'once', at: '2026-12-21T09:00', timeZone: TZ })
+
+    // Adjusting time to 09:15 makes the draft valid again.
+    const fixed = setScheduleTime(state, '09:15', {
+      saved: null,
+      liveNow: AFTER_NINE + 5_000,
+      systemZone: TZ,
+    })
+    expect(fixed.problem).toBeNull()
+    expect(fixed.emitSchedule).toEqual({ kind: 'once', at: '2026-12-21T09:15', timeZone: TZ })
+  })
+
+  it('does not emit an invalid past Once schedule for an existing routine while showing the error immediately', () => {
+    const saved: Schedule = {
+      kind: 'weekly',
+      days: [1, 2, 3, 4, 5],
+      time: '09:00',
+      timeZone: TZ,
+    }
+    const state = createScheduleEditorState({
+      schedule: saved,
+      saved,
+      hostTimeZone: TZ,
+      clockNow: BEFORE_NINE,
+      liveNow: BEFORE_NINE,
+      systemZone: TZ,
+    })
+
+    const switched = chooseScheduleSegment(state, 'once', {
+      saved,
+      hostTimeZone: TZ,
+      liveNow: AFTER_NINE,
+      systemZone: TZ,
+    })
+
+    expect(switched.problem).toEqual({ reason: 'past', field: 'time' })
+    expect(switched.emitSchedule).toBeNull()
+    expect(validateScheduleEditor(switched.state, saved, TZ, TZ)).toEqual({
+      reason: 'past',
+      field: 'time',
+    })
+  })
+
+  it('clears overrideNow when the shared periodic clock ticks to a new reading', () => {
+    let state = createScheduleEditorState({
+      schedule: { ...DEFAULT_SCHEDULE },
+      saved: null,
+      clockNow: BEFORE_NINE,
+      liveNow: AFTER_NINE,
+      systemZone: TZ,
+    })
+    expect(editorNow(state)).toBe(AFTER_NINE)
+
+    const nextTick = Date.parse('2026-12-21T09:00:20+08:00')
+    state = syncScheduleEditorClock(state, nextTick)
+    expect(state.overrideNow).toBeNull()
+    expect(editorNow(state)).toBe(nextTick)
+    expect(syncScheduleEditorClock(state, nextTick)).toBe(state)
+  })
+})
+
+describe('routine schedule editor: remote sync and conflict handling (#7146)', () => {
+  const TZ = 'Asia/Shanghai'
+  const NOW = Date.parse('2026-12-21T10:00:00+08:00')
+
+  it('syncs idle editor to remote schedule change so editing only time preserves remote weekdays', () => {
+    const initial: Schedule = {
+      kind: 'weekly',
+      days: [1, 2, 3, 4, 5],
+      time: '09:00',
+      timeZone: TZ,
+    }
+    let state = createScheduleEditorState({
+      schedule: initial,
+      saved: initial,
+      hostTimeZone: TZ,
+      clockNow: NOW,
+      systemZone: TZ,
+    })
+
+    // Device B updates the routine to Fridays only at 14:30.
+    const remoteUpdate: Schedule = {
+      kind: 'weekly',
+      days: [5],
+      time: '14:30',
+      timeZone: TZ,
+    }
+    state = syncExternalSchedule(state, remoteUpdate, {
+      saved: remoteUpdate,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+
+    expect(state.draft).toEqual(remoteUpdate)
+    expect(state.days).toEqual([5])
+    expect(state.time).toBe('14:30')
+    expect(state.segment).toBe('weekly')
+    expect(state.remoteConflict).toBeNull()
+    expect(isScheduleEditorDirty(state)).toBe(false)
+
+    // Device A edits only the clock to 15:00 -> must keep Fridays only ([5]).
+    const edited = setScheduleTime(state, '15:00', {
+      saved: remoteUpdate,
+      hostTimeZone: TZ,
+      liveNow: NOW + 1_000,
+      systemZone: TZ,
+    })
+    expect(edited.problem).toBeNull()
+    expect(edited.emitSchedule).toEqual({
+      kind: 'weekly',
+      days: [5],
+      time: '15:00',
+      timeZone: TZ,
+    })
+  })
+
+  it('syncs idle editor across schedule kind transitions (weekly -> daily -> cron -> once -> every)', () => {
+    const initial: Schedule = { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00', timeZone: TZ }
+    let state = createScheduleEditorState({
+      schedule: initial,
+      saved: initial,
+      hostTimeZone: TZ,
+      clockNow: NOW,
+      systemZone: TZ,
+    })
+
+    const dailyRemote: Schedule = {
+      kind: 'weekly',
+      days: [0, 1, 2, 3, 4, 5, 6],
+      time: '08:00',
+      timeZone: TZ,
+    }
+    state = syncExternalSchedule(state, dailyRemote, {
+      saved: dailyRemote,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+    expect(state.segment).toBe('daily')
+    expect(state.time).toBe('08:00')
+    const editedDaily = setScheduleTime(state, '08:30', {
+      saved: dailyRemote,
+      hostTimeZone: TZ,
+      liveNow: NOW,
+      systemZone: TZ,
+    })
+    expect(editedDaily.emitSchedule).toEqual({
+      kind: 'weekly',
+      days: [0, 1, 2, 3, 4, 5, 6],
+      time: '08:30',
+      timeZone: TZ,
+    })
+
+    // Confirm local daily edit so editor is idle again.
+    state = syncExternalSchedule(editedDaily.state, editedDaily.emitSchedule!, {
+      saved: editedDaily.emitSchedule!,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+
+    const cronRemote: Schedule = {
+      kind: 'cron',
+      expression: '30 7 * * 1',
+      timeZone: 'America/New_York',
+    }
+    state = syncExternalSchedule(state, cronRemote, {
+      saved: cronRemote,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+    expect(state.segment).toBe('cron')
+    expect(state.expression).toBe('30 7 * * 1')
+    expect(state.civilTimeZone).toBe('America/New_York')
+
+    const onceRemote: Schedule = {
+      kind: 'once',
+      at: '2026-12-25T11:45',
+      timeZone: 'Europe/London',
+    }
+    state = syncExternalSchedule(state, onceRemote, {
+      saved: onceRemote,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+    expect(state.segment).toBe('once')
+    expect(state.date).toBe('2026-12-25')
+    expect(state.time).toBe('11:45')
+    expect(state.civilTimeZone).toBe('Europe/London')
+
+    const everyRemote: Schedule = { kind: 'every', minutes: 30, from: NOW }
+    state = syncExternalSchedule(state, everyRemote, {
+      saved: everyRemote,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+    expect(state.segment).toBe('every')
+    expect(state.minutes).toBe(30)
+    expect(state.from).toBe(NOW)
+    expect(state.civilTimeZone).toBeUndefined()
+  })
+
+  it('preserves local unsaved edits and flags conflict when a remote update arrives while dirty', () => {
+    const initial: Schedule = { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00', timeZone: TZ }
+    let state = createScheduleEditorState({
+      schedule: initial,
+      saved: initial,
+      hostTimeZone: TZ,
+      clockNow: NOW,
+      systemZone: TZ,
+    })
+
+    // User switches to Cron and types an invalid partial expression.
+    state = chooseScheduleSegment(state, 'cron', {
+      saved: initial,
+      hostTimeZone: TZ,
+      liveNow: NOW,
+      systemZone: TZ,
+    }).state
+    const badCron = setScheduleCronExpression(state, '0 9 *', {
+      saved: initial,
+      hostTimeZone: TZ,
+      liveNow: NOW,
+      systemZone: TZ,
+    })
+    state = badCron.state
+    expect(badCron.problem).not.toBeNull()
+    expect(badCron.emitSchedule).toBeNull()
+    expect(isScheduleEditorDirty(state)).toBe(true)
+
+    // Remote device changes routine to Fridays 14:30 while user is mid-edit.
+    const remoteUpdate: Schedule = { kind: 'weekly', days: [5], time: '14:30', timeZone: TZ }
+    state = syncExternalSchedule(state, remoteUpdate, {
+      saved: remoteUpdate,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+
+    // Local draft is preserved; conflict is recorded; repeated sync with same prop is idempotent.
+    expect(state.draft).toEqual({ kind: 'cron', expression: '0 9 *', timeZone: TZ })
+    expect(state.expression).toBe('0 9 *')
+    expect(state.remoteConflict).toEqual(remoteUpdate)
+    expect(
+      syncExternalSchedule(state, remoteUpdate, {
+        saved: remoteUpdate,
+        hostTimeZone: TZ,
+        systemZone: TZ,
+      }),
+    ).toBe(state)
+
+    // Accepting the remote schedule cleanly resets local state to the remote update.
+    const accepted = acceptRemoteSchedule(state, {
+      saved: remoteUpdate,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+    expect(accepted.draft).toEqual(remoteUpdate)
+    expect(accepted.days).toEqual([5])
+    expect(accepted.time).toBe('14:30')
+    expect(accepted.remoteConflict).toBeNull()
+    expect(isScheduleEditorDirty(accepted)).toBe(false)
+  })
+
+  it('ignores stale in-flight local echo without clobbering newer edits or triggering false conflict', () => {
+    const initial: Schedule = { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00', timeZone: TZ }
+    let state = createScheduleEditorState({
+      schedule: initial,
+      saved: initial,
+      hostTimeZone: TZ,
+      clockNow: NOW,
+      systemZone: TZ,
+    })
+
+    // Rapid local edits: 09:00 -> 10:00 -> 11:00 while both saves are in flight.
+    const edit1 = setScheduleTime(state, '10:00', {
+      saved: initial,
+      hostTimeZone: TZ,
+      liveNow: NOW,
+      systemZone: TZ,
+    })
+    const edit2 = setScheduleTime(edit1.state, '11:00', {
+      saved: initial,
+      hostTimeZone: TZ,
+      liveNow: NOW + 100,
+      systemZone: TZ,
+    })
+    state = edit2.state
+
+    // Re-rendering with unchanged `initial` prop before RPCs resolve keeps pending emits intact.
+    expect(
+      syncExternalSchedule(state, initial, {
+        saved: initial,
+        hostTimeZone: TZ,
+        systemZone: TZ,
+      }),
+    ).toBe(state)
+
+    // Late echo for edit1 (10:00) arrives first -> must not overwrite 11:00 or raise conflict.
+    const afterEcho1 = syncExternalSchedule(state, edit1.emitSchedule!, {
+      saved: edit1.emitSchedule!,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+    expect(afterEcho1.draft).toEqual(edit2.emitSchedule)
+    expect(afterEcho1.time).toBe('11:00')
+    expect(afterEcho1.remoteConflict).toBeNull()
+    expect(
+      syncExternalSchedule(afterEcho1, edit1.emitSchedule!, {
+        saved: edit1.emitSchedule!,
+        hostTimeZone: TZ,
+        systemZone: TZ,
+      }),
+    ).toBe(afterEcho1)
+
+    // Echo for edit2 (11:00) arrives -> editor returns to clean state.
+    const afterEcho2 = syncExternalSchedule(afterEcho1, edit2.emitSchedule!, {
+      saved: edit2.emitSchedule!,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+    expect(afterEcho2.hasLocalDraftEdit).toBe(false)
+    expect(afterEcho2.pendingEmits).toEqual([])
+    expect(afterEcho2.remoteConflict).toBeNull()
+    expect(
+      syncExternalSchedule(afterEcho2, edit2.emitSchedule!, {
+        saved: edit2.emitSchedule!,
+        hostTimeZone: TZ,
+        systemZone: TZ,
+      }),
+    ).toBe(afterEcho2)
+  })
+
+  it('defers remote sync while typing an incomplete Every counted-from time and adopts it on blur', () => {
+    const initial: Schedule = { kind: 'every', minutes: 60, from: NOW }
+    let state = createScheduleEditorState({
+      schedule: initial,
+      saved: initial,
+      hostTimeZone: TZ,
+      clockNow: NOW,
+      systemZone: TZ,
+    })
+
+    // User starts typing an incomplete clock value.
+    const typing = setScheduleEveryFromText(state, '14:', {
+      saved: initial,
+      hostTimeZone: TZ,
+      liveNow: NOW,
+      systemZone: TZ,
+    })
+    state = typing.state
+    expect(typing.emitSchedule).toBeNull()
+    expect(isScheduleEditorDirty(state)).toBe(true)
+
+    // Remote update arrives while typing.
+    const remote: Schedule = { kind: 'weekly', days: [5], time: '14:30', timeZone: TZ }
+    state = syncExternalSchedule(state, remote, {
+      saved: remote,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+    expect(state.fromText).toBe('14:')
+    expect(state.remoteConflict).toEqual(remote)
+
+    // Blurring discards the incomplete text and adopts the pending remote schedule.
+    state = blurScheduleEveryFromText(state, {
+      saved: remote,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+    expect(state.draft).toEqual(remote)
+    expect(state.days).toEqual([5])
+    expect(state.time).toBe('14:30')
+    expect(state.fromText).toBeNull()
+    expect(state.remoteConflict).toBeNull()
+  })
+})
+
+describe('routine schedule editor: cross-timezone Every round-trip (#7147)', () => {
+  const SHANGHAI = 'Asia/Shanghai'
+  const HOST_UTC = 'UTC'
+  const NOW = Date.parse('2026-12-21T00:00:00Z') // Monday 08:00 Asia/Shanghai
+
+  it('preserves Asia/Shanghai timeZone across Weekly -> Every -> Weekly on a UTC remote host without 8h drift', () => {
+    const saved: Schedule = {
+      kind: 'weekly',
+      days: [1, 2, 3, 4, 5],
+      time: '09:00',
+      timeZone: SHANGHAI,
+    }
+    const expectedFirstRun = Date.parse('2026-12-21T01:00:00Z') // 09:00 Asia/Shanghai
+    expect(nextRuns(saved, NOW, { count: 1, timeZone: HOST_UTC })[0]?.at).toBe(expectedFirstRun)
+
+    let state = createScheduleEditorState({
+      schedule: saved,
+      saved,
+      hostTimeZone: HOST_UTC,
+      clockNow: NOW,
+      systemZone: SHANGHAI,
+    })
+
+    // Switch Weekly -> Every and simulate the UTC host echoing the Every schedule back.
+    const toEvery = chooseScheduleSegment(state, 'every', {
+      saved,
+      hostTimeZone: HOST_UTC,
+      liveNow: NOW,
+      systemZone: SHANGHAI,
+    })
+    expect(toEvery.emitSchedule?.kind).toBe('every')
+    state = syncExternalSchedule(toEvery.state, toEvery.emitSchedule!, {
+      saved: toEvery.emitSchedule!,
+      hostTimeZone: HOST_UTC,
+      systemZone: SHANGHAI,
+    })
+    expect(editorEditTimeZone(state, toEvery.emitSchedule!, HOST_UTC, SHANGHAI)).toBe(SHANGHAI)
+
+    // Switch Every -> Weekly: must restore Asia/Shanghai instead of falling back to UTC host zone.
+    const backToWeekly = chooseScheduleSegment(state, 'weekly', {
+      saved: toEvery.emitSchedule!,
+      hostTimeZone: HOST_UTC,
+      liveNow: NOW + 1_000,
+      systemZone: SHANGHAI,
+    })
+    expect(backToWeekly.emitSchedule).toEqual({
+      kind: 'weekly',
+      days: [1, 2, 3, 4, 5],
+      time: '09:00',
+      timeZone: SHANGHAI,
+    })
+    expect(nextRuns(backToWeekly.emitSchedule!, NOW, { count: 1, timeZone: HOST_UTC })[0]?.at).toBe(
+      expectedFirstRun,
+    )
+
+    // Switching Every -> Daily / Once / Cron also keeps Asia/Shanghai.
+    const backToEvery = chooseScheduleSegment(backToWeekly.state, 'every', {
+      saved: backToWeekly.emitSchedule!,
+      hostTimeZone: HOST_UTC,
+      liveNow: NOW + 2_000,
+      systemZone: SHANGHAI,
+    }).state
+    expect(
+      chooseScheduleSegment(backToEvery, 'daily', {
+        saved: backToEvery.draft,
+        hostTimeZone: HOST_UTC,
+        liveNow: NOW + 3_000,
+        systemZone: SHANGHAI,
+      }).state.draft,
+    ).toMatchObject({ kind: 'weekly', timeZone: SHANGHAI })
+    expect(
+      chooseScheduleSegment(backToEvery, 'once', {
+        saved: backToEvery.draft,
+        hostTimeZone: HOST_UTC,
+        liveNow: NOW + 3_000,
+        systemZone: SHANGHAI,
+      }).state.draft,
+    ).toMatchObject({ kind: 'once', timeZone: SHANGHAI })
+    expect(
+      chooseScheduleSegment(backToEvery, 'cron', {
+        saved: backToEvery.draft,
+        hostTimeZone: HOST_UTC,
+        liveNow: NOW + 3_000,
+        systemZone: SHANGHAI,
+      }).state.draft,
+    ).toMatchObject({ kind: 'cron', timeZone: SHANGHAI })
+  })
+
+  it('keeps the existing host fallback when a routine originally started as Every', () => {
+    const savedEvery: Schedule = { kind: 'every', minutes: 60, from: NOW }
+    const state = createScheduleEditorState({
+      schedule: savedEvery,
+      saved: savedEvery,
+      hostTimeZone: HOST_UTC,
+      clockNow: NOW,
+      systemZone: SHANGHAI,
+    })
+
+    const toWeekly = chooseScheduleSegment(state, 'weekly', {
+      saved: savedEvery,
+      hostTimeZone: HOST_UTC,
+      liveNow: NOW,
+      systemZone: SHANGHAI,
+    })
+    expect(toWeekly.emitSchedule).toEqual({
+      kind: 'weekly',
+      days: [1, 2, 3, 4, 5],
+      time: '09:00',
+      timeZone: HOST_UTC,
+    })
+  })
+
+  it('preserves a duplicated routine explicit timeZone across Every on New routine', () => {
+    const duplicated: Schedule = {
+      kind: 'weekly',
+      days: [1, 3, 5],
+      time: '09:00',
+      timeZone: 'America/New_York',
+    }
+    let state = createScheduleEditorState({
+      schedule: duplicated,
+      saved: null,
+      clockNow: NOW,
+      systemZone: SHANGHAI,
+    })
+
+    state = chooseScheduleSegment(state, 'every', {
+      saved: null,
+      liveNow: NOW,
+      systemZone: SHANGHAI,
+    }).state
+    state = setScheduleEveryMinutes(state, 30, {
+      saved: null,
+      liveNow: NOW,
+      systemZone: SHANGHAI,
+    }).state
+    const back = chooseScheduleSegment(state, 'weekly', {
+      saved: null,
+      liveNow: NOW,
+      systemZone: SHANGHAI,
+    })
+    expect(back.emitSchedule).toEqual({
+      kind: 'weekly',
+      days: [1, 3, 5],
+      time: '09:00',
+      timeZone: 'America/New_York',
+    })
+  })
+})
+
+describe('routine schedule editor: checking all 7 days and unchecking in Weekly (#7148)', () => {
+  const TZ = 'Asia/Shanghai'
+  const NOW = Date.parse('2026-12-21T10:00:00+08:00')
+
+  it('keeps Weekly mode editable after checking Saturday and Sunday and allows unchecking any day', () => {
+    let state = createScheduleEditorState({
+      schedule: { ...DEFAULT_SCHEDULE },
+      saved: null,
+      clockNow: NOW,
+      systemZone: TZ,
+    })
+    expect(state.segment).toBe('weekly')
+    expect(state.days).toEqual([1, 2, 3, 4, 5])
+
+    // Check Saturday (6), then Sunday (0) -> all 7 days selected.
+    const withSat = toggleScheduleWeekday(state, 6, { saved: null, liveNow: NOW, systemZone: TZ })!
+    state = withSat.state
+    expect(state.segment).toBe('weekly')
+    expect(state.days).toEqual([1, 2, 3, 4, 5, 6])
+
+    const withAllSeven = toggleScheduleWeekday(state, 0, {
+      saved: null,
+      liveNow: NOW,
+      systemZone: TZ,
+    })!
+    state = withAllSeven.state
+    expect(state.segment).toBe('weekly')
+    expect(state.days).toEqual([0, 1, 2, 3, 4, 5, 6])
+    expect(withAllSeven.emitSchedule).toEqual({
+      kind: 'weekly',
+      days: [0, 1, 2, 3, 4, 5, 6],
+      time: '09:00',
+      timeZone: TZ,
+    })
+
+    // Switching to Daily and back to Weekly still opens Weekly with all 7 weekday buttons.
+    const toDaily = chooseScheduleSegment(state, 'daily', {
+      saved: null,
+      liveNow: NOW,
+      systemZone: TZ,
+    })
+    expect(toDaily.state.segment).toBe('daily')
+
+    const backToWeekly = chooseScheduleSegment(toDaily.state, 'weekly', {
+      saved: null,
+      liveNow: NOW,
+      systemZone: TZ,
+    })
+    expect(backToWeekly.state.segment).toBe('weekly')
+    expect(backToWeekly.state.days).toEqual([0, 1, 2, 3, 4, 5, 6])
+
+    // Unchecking Sunday (0) works cleanly.
+    const uncheckedSunday = toggleScheduleWeekday(backToWeekly.state, 0, {
+      saved: null,
+      liveNow: NOW,
+      systemZone: TZ,
+    })!
+    expect(uncheckedSunday.state.segment).toBe('weekly')
+    expect(uncheckedSunday.state.days).toEqual([1, 2, 3, 4, 5, 6])
+    expect(uncheckedSunday.emitSchedule).toEqual({
+      kind: 'weekly',
+      days: [1, 2, 3, 4, 5, 6],
+      time: '09:00',
+      timeZone: TZ,
+    })
+  })
+
+  it('keeps Weekly mode open on an existing routine even after host echoes back the 7-day schedule', () => {
+    const saved: Schedule = { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00', timeZone: TZ }
+    let state = createScheduleEditorState({
+      schedule: saved,
+      saved,
+      hostTimeZone: TZ,
+      clockNow: NOW,
+      systemZone: TZ,
+    })
+
+    const t1 = toggleScheduleWeekday(state, 6, {
+      saved,
+      hostTimeZone: TZ,
+      liveNow: NOW,
+      systemZone: TZ,
+    })!
+    state = syncExternalSchedule(t1.state, t1.emitSchedule!, {
+      saved: t1.emitSchedule!,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+    const t2 = toggleScheduleWeekday(state, 0, {
+      saved: t1.emitSchedule!,
+      hostTimeZone: TZ,
+      liveNow: NOW,
+      systemZone: TZ,
+    })!
+    state = syncExternalSchedule(t2.state, t2.emitSchedule!, {
+      saved: t2.emitSchedule!,
+      hostTimeZone: TZ,
+      systemZone: TZ,
+    })
+
+    expect(state.segment).toBe('weekly')
+    expect(state.days).toEqual([0, 1, 2, 3, 4, 5, 6])
+
+    const unchecked = toggleScheduleWeekday(state, 1, {
+      saved: t2.emitSchedule!,
+      hostTimeZone: TZ,
+      liveNow: NOW,
+      systemZone: TZ,
+    })!
+    expect(unchecked.state.segment).toBe('weekly')
+    expect(unchecked.emitSchedule).toEqual({
+      kind: 'weekly',
+      days: [0, 2, 3, 4, 5, 6],
+      time: '09:00',
+      timeZone: TZ,
+    })
+  })
+
+  it('opens an existing Daily routine in Daily mode, restores default weekdays on Weekly, and forbids unchecking the last day', () => {
+    const savedDaily: Schedule = {
+      kind: 'weekly',
+      days: [0, 1, 2, 3, 4, 5, 6],
+      time: '09:00',
+      timeZone: TZ,
+    }
+    let state = createScheduleEditorState({
+      schedule: savedDaily,
+      saved: savedDaily,
+      hostTimeZone: TZ,
+      clockNow: NOW,
+      systemZone: TZ,
+    })
+    expect(state.segment).toBe('daily')
+
+    const toWeekly = chooseScheduleSegment(state, 'weekly', {
+      saved: savedDaily,
+      hostTimeZone: TZ,
+      liveNow: NOW,
+      systemZone: TZ,
+    })
+    state = toWeekly.state
+    expect(state.segment).toBe('weekly')
+    expect(state.days).toEqual([1, 2, 3, 4, 5])
+
+    // Unchecking down to a single day succeeds; unchecking the final day is ignored.
+    for (const day of [2, 3, 4, 5]) {
+      state = toggleScheduleWeekday(state, day, {
+        saved: savedDaily,
+        hostTimeZone: TZ,
+        liveNow: NOW,
+        systemZone: TZ,
+      })!.state
+    }
+    expect(state.days).toEqual([1])
+    expect(
+      toggleScheduleWeekday(state, 1, {
+        saved: savedDaily,
+        hostTimeZone: TZ,
+        liveNow: NOW,
+        systemZone: TZ,
+      }),
+    ).toBeNull()
+  })
+
+  it('treats weekday arrays as order-insensitive in schedulesEqual', () => {
+    expect(
+      schedulesEqual(
+        { kind: 'weekly', days: [5, 1, 3], time: '09:00', timeZone: TZ },
+        { kind: 'weekly', days: [1, 3, 5], time: '09:00', timeZone: TZ },
+      ),
+    ).toBe(true)
+    expect(
+      schedulesEqual(
+        { kind: 'weekly', days: [1, 3, 5], time: '09:00', timeZone: TZ },
+        { kind: 'weekly', days: [1, 3, 5], time: '09:00', timeZone: 'UTC' },
+      ),
+    ).toBe(false)
+  })
+})

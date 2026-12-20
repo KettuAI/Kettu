@@ -759,7 +759,9 @@ function NewRoutineForm({
   const [botId, setBotId] = useState<string | null>(initial.form.botId)
   const [schedule, setSchedule] = useState<Schedule>(initial.form.schedule)
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
+  const [scheduleValidatedAt, setScheduleValidatedAt] = useState<number | undefined>(undefined)
   const now = useNow()
+  const previewNow = scheduleValidatedAt !== undefined ? Math.max(now, scheduleValidatedAt) : now
 
   const markDirty = () => {
     dirtyRef.current = true
@@ -843,6 +845,7 @@ function NewRoutineForm({
     const liveWindowHost = windowHost()
     const liveFixedHost = liveWindowHost.kind === 'one' ? liveWindowHost.hostId : undefined
     const agentsState = useAgentsStore.getState()
+    const submitNow = Date.now()
     const validation = validateNewRoutineSubmission({
       fixedHost,
       liveFixedHost,
@@ -852,6 +855,8 @@ function NewRoutineForm({
       botId,
       readRoots,
       defaultHostId,
+      schedule,
+      now: submitNow,
       checkAgentAvailability: (candidateAgent, targetHost) =>
         checkHostAgentAvailability(agentsState, candidateAgent, targetHost),
       resolveBotHome,
@@ -859,7 +864,11 @@ function NewRoutineForm({
       hostOfPath,
     })
     if (!validation.ok) {
-      if (
+      if (validation.reason === 'invalid_schedule') {
+        setScheduleProblem(validation.scheduleProblem)
+        setScheduleValidatedAt(submitNow)
+        setError(t('routine.createMissingSchedule'))
+      } else if (
         validation.reason === 'project_host_mismatch' ||
         validation.reason === 'missing_project'
       ) {
@@ -1074,14 +1083,24 @@ function NewRoutineForm({
             }}
             schedule={schedule}
             savedSchedule={null}
+            {...(scheduleValidatedAt !== undefined ? { scheduleValidatedAt } : {})}
             onSchedule={(nextSchedule) => {
               markDirty()
               setSchedule(nextSchedule)
             }}
-            onScheduleProblem={setScheduleProblem}
+            onScheduleProblem={(nextProblem) => {
+              setScheduleProblem(nextProblem)
+              if (nextProblem === null) {
+                setError((current) =>
+                  current === t('routine.createMissingSchedule') ? null : current,
+                )
+              }
+            }}
           />
           <RunsCard>
-            <RunsEmpty hint={firstRunHint(schedule, now)} />
+            <RunsEmpty
+              hint={scheduleProblem ? t('runsHint.new') : firstRunHint(schedule, previewNow)}
+            />
           </RunsCard>
         </div>
       </AwayContent>
@@ -1184,6 +1203,7 @@ function RoutineFields({
   onBotId,
   schedule,
   savedSchedule,
+  scheduleValidatedAt,
   done = false,
   timeZone,
   onSchedule,
@@ -1228,6 +1248,7 @@ function RoutineFields({
   onBotId: (botId: string | null) => void
   schedule: Schedule
   savedSchedule: Schedule | null
+  scheduleValidatedAt?: number
   /** A one-time routine that has run. */
   done?: boolean
   /** Host fallback IANA time zone for existing legacy schedules that store none. */
@@ -1356,6 +1377,7 @@ function RoutineFields({
         saved={savedSchedule}
         done={done}
         {...(timeZone ? { timeZone } : {})}
+        {...(scheduleValidatedAt !== undefined ? { validatedAt: scheduleValidatedAt } : {})}
         onSchedule={onSchedule}
         {...(onScheduleProblem ? { onProblem: onScheduleProblem } : {})}
       />

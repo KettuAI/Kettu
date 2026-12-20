@@ -15,6 +15,7 @@ import {
   type Schedule,
   type TimeLimitMinutes,
 } from '@shared/routines'
+import { validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import type { AgentId } from '@shared/thread'
 
 const HOST_PREFIX = 'kettu-host:'
@@ -146,9 +147,12 @@ export type NewRoutineSubmitRejectReason =
   | 'agent_not_on_host'
   | 'bot_host_mismatch'
   | 'read_root_host_mismatch'
+  | 'invalid_schedule'
 
 export type NewRoutineSubmitValidationResult =
-  { ok: true; hostId: string | null } | { ok: false; reason: NewRoutineSubmitRejectReason }
+  | { ok: true; hostId: string | null }
+  | { ok: false; reason: Exclude<NewRoutineSubmitRejectReason, 'invalid_schedule'> }
+  | { ok: false; reason: 'invalid_schedule'; scheduleProblem: ScheduleProblem }
 
 /** Deep-copies a schedule so editing a draft never mutates a source routine or stored draft. */
 export function cloneRoutineSchedule(schedule: Schedule): Schedule {
@@ -741,6 +745,12 @@ export function validateNewRoutineSubmission(input: {
   botId: string | null
   readRoots: readonly string[]
   defaultHostId: string | null
+  /** Live schedule draft to re-validate at submission time (e.g. catching expired one-offs). */
+  schedule?: Schedule
+  /** Instant used to validate `schedule` (defaults to `Date.now()`). */
+  now?: number
+  /** Fallback IANA time zone when `schedule` carries no explicit `timeZone`. */
+  scheduleTimeZone?: string
   checkAgentAvailability?: (agentId: AgentId, hostId: string | null) => AgentAvailability
   resolveBotHome?: (botId: string) => string | null
   isHostKnown?: (hostId: string) => boolean
@@ -755,6 +765,9 @@ export function validateNewRoutineSubmission(input: {
     botId,
     readRoots,
     defaultHostId,
+    schedule,
+    now,
+    scheduleTimeZone,
     checkAgentAvailability = () => 'unknown',
     resolveBotHome = hostOfRoutineBotId,
     isHostKnown,
@@ -796,6 +809,12 @@ export function validateNewRoutineSubmission(input: {
   }
   if (readRoots.some((root) => !isReadRootValidForHost(root, hostId, hostOfPath))) {
     return { ok: false, reason: 'read_root_host_mismatch' }
+  }
+  if (schedule !== undefined) {
+    const scheduleProblem = validateSchedule(schedule, now ?? Date.now(), scheduleTimeZone)
+    if (scheduleProblem !== null) {
+      return { ok: false, reason: 'invalid_schedule', scheduleProblem }
+    }
   }
   return { ok: true, hostId }
 }

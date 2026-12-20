@@ -1068,5 +1068,41 @@ describe('routine-new-draft pre-submit validation', () => {
         isHostKnown: (id) => id === HOST_A || id === HOST_B,
       }),
     ).toEqual({ ok: false, reason: 'project_host_mismatch' })
+
+    // Re-validates live schedule at submission time so an expired one-shot is blocked (#7145).
+    expect(
+      validateNewRoutineSubmission({
+        fixedHost: null,
+        projectPath: LOCAL_PROJ_1,
+        projectChosen: true,
+        agentId: 'claude-code',
+        botId: null,
+        readRoots: [],
+        defaultHostId: null,
+        schedule: { kind: 'once', at: '2026-12-21T09:00', timeZone: 'Asia/Shanghai' },
+        now: Date.parse('2026-12-21T09:00:05+08:00'),
+        checkAgentAvailability,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: 'invalid_schedule',
+      scheduleProblem: { reason: 'past', field: 'time' },
+    })
+
+    // Future one-shot passes live submit-time validation.
+    expect(
+      validateNewRoutineSubmission({
+        fixedHost: null,
+        projectPath: LOCAL_PROJ_1,
+        projectChosen: true,
+        agentId: 'claude-code',
+        botId: null,
+        readRoots: [],
+        defaultHostId: null,
+        schedule: { kind: 'once', at: '2026-12-21T09:00', timeZone: 'Asia/Shanghai' },
+        now: Date.parse('2026-12-21T08:59:50+08:00'),
+        checkAgentAvailability,
+      }),
+    ).toEqual({ ok: true, hostId: null })
   })
 })
