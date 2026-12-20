@@ -30,6 +30,7 @@ const FORBIDDEN_TEST_PREFIXES = [
 // otherwise UI/non-core directories. Keep this list tight; new entries require a real boundary.
 const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/app/host-sessions.test.ts',
+  'src/renderer/src/features/git/use-git-data.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/features/session/composer/use-pick.test.ts',
   'src/renderer/src/features/session/composer/use-prompt-stash.test.ts',

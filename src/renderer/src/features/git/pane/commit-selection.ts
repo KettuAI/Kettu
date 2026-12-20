@@ -69,3 +69,77 @@ export function afterCommit(
   )
   return leftOut.filter((key) => remaining.has(key))
 }
+
+export type ChangesDisplayMode =
+  | { kind: 'loading' }
+  | { kind: 'error'; error: string }
+  | { kind: 'empty' }
+  | { kind: 'list'; error: string | null; listActionsPaused: boolean }
+
+/**
+ * Determines what the Changes page renders from a loaded changes snapshot:
+ * - Never hides a load error behind an empty or stale list.
+ * - Pauses list-dependent actions (such as discard) while `error` is non-null.
+ */
+export function resolveChangesDisplay(changes: {
+  data: readonly ChangedFile[] | null
+  error: string | null
+}): ChangesDisplayMode {
+  const { data, error } = changes
+  if (!data) {
+    return error !== null ? { kind: 'error', error } : { kind: 'loading' }
+  }
+  if (data.length === 0) {
+    return error !== null ? { kind: 'error', error } : { kind: 'empty' }
+  }
+  return { kind: 'list', error, listActionsPaused: error !== null }
+}
+
+export interface CommitPlanInput {
+  files: readonly ChangedFile[] | null
+  changesError: string | null
+  leftOut: readonly string[]
+  message: string
+  blocked: boolean
+  running: boolean
+}
+
+export type CommitBlockReason = 'blocked' | 'changesError' | 'noFiles' | 'emptyMessage' | 'running'
+
+export interface CommitPlan {
+  ticked: ChangedFile[]
+  total: number
+  paths: string[]
+  canCommit: boolean
+  blockReason: CommitBlockReason | null
+}
+
+/**
+ * Resolves the selected files, commit paths, and readiness for the active repository.
+ * Pauses committing whenever the changes list is unavailable (`files === null`) or failed
+ * (`changesError !== null`), preventing stale or cross-repository paths from being submitted.
+ */
+export function planCommit(input: CommitPlanInput): CommitPlan {
+  const { files, changesError, leftOut, message, blocked, running } = input
+  const total = files ? committable(files).length : 0
+  const ticked = files ? tickedFiles(files, leftOut) : []
+  const paths = changesError === null ? [...new Set(ticked.map((file) => file.path))] : []
+  const blockReason: CommitBlockReason | null = blocked
+    ? 'blocked'
+    : changesError !== null
+      ? 'changesError'
+      : !files || ticked.length === 0
+        ? 'noFiles'
+        : message.trim() === ''
+          ? 'emptyMessage'
+          : running
+            ? 'running'
+            : null
+  return {
+    ticked,
+    total,
+    paths,
+    canCommit: blockReason === null && paths.length > 0,
+    blockReason,
+  }
+}

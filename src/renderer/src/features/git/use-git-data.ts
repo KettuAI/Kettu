@@ -2,12 +2,29 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangedFile, CommitDetails, FileDiff, StashEntry } from '@shared/git'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { errorMessage, host } from '@renderer/lib/host'
+import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { diffId, diffKey, useFilesStore } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
+import { normalizeRepoPathKey } from '@renderer/stores/project-repos'
 
 export interface Loaded<T> {
   data: T | null
   error: string | null
+}
+
+const EMPTY_LOADED: Loaded<never> = { data: null, error: null }
+
+/**
+ * Builds the repository identity key used to gate stale-data retention across switches.
+ * Includes the normalized host-qualified `projectPath` plus the resolved `repoRoot` when known,
+ * so different repositories, different hosts, and nested-repo root rebinds never share stale data.
+ */
+export function changesRepoKey(projectPath: string, repoRoot: string | null | undefined): string {
+  const pathKey = normalizeRepoPathKey(projectPath)
+  if (!repoRoot) return pathKey
+  const hostId = hostOfPath(projectPath)
+  const qualifiedRoot = hostOfPath(repoRoot) === null ? onHost(hostId, repoRoot) : repoRoot
+  return `${pathKey}\0${normalizeRepoPathKey(qualifiedRoot)}`
 }
 
 export interface FileDiffState extends Loaded<FileDiff> {
@@ -157,35 +174,57 @@ export function useFileDiff(
   }
 }
 
-function loadChanges(projectPath: string, updatedAt: number): Promise<ChangedFile[]> {
-  const cached = changesCache.get(projectPath)
+/** Clears cached working-tree change lists; intended for tests. */
+export function clearChangesCache(): void {
+  changesCache.clear()
+}
+
+function loadChanges(
+  projectPath: string,
+  cacheKey: string,
+  updatedAt: number,
+): Promise<ChangedFile[]> {
+  const cached = changesCache.get(cacheKey)
   if (cached && cached.updatedAt === updatedAt) return cached.load
   const load = host('git.changes', { projectPath })
   load.catch(() => {
-    if (changesCache.get(projectPath)?.load === load) changesCache.delete(projectPath)
+    if (changesCache.get(cacheKey)?.load === load) changesCache.delete(cacheKey)
   })
-  changesCache.set(projectPath, { updatedAt, load })
+  changesCache.set(cacheKey, { updatedAt, load })
   return load
 }
 
 /**
  * Loads while `enabled`, and again whenever the project's status changes, keeping what it had
- * until the new answer arrives.
+ * until the new answer arrives -- strictly within the same repository `key`.
  */
 function useLive<T>(
   projectPath: string,
   enabled: boolean,
   load: (updatedAt: number) => Promise<T>,
   key: string,
-) {
+): Loaded<T> {
   const updatedAt = useGitStore((s) => s.status[projectPath]?.updatedAt ?? 0)
   const [state, setState] = useState<Loaded<T> & { key: string }>({ data: null, error: null, key })
+
+  let current = state
+  if (current.key !== key || (!enabled && (current.data !== null || current.error !== null))) {
+    current = { data: null, error: null, key }
+    setState(current)
+  }
+
   useEffect(() => {
     if (!enabled) return
     let live = true
     load(updatedAt).then(
       (data) => live && setState({ data, error: null, key }),
-      (error: unknown) => live && setState((s) => ({ ...s, error: errorMessage(error), key })),
+      (error: unknown) =>
+        live &&
+        setState((s) => ({
+          data: s.key === key ? s.data : null,
+          error: errorMessage(error),
+          key,
+        })),
     )
     return () => {
       live = false
@@ -193,16 +232,18 @@ function useLive<T>(
     // `load` is rebuilt every render; `key` names what it loads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, key, updatedAt])
-  return state.key === key ? state : { data: null, error: null }
+
+  return useMemo<Loaded<T>>(
+    () =>
+      enabled && current.key === key ? { data: current.data, error: current.error } : EMPTY_LOADED,
+    [enabled, key, current.key, current.data, current.error],
+  )
 }
 
 export function useChanges(projectPath: string, enabled: boolean): Loaded<ChangedFile[]> {
-  return useLive(
-    projectPath,
-    enabled,
-    (updatedAt) => loadChanges(projectPath, updatedAt),
-    projectPath,
-  )
+  const repoRoot = useGitStore((s) => s.status[projectPath]?.repo?.root ?? null)
+  const key = changesRepoKey(projectPath, repoRoot)
+  return useLive(projectPath, enabled, (updatedAt) => loadChanges(projectPath, key, updatedAt), key)
 }
 
 export interface StashListState extends Loaded<StashEntry[]> {
@@ -212,38 +253,46 @@ export interface StashListState extends Loaded<StashEntry[]> {
 /** Loads the repository's stash stack while `enabled`, refreshing on status or stash writes. */
 export function useStashes(projectPath: string, enabled: boolean): StashListState {
   const updatedAt = useGitStore((s) => s.status[projectPath]?.updatedAt ?? 0)
+  const repoRoot = useGitStore((s) => s.status[projectPath]?.repo?.root ?? null)
   const stashRevision = useGitStore((s) => s.stashRevision[projectPath] ?? 0)
+  const key = changesRepoKey(projectPath, repoRoot)
   const [manualTick, setManualTick] = useState(0)
   const [state, setState] = useState<Loaded<StashEntry[]> & { key: string }>({
     data: null,
     error: null,
-    key: projectPath,
+    key,
   })
+
+  let current = state
+  if (current.key !== key || (!enabled && (current.data !== null || current.error !== null))) {
+    current = { data: null, error: null, key }
+    setState(current)
+  }
 
   useEffect(() => {
     if (!enabled) return
     let live = true
     host('git.stashes', { projectPath }).then(
-      (data) => live && setState({ data, error: null, key: projectPath }),
+      (data) => live && setState({ data, error: null, key }),
       (error: unknown) =>
         live &&
         setState((prev) => ({
-          data: prev.key === projectPath ? prev.data : null,
+          data: prev.key === key ? prev.data : null,
           error: errorMessage(error),
-          key: projectPath,
+          key,
         })),
     )
     return () => {
       live = false
     }
-  }, [enabled, projectPath, updatedAt, stashRevision, manualTick])
+  }, [enabled, projectPath, key, updatedAt, stashRevision, manualTick])
 
   const refresh = useCallback(() => {
     setManualTick((n) => n + 1)
   }, [])
 
-  if (state.key !== projectPath) return { data: null, error: null, refresh }
-  return { data: state.data, error: state.error, refresh }
+  if (!enabled || current.key !== key) return { data: null, error: null, refresh }
+  return { data: current.data, error: current.error, refresh }
 }
 
 const NO_DELETED: ReadonlySet<string> = new Set()
@@ -399,21 +448,34 @@ export function useCommit(
   oid: string,
   enabled: boolean,
 ): Loaded<CommitDetails> {
-  const [state, setState] = useState<Loaded<CommitDetails> & { oid: string }>({
+  const key = `${normalizeRepoPathKey(projectPath)}\0${oid}`
+  const [state, setState] = useState<Loaded<CommitDetails> & { key: string }>({
     data: null,
     error: null,
-    oid,
+    key,
   })
+
+  let current = state
+  if (current.key !== key || (!enabled && (current.data !== null || current.error !== null))) {
+    current = { data: null, error: null, key }
+    setState(current)
+  }
+
   useEffect(() => {
     if (!enabled) return
     let live = true
     loadCommit(projectPath, oid).then(
-      (data) => live && setState({ data, error: null, oid }),
-      (error: unknown) => live && setState({ data: null, error: errorMessage(error), oid }),
+      (data) => live && setState({ data, error: null, key }),
+      (error: unknown) => live && setState({ data: null, error: errorMessage(error), key }),
     )
     return () => {
       live = false
     }
-  }, [enabled, projectPath, oid])
-  return state.oid === oid ? state : { data: null, error: null }
+  }, [enabled, projectPath, oid, key])
+
+  return useMemo<Loaded<CommitDetails>>(
+    () =>
+      enabled && current.key === key ? { data: current.data, error: current.error } : EMPTY_LOADED,
+    [enabled, key, current.key, current.data, current.error],
+  )
 }
