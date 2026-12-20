@@ -3667,6 +3667,7 @@ async function start(): Promise<void> {
     account.retryAvatar()
     relayToken.resume()
     remoteHost.resume()
+    externalBrowser.probeExtensionsOnResume()
   }
   clockJump = watchClockJump((jumpMs) => {
     log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)

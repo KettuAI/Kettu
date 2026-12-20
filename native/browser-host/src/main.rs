@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CONNECT_FILE_ENV: &str = "KETTU_BROWSER_CONNECT_FILE";
@@ -239,57 +239,173 @@ fn json_escape(input: &str) -> String {
     out
 }
 
-fn build_host_info_frame(detection: HostBrowserDetection) -> String {
+#[derive(Debug, Clone, Copy)]
+struct HostRunContext {
+    started_at: Instant,
+    pid: u32,
+}
+
+impl HostRunContext {
+    fn uptime_ms(&self) -> u64 {
+        u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
+enum RelayError {
+    Read(io::Error),
+    Write(io::Error),
+}
+
+struct OfflineError {
+    initiator: &'static str,
+    reason: &'static str,
+    message: String,
+    io_kind: Option<io::ErrorKind>,
+}
+
+fn build_host_info_frame(detection: HostBrowserDetection, pid: u32) -> String {
     match detection.wire_browser_id() {
         Some(browser_id) => format!(
-            r#"{{"type":"hostInfo","hostVersion":"{}","hostBrowserId":"{}"}}"#,
+            r#"{{"type":"hostInfo","hostVersion":"{}","hostBrowserId":"{}","pid":{}}}"#,
             json_escape(HOST_VERSION),
             json_escape(browser_id),
+            pid,
         ),
         None => format!(
-            r#"{{"type":"hostInfo","hostVersion":"{}"}}"#,
+            r#"{{"type":"hostInfo","hostVersion":"{}","pid":{}}}"#,
             json_escape(HOST_VERSION),
+            pid,
         ),
     }
 }
 
-fn emit_offline(ipc_path: &str, error: &str) {
-    let msg = format!(
-        r#"{{"type":"host_offline","hostVersion":"{}","ipcPath":"{}","error":"{}"}}"#,
+fn build_host_closing_frame(
+    initiator: &str,
+    reason: &str,
+    exit_code: i32,
+    uptime_ms: u64,
+    pid: u32,
+    io_kind: Option<io::ErrorKind>,
+) -> String {
+    match io_kind {
+        Some(kind) => format!(
+            r#"{{"type":"hostClosing","hostVersion":"{}","initiator":"{}","reason":"{}","ioKind":"{:?}","exitCode":{},"uptimeMs":{},"pid":{}}}"#,
+            json_escape(HOST_VERSION),
+            json_escape(initiator),
+            json_escape(reason),
+            kind,
+            exit_code,
+            uptime_ms,
+            pid,
+        ),
+        None => format!(
+            r#"{{"type":"hostClosing","hostVersion":"{}","initiator":"{}","reason":"{}","exitCode":{},"uptimeMs":{},"pid":{}}}"#,
+            json_escape(HOST_VERSION),
+            json_escape(initiator),
+            json_escape(reason),
+            exit_code,
+            uptime_ms,
+            pid,
+        ),
+    }
+}
+
+fn build_host_offline_frame(
+    ipc_path: &str,
+    error: &str,
+    initiator: &str,
+    reason: &str,
+    exit_code: i32,
+    uptime_ms: u64,
+    pid: u32,
+) -> String {
+    format!(
+        r#"{{"type":"host_offline","hostVersion":"{}","ipcPath":"{}","error":"{}","initiator":"{}","reason":"{}","exitCode":{},"uptimeMs":{},"pid":{}}}"#,
         json_escape(HOST_VERSION),
         json_escape(ipc_path),
         json_escape(error),
+        json_escape(initiator),
+        json_escape(reason),
+        exit_code,
+        uptime_ms,
+        pid,
+    )
+}
+
+fn log_disconnect_stderr(
+    ctx: HostRunContext,
+    initiator: &str,
+    reason: &str,
+    exit_code: i32,
+    io_kind: Option<io::ErrorKind>,
+) {
+    let uptime_ms = ctx.uptime_ms();
+    let mut stderr = io::stderr().lock();
+    let _ = match io_kind {
+        Some(kind) => writeln!(
+            stderr,
+            "[kettu-browser-host] disconnect pid={} uptime_ms={} initiator={} reason={} io_kind={:?} exit_code={}",
+            ctx.pid, uptime_ms, initiator, reason, kind, exit_code
+        ),
+        None => writeln!(
+            stderr,
+            "[kettu-browser-host] disconnect pid={} uptime_ms={} initiator={} reason={} exit_code={}",
+            ctx.pid, uptime_ms, initiator, reason, exit_code
+        ),
+    };
+}
+
+fn emit_offline(
+    ipc_path: &str,
+    error: &str,
+    ctx: HostRunContext,
+    initiator: &str,
+    reason: &str,
+    exit_code: i32,
+) {
+    let msg = build_host_offline_frame(
+        ipc_path,
+        error,
+        initiator,
+        reason,
+        exit_code,
+        ctx.uptime_ms(),
+        ctx.pid,
     );
     let mut stdout = io::stdout().lock();
     let _ = write_frame(&mut stdout, msg.as_bytes());
 }
 
-fn relay_frames<R, W>(mut rx: R, mut tx: W) -> io::Result<()>
+fn relay_frames<R, W>(mut rx: R, mut tx: W) -> Result<(), RelayError>
 where
     R: Read,
     W: Write,
 {
-    while let Some(frame) = read_frame(&mut rx)? {
+    loop {
+        let Some(frame) = read_frame(&mut rx).map_err(RelayError::Read)? else {
+            return Ok(());
+        };
         if frame.is_empty() {
             continue;
         }
-        write_frame(&mut tx, &frame)?;
+        write_frame(&mut tx, &frame).map_err(RelayError::Write)?;
     }
-    Ok(())
 }
 
 fn relay_bidirectional<R, W, F>(
     reader_stream: R,
-    writer_stream: W,
+    mut writer_stream: W,
     shutdown_stream: F,
     ipc_label: &str,
-) -> Result<(), String>
+    ctx: HostRunContext,
+) -> Result<(), OfflineError>
 where
     R: Read + Send + 'static,
     W: Write,
     F: FnOnce(),
 {
-    // 区分“浏览器主动关闭 stdin”与“Kettu 服务端断开 IPC socket”，确保仅有一侧触发 host_offline。
+    // Attribute shutdown accurately between browser stdio and Kettu desktop IPC so only one side
+    // owns teardown and neither side mislabels a broken pipe.
     let shutdown_claimed = Arc::new(AtomicBool::new(false));
     let reader_claimed = Arc::clone(&shutdown_claimed);
     let label = ipc_label.to_string();
@@ -300,28 +416,97 @@ where
             relay_frames(reader_stream, stdout.lock())
         };
         if !reader_claimed.swap(true, Ordering::AcqRel) {
-            // Kettu 服务端先断开连接时，主线程可能仍阻塞在 stdin.read_exact() 上：
-            // 立即写入 host_offline 并退出进程，让扩展触发 onDisconnect 并释放 Windows 文件锁。
-            let reason = match sock_res {
-                Ok(()) => "Kettu desktop closed the IPC connection".to_string(),
-                Err(err) => format!("Kettu desktop IPC connection closed: {err}"),
-            };
-            emit_offline(&label, &reason);
-            std::process::exit(0);
+            match sock_res {
+                Ok(()) => {
+                    // Desktop closed the IPC socket while stdin may still block in read_exact().
+                    // Emit host_offline and exit immediately so the extension triggers onDisconnect
+                    // and Windows releases the binary file lock.
+                    let error = "Kettu desktop closed the IPC connection";
+                    emit_offline(&label, error, ctx, "desktop", "desktop_ipc_eof", 0);
+                    log_disconnect_stderr(ctx, "desktop", "desktop_ipc_eof", 0, None);
+                    std::process::exit(0);
+                }
+                Err(RelayError::Read(err)) => {
+                    let error = format!("Kettu desktop IPC connection closed: {err}");
+                    emit_offline(&label, &error, ctx, "desktop", "desktop_ipc_read_error", 0);
+                    log_disconnect_stderr(
+                        ctx,
+                        "desktop",
+                        "desktop_ipc_read_error",
+                        0,
+                        Some(err.kind()),
+                    );
+                    std::process::exit(0);
+                }
+                Err(RelayError::Write(err)) => {
+                    // Writing to browser stdout failed (e.g. BrokenPipe): do not write again to
+                    // stdout or blame desktop IPC.
+                    log_disconnect_stderr(
+                        ctx,
+                        "browser",
+                        "browser_stdout_error",
+                        0,
+                        Some(err.kind()),
+                    );
+                    std::process::exit(0);
+                }
+            }
         }
     });
 
     let stdin = io::stdin();
-    let stdin_res = relay_frames(stdin.lock(), writer_stream);
+    let stdin_res = relay_frames(stdin.lock(), &mut writer_stream);
     let claimed = !shutdown_claimed.swap(true, Ordering::AcqRel);
-    shutdown_stream();
-    let _ = to_stdout.join();
 
     if claimed {
-        if let Err(err) = stdin_res {
-            return Err(format!("Kettu desktop IPC connection closed: {err}"));
+        match stdin_res {
+            Ok(()) => {
+                // Browser closed Native Messaging stdin cleanly; notify desktop before shutting
+                // down the IPC socket so disconnect logs attribute the closure to the browser.
+                let closing = build_host_closing_frame(
+                    "browser",
+                    "browser_stdin_eof",
+                    0,
+                    ctx.uptime_ms(),
+                    ctx.pid,
+                    None,
+                );
+                let _ = write_frame(&mut writer_stream, closing.as_bytes());
+                log_disconnect_stderr(ctx, "browser", "browser_stdin_eof", 0, None);
+                shutdown_stream();
+                let _ = to_stdout.join();
+                return Ok(());
+            }
+            Err(RelayError::Read(err)) => {
+                let closing = build_host_closing_frame(
+                    "browser",
+                    "browser_stdin_error",
+                    0,
+                    ctx.uptime_ms(),
+                    ctx.pid,
+                    Some(err.kind()),
+                );
+                let _ = write_frame(&mut writer_stream, closing.as_bytes());
+                log_disconnect_stderr(ctx, "browser", "browser_stdin_error", 0, Some(err.kind()));
+                shutdown_stream();
+                let _ = to_stdout.join();
+                return Ok(());
+            }
+            Err(RelayError::Write(err)) => {
+                shutdown_stream();
+                let _ = to_stdout.join();
+                return Err(OfflineError {
+                    initiator: "desktop",
+                    reason: "desktop_ipc_write_error",
+                    message: format!("Kettu desktop IPC connection closed: {err}"),
+                    io_kind: Some(err.kind()),
+                });
+            }
         }
     }
+
+    shutdown_stream();
+    let _ = to_stdout.join();
     Ok(())
 }
 
@@ -330,25 +515,43 @@ fn run_tcp(
     token: &str,
     ipc_label: &str,
     host_browser: HostBrowserDetection,
-) -> Result<(), String> {
+    ctx: HostRunContext,
+) -> Result<(), OfflineError> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut writer_stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-        .map_err(|err| format!("cannot connect to Kettu desktop: {err}"))?;
+    let mut writer_stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|err| {
+        OfflineError {
+            initiator: "host",
+            reason: "connect_failed",
+            message: format!("cannot connect to Kettu desktop: {err}"),
+            io_kind: Some(err.kind()),
+        }
+    })?;
     let _ = writer_stream.set_nodelay(true);
 
-    // 首帧携带 token 完成本地桥接进程向 Kettu 桌面端的鉴权握手。
+    // Send the auth token as the first frame to authenticate against Kettu desktop.
     let auth = format!(r#"{{"type":"auth","token":"{}"}}"#, json_escape(token));
-    write_frame(&mut writer_stream, auth.as_bytes())
-        .map_err(|err| format!("auth handshake failed: {err}"))?;
+    write_frame(&mut writer_stream, auth.as_bytes()).map_err(|err| OfflineError {
+        initiator: "desktop",
+        reason: "auth_handshake_failed",
+        message: format!("auth handshake failed: {err}"),
+        io_kind: Some(err.kind()),
+    })?;
 
-    // 上报本地规范化后的宿主浏览器枚举标识（向后兼容旧版桌面端，不包含本机路径）。
-    let host_info = build_host_info_frame(host_browser);
-    write_frame(&mut writer_stream, host_info.as_bytes())
-        .map_err(|err| format!("hostInfo handshake failed: {err}"))?;
+    // Report normalized host browser identity and host PID (no local paths).
+    let host_info = build_host_info_frame(host_browser, ctx.pid);
+    write_frame(&mut writer_stream, host_info.as_bytes()).map_err(|err| OfflineError {
+        initiator: "desktop",
+        reason: "host_info_handshake_failed",
+        message: format!("hostInfo handshake failed: {err}"),
+        io_kind: Some(err.kind()),
+    })?;
 
-    let reader_stream = writer_stream
-        .try_clone()
-        .map_err(|err| format!("clone tcp stream failed: {err}"))?;
+    let reader_stream = writer_stream.try_clone().map_err(|err| OfflineError {
+        initiator: "host",
+        reason: "clone_stream_failed",
+        message: format!("clone tcp stream failed: {err}"),
+        io_kind: Some(err.kind()),
+    })?;
     let shutdown_handle = writer_stream.try_clone().ok();
 
     relay_bidirectional(
@@ -360,6 +563,7 @@ fn run_tcp(
             }
         },
         ipc_label,
+        ctx,
     )
 }
 
@@ -368,18 +572,30 @@ fn run_unix(
     path: &Path,
     ipc_label: &str,
     host_browser: HostBrowserDetection,
-) -> Result<(), String> {
-    let mut writer_stream = UnixStream::connect(path)
-        .map_err(|err| format!("cannot connect to Kettu desktop: {err}"))?;
+    ctx: HostRunContext,
+) -> Result<(), OfflineError> {
+    let mut writer_stream = UnixStream::connect(path).map_err(|err| OfflineError {
+        initiator: "host",
+        reason: "connect_failed",
+        message: format!("cannot connect to Kettu desktop: {err}"),
+        io_kind: Some(err.kind()),
+    })?;
 
-    // 上报本地规范化后的宿主浏览器枚举标识（向后兼容旧版桌面端，不包含本机路径）。
-    let host_info = build_host_info_frame(host_browser);
-    write_frame(&mut writer_stream, host_info.as_bytes())
-        .map_err(|err| format!("hostInfo handshake failed: {err}"))?;
+    // Report normalized host browser identity and host PID (no local paths).
+    let host_info = build_host_info_frame(host_browser, ctx.pid);
+    write_frame(&mut writer_stream, host_info.as_bytes()).map_err(|err| OfflineError {
+        initiator: "desktop",
+        reason: "host_info_handshake_failed",
+        message: format!("hostInfo handshake failed: {err}"),
+        io_kind: Some(err.kind()),
+    })?;
 
-    let reader_stream = writer_stream
-        .try_clone()
-        .map_err(|err| format!("clone unix stream failed: {err}"))?;
+    let reader_stream = writer_stream.try_clone().map_err(|err| OfflineError {
+        initiator: "host",
+        reason: "clone_stream_failed",
+        message: format!("clone unix stream failed: {err}"),
+        io_kind: Some(err.kind()),
+    })?;
     let shutdown_handle = writer_stream.try_clone().ok();
 
     relay_bidirectional(
@@ -391,15 +607,21 @@ fn run_unix(
             }
         },
         ipc_label,
+        ctx,
     )
 }
 
 fn main() -> ExitCode {
+    let ctx = HostRunContext {
+        started_at: Instant::now(),
+        pid: std::process::id(),
+    };
     let host_browser = detect_host_browser();
     let endpoint = match resolve_endpoint() {
         Ok(ep) => ep,
         Err((ipc_path, err)) => {
-            emit_offline(&ipc_path, &err);
+            emit_offline(&ipc_path, &err, ctx, "host", "resolve_endpoint_failed", 0);
+            log_disconnect_stderr(ctx, "host", "resolve_endpoint_failed", 0, None);
             return ExitCode::SUCCESS;
         }
     };
@@ -407,12 +629,13 @@ fn main() -> ExitCode {
     let ipc_label = endpoint.display_path();
     let res = match endpoint {
         #[cfg(unix)]
-        Endpoint::Unix { path } => run_unix(&path, &ipc_label, host_browser),
-        Endpoint::Tcp { port, token } => run_tcp(port, &token, &ipc_label, host_browser),
+        Endpoint::Unix { path } => run_unix(&path, &ipc_label, host_browser, ctx),
+        Endpoint::Tcp { port, token } => run_tcp(port, &token, &ipc_label, host_browser, ctx),
     };
 
     if let Err(err) = res {
-        emit_offline(&ipc_label, &err);
+        emit_offline(&ipc_label, &err.message, ctx, err.initiator, err.reason, 0);
+        log_disconnect_stderr(ctx, err.initiator, err.reason, 0, err.io_kind);
     }
     ExitCode::SUCCESS
 }
@@ -461,24 +684,31 @@ mod tests {
     }
 
     #[test]
-    fn builds_sanitized_host_info_frames() {
+    fn builds_sanitized_host_info_and_closing_frames() {
         assert_eq!(
-            build_host_info_frame(HostBrowserDetection::Known(
-                browser_identity::BrowserId::Vivaldi
-            )),
+            build_host_info_frame(
+                HostBrowserDetection::Known(browser_identity::BrowserId::Vivaldi),
+                4242,
+            ),
             format!(
-                r#"{{"type":"hostInfo","hostVersion":"{HOST_VERSION}","hostBrowserId":"vivaldi"}}"#
+                r#"{{"type":"hostInfo","hostVersion":"{HOST_VERSION}","hostBrowserId":"vivaldi","pid":4242}}"#
             )
         );
         assert_eq!(
-            build_host_info_frame(HostBrowserDetection::Unknown),
+            build_host_info_frame(HostBrowserDetection::Unknown, 4242),
             format!(
-                r#"{{"type":"hostInfo","hostVersion":"{HOST_VERSION}","hostBrowserId":"unknown"}}"#
+                r#"{{"type":"hostInfo","hostVersion":"{HOST_VERSION}","hostBrowserId":"unknown","pid":4242}}"#
             )
         );
         assert_eq!(
-            build_host_info_frame(HostBrowserDetection::Unavailable),
-            format!(r#"{{"type":"hostInfo","hostVersion":"{HOST_VERSION}"}}"#)
+            build_host_info_frame(HostBrowserDetection::Unavailable, 4242),
+            format!(r#"{{"type":"hostInfo","hostVersion":"{HOST_VERSION}","pid":4242}}"#)
+        );
+        assert_eq!(
+            build_host_closing_frame("browser", "browser_stdin_eof", 0, 1234, 4242, None),
+            format!(
+                r#"{{"type":"hostClosing","hostVersion":"{HOST_VERSION}","initiator":"browser","reason":"browser_stdin_eof","exitCode":0,"uptimeMs":1234,"pid":4242}}"#
+            )
         );
     }
 

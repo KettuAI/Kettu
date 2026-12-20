@@ -40,6 +40,13 @@ class MockExtensionClient {
   readonly detachedTabs: number[] = []
   readonly protocolLog: { method: string; tabId: number; kind?: string }[] = []
   readonly receivedStates: unknown[] = []
+  readonly receivedWelcomes: Record<string, unknown>[] = []
+  readonly receivedPings: number[] = []
+  readonly receivedPongs: number[] = []
+  dropPings = false
+  pingDelayMs = 0
+  dropTabsList = false
+  socketClosed = false
   failNextAttachError: string | null = null
   failNextIdleOverlayUpdates = 0
   readonly failNavigateUrls = new Map<string, string>()
@@ -76,7 +83,12 @@ class MockExtensionClient {
   hello(
     instanceId = 'profile-work',
     profileName = 'Work',
-    overrides?: { browserName?: string; browserId?: string },
+    overrides?: {
+      browserName?: string
+      browserId?: string
+      extensionVersion?: string
+      reconnect?: Record<string, unknown>
+    },
   ): void {
     this.send({
       type: 'hello',
@@ -85,8 +97,9 @@ class MockExtensionClient {
       browserName: overrides?.browserName ?? 'Google Chrome',
       ...(overrides?.browserId ? { browserId: overrides.browserId } : {}),
       browserVersion: '144.0.7500.12',
-      extensionVersion: '0.1.0',
+      extensionVersion: overrides?.extensionVersion ?? '0.1.0',
       extensionId: 'icabonnjfbldjdjdlidaagfclkhgakhe',
+      ...(overrides?.reconnect ? { reconnect: overrides.reconnect } : {}),
     })
   }
 
@@ -95,16 +108,38 @@ class MockExtensionClient {
   }
 
   private wireSocket(): void {
+    this.socket.on('close', () => {
+      this.socketClosed = true
+    })
     this.socket.on('data', (chunk: Buffer) => {
       for (const raw of this.decoder.push(chunk)) {
         const msg = this.reassembler.push(raw) as Record<string, unknown> | null
         if (!msg) continue
-        if (msg.type === 'stateSync' || msg.type === 'welcome') {
+        if (msg.type === 'welcome') {
+          this.receivedWelcomes.push(msg)
+          this.receivedStates.push(msg.state)
+          continue
+        }
+        if (msg.type === 'stateSync') {
           this.receivedStates.push(msg.state)
           continue
         }
         if (msg.type === 'ping') {
-          this.send({ type: 'pong', ts: msg.ts })
+          const ts = Number(msg.ts)
+          this.receivedPings.push(ts)
+          if (!this.dropPings) {
+            if (this.pingDelayMs > 0) {
+              setTimeout(() => {
+                if (!this.socket.destroyed) this.send({ type: 'pong', ts })
+              }, this.pingDelayMs)
+            } else {
+              this.send({ type: 'pong', ts })
+            }
+          }
+          continue
+        }
+        if (msg.type === 'pong') {
+          this.receivedPongs.push(Number(msg.ts))
           continue
         }
         if (msg.type === 'req') {
@@ -120,6 +155,7 @@ class MockExtensionClient {
 
   private handleReq(id: number, method: string, params: Record<string, unknown>): void {
     if (method === 'tabs.list') {
+      if (this.dropTabsList) return
       this.send({ type: 'reply', id, ok: true, result: { tabs: [...this.tabs.values()] } })
       return
     }
@@ -2839,5 +2875,370 @@ describe('ExtensionServer multi-instance socket protection (#5593)', () => {
       expect.stringContaining('Could not register Native Messaging host: EPERM: rename failed'),
     )
     expect((await external.status()).nativeHostRegistered).toBe(false)
+  })
+
+  it('keeps idle connections warm with periodic heartbeats, echoes extension pings, and warns on slow pongs (#7243)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-hb-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const logs: Array<{ level: string; message: string; data?: Record<string, unknown> }> = []
+
+    const server = new ExtensionServer({
+      appVersion: '0.1.88',
+      transport: 'tcp',
+      connectFilePath: join(dir, 'browser-host.txt'),
+      heartbeatIntervalMs: 60,
+      heartbeatTimeoutMs: 250,
+      maxMissedHeartbeats: 2,
+      slowPingWarnMs: 50,
+      events: {
+        log: (level, message, data) => logs.push({ level, message, data }),
+      },
+    })
+    await server.start()
+    cleanups.push(() => server.close())
+
+    const ext = new MockExtensionClient()
+    ext.pingDelayMs = 65
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.send({ type: 'hostInfo', hostVersion: '0.1.0', hostBrowserId: 'edge', pid: 43210 })
+    ext.hello('edge-idle', 'Default', { browserId: 'edge', browserName: 'Microsoft Edge' })
+
+    await vi.waitFor(() => {
+      expect(ext.receivedWelcomes).toHaveLength(1)
+      expect(ext.receivedPings.length).toBeGreaterThanOrEqual(2)
+    })
+    expect(ext.receivedWelcomes[0]!.heartbeatIntervalMs).toBe(60)
+    expect(server.listConnections()).toHaveLength(1)
+    expect(server.getConnection('edge-idle')?.hostPid).toBe(43210)
+    expect(
+      logs.some(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.message === 'Slow extension heartbeat ping' &&
+          entry.data?.instanceId === 'edge-idle',
+      ),
+    ).toBe(true)
+
+    // Bidirectional keepalive: extension-initiated ping receives a matching pong from desktop.
+    ext.send({ type: 'ping', ts: 987654 })
+    await vi.waitFor(() => {
+      expect(ext.receivedPongs).toContain(987654)
+    })
+
+    // Same-millisecond concurrent pings do not overwrite each other's waiters.
+    const conn = server.getConnection('edge-idle')!
+    ext.pingDelayMs = 0
+    const [p1, p2] = await Promise.all([conn.ping(500), conn.ping(500)])
+    expect(p1).toBeGreaterThanOrEqual(0)
+    expect(p2).toBeGreaterThanOrEqual(0)
+  })
+
+  it('evicts unresponsive half-open connections on missed heartbeats and rejects in-flight pings immediately on close (#7243)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-evict-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const onExtensionConnectionsChanged = vi.fn()
+    const logs: Array<{ level: string; message: string }> = []
+
+    const external = new ExternalBrowserManager({
+      env: {
+        platform: 'darwin',
+        home: dir,
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      },
+      appVersion: '0.1.88',
+      settings: () => ({ ...DEFAULT_SETTINGS }),
+      control: () => IDLE_CONTROL,
+      isInjecting: () => false,
+      gateControl: () => Promise.resolve(),
+      checkOrigin: async () => 'allow',
+      needsOriginApproval: () => false,
+      watchTarget: vi.fn(),
+      reattachedTarget: vi.fn(),
+      forgetTarget: vi.fn(),
+      dialogOpened: vi.fn(),
+      userTakeOver: vi.fn(),
+      userHandBack: vi.fn(),
+      userAnswerAsk: vi.fn(),
+      agentTabClosed: vi.fn(),
+      onExtensionConnectionsChanged,
+      onSessionState: vi.fn(),
+      log: (level, message) => logs.push({ level, message }),
+      registerHost: async () => ({
+        hostPath: '/tmp/kettu-browser-host',
+        registeredBrowsers: ['Microsoft Edge'],
+        error: null,
+      }),
+      extensionServerOptions: {
+        transport: 'tcp',
+        connectFilePath: join(dir, 'browser-host.txt'),
+        heartbeatIntervalMs: 40,
+        heartbeatTimeoutMs: 60,
+        maxMissedHeartbeats: 2,
+      },
+    })
+    await external.startExtensionHost()
+    cleanups.push(() => external.shutdown())
+    const server = external.getExtensionServer()
+
+    const ext = new MockExtensionClient()
+    ext.dropPings = true
+    await ext.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => ext.close())
+    ext.hello('edge-frozen', 'Default', { browserId: 'edge', browserName: 'Microsoft Edge' })
+
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(1)
+    })
+
+    // Start an in-flight long ping (5s) and verify eviction rejects it immediately instead of
+    // hanging for 5 full seconds.
+    const conn = server.getConnection('edge-frozen')!
+    const startedAt = Date.now()
+    const pendingPing = conn.ping(5_000)
+
+    await expect(pendingPing).rejects.toThrow(/heartbeat timed out/i)
+    expect(Date.now() - startedAt).toBeLessThan(1_500)
+    expect(server.listConnections()).toHaveLength(0)
+    expect((await external.status()).extensionInstances).toHaveLength(0)
+    expect(onExtensionConnectionsChanged).toHaveBeenCalledWith('disconnect')
+    expect(server.getLastDisconnect('edge-frozen')?.info).toMatchObject({
+      initiator: 'desktop',
+      reason: 'heartbeat_timeout',
+      missedHeartbeats: 2,
+    })
+    expect(
+      logs.some(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.message.includes('initiator=desktop') &&
+          entry.message.includes('reason=heartbeat_timeout'),
+      ),
+    ).toBe(true)
+    await vi.waitFor(() => {
+      expect(ext.socketClosed).toBe(true)
+    })
+  })
+
+  it('evicts wedged connections on manual ping timeout and records browser hostClosing + reconnect gap diagnostics (#7243)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-diag-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const onExtensionConnectionsChanged = vi.fn()
+    const logs: Array<{ level: string; message: string }> = []
+
+    const external = new ExternalBrowserManager({
+      env: {
+        platform: 'darwin',
+        home: dir,
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      },
+      appVersion: '0.1.88',
+      settings: () => ({ ...DEFAULT_SETTINGS }),
+      control: () => IDLE_CONTROL,
+      isInjecting: () => false,
+      gateControl: () => Promise.resolve(),
+      checkOrigin: async () => 'allow',
+      needsOriginApproval: () => false,
+      watchTarget: vi.fn(),
+      reattachedTarget: vi.fn(),
+      forgetTarget: vi.fn(),
+      dialogOpened: vi.fn(),
+      userTakeOver: vi.fn(),
+      userHandBack: vi.fn(),
+      userAnswerAsk: vi.fn(),
+      agentTabClosed: vi.fn(),
+      onExtensionConnectionsChanged,
+      onSessionState: vi.fn(),
+      log: (level, message) => logs.push({ level, message }),
+      registerHost: async () => ({
+        hostPath: '/tmp/kettu-browser-host',
+        registeredBrowsers: ['Microsoft Edge'],
+        error: null,
+      }),
+      extensionPingTimeoutMs: 60,
+      extensionServerOptions: {
+        transport: 'tcp',
+        connectFilePath: join(dir, 'browser-host.txt'),
+        heartbeatIntervalMs: 0,
+      },
+    })
+    await external.startExtensionHost()
+    cleanups.push(() => external.shutdown())
+    const server = external.getExtensionServer()
+
+    // 1. Browser closes Native Messaging stdin -> kettu-browser-host sends hostClosing -> desktop
+    // attributes disconnect to browser with exact exitCode/pid and logs reconnectGapMs on return.
+    const firstClient = new MockExtensionClient()
+    await firstClient.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => firstClient.close())
+    firstClient.send({ type: 'hostInfo', hostVersion: '0.1.0', hostBrowserId: 'edge', pid: 9693 })
+    firstClient.hello('edge-default', 'Default', {
+      browserId: 'edge',
+      browserName: 'Microsoft Edge',
+      extensionVersion: '0.1.6',
+    })
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(1)
+    })
+
+    firstClient.send({
+      type: 'hostClosing',
+      hostVersion: '0.1.0',
+      initiator: 'browser',
+      reason: 'browser_stdin_eof',
+      exitCode: 0,
+      uptimeMs: 119_000,
+      pid: 9693,
+    })
+    firstClient.close()
+
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(0)
+    })
+    expect(server.getLastDisconnect('edge-default')?.info).toMatchObject({
+      initiator: 'browser',
+      reason: 'browser_stdin_eof',
+      exitCode: 0,
+      hostPid: 9693,
+      hostUptimeMs: 119_000,
+    })
+
+    // Reconnect with a new host PID and extension reconnect diagnostic report.
+    const secondClient = new MockExtensionClient()
+    secondClient.dropPings = true
+    await secondClient.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => secondClient.close())
+    secondClient.send({ type: 'hostInfo', hostVersion: '0.1.0', hostBrowserId: 'edge', pid: 12872 })
+    secondClient.hello('edge-default', 'Default', {
+      browserId: 'edge',
+      browserName: 'Microsoft Edge',
+      extensionVersion: '0.1.6',
+      reconnect: {
+        initiator: 'browser',
+        reason: 'service_worker_terminated',
+        gapMs: 250,
+        trigger: 'alarm',
+        swRestarted: true,
+      },
+    })
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(1)
+    })
+    expect(
+      logs.some(
+        (entry) =>
+          entry.message.includes('Extension connected: Microsoft Edge · Default') &&
+          entry.message.includes('pid=12872') &&
+          entry.message.includes('reconnectGapMs=') &&
+          entry.message.includes('extReason=service_worker_terminated') &&
+          entry.message.includes('swRestarted=true'),
+      ),
+    ).toBe(true)
+
+    // 2. Manual ping timing out evicts the wedged connection immediately and updates status.
+    const pingRes = await external.pingExtensionInstance('edge-default')
+    expect(pingRes.ok).toBe(false)
+    expect(server.listConnections()).toHaveLength(0)
+    expect((await external.status()).extensionInstances).toHaveLength(0)
+    expect(onExtensionConnectionsChanged).toHaveBeenCalledWith('disconnect')
+    expect(server.getLastDisconnect('edge-default')?.info).toMatchObject({
+      initiator: 'desktop',
+      reason: 'manual_ping_timeout',
+    })
+  })
+
+  it('evicts a wedged connection when tabs.list times out and recovers seamlessly on fast reconnect (#7243)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-ext-tabs-recover-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+
+    const external = new ExternalBrowserManager({
+      env: {
+        platform: 'darwin',
+        home: dir,
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      },
+      appVersion: '0.1.88',
+      settings: () => ({
+        ...DEFAULT_SETTINGS,
+        browser: { ...DEFAULT_SETTINGS.browser, defaultEngine: 'extension' },
+      }),
+      control: () => IDLE_CONTROL,
+      isInjecting: () => false,
+      gateControl: () => Promise.resolve(),
+      checkOrigin: async () => 'allow',
+      needsOriginApproval: () => false,
+      watchTarget: vi.fn(),
+      reattachedTarget: vi.fn(),
+      forgetTarget: vi.fn(),
+      dialogOpened: vi.fn(),
+      userTakeOver: vi.fn(),
+      userHandBack: vi.fn(),
+      userAnswerAsk: vi.fn(),
+      agentTabClosed: vi.fn(),
+      onSessionState: vi.fn(),
+      log: vi.fn(),
+      registerHost: async () => ({
+        hostPath: '/tmp/kettu-browser-host',
+        registeredBrowsers: ['Microsoft Edge'],
+        error: null,
+      }),
+      extensionTabsListTimeoutMs: 60,
+      extensionTimeoutProbeMs: 50,
+      extensionReconnectWaitMs: 600,
+      extensionServerOptions: {
+        transport: 'tcp',
+        connectFilePath: join(dir, 'browser-host.txt'),
+        heartbeatIntervalMs: 0,
+      },
+    })
+    await external.startExtensionHost()
+    cleanups.push(() => external.shutdown())
+    const server = external.getExtensionServer()
+
+    // Connect a healthy client first so initial refreshExtensionTabs succeeds, then wedge it.
+    const wedged = new MockExtensionClient()
+    await wedged.connectTcp(server.port!, server.authToken!)
+    cleanups.push(() => wedged.close())
+    wedged.hello('edge-recover', 'Default', { browserId: 'edge', browserName: 'Microsoft Edge' })
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(1)
+    })
+
+    wedged.dropTabsList = true
+    wedged.dropPings = true
+
+    // Simulate the extension fast-reconnecting right after desktop evicts the wedged connection.
+    const recovered = new MockExtensionClient()
+    recovered.tabs.set(42, {
+      tabId: 42,
+      windowId: 1,
+      title: 'Recovered Edge Tab',
+      url: 'https://example.com',
+      active: true,
+      groupId: 77,
+      inKettuGroup: true,
+    })
+    cleanups.push(() => recovered.close())
+
+    const tabsPromise = external.tabs('s-recover', { action: 'list' })
+    await vi.waitFor(() => {
+      expect(server.listConnections()).toHaveLength(0)
+    })
+    await recovered.connectTcp(server.port!, server.authToken!)
+    recovered.hello('edge-recover', 'Default', { browserId: 'edge', browserName: 'Microsoft Edge' })
+
+    const res = await tabsPromise
+    expect(res.text).toContain('The browser’s tabs:')
+    expect(server.listConnections()).toHaveLength(1)
+    expect(server.getLastDisconnect('edge-recover')?.info).toMatchObject({
+      initiator: 'desktop',
+      reason: 'request_timeout_probe_failed',
+    })
   })
 })
