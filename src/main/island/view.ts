@@ -3,13 +3,12 @@
 // every word in the current language. The helper sorts, counts and words nothing itself.
 
 import { basename, isAbsolute, relative } from 'node:path'
-import {
-  isActivelyRunning,
-  type AgentOptions,
-  type AgentStatus,
-  type PlanProgress,
-  type SessionActivity,
-  type SessionSummary,
+import type {
+  AgentOptions,
+  AgentStatus,
+  PlanProgress,
+  SessionActivity,
+  SessionSummary,
 } from '@shared/agent-host'
 import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
@@ -18,11 +17,13 @@ import type { PendingRequest, PendingTool } from '@shared/pending-requests'
 import type { LimitView } from '@shared/plan-limits'
 import { endingWindow, expiryOf, knownExpiry } from '@shared/prompt-cache'
 import {
+  activeSubagentCount,
   groupSessions,
+  isGroupRunning,
   listed,
   needsYou,
   reachedLimit,
-  runningSubagents,
+  runningSubagentCounts,
   sessionModel,
 } from '@shared/session-groups'
 import type { AgentId, PermissionKind, ToolKind } from '@shared/thread'
@@ -554,6 +555,7 @@ function buildRow(
   now: number,
   requests: { requests: PendingRequest[]; askedAt: Record<string, number> } | undefined,
   hostsById: ReadonlyMap<string, HostState>,
+  runningSubagentCount: number,
 ): IslandRow {
   const agent = state.agents.get(summary.agentId)
   const options = state.options.get(summary.agentId)
@@ -561,7 +563,7 @@ function buildRow(
   const waiting = needsYou(summary)
   const status: IslandStatus = waiting
     ? 'waiting'
-    : isActivelyRunning(summary)
+    : isGroupRunning(summary, runningSubagentCount)
       ? 'running'
       : summary.status === 'starting'
         ? 'starting'
@@ -631,8 +633,6 @@ function buildRow(
     ? null
     : knownExpiry(expiryOf(summary.agentId, summary.cache, summary.model, agent?.account ?? null))
   const phase = turnRuns ? phaseOf(summary) : null
-  // Hidden for an offline host, as the sidebar's badge is: what it last said is stale.
-  const running = state.host?.offline ? 0 : runningSubagents(state.sessions.values(), summary.id)
   return {
     key: rowKey(state, summary.id),
     sessionId: summary.id,
@@ -667,7 +667,12 @@ function buildRow(
         }
       : null,
     subagents:
-      running > 0 ? { running, text: islandT('line.subagents', { count: running }) } : null,
+      runningSubagentCount > 0
+        ? {
+            running: runningSubagentCount,
+            text: islandT('line.subagents', { count: runningSubagentCount }),
+          }
+        : null,
     limit: limit ? { label: limitLabel(limit), resetsAt: limit.resetsAt } : null,
     phase,
     cache: expiry
@@ -737,12 +742,27 @@ export function buildView(
 ): BuiltView {
   const owners = new Map<SessionSummary, HostState>()
   const hostsById = new Map<string, HostState>()
+  const subagentCountsByHost = new Map<HostState, Map<string, number>>()
   for (const state of hosts) {
     if (state.host) hostsById.set(state.host.id, state)
+    // Hidden for an offline host, as the sidebar's badge is: what it last said is stale.
+    subagentCountsByHost.set(
+      state,
+      state.host?.offline ? new Map() : runningSubagentCounts(state.sessions.values()),
+    )
     for (const summary of state.sessions.values()) owners.set(summary, state)
   }
+  const subagentCountOf = (summary: SessionSummary): number => {
+    const state = owners.get(summary)
+    if (!state || state.host?.offline) return 0
+    return activeSubagentCount(summary, subagentCountsByHost.get(state)?.get(summary.id) ?? 0)
+  }
   const all = [...owners.keys()]
-  const groups = groupSessions(all, { finished: FINISHED_ROWS, recent: 0 })
+  const groups = groupSessions(all, {
+    finished: FINISHED_ROWS,
+    recent: 0,
+    subagentCount: subagentCountOf,
+  })
   const shown = [...groups.needsYou, ...groups.running, ...groups.finished]
   const taken = new Set(shown)
   const idle = all
@@ -768,6 +788,7 @@ export function buildView(
       now,
       waiting,
       hostsById,
+      subagentCountOf(summary),
     )
     rows.push(row)
     rowMap.set(row.key, { hostKey: state.key, sessionId: summary.id })

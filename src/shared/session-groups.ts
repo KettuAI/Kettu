@@ -3,6 +3,7 @@
 
 import {
   isActivelyRunning,
+  isWaitingBackground,
   type AgentOptions,
   type AgentStatus,
   type PlanLimit,
@@ -71,19 +72,75 @@ export function runningSubagents(summaries: Iterable<SessionSummary>, parentId: 
   return running
 }
 
+/** Counts running non-archived sub-agents per `parentId` in a single pass. */
+export function runningSubagentCounts(summaries: Iterable<SessionSummary>): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const s of summaries) {
+    if (s.origin === 'subagent' && s.parentId && !s.archivedAt && subagentRunning(s)) {
+      counts.set(s.parentId, (counts.get(s.parentId) ?? 0) + 1)
+    }
+  }
+  return counts
+}
+
+/**
+ * Active sub-agent count for a parent session, combining live child sub-agent summaries and
+ * `stillRunning.subagents` so older hosts (without `stillRunning`) and Swarm/nested delegation
+ * stay consistent while pure background commands, monitors, and timers remain at 0.
+ */
+export function activeSubagentCount(
+  summary: Pick<SessionSummary, 'stillRunning'>,
+  listedSubagents: number,
+): number {
+  const listedCount =
+    Number.isFinite(listedSubagents) && listedSubagents > 0 ? Math.floor(listedSubagents) : 0
+  const reportedRaw = summary.stillRunning?.subagents
+  const reportedCount =
+    typeof reportedRaw === 'number' && Number.isFinite(reportedRaw) && reportedRaw > 0
+      ? Math.floor(reportedRaw)
+      : 0
+  return Math.max(listedCount, reportedCount)
+}
+
+/**
+ * Whether a session counts as running in session groups, Dynamic Island, and island snapshots:
+ * either its own turn is actively running, or it is in `waiting_background` while explicitly
+ * waiting on active sub-agents (keeping pure background daemon commands, monitors, and timers
+ * idle).
+ */
+export function isGroupRunning(
+  summary: Pick<SessionSummary, 'status' | 'phase'>,
+  subagentCount = 0,
+): boolean {
+  if (isActivelyRunning(summary)) return true
+  return isWaitingBackground(summary) && subagentCount > 0
+}
+
 /**
  * The groups: what waits for the user, what runs, what finished out of view, and while none of
  * these has a session, the latest sessions. `finished` and `recent` cap their groups.
  */
 export function groupSessions(
   summaries: readonly SessionSummary[],
-  rows: { finished?: number; recent?: number } = {},
+  rows: {
+    finished?: number
+    recent?: number
+    /** Optional host-scoped / offline-aware active sub-agent count override. */
+    subagentCount?: (summary: SessionSummary) => number
+  } = {},
 ): SessionGroups {
+  const subagentCounts = rows.subagentCount ? null : runningSubagentCounts(summaries)
+  const isRunning = (summary: SessionSummary): boolean => {
+    const count = rows.subagentCount
+      ? rows.subagentCount(summary)
+      : activeSubagentCount(summary, subagentCounts!.get(summary.id) ?? 0)
+    return isGroupRunning(summary, count)
+  }
   const shown = summaries.filter(listed).sort(newestFirst)
   const waiting = shown.filter(needsYou)
-  const running = shown.filter((s) => !needsYou(s) && isActivelyRunning(s))
+  const running = shown.filter((s) => !needsYou(s) && isRunning(s))
   const finished = shown
-    .filter((s) => !needsYou(s) && !isActivelyRunning(s))
+    .filter((s) => !needsYou(s) && !isRunning(s))
     .filter((s) => s.attention === 'unread' || s.attention === 'error')
     .slice(0, rows.finished ?? FINISHED_ROWS)
   const busy = waiting.length + running.length + finished.length > 0
