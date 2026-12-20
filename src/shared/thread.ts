@@ -1256,6 +1256,48 @@ export function commandQualifier(origin: CommandOrigin): string {
   return origin.kind === 'plugin' ? origin.name : 'user'
 }
 
+/**
+ * The qualified invocation name of a Kettu file command: `qualifier:name`, or
+ * `qualifier:name#pluginId` when multiple commands share `qualifier:name`.
+ */
+export function qualifiedCommandName(
+  name: string,
+  origin: CommandOrigin,
+  disambiguate = false,
+): string {
+  const qualified = `${commandQualifier(origin)}:${name}`
+  return disambiguate && origin.kind === 'plugin' && origin.id !== ''
+    ? `${qualified}#${origin.id}`
+    : qualified
+}
+
+/** Parsed components of a typed slash command token (without its leading `/`). */
+export interface ParsedCommandInvocation {
+  qualifier: string | null
+  name: string
+  pluginId: string | null
+}
+
+/**
+ * Splits a slash command token (without its leading `/`) into optional qualifier, command name,
+ * and optional disambiguating plugin id (`qualifier:name#pluginId`).
+ */
+export function parseCommandInvocation(token: string): ParsedCommandInvocation {
+  const colon = token.indexOf(':')
+  if (colon <= 0) return { qualifier: null, name: token, pluginId: null }
+  const qualifier = token.slice(0, colon)
+  const rest = token.slice(colon + 1)
+  const hash = rest.indexOf('#')
+  if (hash > 0 && hash < rest.length - 1) {
+    return {
+      qualifier,
+      name: rest.slice(0, hash),
+      pluginId: rest.slice(hash + 1),
+    }
+  }
+  return { qualifier, name: rest, pluginId: null }
+}
+
 /** Where a command in the slash list comes from; `kettu` is one the app itself provides. */
 export type CommandSource = CommandOrigin | { kind: 'kettu' }
 

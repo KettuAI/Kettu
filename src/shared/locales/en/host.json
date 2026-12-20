@@ -2072,6 +2072,7 @@
   "commands": {
     "missingArguments": "/{{command}} wasn’t sent. It needs a value for {{names}}, typed after it.",
     "notSent": "/{{command}} wasn’t sent. It needs {{items}}.",
+    "ambiguous": "/{{command}} wasn’t sent. More than one plugin provides it; use {{options}}.",
     "missing": {
       "skill": "the skill {{name}}, which isn’t installed",
       "mcp": "the MCP server {{name}}, which isn’t installed"
