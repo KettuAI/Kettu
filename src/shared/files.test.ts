@@ -18,13 +18,17 @@ import {
   isHostFilePreviewDirty,
   isMarkdownPath,
   isMarkdownRendered,
+  mergeRootFileSearchResults,
   nextFilesDrawerOpenOnWidthChange,
+  resolveFileSearchView,
   resolveMovedPairs,
   resolveOpenFileTarget,
+  resolveSettledFileSearch,
   shouldReloadHostBrowserDir,
   shouldRestoreCutClipboard,
   type FileContent,
   type HostFsEntry,
+  type RootFileSearchState,
 } from './files'
 
 describe('folderEntryCount', () => {
@@ -1063,5 +1067,211 @@ describe('formatFileMatchPreview (#7251)', () => {
     expect(formatFileMatchPreview('abcdef', 'absent', 1)).toBe('…')
     expect(formatFileMatchPreview(`x${'😀'.repeat(20)}`, 'absent', 4)).toBe('x😀…')
     expect(formatFileMatchPreview(`x${'😀'.repeat(20)}`, 'absent', 4).isWellFormed()).toBe(true)
+  })
+})
+
+describe('multi-root content search partial failures (#7249)', () => {
+  const left = { path: '/workspace/left', label: 'left' }
+  const right = { path: '/workspace/right', label: 'right' }
+  const extra = { path: '/workspace/extra', label: 'extra' }
+  const formatError = (reason: unknown) =>
+    reason instanceof Error ? reason.message : String(reason)
+
+  it('preserves partialError on zero-hit multi-root searches when one or more roots fail', () => {
+    const scopeKey = '/workspace/left\0/workspace/left\0/workspace/right'
+    const settled: PromiseSettledResult<{
+      root: typeof left
+      result: { matches: { path: string; line: number; text: string }[]; truncated: boolean }
+    }>[] = [
+      { status: 'fulfilled', value: { root: left, result: { matches: [], truncated: false } } },
+      { status: 'rejected', reason: new Error('not_found') },
+    ]
+
+    const state = resolveSettledFileSearch('unique', settled, formatError, scopeKey)
+    expect(state).toEqual({
+      status: 'done',
+      query: 'unique',
+      scopeKey,
+      result: { matches: [], truncated: false },
+      partialError: true,
+    })
+    expect(resolveFileSearchView('unique', state, scopeKey)).toEqual({
+      kind: 'empty',
+      partialError: true,
+    })
+
+    // Multiple failed roots with one surviving zero-hit root also keep partialError visible.
+    const multiFailed = resolveSettledFileSearch(
+      'unique',
+      [
+        { status: 'rejected', reason: new Error('not_found') },
+        { status: 'fulfilled', value: { root: left, result: { matches: [], truncated: false } } },
+        { status: 'rejected', reason: new Error('permission_denied') },
+      ],
+      formatError,
+    )
+    expect(resolveFileSearchView('unique', multiFailed)).toEqual({
+      kind: 'empty',
+      partialError: true,
+    })
+
+    // Nullish rejection reasons still count as a partial failure.
+    const nullishRejected = resolveSettledFileSearch(
+      'unique',
+      [
+        { status: 'fulfilled', value: { root: left, result: { matches: [], truncated: false } } },
+        { status: 'rejected', reason: undefined },
+      ],
+      formatError,
+    )
+    expect(resolveFileSearchView('unique', nullishRejected)).toEqual({
+      kind: 'empty',
+      partialError: true,
+    })
+  })
+
+  it('shows surviving matches together with partialError and truncation when a root fails with >=1 hits', () => {
+    const match = { path: 'a.txt', line: 1, text: 'normal' }
+    const state = resolveSettledFileSearch(
+      'normal',
+      [
+        {
+          status: 'fulfilled',
+          value: { root: left, result: { matches: [match], truncated: true } },
+        },
+        { status: 'rejected', reason: new Error('not_found') },
+      ],
+      formatError,
+    )
+    expect(state).toEqual({
+      status: 'done',
+      query: 'normal',
+      result: { matches: [{ ...match, root: left }], truncated: true },
+      partialError: true,
+    })
+    expect(resolveFileSearchView('normal', state)).toEqual({
+      kind: 'results',
+      matches: [{ ...match, root: left }],
+      truncated: true,
+      partialError: true,
+    })
+  })
+
+  it('returns a failed state with the first error when every root fails', () => {
+    const state = resolveSettledFileSearch(
+      'unique',
+      [
+        { status: 'rejected', reason: new Error('left not_found') },
+        { status: 'rejected', reason: new Error('right not_found') },
+      ],
+      formatError,
+    )
+    expect(state).toEqual({
+      status: 'failed',
+      query: 'unique',
+      error: 'left not_found',
+    })
+    expect(resolveFileSearchView('unique', state)).toEqual({
+      kind: 'failed',
+      error: 'left not_found',
+    })
+  })
+
+  it('keeps zero-hit empty state free of partialError when all roots succeed', () => {
+    const state = resolveSettledFileSearch(
+      'absent',
+      [
+        { status: 'fulfilled', value: { root: left, result: { matches: [], truncated: false } } },
+        { status: 'fulfilled', value: { root: right, result: { matches: [], truncated: false } } },
+      ],
+      formatError,
+    )
+    expect(state).toEqual({
+      status: 'done',
+      query: 'absent',
+      result: { matches: [], truncated: false },
+      partialError: false,
+    })
+    expect(resolveFileSearchView('absent', state)).toEqual({
+      kind: 'empty',
+      partialError: false,
+    })
+  })
+
+  it('merges matches across all succeeding roots without partialError', () => {
+    const leftMatch = { path: 'a.txt', line: 1, text: 'hit left' }
+    const extraMatch = { path: 'c.txt', line: 4, text: 'hit extra' }
+    expect(
+      mergeRootFileSearchResults([
+        { root: left, result: { matches: [leftMatch], truncated: false } },
+        { root: right, result: { matches: [], truncated: false } },
+        { root: extra, result: { matches: [extraMatch], truncated: true } },
+      ]),
+    ).toEqual({
+      matches: [
+        { ...leftMatch, root: left },
+        { ...extraMatch, root: extra },
+      ],
+      truncated: true,
+    })
+
+    const state = resolveSettledFileSearch(
+      'hit',
+      [
+        {
+          status: 'fulfilled',
+          value: { root: left, result: { matches: [leftMatch], truncated: false } },
+        },
+        {
+          status: 'fulfilled',
+          value: { root: extra, result: { matches: [extraMatch], truncated: false } },
+        },
+      ],
+      formatError,
+    )
+    expect(resolveFileSearchView('hit', state)).toEqual({
+      kind: 'results',
+      matches: [
+        { ...leftMatch, root: left },
+        { ...extraMatch, root: extra },
+      ],
+      truncated: false,
+      partialError: false,
+    })
+  })
+
+  it('handles hint, searching, and stale query or root-scope transitions cleanly', () => {
+    const scopeA = '/workspace/left\0/workspace/left\0/workspace/right'
+    const scopeB = '/workspace/left\0/workspace/left'
+    const idle: RootFileSearchState<typeof left> = { status: 'idle' }
+    expect(resolveFileSearchView('', idle, scopeA)).toEqual({ kind: 'hint' })
+    expect(resolveFileSearchView('unique', idle, scopeA)).toEqual({ kind: 'searching' })
+
+    const partialEmpty = resolveSettledFileSearch(
+      'unique',
+      [
+        { status: 'fulfilled', value: { root: left, result: { matches: [], truncated: false } } },
+        { status: 'rejected', reason: new Error('not_found') },
+      ],
+      formatError,
+      scopeA,
+    )
+    // Changing query or workspace roots shows searching until the fresh search settles.
+    expect(resolveFileSearchView('normal', partialEmpty, scopeA)).toEqual({ kind: 'searching' })
+    expect(resolveFileSearchView('unique', partialEmpty, scopeB)).toEqual({ kind: 'searching' })
+
+    // A stale all-roots-failed state must not leak across a newer query or root scope.
+    const failed = resolveSettledFileSearch(
+      'unique',
+      [{ status: 'rejected', reason: new Error('not_found') }],
+      formatError,
+      scopeA,
+    )
+    expect(resolveFileSearchView('unique', failed, scopeA)).toEqual({
+      kind: 'failed',
+      error: 'not_found',
+    })
+    expect(resolveFileSearchView('normal', failed, scopeA)).toEqual({ kind: 'searching' })
+    expect(resolveFileSearchView('unique', failed, scopeB)).toEqual({ kind: 'searching' })
   })
 })
