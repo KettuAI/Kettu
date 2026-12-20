@@ -2601,6 +2601,38 @@ li[data-row-exit='dust'] > * {
 .kettu-plan-pop__row:is(:hover, :focus-visible) {
   background: var(--bg-selected);
 }
+.kettu-plan-pop__switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 24px;
+  height: 14px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--switch-off);
+  cursor: pointer;
+  transition: background-color var(--duration-sm) ease;
+}
+.kettu-plan-pop__switch::after {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--switch-thumb);
+  box-shadow: var(--switch-thumb-shadow);
+  transform: translateX(0);
+  transition: transform var(--duration-sm) ease;
+}
+.kettu-plan-pop__switch[aria-checked='true'] {
+  background: var(--switch-on);
+}
+.kettu-plan-pop__switch[aria-checked='true']::after {
+  transform: translateX(10px);
+}
+.kettu-plan-pop__switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
 .ui-as-user-action__dot.kettu-remote-dot {
   top: auto;
   bottom: 5px;

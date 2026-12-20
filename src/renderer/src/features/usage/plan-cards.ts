@@ -1,4 +1,5 @@
 import type { AgentStatus, PlanLimit, ProviderBalance } from '@shared/agent-host'
+import type { MergedQuotaProvenance, ReconciledExternalCard } from '@shared/external-quotas'
 import type { AgentId, HarnessId } from '@shared/thread'
 import {
   collectAccountPlaces,
@@ -119,6 +120,59 @@ export interface UsageCard {
    * explicitly.
    */
   showHostLabel: boolean
+  /** Canonical brand token for external quota cards (used for brand mark rendering). */
+  externalBrand?: string | null
+  /** External quota source metadata when this card originates from a plugin or HTTP provider. */
+  externalSource?: {
+    sourceKey: string
+    kind: 'plugin' | 'provider'
+    title: string
+    pooledCount: number | null
+    activeRoute: boolean
+    error: string | null
+  }
+  /** Contributing sources recorded by global N-to-1 deduplication. */
+  provenance?: readonly MergedQuotaProvenance[]
+  /** Number of external cards absorbed into this card by global deduplication. */
+  mergedExternalCount?: number
+}
+
+/** Converts one reconciled external quota card into the unified `UsageCard` presentation model. */
+export function externalUsageCard(entry: ReconciledExternalCard, now: number): UsageCard {
+  const { hostId, card, provenance } = entry
+  const rings = cardRings(card.limits, now)
+  const unmeasured = card.limits.filter((l) => l.usedPercent === null && l.amount !== undefined)
+  const hasData = rings.length > 0 || unmeasured.length > 0 || card.balances.length > 0
+  const state: CardState = card.state === 'error' ? 'failed' : hasData ? 'ready' : 'notYet'
+  const mergedExternalCount = Math.max(0, provenance.length - 1)
+  return {
+    key: `${hostId ?? ''}\0${card.key}`,
+    agentId: (card.brand ?? 'custom') as AgentId,
+    harnessId: (card.brand ?? 'custom') as HarnessId,
+    hostId,
+    name: card.title,
+    email: null,
+    plan: card.tier,
+    tier: card.tier,
+    rings,
+    ...(unmeasured.length > 0 ? { unmeasured } : {}),
+    balances: card.balances,
+    state,
+    readAt: card.observedAt,
+    places: [],
+    resets: null,
+    showHostLabel: false,
+    externalBrand: card.brand,
+    externalSource: {
+      sourceKey: card.sourceKey,
+      kind: card.sourceKind,
+      title: card.sourceTitle,
+      pooledCount: card.pooled?.count ?? null,
+      activeRoute: card.route?.active === true,
+      error: card.error,
+    },
+    ...(provenance.length > 1 ? { provenance, mergedExternalCount } : {}),
+  }
 }
 
 /** How the page's own read of a card's limits went, by the card's key. */

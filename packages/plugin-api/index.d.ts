@@ -952,6 +952,22 @@ export interface KettuCalls {
     result: UsageLimitsListResult
   }
   /**
+   * Needs `providers.read`: returns sanitized summaries of configured Model Providers on this host
+   * (id, name, presetId, isLocal, endpoints, enabled model ids — never API keys or custom headers).
+   */
+  'providers.list': {
+    args: []
+    result: PluginProviderSummary[]
+  }
+  /**
+   * For plugins declaring `quotaSource`: notifies the host (throttled to at most once every 5 s)
+   * that cached external quota cards should be re-read.
+   */
+  'quota.invalidate': {
+    args: []
+    result: { accepted: boolean }
+  }
+  /**
    * Needs `projects.add`: asks the user in a confirmation card to add a local folder as a Kettu
    * sidebar project. Unsafe paths (roots, system/secret/Kettu directories, traversal, symlink
    * escapes) are refused before showing a card. Already-registered active projects return
@@ -1544,6 +1560,8 @@ export interface KettuEvents {
   'memory.update': MemoryBackendUpdateRequest
   /** `memoryBackend` hook: delete an existing memory entry by ID. */
   'memory.delete': MemoryBackendDeleteRequest
+  /** `quotaSource` hook: read external quota cards (10,000 ms hard deadline). */
+  'quota.read': QuotaSourceReadRequest
 }
 
 export interface Attachment {
@@ -1581,6 +1599,7 @@ export interface KettuHookResults {
   'memory.create': MemoryBackendWriteResult
   'memory.update': MemoryBackendWriteResult
   'memory.delete': MemoryBackendDeleteResult
+  'quota.read': ExternalQuotaResponse
 }
 
 /**
@@ -1647,6 +1666,7 @@ export type PluginPermission =
   | 'remote.forward'
   | 'desktop.control'
   | 'usage.read'
+  | 'providers.read'
   | 'projects.add'
   | `network:${string}`
 
@@ -1841,6 +1861,88 @@ export interface KettuPluginExtension {
   syncBackend?: PluginManifestSyncBackend
   /** Pluggable memory backend declaration (requires `script`). */
   memoryBackend?: PluginManifestMemoryBackend
+  /** Pluggable external quota source declaration (requires `script`). */
+  quotaSource?: PluginManifestQuotaSource
+}
+
+/** Manifest declaration for `extensions["sh.kettu"].quotaSource`. */
+export interface PluginManifestQuotaSource {
+  /** Short stable identifier (`^[a-z][a-z0-9-]{0,39}$`). */
+  id: string
+  /** Localized display title shown in Usage › Plan quota and Marketplace. */
+  title: PluginLocaleTexts
+  /** Optional localized description. */
+  description?: PluginLocaleTexts
+  /** Optional minimum refresh interval in seconds (clamped by host to `[15, 3600]`). */
+  minRefreshSeconds?: number
+}
+
+/** Sanitized Model Provider summary returned by `providers.list` (never contains secrets). */
+export interface PluginProviderSummary {
+  id: string
+  name: string
+  kind: 'preset' | 'custom' | 'local' | 'plugin'
+  presetId: string | null
+  isLocal: boolean
+  endpoints: Partial<Record<'anthropic' | 'chat' | 'responses' | 'gemini', string>>
+  models: string[]
+}
+
+/** Payload delivered to a `quotaSource` plugin's `quota.read` hook. */
+export interface QuotaSourceReadRequest {
+  reason: 'open' | 'manual' | 'poll' | 'invalidate'
+  force: boolean
+  now: number
+}
+
+/** One quota window inside an external quota card. */
+export interface ExternalQuotaWindow {
+  window: string
+  label: string
+  usedPercent: number | null
+  resetsAt: number | null
+  state: 'ok' | 'warning' | 'reached'
+  observedAt: number
+  amount?: { used: number; total: number; unit: string }
+  models?: string[]
+  extraUsage?: true
+}
+
+/** One balance entry inside an external quota card. */
+export interface ExternalQuotaBalance {
+  label: string
+  amount: number
+  currency: string
+}
+
+/** One external quota card returned by `quota.read` (schema v1). */
+export interface ExternalQuotaCardInput {
+  id: string
+  title: string
+  brand?: string | null
+  tier?: string | null
+  pooled?: { count: number } | null
+  /**
+   * Optional SHA-256 hex of `kettu:quota-account:v1\0<canonicalBrand>\0<email.toLowerCase()>`
+   * computed with `kettu.call('crypto.sha256', ...)` for zero-PII N-to-1 deduplication.
+   */
+  accountIdentityHash?: string | null
+  limits: ExternalQuotaWindow[]
+  balances?: ExternalQuotaBalance[]
+  state?: 'ready' | 'stale' | 'error'
+  error?: string | null
+  observedAt: number
+  route?: {
+    providerId?: string | null
+    active?: boolean
+  } | null
+}
+
+/** Standard v1 response returned by `quota.read` hooks and HTTP `GET /v1/kettu/quotas`. */
+export interface ExternalQuotaResponse {
+  version: 1
+  nextRefreshSeconds?: number
+  cards: ExternalQuotaCardInput[]
 }
 
 /** Agent Plugins 顶层 `plugin.json` 清单类型定义。 */

@@ -522,6 +522,10 @@
         "name": "查看屏幕并控制键鼠",
         "description": "在明确开启远程桌面后，采集此电脑屏幕画面并注入鼠标、滚轮与键盘输入。"
       },
+      "providersRead": {
+        "name": "查看已配置的模型 API",
+        "description": "仅读取模型服务商的脱敏摘要（名称、端点地址与模型列表），绝不包含 API key 或自定义请求头。"
+      },
       "usageRead": {
         "name": "读取订阅额度快照",
         "description": "只读访问已缓存的订阅额度快照（脱敏账号标识、套餐名称、已用/剩余比例与重置时间），不包含邮箱、凭证，也不会额外请求服务商。"
@@ -573,6 +577,8 @@
       "actionsNote": "列在搜索里",
       "syncBackend": "云同步存储后端：{{title}}",
       "syncBackendNote": "可在「设置 › 云同步」中选择作为端到端加密存储后端",
+      "quotaSource": "外部额度数据源：{{title}}",
+      "quotaSourceNote": "以只读方式在「用量 › 套餐额度」与侧边栏额度环中展示外部额度",
       "memoryBackend": "记忆提供方：{{title}}",
       "memoryBackendNote": "支持{{layers}}记忆；可在「设置 › 记忆」中启用",
       "connects": "连接到哪里",
@@ -757,6 +763,9 @@
       "sync": "设置 › 云同步",
       "syncProvider": "云同步存储后端",
       "openSync": "打开云同步设置",
+      "quota": "用量 › 套餐额度",
+      "quotaSource": "外部额度数据源",
+      "openQuota": "查看套餐额度",
       "memory": "设置 › 记忆",
       "memoryProvider": "记忆提供方",
       "memoryProviderNote": "{{title}} · {{layers}}",

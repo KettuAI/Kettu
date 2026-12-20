@@ -411,6 +411,8 @@ import {
 } from './plugin-runtime/network'
 import { PluginStorage } from './plugin-runtime/storage'
 import { PluginMemoryBackendDispatcher } from './plugin-runtime/memory-backend'
+import { PluginQuotaSourceDispatcher } from './plugin-runtime/quota-source'
+import { ExternalQuotaRegistry } from './external-quotas'
 import { PluginSyncBackendDispatcher } from './plugin-runtime/sync-backend'
 import { AgentHostSyncBridge } from './sync-bridge'
 import { PluginTools } from './plugin-runtime/tools'
@@ -1303,6 +1305,13 @@ export class AgentHost {
         hostId: () => os.hostname(),
         cachedLimits: (agentId) => this.agents.cachedUsageLimits(agentId),
       },
+      providers: {
+        list: () => this.providerLibrary.list(),
+      },
+      quota: {
+        hasQuotaSource: (pluginId) => this.plugins.quotaSourceOf(pluginId) !== null,
+        onInvalidate: (pluginId) => this.externalQuotas.invalidatePlugin(pluginId),
+      },
       projects: this.pluginProjectAdds,
     }),
     onStatus: (statuses, dropped = []) => {
@@ -1326,6 +1335,7 @@ export class AgentHost {
       // read during the unregister -> register window.
       if (!this.pluginScripts.syncing) {
         this.memory.invalidateOverviewCache()
+        this.externalQuotas?.reconcileSources()
         this.hub.broadcast({ type: 'plugins.changed' })
       }
     },
@@ -1414,6 +1424,15 @@ export class AgentHost {
     memoryBackendOf: (pluginId) => this.plugins.memoryBackendOf(pluginId),
     log: (level, message) => writeLog(level, 'plugins', message),
   })
+  /** Dispatcher for pluggable `quotaSource` plugins. */
+  private readonly pluginQuotaSources = new PluginQuotaSourceDispatcher({
+    client: this.readyPluginHost,
+    quotaSourceOf: (pluginId) => this.plugins.quotaSourceOf(pluginId, this.settings.locale),
+    log: (level, message) => writeLog(level, 'plugins', message),
+    redact: (text) => this.redactPluginLog(text),
+  })
+  /** Unified registry for external quota sources (Tier 2 `quotaSource` plugins + HTTP `quotaSpec`). */
+  private readonly externalQuotas: ExternalQuotaRegistry
   private lastProcesses = '[]'
   private sentFolders: string | null = null
   private activityTimer: NodeJS.Timeout | null = null
@@ -2069,6 +2088,7 @@ export class AgentHost {
     this.agentProvidersStore = agentProvidersFile(options.userDataPath, log)
     this.providerLibrary.onChange(() => {
       this.agents?.refreshProviderStates()
+      this.externalQuotas?.reconcileSources()
       this.hub.broadcast({ type: 'providers.changed' })
     })
     this.star = new GitHubStar({
@@ -2450,6 +2470,17 @@ export class AgentHost {
       dispatcher: this.pluginMemoryBackends,
     })
     this.memory.onChange(() => this.hub.broadcast({ type: 'memory.changed' }))
+    this.externalQuotas = new ExternalQuotaRegistry({
+      locale: () => this.settings.locale,
+      pluginQuotaSources: (locale) => this.plugins.quotaSources(locale),
+      readPluginQuota: (pluginId, reason, force) =>
+        this.pluginQuotaSources.read(pluginId, reason, force),
+      listProviders: () => this.providerLibrary.list(),
+      providerSecretKey: (providerId) => this.providerLibrary.getSecretKey(providerId),
+      fetchFn: net,
+      log: (level, message) => writeLog(level, 'usage', message),
+    })
+    this.externalQuotas.onChange(() => this.hub.broadcast({ type: 'usage.externalQuotasChanged' }))
     this.workflowLibrary = new WorkflowLibrary({
       dir: path.join(options.userDataPath, 'workflows'),
       approvedDir: path.join(options.userDataPath, 'workflow-approved'),
@@ -7689,6 +7720,7 @@ export class AgentHost {
 
     const seq = ++this.pluginSyncSeq
     this.memory.invalidateOverviewCache()
+    this.externalQuotas?.reconcileSources()
     void this.pluginScripts.sync(this.plugins.scripts()).then(() => {
       if (seq !== this.pluginSyncSeq) return
       this.pushPluginState()
@@ -11761,6 +11793,8 @@ export class AgentHost {
       'usage.sync': () => this.usage.sync(),
       'usage.reimport': ({ agentId }) => this.usage.reimport(agentId),
       'usage.clearRecord': () => this.usage.clearRecord(),
+      'usage.externalQuotas': () => this.externalQuotas.snapshot(),
+      'usage.refreshExternalQuotas': (params) => this.externalQuotas.refresh(params ?? undefined),
       'artifacts.list': async ({ deleted }) => {
         const [list, synced, office] = await Promise.all([
           artifacts.list({ deleted: deleted ?? false }),

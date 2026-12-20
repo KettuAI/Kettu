@@ -5,6 +5,11 @@
 import satisfies from 'semver/functions/satisfies'
 import validRange from 'semver/ranges/valid'
 import {
+  EXTERNAL_QUOTA_LIMITS,
+  PLUGIN_QUOTA_SOURCE_ID,
+  type PluginQuotaSourceDecl,
+} from '@shared/external-quotas'
+import {
   PLUGIN_API_VERSIONS,
   PLUGIN_FORMAT,
   PLUGIN_METADATA_LIMITS,
@@ -117,6 +122,7 @@ const KETTU_FIELDS = new Set([
   'botChannels',
   'syncBackend',
   'memoryBackend',
+  'quotaSource',
 ])
 const MAX_TEXT = 2_000
 const MAX_ABOUT = 4_000
@@ -142,6 +148,7 @@ const LINK_FIELDS = new Set(['id', 'patterns', 'icon'])
 const CHANNEL_FIELDS = new Set(['id', 'title', 'description'])
 const SYNC_BACKEND_FIELDS = new Set(['id', 'title', 'description'])
 const MEMORY_BACKEND_FIELDS = new Set(['id', 'title', 'description', 'layers', 'capabilities'])
+const QUOTA_SOURCE_FIELDS = new Set(['id', 'title', 'description', 'minRefreshSeconds'])
 const MEMORY_CAPABILITY_KEYS = [
   'semanticSearch',
   'write',
@@ -198,6 +205,8 @@ export interface KettuEntry {
   syncBackend: PluginSyncBackendDecl | null
   /** Pluggable memory storage backend declaration; null when undeclared. */
   memoryBackend: PluginMemoryBackendDecl | null
+  /** Pluggable external quota source declaration; null when undeclared. */
+  quotaSource: PluginQuotaSourceDecl | null
 }
 
 export interface PluginManifest {
@@ -791,6 +800,50 @@ export function parseMemoryBackend(
   return decl
 }
 
+/** Validates and parses the pluggable external quota source (`extensions["sh.kettu"].quotaSource`). */
+export function parseQuotaSource(
+  value: unknown,
+  where: string,
+  warnings: string[],
+): PluginQuotaSourceDecl | null {
+  if (value === undefined) return null
+  if (!isRecord(value)) throw badField(where)
+  const { id } = value
+  if (typeof id !== 'string' || !PLUGIN_QUOTA_SOURCE_ID.test(id)) {
+    throw badField(`${where}.id`)
+  }
+  for (const key of Object.keys(value)) {
+    if (!QUOTA_SOURCE_FIELDS.has(key)) {
+      warnings.push(t('plugins.warn.quotaSourceField', { id, field: key.slice(0, 100) }))
+    }
+  }
+  const title = shortTexts(value.title, `${where}.title`, EXTERNAL_QUOTA_LIMITS.manifestTitle)
+  if (Object.values(title).every((text) => text.trim() === '')) throw badField(`${where}.title`)
+  const description = shortTexts(
+    value.description,
+    `${where}.description`,
+    EXTERNAL_QUOTA_LIMITS.manifestDescription,
+  )
+  let minRefreshSeconds: number | undefined
+  if (value.minRefreshSeconds !== undefined) {
+    if (
+      typeof value.minRefreshSeconds !== 'number' ||
+      !Number.isFinite(value.minRefreshSeconds) ||
+      value.minRefreshSeconds <= 0
+    ) {
+      throw badField(`${where}.minRefreshSeconds`)
+    }
+    minRefreshSeconds = Math.min(
+      EXTERNAL_QUOTA_LIMITS.maxRefreshSeconds,
+      Math.max(EXTERNAL_QUOTA_LIMITS.minRefreshSeconds, Math.round(value.minRefreshSeconds)),
+    )
+  }
+  const decl: PluginQuotaSourceDecl = { id, title }
+  if (Object.keys(description).length > 0) decl.description = description
+  if (minRefreshSeconds !== undefined) decl.minRefreshSeconds = minRefreshSeconds
+  return decl
+}
+
 /** Bidirectional Bot channels declared by a plugin manifest (`extensions["sh.kettu"].botChannels`). */
 export function parseBotChannels(
   value: unknown,
@@ -1149,6 +1202,10 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
   if (memoryBackend !== null && script === null) {
     throw refusal(t('plugins.memoryBackendNeedsScript', { id: memoryBackend.id }))
   }
+  const quotaSource = parseQuotaSource(raw.quotaSource, `${where}.quotaSource`, warnings)
+  if (quotaSource !== null && script === null) {
+    throw refusal(t('plugins.quotaSourceNeedsScript', { id: quotaSource.id }))
+  }
   const entry: KettuEntry = {
     kettu: range,
     category,
@@ -1171,6 +1228,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
     botChannels,
     syncBackend,
     memoryBackend,
+    quotaSource,
   }
   return entry
 }

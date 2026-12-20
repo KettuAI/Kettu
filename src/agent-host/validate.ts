@@ -6521,6 +6521,20 @@ export function createValidators(platform: Platform): Validators {
     'usage.sync': none,
     'usage.reimport': agent,
     'usage.clearRecord': none,
+    'usage.externalQuotas': none,
+    'usage.refreshExternalQuotas': (params) => {
+      if (params === undefined || params === null) return undefined
+      const o = fields(params)
+      const out: { sourceKey?: string; force?: boolean } = {}
+      if (o.sourceKey !== undefined) {
+        out.sourceKey = string(o, 'sourceKey', ID_CHARS)
+      }
+      if (o.force !== undefined) {
+        if (typeof o.force !== 'boolean') throw invalidParams('force must be a boolean')
+        out.force = o.force
+      }
+      return out
+    },
     'attachments.add': (params) => {
       const o = fields(params)
       const source = fields(o.source)

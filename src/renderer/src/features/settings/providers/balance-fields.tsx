@@ -6,12 +6,18 @@ import { useTranslation } from 'react-i18next'
 import {
   PROVIDER_MAX_BALANCE_SCALE,
   deriveBalanceEndpointUrl,
+  deriveQuotaEndpointUrl,
   parseBalanceJsonPath,
   type ProviderEndpoints,
 } from '@shared/providers'
 import { SettingSelect } from '../controls'
 import { DIALOG_MONO_FIELD, SettingsField } from '../settings-dialog'
-import { emptyBalanceSpecDraft, isValidBalanceHttpUrl, type BalanceSpecDraft } from './helpers'
+import {
+  emptyBalanceSpecDraft,
+  isValidBalanceHttpUrl,
+  type BalanceSpecDraft,
+  type QuotaSpecDraft,
+} from './helpers'
 
 const KNOWN_CUSTOM_READERS = new Set(['auto', 'sub2api', 'new-api', 'custom'])
 const COMMON_CURRENCIES = [
@@ -175,6 +181,76 @@ export function BalanceSpecFields({
             />
           </SettingsField>
         </div>
+      )}
+    </>
+  )
+}
+
+/** Open HTTP plan-quota endpoint configuration (also enabled for explicit local/loopback gateways). */
+export function QuotaSpecFields({
+  draft,
+  endpoints,
+  baseUrl,
+  onChange,
+}: {
+  draft: QuotaSpecDraft
+  endpoints: ProviderEndpoints
+  baseUrl?: string
+  onChange: (next: QuotaSpecDraft) => void
+}) {
+  const { t } = useTranslation('settings')
+  const urlFieldId = useId()
+  const derivedUrl = deriveQuotaEndpointUrl(endpoints, baseUrl)
+  const isCustom = draft.mode === 'kettu-v1'
+  const urlTrimmed = draft.url.trim()
+  const urlInvalid =
+    (isCustom && !urlTrimmed) || (urlTrimmed !== '' && !isValidBalanceHttpUrl(urlTrimmed))
+
+  return (
+    <>
+      <SettingsField
+        label={t('providers.add.quotaLabel')}
+        hint={
+          draft.mode === 'auto' && derivedUrl
+            ? t('providers.add.quotaAutoHint', { url: derivedUrl })
+            : t('providers.add.quotaHint')
+        }
+      >
+        <SettingSelect
+          label={t('providers.add.quotaLabel')}
+          value={draft.mode}
+          fullWidth
+          options={[
+            { value: '', label: t('providers.add.quotaModeOff') },
+            { value: 'auto', label: t('providers.add.quotaModeAuto') },
+            { value: 'kettu-v1', label: t('providers.add.quotaModeCustom') },
+          ]}
+          onChange={(next) =>
+            onChange({
+              mode: next as QuotaSpecDraft['mode'],
+              url: next === 'kettu-v1' ? draft.url : '',
+            })
+          }
+        />
+      </SettingsField>
+
+      {isCustom && (
+        <SettingsField
+          label={t('providers.add.quotaUrlLabel')}
+          hint={t('providers.add.quotaUrlHint')}
+          htmlFor={urlFieldId}
+        >
+          <input
+            id={urlFieldId}
+            type="url"
+            spellCheck={false}
+            className={DIALOG_MONO_FIELD}
+            value={draft.url}
+            aria-invalid={urlInvalid || undefined}
+            placeholder={derivedUrl ?? t('providers.add.quotaUrlPlaceholder')}
+            onChange={(e) => onChange({ ...draft, url: e.target.value })}
+          />
+        </SettingsField>
       )}
     </>
   )
