@@ -214,9 +214,20 @@ describe('beta verification helpers', () => {
       }),
     ).toBe(false)
 
-    // Non-testing gate statuses disqualify voting and prompt eligibility even if isActiveBeta stays true (#6505).
+    // Active beta in `blocked` status stays open for voting so majority approvals can recover the gate (#8110).
+    const blockedOpenStatus = {
+      ...base.status!,
+      isActiveBeta: true,
+      gateStatus: 'blocked' as const,
+    }
+    expect(isBetaVotingOpen(blockedOpenStatus)).toBe(true)
+    expect(isBetaPromptEligible({ ...base, status: blockedOpenStatus })).toBe(true)
+    expect(isBetaVotingOpen({ ...base.status!, isActiveBeta: false, gateStatus: 'blocked' })).toBe(
+      false,
+    )
+
+    // Settled/promoted/abandoned gate statuses disqualify voting and prompt eligibility even if isActiveBeta stays true (#6505).
     for (const closedGate of [
-      'blocked',
       'abandoned',
       'rolling_out',
       'paused',
