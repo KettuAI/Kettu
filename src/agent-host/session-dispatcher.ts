@@ -17,6 +17,7 @@ import { countHostWorkingSessions, type BotWorkVisibility } from '@shared/bots'
 import {
   ACTIVE_DISPATCH_STATUSES,
   resolveToolAgentStatus,
+  toHostTargetProject,
   type HostBridgeAnswer,
   type HostBridgeCall,
   type HostBridgeCreateSessionParams,
@@ -94,6 +95,8 @@ export interface SessionDispatcherDeps {
   hostId(): string
   hostName(): string
   projects(): readonly Project[]
+  /** Optional scanned project list (ensures local multi-repo discovery before first list_targets). */
+  projectsScanned?(): Promise<readonly Project[]>
   agents(): readonly AgentStatus[]
   localWorkingSessions(): number
   agentOptions?(agentId: AgentId): AgentOptions | null
@@ -404,10 +407,12 @@ export class SessionDispatcher {
 
   /** The local host and every paired host; pairing grants access, so nothing is hidden. */
   async listTargets(): Promise<HostBridgeTarget[]> {
-    const localProjects = this.deps
-      .projects()
+    const rawLocalProjects = this.deps.projectsScanned
+      ? await this.deps.projectsScanned()
+      : this.deps.projects()
+    const localProjects = rawLocalProjects
       .filter((project) => !project.missing && !project.archivedAt)
-      .map((project) => ({ path: project.path, name: project.name }))
+      .map((project) => toHostTargetProject(project, this.deps.platform))
     const localAgents: HostTargetAgent[] = this.deps.agents().flatMap((agent) => {
       const status = localAgentStatus(agent)
       if (!status) return []

@@ -211,7 +211,8 @@ import {
   type ModeRank,
 } from '@shared/permission-modes'
 import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
-import { resolveToolAgentStatus } from '@shared/host-dispatch'
+import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
+import type { PortErrorCode } from '@shared/port-rpc'
 import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { MediaFile, MediaGrant } from '@shared/media'
@@ -261,6 +262,7 @@ import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sess
 import type { ToolDelivery } from '../session-tools'
 import { HostError, invalidParams, isHostError, notFound } from '../errors'
 import { checkWorktreeBase } from '../worktrees/names'
+import { validateTargetWorktreeRepositories } from '../worktrees/task-folder'
 import { t, tEnglish } from '../i18n'
 import { canonicalizePath, pathKey, samePath } from '../paths'
 import { matchServiceTier, offeredServiceTierMeta } from '../started-options'
@@ -912,6 +914,8 @@ export interface BotManagerDeps {
   locale?(): string
   settings(): HostSettings
   projects(): readonly Project[]
+  /** Optional scanned project list (ensures local multi-repo discovery before list_targets/dispatch). */
+  projectsScanned?(): Promise<readonly Project[]>
   /** Registers an existing local directory as a sidebar project after explicit user confirmation. */
   addProject?(folderPath: string): Promise<Project>
   /** Unregisters a local sidebar project by primary path without deleting files or session history. */
@@ -7335,16 +7339,18 @@ export class BotManager {
       : [...this.requests.values()].filter(
           (r) => r.targetHostId === null && BOT_WORKING_STATUSES.has(r.status),
         ).length
+    const rawLocalProjects = this.deps.projectsScanned
+      ? await this.deps.projectsScanned()
+      : this.deps.projects()
     const selfTarget: BotHostTarget = {
       hostId: null,
       name: this.deps.hostName().trim() || os.hostname(),
       platform: this.deps.platform,
       online: true,
       self: true,
-      projects: this.deps
-        .projects()
+      projects: rawLocalProjects
         .filter((p) => !p.missing)
-        .map((p) => ({ path: p.path, name: p.name })),
+        .map((p) => toHostTargetProject(p, this.deps.platform)),
       agents: this.deps
         .agents()
         .filter((a) => !a.disabled && !a.uninstalled)
@@ -8809,7 +8815,7 @@ export class BotManager {
           normalizeBotProjectPath(project.path, host.platform),
       )
         ? host.projects
-        : [...host.projects, { path: project.path, name: project.name }],
+        : [...host.projects, toHostTargetProject(project, host.platform)],
     }
     return {
       host: updatedHost,
@@ -10250,7 +10256,19 @@ export class BotManager {
       const scopeTag =
         modeByHost.get(t.hostId) === 'all_projects' ? 'all projects' : 'selected projects'
       const projects =
-        t.projects.length > 0 ? t.projects.map((p) => `${p.name} [${p.path}]`).join(', ') : '(none)'
+        t.projects.length > 0
+          ? t.projects
+              .map((p) => {
+                if (!p.multiRepo) return `${p.name} [${p.path}]`
+                const count = p.repositories?.length ?? 0
+                const hint =
+                  p.defaultWorktreeRepositories === 'explicit_required'
+                    ? ', pass repositories — see list_targets'
+                    : ''
+                return `${p.name} [${p.path}, multi-repo: ${count} repos${hint}]`
+              })
+              .join(', ')
+          : '(none)'
       const extraPart =
         t.extraFolders && t.extraFolders.length > 0
           ? `; extra_folders=${t.extraFolders
@@ -11077,7 +11095,10 @@ export class BotManager {
       | { kind: 'granted'; level: BotGrantLevel; once: boolean }
       | { kind: 'not_granted'; message: string; waiting: boolean }
     >,
-  ): Promise<{ ok: true; request: BotRequest } | { ok: false; hostName: string; error: string }> {
+  ): Promise<
+    | { ok: true; request: BotRequest }
+    | { ok: false; hostName: string; error: string; code?: PortErrorCode }
+  > {
     await this.load()
     const useWorkspace =
       params.workspace === true ||
@@ -11095,7 +11116,9 @@ export class BotManager {
           }),
         }
       } catch (error) {
-        if (error instanceof HostError) return { ok: false, hostName, error: error.message }
+        if (error instanceof HostError) {
+          return { ok: false, hostName, error: error.message, code: error.code }
+        }
         throw error
       }
     }
@@ -11144,7 +11167,9 @@ export class BotManager {
     try {
       return { ok: true, request: await this.dispatch({ ...params, ...(once ? { once } : {}) }) }
     } catch (error) {
-      if (error instanceof HostError) return { ok: false, hostName, error: error.message }
+      if (error instanceof HostError) {
+        return { ok: false, hostName, error: error.message, code: error.code }
+      }
       throw error
     }
   }
@@ -11340,6 +11365,18 @@ export class BotManager {
       typeof params.baseBranch === 'string' && params.baseBranch.trim() !== ''
         ? checkWorktreeBase(params.baseBranch.trim(), 'baseBranch')
         : undefined
+    const useWorktree = botWorktreeForLevel(level, { extraFolder: isExtraFolder })
+    if (useWorktree && !isExtraFolder && authorized.source === 'project') {
+      const repoCheck = validateTargetWorktreeRepositories({
+        project: authorized.project,
+        platform: targetPlatform,
+        requested: params.repositories,
+        baseMessage: t('worktree.tooManyRepos'),
+      })
+      if (!repoCheck.ok) {
+        throw invalidParams(repoCheck.message)
+      }
+    }
 
     // Re-evaluate `after` and check for cycles after all earlier awaits, right before registering
     // or superseding so concurrent dispatches cannot slip a cycle in across async boundaries.
@@ -11399,7 +11436,7 @@ export class BotManager {
       visibility: isBotWorkVisibility(params.visibility)
         ? params.visibility
         : botDefaultWorkVisibility(bot),
-      worktree: botWorktreeForLevel(level, { extraFolder: isExtraFolder }),
+      worktree: useWorktree,
       ...(params.repositories && params.repositories.length > 0
         ? { repositories: [...params.repositories] }
         : {}),

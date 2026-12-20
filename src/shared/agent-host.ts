@@ -1393,6 +1393,8 @@ export interface Project {
   scripts?: ProjectScript[]
   /** Project-level override for new sessions' default workspace; omitted when inheriting global. */
   worktreeDefault?: 'local' | 'worktree'
+  /** Project-level default repositories for multi-repo worktrees; omitted when using the default <= 8 rule. */
+  worktreeRepositories?: 'all' | string[]
 }
 
 /** One external folder suggested by a `.code-workspace` file in the project folder. */

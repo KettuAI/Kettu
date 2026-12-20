@@ -1142,6 +1142,7 @@ function qualifyProjects(hostId: string, value: unknown): void {
       folders?: unknown
       missingFolders?: unknown
       repositories?: unknown
+      worktreeRepositories?: unknown
       suggestedFolders?: unknown
     } | null
     if (typeof record?.path === 'string' && hostOfPath(record.path) === null) {
@@ -1164,6 +1165,11 @@ function qualifyProjects(hostId: string, value: unknown): void {
           entry.path = onHost(hostId, entry.path)
         }
       }
+    }
+    if (Array.isArray(record?.worktreeRepositories)) {
+      record.worktreeRepositories = record.worktreeRepositories.map((item) =>
+        typeof item === 'string' && hostOfPath(item) === null ? onHost(hostId, item) : item,
+      )
     }
     if (Array.isArray(record?.suggestedFolders)) {
       for (const suggested of record.suggestedFolders) {

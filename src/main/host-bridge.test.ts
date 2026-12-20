@@ -1066,4 +1066,71 @@ describe('main host-bridge', () => {
       })
     }
   })
+
+  it('exposes multi-repo project metadata and probes worktreeSettings for >8-repo legacy remote projects (#7726)', async () => {
+    const hosts = [makeHost({ id: 'linux-box', name: 'Linux Box', platform: 'linux' })]
+    const openHostIds = new Set(['linux-box'])
+    const repoNames = Array.from({ length: 10 }, (_, i) => `repo-${String(i + 1).padStart(2, '0')}`)
+    const makeRepos = (root: string) => [
+      { path: root, name: 'mono', source: 'root', git: false },
+      ...repoNames.map((name) => ({
+        path: `${root}/${name}`,
+        name,
+        source: 'discovered',
+        git: true,
+      })),
+    ]
+
+    const callHost = vi.fn(async (_hostId: string, method: string, payload: unknown) => {
+      if (method === 'projects.list') {
+        return [
+          {
+            path: '/srv/single',
+            name: 'single',
+            missing: false,
+            repositories: [{ path: '/srv/single', name: 'single', source: 'root', git: true }],
+          },
+          {
+            path: '/srv/mono-unconfigured',
+            name: 'mono-unconfigured',
+            missing: false,
+            repositories: makeRepos('/srv/mono-unconfigured'),
+          },
+          {
+            path: '/srv/mono-legacy-default',
+            name: 'mono-legacy-default',
+            missing: false,
+            repositories: makeRepos('/srv/mono-legacy-default'),
+          },
+        ]
+      }
+      if (method === 'projects.worktreeSettings') {
+        const { path } = payload as { path: string }
+        if (path === '/srv/mono-legacy-default') {
+          return { repositories: ['/srv/mono-legacy-default/repo-01'] }
+        }
+        return { branchTemplate: 'kettu/{slug}', copy: [], setup: null, waitForSetup: true }
+      }
+      return []
+    })
+
+    const targets = await listBridgeTargets({ hosts, openHostIds, callHost })
+    expect(targets[0]!.projects).toEqual([
+      { path: '/srv/single', name: 'single' },
+      {
+        path: '/srv/mono-unconfigured',
+        name: 'mono-unconfigured',
+        multiRepo: true,
+        repositories: repoNames,
+        defaultWorktreeRepositories: 'explicit_required',
+      },
+      {
+        path: '/srv/mono-legacy-default',
+        name: 'mono-legacy-default',
+        multiRepo: true,
+        repositories: repoNames,
+        defaultWorktreeRepositories: ['repo-01'],
+      },
+    ])
+  })
 })

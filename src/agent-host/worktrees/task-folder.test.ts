@@ -31,6 +31,7 @@ import {
   resolveRequestedRepositories,
   selectWorktreeRepositories,
   sharePlainProjectEntries,
+  validateTargetWorktreeRepositories,
 } from './task-folder'
 
 const PLATFORM = process.platform as Platform
@@ -1769,5 +1770,128 @@ describe('multi-repository task-folder worktrees', () => {
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
+  })
+
+  it('validates target worktree repository requirements upfront across >8-repo, configured defaults, deep repos, and ambiguous basenames (#7726)', () => {
+    const repos64 = Array.from({ length: 64 }, (_, i) => `repo-${String(i + 1).padStart(2, '0')}`)
+    const baseMessage = 'Select which repositories to include in this worktree'
+
+    // 1. >8 repos with explicit_required rejects when repositories is omitted.
+    const tooMany = validateTargetWorktreeRepositories({
+      project: {
+        path: '/srv/mono',
+        name: 'mono',
+        multiRepo: true,
+        repositories: repos64,
+        defaultWorktreeRepositories: 'explicit_required',
+      },
+      platform: 'linux',
+      baseMessage,
+    })
+    expect(tooMany.ok).toBe(false)
+    if (!tooMany.ok) {
+      expect(tooMany.message).toContain(
+        '64 Git repositories found, exceeding the default limit of 8',
+      )
+      expect(tooMany.message).toContain('repo-01')
+      expect(tooMany.message).toContain('start_session')
+    }
+
+    // 2. Passing explicit repositories (including deep sub-repos beyond shallow discovery) succeeds.
+    expect(
+      validateTargetWorktreeRepositories({
+        project: {
+          path: '/srv/mono',
+          name: 'mono',
+          multiRepo: true,
+          repositories: repos64,
+          defaultWorktreeRepositories: 'explicit_required',
+        },
+        platform: 'linux',
+        requested: ['repo-01', 'packages/deep/level3/service'],
+        baseMessage,
+      }),
+    ).toEqual({ ok: true })
+
+    // 3. Configured project default ('all' or explicit list) allows omitting repositories.
+    expect(
+      validateTargetWorktreeRepositories({
+        project: {
+          path: '/srv/mono',
+          name: 'mono',
+          multiRepo: true,
+          repositories: repos64,
+          defaultWorktreeRepositories: 'all',
+        },
+        platform: 'linux',
+        baseMessage,
+      }),
+    ).toEqual({ ok: true })
+    expect(
+      validateTargetWorktreeRepositories({
+        project: {
+          path: '/srv/mono',
+          name: 'mono',
+          multiRepo: true,
+          repositories: repos64,
+          defaultWorktreeRepositories: ['repo-01'],
+        },
+        platform: 'linux',
+        baseMessage,
+      }),
+    ).toEqual({ ok: true })
+
+    // 4. <=8 repos with explicitly empty configured defaults (explicit_required) fails cleanly without claiming >8.
+    const emptyDefault = validateTargetWorktreeRepositories({
+      project: {
+        path: '/srv/small',
+        name: 'small',
+        multiRepo: true,
+        repositories: ['api', 'web'],
+        defaultWorktreeRepositories: 'explicit_required',
+      },
+      platform: 'linux',
+      baseMessage,
+    })
+    expect(emptyDefault.ok).toBe(false)
+    if (!emptyDefault.ok) {
+      expect(emptyDefault.message).toContain('no default worktree repositories are configured')
+      expect(emptyDefault.message).not.toContain('exceeding the default limit')
+      expect(emptyDefault.message).toContain('api, web')
+    }
+
+    // 5. Ambiguous bare basename rejects upfront, while exact top-level match is not ambiguous.
+    const ambiguous = validateTargetWorktreeRepositories({
+      project: {
+        path: '/srv/dup',
+        name: 'dup',
+        multiRepo: true,
+        repositories: ['apps/api', 'services/api', 'web'],
+        defaultWorktreeRepositories: 'all',
+      },
+      platform: 'linux',
+      requested: ['api'],
+      baseMessage,
+    })
+    expect(ambiguous.ok).toBe(false)
+    if (!ambiguous.ok) {
+      expect(ambiguous.message).toContain('matches multiple repositories')
+      expect(ambiguous.message).toContain('apps/api, services/api')
+    }
+
+    expect(
+      validateTargetWorktreeRepositories({
+        project: {
+          path: '/srv/dup',
+          name: 'dup',
+          multiRepo: true,
+          repositories: ['api', 'services/api', 'web'],
+          defaultWorktreeRepositories: 'all',
+        },
+        platform: 'linux',
+        requested: ['api'],
+        baseMessage,
+      }),
+    ).toEqual({ ok: true })
   })
 })

@@ -342,6 +342,11 @@ export class Projects {
       record.worktree?.defaultWorkspace === 'worktree'
         ? { worktreeDefault: record.worktree.defaultWorkspace }
         : {}),
+      ...(record.worktree?.repositories === 'all'
+        ? { worktreeRepositories: 'all' as const }
+        : Array.isArray(record.worktree?.repositories)
+          ? { worktreeRepositories: [...record.worktree.repositories] }
+          : {}),
       ...this.repositoryField(record),
     }
   }

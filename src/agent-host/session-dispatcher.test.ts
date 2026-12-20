@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { RemoteDelegationRecordParams, SessionSummary } from '@shared/agent-host'
+import type { Project, RemoteDelegationRecordParams, SessionSummary } from '@shared/agent-host'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeTarget } from '@shared/host-dispatch'
 import { type PersistedRemoteDispatch, SessionDispatcher } from './session-dispatcher'
 
@@ -51,6 +51,7 @@ async function createDispatcher(options: {
     call: HostBridgeCall,
     emitSummary: (summary: SessionSummary) => void,
   ) => Promise<HostBridgeAnswer>
+  projectsScanned?: () => Promise<readonly Project[]>
   now?: () => number
 }) {
   const ownsDir = options.userDataPath === undefined
@@ -85,6 +86,7 @@ async function createDispatcher(options: {
     hostId: () => 'local',
     hostName: () => 'Local',
     projects: () => [],
+    ...(options.projectsScanned ? { projectsScanned: options.projectsScanned } : {}),
     agents: () => [],
     localWorkingSessions: () => 0,
     sessionTitle: () => 'Origin',
@@ -1608,5 +1610,48 @@ describe('SessionDispatcher.dispatchRemoteManual target host routing (#7686)', (
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(env.reports).toHaveLength(0)
     expect(env.delegations).toHaveLength(0)
+  })
+
+  it('exposes local multi-repo metadata from projectsScanned in listTargets (#7726)', async () => {
+    const repoNames = Array.from({ length: 9 }, (_, i) => `svc-${String(i + 1).padStart(2, '0')}`)
+    const env = await createDispatcher({
+      bridge: async () => ({ ok: true, data: [] }),
+      projectsScanned: async () => [
+        {
+          path: '/Users/dev/single',
+          name: 'Single',
+          missing: false,
+          lastOpenedAt: 1,
+          repositories: [{ path: '/Users/dev/single', name: 'single', source: 'root', git: true }],
+        },
+        {
+          path: '/Users/dev/mono',
+          name: 'Mono',
+          missing: false,
+          lastOpenedAt: 2,
+          repositories: [
+            { path: '/Users/dev/mono', name: 'mono', source: 'root', git: false },
+            ...repoNames.map((name) => ({
+              path: `/Users/dev/mono/${name}`,
+              name,
+              source: 'discovered' as const,
+              git: true,
+            })),
+          ],
+        },
+      ],
+    })
+
+    const targets = await env.dispatcher.listTargets()
+    expect(targets[0]?.projects).toEqual([
+      { path: '/Users/dev/single', name: 'Single' },
+      {
+        path: '/Users/dev/mono',
+        name: 'Mono',
+        multiRepo: true,
+        repositories: repoNames,
+        defaultWorktreeRepositories: 'explicit_required',
+      },
+    ])
   })
 })

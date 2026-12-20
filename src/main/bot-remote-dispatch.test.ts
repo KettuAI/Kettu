@@ -1589,4 +1589,73 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       },
     })
   })
+
+  it('exposes multi-repo metadata and default worktree hints in listRemoteBotTargets (#7726)', async () => {
+    const repoNames = Array.from({ length: 12 }, (_, i) => `svc-${String(i + 1).padStart(2, '0')}`)
+    const host: HostStatus = { ...makeHost(), id: 'host-mono', name: 'Mono Box' }
+    const callHost = vi.fn(async (_hostId: string, method: string, payload: unknown) => {
+      if (method === 'projects.list') {
+        return [
+          {
+            path: '/srv/mono',
+            name: 'mono',
+            missing: false,
+            repositories: [
+              { path: '/srv/mono', name: 'mono', source: 'root', git: false },
+              ...repoNames.map((name) => ({
+                path: `/srv/mono/${name}`,
+                name,
+                source: 'discovered',
+                git: true,
+              })),
+            ],
+          },
+          {
+            path: '/srv/mono-all',
+            name: 'mono-all',
+            missing: false,
+            repositories: [
+              { path: '/srv/mono-all', name: 'mono-all', source: 'root', git: false },
+              ...repoNames.map((name) => ({
+                path: `/srv/mono-all/${name}`,
+                name,
+                source: 'discovered',
+                git: true,
+              })),
+            ],
+            worktreeRepositories: 'all',
+          },
+        ]
+      }
+      if (method === 'projects.worktreeSettings') {
+        expect(payload).toEqual({ path: '/srv/mono' })
+        return { branchTemplate: 'kettu/{slug}', copy: [], setup: null, waitForSetup: true }
+      }
+      return []
+    })
+
+    const targets = await listRemoteBotTargets({
+      hosts: [host],
+      openHostIds: new Set([host.id]),
+      callHost,
+    })
+    expect(targets[0]?.projects).toEqual([
+      {
+        path: '/srv/mono',
+        name: 'mono',
+        multiRepo: true,
+        repositories: repoNames,
+        defaultWorktreeRepositories: 'explicit_required',
+      },
+      {
+        path: '/srv/mono-all',
+        name: 'mono-all',
+        multiRepo: true,
+        repositories: repoNames,
+        defaultWorktreeRepositories: 'all',
+      },
+    ])
+    // Only /srv/mono (which omitted worktreeRepositories) triggers the fallback settings probe.
+    expect(callHost.mock.calls.filter(([, m]) => m === 'projects.worktreeSettings')).toHaveLength(1)
+  })
 })

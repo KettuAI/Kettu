@@ -14603,4 +14603,258 @@ describe('Bot worktree source base branch delivery target and resilient discard 
       await rm(tmp, { recursive: true, force: true })
     }
   })
+
+  it('exposes multi-repo info in listTargets and rejects >8-repo worktrees upfront before after-queue wait (#7726)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-7726-'))
+    const localSessions = makeFakeSessionBridge()
+    const repos64 = Array.from({ length: 64 }, (_, i) => `repo-${String(i + 1).padStart(2, '0')}`)
+    const localRepos10 = Array.from(
+      { length: 10 },
+      (_, i) => `pkg-${String(i + 1).padStart(2, '0')}`,
+    )
+    const remoteDispatches: unknown[] = []
+
+    const remoteTargets = [
+      {
+        hostId: 'host-linux',
+        name: 'Build Linux',
+        platform: 'linux' as const,
+        online: true,
+        self: false,
+        projects: [
+          { path: '/srv/api', name: 'api' },
+          {
+            path: '/srv/mono-64',
+            name: 'mono-64',
+            multiRepo: true as const,
+            repositories: repos64,
+            defaultWorktreeRepositories: 'explicit_required' as const,
+          },
+          {
+            path: '/srv/mono-configured',
+            name: 'mono-configured',
+            multiRepo: true as const,
+            repositories: repos64,
+            defaultWorktreeRepositories: ['repo-01'],
+          },
+          {
+            path: '/srv/dup-repos',
+            name: 'dup-repos',
+            multiRepo: true as const,
+            repositories: ['apps/api', 'services/api', 'web'],
+            defaultWorktreeRepositories: 'all' as const,
+          },
+        ],
+        agents: [{ id: 'codex' as const, name: 'Codex', ready: true, mcp: true }],
+        load: { cpuPct: null, memPct: null, workingSessions: 0 },
+      },
+    ]
+
+    const localProjects = [
+      { path: '/local/single', name: 'single', missing: false, lastOpenedAt: 0 },
+      {
+        path: '/local/mono-10',
+        name: 'mono-10',
+        missing: false,
+        lastOpenedAt: 0,
+        repositories: [
+          { path: '/local/mono-10', name: 'mono-10', source: 'root' as const, git: false },
+          ...localRepos10.map((name) => ({
+            path: `/local/mono-10/${name}`,
+            name,
+            source: 'discovered' as const,
+            git: true,
+          })),
+        ],
+      },
+    ]
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => localProjects,
+      projectsScanned: async () => localProjects,
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      sessions: localSessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
+        if (call.kind === 'dispatch_session') {
+          remoteDispatches.push(call)
+          return {
+            ok: true,
+            data: {
+              sessionId: `remote-sess-${remoteDispatches.length}`,
+              branch: 'kettu/rem',
+              worktree: call.worktree,
+            },
+          }
+        }
+        return { ok: true, data: {} }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'MultiRepo Bot',
+        handle: 'multirepo-bot-7726',
+        agentId: 'codex',
+        grants: [
+          { kind: 'computer', hostId: null, level: 'commands' },
+          { kind: 'computer', hostId: 'host-linux', level: 'commands' },
+        ],
+      })
+
+      // 1. listTargets exposes local AND remote multi-repo metadata & default hints.
+      const listed = await mgr.listTargets(bot.id)
+      const localHost = listed.find((h) => h.hostId === null)
+      const remoteHost = listed.find((h) => h.hostId === 'host-linux')
+      expect(localHost?.projects).toEqual([
+        { path: '/local/single', name: 'single' },
+        {
+          path: '/local/mono-10',
+          name: 'mono-10',
+          multiRepo: true,
+          repositories: localRepos10,
+          defaultWorktreeRepositories: 'explicit_required',
+        },
+      ])
+      expect(remoteHost?.projects.find((p) => p.path === '/srv/mono-64')).toMatchObject({
+        multiRepo: true,
+        repositories: repos64,
+        defaultWorktreeRepositories: 'explicit_required',
+      })
+
+      // Start an active predecessor work request that stays running.
+      const predecessor = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Step 1',
+        prompt: 'Prepare release',
+      })
+      expect(predecessor.status).toBe('running')
+
+      // 2. Write-capable dispatch with `after` to remote 64-repo project WITHOUT `repositories`
+      //    fails immediately BEFORE queuing behind `predecessor`.
+      await expect(
+        mgr.dispatch({
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/mono-64',
+          title: 'Step 2 missing repos',
+          prompt: 'Edit repo-01',
+          after: predecessor.id,
+        }),
+      ).rejects.toMatchObject({
+        code: 'invalid_params',
+        message: expect.stringContaining(
+          '64 Git repositories found, exceeding the default limit of 8',
+        ),
+      })
+
+      // Same via dispatchAsking returns ok: false with code: 'invalid_params' and leaves zero queued requests.
+      const askingErr = await mgr.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/mono-64',
+          title: 'Step 2 asking missing repos',
+          prompt: 'Edit repo-01',
+          after: predecessor.id,
+        },
+        bot.mainSessionId!,
+        async () => ({ kind: 'not_granted', message: 'unexpected ask', waiting: false }),
+      )
+      expect(askingErr).toMatchObject({
+        ok: false,
+        code: 'invalid_params',
+        error: expect.stringContaining('repo-01'),
+      })
+
+      // Local >8-repo project with `after` and no `repositories` also rejects upfront.
+      await expect(
+        mgr.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '/local/mono-10',
+          title: 'Local missing repos',
+          prompt: 'Edit pkg-01',
+          after: predecessor.id,
+        }),
+      ).rejects.toMatchObject({
+        code: 'invalid_params',
+        message: expect.stringContaining(
+          '10 Git repositories found, exceeding the default limit of 8',
+        ),
+      })
+
+      // Ambiguous bare repo name with `after` rejects upfront before queuing.
+      await expect(
+        mgr.dispatch({
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/dup-repos',
+          title: 'Ambiguous repo name',
+          prompt: 'Edit api',
+          repositories: ['api'],
+          after: predecessor.id,
+        }),
+      ).rejects.toMatchObject({
+        code: 'invalid_params',
+        message: expect.stringContaining('matches multiple repositories'),
+      })
+
+      // Verify none of the rejected dispatches entered the queue or called remote dispatch_session.
+      expect(await mgr.workOf(bot.id)).toHaveLength(1)
+      expect(remoteDispatches).toHaveLength(1)
+
+      // 3. Providing explicit `repositories` (including deep sub-repo) queues cleanly behind `predecessor`.
+      const queuedExplicit = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/mono-64',
+        title: 'Step 2 with explicit repo',
+        prompt: 'Edit repo-01',
+        repositories: ['repo-01', 'deep/level3/service'],
+        after: predecessor.id,
+      })
+      expect(queuedExplicit.status).toBe('queued')
+      expect(queuedExplicit.waitsFor).toBe(predecessor.id)
+      expect(queuedExplicit.repositories).toEqual(['repo-01', 'deep/level3/service'])
+
+      // 4. Configured default worktree repos on a >8-repo project allows omitting `repositories`.
+      const queuedConfigured = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/mono-configured',
+        title: 'Step 2 configured default',
+        prompt: 'Edit default repo',
+        after: predecessor.id,
+      })
+      expect(queuedConfigured.status).toBe('queued')
+      expect(queuedConfigured.waitsFor).toBe(predecessor.id)
+
+      // 5. Read-only mode (no worktree created) on a >8-repo project queues cleanly without `repositories`.
+      const queuedReadOnly = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/mono-64',
+        title: 'Step 2 read-only audit',
+        prompt: 'Inspect repo-01',
+        mode: 'read-only',
+        after: predecessor.id,
+      })
+      expect(queuedReadOnly.status).toBe('queued')
+      expect(queuedReadOnly.worktree).toBe(false)
+      expect(queuedReadOnly.waitsFor).toBe(predecessor.id)
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })
