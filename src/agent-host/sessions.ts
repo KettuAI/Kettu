@@ -1553,6 +1553,8 @@ export interface SessionManagerDeps {
   botMentionTargets?(sessionId: string, handles: readonly string[]): Promise<BotMentionTarget[]>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
   botMainHasActiveWork?(sessionId: string): boolean
+  /** Whether `sessionId` is currently answering a cross-Bot or `@handle` hand-off turn. */
+  botMainServingHandoff?(sessionId: string): boolean
   /**
    * Local `bot_work` session IDs whose work belonged to `sessionId` (or was handed off from it)
    * and has settled/reported back, so user continuation can resolve residual auto inbox cards.
@@ -9925,12 +9927,21 @@ export class SessionManager {
     return this.waitingCountOf(live) > 0
   }
 
-  /** Whether a live local Bot chat has its own waiting cards, excluding escalated `bot_work_request` entries. */
+  /** Whether a live local Bot chat has its own waiting cards, excluding escalated `bot_work_request` and mirrored computer cards. */
   isChatDirectlyWaiting(sessionId: string): boolean {
     const live = this.live.get(sessionId)
     if (!live) return false
     this.reconcileBotTargetAccess(live)
-    return this.waitingCountOf(live) - live.workRequests.size > 0
+    let mirroredComputer = 0
+    for (const requestId of live.apps.keys()) {
+      const req = this.appRequests.get(requestId)
+      if (req && req.mirrored?.sessionId === live.id) mirroredComputer++
+    }
+    for (const requestId of live.setups.keys()) {
+      const req = this.setupRequests.get(requestId)
+      if (req && req.mirrored?.sessionId === live.id) mirroredComputer++
+    }
+    return this.waitingCountOf(live) - live.workRequests.size - mirroredComputer > 0
   }
 
   private settleBotTargetAccess(
@@ -42786,12 +42797,68 @@ export class SessionManager {
     })
   }
 
+  /**
+   * Returns a plain-text fallback reason when `live` is currently running a non-interactive or
+   * unattended turn where no human user is present to answer an interactive question card.
+   *
+   * Interactive owner sessions (`user`, personal `bot_main` main and sibling chats, and
+   * owner-typed turns in a channel chat), standalone user `routine` sessions, `bot_work` sessions
+   * (which route questions through BotManager for Bot answering or escalation), and workflow
+   * `task` sessions return `null`.
+   */
+  private unattendedQuestionReason(live: Live): string | null {
+    if (this.autoFixSessions.has(live.id)) {
+      return 'Interactive question cards are unavailable in headless AutoFix sessions; proceed autonomously or explain what is needed in plain text.'
+    }
+    if (live.channelTurn) {
+      return 'Interactive question cards are unavailable for external channel messages; ask your clarifying questions directly in plain text in your reply.'
+    }
+    if (
+      live.record.origin === 'routine' &&
+      live.record.bot !== undefined &&
+      !live.routineTurnEnded &&
+      !live.userTurn
+    ) {
+      return 'Interactive question cards are unavailable during unattended Bot routine runs; proceed autonomously or include any questions in your plain-text report.'
+    }
+    if (live.record.origin === 'bot_main') {
+      if (this.deps.botMainServingHandoff?.(live.id) === true) {
+        return 'Interactive question cards are unavailable while answering a hand-off; include any questions in plain text in your reply.'
+      }
+      if (live.turn !== null && !live.userTurn) {
+        return 'Interactive question cards are unavailable during unattended Bot turns; include any questions in plain text in your reply or escalate work requests via escalate_work_request.'
+      }
+    }
+    return null
+  }
+
   private askPermission(
     live: Live,
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
     const gateEntry = live.thread.byId[request.toolEntryId]
+    const isStructuredQuestion =
+      Boolean(request.questions) || (gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
+    const unattendedQuestion = isStructuredQuestion ? this.unattendedQuestionReason(live) : null
+    if (unattendedQuestion !== null) {
+      this.deps.diagnostics.log(
+        'info',
+        `Session ${live.id} (${live.record.origin}): rejecting interactive question card on unattended turn`,
+      )
+      this.emit(live, [
+        {
+          op: 'entry.update',
+          id: request.toolEntryId,
+          changes: {
+            permission: null,
+            permissionResult: 'withdrawn',
+          },
+        },
+      ])
+      this.touch(live.id)
+      return Promise.resolve({ unsupported: unattendedQuestion })
+    }
     const blockedByStepPaths = this.isOutsideStepAllowedPaths(live, gateEntry)
     const isPlainToolGate =
       !blockedByStepPaths &&

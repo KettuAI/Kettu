@@ -73,7 +73,16 @@ export type PermissionAnswer =
   | { optionId: string; note?: string }
   | { answers: QuestionAnswer[] }
   | { values: FormValues }
+  | { unsupported: string }
   | 'cancelled'
+
+/** Error thrown by question-card bridges when interactive prompts are unavailable in the current turn. */
+export class UnsupportedQuestionError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'UnsupportedQuestionError'
+  }
+}
 
 /** An answer that picks an option, which is all a request without questions or a form gets. */
 export type OptionAnswer = { optionId: string; note?: string } | 'cancelled'

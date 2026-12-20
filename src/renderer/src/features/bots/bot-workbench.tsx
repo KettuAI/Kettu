@@ -49,6 +49,7 @@ import {
   isBotPrivate,
   resolveBotEmptyPermissionMode,
   type BotChat,
+  type BotStatus,
   type BotView,
 } from '@shared/bots'
 import { saveBotChatRename } from '@shared/bot-chat-rename'
@@ -220,7 +221,7 @@ import { BotMemoryDocPage } from './bot-memory-doc'
 import { useBotChannels } from './bot-page-model'
 import { BotProfileColumn } from './bot-panel'
 import { BotColumnResizer } from './bot-panel-resizer'
-import { useBotColumnCounts } from './bot-task-extras'
+import { useBotColumnCounts, useBotOpenChatSummaries } from './bot-task-extras'
 import { BotWorkRecord } from './bot-work-record'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
 import { ChannelMark } from './channel-mark'
@@ -988,6 +989,12 @@ export function BotTopBar({
 }) {
   const { t } = useTranslation('bots')
   const newChat = useNewChat(bot.id)
+  const waitingChats = useBotOpenChatSummaries(bot)
+  const avatarStatus: BotStatus = bot.paused
+    ? 'paused'
+    : Object.keys(waitingChats).length > 0
+      ? 'needs_you'
+      : bot.status
 
   const toggleSettings = () => {
     guardMainNavigation(() => {
@@ -1018,7 +1025,7 @@ export function BotTopBar({
             name={bot.name}
             botId={bot.id}
             size={22}
-            status={bot.status}
+            status={avatarStatus}
           />
           <h1 className="kbw-ident__name">{bot.name}</h1>
           {isBotPrivate(bot) && (
@@ -1272,7 +1279,7 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
           summary?.status === 'running' ||
           summary?.status === 'starting' ||
           summary?.status === 'awaiting_permission',
-        waiting: (summary?.permissionCount ?? 0) > 0,
+        waiting: summary?.status === 'awaiting_permission' || (summary?.permissionCount ?? 0) > 0,
         unread: summary?.attention === 'unread',
         waitingTitle: null,
         working: 0,

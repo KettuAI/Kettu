@@ -2515,6 +2515,74 @@ describe('DualAcpConnection protocol negotiation', () => {
     conn.close()
   })
 
+  it('rejects antigravity form elicitations with invalidParams over ACP v2 when unsupported (#7704)', async () => {
+    const reason =
+      'Interactive question cards are unavailable during unattended Bot turns; ask in plain text.'
+    let seenError: unknown = null
+    const app = v2Agent({ name: 'Antigravity ACP Server' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '1.6.1' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's1' }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        setTimeout(() => {
+          void (async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 's1',
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            try {
+              await ctx.client.request(v2Methods.client.elicitation.create, {
+                sessionId: 's1',
+                mode: 'form',
+                toolCallId: 'ask-unsupported',
+                message: 'Questions',
+                requestedSchema: {
+                  type: 'object',
+                  properties: {
+                    q1: {
+                      type: 'string',
+                      title: 'Choose one?',
+                      oneOf: [
+                        { const: '1', title: 'Option A' },
+                        { const: '2', title: 'Option B' },
+                      ],
+                    },
+                  },
+                },
+              } as never)
+            } catch (error) {
+              seenError = error
+            }
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 's1',
+              update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+            })
+          })()
+        }, 0)
+        return { messageId: 'msg-ask-unsupported' }
+      })
+
+    const state = makeTarget({
+      onPermission: async () => ({ unsupported: reason }),
+    })
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+    const { sessionId } = await conn.newSession('/repo')
+    conn.register(sessionId, state.target)
+
+    const result = await conn.prompt(sessionId, [{ type: 'text', text: 'ask me' }])
+    expect(result.stopReason).toBe('end_turn')
+    expect(seenError).toMatchObject({
+      code: -32602,
+      message: expect.stringContaining(reason),
+    })
+    conn.close()
+  })
+
   it('formats antigravity inline media budget RPC errors and notices over ACP v2 (#6533)', async () => {
     const rawError =
       'agent executor error: generating and executing: resolving message[101] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824'

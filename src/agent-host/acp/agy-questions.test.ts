@@ -176,6 +176,109 @@ describe("agy's ask form", () => {
     ).toEqual({ q1: '1', q2_other: 'Ship today' })
   })
 
+  it('preserves option descriptions and accepts enum / items.oneOf / items.enum schemas', () => {
+    const ask = agyAsk({
+      type: 'object',
+      properties: {
+        q1: {
+          type: 'string',
+          title: 'Deployment target?',
+          oneOf: [
+            { const: 'staging', title: 'Staging', description: 'Internal QA cluster' },
+            { const: 'prod', title: 'Production', description: '   ' },
+          ],
+        },
+        q2: {
+          type: 'string',
+          title: 'Release channel?',
+          enum: ['beta', 'stable'],
+        },
+        q3: {
+          type: 'array',
+          title: 'Platforms via oneOf?',
+          items: {
+            oneOf: [
+              { const: 'mac', title: 'macOS', description: 'Apple Silicon' },
+              { const: 'win', title: 'Windows' },
+            ],
+          },
+        },
+        q4: {
+          type: 'array',
+          title: 'Checks via enum?',
+          items: {
+            type: 'string',
+            enum: ['lint', 'test', 'build'],
+          },
+        },
+      },
+    })
+    expect(ask?.questions).toEqual<PendingQuestion[]>([
+      {
+        header: '',
+        question: 'Deployment target?',
+        multiSelect: false,
+        options: [
+          { label: 'Staging', description: 'Internal QA cluster' },
+          { label: 'Production' },
+        ],
+        allowsText: false,
+        secret: false,
+      },
+      {
+        header: '',
+        question: 'Release channel?',
+        multiSelect: false,
+        options: [{ label: 'beta' }, { label: 'stable' }],
+        allowsText: false,
+        secret: false,
+      },
+      {
+        header: '',
+        question: 'Platforms via oneOf?',
+        multiSelect: true,
+        options: [{ label: 'macOS', description: 'Apple Silicon' }, { label: 'Windows' }],
+        allowsText: false,
+        secret: false,
+      },
+      {
+        header: '',
+        question: 'Checks via enum?',
+        multiSelect: true,
+        options: [{ label: 'lint' }, { label: 'test' }, { label: 'build' }],
+        allowsText: false,
+        secret: false,
+      },
+    ])
+    expect(
+      askContent(ask!, [
+        { question: 0, choices: [0] },
+        { question: 1, choices: [1] },
+        { question: 2, choices: [0, 1] },
+        { question: 3, choices: [2, 0] },
+      ]),
+    ).toEqual({
+      q1: 'staging',
+      q2: 'stable',
+      q3: ['mac', 'win'],
+      q4: ['lint', 'build'],
+    })
+
+    // Invalid plain-string enum variants (empty or duplicate) are still rejected.
+    expect(
+      agyAsk({
+        type: 'object',
+        properties: { q1: { type: 'string', title: 'Pick', enum: ['a', ''] } },
+      }),
+    ).toBe(null)
+    expect(
+      agyAsk({
+        type: 'object',
+        properties: { q1: { type: 'string', title: 'Pick', enum: ['a', 'a'] } },
+      }),
+    ).toBe(null)
+  })
+
   it('reads no other shape', () => {
     const { q1 } = SCHEMA.properties
     const form = (properties: Record<string, unknown>, extra: object = {}) => ({
@@ -534,6 +637,40 @@ describe("agy's questions in the question card", () => {
     const { seen, requests } = await ask('1.5.14', async () => ({ answers: [] }))
     expect(requests).toEqual([])
     expect(seen.responses).toEqual([{ action: 'decline' }])
+  })
+
+  it('returns an invalidParams RPC error when the session rejects interactive questions as unsupported (#7704)', async () => {
+    const reason =
+      'Interactive question cards are unavailable during unattended Bot turns; ask in plain text.'
+    const { seen, requests } = await ask('1.6.1', async () => ({ unsupported: reason }))
+    expect(requests).toHaveLength(1)
+    expect(seen.responses).toEqual([])
+    expect(seen.errors).toHaveLength(1)
+    expect(seen.errors[0]).toMatchObject({
+      code: -32602,
+      message: expect.stringContaining(reason),
+    })
+    expect(seen.logs).toContainEqual(
+      expect.objectContaining({
+        level: 'info',
+        message: expect.stringContaining(reason),
+        data: { sessionId: 's-1' },
+      }),
+    )
+  })
+
+  it('rejects agy form elicitations on hidden collector sessions with invalidParams instead of silently declining (#7704)', async () => {
+    const { connection, seen } = connect('1.6.1', 'antigravity')
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/tmp/agy-probe')
+    await connection.collect(sessionId, [{ type: 'text', text: 'hidden run' }])
+    expect(seen.responses).toEqual([])
+    expect(seen.errors).toHaveLength(1)
+    expect(seen.errors[0]).toMatchObject({
+      code: -32602,
+      message: expect.stringContaining('hidden sessions'),
+    })
+    connection.close()
   })
 
   it('declares forms for agy alone', async () => {

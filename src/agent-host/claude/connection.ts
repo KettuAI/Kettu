@@ -4041,6 +4041,9 @@ export class ClaudeConnection implements AgentConnection {
     }
     if (answer === 'cancelled' || 'values' in answer)
       return permissionResult(null, input, permission)
+    if ('unsupported' in answer) {
+      return { behavior: 'deny', message: answer.unsupported, toolUseID }
+    }
     let answers: Record<string, string>
     if ('answers' in answer) {
       answers = questionAnswers(questions, answer.answers)
@@ -4130,8 +4133,9 @@ export class ClaudeConnection implements AgentConnection {
         },
         signal,
       )
-      if (answer === 'cancelled' || 'answers' in answer) result = { action: 'cancel' }
-      else if ('values' in answer) result = { action: 'accept', content: answer.values }
+      if (answer === 'cancelled' || 'answers' in answer || 'unsupported' in answer) {
+        result = { action: 'cancel' }
+      } else if ('values' in answer) result = { action: 'accept', content: answer.values }
       else result = { action: answer.optionId === 'accept' ? 'accept' : 'decline' }
     } catch {
       // Withdrawn: the SDK no longer waits for the answer.

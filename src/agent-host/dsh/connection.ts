@@ -676,7 +676,8 @@ export function planAnswer(
 
 /** The question card's answers as dsh's: every question once, by its own id. */
 export function questionResult(request: QuestionRequest, answer: PermissionAnswer): QuestionResult {
-  if (answer === 'cancelled' || 'values' in answer) return { cancelled: true }
+  if (answer === 'cancelled' || 'values' in answer || 'unsupported' in answer)
+    return { cancelled: true }
   const { questions } = request
   if ('optionId' in answer) {
     const first = questions[0]

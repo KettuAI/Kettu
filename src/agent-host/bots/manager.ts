@@ -3426,10 +3426,10 @@ export class BotManager {
     escalatedChatSessions: ReadonlySet<string>,
     escalatedComputerSessions: ReadonlySet<string>,
   ): boolean {
-    if (escalatedComputerSessions.has(sessionId)) return false
     if (this.deps.sessions.isChatDirectlyWaiting) {
       return this.deps.sessions.isChatDirectlyWaiting(sessionId)
     }
+    if (escalatedComputerSessions.has(sessionId)) return false
     return (
       !escalatedChatSessions.has(sessionId) &&
       this.deps.sessions.isSessionWaiting?.(sessionId) === true
@@ -3544,6 +3544,12 @@ export class BotManager {
     if (this.bots.get(botId)?.mainSessionId !== sessionId) return undefined
     const slot = this.activeMainTurn(botId)
     return slot && slot.kind !== 'other' ? this.handoffs.get(slot.handoffId) : undefined
+  }
+
+  /** Whether `sessionId` is a Bot's main chat currently running a hand-off turn. */
+  isMainServingHandoff(sessionId: string): boolean {
+    const botId = this.botIdOfMainSession(sessionId)
+    return botId !== null && this.activeHandoffOfMain(botId, sessionId) !== undefined
   }
 
   /** The hand-off in flight that a request was dispatched for. */

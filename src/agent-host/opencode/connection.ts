@@ -412,7 +412,7 @@ export function formQuestions(form: FormInfo): PendingQuestion[] | null {
 
 /** The question card's answers as the form's: each answered field by its key. */
 export function questionAnswer(form: FormInfo, answer: PermissionAnswer): FormAnswer | null {
-  if (answer === 'cancelled' || 'values' in answer) return null
+  if (answer === 'cancelled' || 'values' in answer || 'unsupported' in answer) return null
   const result: FormAnswer = {}
   if ('optionId' in answer) {
     const first = form.fields[0]
