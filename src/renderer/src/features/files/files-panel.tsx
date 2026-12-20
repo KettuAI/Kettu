@@ -37,6 +37,7 @@ import { filterProjectPaths, projectTurnPaths } from '@shared/file-location'
 import {
   initialFilesNarrowDrawerOpen,
   nextFilesDrawerOpenOnWidthChange,
+  resolveFileSearchTruncationNotice,
   resolveFileSearchView,
   resolveSettledFileSearch,
   type RootFileSearchState,
@@ -1412,6 +1413,7 @@ function SearchResults({
     () => resolveFileSearchView(query, state, scopeKey),
     [query, state, scopeKey],
   )
+  const truncationNotice = useMemo(() => resolveFileSearchTruncationNotice(view), [view])
 
   const rows = useMemo(() => {
     if (view.kind !== 'results') return []
@@ -1440,11 +1442,16 @@ function SearchResults({
     )
   }
   if (view.kind === 'empty') {
-    if (!view.partialError) return <Message>{t('browser.noLine', { query })}</Message>
+    if (truncationNotice === null && !view.partialError) {
+      return <Message>{t('browser.noLine', { query })}</Message>
+    }
     return (
       <div className="kp-tree">
         <Message>{t('browser.noLine', { query })}</Message>
-        <p className="kp-tree__more">{t('browser.partialSearchError')}</p>
+        {truncationNotice !== null && (
+          <p className="kp-tree__more">{t('browser.searchIncomplete')}</p>
+        )}
+        {view.partialError && <p className="kp-tree__more">{t('browser.partialSearchError')}</p>}
       </div>
     )
   }
@@ -1488,8 +1495,11 @@ function SearchResults({
           )
         }}
       </VirtualRows>
-      {view.truncated && (
+      {truncationNotice === 'limit' && (
         <p className="kp-tree__more">{t('browser.truncated', { count: view.matches.length })}</p>
+      )}
+      {truncationNotice === 'incomplete' && (
+        <p className="kp-tree__more">{t('browser.searchIncomplete')}</p>
       )}
       {view.partialError && <p className="kp-tree__more">{t('browser.partialSearchError')}</p>}
     </div>

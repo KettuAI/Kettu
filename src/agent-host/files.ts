@@ -57,6 +57,8 @@ export interface FilesLimits {
   matchChars: number
   /** Files the search reads when the project is not in a repository. */
   scanFiles: number
+  /** Total file bytes the non-git search reads before skipping remaining files. */
+  scanBytes: number
   /** Directory levels below the project the walk reads. */
   depth: number
   /** Empty folders the list names. */
@@ -72,6 +74,7 @@ const DEFAULT_LIMITS: FilesLimits = {
   search: FILE_SEARCH_LIMIT,
   matchChars: FILE_MATCH_CHARS,
   scanFiles: 5_000,
+  scanBytes: 64 * 1024 * 1024,
   depth: 20,
   folders: 5_000,
   folderScan: 20_000,
@@ -81,6 +84,7 @@ const GIT_MAX_BUFFER = 64 * 1024 * 1024
 // The same prefix git looks at to call a file binary.
 const BINARY_PROBE_BYTES = 8_000
 const SCAN_BATCH = 16
+const SCAN_BATCH_BYTES = 16 * 1024 * 1024
 const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set(['.git', 'node_modules'])
 const EMPTY_SEARCH: FileSearch = { matches: [], truncated: false }
 // Copies named after a taken name: `name copy.ext`, then `name copy 2.ext` and on.
@@ -678,6 +682,18 @@ export type UploadSource = { bytes: ArrayBuffer } | { path: string }
 
 /** Makes a new entry at a path where nothing may be, and leaves nothing there when it fails. */
 type MakeAt = (at: string) => Promise<void>
+
+type PreparedScanFile =
+  | { kind: 'skip' }
+  | { kind: 'oversized' }
+  | {
+      kind: 'read'
+      relative: string
+      real: string
+      size: number
+      limit: number
+      probedNonBinary: boolean
+    }
 
 class KeyLock {
   private readonly tails = new Map<string, Promise<void>>()
@@ -2055,56 +2071,157 @@ export class FilesService {
 
   /** Search for a project that git cannot answer for: reads the walk's files one by one. */
   private async scan(root: string, query: string): Promise<FileSearch> {
-    const { paths, truncated: partial } = await this.walk(root, this.limits.scanFiles)
+    const { paths, truncated: walkTruncated } = await this.walk(root, this.limits.scanFiles)
     const needle = query.toLowerCase()
     const matches: FileMatch[] = []
+    let truncated = walkTruncated
+    let remainingBytes = this.limits.scanBytes
+
     for (let from = 0; from < paths.length; from += SCAN_BATCH) {
-      const batch = await Promise.all(
-        paths
-          .slice(from, from + SCAN_BATCH)
-          .map((file) => this.scanFile(root, file, query, needle)),
+      if (remainingBytes <= 0 && truncated) break
+      const candidates = await Promise.all(
+        paths.slice(from, from + SCAN_BATCH).map((file) => this.prepareScanFile(root, file)),
       )
-      for (const found of batch) {
-        for (const match of found) {
-          if (matches.length >= this.limits.search) return { matches, truncated: true }
-          matches.push(match)
+
+      const toScan: Array<Extract<PreparedScanFile, { kind: 'read' }>> = []
+      for (const candidate of candidates) {
+        if (candidate.kind === 'skip') continue
+        if (candidate.kind === 'oversized') {
+          truncated = true
+          if (remainingBytes <= 0) break
+          continue
+        }
+        if (candidate.size > remainingBytes) {
+          if (!truncated) {
+            if (candidate.probedNonBinary) {
+              truncated = true
+            } else {
+              const binary = await this.isBinaryFile(candidate.real, candidate.size).catch(
+                () => true,
+              )
+              if (!binary) truncated = true
+            }
+          }
+          if (remainingBytes <= 0 && truncated) break
+          continue
+        }
+        remainingBytes -= candidate.size
+        toScan.push(candidate)
+      }
+
+      // Bound concurrent in-flight file bytes so multi-megabyte HTML files do not all allocate at once.
+      let cursor = 0
+      while (cursor < toScan.length) {
+        const chunk: Array<Extract<PreparedScanFile, { kind: 'read' }>> = []
+        let chunkBytes = 0
+        while (cursor < toScan.length) {
+          const item = toScan[cursor]!
+          if (chunk.length > 0 && chunkBytes + item.size > SCAN_BATCH_BYTES) break
+          chunk.push(item)
+          chunkBytes += item.size
+          cursor++
+        }
+        const maxMatches = Math.max(1, this.limits.search - matches.length + 1)
+        const results = await Promise.all(
+          chunk.map((item) => this.scanPreparedFile(item, query, needle, maxMatches)),
+        )
+        for (const result of results) {
+          if (result.skipped) truncated = true
+          for (const match of result.matches) {
+            if (matches.length >= this.limits.search) return { matches, truncated: true }
+            matches.push(match)
+          }
+          if (matches.length >= this.limits.search && truncated) {
+            return { matches, truncated: true }
+          }
         }
       }
     }
-    return { matches, truncated: partial }
+    return { matches, truncated }
   }
 
-  /** Up to one more match than the search limit, so the caller can tell it was exceeded. */
-  private async scanFile(
-    root: string,
-    relative: string,
-    query: string,
-    needle: string,
-  ): Promise<FileMatch[]> {
-    let bytes: Buffer
+  private async isBinaryFile(real: string, size: number): Promise<boolean> {
+    const handle = await open(real, 'r')
+    try {
+      const probe = await readBytes(handle, Math.min(size, BINARY_PROBE_BYTES))
+      return isBinary(probe)
+    } finally {
+      await handle.close()
+    }
+  }
+
+  /**
+   * Resolves a walk entry for non-git scanning, aligning per-file byte limits with `readLimit`
+   * (1 MiB default, 10 MB for HTML) and probing only the binary prefix for oversized or large files.
+   */
+  private async prepareScanFile(root: string, relative: string): Promise<PreparedScanFile> {
     try {
       const real = await this.resolveInside(root, relative)
       const info = await stat(real)
-      if (!info.isFile() || info.size > this.limits.read) return []
-      bytes = await this.readFile(real, info.size)
+      if (!info.isFile() || info.size === 0) return { kind: 'skip' }
+      const limit = this.readLimit(relative)
+      if (info.size > limit) {
+        const binary = await this.isBinaryFile(real, info.size)
+        return binary ? { kind: 'skip' } : { kind: 'oversized' }
+      }
+      if (info.size > BINARY_PROBE_BYTES) {
+        const binary = await this.isBinaryFile(real, info.size)
+        if (binary) return { kind: 'skip' }
+        return { kind: 'read', relative, real, size: info.size, limit, probedNonBinary: true }
+      }
+      return { kind: 'read', relative, real, size: info.size, limit, probedNonBinary: false }
     } catch {
       // Like grep, skip what cannot be read: it vanished, or it points out of the project.
-      return []
+      return { kind: 'skip' }
     }
-    if (isBinary(bytes)) return []
+  }
+
+  /** Up to `maxMatches` matches from one prepared file, or `skipped` if it grew past its limit. */
+  private async scanPreparedFile(
+    item: Extract<PreparedScanFile, { kind: 'read' }>,
+    query: string,
+    needle: string,
+    maxMatches: number,
+  ): Promise<{ matches: FileMatch[]; skipped: boolean }> {
+    let bytes: Buffer
+    try {
+      const handle = await open(item.real, 'r')
+      try {
+        const info = await handle.stat()
+        if (!info.isFile() || info.size === 0) return { matches: [], skipped: false }
+        if (info.size > item.limit) {
+          const probe = await readBytes(handle, Math.min(info.size, BINARY_PROBE_BYTES))
+          return { matches: [], skipped: !isBinary(probe) }
+        }
+        bytes = await readBytes(handle, info.size)
+      } finally {
+        await handle.close()
+      }
+    } catch {
+      // Like grep, skip what cannot be read: it vanished, or it points out of the project.
+      return { matches: [], skipped: false }
+    }
+    if (isBinary(bytes)) return { matches: [], skipped: false }
     const found: FileMatch[] = []
-    const lines = bytes.toString('utf8').split('\n')
-    for (let index = 0; index < lines.length; index++) {
-      const line = lines[index]!
-      if (!line.toLowerCase().includes(needle)) continue
-      found.push({
-        path: relative,
-        line: index + 1,
-        text: formatFileMatchPreview(line, query, this.limits.matchChars),
-      })
-      if (found.length > this.limits.search) break
+    const text = bytes.toString('utf8')
+    let start = 0
+    let lineNumber = 1
+    while (start <= text.length) {
+      const end = text.indexOf('\n', start)
+      const line = end < 0 ? text.slice(start) : text.slice(start, end)
+      if (line.length > 0 && line.toLowerCase().includes(needle)) {
+        found.push({
+          path: item.relative,
+          line: lineNumber,
+          text: formatFileMatchPreview(line, query, this.limits.matchChars),
+        })
+        if (found.length >= maxMatches) break
+      }
+      if (end < 0) break
+      start = end + 1
+      lineNumber++
     }
-    return found
+    return { matches: found, skipped: false }
   }
 
   /** The path as `/`-separated segments, or `invalid_params` when it could leave the project. */

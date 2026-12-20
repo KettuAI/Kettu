@@ -63,6 +63,7 @@
     "searching": "正在搜索…",
     "noLine": "没有包含“{{query}}”的行。",
     "partialSearchError": "部分目录无法搜索。",
+    "searchIncomplete": "部分文件未被搜索，结果可能不完整。",
     "truncated_other": "仅显示前 {{count}} 行。"
   },
   "change": {

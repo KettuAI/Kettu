@@ -76,7 +76,10 @@ export interface FileMatch {
 
 export interface FileSearch {
   matches: FileMatch[]
-  /** More lines match than FILE_SEARCH_LIMIT. */
+  /**
+   * More lines match than FILE_SEARCH_LIMIT, or the search could not inspect every file (for
+   * example, `git grep` hit its buffer limit or the non-git fallback hit its file/byte limits).
+   */
   truncated: boolean
 }
 
@@ -105,7 +108,7 @@ export type FileSearchView<Root> =
   | { kind: 'hint' }
   | { kind: 'searching' }
   | { kind: 'failed'; error: string }
-  | { kind: 'empty'; partialError: boolean }
+  | { kind: 'empty'; truncated: boolean; partialError: boolean }
   | {
       kind: 'results'
       matches: RootFileSearchMatch<Root>[]
@@ -168,8 +171,9 @@ export function resolveSettledFileSearch<Root>(
 }
 
 /**
- * Resolves the presentation state for content search results so partial root failures remain
- * visible alongside zero-match empty states as well as non-empty match lists.
+ * Resolves the presentation state for content search results so partial root failures and
+ * truncated/incomplete scans remain visible alongside zero-match empty states as well as
+ * non-empty match lists.
  */
 export function resolveFileSearchView<Root>(
   query: string,
@@ -182,7 +186,11 @@ export function resolveFileSearchView<Root>(
   if (state.status === 'failed') return { kind: 'failed', error: state.error }
   if (state.status !== 'done') return { kind: 'searching' }
   if (state.result.matches.length === 0) {
-    return { kind: 'empty', partialError: state.partialError }
+    return {
+      kind: 'empty',
+      truncated: state.result.truncated,
+      partialError: state.partialError,
+    }
   }
   return {
     kind: 'results',
@@ -200,6 +208,24 @@ export const HTML_PREVIEW_LIMIT = 10_000_000
 export const HTML_PREVIEW_WARN_BYTES = 2_000_000
 export const FILE_SEARCH_LIMIT = 500
 export const FILE_MATCH_CHARS = 300
+
+export type FileSearchTruncationNotice = 'limit' | 'incomplete' | null
+
+/**
+ * Classifies which truncation footer a settled content search view should display:
+ * - `'limit'` when results reached `matchLimit` (`FILE_SEARCH_LIMIT`);
+ * - `'incomplete'` when the search ended truncated before reaching `matchLimit` (including 0 hits),
+ *   such as skipped oversized files, non-git scan caps, or `git grep` buffer truncation;
+ * - `null` when the search finished without truncation.
+ */
+export function resolveFileSearchTruncationNotice<Root>(
+  view: FileSearchView<Root>,
+  matchLimit = FILE_SEARCH_LIMIT,
+): FileSearchTruncationNotice {
+  if (view.kind === 'empty') return view.truncated ? 'incomplete' : null
+  if (view.kind !== 'results' || !view.truncated) return null
+  return view.matches.length >= matchLimit ? 'limit' : 'incomplete'
+}
 
 const FILE_MATCH_ELLIPSIS = '…'
 // Keep a short lead before the first match so the keyword stays visible inside narrow one-line rows.
