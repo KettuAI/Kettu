@@ -224,6 +224,7 @@ vi.mock('@renderer/lib/host', () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
 
+import { stopTaskKey, useStopAgent, useStopTask } from './use-stop-task'
 import { useCommandLog } from './use-task-log'
 
 function deferred<T>() {
@@ -656,6 +657,149 @@ describe('useCommandLog regressions (#7152, #7153, #7155)', () => {
     await flushMicrotasks()
     expect(hook.current.earlierError).toBeNull()
     expect(hook.current.error).toBeNull()
+
+    hook.unmount()
+  })
+})
+
+describe('useStopTask and useStopAgent isolation (#7080)', () => {
+  beforeEach(() => {
+    hostMock.mockReset()
+  })
+
+  it('builds collision-free (sessionId, taskId) keys and rejects empty IDs', () => {
+    expect(stopTaskKey('', 'task-a')).toBeNull()
+    expect(stopTaskKey('s1', '')).toBeNull()
+    expect(stopTaskKey('s1:a', 'b')).not.toBe(stopTaskKey('s1', 'a:b'))
+    expect(stopTaskKey('s1', 'task-a')).not.toBe(stopTaskKey('s2', 'task-a'))
+  })
+
+  it('isolates stopping, requested, and error state per (sessionId, taskId) across switches and late completions', async () => {
+    const reqA = deferred<void>()
+    const reqB = deferred<void>()
+    const reqARetry = deferred<void>()
+    let aCalls = 0
+
+    hostMock.mockImplementation((method: string, params: { sessionId: string; taskId: string }) => {
+      expect(method).toBe('sessions.stopTask')
+      if (params.taskId === 'task-a') {
+        aCalls += 1
+        return aCalls === 1 ? reqA.promise : reqARetry.promise
+      }
+      if (params.taskId === 'task-b') return reqB.promise
+      return Promise.resolve(undefined)
+    })
+
+    let sessionId = 'session-1'
+    let taskId = 'task-a'
+    const hook = mountHook(() => useStopTask(sessionId, taskId))
+
+    // 1. Stop task A; duplicate clicks while in flight are ignored.
+    hook.current.stop()
+    hook.current.stop()
+    expect(hostMock).toHaveBeenCalledTimes(1)
+    expect(hostMock).toHaveBeenCalledWith('sessions.stopTask', {
+      sessionId: 'session-1',
+      taskId: 'task-a',
+    })
+    expect(hook.current.stopping).toBe(true)
+    expect(hook.current.requested).toBe(false)
+    expect(hook.current.error).toBeNull()
+
+    // 2. Switch to task B before A returns: B stays idle and stoppable.
+    taskId = 'task-b'
+    hook.rerender()
+    expect(hook.current.stopping).toBe(false)
+    expect(hook.current.requested).toBe(false)
+    expect(hook.current.error).toBeNull()
+
+    // 3. A fails while viewing B: B stays clean; switching back to A shows A's error.
+    reqA.reject(new Error('task A stop failed'))
+    await flushMicrotasks()
+    expect(hook.current.stopping).toBe(false)
+    expect(hook.current.requested).toBe(false)
+    expect(hook.current.error).toBeNull()
+
+    taskId = 'task-a'
+    hook.rerender()
+    expect(hook.current.stopping).toBe(false)
+    expect(hook.current.requested).toBe(false)
+    expect(hook.current.error).toBe('task A stop failed')
+
+    // 4. Retry A, switch to B before A resolves -> A succeeding does NOT mark B as requested.
+    hook.current.stop()
+    expect(hook.current.stopping).toBe(true)
+    expect(hook.current.error).toBeNull()
+
+    taskId = 'task-b'
+    hook.rerender()
+    expect(hook.current.stopping).toBe(false)
+
+    reqARetry.resolve()
+    await flushMicrotasks()
+    expect(hook.current.stopping).toBe(false)
+    expect(hook.current.requested).toBe(false)
+    expect(hook.current.error).toBeNull()
+
+    // Switching back to A reflects A's requested=true state.
+    taskId = 'task-a'
+    hook.rerender()
+    expect(hook.current.stopping).toBe(false)
+    expect(hook.current.requested).toBe(true)
+    expect(hook.current.error).toBeNull()
+
+    // Switching to a different session with the same taskId stays isolated.
+    sessionId = 'session-2'
+    hook.rerender()
+    expect(hook.current.stopping).toBe(false)
+    expect(hook.current.requested).toBe(false)
+    expect(hook.current.error).toBeNull()
+
+    // Empty taskId is idle and calling stop() is a no-op.
+    taskId = ''
+    hook.rerender()
+    const callsBefore = hostMock.mock.calls.length
+    hook.current.stop()
+    expect(hostMock.mock.calls.length).toBe(callsBefore)
+
+    // Unmounting while a stop request is in flight ignores late rejections cleanly.
+    sessionId = 'session-1'
+    taskId = 'task-b'
+    hook.rerender()
+    hook.current.stop()
+    expect(hook.current.stopping).toBe(true)
+    hook.unmount()
+    reqB.reject(new Error('after unmount'))
+    await flushMicrotasks()
+  })
+
+  it('isolates useStopAgent state per agentSessionId', async () => {
+    const cancelA = deferred<void>()
+    hostMock.mockImplementation((method: string, params: { sessionId: string }) => {
+      expect(method).toBe('sessions.cancel')
+      if (params.sessionId === 'agent-a') return cancelA.promise
+      return Promise.resolve(undefined)
+    })
+
+    let agentId = 'agent-a'
+    const hook = mountHook(() => useStopAgent(agentId))
+    hook.current.stop()
+    expect(hook.current.stopping).toBe(true)
+
+    agentId = 'agent-b'
+    hook.rerender()
+    expect(hook.current.stopping).toBe(false)
+    expect(hook.current.error).toBeNull()
+
+    cancelA.reject(new Error('cancel A failed'))
+    await flushMicrotasks()
+    expect(hook.current.stopping).toBe(false)
+    expect(hook.current.error).toBeNull()
+
+    agentId = 'agent-a'
+    hook.rerender()
+    expect(hook.current.stopping).toBe(false)
+    expect(hook.current.error).toBe('cancel A failed')
 
     hook.unmount()
   })

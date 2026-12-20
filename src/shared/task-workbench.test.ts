@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   appendTaskStepDraftAttachments,
+  canSubmitTaskStepDraft,
   clearTaskDrafts,
   clearTaskDraftVersions,
   clearTaskStepDraft,
@@ -11,6 +12,7 @@ import {
   mergeTaskStepDraftAttachments,
   removeTaskStepDraftAttachment,
   resolveTaskComposerStepId,
+  resolveTaskStepSendMode,
   resolveTaskWorkbenchLayout,
   setTaskStepDraftAttachments,
   setTaskStepDraftError,
@@ -355,5 +357,91 @@ describe('task step composer drafts', () => {
     expect(getTaskStepDraftVersion(pruned, 'task-1', 'step-a')).toBe(0)
     expect(getTaskStepDraftVersion(pruned, 'task-10', 'step-a')).toBe(9)
     expect(clearTaskDraftVersions(pruned, 'task-missing')).toBe(pruned)
+  })
+})
+
+describe('task step send mode and empty-submit guards (#7079)', () => {
+  it('resolves queue mode only for locally running steps with a live session ID', () => {
+    for (const state of ['working', 'picking', 'starting'] as const) {
+      expect(
+        resolveTaskStepSendMode({
+          taskStatus: 'running',
+          viewStatus: 'running',
+          round: { state, hostId: null, sessionId: 'sess-local-1' },
+        }),
+      ).toBe('queue')
+    }
+
+    // Remote host, missing/blank session ID, non-running round, or ended task all use retrigger.
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'running',
+        viewStatus: 'running',
+        round: { state: 'working', hostId: 'peer-1', sessionId: 'sess-remote-1' },
+      }),
+    ).toBe('retrigger')
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'running',
+        viewStatus: 'running',
+        round: { state: 'working', hostId: null, sessionId: null },
+      }),
+    ).toBe('retrigger')
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'running',
+        viewStatus: 'running',
+        round: { state: 'working', hostId: null, sessionId: '   ' },
+      }),
+    ).toBe('retrigger')
+    for (const state of ['done', 'stuck', 'reviewing', 'person', 'queued', 'stopped'] as const) {
+      expect(
+        resolveTaskStepSendMode({
+          taskStatus: 'running',
+          viewStatus: 'running',
+          round: { state, hostId: null, sessionId: 'sess-local-1' },
+        }),
+      ).toBe('retrigger')
+    }
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'done',
+        viewStatus: 'done',
+        round: { state: 'working', hostId: null, sessionId: 'sess-local-1' },
+      }),
+    ).toBe('retrigger')
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'running',
+        viewStatus: 'done',
+        round: { state: 'working', hostId: null, sessionId: 'sess-local-1' },
+      }),
+    ).toBe('retrigger')
+    expect(
+      resolveTaskStepSendMode({
+        taskStatus: 'running',
+        viewStatus: 'running',
+        round: undefined,
+      }),
+    ).toBe('retrigger')
+  })
+
+  it('disallows attachment-only submission in text-only queue mode while allowing it in retrigger mode', () => {
+    const attachmentOnly = { text: '', attachments: [makeAttachment('sample')] }
+    const whitespaceWithAttachment = { text: '  \n\t ', attachments: [makeAttachment('sample')] }
+    const withText = { text: 'follow up', attachments: [makeAttachment('sample')] }
+    const empty = { text: '   ', attachments: [] }
+
+    // Queue (text-only) mode requires non-empty trimmed text regardless of residual attachments.
+    expect(canSubmitTaskStepDraft('queue', attachmentOnly)).toBe(false)
+    expect(canSubmitTaskStepDraft('queue', whitespaceWithAttachment)).toBe(false)
+    expect(canSubmitTaskStepDraft('queue', empty)).toBe(false)
+    expect(canSubmitTaskStepDraft('queue', withText)).toBe(true)
+
+    // Retrigger mode accepts text, attachments, or both.
+    expect(canSubmitTaskStepDraft('retrigger', attachmentOnly)).toBe(true)
+    expect(canSubmitTaskStepDraft('retrigger', whitespaceWithAttachment)).toBe(true)
+    expect(canSubmitTaskStepDraft('retrigger', empty)).toBe(false)
+    expect(canSubmitTaskStepDraft('retrigger', withText)).toBe(true)
   })
 })

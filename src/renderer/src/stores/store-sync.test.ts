@@ -18192,9 +18192,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       taskId: string,
       overrides?: {
         step1RunningSessionId?: string | null
+        step2RunningSessionId?: string | null
       },
     ): TaskView {
       const runningSessionId = overrides?.step1RunningSessionId ?? null
+      const step2RunningSessionId = overrides?.step2RunningSessionId ?? null
       return {
         id: taskId,
         projectPath: '/project',
@@ -18217,18 +18219,18 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           {
             id: 'step-2',
             name: 'Implement',
-            state: 'done',
+            state: step2RunningSessionId ? 'running' : 'done',
             rounds: 1,
             agentId: 'claude-code',
-            sessionId: null,
+            sessionId: step2RunningSessionId,
             startedAt: 170,
-            endedAt: 190,
+            endedAt: step2RunningSessionId ? null : 190,
           },
         ],
         at: 1,
         needsYou: false,
         error: false,
-        running: Boolean(runningSessionId),
+        running: Boolean(runningSessionId || step2RunningSessionId),
         branch: 'feat/task-branch',
         worktreePath: null,
         agents: ['claude-code'],
@@ -18300,15 +18302,15 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             id: 'round-2',
             stepId: 'step-2',
             n: 1,
-            state: 'done',
+            state: step2RunningSessionId ? 'working' : 'done',
             by: null,
             pickedBy: { kind: 'first' },
             reason: null,
-            sessionId: null,
+            sessionId: step2RunningSessionId,
             branch: null,
             queuedAt: 160,
             startedAt: 170,
-            endedAt: 190,
+            endedAt: step2RunningSessionId ? null : 190,
             outcome: null,
             note: null,
             document: null,
@@ -18336,6 +18338,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ResizablePanelGroupStub: (props: Record<string, unknown>) => unknown
       ResizablePanelStub: (props: Record<string, unknown>) => unknown
       ResizableHandleStub: (props: Record<string, unknown>) => null
+      readStepAttachmentsMock: ReturnType<typeof vi.fn>
     } {
       const defaultLayoutCalls: Array<{
         id: string
@@ -18347,6 +18350,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const ResizablePanelGroupStub = (props: Record<string, unknown>) => props.children ?? null
       const ResizablePanelStub = (props: Record<string, unknown>) => props.children ?? null
       const ResizableHandleStub = () => null
+      const readStepAttachmentsMock = vi.fn(async () => ({ drafts: [], errors: [] }))
 
       const mockEffect = (create: () => void | (() => void), deps?: readonly unknown[]) => {
         const inst = activeHook
@@ -18534,7 +18538,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           attachments: (drafts as Array<{ attachment: unknown }>).map((d) => d.attachment),
           drafts,
         })),
-        readStepAttachments: vi.fn(async () => ({ drafts: [], errors: [] })),
+        readStepAttachments: readStepAttachmentsMock,
         removeStepAttachment: vi.fn(async () => {}),
       }))
 
@@ -18545,6 +18549,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ResizablePanelGroupStub,
         ResizablePanelStub,
         ResizableHandleStub,
+        readStepAttachmentsMock,
       }
     }
 
@@ -19140,6 +19145,260 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(
           collectElements(composer.current, (el) => el.props.role === 'alert')[0]?.props.children,
         ).toBe('retrigger rejected')
+      } finally {
+        composer.unmount()
+        page.unmount()
+      }
+    })
+
+    it('keeps residual attachments isolated and blocks empty sessions.queue submits when switching from rerun to a running step (#7079)', async () => {
+      vi.resetModules()
+      const narrow = false
+      const stubs = installTaskPageHarnessMocks(() => narrow)
+
+      const tasksStoreMod = await import('./tasks')
+      const taskPageMod = await import('@renderer/features/tasks/task-page')
+      const TaskPage = taskPageMod.default
+
+      // Wide screen, flowchart view, details inspector open (exact #7079 repro layout).
+      localStorage.setItem('kettu:task-inspector-open', '1')
+      const view = makeTaskView('task-7079', { step2RunningSessionId: 'sess-working-2' })
+      tasksStoreMod.useTasksStore.getState().receive(view, null)
+      tasksStoreMod.useTasksStore.setState({ loaded: true })
+
+      const sampleDraft = {
+        id: 'draft-sample',
+        attachment: {
+          kind: 'file' as const,
+          name: 'sample.txt',
+          mimeType: 'text/plain',
+          attachmentId: 'host-att-sample',
+        },
+        uploadedHostId: null,
+      }
+      const delayedDraft = {
+        id: 'draft-late',
+        attachment: {
+          kind: 'file' as const,
+          name: 'late.txt',
+          mimeType: 'text/plain',
+          attachmentId: 'host-att-late',
+        },
+        uploadedHostId: null,
+      }
+
+      const queuedCalls: Array<Record<string, unknown>> = []
+      const retriggerCalls: Array<Record<string, unknown>> = []
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.queue') queuedCalls.push(params ?? {})
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(
+        (_hostId: string | null, method: string, params?: Record<string, unknown>) => {
+          if (method === 'tasks.get') return Promise.resolve(view)
+          if (method === 'tasks.retriggerStep') {
+            retriggerCalls.push(params ?? {})
+            return Promise.resolve(view)
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      const isStepComposer = (el: ReactEl) =>
+        typeof el.type === 'function' && el.type.name === 'StepActionComposer'
+      const page = mountComponent(() => TaskPage({ taskId: 'task-7079', flow: true }))
+      const hit0 = findElementPath(page.current, isStepComposer)!
+      let composerProps = hit0.el.props as Record<string, unknown>
+      const ComposerFn = hit0.el.type as (props: Record<string, unknown>) => ReactEl
+      const composer = mountComponent(() => ComposerFn(composerProps))
+
+      const syncComposer = () => {
+        const hit = findElementPath(page.current, isStepComposer)!
+        composerProps = hit.el.props as Record<string, unknown>
+        composer.rerender()
+      }
+
+      const selectStep = (stepId: string) => {
+        const flowEl = collectElements(page.current, (el) => el.type === stubs.FlowchartStub)[0]!
+        ;(flowEl.props.onSelectStep as (id: string) => void)(stepId)
+        syncComposer()
+      }
+
+      const readTextarea = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'field' in el.props && isReactEl(el.props.field),
+        )[0]!
+        return chatComposer.props.field as ReactEl
+      }
+
+      const readSendButton = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'send' in el.props && isReactEl(el.props.send),
+        )[0]!
+        return chatComposer.props.send as ReactEl
+      }
+
+      const readFileInput = () =>
+        collectElements(
+          composer.current,
+          (el) => el.type === 'input' && el.props.type === 'file',
+        )[0]!
+
+      const typeText = (value: string) => {
+        ;(readTextarea().props.onChange as (event: { target: { value: string } }) => void)({
+          target: { value },
+        })
+        composer.rerender()
+      }
+
+      try {
+        // 1. Select completed rerun step (step-1) and attach sample.txt with empty text.
+        selectStep('step-1')
+        stubs.readStepAttachmentsMock.mockResolvedValueOnce({ drafts: [sampleDraft], errors: [] })
+        const sampleFile = { name: 'sample.txt' } as File
+        await (
+          readFileInput().props.onChange as (event: {
+            target: { files: File[]; value: string }
+          }) => Promise<void>
+        )({ target: { files: [sampleFile], value: 'sample.txt' } })
+        await flushMicrotasks()
+        composer.rerender()
+
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'sample.txt'),
+        ).toHaveLength(1)
+        expect(readSendButton().props.disabled).toBe(false)
+
+        // 2. Switch to running local step (step-2, state=working):
+        //    step-1's sample.txt must NOT leak, Send stays disabled, and neither click nor Enter
+        //    submits an empty sessions.queue payload.
+        selectStep('step-2')
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'sample.txt'),
+        ).toHaveLength(0)
+        expect(readSendButton().props.disabled).toBe(true)
+
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        ;(
+          readTextarea().props.onKeyDown as (event: {
+            key: string
+            shiftKey: boolean
+            keyCode: number
+            nativeEvent: { isComposing: boolean }
+            preventDefault: () => void
+          }) => void
+        )({
+          key: 'Enter',
+          shiftKey: false,
+          keyCode: 13,
+          nativeEvent: { isComposing: false },
+          preventDefault: vi.fn(),
+        })
+        await flushMicrotasks()
+        expect(queuedCalls).toEqual([])
+
+        // Whitespace-only text also keeps Send disabled and never calls sessions.queue.
+        typeText('   \n\t  ')
+        expect(readSendButton().props.disabled).toBe(true)
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        expect(queuedCalls).toEqual([])
+
+        // File input change while in text-only queue mode is ignored.
+        stubs.readStepAttachmentsMock.mockClear()
+        await (
+          readFileInput().props.onChange as (event: {
+            target: { files: File[]; value: string }
+          }) => Promise<void>
+        )({ target: { files: [sampleFile], value: 'sample.txt' } })
+        expect(stubs.readStepAttachmentsMock).not.toHaveBeenCalled()
+
+        // 3. Even if the running local step itself already has a residual attachment in its draft,
+        //    Send remains disabled while text is empty/whitespace and never sends empty text.
+        tasksStoreMod.useTasksStore
+          .getState()
+          .appendStepDraftAttachments('task-7079', 'step-2', [sampleDraft], 5)
+        typeText('')
+        expect(readSendButton().props.disabled).toBe(true)
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        expect(queuedCalls).toEqual([])
+
+        // Typing real text enables Send and sends valid non-empty text via sessions.queue.
+        typeText('please check failing tests')
+        expect(readSendButton().props.disabled).toBe(false)
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+        expect(queuedCalls).toEqual([
+          {
+            sessionId: 'sess-working-2',
+            content: [{ type: 'text', text: 'please check failing tests' }],
+            language: 'en',
+          },
+        ])
+        // After text clears (keeping step-2's residual attachment), Send immediately disables again.
+        expect(readTextarea().props.value).toBe('')
+        expect(readSendButton().props.disabled).toBe(true)
+
+        // 4. Async upload started on step-1 before switching to step-2 lands ONLY on step-1.
+        selectStep('step-1')
+        const pendingUpload = deferred<{ drafts: (typeof delayedDraft)[]; errors: string[] }>()
+        stubs.readStepAttachmentsMock.mockReturnValueOnce(pendingUpload.promise)
+        const uploadPromise = (
+          readFileInput().props.onChange as (event: {
+            target: { files: File[]; value: string }
+          }) => Promise<void>
+        )({ target: { files: [{ name: 'late.txt' } as File], value: 'late.txt' } })
+        selectStep('step-2')
+        pendingUpload.resolve({ drafts: [delayedDraft], errors: [] })
+        await uploadPromise
+        await flushMicrotasks()
+        composer.rerender()
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'late.txt'),
+        ).toHaveLength(0)
+        expect(readSendButton().props.disabled).toBe(true)
+
+        // 5. Switch back to step-1: its attachments are preserved and can retrigger without text.
+        selectStep('step-1')
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'sample.txt'),
+        ).toHaveLength(1)
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'late.txt'),
+        ).toHaveLength(1)
+        expect(readSendButton().props.disabled).toBe(false)
+
+        // If step-1 transitions to running local in the store right before a stale click fires,
+        // send() re-checks live send mode and refuses to submit empty text or retrigger.
+        const step1RunningView = makeTaskView('task-7079', {
+          step1RunningSessionId: 'sess-working-1',
+          step2RunningSessionId: 'sess-working-2',
+        })
+        const staleClick = readSendButton().props.onClick as () => Promise<void>
+        tasksStoreMod.useTasksStore.getState().receive(step1RunningView, null)
+        await staleClick()
+        await flushMicrotasks()
+        expect(queuedCalls).toHaveLength(1)
+        expect(retriggerCalls).toHaveLength(0)
+
+        // Restore completed step-1 view and verify attachment-only retrigger still works cleanly.
+        tasksStoreMod.useTasksStore.getState().receive(view, null)
+        page.rerender()
+        syncComposer()
+        expect(readSendButton().props.disabled).toBe(false)
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        expect(retriggerCalls).toEqual([
+          {
+            taskId: 'task-7079',
+            stepId: 'step-1',
+            attachments: [sampleDraft.attachment, delayedDraft.attachment],
+          },
+        ])
       } finally {
         composer.unmount()
         page.unmount()
@@ -24216,6 +24475,380 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           .draftAttachments(sessionId)
           .some((item) => item.attachment?.id === shot1.id),
       ).toBe(false)
+    })
+  })
+
+  describe('CommandLogsDialog stop state and error isolation (#7080)', () => {
+    interface HookEffectSlot {
+      deps: readonly unknown[] | undefined
+      create: () => void | (() => void)
+      cleanup?: (() => void) | void
+    }
+
+    interface HookInstance {
+      cursor: number
+      states: unknown[]
+      effects: (HookEffectSlot | undefined)[]
+      pendingEffects: number[]
+      mounted: boolean
+      inRender: boolean
+      needsRerender: boolean
+      renderFn: () => unknown
+      lastResult: unknown
+    }
+
+    interface ReactEl {
+      type: unknown
+      props: Record<string, unknown>
+    }
+
+    let activeHook: HookInstance | null = null
+
+    function depsChanged(
+      prev: readonly unknown[] | undefined,
+      next: readonly unknown[] | undefined,
+    ): boolean {
+      if (!prev || !next || prev.length !== next.length) return true
+      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
+      return false
+    }
+
+    function flushHookEffects(inst: HookInstance): void {
+      const queue = inst.pendingEffects.splice(0)
+      for (const idx of queue) {
+        const slot = inst.effects[idx]
+        if (!slot) continue
+        if (typeof slot.cleanup === 'function') slot.cleanup()
+        slot.cleanup = slot.create()
+      }
+    }
+
+    function runHookRender<T>(inst: HookInstance): T {
+      let guard = 0
+      do {
+        if (++guard > 25) throw new Error('Too many synchronous re-renders in dialog test harness')
+        inst.needsRerender = false
+        inst.cursor = 0
+        const prev = activeHook
+        activeHook = inst
+        inst.inRender = true
+        try {
+          inst.lastResult = inst.renderFn()
+        } finally {
+          inst.inRender = false
+          activeHook = prev
+        }
+      } while (inst.needsRerender && inst.mounted)
+      flushHookEffects(inst)
+      return inst.lastResult as T
+    }
+
+    function mountDialog<T>(renderFn: () => T) {
+      const inst: HookInstance = {
+        cursor: 0,
+        states: [],
+        effects: [],
+        pendingEffects: [],
+        mounted: true,
+        inRender: false,
+        needsRerender: false,
+        renderFn,
+        lastResult: undefined,
+      }
+      runHookRender<T>(inst)
+      return {
+        get current(): T {
+          return inst.lastResult as T
+        },
+        rerender(): T {
+          return runHookRender<T>(inst)
+        },
+        unmount(): void {
+          inst.mounted = false
+          for (const slot of inst.effects) {
+            if (typeof slot?.cleanup === 'function') slot.cleanup()
+          }
+          inst.effects.length = 0
+          inst.pendingEffects.length = 0
+        },
+      }
+    }
+
+    function isReactEl(node: unknown): node is ReactEl {
+      return (
+        typeof node === 'object' &&
+        node !== null &&
+        'type' in node &&
+        'props' in node &&
+        typeof (node as { props: unknown }).props === 'object' &&
+        (node as { props: unknown }).props !== null
+      )
+    }
+
+    function collectElements(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      out: ReactEl[] = [],
+    ): ReactEl[] {
+      if (Array.isArray(node)) {
+        for (const child of node) collectElements(child, match, out)
+        return out
+      }
+      if (!isReactEl(node)) return out
+      if (match(node)) out.push(node)
+      if ('children' in node.props) collectElements(node.props.children, match, out)
+      return out
+    }
+
+    function extractText(node: unknown): string {
+      if (typeof node === 'string' || typeof node === 'number') return String(node)
+      if (Array.isArray(node)) return node.map(extractText).join('')
+      if (isReactEl(node) && 'children' in node.props) return extractText(node.props.children)
+      return ''
+    }
+
+    afterEach(() => {
+      activeHook = null
+      vi.unstubAllGlobals()
+      vi.doUnmock('react')
+      vi.doUnmock('react-i18next')
+      vi.doUnmock('@renderer/components/ui/button')
+      vi.doUnmock('@renderer/components/ui/dialog')
+      vi.doUnmock('@renderer/features/board/use-task-log')
+    })
+
+    it('keeps task B stop button enabled, ask_agent label accurate, and error banner isolated when task A settles after switching (#7080)', async () => {
+      vi.resetModules()
+      vi.stubGlobal('window', {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })
+
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react')
+        const mockEffect = (create: () => void | (() => void), deps?: readonly unknown[]) => {
+          const inst = activeHook
+          if (!inst) return
+          const idx = inst.cursor++
+          const prev = inst.effects[idx]
+          if (!prev || depsChanged(prev.deps, deps)) {
+            inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+            inst.pendingEffects.push(idx)
+          }
+        }
+        const mocked = {
+          ...actual,
+          memo: <T>(component: T) => component,
+          useState: <T>(initial: T | (() => T)) => {
+            const inst = activeHook
+            if (!inst) return actual.useState(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) {
+              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+            }
+            const setState = (next: T | ((prev: T) => T)): void => {
+              if (!inst.mounted) return
+              const prev = inst.states[idx] as T
+              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
+              if (Object.is(prev, value)) return
+              inst.states[idx] = value
+              if (inst.inRender) {
+                inst.needsRerender = true
+              } else {
+                runHookRender(inst)
+              }
+            }
+            return [inst.states[idx] as T, setState] as const
+          },
+          useRef: <T>(initial: T) => {
+            const inst = activeHook
+            if (!inst) return actual.useRef(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
+            return inst.states[idx] as { current: T }
+          },
+          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) return actual.useMemo(factory, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              const value = factory()
+              inst.states[idx] = { value, deps }
+              return value
+            }
+            return prev.value
+          },
+          useCallback: <T extends (...args: never[]) => unknown>(
+            fn: T,
+            deps?: readonly unknown[],
+          ) => {
+            const inst = activeHook
+            if (!inst) return actual.useCallback(fn, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.states[idx] = { value: fn, deps }
+              return fn
+            }
+            return prev.value
+          },
+          useEffect: mockEffect,
+          useLayoutEffect: mockEffect,
+        }
+        return { ...mocked, default: mocked }
+      })
+
+      vi.doMock('react-i18next', async () => {
+        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
+        return {
+          ...actual,
+          useTranslation: () => ({
+            t: (key: string, opts?: Record<string, unknown>) =>
+              opts ? `${key}:${JSON.stringify(opts)}` : key,
+          }),
+        }
+      })
+
+      const ButtonStub = (props: Record<string, unknown>) => props
+      vi.doMock('@renderer/components/ui/button', () => ({ Button: ButtonStub }))
+      vi.doMock('@renderer/components/ui/dialog', () => ({
+        Dialog: (props: Record<string, unknown>) => props.children ?? null,
+        DialogContent: (props: Record<string, unknown>) => props.children ?? null,
+        DialogHeader: (props: Record<string, unknown>) => props.children ?? null,
+        DialogTitle: (props: Record<string, unknown>) => props.children ?? null,
+      }))
+      vi.doMock('@renderer/features/board/use-task-log', () => ({
+        useCommandLog: () => ({
+          text: '',
+          startOffset: 0,
+          endOffset: 0,
+          shownBytes: 0,
+          totalBytes: 0,
+          hasEarlier: false,
+          logPath: null,
+          loading: false,
+          loadingEarlier: false,
+          error: null,
+          earlierError: null,
+          loadEarlier: vi.fn(),
+        }),
+      }))
+
+      const { CommandLogsDialog } = await import('@renderer/features/board/command-logs-dialog')
+      type SessionCommandRun =
+        import('@renderer/features/board/command-runs-model').SessionCommandRun
+
+      const stopA1 = deferred<void>()
+      const stopA2 = deferred<void>()
+      let attempt = 0
+      hostMock.mockImplementation(
+        (method: string, params: { sessionId: string; taskId: string }) => {
+          expect(method).toBe('sessions.stopTask')
+          expect(params).toEqual({ sessionId: 'sess-7080', taskId: 'task-a' })
+          attempt += 1
+          return attempt === 1 ? stopA1.promise : stopA2.promise
+        },
+      )
+
+      const runA: SessionCommandRun = {
+        id: 'task-a',
+        taskId: 'task-a',
+        kind: 'shell',
+        title: 'Task A',
+        command: 'pnpm dev',
+        status: 'running',
+        startedAt: 1_700_000_000_000,
+        endedAt: null,
+        durationMs: null,
+        exitCode: null,
+        summary: null,
+        isBackground: true,
+        isSchedule: false,
+        outputReadable: true,
+        stopCapability: 'process_tree',
+        entryOutput: null,
+        seq: 1,
+      }
+      const runB: SessionCommandRun = {
+        ...runA,
+        id: 'task-b',
+        taskId: 'task-b',
+        title: 'Task B (ask_agent)',
+        stopCapability: 'ask_agent',
+        seq: 2,
+      }
+      const runs = [runA, runB]
+      let openRunId: string | null = 'task-a'
+
+      const dialog = mountDialog(() =>
+        CommandLogsDialog({
+          sessionId: 'sess-7080',
+          runs,
+          openRunId,
+          onOpenChange: vi.fn(),
+          onSelectRun: (nextId) => {
+            openRunId = nextId
+          },
+        }),
+      )
+
+      const findStopButton = () => {
+        const headerActs = collectElements(
+          dialog.current,
+          (el) => el.type === 'div' && el.props.className === 'kl-header-acts',
+        )[0]!
+        const buttons = collectElements(headerActs, (el) => el.type === ButtonStub)
+        return buttons[buttons.length - 1]!
+      }
+
+      const findAlerts = () => collectElements(dialog.current, (el) => el.props.role === 'alert')
+
+      try {
+        // 1. Click Stop on A, switch to ask_agent B before A returns, then resolve A.
+        expect(findStopButton().props.disabled).toBe(false)
+        ;(findStopButton().props.onClick as () => void)()
+        expect(findStopButton().props.disabled).toBe(true)
+
+        openRunId = 'task-b'
+        dialog.rerender()
+        expect(findStopButton().props.disabled).toBe(false)
+        expect(extractText(findStopButton())).toContain('actions.requestCancel')
+        expect(extractText(findStopButton())).not.toContain('actions.cancelRequested')
+        expect(findAlerts()).toHaveLength(0)
+
+        stopA1.resolve()
+        await flushMicrotasks()
+        expect(findStopButton().props.disabled).toBe(false)
+        expect(extractText(findStopButton())).toContain('actions.requestCancel')
+        expect(extractText(findStopButton())).not.toContain('actions.cancelRequested')
+        expect(findAlerts()).toHaveLength(0)
+
+        // 2. Click Stop on A again, switch to B before A returns, then reject A.
+        openRunId = 'task-a'
+        dialog.rerender()
+        ;(findStopButton().props.onClick as () => void)()
+        expect(findStopButton().props.disabled).toBe(true)
+
+        openRunId = 'task-b'
+        dialog.rerender()
+        expect(findStopButton().props.disabled).toBe(false)
+
+        stopA2.reject(new Error('stop task A failed'))
+        await flushMicrotasks()
+        expect(findStopButton().props.disabled).toBe(false)
+        expect(extractText(findStopButton())).toContain('actions.requestCancel')
+        expect(findAlerts()).toHaveLength(0)
+
+        // Switching back to A reveals A's own error alert.
+        openRunId = 'task-a'
+        dialog.rerender()
+        expect(findStopButton().props.disabled).toBe(false)
+        expect(findAlerts().map((el) => extractText(el))).toEqual(['stop task A failed'])
+        expect(hostMock).toHaveBeenCalledTimes(2)
+      } finally {
+        dialog.unmount()
+      }
     })
   })
 })

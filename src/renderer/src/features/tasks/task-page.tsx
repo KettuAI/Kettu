@@ -22,10 +22,12 @@ import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
 import { githubReferenceOf, type GitHubReference } from '@shared/git'
 import {
+  canSubmitTaskStepDraft,
   EMPTY_TASK_STEP_DRAFT,
   getTaskStepDraft,
   getTaskStepDraftVersion,
   resolveTaskComposerStepId,
+  resolveTaskStepSendMode,
   resolveTaskWorkbenchLayout,
   TASK_INSPECTOR_DEFAULT_SIZE,
   TASK_INSPECTOR_MIN_WIDTH,
@@ -774,13 +776,12 @@ function StepActionComposer({
   const step = activeStepId ? view?.workflow.steps.find((s) => s.id === activeStepId) : undefined
   const round = view && step ? latestRound(view, step.id) : undefined
   const stepLabel = view && step ? stepPrefixOf(view.workflow, step.id, i18n.language) : task.title
-  const isSelectedRunningLocal = Boolean(
-    task.status === 'running' &&
-    round &&
-    !round.hostId &&
-    round.sessionId &&
-    (round.state === 'working' || round.state === 'picking' || round.state === 'starting'),
-  )
+  const sendMode = resolveTaskStepSendMode({
+    taskStatus: task.status,
+    viewStatus: view?.status,
+    round,
+  })
+  const isSelectedRunningLocal = sendMode === 'queue'
   const draftKey = activeStepId ? taskStepDraftKey(task.id, activeStepId) : null
   const draft = useTasksStore((s) =>
     activeStepId ? getTaskStepDraft(s.stepDrafts, task.id, activeStepId) : EMPTY_TASK_STEP_DRAFT,
@@ -791,16 +792,12 @@ function StepActionComposer({
   const uploading = draftKey !== null && (uploadingByKey[draftKey] ?? 0) > 0
   const sending = draftKey !== null && sendingByKey[draftKey] === true
   const off = disabled || !view || !step
-  const canSend =
-    !off &&
-    !sending &&
-    !uploading &&
-    (isSelectedRunningLocal ? Boolean(text.trim()) : Boolean(text.trim()) || attachments.length > 0)
+  const canSend = !off && !sending && !uploading && canSubmitTaskStepDraft(sendMode, draft)
 
   const handleFiles = async (event: ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(event.target.files ?? [])
     event.target.value = ''
-    if (picked.length === 0 || !activeStepId || !draftKey) return
+    if (isSelectedRunningLocal || picked.length === 0 || !activeStepId || !draftKey) return
     const targetTaskId = task.id
     const targetStepId = activeStepId
     const targetKey = draftKey
@@ -867,9 +864,16 @@ function StepActionComposer({
     const targetStepId = step.id
     const targetKey = draftKey
     const targetStepLabel = stepLabel
-    const targetIsRunningLocal = isSelectedRunningLocal
-    const targetSessionId = round?.sessionId
     const liveState = useTasksStore.getState()
+    const liveTask = liveState.summaries[targetTaskId] ?? task
+    const liveView = liveState.views[targetTaskId] ?? view
+    const liveRound = liveView ? latestRound(liveView, targetStepId) : round
+    const targetSendMode = resolveTaskStepSendMode({
+      taskStatus: liveTask.status,
+      viewStatus: liveView?.status,
+      round: liveRound,
+    })
+    const targetSessionId = liveRound?.sessionId ?? null
     const liveDraft = getTaskStepDraft(liveState.stepDrafts, targetTaskId, targetStepId)
     const sentText = liveDraft.text
     const sentTextVersion = getTaskStepDraftVersion(
@@ -877,12 +881,12 @@ function StepActionComposer({
       targetTaskId,
       targetStepId,
     )
+    if (!canSubmitTaskStepDraft(targetSendMode, liveDraft)) return
     const trimmed = sentText.trim()
-    if (targetIsRunningLocal ? !trimmed : !trimmed && liveDraft.attachments.length === 0) return
     setSendingByKey((prev) => ({ ...prev, [targetKey]: true }))
     useTasksStore.getState().setStepDraftError(targetTaskId, targetStepId, null)
     try {
-      if (targetIsRunningLocal && targetSessionId) {
+      if (targetSendMode === 'queue' && targetSessionId) {
         await host('sessions.queue', {
           sessionId: targetSessionId,
           content: [{ type: 'text', text: trimmed }],
