@@ -3151,11 +3151,12 @@ export const css = /* css */ `
    so a toggle restyles the sidebar alone instead of the whole window */
 .ui-as-app > .ui-as-side[data-rail] > * { flex-shrink: 0; width: calc(var(--side-w, 272px) - 20px); }
 .ui-as-app > .ui-as-side[data-rail] :is(.ui-as-side__name, .ui-as-side__workspace > svg, .ui-as-side__text, .ui-as-side__count, .ui-as-user__name, .ui-as-user > svg, .ui-as-side__search > span, .ui-as-side__search > kbd) { display: none; }
-.ui-as-app[data-collapsed] :is(.ui-as-side__item, .ui-as-side__search, .ui-as-side__workspace, .ui-as-user-menu > .ui-as-user) { flex: none; width: fit-content; }
-.ui-as-app[data-collapsed] .ui-as-side__search { padding-right: 8px; }
+.ui-as-app > .ui-as-side[data-rail] :is(.ui-as-side__item, .ui-as-side__search, .ui-as-side__workspace, .ui-as-user-menu > .ui-as-user),
+.ui-as-app[data-collapsed] > .ui-as-bar--side .ui-as-side__workspace { flex: none; width: fit-content; }
+.ui-as-app > .ui-as-side[data-rail] .ui-as-side__search { padding-right: 8px; }
 /* Group titles keep their room; a short hairline stands in for the words */
-.ui-as-app[data-collapsed] .ui-as-side__label { color: transparent; white-space: nowrap; overflow: hidden; background: linear-gradient(var(--line-strong), var(--line-strong)) 0 50% / 28px 0.5px no-repeat; }
-.ui-as-app[data-collapsed] .ui-as-side__empty { visibility: hidden; }
+.ui-as-app > .ui-as-side[data-rail] .ui-as-side__label { color: transparent; white-space: nowrap; overflow: hidden; background: linear-gradient(var(--line-strong), var(--line-strong)) 0 50% / 28px 0.5px no-repeat; }
+.ui-as-app > .ui-as-side[data-rail] .ui-as-side__empty { visibility: hidden; }
 .ui-as-app > .ui-as-side[data-rail] .ui-as-side__foot > :not(.ui-as-user-menu) { display: none; }
 /* The toggle lies over the workspace logo and takes its place while the pointer is on the sidebar; a settings sidebar drops its way back and shows the toggle */
 .ui-as-app[data-collapsed] :is(.ui-as-side__head, .ui-as-bar--side) { position: relative; }
