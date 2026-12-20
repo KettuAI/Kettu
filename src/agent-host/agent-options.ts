@@ -1297,6 +1297,7 @@ function optionOf(value: unknown): ConfigOption | null {
           ...(typeof c.description === 'string' ? { description: c.description } : {}),
           ...(typeof c.group === 'string' ? { group: c.group } : {}),
           ...(c.older === true ? { older: true as const } : {}),
+          ...(c.featured === true ? { featured: true as const } : {}),
           ...(typeof c.shownAs === 'string' ? { shownAs: c.shownAs } : {}),
           ...(typeof c.modelId === 'string' ? { modelId: c.modelId } : {}),
         },

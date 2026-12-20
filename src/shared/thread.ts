@@ -1197,6 +1197,8 @@ export interface ConfigOption {
     group?: string
     /** An earlier version the agent still offers, which menus fold under More models. */
     older?: true
+    /** Part of the agent's primary model scope (such as Pi's enabledModels), kept ahead of other models. */
+    featured?: true
     /** The value of the choice this one is shown as, the same model under another name. */
     shownAs?: string
     /** The model id the choice stands for, as Claude Code's settings key models. */

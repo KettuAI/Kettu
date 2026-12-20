@@ -643,4 +643,42 @@ describe('start option normalization, wanted deduplication, and pre-start valida
       },
     ])
   })
+
+  it('persists featured flags on model choices across store reloads (#7207)', async () => {
+    const root = await tempFolder('kettu-pi-featured-')
+    const file = agentOptionsFile(root, () => {})
+    const store = new AgentOptionsStore({ file, changed: () => {} })
+    const piModels: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'deepseek/deepseek-chat',
+      choices: [
+        {
+          value: 'deepseek/deepseek-chat',
+          name: 'deepseek/DeepSeek Chat',
+          modelId: 'deepseek-chat',
+          group: 'deepseek',
+          featured: true,
+        },
+        {
+          value: 'anthropic/claude-opus-4-6',
+          name: 'anthropic/Claude Opus 4.6',
+          modelId: 'claude-opus-4-6',
+          group: 'anthropic',
+        },
+      ],
+    }
+    store.started('pi', [piModels], '/repo')
+    await store.flush()
+
+    const reloaded = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {},
+    })
+    await reloaded.load()
+    const loadedModels = reloaded.get('pi')?.config.find((o) => o.id === 'model')
+    expect(loadedModels?.choices).toEqual(piModels.choices)
+  })
 })
