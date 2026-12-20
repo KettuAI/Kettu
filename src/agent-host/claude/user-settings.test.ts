@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { isSyntheticClaudeGatewayAlias } from '@shared/agents'
 import type { ConfigOption } from '@shared/thread'
 import {
   listedModels,
@@ -52,6 +53,49 @@ describe("a Claude Code agent's settings file", () => {
     })
     const settings = await readClaudeSettings(file, [])
     expect(settings.compact).toEqual([{ model: 'claude-old-1', name: null, window: 300000 }])
+  })
+
+  it('excludes synthetic Magpie gateway aliases from compact rows while keeping real models and preserving the file (#7242)', async () => {
+    const rawModelSettings = {
+      'claude-sonnet-5-5-20261001': { autoCompactWindow: 500000 },
+      'group/ds-auto': { autoCompactWindow: 160000 },
+      'magpie/gpt-5': { autoCompactWindow: 256000 },
+      'us.anthropic.claude-opus-4-6-v1:0': { autoCompactWindow: 300000 },
+      'mythos-magpie-4311473857': { autoCompactWindow: 160000 },
+      'MYTHOS-MAGPIE-0163846658[1m]': { autoCompactWindow: 160000 },
+      'anthropic/magpie-6893172139': { autoCompactWindow: 160000 },
+      'anthropic/magpie-2182520530[1m]': { autoCompactWindow: 160000 },
+      'claude-magpie-1234567890': { autoCompactWindow: 160000 },
+      'magpie-1234567890.anthropic.claude-opus-5-5': { autoCompactWindow: 160000 },
+      'magpie-0987654321.anthropic.claude-sonnet-5-5-20261001[1m]': { autoCompactWindow: 160000 },
+    }
+    await put({ modelSettings: rawModelSettings })
+
+    const settings = await readClaudeSettings(file, [
+      sonnet,
+      opus,
+      { id: 'mythos-magpie-4311473857', name: 'Hidden alias' },
+      { id: 'anthropic/magpie-6893172139[1m]', name: 'Hidden plain alias' },
+    ])
+    expect(settings.compact).toEqual([
+      { model: 'claude-sonnet-5-5', name: 'Sonnet 5.5', window: 500000 },
+      { model: 'claude-opus-5-5', name: 'Opus 5.5', window: null },
+      { model: 'group/ds-auto', name: null, window: 160000 },
+      { model: 'magpie/gpt-5', name: null, window: 256000 },
+      { model: 'us.anthropic.claude-opus-4-6-v1:0', name: null, window: 300000 },
+    ])
+
+    // Editing or clearing a visible model leaves synthetic gateway entries untouched on disk.
+    await writeClaudeSetting(file, {
+      setting: 'autoCompactWindow',
+      model: sonnet.id,
+      value: null,
+    })
+    const onDisk = await saved()
+    const rest = Object.fromEntries(
+      Object.entries(rawModelSettings).filter(([key]) => key !== 'claude-sonnet-5-5-20261001'),
+    )
+    expect(onDisk).toEqual({ modelSettings: rest })
   })
 
   it('reads a missing file as nothing saved', async () => {
@@ -225,6 +269,75 @@ describe('the models a Claude Code agent lists', () => {
   it('are none when the agent has not listed any', () => {
     expect(listedModels(undefined)).toEqual([])
     expect(listedModels([])).toEqual([])
+  })
+
+  it('exclude synthetic Magpie gateway aliases while keeping provider and routing-group models (#7242)', () => {
+    const models = listedModels(
+      option([
+        { value: 'sonnet', name: 'Sonnet 5.5', modelId: 'claude-sonnet-5-5' },
+        { value: 'group/ds-auto', name: 'DS Auto', modelId: 'group/ds-auto[1m]' },
+        { value: 'magpie/gpt-5', name: 'GPT-5', modelId: 'magpie/gpt-5' },
+        {
+          value: 'mythos-magpie-4311473857',
+          name: 'Alias 1',
+          modelId: 'mythos-magpie-4311473857[1m]',
+        },
+        {
+          value: 'anthropic/magpie-6893172139',
+          name: 'Alias 2',
+          modelId: 'anthropic/magpie-6893172139',
+        },
+        {
+          value: 'claude-magpie-1234567890',
+          name: 'Alias 3',
+          modelId: 'claude-magpie-1234567890',
+        },
+        {
+          value: 'magpie-1234567890.anthropic.claude-opus-5-5',
+          name: 'Alias 4',
+          modelId: 'magpie-1234567890.anthropic.claude-opus-5-5',
+        },
+      ]),
+    )
+    expect(models).toEqual([
+      { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5' },
+      { id: 'group/ds-auto', name: 'DS Auto' },
+      { id: 'magpie/gpt-5', name: 'GPT-5' },
+    ])
+  })
+})
+
+describe('isSyntheticClaudeGatewayAlias', () => {
+  it.each([
+    'mythos-magpie-4311473857',
+    'mythos-magpie-0163846658[1m]',
+    'MYTHOS-MAGPIE-4311473857[1M]',
+    'anthropic/magpie-6893172139',
+    'anthropic/magpie-2182520530[1m]',
+    'claude-magpie-1234567890',
+    'claude-magpie-1234567890[1m]',
+    'magpie-1234567890.anthropic.claude-opus-5-5',
+    'magpie-1234567890.anthropic.claude-opus-5-5-20261001[1m]',
+    '  mythos-magpie-4311473857  ',
+  ])('matches synthetic alias %s', (id) => {
+    expect(isSyntheticClaudeGatewayAlias(id)).toBe(true)
+  })
+
+  it.each([
+    '',
+    'claude-opus-5-5',
+    'claude-sonnet-5-5-20261001',
+    'group/ds-auto',
+    'magpie/gpt-5',
+    'magpie/claude-opus-5-5',
+    'anthropic/claude-opus-5-5',
+    'us.anthropic.claude-opus-4-6-v1:0',
+    'mythos-magpie-12345',
+    'anthropic/magpie-notdigits',
+    'magpie-1234567890.anthropic.',
+    'magpie-1234567890.anthropic.claude opus',
+  ])('does not match non-synthetic model id %s', (id) => {
+    expect(isSyntheticClaudeGatewayAlias(id)).toBe(false)
   })
 })
 
