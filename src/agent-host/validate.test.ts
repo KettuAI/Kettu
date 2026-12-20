@@ -4846,6 +4846,26 @@ describe('worktree requests', () => {
         pr: { ...validPr, crossRepository: 'yes' },
       }),
     )
+    expect(
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, checks: { ...validPr.checks, unknown: true } },
+        enabled: true,
+      }).pr.checks.unknown,
+    ).toBe(true)
+    expect(
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, checks: { ...validPr.checks, unknown: false } },
+        enabled: true,
+      }).pr.checks.unknown,
+    ).toBeUndefined()
+    rejects(() =>
+      posix['autofix.toggle']({
+        projectPath: '/p',
+        pr: { ...validPr, checks: { ...validPr.checks, unknown: 'yes' } },
+      }),
+    )
     rejects(() =>
       posix['autofix.toggle']({
         projectPath: '/p',
