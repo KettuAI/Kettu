@@ -31,7 +31,9 @@ import {
   NESTED_STEP,
   nestedChildTreeLeft,
   ROW_PAD,
+  sidebarRowHasBadges,
   sidebarRowLayout,
+  sidebarRowToolCount,
   TREE_TICK_END,
   usesInlineChildToggle,
   type SidebarTreeBranch,
@@ -572,7 +574,6 @@ export const SessionRow = memo(function SessionRow({
       nonSwarmSubagents.length > 0 &&
       (s.showFinishedSubagents || nonSwarmSubagents.some(subagentRunning)),
   )
-  const hasBadges = hasWorktreeBadge || hasPrBadge || hasSubagentBadge
   const activeBadgeBits =
     (hasWorktreeBadge ? BADGE_WORKTREE : 0) |
     (hasPrBadge ? BADGE_PR : 0) |
@@ -1147,8 +1148,21 @@ export const SessionRow = memo(function SessionRow({
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
-        data-has-tools={!rename.renaming ? 1 + Number(canQuickArchive) + Number(canPin) : undefined}
-        data-has-badges={hasBadges || inlineChildToggle ? '' : undefined}
+        data-has-tools={sidebarRowToolCount({
+          renaming: rename.renaming,
+          canArchive: canQuickArchive,
+          canPin,
+        })}
+        data-has-badges={
+          sidebarRowHasBadges({
+            hasWorktreeBadge,
+            hasPrBadge,
+            hasSubagentBadge,
+            inlineChildToggle,
+          })
+            ? ''
+            : undefined
+        }
         data-badge-open={badgeOpen ? '' : undefined}
       >
         {rename.renaming ? (

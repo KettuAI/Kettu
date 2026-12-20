@@ -1026,6 +1026,12 @@
 .ui-as-chat-folder-row {
   contain: layout style;
 }
+/* Keep row content strictly clipped horizontally to the body's bounds so trailing badges and
+   status pills can never bleed into the hover/touch tool bar on narrow sidebars. */
+.ui-as-chat-row .kettu-row-body {
+  overflow-x: clip;
+  overflow-y: visible;
+}
 /* While a project folder shows all rows, stick its header to the top of the sidebar scroller with
    an opaque sidebar ground, a bottom hairline only while stuck, and a compact Show less button
    before the hover tools without shifting layout or dodging the pointer. */
@@ -1098,8 +1104,9 @@
     display: none;
   }
   /* Archive moves into More with the pin, so a session row keeps room for More alone; App Shell
-     counts it among the visible tools otherwise. */
-  .ui-as-chat-row__archive {
+     counts it among the visible tools otherwise. Doubled `.ui-as` outranks App Shell's
+     `.ui-as-chat-row__tool { display: grid }`, which is injected after this sheet. */
+  .ui-as.ui-as .ui-as-chat-row__archive {
     display: none;
   }
   .ui-as.ui-as
@@ -1108,14 +1115,14 @@
     padding-right: 34px;
   }
 }
-@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
+@media (hover: hover) and (pointer: fine) and (width > 719px) {
   .ui-as.ui-as .ui-as-chat-row:is(:hover, :has(:focus-visible), [data-menu]) .ui-as-chat-row__link,
   .ui-as.ui-as
     .ui-as-chat-folder-row:is(:hover, :has(:focus-visible), [data-menu])
     > .ui-as-chat-folder {
     padding-right: 6px;
   }
-  .ui-as-chat-row:not([data-has-badges]) .kettu-row-end[data-empty] {
+  .ui-as-chat-row .kettu-row-end[data-empty] {
     display: none;
   }
   .ui-as-chat-folder-row[data-has-tools] .kettu-row-end {
@@ -1135,82 +1142,60 @@
     > .ui-as-chat-row__tools {
     pointer-events: auto;
   }
-  /* Badged rows stay flush right while idle, then swap the end slot to 42 px (+ 8 px gap + 6 px
-     padding = 56 px) for two tools, 68 px for three or 16 px (+ 8 px + 6 px = 30 px) for a single
-     More button without animating layout properties so badges clear the tools without per-frame
-     reflows. */
+  /* Trailing tool-bar reservation inside the 6 px row padding: 1 tool (28 px) -> 26 px,
+     2 tools (54 px) -> 52 px, 3 tools (80 px) -> 78 px, leaving 4 px clearance before More. */
+  .ui-as-chat-row[data-has-tools] {
+    --kettu-row-tools-reserve: 52px;
+  }
+  .ui-as-chat-row[data-has-tools='1'] {
+    --kettu-row-tools-reserve: 26px;
+  }
+  .ui-as-chat-row[data-has-tools='3'] {
+    --kettu-row-tools-reserve: 78px;
+  }
+  /* Badged rows stay flush right while idle, then reserve the exact tool-bar width via margin-right
+     on the clipped row body and collapse the trailing status slot so badges (e.g. AI N + spinner)
+     never collide with 1, 2, or 3 hover action buttons even on narrow sidebars. */
   .ui-as-chat-row[data-has-badges] {
     .kettu-row-end {
       min-width: 16px;
       margin-left: 0;
       transition: opacity var(--duration-fast) ease;
     }
-    .kettu-row-end[data-empty] {
-      width: 0;
-      min-width: 0;
-      margin-left: -8px;
-      overflow: hidden;
-    }
     &[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu], [data-badge-open]) {
+      .kettu-row-body {
+        margin-right: var(--kettu-row-tools-reserve);
+      }
       .kettu-row-end {
-        min-width: 42px;
+        display: none;
       }
-      .kettu-row-end[data-empty] {
-        width: 42px;
-        margin-left: 0;
-      }
-    }
-    &[data-has-tools='1']:is(:hover, :has(:focus-visible), [data-menu], [data-badge-open]) {
-      .kettu-row-end {
-        min-width: 16px;
-      }
-      .kettu-row-end[data-empty] {
-        width: 16px;
-        margin-left: 0;
-      }
-    }
-    &[data-has-tools='3']:is(:hover, :has(:focus-visible), [data-menu], [data-badge-open]) {
-      .kettu-row-end {
-        min-width: 68px;
-      }
-      .kettu-row-end[data-empty] {
-        width: 68px;
-        margin-left: 0;
-      }
-    }
-    &[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-row-end {
-      opacity: 0;
-      transition: none;
     }
   }
-  /* Plain rows mask their trailing end under the hover tools statically without per-frame
-     custom-property gradient interpolation. Single-action rows narrow the fade by 26 px, rows with
-     three tools widen it by 26 px. */
+  /* Plain rows mask their trailing end statically before the hover tools without per-frame
+     gradient interpolation, and hide all trailing end pills/indicators at once. */
   .ui-as-chat-row[data-has-tools]:not([data-has-badges]):is(
       :hover,
       :has(:focus-visible),
       [data-menu]
     )
     .kettu-row-body {
-    mask-image: linear-gradient(to right, black calc(100% - 66px), transparent calc(100% - 50px));
+    mask-image: linear-gradient(
+      to right,
+      black calc(100% - var(--kettu-row-tools-reserve) - 16px),
+      transparent calc(100% - var(--kettu-row-tools-reserve))
+    );
   }
-  .ui-as-chat-row[data-has-tools='1']:not([data-has-badges]):is(
+  .ui-as-chat-row[data-has-tools]:not([data-has-badges]):is(
       :hover,
       :has(:focus-visible),
       [data-menu]
     )
-    .kettu-row-body {
-    mask-image: linear-gradient(to right, black calc(100% - 40px), transparent calc(100% - 24px));
+    .kettu-row-end {
+    opacity: 0;
+    pointer-events: none;
+    transition: none;
   }
-  .ui-as-chat-row[data-has-tools='3']:not([data-has-badges]):is(
-      :hover,
-      :has(:focus-visible),
-      [data-menu]
-    )
-    .kettu-row-body {
-    mask-image: linear-gradient(to right, black calc(100% - 92px), transparent calc(100% - 76px));
-  }
-  /* Under the hover tools the host pill, draft tag, pin mark and time hide at once, not half-cut by the 50 px fade. */
+  /* Under the hover tools the host pill, draft tag, pin mark and time hide at once, not half-cut by the fade. */
   .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
     :is(.kettu-host-pill, .kettu-draft-tag, .kettu-project-pin-mark, .kettu-row-time) {
     opacity: 0;
@@ -15231,6 +15216,13 @@ body[data-sidebar-sorting] .ui-as-chat-folder-row > .ui-as-chat-row__tools {
 body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body,
 body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-row__sub) {
   mask-image: none !important;
+}
+body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
+  margin-right: 0 !important;
+}
+body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-end:not([data-empty]) {
+  display: flex !important;
+  opacity: 1 !important;
 }
 body[data-sidebar-sorting] .kettu-glide-fill {
   opacity: 0 !important;
