@@ -154,10 +154,18 @@
   },
   "unsaved": {
     "title": "Save changes to “{{name}}”?",
-    "description": "Your changes are lost if you don't save them.",
-    "dontSave": "Don't save",
+    "description": "Your changes will be lost if you don’t save them.",
+    "dontSave": "Don’t save",
     "save": "Save",
     "saving": "Saving…",
     "indicator": "Unsaved changes"
+  },
+  "dialog": {
+    "goes": "Removed",
+    "stays": "Kept",
+    "deleted": "Deleted",
+    "cleared": "Cleared",
+    "unaffected": "Not affected",
+    "listSep": ", "
   }
 }

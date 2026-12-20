@@ -36,10 +36,10 @@
     "confirm": "End process"
   },
   "closeAll": {
-    "title_one": "End running terminal?",
-    "title_other": "End {{count}} running terminals?",
-    "body_one": "Closing all terminals ends this running process:",
-    "body_other": "Closing all terminals ends these running processes:",
+    "title_one": "Close all terminals?",
+    "title_other": "Close all terminals?",
+    "body_one": "1 is still running. Closing ends this process:",
+    "body_other": "{{count}} are still running. Closing ends these processes:",
     "confirm": "Close all",
     "closed_one": "Closed 1 terminal",
     "closed_other": "Closed {{count}} terminals"

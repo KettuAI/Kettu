@@ -61,16 +61,6 @@ import type { UserContent } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
 import {
   ContextMenu,
@@ -81,13 +71,6 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@renderer/components/ui/dialog'
 import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import {
   DropdownMenu,
@@ -101,8 +84,8 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { Input } from '@renderer/components/ui/input'
 import { toast, useToastArea } from '@renderer/components/ui/toast'
+import { BotChatDeleteDialog, BotChatRenameDialog } from './bot-chat-dialogs'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { DropOverlay } from '@renderer/features/session/attachments/drop-overlay'
 import { useFileDrop } from '@renderer/features/session/attachments/use-file-drop'
@@ -1361,7 +1344,6 @@ function TopBarHistoryMenu({
   const restoreChat = useBotsStore((s) => s.restoreChat)
   const states = useChatStates(bot, openChats)
   const [deleteTarget, setDeleteTarget] = useState<BotChat | null>(null)
-  const [deleting, setDeleting] = useState(false)
   const defaultChat = botDefaultChat(bot)
   const fail = (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' })
   const titleOf = (target: BotChat): string => {
@@ -1388,19 +1370,13 @@ function TopBarHistoryMenu({
       fail(error)
     }
   }
-  const confirmDelete = async () => {
-    if (!deleteTarget || deleting) return
-    const target = deleteTarget
+  const confirmDelete = async (target: BotChat) => {
     const title = titleOf(target)
-    setDeleting(true)
     try {
       await deleteChat(bot.id, target.id)
-      setDeleteTarget(null)
       toast(t('chats.deletedToast', { title }))
     } catch (error) {
       fail(error)
-    } finally {
-      setDeleting(false)
     }
   }
 
@@ -1416,49 +1392,14 @@ function TopBarHistoryMenu({
         onArchive={(target) => void handleArchive(target)}
         onRequestDelete={(target) => setDeleteTarget(target)}
       />
-      <AlertDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => {
-          if (!open && !deleting) setDeleteTarget(null)
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {deleteTarget ? t('chats.deleteTitle', { title: titleOf(deleteTarget) }) : ''}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('chats.deleteBody', { name: bot.name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            {deleteTarget && !deleteTarget.archived && (
-              <Button
-                type="button"
-                variant="outline"
-                size="md"
-                className="sm:mr-auto"
-                disabled={deleting}
-                onClick={() => {
-                  const target = deleteTarget
-                  setDeleteTarget(null)
-                  void handleArchive(target)
-                }}
-              >
-                {t('chats.deleteInsteadArchive')}
-              </Button>
-            )}
-            <AlertDialogCancel disabled={deleting}>{t('chats.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={deleting}
-              onClick={() => void confirmDelete()}
-            >
-              {t('chats.deleteConfirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <BotChatDeleteDialog
+        botName={bot.name}
+        target={deleteTarget}
+        title={deleteTarget ? titleOf(deleteTarget) : ''}
+        onClose={() => setDeleteTarget(null)}
+        onArchive={(target) => void handleArchive(target)}
+        onDelete={(target) => void confirmDelete(target)}
+      />
     </>
   )
 }
@@ -1493,10 +1434,7 @@ function ChatStripRow({
   const states = useChatStates(bot, chats)
 
   const [renameTarget, setRenameTarget] = useState<BotChat | null>(null)
-  const [renameDraft, setRenameDraft] = useState('')
-  const [renaming, setRenaming] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<BotChat | null>(null)
-  const [deleting, setDeleting] = useState(false)
   const stripRef = useRef<HTMLDivElement>(null)
   const [stripWidth, setStripWidth] = useState<number | null>(() => lastMeasuredChatStripWidth)
 
@@ -1601,33 +1539,21 @@ function ChatStripRow({
 
   const openRename = (target: BotChat) => {
     setRenameTarget(target)
-    setRenameDraft(titleOf(target))
   }
 
-  const submitRename = async () => {
-    if (!renameTarget || renaming) return
-    const nextTitle = renameDraft.trim()
-    if (!nextTitle) return
-    setRenaming(true)
+  const submitRename = async (target: BotChat, nextTitle: string) => {
     try {
-      await renameChat(bot.id, renameTarget.id, nextTitle)
-      setRenameTarget(null)
+      await renameChat(bot.id, target.id, nextTitle)
     } catch (error) {
       fail(error)
-    } finally {
-      setRenaming(false)
     }
   }
 
-  const confirmDelete = async () => {
-    if (!deleteTarget || deleting) return
-    const target = deleteTarget
+  const confirmDelete = async (target: BotChat) => {
     const wasDefault = !target.archived && isBotDefaultChat(bot, target)
     const title = titleOf(target)
-    setDeleting(true)
     try {
       const updated = await deleteChat(bot.id, target.id)
-      setDeleteTarget(null)
       const nextDefault = wasDefault ? botDefaultChat(updated) : null
       const message =
         wasDefault && nextDefault && nextDefault.sessionId !== null
@@ -1636,8 +1562,6 @@ function ChatStripRow({
       toast(message)
     } catch (error) {
       fail(error)
-    } finally {
-      setDeleting(false)
     }
   }
 
@@ -1713,98 +1637,21 @@ function ChatStripRow({
         />
       </div>
 
-      {/* 重命名对话弹窗 */}
-      <Dialog
-        open={renameTarget !== null}
-        onOpenChange={(open) => {
-          if (!open && !renaming) setRenameTarget(null)
-        }}
-      >
-        <DialogContent showCloseButton={false}>
-          <DialogHeader>
-            <DialogTitle>{t('chats.renameTitle')}</DialogTitle>
-          </DialogHeader>
-          <form
-            className="flex flex-col gap-3.5"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void submitRename()
-            }}
-          >
-            <Input
-              autoFocus
-              value={renameDraft}
-              placeholder={t('chats.renamePlaceholder')}
-              maxLength={120}
-              disabled={renaming}
-              onChange={(event) => setRenameDraft(event.target.value)}
-            />
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                size="md"
-                disabled={renaming}
-                onClick={() => setRenameTarget(null)}
-              >
-                {t('chats.cancel')}
-              </Button>
-              <Button
-                type="submit"
-                size="md"
-                disabled={renaming || renameDraft.trim().length === 0}
-              >
-                {t('chats.renameSave')}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      <BotChatRenameDialog
+        target={renameTarget}
+        initialTitle={renameTarget ? titleOf(renameTarget) : ''}
+        onClose={() => setRenameTarget(null)}
+        onSave={submitRename}
+      />
 
-      {/* 永久删除对话确认弹窗（提供「改为归档」安全降级选项） */}
-      <AlertDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => {
-          if (!open && !deleting) setDeleteTarget(null)
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {deleteTarget ? t('chats.deleteTitle', { title: titleOf(deleteTarget) }) : ''}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('chats.deleteBody', { name: bot.name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            {deleteTarget && !deleteTarget.archived && (
-              <Button
-                type="button"
-                variant="outline"
-                size="md"
-                className="sm:mr-auto"
-                disabled={deleting}
-                onClick={() => {
-                  const target = deleteTarget
-                  setDeleteTarget(null)
-                  void handleArchive(target)
-                }}
-              >
-                {t('chats.deleteInsteadArchive')}
-              </Button>
-            )}
-            <AlertDialogCancel disabled={deleting}>{t('chats.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={deleting}
-              onClick={() => void confirmDelete()}
-            >
-              {t('chats.deleteConfirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <BotChatDeleteDialog
+        botName={bot.name}
+        target={deleteTarget}
+        title={deleteTarget ? titleOf(deleteTarget) : ''}
+        onClose={() => setDeleteTarget(null)}
+        onArchive={(target) => void handleArchive(target)}
+        onDelete={(target) => void confirmDelete(target)}
+      />
     </>
   )
 }

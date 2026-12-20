@@ -670,19 +670,19 @@ export function CommandLogsDialog({
                   {/* 元信息条 */}
                   <div className="kl-meta-strip">
                     <span className="kl-meta-kv">
-                      <span>{t('logs.metaSource')}:</span>
+                      <span>{t('logs.metaSource')}</span>
                       <code>{runSourceLabel(selectedRun)}</code>
                     </span>
                     {formatClockTime(selectedRun.startedAt) && (
                       <span className="kl-meta-kv">
-                        <span>{t('logs.metaStarted')}:</span>
+                        <span>{t('logs.metaStarted')}</span>
                         <code className="tabular">{formatClockTime(selectedRun.startedAt)}</code>
                       </span>
                     )}
                     {(selectedRun.status === 'running' && selectedRun.startedAt !== null) ||
                     selectedRun.durationMs !== null ? (
                       <span className="kl-meta-kv">
-                        <span>{t('logs.metaDuration')}:</span>
+                        <span>{t('logs.metaDuration')}</span>
                         <code className="tabular">
                           {selectedRun.status === 'running' && selectedRun.startedAt !== null ? (
                             <Clock since={selectedRun.startedAt} />
@@ -694,7 +694,7 @@ export function CommandLogsDialog({
                     ) : null}
                     {!selectedRun.isSchedule && (
                       <span className="kl-meta-kv">
-                        <span>{t('logs.metaSize')}:</span>
+                        <span>{t('logs.metaSize')}</span>
                         <code className="tabular">
                           {t('detail.linesCount', { count: parsedLines.length })} ·{' '}
                           {formatByteSize(log.totalBytes)}

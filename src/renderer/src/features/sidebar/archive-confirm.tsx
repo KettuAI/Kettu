@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   AlertDialog,
@@ -13,8 +12,8 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { RingSpinner } from '@renderer/components/ui/spinner'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import {
   useArchiveQuestion,
@@ -29,9 +28,9 @@ type SubSessionsQuestion = Extract<ArchiveQuestion, { kind: 'subSessions' }>
 function SubSessionList({ rows }: { rows: SubSessionsQuestion['subSessions'] }) {
   const { t } = useTranslation('sidebar')
   return (
-    <ul className="mt-3 flex max-h-37 flex-col overflow-y-auto rounded-[9px] bg-subtle p-0.75 text-ui">
+    <ul className="flex max-h-40 flex-col divide-y divide-border-soft overflow-y-auto rounded-[8px] border border-border-soft bg-(--dialog-well) text-ui">
       {rows.map(({ summary, work, unverified }) => (
-        <li key={summary.id} className="flex h-7 shrink-0 items-center gap-2 rounded-md px-2">
+        <li key={summary.id} className="flex min-h-8 shrink-0 items-center gap-2.5 px-3 py-1.5">
           <AgentMark agent={summary.agentId} hostId={hostOfSession(summary)} size={15} />
           <span className="min-w-0 flex-1 truncate">{sessionTitle(summary)}</span>
           {work ? (
@@ -101,10 +100,7 @@ export function ArchiveConfirmDialog() {
               shown.stops.all ||
               shown.unverified.alone ||
               shown.unverified.all) && (
-              <p className="flex gap-1.75 text-hint text-pretty text-(--shell-muted)">
-                <Glyph icon={AlertCircleIcon} size={14} className="mt-0.5 shrink-0 text-warning" />
-                {t(subSessionsWarningKey(shown))}
-              </p>
+              <DialogNote tone="warn">{t(subSessionsWarningKey(shown))}</DialogNote>
             )}
             <AlertDialogFooter>
               <Button
@@ -129,7 +125,17 @@ export function ArchiveConfirmDialog() {
           <>
             <AlertDialogHeader>
               <AlertDialogTitle>
-                {runningUnknownOnly ? t('row.archiveUnknownTitle') : t('row.archiveRunningTitle')}
+                {runningUnknownOnly
+                  ? shown?.title
+                    ? t('row.archiveUnknownTitleNamed', { title: shown.title })
+                    : shown && shown.sessions > 1
+                      ? t('row.archiveUnknownTitleCount', { count: shown.sessions })
+                      : t('row.archiveUnknownTitle')
+                  : shown?.title
+                    ? t('row.archiveRunningTitleNamed', { title: shown.title })
+                    : shown && shown.sessions > 1
+                      ? t('row.archiveRunningTitleCount', { count: shown.sessions })
+                      : t('row.archiveRunningTitle')}
               </AlertDialogTitle>
               <AlertDialogDescription>
                 {runningUnknownOnly ? t('row.archiveUnknownBody') : t('row.archiveRunningBody')}
@@ -137,10 +143,7 @@ export function ArchiveConfirmDialog() {
             </AlertDialogHeader>
             {runningItems.length > 0 && <RunningWorkList items={runningItems} />}
             {runningUnverified && runningItems.length > 0 && (
-              <p className="flex gap-1.75 text-hint text-pretty text-(--shell-muted)">
-                <Glyph icon={AlertCircleIcon} size={14} className="mt-0.5 shrink-0 text-warning" />
-                {t('row.archivePartialUnknown')}
-              </p>
+              <DialogNote tone="warn">{t('row.archivePartialUnknown')}</DialogNote>
             )}
             <AlertDialogFooter>
               <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>

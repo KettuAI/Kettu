@@ -11,6 +11,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import { DialogSub } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { basename } from '@renderer/lib/format'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
@@ -90,6 +91,11 @@ export function ArtifactConsentDialog() {
                   ? t('consent.filesBody')
                   : t('consent.sampleBody', { agent })}
               </AlertDialogDescription>
+              <DialogSub>
+                {ask.capability === 'files'
+                  ? t('consent.filesSub')
+                  : t('consent.sampleSub', { agent })}
+              </DialogSub>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel disabled={busy}>{t('consent.deny')}</AlertDialogCancel>

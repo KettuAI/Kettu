@@ -928,9 +928,7 @@ export function FleetTaskDialog({
 
   const title = hasUnsaved
     ? t('fleet.taskUnsavedTitle', { host, count: node.unsavedFiles })
-    : hasBackground
-      ? t('fleet.taskBackgroundTitle', { host, count: node.backgroundTerminals })
-      : t('fleet.taskBusyTitle', { host })
+    : t('fleet.dialogConfirmTitle', { host })
 
   const body = hasUnsaved
     ? t('fleet.dialogUnsavedBody', { host, count: node.unsavedFiles })
@@ -966,7 +964,7 @@ export function FleetTaskDialog({
         </AlertDialogHeader>
 
         {node.terminalDetails.length > 0 && (
-          <ul className="flex max-h-56 flex-col gap-1.5 overflow-y-auto rounded-lg border border-border-subtle bg-subtle px-3 py-2 text-caption">
+          <ul className="flex max-h-56 flex-col divide-y divide-border-soft overflow-y-auto rounded-[8px] border border-border-soft bg-(--dialog-well) text-caption">
             {node.terminalDetails.map((detail, index) => {
               const project = detail.projectPath
                 ? detail.projectPath.split(/[\\/]/).filter(Boolean).at(-1)
@@ -974,29 +972,23 @@ export function FleetTaskDialog({
               return (
                 <li
                   key={`${detail.pid ?? 'term'}-${index}-${detail.title}`}
-                  className="flex items-center gap-2 text-primary"
+                  className="flex min-h-8 items-center gap-2 px-3 py-1.5 text-primary"
                 >
-                  <Glyph
-                    icon={ComputerTerminal01Icon}
-                    size={12}
-                    className="shrink-0 text-tertiary"
-                  />
-                  <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
-                    {detail.title}
-                  </span>
+                  <Glyph icon={ComputerTerminal01Icon} size={13} className="shrink-0 text-icon" />
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs">{detail.title}</span>
                   {project && (
-                    <span className="max-w-24 shrink-0 truncate text-[11px] text-tertiary">
+                    <span className="max-w-24 shrink-0 truncate text-small text-tertiary">
                       {project}
                     </span>
                   )}
                   {detail.pid && (
-                    <span className="shrink-0 font-mono text-[11px] text-tertiary tabular">
+                    <span className="shrink-0 font-mono text-small text-tertiary tabular">
                       PID {detail.pid}
                     </span>
                   )}
                   <span
                     className={cn(
-                      'shrink-0 text-[11px]',
+                      'shrink-0 text-small',
                       detail.background ? 'font-medium text-danger' : 'text-tertiary',
                     )}
                   >
@@ -1006,7 +998,7 @@ export function FleetTaskDialog({
               )
             })}
             {remainingTerminals > 0 && (
-              <li className="pl-5 text-[11px] text-tertiary">
+              <li className="px-3 py-1.5 text-small text-tertiary">
                 {t('fleet.moreTerminals', { count: remainingTerminals })}
               </li>
             )}

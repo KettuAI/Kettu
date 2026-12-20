@@ -108,9 +108,14 @@ function ProjectAddCard({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{t('plugin-views:projectAdd.confirm')}</DialogTitle>
+        <DialogTitle>{t('plugin-views:projectAdd.title')}</DialogTitle>
         <DialogDescription>
-          {ask.pluginTitle} {t('bots:targetAccess.wantsRegisterProject')} ({hostName})
+          {ask.hostId
+            ? t('plugin-views:projectAdd.descriptionHost', {
+                plugin: ask.pluginTitle,
+                host: hostName,
+              })
+            : t('plugin-views:projectAdd.description', { plugin: ask.pluginTitle })}
         </DialogDescription>
         <DialogSub className="tabular-nums">
           {t('plugin-views:projectAdd.expiresIn', { time: countdown(remainingMs) })}
@@ -124,7 +129,7 @@ function ProjectAddCard({
           mono
           meta={
             ask.customName
-              ? `${t('plugin-views:projectAdd.name')}: ${ask.name}`
+              ? t('plugin-views:projectAdd.nameMeta', { name: ask.name })
               : ask.hostId
                 ? hostName
                 : undefined

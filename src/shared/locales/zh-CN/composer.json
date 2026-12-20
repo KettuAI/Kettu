@@ -93,12 +93,12 @@
     "summarize": "先总结再接着做",
     "summarizeHint": "{{agent}} 先读完前面的对话写一份总结再接着做，用的是它自己的额度。",
     "undo": "撤销",
-    "stopTitle": "停止后台工作并换成 {{agent}}？",
-    "stopBody": "这些在 {{current}} 里运行，换智能体时会停止：",
+    "stopTitle": "停止后台工作并切换到 {{agent}}？",
+    "stopBody": "这些工作在 {{current}} 里运行，切换智能体时会停止：",
     "stopConfirm": "停止并切换",
-    "stopUnknownTitle": "无法确认后台工作，仍要换成 {{agent}}？",
-    "stopUnknownBody": "Kettu 没能确认 {{current}} 是否还有后台工作正在运行。换智能体会停止仍在运行的工作。",
-    "stopUnknownConfirm": "仍要切换"
+    "stopUnknownTitle": "切换到 {{agent}}？",
+    "stopUnknownBody": "Kettu 没能确认 {{current}} 是否还有后台工作；如果有，切换智能体会停止它们。",
+    "stopUnknownConfirm": "切换"
   },
   "agentPicker": {
     "label": "智能体和模型：{{agent}}，{{model}}",
@@ -394,8 +394,8 @@
     "remoteFilePicker": {
       "title": "从 {{host}} 选择文件",
       "titleUnnamed": "从远端主机选择文件",
-      "description": "浏览 {{host}} 上的文件；所选文件留在 {{host}} 上，不会经本机上传中转。",
-      "descriptionUnnamed": "浏览远端主机上的文件；所选文件留在远端主机上，不会经本机上传中转。",
+      "description": "所选文件留在 {{host}} 上，不会经本机上传中转。",
+      "descriptionUnnamed": "所选文件留在远端主机上，不会经本机上传中转。",
       "up": "上一级",
       "pathLabel": "目录路径",
       "pathPlaceholder": "输入路径并按回车前往…",
@@ -434,7 +434,9 @@
       "hostNote": "文件保留在 {{host}} 上",
       "hostNoteUnnamed": "文件保留在远端主机上",
       "attachEmpty": "附加文件",
-      "attach_other": "附加 {{count}} 个文件"
+      "attach_other": "附加 {{count}} 个文件",
+      "selectedNote_other": "已选 {{count}} 个文件；最多还可添加 {{remaining}} 个",
+      "selectedNoteFull_other": "已选 {{count}} 个文件（已达上限）"
     },
     "attachArtifact": "添加产物…",
     "screenshot": "截取浏览器画面",
@@ -719,7 +721,7 @@
     "menuItem": "派发到其他电脑…",
     "allOffline": "暂无在线的已配对电脑",
     "dialogTitle": "派发到其他电脑",
-    "dialogDescription": "在同账号下已配对的目标电脑上创建一个正常可见的新会话，执行结果或失败会回到当前会话。",
+    "dialogDescription": "在同账号已配对的电脑上开一个可见的新会话，结果或失败会回到当前会话。",
     "hostLabel": "目标电脑",
     "noPairedHosts": "当前账号下暂无可用的已配对电脑。",
     "hostOnline": "在线",

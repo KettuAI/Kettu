@@ -104,7 +104,7 @@
       "body": "什么都没带过来。再试一次，或者在 Kettu 的浏览器里登录这个网站。"
     },
     "actions": {
-      "continue": "继续",
+      "continue": "下一步",
       "back": "返回",
       "cancel": "取消",
       "close": "关闭",
@@ -116,7 +116,12 @@
     "chip": "使用 {{browser}} 里的登录",
     "chipTitle": "使用 {{browser}} 的 {{profile}} 配置文件里 {{site}} 的登录",
     "offer": "从 {{browser}} 带来你的登录",
-    "offerNote": "选好网站就行，密码留在 {{browser}} 里。"
+    "offerNote": "选好网站就行，密码留在 {{browser}} 里。",
+    "stepDesc": {
+      "source": "第 1 步，共 3 步：选浏览器。",
+      "sites": "第 2 步，共 3 步：选网站。选好之前，什么都不会解锁。",
+      "import": "第 3 步，共 3 步：导入登录。"
+    }
   },
   "loading": "正在加载",
   "actions": {

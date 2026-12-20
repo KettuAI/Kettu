@@ -9,6 +9,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { isMac, isWindows } from '@renderer/lib/platform'
 import { nameOf } from './paths'
 
@@ -34,6 +35,8 @@ export function DeletePrompt({
   const what =
     paths.length === 1 ? { name: nameOf(paths[0]!) } : { count: paths.length, name: undefined }
   const trash = t(isMac ? 'tree.trash.mac' : isWindows ? 'tree.trash.windows' : 'tree.trash.linux')
+  const unsavedNames = deleting?.unsaved.map(nameOf) ?? []
+  const sep = t('common:dialog.listSep')
   return (
     <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && onAnswer(false)}>
       <AlertDialogContent>
@@ -44,15 +47,20 @@ export function DeletePrompt({
                 ? t('tree.deleteForGoodOne', { name: what.name })
                 : t('tree.deleteForGoodMany', { count: what.count })
               : what.name
-                ? t('tree.deleteOne', { name: what.name })
-                : t('tree.deleteMany', { count: what.count })}
+                ? t('tree.deleteOne', { name: what.name, trash })
+                : t('tree.deleteMany', { count: what.count, trash })}
           </AlertDialogTitle>
           <AlertDialogDescription>
             {deleting?.permanently ? t('tree.noTrash') : t('tree.toTrash', { trash })}
-            {!!deleting?.unsaved.length &&
-              ` ${t('tree.unsavedGo', { names: deleting.unsaved.map(nameOf).join(', ') })}`}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        {unsavedNames.length > 0 && (
+          <DialogNote tone="warn">
+            {unsavedNames.length === 1
+              ? t('tree.unsavedGo', { names: unsavedNames[0] })
+              : t('tree.unsavedGoMany', { names: unsavedNames.join(sep) })}
+          </DialogNote>
+        )}
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction

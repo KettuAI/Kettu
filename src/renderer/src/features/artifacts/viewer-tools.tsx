@@ -213,7 +213,6 @@ export function useViewerTools(input: ToolsInput) {
     | null
   >(null)
   const [deleting, setDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
   const activeForcedDraft = forcedDraft?.artifactId === id ? forcedDraft : null
   const activeDeleteTarget = deleteTarget?.artifactId === id ? deleteTarget : null
   const focusSeq = useRef(0)
@@ -481,7 +480,6 @@ export function useViewerTools(input: ToolsInput) {
         .finally(() => setDeleting(false))
       return
     }
-    setDeleteError(null)
     setDeleteTarget({ kind: 'single', artifactId: id, thread, onDeleted })
   }
 
@@ -490,29 +488,28 @@ export function useViewerTools(input: ToolsInput) {
     onDeleted?: (removedIds: readonly string[]) => void,
   ) => {
     if (!canDeleteComment || batch.length === 0) return
-    setDeleteError(null)
     setDeleteTarget({ kind: 'batch', artifactId: id, threads: [...batch], onDeleted })
   }
 
   const confirmDelete = () => {
-    if (!activeDeleteTarget || deleting) return
+    const target = activeDeleteTarget
+    if (!target || deleting) return
+    setDeleteTarget(null)
     setDeleting(true)
-    setDeleteError(null)
-    if (activeDeleteTarget.kind === 'single') {
-      const { thread, onDeleted } = activeDeleteTarget
+    if (target.kind === 'single') {
+      const { thread, onDeleted } = target
       host('artifacts.deleteComment', { id, threadId: thread.id })
         .then(
-          () => {
-            setDeleteTarget(null)
-            afterThreadsRemoved([thread.id], onDeleted)
-          },
+          () => afterThreadsRemoved([thread.id], onDeleted),
           (reason: unknown) =>
-            setDeleteError(t('comments.deleteFailed', { error: errorMessage(reason) })),
+            toast(t('comments.deleteFailed', { error: errorMessage(reason) }), undefined, {
+              tone: 'warning',
+            }),
         )
         .finally(() => setDeleting(false))
       return
     }
-    const { threads: batch, onDeleted } = activeDeleteTarget
+    const { threads: batch, onDeleted } = target
     runBatchThreadOp(
       batch,
       (thread) => host('artifacts.deleteComment', { id, threadId: thread.id }),
@@ -523,19 +520,8 @@ export function useViewerTools(input: ToolsInput) {
           afterThreadsRemoved(result.succeededIds)
           onDeleted?.(result.succeededIds)
         }
-        if (result.failedIds.length === 0) {
-          setDeleteTarget(null)
-          return
-        }
-        const failed = new Set(result.failedIds)
-        const remaining = batch.filter((thread) => failed.has(thread.id))
-        setDeleteTarget(
-          remaining.length > 0
-            ? { kind: 'batch', artifactId: id, threads: remaining, onDeleted }
-            : null,
-        )
-        if (result.firstError !== null) {
-          setDeleteError(
+        if (result.failedIds.length > 0 && result.firstError !== null) {
+          toast(
             result.succeededIds.length > 0
               ? t('comments.deleteBatchPartial', {
                   done: result.succeededIds.length,
@@ -543,6 +529,8 @@ export function useViewerTools(input: ToolsInput) {
                   error: result.firstError,
                 })
               : t('comments.deleteFailed', { error: result.firstError }),
+            undefined,
+            { tone: 'warning' },
           )
         }
       })
@@ -1130,12 +1118,7 @@ export function useViewerTools(input: ToolsInput) {
         <DeleteCommentDialog
           thread={activeDeleteTarget?.kind === 'single' ? activeDeleteTarget.thread : null}
           threads={activeDeleteTarget?.kind === 'batch' ? activeDeleteTarget.threads : null}
-          busy={deleting}
-          error={deleteError}
-          onCancel={() => {
-            setDeleteTarget(null)
-            setDeleteError(null)
-          }}
+          onCancel={() => setDeleteTarget(null)}
           onConfirm={confirmDelete}
         />
       </>

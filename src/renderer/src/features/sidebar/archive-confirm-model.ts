@@ -34,6 +34,9 @@ export type ArchiveQuestion = {
   | {
       /** The archive is decided, and stops these or could not verify whether work is running. */
       kind: 'running'
+      /** The one session's title; null for several. */
+      title: string | null
+      sessions: number
       items: WorkItem[]
       unverified: boolean
       decided: ArchiveAnswer
@@ -229,6 +232,8 @@ export async function confirmArchive(
     const unverifiedAll = stake.unverified
     const unverifiedAlone = stake.unverifiedSessionIds.some((id) => closing.has(id))
     const decided = { subSessions: subs.length === 0 || subSessions !== false }
+    const only = uniqueIds.length === 1 ? byId[uniqueIds[0]!] : undefined
+    const title = only ? sessionTitle(only) : null
     if (
       subs.length === 0 ||
       subSessions === false ||
@@ -238,10 +243,17 @@ export async function confirmArchive(
       const unverified = decided.subSessions ? unverifiedAll : unverifiedAlone
       if (items.length === 0 && !unverified) return decided
       return await new Promise<ArchiveAnswer | null>((answer) =>
-        ask({ kind: 'running', items, unverified, decided, answer }),
+        ask({
+          kind: 'running',
+          title,
+          sessions: uniqueIds.length,
+          items,
+          unverified,
+          decided,
+          answer,
+        }),
       )
     }
-    const only = uniqueIds.length === 1 ? byId[uniqueIds[0]!] : undefined
     const rows = subs.map((summary) => {
       const tree = new Set(treeIds(summary.id))
       const work = all.find((item) => item.sessionId !== null && tree.has(item.sessionId)) ?? null
@@ -251,7 +263,7 @@ export async function confirmArchive(
     return await new Promise<ArchiveAnswer | null>((answer) =>
       ask({
         kind: 'subSessions',
-        title: only ? sessionTitle(only) : null,
+        title,
         sessions: uniqueIds.length,
         subSessions: rows,
         stops: { all: all.length > 0, alone: alone.length > 0 },

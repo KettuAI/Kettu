@@ -18,6 +18,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import type { PairingEnd, PairingState } from '@shared/remote/pairing'
+import { DialogSub } from '@renderer/components/ui/dialog-parts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
@@ -556,6 +557,7 @@ export function Confirm({
     <form className="contents" onSubmit={submit}>
       <SettingsDialogHeader title={title} showCloseButton={false}>
         {body}
+        <DialogSub className="mt-1 block">{t('remote.pair.confirm.rejectNote')}</DialogSub>
       </SettingsDialogHeader>
       <SettingsDialogBody>
         <div className="k-inset kettu-sd__row">

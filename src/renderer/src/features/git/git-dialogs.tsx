@@ -53,6 +53,7 @@ import {
   DialogListItem,
   DialogNote,
   DialogOption,
+  DialogSub,
 } from '@renderer/components/ui/dialog-parts'
 import {
   Field,
@@ -191,32 +192,6 @@ function FailureText({ log }: { log: string }) {
   )
 }
 
-function PushTagsSection({ tags }: { tags: readonly PushTag[] }) {
-  const { t } = useTranslation('git')
-  return (
-    <div className="rounded-lg border border-subtle bg-subtle px-3 py-2.5">
-      <div className="text-caption font-medium text-secondary">
-        {t('dialog.pushTags.detected', { count: tags.length })}
-      </div>
-      <ul className="mt-2 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-        {tags.map((tag) => (
-          <li
-            key={tag.name}
-            title={`${tag.name} (${tag.oid.slice(0, 7)})`}
-            className="inline-flex max-w-full items-center gap-1 rounded-full bg-warning-tint px-2 py-0.5 font-mono text-code-sm text-warning ring-1 ring-inset ring-border-subtle"
-          >
-            <Glyph icon={Tag01Icon} size={11} className="shrink-0" />
-            <span className="min-w-0 truncate">{tag.name}</span>
-          </li>
-        ))}
-      </ul>
-      <p className="mt-2 text-caption leading-normal text-tertiary">
-        {t('dialog.pushTags.atomicNote')}
-      </p>
-    </div>
-  )
-}
-
 export function ConfirmPushDialog({
   status,
   dialog,
@@ -252,19 +227,35 @@ export function ConfirmPushDialog({
       <AlertDialogContent finalFocus={returnFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {toDefaultBranch
-              ? t('dialog.confirmPush.title', { branch })
-              : t('dialog.confirmPush.tagsTitle', { branch })}
+            {hasTags
+              ? t('dialog.confirmPush.tagsTitle', { branch, count: tags.length })
+              : t('dialog.confirmPush.title', { branch })}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {toDefaultBranch
-              ? count > 0
-                ? t('dialog.confirmPush.description', { branch, count })
-                : t('dialog.confirmPush.descriptionUncounted', { branch })
-              : t('dialog.confirmPush.tagsDescription', { branch, remote, count: tags.length })}
+            {hasTags
+              ? t('dialog.confirmPush.tagsDescription', { branch, remote, count: tags.length })
+              : toDefaultBranch
+                ? count > 0
+                  ? t('dialog.confirmPush.description', { branch, count })
+                  : t('dialog.confirmPush.descriptionUncounted', { branch })
+                : t('dialog.confirmPush.tagsDescription', { branch, remote, count: tags.length })}
           </AlertDialogDescription>
+          {hasTags && <DialogSub>{t('dialog.pushTags.atomicSub')}</DialogSub>}
         </AlertDialogHeader>
-        {hasTags && <PushTagsSection tags={tags} />}
+        {hasTags && (
+          <DialogList>
+            {tags.map((tag) => (
+              <DialogListItem
+                key={tag.name}
+                icon={Tag01Icon}
+                mono
+                meta={t('dialog.pushTags.localTag')}
+              >
+                <span title={`${tag.name} (${tag.oid.slice(0, 7)})`}>{tag.name}</span>
+              </DialogListItem>
+            ))}
+          </DialogList>
+        )}
         <AlertDialogFooter>
           {hasTags && (
             <Button
@@ -479,13 +470,19 @@ function DirtyConflictForm({
       ? t('dialog.dirtyConflict.stashing')
       : busy === 'continuing'
         ? t('dialog.dirtyConflict.continuing')
-        : t('dialog.dirtyConflict.stashAndContinue')
+        : operation.kind === 'switch'
+          ? t('dialog.dirtyConflict.stashAndSwitch')
+          : t('dialog.dirtyConflict.stashAndPull')
 
   return (
     <form className="contents" onSubmit={(event) => void submit(event)}>
       <DialogHeader>
         <DialogTitle className="truncate">{title}</DialogTitle>
-        <DialogDescription>{t('dialog.dirtyConflict.description')}</DialogDescription>
+        <DialogDescription>
+          {operation.kind === 'switch'
+            ? t('dialog.dirtyConflict.descriptionSwitch')
+            : t('dialog.dirtyConflict.description')}
+        </DialogDescription>
       </DialogHeader>
       {shownFiles.length > 0 && (
         <DialogList>
@@ -706,7 +703,11 @@ export function PublishBranchForm({ status, onClose }: { status: GitStatus; onCl
           {t('dialog.pushTags.checking')}
         </p>
       )}
-      {hasTags && <PushTagsSection tags={tags} />}
+      {hasTags && (
+        <DialogNote tone="info">
+          {t('dialog.pushTags.publishNote', { count: tags.length })}
+        </DialogNote>
+      )}
       {error !== null &&
         (errorKind === 'atomicUnsupported' ? (
           <DialogNote tone="danger" className="[overflow-wrap:anywhere]">

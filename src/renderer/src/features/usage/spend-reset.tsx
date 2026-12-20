@@ -10,6 +10,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { DialogSub } from '@renderer/components/ui/dialog-parts'
 import { RadioGroup, RadioGroupTile } from '@renderer/components/ui/radio-group'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
@@ -61,13 +62,14 @@ export function SpendResetDialog({
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('resets.confirm.title')}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {t('resets.confirm.body', { account })}{' '}
-            {each.length === 1 &&
-              (each[0]!.until === null
+          <AlertDialogDescription>{t('resets.confirm.body', { account })}</AlertDialogDescription>
+          {each.length === 1 && (
+            <DialogSub>
+              {each[0]!.until === null
                 ? t('resets.confirm.oneNever')
-                : t('resets.confirm.one', { time: monthDayTime(each[0]!.until) }))}
-          </AlertDialogDescription>
+                : t('resets.confirm.one', { time: monthDayTime(each[0]!.until) })}
+            </DialogSub>
+          )}
         </AlertDialogHeader>
         {each.length > 1 && (
           <RadioGroup

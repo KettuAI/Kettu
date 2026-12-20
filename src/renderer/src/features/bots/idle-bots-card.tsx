@@ -15,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { DialogLedger, DialogNote } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -252,21 +253,38 @@ export function IdleBotsReviewDialog({
           <DialogDescription>{t('idle.dialogDesc')}</DialogDescription>
         </DialogHeader>
 
-        <div className="kbh-idle">
+        <DialogLedger
+          rows={[
+            {
+              label: t('delete.goes'),
+              tone: 'gone',
+              items: [t('idle.ledgerGoesItem')],
+            },
+            {
+              label: t('delete.stays'),
+              items: [t('idle.ledgerStaysItem')],
+            },
+          ]}
+        />
+
+        <div className="flex max-h-60 flex-col gap-1.5 overflow-y-auto">
           {bots.map((bot) => {
             const checked = !unchecked.has(bot.id)
             const subline = formatIdleBotSubline(bot, allBots, t, i18n.language)
             return (
-              <label key={bot.id} className="kbh-idle__row cursor-pointer">
+              <label
+                key={bot.id}
+                className="flex cursor-pointer items-center gap-2.5 rounded-[8px] border border-border-soft bg-(--dialog-well) px-3 py-2 text-control transition-colors hover:bg-hover"
+              >
                 <Checkbox
                   checked={checked}
                   disabled={busy}
                   onCheckedChange={(value) => toggle(bot.id, value === true)}
                 />
-                <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={28} />
+                <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={24} />
                 <span className="grid min-w-0 flex-1">
-                  <span className="kbh-idle__name truncate">{bot.name}</span>
-                  <span className="kbh-idle__sub truncate" title={subline}>
+                  <span className="truncate font-medium text-primary">{bot.name}</span>
+                  <span className="truncate text-small text-tertiary" title={subline}>
                     {subline}
                   </span>
                 </span>
@@ -275,7 +293,7 @@ export function IdleBotsReviewDialog({
           })}
         </div>
 
-        <p className="kbh-note">{t('idle.dialogNote')}</p>
+        <DialogNote tone="info">{t('idle.dialogNote')}</DialogNote>
 
         <DialogFooter>
           <Button

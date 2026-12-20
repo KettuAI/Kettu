@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AlertCircleIcon, Archive01Icon } from '@hugeicons/core-free-icons'
+import { Archive01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { Project } from '@shared/agent-host'
@@ -14,8 +14,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
@@ -148,7 +148,7 @@ export function ArchiveProjectDialog({
                   : t('project.archive.folderStaysOn', { host: hostName })),
             ]
               .filter(Boolean)
-              .join(t('project.archive.separator'))}
+              .join(t('project.archive.separator')) + t('project.archive.end')}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {work.length > 0 && (
@@ -158,12 +158,11 @@ export function ArchiveProjectDialog({
           </div>
         )}
         {workUnverified && (
-          <p className="flex gap-1.75 text-hint text-pretty text-(--shell-muted)">
-            <Glyph icon={AlertCircleIcon} size={14} className="mt-0.5 shrink-0 text-warning" />
+          <DialogNote tone="warn">
             {work.length > 0
               ? t('project.archive.runningWorkPartialUnknown')
               : t('project.archive.runningWorkUnknown')}
-          </p>
+          </DialogNote>
         )}
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>

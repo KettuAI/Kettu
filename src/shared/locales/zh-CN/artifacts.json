@@ -200,29 +200,31 @@
     "title": "标题",
     "titleTooLong": "标题不能超过 {{count}} 个字符。",
     "rename": "重命名",
-    "eraseTitle": "永久删除“{{title}}”？",
-    "eraseDescription_other": "它的 {{count}} 个版本将从这台电脑上移除，此操作无法撤销。",
-    "eraseDescription_web_other": "它的 {{count}} 个版本将从 {{host}} 上移除，此操作无法撤销。",
-    "erase": "删除",
-    "deleteTitle": "删除“{{title}}”？",
-    "deleteDescription": "它会移到最近删除，并在那里保留 30 天。",
-    "unpublishToo": "同时取消发布",
+    "eraseTitle": "永久删除「{{title}}」？",
+    "eraseDescription_other": "它的 {{count}} 个版本会从这台电脑上删掉，找不回来。",
+    "eraseDescription_web_other": "它的 {{count}} 个版本会从 {{host}} 上删掉，找不回来。",
+    "erase": "永久删除",
+    "deleteTitle": "把「{{title}}」移到最近删除？",
+    "deleteDescription": "它会在最近删除里保留 30 天。",
+    "unpublishToo": "同时停止发布",
     "unpublishTooDescription": "拿到链接的人将无法再打开它。",
-    "unpublishMany_other": "同时取消发布这 {{count}} 个已发布的页面",
+    "unpublishMany_other": "同时停止发布这 {{count}} 个页面",
     "unpublishManyDescription": "拿到链接的人将无法再打开它们。",
-    "delete": "删除",
-    "deleteBatchTitle_other": "将这 {{count}} 个产物移入最近删除？",
-    "deleteBatchDescription_other": "这些产物会移入最近删除并保留 30 天，其中 {{count}} 个已发布。",
+    "delete": "移到最近删除",
+    "deleteBatchTitle_other": "把 {{count}} 个产物移到最近删除？",
+    "deleteBatchDescription_other": "它们会在最近删除里保留 30 天，其中 {{count}} 个已发布。",
     "deleting": "正在移入…",
-    "eraseBatchTitle_other": "永久删除这 {{count}} 个产物？",
-    "eraseBatchDescription_other": "这 {{count}} 个产物及其全部历史版本将从这台电脑永久移除，此操作无法撤销。",
-    "eraseBatchDescription_web_other": "这 {{count}} 个产物及其全部历史版本将从 {{host}} 永久移除，此操作无法撤销。",
-    "eraseBatchConfirm": "永久删除 ({{count}})",
+    "eraseBatchTitle_other": "永久删除 {{count}} 个产物？",
+    "eraseBatchDescription_other": "它们和全部历史版本会从这台电脑上删掉，找不回来。",
+    "eraseBatchDescription_web_other": "它们和全部历史版本会从 {{host}} 上删掉，找不回来。",
+    "eraseBatchConfirm": "永久删除 {{count}} 个",
     "emptyTrashTitle": "清空最近删除？",
-    "emptyTrashDescription_other": "最近删除中的全部 {{count}} 个产物将从这台电脑永久移除，此操作无法撤销。",
-    "emptyTrashDescription_web_other": "最近删除中的全部 {{count}} 个产物将从 {{host}} 永久移除，此操作无法撤销。",
-    "emptyTrashConfirm": "清空回收站 ({{count}})",
-    "erasing": "正在删除…"
+    "emptyTrashDescription_other": "里面 {{count}} 个产物和全部历史版本会从这台电脑上删掉。",
+    "emptyTrashDescription_web_other": "里面 {{count}} 个产物和全部历史版本会从 {{host}} 上删掉。",
+    "emptyTrashConfirm": "清空",
+    "erasing": "正在删除…",
+    "unpublishEraseMany_other": "同时停止发布其中 {{count}} 个页面",
+    "deleteBatchConfirm": "移到最近删除"
   },
   "batch": {
     "toolbar": "批量操作",
@@ -418,13 +420,13 @@
     "cellIn": "v{{version}}",
     "ask": "问 {{agent}}",
     "width": {
+      "390": "手机 · 390",
+      "768": "平板 · 768",
+      "1280": "桌面 · 1280",
       "label": "页面宽度",
       "short": "宽度",
       "button": "页面宽度：{{width}}",
       "fill": "占满",
-      "1280": "桌面 · 1280",
-      "768": "平板 · 768",
-      "390": "手机 · 390",
       "scaled": "{{width}} · {{percent}}%"
     },
     "errors": {
@@ -575,10 +577,10 @@
     "published": "版本 {{version}}，发布于{{ago}}",
     "update": "更新到版本 {{version}}",
     "openLink": "打开",
-    "unpublish": "取消发布",
+    "unpublish": "停止发布",
     "unpublishAsk": "取消发布…",
-    "unpublishTitle": "取消发布“{{title}}”？",
-    "unpublishDescription": "拿到链接的人将无法再打开它。这个产物仍会保留在这里。",
+    "unpublishTitle": "停止发布「{{title}}」？",
+    "unpublishDescription": "拿到链接的人将无法再打开它；产物本身仍留在这里。",
     "cancel": "取消",
     "tryAgain": "重试",
     "noAccountPublished": "连接发布此页面的 Cloudflare 账号后才能修改。",
@@ -607,10 +609,11 @@
     "autoFollows": "自动跟着最新版本更新。",
     "autoSkipped": "没有自动发布。",
     "autoNotice": {
-      "title": "把新建的产物发布到你的 Kettu 账号？",
-      "body": "Kettu 会把每个新建的产物以私有方式发布到你的 Kettu 账号，只有你登录后能打开，并占用云端存储。发布到 Kettu 的页面会跟着产物的最新版本更新，包括你改成访问码或公开的页面。你可以随时在设置 › 分享里改。",
-      "continue": "继续",
-      "turnOff": "关闭"
+      "title": "自动把新产物发布到你的 Kettu 账号？",
+      "body": "每个新产物都以私有方式发布，只有你登录后能打开，并占用云端存储；随时可以在 设置 › 分享 里改。",
+      "continue": "自动发布",
+      "turnOff": "关闭自动发布",
+      "note": "发布的页面会跟着产物的最新版本更新，包括你改成访问码或公开的页面。"
     },
     "selfHosted": {
       "connect": "发布到你自己的 Cloudflare 账号，在 设置 › 分享 里连接。",
@@ -676,9 +679,9 @@
     "deleteMessage": "删除这条未发消息",
     "deleteMessageFailed": "没能删除这条消息。{{error}}",
     "deleteTitle": "删除这条评论？",
-    "deleteTitleReplies": "删除这条对话？",
-    "deleteDescription": "删除后会永久从当前产物移除这条评论，无法恢复；不会影响主会话里已发送的对话记录。",
-    "deleteDescriptionReplies": "删除后会永久从当前产物移除这条对话及其全部 {{count}} 条消息，无法恢复；不会影响主会话里已发送的对话记录。",
+    "deleteTitleReplies": "删除这条评论和它的回复？",
+    "deleteDescription": "评论会从这个产物上永久删掉；主会话里的对话不受影响。",
+    "deleteDescriptionReplies": "这 {{count}} 条消息会永久删掉；主会话里的对话不受影响。",
     "deleteConfirm": "删除",
     "deleting": "正在删除…",
     "deleteFailed": "没能删除这条评论。{{error}}",
@@ -693,8 +696,8 @@
     "selectRow": "选择评论 {{n}}",
     "batchBar": "批量评论操作",
     "sendSelected_other": "发送选中的 {{count}} 条评论",
-    "deleteBatchTitle_other": "删除这 {{count}} 条评论？",
-    "deleteBatchDescription_other": "删除后会永久从当前产物移除选中的 {{count}} 条评论，无法恢复；不会影响主会话里已发送的对话记录。",
+    "deleteBatchTitle_other": "删除 {{count}} 条评论？",
+    "deleteBatchDescription_other": "选中的评论会永久删掉；主会话里的对话不受影响。",
     "deleteBatchConfirm": "删除 {{count}} 条",
     "deleteBatchPartial": "已删除 {{done}} / {{total}} 条评论。{{error}}",
     "resolveBatchPartial": "已更新 {{done}} / {{total}} 条评论。{{error}}",
@@ -739,7 +742,8 @@
       "gone": "原处已经不在",
       "resolved": "已解决",
       "resolvedIn": "在 v{{version}} 解决"
-    }
+    },
+    "deleteThreadConfirm": "删除 {{count}} 条"
   },
   "edit": {
     "title": "编辑",
@@ -839,14 +843,16 @@
     "count": "{{number}} / {{count}}"
   },
   "consent": {
-    "filesTitle": "允许“{{title}}”读取 {{project}} 里的文件？",
-    "filesBody": "页面能读取这个项目里的任何文件，但不能修改，也不能把它们发到别处。随时可以在 设置 › 产物 里收回。",
-    "sampleTitle": "允许“{{title}}”向 {{agent}} 提问？",
-    "sampleBody": "每个问题都在一个没有任何工具的隐藏会话里回答：不能读取或修改文件，也不能运行命令。它用的是你自己的 {{agent}} 额度，同时最多两个问题。",
+    "filesTitle": "允许「{{title}}」读取「{{project}}」里的文件？",
+    "filesBody": "页面能读取项目里的任何文件，不能修改，也不能发到别处。",
+    "sampleTitle": "允许「{{title}}」向 {{agent}} 提问？",
+    "sampleBody": "每个问题都在一个没有任何工具的隐藏会话里回答，不能读写文件，也不能运行命令。",
     "yourAgent": "你的智能体",
     "allow": "允许",
     "deny": "不允许",
-    "failed": "没能保存你的选择：{{error}}"
+    "failed": "没能保存你的选择：{{error}}",
+    "filesSub": "随时可以在 设置 › 产物 里收回。",
+    "sampleSub": "用的是你自己的 {{agent}} 额度，同时最多两个问题。"
   },
   "board": {
     "canvases": {
@@ -1205,7 +1211,7 @@
   "saveToProject": {
     "menu": "存到项目…",
     "title": "存到项目",
-    "description": "以 Markdown 存进 {{project}}，图片放在旁边的 images 文件夹里。",
+    "description": "以 Markdown 存进「{{project}}」，图片放在旁边的 images 文件夹里。",
     "path": "项目里的文件",
     "pictures": "相对项目的路径，以 .md 结尾。",
     "invalid": "请用项目里的路径，并以 .md 结尾。",
@@ -1224,7 +1230,7 @@
   "saveBack": {
     "menu": "存回 {{file}}",
     "sync": "保持文件同步",
-    "title": "存回 {{file}}？",
+    "title": "存回「{{file}}」？",
     "description": "用版本 {{version}} 替换项目里的 {{path}}。",
     "changes": "文件会有哪些变化",
     "lost": {
@@ -1234,15 +1240,33 @@
       "csv": "只写第一个工作表，而且只写值：公式存成计算结果，样式不保留。"
     },
     "dontAsk": "这个文件不再询问",
-    "replace": "替换文件",
-    "changedTitle": "{{file}} 在 Kettu 之外被改过",
+    "replace": "存回",
+    "changedTitle": "存回「{{file}}」？",
     "changedDescription": "Kettu 打开它或上次存回之后，它又被改过。用版本 {{version}} 替换会丢掉那些修改。",
-    "replaceAnyway": "仍然替换",
+    "replaceAnyway": "存回",
     "saved": "已存到 {{path}}",
     "syncing": "已存到 {{path}}，保持同步",
     "stopped": "{{path}} 不再同步",
     "syncStopped": "{{file}} 在 Kettu 之外被改过，已停止同步",
     "syncStoppedDescription": "重新存回之前，新版本不会写进这个文件。",
-    "stoppedChanged": "已停止：文件在 Kettu 之外被改过"
+    "stoppedChanged": "已停止：文件在 Kettu 之外被改过",
+    "ledger": {
+      "docx": {
+        "goes": ["Word 样式、字体和颜色", "页面版式、页眉页脚", "批注和修订"],
+        "stays": ["标题、列表、表格、图片和脚注，按这份文档重新写出"]
+      },
+      "pptx": {
+        "goes": ["动画和切换", "母版和版式"],
+        "stays": ["按这份幻灯片重新写出；导入时转成图片的内容仍是图片"]
+      },
+      "xlsx": {
+        "goes": ["图片和数据透视表", "数据验证、条件格式和宏", "Kettu 读不了的图表"],
+        "stays": ["值、公式、样式、合并、列宽、冻结、筛选和图表"]
+      },
+      "csv": {
+        "goes": ["其他工作表", "公式和样式"],
+        "stays": ["第一个工作表的值（公式存成计算结果）"]
+      }
+    }
   }
 }

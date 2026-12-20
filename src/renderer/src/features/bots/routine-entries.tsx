@@ -1103,10 +1103,10 @@ function BotRoutineBody({
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
-                {tr('routine.keptConfirmTitle', { count: trimming })}
+                {tr('routine.keptConfirmTitle', { count: routine.sessions - trimming })}
               </AlertDialogTitle>
               <AlertDialogDescription>
-                {tr('routine.keptConfirm', { count: routine.sessions - trimming })}
+                {tr('routine.keptConfirm', { count: trimming })}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

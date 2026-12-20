@@ -218,8 +218,12 @@
     },
     "resetDialog": {
       "title": "Clear this browser’s data?",
-      "description": "This removes the lock password, paired computers, sign-in, and settings stored in this browser. Your computers and sessions stay untouched, and you can pair this browser again.",
-      "confirm": "Clear and reset"
+      "description": "Once cleared, you can pair this browser again.",
+      "confirm": "Clear",
+      "goesLock": "Lock password",
+      "goesPaired": "Paired computers and sign-in state",
+      "goesSettings": "Browser settings",
+      "staysHost": "Sessions and data on your computers"
     },
     "settings": {
       "setPassword": "Set password",

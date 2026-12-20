@@ -40,6 +40,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import {
   Empty,
   EmptyContent,
@@ -913,26 +914,26 @@ function Browser({
 
       {/* Selected files tray */}
       {selected.length > 0 && (
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2 text-hint text-tertiary">
-            <span className="flex items-center gap-2">
-              <span className="font-medium text-secondary">
-                {t('attachments.remoteFilePicker.selectedCount', { count: selected.length })}
+        <div className="flex flex-col gap-2">
+          <DialogNote tone={limitWarn ? 'warn' : 'info'}>
+            <div className="flex flex-1 items-center justify-between gap-2">
+              <span className="tabular-nums">
+                {selected.length >= maxSelect
+                  ? t('attachments.remoteFilePicker.selectedNoteFull', { count: selected.length })
+                  : t('attachments.remoteFilePicker.selectedNote', {
+                      count: selected.length,
+                      remaining: maxSelect - selected.length,
+                    })}
               </span>
-              {limitWarn && (
-                <span role="alert" className="text-danger">
-                  {t('attachments.remoteFilePicker.selectedLimit', { count: maxSelect })}
-                </span>
-              )}
-            </span>
-            <button
-              type="button"
-              onClick={() => setSelection({ items: [], limitWarn: false })}
-              className="rounded px-1.5 py-0.5 text-hint text-tertiary transition-colors hover:bg-hover hover:text-primary focus-ring"
-            >
-              {t('attachments.remoteFilePicker.clearSelection')}
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => setSelection({ items: [], limitWarn: false })}
+                className="shrink-0 rounded px-1.5 py-0.5 text-hint text-tertiary transition-colors hover:bg-hover hover:text-primary focus-ring"
+              >
+                {t('attachments.remoteFilePicker.clearSelection')}
+              </button>
+            </div>
+          </DialogNote>
           <div className="flex max-h-20 flex-wrap gap-1.5 overflow-y-auto">
             {selected.map((item) => (
               <span
@@ -985,7 +986,7 @@ function Browser({
           {selected.length === 0
             ? t('attachments.remoteFilePicker.attachEmpty')
             : t('attachments.remoteFilePicker.attach', { count: selected.length })}
-          <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,var(--primary-foreground)_14%,transparent)] px-1 text-key text-[color-mix(in_srgb,var(--primary-foreground)_70%,transparent)] shadow-none">
+          <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,var(--button-primary-fg)_12%,transparent)] px-1 text-key text-(--button-primary-fg) shadow-none">
             {formatShortcut('Mod+Enter')}
           </Kbd>
         </Button>

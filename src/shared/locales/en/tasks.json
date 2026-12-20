@@ -36,16 +36,17 @@
     "cancelled": "Cancelled"
   },
   "menu": {
-    "cancel": "Cancel task…",
-    "cancelTitle": "Cancel “{{title}}”?",
-    "cancelBody": "The steps at work stop. Their sessions stay, so you can read what was done.",
-    "cancelBodyBranch": "The steps at work stop. Their sessions, the task’s worktree and its branch stay.",
-    "cancelConfirm": "Cancel task",
+    "cancel": "Stop task…",
+    "cancelTitle": "Stop task “{{title}}”?",
+    "cancelBody": "Running steps stop; each step’s session stays so you can review what was done.",
+    "cancelBodyBranch": "Running steps stop; each step’s session, worktree, and branch stay.",
+    "cancelConfirm": "Stop",
     "keepRunning": "Keep running",
-    "deleteBody": "The task and its steps’ sessions can’t be restored. Archive keeps them.",
-    "deleteBodyBranch": "The task and its steps’ sessions can’t be restored. The branch {{branch}} and its worktree stay.",
+    "deleteBody": "The task and its steps’ sessions will be deleted and can’t be recovered. Archive keeps them.",
+    "deleteBodyBranch": "The task and its steps’ sessions will be deleted and can’t be recovered. Branch {{branch}} and its worktree stay.",
     "renameTitle": "Rename task",
-    "archived": "Archived “{{title}}”"
+    "archived": "Archived “{{title}}”",
+    "deleteTitle": "Delete task “{{title}}”?"
   },
   "crumb": {
     "back": "Back to {{title}}"

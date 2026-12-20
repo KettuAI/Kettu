@@ -41,7 +41,6 @@ import {
 } from '@renderer/stores/updates'
 import { ReleaseNotesContent, ReleaseNotesSkeleton } from './release-notes-content'
 import {
-  buildEyebrow,
   releaseNotesViewFromItems,
   useCompactDialogHeight,
   useHighlightImage,
@@ -266,15 +265,6 @@ export function UpdateDialogView({
   const primaryHtmlUrl =
     activeEntry?.release.htmlUrl ?? (normalizedVersion ? releaseUrl(normalizedVersion) : null)
 
-  const eyebrow = buildEyebrow({
-    t,
-    context: 'pending',
-    canRestart: true,
-    normalizedFrom,
-    releaseCount: entries.length,
-    dateLabel: null,
-  })
-
   const fadeWatch = useMemo(
     () => [shownNotes, shownImageUrl, rangeLoading] as const,
     [shownNotes, shownImageUrl, rangeLoading],
@@ -290,13 +280,15 @@ export function UpdateDialogView({
     }
   }
 
-  const note = waiting
+  const description = waiting
     ? t('dialog.waiting')
     : waitable
-      ? `${t('dialog.waitable')}${notWaited ? t('dialog.notWaited') : ''}`
+      ? t(notWaited ? 'dialog.waitableBody' : 'dialog.waitableBodyClean')
       : busy
         ? `${t('dialog.stops')}${cgroupWarning}`
-        : t('dialog.note')
+        : normalizedFrom
+          ? t('dialog.readyDescFrom', { from: normalizedFrom })
+          : t('dialog.readyDesc')
 
   const close = () => onOpenChange(false)
   let footerActions: ReactNode
@@ -335,7 +327,7 @@ export function UpdateDialogView({
           {t('dialog.later')}
         </Button>
         <Button ref={defaultButton} size="md" onClick={onRestartNow}>
-          {t('dialog.restart')}
+          {t('dialog.restartSimple')}
         </Button>
       </>
     )
@@ -351,8 +343,17 @@ export function UpdateDialogView({
       >
         <AlertDialogHeader data-slot="update-dialog-header">
           <AlertDialogTitle>{t('dialog.title', { version: version ?? '' })}</AlertDialogTitle>
-          <AlertDialogDescription>{eyebrow}</AlertDialogDescription>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
+
+        {busy && (
+          <RunningWorkList
+            sessions={sessions}
+            terminals={terminals}
+            now={now}
+            className="rn-restart__list"
+          />
+        )}
 
         {entries.length > 1 && activeEntry && (
           <div data-slot="update-dialog-version-tabs" className="rn-seg">
@@ -414,24 +415,11 @@ export function UpdateDialogView({
           </div>
         )}
 
-        <div data-slot="update-dialog-restart" className="rn-restart">
-          {busy && (
-            <>
-              <p className="rn-restart__h">
-                {waiting || waitable ? t('dialog.working') : t('dialog.running')}
-              </p>
-              <RunningWorkList
-                sessions={sessions}
-                terminals={terminals}
-                now={now}
-                className="rn-restart__list mt-1"
-              />
-            </>
-          )}
-          <DialogNote tone="info" className={busy ? 'mt-2.5' : undefined}>
-            {note}
+        {busy && (
+          <DialogNote tone="info" data-slot="update-dialog-restart">
+            {t('dialog.note')}
           </DialogNote>
-        </div>
+        )}
 
         <AlertDialogFooter data-slot="update-dialog-footer">{footerActions}</AlertDialogFooter>
       </AlertDialogContent>

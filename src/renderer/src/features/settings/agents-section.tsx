@@ -18,6 +18,7 @@ import {
   SquareLock02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentAccount, AgentStatus, AgyFolderProbe } from '@shared/agent-host'
 import {
@@ -77,7 +78,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
-import { DialogNote, DialogOption } from '@renderer/components/ui/dialog-parts'
+import { DialogLedger, DialogNote, DialogOption } from '@renderer/components/ui/dialog-parts'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { RadioGroup, RadioGroupItem } from '@renderer/components/ui/radio-group'
 import { AgentStateLine } from '@renderer/features/agents/agent-state'
@@ -2720,8 +2721,24 @@ function StartModeRow({ status }: { status: AgentStatus }) {
 
 /** Remove an agent; a default one simply stops being registered. */
 function DangerGroup({ status }: { status: AgentStatus }) {
+  const { api } = useHostScope()
   const { t } = useTranslation('settings')
   const [removing, setRemoving] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const remove = async (trashFolder: boolean): Promise<void> => {
+    if (busy) return
+    setRemoving(false)
+    setBusy(true)
+    setError(null)
+    try {
+      await api.settings.removeAgent(status.id, trashFolder)
+      openAgentSettings(null)
+    } catch (e) {
+      setError(errorMessage(e))
+      setBusy(false)
+    }
+  }
   return (
     <section className="k-group">
       <RowGroup>
@@ -2731,12 +2748,18 @@ function DangerGroup({ status }: { status: AgentStatus }) {
             <RowText name={t('agents.remove.name')} description={t('agents.remove.description')} />
           }
         >
-          <DangerButton onClick={() => setRemoving(true)}>
+          <ControlError error={error} />
+          <DangerButton busy={busy} onClick={() => setRemoving(true)}>
             {t('agents.remove.buttonEllipsis')}
           </DangerButton>
         </RowFrame>
       </RowGroup>
-      <RemoveDialog status={status} open={removing} onOpenChange={setRemoving} />
+      <RemoveDialog
+        status={status}
+        open={removing}
+        onOpenChange={setRemoving}
+        onConfirm={(trashFolder) => void remove(trashFolder)}
+      />
     </section>
   )
 }
@@ -2790,36 +2813,24 @@ function RemoveDialog({
   status,
   open,
   onOpenChange,
+  onConfirm,
 }: {
   status: AgentStatus
   open: boolean
   onOpenChange: (open: boolean) => void
+  onConfirm: (trashFolder: boolean) => void
 }) {
-  const { api } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
   const created = !!status.configDir?.created
   const [trash, setTrash] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const remove = async (): Promise<void> => {
-    if (busy) return
-    setBusy(true)
-    setError(null)
-    try {
-      await api.settings.removeAgent(status.id, created && trash)
-      onOpenChange(false)
-      openAgentSettings(null)
-    } catch (e) {
-      setError(errorMessage(e))
-      setBusy(false)
-    }
-  }
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('agents.remove.title', { name: status.name })}</AlertDialogTitle>
-          <AlertDialogDescription>{t('agents.remove.body')}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {created ? t('agents.remove.bodyCreated') : t('agents.remove.body')}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         {created ? (
           <div className="flex flex-col gap-2">
@@ -2830,20 +2841,34 @@ function RemoveDialog({
               hint={t('agents.remove.trashHint')}
             />
             {status.harnessId === 'antigravity' && !status.isDefault && trash && (
-              <DialogNote tone="info">{t('agents.antigravity.removeSafeHint')}</DialogNote>
+              <DialogNote tone="info">
+                <Trans
+                  t={t}
+                  i18nKey="agents.antigravity.removeSafeHint"
+                  components={{ code: <code className="font-mono text-code" /> }}
+                />
+              </DialogNote>
             )}
           </div>
-        ) : status.isDefault ? (
-          <p className="text-xs text-secondary">
-            {t('agents.remove.keepsDefault', { name: status.harnessName })}
-          </p>
         ) : (
-          <p className="text-xs text-secondary">{t('agents.remove.keepsFolder')}</p>
+          <DialogLedger
+            rows={[
+              {
+                label: t('common:dialog.stays'),
+                items: status.isDefault
+                  ? [
+                      t('agents.remove.keepsSessions'),
+                      t('agents.remove.keepsDefaultConfig', { name: status.harnessName }),
+                      t('agents.remove.keepsDefaultProgram', { name: status.harnessName }),
+                    ]
+                  : [t('agents.remove.keepsSessions'), t('agents.remove.keepsOwnFolder')],
+              },
+            ]}
+          />
         )}
-        {error && <p className="text-xs text-danger">{error}</p>}
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>
+          <AlertDialogAction variant="destructive" onClick={() => onConfirm(created && trash)}>
             {t('agents.remove.button')}
           </AlertDialogAction>
         </AlertDialogFooter>

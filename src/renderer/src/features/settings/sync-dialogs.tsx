@@ -842,24 +842,19 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
 function SyncResetVaultDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useTranslation('settings')
   const resetCloudVault = useConfigSyncStore((s) => s.resetCloudVault)
-  const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) => s.actionError)
-  const resetting = busy === 'reset-vault'
 
-  const handleConfirm = async () => {
-    try {
-      await resetCloudVault()
-      onClose()
-    } catch {
-      // Error is stored in actionError and displayed inside the dialog.
-    }
+  const handleConfirm = () => {
+    onClose()
+    void resetCloudVault().catch(() => {
+      // Error is stored in actionError and displayed on the Cloud Sync settings page.
+    })
   }
 
   return (
     <AlertDialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && !resetting) onClose()
+        if (!next) onClose()
       }}
     >
       <AlertDialogContent>
@@ -867,17 +862,9 @@ function SyncResetVaultDialog({ open, onClose }: { open: boolean; onClose: () =>
           <AlertDialogTitle>{t('sync.danger.confirmTitle')}</AlertDialogTitle>
           <AlertDialogDescription>{t('sync.danger.confirmDescription')}</AlertDialogDescription>
         </AlertDialogHeader>
-        <ControlError error={actionError} wrap />
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={resetting}>{t('sync.dialogs.cancel')}</AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            disabled={resetting}
-            onClick={(event) => {
-              event.preventDefault()
-              void handleConfirm()
-            }}
-          >
+          <AlertDialogCancel>{t('sync.dialogs.cancel')}</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={handleConfirm}>
             {t('sync.danger.confirmAction')}
           </AlertDialogAction>
         </AlertDialogFooter>

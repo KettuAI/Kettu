@@ -18,6 +18,7 @@ import { isRelayPage } from '@renderer/lib/platform'
 import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
 import { useWebHostStore, type WebHost } from '@renderer/stores/web-host'
 import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-desktop-entry'
+import { DialogLedger } from '@renderer/components/ui/dialog-parts'
 import { ControlError, DangerButton, LoadingDots, SetButton, SetInput } from './controls'
 import { LoadColumns } from './host-load'
 import { webHostLine } from './host-text'
@@ -155,6 +156,7 @@ export function ForgetHost() {
   const [error, setError] = useState<string | null>(null)
   const run = async (): Promise<void> => {
     if (!forget) return
+    setOpen(false)
     setBusy(true)
     setError(null)
     try {
@@ -167,18 +169,29 @@ export function ForgetHost() {
   return (
     <>
       <ControlError error={open ? null : error} />
-      <DangerButton onClick={() => setOpen(true)}>{t('hosts.web.forget.button')}</DangerButton>
+      <DangerButton busy={busy} onClick={() => setOpen(true)}>
+        {t('hosts.web.forget.button')}
+      </DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('hosts.web.forget.title', { name })}</AlertDialogTitle>
             <AlertDialogDescription>{t('hosts.web.forget.body', { name })}</AlertDialogDescription>
           </AlertDialogHeader>
-          {error && <p className="text-xs text-danger">{error}</p>}
+          <DialogLedger
+            rows={[
+              {
+                label: t('common:dialog.stays'),
+                items: [
+                  t('hosts.page.remove.keepsHost', { name }),
+                  t('hosts.web.forget.keepsList', { name }),
+                ],
+              },
+            ]}
+          />
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void run()}>
-              {busy && <LoadingDots decorative className="size-3 text-current" />}
+            <AlertDialogAction variant="destructive" onClick={() => void run()}>
               {t('hosts.web.forget.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>

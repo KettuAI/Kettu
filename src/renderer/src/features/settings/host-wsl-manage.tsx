@@ -26,11 +26,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { DialogNote } from '@renderer/components/ui/dialog-parts'
+import {
+  DialogLedger,
+  DialogNote,
+  DialogOption,
+  DialogOptionGroup,
+} from '@renderer/components/ui/dialog-parts'
 import { Button } from '@renderer/components/ui/button'
-import { Checkbox } from '@renderer/components/ui/checkbox'
 import { errorMessage } from '@renderer/lib/host'
-import { cn } from '@renderer/lib/utils'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import { dismissWslUpdate, updateWslHost, useHostsStore } from '@renderer/stores/hosts'
@@ -302,7 +305,7 @@ export function WslKettuRow({ host, version }: { host: WslHost; version: string 
               {t('hosts.page.kettu.confirmTitle', { name: hostDisplayName(host), version })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('hosts.page.kettu.confirmBody', { name: hostDisplayName(host) })}
+              {t('hosts.page.kettu.confirmBody', { name: hostDisplayName(host), version })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {confirming && (
@@ -315,7 +318,7 @@ export function WslKettuRow({ host, version }: { host: WslHost; version: string 
                 ]}
               />
               {(confirming.backgroundProcesses.length > 0 || confirming.systemdCgroupKill) && (
-                <DialogNote tone="danger">
+                <DialogNote tone="warn">
                   {confirming.systemdCgroupKill
                     ? t('hosts.page.kettu.confirmCgroupWarning')
                     : t('hosts.page.kettu.confirmBackgroundWarning')}
@@ -431,42 +434,58 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
       <AlertDialog open={open} onOpenChange={(next) => busy === null && setOpen(next)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('hosts.page.remove.title', { name })}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {uninstall
+                ? t('hosts.page.uninstall.title', { name })
+                : t('hosts.page.remove.title', { name })}
+            </AlertDialogTitle>
             <AlertDialogDescription>
               {uninstall
                 ? t('hosts.page.uninstall.body', { name })
                 : t('hosts.page.remove.body', { name })}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="flex flex-col gap-2">
-            <WslOption
+          {!uninstall && (
+            <DialogLedger
+              rows={[
+                {
+                  label: t('common:dialog.stays'),
+                  items: [
+                    t('hosts.page.remove.keepsHost', { name }),
+                    t('hosts.page.remove.keepsList', { name }),
+                  ],
+                },
+              ]}
+            />
+          )}
+          <DialogOptionGroup>
+            <DialogOption
               checked={uninstall}
               disabled={busy !== null}
-              onChange={(on) => {
+              onCheckedChange={(on) => {
                 setUninstall(on)
                 if (!on) setData(false)
                 setFailed(null)
               }}
-              title={t('hosts.page.uninstall.option', { name })}
+              label={t('hosts.page.uninstall.option', { name })}
               hint={t('hosts.page.uninstall.optionHint')}
             />
             {uninstall && (
-              <WslOption
-                nested
+              <DialogOption
                 checked={data}
                 disabled={busy !== null}
-                onChange={(on) => {
+                onCheckedChange={(on) => {
                   setData(on)
                   setFailed(null)
                 }}
-                title={t('hosts.page.uninstall.data')}
+                label={t('hosts.page.uninstall.data')}
                 hint={t('hosts.page.uninstall.dataHint', {
                   name,
                   folder: '~/.local/share/kettu',
                 })}
               />
             )}
-          </div>
+          </DialogOptionGroup>
           {uninstall &&
             work &&
             work.turns.length + work.terminals.length + work.backgroundProcesses.length > 0 && (
@@ -478,7 +497,7 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
                 </p>
                 <WorkList items={[...work.turns, ...work.terminals, ...work.backgroundProcesses]} />
                 {(work.backgroundProcesses.length > 0 || work.systemdCgroupKill) && (
-                  <DialogNote tone="danger">
+                  <DialogNote tone="warn">
                     {work.systemdCgroupKill
                       ? t('hosts.page.kettu.confirmCgroupWarning')
                       : t('hosts.page.kettu.confirmBackgroundWarning')}
@@ -487,10 +506,10 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
               </div>
             )}
           {failed && (
-            <div role="alert" className="flex flex-col gap-1.5">
-              <p className="text-xs text-danger" data-selectable="">
-                {failureText(t, 'uninstall', failed, host)}
-              </p>
+            <div className="flex flex-col gap-1.5">
+              <DialogNote tone="danger">
+                <span data-selectable="">{failureText(t, 'uninstall', failed, host)}</span>
+              </DialogNote>
               {output && (
                 <pre
                   data-selectable=""
@@ -502,7 +521,7 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
               )}
             </div>
           )}
-          {error && <p className="text-xs text-danger">{error}</p>}
+          {error && <DialogNote tone="danger">{error}</DialogNote>}
           <AlertDialogFooter>
             {failed && (
               <Button
@@ -526,7 +545,7 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
               {busy === 'uninstall'
                 ? t('hosts.page.uninstall.working')
                 : failed
-                  ? t('hosts.add.retry')
+                  ? t('hosts.page.uninstall.retry')
                   : uninstall
                     ? t('hosts.page.uninstall.confirm')
                     : t('hosts.page.remove.confirm')}
@@ -535,41 +554,5 @@ export function RemoveWslHost({ host, onRemoved }: { host: WslHost; onRemoved: (
         </AlertDialogContent>
       </AlertDialog>
     </>
-  )
-}
-
-function WslOption({
-  nested,
-  checked,
-  disabled,
-  onChange,
-  title,
-  hint,
-}: {
-  nested?: boolean
-  checked: boolean
-  disabled: boolean
-  onChange: (on: boolean) => void
-  title: string
-  hint: string
-}) {
-  return (
-    <label
-      className={cn(
-        'flex items-start gap-2.5 rounded-code bg-subtle px-3 py-2.5 text-left',
-        nested && 'ml-6',
-      )}
-    >
-      <Checkbox
-        checked={checked}
-        disabled={disabled}
-        onCheckedChange={(value) => onChange(value === true)}
-        className="mt-0.5"
-      />
-      <span className="flex flex-col gap-px">
-        <span className="text-ui font-medium text-primary">{title}</span>
-        <span className="text-xs text-secondary">{hint}</span>
-      </span>
-    </label>
   )
 }

@@ -105,7 +105,6 @@ const RESULTS: readonly (BotRecordResult | 'all')[] = [
 /** Rows a day shows before the rest fold away. */
 const DAY_ROWS = 8
 /** Maximum rows shown inside the bulk delete list before it scrolls. */
-const DELETE_LIST_CAP = 8
 
 export function BotWorkRecord({
   bot,
@@ -663,27 +662,34 @@ function DeleteWorkRecordsDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         {several && (
-          <div
-            className="k-ar-dlg-list"
-            data-scrollable={shown.length > DELETE_LIST_CAP || undefined}
-          >
+          <ul className="flex max-h-56 flex-col divide-y divide-border-soft overflow-y-auto rounded-[8px] border border-border-soft bg-(--dialog-well) text-ui">
             {shown.map((item) => {
               const targetLabel = item.workspace
                 ? t('bots:tasks.space', { name: bot.name })
                 : item.projectName
               return (
-                <div key={item.id} className="k-ar-dlg-row">
-                  <SourceMark bot={bot} request={item} />
-                  <span className="k-ar-dlg-row__t" title={item.title}>
+                <li
+                  key={item.id}
+                  className="flex min-h-8 shrink-0 items-center gap-2.5 px-3 py-1.5"
+                >
+                  <span className="shrink-0 text-icon">
+                    <SourceMark bot={bot} request={item} />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-primary" title={item.title}>
                     {item.title}
                   </span>
-                  <span className="k-ar-dlg-row__subs" title={targetLabel}>
-                    {targetLabel}
-                  </span>
-                </div>
+                  {targetLabel && (
+                    <span
+                      className="max-w-36 shrink-0 truncate text-small text-tertiary"
+                      title={targetLabel}
+                    >
+                      {targetLabel}
+                    </span>
+                  )}
+                </li>
               )
             })}
-          </div>
+          </ul>
         )}
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>

@@ -345,15 +345,18 @@
       "windows": "Recycle Bin",
       "linux": "Trash"
     },
-    "deleteOne": "Delete “{{name}}”?",
-    "deleteMany": "Delete {{count}} items?",
-    "deleteForGoodOne": "Delete “{{name}}” for good?",
-    "deleteForGoodMany": "Delete {{count}} items for good?",
-    "toTrash": "You can put it back from the {{trash}}.",
-    "noTrash": "It couldn't go to the trash on this computer, so this can't be undone.",
-    "unsavedGo": "Unsaved changes to {{names}} are lost.",
+    "deleteOne": "Move “{{name}}” to {{trash}}?",
+    "deleteMany": "Move {{count}} items to {{trash}}?",
+    "deleteForGoodOne": "Delete “{{name}}” permanently?",
+    "deleteForGoodMany": "Delete {{count}} items permanently?",
+    "toTrash": "You can put it back from {{trash}} later.",
+    "noTrash": "This computer can’t move items to Trash; deleted items can’t be recovered.",
+    "unsavedGo": "Unsaved changes in “{{names}}” will be lost.",
     "moveToTrash": "Move to {{trash}}",
-    "deleteForGood": "Delete for good"
+    "deleteForGood": "Delete for good",
+    "unsavedGoMany": "Unsaved changes in {{names}} will be lost.",
+    "movedToTrashOne": "Moved “{{name}}” to {{trash}}",
+    "movedToTrashMany": "Moved {{count}} items to {{trash}}"
   },
   "upload": {
     "choose": "Upload files…",
@@ -380,12 +383,14 @@
     "unreadable": "Couldn't read the file",
     "hostTooOld": "Kettu on that computer is too old to take uploads. Update it there.",
     "replaceTitle": "Replace “{{name}}”?",
-    "replaceFile": "“{{name}}” is already in {{place}}. Replacing it overwrites the one there.",
-    "replaceFolder": "A folder “{{name}}” is already in {{place}}. Replacing merges the two: files with the same names are overwritten, and the rest are kept.",
+    "replaceFile": "A file with the same name already exists in {{place}}. Replacing overwrites it.",
+    "replaceFolder": "A folder with the same name already exists in {{place}}. Merging only overwrites files with matching names.",
     "forTheRest": "Do the same for the rest",
     "replace": "Replace",
     "skip": "Skip",
-    "stop": "Stop uploading"
+    "stop": "Stop uploading",
+    "mergeTitle": "Merge into “{{name}}”?",
+    "merge": "Merge"
   },
   "reader": {
     "callout": {

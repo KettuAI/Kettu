@@ -236,11 +236,13 @@
       "signedOut": "Not signed in.",
       "off": "Off. Nothing goes to Kettu’s servers but what you allow below: devices reach this computer over your own network, and artifacts publish to your own Cloudflare.",
       "offTitle": "Turn off Kettu cloud?",
-      "offBody": "Everything on this computer keeps working.",
-      "offSignOut": "You’ll be signed out of {{email}} on this computer.",
+      "offBody": "Everything else keeps working; devices can only reach this computer over Wi-Fi, Tailscale, or SSH.",
+      "offSignOut": "Sign-in {{email}} on this computer",
       "offDevices": "Your devices reach this computer only over your own network: Wi-Fi, Tailscale or SSH.",
       "offSharing": "New artifacts stop publishing to Kettu. Pages you already published stay online until you unpublish them at kettu.sh.",
-      "offConfirm": "Turn off"
+      "offConfirm": "Turn off",
+      "offNewSharing": "Publishing new artifacts to Kettu",
+      "offPublishedStays": "Published pages, which can be unpublished at kettu.sh"
     },
     "marketplaceCatalog": {
       "name": "Marketplace catalog",
@@ -385,13 +387,13 @@
       "lowContrastNotice": "Some text or controls don’t stand out enough from their background and may be hard to see.",
       "gotIt": "Got it",
       "installFailed": "Couldn’t install {{file}}: {{reason}}.",
-      "replaceTitle": "Replace the theme “{{name}}”?",
-      "replaceDescription": "“{{name}}” takes the place of the installed file.",
+      "replaceTitle": "Replace theme “{{name}}”?",
+      "replaceDescription": "Replaces the installed theme with files from “{{name}}”.",
       "replace": "Replace",
-      "removeTitle": "Remove the theme “{{name}}”?",
-      "removeDescription": "Its installed file is deleted. If you’re using it, Kettu’s theme takes its place.",
-      "removeConfirm": "Remove",
-      "removed": "{{name}} is removed",
+      "removeTitle": "Uninstall theme {{name}}?",
+      "removeDescription": "Installed files will be deleted; if it’s active, Kettu switches back to the default theme.",
+      "removeConfirm": "Uninstall",
+      "removed": "Uninstalled theme {{name}}",
       "loadFailed": "The theme “{{id}}” couldn’t load",
       "loadFailedDescription": "Kettu’s theme shows instead: {{reason}}.",
       "pluginLoadFailed": "The plugin theme \"{{id}}\" from {{plugin}} could not load",
@@ -1052,8 +1054,12 @@
     "clear": {
       "button": "Sign out and clear…",
       "title": "Sign out and clear this browser?",
-      "body": "The computers this browser is connected to remove it first. Then it signs out and deletes everything Kettu keeps here: its key, its computers, drafts and settings. Using Kettu here again means pairing again. Choose this on a computer that is not yours.",
-      "confirm": "Sign out and clear"
+      "body": "Connected computers remove this browser first, then you sign out. Pair again to use Kettu here later.",
+      "confirm": "Sign out and clear",
+      "sub": "Use this on a computer that isn’t yours.",
+      "goesKey": "Device keys",
+      "goesHosts": "Computer list",
+      "goesDrafts": "Drafts and settings"
     },
     "groups": {
       "storage": "Cloud storage"
@@ -1473,8 +1479,9 @@
       "copy": "Copy {{name}}",
       "confirm": {
         "title": "Restart in debug mode?",
-        "body": "Until Kettu restarts again, it opens debugging ports on this computer. They have no password: any program here, the agents in your sessions included, can control Kettu, answer permission requests for you and reach the sites you are signed in to in the built-in browser.",
-        "action": "Restart in debug mode"
+        "body": "Kettu opens unauthenticated debugging ports until the next restart.",
+        "action": "Restart",
+        "warning": "Any program on this computer (including agents in sessions) can control Kettu, answer permission requests for you, and access signed-in sites in the built-in browser."
       }
     },
     "scratchRoot": {
@@ -1543,11 +1550,12 @@
       "description": "Clears the list. Agents keep their own transcripts.",
       "keywords": "delete clear",
       "button": "Remove all sessions…",
-      "dialogTitle_one": "Remove the only session from Kettu?",
-      "dialogTitle_other": "Remove all {{count}} sessions from Kettu?",
-      "dialogDescription": "The sidebar starts empty. The agents keep their transcripts, so you can import the sessions again from each project’s menu in the sidebar.",
-      "confirm": "Remove all",
-      "removed": "Every session is removed from Kettu"
+      "dialogTitle_one": "Remove {{count}} session?",
+      "dialogTitle_other": "Remove all {{count}} sessions?",
+      "dialogDescription": "Clears the sidebar. Agents keep their own transcripts, which you can re-import from each project’s sidebar menu.",
+      "removed": "Every session is removed from Kettu",
+      "confirm_one": "Remove {{count}} session",
+      "confirm_other": "Remove {{count}} sessions"
     },
     "groups": {
       "network": "Network",
@@ -1890,7 +1898,7 @@
       "terminalRow": "Isolated terminal command",
       "terminalRowHint": "Run agy in an external terminal scoped strictly to this account's folder and file token.",
       "openTerminalButton": "Open terminal",
-      "removeSafeHint": "Safety guard: any shared ~/.gemini/config symlink is unlinked before trashing, leaving your local config and system keyring untouched.",
+      "removeSafeHint": "Unlinks the shared <code>~/.gemini/config</code> symlink before moving to Trash; your computer’s config and system keychain stay untouched.",
       "loginDialog": {
         "title": "Connect Google account · {{name}}",
         "descriptionIsolated": "Credentials are written only to this account's isolated folder (0600) and never touch the system keyring.",
@@ -1931,12 +1939,17 @@
       "description": "Its sessions stay, but can’t continue.",
       "button": "Remove",
       "title": "Remove {{name}}?",
-      "body": "Its sessions stay in the list and say the agent was removed; they cannot continue.",
-      "trash": "Move its folder to the trash",
-      "trashHint": "Kettu made the folder; it holds the agent’s sign-in and the harness’s own session records.",
+      "body": "You won’t be able to start new sessions or continue its sessions after removing it.",
+      "trash": "Also move its config folder to Trash",
+      "trashHint": "Created by Kettu, holding its sign-in and session transcripts. You can restore it from Trash.",
       "keepsFolder": "You picked its folder, so it stays as it is.",
       "keepsDefault": "It uses {{name}}’s configuration in your terminal, which stays as it is. The harness is not uninstalled.",
-      "buttonEllipsis": "Remove…"
+      "buttonEllipsis": "Remove…",
+      "bodyCreated": "You won’t be able to start new sessions or continue its sessions; existing sessions stay in the list to read.",
+      "keepsSessions": "Its sessions, marked “removed”, still readable",
+      "keepsDefaultConfig": "{{name}}’s settings and sign-in in Terminal",
+      "keepsDefaultProgram": "{{name}} itself won’t be uninstalled",
+      "keepsOwnFolder": "Its config folder, which you picked, stays untouched"
     },
     "turnedOff": "Turned off",
     "enable": {
@@ -1945,8 +1958,8 @@
       "off": "Turned off: it never starts and is not offered where an agent is chosen. Its sessions, login and configuration stay.",
       "switch": "Enable {{name}}",
       "confirmTitle": "Turn off {{name}}?",
-      "confirmBody_one": "{{count}} session of this agent has a turn running. Turning it off stops that turn.",
-      "confirmBody_other": "{{count}} sessions of this agent have a turn running. Turning it off stops those turns.",
+      "confirmBody_one": "It has {{count}} session running a turn. Disabling stops it.",
+      "confirmBody_other": "It has {{count}} sessions running turns. Disabling stops them.",
       "confirm": "Turn off"
     },
     "rename": {
@@ -2285,7 +2298,7 @@
     },
     "signOutShared": {
       "title": "Sign out of {{name}}?",
-      "body": "{{name}} shares its sign-in with the Antigravity app and CLI, so they are signed out too.",
+      "body": "It shares its sign-in with the Antigravity app and CLI; all three will be signed out.",
       "confirm": "Sign out"
     },
     "modelProviders": {
@@ -2686,22 +2699,22 @@
     "deletedCount": "Deleted {{count}} sessions",
     "deletedSome": "Deleted {{done}} of {{total}} sessions: {{error}}",
     "deleteOneTitle": "Delete “{{title}}”?",
-    "deleteOneBody": "Its conversation goes from this computer. This cannot be undone.",
-    "deleteOneBodyWithSubs_one": "Its conversation goes from this computer, with the {{count}} sub-session archived along with it. This cannot be undone.",
-    "deleteOneBodyWithSubs_other": "Its conversation goes from this computer, with the {{count}} sub-sessions archived along with it. This cannot be undone.",
-    "deleteOneConfirm": "Delete session",
+    "deleteOneBody": "Permanently deletes this conversation from this computer.",
+    "deleteOneBodyWithSubs_one": "Permanently deletes this conversation and its {{count}} sub-session from this computer.",
+    "deleteOneBodyWithSubs_other": "Permanently deletes this conversation and its {{count}} sub-sessions from this computer.",
+    "deleteOneConfirm": "Delete",
     "deleteManyTitle": "Delete {{count}} sessions?",
-    "deleteManyBody": "Their conversations go from this computer, with the sub-sessions archived along with them. This cannot be undone.",
+    "deleteManyBody": "Permanently deletes these conversations and their sub-sessions from this computer.",
     "deleteManyConfirm": "Delete {{count}} sessions",
     "deleteBotWorkRunning": "Running Bot work sessions cannot be deleted. Stop the session first.",
-    "deleteBotWorkRunningSkipped_one": "Skipped {{count}} Bot work session that is still running.",
-    "deleteBotWorkRunningSkipped_other": "Skipped {{count}} Bot work sessions that are still running.",
-    "deleteOneBotWorkBody": "This work session belongs to Bot “{{bot}}”. Deleting it removes the conversation from this computer and also deletes the corresponding work record from that Bot. This cannot be undone.",
+    "deleteBotWorkRunningSkipped_one": "{{count}} Bot work session is still running and was skipped.",
+    "deleteBotWorkRunningSkipped_other": "{{count}} Bot work sessions are still running and were skipped.",
+    "deleteOneBotWorkBody": "This is a work session of Bot “{{bot}}” and will be permanently deleted.",
     "deleteOneBotWorkBodyWithSubs_one": "This work session belongs to Bot “{{bot}}”. Deleting it removes the conversation along with the {{count}} sub-session archived with it, and also deletes the corresponding work record from that Bot. This cannot be undone.",
     "deleteOneBotWorkBodyWithSubs_other": "This work session belongs to Bot “{{bot}}”. Deleting it removes the conversation along with the {{count}} sub-sessions archived with it, and also deletes the corresponding work record from that Bot. This cannot be undone.",
-    "deleteManyBotWorkSingleBotBody": "These work sessions belong to Bot “{{bot}}”. Deleting them removes the conversations and any archived sub-sessions, and also deletes the corresponding work records from that Bot. This cannot be undone.",
-    "deleteManyBotWorkMixedBody_one": "Their conversations and archived sub-sessions go from this computer. The {{count}} work session belonging to {{bots}} will also have its corresponding Bot work record deleted. This cannot be undone.",
-    "deleteManyBotWorkMixedBody_other": "Their conversations and archived sub-sessions go from this computer. The {{count}} work sessions belonging to {{bots}} will also have their corresponding Bot work records deleted. This cannot be undone.",
+    "deleteManyBotWorkSingleBotBody": "These are work sessions of Bot “{{bot}}” and will be permanently deleted along with their sub-sessions and Bot work records.",
+    "deleteManyBotWorkMixedBody_one": "Permanently deletes these conversations and sub-sessions from this computer, along with the Bot work record for {{count}} Bot work session.",
+    "deleteManyBotWorkMixedBody_other": "Permanently deletes these conversations and sub-sessions from this computer, along with the Bot work records for {{count}} Bot work sessions.",
     "openBotRecord": "Work record",
     "openBotRecordAria": "Open {{bot}}’s work record",
     "botOwnerListSep": ", ",
@@ -2727,7 +2740,11 @@
     "collapseProject": "Hide sessions in {{name}}",
     "projectArchivedAt": "Archived {{when}}",
     "projectMissing": "Missing",
-    "keywords": "archive restore project"
+    "keywords": "archive restore project",
+    "deleteOneBotWorkGoesChat": "This conversation",
+    "deleteOneBotWorkGoesSubs_one": "{{count}} sub-session archived with it",
+    "deleteOneBotWorkGoesSubs_other": "{{count}} sub-sessions archived with it",
+    "deleteOneBotWorkGoesRecord": "Its matching work record in “{{bot}}”"
   },
   "artifacts": {
     "group": "Artifact page permissions",
@@ -2826,8 +2843,8 @@
       "noSubdomain": "No workers.dev subdomain",
       "connected": "Connected",
       "remove": "Remove",
-      "removeTitle": "Remove the Cloudflare account?",
-      "removeBody": "Kettu forgets the token. Published pages stay online; unpublishing them needs the account again.",
+      "removeTitle": "Remove Cloudflare account?",
+      "removeBody": "Kettu deletes the saved API token. Published pages stay live; connect this account again to unpublish them.",
       "removed": "The Cloudflare account is removed",
       "plainText": "This system has no keyring, so the token is stored without the system’s encryption.",
       "dashboard": "Choose a subdomain in Cloudflare",
@@ -3246,9 +3263,11 @@
         "name": "Remove from this computer",
         "description": "This computer stops connecting to {{name}}; the sessions and projects on {{name}} stay as they are. To use it again, add it again.",
         "button": "Remove…",
-        "title": "Remove “{{name}}” from this computer?",
-        "body": "This computer disconnects from {{name}} at once. Nothing changes on {{name}}, which lists this computer among its devices until it is removed there. To use it again, add it again.",
-        "confirm": "Remove"
+        "title": "Remove {{name}} from this computer?",
+        "body": "This computer disconnects right away and stops connecting to {{name}}. Add it again to reconnect later.",
+        "confirm": "Remove",
+        "keepsHost": "Everything on {{name}}",
+        "keepsList": "This computer in {{name}}’s device list, until removed there"
       },
       "removed": {
         "title": "{{name}} removed this computer",
@@ -3276,12 +3295,12 @@
         "waitingIdle": "Will update to {{version}} once running sessions and terminals finish",
         "failedTitle": "Could not update Kettu on {{name}} to {{version}}",
         "foreground": "Kettu on {{name}} is running in the foreground without a service, so it cannot be restarted over SSH. Run <code>kettu update</code> there and restart <code>kettu run</code>, or stop it and run <code>kettu service install</code>.",
-        "confirmTitle": "Update Kettu on {{name}} to {{version}}?",
-        "confirmBody": "Updating restarts Kettu on {{name}}, which stops what runs there now:",
-        "confirmBackgroundWarning": "Background processes started from built-in terminals will be terminated when Kettu restarts.",
-        "confirmCgroupWarning": "On Linux, kettu.service uses KillMode=mixed, so restarting immediately terminates all processes remaining in its cgroup (including nohup and setsid background jobs).",
-        "confirm": "Update and restart",
-        "confirmTerminate": "Terminate and update"
+        "confirmTitle": "Update Kettu on {{name}}?",
+        "confirmBody": "Updating to {{version}} restarts Kettu there and stops the following:",
+        "confirmBackgroundWarning": "Background processes started from built-in terminals will also be stopped.",
+        "confirmCgroupWarning": "Restarting stops these processes right away, including ones started with nohup or setsid.",
+        "confirm": "Update",
+        "confirmTerminate": "Update"
       },
       "ssh": {
         "reconnect": "Reconnect now",
@@ -3316,7 +3335,7 @@
         "optionHint": "Stops and removes its service and deletes the program. Agents’ own sign-ins, such as ~/.claude, and your projects stay.",
         "data": "Also delete its sessions and settings",
         "dataHint": "Deletes {{folder}} and the logs on {{name}}, with the sessions, settings and identity of Kettu there.",
-        "body": "Kettu is uninstalled from {{name}} and this computer forgets it. The other devices paired with {{name}} can no longer reach it either.",
+        "body": "Uninstalls Kettu from {{name}} and removes it from this computer. Other devices paired with it will also lose access.",
         "turns_one": "This turn runs on {{name}} and stops:",
         "turns_other": "These turns run on {{name}} and stop:",
         "activeWork": "The following sessions, built-in terminals, or background processes run on {{name}} and will stop:",
@@ -3325,7 +3344,9 @@
         "removeOnly": "Remove without uninstalling",
         "foreign": "{{path}} on {{name}} was not installed by Kettu’s install script, so Kettu there was left as it is.",
         "running": "A Kettu daemon still runs on {{name}} outside its service, as kettu run does. Its service was removed; stop that daemon there and try again.",
-        "failed": "Could not uninstall Kettu from {{name}}."
+        "failed": "Could not uninstall Kettu from {{name}}.",
+        "title": "Uninstall and remove {{name}}?",
+        "retry": "Retry uninstall"
       },
       "channelOfficialPro": "Quality Relay Pool",
       "channelCommunity": "Sponsor Relay Pool",
@@ -3347,13 +3368,14 @@
       "nameDescription": "{{name}} lists this browser under this name.",
       "nameOffline": "{{name}} lists this browser under this name, which can be changed while this page is connected.",
       "forget": {
-        "name": "Forget {{name}} in this browser",
+        "name": "Remove {{name}} from this browser",
         "description": "Clears what this browser keeps to connect to {{name}} and goes back to pairing; the sessions and projects on {{name}} stay as they are.",
         "keywords": "forget remove disconnect pair again",
-        "button": "Forget…",
-        "title": "Forget “{{name}}” in this browser?",
-        "body": "This page disconnects and goes back to pairing. Nothing changes on {{name}}, which lists this browser among its devices until it is removed there.",
-        "confirm": "Forget"
+        "button": "Remove…",
+        "title": "Remove {{name}} from this browser?",
+        "body": "Clears this browser’s connection data for {{name}} and returns to the pairing page.",
+        "confirm": "Remove",
+        "keepsList": "This browser in {{name}}’s device list, until removed there"
       },
       "others": {
         "name": "Other computers",
@@ -3722,7 +3744,7 @@
         "unset": "Automatic",
         "invalid": "Use a port from 1024 to 65535",
         "confirmTitle": "Change the port to {{port}}?",
-        "confirmBody": "Devices online now learn the new port. Devices that are not connected only know the old one and cannot connect until you add them again. A port you forward has to change too.",
+        "confirmBody": "Online devices pick up the new port; offline devices must be added again. Update any port forwarding you set up too.",
         "confirm": "Change port"
       },
       "found": {
@@ -3824,16 +3846,17 @@
       },
       "confirm": {
         "title": "Add this device?",
-        "titleFor": "Add this device to {{host}}?",
-        "body": "Add it only if it is the one in your hand that just scanned the code: someone who photographs the code cannot connect unless you choose Add here. Rejecting it voids the code.",
-        "bodyFor": "Add it to {{host}} only if it is the device that just used the code: someone who photographs the code cannot connect unless you choose Add here. Rejecting it voids the code.",
+        "titleFor": "Add to {{host}}?",
+        "body": "Make sure it is the device in your hand and its verification code matches this one. Anyone with a photo of the code still can’t connect unless you tap Add here.",
+        "bodyFor": "Make sure it is the device that used this code and its verification code matches this one. Anyone with a photo of the code still can’t connect unless you tap Add here.",
         "justNow": "Just connected with this code",
         "again": "Added before; just connected with this code again",
         "name": "Name",
         "nameHint": "It can be changed on the device too.",
         "codeHint": "Check that the device shows the same 6-digit code before choosing Add.",
         "reject": "Reject",
-        "add": "Add"
+        "add": "Add",
+        "rejectNote": "Rejecting invalidates this code."
       },
       "added": "“{{name}}” is added",
       "description": "It adds one device. Anyone who sees the code before then could use it.",
@@ -3897,9 +3920,11 @@
         "description_web": "Its key stops working and it disconnects at once; what it cached of {{host}} is cleared the next time it connects. To use it again, add it again.",
         "button": "Remove…",
         "title": "Remove “{{name}}”?",
-        "body": "It disconnects at once and can no longer reach this computer; the session list it cached is cleared the next time it connects. To use it again, scan a code to add it again.",
-        "body_web": "It disconnects at once and can no longer reach {{host}}; the session list it cached is cleared the next time it connects. To use it again, scan a code to add it again.",
-        "confirm": "Remove"
+        "body": "It disconnects right away. Scan a code again to reconnect it later.",
+        "body_web": "It disconnects from {{host}} right away. Scan a code again to reconnect it later.",
+        "confirm": "Remove",
+        "goesKey": "Its key, invalidated right away",
+        "goesCache": "Its cached session list, cleared next time it connects"
       },
       "joinedSsh": "{{date}}, over SSH",
       "joinedReverse": "{{date}}, when this computer was added to it"
@@ -3917,7 +3942,7 @@
       "resetBody": "This browser is one of them, so this page goes back to pairing.",
       "portBody": "This page uses the old port, so it disconnects, and a browser keeps its pairing per address: add this browser again at the new port.",
       "removeTitle": "Remove this browser?",
-      "removeBody": "This page disconnects at once and goes back to pairing. To use Kettu in this browser again, add it again from Add device."
+      "removeBody": "This page disconnects right away and returns to pairing. Use “Add device” to add this browser again."
     },
     "other": {
       "offBody": "Every device disconnects at once, this computer too. It connects again only once remote access is turned on again on {{host}}.",
@@ -4022,25 +4047,25 @@
         "multi_web": "Devices on {{host}}’s local network always connect directly first. Online devices receive relay updates immediately; offline devices follow next time they reconnect."
       },
       "confirm": {
-        "offTitle": "Switch to no relay?",
-        "offBody_one": "Your paired device will only be able to connect to this computer directly on the same network, over a VPN or SSH. Offline devices won’t automatically follow later relay changes.",
-        "offBody_other": "Your {{count}} paired devices will only be able to connect to this computer directly on the same network, over a VPN or SSH. Offline devices won’t automatically follow later relay changes.",
-        "offBody_web_one": "Your paired device will only be able to connect to {{host}} directly on the same network, over a VPN or SSH. Offline devices won’t automatically follow later relay changes.",
-        "offBody_web_other": "Your {{count}} paired devices will only be able to connect to {{host}} directly on the same network, over a VPN or SSH. Offline devices won’t automatically follow later relay changes.",
-        "offConfirm": "Switch to no relay",
+        "offTitle": "Turn off “{{name}}”?",
+        "offBody_one": "This is the last enabled relay. Your paired device will only connect directly on the same network, over VPN, or over SSH.",
+        "offBody_other": "This is the last enabled relay. Your {{count}} paired devices will only connect directly on the same network, over VPN, or over SSH.",
+        "offBody_web_one": "This is the last enabled relay. Your paired device will only connect to {{host}} directly on the same network, over VPN, or over SSH.",
+        "offBody_web_other": "This is the last enabled relay. Your {{count}} paired devices will only connect to {{host}} directly on the same network, over VPN, or over SSH.",
+        "offConfirm": "Turn off",
         "kettuTitle": "Turn off your own relay?",
-        "kettuBody_one": "1 offline device won’t automatically follow the switch to the Kettu relay. It will need to reconnect on your local network to sync, or get a new pairing link.",
-        "kettuBody_other": "{{count}} offline devices won’t automatically follow the switch to the Kettu relay. They will need to reconnect on your local network to sync, or get a new pairing link.",
-        "kettuBody_web_one": "1 offline device won’t automatically follow the switch to the Kettu relay. It will need to reconnect to {{host}} on your local network to sync, or get a new pairing link.",
-        "kettuBody_web_other": "{{count}} offline devices won’t automatically follow the switch to the Kettu relay. They will need to reconnect to {{host}} on your local network to sync, or get a new pairing link.",
-        "kettuConfirm": "Turn off anyway",
-        "ownOnlyTitle": "Turning off the Kettu relay may affect offline devices",
-        "ownOnlyBody_one": "1 offline device may only know the Kettu relay and won’t follow automatically. It will need to reconnect on your local network to sync, or get a new pairing link.",
-        "ownOnlyBody_other": "{{count}} offline devices may only know the Kettu relay and won’t follow automatically. They will need to reconnect on your local network to sync, or get a new pairing link.",
-        "ownOnlyBody_web_one": "1 offline device may only know the Kettu relay and won’t follow automatically. It will need to reconnect to {{host}} on your local network to sync, or get a new pairing link.",
-        "ownOnlyBody_web_other": "{{count}} offline devices may only know the Kettu relay and won’t follow automatically. They will need to reconnect to {{host}} on your local network to sync, or get a new pairing link.",
-        "ownOnlyConfirm": "Turn off anyway",
-        "ownOffTitle": "Turning off your own relay may affect offline devices",
+        "kettuBody_one": "Kettu relay stays on. Offline {{names}} may not reconnect to this computer if it only knows your own relay, until it syncs or gets a new pairing link.",
+        "kettuBody_other": "Kettu relay stays on. Offline {{names}} may not reconnect to this computer if they only know your own relay, until they sync or get a new pairing link.",
+        "kettuBody_web_one": "Kettu relay stays on. Offline {{names}} may not reconnect to {{host}} if it only knows your own relay, until it syncs or gets a new pairing link.",
+        "kettuBody_web_other": "Kettu relay stays on. Offline {{names}} may not reconnect to {{host}} if they only know your own relay, until they sync or get a new pairing link.",
+        "kettuConfirm": "Turn off",
+        "ownOnlyTitle": "Turn off Kettu relay?",
+        "ownOnlyBody_one": "Your own relay stays on. Offline {{names}} may not reconnect to this computer until it syncs or gets a new pairing link.",
+        "ownOnlyBody_other": "Your own relay stays on. Offline {{names}} may not reconnect to this computer until they sync or get a new pairing link.",
+        "ownOnlyBody_web_one": "Your own relay stays on. Offline {{names}} may not reconnect to {{host}} until it syncs or gets a new pairing link.",
+        "ownOnlyBody_web_other": "Your own relay stays on. Offline {{names}} may not reconnect to {{host}} until they sync or get a new pairing link.",
+        "ownOnlyConfirm": "Turn off",
+        "ownOffTitle": "Turn off your own relay?",
         "offlineNamed_one": "1 paired device ({{names}}) is currently offline.",
         "offlineNamed_other": "{{count}} paired devices ({{names}}) are currently offline.",
         "dualOffWarningOfficial": "Although your own relay stays on, offline devices may temporarily lose access until they reconnect to sync or you update their pairing link.",
@@ -4050,7 +4075,9 @@
         "offlineBody_one": "Only devices online now learn the new relay right away. Offline devices will need a direct connection to this computer on the same network, or a new pairing link pasted on the device.",
         "offlineBody_other": "Only devices online now learn the new relay right away. Offline devices will need a direct connection to this computer on the same network, or a new pairing link pasted on each device.",
         "offlineBody_web_one": "Only devices online now learn the new relay right away. Offline devices will need a direct connection to {{host}} on the same network, or a new pairing link pasted on the device.",
-        "offlineBody_web_other": "Only devices online now learn the new relay right away. Offline devices will need a direct connection to {{host}} on the same network, or a new pairing link pasted on each device."
+        "offlineBody_web_other": "Only devices online now learn the new relay right away. Offline devices will need a direct connection to {{host}} on the same network, or a new pairing link pasted on each device.",
+        "offTitleGeneric": "Turn off relay?",
+        "offSub": "Offline devices won’t automatically follow later relay changes."
       },
       "own": {
         "toggleName": "Use your own relay",
@@ -4168,16 +4195,20 @@
         "aliasLabel": "Display name (optional)",
         "aliasPlaceholder": "e.g. Home VPS",
         "aliasHint": "Friendly label shown in your relay chain and paired devices (up to 64 characters).",
-        "disableOneTitle": "Turn off this relay?",
-        "disableOneBody_one": "{{count}} paired device is offline and will keep trying this relay until it reconnects through another active relay or your local network.",
-        "disableOneBody_other": "{{count}} paired devices are offline and will keep trying this relay until they reconnect through another active relay or your local network.",
+        "disableOneTitle": "Turn off “{{name}}”?",
+        "disableOneBody_one": "Other relays stay connected and online devices sync right away. Offline devices keep trying this one until they connect over another relay or your local network.",
+        "disableOneBody_other": "Other relays stay connected and online devices sync right away. Offline devices keep trying this one until they connect over another relay or your local network.",
         "disableOneBody_web_one": "{{count}} paired device is offline and will keep trying this relay until it reconnects to {{host}} through another active relay or the local network.",
         "disableOneBody_web_other": "{{count}} paired devices are offline and will keep trying this relay until they reconnect to {{host}} through another active relay or the local network.",
         "disableOneWarning": "Other enabled relays stay connected. Online devices update immediately; offline devices sync automatically after reconnecting.",
-        "disableOneConfirm": "Turn off relay",
-        "removeTitle": "Remove self-hosted relay?",
-        "removeBody": "Remove “{{name}}” and delete its saved access key from this computer. You can add it again later with its relay link.",
-        "removeConfirm": "Remove relay"
+        "disableOneConfirm": "Turn off",
+        "removeTitle": "Remove “{{name}}”?",
+        "removeBody": "Deletes its saved access key. You can still paste its link to add it again later.",
+        "removeConfirm": "Remove",
+        "disableOneOfflineBody": "Other relays stay connected and online devices sync right away. Offline {{names}} will keep trying this one until they connect over another relay or your local network.",
+        "removeLastBody_one": "Deletes its access key. This is the last enabled relay, so your paired device will only connect on the same network, over VPN, or over SSH.",
+        "removeLastBody_other": "Deletes its access key. This is the last enabled relay, so your {{count}} paired devices will only connect on the same network, over VPN, or over SSH.",
+        "removeOfflineBody": "Deletes its access key. Offline {{names}} will keep trying it until they connect over another relay or your local network."
       }
     },
     "discoverable": {
@@ -4375,8 +4406,12 @@
       "description": "Removes what Kettu installed for it. Your own program and configuration stay.",
       "button": "Uninstall…",
       "title": "Uninstall {{name}}?",
-      "body": "Kettu deletes its installed package for {{name}} and removes the agents you added here. Any turn still running stops; their sessions stay and can still be read. Your own program, its sign-in and configuration folders are not touched.",
-      "program": "Also uninstall the program with this command"
+      "body": "Kettu deletes the packages it installed for {{name}} and removes agents you added for it. Any running turns stop.",
+      "program": "Also uninstall the program with this command",
+      "confirm": "Uninstall",
+      "keepsSessions": "Sessions from those agents, still readable",
+      "keepsConfig": "Your own sign-ins and config folders",
+      "keepsAll": "Your own program, sign-ins, and config folders"
     }
   },
   "memory": {
@@ -4537,7 +4572,7 @@
       "remove": {
         "button": "Delete…",
         "title": "Delete “{{title}}”?",
-        "body": "It is removed from Kettu’s memory, and agents are not handed it again.",
+        "body": "Removes it from Kettu’s memory; agents won’t receive it anymore.",
         "confirm": "Delete",
         "done": "Deleted"
       },
@@ -4788,7 +4823,7 @@
     },
     "add": {
       "title": "Add servers",
-      "descConfig": "Kettu signs in to these the way <code>ssh</code> does in Terminal. Nothing to set up.",
+      "descConfig": "Kettu signs in to these the way <code>ssh</code> does in Terminal with nothing to set up; each server is checked after it is added.",
       "descManual": "Enter a server by hand. Kettu checks it after it is added.",
       "descCsv": "Paste one server per line. Kettu checks each one after it is added.",
       "tabs": {
@@ -5351,10 +5386,10 @@
       "remove": {
         "group": "Remove",
         "label": "Remove this provider",
-        "description": "Agents connected to it stop using it immediately; conversations and usage history stay.",
+        "description": "Agents using it stop right away; conversations and usage records are kept.",
         "button": "Remove",
         "namedButton": "Remove {{name}}",
-        "confirmTitle": "Remove “{{name}}”?",
+        "confirmTitle": "Remove {{name}}?",
         "confirmAction": "Remove"
       }
     },
@@ -5721,8 +5756,8 @@
       "resetDesc": "Erase all encrypted data in the cloud vault and rotate the vault generation. Use only if all synced devices and your recovery code are lost; local settings remain untouched.",
       "resetButton": "Reset vault",
       "confirmTitle": "Reset the cloud vault?",
-      "confirmDescription": "This permanently erases all encrypted config data stored in the cloud vault and invalidates previous recovery codes. Your local files and settings will not be deleted.",
-      "confirmAction": "Reset cloud vault"
+      "confirmDescription": "Clears all settings in your encrypted cloud vault and invalidates old recovery codes. Local settings and files are not affected.",
+      "confirmAction": "Reset"
     },
     "onboarding": {
       "heroGroup": "Enable cloud sync",
@@ -5847,8 +5882,8 @@
         "snapshotCount": "{{count}} / {{max}} local snapshots kept",
         "close": "Close",
         "confirmRestoreTitle": "Restore this local snapshot?",
-        "confirmRestoreDesc": "Your local configuration will be restored to the state before “{{reason}}”, replacing current local edits. Continue?",
-        "confirmRestoreAction": "Restore snapshot"
+        "confirmRestoreDesc": "Reverts local settings to before “{{reason}}” and overwrites current local changes.",
+        "confirmRestoreAction": "Restore"
       }
     }
   },
@@ -6075,7 +6110,7 @@
     },
     "deleteConfirm": {
       "title": "Delete role “{{title}}”?",
-      "description": "This removes the Markdown file from this host. Existing sessions already using it keep their current title until switched.",
+      "description": "Removes its Markdown file from this computer. Sessions using it keep showing this role name until switched.",
       "confirm": "Delete"
     },
     "toast": {

@@ -32,7 +32,11 @@ export function ReplacePrompt({ panel }: { panel: string }) {
     <AlertDialog open={asking !== null} onOpenChange={(open) => !open && answer('stop')}>
       <AlertDialogContent initialFocus={skip}>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t('upload.replaceTitle', { name: what.name })}</AlertDialogTitle>
+          <AlertDialogTitle>
+            {shown?.folder
+              ? t('upload.mergeTitle', { name: what.name })
+              : t('upload.replaceTitle', { name: what.name })}
+          </AlertDialogTitle>
           <AlertDialogDescription>
             {shown?.folder ? t('upload.replaceFolder', what) : t('upload.replaceFile', what)}
           </AlertDialogDescription>
@@ -49,7 +53,7 @@ export function ReplacePrompt({ panel }: { panel: string }) {
             {t('upload.skip')}
           </Button>
           <AlertDialogAction onClick={() => answer('replace')}>
-            {t('upload.replace')}
+            {shown?.folder ? t('upload.merge') : t('upload.replace')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

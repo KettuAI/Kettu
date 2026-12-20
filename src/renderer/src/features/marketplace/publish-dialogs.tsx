@@ -130,6 +130,7 @@ export function ListingDialogs({
         open={dialog?.kind === 'withdraw'}
         onOpenChange={close}
         title={t('published.dialogs.withdraw.title', {
+          name: listing?.name ?? '',
           version: dialog?.kind === 'withdraw' ? dialog.version : '',
         })}
         body={t('published.dialogs.withdraw.body', { current: listing?.current ?? '' })}

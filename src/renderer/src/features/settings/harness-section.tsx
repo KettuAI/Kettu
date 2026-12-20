@@ -35,7 +35,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { DialogOption } from '@renderer/components/ui/dialog-parts'
+import { DialogLedger, DialogOption } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import {
   cliOutdated,
@@ -706,6 +706,7 @@ function UninstallRow({ status }: { status: AgentStatus }) {
   const [error, setError] = useState<string | null>(null)
   const uninstall = async (): Promise<void> => {
     if (busy) return
+    setOpen(false)
     setBusy(true)
     setError(null)
     try {
@@ -722,7 +723,6 @@ function UninstallRow({ status }: { status: AgentStatus }) {
       await useSettingsStore.getState().update({
         agents: { [status.harnessId]: { uninstalled: true, enabled: false } },
       })
-      setOpen(false)
       openHarnessSettings(null)
       if (result.error) toast(result.error, undefined, { tone: 'warning' })
     } catch (e) {
@@ -740,7 +740,9 @@ function UninstallRow({ status }: { status: AgentStatus }) {
           />
         }
       >
+        <ControlError error={error} />
         <DangerButton
+          busy={busy}
           onClick={() => {
             setError(null)
             setRemoveProgram(false)
@@ -760,6 +762,19 @@ function UninstallRow({ status }: { status: AgentStatus }) {
               {t('harnesses.uninstall.body', { name: status.harnessName })}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <DialogLedger
+            rows={[
+              {
+                label: t('common:dialog.stays'),
+                items: [
+                  t('harnesses.uninstall.keepsSessions'),
+                  status.uninstallCommand
+                    ? t('harnesses.uninstall.keepsConfig')
+                    : t('harnesses.uninstall.keepsAll'),
+                ],
+              },
+            ]}
+          />
           {status.uninstallCommand && (
             <DialogOption
               checked={removeProgram}
@@ -772,15 +787,10 @@ function UninstallRow({ status }: { status: AgentStatus }) {
               }
             />
           )}
-          {error && <p className="text-xs text-danger">{error}</p>}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={busy}
-              onClick={() => void uninstall()}
-            >
-              {t('harnesses.uninstall.button')}
+            <AlertDialogAction variant="destructive" onClick={() => void uninstall()}>
+              {t('harnesses.uninstall.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -388,7 +388,7 @@ function AvatarPackDetailDialog({
           </div>
           <div className="mx-ap-scales">
             <span>
-              {t('appearance.selectedChar')}: <b className="text-(--text-primary)">{activeName}</b>
+              {t('appearance.selectedChar')} <b className="text-(--text-primary)">{activeName}</b>
             </span>
             <div className="mx-ap-scales__list">
               <span className="mx-ap-scales__item">

@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { formatShortcut } from '@renderer/lib/platform'
@@ -271,7 +272,7 @@ export function WebLockPasswordRow() {
                 </div>
               )}
 
-              <ControlError error={error} wrap />
+              {error && <DialogNote tone="danger">{error}</DialogNote>}
             </div>
 
             <DialogFooter>

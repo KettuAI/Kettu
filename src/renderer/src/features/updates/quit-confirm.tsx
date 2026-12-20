@@ -13,10 +13,10 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { folderOf, nameOf } from '@renderer/features/files/paths'
-import { cn } from '@renderer/lib/utils'
 import { saveAll } from '@renderer/stores/files'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { confirmUnsavedGuards } from '@renderer/stores/unsaved-guard'
@@ -69,11 +69,14 @@ export function QuitConfirmView({
         ? t('quit.titleRestart')
         : reason === 'close'
           ? t('quit.titleClose')
-          : busy
-            ? sessions.length > 0
-              ? t('quit.sessionsRunning', { count: sessions.length })
-              : t('quit.terminalsRunning', { count: terminals.length })
-            : t('quit.titleQuit')
+          : t('quit.titleQuit')
+
+  const keepRunningDesc =
+    sessions.length > 0
+      ? remote
+        ? t('quit.keepRunningSessionsRemote', { count: sessions.length })
+        : t('quit.keepRunningSessions', { count: sessions.length })
+      : t('quit.keepRunningTerminals', { count: terminals.length })
 
   return (
     <AlertDialog open={open} onOpenChange={(next) => !next && !saving && onAnswer(false)}>
@@ -83,39 +86,33 @@ export function QuitConfirmView({
       >
         <AlertDialogHeader className="shrink-0">
           <AlertDialogTitle>{title}</AlertDialogTitle>
-          {!keepRunning && (
-            <AlertDialogDescription>
-              {busy
+          <AlertDialogDescription>
+            {keepRunning
+              ? keepRunningDesc
+              : busy
                 ? whenIdle
-                  ? t('quit.stillWorking')
+                  ? t(notWaited ? 'quit.stillWorking' : 'quit.stillWorkingClean')
                   : restarts
                     ? t('quit.stopsUpdate')
                     : t('quit.stopsQuit')
                 : t('quit.unsavedFiles')}
-            </AlertDialogDescription>
-          )}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         {hasBody && (
-          <div data-slot="quit-confirm-body" className="min-h-0 flex-1 overflow-y-auto">
-            {busy && (
-              <RunningWorkList
-                sessions={sessions}
-                terminals={terminals}
-                now={now}
-                className="mt-0"
-              />
-            )}
+          <div
+            data-slot="quit-confirm-body"
+            className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto"
+          >
+            {busy && <RunningWorkList sessions={sessions} terminals={terminals} now={now} />}
             {busy && unsaved.length > 0 && (
-              <p className="mt-3 text-control leading-normal text-secondary">
-                {t('quit.unsavedFiles')}
-              </p>
+              <p className="text-control leading-normal text-secondary">{t('quit.unsavedFiles')}</p>
             )}
             {unsaved.length > 0 && (
-              <ul className={cn(busy && 'mt-3', 'rounded-code bg-subtle py-0.5 text-ui')}>
+              <ul className="divide-y divide-border-soft rounded-[8px] border border-border-soft bg-(--dialog-well) text-ui">
                 {unsaved.map((file) => (
                   <li
                     key={`${file.projectPath}\0${file.path}`}
-                    className="flex h-8 shrink-0 items-center gap-2 px-2.5"
+                    className="flex min-h-8 shrink-0 items-center gap-2.5 px-3 py-1.5"
                     title={file.path}
                   >
                     <FileTypeIcon path={file.path} className="size-3.5 shrink-0" />
@@ -129,34 +126,12 @@ export function QuitConfirmView({
               </ul>
             )}
             {saveFailed ? (
-              <p
-                className={cn(
-                  (busy || unsaved.length > 0) && 'mt-3',
-                  'text-control leading-normal text-danger',
-                )}
-              >
-                {t('quit.saveFailed')}
-              </p>
-            ) : keepRunning ? (
-              <AlertDialogDescription
-                className={cn(
-                  (busy || unsaved.length > 0) && 'mt-3',
-                  'text-control leading-normal text-secondary',
-                )}
-              >
-                {remote ? t('quit.keepRunningRemote') : t('quit.keepRunning')}
-              </AlertDialogDescription>
-            ) : (
-              busy && (
-                <p className="mt-3 text-control leading-normal text-secondary">
-                  {whenIdle
-                    ? `${t('quit.waitHint')}${notWaited ? t('quit.notWaited') : ''}`
-                    : restarts
-                      ? t('quit.comeBackUpdate')
-                      : t('quit.comeBackQuit')}
-                </p>
-              )
-            )}
+              <DialogNote tone="danger">{t('quit.saveFailed')}</DialogNote>
+            ) : !keepRunning && busy ? (
+              <DialogNote tone="info">
+                {whenIdle || restarts ? t('quit.comeBackUpdate') : t('quit.comeBackQuit')}
+              </DialogNote>
+            ) : null}
           </div>
         )}
         <AlertDialogFooter className="shrink-0">

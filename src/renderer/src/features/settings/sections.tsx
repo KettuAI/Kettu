@@ -2552,7 +2552,7 @@ export function RemoveAll() {
                 setOpen(false)
               }}
             >
-              {t('advanced.removeSessions.confirm')}
+              {t('advanced.removeSessions.confirm', { count: dialogCount })}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

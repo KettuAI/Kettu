@@ -12,6 +12,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { TITLE_BUTTON } from '@renderer/features/shell/title-button'
 import { errorMessage } from '@renderer/lib/host'
@@ -72,6 +73,7 @@ export function DebugRestartDialog() {
           <AlertDialogTitle>{t('advanced.debugMode.confirm.title')}</AlertDialogTitle>
           <AlertDialogDescription>{t('advanced.debugMode.confirm.body')}</AlertDialogDescription>
         </AlertDialogHeader>
+        <DialogNote tone="warn">{t('advanced.debugMode.confirm.warning')}</DialogNote>
         {error && (
           <p role="alert" className="text-control leading-normal break-words text-danger">
             {error}

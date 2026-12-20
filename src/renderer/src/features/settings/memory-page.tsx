@@ -310,6 +310,7 @@ function EntryPage({
   const now = useNow()
   const [editing, setEditing] = useState(false)
   const [removing, setRemoving] = useState(false)
+  const [removeError, setRemoveError] = useState<string | null>(null)
   const who = writerName(entry, hostId) ?? t('memory.you')
 
   const caps = layerStatus.capabilities ?? BUILTIN_MEMORY_CAPABILITIES
@@ -430,8 +431,15 @@ function EntryPage({
           </div>
         </>
       )}
+      {removeError && <ControlError error={removeError} wrap />}
       {canDelete && (
-        <RemoveDialog scope={scope} entry={entry} open={removing} onOpenChange={setRemoving} />
+        <RemoveDialog
+          scope={scope}
+          entry={entry}
+          open={removing}
+          onOpenChange={setRemoving}
+          onError={setRemoveError}
+        />
       )}
     </Page>
   )
@@ -464,37 +472,29 @@ function RemoveDialog({
   entry,
   open,
   onOpenChange,
+  onError,
 }: {
   scope: MemoryScope
   entry: MemoryEntry
   open: boolean
   onOpenChange: (open: boolean) => void
+  onError: (error: string | null) => void
 }) {
   const { t } = useTranslation(['settings', 'common'])
   const { request } = useHostScope()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const remove = async (): Promise<void> => {
-    setBusy(true)
-    setError(null)
+    onOpenChange(false)
+    onError(null)
     try {
       await request('memory.remove', { scope, id: entry.id })
-      onOpenChange(false)
       toast(t('memory.entry.remove.done'))
       back()
     } catch (failure) {
-      setError(memoryErrorText(failure))
-      setBusy(false)
+      onError(memoryErrorText(failure))
     }
   }
   return (
-    <AlertDialog
-      open={open}
-      onOpenChange={(next) => {
-        if (next) setError(null)
-        onOpenChange(next)
-      }}
-    >
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
@@ -502,10 +502,9 @@ function RemoveDialog({
           </AlertDialogTitle>
           <AlertDialogDescription>{t('memory.entry.remove.body')}</AlertDialogDescription>
         </AlertDialogHeader>
-        {error && <p className="text-xs text-danger">{error}</p>}
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>
+          <AlertDialogAction variant="destructive" onClick={() => void remove()}>
             {t('memory.entry.remove.confirm')}
           </AlertDialogAction>
         </AlertDialogFooter>

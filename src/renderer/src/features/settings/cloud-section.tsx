@@ -9,10 +9,7 @@ import {
   Globe02Icon,
   PackageIcon,
   ServerStack02Icon,
-  Share08Icon,
   Store01Icon,
-  UserIcon,
-  Wifi01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -30,6 +27,7 @@ import {
 import { errorMessage } from '@renderer/lib/host'
 import { signOut, useAccountStore } from '@renderer/stores/account'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { DialogLedger } from '@renderer/components/ui/dialog-parts'
 import { ControlError, SettingSwitch } from './controls'
 import { BlockLine } from './rows'
 
@@ -133,13 +131,22 @@ export function CloudSwitchRow() {
             <AlertDialogTitle>{t('general.cloud.offTitle')}</AlertDialogTitle>
             <AlertDialogDescription>{t('general.cloud.offBody')}</AlertDialogDescription>
           </AlertDialogHeader>
-          <ul className="grid gap-2.5 text-hint text-(--shell-ink)">
-            <TileLine icon={UserIcon}>
-              {t('general.cloud.offSignOut', { email: shown ?? '' })}
-            </TileLine>
-            <TileLine icon={Wifi01Icon}>{t('general.cloud.offDevices')}</TileLine>
-            <TileLine icon={Share08Icon}>{t('general.cloud.offSharing')}</TileLine>
-          </ul>
+          <DialogLedger
+            rows={[
+              {
+                label: t('common:dialog.goes'),
+                tone: 'gone',
+                items: [
+                  t('general.cloud.offSignOut', { email: shown ?? '' }),
+                  t('general.cloud.offNewSharing'),
+                ],
+              },
+              {
+                label: t('common:dialog.stays'),
+                items: [t('general.cloud.offPublishedStays')],
+              },
+            ]}
+          />
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
             <AlertDialogAction onClick={() => void turnOff()}>
