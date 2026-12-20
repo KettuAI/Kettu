@@ -14,7 +14,21 @@ export const SKILL_SCENARIO_ORDER: readonly SkillScenario[] = [
   'security',
 ]
 
-export type SkillSort = 'popular' | 'official' | 'az'
+export type CatalogSort = 'popular' | 'az'
+
+export type SkillSort = CatalogSort
+
+export type McpCategory = 'development' | 'design' | 'data' | 'productivity' | 'bots'
+
+export const MCP_CATEGORY_ORDER: readonly McpCategory[] = [
+  'development',
+  'design',
+  'data',
+  'productivity',
+  'bots',
+]
+
+export type ThemeModeFilter = 'all' | 'both' | 'light' | 'dark'
 
 const CATALOG_PUBLISHERS: Readonly<Record<string, string>> = {
   github: 'GitHub',
@@ -101,6 +115,69 @@ export function formatCatalogPublisher(
     return owner
   }
   return ''
+}
+
+/**
+ * Classifies an MCP server into one of the five kind-page use categories
+ * (`development`, `design`, `data`, `productivity`, `bots`) using its catalog section,
+ * explicit category, name, description, and optional tags.
+ */
+export function inferMcpCategory(input: {
+  id?: string | null
+  title?: string | null
+  description?: string | null
+  sectionId?: string | null
+  category?: string | null
+  tags?: readonly string[] | null
+}): McpCategory {
+  const sec = (input.sectionId ?? '').toLowerCase()
+  const cat = (input.category ?? '').toLowerCase()
+  const text =
+    `${input.id ?? ''} ${input.title ?? ''} ${input.description ?? ''} ${(input.tags ?? []).join(' ')}`.toLowerCase()
+
+  if (
+    cat === 'bots' ||
+    cat === 'communication' ||
+    cat === 'messaging' ||
+    cat === 'channels' ||
+    cat === 'alerts' ||
+    /\b(slack|discord|telegram|feishu|lark|ntfy|pagerduty|bot|alert|webhook|notify|wechat|wecom|dingtalk|whatsapp)\b/.test(
+      text,
+    )
+  ) {
+    return 'bots'
+  }
+  if (
+    sec === 'design' ||
+    cat === 'design' ||
+    cat === 'frontend' ||
+    cat === 'ui' ||
+    /\b(figma|canva|miro|webflow|framer|sketch|shadcn|storybook|design|kling)\b/.test(text)
+  ) {
+    return 'design'
+  }
+  if (
+    sec === 'data' ||
+    cat === 'data' ||
+    cat === 'documents' ||
+    cat === 'docs' ||
+    cat === 'database' ||
+    /\b(supabase|neon|postgres|postgresql|prisma|clickhouse|posthog|sqlite|mysql|snowflake|bigquery|database|sql|context7|docs|pdf|docx|xlsx|pptx)\b/.test(
+      text,
+    )
+  ) {
+    return 'data'
+  }
+  if (
+    sec === 'productivity' ||
+    cat === 'productivity' ||
+    /\b(notion|linear|atlassian|jira|confluence|airtable|todoist|zapier|calendar|mail|notes)\b/.test(
+      text,
+    )
+  ) {
+    return 'productivity'
+  }
+  return 'development'
 }
 
 /**

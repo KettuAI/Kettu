@@ -71,6 +71,7 @@ import { useChoosableAgents } from './hooks'
 import { backLabelForTab } from './item-page-model'
 import { catalogServers, homeShort, itemKey, parentPath } from './model'
 import { ExternalLink, ListingFrame, ListingSkeleton } from './parts'
+import { PublisherField } from './market-card'
 import { openPublishFolder } from './publish-flow'
 import { ReportDialog } from './report-dialog'
 import { KettuMark, KindTag } from './rows'
@@ -176,16 +177,9 @@ export function WorkflowListing({
           </span>
           <span className="k-mkt-head__pub">
             {kettu ? (
-              <>
-                {kettu}
-                <KettuMark />
-                <span className="k-mkt-head__trust">{t('listing.official')}</span>
-              </>
+              <PublisherField name="Kettu" verified size={14} />
             ) : listed ? (
-              <>
-                {listed.handle}
-                <span className="k-mkt-head__trust">{t('community.trust')}</span>
-              </>
+              <PublisherField name={`@${listed.handle}`} verified={false} size={14} />
             ) : (
               <>
                 {t('workflow.yours')}

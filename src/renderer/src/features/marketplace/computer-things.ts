@@ -80,7 +80,7 @@ function handleLabel(origin: string | null | undefined): string | null {
 
 function serverMeta(server: MarketServer, publisher: string | null): string {
   if (server.source === 'kettu') {
-    return handleLabel(listingIdOf(server.id)) ?? tm('computers.thing.community')
+    return handleLabel(listingIdOf(server.id)) ?? tm('community.source')
   }
   if (publisher) return publisher
   const fromId = formatCatalogPublisher(null, server.id)

@@ -60,7 +60,7 @@ export function WorkflowByline({ entry }: { entry: WireWorkflowEntry }) {
   if (kettu) {
     return (
       <>
-        <span className="k-workflow-by">{kettu}</span>
+        <span className="k-workflow-by">Kettu</span>
         <KettuMark />
       </>
     )
@@ -68,9 +68,9 @@ export function WorkflowByline({ entry }: { entry: WireWorkflowEntry }) {
   if (origin?.kind === 'plugin') return <PluginByline origin={origin} />
   const text =
     origin?.kind === 'community'
-      ? t('workflow.by.community', { handle: origin.handle })
+      ? `@${origin.handle}`
       : origin?.kind === 'github'
-        ? t('workflow.by.github', { owner: githubRepo(origin.url)?.split('/')[0] ?? 'GitHub' })
+        ? (githubRepo(origin.url)?.split('/')[0] ?? 'GitHub')
         : entry.source === 'file'
           ? t('workflow.by.file')
           : entry.source === 'agent'

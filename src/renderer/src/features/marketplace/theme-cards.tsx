@@ -1,7 +1,7 @@
 // Marketplace theme cards: drawn from MarketThemeSummary without downloading the package.
 
 import { type KeyboardEvent } from 'react'
-import { Alert02Icon, CheckmarkBadge01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { communityDescription, communityName, type CommunityItem } from '@shared/market-community'
 import type { MarketThemeSummary } from '@shared/market-publish'
@@ -13,7 +13,7 @@ import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
-import { useInstallsLabel } from './hooks'
+import { PublisherField } from './market-card'
 import { itemKey } from './model'
 import { themePartsOf, useMarketplaceThemeAction } from './theme-hooks'
 
@@ -89,11 +89,6 @@ export function ThemeDiscoverCard({
   const name = communityName(item, locale)
   const description = communityDescription(item, locale)
   const publisher = formatPublisherLabel(item.handle, item.official)
-  const installsLabel = useInstallsLabel()
-  const installsText =
-    !item.official && item.installs !== null && item.installs > 0
-      ? installsLabel(item.installs)
-      : null
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
 
   const scope = useHostScope()
@@ -180,21 +175,11 @@ export function ThemeDiscoverCard({
           <div className="mx-id">
             <span className="mx-id__name">
               <span title={name}>{name}</span>
-              {item.official && (
-                <span
-                  className="mx-ok"
-                  title={t('listing.verified')}
-                  aria-label={t('listing.verified')}
-                >
-                  <Icon icon={CheckmarkBadge01Icon} size={14} />
-                </span>
-              )}
               <SummaryContrastBadge contrast={summary?.contrast} />
             </span>
             <span className="mx-id__by">
-              <span title={publisher}>{publisher}</span>
+              <PublisherField name={publisher} verified={item.official} size={12} />
               {!hideKind && <span>{t('kind.theme')}</span>}
-              {!item.official && installsText && <span>{installsText}</span>}
             </span>
           </div>
           <div

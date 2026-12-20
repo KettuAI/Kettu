@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   formatCatalogPublisher,
+  inferMcpCategory,
   inferSkillScenario,
   scoreSearchCandidate,
   splitHighlightSegments,
@@ -30,6 +31,46 @@ describe('formatCatalogPublisher', () => {
 
   it('preserves unknown publisher names verbatim', () => {
     expect(formatCatalogPublisher('Acme Labs')).toBe('Acme Labs')
+  })
+})
+
+describe('inferMcpCategory', () => {
+  it('classifies MCP servers into the five kind-page use categories', () => {
+    expect(
+      inferMcpCategory({
+        id: 'io.github.github/github-mcp-server',
+        title: 'GitHub',
+        sectionId: 'development',
+      }),
+    ).toBe('development')
+    expect(
+      inferMcpCategory({
+        id: 'com.figma.mcp/mcp',
+        title: 'Figma MCP Server',
+        sectionId: 'design',
+      }),
+    ).toBe('design')
+    expect(
+      inferMcpCategory({
+        id: 'com.supabase/mcp',
+        title: 'Supabase',
+        sectionId: 'data',
+      }),
+    ).toBe('data')
+    expect(
+      inferMcpCategory({
+        id: 'com.notion/mcp',
+        title: 'Notion',
+        sectionId: 'productivity',
+      }),
+    ).toBe('productivity')
+    expect(
+      inferMcpCategory({
+        id: 'com.slack/mcp',
+        title: 'Slack alerts',
+        description: 'Send channel notifications and bot alerts',
+      }),
+    ).toBe('bots')
   })
 })
 

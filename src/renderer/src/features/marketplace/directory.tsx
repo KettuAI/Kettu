@@ -26,22 +26,27 @@ import {
   type MarketplaceTab,
 } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
-import { AppearanceDiscoverView } from './avatar-packs-ui'
+import { AppearanceDiscoverView, type AppearanceFilter } from './avatar-packs-ui'
 import {
   buildDiscoverAllSections,
-  buildKindDiscoverSections,
   buildSearchBuckets,
-  buildWorkflowDiscoverSections,
+  buildThemesGalleryModel,
+  type CatalogSort,
   type DiscoverKind,
   type DiscoverSectionModel,
   type DiscoverSources,
   type SearchBuckets,
+  type ThemeModeFilter,
 } from './discover-model'
 import {
   DiscoverRowColumns,
   DiscoverSearchView,
   FeaturedRow,
+  McpKindPage,
+  PluginsKindPage,
   SkillsKindPage,
+  SortDropdown,
+  WorkflowsKindPage,
 } from './discover-views'
 import { MarketPageHead, MarketRailToggleButton } from './market-rail'
 import { useMarketplaceScopeInfo, useMultiHostUpdateCheck } from './multi-host'
@@ -50,6 +55,7 @@ import { MarketAway } from './parts'
 import { openPublishFolder } from './publish-flow'
 import { QuietNote, SkeletonSection } from './rows'
 import { useInstalledSearchMatches, type InstalledSearchMatches } from './search-installed-hooks'
+import { ThemesGalleryView } from './theme-gallery'
 import { retryWorkflows, useWorkflows } from './workflow-actions'
 
 const loadInstalledView = () => import('./installed')
@@ -317,6 +323,56 @@ export function Directory({
   )
 }
 
+function AppearanceKindPage({
+  src,
+  communityAvatarPacks,
+}: {
+  src: DiscoverSources
+  communityAvatarPacks: DiscoverSources['communityPages'][string]['items']
+}) {
+  const { t, i18n } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const [filter, setFilter] = useState<AppearanceFilter>('all')
+  const [sort, setSort] = useState<CatalogSort>('popular')
+  const [mode, setMode] = useState<ThemeModeFilter>('all')
+
+  const themesCount = useMemo(
+    () =>
+      buildThemesGalleryModel(
+        src,
+        { mode: 'all', sort, includeBuiltIn: scope.hostId === null },
+        i18n.language,
+      ).modeCounts.all,
+    [src, sort, scope.hostId, i18n.language],
+  )
+
+  return (
+    <>
+      <MarketPageHead
+        title={t('page.tabs.themes')}
+        subtitle={t('kindIntro.themes')}
+        showScope
+        end={filter !== 'avatars' ? <SortDropdown sort={sort} onChange={setSort} /> : undefined}
+      />
+      <AppearanceDiscoverView
+        filter={filter}
+        onFilterChange={setFilter}
+        communityAvatarPacks={communityAvatarPacks}
+        themesCount={themesCount}
+        themesContent={
+          <ThemesGalleryView
+            src={src}
+            sort={sort}
+            mode={mode}
+            onModeChange={setMode}
+            showHeading={filter === 'all'}
+          />
+        }
+      />
+    </>
+  )
+}
+
 function DiscoverBody({
   kind,
   query,
@@ -355,29 +411,13 @@ function DiscoverBody({
   }, [src.communityPages])
 
   const sections = useMemo(() => {
-    if (isSearching || kind === 'skills') return []
-    if (kind === 'all') return buildDiscoverAllSections(src, locale)
-    if (kind === 'workflow') return buildWorkflowDiscoverSections(src, locale)
-    return buildKindDiscoverSections(src, kind, locale)
+    if (isSearching || kind !== 'all') return []
+    return buildDiscoverAllSections(src, locale)
   }, [isSearching, kind, src, locale])
 
   const expandedSection = expandedSectionId
     ? (sections.find((s) => s.id === expandedSectionId) ?? null)
     : null
-
-  const kindIntro: Partial<Record<DiscoverKind, string>> = {
-    all: t('rail.discoverSubtitle'),
-    workflow: t('redesign.workflows.intro'),
-    plugins: t('kindIntro.plugins'),
-    mcp: t('kindIntro.mcp'),
-    themes: t('kindIntro.themes'),
-  }
-  const pageTitle =
-    kind === 'all'
-      ? t('v2.spaces.discover')
-      : kind === 'mcp'
-        ? t('sections.mcp')
-        : t(`page.tabs.${kind}`)
 
   return (
     <>
@@ -392,49 +432,21 @@ function DiscoverBody({
         />
       ) : kind === 'skills' ? (
         <SkillsKindPage src={src} />
-      ) : kind === 'themes' && !expandedSection ? (
-        <>
-          <MarketPageHead title={pageTitle} subtitle={kindIntro[kind]} showScope />
-          <AppearanceDiscoverView
-            communityAvatarPacks={communityAvatarPacks}
-            themesCount={sections.reduce((sum, s) => sum + s.entries.length, 0)}
-            themesContent={
-              sections.length === 0 ? (
-                <div className="ui-as-rise ui-as-int-empty">
-                  <EmptyState
-                    title={t('empty.themesTitle')}
-                    text={t('empty.themes')}
-                    action={
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => setMarketplaceTab('installed', 'themes')}
-                      >
-                        {t('themes.manageInstalled')}
-                      </Button>
-                    }
-                  />
-                </div>
-              ) : (
-                sections.map((section) => (
-                  <DiscoverSection
-                    key={section.id}
-                    section={section}
-                    kind={kind}
-                    onSeeAll={() => onExpandSection(section.id)}
-                  />
-                ))
-              )
-            }
-          />
-        </>
+      ) : kind === 'mcp' ? (
+        <McpKindPage src={src} />
+      ) : kind === 'plugins' ? (
+        <PluginsKindPage src={src} />
+      ) : kind === 'workflow' ? (
+        <WorkflowsKindPage src={src} />
+      ) : kind === 'themes' ? (
+        <AppearanceKindPage src={src} communityAvatarPacks={communityAvatarPacks} />
       ) : expandedSection ? (
         <section className="mx-dsec">
           <div className="mx-crumb-row">
             <MarketRailToggleButton />
             <button type="button" className="mx-back" onClick={() => onExpandSection(null)}>
               <Icon icon={ArrowLeft01Icon} size={14} />
-              <span>{pageTitle}</span>
+              <span>{t('v2.spaces.discover')}</span>
             </button>
           </div>
           <div className="mx-sechead" style={{ marginTop: 12 }}>
@@ -448,11 +460,7 @@ function DiscoverBody({
               </span>
             )}
           </div>
-          <DiscoverRowColumns
-            entries={expandedSection.entries}
-            tab={kind}
-            hideKind={kind !== 'all'}
-          />
+          <DiscoverRowColumns entries={expandedSection.entries} tab="all" />
           {expandedSection.hasMorePages && expandedSection.communityScope && (
             <div className="mx-loadmore">
               <Button
@@ -471,48 +479,22 @@ function DiscoverBody({
         </section>
       ) : (
         <>
-          <MarketPageHead title={pageTitle} subtitle={kindIntro[kind]} showScope />
+          <MarketPageHead
+            title={t('v2.spaces.discover')}
+            subtitle={t('rail.discoverSubtitle')}
+            showScope
+          />
 
           {sections.length === 0 ? (
             <div className="ui-as-rise ui-as-int-empty">
-              <EmptyState
-                title={
-                  kind === 'plugins'
-                    ? t('empty.pluginsTitle')
-                    : kind === 'workflow'
-                      ? t('page.tabs.workflow')
-                      : kind === 'themes'
-                        ? t('empty.themesTitle')
-                        : t('catalog.emptyTitle')
-                }
-                text={
-                  kind === 'plugins'
-                    ? t(isWeb ? 'empty.pluginsWeb' : 'empty.plugins')
-                    : kind === 'workflow'
-                      ? t('workflow.communityEmpty')
-                      : kind === 'themes'
-                        ? t('empty.themes')
-                        : t('catalog.emptyText')
-                }
-                action={
-                  kind === 'themes' ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => setMarketplaceTab('installed', 'themes')}
-                    >
-                      {t('themes.manageInstalled')}
-                    </Button>
-                  ) : undefined
-                }
-              />
+              <EmptyState title={t('catalog.emptyTitle')} text={t('catalog.emptyText')} />
             </div>
           ) : (
             sections.map((section) => (
               <DiscoverSection
                 key={section.id}
                 section={section}
-                kind={kind}
+                kind="all"
                 onSeeAll={() => onExpandSection(section.id)}
               />
             ))
@@ -542,7 +524,7 @@ function DiscoverSection({
     (Boolean(limit && section.entries.length > limit) || Boolean(limit && section.hasMorePages))
 
   return (
-    <section className="mx-dsec">
+    <section className="mx-dsec" style={isFeatured ? { marginTop: 22 } : undefined}>
       <div className="mx-sechead">
         <h2>{t(section.titleKey as 'sections.featured')}</h2>
         {section.showCount && section.entries.length > 0 && (
@@ -570,12 +552,7 @@ function DiscoverSection({
       {isFeatured ? (
         <FeaturedRow entries={shown} pending={section.pending} tab={kind} />
       ) : (
-        <DiscoverRowColumns
-          entries={shown}
-          pending={section.pending}
-          tab={kind}
-          hideKind={kind !== 'all'}
-        />
+        <DiscoverRowColumns entries={shown} pending={section.pending} tab={kind} />
       )}
 
       {!limit && section.hasMorePages && section.communityScope && (

@@ -7,7 +7,6 @@ import { useEffect, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
-  CheckmarkBadge01Icon,
   Delete02Icon,
   Download04Icon,
   LaptopIcon,
@@ -54,6 +53,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import type { MarketplaceTab } from '@renderer/stores/view'
 import { ConfirmDialog } from './dialogs'
 import { backLabelForTab } from './item-page-model'
+import { PublisherField } from './market-card'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
 import { useNativePlugin, useNativePluginsStore } from './native-plugin-hooks'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
@@ -711,14 +711,11 @@ export function NativePluginHome({
     {
       label: t('nativePlugins.side.publisher'),
       value: (
-        <span className="inline-flex items-center gap-1">
-          <span>{manifest.publisher}</span>
-          {manifest.official && (
-            <span className="k-native-official" title={t('nativePlugins.official')}>
-              <Icon icon={CheckmarkBadge01Icon} size={13} />
-            </span>
-          )}
-        </span>
+        <PublisherField
+          name={manifest.official ? 'Kettu' : manifest.publisher}
+          verified={manifest.official}
+          size={13}
+        />
       ),
     },
     {
@@ -808,13 +805,11 @@ export function NativePluginHome({
             <KindTag kind="plugin" />
           </span>
           <span className="k-native-meta">
-            <span>{manifest.publisher}</span>
-            {manifest.official && (
-              <span className="k-native-official" title={t('nativePlugins.official')}>
-                <Icon icon={CheckmarkBadge01Icon} size={13} />
-                <span>{t('nativePlugins.official')}</span>
-              </span>
-            )}
+            <PublisherField
+              name={manifest.official ? 'Kettu' : manifest.publisher}
+              verified={manifest.official}
+              size={13}
+            />
             <span className="k-native-meta__sep">·</span>
             <span className="k-mkt-mono">v{plugin.installedVersion ?? manifest.version}</span>
             <span className="k-native-meta__sep">·</span>

@@ -78,6 +78,7 @@ import { requestQuickAgents } from './quick-agents'
 import { BUILTIN_SKILL_PREFIX, catalogSkill, itemKey, keptItemKey } from './model'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
 import { openPublishFolder } from './publish-flow'
+import { PublisherField } from './market-card'
 import { AddControl, ItemRow, KindTag, OfficialBadge, Publisher } from './rows'
 import { skillSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -98,12 +99,12 @@ export function SkillRow({
   const open = () => openMarketplace({ item: itemKey({ kind: 'skill', id: skill.id }), tab })
   const kept = useKeptSkill(skill.id)
   const busy = useBusy(busyKey('skill', skill.id))
-  const isOfficial = skill.official || skill.trust === 'official'
+  const verified = skill.official || skill.trust === 'official' || skill.trust === 'verified'
   return (
     <ItemRow
       title={displayTitle(skill.name)}
       subject={skillSubject(skill.name)}
-      tag={isOfficial ? <OfficialBadge /> : undefined}
+      tag={verified ? <OfficialBadge /> : undefined}
       meta={
         <>
           <KindTag kind="skill" />
@@ -315,11 +316,7 @@ function BuiltinSkillListing({
             {disabledByGroup && <span className="k-v2-tag">{t('skills.disabledByMcp')}</span>}
           </span>
           <span className="k-mkt-head__pub">
-            Kettu
-            <OfficialBadge />
-            <span className="k-mkt-head__trust" aria-hidden>
-              {t('listing.official')}
-            </span>
+            <PublisherField name="Kettu" verified size={14} />
           </span>
           {item?.description && <span className="k-mkt-head__line">{item.description}</span>}
         </span>
@@ -823,7 +820,13 @@ function ManagedSkillListing({
             <PublisherBox
               name={publisher}
               verified={verified}
-              subtitle={repoSlug ?? (verified ? t('itemPage.verifiedPublisher') : null)}
+              subtitle={
+                verified
+                  ? repoSlug
+                    ? `${repoSlug} · ${t('itemPage.verifiedPublisher')}`
+                    : t('itemPage.verifiedPublisher')
+                  : repoSlug
+              }
               repository={repository}
             />
           )}

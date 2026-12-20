@@ -28,13 +28,10 @@ import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import type { TileSubject } from './tile-art'
 import { ItemTile } from './tiles'
 
-/**
- * The official badge, for what the maker of the service or the harness publishes; `label` names
- * another level it stands for, such as a verified publisher.
- */
+/** Verified publisher badge used in legacy row layouts. */
 export function OfficialBadge({ label }: { label?: string }) {
   const { t } = useTranslation('marketplace')
-  const text = label ?? t('listing.official')
+  const text = label ?? t('itemPage.verifiedPublisher')
   return (
     <span className="ui-as-int-row__badge k-mkt-official" title={text}>
       <Icon icon={CheckmarkBadge01Icon} size={14} />
@@ -43,10 +40,10 @@ export function OfficialBadge({ label }: { label?: string }) {
   )
 }
 
-/** The Kettu mark, after the name of the publisher Kettu publishes its own listings as. */
+/** Verified check after Kettu's publisher name. */
 export function KettuMark() {
   const { t } = useTranslation('marketplace')
-  return <OfficialBadge label={t('community.kettu')} />
+  return <OfficialBadge label={t('itemPage.verifiedPublisher')} />
 }
 
 export type ItemKind = 'mcp' | 'plugin' | 'skill' | 'workflow' | 'theme' | 'avatarPack'

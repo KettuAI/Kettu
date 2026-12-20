@@ -47,6 +47,7 @@ import { ComputerRail } from './computer-rail'
 import { pluginListingKey, workflowListingKey } from './computer-things'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { BrandIcon } from '@renderer/components/brand'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { backTo } from '@renderer/app/history'
 import { mediumAgo } from '@renderer/lib/format'
@@ -1266,9 +1267,15 @@ function ListedOther({
           <PublisherBox
             name={publisherName}
             verified={listing.official}
+            avatar={
+              listing.official &&
+              (listing.handle === 'kettu-labs' || listing.handle === 'kettu') ? (
+                <BrandIcon icon="kettu" size={32} />
+              ) : undefined
+            }
             subtitle={
               listing.official
-                ? `@${listing.handle} · ${t('itemPage.officialPublisher')}`
+                ? `@${listing.handle} · ${t('itemPage.verifiedPublisher')}`
                 : `@${listing.handle}`
             }
             onOpenPublisher={
