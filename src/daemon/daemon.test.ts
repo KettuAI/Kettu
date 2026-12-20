@@ -14,7 +14,7 @@ import { SshAuditLog } from '../main/ssh-audit'
 import { ConfigSyncService } from '../main/sync/service'
 import { callControl, NotRunning, serveControl, type ControlHandlers } from './control'
 import { claimControlSocket, controlLockPath, type ClaimedControlSocket } from './control-socket'
-import { createDaemonStorageCleanup, startDaemon } from './daemon'
+import { collectDaemonBusyWork, createDaemonStorageCleanup, startDaemon } from './daemon'
 import { Hosts } from './hosts'
 import { DaemonNativePlugins } from './native-plugins'
 import { resetDaemonProcessProxyForTests } from './proxy'
@@ -382,5 +382,87 @@ describe('createDaemonStorageCleanup (#7610)', () => {
         expect(await exists(staleDir), `${item.name}: ${staleDir}`).toBe(true)
       }
     }
+  })
+})
+
+describe('collectDaemonBusyWork (#7472)', () => {
+  it('preserves sessionsCovered and terminalsCovered on macOS when probes time out or succeed', async () => {
+    const baseStatus = {
+      agent: { state: 'ready' as const, pid: 1001, restarts: 0 },
+      terminal: { state: 'ready' as const, pid: 1002, restarts: 0 },
+      remote: { state: 'ready' as const, pid: 1003, restarts: 0 },
+    }
+
+    const terminalTimedOut = await collectDaemonBusyWork({
+      platform: 'darwin',
+      daemonPid: 1000,
+      service: true,
+      timeoutMs: 2_000,
+      hosts: {
+        status: () => baseStatus,
+        busySessionsChecked: async () => ({ sessions: [], covered: true }),
+        busyTerminalsChecked: async () => ({ terminals: [], covered: false }),
+      },
+    })
+    expect(terminalTimedOut).toEqual({
+      sessions: [],
+      terminals: [],
+      systemdCgroupKill: false,
+      sessionsCovered: true,
+      terminalsCovered: false,
+    })
+
+    const sessionTimedOut = await collectDaemonBusyWork({
+      platform: 'darwin',
+      daemonPid: 1000,
+      service: true,
+      timeoutMs: 2_000,
+      hosts: {
+        status: () => baseStatus,
+        busySessionsChecked: async () => ({ sessions: [], covered: false }),
+        busyTerminalsChecked: async () => ({ terminals: [], covered: true }),
+      },
+    })
+    expect(sessionTimedOut).toEqual({
+      sessions: [],
+      terminals: [],
+      systemdCgroupKill: false,
+      sessionsCovered: false,
+      terminalsCovered: true,
+    })
+
+    const hostsStarting = await collectDaemonBusyWork({
+      platform: 'darwin',
+      daemonPid: 1000,
+      service: true,
+      timeoutMs: 2_000,
+      hosts: null,
+    })
+    expect(hostsStarting).toEqual({
+      sessions: [],
+      terminals: [],
+      systemdCgroupKill: false,
+      sessionsCovered: false,
+      terminalsCovered: false,
+    })
+
+    const bothCoveredIdle = await collectDaemonBusyWork({
+      platform: 'darwin',
+      daemonPid: 1000,
+      service: true,
+      timeoutMs: 2_000,
+      hosts: {
+        status: () => baseStatus,
+        busySessionsChecked: async () => ({ sessions: [], covered: true }),
+        busyTerminalsChecked: async () => ({ terminals: [], covered: true }),
+      },
+    })
+    expect(bothCoveredIdle).toEqual({
+      sessions: [],
+      terminals: [],
+      systemdCgroupKill: false,
+      sessionsCovered: true,
+      terminalsCovered: true,
+    })
   })
 })

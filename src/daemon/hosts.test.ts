@@ -45,10 +45,7 @@ const HOST_OFFLINE = 'fedcba9876543210fedcba9876543210'
 
 interface HostsTestView {
   hostPool: DaemonHostPool
-  agent: {
-    post(message: MainToHost): boolean
-    ready(): Promise<void>
-  }
+  agent: ForkedHost<MainToHost, HostToMain>
   terminal: ForkedHost<MainToTerminalHost, TerminalHostToMain>
   deviceHost: ForkedHost<MainToDeviceHost, DeviceHostToMain>
   remote: {
@@ -1482,5 +1479,109 @@ describe('Daemon Hosts terminal-host and device-host exit cleanup and call timeo
     )
     expect(internal.terminalCalls.size).toBe(0)
     expect(internal.deviceCalls.size).toBe(0)
+  })
+
+  it('reports tri-state coverage for busySessionsChecked and busyTerminalsChecked across idle, transitioning, timeout, reply, and exit (#7472)', async () => {
+    vi.useFakeTimers()
+    const hosts = makeDaemonHosts()
+    cleanups.push(() => hosts.stop())
+    const internal = hosts as unknown as HostsTestView
+
+    // Never-started hosts ('idle') have no live child process and confirm empty (covered: true).
+    await expect(hosts.busySessionsChecked(2_000)).resolves.toEqual({
+      sessions: [],
+      covered: true,
+    })
+    await expect(hosts.busyTerminalsChecked(2_000)).resolves.toEqual({
+      terminals: [],
+      covered: true,
+    })
+
+    // Transitioning states ('starting', 'waiting', 'stopping') must return covered: false.
+    const agentView = internal.agent as unknown as ForkedHostTestView<MainToHost, HostToMain>
+    const termView = internal.terminal as unknown as ForkedHostTestView<
+      MainToTerminalHost,
+      TerminalHostToMain
+    >
+    for (const state of ['starting', 'waiting', 'stopping'] as const) {
+      agentView.status = state
+      termView.status = state
+      await expect(hosts.busySessionsChecked(2_000)).resolves.toEqual({
+        sessions: [],
+        covered: false,
+      })
+      await expect(hosts.busyTerminalsChecked(2_000)).resolves.toEqual({
+        terminals: [],
+        covered: false,
+      })
+    }
+
+    // Stopped / failed hosts have no live process and confirm empty.
+    for (const state of ['stopped', 'failed'] as const) {
+      agentView.status = state
+      termView.status = state
+      await expect(hosts.busySessionsChecked(2_000)).resolves.toEqual({
+        sessions: [],
+        covered: true,
+      })
+      await expect(hosts.busyTerminalsChecked(2_000)).resolves.toEqual({
+        terminals: [],
+        covered: true,
+      })
+    }
+
+    // Ready hosts: silent timeout returns covered: false.
+    const { child: agentChild } = attachFakeReadyChild(internal.agent, 4301)
+    const { child: termChild } = attachFakeReadyChild(internal.terminal, 4302)
+    const sessionTimeout = hosts.busySessionsChecked(2_000)
+    const terminalTimeout = hosts.busyTerminalsChecked(2_000)
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(sessionTimeout).resolves.toEqual({ sessions: [], covered: false })
+    await expect(terminalTimeout).resolves.toEqual({ terminals: [], covered: false })
+
+    // Ready hosts: timely reply returns covered: true with exact items.
+    const sessionReply = hosts.busySessionsChecked(2_000)
+    const terminalReply = hosts.busyTerminalsChecked(2_000)
+    const sentSessionReq = agentChild.sent.at(-1) as { requestId: number }
+    const sentTermReq = termChild.sent.at(-1) as { requestId: number }
+    agentView.receive(agentChild, {
+      type: 'host:busy',
+      requestId: sentSessionReq.requestId,
+      sessions: [
+        {
+          sessionId: 'sess-live',
+          agentId: 'codex',
+          title: 'Active work',
+          turnStartedAt: 1_700_000_000_000,
+          background: null,
+        },
+      ],
+    })
+    termView.receive(termChild, {
+      type: 'terminal-host:busy',
+      requestId: sentTermReq.requestId,
+      terminals: [{ id: 'term-live', projectPath: '/tmp', title: 'sleep 60', pid: 9001 }],
+    })
+    await expect(sessionReply).resolves.toEqual({
+      sessions: [
+        {
+          sessionId: 'sess-live',
+          agentId: 'codex',
+          title: 'Active work',
+          turnStartedAt: 1_700_000_000_000,
+          background: null,
+        },
+      ],
+      covered: true,
+    })
+    await expect(terminalReply).resolves.toEqual({
+      terminals: [{ id: 'term-live', projectPath: '/tmp', title: 'sleep 60', pid: 9001 }],
+      covered: true,
+    })
+
+    // Agent exit mid-query resolves in-flight busySessionsChecked with covered: false.
+    const exitingSessionQuery = hosts.busySessionsChecked(10_000)
+    agentView.handleExit(agentChild, 'code 1')
+    await expect(exitingSessionQuery).resolves.toEqual({ sessions: [], covered: false })
   })
 })

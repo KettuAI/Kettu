@@ -120,7 +120,12 @@ function waitBusyOf(busy: UpdateBusySummary): { sessions: number; terminals?: nu
 }
 
 function hasBusySummaryWork(busy: UpdateBusySummary): boolean {
-  return busy.sessions > 0 || busy.terminals > 0 || busy.unsavedFiles > 0
+  return (
+    busy.sessions > 0 ||
+    busy.terminals > 0 ||
+    busy.unsavedFiles > 0 ||
+    busy.probeIncomplete === true
+  )
 }
 
 function sameBusySummary(a: UpdateBusySummary, b: UpdateBusySummary): boolean {
@@ -129,6 +134,7 @@ function sameBusySummary(a: UpdateBusySummary, b: UpdateBusySummary): boolean {
     a.waitableSessions === b.waitableSessions &&
     a.terminals === b.terminals &&
     (a.backgroundTerminals ?? 0) === (b.backgroundTerminals ?? 0) &&
+    (a.probeIncomplete === true) === (b.probeIncomplete === true) &&
     a.unsavedFiles === b.unsavedFiles &&
     JSON.stringify(a.terminalDetails ?? []) === JSON.stringify(b.terminalDetails ?? [])
   )
