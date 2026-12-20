@@ -21,6 +21,7 @@ import {
   parseNaiveSwarmTimestampAsUtc,
   parseSwarmMentions,
   parseSwarmRefs,
+  swarmPostMentionsMember,
   type SwarmExplicitOverview,
   type SwarmMember,
   type SwarmMemberRole,
@@ -368,20 +369,10 @@ function isWaitingOnBoard(
   const waitSince = nonNegInt(raw.wait_since)
   const latestBoardSeq = posts.length > 0 ? posts[posts.length - 1]!.seq : 0
   if (waitSince <= 0 || latestBoardSeq <= 0) return false
-  const selfName = memberName.trim().toLowerCase()
-  const lowerChannels = new Set<string>()
-  for (const ch of memberChannels) lowerChannels.add(ch.trim().toLowerCase())
   for (let i = posts.length - 1; i >= 0; i--) {
     const post = posts[i]!
     if (post.seq <= waitSince) break
-    if (post.agent.trim().toLowerCase() === selfName) continue
-    const wakes = post.mentions.some(
-      (mention) =>
-        mention === 'all' ||
-        (selfName !== '' && mention === selfName) ||
-        (mention.startsWith('#') && lowerChannels.has(mention.slice(1))),
-    )
-    if (wakes) return false
+    if (swarmPostMentionsMember(post, memberName, memberChannels)) return false
   }
   return true
 }

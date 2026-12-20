@@ -19155,4 +19155,135 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
   })
+
+  describe('swarm coordinator action draft preservation (#7175) and stale focus cleanup (#7178)', () => {
+    it('appends switch-model instruction while preserving unsent text, comments, attachments, and persisted draft (#7175)', async () => {
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const swarmModelMod = await import('@renderer/features/swarm/swarm-model')
+      const useSwarmMod = await import('@renderer/features/swarm/use-swarm')
+
+      const coordId = 'sess-swarm-coord-7175'
+      const existingText = 'Keep this unsent review note [[quote:q-1]]'
+      const existingComment: import('@renderer/features/session/composer/drafts').DraftComment = {
+        id: 'c-1',
+        entryId: 'e-1',
+        passage: 'old passage',
+        start: 0,
+        end: 11,
+        comment: 'Double check this edge case',
+      }
+      const existingAttachment: import('@shared/prompt-stash').SavedAttachment = {
+        attachment: {
+          id: 'att-1',
+          type: 'file',
+          name: 'spec.md',
+          uri: 'file:///tmp/spec.md',
+          mimeType: 'text/markdown',
+          size: 128,
+          sent: null,
+          thumb: null,
+          blob: null,
+        },
+        pixels: null,
+        scaled: null,
+      }
+      const existingQuote: import('@shared/prompt-stash').DraftQuote = {
+        id: 'q-1',
+        text: 'old passage',
+        entryId: 'e-1',
+        start: 0,
+        end: 11,
+      }
+
+      draftsMod.writeDraft(coordId, existingText)
+      draftsMod.writeDraftComments(coordId, [existingComment])
+      draftsMod.writeDraftAttachments(coordId, [existingAttachment])
+      draftsMod.writeDraftQuotes(coordId, [existingQuote])
+
+      const expectedInstruction = swarmModelMod.buildCoordinatorActionDraft(
+        'switch-model',
+        'web',
+        'gemini-4-neon',
+        'zh-CN',
+      )
+      const nextText = useSwarmMod.appendCoordinatorActionDraft(
+        coordId,
+        'switch-model',
+        { name: 'web', model: 'gemini-4-neon' },
+        'zh-CN',
+      )
+
+      const expectedMerged = `${existingText}\n\n${expectedInstruction}`
+      expect(nextText).toBe(expectedMerged)
+      expect(draftsMod.readDraft(coordId)).toBe(expectedMerged)
+      expect(draftsMod.readDraftComments(coordId)).toEqual([existingComment])
+      expect(draftsMod.readDraftAttachments(coordId)).toEqual([existingAttachment])
+      expect(draftsMod.readDraftQuotes(coordId)).toEqual([existingQuote])
+
+      // Advance past the 300 ms debounce window and verify persisted localStorage JSON.
+      vi.advanceTimersByTime(300)
+      const rawStored = localStorage.getItem(`draft:${coordId}`)
+      expect(rawStored).not.toBeNull()
+      const parsedStored = draftsMod.parseDraft(rawStored!)
+      expect(parsedStored.text).toBe(expectedMerged)
+      expect(parsedStored.comments).toEqual([existingComment])
+      expect(parsedStored.attachments).toEqual([existingAttachment])
+      expect(parsedStored.quotes).toEqual([existingQuote])
+
+      // Empty and whitespace-only drafts prefill cleanly without leading blank lines.
+      const emptyCoordId = 'sess-swarm-coord-empty-7175'
+      draftsMod.writeDraft(emptyCoordId, '   \n  ')
+      const emptyResult = useSwarmMod.appendCoordinatorActionDraft(
+        emptyCoordId,
+        'switch-model',
+        { name: 'api', model: null },
+        'en',
+      )
+      expect(emptyResult).toBe(
+        swarmModelMod.buildCoordinatorActionDraft('switch-model', 'api', null, 'en'),
+      )
+      expect(draftsMod.readDraft(emptyCoordId)).toBe(emptyResult)
+    })
+
+    it('clears persisted swarm focus when an unposted removed member disappears, and keeps focus for posted members (#7178)', async () => {
+      const swarmStoreMod = await import('@renderer/features/swarm/swarm-store')
+      const swarmId = 'swarm-store-7178'
+
+      swarmStoreMod.setSwarmFocus(swarmId, 'web')
+      expect(swarmStoreMod.useSwarmUiStore.getState().focusBySwarm[swarmId]).toBe('web')
+
+      // Unposted killed web disappears from visible lane agents -> store resets to null (Everyone).
+      const cleared = swarmStoreMod.reconcileSwarmFocus(
+        swarmId,
+        [{ id: 'coordinator' }, { id: 'api' }],
+        [
+          { from: 'coordinator', to: 'web' },
+          { from: 'api', to: 'coordinator' },
+        ],
+      )
+      expect(cleared).toBeNull()
+      expect(swarmStoreMod.useSwarmUiStore.getState().focusBySwarm[swarmId]).toBeNull()
+
+      // Posted killed web stays in lane agents -> focus is preserved.
+      swarmStoreMod.setSwarmFocus(swarmId, 'web')
+      const kept = swarmStoreMod.reconcileSwarmFocus(
+        swarmId,
+        [{ id: 'coordinator' }, { id: 'api' }, { id: 'web' }],
+        [{ from: 'web', to: 'coordinator' }],
+      )
+      expect(kept).toBe('web')
+      expect(swarmStoreMod.useSwarmUiStore.getState().focusBySwarm[swarmId]).toBe('web')
+
+      // Focusing "you" stays valid while any message addresses "you".
+      swarmStoreMod.setSwarmFocus(swarmId, 'you')
+      expect(
+        swarmStoreMod.reconcileSwarmFocus(
+          swarmId,
+          [{ id: 'coordinator' }, { id: 'api' }],
+          [{ from: 'api', to: 'you' }],
+        ),
+      ).toBe('you')
+      expect(swarmStoreMod.useSwarmUiStore.getState().focusBySwarm[swarmId]).toBe('you')
+    })
+  })
 })

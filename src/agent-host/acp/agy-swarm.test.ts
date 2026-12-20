@@ -3,7 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { deriveSwarmLanes, type SwarmSnapshot } from '@shared/swarm'
+import {
+  deriveSwarmBoardMessages,
+  deriveSwarmLanes,
+  swarmBoardMessageInvolvesMember,
+  type SwarmSnapshot,
+} from '@shared/swarm'
 import {
   AgySwarm,
   agySwarmDir,
@@ -525,6 +530,83 @@ describe('agy-swarm 只读观测与降级引擎', () => {
       } finally {
         engine.stop()
       }
+    })
+
+    it('wakes channel subscribers on disk and derives matching channel board target, filter, and lane handoff (#7177)', async () => {
+      const coordId = 'coord-channel-wake-7177'
+      const dir = await setupSwarmDir(coordId)
+
+      await writeFile(
+        path.join(dir, 'swarm.json'),
+        JSON.stringify({ version: 1, swarm_id: coordId, created_at: '2026-12-14T10:00:00Z' }),
+      )
+      await writeFile(
+        path.join(dir, 'members.json'),
+        JSON.stringify({
+          title: 'Channel Wake',
+          members: {
+            coordinator: {
+              conversation_id: coordId,
+              role: 'coordinator',
+              phase: 'WAITING',
+              channels: ['general'],
+            },
+            api: {
+              conversation_id: 'conv-api',
+              role: 'worker',
+              phase: 'WAITING',
+              channels: ['general'],
+            },
+            web: {
+              conversation_id: 'conv-web',
+              role: 'worker',
+              phase: 'RUNNING',
+              wake_mode: 'mentions',
+              wait_since: 1,
+              channels: ['general', 'ui'],
+            },
+          },
+        }),
+      )
+      await writeFile(
+        path.join(dir, 'board.jsonl'),
+        [
+          JSON.stringify({
+            seq: 1,
+            agent: 'coordinator',
+            text: 'Stand by for layout check.',
+            time: '2026-12-14T10:01:00Z',
+            kind: 'brief',
+          }),
+          JSON.stringify({
+            seq: 2,
+            agent: 'api',
+            text: '@#ui Please review layout.',
+            time: '2026-12-14T10:06:00Z',
+          }),
+        ].join('\n'),
+      )
+
+      const snapshot = await readAgySwarmFromDisk(coordId, { home: tempHome })
+      expect(snapshot).not.toBeNull()
+      expect(snapshot!.members.find((m) => m.name === 'web')?.state).toBe('working')
+
+      const board = deriveSwarmBoardMessages(snapshot!, [])
+      expect(board[1]).toMatchObject({
+        from: 'api',
+        to: '#ui',
+        audience: ['web'],
+      })
+      expect(swarmBoardMessageInvolvesMember(board[1]!, 'web')).toBe(true)
+      expect(swarmBoardMessageInvolvesMember(board[1]!, 'coordinator')).toBe(false)
+
+      const lanes = deriveSwarmLanes(snapshot!, [], Date.parse('2026-12-14T10:08:00Z'))
+      expect(lanes.tasks.find((t) => t.id === 'run-web')).toMatchObject({
+        agentId: 'web',
+        status: 'running',
+        start: Date.parse('2026-12-14T10:06:00Z'),
+      })
+      expect(lanes.tasks.find((t) => t.id === 'p-2')?.handoffTo).toBe('run-web')
     })
   })
 

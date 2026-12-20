@@ -1,10 +1,13 @@
 import { create } from 'zustand'
 import {
   DEFAULT_SWARM_PANE_VISIBILITY,
+  resolveSwarmFocus,
   resolveSwarmPaneVisibility,
   revealSwarmApprovalVisibility,
   toggleSwarmBoardVisibility,
   toggleSwarmLanesVisibility,
+  type SwarmBoardMessage,
+  type SwarmLaneAgent,
 } from '@shared/swarm'
 
 /** Non-persisted Swarm panel UI state (shared member focus, section disclosures, one-shot approval open, auto-reveal guards). */
@@ -46,6 +49,23 @@ export function setSwarmFocus(swarmId: string, memberId: string | null): void {
       ? s
       : { focusBySwarm: { ...s.focusBySwarm, [swarmId]: memberId } },
   )
+}
+
+/**
+ * Reconciles a Swarm's stored focus against the currently filterable tabs, clearing stale
+ * selections back to `null` ("Everyone") when the focused member's tab has disappeared.
+ */
+export function reconcileSwarmFocus(
+  swarmId: string,
+  agents: readonly Pick<SwarmLaneAgent, 'id'>[],
+  messages: readonly Pick<SwarmBoardMessage, 'from' | 'to' | 'audience'>[],
+): string | null {
+  const current = useSwarmUiStore.getState().focusBySwarm[swarmId] ?? null
+  const next = resolveSwarmFocus(current, agents, messages)
+  if (next !== current) {
+    setSwarmFocus(swarmId, next)
+  }
+  return next
 }
 
 /** Sets whether the member lanes card is expanded for a Swarm. */
