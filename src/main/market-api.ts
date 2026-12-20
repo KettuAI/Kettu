@@ -835,7 +835,12 @@ export class MarketApi {
     const search = params.toString()
     const body = await this.json(`/directory${search ? `?${search}` : ''}`, { method: 'GET' })
     if (!Array.isArray(body?.items)) throw unexpected('directory')
-    return { items: body.items.map(parseListing), next: text(body.next) }
+    const total = isCount(body.total) ? body.total : undefined
+    return {
+      items: body.items.map(parseListing),
+      next: text(body.next),
+      ...(total !== undefined ? { total } : {}),
+    }
   }
 
   async listing(id: string): Promise<MarketListing> {

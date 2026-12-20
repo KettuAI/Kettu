@@ -1022,6 +1022,101 @@
   margin-top: 16px;
 }
 
+/* ── Standard numbered pagination bar for Discover kind pages ───── */
+.mx-pager-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 20px;
+}
+.mx-pager-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.mx-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+.mx-pager__meta {
+  font-size: 12.5px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-muted);
+}
+.mx-pager__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.mx-pager__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  font: 450 12.5px/1 var(--font);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.mx-pager__btn--nav {
+  padding: 0;
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+.mx-pager__btn:hover:not(:disabled):not([aria-current='page']) {
+  background: var(--bg-hover);
+}
+.mx-pager__btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.mx-pager__btn[aria-current='page'] {
+  background: var(--primary-from);
+  color: var(--primary-foreground);
+  font-weight: 500;
+  cursor: default;
+}
+.mx-pager__btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.mx-pager__dots {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 28px;
+  color: var(--thread-faint);
+  font-size: 12.5px;
+  user-select: none;
+}
+@container ui-as-main (max-width: 560px) {
+  .mx-pager {
+    flex-direction: column;
+    align-items: center;
+  }
+}
+
 /* ── Search: Best matches 3-up cards, mark highlights, tail note ─── */
 .mx-best {
   display: grid;

@@ -799,12 +799,14 @@ export type AppearanceFilter = 'all' | 'themes' | 'avatars'
 export function AppearanceDiscoverView({
   communityAvatarPacks,
   themesCount,
+  themesCountOpen = false,
   themesContent,
   filter,
   onFilterChange,
 }: {
   communityAvatarPacks: CommunityItem[]
   themesCount: number
+  themesCountOpen?: boolean
   themesContent: ReactNode
   filter?: AppearanceFilter
   onFilterChange?: (next: AppearanceFilter) => void
@@ -868,7 +870,11 @@ export function AppearanceDiscoverView({
             onClick={() => setSub('all')}
           >
             {t('page.tabs.all')}
-            <small>{themesCount + avatarCount}</small>
+            <small>
+              {themesCountOpen
+                ? t('sections.countOpen', { count: themesCount + avatarCount })
+                : themesCount + avatarCount}
+            </small>
           </button>
           <button
             type="button"
@@ -877,7 +883,9 @@ export function AppearanceDiscoverView({
             onClick={() => setSub('themes')}
           >
             {t('appearance.subThemes')}
-            <small>{themesCount}</small>
+            <small>
+              {themesCountOpen ? t('sections.countOpen', { count: themesCount }) : themesCount}
+            </small>
           </button>
           <button
             type="button"

@@ -476,10 +476,18 @@ export class MarketCommunityService {
               .filter(([item]) => matchesQuery(item, query.q ?? '')),
           )
         : []
+    const total =
+      page.status === 'fulfilled' &&
+      typeof page.value.total === 'number' &&
+      Number.isInteger(page.value.total) &&
+      page.value.total >= 0
+        ? page.value.total
+        : null
     const result: CommunityDirectory = {
       signedIn,
       items,
       next: page.status === 'fulfilled' ? page.value.next : null,
+      ...(total !== null ? { total } : {}),
       yours,
       error: reason ? (reason as Error).message : null,
     }

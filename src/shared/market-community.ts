@@ -299,6 +299,8 @@ export interface CommunityDirectory {
   items: CommunityItem[]
   /** The cursor of the next page; null on the last. */
   next: string | null
+  /** Total public listings matching the active query; null or absent on older hosts/services. */
+  total?: number | null
   /** The account's own Only me listings, which only its own hosts see. */
   yours: CommunityItem[]
   /** Why the directory, or the account's own listings, could not be read. */

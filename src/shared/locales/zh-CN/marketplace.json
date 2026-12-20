@@ -413,6 +413,18 @@
       "security": "安全"
     }
   },
+  "pagination": {
+    "nav": "分页",
+    "summary": "第 {{start}}–{{end}} 项，共 {{total}} 项",
+    "summaryOpen": "第 {{start}}–{{end}} 项，共 {{total}}+ 项",
+    "total": "共 {{total}} 项",
+    "totalOpen": "共 {{total}}+ 项",
+    "pageLabel": "第 {{page}} 页",
+    "previous": "上一页",
+    "next": "下一页",
+    "loadError": "无法加载这一页。",
+    "retry": "重试"
+  },
   "mcpPage": {
     "categoriesLabel": "按用途筛选 MCP 服务器",
     "categories": {

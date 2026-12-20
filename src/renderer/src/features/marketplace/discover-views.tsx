@@ -1,7 +1,7 @@
 // Discover presentation components: quiet GetPill, 3-up Featured cards, borderless 2-column
 // uniform-height row grid, Skills scenario page, and relevance-ranked Search results with Best matches.
 
-import { useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -79,6 +79,8 @@ import {
 import { MultiHostInstallAction } from './multi-host-ui'
 import { nativePluginItemKey } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
+import { MarketPagination } from './pagination'
+import { useMarketPagination } from './pagination-model'
 import { applyAvailablePluginUpdate, pluginBusy } from './plugin-actions'
 import {
   installOnComputers,
@@ -138,8 +140,7 @@ const SEARCH_GROUP_ORDER: readonly Exclude<DiscoverKind, 'all'>[] = [
   'themes',
 ]
 
-const KIND_PAGE_INITIAL = 12
-const KIND_PAGE_STEP = 24
+const KIND_PAGE_SIZE = 24
 const SEARCH_GROUP_PREVIEW = 4
 
 /** Highlights case-insensitive occurrences of `query` in `text` without altering casing. */
@@ -1683,7 +1684,7 @@ export function DiscoverRowColumns({
   hideKind = false,
   query,
 }: {
-  entries: DiscoverEntry[]
+  entries: readonly DiscoverEntry[]
   pending?: number
   tab: MarketplaceTab
   hideKind?: boolean
@@ -1705,6 +1706,8 @@ export function DiscoverRowColumns({
     )
   }
 
+  const extraSkeletons = Math.min(pending, 6)
+
   return (
     <div className="mx-rows">
       {entries.map((entry) => (
@@ -1716,6 +1719,15 @@ export function DiscoverRowColumns({
           hideKind={hideKind}
           query={query}
         />
+      ))}
+      {Array.from({ length: extraSkeletons }, (_, idx) => (
+        <div key={`skel-${idx}`} className="mx-drow mx-drow--skeleton" aria-hidden="true">
+          <Skeleton className="k-mkt-skeleton__tile" />
+          <div className="mx-drow__text">
+            <Skeleton className="k-mkt-skeleton__name" />
+            <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 6 }} />
+          </div>
+        </div>
       ))}
     </div>
   )
@@ -1766,24 +1778,26 @@ export function SortDropdown({
 /** MCP servers kind page: Sort menu, use filter chips with counts, one 2-col list, pagination. */
 export function McpKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
-  const { useMarketplaceStore } = useHostScope()
+  const sectionRef = useRef<HTMLElement | null>(null)
   const [category, setCategory] = useState<McpCategory | 'all'>('all')
   const [sort, setSort] = useState<CatalogSort>('popular')
-  const [visibleCount, setVisibleCount] = useState(KIND_PAGE_INITIAL)
 
   const model = buildMcpPageModel(src, { category, sort }, i18n.language)
-  const shown = model.entries.slice(0, visibleCount)
-  const remaining = Math.max(0, model.entries.length - shown.length)
-
-  const selectCategory = (next: McpCategory | 'all') => {
-    setCategory(next)
-    setVisibleCount(KIND_PAGE_INITIAL)
-  }
-
-  const selectSort = (next: CatalogSort) => {
-    setSort(next)
-    setVisibleCount(KIND_PAGE_INITIAL)
-  }
+  const pager = useMarketPagination({
+    scopeKey: `${category}|${sort}`,
+    entries: model.entries,
+    totalCount: model.totalCount,
+    totalIsOpen: model.totalIsOpen,
+    hasMorePages: model.hasMorePages,
+    loadingMore: model.loadingMore,
+    moreError: model.moreError,
+    pageSize: KIND_PAGE_SIZE,
+    localCount: model.localCount,
+    loadedCommunityCount: model.loadedCommunityCount,
+    communityScope: model.communityScope,
+    sectionRef,
+  })
+  const allOpen = category === 'all' && model.totalIsOpen
 
   return (
     <>
@@ -1791,7 +1805,7 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
         title={t('sections.mcp')}
         subtitle={t('kindIntro.mcp')}
         showScope
-        end={<SortDropdown sort={sort} onChange={selectSort} />}
+        end={<SortDropdown sort={sort} onChange={setSort} />}
       />
 
       <div
@@ -1804,10 +1818,14 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
           type="button"
           className="mx-fchip"
           aria-pressed={category === 'all'}
-          onClick={() => selectCategory('all')}
+          onClick={() => setCategory('all')}
         >
           <span>{t('page.tabs.all')}</span>
-          <small>{model.categoryCounts.all}</small>
+          <small>
+            {allOpen
+              ? t('sections.countOpen', { count: model.categoryCounts.all })
+              : model.categoryCounts.all}
+          </small>
         </button>
         {MCP_CATEGORY_ORDER.map((id) => {
           const count = model.categoryCounts[id]
@@ -1818,10 +1836,12 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
               type="button"
               className="mx-fchip"
               aria-pressed={category === id}
-              onClick={() => selectCategory(id)}
+              onClick={() => setCategory(id)}
             >
               <span>{t(`mcpPage.categories.${id}`)}</span>
-              <small>{count}</small>
+              <small>
+                {model.hasMorePages && count > 0 ? t('sections.countOpen', { count }) : count}
+              </small>
             </button>
           )
         })}
@@ -1832,25 +1852,26 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
           <EmptyState title={t('catalog.emptyTitle')} text={t('catalog.emptyText')} />
         </div>
       ) : (
-        <section className="mx-dsec" style={{ marginTop: 22 }}>
-          <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="mcp" />
-          {(remaining > 0 || model.hasMorePages) && (
-            <div className="mx-loadmore">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  if (remaining > 0) {
-                    setVisibleCount((prev) => prev + KIND_PAGE_STEP)
-                  }
-                  if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
-                    void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
-                  }
-                }}
-              >
-                {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
-              </Button>
-            </div>
+        <section ref={sectionRef} className="mx-dsec" style={{ marginTop: 22 }}>
+          <DiscoverRowColumns
+            entries={pager.shown}
+            pending={model.pending ? 6 : pager.pendingSlots}
+            tab="mcp"
+          />
+          {!model.pending && (
+            <MarketPagination
+              page={pager.page}
+              totalPages={pager.totalPages}
+              totalCount={pager.totalCount}
+              totalIsOpen={pager.totalIsOpen}
+              hasMorePages={pager.hasMorePages}
+              rangeStart={pager.rangeStart}
+              rangeEnd={pager.rangeEnd}
+              loading={pager.pageLoading}
+              error={pager.moreError}
+              onPageChange={pager.goToPage}
+              onRetry={pager.retryLoad}
+            />
           )}
         </section>
       )}
@@ -1858,22 +1879,28 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
   )
 }
 
-/** Plugins kind page: one unified 2-column list with Sort and Show N more. */
+/** Plugins kind page: one unified 2-column list with Sort and numbered pagination. */
 export function PluginsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
-  const { useMarketplaceStore } = useHostScope()
+  const sectionRef = useRef<HTMLElement | null>(null)
   const catalogOff = useMarketplaceCatalogOffHere()
   const [sort, setSort] = useState<CatalogSort>('popular')
-  const [visibleCount, setVisibleCount] = useState(KIND_PAGE_INITIAL)
 
   const model = buildPluginsPageModel(src, { sort }, i18n.language)
-  const shown = model.entries.slice(0, visibleCount)
-  const remaining = Math.max(0, model.entries.length - shown.length)
-
-  const selectSort = (next: CatalogSort) => {
-    setSort(next)
-    setVisibleCount(KIND_PAGE_INITIAL)
-  }
+  const pager = useMarketPagination({
+    scopeKey: sort,
+    entries: model.entries,
+    totalCount: model.totalCount,
+    totalIsOpen: model.totalIsOpen,
+    hasMorePages: model.hasMorePages,
+    loadingMore: model.loadingMore,
+    moreError: model.moreError,
+    pageSize: KIND_PAGE_SIZE,
+    localCount: model.localCount,
+    loadedCommunityCount: model.loadedCommunityCount,
+    communityScope: model.communityScope,
+    sectionRef,
+  })
 
   return (
     <>
@@ -1883,7 +1910,7 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
         showScope
         end={
           catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
-            <SortDropdown sort={sort} onChange={selectSort} />
+            <SortDropdown sort={sort} onChange={setSort} />
           )
         }
       />
@@ -1902,25 +1929,26 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
       ) : (
         <>
           {catalogOff && <LocalCatalogOffCard />}
-          <section className="mx-dsec" style={{ marginTop: 22 }}>
-            <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="plugins" />
-            {(remaining > 0 || model.hasMorePages) && (
-              <div className="mx-loadmore">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    if (remaining > 0) {
-                      setVisibleCount((prev) => prev + KIND_PAGE_STEP)
-                    }
-                    if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
-                      void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
-                    }
-                  }}
-                >
-                  {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
-                </Button>
-              </div>
+          <section ref={sectionRef} className="mx-dsec" style={{ marginTop: 22 }}>
+            <DiscoverRowColumns
+              entries={pager.shown}
+              pending={model.pending ? 6 : pager.pendingSlots}
+              tab="plugins"
+            />
+            {!model.pending && (
+              <MarketPagination
+                page={pager.page}
+                totalPages={pager.totalPages}
+                totalCount={pager.totalCount}
+                totalIsOpen={pager.totalIsOpen}
+                hasMorePages={pager.hasMorePages}
+                rangeStart={pager.rangeStart}
+                rangeEnd={pager.rangeEnd}
+                loading={pager.pageLoading}
+                error={pager.moreError}
+                onPageChange={pager.goToPage}
+                onRetry={pager.retryLoad}
+              />
             )}
           </section>
         </>
@@ -1929,22 +1957,28 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
   )
 }
 
-/** Workflows kind page: one unified 2-column list with Sort and Show N more. */
+/** Workflows kind page: one unified 2-column list with Sort and numbered pagination. */
 export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
-  const { useMarketplaceStore } = useHostScope()
+  const sectionRef = useRef<HTMLElement | null>(null)
   const catalogOff = useMarketplaceCatalogOffHere()
   const [sort, setSort] = useState<CatalogSort>('popular')
-  const [visibleCount, setVisibleCount] = useState(KIND_PAGE_INITIAL)
 
   const model = buildWorkflowsPageModel(src, { sort }, i18n.language)
-  const shown = model.entries.slice(0, visibleCount)
-  const remaining = Math.max(0, model.entries.length - shown.length)
-
-  const selectSort = (next: CatalogSort) => {
-    setSort(next)
-    setVisibleCount(KIND_PAGE_INITIAL)
-  }
+  const pager = useMarketPagination({
+    scopeKey: sort,
+    entries: model.entries,
+    totalCount: model.totalCount,
+    totalIsOpen: model.totalIsOpen,
+    hasMorePages: model.hasMorePages,
+    loadingMore: model.loadingMore,
+    moreError: model.moreError,
+    pageSize: KIND_PAGE_SIZE,
+    localCount: model.localCount,
+    loadedCommunityCount: model.loadedCommunityCount,
+    communityScope: model.communityScope,
+    sectionRef,
+  })
 
   return (
     <>
@@ -1954,7 +1988,7 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
         showScope
         end={
           catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
-            <SortDropdown sort={sort} onChange={selectSort} />
+            <SortDropdown sort={sort} onChange={setSort} />
           )
         }
       />
@@ -1970,25 +2004,26 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
       ) : (
         <>
           {catalogOff && <LocalCatalogOffCard />}
-          <section className="mx-dsec" style={{ marginTop: 22 }}>
-            <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="workflow" />
-            {(remaining > 0 || model.hasMorePages) && (
-              <div className="mx-loadmore">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    if (remaining > 0) {
-                      setVisibleCount((prev) => prev + KIND_PAGE_STEP)
-                    }
-                    if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
-                      void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
-                    }
-                  }}
-                >
-                  {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
-                </Button>
-              </div>
+          <section ref={sectionRef} className="mx-dsec" style={{ marginTop: 22 }}>
+            <DiscoverRowColumns
+              entries={pager.shown}
+              pending={model.pending ? 6 : pager.pendingSlots}
+              tab="workflow"
+            />
+            {!model.pending && (
+              <MarketPagination
+                page={pager.page}
+                totalPages={pager.totalPages}
+                totalCount={pager.totalCount}
+                totalIsOpen={pager.totalIsOpen}
+                hasMorePages={pager.hasMorePages}
+                rangeStart={pager.rangeStart}
+                rangeEnd={pager.rangeEnd}
+                loading={pager.pageLoading}
+                error={pager.moreError}
+                onPageChange={pager.goToPage}
+                onRetry={pager.retryLoad}
+              />
             )}
           </section>
         </>
@@ -2000,31 +2035,31 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
 /** Skills kind page: title + intro, Publisher/Sort dropdowns, 6 scenario chips, 2-col rows, pagination. */
 export function SkillsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
-  const { useMarketplaceStore } = useHostScope()
+  const sectionRef = useRef<HTMLElement | null>(null)
   const [scenario, setScenario] = useState<SkillScenario | 'all'>('all')
   const [publisher, setPublisher] = useState<string>('all')
   const [sort, setSort] = useState<CatalogSort>('popular')
-  const [visibleCount, setVisibleCount] = useState(KIND_PAGE_INITIAL)
   const [pubOpen, setPubOpen] = useState(false)
 
   const model = buildSkillsPageModel(src, { scenario, publisher, sort }, i18n.language)
-  const shown = model.entries.slice(0, visibleCount)
-  const remaining = Math.max(0, model.entries.length - shown.length)
-
-  const selectScenario = (next: SkillScenario | 'all') => {
-    setScenario(next)
-    setVisibleCount(KIND_PAGE_INITIAL)
-  }
+  const pager = useMarketPagination({
+    scopeKey: `${scenario}|${publisher}|${sort}`,
+    entries: model.entries,
+    totalCount: model.totalCount,
+    totalIsOpen: model.totalIsOpen,
+    hasMorePages: model.hasMorePages,
+    loadingMore: model.loadingMore,
+    moreError: model.moreError,
+    pageSize: KIND_PAGE_SIZE,
+    localCount: model.localCount,
+    loadedCommunityCount: model.loadedCommunityCount,
+    communityScope: model.communityScope,
+    sectionRef,
+  })
 
   const selectPublisher = (next: string) => {
     setPublisher(next)
     setPubOpen(false)
-    setVisibleCount(KIND_PAGE_INITIAL)
-  }
-
-  const selectSort = (next: CatalogSort) => {
-    setSort(next)
-    setVisibleCount(KIND_PAGE_INITIAL)
   }
 
   const scenarioLabel = (id: SkillScenario | 'all'): string =>
@@ -2032,6 +2067,8 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
 
   const headingLabel =
     scenario === 'all' ? t('skillsPage.allSkillsHeading') : scenarioLabel(scenario)
+  const allChipOpen =
+    publisher === 'all' ? model.totalIsOpen && scenario === 'all' : model.hasMorePages
 
   return (
     <>
@@ -2079,7 +2116,7 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
               </PopoverContent>
             </Popover>
 
-            <SortDropdown sort={sort} onChange={selectSort} />
+            <SortDropdown sort={sort} onChange={setSort} />
           </>
         }
       />
@@ -2094,10 +2131,14 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
           type="button"
           className="mx-fchip"
           aria-pressed={scenario === 'all'}
-          onClick={() => selectScenario('all')}
+          onClick={() => setScenario('all')}
         >
           <span>{t('page.tabs.all')}</span>
-          <small>{model.scenarioCounts.all}</small>
+          <small>
+            {allChipOpen
+              ? t('sections.countOpen', { count: model.scenarioCounts.all })
+              : model.scenarioCounts.all}
+          </small>
         </button>
         {SKILL_SCENARIO_ORDER.map((id) => {
           const count = model.scenarioCounts[id]
@@ -2108,7 +2149,7 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
               type="button"
               className="mx-fchip"
               aria-pressed={scenario === id}
-              onClick={() => selectScenario(id)}
+              onClick={() => setScenario(id)}
             >
               <span
                 className="mx-fchip__sw"
@@ -2116,7 +2157,9 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
                 aria-hidden="true"
               />
               <span>{scenarioLabel(id)}</span>
-              <small>{count}</small>
+              <small>
+                {model.hasMorePages && count > 0 ? t('sections.countOpen', { count }) : count}
+              </small>
             </button>
           )
         })}
@@ -2127,29 +2170,36 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
           <EmptyState title={t('empty.skillsTitle')} text={t('empty.skills')} />
         </div>
       ) : (
-        <section className="mx-dsec" style={{ marginTop: 22 }}>
+        <section ref={sectionRef} className="mx-dsec" style={{ marginTop: 22 }}>
           <div className="mx-sechead">
             <h2>{headingLabel}</h2>
-            {!model.pending && <span className="mx-sechead__n">{model.entries.length}</span>}
+            {!model.pending && (
+              <span className="mx-sechead__n">
+                {model.totalIsOpen
+                  ? t('sections.countOpen', { count: model.totalCount })
+                  : model.totalCount}
+              </span>
+            )}
           </div>
-          <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="skills" />
-          {(remaining > 0 || model.hasMorePages) && (
-            <div className="mx-loadmore">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  if (remaining > 0) {
-                    setVisibleCount((prev) => prev + KIND_PAGE_STEP)
-                  }
-                  if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
-                    void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
-                  }
-                }}
-              >
-                {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
-              </Button>
-            </div>
+          <DiscoverRowColumns
+            entries={pager.shown}
+            pending={model.pending ? 6 : pager.pendingSlots}
+            tab="skills"
+          />
+          {!model.pending && (
+            <MarketPagination
+              page={pager.page}
+              totalPages={pager.totalPages}
+              totalCount={pager.totalCount}
+              totalIsOpen={pager.totalIsOpen}
+              hasMorePages={pager.hasMorePages}
+              rangeStart={pager.rangeStart}
+              rangeEnd={pager.rangeEnd}
+              loading={pager.pageLoading}
+              error={pager.moreError}
+              onPageChange={pager.goToPage}
+              onRetry={pager.retryLoad}
+            />
           )}
         </section>
       )}

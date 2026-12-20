@@ -338,6 +338,8 @@ export interface MarketListing {
 export interface MarketDirectory {
   items: MarketListing[]
   next: string | null
+  /** Total public listings matching the active directory query; absent on older servers. */
+  total?: number | null
 }
 
 export interface VersionFile {

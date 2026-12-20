@@ -536,6 +536,21 @@ describe('MarketApi directory', () => {
       ],
     })
   })
+
+  it('parses a non-negative integer total when present and omits invalid values', async () => {
+    const withTotal = fake(() => json(200, { items: [], next: null, total: 86 }))
+    expect(await api(withTotal.fetch).directory({ kind: 'theme' })).toEqual({
+      items: [],
+      next: null,
+      total: 86,
+    })
+
+    for (const invalid of [undefined, null, -1, 1.5, '86']) {
+      const { fetch } = fake(() => json(200, { items: [], next: null, total: invalid }))
+      const result = await api(fetch).directory({ kind: 'theme' })
+      expect(result.total).toBeUndefined()
+    }
+  })
 })
 
 const ICON_PATH = '/api/v1/marketplace/listings/abcdefgh23/versions/1.0.0/icon'
