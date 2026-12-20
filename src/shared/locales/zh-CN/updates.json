@@ -213,6 +213,7 @@
     "errorLoadTitle": "没能读取 {{version}} 的更新内容",
     "errorLoadBody": "下载服务和 GitHub 都没连上（已按当前代理设置）。版本本身已装好，不影响使用。",
     "errorLoadBodyPending": "下载服务和 GitHub 都没连上（已按当前代理设置）。更新包已就绪，不影响安装。",
+    "errorLoadBodyAvailable": "下载服务和 GitHub 都没连上（已按当前代理设置）。可以重试读取，或在浏览器查看该版本的更新内容。",
     "retry": "重试",
     "openPrHint": "在 GitHub 打开 #{{number}}",
     "footnotePrefix": "完整技术详情与校验和见 ",

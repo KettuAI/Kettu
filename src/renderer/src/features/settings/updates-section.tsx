@@ -23,7 +23,7 @@ import {
   isManualDaemonSkipReason,
   type FleetNodeSnapshot,
 } from '@shared/fleet-updates'
-import { shouldShowUpdatesHeroActions } from '@shared/updates'
+import { resolveSelfFleetReleaseNotesTarget, shouldShowUpdatesHeroActions } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommandLine } from '@renderer/components/command-line'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -996,12 +996,12 @@ export function UpdatesOverview() {
                           size="sm"
                           onClick={() =>
                             openReleaseNotes({
-                              version: node.targetVersion ?? status.current,
-                              fromVersion:
-                                node.targetVersion && node.targetVersion !== status.current
-                                  ? status.current
-                                  : null,
-                              context: node.phase === 'ready' ? 'pending' : 'about',
+                              ...resolveSelfFleetReleaseNotesTarget({
+                                currentVersion: status.current,
+                                targetVersion: node.targetVersion,
+                                phase: node.phase,
+                                localState: status.state,
+                              }),
                               overDialog: true,
                             })
                           }
