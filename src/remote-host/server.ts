@@ -149,7 +149,13 @@ import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
 import type { DeviceStore, RemovedDevice } from './devices'
 import { bytesSource, chunkStreamSource, Downloads, fileSource } from './downloads'
 import { defaultArchiveFilename, resolveHostPath } from './file-transfer'
-import { collectZipEntries, streamZipEntries, type ZipInputTarget } from './zip-stream'
+import {
+  ZipArchiveError,
+  collectZipEntries,
+  isZipPermissionError,
+  streamZipEntries,
+  type ZipInputTarget,
+} from './zip-stream'
 import { HostForwards } from './forwards'
 import { ArtifactFrames, FRAME_PATH } from './frames'
 import type { DeviceNotifications } from './notifications'
@@ -2535,7 +2541,17 @@ class DeviceSession {
       reply({ type: 'response', id, result })
       this.downloads.start(stream)
     } catch (error) {
-      fail(isPortError(error) ? error : { code: 'internal', message: t('remote.fileUnreadable') })
+      if (error instanceof ZipArchiveError) {
+        fail({
+          code: isZipPermissionError(error) ? 'forbidden' : 'internal',
+          message: error.message,
+          data: { archivePath: error.archivePath, errno: error.code },
+        })
+      } else if (isPortError(error)) {
+        fail(error)
+      } else {
+        fail({ code: 'internal', message: t('remote.fileUnreadable') })
+      }
     } finally {
       if (!streaming) this.fileReads--
     }

@@ -12,14 +12,21 @@ import { mkdir, open, realpath, rename, rm, stat, type FileHandle } from 'node:f
 import os from 'node:os'
 import path from 'node:path'
 import { isDirectoryReadError } from '@shared/files'
-import { PortRequestError } from '@shared/port-rpc'
+import { PortRequestError, type PortError } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import { formatCollisionFilename, sanitizeInboxFilename } from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { DEFAULT_INBOX_DIR_NAME, type RemoteInboxSettings } from '@shared/settings'
 import type { LogFn } from '../agent-host/storage'
 import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from './data-lane'
-import { collectZipEntries, streamZipEntries, type ZipInputTarget } from './zip-stream'
+import {
+  ZipArchiveError,
+  collectZipEntries,
+  isZipPermissionError,
+  streamZipEntries,
+  type ResolvedZipEntry,
+  type ZipInputTarget,
+} from './zip-stream'
 
 const CHUNK_BYTES = 64 * 1024
 const MAX_CONTROL_FRAME_BYTES = 16 * 1024
@@ -330,8 +337,28 @@ export class HostFileTransferService {
     }
 
     const abort = new AbortController()
-    const entries = await collectZipEntries(targets, abort.signal).catch(() => null)
-    if (!entries || entries.length === 0) {
+    let entries: ResolvedZipEntry[]
+    try {
+      entries = await collectZipEntries(targets, abort.signal)
+    } catch (error) {
+      if (error instanceof ZipArchiveError) {
+        request.reject({
+          code: isZipPermissionError(error) ? 'forbidden' : 'internal',
+          message: error.message,
+          data: { archivePath: error.archivePath, errno: error.code },
+        })
+      } else {
+        request.reject({
+          code: isZipPermissionError(error) ? 'forbidden' : 'internal',
+          message:
+            error instanceof Error && error.message
+              ? error.message
+              : 'Unable to read files for archive',
+        })
+      }
+      return
+    }
+    if (entries.length === 0) {
       request.reject({ code: 'not_found', message: 'No readable files found for archive' })
       return
     }
@@ -363,10 +390,18 @@ export class HostFileTransferService {
       }
     } catch (error) {
       if (!stream.closed) {
-        void stream.cancel({
-          code: 'internal',
-          message: error instanceof Error ? error.message : 'Archive stream failed',
-        })
+        const portError: PortError =
+          error instanceof ZipArchiveError
+            ? {
+                code: isZipPermissionError(error) ? 'forbidden' : 'internal',
+                message: error.message,
+                data: { archivePath: error.archivePath, errno: error.code },
+              }
+            : {
+                code: isZipPermissionError(error) ? 'forbidden' : 'internal',
+                message: error instanceof Error ? error.message : 'Archive stream failed',
+              }
+        void stream.cancel(portError)
       }
     }
   }

@@ -2,6 +2,7 @@
 // Streams files and directories straight from disk with constant memory overhead and supports
 // immediate cancellation when the remote consumer aborts a download.
 
+import type { Dirent, Stats } from 'node:fs'
 import { lstat, open, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -40,10 +41,50 @@ export interface ZipInputTarget {
   archiveName: string
 }
 
-interface ResolvedZipEntry {
+export interface ResolvedZipEntry {
   archivePath: string
   fsPath: string | null // null for directory entries
   mtimeMs: number
+}
+
+export interface ZipCollectFs {
+  stat?: (fsPath: string) => Promise<Stats>
+  lstat?: (fsPath: string) => Promise<Stats>
+  readdir?: (fsPath: string, options: { withFileTypes: true }) => Promise<Dirent[]>
+}
+
+export interface CollectZipEntriesOptions {
+  fs?: ZipCollectFs
+}
+
+export class ZipArchiveError extends Error {
+  readonly code: string
+  readonly archivePath: string
+
+  constructor(message: string, options: { code: string; archivePath: string; cause?: unknown }) {
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined)
+    this.name = 'ZipArchiveError'
+    this.code = options.code
+    this.archivePath = options.archivePath
+  }
+}
+
+function errnoCode(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code
+    if (typeof code === 'string' && code.length > 0) return code
+  }
+  return undefined
+}
+
+function isMissingEntryError(error: unknown): boolean {
+  const code = errnoCode(error)
+  return code === 'ENOENT' || code === 'ENOTDIR'
+}
+
+export function isZipPermissionError(error: unknown): boolean {
+  const code = errnoCode(error)
+  return code === 'EACCES' || code === 'EPERM'
 }
 
 interface CentralDirRecord {
@@ -78,11 +119,18 @@ function sanitizeArchivePath(raw: string): string {
 /**
  * Expands files and directories into flat archive entries without reading file contents.
  * Symlinks are skipped to avoid directory cycles and escaping out of requested roots.
+ * Directory and metadata read errors fail fast instead of silently truncating the archive.
  */
 export async function collectZipEntries(
   targets: readonly ZipInputTarget[],
   signal?: AbortSignal,
+  options?: CollectZipEntriesOptions,
 ): Promise<ResolvedZipEntry[]> {
+  const statFn = options?.fs?.stat ?? stat
+  const lstatFn = options?.fs?.lstat ?? lstat
+  const readdirFn =
+    options?.fs?.readdir ??
+    ((fsPath: string, opts: { withFileTypes: true }) => readdir(fsPath, opts))
   const out: ResolvedZipEntry[] = []
   const seenNames = new Set<string>()
 
@@ -98,10 +146,21 @@ export async function collectZipEntries(
   const walk = async (fsPath: string, archivePrefix: string, depth: number): Promise<void> => {
     if (signal?.aborted) throw new Error('Archive cancelled')
     if (depth > MAX_ARCHIVE_DEPTH) return
-    const info = await lstat(fsPath).catch(() => null)
-    if (!info || info.isSymbolicLink()) return
     const clean = sanitizeArchivePath(archivePrefix)
     if (!clean) return
+    let info: Stats
+    try {
+      info = await lstatFn(fsPath)
+    } catch (error) {
+      if (signal?.aborted) throw new Error('Archive cancelled', { cause: error })
+      const code = errnoCode(error) ?? 'EIO'
+      throw new ZipArchiveError(`Failed to inspect "${clean}" (${code})`, {
+        code,
+        archivePath: clean,
+        cause: error,
+      })
+    }
+    if (info.isSymbolicLink()) return
 
     if (info.isFile()) {
       pushUnique({ archivePath: clean, fsPath, mtimeMs: info.mtimeMs })
@@ -109,8 +168,18 @@ export async function collectZipEntries(
     }
     if (!info.isDirectory()) return
 
-    const children = await readdir(fsPath, { withFileTypes: true }).catch(() => null)
-    if (!children) return
+    let children: Dirent[]
+    try {
+      children = await readdirFn(fsPath, { withFileTypes: true })
+    } catch (error) {
+      if (signal?.aborted) throw new Error('Archive cancelled', { cause: error })
+      const code = errnoCode(error) ?? 'EIO'
+      throw new ZipArchiveError(`Failed to read directory "${clean}" (${code})`, {
+        code,
+        archivePath: clean,
+        cause: error,
+      })
+    }
     children.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     if (children.length === 0) {
       pushUnique({ archivePath: `${clean}/`, fsPath: null, mtimeMs: info.mtimeMs })
@@ -125,20 +194,43 @@ export async function collectZipEntries(
 
   for (const target of targets) {
     if (signal?.aborted) throw new Error('Archive cancelled')
-    // Top-level targets use stat() so a top-level symlink explicitly selected by user still works.
-    const info = await stat(target.fsPath).catch(() => null)
-    if (!info) continue
     const base = sanitizeArchivePath(target.archiveName || path.basename(target.fsPath))
     if (!base) continue
+    // Top-level targets use stat() so a top-level symlink explicitly selected by user still works.
+    let info: Stats
+    try {
+      info = await statFn(target.fsPath)
+    } catch (error) {
+      if (signal?.aborted) throw new Error('Archive cancelled', { cause: error })
+      if (isMissingEntryError(error)) continue
+      const code = errnoCode(error) ?? 'EIO'
+      throw new ZipArchiveError(`Failed to inspect "${base}" (${code})`, {
+        code,
+        archivePath: base,
+        cause: error,
+      })
+    }
     if (info.isFile()) {
       pushUnique({ archivePath: base, fsPath: target.fsPath, mtimeMs: info.mtimeMs })
     } else if (info.isDirectory()) {
-      const children = await readdir(target.fsPath, { withFileTypes: true }).catch(() => [])
+      let children: Dirent[]
+      try {
+        children = await readdirFn(target.fsPath, { withFileTypes: true })
+      } catch (error) {
+        if (signal?.aborted) throw new Error('Archive cancelled', { cause: error })
+        const code = errnoCode(error) ?? 'EIO'
+        throw new ZipArchiveError(`Failed to read directory "${base}" (${code})`, {
+          code,
+          archivePath: base,
+          cause: error,
+        })
+      }
       children.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
       if (children.length === 0) {
         pushUnique({ archivePath: `${base}/`, fsPath: null, mtimeMs: info.mtimeMs })
       } else {
         for (const child of children) {
+          if (signal?.aborted) throw new Error('Archive cancelled')
           if (child.isSymbolicLink()) continue
           await walk(path.join(target.fsPath, child.name), `${base}/${child.name}`, 1)
         }
@@ -243,20 +335,42 @@ export async function* streamZipEntries(
     const flags = isDir ? UTF8_ONLY_FLAGS : UTF8_AND_DATA_DESCRIPTOR_FLAGS
     const localHeaderOffset = offset
 
-    const header = buildLocalHeader(nameBytes, flags, dosTime, dosDate)
-    offset += header.byteLength
-    yield header
-
     let crc = 0
     let size = 0
 
     if (!isDir && entry.fsPath !== null) {
-      const handle = await open(entry.fsPath, 'r')
+      let handle
       try {
+        handle = await open(entry.fsPath, 'r')
+      } catch (error) {
+        if (signal?.aborted) throw new Error('Archive cancelled', { cause: error })
+        const code = errnoCode(error) ?? 'EIO'
+        throw new ZipArchiveError(`Failed to read file "${entry.archivePath}" (${code})`, {
+          code,
+          archivePath: entry.archivePath,
+          cause: error,
+        })
+      }
+      try {
+        const header = buildLocalHeader(nameBytes, flags, dosTime, dosDate)
+        offset += header.byteLength
+        yield header
+
         const buffer = Buffer.allocUnsafe(CHUNK_BYTES)
         for (;;) {
           if (signal?.aborted) throw new Error('Archive cancelled')
-          const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
+          let bytesRead: number
+          try {
+            ;({ bytesRead } = await handle.read(buffer, 0, buffer.length, null))
+          } catch (error) {
+            if (signal?.aborted) throw new Error('Archive cancelled', { cause: error })
+            const code = errnoCode(error) ?? 'EIO'
+            throw new ZipArchiveError(`Failed to read file "${entry.archivePath}" (${code})`, {
+              code,
+              archivePath: entry.archivePath,
+              cause: error,
+            })
+          }
           if (bytesRead === 0) break
           const slice = new Uint8Array(bytesRead)
           slice.set(buffer.subarray(0, bytesRead))
@@ -271,6 +385,10 @@ export async function* streamZipEntries(
       const desc = buildDataDescriptor(crc, size)
       offset += desc.byteLength
       yield desc
+    } else {
+      const header = buildLocalHeader(nameBytes, flags, dosTime, dosDate)
+      offset += header.byteLength
+      yield header
     }
 
     records.push({
