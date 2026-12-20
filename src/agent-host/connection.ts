@@ -782,6 +782,12 @@ export interface SessionOptions {
    */
   disableNativeComputerUse?: boolean
   /**
+   * Disables Codex's `features.default_mode_request_user_input` for delegated child sessions and
+   * non-top-level automated runs so workers cannot emit out-of-band async user-input cards directly
+   * to the user instead of reporting back to their parent session.
+   */
+  disableDefaultModeRequestUserInput?: boolean
+  /**
    * When true, allow loading/opening a session whose recorded model was deleted in a detached
    * readable state if the harness cannot reattach live on a fallback model.
    */

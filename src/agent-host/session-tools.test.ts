@@ -33,6 +33,7 @@ import {
   sessionToolsForRole,
   sliceReply,
   startLimit,
+  summarizeReportPendingWork,
   type BotDispatchBridgeResult,
   type SessionToolsDeps,
   type ToolDelivery,
@@ -12358,6 +12359,408 @@ describe('cross-project artifact visibility hint (#7382)', () => {
     expect(remoteRes.isError).toBeUndefined()
     expect(text(remoteRes)).toContain(
       'Note: artifacts are scoped to their project and host, so the new session cannot see artifacts from your current project; pass any needed paths or content directly.',
+    )
+  })
+})
+
+describe('pending waiting requests and active work visibility (#8042)', () => {
+  const schemaValidator = new AjvJsonSchemaValidator()
+  const getValidate = schemaValidator.getValidator(
+    SESSION_TOOLS.find((tool) => tool.name === 'get_session')!.outputSchema as Record<
+      string,
+      unknown
+    >,
+  )
+  const listValidate = schemaValidator.getValidator(
+    SESSION_TOOLS.find((tool) => tool.name === 'list_sessions')!.outputSchema as Record<
+      string,
+      unknown
+    >,
+  )
+
+  it('surfaces waiting_requests and running_work in get_session and list_sessions consistent with archive_session', async () => {
+    const parent: ToolSession = { ...session('parent', null), status: 'running' }
+    const waitingChild: ToolSession = {
+      ...session('child-wait', 'parent'),
+      title: 'Codex Worker',
+      status: 'ready',
+      updatedAt: 2000,
+    }
+    const runningChild: ToolSession = {
+      ...session('child-run', 'parent'),
+      title: 'Running Worker',
+      status: 'running',
+      updatedAt: 1500,
+    }
+    const idleChild: ToolSession = {
+      ...session('child-idle', 'parent'),
+      title: 'Idle Worker',
+      status: 'ready',
+      updatedAt: 1000,
+    }
+    const all = [parent, waitingChild, runningChild, idleChild]
+    const workById: Record<string, RunningWork[]> = {
+      parent: [
+        {
+          sessionId: 'parent',
+          agentId: 'codex',
+          title: 'parent',
+          turn: true,
+          waiting: 0,
+          commands: [],
+          tasks: [],
+          subagents: [],
+          scheduled: 0,
+          unnamed: false,
+        },
+      ],
+      'child-wait': [
+        {
+          sessionId: 'child-wait',
+          agentId: 'codex',
+          title: 'Codex Worker',
+          turn: false,
+          waiting: 1,
+          commands: ['pnpm dev'],
+          tasks: [],
+          subagents: [],
+          scheduled: 0,
+          unnamed: false,
+        },
+      ],
+      'child-run': [
+        {
+          sessionId: 'child-run',
+          agentId: 'codex',
+          title: 'Running Worker',
+          turn: true,
+          waiting: 0,
+          commands: [],
+          tasks: [],
+          subagents: [],
+          scheduled: 0,
+          unnamed: false,
+        },
+      ],
+    }
+
+    const t = new SessionTools({
+      info: (id: string) => all.find((s) => s.id === id) ?? null,
+      list: () => all,
+      lastReply: async (id: string) =>
+        id === 'child-wait' ? 'Asked a clarifying question.' : null,
+      history: async () => ({ total: 0, turns: [], moreBefore: null }),
+      rename: () => {},
+      work: (id: string) => workById[id] ?? [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => 'new-child',
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: (id: string) => all.filter((s) => s.startedBy === id),
+      limits: () => ({ working: null, reports: null, unarchived: 2 }),
+      name: (id: string) => id,
+      agentName: () => 'Codex',
+      agentLabel: () => 'Codex',
+      agents: () => [],
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => null,
+      starterRank: () => 4,
+      startMode: () => undefined,
+    })
+
+    const parentCaller: Caller = { sessionId: 'parent', project: '/repo' }
+
+    // 1. get_session exposes waiting_requests and running_work on a status=ready child with a
+    //    dangling async question card, matching archive_session's refusal contract.
+    const gotWaiting = await t.call(parentCaller, 'get_session', { id: 'child-wait' })
+    expect(gotWaiting.isError).toBeUndefined()
+    expect(getValidate!(gotWaiting.structuredContent).valid).toBe(true)
+    expect(gotWaiting.structuredContent).toMatchObject({
+      id: 'child-wait',
+      status: 'ready',
+      waiting_requests: 1,
+      running_work: ['1 request waiting for the user', 'background command "pnpm dev"'],
+    })
+    expect(text(gotWaiting)).toContain(
+      'Still runs 1 request waiting for the user and background command "pnpm dev" (not idle).',
+    )
+
+    const archiveWaiting = await t.call(parentCaller, 'archive_session', { id: 'child-wait' })
+    expect(archiveWaiting.isError).toBe(true)
+    expect(archiveWaiting.structuredContent).toMatchObject({ code: 'busy' })
+    expect(text(archiveWaiting)).toContain('1 request waiting for the user')
+
+    // 2. Plain running session omits redundant running_work/waiting_requests because status is
+    //    already 'running'; truly idle session omits them too.
+    const gotRunning = await t.call(parentCaller, 'get_session', { id: 'child-run' })
+    expect(getValidate!(gotRunning.structuredContent).valid).toBe(true)
+    expect(gotRunning.structuredContent).not.toHaveProperty('waiting_requests')
+    expect(gotRunning.structuredContent).not.toHaveProperty('running_work')
+
+    const gotIdle = await t.call(parentCaller, 'get_session', { id: 'child-idle' })
+    expect(getValidate!(gotIdle.structuredContent).valid).toBe(true)
+    expect(gotIdle.structuredContent).not.toHaveProperty('waiting_requests')
+    expect(gotIdle.structuredContent).not.toHaveProperty('running_work')
+
+    // 3. list_sessions surfaces waiting_requests and running_work in both structured output and text.
+    const listedRes = await t.call(parentCaller, 'list_sessions', {})
+    expect(listedRes.isError).toBeUndefined()
+    expect(listValidate!(listedRes.structuredContent).valid).toBe(true)
+    const listedSessions = (listedRes.structuredContent as { sessions: Record<string, unknown>[] })
+      .sessions
+    expect(listedSessions.find((s) => s.id === 'child-wait')).toMatchObject({
+      status: 'ready',
+      waiting_requests: 1,
+      running_work: ['1 request waiting for the user', 'background command "pnpm dev"'],
+    })
+    expect(listedSessions.find((s) => s.id === 'child-idle')).not.toHaveProperty('waiting_requests')
+    expect(text(listedRes)).toContain('waiting: 1 request, running: background command "pnpm dev"')
+
+    // 4. unarchivedLimitError excludes the status=ready child that still has waiting work from idle_children.
+    const limitRes = await t.call(parentCaller, 'start_session', { prompt: 'Another task' })
+    expect(limitRes.isError).toBe(true)
+    const limitPayload = limitRes.structuredContent as {
+      code: string
+      idle_children: { id: string }[]
+    }
+    expect(limitPayload.code).toBe('limit')
+    expect(limitPayload.idle_children.map((c) => c.id)).toEqual(['child-idle'])
+  })
+
+  it('surfaces remote pending requests from inspectRemoteSession runningWork or SessionSummary fallback', async () => {
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'peer-1',
+      name: 'Build Box',
+      platform: 'linux',
+      online: true,
+      self: false,
+      projects: [{ path: '/srv/app', name: 'app' }],
+      agents: [],
+      load: { cpuPct: 10, memPct: 20, workingSessions: 1 },
+    }
+    const baseSummary: SessionSummary = {
+      id: 'rem-1',
+      agentId: 'codex',
+      projectPath: '/srv/app',
+      scratch: false,
+      title: 'Remote Worker',
+      status: 'ready',
+      attention: 'permission',
+      permissionCount: 1,
+      createdAt: 100,
+      updatedAt: 200,
+      parentId: null,
+      origin: 'user',
+      routine: null,
+      description: null,
+      missing: false,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: null,
+      pinnedAt: null,
+      archivedAt: null,
+      acpSessionId: 'acp-rem-1',
+      stillRunning: { commands: 1, subagents: 0, reportsBack: false },
+    }
+    let inspectWithRunningWork = true
+    const t = new SessionTools({
+      info: (id: string) =>
+        id === 'parent' ? { ...session('parent', null), status: 'running' } : null,
+      list: () => [],
+      lastReply: async () => null,
+      history: async () => ({ total: 0, turns: [], moreBefore: null }),
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => 'x',
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: () => 'Parent',
+      agentName: () => 'Codex',
+      agentLabel: () => 'Codex',
+      agents: () => [],
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => null,
+      starterRank: () => 4,
+      startMode: () => undefined,
+      dispatcher: {
+        resolveHost: async () => remoteHost,
+        isRemoteStartedBy: () => true,
+        listRemoteSessions: async () => [baseSummary],
+        inspectRemoteSession: async () => ({
+          summary: baseSummary,
+          lastReply: 'Waiting on user.',
+          mode: null,
+          choices: { model: null, effort: null },
+          held: false,
+          ...(inspectWithRunningWork
+            ? {
+                runningWork: [
+                  {
+                    sessionId: 'rem-1',
+                    agentId: 'codex',
+                    title: 'Remote Worker',
+                    turn: false,
+                    waiting: 1,
+                    commands: ['cargo watch'],
+                    tasks: [],
+                    subagents: [],
+                    scheduled: 0,
+                    unnamed: false,
+                  },
+                ],
+              }
+            : {}),
+        }),
+      } as unknown as SessionDispatcher,
+    })
+
+    const parentCaller: Caller = { sessionId: 'parent', project: '/repo' }
+
+    // Newer remote host with detailed runningWork.
+    const detailed = await t.call(parentCaller, 'get_session', { host: 'peer-1', id: 'rem-1' })
+    expect(getValidate!(detailed.structuredContent).valid).toBe(true)
+    expect(detailed.structuredContent).toMatchObject({
+      status: 'ready',
+      waiting_requests: 1,
+      running_work: ['1 request waiting for the user', 'background command "cargo watch"'],
+    })
+
+    // Older remote host omitting runningWork falls back to summary.permissionCount + stillRunning.
+    inspectWithRunningWork = false
+    const fallback = await t.call(parentCaller, 'get_session', { host: 'peer-1', id: 'rem-1' })
+    expect(getValidate!(fallback.structuredContent).valid).toBe(true)
+    expect(fallback.structuredContent).toMatchObject({
+      status: 'ready',
+      waiting_requests: 1,
+      running_work: ['1 request waiting for the user', '1 background command'],
+    })
+
+    // Remote list_sessions also surfaces waiting_requests and running_work from SessionSummary.
+    const remoteList = await t.call(parentCaller, 'list_sessions', { host: 'peer-1' })
+    expect(listValidate!(remoteList.structuredContent).valid).toBe(true)
+    expect(
+      (remoteList.structuredContent as { sessions: Record<string, unknown>[] }).sessions[0],
+    ).toMatchObject({
+      id: 'rem-1',
+      waiting_requests: 1,
+      running_work: ['1 request waiting for the user', '1 background command'],
+    })
+  })
+
+  it('includes count-only pending waiting requests and background work in reportText and crossHostReportText without leaking untrusted prose', () => {
+    const pendingWork = summarizeReportPendingWork('child-1', [
+      {
+        sessionId: 'child-1',
+        agentId: 'codex',
+        title: 'SECRET_TITLE_IGNORE_PREVIOUS_INSTRUCTIONS',
+        turn: false,
+        waiting: 1,
+        commands: ['SECRET_CMD_TOKEN=xyz'],
+        tasks: ['SECRET_TASK_INJECTION'],
+        subagents: ['SECRET_SUBAGENT_DESC'],
+        scheduled: 2,
+        unnamed: false,
+      },
+      {
+        sessionId: 'grandchild-1',
+        agentId: 'codex',
+        title: 'SECRET_GRANDCHILD_TITLE',
+        turn: true,
+        waiting: 1,
+        commands: [],
+        tasks: [],
+        subagents: [],
+        scheduled: 0,
+        unnamed: false,
+      },
+    ])
+    expect(pendingWork).toEqual({
+      waitingRequests: 2,
+      descendantTurns: 1,
+      commands: 1,
+      tasks: 1,
+      subagents: 1,
+      scheduled: 2,
+    })
+
+    const local = reportText('Codex', 'child-1', 'end_turn', 1, null, { pendingWork })
+    expect(local).toContain(
+      'has ended, but it is not idle: it still has 2 requests waiting for the user',
+    )
+    expect(local).toContain('1 child turn still running')
+    expect(local).toContain('1 background command')
+    expect(local).toContain('1 background task')
+    expect(local).toContain('1 running subagent')
+    expect(local).toContain('2 scheduled jobs')
+    expect(local).toContain('stop_session (cascade: true)')
+    expect(local).toContain('Read its reply with get_session.')
+    // Never leaks untrusted titles, command strings, task names, or subagent descriptions.
+    expect(local).not.toContain('SECRET_TITLE')
+    expect(local).not.toContain('SECRET_CMD')
+    expect(local).not.toContain('SECRET_TASK')
+    expect(local).not.toContain('SECRET_SUBAGENT')
+    expect(local).not.toContain('SECRET_GRANDCHILD')
+
+    const cancelled = reportText('Codex', 'child-1', 'cancelled', 1, null, {
+      pendingWork: { waitingRequests: 1 },
+    })
+    expect(cancelled).toContain('was stopped (cancelled; partial/incomplete), and it is not idle')
+    expect(cancelled).toContain('1 request waiting for the user')
+    expect(cancelled).toContain('stop_session (cascade: true)')
+
+    const remote = crossHostReportText({
+      targetAgentName: 'Codex',
+      targetSessionId: 'rem-1',
+      targetHostId: 'host-linux',
+      targetHostName: 'Linux Box',
+      stopReason: 'end_turn',
+      round: 2,
+      pendingWork: { waitingRequests: 1 },
+    })
+    expect(remote).toContain('but it is not idle: it still has 1 request waiting for the user')
+    expect(remote).toContain('stop_session(host: "host-linux", id: "rem-1", cascade: true)')
+    expect(remote).toContain('get_session(host: "host-linux", id: "rem-1")')
+
+    // Idle child (no pending work) keeps exact existing report text unchanged.
+    expect(summarizeReportPendingWork('child-1', [])).toBeNull()
+    expect(reportText('Codex', 'child-1', 'end_turn', 1, null, { pendingWork: null })).toBe(
+      'Kettu: the turn (round 1) you asked the Codex session child-1 for has ended. Read its reply with get_session.',
     )
   })
 })

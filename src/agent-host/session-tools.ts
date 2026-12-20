@@ -10,6 +10,7 @@ import type {
   RunningWork,
   SessionSummary,
   SessionUsageItem,
+  StillRunning,
   TurnWaitState,
 } from '@shared/agent-host'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
@@ -31,6 +32,7 @@ import {
 } from '@shared/bots'
 import {
   resolveToolAgentStatus,
+  summarizeReportPendingWork,
   type AgentToolProviderReadiness,
   type HostBridgeTarget,
   type HostTargetProject,
@@ -40,6 +42,7 @@ import {
   type RemoteToolMarkReadResult,
   type RemoteToolSwitchAgentResult,
   type RemoteToolUnarchiveResult,
+  type ReportPendingWork,
 } from '@shared/host-dispatch'
 import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
 import type { Platform } from '@shared/platform'
@@ -154,6 +157,10 @@ export interface ToolSession {
   status: SessionStatus
   /** Live model-wait / stream-retry progress when the running turn is waiting on the model. */
   modelWait?: TurnWaitState | null
+  /** Pending requests waiting for user input, approval, or decision (0/omitted when none). */
+  waitingRequests?: number
+  /** Active background work snapshot when detailed `RunningWork` entries are unavailable. */
+  stillRunning?: StillRunning | null
   /** 会话失败或工作树被删除时的具体错误原因。 */
   error?: string | null
   /** 会话关联的工作树及分支已被删除，无法继续在原工作树执行。 */
@@ -962,6 +969,16 @@ const INFO: Record<string, Schema> = {
   title: { type: 'string' },
   agent: { type: 'string' },
   status: { type: 'string', enum: [...TOOL_STATUSES] },
+  waiting_requests: {
+    type: 'integer',
+    minimum: 1,
+    description: 'Pending requests waiting for user input, approval, or decision.',
+  },
+  running_work: {
+    type: 'array',
+    items: { type: 'string' },
+    description: 'Active background work or pending user requests keeping this session busy.',
+  },
   error: { type: 'string' },
   worktree_gone: { type: 'boolean' },
   worktree_path: { type: 'string' },
@@ -2397,14 +2414,102 @@ function modelsText(models: readonly OfferedModel[]): string {
     .join(', ')
 }
 
+interface SessionActiveWork {
+  waitingRequests: number
+  runningWork: string[]
+}
+
+/**
+ * Summarizes pending user requests and active background/descendant work for `get_session` and
+ * `list_sessions`, matching `archive_session`'s `workNames` contract while omitting redundant
+ * `'its turn'` when `session.status` already reports a working status.
+ */
+function sessionActiveWork(
+  session: Pick<ToolSession, 'id' | 'status' | 'waitingRequests' | 'stillRunning'>,
+  work?: readonly RunningWork[],
+): SessionActiveWork {
+  const skipOwnTurn = WORKING.has(session.status)
+  if (work !== undefined) {
+    let ownWaitingFromWork = 0
+    let descendantWaiting = 0
+    const runningWork: string[] = []
+    for (const item of work) {
+      const own = item.sessionId === session.id
+      const where = own ? '' : ` in "${item.title ?? 'Untitled session'}"`
+      if (item.turn && !(own && skipOwnTurn)) runningWork.push(own ? 'its turn' : `a turn${where}`)
+      if (item.waiting > 0) {
+        if (own) ownWaitingFromWork += item.waiting
+        else descendantWaiting += item.waiting
+        runningWork.push(
+          `${count(item.waiting, 'request', 'requests')} waiting for the user${where}`,
+        )
+      }
+      for (const name of item.commands) runningWork.push(`background command "${name}"${where}`)
+      for (const name of item.tasks) runningWork.push(`background task "${name}"${where}`)
+      for (const name of item.subagents) runningWork.push(`subagent "${name}"${where}`)
+      if (item.scheduled > 0) {
+        runningWork.push(`${count(item.scheduled, 'scheduled job', 'scheduled jobs')}${where}`)
+      }
+      if (item.unnamed) runningWork.push(`background work${where}`)
+    }
+    const extraOwnWaiting = Math.max(0, (session.waitingRequests ?? 0) - ownWaitingFromWork)
+    if (extraOwnWaiting > 0) {
+      if (ownWaitingFromWork === 0) {
+        runningWork.unshift(`${count(extraOwnWaiting, 'request', 'requests')} waiting for the user`)
+      } else {
+        const totalOwn = ownWaitingFromWork + extraOwnWaiting
+        const idx = runningWork.findIndex((entry) => entry.endsWith(' waiting for the user'))
+        if (idx >= 0) {
+          runningWork[idx] = `${count(totalOwn, 'request', 'requests')} waiting for the user`
+        }
+      }
+    }
+    const waitingRequests =
+      Math.max(ownWaitingFromWork, session.waitingRequests ?? 0) + descendantWaiting
+    return { waitingRequests, runningWork }
+  }
+  const waitingRequests = Math.max(0, session.waitingRequests ?? 0)
+  const runningWork: string[] = []
+  if (waitingRequests > 0) {
+    runningWork.push(`${count(waitingRequests, 'request', 'requests')} waiting for the user`)
+  }
+  const still = session.stillRunning
+  if (still) {
+    if (still.commands > 0) {
+      runningWork.push(count(still.commands, 'background command', 'background commands'))
+    }
+    if ((still.monitors ?? 0) > 0) {
+      runningWork.push(count(still.monitors!, 'background monitor', 'background monitors'))
+    }
+    if (still.subagents > 0) {
+      runningWork.push(count(still.subagents, 'running subagent', 'running subagents'))
+    }
+    if ((still.scheduled ?? 0) > 0) {
+      runningWork.push(count(still.scheduled!, 'scheduled job', 'scheduled jobs'))
+    }
+    if (still.unnamed) {
+      runningWork.push('background work')
+    }
+  }
+  return { waitingRequests, runningWork }
+}
+
 function sessionLine(
   session: ToolSession,
   callerId: string,
-  extra?: { hostName?: string; showProject?: boolean },
+  extra?: { hostName?: string; showProject?: boolean; activeWork?: SessionActiveWork },
 ): string {
+  const activeWork = extra?.activeWork
+  const nonWaitingWork = activeWork
+    ? activeWork.runningWork.filter((item) => !item.includes('waiting for the user'))
+    : []
   const details = [
     `agent: ${session.agentId}`,
     `status: ${toolStatus(session.status)}`,
+    ...(activeWork && activeWork.waitingRequests > 0
+      ? [`waiting: ${count(activeWork.waitingRequests, 'request', 'requests')}`]
+      : []),
+    ...(nonWaitingWork.length > 0 ? [`running: ${listed(nonWaitingWork)}`] : []),
     ...(extra?.hostName ? [`host: ${extra.hostName}`] : []),
     ...(extra?.showProject && session.projectPath
       ? [`project: ${basenameOf(session.projectPath)}`]
@@ -2451,14 +2556,20 @@ function infoOf(
   remote?: { hostId: string | null; hostName: string },
   now = Date.now(),
   resolvedPermission?: Pick<ResolvedToolMode, 'nativeMode' | 'permission'>,
+  activeWork?: SessionActiveWork,
 ): Record<string, unknown> {
   const isRemote = remote !== undefined && remote.hostId !== null
   const wait = session.status === 'running' ? (session.modelWait ?? null) : null
+  const effectiveWork = activeWork ?? sessionActiveWork(session)
   return {
     id: session.id,
     title: titleOf(session),
     agent: session.agentId,
     status: toolStatus(session.status),
+    ...(effectiveWork.waitingRequests > 0
+      ? { waiting_requests: effectiveWork.waitingRequests }
+      : {}),
+    ...(effectiveWork.runningWork.length > 0 ? { running_work: effectiveWork.runningWork } : {}),
     ...(wait
       ? {
           model_wait: {
@@ -2518,6 +2629,8 @@ function summaryToToolSession(
     agentId: summary.agentId,
     status: summary.status,
     ...(summary.status === 'running' && summary.modelWait ? { modelWait: summary.modelWait } : {}),
+    ...(summary.permissionCount > 0 ? { waitingRequests: summary.permissionCount } : {}),
+    ...(summary.stillRunning ? { stillRunning: summary.stillRunning } : {}),
     ...(error ? { error } : {}),
     ...(worktreeGone ? { worktreeGone: true } : {}),
     ...(activeWorktree ? { worktreePath: activeWorktree.cwd ?? activeWorktree.path } : {}),
@@ -2594,6 +2707,10 @@ export class SessionTools {
 
   constructor(private readonly deps: SessionToolsDeps) {
     this.now = deps.now ?? Date.now
+  }
+
+  private localWork(sessionId: string): RunningWork[] | undefined {
+    return typeof this.deps.work === 'function' ? this.deps.work(sessionId) : undefined
   }
 
   private startFailureKey(ownerId: string, hostId: string | null, agentId: AgentId): string {
@@ -3872,8 +3989,24 @@ export class SessionTools {
     const matching =
       match === '' ? all : all.filter((session) => folded(titleOf(session)).includes(match))
     const listed = matching.slice(0, limit)
+    const activeWorkById = new Map<string, SessionActiveWork>(
+      listed.map((session) => [
+        session.id,
+        sessionActiveWork(session, remoteMeta ? undefined : this.localWork(session.id)),
+      ]),
+    )
     const sessions = listed.map((session) =>
-      infoOf(session, ownerId, undefined, undefined, undefined, remoteMeta),
+      infoOf(
+        session,
+        ownerId,
+        undefined,
+        undefined,
+        undefined,
+        remoteMeta,
+        undefined,
+        undefined,
+        activeWorkById.get(session.id),
+      ),
     )
     const scopeSuffix = remoteMeta
       ? ` on "${remoteMeta.hostName}"`
@@ -3896,6 +4029,7 @@ export class SessionTools {
               sessionLine(session, ownerId, {
                 ...(remoteMeta ? { hostName: remoteMeta.hostName } : {}),
                 showProject,
+                activeWork: activeWorkById.get(session.id),
               }),
             )
             .join('\n')}`
@@ -3921,6 +4055,7 @@ export class SessionTools {
     let choices: ToolChoices
     let remoteMeta: { hostId: string | null; hostName: string } | undefined
     let selfContextUsage: SessionContextUsage | null | undefined
+    let inspectedRunningWork: RunningWork[] | undefined
 
     if (remoteHost && remoteHost.hostId) {
       const rawTargetId = id(o, true)!
@@ -3948,6 +4083,7 @@ export class SessionTools {
           ? (this.deps.botWorkPermission?.(session.id, remoteHost.hostId) ?? null)
           : null)
       choices = inspected.choices
+      inspectedRunningWork = inspected.runningWork
       remoteMeta = { hostId: remoteHost.hostId, hostName: remoteHost.name }
       const botId = this.callerBot(caller)
       if (botId) await this.guardBot(caller, botId, session, remoteHost, 'read')
@@ -3977,6 +4113,10 @@ export class SessionTools {
     }
 
     const resolvedMode = resolveToolSessionPermission(current, sessionPermission)
+    const activeWork = sessionActiveWork(
+      session,
+      remoteMeta ? inspectedRunningWork : this.localWork(session.id),
+    )
     const slice = whole === null ? null : sliceReply(whole, replyOffset, replyLimit)
     const cut = slice !== null && slice.nextOffset !== null
     const hostSuffix = remoteMeta ? `, host: ${remoteMeta.hostName}` : ''
@@ -3987,6 +4127,10 @@ export class SessionTools {
       session.worktreeGone && !session.error?.toLowerCase().includes('worktree')
         ? ' Worktree and branch were removed.'
         : ''
+    const activeWorkSuffix =
+      activeWork.runningWork.length > 0
+        ? ` Still runs ${listed(activeWork.runningWork)}${WORKING.has(session.status) ? '' : ' (not idle)'}.`
+        : ''
     const now = this.now()
     const waitSuffix =
       session.status === 'running' && session.modelWait
@@ -3996,7 +4140,7 @@ export class SessionTools {
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
       `${toolStatus(session.status)}${waitSuffix}${session.archived ? ', archived' : ''}` +
       `${resolvedMode.text}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
-      `${errorSuffix}${worktreeSuffix}`
+      `${activeWorkSuffix}${errorSuffix}${worktreeSuffix}`
     let text = header
     if (slice !== null) {
       if (slice.text === '') {
@@ -4028,6 +4172,7 @@ export class SessionTools {
         remoteMeta,
         now,
         resolvedMode,
+        activeWork,
       ),
       ...(selfContextUsage !== undefined ? { context_usage: selfContextUsage } : {}),
       ...(slice !== null
@@ -4074,10 +4219,20 @@ export class SessionTools {
         )
         return result(
           `Renamed session ${updated.id} on "${remoteHost.name}" to "${value}".`,
-          infoOf(updated, ownerId, undefined, undefined, undefined, {
-            hostId: remoteHost.hostId,
-            hostName: remoteHost.name,
-          }),
+          infoOf(
+            updated,
+            ownerId,
+            undefined,
+            undefined,
+            undefined,
+            {
+              hostId: remoteHost.hostId,
+              hostName: remoteHost.name,
+            },
+            undefined,
+            undefined,
+            sessionActiveWork(updated, inspected.runningWork),
+          ),
         )
       } catch (error) {
         mapHostError(error)
@@ -4097,13 +4252,37 @@ export class SessionTools {
     else this.deps.rename(session.id, normalized)
     const updated = this.deps.info(session.id) ?? session
     const actual = titleOf(updated)
+    const updatedWork = sessionActiveWork(updated, this.localWork(updated.id))
     if (!ownSession && actual !== normalized && updated.title !== null) {
       return result(
         `Kept the user's title "${actual}" for session ${updated.id} (user titles take precedence over agent renames of other sessions).`,
-        infoOf(updated, ownerId),
+        infoOf(
+          updated,
+          ownerId,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          updatedWork,
+        ),
       )
     }
-    return result(`Renamed session ${updated.id} to "${actual}".`, infoOf(updated, ownerId))
+    return result(
+      `Renamed session ${updated.id} to "${actual}".`,
+      infoOf(
+        updated,
+        ownerId,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        updatedWork,
+      ),
+    )
   }
 
   private async archive(caller: Caller, o: Args): Promise<CallToolResult> {
@@ -5471,7 +5650,12 @@ export class SessionTools {
       ? 'You already have'
       : `Parent session ${options?.parentId ?? ''} already has`
     const idleAll = localStarted
-      .filter((session) => !session.archived && !WORKING.has(session.status))
+      .filter(
+        (session) =>
+          !session.archived &&
+          !WORKING.has(session.status) &&
+          sessionActiveWork(session, this.localWork(session.id)).runningWork.length === 0,
+      )
       .sort(
         (a, b) =>
           b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id),
@@ -7515,11 +7699,49 @@ export function formatReportFailureSuffix(
     : ` (reason: ${sanitized.reason})`
 }
 
+export { summarizeReportPendingWork, type ReportPendingWork }
+
+/**
+ * Formats a count-only `ReportPendingWork` snapshot into a safe plain-English clause for parent
+ * wake-up reports (never interpolating untrusted titles, commands, or agent prose).
+ */
+function formatReportPendingWork(pending?: ReportPendingWork | null): string {
+  if (!pending) return ''
+  const parts: string[] = []
+  if (pending.waitingRequests > 0) {
+    parts.push(`${count(pending.waitingRequests, 'request', 'requests')} waiting for the user`)
+  }
+  if ((pending.descendantTurns ?? 0) > 0) {
+    parts.push(`${count(pending.descendantTurns!, 'child turn', 'child turns')} still running`)
+  }
+  if ((pending.commands ?? 0) > 0) {
+    parts.push(count(pending.commands!, 'background command', 'background commands'))
+  }
+  if ((pending.tasks ?? 0) > 0) {
+    parts.push(count(pending.tasks!, 'background task', 'background tasks'))
+  }
+  if ((pending.monitors ?? 0) > 0) {
+    parts.push(count(pending.monitors!, 'background monitor', 'background monitors'))
+  }
+  if ((pending.subagents ?? 0) > 0) {
+    parts.push(count(pending.subagents!, 'running subagent', 'running subagents'))
+  }
+  if ((pending.scheduled ?? 0) > 0) {
+    parts.push(count(pending.scheduled!, 'scheduled job', 'scheduled jobs'))
+  }
+  if (pending.unnamed) {
+    parts.push('background work')
+  }
+  return listed(parts)
+}
+
 /**
  * What a session is told when a turn it asked a started session for ends. It goes in as a user
  * message, so it holds nothing another agent wrote, not even the title it may give its session:
  * the reply is read through get_session. When a turn fails with a reliably classified allowlisted
  * reason, only that enum category and an explicit-source RFC 3339 retry-after timestamp are added.
+ * When pending user requests or active background work remain, only count-based summaries are
+ * added so the parent never mistakes a waiting session for an idle one.
  */
 export function reportText(
   agent: string,
@@ -7527,13 +7749,22 @@ export function reportText(
   stopReason: StopReason | null,
   round?: number,
   failure?: SessionEndedFailure | null,
-  options?: { timeZone?: string; now?: number },
+  options?: { timeZone?: string; now?: number; pendingWork?: ReportPendingWork | null },
 ): string {
   const turnLabel =
     typeof round === 'number' && Number.isSafeInteger(round) && round >= 1
       ? `the turn (round ${round})`
       : 'the turn'
+  const pendingSummary = formatReportPendingWork(options?.pendingWork)
   if (stopReason === 'cancelled') {
+    if (pendingSummary !== '') {
+      return (
+        `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for was stopped (cancelled; partial/incomplete), ` +
+        `and it is not idle: it still has ${pendingSummary}. ` +
+        'Do not treat it as completed or modify shared files until remaining work ends or you stop it with stop_session (cascade: true); ' +
+        'inspect with get_session if relevant.'
+      )
+    }
     return (
       `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for was stopped (cancelled; partial/incomplete). ` +
       'Do not treat it as completed or start duplicate follow-up work unless needed; inspect with get_session if relevant.'
@@ -7547,6 +7778,14 @@ export function reportText(
         : stopReason === null
           ? `failed${formatReportFailureSuffix(failure, options)}`
           : 'ended at a limit'
+  if (pendingSummary !== '') {
+    return (
+      `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for ${how}, ` +
+      `but it is not idle: it still has ${pendingSummary}. ` +
+      'Do not assume it is finished or modify shared files until that resolves or you stop it with stop_session (cascade: true). ' +
+      'Read its reply with get_session.'
+    )
+  }
   return (
     `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for ${how}. ` +
     'Read its reply with get_session.'
@@ -7555,7 +7794,7 @@ export function reportText(
 
 /**
  * Formats a cross-host sub-session completion or failure report using the same allowlisted failure
- * summary rules as local `reportText`.
+ * and count-only pending-work summary rules as local `reportText`.
  */
 export function crossHostReportText(
   params: {
@@ -7566,6 +7805,7 @@ export function crossHostReportText(
     stopReason: StopReason | null
     round?: number
     failure?: SessionEndedFailure | null
+    pendingWork?: ReportPendingWork | null
   },
   options?: { timeZone?: string; now?: number },
 ): string {
@@ -7573,7 +7813,18 @@ export function crossHostReportText(
     typeof params.round === 'number' && Number.isSafeInteger(params.round) && params.round >= 1
       ? `the turn (round ${params.round})`
       : 'the turn'
+  const pendingSummary = formatReportPendingWork(params.pendingWork)
   if (params.stopReason === 'cancelled') {
+    if (pendingSummary !== '') {
+      return (
+        `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+        `on host "${params.targetHostName}" (${params.targetHostId}) for was stopped (cancelled; partial/incomplete), ` +
+        `and it is not idle: it still has ${pendingSummary}. ` +
+        'Do not treat it as completed or modify shared files until remaining work ends or you stop it with ' +
+        `stop_session(host: "${params.targetHostId}", id: "${params.targetSessionId}", cascade: true); ` +
+        `inspect with get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}") if relevant.`
+      )
+    }
     return (
       `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
       `on host "${params.targetHostName}" (${params.targetHostId}) for was stopped (cancelled; partial/incomplete). ` +
@@ -7589,6 +7840,16 @@ export function crossHostReportText(
         : params.stopReason === null
           ? `failed${formatReportFailureSuffix(params.failure, options)}`
           : 'ended at a limit'
+  if (pendingSummary !== '') {
+    return (
+      `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+      `on host "${params.targetHostName}" (${params.targetHostId}) for ${how}, ` +
+      `but it is not idle: it still has ${pendingSummary}. ` +
+      'Do not assume it is finished or modify shared files until that resolves or you stop it with ' +
+      `stop_session(host: "${params.targetHostId}", id: "${params.targetSessionId}", cascade: true). ` +
+      `Read its reply with get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}").`
+    )
+  }
   return (
     `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
     `on host "${params.targetHostName}" (${params.targetHostId}) for ${how}. ` +

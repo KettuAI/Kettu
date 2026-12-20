@@ -18,6 +18,7 @@ import {
   type AgentConnection,
   type PromptBlock,
   type PromptOptions,
+  type SessionOptions,
   type SessionTarget,
 } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -53,6 +54,11 @@ function blocksText(blocks: readonly PromptBlock[]): string {
 function createFakeConnection(steering: boolean) {
   let seq = 0
   const targets = new Map<string, SessionTarget>()
+  const openedOptions: {
+    acpSessionId: string
+    cwd: string
+    options: SessionOptions | undefined
+  }[] = []
   const prompts: {
     acpSessionId: string
     text: string
@@ -81,10 +87,12 @@ function createFakeConnection(steering: boolean) {
     unregister(acpSessionId: string) {
       targets.delete(acpSessionId)
     },
-    async newSession() {
+    async newSession(cwd: string, options?: SessionOptions) {
       seq += 1
+      const sessionId = `acp-${seq}`
+      openedOptions.push({ acpSessionId: sessionId, cwd, options })
       return {
-        sessionId: `acp-${seq}`,
+        sessionId,
         config: [
           {
             id: 'mode',
@@ -155,6 +163,7 @@ function createFakeConnection(steering: boolean) {
   return {
     connection,
     targets,
+    openedOptions,
     prompts,
     steers,
     cancels,
@@ -1553,5 +1562,179 @@ describe('inter-session directive vs passive notification framing (#8045)', () =
       ),
     ).toBe(true)
     fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('disables default-mode user input on delegated child sessions and surfaces dangling async questions in parent reports and get_session (#8042)', async () => {
+    const { sessions, fake } = setup(false)
+    await sessions.load()
+
+    // 1. Top-level user session keeps default-mode user input enabled.
+    const parent = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      title: 'Parent Codex',
+      prompt: [{ type: 'text', text: 'Coordinate work' }],
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    expect(fake.openedOptions[0]?.options?.disableDefaultModeRequestUserInput).toBeUndefined()
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(parent.id)).session.status).toBe('ready'),
+    )
+
+    // 2. Detached top-level session also keeps default-mode user input enabled.
+    const detachedId = await sessions.startFromTool(parent.id, {
+      prompt: 'Independent top-level chat',
+      options: {},
+      report: false,
+      detach: true,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(fake.openedOptions[1]?.options?.disableDefaultModeRequestUserInput).toBeUndefined()
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(detachedId)).session.status).toBe('ready'),
+    )
+
+    // 3. Delegated child sessions (local start_session and cross-host remoteStartedBy) receive
+    //    disableDefaultModeRequestUserInput: true.
+    const remoteChild = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Remote delegated task' }],
+      remoteStartedBy: { hostId: 'peer-1', sessionId: 'remote-parent' },
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    expect(fake.openedOptions[2]?.options?.disableDefaultModeRequestUserInput).toBe(true)
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(remoteChild.id)).session.status).toBe('ready'),
+    )
+
+    const childId = await sessions.startFromTool(parent.id, {
+      prompt: 'Inspect workspace',
+      options: {},
+      report: true,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(4))
+    const childPrompt = fake.prompts[3]!
+    expect(fake.openedOptions[3]?.options?.disableDefaultModeRequestUserInput).toBe(true)
+
+    // 4. Even if a delegated child leaves a non-blocking async user-input card open when its turn
+    //    ends, the parent wake-up report and get_session/list_sessions warn that it is not idle.
+    const childTarget = fake.targets.get(childPrompt.acpSessionId)!
+    const questionController = new AbortController()
+    const questionPromise = childTarget.requestPermission(
+      {
+        toolCallId: 'async-q-1',
+        toolEntryId: 't:async-q-1',
+        output: {
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id: 't:async-q-1',
+                title: 'request_user_input_async',
+                toolKind: 'other',
+                status: 'completed',
+                content: [],
+                locations: [],
+                permission: null,
+                permissionResult: null,
+                question: 'Which approach should I take?',
+              },
+            },
+          ],
+          effects: [],
+        },
+        options: [{ id: 'cancel', name: 'Skip', kind: 'reject_once' }],
+        questions: [
+          {
+            question: 'Which approach should I take?',
+            header: 'Approach',
+            multiSelect: false,
+            allowsText: true,
+            secret: false,
+            options: [{ label: 'Option A' }, { label: 'Option B' }],
+          },
+        ],
+        nonBlocking: true,
+      },
+      questionController.signal,
+    )
+    childPrompt.done.resolve({ stopReason: 'end_turn' })
+
+    // Parent wakes with a report warning that child-1 is NOT idle and has 1 request waiting.
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(5))
+    const parentReport = fake.prompts[4]!.text
+    expect(parentReport).toContain(`Codex session ${childId} for has ended, but it is not idle`)
+    expect(parentReport).toContain('1 request waiting for the user')
+    expect(parentReport).toContain('stop_session (cascade: true)')
+    fake.prompts[4]!.done.resolve({ stopReason: 'end_turn' })
+
+    // SessionTools.get_session, list_sessions, and archive_session agree on the waiting state.
+    const tools = new SessionTools({
+      info: (id) => sessions.sessionInfo(id),
+      list: (projectPath) => sessions.toolSessions(projectPath),
+      lastReply: (id) => sessions.lastReply(id),
+      history: async () => ({ total: 0, turns: [], moreBefore: null }),
+      rename: () => {},
+      work: (id) => sessions.runningWork([id]),
+      archiveAfterTurn: () => {},
+      archiveNow: async (id, byAgent) => {
+        await sessions.archiveByAgent(id, byAgent)
+      },
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => 'unused',
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: (id) => sessions.toolChoices(id),
+      held: (id) => sessions.firstHeld(id),
+      send: async () => ({ delivered: 'sent' }),
+      stop: (id, cascade) => sessions.stopFromTool(id, cascade),
+      started: (id) => sessions.startedBy(id),
+      limits: () => ({ working: null, reports: null, unarchived: null }),
+      name: (id) => sessions.toolName(id),
+      agentName: (id) => sessions.agentName(id),
+      agentLabel: () => 'Codex',
+      agents: () => [],
+      roles: async () => [],
+      role: async () => null,
+      mode: (id) => sessions.toolMode(id),
+      starterRank: () => 4,
+      startMode: () => undefined,
+    } as SessionToolsDeps)
+
+    const parentCaller = { sessionId: parent.id, project: '/repo' }
+    const got = await tools.call(parentCaller, 'get_session', { id: childId })
+    expect(got.isError).toBeUndefined()
+    expect(got.structuredContent).toMatchObject({
+      id: childId,
+      status: 'ready',
+      waiting_requests: 1,
+      running_work: ['1 request waiting for the user'],
+    })
+    expect((got.content[0] as { text: string }).text).toContain(
+      'Still runs 1 request waiting for the user (not idle).',
+    )
+
+    const archiveDenied = await tools.call(parentCaller, 'archive_session', { id: childId })
+    expect(archiveDenied.isError).toBe(true)
+    expect(archiveDenied.structuredContent).toMatchObject({ code: 'busy' })
+
+    // Once the pending async question is withdrawn/settled, get_session clears waiting_requests
+    // and archive_session succeeds.
+    questionController.abort(new Error('withdrawn'))
+    await expect(questionPromise).rejects.toThrow('withdrawn')
+
+    const gotAfter = await tools.call(parentCaller, 'get_session', { id: childId })
+    expect(gotAfter.structuredContent).not.toHaveProperty('waiting_requests')
+    expect(gotAfter.structuredContent).not.toHaveProperty('running_work')
+
+    const archiveOk = await tools.call(parentCaller, 'archive_session', { id: childId })
+    expect(archiveOk.isError).toBeUndefined()
   })
 })

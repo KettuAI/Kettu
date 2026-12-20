@@ -17,6 +17,7 @@ import { countHostWorkingSessions, type BotWorkVisibility } from '@shared/bots'
 import {
   ACTIVE_DISPATCH_STATUSES,
   resolveToolAgentStatus,
+  summarizeReportPendingWork,
   toHostTargetProject,
   type HostBridgeAnswer,
   type HostBridgeCall,
@@ -34,6 +35,7 @@ import {
   type RemoteToolStopResult,
   type RemoteToolSwitchAgentResult,
   type RemoteToolUnarchiveResult,
+  type ReportPendingWork,
 } from '@shared/host-dispatch'
 import type { ModeRank, WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -122,6 +124,7 @@ export interface SessionDispatcherDeps {
     round: number
     failureReason?: SessionFailureReason
     retryAt?: number
+    pendingWork?: ReportPendingWork | null
   }): Promise<void>
   /** Creates a local session, for a manual delegation to another local project. */
   createLocalSession(params: {
@@ -1799,7 +1802,7 @@ export class SessionDispatcher {
           settled.outcome,
           settled.stopReason,
           settled.errorText,
-          { failure: settled.failure },
+          { failure: settled.failure, summary },
         )
       }
       return
@@ -1841,18 +1844,27 @@ export class SessionDispatcher {
     outcome: 'completed' | 'failed' | 'stopped',
     stopReason: StopReason | null,
     errorText: string | null,
-    options?: { deliverReport?: boolean; failure?: SessionEndedFailure | null },
+    options?: {
+      deliverReport?: boolean
+      failure?: SessionEndedFailure | null
+      summary?: SessionSummary | null
+    },
   ): Promise<void> {
     let excerpt: string | undefined
+    let inspected: RemoteSessionInspect | null = null
     if (outcome === 'completed') {
-      const inspected = await this.inspectRemoteSession(
-        item.targetHostId,
-        item.targetSessionId,
-      ).catch(() => null)
+      inspected = await this.inspectRemoteSession(item.targetHostId, item.targetSessionId).catch(
+        () => null,
+      )
       if (inspected?.lastReply) {
         excerpt = clampLine(inspected.lastReply, MAX_SUMMARY_CHARS)
       }
     }
+    const latestSummary = inspected?.summary ?? options?.summary ?? null
+    const pendingWork = summarizeReportPendingWork(item.targetSessionId, inspected?.runningWork, {
+      waitingRequests: latestSummary?.permissionCount,
+      stillRunning: latestSummary?.stillRunning,
+    })
 
     // 1. Write or update the origin's completion or failure card, for manual and agent dispatches.
     if (item.kind === 'manual' || item.id.startsWith('rdisp-')) {
@@ -1902,6 +1914,7 @@ export class SessionDispatcher {
                 ...(failure.retryAt !== undefined ? { retryAt: failure.retryAt } : {}),
               }
             : {}),
+          ...(pendingWork ? { pendingWork } : {}),
         })
         .catch((error: unknown) => {
           this.deps.log(

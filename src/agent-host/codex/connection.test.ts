@@ -9185,6 +9185,47 @@ describe('Follow Codex local config inheritance and permission enforcement (#737
     })
   })
 
+  it('disables default_mode_request_user_input when disableDefaultModeRequestUserInput is set while keeping top-level sessions enabled (#8042)', async () => {
+    const { server, connection } = await connect()
+
+    // 1. Delegated child sessions explicitly turn off `default_mode_request_user_input` across
+    //    start, resume, and fork while keeping `mcp_tool_list_changed` enabled.
+    const child = await connection.newSession('/project', {
+      disableDefaultModeRequestUserInput: true,
+    })
+    await connection.resumeSession('thread-child', '/project', {
+      disableDefaultModeRequestUserInput: true,
+    })
+    await connection.forkSession(child.sessionId, '/project', {
+      disableDefaultModeRequestUserInput: true,
+    })
+    for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
+      expect(server.sent(method)[0]).toMatchObject({
+        config: {
+          features: {
+            default_mode_request_user_input: false,
+            mcp_tool_list_changed: true,
+          },
+        },
+      })
+    }
+
+    // 2. Top-level interactive sessions (option omitted/false) keep `default_mode_request_user_input: true`.
+    const topLevel = await connection.newSession('/project', {})
+    await connection.resumeSession('thread-top', '/project', {})
+    await connection.forkSession(topLevel.sessionId, '/project', {})
+    for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
+      expect(server.sent(method)[1]).toMatchObject({
+        config: {
+          features: {
+            default_mode_request_user_input: true,
+            mcp_tool_list_changed: true,
+          },
+        },
+      })
+    }
+  })
+
   it('resolves defaultMode from config/read while ignoring untrusted project layers', async () => {
     const { server, connection } = await connect()
     server.on('config/read', () => ({
