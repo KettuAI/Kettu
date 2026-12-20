@@ -7,7 +7,7 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js'
 import { KETTU_BUILTIN_GROUPS, type BuiltinMcpFilter } from '@shared/kettu-builtin'
-import { GUIDE_TOOL } from '../guide/guide'
+import { GUIDE_TOOL, kettuSkills } from '../guide/guide'
 import { answerOf, DeviceBrowserCalls } from '../device-browser'
 import { isThreadEntry } from '@shared/thread'
 import type { MarketTools } from '../marketplace/publish-tools'
@@ -3141,6 +3141,58 @@ describe('browser and terminal lifecycle guidance (#5907)', () => {
     expect(byName.get('terminal_run')).toContain('ordinary one-shot commands')
     expect(byName.get('terminal_run')).toContain('reusing the previous idle terminal')
     expect(byName.get('terminal_stop')).toContain('close temporary agent terminals')
+  })
+})
+
+describe('on-demand browser verification guidance (#7489)', () => {
+  it('recommends browser verification only for visible UI/interaction changes and lets project AGENTS.md override', async () => {
+    const service = await everythingOn()
+
+    for (const skills of [true, false]) {
+      const prompt = service.guidePrompt(skills, 'all', false, true)
+      expect(prompt).toContain('visible UI rendering or user interaction')
+      expect(prompt).toContain('browser_navigate')
+      expect(prompt).toContain('AGENTS.md')
+      expect(prompt).toContain('take precedence')
+      expect(prompt).not.toContain('even a small change')
+      expect(prompt).not.toContain('check it rather than report that you did not')
+    }
+
+    const { instructions } = await rpc<{ instructions?: string }>(service, 'initialize', INITIALIZE)
+    expect(instructions).toContain('visible UI or interaction changes')
+    expect(instructions).toContain('AGENTS.md')
+    expect(instructions).not.toContain('check it unasked')
+
+    const browserGuide = await rpc<CallToolResult>(service, 'tools/call', {
+      name: GUIDE_TOOL,
+      arguments: { topic: 'browser' },
+    })
+    const browserBody = browserGuide.content
+      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n')
+    expect(browserBody).toContain('visible UI rendering or user interaction')
+    expect(browserBody).toContain('AGENTS.md')
+    expect(browserBody).toContain('take precedence')
+    expect(browserBody).not.toContain('Use it without being asked')
+
+    const browserSkill = kettuSkills({
+      computer: false,
+      memory: false,
+      market: false,
+      extensions: false,
+      suggest: false,
+      passwords: false,
+    }).find((skill) => skill.name === 'kettu-browser')
+    expect(browserSkill?.description).toContain('visible UI rendering or user interaction')
+    expect(browserSkill?.description).toContain('AGENTS.md')
+    expect(browserSkill?.description).not.toContain('before you finish')
+
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    const navigateDesc = tools.find((tool) => tool.name === 'browser_navigate')?.description ?? ''
+    expect(navigateDesc).toContain('visible UI or interaction changes')
+    expect(navigateDesc).toContain('AGENTS.md')
+    expect(navigateDesc).not.toContain('Check changed web pages here')
   })
 })
 
