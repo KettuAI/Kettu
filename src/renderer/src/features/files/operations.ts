@@ -15,12 +15,13 @@ import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { hostPlatform, isWeb } from '@renderer/lib/platform'
 import {
+  clipboardMatchesProject,
   closeRemoved,
   followMoves,
   loadFiles,
   openFile,
+  resolveClipboardHost,
   useFilesStore,
-  type FileClipboard,
 } from '@renderer/stores/files'
 import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useWebHostStore } from '@renderer/stores/web-host'
@@ -28,6 +29,7 @@ import { hostFilePath, isLocalProject as isLocalProjectFor } from './file-locati
 import { folderOf, joinPath, nameOf, outermost } from './paths'
 
 export { hostFilePath } from './file-location'
+export { clipboardMatchesProject } from '@renderer/stores/files'
 
 /** Whether `projectPath` lives on this computer and runs in the desktop app. */
 export function isLocalProject(projectPath: string): boolean {
@@ -60,8 +62,13 @@ export async function createEntry(
   return true
 }
 
-/** Renames or moves one file or folder; its open tabs follow. */
-export async function renameEntry(projectPath: string, from: string, to: string): Promise<boolean> {
+/** Renames or moves one file or folder; open tabs, clipboard, and reviews follow. */
+export async function renameEntry(
+  projectPath: string,
+  from: string,
+  to: string,
+  hostId?: string | null,
+): Promise<boolean> {
   if (from === to) return true
   try {
     await host('files.rename', { projectPath, from, to })
@@ -69,7 +76,10 @@ export async function renameEntry(projectPath: string, from: string, to: string)
     failed(error)
     return false
   }
-  followMoves(projectPath, [{ from, to }])
+  followMoves(projectPath, [{ from, to }], {
+    hostId,
+    platform: resolveTargetHostPlatform(projectPath, hostId),
+  })
   await loadFiles(projectPath, { queue: true })
   return true
 }
@@ -91,10 +101,12 @@ async function runMoveEntries(
     )
     return { moved: [], failed: true }
   }
+  const targetPlatform = resolveTargetHostPlatform(projectPath, hostId)
+  const syncOptions = { hostId, platform: targetPlatform }
   try {
     const arrived = await host('files.move', { projectPath, paths: outer, folder })
     const moves = resolveMovedPairs(outer, folder, arrived)
-    followMoves(projectPath, moves)
+    followMoves(projectPath, moves, syncOptions)
     if (moves.length > 0) await loadFiles(projectPath, { queue: true })
     return { moved: arrived, failed: false }
   } catch (error) {
@@ -106,7 +118,6 @@ async function runMoveEntries(
   }
   // Older paired remote hosts predate atomic `files.move`; pre-check duplicate destination names
   // using the target host's path rules before falling back to per-entry `files.rename`.
-  const targetPlatform = resolveTargetHostPlatform(projectPath, hostId)
   if (findDuplicateBatchMoveTarget(outer, folder, targetPlatform) !== null) {
     toast(i18n.t('files:tree.taken'))
     return { moved: [], failed: true }
@@ -124,7 +135,7 @@ async function runMoveEntries(
     }
   }
   if (failure !== null) failed(failure)
-  followMoves(projectPath, moves)
+  followMoves(projectPath, moves, syncOptions)
   if (moves.length > 0 || failure !== null) await loadFiles(projectPath, { queue: true })
   return { moved: moves.map(({ to }) => to), failed: failure !== null }
 }
@@ -214,7 +225,7 @@ function resolveTargetHostPlatform(
     return webHost?.platform ?? inferPlatformFromPath(projectPath) ?? hostPlatform()
   }
 
-  return hostPlatform()
+  return inferPlatformFromPath(projectPath) ?? hostPlatform()
 }
 
 type ResolvedHostId = { ok: true; hostId: string | null } | { ok: false }
@@ -224,26 +235,6 @@ function normalizeHostId(hostId: unknown): ResolvedHostId {
   if (typeof hostId !== 'string') return { ok: false }
   const trimmed = hostId.trim()
   return trimmed.length > 0 ? { ok: true, hostId: trimmed } : { ok: false }
-}
-
-function resolveClipboardHost(projectPath: string, explicitHostId?: string | null): ResolvedHostId {
-  const fromPath = hostOfPath(projectPath)
-  if (fromPath !== null) {
-    if (explicitHostId !== undefined) {
-      const explicit = normalizeHostId(explicitHostId)
-      if (!explicit.ok || explicit.hostId !== fromPath) return { ok: false }
-    }
-    return { ok: true, hostId: fromPath }
-  }
-  if (explicitHostId !== undefined) return normalizeHostId(explicitHostId)
-  const fromBotWorkspace = botWorkspaceHost(projectPath)
-  if (fromBotWorkspace !== null) return { ok: true, hostId: fromBotWorkspace }
-  if (isWeb) {
-    const webHost = useWebHostStore.getState?.().host
-    if (!webHost) return { ok: true, hostId: null }
-    return normalizeHostId(webHost.id)
-  }
-  return { ok: true, hostId: null }
 }
 
 /**
@@ -257,26 +248,6 @@ export function clipboardHostId(
 ): string | null {
   const resolved = resolveClipboardHost(projectPath, explicitHostId)
   return resolved.ok ? resolved.hostId : null
-}
-
-/**
- * Whether `clipboard` belongs to the same host and project as `projectPath`. Cross-host entries
- * never match even when their host-native paths collide.
- */
-export function clipboardMatchesProject(
-  clipboard: FileClipboard | null,
-  projectPath: string,
-  hostId?: string | null,
-): clipboard is FileClipboard {
-  if (!clipboard) return false
-  const source = normalizeHostId(clipboard.hostId)
-  if (!source.ok) return false
-  const sourcePathHost = hostOfPath(clipboard.projectPath)
-  if (sourcePathHost !== null && sourcePathHost !== source.hostId) return false
-  const target = resolveClipboardHost(projectPath, hostId)
-  if (!target.ok) return false
-  if (source.hostId !== target.hostId) return false
-  return hostPath(clipboard.projectPath) === hostPath(projectPath)
 }
 
 /** Keeps the paths for a paste in the same project and host; a cut moves them when pasted. */
@@ -339,14 +310,10 @@ export async function deleteEntries(
     failed(error)
     return 'failed'
   }
-  closeRemoved(projectPath, outer)
-  const clipboard = useFilesStore.getState().clipboard
-  if (
-    clipboardMatchesProject(clipboard, projectPath, hostId) &&
-    clipboard.paths.some((p) => outer.includes(p))
-  ) {
-    useFilesStore.setState({ clipboard: null })
-  }
+  closeRemoved(projectPath, outer, {
+    hostId,
+    platform: resolveTargetHostPlatform(projectPath, hostId),
+  })
   await loadFiles(projectPath, { queue: true })
   return 'done'
 }

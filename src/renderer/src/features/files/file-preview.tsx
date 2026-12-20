@@ -731,6 +731,7 @@ export function FilePreview({
           <FileCommentPop
             key={`${activeDraftPop.tabId}:${activeDraftPop.range[0]}-${activeDraftPop.range[1]}`}
             panel={panel}
+            projectPath={projectPath}
             draftPath={activeDraftPop.tabId}
             path={activeDraftPop.displayPath}
             range={activeDraftPop.range}

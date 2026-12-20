@@ -990,11 +990,12 @@ export function shouldReloadHostBrowserDir(
   )
 }
 
+function splitRelativeTreeSegments(value: string): string[] {
+  return value.split('/').filter((segment) => segment !== '' && segment !== '.')
+}
+
 function normalizeRelativeTreePath(value: string): string {
-  return value
-    .split('/')
-    .filter((segment) => segment !== '' && segment !== '.')
-    .join('/')
+  return splitRelativeTreeSegments(value).join('/')
 }
 
 /**
@@ -1019,6 +1020,147 @@ function batchMoveTargetKey(value: string, platform?: Platform): string {
   if (platform === 'darwin') return value.normalize('NFC').toLowerCase()
   if (platform === 'win32') return value.toLowerCase()
   return value
+}
+
+/**
+ * Whether relative tree path `path` equals `folder` or lies inside it, honoring host platform
+ * case-folding (`win32`, `darwin`) and Unicode NFC normalization (`darwin`) segment by segment.
+ */
+export function isRelativePathWithin(path: string, folder: string, platform?: Platform): boolean {
+  const pathSegments = splitRelativeTreeSegments(path)
+  const folderSegments = splitRelativeTreeSegments(folder)
+  if (folderSegments.length === 0 || pathSegments.length < folderSegments.length) return false
+  for (let i = 0; i < folderSegments.length; i++) {
+    if (
+      batchMoveTargetKey(pathSegments[i]!, platform) !==
+      batchMoveTargetKey(folderSegments[i]!, platform)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Remaps `path` through `moves` when it equals or lies inside a moved path, preserving exact
+ * original casing and Unicode form for any untouched descendant segments.
+ */
+export function remapMovedRelativePath(
+  path: string,
+  moves: readonly { from: string; to: string }[],
+  platform?: Platform,
+): string {
+  if (moves.length === 0) return path
+  const pathSegments = splitRelativeTreeSegments(path)
+  if (pathSegments.length === 0) return path
+  for (const move of moves) {
+    const fromSegments = splitRelativeTreeSegments(move.from)
+    if (fromSegments.length === 0 || pathSegments.length < fromSegments.length) continue
+    let matched = true
+    for (let i = 0; i < fromSegments.length; i++) {
+      if (
+        batchMoveTargetKey(pathSegments[i]!, platform) !==
+        batchMoveTargetKey(fromSegments[i]!, platform)
+      ) {
+        matched = false
+        break
+      }
+    }
+    if (!matched) continue
+    const toSegments = splitRelativeTreeSegments(move.to)
+    return [...toSegments, ...pathSegments.slice(fromSegments.length)].join('/')
+  }
+  return path
+}
+
+function outermostRelativePaths(paths: readonly string[], platform?: Platform): string[] {
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const path of paths) {
+    const normalized = normalizeRelativeTreePath(path)
+    if (normalized === '') continue
+    const key = splitRelativeTreeSegments(normalized)
+      .map((segment) => batchMoveTargetKey(segment, platform))
+      .join('/')
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(normalized)
+  }
+  return unique.filter(
+    (path) =>
+      !unique.some((other) => other !== path && isRelativePathWithin(path, other, platform)),
+  )
+}
+
+/**
+ * Updates file clipboard entries to follow renamed or moved files and ancestor directories,
+ * deduplicating any entries that become nested under another entry in the clipboard.
+ */
+export function syncClipboardPathsForMoves(
+  paths: readonly string[],
+  moves: readonly { from: string; to: string }[],
+  platform?: Platform,
+): string[] {
+  if (paths.length === 0 || moves.length === 0) return [...paths]
+  let changed = false
+  const remapped = paths.map((path) => {
+    const next = remapMovedRelativePath(path, moves, platform)
+    if (next !== path) changed = true
+    return next
+  })
+  return changed ? outermostRelativePaths(remapped, platform) : [...paths]
+}
+
+/**
+ * Drops file clipboard entries deleted directly or nested inside any deleted ancestor directory
+ * so a later paste never moves or copies a new file created at the old path.
+ */
+export function pruneClipboardPathsForRemoval(
+  paths: readonly string[],
+  removed: readonly string[],
+  platform?: Platform,
+): string[] {
+  if (paths.length === 0 || removed.length === 0) return [...paths]
+  return paths.filter(
+    (path) => !removed.some((deleted) => isRelativePathWithin(path, deleted, platform)),
+  )
+}
+
+export type TreeEditTarget =
+  { kind: 'path'; path: string } | { kind: 'unchanged' } | { kind: 'empty' } | { kind: 'invalid' }
+
+/**
+ * Resolves a user-typed name in the project file tree for creating a new entry or renaming an
+ * existing entry. Checks whether the raw rename input matches the original filename before
+ * trimming so names starting or ending with spaces are never stripped on an unedited blur/Enter.
+ */
+export function resolveTreeEditTarget(
+  typed: string,
+  edit: { kind: 'new'; folder: string } | { kind: 'rename'; path: string },
+): TreeEditTarget {
+  if (edit.kind === 'rename') {
+    const slash = edit.path.lastIndexOf('/')
+    const originalName = edit.path.slice(slash + 1)
+    if (typed === originalName) return { kind: 'unchanged' }
+  }
+  const folder =
+    edit.kind === 'new'
+      ? edit.folder
+      : edit.path.lastIndexOf('/') < 0
+        ? ''
+        : edit.path.slice(0, edit.path.lastIndexOf('/'))
+  const segments = typed
+    .trim()
+    .split(/[\\/]/)
+    .filter((segment) => segment !== '')
+  if (segments.length === 0) return { kind: 'empty' }
+  if (segments.some((segment) => segment === '.' || segment === '..' || segment === '.git')) {
+    return { kind: 'invalid' }
+  }
+  const joined = segments.join('/')
+  const path = folder === '' ? joined : `${folder}/${joined}`
+  if (edit.kind === 'rename' && path === edit.path) return { kind: 'unchanged' }
+  return { kind: 'path', path }
 }
 
 /**

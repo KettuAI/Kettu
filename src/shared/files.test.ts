@@ -23,15 +23,20 @@ import {
   isHostFilePreviewDirty,
   isMarkdownPath,
   isMarkdownRendered,
+  isRelativePathWithin,
   mergeRootFileSearchResults,
   nextFilesDrawerOpenOnWidthChange,
+  pruneClipboardPathsForRemoval,
+  remapMovedRelativePath,
   resolveFileSearchTruncationNotice,
   resolveFileSearchView,
   resolveMovedPairs,
   resolveOpenFileTarget,
   resolveSettledFileSearch,
+  resolveTreeEditTarget,
   shouldReloadHostBrowserDir,
   shouldRestoreCutClipboard,
+  syncClipboardPathsForMoves,
   type FileContent,
   type HostBrowserDeleteTarget,
   type HostFsEntry,
@@ -1618,5 +1623,166 @@ describe('host file browser delete flow (#8026)', () => {
     expect(enFiles.hostBrowser.deletePermanentAction).toBeTruthy()
     expect('confirmDelete' in zhFiles.hostBrowser).toBe(false)
     expect('confirmDelete' in enFiles.hostBrowser).toBe(false)
+  })
+})
+
+describe('file tree path remapping and clipboard sync helpers (#7236, #7237)', () => {
+  it('checks relative path containment with platform case and Unicode rules', () => {
+    expect(isRelativePathWithin('src/note.txt', 'src', 'linux')).toBe(true)
+    expect(isRelativePathWithin('src/note.txt', 'src/note.txt', 'linux')).toBe(true)
+    expect(isRelativePathWithin('src2/note.txt', 'src', 'linux')).toBe(false)
+    expect(isRelativePathWithin('src/note.txt', '', 'win32')).toBe(false)
+
+    // Case-insensitive on Windows and macOS, case-sensitive on Linux.
+    expect(isRelativePathWithin('Src/Note.txt', 'src', 'win32')).toBe(true)
+    expect(isRelativePathWithin('Src/Note.txt', 'src', 'darwin')).toBe(true)
+    expect(isRelativePathWithin('Src/Note.txt', 'src', 'linux')).toBe(false)
+
+    // NFC/NFD equivalence folds on darwin only.
+    expect(isRelativePathWithin('caf\u00e9/note.txt', 'cafe\u0301', 'darwin')).toBe(true)
+    expect(isRelativePathWithin('caf\u00e9/note.txt', 'cafe\u0301', 'win32')).toBe(false)
+    expect(isRelativePathWithin('caf\u00e9/note.txt', 'cafe\u0301', 'linux')).toBe(false)
+
+    // Leading spaces in filenames are preserved rather than trimmed.
+    expect(isRelativePathWithin('dir/ hello.txt', 'dir/ hello.txt', 'win32')).toBe(true)
+    expect(isRelativePathWithin('dir/ hello.txt', 'dir/hello.txt', 'win32')).toBe(false)
+  })
+
+  it('remaps moved file and folder paths while keeping descendant segments intact', () => {
+    expect(
+      remapMovedRelativePath('src/note.txt', [{ from: 'src/note.txt', to: 'src/other.txt' }]),
+    ).toBe('src/other.txt')
+    expect(remapMovedRelativePath('src/deep/note.txt', [{ from: 'src', to: 'src2' }])).toBe(
+      'src2/deep/note.txt',
+    )
+    expect(remapMovedRelativePath('src2/note.txt', [{ from: 'src', to: 'renamed' }])).toBe(
+      'src2/note.txt',
+    )
+
+    // Platform case folding and darwin Unicode normalization do not slice UTF-16 lengths blindly.
+    expect(remapMovedRelativePath('Src/Sub/Note.txt', [{ from: 'src', to: 'lib' }], 'win32')).toBe(
+      'lib/Sub/Note.txt',
+    )
+    expect(remapMovedRelativePath('Src/Sub/Note.txt', [{ from: 'src', to: 'lib' }], 'linux')).toBe(
+      'Src/Sub/Note.txt',
+    )
+    expect(
+      remapMovedRelativePath('caf\u00e9/a.ts', [{ from: 'cafe\u0301', to: 'coffee' }], 'darwin'),
+    ).toBe('coffee/a.ts')
+    expect(remapMovedRelativePath('dir/ hello.txt', [{ from: 'dir', to: 'dir2' }], 'win32')).toBe(
+      'dir2/ hello.txt',
+    )
+  })
+
+  it('updates clipboard paths on rename/move and deduplicates newly nested entries', () => {
+    expect(
+      syncClipboardPathsForMoves(['src/note.txt'], [{ from: 'src/note.txt', to: 'src/other.txt' }]),
+    ).toEqual(['src/other.txt'])
+    expect(
+      syncClipboardPathsForMoves(['src/note.txt', 'other/a.txt'], [{ from: 'src', to: 'src2' }]),
+    ).toEqual(['src2/note.txt', 'other/a.txt'])
+    expect(syncClipboardPathsForMoves(['a', 'b'], [{ from: 'a', to: 'b/a' }])).toEqual(['b'])
+    expect(
+      syncClipboardPathsForMoves(['Src/Note.txt'], [{ from: 'src', to: 'src2' }], 'win32'),
+    ).toEqual(['src2/Note.txt'])
+    expect(
+      syncClipboardPathsForMoves(['Src/Note.txt'], [{ from: 'src', to: 'src2' }], 'linux'),
+    ).toEqual(['Src/Note.txt'])
+  })
+
+  it('prunes clipboard entries deleted directly or under a deleted ancestor directory', () => {
+    expect(pruneClipboardPathsForRemoval(['src/note.txt'], ['src'])).toEqual([])
+    expect(pruneClipboardPathsForRemoval(['src/sub/deep/note.txt'], ['src'])).toEqual([])
+    expect(pruneClipboardPathsForRemoval(['src/note.txt', 'keep/ok.txt'], ['src'])).toEqual([
+      'keep/ok.txt',
+    ])
+    expect(pruneClipboardPathsForRemoval(['src2/note.txt'], ['src'])).toEqual(['src2/note.txt'])
+    // Deleting a child inside a cut directory leaves the directory itself cut.
+    expect(pruneClipboardPathsForRemoval(['src'], ['src/note.txt'])).toEqual(['src'])
+    expect(pruneClipboardPathsForRemoval(['Src/Note.txt'], ['src'], 'win32')).toEqual([])
+    expect(pruneClipboardPathsForRemoval(['Src/Note.txt'], ['src'], 'linux')).toEqual([
+      'Src/Note.txt',
+    ])
+  })
+})
+
+describe('resolveTreeEditTarget (#7238)', () => {
+  it('treats unchanged rename inputs with leading or trailing spaces as unchanged no-ops', () => {
+    expect(resolveTreeEditTarget(' hello.txt', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'unchanged',
+    })
+    expect(resolveTreeEditTarget(' plain.txt', { kind: 'rename', path: ' plain.txt' })).toEqual({
+      kind: 'unchanged',
+    })
+    expect(resolveTreeEditTarget(' hello.txt', { kind: 'rename', path: 'src/ hello.txt' })).toEqual(
+      {
+        kind: 'unchanged',
+      },
+    )
+    expect(
+      resolveTreeEditTarget('trailing.txt ', { kind: 'rename', path: 'trailing.txt ' }),
+    ).toEqual({
+      kind: 'unchanged',
+    })
+    expect(resolveTreeEditTarget(' .env', { kind: 'rename', path: ' .env' })).toEqual({
+      kind: 'unchanged',
+    })
+  })
+
+  it('trims and validates genuinely edited rename inputs and new entry names safely', () => {
+    // Removing the leading space renames the file as expected.
+    expect(resolveTreeEditTarget('hello.txt', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'path',
+      path: 'hello.txt',
+    })
+    expect(resolveTreeEditTarget('hello.txt', { kind: 'rename', path: 'src/ hello.txt' })).toEqual({
+      kind: 'path',
+      path: 'src/hello.txt',
+    })
+    // Editing to a different name trims accidental edge whitespace.
+    expect(resolveTreeEditTarget(' world.txt', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'path',
+      path: 'world.txt',
+    })
+    // Whitespace-only or empty input is rejected cleanly.
+    expect(resolveTreeEditTarget('   ', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'empty',
+    })
+    expect(resolveTreeEditTarget('', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'empty',
+    })
+    expect(resolveTreeEditTarget('   ', { kind: 'new', folder: 'src' })).toEqual({
+      kind: 'empty',
+    })
+    // Reserved/unsafe path segments remain invalid.
+    expect(resolveTreeEditTarget('.', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'invalid',
+    })
+    expect(resolveTreeEditTarget('..', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'invalid',
+    })
+    expect(resolveTreeEditTarget('.git', { kind: 'new', folder: '' })).toEqual({
+      kind: 'invalid',
+    })
+    expect(resolveTreeEditTarget('a/../b', { kind: 'rename', path: 'foo.txt' })).toEqual({
+      kind: 'invalid',
+    })
+    // Normal filename with unchanged value or extra edge whitespace resolves to unchanged.
+    expect(resolveTreeEditTarget('foo.txt', { kind: 'rename', path: 'src/foo.txt' })).toEqual({
+      kind: 'unchanged',
+    })
+    expect(resolveTreeEditTarget(' foo.txt ', { kind: 'rename', path: 'src/foo.txt' })).toEqual({
+      kind: 'unchanged',
+    })
+    // Case-only rename still resolves to a path so the host can rename it.
+    expect(resolveTreeEditTarget('FOO.txt', { kind: 'rename', path: 'src/foo.txt' })).toEqual({
+      kind: 'path',
+      path: 'src/FOO.txt',
+    })
+    // New file creation trims edge whitespace.
+    expect(resolveTreeEditTarget(' new.ts ', { kind: 'new', folder: 'src' })).toEqual({
+      kind: 'path',
+      path: 'src/new.ts',
+    })
   })
 })

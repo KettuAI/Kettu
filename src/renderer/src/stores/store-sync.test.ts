@@ -17846,4 +17846,439 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
     })
   })
+
+  describe('file tree clipboard, review/draft sync, and leading-space rename guards (#7236, #7237, #7238)', () => {
+    it('follows cut clipboard on rename/move and clears cut/copy entries under deleted parent directories (#7236)', async () => {
+      const filesMod = await import('./files')
+      const hostsMod = await import('./hosts')
+      const opsMod = await import('@renderer/features/files/operations')
+
+      const projectPath = 'C:\\workspace\\proj-7236'
+      const otherProject = 'C:\\workspace\\proj-other-7236'
+      const LINUX_HOST = '11111111111111111111111111111111'
+      const linuxProject = `kettu-host:${LINUX_HOST}:/home/dev/proj-7236`
+      const prevHosts = hostsMod.useHostsStore.getState()
+
+      // Simulate on-disk file contents so we can assert NEW at the old path is never moved.
+      const disk = new Map<string, string>([['src/note.txt', 'OLD']])
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'files.rename') {
+          const { from, to } = params as { from: string; to: string }
+          for (const [path, content] of [...disk.entries()]) {
+            if (path === from || path.startsWith(`${from}/`)) {
+              disk.delete(path)
+              disk.set(`${to}${path.slice(from.length)}`, content)
+            }
+          }
+          return Promise.resolve(undefined)
+        }
+        if (method === 'files.move') {
+          const { paths, folder } = params as { paths: string[]; folder: string }
+          const arrived: string[] = []
+          for (const from of paths) {
+            const name = from.slice(from.lastIndexOf('/') + 1)
+            const to = folder === '' ? name : `${folder}/${name}`
+            for (const [path, content] of [...disk.entries()]) {
+              if (path === from || path.startsWith(`${from}/`)) {
+                disk.delete(path)
+                disk.set(`${to}${path.slice(from.length)}`, content)
+              }
+            }
+            arrived.push(to)
+          }
+          return Promise.resolve(arrived)
+        }
+        if (method === 'files.delete') {
+          const { paths } = params as { paths: string[] }
+          for (const removed of paths) {
+            for (const path of [...disk.keys()]) {
+              if (path === removed || path.startsWith(`${removed}/`)) disk.delete(path)
+            }
+          }
+          return Promise.resolve(undefined)
+        }
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [...disk.keys()], folders: ['out'], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      try {
+        filesMod.useFilesStore.setState({ clipboard: null })
+
+        // 1. Cut src/note.txt (OLD) -> rename to src/other.txt -> external creation of src/note.txt (NEW)
+        // -> paste into out must move OLD (src/other.txt -> out/other.txt) and never move NEW.
+        opsMod.putOnClipboard(projectPath, ['src/note.txt'], true)
+        expect(await opsMod.renameEntry(projectPath, 'src/note.txt', 'src/other.txt')).toBe(true)
+        expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+          projectPath,
+          paths: ['src/other.txt'],
+          cut: true,
+        })
+
+        disk.set('src/note.txt', 'NEW')
+        hostMock.mockClear()
+        expect(await opsMod.pasteInto(projectPath, 'out')).toEqual(['out/other.txt'])
+        expect(hostMock).toHaveBeenCalledWith('files.move', {
+          projectPath,
+          paths: ['src/other.txt'],
+          folder: 'out',
+        })
+        expect(disk.get('src/note.txt')).toBe('NEW')
+        expect(disk.get('out/other.txt')).toBe('OLD')
+        expect(disk.has('out/note.txt')).toBe(false)
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+
+        // 2. Cut src/note.txt (OLD) -> rename parent folder src -> src2 -> create new src/note.txt (NEW)
+        // -> paste into out moves src2/note.txt (OLD) and leaves NEW untouched.
+        disk.clear()
+        disk.set('src/note.txt', 'OLD')
+        opsMod.putOnClipboard(projectPath, ['src/note.txt'], true)
+        expect(await opsMod.renameEntry(projectPath, 'src', 'src2')).toBe(true)
+        expect(filesMod.useFilesStore.getState().clipboard?.paths).toEqual(['src2/note.txt'])
+
+        disk.set('src/note.txt', 'NEW')
+        hostMock.mockClear()
+        expect(await opsMod.pasteInto(projectPath, 'out')).toEqual(['out/note.txt'])
+        expect(hostMock).toHaveBeenCalledWith('files.move', {
+          projectPath,
+          paths: ['src2/note.txt'],
+          folder: 'out',
+        })
+        expect(disk.get('src/note.txt')).toBe('NEW')
+        expect(disk.get('out/note.txt')).toBe('OLD')
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+
+        // 3. Cut src/note.txt -> delete parent directory src -> clipboard clears completely;
+        // recreating src/note.txt (NEW) and pasting sends zero RPCs and never moves NEW.
+        disk.clear()
+        disk.set('src/note.txt', 'OLD')
+        opsMod.putOnClipboard(projectPath, ['src/note.txt'], true)
+        expect(await opsMod.deleteEntries(projectPath, ['src'], false)).toBe('done')
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+        expect(opsMod.canPaste(projectPath)).toBe(false)
+
+        disk.set('src/note.txt', 'NEW')
+        hostMock.mockClear()
+        expect(await opsMod.pasteInto(projectPath, 'out')).toEqual([])
+        expect(hostMock).not.toHaveBeenCalled()
+        expect(disk.get('src/note.txt')).toBe('NEW')
+
+        // 4. Copy clipboard under deleted parent directory is also cleared; sibling paths survive.
+        opsMod.putOnClipboard(projectPath, ['src/note.txt', 'src2/keep.txt'], false)
+        expect(await opsMod.deleteEntries(projectPath, ['src'], false)).toBe('done')
+        expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+          projectPath,
+          paths: ['src2/keep.txt'],
+          cut: false,
+        })
+
+        // 5. Cross-project and cross-host isolation: deleting in another project never touches clipboard.
+        opsMod.putOnClipboard(projectPath, ['src/note.txt'], true)
+        expect(await opsMod.deleteEntries(otherProject, ['src'], false)).toBe('done')
+        expect(filesMod.useFilesStore.getState().clipboard?.paths).toEqual(['src/note.txt'])
+
+        // 6. Platform case sensitivity: Windows folds case on delete, Linux keeps exact case.
+        opsMod.putOnClipboard(projectPath, ['Src/Note.txt'], true)
+        expect(await opsMod.deleteEntries(projectPath, ['src'], false)).toBe('done')
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+
+        hostsMod.useHostsStore.setState({
+          status: {
+            self: {
+              name: 'Local',
+              systemName: 'Local',
+              platform: 'darwin',
+              version: '0.1.87',
+              model: 'Mac',
+            },
+            hosts: [
+              {
+                id: LINUX_HOST,
+                publicKey: 'pk-linux',
+                name: 'Linux',
+                platform: 'linux',
+                version: '0.1.87',
+                addresses: [],
+                deviceName: 'Local',
+                addedAt: 1,
+                lastOnlineAt: 1,
+                removed: false,
+                connection: { state: 'online', peer: true, terminal: true },
+              },
+            ],
+            plainTextKey: false,
+            keyFailed: false,
+          },
+          kept: [],
+        })
+        opsMod.putOnClipboard(linuxProject, ['Src/Note.txt'], true)
+        expect(await opsMod.deleteEntries(linuxProject, ['src'], false)).toBe('done')
+        expect(filesMod.useFilesStore.getState().clipboard?.paths).toEqual(['Src/Note.txt'])
+        expect(await opsMod.deleteEntries(linuxProject, ['Src'], false)).toBe('done')
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+      } finally {
+        filesMod.useFilesStore.setState({ clipboard: null })
+        hostsMod.useHostsStore.setState({ status: prevHosts.status, kept: prevHosts.kept })
+      }
+    })
+
+    it('remaps pending file reviews and inline comment drafts on rename/move and prunes them on delete (#7237)', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+      const fileReviewsMod = await import('./file-reviews')
+      const opsMod = await import('@renderer/features/files/operations')
+      const fileQuoteMod = await import('@renderer/features/files/file-quote')
+      const multiRootMod = await import('@renderer/features/files/multi-root')
+      const reviewActionsMod = await import('@renderer/features/files/file-review-actions')
+
+      const mainRoot = '/workspace/proj-7237-a'
+      const attachedRoot = '/workspace/proj-7237-b'
+      const otherRoot = '/workspace/proj-7237-other'
+      const panel = 's-7237-main'
+      const otherPanel = 's-7237-other'
+
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'files.read') {
+          const { path } = params as { path: string }
+          return Promise.resolve({
+            kind: 'text',
+            path,
+            size: 14,
+            text: 'one\ntwo\nthree\n',
+            version: 'v1',
+            editable: true,
+          })
+        }
+        if (method === 'files.rename' || method === 'files.delete') {
+          return Promise.resolve(undefined)
+        }
+        if (method === 'files.move') {
+          const { paths, folder } = params as { paths: string[]; folder: string }
+          return Promise.resolve(
+            paths.map((p) => {
+              const name = p.slice(p.lastIndexOf('/') + 1)
+              return folder === '' ? name : `${folder}/${name}`
+            }),
+          )
+        }
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const baseSession: Omit<SessionSummary, 'id' | 'projectPath'> = {
+        agentId: 'claude-code',
+        scratch: false,
+        title: 'Review sync',
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 10,
+        parentId: null,
+        origin: 'user' as const,
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+      }
+
+      sessionsMod.useSessionsStore.getState().setAll([
+        { ...baseSession, id: panel, projectPath: mainRoot },
+        { ...baseSession, id: otherPanel, projectPath: otherRoot },
+      ])
+      viewMod.openSession(panel, mainRoot)
+      filesMod.notePanel(panel, mainRoot)
+      filesMod.notePanel(otherPanel, otherRoot)
+
+      try {
+        // 1. Open a.ts, add pending review on line 2 + inline comment draft DRAFT on line 3.
+        filesMod.openFile(mainRoot, 'a.ts', null, { fromPanel: true })
+        await flushMicrotasks()
+        const review = fileReviewsMod.addFileReview(panel, {
+          projectPath: mainRoot,
+          path: 'a.ts',
+          startLine: 2,
+          endLine: 2,
+          text: 'two',
+          comment: 'Rename target review',
+        })
+        fileReviewsMod.setReviewDraft(panel, 'a.ts', 3, 3, 'DRAFT', mainRoot)
+
+        // Seed another project's panel with the exact same relative path to verify strict isolation.
+        fileReviewsMod.addFileReview(otherPanel, {
+          projectPath: otherRoot,
+          path: 'a.ts',
+          startLine: 2,
+          endLine: 2,
+          text: 'other two',
+          comment: 'Other project review',
+        })
+        fileReviewsMod.setReviewDraft(otherPanel, 'a.ts', 3, 3, 'OTHER DRAFT', otherRoot)
+
+        // Rename a.ts -> b.ts via project file tree operation.
+        expect(await opsMod.renameEntry(mainRoot, 'a.ts', 'b.ts')).toBe(true)
+
+        // Open file tab, pending review item, prompt formatting, dock labels, and inline draft all follow b.ts.
+        expect(filesMod.useFilesStore.getState().open[mainRoot]?.[0]?.path).toBe('b.ts')
+        const updatedReviews = fileReviewsMod.reviewsOf(panel)
+        expect(updatedReviews).toHaveLength(1)
+        expect(updatedReviews[0]).toMatchObject({
+          id: review.id,
+          projectPath: mainRoot,
+          path: 'b.ts',
+          startLine: 2,
+          endLine: 2,
+          text: 'two',
+        })
+        const prompt = fileQuoteMod.formatFileReviewsPrompt(updatedReviews)
+        expect(prompt).toContain('`b.ts#L2`')
+        expect(prompt).not.toContain('`a.ts#L2`')
+        expect(reviewActionsMod.reviewDockRowLabels(updatedReviews[0]!).title).toBe('b.ts#L2')
+
+        expect(fileReviewsMod.getReviewDraft(panel, 'b.ts', 3, 3)).toBe('DRAFT')
+        // Newly created a.ts must not inherit ghost DRAFT from the renamed file.
+        expect(fileReviewsMod.getReviewDraft(panel, 'a.ts', 3, 3)).toBe('')
+
+        // Other project's review & draft remain completely untouched.
+        expect(fileReviewsMod.reviewsOf(otherPanel)[0]?.path).toBe('a.ts')
+        expect(fileReviewsMod.getReviewDraft(otherPanel, 'a.ts', 3, 3)).toBe('OTHER DRAFT')
+
+        // 2. Renaming a parent directory (dirA -> dirB) remaps reviews & drafts even when the tab is closed,
+        // while leaving sibling dirA2 untouched.
+        fileReviewsMod.addFileReview(panel, {
+          projectPath: mainRoot,
+          path: 'dirA/sub/x.ts',
+          startLine: 4,
+          endLine: 5,
+          text: 'nested',
+          comment: 'Nested review',
+        })
+        fileReviewsMod.setReviewDraft(panel, 'dirA/sub/x.ts', 6, 6, 'NESTED DRAFT')
+        fileReviewsMod.setReviewDraft(panel, 'dirA2/sub/x.ts', 6, 6, 'SIBLING DRAFT')
+
+        expect(await opsMod.renameEntry(mainRoot, 'dirA', 'dirB')).toBe(true)
+        expect(fileReviewsMod.reviewsOf(panel).map((item) => item.path)).toEqual([
+          'b.ts',
+          'dirB/sub/x.ts',
+        ])
+        expect(fileReviewsMod.getReviewDraft(panel, 'dirB/sub/x.ts', 6, 6)).toBe('NESTED DRAFT')
+        expect(fileReviewsMod.getReviewDraft(panel, 'dirA/sub/x.ts', 6, 6)).toBe('')
+        expect(fileReviewsMod.getReviewDraft(panel, 'dirA2/sub/x.ts', 6, 6)).toBe('SIBLING DRAFT')
+
+        // 3. Multi-root isolation: attached folder root vs primary project root sharing the same relative path.
+        const attachedTabId = multiRootMod.rootFileTabId(mainRoot, attachedRoot, 'dirB/sub/x.ts')
+        filesMod.openFile(mainRoot, 'dirB/sub/x.ts', null, { fromPanel: true, root: attachedRoot })
+        await flushMicrotasks()
+        fileReviewsMod.addFileReview(panel, {
+          projectPath: mainRoot,
+          root: attachedRoot,
+          path: 'dirB/sub/x.ts',
+          startLine: 1,
+          endLine: 1,
+          text: 'attached line',
+          comment: 'Attached review',
+        })
+        fileReviewsMod.setReviewDraft(panel, attachedTabId, 2, 2, 'ATTACHED DRAFT')
+
+        // Moving dirB in mainRoot must not alter attachedRoot's review or draft.
+        expect(await opsMod.moveEntries(mainRoot, ['dirB'], 'pkg')).toEqual(['pkg/dirB'])
+        expect(fileReviewsMod.getReviewDraft(panel, 'pkg/dirB/sub/x.ts', 6, 6)).toBe('NESTED DRAFT')
+        expect(fileReviewsMod.getReviewDraft(panel, attachedTabId, 2, 2)).toBe('ATTACHED DRAFT')
+        expect(
+          fileReviewsMod.reviewsOf(panel).find((item) => item.root === attachedRoot)?.path,
+        ).toBe('dirB/sub/x.ts')
+
+        // Renaming dirB -> dirC in attachedRoot updates attachedRoot's tab, review, and draft only.
+        expect(await opsMod.renameEntry(attachedRoot, 'dirB', 'dirC')).toBe(true)
+        const movedAttachedTabId = multiRootMod.rootFileTabId(
+          mainRoot,
+          attachedRoot,
+          'dirC/sub/x.ts',
+        )
+        expect(
+          fileReviewsMod.reviewsOf(panel).find((item) => item.root === attachedRoot)?.path,
+        ).toBe('dirC/sub/x.ts')
+        expect(fileReviewsMod.getReviewDraft(panel, movedAttachedTabId, 2, 2)).toBe(
+          'ATTACHED DRAFT',
+        )
+        expect(fileReviewsMod.getReviewDraft(panel, attachedTabId, 2, 2)).toBe('')
+        expect(
+          filesMod.useFilesStore
+            .getState()
+            .open[mainRoot]?.some(
+              (f) => f.path === movedAttachedTabId && f.relativePath === 'dirC/sub/x.ts',
+            ),
+        ).toBe(true)
+
+        // 4. Deleting a parent folder removes pending reviews (clearing hovered) and inline drafts under it
+        // so recreated files never show ghost drafts or stale badges.
+        const pkgReview = fileReviewsMod
+          .reviewsOf(panel)
+          .find((item) => !item.root && item.path === 'pkg/dirB/sub/x.ts')!
+        fileReviewsMod.hoverFileReview(pkgReview.id)
+        expect(await opsMod.deleteEntries(mainRoot, ['pkg'], false)).toBe('done')
+        expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBeNull()
+        expect(fileReviewsMod.getReviewDraft(panel, 'pkg/dirB/sub/x.ts', 6, 6)).toBe('')
+        expect(
+          fileReviewsMod
+            .reviewsOf(panel)
+            .some((item) => !item.root && item.path.startsWith('pkg/')),
+        ).toBe(false)
+        // Sibling and unrelated reviews/drafts stay intact.
+        expect(fileReviewsMod.getReviewDraft(panel, 'b.ts', 3, 3)).toBe('DRAFT')
+        expect(fileReviewsMod.getReviewDraft(panel, movedAttachedTabId, 2, 2)).toBe(
+          'ATTACHED DRAFT',
+        )
+      } finally {
+        fileReviewsMod.clearFileReviewsSession(panel)
+        fileReviewsMod.clearFileReviewsSession(otherPanel)
+      }
+    })
+
+    it('does not invoke files.rename when committing an unchanged leading-space filename (#7238)', async () => {
+      const { resolveTreeEditTarget } = await import('@shared/files')
+      const opsMod = await import('@renderer/features/files/operations')
+
+      const projectPath = '/workspace/proj-7238'
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.rename') return Promise.resolve(undefined)
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [' hello.txt'], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const commitRename = async (currentPath: string, rawInput: string): Promise<boolean> => {
+        const target = resolveTreeEditTarget(rawInput, { kind: 'rename', path: currentPath })
+        if (target.kind !== 'path') return false
+        return opsMod.renameEntry(projectPath, currentPath, target.path)
+      }
+
+      // Unchanged blur or Enter on ' hello.txt' and ' plain.txt' never issues files.rename.
+      hostMock.mockClear()
+      expect(await commitRename(' hello.txt', ' hello.txt')).toBe(false)
+      expect(await commitRename(' plain.txt', ' plain.txt')).toBe(false)
+      expect(await commitRename('sub/ hello.txt', ' hello.txt')).toBe(false)
+      expect(await commitRename(' hello.txt', '   ')).toBe(false)
+      expect(hostMock).not.toHaveBeenCalled()
+
+      // Explicitly editing ' hello.txt' to 'hello.txt' renames it on disk.
+      expect(await commitRename(' hello.txt', 'hello.txt')).toBe(true)
+      expect(hostMock).toHaveBeenCalledWith('files.rename', {
+        projectPath,
+        from: ' hello.txt',
+        to: 'hello.txt',
+      })
+    })
+  })
 })
