@@ -197,6 +197,7 @@ import type {
   MarketSkill,
   MarketSkillRepository,
   MarketSkills,
+  MarketSkillUsageResult,
   McpOAuth,
   SkillFilesResult,
   SkillSource,
@@ -2234,6 +2235,10 @@ export interface HostContract {
   }
   // 批量检查已安装托管技能（catalog / github / kettu）的上游更新。
   'market.checkSkillUpdates': { params: { ids?: string[] }; result: SkillUpdatesResult }
+  // Returns tracked Skill last-used timestamps and recent 7-day rollbackable Skill updates.
+  'market.skillUsage': { params: void; result: MarketSkillUsageResult }
+  // Rolls back a recently updated Skill to its previous version on disk.
+  'market.rollBackSkill': { params: { id: string }; result: MarketSkill }
   // 读取 Kettu 内置 kettu-* 技能列表、启停状态及文件内容。
   'market.builtinSkills': { params: void; result: BuiltinSkillsResult }
   // 列出当前主机各 Agent 终端 CLI 目录的受管 Skills 软链同步状态。
@@ -4666,6 +4671,8 @@ export const HOST_METHODS = [
   'market.previewLocalSkill',
   'market.importExternalSkill',
   'market.checkSkillUpdates',
+  'market.skillUsage',
+  'market.rollBackSkill',
   'market.builtinSkills',
   'market.skillTerminal',
   'market.setSkillTerminal',

@@ -224,6 +224,10 @@ export interface NativePluginRecord {
   installedVersion: string | null
   /** Previous working version retained for rollback on upgrade failure. */
   previousVersion: string | null
+  /** Epoch milliseconds when this native plugin was last updated on disk, or null. */
+  updatedAt?: number | null
+  /** True when the current version was restored via rollback rather than updated forward. */
+  rolledBack?: boolean
   /** Latest protocol-compatible version published on this plugin's release channel. */
   latestVersion?: string | null
   /** True when `installedVersion` is older than `latestVersion`. */

@@ -638,7 +638,7 @@ function Listings({ published, error }: { published: MarketPublished; error: str
 
           {needs > 0 && (
             <section className="pf-yl__sec">
-              <div className="pf-h">
+              <div className="pf-h" data-tone="attention">
                 <h2>
                   {t('published.needs.title')} <span>{needs}</span>
                 </h2>

@@ -674,7 +674,7 @@ export interface InstalledKettuPlugin {
   /** The ids its skills and MCP servers are kept by, and its workflows' ids in the library. */
   kept: { skills: string[]; servers: string[]; workflows: string[] }
   /** The version before the last update, which Roll back returns to; null without one. */
-  previous: { version: string | null; revision: string | null } | null
+  previous: { version: string | null; revision: string | null; automatic?: boolean } | null
   held: PluginHeldUpdate | null
   /** Newer version with no added script or permissions, waiting for manual update when safe auto-update is off. */
   availableUpdate?: PluginAvailableUpdate | null

@@ -3564,7 +3564,97 @@
     "importFromAgentsAction": "Import from your agents",
     "emptyBody": "What you install here works in every agent on this computer — your agents share one copy.",
     "pluginAsksNewPermissions": "{{version}} asks for new permissions.",
-    "noMatchingItems": "No installed items match “{{query}}”."
+    "noMatchingItems": "No installed items match “{{query}}”.",
+    "onThisComputerShort": "{{count}} on this computer",
+    "onComputerShort": "{{count}} on {{host}}",
+    "tabsLabel": "Installed categories",
+    "tabs": {
+      "overview": "Overview",
+      "plugins": "Plugins",
+      "mcp": "MCP servers",
+      "skills": "Skills",
+      "workflows": "Workflows",
+      "appearance": "Appearance"
+    },
+    "byKind": "By kind",
+    "kindStatus": {
+      "onCount": "{{count}} on",
+      "allOn": "All on",
+      "allOff": "All off",
+      "bothOn": "Both on",
+      "noneInstalled": "None installed",
+      "unusedCount": "{{count}} unused",
+      "updateCount_one": "{{count}} update",
+      "updateCount_other": "{{count}} updates",
+      "needsReviewNamed": "{{name}} needs review",
+      "needsSignInNamed": "{{name}} needs sign-in",
+      "needsSetupNamed": "{{name}} needs setup",
+      "needsAttentionNamed": "{{name}} needs attention",
+      "needsAttentionCount_one": "{{count}} needs attention",
+      "needsAttentionCount_other": "{{count}} need attention",
+      "themeInUse": "{{name}} in use",
+      "avatarPacksCount_one": "{{count}} avatar pack",
+      "avatarPacksCount_other": "{{count}} avatar packs"
+    },
+    "importCard": {
+      "title": "In your agents",
+      "foundIn": "Found in {{agents}}.",
+      "foundGeneric": "Found in your agents on this computer."
+    },
+    "mcpTab": {
+      "searchPlaceholder": "Search your MCP servers",
+      "addServer": "Add a server",
+      "footerNote": "Kettu runs each server once and shares it with every agent. Keys stay in the Keychain.",
+      "emptyTitle": "No MCP servers installed",
+      "emptyBody": "Install an MCP server from Discover or add one by URL or command."
+    },
+    "pluginsTab": {
+      "searchPlaceholder": "Search your plugins",
+      "emptyTitle": "No plugins installed",
+      "emptyBody": "Install a plugin from Discover or add one from GitHub or a local folder."
+    },
+    "workflowsTab": {
+      "searchPlaceholder": "Search your workflows",
+      "emptyTitle": "No workflows installed",
+      "emptyBody": "Install a workflow from Discover or create one in your workspace."
+    },
+    "skillsTab": {
+      "searchPlaceholder": "Search your Skills",
+      "publisherLabel": "Publisher",
+      "groupByLabel": "Group by",
+      "groupBy": {
+        "use": "Use",
+        "publisher": "Publisher",
+        "none": "None"
+      },
+      "otherGroup": "Other",
+      "you": "You",
+      "publishedBadge": "Published",
+      "unusedHintLead_one": "{{count}} hasn’t been used in 30 days.",
+      "unusedHintLead_other": "{{count}} haven’t been used in 30 days.",
+      "unusedHintBody": "Turning them off keeps agents’ context small.",
+      "showThem": "Show them",
+      "notUsedIn30Days": "Not used in 30 days",
+      "turnAllOff": "Turn all {{count}} off",
+      "turnedAllOff_one": "Turned {{count}} Skill off",
+      "turnedAllOff_other": "Turned {{count}} Skills off",
+      "turnedAllOn_one": "Turned {{count}} Skill on",
+      "turnedAllOn_other": "Turned {{count}} Skills on",
+      "offNote": "A Skill that is off stays installed. Agents stop reading it until you turn it on again.",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "notUsedYet": "Not used yet",
+      "offSince": "Off since {{date}}",
+      "groupStatus": {
+        "updating": "{{count}} updating",
+        "offCount": "{{count}} off",
+        "allOn": "All on",
+        "allOff": "All off"
+      },
+      "emptyTitle": "No Skills installed",
+      "emptyBody": "Install a Skill from Discover or add one from GitHub or a local folder.",
+      "emptyUnused": "Every tracked Skill has been used in the last 30 days."
+    }
   },
   "builtinPage": {
     "title": "Kettu tools",
@@ -4059,6 +4149,13 @@
     "upToDateChecked": "Everything is up to date · checked {{time}}",
     "asksForMore": "Asks for more",
     "autoUpdateNote": "Updates that change nothing you approved install on their own. Change this in",
-    "settingsUpdatesLink": "Settings › Updates"
+    "settingsUpdatesLink": "Settings › Updates",
+    "recentHeading": "Updated in the last 7 days",
+    "rollBack": "Roll back",
+    "rolledBack": "Rolled back {{name}} to {{version}}",
+    "rolledBackSimple": "Rolled back {{name}}",
+    "onItsOwnWhen": "on its own, {{when}}",
+    "today": "today",
+    "yesterday": "yesterday"
   }
 }

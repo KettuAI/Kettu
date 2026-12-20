@@ -694,3 +694,83 @@ describe('内置 kettu-* Skills 随能力组与单关裁剪的落盘与 Agent �
     expect(service.launchEnv('opencode', {})).toEqual({})
   })
 })
+
+describe('skill update rollback', () => {
+  it('saves previous version on update, surfaces recentUpdates, and rolls back files and version', async () => {
+    let clock = Date.UTC(2026, 11, 18, 10, 0, 0)
+    const kept: MarketSkill[] = []
+    let currentVersion = '1.0.0'
+    let currentBody = '# v1 instructions\n'
+    const log = () => {}
+
+    const service = new MarketSkillsService({
+      userDataPath,
+      file: skillsCatalogFile(userDataPath, log),
+      log,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      home: root,
+      settings: () => kept,
+      agents: () => [],
+      configFolder: () => null,
+      codexSkills: () => Promise.resolve(null),
+      kettu: async (id) => ({
+        listing: {
+          id,
+          kind: 'skill',
+          slug: 'frontend-design',
+          handle: 'kettu',
+          name: 'Frontend design',
+          summary: 'Build polished interfaces.',
+          version: currentVersion,
+        } as never,
+        files: [
+          {
+            path: 'SKILL.md',
+            data: Buffer.from(
+              `---\nname: frontend-design\ndescription: Version ${currentVersion}\n---\n\n${currentBody}`,
+            ),
+            sha256: '',
+          },
+        ],
+      }),
+      now: () => clock,
+    })
+
+    // Initial install does not create a rollback entry.
+    const installed = await service.add({ kind: 'kettu', id: 'lst-fd' })
+    kept.push(installed)
+    expect(await service.recentUpdates()).toEqual([])
+
+    // Update to 1.1.0 backs up 1.0.0 and surfaces it in recentUpdates.
+    clock += 2 * 24 * 60 * 60 * 1000
+    currentVersion = '1.1.0'
+    currentBody = '# v2 instructions\n'
+    const updated = await service.add({ kind: 'kettu', id: 'lst-fd' })
+    kept[0] = { ...updated, agents: ['claude-code'], on: false }
+
+    const recent = await service.recentUpdates()
+    expect(recent).toEqual([
+      {
+        id: installed.id,
+        name: 'frontend-design',
+        fromVersion: '1.0.0',
+        toVersion: '1.1.0',
+        updatedAt: clock,
+      },
+    ])
+
+    const v2Text = await readFile(path.join(service.managedSkillDir(updated), 'SKILL.md'), 'utf8')
+    expect(v2Text).toContain('# v2 instructions')
+
+    // Roll back restores v1 files & version while keeping current agents and enabled state.
+    const restored = await service.rollBackSkill(installed.id)
+    expect(restored.version).toBe('1.0.0')
+    expect(restored.description).toBe('Version 1.0.0')
+    expect(restored.agents).toEqual(['claude-code'])
+    expect(restored.on).toBe(false)
+
+    const v1Text = await readFile(path.join(service.managedSkillDir(restored), 'SKILL.md'), 'utf8')
+    expect(v1Text).toContain('# v1 instructions')
+    expect(await service.recentUpdates()).toEqual([])
+  })
+})

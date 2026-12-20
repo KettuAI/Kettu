@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next'
 import { listingIdOf } from '@shared/market-community'
 import { displayTitle } from '@shared/marketplace'
 import { nativePluginLocaleText } from '@shared/native-plugins'
+import { isWithinRecentUpdateWindow } from '@shared/skill-usage'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
@@ -19,16 +20,19 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import { errorMessage } from '@renderer/lib/host'
 import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, openSettings } from '@renderer/stores/view'
+import { rollBackSkill } from './actions'
 import { openThing, useComputerThings } from './computer-things'
 import { GetPill } from './discover-views'
 import { useKeptServers } from './hooks'
 import { cardKeyDown } from './installed-common'
+import { formatShortCalendarDate } from './installed-skills-model'
 import {
   collectUpdateCandidates,
   runUpdates,
@@ -42,6 +46,7 @@ import { nativePluginItemKey, useNativePlugins, useNativePluginsStore } from './
 import { NativePluginIcon } from './native-plugin-icon'
 import { MarketAway } from './parts'
 import { useInstalledPlugins } from './plugin-hooks'
+import { rollBackPlugin } from './plugin-actions'
 import { PluginUpdateDialog } from './plugin-install'
 import { pluginTitle } from './plugin-model'
 import { useInstalledThemesForHost } from './theme-hooks'
@@ -70,6 +75,27 @@ interface ReadyUpdateRow {
   candidate?: UpdateCandidate
   onReview?: () => void
   onOpen: () => void
+}
+
+interface RecentUpdateRow {
+  key: string
+  tile: ReactNode
+  name: string
+  fromVersion: string | null
+  toVersion: string | null
+  kindLabel: string
+  updatedAt: number
+  automatic?: boolean
+  onRollBack: () => Promise<void>
+  onOpen: () => void
+}
+
+function shortVersion(value: string | null | undefined): string | null {
+  if (!value) return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  if (/^[0-9a-f]{12,}$/i.test(trimmed)) return trimmed.slice(0, 7)
+  return trimmed
 }
 
 function VersionDiff({ from, to }: { from: string | null; to: string | null }) {
@@ -142,6 +168,7 @@ function SingleHostUpdatesView() {
   const allKeptServers = useKeptServers('')
   const keptSkills = useSettingsStore((s) => s.settings.marketplace.skills)
   const skillUpdates = useMarketplaceStore((s) => s.skillUpdates)
+  const recentSkillUpdates = useMarketplaceStore((s) => s.recentSkillUpdates)
   const communityInstalled = useMarketplaceStore((s) => s.communityInstalled)
   const workflowUpdateRisks = useMarketplaceStore((s) => s.workflowUpdateRisks)
   const installedPlugins = useInstalledPlugins()
@@ -170,7 +197,9 @@ function SingleHostUpdatesView() {
   }, [singleLastCheckedAt, localDesktop, nativePlugins])
 
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set())
+  const [rollingBackKeys, setRollingBackKeys] = useState<ReadonlySet<string>>(new Set())
   const [updatingAll, setUpdatingAll] = useState(false)
+  const [now] = useState(() => Date.now())
   const [updatePluginId, setUpdatePluginId] = useState<string | null>(null)
   const [guardNativeId, setGuardNativeId] = useState<string | null>(null)
   const [reviewWorkflow, setReviewWorkflow] = useState<InspectedWorkflowUpdate | null>(null)
@@ -452,6 +481,117 @@ function SingleHostUpdatesView() {
     t,
   ])
 
+  const recentRows = useMemo<RecentUpdateRow[]>(() => {
+    const list: RecentUpdateRow[] = []
+
+    // Recently updated Skills with rollback backups on disk
+    for (const entry of recentSkillUpdates) {
+      if (!isWithinRecentUpdateWindow(entry.updatedAt, now)) continue
+      const title = displayTitle(entry.name)
+      list.push({
+        key: `recent-skill:${entry.id}`,
+        tile: <ItemTile subject={skillSubject(entry.name)} />,
+        name: title,
+        fromVersion: shortVersion(entry.fromVersion),
+        toVersion: shortVersion(entry.toVersion),
+        kindLabel: t('marketplace:kind.skill'),
+        updatedAt: entry.updatedAt,
+        automatic: entry.automatic,
+        onRollBack: async () => {
+          await rollBackSkill(scope, entry.id, title)
+        },
+        onOpen: () => openMarketplace({ item: keptItemKey('skill', entry.id), tab: 'updates' }),
+      })
+    }
+
+    // Recently updated Native plugins with retained previousVersion
+    for (const native of allNativeInstalled) {
+      if (
+        native.installState !== 'installed' ||
+        !native.previousVersion ||
+        native.rolledBack ||
+        !isWithinRecentUpdateWindow(native.updatedAt, now)
+      ) {
+        continue
+      }
+      const texts = nativePluginLocaleText(native.manifest, locale)
+      list.push({
+        key: `recent-native:${native.id}`,
+        tile: <NativePluginIcon id={native.id} size="row" />,
+        name: texts.title,
+        fromVersion: shortVersion(native.previousVersion),
+        toVersion: shortVersion(native.installedVersion),
+        kindLabel: t('marketplace:kind.plugin'),
+        updatedAt: native.updatedAt!,
+        onRollBack: async () => {
+          try {
+            const next = await window.kettu.nativePlugins.rollback(native.id)
+            toast(
+              t('marketplace:nativePlugins.toast.rolledBack', {
+                name: texts.title,
+                version: next.installedVersion ?? next.manifest.version,
+              }),
+              undefined,
+              { tone: 'success' },
+            )
+          } catch (err) {
+            toast(
+              t('marketplace:nativePlugins.toast.failed', { error: errorMessage(err) }),
+              undefined,
+              { tone: 'warning' },
+            )
+          }
+        },
+        onOpen: () =>
+          openMarketplace({ item: nativePluginItemKey(native.id), tab: 'updates', hostId: null }),
+      })
+    }
+
+    // Recently updated Kettu plugins with a retained previous version
+    for (const plugin of installedPlugins ?? []) {
+      if (!plugin.previous || !isWithinRecentUpdateWindow(plugin.updatedAt, now)) continue
+      const title = pluginTitle(plugin.contents, locale)
+      list.push({
+        key: `recent-plugin:${plugin.id}`,
+        tile: (
+          <ItemTile
+            subject={kettuPluginSubject({
+              name: plugin.contents.name,
+              icon: plugin.contents.icon,
+            })}
+          />
+        ),
+        name: title,
+        fromVersion: shortVersion(plugin.previous.version ?? plugin.previous.revision),
+        toVersion: shortVersion(plugin.contents.version ?? plugin.revision),
+        kindLabel: t('marketplace:kind.plugin'),
+        updatedAt: plugin.updatedAt,
+        automatic: plugin.previous.automatic,
+        onRollBack: async () => {
+          await rollBackPlugin(scope, plugin)
+        },
+        onOpen: () =>
+          openMarketplace({ item: itemKey({ kind: 'plugin', id: plugin.id }), tab: 'updates' }),
+      })
+    }
+
+    return list.sort((a, b) => b.updatedAt - a.updatedAt)
+  }, [recentSkillUpdates, allNativeInstalled, installedPlugins, locale, now, scope, t])
+
+  const runRollBack = async (row: RecentUpdateRow) => {
+    if (rollingBackKeys.has(row.key)) return
+    setRollingBackKeys((prev) => new Set(prev).add(row.key))
+    try {
+      await row.onRollBack()
+    } finally {
+      setRollingBackKeys((prev) => {
+        const next = new Set(prev)
+        next.delete(row.key)
+        return next
+      })
+    }
+  }
+
   const handleCheck = () => {
     const hasSkills = scope.useSettingsStore.getState().settings.marketplace.skills.length > 0
     void useMarketplaceStore.getState().checkAllUpdates({
@@ -616,6 +756,69 @@ function SingleHostUpdatesView() {
                         onClick={() => void runSingle(row)}
                       />
                     )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      )}
+
+      {recentRows.length > 0 && (
+        <section className="mk4-sec">
+          <div className="mk4-gh">
+            <h2>{t('marketplace:updatesPage.recentHeading')}</h2>
+            <span className="mk4-gh__n">{recentRows.length}</span>
+          </div>
+          <div className="mk4-card">
+            {recentRows.map((row) => {
+              const busy = rollingBackKeys.has(row.key)
+              const hasVersion = Boolean(row.fromVersion || row.toVersion)
+              const when = formatShortCalendarDate(
+                row.updatedAt,
+                now,
+                locale,
+                t('marketplace:updatesPage.today'),
+                t('marketplace:updatesPage.yesterday'),
+              )
+              const whenLabel = row.automatic
+                ? t('marketplace:updatesPage.onItsOwnWhen', { when })
+                : when
+              return (
+                <div
+                  key={row.key}
+                  className="mk4-r"
+                  role="link"
+                  tabIndex={0}
+                  onClick={row.onOpen}
+                  onKeyDown={cardKeyDown(row.onOpen)}
+                >
+                  {row.tile}
+                  <div className="mk4-r__body">
+                    <div className="mk4-r__n">{row.name}</div>
+                    <div className="mk4-r__s">
+                      <VersionDiff from={row.fromVersion} to={row.toVersion} />
+                      <span>
+                        {hasVersion
+                          ? `· ${row.kindLabel} · ${whenLabel}`
+                          : `${row.kindLabel} · ${whenLabel}`}
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    className="mk4-r__end"
+                    onClick={(event) => event.stopPropagation()}
+                    onKeyDown={(event) => event.stopPropagation()}
+                  >
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      loading={busy}
+                      disabled={busy}
+                      onClick={() => void runRollBack(row)}
+                    >
+                      {t('marketplace:updatesPage.rollBack')}
+                    </Button>
                   </div>
                 </div>
               )

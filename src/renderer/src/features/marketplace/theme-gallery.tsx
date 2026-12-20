@@ -399,6 +399,8 @@ export function ThemesGalleryView({
   const visibleCount = visible.key === scopeKey ? visible.count : THEMES_GALLERY_INITIAL
   const shown = model.entries.slice(0, visibleCount)
   const remaining = Math.max(0, model.entries.length - shown.length)
+  // Hide mode chips when every theme supports both light and dark (Light and dark just repeats All).
+  const showModeChips = mode !== 'all' || model.modeCounts.light > 0 || model.modeCounts.dark > 0
 
   return (
     <section className="mx-dsec" style={{ marginTop: showHeading ? 24 : 18 }}>
@@ -408,29 +410,31 @@ export function ThemesGalleryView({
           {!model.pending && <span className="mx-sechead__n">{model.modeCounts.all}</span>}
         </div>
       )}
-      <div
-        className="mx-filters"
-        style={{ marginTop: showHeading ? 10 : 0 }}
-        role="group"
-        aria-label={t('themes.gallery.modeFilterLabel')}
-      >
-        {MODE_CHIPS.map((chip) => {
-          const count = model.modeCounts[chip.id]
-          if (chip.id !== 'all' && count === 0 && mode !== chip.id) return null
-          return (
-            <button
-              key={chip.id}
-              type="button"
-              className="mx-fchip"
-              aria-pressed={mode === chip.id}
-              onClick={() => onModeChange(chip.id)}
-            >
-              <span>{t(chip.labelKey as 'page.tabs.all')}</span>
-              <small>{count}</small>
-            </button>
-          )
-        })}
-      </div>
+      {showModeChips && (
+        <div
+          className="mx-filters"
+          style={{ marginTop: showHeading ? 10 : 0 }}
+          role="group"
+          aria-label={t('themes.gallery.modeFilterLabel')}
+        >
+          {MODE_CHIPS.map((chip) => {
+            const count = model.modeCounts[chip.id]
+            if (chip.id !== 'all' && count === 0 && mode !== chip.id) return null
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                className="mx-fchip"
+                aria-pressed={mode === chip.id}
+                onClick={() => onModeChange(chip.id)}
+              >
+                <span>{t(chip.labelKey as 'page.tabs.all')}</span>
+                <small>{count}</small>
+              </button>
+            )
+          })}
+        </div>
+      )}
 
       <div className="mk4-themes">
         {shown.map((entry) =>

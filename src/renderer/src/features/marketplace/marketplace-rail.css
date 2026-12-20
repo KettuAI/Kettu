@@ -801,6 +801,7 @@
 }
 
 .mk4-diff__arrow {
+  margin: 0 4px;
   color: var(--thread-faint);
 }
 
@@ -948,4 +949,710 @@
   font-size: var(--ui-size);
   line-height: 19px;
   color: var(--text-secondary);
+}
+
+/* ── Installed split by kind: tabs, Overview kind cards, Skills groups & rows ── */
+.mk4-sec--first {
+  margin-top: 22px;
+}
+
+.mk4-gh__end {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mk4-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: 18px;
+}
+
+.mk4-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  font: inherit;
+  font-size: var(--ui-size);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+
+.mk4-tab:hover {
+  background: var(--bg-hover);
+  color: var(--fill-ink);
+}
+
+.mk4-tab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.mk4-tab__n {
+  font-size: var(--text-small);
+  color: var(--thread-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.mk4-tab[aria-selected='true'] {
+  background: var(--select);
+  color: var(--fill-ink);
+  font-weight: var(--weight-medium);
+}
+
+.mk4-tab[aria-selected='true'] .mk4-tab__n {
+  color: var(--thread-muted);
+}
+
+/* Overview "By kind" 3-wide grid */
+.mk4-kinds {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@container ui-as-main (max-width: 680px) {
+  .mk4-kinds {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container ui-as-main (max-width: 460px) {
+  .mk4-kinds {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.mk4-kc {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  min-width: 0;
+  padding: 13px 14px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: box-shadow var(--duration-xs) ease;
+}
+
+.mk4-kc:hover {
+  box-shadow:
+    var(--card-shadow),
+    0 0 0 1px var(--border-default);
+}
+
+.mk4-kc:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.mk4-kc__h {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--thread-muted);
+}
+
+.mk4-kc__h > svg {
+  flex: none;
+}
+
+.mk4-kc__h b {
+  font-size: 13.5px;
+  line-height: 18px;
+  font-weight: var(--weight-semibold);
+  color: var(--fill-ink);
+}
+
+.mk4-kc__n {
+  font-size: calc(12.5px * var(--type-scale-small));
+  color: var(--thread-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.mk4-kc__chev {
+  margin-left: auto;
+  display: inline-grid;
+  color: var(--thread-faint);
+}
+
+.mk4-kc:hover .mk4-kc__chev {
+  color: var(--thread-muted);
+}
+
+/* Overlapping 30px tile stack inside Overview kind cards (22px inside folded Skill groups) */
+.mk4-stack {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+}
+
+.mk4-stack > * {
+  flex: none;
+  box-shadow: 0 0 0 2px var(--card);
+}
+
+.mk4-stack > * + * {
+  margin-left: -5px;
+}
+
+.mk4-stack .k-mkt-tile,
+.mk4-stack .k-mkt-kettu-tile,
+.mk4-stack .k-native-tile {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  overflow: hidden;
+}
+
+.mk4-stack .k-mkt-tile svg {
+  width: 16px;
+  height: 16px;
+}
+
+.mk4-stack .k-native-tile svg {
+  width: 22px;
+  height: 22px;
+}
+
+.mk4-stack .k-mkt-tile:not([data-filled]) {
+  background: var(--card);
+  box-shadow:
+    0 0 0 2px var(--card),
+    inset 0 0 0 1px var(--border-subtle);
+}
+
+.mk4-stack__more {
+  display: inline-grid;
+  place-items: center;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 7px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Miniature theme swatch tile for Overview Appearance stack */
+.mk4-theme-tile {
+  position: relative;
+  display: inline-flex;
+  background: var(--tt-app);
+  box-shadow:
+    0 0 0 2px var(--card),
+    inset 0 0 0 1px var(--border-subtle);
+}
+
+.mk4-theme-tile__sd {
+  width: 34%;
+  height: 100%;
+  background: var(--tt-side);
+}
+
+.mk4-theme-tile__mn {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 5px;
+}
+
+.mk4-theme-tile__mn i {
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tt-accent);
+}
+
+.mk4-kc__s {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 3px;
+  font-size: calc(12.5px * var(--type-scale-small));
+  line-height: 17px;
+  color: var(--thread-muted);
+}
+
+.mk4-kc__ok {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+
+.mk4-kc__warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--attention);
+  font-weight: var(--weight-medium);
+}
+
+.mk4-kc__warn > svg {
+  flex: none;
+}
+
+.mk4-kc__up {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--control-on);
+  font-weight: var(--weight-medium);
+}
+
+.mk4-kc__up i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--control-on);
+  flex: none;
+}
+
+/* Sixth Overview card: dashed "In your agents" import card */
+.mk4-kc[data-import] {
+  box-shadow: none;
+  background: transparent;
+  border: 1px dashed color-mix(in srgb, var(--fill-ink) 18%, transparent);
+  align-items: flex-start;
+  cursor: default;
+}
+
+.mk4-kc[data-import]:hover {
+  box-shadow: none;
+  border-color: color-mix(in srgb, var(--fill-ink) 28%, transparent);
+}
+
+.mk4-kc[data-import] .mk4-kc__h {
+  width: 100%;
+}
+
+.mk4-kc__imp {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: calc(12.5px * var(--type-scale-small));
+  line-height: 17px;
+  color: var(--text-secondary);
+}
+
+.mk4-kc__marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-top: 1px;
+  flex: none;
+}
+
+/* ── Kind tab toolbar (Search box, filter chip, Publisher / Group by menus, Add button) ── */
+.mk4-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.mk4-tools__sp {
+  flex: 1;
+  min-width: 8px;
+}
+
+.mk4-tools__m {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+}
+
+.mk4-tools__marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.mk4-find {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: min(280px, 100%);
+  height: 32px;
+  padding: 0 8px 0 10px;
+  border-radius: 9px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  font-size: var(--ui-size);
+  color: var(--thread-muted);
+  transition: box-shadow var(--duration-xs) ease;
+}
+
+.mk4-find:focus-within,
+.mk4-find[data-filled] {
+  box-shadow:
+    var(--card-shadow),
+    0 0 0 3px var(--accent-soft);
+}
+
+.mk4-find > svg {
+  flex: none;
+}
+
+.mk4-find input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--ui-size);
+  color: var(--fill-ink);
+}
+
+.mk4-find input::placeholder {
+  color: var(--thread-faint);
+}
+
+.mk4-find input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.mk4-unused-chip > svg {
+  margin-left: 2px;
+  color: var(--control-on);
+  flex: none;
+}
+
+.mk4-tab-card {
+  margin-top: 14px;
+}
+
+.mk4-tab-empty {
+  margin-top: 22px;
+}
+
+/* 30-day unused Skills hint strip */
+.mk4-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 10px 10px 14px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  font-size: calc(12.5px * var(--type-scale-small));
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.mk4-hint > svg {
+  flex: none;
+  color: var(--thread-muted);
+}
+
+.mk4-hint__tx {
+  flex: 1;
+  min-width: 200px;
+}
+
+.mk4-hint__tx b {
+  font-weight: var(--weight-medium);
+  color: var(--fill-ink);
+}
+
+.mk4-skills-unused-head {
+  margin-top: 18px;
+}
+
+/* ── Folding Skill group cards and compact 1-line table rows ──────────── */
+.mk4-grps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.mk4-grp {
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+}
+
+.mk4-grp[data-flat] {
+  margin-top: 8px;
+}
+
+.mk4-grp__h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 7px 14px;
+  border: 0;
+  background: none;
+  text-align: left;
+  font: inherit;
+  color: var(--thread-muted);
+  cursor: pointer;
+  transition: background-color var(--duration-xs) ease;
+}
+
+.mk4-grp__h:hover {
+  background: var(--bg-hover);
+}
+
+.mk4-grp__h:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.mk4-grp__h > svg {
+  flex: none;
+}
+
+.mk4-grp__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.mk4-grp__h b {
+  font-size: var(--ui-size);
+  line-height: 18px;
+  font-weight: var(--weight-semibold);
+  color: var(--fill-ink);
+}
+
+.mk4-grp__n {
+  font-size: calc(12.5px * var(--type-scale-small));
+  color: var(--thread-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.mk4-grp__st {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+}
+
+.mk4-grp__h .mk4-stack {
+  min-height: 22px;
+}
+
+.mk4-grp__h .mk4-stack .k-mkt-tile {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+}
+
+.mk4-grp__h .mk4-stack .k-mkt-tile svg {
+  width: 13px;
+  height: 13px;
+}
+
+.mk4-grp[data-open] > .mk4-grp__h {
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
+}
+
+/* Compact 1-line Skill row (wraps cleanly on narrow panes; never ellipsis) */
+.mk4-sr {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(140px, 184px) minmax(0, 1fr) minmax(84px, auto) auto;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 46px;
+  padding: 7px 12px 7px 14px;
+  cursor: pointer;
+  transition: background-color var(--duration-xs) ease;
+}
+
+.mk4-sr + .mk4-sr::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 54px;
+  right: 0;
+  height: 1px;
+  background: var(--border-subtle);
+  transition: opacity var(--duration-xs) ease;
+}
+
+.mk4-sr:hover {
+  background: var(--bg-hover);
+}
+
+.mk4-sr:hover::before,
+.mk4-sr:hover + .mk4-sr::before {
+  opacity: 0;
+}
+
+.mk4-sr:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.mk4-sr .k-mkt-tile,
+.mk4-sr .k-mkt-kettu-tile {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+
+.mk4-sr .k-mkt-tile svg {
+  width: 15px;
+  height: 15px;
+}
+
+.mk4-sr__n {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mk4-sr__n > b {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--ui-size);
+  line-height: 18px;
+  font-weight: var(--weight-medium);
+  color: var(--fill-ink);
+  overflow-wrap: break-word;
+}
+
+.mk4-sr__by {
+  font-size: var(--text-small);
+  line-height: 16px;
+  color: var(--thread-muted);
+}
+
+.mk4-sr__lbl {
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--control-on);
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: var(--weight-medium);
+}
+
+.mk4-sr__d {
+  font-size: calc(12.5px * var(--type-scale-small));
+  line-height: 17px;
+  color: var(--text-secondary);
+  overflow-wrap: break-word;
+}
+
+.mk4-sr__u {
+  font-size: var(--text-small);
+  line-height: 16px;
+  color: var(--thread-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.mk4-sr__u[data-old] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  color: var(--thread-faint);
+}
+
+.mk4-sr__u[data-old] > svg {
+  flex: none;
+}
+
+.mk4-sr[data-off] > :not(.mk4-r__end) {
+  opacity: 0.5;
+}
+
+@container ui-as-main (max-width: 660px) {
+  .mk4-sr {
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    row-gap: 4px;
+    padding: 9px 12px 9px 14px;
+  }
+
+  .mk4-sr__n {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .mk4-sr .mk4-r__end {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .mk4-sr__d {
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+
+  .mk4-sr__u {
+    grid-column: 2 / -1;
+    grid-row: 3;
+    justify-content: flex-start;
+    text-align: left;
+  }
+
+  .mk4-sr__u:empty {
+    display: none;
+  }
+
+  .mk4-find {
+    width: 100%;
+  }
+}
+
+/* Installed › Appearance themes grid slightly tighter gap inside 760px list width */
+.mk4-themes--installed {
+  gap: 14px;
+  margin-top: 12px;
+}
+
+@container ui-as-main (max-width: 680px) {
+  .mk4-themes--installed {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container ui-as-main (max-width: 480px) {
+  .mk4-themes--installed {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
