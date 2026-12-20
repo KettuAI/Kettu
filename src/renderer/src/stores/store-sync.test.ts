@@ -26,6 +26,7 @@ import type {
   ToolEntry,
   UserContent,
 } from '@shared/thread'
+import type { TaskView } from '@shared/workflow'
 
 const hostMock = vi.fn()
 const hostAtMock = vi.fn()
@@ -36,6 +37,7 @@ const toastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
+const taskHosts = new Map<string, string>()
 const ownBots = new Set<string>()
 const remoteBotHosts = new Map<string, Set<string>>()
 const botRequestHosts = new Map<string, string>()
@@ -157,6 +159,11 @@ vi.mock('@renderer/lib/host', () => ({
   learnAttachmentHost: (id: string, hostId: string | null) => {
     if (hostId === null) attachmentHosts.delete(id)
     else attachmentHosts.set(id, hostId)
+  },
+  taskHost: (id: string) => taskHosts.get(id) ?? null,
+  learnTaskHost: (id: string, hostId: string | null) => {
+    if (hostId === null) taskHosts.delete(id)
+    else taskHosts.set(id, hostId)
   },
 }))
 
@@ -294,6 +301,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
+    taskHosts.clear()
     ownBots.clear()
     remoteBotHosts.clear()
     botRequestHosts.clear()
@@ -15099,6 +15107,918 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         )
       } finally {
         overview.unmount()
+      }
+    })
+  })
+
+  describe('TaskPage workbench layout and step draft persistence (#7076)', () => {
+    interface HookEffectSlot {
+      deps: readonly unknown[] | undefined
+      create: () => void | (() => void)
+      cleanup?: (() => void) | void
+    }
+
+    interface HookSubSlot {
+      unsubscribe?: () => void
+    }
+
+    interface HookInstance {
+      cursor: number
+      states: unknown[]
+      effects: (HookEffectSlot | undefined)[]
+      pendingEffects: number[]
+      subs: Map<number, HookSubSlot>
+      mounted: boolean
+      inRender: boolean
+      needsRerender: boolean
+      renderFn: () => unknown
+      lastResult: unknown
+    }
+
+    interface ReactEl {
+      type: unknown
+      key?: string | null
+      props: Record<string, unknown>
+    }
+
+    interface PathStep {
+      type: unknown
+      key: string | null
+      index: number
+      id: unknown
+    }
+
+    let activeHook: HookInstance | null = null
+
+    function depsChanged(
+      prev: readonly unknown[] | undefined,
+      next: readonly unknown[] | undefined,
+    ): boolean {
+      if (!prev || !next || prev.length !== next.length) return true
+      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
+      return false
+    }
+
+    function flushHookEffects(inst: HookInstance): void {
+      const queue = inst.pendingEffects.splice(0)
+      for (const idx of queue) {
+        const slot = inst.effects[idx]
+        if (!slot) continue
+        if (typeof slot.cleanup === 'function') slot.cleanup()
+        slot.cleanup = slot.create()
+      }
+    }
+
+    function runHookRender<T>(inst: HookInstance): T {
+      let guard = 0
+      do {
+        if (++guard > 25) throw new Error('Too many synchronous re-renders in test hook harness')
+        inst.needsRerender = false
+        inst.cursor = 0
+        const prev = activeHook
+        activeHook = inst
+        inst.inRender = true
+        try {
+          inst.lastResult = inst.renderFn()
+        } finally {
+          inst.inRender = false
+          activeHook = prev
+        }
+      } while (inst.needsRerender && inst.mounted)
+      flushHookEffects(inst)
+      return inst.lastResult as T
+    }
+
+    function mountComponent<T>(renderFn: () => T) {
+      const inst: HookInstance = {
+        cursor: 0,
+        states: [],
+        effects: [],
+        pendingEffects: [],
+        subs: new Map(),
+        mounted: true,
+        inRender: false,
+        needsRerender: false,
+        renderFn,
+        lastResult: undefined,
+      }
+      runHookRender<T>(inst)
+      return {
+        get current(): T {
+          return inst.lastResult as T
+        },
+        rerender(nextRender?: () => T): T {
+          if (nextRender) inst.renderFn = nextRender
+          return runHookRender<T>(inst)
+        },
+        unmount(): void {
+          inst.mounted = false
+          for (const sub of inst.subs.values()) sub.unsubscribe?.()
+          inst.subs.clear()
+          for (const slot of inst.effects) {
+            if (typeof slot?.cleanup === 'function') slot.cleanup()
+          }
+          inst.effects.length = 0
+        },
+      }
+    }
+
+    function isReactEl(node: unknown): node is ReactEl {
+      return (
+        typeof node === 'object' &&
+        node !== null &&
+        'type' in node &&
+        'props' in node &&
+        typeof (node as { props: unknown }).props === 'object' &&
+        (node as { props: unknown }).props !== null
+      )
+    }
+
+    function collectElements(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      out: ReactEl[] = [],
+    ): ReactEl[] {
+      if (Array.isArray(node)) {
+        for (const child of node) collectElements(child, match, out)
+        return out
+      }
+      if (!isReactEl(node)) return out
+      if (match(node)) out.push(node)
+      if ('children' in node.props) collectElements(node.props.children, match, out)
+      return out
+    }
+
+    /**
+     * Returns the React reconciliation path from root to the first element matching `match`.
+     * If every ancestor keeps identical `(type, key, index)` across renders, React preserves the
+     * mounted fiber and DOM node instead of unmounting and remounting it.
+     */
+    function findElementPath(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      index = 0,
+      prefix: PathStep[] = [],
+    ): { el: ReactEl; path: PathStep[] } | null {
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length; i++) {
+          const hit = findElementPath(node[i], match, i, prefix)
+          if (hit) return hit
+        }
+        return null
+      }
+      if (!isReactEl(node)) return null
+      const step: PathStep = {
+        type: node.type,
+        key: node.key ?? null,
+        index,
+        id: node.props.id ?? null,
+      }
+      const nextPrefix = [...prefix, step]
+      if (match(node)) return { el: node, path: nextPrefix }
+      if ('children' in node.props) {
+        return findElementPath(node.props.children, match, 0, nextPrefix)
+      }
+      return null
+    }
+
+    function makeTaskView(
+      taskId: string,
+      overrides?: {
+        step1RunningSessionId?: string | null
+      },
+    ): TaskView {
+      const runningSessionId = overrides?.step1RunningSessionId ?? null
+      return {
+        id: taskId,
+        projectPath: '/project',
+        title: `Task ${taskId}`,
+        workflowId: 'wf-1',
+        workflowName: 'Ship Fix',
+        status: 'running',
+        end: null,
+        steps: [
+          {
+            id: 'step-1',
+            name: 'Plan',
+            state: runningSessionId ? 'running' : 'done',
+            rounds: 1,
+            agentId: 'claude-code',
+            sessionId: runningSessionId,
+            startedAt: 110,
+            endedAt: runningSessionId ? null : 150,
+          },
+          {
+            id: 'step-2',
+            name: 'Implement',
+            state: 'done',
+            rounds: 1,
+            agentId: 'claude-code',
+            sessionId: null,
+            startedAt: 170,
+            endedAt: 190,
+          },
+        ],
+        at: 1,
+        needsYou: false,
+        error: false,
+        running: Boolean(runningSessionId),
+        branch: 'feat/task-branch',
+        worktreePath: null,
+        agents: ['claude-code'],
+        pinnedAt: null,
+        archivedAt: null,
+        unread: false,
+        createdAt: 100,
+        updatedAt: 200,
+        text: 'Investigate and fix issue',
+        workflow: {
+          format: 2,
+          name: 'Ship Fix',
+          description: 'Test workflow',
+          locales: {},
+          sendBackLimit: 2,
+          steps: [
+            {
+              id: 'step-1',
+              name: 'Plan',
+              prompt: 'Plan the fix',
+              by: 'agent',
+              handIn: 'note',
+              outcomes: [],
+              youReview: false,
+              hint: null,
+              reviewOf: [],
+              tools: { mcp: [], skills: [] },
+            },
+            {
+              id: 'step-2',
+              name: 'Implement',
+              prompt: 'Implement the fix',
+              by: 'agent',
+              handIn: 'note',
+              outcomes: [],
+              youReview: false,
+              hint: null,
+              reviewOf: [],
+              tools: { mcp: [], skills: [] },
+            },
+          ],
+        },
+        workflowHash: 'hash-1',
+        pins: {},
+        notes: [],
+        rounds: [
+          {
+            id: 'round-1',
+            stepId: 'step-1',
+            n: 1,
+            state: runningSessionId ? 'working' : 'done',
+            by: null,
+            pickedBy: { kind: 'first' },
+            reason: null,
+            sessionId: runningSessionId,
+            branch: null,
+            queuedAt: 100,
+            startedAt: 110,
+            endedAt: runningSessionId ? null : 150,
+            outcome: null,
+            note: null,
+            document: null,
+            sentBack: null,
+            stuck: null,
+            asking: false,
+            merge: null,
+          },
+          {
+            id: 'round-2',
+            stepId: 'step-2',
+            n: 1,
+            state: 'done',
+            by: null,
+            pickedBy: { kind: 'first' },
+            reason: null,
+            sessionId: null,
+            branch: null,
+            queuedAt: 160,
+            startedAt: 170,
+            endedAt: 190,
+            outcome: null,
+            note: null,
+            document: null,
+            sentBack: null,
+            stuck: null,
+            asking: false,
+            merge: null,
+          },
+        ],
+        waiting: [],
+        arrows: [],
+        needs: [],
+        from: null,
+      }
+    }
+
+    function installTaskPageHarnessMocks(getNarrow: () => boolean): {
+      defaultLayoutCalls: Array<{
+        id: string
+        panelIds?: string[]
+        onlySaveAfterUserInteractions?: boolean
+      }>
+      FlowchartStub: (props: Record<string, unknown>) => null
+      TaskInspectorStub: (props: Record<string, unknown>) => null
+      ResizablePanelGroupStub: (props: Record<string, unknown>) => unknown
+      ResizablePanelStub: (props: Record<string, unknown>) => unknown
+      ResizableHandleStub: (props: Record<string, unknown>) => null
+    } {
+      const defaultLayoutCalls: Array<{
+        id: string
+        panelIds?: string[]
+        onlySaveAfterUserInteractions?: boolean
+      }> = []
+      const FlowchartStub = () => null
+      const TaskInspectorStub = () => null
+      const ResizablePanelGroupStub = (props: Record<string, unknown>) => props.children ?? null
+      const ResizablePanelStub = (props: Record<string, unknown>) => props.children ?? null
+      const ResizableHandleStub = () => null
+
+      const mockEffect = (create: () => void | (() => void), deps?: readonly unknown[]) => {
+        const inst = activeHook
+        if (!inst) return
+        const idx = inst.cursor++
+        const prev = inst.effects[idx]
+        if (!prev || depsChanged(prev.deps, deps)) {
+          inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+          inst.pendingEffects.push(idx)
+        }
+      }
+
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react')
+        const mocked = {
+          ...actual,
+          useContext: (ctx: { _currentValue?: unknown }) => {
+            if (!activeHook) return actual.useContext(ctx as never)
+            return ctx._currentValue ?? null
+          },
+          useState: <T>(initial: T | (() => T)) => {
+            const inst = activeHook
+            if (!inst) return actual.useState(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) {
+              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+            }
+            const setState = (next: T | ((prev: T) => T)): void => {
+              if (!inst.mounted) return
+              const prev = inst.states[idx] as T
+              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
+              if (Object.is(prev, value)) return
+              inst.states[idx] = value
+              if (inst.inRender) {
+                inst.needsRerender = true
+              } else {
+                runHookRender(inst)
+              }
+            }
+            return [inst.states[idx] as T, setState] as const
+          },
+          useRef: <T>(initial: T) => {
+            const inst = activeHook
+            if (!inst) return actual.useRef(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
+            return inst.states[idx] as { current: T }
+          },
+          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) return actual.useMemo(factory, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              const value = factory()
+              inst.states[idx] = { value, deps }
+              return value
+            }
+            return prev.value
+          },
+          useCallback: <T extends (...args: never[]) => unknown>(
+            fn: T,
+            deps?: readonly unknown[],
+          ) => {
+            const inst = activeHook
+            if (!inst) return actual.useCallback(fn, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.states[idx] = { value: fn, deps }
+              return fn
+            }
+            return prev.value
+          },
+          useEffect: mockEffect,
+          useLayoutEffect: mockEffect,
+          useSyncExternalStore: <T>(
+            subscribe: (onStoreChange: () => void) => () => void,
+            getSnapshot: () => T,
+          ): T => {
+            const inst = activeHook
+            if (!inst) return actual.useSyncExternalStore(subscribe, getSnapshot)
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return getSnapshot()
+          },
+        }
+        return { ...mocked, default: mocked }
+      })
+
+      vi.doMock('zustand', async () => {
+        const actual = await vi.importActual<typeof import('zustand')>('zustand')
+        const { createStore } =
+          await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
+        const makeStore = <T>(initializer: import('zustand/vanilla').StateCreator<T>) => {
+          const store = createStore<T>()(initializer)
+          const useBound = <U = T>(selector?: (state: T) => U): U => {
+            const inst = activeHook
+            if (!inst) return (selector ? selector(store.getState()) : store.getState()) as U
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = store.subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return (selector ? selector(store.getState()) : store.getState()) as U
+          }
+          return Object.assign(useBound, store)
+        }
+        return {
+          ...actual,
+          create: <T>(initializer?: import('zustand/vanilla').StateCreator<T>) =>
+            initializer ? makeStore(initializer) : makeStore,
+        }
+      })
+
+      vi.doMock('zustand/react/shallow', () => ({
+        useShallow: <T, U>(selector: (state: T) => U) => selector,
+      }))
+
+      vi.doMock('react-i18next', async () => {
+        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
+        return {
+          ...actual,
+          useTranslation: () => ({
+            t: (key: string, opts?: Record<string, unknown>) =>
+              opts ? `${key}:${JSON.stringify(opts)}` : key,
+            i18n: { language: 'en' },
+          }),
+        }
+      })
+
+      vi.doMock('react-resizable-panels', () => ({
+        useDefaultLayout: (opts: {
+          id: string
+          panelIds?: string[]
+          onlySaveAfterUserInteractions?: boolean
+        }) => {
+          defaultLayoutCalls.push({
+            id: opts.id,
+            panelIds: opts.panelIds,
+            onlySaveAfterUserInteractions: opts.onlySaveAfterUserInteractions,
+          })
+          return {
+            defaultLayout: undefined,
+            onLayoutChanged: vi.fn(),
+          }
+        },
+      }))
+
+      vi.doMock('@renderer/components/ui/resizable', () => ({
+        ResizablePanelGroup: ResizablePanelGroupStub,
+        ResizablePanel: ResizablePanelStub,
+        ResizableHandle: ResizableHandleStub,
+      }))
+
+      vi.doMock('@renderer/features/shell/narrow', () => ({
+        useNarrowWindow: () => getNarrow(),
+      }))
+
+      vi.doMock('@renderer/features/tasks/flowchart', () => ({
+        Flowchart: FlowchartStub,
+      }))
+
+      vi.doMock('@renderer/features/tasks/task-inspector', () => ({
+        TaskInspector: TaskInspectorStub,
+      }))
+
+      vi.doMock('@renderer/features/tasks/timeline', () => ({
+        StartedFrom: () => null,
+        Timeline: () => null,
+      }))
+
+      vi.doMock('@renderer/features/tasks/step-attachments', () => ({
+        ensureStepAttachmentsUploaded: vi.fn(async (drafts: unknown[]) => ({
+          ok: true,
+          attachments: (drafts as Array<{ attachment: unknown }>).map((d) => d.attachment),
+          drafts,
+        })),
+        readStepAttachments: vi.fn(async () => ({ drafts: [], errors: [] })),
+        removeStepAttachment: vi.fn(async () => {}),
+      }))
+
+      return {
+        defaultLayoutCalls,
+        FlowchartStub,
+        TaskInspectorStub,
+        ResizablePanelGroupStub,
+        ResizablePanelStub,
+        ResizableHandleStub,
+      }
+    }
+
+    afterEach(() => {
+      activeHook = null
+      vi.doUnmock('react')
+      vi.doUnmock('zustand')
+      vi.doUnmock('zustand/react/shallow')
+      vi.doUnmock('react-i18next')
+      vi.doUnmock('react-resizable-panels')
+      vi.doUnmock('@renderer/components/ui/resizable')
+      vi.doUnmock('@renderer/features/shell/narrow')
+      vi.doUnmock('@renderer/features/tasks/flowchart')
+      vi.doUnmock('@renderer/features/tasks/task-inspector')
+      vi.doUnmock('@renderer/features/tasks/timeline')
+      vi.doUnmock('@renderer/features/tasks/step-attachments')
+    })
+
+    it('keeps StepActionComposer mounted in one stable tree slot and preserves unsent drafts across wide/narrow details toggles, step switches, and submit', async () => {
+      vi.resetModules()
+      let narrow = false
+      const stubs = installTaskPageHarnessMocks(() => narrow)
+
+      const tasksStoreMod = await import('./tasks')
+      const taskPageMod = await import('@renderer/features/tasks/task-page')
+      const TaskPage = taskPageMod.default
+
+      // Start with inspector closed in persisted storage so we test closed -> open -> closed -> open.
+      localStorage.setItem('kettu:task-inspector-open', '0')
+
+      const task1View = makeTaskView('task-1')
+      const task2View = makeTaskView('task-2')
+      tasksStoreMod.useTasksStore.getState().receive(task1View, null)
+      tasksStoreMod.useTasksStore.getState().receive(task2View, null)
+      tasksStoreMod.useTasksStore.setState({ loaded: true })
+
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'tasks.get') return Promise.resolve(task1View)
+        if (method === 'tasks.retriggerStep') return Promise.resolve(task1View)
+        return Promise.resolve(undefined)
+      })
+      hostMock.mockImplementation(() => Promise.resolve(undefined))
+
+      const isStepComposer = (el: ReactEl) =>
+        typeof el.type === 'function' && el.type.name === 'StepActionComposer'
+      const isTaskBar = (el: ReactEl) => typeof el.type === 'function' && el.type.name === 'TaskBar'
+
+      const page = mountComponent(() => TaskPage({ taskId: 'task-1', flow: true }))
+      const initialFound = findElementPath(page.current, isStepComposer)
+      expect(initialFound).not.toBeNull()
+      const baselinePath = initialFound!.path
+
+      // Mount the StepActionComposer rendered by TaskPage and assert its tree path never changes.
+      let composerProps = initialFound!.el.props as Record<string, unknown>
+      const ComposerFn = initialFound!.el.type as (props: Record<string, unknown>) => ReactEl
+      const composer = mountComponent(() => ComposerFn(composerProps))
+
+      const syncComposerAndAssertStablePath = () => {
+        const hit = findElementPath(page.current, isStepComposer)
+        expect(hit).not.toBeNull()
+        // Same ancestor types, keys, and child indices mean React never unmounts/remounts leftSheet.
+        expect(hit!.path).toEqual(baselinePath)
+        composerProps = hit!.el.props as Record<string, unknown>
+        composer.rerender()
+      }
+
+      const readTextarea = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'field' in el.props && isReactEl(el.props.field),
+        )[0]!
+        return chatComposer.props.field as ReactEl
+      }
+
+      const readSendButton = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'send' in el.props && isReactEl(el.props.send),
+        )[0]!
+        return chatComposer.props.send as ReactEl
+      }
+
+      const typeDraft = (value: string) => {
+        const textarea = readTextarea()
+        ;(textarea.props.onChange as (event: { target: { value: string } }) => void)({
+          target: { value },
+        })
+        composer.rerender()
+      }
+
+      const toggleInspector = () => {
+        const bar = collectElements(page.current, isTaskBar)[0]!
+        ;(bar.props.onToggleInspector as () => void)()
+        syncComposerAndAssertStablePath()
+      }
+
+      try {
+        // 1. Wide layout: closed -> type draft -> open -> edit -> close -> open.
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(0)
+        typeDraft('wide draft before open')
+        expect(readTextarea().props.value).toBe('wide draft before open')
+
+        toggleInspector()
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(1)
+        expect(
+          collectElements(
+            page.current,
+            (el) => el.type === stubs.ResizablePanelStub && el.props.id === 'task-inspector',
+          ),
+        ).toHaveLength(1)
+        expect(readTextarea().props.value).toBe('wide draft before open')
+
+        typeDraft('wide draft edited while open')
+        toggleInspector()
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(0)
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        toggleInspector()
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(1)
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        // 2. Breakpoint transition wide -> narrow while open, then narrow overlay close -> open -> close.
+        narrow = true
+        page.rerender()
+        syncComposerAndAssertStablePath()
+        expect(
+          collectElements(
+            page.current,
+            (el) => el.type === stubs.ResizablePanelStub && el.props.id === 'task-inspector',
+          ),
+        ).toHaveLength(0)
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(1)
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        // Close narrow overlay via TaskInspector's onClose.
+        const inspectorEl = collectElements(
+          page.current,
+          (el) => el.type === stubs.TaskInspectorStub,
+        )[0]!
+        ;(inspectorEl.props.onClose as () => void)()
+        syncComposerAndAssertStablePath()
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(0)
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        // Re-open narrow overlay, edit, close again, and return to wide layout.
+        toggleInspector()
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(1)
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        toggleInspector()
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        narrow = false
+        page.rerender()
+        syncComposerAndAssertStablePath()
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        // 3. Switching steps isolates drafts per (taskId, stepId) without cross-step bleed.
+        const selectStep = (stepId: string) => {
+          const chart = collectElements(page.current, (el) => el.type === stubs.FlowchartStub)[0]!
+          ;(chart.props.onSelectStep as (id: string) => void)(stepId)
+          syncComposerAndAssertStablePath()
+        }
+
+        // Default step was step-2 (latest done step in defaultStepOf); switch to step-1.
+        selectStep('step-1')
+        expect(readTextarea().props.value).toBe('')
+        typeDraft('draft owned by step-1')
+        expect(readTextarea().props.value).toBe('draft owned by step-1')
+
+        // Toggle details closed -> open while on step-1: step-1 draft stays intact.
+        toggleInspector()
+        toggleInspector()
+        expect(readTextarea().props.value).toBe('draft owned by step-1')
+
+        // Switch back to step-2: its draft is restored untouched.
+        selectStep('step-2')
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        // 4. Submitting step-2 via retriggerStep clears ONLY step-2 and keeps step-1 intact.
+        const sendBtn = readSendButton()
+        expect(sendBtn.props.disabled).toBe(false)
+        await (sendBtn.props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+
+        expect(hostAtMock).toHaveBeenCalledWith(null, 'tasks.retriggerStep', {
+          taskId: 'task-1',
+          stepId: 'step-2',
+          text: 'wide draft edited while open',
+        })
+        expect(readTextarea().props.value).toBe('')
+
+        // Step-1 draft was NOT touched by step-2's submit.
+        selectStep('step-1')
+        expect(readTextarea().props.value).toBe('draft owned by step-1')
+
+        // 5. Failed submission keeps draft intact and scopes the error to step-1 only.
+        hostAtMock.mockImplementationOnce(() => Promise.reject(new Error('host unavailable')))
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+
+        expect(readTextarea().props.value).toBe('draft owned by step-1')
+        expect(
+          collectElements(composer.current, (el) => el.props.role === 'alert')[0]?.props.children,
+        ).toBe('host unavailable')
+
+        // Switching to step-2 shows no error from step-1.
+        selectStep('step-2')
+        expect(collectElements(composer.current, (el) => el.props.role === 'alert')).toHaveLength(0)
+
+        // 6. Running local step sends via sessions.queue and clears text cleanly.
+        const runningView = makeTaskView('task-1', { step1RunningSessionId: 'sess-live-1' })
+        tasksStoreMod.useTasksStore.getState().receive(runningView, null)
+        selectStep('step-1')
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+
+        expect(hostMock).toHaveBeenCalledWith('sessions.queue', {
+          sessionId: 'sess-live-1',
+          content: [{ type: 'text', text: 'draft owned by step-1' }],
+          language: 'en',
+        })
+        expect(readTextarea().props.value).toBe('')
+
+        // 7. Removing task-1 prunes its drafts without affecting task-2.
+        tasksStoreMod.useTasksStore.getState().setStepDraftText('task-1', 'step-1', 'stale')
+        tasksStoreMod.useTasksStore.getState().setStepDraftText('task-2', 'step-1', 'keep task-2')
+        tasksStoreMod.useTasksStore.getState().removed('task-1')
+        expect(Object.keys(tasksStoreMod.useTasksStore.getState().stepDrafts)).toEqual([
+          '6:task-2:step-1',
+        ])
+
+        // Verify useDefaultLayout always received panelIds and onlySaveAfterUserInteractions: true.
+        expect(stubs.defaultLayoutCalls.length).toBeGreaterThan(0)
+        expect(
+          stubs.defaultLayoutCalls.every((call) => call.onlySaveAfterUserInteractions === true),
+        ).toBe(true)
+      } finally {
+        composer.unmount()
+        page.unmount()
+      }
+    })
+
+    it('preserves unsent attachments across details toggles and protects concurrent edits during in-flight send', async () => {
+      vi.resetModules()
+      let narrow = false
+      installTaskPageHarnessMocks(() => narrow)
+
+      const tasksStoreMod = await import('./tasks')
+      const taskPageMod = await import('@renderer/features/tasks/task-page')
+      const TaskPage = taskPageMod.default
+
+      localStorage.setItem('kettu:task-inspector-open', '0')
+      const runningView = makeTaskView('task-att', { step1RunningSessionId: 'sess-att-1' })
+      tasksStoreMod.useTasksStore.getState().receive(runningView, null)
+      tasksStoreMod.useTasksStore.setState({ loaded: true })
+
+      const queueReq = deferred<void>()
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.queue') return queueReq.promise
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'tasks.get') return Promise.resolve(runningView)
+        return Promise.resolve(undefined)
+      })
+
+      const isStepComposer = (el: ReactEl) =>
+        typeof el.type === 'function' && el.type.name === 'StepActionComposer'
+      const isTaskBar = (el: ReactEl) => typeof el.type === 'function' && el.type.name === 'TaskBar'
+
+      const page = mountComponent(() => TaskPage({ taskId: 'task-att', flow: false }))
+      const hit0 = findElementPath(page.current, isStepComposer)!
+      let composerProps = hit0.el.props as Record<string, unknown>
+      const ComposerFn = hit0.el.type as (props: Record<string, unknown>) => ReactEl
+      const composer = mountComponent(() => ComposerFn(composerProps))
+
+      const syncComposer = () => {
+        const hit = findElementPath(page.current, isStepComposer)!
+        expect(hit.path).toEqual(hit0.path)
+        composerProps = hit.el.props as Record<string, unknown>
+        composer.rerender()
+      }
+
+      const readTextarea = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'field' in el.props && isReactEl(el.props.field),
+        )[0]!
+        return chatComposer.props.field as ReactEl
+      }
+
+      const readSendButton = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'send' in el.props && isReactEl(el.props.send),
+        )[0]!
+        return chatComposer.props.send as ReactEl
+      }
+
+      const toggleInspector = () => {
+        const bar = collectElements(page.current, isTaskBar)[0]!
+        ;(bar.props.onToggleInspector as () => void)()
+        syncComposer()
+      }
+
+      try {
+        // Stage text + an attachment draft on the active running step (step-1).
+        tasksStoreMod.useTasksStore.getState().setStepDraftText('task-att', 'step-1', 'first msg')
+        tasksStoreMod.useTasksStore.getState().appendStepDraftAttachments(
+          'task-att',
+          'step-1',
+          [
+            {
+              id: 'draft-att-1',
+              attachment: {
+                kind: 'file',
+                name: 'notes.md',
+                mimeType: 'text/markdown',
+                attachmentId: 'host-att-1',
+              },
+              uploadedHostId: null,
+            },
+          ],
+          5,
+        )
+        composer.rerender()
+
+        // Toggle details on wide and narrow layouts: both text and attachment chip survive.
+        toggleInspector()
+        toggleInspector()
+        narrow = true
+        page.rerender()
+        syncComposer()
+        toggleInspector()
+        toggleInspector()
+
+        expect(readTextarea().props.value).toBe('first msg')
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'notes.md'),
+        ).toHaveLength(1)
+
+        // Start sending to the running step, then type a follow-up while sessions.queue is in flight.
+        const sendPromise = (readSendButton().props.onClick as () => Promise<void>)()
+        composer.rerender()
+        ;(readTextarea().props.onChange as (event: { target: { value: string } }) => void)({
+          target: { value: 'follow-up while sending' },
+        })
+        composer.rerender()
+
+        queueReq.resolve()
+        await sendPromise
+        await flushMicrotasks()
+        composer.rerender()
+
+        // Newer text typed mid-flight and unsubmitted attachments are both preserved.
+        expect(readTextarea().props.value).toBe('follow-up while sending')
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'notes.md'),
+        ).toHaveLength(1)
+      } finally {
+        composer.unmount()
+        page.unmount()
       }
     })
   })

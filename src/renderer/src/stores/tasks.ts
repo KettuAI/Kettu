@@ -3,17 +3,33 @@
 
 import { create } from 'zustand'
 import type { HostParams, SessionSummary } from '@shared/agent-host'
+import {
+  appendTaskStepDraftAttachments,
+  clearTaskDrafts,
+  clearTaskStepDraft,
+  removeTaskStepDraftAttachment,
+  setTaskStepDraftAttachments,
+  setTaskStepDraftError,
+  setTaskStepDraftText,
+  type ClearTaskStepDraftOptions,
+  type TaskStepDraftMap,
+} from '@shared/task-workbench'
 import type { TaskSummary, TaskView } from '@shared/workflow'
+import type { StepAttachmentDraft as SharedStepAttachmentDraft } from '@shared/workflow-step-attachments'
 import { buildWorkflowStepRows, type WorkflowStepRow } from '@shared/workflow-step-rows'
 import { errorMessage, hostAt, learnTaskHost, taskHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { useSessionsStore } from './sessions'
+
+export type TaskStepAttachmentDraft = SharedStepAttachmentDraft<File>
 
 interface TasksStore {
   summaries: Record<string, TaskSummary>
   views: Record<string, TaskView>
   /** The host each task runs on, null being this computer. */
   hosts: Record<string, string | null>
+  /** Unsent step composer drafts keyed by `(taskId, stepId)`. */
+  stepDrafts: TaskStepDraftMap<TaskStepAttachmentDraft>
   /** This computer's list was read. */
   loaded: boolean
   /** Paired remote hosts whose task list load settled (succeeded or failed) since open. */
@@ -27,6 +43,21 @@ interface TasksStore {
   removed(taskId: string): void
   /** Starts a task on the host of its project. */
   start(params: HostParams<'tasks.start'>, hostId: string | null): Promise<TaskView>
+  setStepDraftText(taskId: string, stepId: string, text: string): void
+  setStepDraftAttachments(
+    taskId: string,
+    stepId: string,
+    attachments: readonly TaskStepAttachmentDraft[],
+  ): void
+  appendStepDraftAttachments(
+    taskId: string,
+    stepId: string,
+    incoming: readonly TaskStepAttachmentDraft[],
+    maxAttachments: number,
+  ): readonly TaskStepAttachmentDraft[]
+  removeStepDraftAttachment(taskId: string, stepId: string, attachmentId: string): void
+  setStepDraftError(taskId: string, stepId: string, error: string | null): void
+  clearStepDraft(taskId: string, stepId: string, options?: ClearTaskStepDraftOptions): void
 }
 
 /** 轻量比对侧栏依赖的 TaskSummary 字段，摘要未变化时不换引用，避免侧栏整树无意义重绘。 */
@@ -90,6 +121,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
   summaries: {},
   views: {},
   hosts: {},
+  stepDrafts: {},
   loaded: false,
   remoteSettled: {},
   error: null,
@@ -157,7 +189,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
       delete summaries[taskId]
       delete views[taskId]
       delete hosts[taskId]
-      return { summaries, views, hosts }
+      const stepDrafts = clearTaskDrafts(state.stepDrafts, taskId)
+      return { summaries, views, hosts, stepDrafts }
     })
   },
   async start(params, hostId) {
@@ -165,6 +198,56 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     const view = await hostAt(hostId, 'tasks.start', language ? { ...params, language } : params)
     get().receive(view, hostId)
     return view
+  },
+  setStepDraftText(taskId, stepId, text) {
+    set((state) => {
+      const stepDrafts = setTaskStepDraftText(state.stepDrafts, taskId, stepId, text)
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
+  },
+  setStepDraftAttachments(taskId, stepId, attachments) {
+    set((state) => {
+      const stepDrafts = setTaskStepDraftAttachments(state.stepDrafts, taskId, stepId, attachments)
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
+  },
+  appendStepDraftAttachments(taskId, stepId, incoming, maxAttachments) {
+    let overflow: readonly TaskStepAttachmentDraft[] = []
+    set((state) => {
+      const result = appendTaskStepDraftAttachments(
+        state.stepDrafts,
+        taskId,
+        stepId,
+        incoming,
+        maxAttachments,
+      )
+      overflow = result.overflow
+      return result.drafts === state.stepDrafts ? state : { stepDrafts: result.drafts }
+    })
+    return overflow
+  },
+  removeStepDraftAttachment(taskId, stepId, attachmentId) {
+    set((state) => {
+      const stepDrafts = removeTaskStepDraftAttachment(
+        state.stepDrafts,
+        taskId,
+        stepId,
+        attachmentId,
+      )
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
+  },
+  setStepDraftError(taskId, stepId, error) {
+    set((state) => {
+      const stepDrafts = setTaskStepDraftError(state.stepDrafts, taskId, stepId, error)
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
+  },
+  clearStepDraft(taskId, stepId, options) {
+    set((state) => {
+      const stepDrafts = clearTaskStepDraft(state.stepDrafts, taskId, stepId, options)
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
   },
 }))
 

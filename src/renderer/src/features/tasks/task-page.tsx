@@ -22,6 +22,17 @@ import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
 import { githubReferenceOf, type GitHubReference } from '@shared/git'
 import {
+  EMPTY_TASK_STEP_DRAFT,
+  getTaskStepDraft,
+  resolveTaskComposerStepId,
+  resolveTaskWorkbenchLayout,
+  TASK_INSPECTOR_DEFAULT_SIZE,
+  TASK_INSPECTOR_MIN_WIDTH,
+  TASK_INSPECTOR_PANEL_ID,
+  TASK_MAIN_PANEL_ID,
+  taskStepDraftKey,
+} from '@shared/task-workbench'
+import {
   MAX_STEP_INPUT_ATTACHMENTS,
   stepPrefixOf,
   type TaskSummary,
@@ -88,9 +99,6 @@ import { StartedFrom, Timeline } from './timeline'
 import { useTaskSessions, useTaskView } from './use-task'
 
 const PANEL_OPEN_KEY = 'kettu:task-inspector-open'
-const PANEL_DEFAULT_SIZE = '384px'
-const PANEL_MIN_WIDTH = 320
-const MAIN_MIN_WIDTH = 420
 
 function readInspectorOpen(): boolean {
   try {
@@ -146,14 +154,21 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [userTab, setUserTab] = useState<TaskInspectorTab | null>(null)
 
-  const { defaultLayout, onLayoutChanged } = useDefaultLayout({
-    id: 'kettu-task-workbench',
-    storage: layoutStorage,
-  })
-
   const hasNeeds = !!view && view.status === 'running' && view.needs.length > 0
   const inspectorOpen = inspectorPref ?? (hasNeeds ? true : readInspectorOpen())
   const inspectorTab: TaskInspectorTab = userTab ?? 'step'
+  const workbenchLayout = resolveTaskWorkbenchLayout({
+    hasView: !!view,
+    inspectorOpen,
+    narrow,
+  })
+
+  const { defaultLayout, onLayoutChanged } = useDefaultLayout({
+    id: 'kettu-task-workbench',
+    panelIds: workbenchLayout.panelIds,
+    storage: layoutStorage,
+    onlySaveAfterUserInteractions: true,
+  })
 
   const effectiveStepId = useMemo(() => {
     if (!view) return ''
@@ -301,61 +316,63 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     </div>
   )
 
-  const showInspector = !!view && inspectorOpen
-  if (!showInspector) return leftSheet
-
-  const rightSheet = (
-    <div className={cn(SHEET, 'flex h-full min-h-0 flex-col')}>
-      <TaskInspector
-        view={view}
-        selectedStepId={effectiveStepId}
-        tab={inspectorTab}
-        onTabChange={setUserTab}
-        onClose={() => {
-          setInspectorPref(false)
-          writeInspectorOpen(false)
-        }}
-      />
-    </div>
-  )
-
-  if (narrow) {
-    return (
-      <div className="relative flex h-full min-h-0 flex-1">
-        {leftSheet}
-        <div className="absolute inset-0 z-20 flex bg-(--bg-desk)">{rightSheet}</div>
+  const rightSheet =
+    workbenchLayout.showInspector && view ? (
+      <div className={cn(SHEET, 'flex h-full min-h-0 min-w-0 flex-1 flex-col')}>
+        <TaskInspector
+          view={view}
+          selectedStepId={effectiveStepId}
+          tab={inspectorTab}
+          onTabChange={setUserTab}
+          onClose={() => {
+            setInspectorPref(false)
+            writeInspectorOpen(false)
+          }}
+        />
       </div>
-    )
-  }
+    ) : null
 
+  // Keep leftSheet mounted in a single stable ResizablePanel slot across wide toggles, narrow
+  // overlays, and width breakpoint transitions so local UI state (cursor, scroll, flowchart
+  // viewport, and composer focus) never resets.
   return (
-    <ResizablePanelGroup
-      orientation="horizontal"
-      defaultLayout={defaultLayout}
-      onLayoutChanged={onLayoutChanged}
-      className="h-full min-h-0 flex-1"
-    >
-      <ResizablePanel
-        id="task-main"
-        minSize={MAIN_MIN_WIDTH}
+    <div className="relative flex h-full min-h-0 flex-1">
+      <ResizablePanelGroup
+        orientation="horizontal"
+        defaultLayout={defaultLayout}
+        onLayoutChanged={onLayoutChanged}
         style={SHEET_PANEL}
-        className="flex min-w-0 flex-col"
+        className="h-full min-h-0 flex-1"
       >
-        {leftSheet}
-      </ResizablePanel>
-      {/* 补齐 app-region-no-drag，修复 #4110 任务工作台分隔条在标题栏区域无法拖动的问题。 */}
-      <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
-      <ResizablePanel
-        id="task-inspector"
-        defaultSize={PANEL_DEFAULT_SIZE}
-        minSize={PANEL_MIN_WIDTH}
-        maxSize="48%"
-        style={SHEET_PANEL}
-        className="flex min-w-0 flex-col"
-      >
-        {rightSheet}
-      </ResizablePanel>
-    </ResizablePanelGroup>
+        <ResizablePanel
+          id={TASK_MAIN_PANEL_ID}
+          minSize={workbenchLayout.mainMinSize}
+          style={SHEET_PANEL}
+          className="flex min-w-0 flex-col"
+        >
+          {leftSheet}
+        </ResizablePanel>
+        {workbenchLayout.showWideInspector && rightSheet && (
+          <>
+            {/* Keep app-region-no-drag so the task workbench divider stays draggable across the title bar (#4110). */}
+            <ResizableHandle className="app-region-no-drag w-2 bg-transparent after:hidden" />
+            <ResizablePanel
+              id={TASK_INSPECTOR_PANEL_ID}
+              defaultSize={TASK_INSPECTOR_DEFAULT_SIZE}
+              minSize={TASK_INSPECTOR_MIN_WIDTH}
+              maxSize="48%"
+              style={SHEET_PANEL}
+              className="flex min-w-0 flex-col"
+            >
+              {rightSheet}
+            </ResizablePanel>
+          </>
+        )}
+      </ResizablePanelGroup>
+      {workbenchLayout.showNarrowInspector && rightSheet && (
+        <div className="absolute inset-0 z-20 flex bg-(--bg-desk)">{rightSheet}</div>
+      )}
+    </div>
   )
 }
 
@@ -734,19 +751,11 @@ function StepActionComposer({
 }) {
   const { t, i18n } = useTranslation('tasks')
   const { t: tc } = useTranslation('composer')
-  const [text, setText] = useState('')
-  const [attachments, setAttachments] = useState<StepAttachmentDraft[]>([])
-  const [uploadingCount, setUploadingCount] = useState(0)
-  const [sending, setSending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [uploadingByKey, setUploadingByKey] = useState<Record<string, number>>({})
+  const [sendingByKey, setSendingByKey] = useState<Record<string, true>>({})
   const field = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const attachmentsRef = useRef<StepAttachmentDraft[]>([])
   const mountedRef = useRef(true)
-
-  useEffect(() => {
-    attachmentsRef.current = attachments
-  }, [attachments])
 
   useEffect(() => {
     mountedRef.current = true
@@ -760,7 +769,8 @@ function StepActionComposer({
     useTasksStore.getState().hosts[task.id] ??
     hostOfPath(task.projectPath) ??
     null
-  const step = view?.workflow.steps.find((s) => s.id === selectedStepId) ?? view?.workflow.steps[0]
+  const activeStepId = resolveTaskComposerStepId(view, selectedStepId)
+  const step = activeStepId ? view?.workflow.steps.find((s) => s.id === activeStepId) : undefined
   const round = view && step ? latestRound(view, step.id) : undefined
   const stepLabel = view && step ? stepPrefixOf(view.workflow, step.id, i18n.language) : task.title
   const isSelectedRunningLocal = Boolean(
@@ -770,7 +780,15 @@ function StepActionComposer({
     round.sessionId &&
     (round.state === 'working' || round.state === 'picking' || round.state === 'starting'),
   )
-  const uploading = uploadingCount > 0
+  const draftKey = activeStepId ? taskStepDraftKey(task.id, activeStepId) : null
+  const draft = useTasksStore((s) =>
+    activeStepId ? getTaskStepDraft(s.stepDrafts, task.id, activeStepId) : EMPTY_TASK_STEP_DRAFT,
+  )
+  const text = draft.text
+  const attachments = draft.attachments
+  const error = draft.error
+  const uploading = draftKey !== null && (uploadingByKey[draftKey] ?? 0) > 0
+  const sending = draftKey !== null && sendingByKey[draftKey] === true
   const off = disabled || !view || !step
   const canSend =
     !off &&
@@ -781,96 +799,144 @@ function StepActionComposer({
   const handleFiles = async (event: ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(event.target.files ?? [])
     event.target.value = ''
-    if (picked.length === 0) return
-    setUploadingCount((count) => count + 1)
-    setError(null)
+    if (picked.length === 0 || !activeStepId || !draftKey) return
+    const targetTaskId = task.id
+    const targetStepId = activeStepId
+    const targetKey = draftKey
+    setUploadingByKey((prev) => ({ ...prev, [targetKey]: (prev[targetKey] ?? 0) + 1 }))
+    useTasksStore.getState().setStepDraftError(targetTaskId, targetStepId, null)
     try {
-      const result = await readStepAttachments(picked, attachmentsRef.current.length, {
+      const existingCount = getTaskStepDraft(
+        useTasksStore.getState().stepDrafts,
+        targetTaskId,
+        targetStepId,
+      ).attachments.length
+      const result = await readStepAttachments(picked, existingCount, {
         hostId: targetHostId,
       })
-      if (!mountedRef.current) {
-        for (const draft of result.drafts) {
-          void removeStepAttachment(draft, { hostId: targetHostId })
+      if (!useTasksStore.getState().summaries[targetTaskId]) {
+        for (const item of result.drafts) {
+          void removeStepAttachment(item, { hostId: targetHostId })
         }
         return
       }
       if (result.drafts.length > 0) {
-        const prev = attachmentsRef.current
-        const room = Math.max(0, MAX_STEP_INPUT_ATTACHMENTS - prev.length)
-        const accepted = result.drafts.slice(0, room)
-        const overflow = result.drafts.slice(room)
-        for (const draft of overflow) {
-          void removeStepAttachment(draft, { hostId: targetHostId })
+        const overflow = useTasksStore
+          .getState()
+          .appendStepDraftAttachments(
+            targetTaskId,
+            targetStepId,
+            result.drafts,
+            MAX_STEP_INPUT_ATTACHMENTS,
+          )
+        for (const item of overflow) {
+          void removeStepAttachment(item, { hostId: targetHostId })
         }
-        const next = [...prev, ...accepted]
-        attachmentsRef.current = next
-        setAttachments(next)
       }
       if (result.errors.length > 0) {
-        setError(result.errors.join(' · '))
+        useTasksStore
+          .getState()
+          .setStepDraftError(targetTaskId, targetStepId, result.errors.join(' · '))
       }
     } finally {
-      if (mountedRef.current) setUploadingCount((count) => Math.max(0, count - 1))
+      if (mountedRef.current) {
+        setUploadingByKey((prev) => {
+          const nextCount = Math.max(0, (prev[targetKey] ?? 0) - 1)
+          if (nextCount === 0) {
+            if (!(targetKey in prev)) return prev
+            const next = { ...prev }
+            delete next[targetKey]
+            return next
+          }
+          return { ...prev, [targetKey]: nextCount }
+        })
+      }
     }
   }
 
-  const handleRemoveAttachment = (draft: StepAttachmentDraft) => {
-    void removeStepAttachment(draft, { hostId: targetHostId })
-    const next = attachmentsRef.current.filter((item) => item.id !== draft.id)
-    attachmentsRef.current = next
-    setAttachments(next)
-    const remainingErrors = next.flatMap((item) => (item.error ? [item.error] : []))
-    setError(remainingErrors.length > 0 ? remainingErrors.join(' · ') : null)
+  const handleRemoveAttachment = (item: StepAttachmentDraft) => {
+    if (!activeStepId || sending) return
+    void removeStepAttachment(item, { hostId: targetHostId })
+    useTasksStore.getState().removeStepDraftAttachment(task.id, activeStepId, item.id)
   }
 
   const send = async () => {
-    if (!canSend || !view || !step) return
-    const trimmed = text.trim()
-    setSending(true)
-    setError(null)
+    if (!canSend || !view || !step || !draftKey) return
+    const targetTaskId = task.id
+    const targetStepId = step.id
+    const targetKey = draftKey
+    const targetStepLabel = stepLabel
+    const targetIsRunningLocal = isSelectedRunningLocal
+    const targetSessionId = round?.sessionId
+    const sentText = text
+    const trimmed = sentText.trim()
+    setSendingByKey((prev) => ({ ...prev, [targetKey]: true }))
+    useTasksStore.getState().setStepDraftError(targetTaskId, targetStepId, null)
     try {
-      if (isSelectedRunningLocal && round?.sessionId) {
+      if (targetIsRunningLocal && targetSessionId) {
         await host('sessions.queue', {
-          sessionId: round.sessionId,
+          sessionId: targetSessionId,
           content: [{ type: 'text', text: trimmed }],
           ...(i18n.language ? { language: i18n.language } : {}),
         })
-        setText('')
+        useTasksStore.getState().clearStepDraft(targetTaskId, targetStepId, {
+          mode: 'text-only',
+          onlyIfTextEquals: sentText,
+        })
       } else {
-        const currentDrafts = attachmentsRef.current
+        const currentDrafts = getTaskStepDraft(
+          useTasksStore.getState().stepDrafts,
+          targetTaskId,
+          targetStepId,
+        ).attachments
+        const submittedAttachmentIds = new Set(currentDrafts.map((item) => item.id))
         let readyAttachments: StepAttachmentDraft['attachment'][] = []
         if (currentDrafts.length > 0) {
           const prepared = await ensureStepAttachmentsUploaded(currentDrafts, {
             hostId: targetHostId,
           })
-          if (mountedRef.current) {
-            attachmentsRef.current = prepared.drafts
-            setAttachments(prepared.drafts)
+          if (useTasksStore.getState().summaries[targetTaskId]) {
+            useTasksStore
+              .getState()
+              .setStepDraftAttachments(targetTaskId, targetStepId, prepared.drafts)
           }
           if (!prepared.ok) {
-            if (mountedRef.current) setError(prepared.error)
+            if (useTasksStore.getState().summaries[targetTaskId]) {
+              useTasksStore.getState().setStepDraftError(targetTaskId, targetStepId, prepared.error)
+            }
             return
           }
           readyAttachments = prepared.attachments
         }
         const next = await hostAt(targetHostId, 'tasks.retriggerStep', {
-          taskId: task.id,
-          stepId: step.id,
+          taskId: targetTaskId,
+          stepId: targetStepId,
           ...(trimmed ? { text: trimmed } : {}),
           ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         })
         useTasksStore.getState().receive(next, targetHostId)
-        if (mountedRef.current) {
-          setText('')
-          attachmentsRef.current = []
-          setAttachments([])
-        }
-        toast(t('workbench.retriggerSuccess', { step: stepLabel }), undefined, { tone: 'success' })
+        useTasksStore.getState().clearStepDraft(targetTaskId, targetStepId, {
+          mode: 'all',
+          onlyIfTextEquals: sentText,
+          onlyAttachmentIds: submittedAttachmentIds,
+        })
+        toast(t('workbench.retriggerSuccess', { step: targetStepLabel }), undefined, {
+          tone: 'success',
+        })
       }
     } catch (reason) {
-      if (mountedRef.current) setError(errorMessage(reason))
+      if (useTasksStore.getState().summaries[targetTaskId]) {
+        useTasksStore.getState().setStepDraftError(targetTaskId, targetStepId, errorMessage(reason))
+      }
     } finally {
-      if (mountedRef.current) setSending(false)
+      if (mountedRef.current) {
+        setSendingByKey((prev) => {
+          if (!(targetKey in prev)) return prev
+          const next = { ...prev }
+          delete next[targetKey]
+          return next
+        })
+      }
     }
   }
 
@@ -883,34 +949,35 @@ function StepActionComposer({
       )}
       {attachments.length > 0 && (
         <div className="flex flex-wrap gap-1.5 px-1">
-          {attachments.map((draft) => (
+          {attachments.map((item) => (
             <span
-              key={draft.id}
-              title={draft.error}
+              key={item.id}
+              title={item.error}
               className={cn(
                 'inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px]',
-                draft.error
+                item.error
                   ? 'border border-danger/40 bg-(--danger-tint) text-danger'
                   : 'bg-subtle text-primary',
               )}
             >
               <Glyph
                 icon={
-                  draft.error
+                  item.error
                     ? Alert02Icon
-                    : draft.attachment.kind === 'image'
+                    : item.attachment.kind === 'image'
                       ? Image01Icon
                       : File01Icon
                 }
                 size={11}
-                className={cn('shrink-0', draft.error ? 'text-danger' : 'text-secondary')}
+                className={cn('shrink-0', item.error ? 'text-danger' : 'text-secondary')}
               />
-              <span className="max-w-36 truncate">{draft.attachment.name}</span>
+              <span className="max-w-36 truncate">{item.attachment.name}</span>
               <button
                 type="button"
                 aria-label="Remove attachment"
-                onClick={() => handleRemoveAttachment(draft)}
-                className="text-tertiary hover:text-danger"
+                disabled={sending}
+                onClick={() => handleRemoveAttachment(item)}
+                className="text-tertiary hover:text-danger disabled:opacity-45"
               >
                 <Glyph icon={Cancel01Icon} size={10} />
               </button>
@@ -950,7 +1017,10 @@ function StepActionComposer({
                   ? t('workbench.sendToStepPlaceholder', { step: stepLabel })
                   : t('workbench.retriggerPlaceholder', { step: stepLabel })
               }
-              onChange={(event) => setText(event.target.value)}
+              onChange={(event) => {
+                if (!activeStepId) return
+                useTasksStore.getState().setStepDraftText(task.id, activeStepId, event.target.value)
+              }}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return
                 if (event.key === 'Enter' && !event.shiftKey) {
