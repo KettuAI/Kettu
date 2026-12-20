@@ -6,7 +6,7 @@
 // - `push-file`: stream any file from a paired device directly into either the host's inbox or an
 //   explicit target directory on the host using `.part` atomic writes and optional resume offset.
 
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import {
   link,
@@ -177,21 +177,33 @@ function encodeNdjson(frame: unknown): Uint8Array<ArrayBuffer> {
   return textEncoder.encode(`${JSON.stringify(frame)}\n`)
 }
 
-export function resolveHostPath(targetPath: string, projectPath?: string): string | null {
-  const cleaned = targetPath.trim()
-  if (!cleaned || cleaned.includes('\0')) return null
+function expandAbsoluteOrHomeHostPath(targetPath: string): string | null {
+  if (!targetPath || targetPath.includes('\0')) return null
   const expanded =
-    cleaned === '~'
+    targetPath === '~'
       ? os.homedir()
-      : cleaned.startsWith('~/') || cleaned.startsWith('~\\')
-        ? path.join(os.homedir(), cleaned.slice(2))
-        : cleaned
-  if (path.isAbsolute(expanded)) {
-    return path.normalize(expanded)
-  }
-  if (projectPath && projectPath.trim() !== '') {
-    const root = path.resolve(projectPath.trim())
-    const resolved = path.resolve(root, expanded)
+      : targetPath.startsWith('~/') || targetPath.startsWith('~\\')
+        ? path.join(os.homedir(), targetPath.slice(2))
+        : targetPath
+  return path.isAbsolute(expanded) ? path.normalize(expanded) : null
+}
+
+function hasUsableProjectPath(projectPath?: string): projectPath is string {
+  return (
+    typeof projectPath === 'string' &&
+    projectPath.length > 0 &&
+    !projectPath.includes('\0') &&
+    projectPath.trim() !== ''
+  )
+}
+
+export function resolveHostPath(targetPath: string, projectPath?: string): string | null {
+  if (!targetPath || targetPath.includes('\0')) return null
+  const absolute = expandAbsoluteOrHomeHostPath(targetPath)
+  if (absolute !== null) return absolute
+  if (hasUsableProjectPath(projectPath)) {
+    const root = path.resolve(projectPath)
+    const resolved = path.resolve(root, targetPath)
     const rel = path.relative(root, resolved)
     if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
       return null
@@ -210,20 +222,14 @@ export async function verifyProjectScopedRealPath(
   rawPath: string,
   projectPath?: string,
 ): Promise<{ ok: true; fsPath: string } | { ok: false; reason: 'not_found' | 'outside' }> {
-  if (!projectPath || projectPath.trim() === '') return { ok: true, fsPath: resolved }
-  const cleaned = rawPath.trim()
-  if (
-    cleaned === '~' ||
-    cleaned.startsWith('~/') ||
-    cleaned.startsWith('~\\') ||
-    path.isAbsolute(cleaned)
-  ) {
+  if (!hasUsableProjectPath(projectPath)) return { ok: true, fsPath: resolved }
+  if (expandAbsoluteOrHomeHostPath(rawPath) !== null) {
     return { ok: true, fsPath: resolved }
   }
   let canonicalRoot: string
   let canonicalTarget: string
   try {
-    canonicalRoot = await realpath(path.resolve(projectPath.trim()))
+    canonicalRoot = await realpath(path.resolve(projectPath))
     canonicalTarget = await realpath(resolved)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code
@@ -238,6 +244,14 @@ export async function verifyProjectScopedRealPath(
     return { ok: false, reason: 'outside' }
   }
   return { ok: true, fsPath: canonicalTarget }
+}
+
+/**
+ * Builds a short, fixed-length temporary `.part` path in the same directory as `destPath` so long
+ * target filenames (e.g. 205–255 chars) never exceed filesystem path component limits.
+ */
+export function downloadPartPathFor(destPath: string): string {
+  return path.join(path.dirname(destPath), `.kettu-dl-${randomBytes(8).toString('hex')}.part`)
 }
 
 export function defaultArchiveFilename(paths: readonly string[]): string {
@@ -549,16 +563,16 @@ export class HostFileTransferService {
         : randomUUID()
 
     let targetRoot: string
-    if (typeof meta.targetDir === 'string' && meta.targetDir.trim() !== '') {
-      const projectPath = typeof meta.projectPath === 'string' ? meta.projectPath : undefined
+    const projectPath = typeof meta.projectPath === 'string' ? meta.projectPath : undefined
+    if (typeof meta.targetDir === 'string' && meta.targetDir.length > 0) {
       const resolved = resolveHostPath(meta.targetDir, projectPath)
       if (!resolved) {
         request.reject({ code: 'invalid_params', message: 'Invalid targetDir' })
         return
       }
       targetRoot = resolved
-    } else if (typeof meta.projectPath === 'string' && meta.projectPath.trim() !== '') {
-      targetRoot = path.resolve(meta.projectPath.trim())
+    } else if (hasUsableProjectPath(projectPath)) {
+      targetRoot = path.resolve(projectPath)
     } else {
       const configured = this.options.getInboxConfig().dir?.trim()
       targetRoot = configured || this.getDefaultInboxDir()
@@ -1197,14 +1211,21 @@ export async function pullRemoteFileToPath(
   }
   signal?.addEventListener('abort', onAbortSignal, { once: true })
 
-  const partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
+  const partPath = downloadPartPathFor(params.destPath)
   let handle: TransferWriteHandle | null = null
+  let partOpened = false
   let renamed = false
   try {
     throwIfAborted(signal)
     await mkdir(path.dirname(params.destPath), { recursive: true })
     throwIfAborted(signal)
-    handle = await openPartHandle(partPath, 'w', 0o644, options?.wrapPartHandle)
+    handle = await openPartHandle(
+      partPath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
+      0o644,
+      options?.wrapPartHandle,
+    )
+    partOpened = true
     throwIfAborted(signal)
 
     const hasher = createHash('sha256')
@@ -1264,7 +1285,7 @@ export async function pullRemoteFileToPath(
     }
     await handle?.close().catch(() => {})
     handle = null
-    if (!renamed) {
+    if (!renamed && (partOpened || (err as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST')) {
       await rm(partPath, { force: true }).catch(() => {})
     }
     throw err
@@ -1305,14 +1326,21 @@ export async function pullRemoteArchiveToPath(
   }
   signal?.addEventListener('abort', onAbortSignal, { once: true })
 
-  const partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
+  const partPath = downloadPartPathFor(params.destPath)
   let handle: TransferWriteHandle | null = null
+  let partOpened = false
   let renamed = false
   try {
     throwIfAborted(signal)
     await mkdir(path.dirname(params.destPath), { recursive: true })
     throwIfAborted(signal)
-    handle = await openPartHandle(partPath, 'w', 0o644, options?.wrapPartHandle)
+    handle = await openPartHandle(
+      partPath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
+      0o644,
+      options?.wrapPartHandle,
+    )
+    partOpened = true
     throwIfAborted(signal)
 
     let bytesWritten = 0
@@ -1365,7 +1393,7 @@ export async function pullRemoteArchiveToPath(
     }
     await handle?.close().catch(() => {})
     handle = null
-    if (!renamed) {
+    if (!renamed && (partOpened || (err as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST')) {
       await rm(partPath, { force: true }).catch(() => {})
     }
     throw err

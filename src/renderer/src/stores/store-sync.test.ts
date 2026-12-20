@@ -9092,6 +9092,92 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('remote transfer tray active task retention (#7224)', () => {
+    it('keeps the 1st running task cancellable after 20 more transfers start, finish, and are cleared', async () => {
+      const cancelTransferMock = vi.fn().mockResolvedValue(undefined)
+      const prevWindow = globalThis.window
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: {
+          kettu: {
+            remote: {
+              cancelTransfer: cancelTransferMock,
+            },
+          },
+        },
+      })
+      try {
+        const {
+          cancelTransfer,
+          clearCompletedTransfers,
+          toggleTransferTray,
+          upsertTransfer,
+          useTransfersStore,
+        } = await import('./transfers')
+
+        useTransfersStore.setState({ items: [], collapsed: false })
+
+        const makeItem = (
+          id: string,
+          state: import('@shared/remote/transfers').RemoteTransferState,
+        ): import('@shared/remote/transfers').RemoteTransferItem => ({
+          id,
+          hostId: 'host-1',
+          direction: 'upload',
+          kind: 'file',
+          name: `${id}.bin`,
+          bytesDone: state === 'done' ? 64 : 0,
+          bytesTotal: state === 'done' ? 64 : null,
+          state,
+          startedAt: 100,
+          updatedAt: 100,
+        })
+
+        // 1. Start a large upload that stays in its silent pre-upload hashing phase.
+        upsertTransfer(makeItem('tx-large-1', 'running'))
+        // 2. Start 20 smaller uploads while the first has emitted no progress yet.
+        for (let i = 2; i <= 21; i++) {
+          upsertTransfer(makeItem(`tx-small-${i}`, 'running'))
+        }
+
+        const whileAllRunning = useTransfersStore.getState().items
+        expect(whileAllRunning).toHaveLength(21)
+        expect(whileAllRunning.filter((item) => item.state === 'running')).toHaveLength(21)
+        expect(whileAllRunning.some((item) => item.id === 'tx-large-1')).toBe(true)
+
+        // Collapsing the tray stays collapsed on progress updates to an existing running item.
+        toggleTransferTray()
+        expect(useTransfersStore.getState().collapsed).toBe(true)
+        upsertTransfer({ ...makeItem('tx-large-1', 'running'), bytesDone: 16 })
+        expect(useTransfersStore.getState().collapsed).toBe(true)
+
+        // 3. Complete all 20 small uploads and clear finished items: tx-large-1 remains cancellable.
+        for (let i = 2; i <= 21; i++) {
+          upsertTransfer(makeItem(`tx-small-${i}`, 'done'))
+        }
+        expect(
+          useTransfersStore
+            .getState()
+            .items.some((item) => item.id === 'tx-large-1' && item.state === 'running'),
+        ).toBe(true)
+
+        clearCompletedTransfers()
+        expect(useTransfersStore.getState().items.map((item) => item.id)).toEqual(['tx-large-1'])
+
+        await cancelTransfer('tx-large-1')
+        expect(cancelTransferMock).toHaveBeenCalledTimes(1)
+        expect(cancelTransferMock).toHaveBeenCalledWith('tx-large-1')
+      } finally {
+        Object.defineProperty(globalThis, 'window', {
+          configurable: true,
+          writable: true,
+          value: prevWindow,
+        })
+      }
+    })
+  })
+
   describe('focus media cooldown and sidebar archive confirmation guard (#7136)', () => {
     const makeSummary = (id: string, parentId: string | null = null): SessionSummary => ({
       id,
