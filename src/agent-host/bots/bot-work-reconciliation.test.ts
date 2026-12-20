@@ -1,7 +1,7 @@
 // Unit tests for Bot work hold release, cut-off resume recovery, deferred undelivered worktree
 // cleanup, superseded request cleanup, and startup/on-view reconciliation (#5864).
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1892,5 +1892,368 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
     const retriedOk = await manager.retryPending(slow1.id)
     expect(retriedOk.status).toBe('running')
     expect(retriedOk.sessionId).toBe('remote-retry-new')
+  })
+
+  it('fails closed on failed or malformed find_request_session probes during waiting_host reconciliation and retryPending without duplicating remote work (#8130)', async () => {
+    let probeMode: 'failed' | 'malformed' | 'found' = 'failed'
+    let dispatchCount = 0
+    const remoteMatches = new Map<string, BotRemoteRequestSessionMatch>()
+    const findCalls: string[] = []
+
+    const manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'Mac Studio',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: fake.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'win11-31',
+                name: 'win11-31',
+                platform: 'win32',
+                online: true,
+                self: false,
+                projects: [{ path: 'C:\\work\\mono', name: 'mono' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 1 },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          dispatchCount += 1
+          const reqId = call.bot.requestId!
+          // Remote host created the session, but the reply timed out before reaching home.
+          remoteMatches.set(reqId, {
+            sessionId: `remote-created-${dispatchCount}`,
+            branch: `kettu/work-${dispatchCount}`,
+            worktree: true,
+            baseBranch: 'dev',
+            createdAt: clock,
+            state: {
+              status: 'running',
+              permissionCount: 0,
+              error: null,
+              lastTurnEndedAt: null,
+              workPending: false,
+            },
+          })
+          return {
+            ok: false,
+            code: 'timeout',
+            message: 'Remote Bot bridge timed out after 120000 ms (dispatch_session).',
+          }
+        }
+        if (call.kind === 'find_request_session') {
+          findCalls.push(call.requestId)
+          if (probeMode === 'failed') {
+            return {
+              ok: false,
+              code: 'failed',
+              message: 'Channel frame exceeded 32 MiB limit',
+            }
+          }
+          if (probeMode === 'malformed') {
+            return { ok: true, data: { unexpected: true } }
+          }
+          return { ok: true, data: remoteMatches.get(call.requestId) ?? null }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: (level, message) => {
+        logs.push({ level, message })
+      },
+      now: () => clock,
+      reportDebounceMs: 10,
+      waitingHostReconcileMs: 25,
+    })
+    managers.push(manager)
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Issue Bot',
+      handle: 'issuebot',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: 'win11-31', path: 'C:\\work\\mono', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+    })
+
+    // 1. Dispatch times out while probe returns `failed` -> held in waiting_host, single dispatch.
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\mono',
+      title: 'Fix failing probe duplication',
+      prompt: 'Apply patch',
+    })
+    expect(req.status).toBe('waiting_host')
+    expect(req.sessionId).toBeNull()
+    expect(dispatchCount).toBe(1)
+
+    // 2. Both host_online and periodic waiting_host reconciliation ticks fail closed on `failed`.
+    logs.length = 0
+    await manager.onRemoteEvent({
+      kind: 'host_online',
+      hostId: 'win11-31',
+      hostName: 'win11-31',
+    })
+    await vi.waitFor(() => {
+      expect(findCalls.length).toBeGreaterThanOrEqual(4)
+    })
+    expect(dispatchCount).toBe(1)
+    expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)).toMatchObject({
+      status: 'waiting_host',
+      sessionId: null,
+    })
+    // Identical repeated probe failures log a warning once instead of spamming every sweep.
+    const failedWarns = logs.filter(
+      (entry) =>
+        entry.level === 'warn' && entry.message.includes('Channel frame exceeded 32 MiB limit'),
+    )
+    expect(failedWarns).toHaveLength(1)
+
+    // 3. Explicit retryPending also fails closed with `unavailable` and does not duplicate.
+    await expect(manager.retryPending(req.id)).rejects.toMatchObject({
+      code: 'unavailable',
+      message: expect.stringContaining('Channel frame exceeded 32 MiB limit'),
+    })
+    expect(dispatchCount).toBe(1)
+    expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)?.status).toBe('waiting_host')
+
+    // 4. Malformed non-null probe payload also fails closed without duplicating.
+    probeMode = 'malformed'
+    const callsBeforeMalformed = findCalls.length
+    await vi.waitFor(() => {
+      expect(findCalls.length).toBeGreaterThanOrEqual(callsBeforeMalformed + 2)
+    })
+    expect(dispatchCount).toBe(1)
+    expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)?.status).toBe('waiting_host')
+    expect(
+      logs.some(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.message.includes('Invalid request session lookup response'),
+      ),
+    ).toBe(true)
+
+    // 5. Once the probe recovers with `found`, reconciliation adopts the existing session with zero duplicates.
+    probeMode = 'found'
+    await vi.waitFor(async () => {
+      const current = (await manager.workOf(bot.id)).find((r) => r.id === req.id)
+      expect(current?.status).toBe('running')
+      expect(current?.sessionId).toBe('remote-created-1')
+    })
+    expect(dispatchCount).toBe(1)
+  })
+
+  it('keeps waiting_host pending across failed/offline probes until not_found confirms dispatch, and holds unstarted remote startup requests on failed probes (#8130)', async () => {
+    let remoteOnline = false
+    let probeMode: 'failed' | 'offline' | 'not_found' | 'found' = 'failed'
+    let dispatchCount = 0
+    let startupMatch: BotRemoteRequestSessionMatch | null = null
+
+    const makeRemote = (): NonNullable<BotManagerDeps['remote']> => async (call) => {
+      if (call.kind === 'list_targets') {
+        return {
+          ok: true,
+          data: [
+            {
+              hostId: 'win11-31',
+              name: 'win11-31',
+              platform: 'win32',
+              online: remoteOnline,
+              self: false,
+              projects: [{ path: 'C:\\work\\mono', name: 'mono' }],
+              agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+              load: remoteOnline ? { cpuPct: null, memPct: null, workingSessions: 0 } : null,
+            },
+          ],
+        }
+      }
+      if (call.kind === 'dispatch_session') {
+        dispatchCount += 1
+        return {
+          ok: true,
+          data: {
+            sessionId: `remote-fresh-${dispatchCount}`,
+            branch: `kettu/fresh-${dispatchCount}`,
+            worktree: true,
+            baseBranch: 'dev',
+          },
+        }
+      }
+      if (call.kind === 'find_request_session') {
+        if (probeMode === 'failed') {
+          return { ok: false, code: 'failed', message: 'RPC error on sessions.list' }
+        }
+        if (probeMode === 'offline') {
+          return { ok: false, code: 'timeout', message: 'Probe timed out' }
+        }
+        if (probeMode === 'found' && startupMatch) {
+          return { ok: true, data: startupMatch }
+        }
+        return { ok: true, data: null }
+      }
+      return { ok: true, data: null }
+    }
+
+    const manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'Mac Studio',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: fake.bridge,
+      remote: makeRemote(),
+      emit: () => {},
+      log: (level, message) => {
+        logs.push({ level, message })
+      },
+      now: () => clock,
+      reportDebounceMs: 10,
+      waitingHostReconcileMs: 25,
+    })
+    managers.push(manager)
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Retry Bot',
+      handle: 'retrybot',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: 'win11-31', path: 'C:\\work\\mono', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+    })
+
+    // Host offline at dispatch -> held in waiting_host with 0 dispatches.
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\mono',
+      title: 'Delayed work',
+      prompt: 'Run once probe confirms not_found',
+    })
+    expect(req.status).toBe('waiting_host')
+    expect(dispatchCount).toBe(0)
+
+    // Host reports online, but probe fails -> stays waiting_host, 0 dispatches.
+    remoteOnline = true
+    probeMode = 'failed'
+    await manager.onRemoteEvent({ kind: 'host_online', hostId: 'win11-31', hostName: 'win11-31' })
+    await new Promise((r) => setTimeout(r, 60))
+    expect(dispatchCount).toBe(0)
+    expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)?.status).toBe('waiting_host')
+
+    // Probe times out (`offline` outcome) while list_targets is online -> retryPending fails closed.
+    probeMode = 'offline'
+    await expect(manager.retryPending(req.id)).rejects.toMatchObject({
+      code: 'conflict',
+      message: 'win11-31 is still offline.',
+    })
+    expect(dispatchCount).toBe(0)
+
+    // Probe recovers with definitive `not_found` -> periodic reconciler dispatches exactly once.
+    probeMode = 'not_found'
+    await vi.waitFor(async () => {
+      const current = (await manager.workOf(bot.id)).find((r) => r.id === req.id)
+      expect(current?.status).toBe('running')
+      expect(current?.sessionId).toBe('remote-fresh-1')
+    })
+    expect(dispatchCount).toBe(1)
+    await manager.dispose()
+
+    // Startup reconciliation of a crashed remote `received` request holds it in waiting_host when
+    // find_request_session returns `failed`, then adopts once the probe returns `found`.
+    const ledgerPath = path.join(tmpDir, 'state', 'bots-requests.json')
+    const saved = JSON.parse(await readFile(ledgerPath, 'utf8')) as {
+      version: number
+      requests: BotRequest[]
+    }
+    const crashedReqId = 'req-crashed-remote-8130'
+    saved.requests.push({
+      id: crashedReqId,
+      botId: bot.id,
+      title: 'Crashed mid-dispatch',
+      prompt: 'Resume after restart',
+      source: { kind: 'main' },
+      targetHostId: 'win11-31',
+      targetHostName: 'win11-31',
+      targetPlatform: 'win32',
+      projectPath: 'C:\\work\\mono',
+      projectName: 'mono',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: true,
+      branch: null,
+      sessionId: null,
+      status: 'received',
+      summary: null,
+      error: null,
+      dedupKey: null,
+      createdAt: clock,
+      updatedAt: clock,
+      startedAt: null,
+      endedAt: null,
+      archivedAt: null,
+    })
+    await writeFile(ledgerPath, JSON.stringify(saved, null, 2))
+
+    probeMode = 'failed'
+    dispatchCount = 0
+    startupMatch = {
+      sessionId: 'remote-survived-restart',
+      branch: 'kettu/survived',
+      worktree: true,
+      baseBranch: 'dev',
+      createdAt: clock,
+      state: {
+        status: 'running',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: null,
+        workPending: false,
+      },
+    }
+
+    const restarted = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'Mac Studio',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: fake.bridge,
+      remote: makeRemote(),
+      emit: () => {},
+      log: (level, message) => {
+        logs.push({ level, message })
+      },
+      now: () => clock + 100,
+      reportDebounceMs: 10,
+      waitingHostReconcileMs: 25,
+    })
+    managers.push(restarted)
+    await restarted.load()
+
+    await vi.waitFor(async () => {
+      const current = (await restarted.workOf(bot.id)).find((r) => r.id === crashedReqId)
+      expect(current?.status).toBe('waiting_host')
+      expect(current?.sessionId).toBeNull()
+    })
+    expect(dispatchCount).toBe(0)
+
+    probeMode = 'found'
+    await vi.waitFor(async () => {
+      const current = (await restarted.workOf(bot.id)).find((r) => r.id === crashedReqId)
+      expect(current?.status).toBe('running')
+      expect(current?.sessionId).toBe('remote-survived-restart')
+    })
+    expect(dispatchCount).toBe(0)
   })
 })
