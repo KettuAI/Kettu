@@ -1,6 +1,10 @@
 import type { ComponentProps, MouseEvent } from 'react'
 import { Alert02Icon, Cancel01Icon, File02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import {
+  ATTACHMENT_IMAGE_TILE_LAYOUT,
+  type AttachmentPictureSize,
+} from '@shared/attachment-tile-layout'
 import type { Attachment } from '@shared/thread'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -25,11 +29,10 @@ export interface TileView {
 }
 
 /**
- * An attachment: an image as its picture, up to 112 px tall and 224 px wide in the composer so a
- * wide shot stays whole (the thumbnail is 224 px on its longer side), and up to 160 px tall and
- * 224 px wide (at least 48 px on each side) in a sent message, with a 92 by 64 placeholder while
- * loading. Anything else is a 40 px tile with its icon, name and size. One that cannot be sent
- * has a red edge and says why.
+ * An attachment: an image as its picture, up to 112 px tall and 224 px wide (at least 48 px on
+ * each side) in the composer, and up to 160 px tall and 224 px wide (at least 48 px on each side)
+ * in a sent message, with a 92 by 64 placeholder while loading. Anything else is a 40 px tile with
+ * its icon, name and size. One that cannot be sent has a red edge and says why.
  */
 export function AttachmentTile({
   view,
@@ -41,7 +44,7 @@ export function AttachmentTile({
 }: {
   view: TileView
   /** An image's size: the composer's picture, or the thread's thumbnail. */
-  picture?: 'small' | 'large'
+  picture?: AttachmentPictureSize
   onRemove?: () => void
   removeLabel?: string
 } & ComponentProps<'div'>) {
@@ -49,6 +52,7 @@ export function AttachmentTile({
   const failed = view.status === 'failed'
   const adding = view.status === 'adding'
   const image = view.kind === 'image' && !failed && (view.thumb || adding)
+  const imageLayout = ATTACHMENT_IMAGE_TILE_LAYOUT[picture]
   const remove = (event: MouseEvent) => {
     event.stopPropagation()
     onRemove?.()
@@ -62,15 +66,14 @@ export function AttachmentTile({
             data-attachment-tile={image ? 'image' : 'file'}
             className={cn(
               'group/tile relative shrink-0 cursor-default rounded-2xl outline-none select-none focus-ring',
-              // Pure-length max-w-56 (no %) caps intrinsic width in auto-width flex items; narrow
-              // columns still shrink via the listitem max-w-full wrapper and img max-w-full.
+              // Both composer (`small`) and thread (`large`) use pure-length max-w-56 (no %) on the
+              // outer tile to cap intrinsic width in auto-width flex items; narrow columns still
+              // shrink via the wrapper's max-w-full min-w-0 and the img's max-w-full.
               image
-                ? picture === 'large'
-                  ? view.thumb
-                    ? 'inline-flex max-w-56 overflow-hidden rounded-code align-top'
-                    : 'h-16 w-23 rounded-code'
-                  : view.thumb
-                    ? 'inline-flex'
+                ? view.thumb
+                  ? imageLayout.tileClass
+                  : picture === 'large'
+                    ? 'h-16 w-23 rounded-code'
                     : 'size-28'
                 : 'flex h-10 max-w-60 items-center gap-2.25 bg-subtle pr-1.5 pl-2.5',
               className,
@@ -81,16 +84,7 @@ export function AttachmentTile({
         {image ? (
           view.thumb ? (
             <>
-              <img
-                src={view.thumb}
-                alt=""
-                draggable={false}
-                className={
-                  picture === 'large'
-                    ? 'block max-h-40 max-w-full min-h-12 min-w-12 rounded-[inherit] object-cover'
-                    : 'block max-h-28 max-w-[min(calc(var(--spacing)*56),100%)] rounded-[inherit]'
-                }
-              />
+              <img src={view.thumb} alt="" draggable={false} className={imageLayout.imgClass} />
               {adding && (
                 // Shown only when host upload takes a while, so quick local pastes never flash.
                 <span

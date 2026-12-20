@@ -22,6 +22,8 @@
 /* Streamdown and its code plugin style their elements with Tailwind classes. */
 @source '../../../../node_modules/streamdown/dist/*.js';
 @source '../../../../node_modules/@streamdown/code/dist/*.js';
+/* Shared layout tokens that carry Tailwind utilities used by renderer components. */
+@source '../../../shared/attachment-tile-layout.ts';
 /* The menu bar panel has a stylesheet of its own. */
 @source not '../features/tray';
 
