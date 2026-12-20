@@ -3780,6 +3780,7 @@ export class AgentHost {
       },
       showingPorts: (sessionId) => this.bots?.showingPortsForMainSession(sessionId) ?? [],
       onUserPrompt: (sessionId) => this.bots?.onMainUserMessage(sessionId),
+      onBotWorkActivity: (sessionId, kind) => this.bots?.onLocalSessionActivity(sessionId, kind),
       task: taskHooks,
       cards: {
         waiting: (sessionId) => this.workflowSuggestions.waitingCount(sessionId),
@@ -4195,6 +4196,7 @@ export class AgentHost {
           )
         },
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
+        workActivity: (sessionId) => this.sessions.workActivity(sessionId),
         sessionHoldReason: (sessionId) => this.sessions.sessionHoldReason(sessionId),
         isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
         isChatDirectlyWaiting: (sessionId) => this.sessions.isChatDirectlyWaiting(sessionId),

@@ -678,6 +678,8 @@ export interface BotLimits {
   timeLimitMinutes: TimeLimitMinutes | null
   /** 无人值守来回唤醒次数上限；null 表示无限制。 */
   maxUnattendedRounds: number | null
+  /** Optional inactivity/stall timeout in minutes for running work sessions; null or omitted disables it. */
+  inactivityLimitMinutes?: number | null
 }
 
 /** Host-wide Bot configuration persisted in SettingsFile.bots. */
@@ -954,6 +956,8 @@ export const BOT_MAX_DAILY_MIN = 1
 export const BOT_MAX_DAILY_MAX = 500
 export const BOT_MAX_ROUNDS_MIN = 1
 export const BOT_MAX_ROUNDS_MAX = 50
+export const BOT_INACTIVITY_LIMIT_MIN = 1
+export const BOT_INACTIVITY_LIMIT_MAX = 240
 export const BOT_GLOBAL_CONCURRENT_MIN = 1
 export const BOT_GLOBAL_CONCURRENT_MAX = 50
 /** Default retention window (days) before archived `bot_work` history may be pruned. */
@@ -4463,11 +4467,18 @@ export function isBotLimits(value: unknown): value is BotLimits {
   const o = value as Record<string, unknown>
   const validIntOrNull = (v: unknown, min: number, max: number): boolean =>
     v === null || (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max)
+  const validOptionalIntOrNull = (v: unknown, min: number, max: number): boolean =>
+    v === undefined || validIntOrNull(v, min, max)
   return (
     validIntOrNull(o.maxConcurrent, BOT_MAX_CONCURRENT_MIN, BOT_MAX_CONCURRENT_MAX) &&
     validIntOrNull(o.maxDaily, BOT_MAX_DAILY_MIN, BOT_MAX_DAILY_MAX) &&
     (o.timeLimitMinutes === null || isTimeLimit(o.timeLimitMinutes)) &&
-    validIntOrNull(o.maxUnattendedRounds, BOT_MAX_ROUNDS_MIN, BOT_MAX_ROUNDS_MAX)
+    validIntOrNull(o.maxUnattendedRounds, BOT_MAX_ROUNDS_MIN, BOT_MAX_ROUNDS_MAX) &&
+    validOptionalIntOrNull(
+      o.inactivityLimitMinutes,
+      BOT_INACTIVITY_LIMIT_MIN,
+      BOT_INACTIVITY_LIMIT_MAX,
+    )
   )
 }
 
@@ -4629,6 +4640,12 @@ export function normalizeBotLimits(partial?: Partial<BotLimits>): BotLimits {
     }
     return fallback
   }
+  const inactivityLimitMinutes = clamp(
+    partial?.inactivityLimitMinutes,
+    BOT_INACTIVITY_LIMIT_MIN,
+    BOT_INACTIVITY_LIMIT_MAX,
+    null,
+  )
   return {
     maxConcurrent: clamp(
       partial?.maxConcurrent,
@@ -4654,6 +4671,7 @@ export function normalizeBotLimits(partial?: Partial<BotLimits>): BotLimits {
       BOT_MAX_ROUNDS_MAX,
       DEFAULT_BOT_LIMITS.maxUnattendedRounds,
     ),
+    ...(inactivityLimitMinutes !== null ? { inactivityLimitMinutes } : {}),
   }
 }
 
