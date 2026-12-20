@@ -5,7 +5,7 @@
 // - BotTools exposure and validation for answer_work_request / escalate_work_request
 // - Shared BotWorkRequestEntry and isBotWorkSession helpers
 
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -38,15 +38,23 @@ import {
   type StopReason,
   type ToolEntry,
 } from '@shared/thread'
+import type { HostStatus } from '@shared/remote/hosts'
+import {
+  LOAD_FEATURE,
+  SESSION_AUTHORIZED_ROOT_FEATURE,
+  SESSION_SCOPE_FEATURE,
+} from '@shared/remote/protocol'
+import { dispatchRemoteBotSession } from '../../main/bot-remote-dispatch'
 import type { AgentManager } from '../agents'
 import type { PermissionRequest, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import { HostError } from '../errors'
-import type { Projects } from '../projects'
+import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type BotWorkPermissionSnapshot, type SessionEvents } from '../sessions'
 import { SessionTools, type SessionToolsDeps } from '../session-tools'
-import { returnedFile, sessionsFile } from '../storage'
+import { projectsFile, returnedFile, sessionsFile } from '../storage'
+import { createValidators } from '../validate'
 import { BotManager, type BotSessionBridge } from './manager'
 import {
   ANSWER_WORK_REQUEST,
@@ -4922,6 +4930,393 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       await botManager.dispose()
       sessions.shutdown()
       await sessions.flush()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('enforces realpath authorizedRoots containment on remote SessionManager.create and end-to-end Bot dispatch (#8109)', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-8109-remote-'))
+    const base = await realpath(tmp)
+    const remoteUserData = path.join(base, 'remote-user-data')
+    const homeUserData = path.join(base, 'home-user-data')
+    const remoteRoot = path.join(base, 'srv')
+    const appDir = path.join(remoteRoot, 'app')
+    const subDir = path.join(appDir, 'packages', 'core')
+    const gitDir = path.join(appDir, '.git')
+    const outsideDir = path.join(remoteRoot, 'outside')
+    const outsideNested = path.join(outsideDir, 'nested')
+    const linkToApp = path.join(remoteRoot, 'link-app')
+    const escapeLink = path.join(appDir, 'escape')
+    const brokenLink = path.join(appDir, 'broken')
+    const internalAlias = path.join(appDir, 'alias')
+    const sneakyGitLink = path.join(appDir, 'sneaky-git')
+
+    await Promise.all([
+      mkdir(remoteUserData, { recursive: true }),
+      mkdir(homeUserData, { recursive: true }),
+      mkdir(subDir, { recursive: true }),
+      mkdir(gitDir, { recursive: true }),
+      mkdir(outsideNested, { recursive: true }),
+    ])
+    await symlink(appDir, linkToApp)
+    await symlink(outsideDir, escapeLink)
+    await symlink(path.join(outsideDir, 'does-not-exist'), brokenLink)
+    await symlink(subDir, internalAlias)
+    await symlink(gitDir, sneakyGitLink)
+
+    const platform =
+      process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
+    const realProjects = new Projects({
+      file: projectsFile(remoteUserData, () => {}),
+      platform,
+    })
+    await realProjects.add(appDir)
+
+    let acpSeq = 1
+    const remoteConfigs = new Map<string, ConfigOption[]>()
+    const makeModeConfig = (): ConfigOption[] => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'acceptEdits', name: 'Accept edits' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+    ]
+    const newSessionSpy = vi.fn(async () => {
+      const sessionId = `remote-acp-${acpSeq++}`
+      const config = makeModeConfig()
+      remoteConfigs.set(sessionId, config)
+      return {
+        sessionId,
+        config: structuredClone(config),
+        commands: [],
+      }
+    })
+    const runtime = {
+      agentId: 'claude-code' as const,
+      init: {
+        capabilities: {
+          loadSession: true,
+          closeSession: true,
+          forkSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        register: () => {},
+        unregister: () => {},
+        newSession: newSessionSpy,
+        loadSession: async (sessionId: string) => ({
+          config: structuredClone(remoteConfigs.get(sessionId) ?? makeModeConfig()),
+          commands: [],
+        }),
+        setConfigOption: async (acpId: string, optionId: string, value: string | boolean) => {
+          const next = (remoteConfigs.get(acpId) ?? makeModeConfig()).map((opt) =>
+            opt.id === optionId ? ({ ...opt, value } as ConfigOption) : opt,
+          )
+          remoteConfigs.set(acpId, next)
+          return structuredClone(next)
+        },
+        prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+        cancel: async () => {},
+        closeSession: async () => {},
+      },
+    }
+    const events = new Proxy({} as SessionEvents, {
+      get: () => () => {},
+    })
+    const remoteSessions = new SessionManager({
+      platform,
+      userDataPath: remoteUserData,
+      agents: {
+        has: () => true,
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: unknown[]) => config,
+        status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: () => runtime,
+        ensureReady: async () => runtime,
+        name: () => 'Claude Code',
+        signedIn: () => {},
+        authRequired: () => {},
+        hasContext: () => false,
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      projects: realProjects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(remoteUserData, () => {}),
+      returned: returnedFile(remoteUserData, () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(remoteUserData, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events,
+      settings: () => makeSettings(),
+    })
+
+    const botRef = (requestId: string) => ({
+      botId: 'bot-8109',
+      role: 'work' as const,
+      requestId,
+      homeHostId: 'home-1',
+      botName: 'RemoteBot',
+      botHandle: 'remotebot',
+      sourceKind: 'main' as const,
+    })
+
+    try {
+      // 1. Direct remote SessionManager.create rejects symlink escape, nested escape, broken
+      //    symlink, `..` traversal, secret symlink target, missing root, and empty authorizedRoots.
+      const rejectedCases: Array<{
+        projectPath: string
+        authorizedRoots: string[]
+        code: 'forbidden' | 'invalid_params'
+      }> = [
+        { projectPath: escapeLink, authorizedRoots: [appDir], code: 'forbidden' },
+        {
+          projectPath: path.join(escapeLink, 'nested'),
+          authorizedRoots: [appDir],
+          code: 'forbidden',
+        },
+        { projectPath: brokenLink, authorizedRoots: [appDir], code: 'forbidden' },
+        {
+          projectPath: `${appDir}/escape/../outside`,
+          authorizedRoots: [appDir],
+          code: 'forbidden',
+        },
+        {
+          projectPath: `${appDir}/packages/../packages/core`,
+          authorizedRoots: [appDir],
+          code: 'forbidden',
+        },
+        { projectPath: sneakyGitLink, authorizedRoots: [appDir], code: 'forbidden' },
+        {
+          projectPath: subDir,
+          authorizedRoots: [path.join(remoteRoot, 'nonexistent-root')],
+          code: 'forbidden',
+        },
+        { projectPath: subDir, authorizedRoots: [], code: 'invalid_params' },
+      ]
+
+      for (const [idx, c] of rejectedCases.entries()) {
+        await expect(
+          remoteSessions.create({
+            agentId: 'claude-code',
+            projectPath: c.projectPath,
+            registerProject: false,
+            authorizedRoots: c.authorizedRoots,
+            scope: { level: 'commands', web: true },
+            bot: botRef(`req-reject-${idx}`),
+            title: `Reject ${idx}`,
+          }),
+        ).rejects.toSatisfy((err: unknown) => err instanceof HostError && err.code === c.code)
+      }
+      expect(newSessionSpy).not.toHaveBeenCalled()
+      expect(remoteSessions.list()).toHaveLength(0)
+
+      // 2. Legitimate subdirectory, internal symlink, and symlinked project root succeed.
+      const legitSub = await remoteSessions.create({
+        agentId: 'claude-code',
+        projectPath: subDir,
+        registerProject: false,
+        authorizedRoots: [appDir],
+        scope: { level: 'commands', web: true },
+        bot: botRef('req-legit-sub'),
+        title: 'Legit subdir',
+      })
+      expect(legitSub.projectPath).toBe(subDir)
+
+      const legitInternal = await remoteSessions.create({
+        agentId: 'claude-code',
+        projectPath: internalAlias,
+        registerProject: false,
+        authorizedRoots: [appDir],
+        scope: { level: 'commands', web: true },
+        bot: botRef('req-legit-internal'),
+        title: 'Legit internal symlink',
+      })
+      expect(legitInternal.projectPath).toBe(subDir)
+
+      const legitLinkedRoot = await remoteSessions.create({
+        agentId: 'claude-code',
+        projectPath: path.join(linkToApp, 'packages', 'core'),
+        registerProject: false,
+        authorizedRoots: [linkToApp],
+        scope: { level: 'commands', web: true },
+        bot: botRef('req-legit-linked-root'),
+        title: 'Legit symlinked root',
+      })
+      expect(legitLinkedRoot.projectPath).toBe(subDir)
+
+      // 3. End-to-end BotManager -> dispatchRemoteBotSession -> validate -> remote SessionManager:
+      const remoteHostId = '0123456789abcdef0123456789abcdef'
+      let remoteFeatures: string[] = [
+        LOAD_FEATURE,
+        SESSION_SCOPE_FEATURE,
+        SESSION_AUTHORIZED_ROOT_FEATURE,
+      ]
+      const makeRemoteHostStatus = (): HostStatus => ({
+        id: remoteHostId,
+        publicKey: 'AAAA',
+        name: 'Remote Linux',
+        platform,
+        version: '0.1.87',
+        addresses: [],
+        deviceName: 'Mac',
+        addedAt: 1,
+        lastOnlineAt: 2,
+        removed: false,
+        connection: { state: 'online', relay: 'https://relay.kettu.sh', features: remoteFeatures },
+      })
+      const remoteCreateValidator = createValidators(platform)['sessions.create']
+      const remoteCallHost = vi.fn(async (_hostId: string, method: string, payload: unknown) => {
+        if (method === 'sessions.create') {
+          const validated = remoteCreateValidator(payload)
+          return remoteSessions.create(validated)
+        }
+        throw new HostError('unknown_method', `Unexpected method ${method}`)
+      })
+
+      const homeMgr = new BotManager({
+        userDataPath: homeUserData,
+        platform,
+        hostName: () => 'Home Mac',
+        settings: () => makeSettings(),
+        sessions: {
+          createMainSession: async () => ({ sessionId: 'main-e2e' }),
+          createWorkSession: async () => ({ sessionId: 'local-unused', branch: null }),
+          sendMessage: async () => {},
+          readLatestReply: async () => null,
+          archiveSession: async () => {},
+          deleteSession: async () => {},
+          isSessionRunning: () => false,
+          countBotWorkSessions: () => 0,
+          upsertReceiptJob: () => {},
+          addHandoffEntry: () => null,
+          updateHandoffEntry: () => {},
+        },
+        agents: () => [
+          {
+            id: 'claude-code',
+            name: 'Claude Code',
+            state: 'ready',
+            installed: true,
+            kettuServer: { runs: true },
+            capabilities: { mcpHttp: true },
+          } as unknown as AgentStatus,
+        ],
+        projects: () => [],
+        remote: async (call) => {
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: remoteHostId,
+                  name: 'Remote Linux',
+                  platform,
+                  online: true,
+                  self: false,
+                  projects: [{ path: appDir, name: 'app' }],
+                  agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                  load: { cpuPct: 10, memPct: 20, workingSessions: 0 },
+                },
+              ],
+            }
+          }
+          if (call.kind === 'dispatch_session') {
+            return dispatchRemoteBotSession({
+              call,
+              host: makeRemoteHostStatus(),
+              callHost: remoteCallHost,
+            })
+          }
+          return { ok: true, data: null }
+        },
+        emit: () => {},
+        log: () => {},
+      })
+
+      try {
+        await homeMgr.load()
+        const bot = await homeMgr.create({
+          name: 'RemoteSecBot',
+          handle: 'remotesec',
+          agentId: 'claude-code',
+          chatLevel: 'full',
+          grants: [
+            { kind: 'project', hostId: remoteHostId, path: appDir, name: 'app', level: 'full' },
+          ],
+        })
+
+        // 3a. Remote symlink escape is rejected on the remote host; no session is created.
+        const countBeforeEscape = remoteSessions.list().length
+        const escapeReq = await homeMgr.dispatch({
+          botId: bot.id,
+          targetHostId: remoteHostId,
+          projectPath: escapeLink,
+          title: 'Remote escape',
+          prompt: 'Read outside',
+          source: { kind: 'main' },
+        })
+        expect(escapeReq.status).toBe('failed')
+        expect(escapeReq.sessionId).toBeNull()
+        expect(escapeReq.error).toMatch(/authorized root/i)
+        expect(remoteSessions.list()).toHaveLength(countBeforeEscape)
+
+        // 3b. Legitimate remote subdirectory succeeds end-to-end.
+        const okReq = await homeMgr.dispatch({
+          botId: bot.id,
+          targetHostId: remoteHostId,
+          projectPath: subDir,
+          title: 'Remote legit subdir',
+          prompt: 'Run tests',
+          source: { kind: 'main' },
+        })
+        expect({ status: okReq.status, error: okReq.error }).toEqual({
+          status: 'running',
+          error: null,
+        })
+        expect(okReq.sessionId).toBeTruthy()
+        expect(okReq.authorizedRoots).toEqual([appDir])
+        expect(remoteSessions.list()).toHaveLength(countBeforeEscape + 1)
+
+        // 3c. Older remote host without SESSION_AUTHORIZED_ROOT_FEATURE fails closed before
+        //     ever calling sessions.create.
+        remoteFeatures = [LOAD_FEATURE, SESSION_SCOPE_FEATURE]
+        remoteCallHost.mockClear()
+        const oldHostReq = await homeMgr.dispatch({
+          botId: bot.id,
+          targetHostId: remoteHostId,
+          projectPath: path.join(appDir, 'packages'),
+          title: 'Remote old host',
+          prompt: 'Run tests',
+          source: { kind: 'main' },
+        })
+        expect(oldHostReq.status).toBe('failed')
+        expect(oldHostReq.sessionId).toBeNull()
+        expect(oldHostReq.error).toMatch(/upgrade kettu/i)
+        expect(remoteCallHost).not.toHaveBeenCalled()
+      } finally {
+        await homeMgr.dispose()
+      }
+    } finally {
+      remoteSessions.shutdown()
+      await remoteSessions.flush()
       await rm(tmp, { recursive: true, force: true })
     }
   })

@@ -46,6 +46,7 @@ import { deriveSwarmBadgeSummary } from '@shared/swarm'
 import { createHash, randomUUID } from 'node:crypto'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { mkdir, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -210,11 +211,14 @@ import { isExternalStarter } from '@shared/external-mcp'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import type { PortDevice } from '@shared/remote/device'
 import {
+  BOT_MAX_AUTHORIZED_ROOTS,
   BOT_SPACE_ADD_MAX_BYTES,
   BOT_GATED_HARNESSES,
   botSessionTitle,
   buildBotMentionGuidance,
+  checkBotExtraFolderSafety,
   extractBotMentionHandles,
+  isBotPathEqualOrInside,
   isWorkingSessionStatus,
   normalizeBotProjectPath,
   resolveArchivedBotWorkRetentionDays,
@@ -1362,6 +1366,8 @@ export interface SessionManagerDeps {
   appVersion?: string
   /** Server-authoritative identity of this host, used for sub-session permission scope checks. */
   hostId?: string
+  /** Kettu application data directory, blocked from Bot extra-folder and subdirectory sessions. */
+  userDataPath?: string
   agents: AgentManager
   projects: Projects
   scratch: ScratchFolders
@@ -19570,6 +19576,11 @@ export class SessionManager {
       botContext?: string
       /** Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders). */
       registerProject?: boolean
+      /**
+       * Optional authorized grant roots that must contain the resolved `projectPath` via realpath
+       * (enforced for remote Bot subdirectory dispatches to prevent symlink escapes).
+       */
+      authorizedRoots?: string[]
       /** Cross-host starter reference marking this session as a leaf node (max hop depth = 1). */
       remoteStartedBy?: RemoteStarterRef
       /**
@@ -19668,16 +19679,74 @@ export class SessionManager {
       })
       if (adopted) return adopted
     }
-    let projectPath =
-      params.projectPath === null
-        ? await scratch.create()
-        : await projects.resolveDirectory(params.projectPath)
+    if (params.authorizedRoots !== undefined) {
+      if (params.projectPath === null) {
+        throw invalidParams('authorizedRoots requires a projectPath')
+      }
+      if (
+        !Array.isArray(params.authorizedRoots) ||
+        params.authorizedRoots.length === 0 ||
+        params.authorizedRoots.length > BOT_MAX_AUTHORIZED_ROOTS
+      ) {
+        throw invalidParams(
+          `authorizedRoots must be a list of 1 to ${BOT_MAX_AUTHORIZED_ROOTS} absolute directory paths`,
+        )
+      }
+      if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(params.projectPath)) {
+        throw new HostError(
+          'forbidden',
+          `Path "${params.projectPath}" must not contain ".." traversal segments inside an authorized root.`,
+        )
+      }
+      for (const root of params.authorizedRoots) {
+        if (typeof root !== 'string' || !root.trim() || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(root)) {
+          throw new HostError(
+            'forbidden',
+            'authorizedRoots entries must be valid absolute directory paths without ".." traversal segments.',
+          )
+        }
+      }
+    }
+    let projectPath: string
+    if (params.projectPath === null) {
+      projectPath = await scratch.create()
+    } else if (params.authorizedRoots !== undefined) {
+      try {
+        projectPath = await projects.resolveDirectory(params.projectPath)
+      } catch (error) {
+        throw new HostError(
+          'forbidden',
+          `Path "${params.projectPath}" cannot be verified within the authorized root: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+      await this.assertAuthorizedRootContainment(
+        params.projectPath,
+        projectPath,
+        params.authorizedRoots,
+      )
+    } else {
+      projectPath = await projects.resolveDirectory(params.projectPath)
+    }
+    if (
+      params.authorizedRoots === undefined &&
+      params.bot !== undefined &&
+      params.registerProject === false
+    ) {
+      const safety = checkBotExtraFolderSafety(projectPath, this.deps.platform, {
+        homeDir: this.deps.fileAccess?.homeDir ?? homedir(),
+        ...(this.deps.userDataPath ? { userDataPath: this.deps.userDataPath } : {}),
+      })
+      if (!safety.ok) {
+        throw new HostError('forbidden', safety.reason)
+      }
+    }
     let existingWorktree = params.existingWorktree
     if (
       existingWorktree === undefined &&
       params.parentId === undefined &&
       params.startedBy === undefined &&
       params.bot === undefined &&
+      params.authorizedRoots === undefined &&
       params.projectPath !== null &&
       (params.remoteStartedBy !== undefined || params.from !== undefined)
     ) {
@@ -21856,6 +21925,52 @@ export class SessionManager {
   }
 
   /**
+   * Verifies that `canonicalTarget` stays within at least one canonical authorized grant root
+   * after symlink resolution and passes extra-folder safety checks. Fail-closed on traversal
+   * segments, unresolvable/broken roots, secret directories, or symlink escapes.
+   */
+  private async assertAuthorizedRootContainment(
+    rawProjectPath: string,
+    canonicalTarget: string,
+    authorizedRoots: readonly string[],
+  ): Promise<void> {
+    if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawProjectPath)) {
+      throw new HostError(
+        'forbidden',
+        `Path "${rawProjectPath}" must not contain ".." traversal segments inside an authorized root.`,
+      )
+    }
+    let contained = false
+    for (const rawRoot of authorizedRoots) {
+      const trimmedRoot = rawRoot.trim()
+      if (!trimmedRoot || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(trimmedRoot)) continue
+      let canonicalRoot: string
+      try {
+        canonicalRoot = await this.deps.projects.resolveDirectory(trimmedRoot)
+      } catch {
+        continue
+      }
+      if (isBotPathEqualOrInside(canonicalTarget, canonicalRoot, this.deps.platform)) {
+        contained = true
+        break
+      }
+    }
+    if (!contained) {
+      throw new HostError(
+        'forbidden',
+        `Path "${rawProjectPath}" resolves outside the authorized root.`,
+      )
+    }
+    const safety = checkBotExtraFolderSafety(canonicalTarget, this.deps.platform, {
+      homeDir: this.deps.fileAccess?.homeDir ?? homedir(),
+      ...(this.deps.userDataPath ? { userDataPath: this.deps.userDataPath } : {}),
+    })
+    if (!safety.ok) {
+      throw new HostError('forbidden', safety.reason)
+    }
+  }
+
+  /**
    * Resolves the prepared session to adopt for `sessions.create`: the explicit `preparedId` when
    * supplied, or the window's matching in-flight/ready prepared session for the same agent, folder
    * and parent when the first send races ahead of `sessions.prepare`'s response.
@@ -21875,6 +21990,7 @@ export class SessionManager {
       scope?: PermissionScope
       bot?: BotSessionRef
       allowedPaths?: string[]
+      authorizedRoots?: string[]
     },
     portId?: string,
   ):
@@ -21884,7 +22000,8 @@ export class SessionManager {
     if (
       params.worktree !== undefined ||
       params.existingWorktree !== undefined ||
-      (params.allowedPaths && params.allowedPaths.length > 0)
+      (params.allowedPaths && params.allowedPaths.length > 0) ||
+      params.authorizedRoots !== undefined
     ) {
       return null
     }

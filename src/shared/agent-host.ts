@@ -2529,6 +2529,9 @@ export interface HostContract {
       botContext?: string
       // Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders).
       registerProject?: boolean
+      // Optional authorized grant roots that must contain the resolved `projectPath` via realpath
+      // (used by remote Bot subdirectory dispatches to prevent symlink escapes).
+      authorizedRoots?: string[]
       // 跨主机创建会话时的来源标注（携带源主机与源会话标题）。
       from?: FromSession
       // 跨主机派生来源标识，用于在目标机限制最大跳数为 1，避免跨机环路套娃。

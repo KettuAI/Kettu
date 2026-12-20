@@ -67,6 +67,7 @@ import {
   normalizeBotChannelConfig,
   BOT_CHANNEL_REPLY_CHARS,
   BOT_CHAT_TITLE_CHARS,
+  BOT_MAX_AUTHORIZED_ROOTS,
   normalizeBotChannels,
   parseBotChannelProject,
   normalizeBotCreatedBy,
@@ -4446,13 +4447,48 @@ export function createValidators(platform: Platform): Validators {
         }
       }
       const registerProject = optionalFlag(o, 'registerProject')
+      let authorizedRoots: string[] | undefined
+      if (o.authorizedRoots !== undefined) {
+        if (o.projectPath === null) {
+          throw invalidParams('authorizedRoots requires a projectPath')
+        }
+        if (
+          !Array.isArray(o.authorizedRoots) ||
+          o.authorizedRoots.length === 0 ||
+          o.authorizedRoots.length > BOT_MAX_AUTHORIZED_ROOTS
+        ) {
+          throw invalidParams(
+            `authorizedRoots must be a list of 1 to ${BOT_MAX_AUTHORIZED_ROOTS} absolute directory paths`,
+          )
+        }
+        const roots: string[] = []
+        for (let i = 0; i < o.authorizedRoots.length; i++) {
+          const root = absolutePath(o.authorizedRoots as unknown as Fields, String(i), platform)
+          if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(root)) {
+            throw invalidParams(`authorizedRoots[${i}] must not contain ".." traversal segments`)
+          }
+          if (!roots.includes(root)) roots.push(root)
+        }
+        authorizedRoots = roots
+      }
+      const validatedProjectPath =
+        o.projectPath === null ? null : absolutePath(o, 'projectPath', platform)
+      if (
+        authorizedRoots !== undefined &&
+        validatedProjectPath !== null &&
+        /(?:^|[\\/])\.\.(?:$|[\\/])/.test(validatedProjectPath)
+      ) {
+        throw invalidParams(
+          'projectPath must not contain ".." traversal segments when authorizedRoots is set',
+        )
+      }
       // Only for the Bot work a home computer sends: the role file and how to deliver, at most.
       const botContext =
         bot !== undefined ? optionalString(o, 'botContext', BOT_CONTEXT_CHARS) : undefined
       return {
         agentId: agentId(o),
         // null: no project, so the host makes a scratch folder.
-        projectPath: o.projectPath === null ? null : absolutePath(o, 'projectPath', platform),
+        projectPath: validatedProjectPath,
         ...(parentId !== undefined ? { parentId } : {}),
         ...(options !== undefined ? { options } : {}),
         ...(provider !== undefined ? { provider } : {}),
@@ -4467,6 +4503,7 @@ export function createValidators(platform: Platform): Validators {
         ...(bot !== undefined ? { bot } : {}),
         ...(botContext ? { botContext } : {}),
         ...(registerProject !== undefined ? { registerProject } : {}),
+        ...(authorizedRoots !== undefined ? { authorizedRoots } : {}),
         ...(from !== undefined ? { from } : {}),
         ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
         ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree, platform) } : {}),

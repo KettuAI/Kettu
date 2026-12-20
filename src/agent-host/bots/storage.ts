@@ -28,6 +28,7 @@ import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
   BOT_HANDOFF_TITLE_CHARS,
+  BOT_MAX_AUTHORIZED_ROOTS,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
@@ -1373,6 +1374,12 @@ function parseRequest(raw: unknown): BotRequest | null {
     projectName: o.projectName,
     ...(o.extraFolder === true ? { extraFolder: true } : {}),
     ...(isBotFolderAccess(o.folderAccess) ? { folderAccess: o.folderAccess } : {}),
+    ...(Array.isArray(o.authorizedRoots) &&
+    o.authorizedRoots.length > 0 &&
+    o.authorizedRoots.length <= BOT_MAX_AUTHORIZED_ROOTS &&
+    o.authorizedRoots.every((item) => typeof item === 'string' && item.trim() !== '')
+      ? { authorizedRoots: o.authorizedRoots.map((item) => item.trim()) }
+      : {}),
     ...(o.workspace === true ? { workspace: true as const } : {}),
     ...(typeof o.parentRequestId === 'string' && o.parentRequestId.length > 0
       ? { parentRequestId: o.parentRequestId }
