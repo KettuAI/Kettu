@@ -7181,7 +7181,10 @@ li[data-row-exit='dust'] > * {
 }
 /* A line that says what to do, such as on another computer, wraps rather than cut it off */
 :is(.kettu-settings, .kettu-sd) .k-lines > small[data-wrap] {
+  overflow: visible;
   white-space: normal;
+  text-overflow: clip;
+  overflow-wrap: break-word;
   text-wrap: pretty;
 }
 :is(.kettu-settings, .kettu-sd) .k-end {
@@ -7194,6 +7197,15 @@ li[data-row-exit='dust'] > * {
 /* A row that opens a page of its own: the whole row is a button laid under its content */
 :is(.kettu-settings, .kettu-sd) .k-item {
   position: relative;
+}
+/* Narrow containers stack .ui-sg-row into a column for wide controls or status meters, but item
+   rows that only carry a trailing chevron keep their horizontal layout with a centered chevron. */
+@container ui-as-main (max-width: 600px) {
+  :is(.kettu-settings, .kettu-sd) .k-item:has(> .k-end > .k-chevron:only-child) {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-3);
+  }
 }
 :is(.kettu-settings, .kettu-sd) .k-item > .k-hit {
   position: absolute;
