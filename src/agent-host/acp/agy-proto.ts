@@ -134,10 +134,32 @@ const PLACEHOLDER_MODELS: Readonly<Record<string, string>> = {
 }
 
 const PLACEHOLDER_MODEL_RE = /^model_placeholder_[a-z0-9_]+$/i
+const INVALID_MODEL_SENTINELS = new Set([
+  'none',
+  'null',
+  'undefined',
+  'unspecified',
+  'model_unspecified',
+])
+const RAW_MODEL_ENUM_RE = /^MODEL_[A-Z0-9_]+$/
 
 /** Returns whether a model identifier is an unresolved Antigravity placeholder enum. */
 export function isAgyPlaceholderModel(model: string | null | undefined): boolean {
   return typeof model === 'string' && PLACEHOLDER_MODEL_RE.test(model.trim())
+}
+
+/**
+ * Returns the trimmed concrete model identifier when it is neither empty, a sentinel, a
+ * placeholder, nor a raw `MODEL_*` enum name; otherwise returns null.
+ */
+export function resolveAgyResponseModel(responseModel: string | null | undefined): string | null {
+  if (typeof responseModel !== 'string') return null
+  const trimmed = responseModel.trim()
+  if (!trimmed) return null
+  if (INVALID_MODEL_SENTINELS.has(trimmed.toLowerCase())) return null
+  if (isAgyPlaceholderModel(trimmed)) return null
+  if (RAW_MODEL_ENUM_RE.test(trimmed)) return null
+  return trimmed
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -725,9 +747,7 @@ export function buildAgyPlaceholderModelMap(
       displayName: gen.modelDisplayName,
     })
     if (!resolved || isAgyPlaceholderModel(resolved)) continue
-    const hasResponseModel = Boolean(
-      gen.responseModel?.trim() && !isAgyPlaceholderModel(gen.responseModel),
-    )
+    const hasResponseModel = resolveAgyResponseModel(gen.responseModel) !== null
     for (const raw of [gen.extraMeta.model_enum, gen.model, gen.usage?.model]) {
       if (!isAgyPlaceholderModel(raw)) continue
       const key = raw!.trim().toUpperCase()
@@ -748,10 +768,15 @@ export function resolveAgyModelName(input: {
   displayName?: string | null
   placeholderMap?: ReadonlyMap<string, string>
 }): string | null {
-  const clean = (v: string | null | undefined): string => (typeof v === 'string' ? v.trim() : '')
-  const response = clean(input.responseModel)
-  if (response && !isAgyPlaceholderModel(response)) return response
+  const clean = (v: string | null | undefined): string => {
+    if (typeof v !== 'string') return ''
+    const trimmed = v.trim()
+    return INVALID_MODEL_SENTINELS.has(trimmed.toLowerCase()) ? '' : trimmed
+  }
+  const authoritative = resolveAgyResponseModel(input.responseModel)
+  if (authoritative) return authoritative
 
+  const response = clean(input.responseModel)
   const candidates = [clean(input.model), clean(input.extraModelEnum), response]
   for (const cand of candidates) {
     if (!cand) continue

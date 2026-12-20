@@ -9,6 +9,7 @@ import {
   isAgyPlaceholderModel,
   matchAgyStepGenMetadata,
   resolveAgyModelName,
+  resolveAgyResponseModel,
   type AgyContextTokenGroup,
   type AgyProtoGenMetadata,
 } from './agy-proto'
@@ -24,6 +25,8 @@ export interface AgyDbStepSupplement {
   ttftMs: number | null
   streamingMs: number | null
   model: string | null
+  /** Authoritative server responseModel from gen_metadata when concrete (non-placeholder). */
+  responseModel: string | null
 }
 
 const AGY_PLANNER_STEP_TYPE = 15
@@ -454,9 +457,7 @@ function mergeGenIntoPlaceholderMap(
     displayName: gen.modelDisplayName,
   })
   if (!resolved || isAgyPlaceholderModel(resolved)) return
-  const hasResponseModel = Boolean(
-    gen.responseModel?.trim() && !isAgyPlaceholderModel(gen.responseModel),
-  )
+  const hasResponseModel = resolveAgyResponseModel(gen.responseModel) !== null
   for (const raw of [gen.extraMeta.model_enum, gen.model, gen.usage?.model]) {
     if (!isAgyPlaceholderModel(raw)) continue
     const key = raw!.trim().toUpperCase()
@@ -597,12 +598,15 @@ export async function readAgyDbStepSupplementFromDb(
     ) {
       streamingMs = meta.finishedGeneratingAtMs - meta.viewableAtMs
     }
-    let model = resolveAgyModelName({
-      responseModel: gen?.responseModel,
-      model: meta.modelUsage?.model ?? meta.generatorModel ?? gen?.model,
-      extraModelEnum: gen?.extraMeta.model_enum,
-      displayName: gen?.modelDisplayName,
-    })
+    const responseModel = resolveAgyResponseModel(gen?.responseModel)
+    let model =
+      responseModel ??
+      resolveAgyModelName({
+        responseModel: gen?.responseModel,
+        model: meta.modelUsage?.model ?? meta.generatorModel ?? gen?.model,
+        extraModelEnum: gen?.extraMeta.model_enum,
+        displayName: gen?.modelDisplayName,
+      })
     if (!model || isAgyPlaceholderModel(model)) {
       const placeholderMap = readAgyGenPlaceholderMap(db, dbFile, statSig)
       const resolved = resolveAgyModelName({
@@ -614,6 +618,6 @@ export async function readAgyDbStepSupplementFromDb(
       })
       model = resolved && !isAgyPlaceholderModel(resolved) ? resolved : null
     }
-    return { thinking, ttftMs, streamingMs, model }
+    return { thinking, ttftMs, streamingMs, model, responseModel }
   })
 }
