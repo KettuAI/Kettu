@@ -1,10 +1,11 @@
 import { fenceBareMathIncremental, type BareMathState } from '@shared/markdown-bare-tex'
+import { maskTableMathPipesIncremental, type TableMathState } from '@shared/markdown-table-math'
 import { fenceInlineSvgIncremental, type InlineSvgState } from './inline-svg'
 import { fenceBracketMathIncremental, type BracketMathState } from './maths'
 
 /**
- * Combined incremental preprocessing state for `fenceInlineSvg`, `fenceBracketMath`, and
- * `fenceBareMath`.
+ * Combined incremental preprocessing state for `fenceInlineSvg`, `fenceBracketMath`,
+ * `fenceBareMath`, and `maskTableMathPipes`.
  */
 export interface PreprocessedMarkdown {
   markdown: string
@@ -13,12 +14,13 @@ export interface PreprocessedMarkdown {
   svg: InlineSvgState
   math: BracketMathState
   bareMath: BareMathState
+  tableMath: TableMathState
 }
 
 /**
- * Runs inline SVG fencing, bracket math fencing, and conservative bare-TeX block fencing
- * incrementally while `markdown` grows during streaming, reusing settled prefixes from `previous`
- * so each frame scans only the unsettled tail.
+ * Runs inline SVG fencing, bracket math fencing, conservative bare-TeX block fencing, and GFM
+ * table math-pipe masking incrementally while `markdown` grows during streaming, reusing settled
+ * prefixes from `previous` so each frame scans only the unsettled tail.
  */
 export function preprocessMarkdown(
   markdown: string,
@@ -46,5 +48,12 @@ export function preprocessMarkdown(
     mathAppended,
     validateBareTex,
   )
-  return { markdown, live, output: bareMath.output, svg, math, bareMath }
+  const bareAppended = mathAppended && !bareMath.active && !previous?.bareMath.active
+  const tableMath = maskTableMathPipesIncremental(
+    bareMath.output,
+    live,
+    previous?.tableMath,
+    bareAppended,
+  )
+  return { markdown, live, output: tableMath.output, svg, math, bareMath, tableMath }
 }

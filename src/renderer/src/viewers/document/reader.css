@@ -619,6 +619,40 @@ div[data-callout='caution'] .kd-callout-head svg {
   font-size: 1.15em;
   overflow-x: auto;
 }
+/* Keep KaTeX equation tags (\tag{...}, equation, align) in-flow so wide formulas scroll cleanly
+   without colliding with an absolutely positioned tag at the viewport edge. */
+.kd-prose [data-type='block-math'] .katex-display:not(.leqno) > .katex > .katex-html:has(> .tag) {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 100%;
+}
+.kd-prose
+  [data-type='block-math']
+  .katex-display:not(.leqno)
+  > .katex
+  > .katex-html:has(> .tag)::before {
+  content: '';
+  flex: 1 0 0;
+}
+.kd-prose
+  [data-type='block-math']
+  .katex-display:not(.leqno)
+  > .katex
+  > .katex-html:has(> .tag)
+  > .base {
+  flex: 0 0 auto;
+}
+.kd-prose
+  [data-type='block-math']
+  .katex-display:not(.leqno)
+  > .katex
+  > .katex-html:has(> .tag)
+  > .tag {
+  position: static;
+  flex: 1 0 0;
+  padding-left: 1.5em;
+  text-align: right;
+}
 .kd-prose [data-type='inline-math'],
 .kd-prose [data-type='block-math'] {
   cursor: default;
