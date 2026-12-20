@@ -3,8 +3,11 @@ import {
   createArchivedActionGuard,
   createConfirmOnceGuard,
   createKeyedSingleFlight,
+  resolveArchivedBotName,
+  resolveDeleteArchivedDialogState,
   runArchivedRestore,
   type ArchivedAsyncAction,
+  type ArchivedDeleteDialogTarget,
 } from './archived-actions'
 
 function deferred<T = void>() {
@@ -376,6 +379,206 @@ describe('archived-actions', () => {
       // After reset(), even the same reference can be claimed again.
       guard.reset()
       expect(guard.claim(secondOpen)).toBe(true)
+    })
+  })
+
+  describe('resolveDeleteArchivedDialogState (DeleteArchivedDialog regression)', () => {
+    const makeNormalEntry = (
+      title: string,
+      subSessionCount = 0,
+      origin = 'user',
+    ): ArchivedDeleteDialogTarget => ({
+      summary: { origin, bot: null },
+      title,
+      subSessionCount,
+    })
+
+    const makeBotWorkEntry = (
+      title: string,
+      opts?: {
+        subSessionCount?: number
+        botId?: string
+        botName?: string
+        botHandle?: string
+        omitBotRef?: boolean
+      },
+    ): ArchivedDeleteDialogTarget => ({
+      summary: {
+        origin: 'bot_work',
+        bot: opts?.omitBotRef
+          ? null
+          : {
+              botId: opts?.botId ?? 'bot-1',
+              role: 'work',
+              ...(opts?.botName !== undefined ? { botName: opts.botName } : {}),
+              ...(opts?.botHandle !== undefined ? { botHandle: opts.botHandle } : {}),
+            },
+      },
+      title,
+      subSessionCount: opts?.subSessionCount ?? 0,
+    })
+
+    it('handles empty shown list in initial/closed dialog state without throwing', () => {
+      const state = resolveDeleteArchivedDialogState([], {})
+
+      expect(state.first).toBeNull()
+      expect(state.several).toBe(false)
+      expect(state.subTotal).toBe(0)
+      expect(state.botWorkEntries).toEqual([])
+      expect(state.owningBots).toEqual([])
+      expect(state.liveOwningBots).toEqual([])
+      expect(state.singleBotWork).toBe(false)
+      expect(state.singleBotName).toBe('Bot')
+      expect(state.description).toEqual({ kind: 'one' })
+    })
+
+    it('resolves a single normal archived item with and without sub-sessions', () => {
+      const plain = makeNormalEntry('Refactor parser', 0)
+      const plainState = resolveDeleteArchivedDialogState([plain], {})
+      expect(plainState.first).toBe(plain)
+      expect(plainState.several).toBe(false)
+      expect(plainState.singleBotWork).toBe(false)
+      expect(plainState.subTotal).toBe(0)
+      expect(plainState.owningBots).toEqual([])
+      expect(plainState.liveOwningBots).toEqual([])
+      expect(plainState.description).toEqual({ kind: 'one' })
+
+      const withSubs = makeNormalEntry('Investigate flake', 3)
+      const withSubsState = resolveDeleteArchivedDialogState([withSubs], {})
+      expect(withSubsState.first).toBe(withSubs)
+      expect(withSubsState.several).toBe(false)
+      expect(withSubsState.singleBotWork).toBe(false)
+      expect(withSubsState.subTotal).toBe(3)
+      expect(withSubsState.description).toEqual({ kind: 'oneWithSubs', count: 3 })
+
+      // bot_main is not a bot_work session.
+      const botMain: ArchivedDeleteDialogTarget = {
+        summary: {
+          origin: 'bot_main',
+          bot: { botId: 'bot-main', role: 'main', botName: 'Coordinator' },
+        },
+        title: 'Coordinator chat',
+        subSessionCount: 0,
+      }
+      const botMainState = resolveDeleteArchivedDialogState([botMain], {
+        'bot-main': { id: 'bot-main', name: 'Live Coordinator' },
+      })
+      expect(botMainState.singleBotWork).toBe(false)
+      expect(botMainState.botWorkEntries).toEqual([])
+      expect(botMainState.owningBots).toEqual([])
+      expect(botMainState.description).toEqual({ kind: 'one' })
+    })
+
+    it('resolves a single Bot work session with live bot, snapshot fallback, or missing bot ref', () => {
+      const liveBot = { id: 'bot-1', name: 'Release Bot' }
+      const entry = makeBotWorkEntry('Cut v0.1.88', {
+        subSessionCount: 2,
+        botId: 'bot-1',
+        botName: 'Old Bot Name',
+        botHandle: 'release',
+      })
+      const liveState = resolveDeleteArchivedDialogState([entry], { 'bot-1': liveBot })
+      expect(liveState.first).toBe(entry)
+      expect(liveState.several).toBe(false)
+      expect(liveState.subTotal).toBe(2)
+      expect(liveState.singleBotWork).toBe(true)
+      expect(liveState.singleBotName).toBe('Release Bot')
+      expect(liveState.owningBots).toEqual([{ botId: 'bot-1', name: 'Release Bot', live: liveBot }])
+      expect(liveState.liveOwningBots).toEqual([
+        { botId: 'bot-1', name: 'Release Bot', live: liveBot },
+      ])
+      expect(liveState.description).toEqual({ kind: 'oneBotWork', bot: 'Release Bot' })
+
+      // Removed/offline Bot falls back to snapshot botName / @botHandle / 'Bot' and hides live link.
+      const snapshotState = resolveDeleteArchivedDialogState([entry], {})
+      expect(snapshotState.singleBotWork).toBe(true)
+      expect(snapshotState.singleBotName).toBe('Old Bot Name')
+      expect(snapshotState.liveOwningBots).toEqual([])
+      expect(snapshotState.description).toEqual({ kind: 'oneBotWork', bot: 'Old Bot Name' })
+
+      const handleOnly = makeBotWorkEntry('Triage issue', { botId: 'bot-2', botHandle: 'triage' })
+      expect(resolveDeleteArchivedDialogState([handleOnly], {}).singleBotName).toBe('@triage')
+
+      const noMeta = makeBotWorkEntry('Orphan work', { omitBotRef: true })
+      const noMetaState = resolveDeleteArchivedDialogState([noMeta], {})
+      expect(noMetaState.singleBotWork).toBe(true)
+      expect(noMetaState.singleBotName).toBe('Bot')
+      expect(noMetaState.description).toEqual({ kind: 'oneBotWork', bot: 'Bot' })
+    })
+
+    it('resolves multiple items across normal, single-bot work, multi-bot work, and mixed selections', () => {
+      const liveA = { id: 'bot-a', name: 'Alpha Bot' }
+      const liveB = { id: 'bot-b', name: 'Beta Bot' }
+      const normal1 = makeNormalEntry('Session 1', 1)
+      const normal2 = makeNormalEntry('Session 2', 2)
+      const workA1 = makeBotWorkEntry('Work A1', { botId: 'bot-a', botName: 'Alpha' })
+      const workA2 = makeBotWorkEntry('Work A2', { botId: 'bot-a', botName: 'Alpha' })
+      const workB1 = makeBotWorkEntry('Work B1', { botId: 'bot-b', botName: 'Beta' })
+
+      // Multiple normal items.
+      const manyNormal = resolveDeleteArchivedDialogState([normal1, normal2], {})
+      expect(manyNormal.first).toBe(normal1)
+      expect(manyNormal.several).toBe(true)
+      expect(manyNormal.subTotal).toBe(3)
+      expect(manyNormal.singleBotWork).toBe(false)
+      expect(manyNormal.description).toEqual({ kind: 'many' })
+
+      // Multiple Bot work items owned by the same Bot (deduplicates owner, singleBotWork stays false).
+      const manySingleBot = resolveDeleteArchivedDialogState([workA1, workA2], {
+        'bot-a': liveA,
+      })
+      expect(manySingleBot.several).toBe(true)
+      expect(manySingleBot.singleBotWork).toBe(false)
+      expect(manySingleBot.owningBots).toEqual([{ botId: 'bot-a', name: 'Alpha Bot', live: liveA }])
+      expect(manySingleBot.liveOwningBots).toHaveLength(1)
+      expect(manySingleBot.description).toEqual({
+        kind: 'manyBotWorkSingleBot',
+        bot: 'Alpha Bot',
+      })
+
+      // Multiple Bot work items owned by different Bots.
+      const manyMultiBot = resolveDeleteArchivedDialogState([workA1, workB1], {
+        'bot-a': liveA,
+        'bot-b': liveB,
+      })
+      expect(manyMultiBot.several).toBe(true)
+      expect(manyMultiBot.singleBotWork).toBe(false)
+      expect(manyMultiBot.liveOwningBots).toHaveLength(2)
+      expect(manyMultiBot.description).toEqual({
+        kind: 'manyBotWorkMixed',
+        count: 2,
+        botNames: ['Alpha Bot', 'Beta Bot'],
+      })
+
+      // Mixed normal + Bot work items.
+      const mixed = resolveDeleteArchivedDialogState([normal1, workA1], { 'bot-a': liveA })
+      expect(mixed.several).toBe(true)
+      expect(mixed.singleBotWork).toBe(false)
+      expect(mixed.botWorkEntries).toEqual([workA1])
+      expect(mixed.description).toEqual({
+        kind: 'manyBotWorkMixed',
+        count: 1,
+        botNames: ['Alpha Bot'],
+      })
+    })
+
+    it('resolves Bot display name fallback order cleanly', () => {
+      expect(
+        resolveArchivedBotName(
+          { botId: 'b1', role: 'work', botName: 'Snapshot', botHandle: 'handle' },
+          { name: 'Live' },
+        ),
+      ).toBe('Live')
+      expect(
+        resolveArchivedBotName(
+          { botId: 'b1', role: 'work', botName: 'Snapshot', botHandle: 'handle' },
+          undefined,
+        ),
+      ).toBe('Snapshot')
+      expect(
+        resolveArchivedBotName({ botId: 'b1', role: 'work', botHandle: 'handle' }, undefined),
+      ).toBe('@handle')
+      expect(resolveArchivedBotName({ botId: 'b1', role: 'work' }, undefined)).toBe('Bot')
     })
   })
 })
