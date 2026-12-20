@@ -84,6 +84,8 @@ export interface HostMediaFile {
   path: string
   /** The session that names it; null for a file of the project, as the Files pane opens one. */
   sessionId: string | null
+  /** Optional Bot session id authorizing reads from a Bot-granted directory without thread-mention bypass. */
+  grantSessionId?: string | null
 }
 
 /** Grants the window a URL for media on another host. */
@@ -706,13 +708,22 @@ function openFailure(kind: unknown): Exclude<MediaOpenResult['kind'], 'granted'>
 
 /** A window's `files.read`, whose media the host describes and main grants a URL for. */
 function fileMedia(media: HostMediaGrants, asker: Asker, hostId: string, params: unknown): Asker {
-  const projectPath = (params as { projectPath?: unknown } | null)?.projectPath
+  const fields = params as { projectPath?: unknown; sessionId?: unknown } | null
+  const projectPath = fields?.projectPath
+  const grantSessionId =
+    typeof fields?.sessionId === 'string' && fields.sessionId.length > 0 ? fields.sessionId : null
   return {
     window: asker.window,
     answer: (answer) => {
       const content = answer.type === 'response' ? (answer.result as DeviceFileContent) : null
       if (content?.kind !== 'media' || typeof projectPath !== 'string') return asker.answer(answer)
-      const file = { hostId, projectPath, path: content.path, sessionId: null }
+      const file: HostMediaFile = {
+        hostId,
+        projectPath,
+        path: content.path,
+        sessionId: null,
+        ...(grantSessionId ? { grantSessionId } : {}),
+      }
       const result: FileContent = {
         kind: 'media',
         path: content.path,

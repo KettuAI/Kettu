@@ -6,10 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 vi.mock('electron', () => ({
   shell: {
     openPath: vi.fn(async () => ''),
+    showItemInFolder: vi.fn(),
   },
 }))
 
-const { isBlockedExecutablePath, openLocalFile } = await import('./open-file')
+const { isBlockedExecutablePath, openLocalFile, showLocalItem } = await import('./open-file')
 
 const tempDirs: string[] = []
 
@@ -310,5 +311,103 @@ describe('openLocalFile', () => {
       },
     })
     expect(posixOpened).toEqual(['/C:/literal/posix.md'])
+  })
+
+  it('enforces withinRoot canonical realpath containment on openLocalFile (#7893)', async () => {
+    const dir = await makeTempDir()
+    const granted = path.join(dir, 'granted')
+    const sibling = path.join(dir, 'granted-2')
+    const outside = path.join(dir, 'outside')
+    await Promise.all([
+      mkdir(path.join(granted, 'nested'), { recursive: true }),
+      mkdir(sibling, { recursive: true }),
+      mkdir(outside, { recursive: true }),
+    ])
+
+    const insideFile = path.join(granted, 'nested', 'notes.md')
+    const siblingFile = path.join(sibling, 'secret.md')
+    const outsideFile = path.join(outside, 'secret.md')
+    await Promise.all([
+      writeFile(insideFile, 'hello\n', { mode: 0o644 }),
+      writeFile(siblingFile, 'sibling\n', { mode: 0o644 }),
+      writeFile(outsideFile, 'outside\n', { mode: 0o644 }),
+    ])
+
+    const escapeLink = path.join(granted, 'escape.md')
+    const dirEscapeLink = path.join(granted, 'dir-escape')
+    await symlink(outsideFile, escapeLink)
+    await symlink(outside, dirEscapeLink)
+
+    const openPath = vi.fn<(file: string) => Promise<string>>(async () => '')
+
+    // Allowed: regular file strictly inside granted root
+    await openLocalFile(insideFile, { withinRoot: granted, openPath })
+    expect(openPath).toHaveBeenCalledTimes(1)
+    expect(openPath.mock.calls[0]![0]).toMatch(/nested[/\\]notes\.md$/)
+
+    // Blocked: outside file, sibling prefix, .. traversal, file symlink escape, dir symlink escape
+    openPath.mockClear()
+    for (const blocked of [
+      outsideFile,
+      siblingFile,
+      path.join(granted, '..', 'outside', 'secret.md'),
+      escapeLink,
+      path.join(dirEscapeLink, 'secret.md'),
+    ]) {
+      await expect(openLocalFile(blocked, { withinRoot: granted, openPath })).rejects.toThrow()
+    }
+    expect(openPath).not.toHaveBeenCalled()
+  })
+})
+
+describe('showLocalItem', () => {
+  it('allows revealing targets inside or equal to withinRoot and blocks escapes (#7893)', async () => {
+    const dir = await makeTempDir()
+    const granted = path.join(dir, 'granted')
+    const sibling = path.join(dir, 'granted-2')
+    const outside = path.join(dir, 'outside')
+    await Promise.all([
+      mkdir(path.join(granted, 'sub'), { recursive: true }),
+      mkdir(sibling, { recursive: true }),
+      mkdir(outside, { recursive: true }),
+    ])
+
+    const insideFile = path.join(granted, 'sub', 'report.pdf')
+    const siblingFile = path.join(sibling, 'secret.pdf')
+    const outsideFile = path.join(outside, 'secret.pdf')
+    await Promise.all([
+      writeFile(insideFile, 'pdf\n', { mode: 0o644 }),
+      writeFile(siblingFile, 'sibling\n', { mode: 0o644 }),
+      writeFile(outsideFile, 'outside\n', { mode: 0o644 }),
+    ])
+
+    const escapeLink = path.join(granted, 'escape.pdf')
+    await symlink(outsideFile, escapeLink)
+
+    const showItemInFolder = vi.fn()
+
+    // Allowed: root itself, subfolder, and file inside root
+    await showLocalItem(granted, { withinRoot: granted, showItemInFolder })
+    await showLocalItem(path.join(granted, 'sub'), { withinRoot: granted, showItemInFolder })
+    await showLocalItem(insideFile, { withinRoot: granted, showItemInFolder })
+    expect(showItemInFolder).toHaveBeenCalledTimes(3)
+
+    // Blocked: outside file, sibling prefix, traversal, symlink escape
+    showItemInFolder.mockClear()
+    for (const blocked of [
+      outsideFile,
+      siblingFile,
+      path.join(granted, '..', 'outside', 'secret.pdf'),
+      escapeLink,
+    ]) {
+      await expect(
+        showLocalItem(blocked, { withinRoot: granted, showItemInFolder }),
+      ).rejects.toThrow()
+    }
+    expect(showItemInFolder).not.toHaveBeenCalled()
+
+    // Without withinRoot, arbitrary valid local paths still reveal as before
+    await showLocalItem(outsideFile, { showItemInFolder })
+    expect(showItemInFolder).toHaveBeenCalledWith(outsideFile)
   })
 })

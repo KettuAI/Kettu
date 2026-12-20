@@ -6415,7 +6415,12 @@ export function createValidators(platform: Platform): Validators {
     },
     'media.authorize': (params) => {
       const o = fields(params)
-      return { ...mediaFile(o), ...(o.sessionId === undefined ? {} : { sessionId: sessionId(o) }) }
+      const grantSessionId = optionalString(o, 'grantSessionId', ID_CHARS)
+      return {
+        ...mediaFile(o),
+        ...(o.sessionId === undefined ? {} : { sessionId: sessionId(o) }),
+        ...(grantSessionId === undefined ? {} : { grantSessionId }),
+      }
     },
     'usage.summary': (params) => {
       const o = fields(params)
@@ -6495,25 +6500,31 @@ export function createValidators(platform: Platform): Validators {
     'files.unwatch': project,
     'files.listFolder': (params) => {
       const o = fields(params)
+      const sid = optionalString(o, 'sessionId', ID_CHARS)
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         path: relativePath(o, 'path', platform),
+        ...(sid === undefined ? {} : { sessionId: sid }),
       }
     },
     'files.stat': (params) => {
       const o = fields(params)
+      const sid = optionalString(o, 'sessionId', ID_CHARS)
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         path: relativePath(o, 'path', platform),
+        ...(sid === undefined ? {} : { sessionId: sid }),
       }
     },
     'files.read': (params) => {
       const o = fields(params)
       const asText = optionalFlag(o, 'asText')
+      const sid = optionalString(o, 'sessionId', ID_CHARS)
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         path: relativePath(o, 'path', platform),
         ...(asText === undefined ? {} : { asText }),
+        ...(sid === undefined ? {} : { sessionId: sid }),
       }
     },
     'files.search': (params) => {

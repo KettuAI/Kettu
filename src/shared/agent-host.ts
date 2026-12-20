@@ -3826,12 +3826,19 @@ export interface HostContract {
   'files.watch': { params: { projectPath: string }; result: void }
   'files.unwatch': { params: { projectPath: string }; result: void }
   // A folder's direct children, for an ignored folder that `files.list` leaves unread.
-  'files.listFolder': { params: { projectPath: string; path: string }; result: FolderList }
+  // Optional `sessionId` allows read-only access inside directories granted to that session's Bot.
+  'files.listFolder': {
+    params: { projectPath: string; path: string; sessionId?: string }
+    result: FolderList
+  }
   // Lightweight existence and kind check for a relative path strictly inside the project root.
-  'files.stat': { params: { projectPath: string; path: string }; result: ProjectPathStat | null }
+  'files.stat': {
+    params: { projectPath: string; path: string; sessionId?: string }
+    result: ProjectPathStat | null
+  }
   // `asText` reads a media file as any other file, as an SVG's source.
   'files.read': {
-    params: { projectPath: string; path: string; asText?: boolean }
+    params: { projectPath: string; path: string; asText?: boolean; sessionId?: string }
     result: FileContent
     deviceResult: DeviceFileContent
   }
@@ -3909,9 +3916,10 @@ export interface HostContract {
   }
   // The same file and check for a paired device's remote host, which streams it from the real
   // path in the answer; main is granted nothing, and a window is refused. Without `sessionId`,
-  // only a file in the project is let through, as for `files.read`.
+  // only a file in the project is let through, as for `files.read`. Optional `grantSessionId`
+  // authorizes reading from a directory granted to that session's Bot without weakening containment.
   'media.authorize': {
-    params: { projectPath: string; path: string; sessionId?: string }
+    params: { projectPath: string; path: string; sessionId?: string; grantSessionId?: string }
     result: MediaAuthorization
   }
   // `dayStarts`: the periods to sum, local days or a day's hours, as n + 1 ascending boundaries.

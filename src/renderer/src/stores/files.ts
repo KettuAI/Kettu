@@ -113,6 +113,8 @@ export interface OpenFile {
   root?: string
   /** Path relative to `root` when `root` is set. */
   relativePath?: string
+  /** Optional Bot session ID authorizing reads from a Bot-granted `root`. */
+  sessionId?: string
   /** For a file of that folder, the session it is read through and never written. */
   agent?: { sessionId: string; agentId: AgentId }
   /** The line to show and mark, from a reference such as `src/x.ts:12`. */
@@ -1420,7 +1422,12 @@ export function openFile(
   projectPath: string,
   path: string,
   line: number | null = null,
-  options: OpenDocOptions & { agent?: OpenFile['agent']; root?: string } = {},
+  options: OpenDocOptions & {
+    agent?: OpenFile['agent']
+    root?: string
+    granted?: boolean
+    sessionId?: string
+  } = {},
 ): void {
   const botId = activeBotPageId(useViewStore.getState().main)
   if (botId) {
@@ -1430,7 +1437,11 @@ export function openFile(
   const panel = panelIn(projectPath, options.fromPanel === true)
   if (!panel) return
   notePanel(panel, projectPath)
-  const { agent, root, ...place } = options
+  const { agent, root, sessionId, preview, fromPanel } = options
+  const place: OpenDocOptions = {
+    ...(preview !== undefined && { preview }),
+    ...(fromPanel !== undefined && { fromPanel }),
+  }
   const externalRoot = root && root !== projectPath ? root : undefined
   const id = externalRoot ? rootFileTabId(projectPath, externalRoot, path) : path
   const replaced = openFileTab(
@@ -1445,13 +1456,18 @@ export function openFile(
   )
   if (replaced) release(panel, projectPath, replaced)
   if (findFile(projectPath, id)) {
-    update(projectPath, id, (file) => ({ line, jump: line === null ? file.jump : file.jump + 1 }))
+    update(projectPath, id, (file) => ({
+      line,
+      jump: line === null ? file.jump : file.jump + 1,
+      ...(sessionId && { sessionId }),
+    }))
   } else {
     setFiles(projectPath, [
       ...filesOf(projectPath),
       {
         ...fresh(id, line, null),
         ...(externalRoot && { root: externalRoot, relativePath: path }),
+        ...(sessionId && { sessionId }),
         ...(agent && { agent }),
       },
     ])
@@ -1467,7 +1483,7 @@ let folderRevealSeq = 0
 export function revealFolder(
   projectPath: string,
   path: string,
-  options: { fromPanel?: boolean; root?: string } = {},
+  options: { fromPanel?: boolean; root?: string; sessionId?: string } = {},
 ): void {
   const botId = activeBotPageId(useViewStore.getState().main)
   if (botId) {
@@ -1718,6 +1734,7 @@ async function readOpenFile(projectPath: string, path: string, renew = false): P
           projectPath: targetProject,
           path: targetPath,
           ...(asText && { asText }),
+          ...(file.sessionId && { sessionId: file.sessionId }),
         })
     if (!isCurrentFileReadGen(projectPath, path, gen)) return
     const shouldRenew = renew || pendingMediaRenew.has(key)

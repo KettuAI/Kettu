@@ -1,7 +1,7 @@
 // The remote host's side of device connections, against an in-process agent host running the
 // fake agent: handshake, pairing, hello and welcome, the session passed through, and what ends it.
 
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -2466,6 +2466,32 @@ describe('control lane file.read and file.archive', () => {
     const zipBuf = Buffer.from(await device.download(archive.bytes.$stream))
     expect(zipBuf.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
     expect(zipBuf.includes(sampleBytes)).toBe(true)
+
+    // Project-relative symlink escaping projectPath is rejected on file.read and file.archive
+    const outsideDir = await tempFolder('kettu-file-read-outside-')
+    const secretFile = path.join(outsideDir, 'secret.txt')
+    await writeFile(secretFile, 'do-not-leak', 'utf8')
+    await symlink(secretFile, path.join(testDir, 'escape.txt'))
+    await symlink(samplePath, path.join(testDir, 'in-root.bin'))
+
+    const okLink = (await (device.port.request as (m: string, p: unknown) => Promise<unknown>)(
+      'file.read',
+      { projectPath: testDir, path: 'in-root.bin', offset: 0, length: 5 },
+    )) as { kind: string }
+    expect(okLink.kind).toBe('granted')
+
+    await expect(
+      (device.port.request as (m: string, p: unknown) => Promise<unknown>)('file.read', {
+        projectPath: testDir,
+        path: 'escape.txt',
+      }),
+    ).rejects.toThrow(/escapes/i)
+    await expect(
+      (device.port.request as (m: string, p: unknown) => Promise<unknown>)('file.archive', {
+        projectPath: testDir,
+        paths: ['escape.txt'],
+      }),
+    ).rejects.toThrow(/escapes/i)
   })
 
   it('rejects unreadable root and nested directories in file.archive while still archiving real empty folders (#7523)', async () => {

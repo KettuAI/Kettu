@@ -1,19 +1,25 @@
 import { createContext, useContext, useEffect } from 'react'
+import { useShallow } from 'zustand/react/shallow'
+import type { SessionSummary } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import {
   classifyReplyProjectRef,
+  collectReplyFileCandidates,
   insideProjectRoot,
   lookupReplyPathCheck,
   parseReplyFileRef,
+  resolveBotGrantedFileRoots,
   safeDecodePercent,
   shouldVerifyReplyLink,
   type ParsedReplyFileRef,
   type ReplyPathCheck,
   type ReplyProjectIndex,
 } from '@shared/reply-file-link'
+import { hostOfBotKey } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
+import { useBotsStore } from '@renderer/stores/bots'
 import {
   agentFolderKey,
   ensureAgentFolder,
@@ -24,6 +30,7 @@ import {
   type ProjectFiles,
 } from '@renderer/stores/files'
 import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 
 /** The project of the thread being shown, for telling which references in it name its files. */
@@ -35,6 +42,43 @@ export const FileIconProjectContext = createContext<string | null>(null)
 /** All active workspace folders of the shown session (primary first, followed by added folders). */
 export const WorkspaceFoldersContext = createContext<readonly string[] | null>(null)
 
+/** Additional root directories explicitly granted to the shown session's Bot on the matching host. */
+export const BotGrantedFoldersContext = createContext<readonly string[] | null>(null)
+
+const EMPTY_ROOTS: readonly string[] = []
+
+/**
+ * Resolves the Bot-granted project and extra-folder roots on `sessionHostId` for `summary` when
+ * the session belongs to a Bot living on that same host; empty for regular or cross-host sessions.
+ */
+export function useBotGrantedFileRoots(
+  summary: Pick<SessionSummary, 'bot'> | undefined,
+  sessionHostId: string | null,
+): readonly string[] {
+  const botId = summary?.bot?.botId ?? null
+  const grants = useBotsStore((s) => (botId ? s.byId[botId]?.grants : undefined))
+  const botHomeHostId = useBotsStore((s) =>
+    botId ? (s.homes[botId] ?? hostOfBotKey(botId)) : null,
+  )
+  const remotePlatform = useHostPlatformsStore((s) =>
+    sessionHostId === null ? undefined : hostPlatformById(s, sessionHostId),
+  )
+  const platform = sessionHostId === null ? localHostPlatform() : remotePlatform
+  return useProjectsStore(
+    useShallow((s) =>
+      botId && grants && grants.length > 0
+        ? resolveBotGrantedFileRoots({
+            sessionHostId,
+            botHomeHostId,
+            grants,
+            projects: s.projects,
+            platform,
+          })
+        : EMPTY_ROOTS,
+    ),
+  )
+}
+
 export interface FileRef {
   /** Relative to the project's (or `root`'s) root, with `/`. */
   path: string
@@ -43,8 +87,10 @@ export interface FileRef {
   endLine?: number | null
   /** Whether this reference targets a folder (Markdown links only). */
   folder?: boolean
-  /** Added workspace root when the target lives outside the panel's primary `projectPath`. */
+  /** Added workspace root or Bot-granted root when the target lives outside the panel's primary `projectPath`. */
   root?: string
+  /** True when matched via the current session's Bot grants rather than the session's workspace folders. */
+  granted?: boolean
 }
 
 /** A reference as a reply wrote it, and whether it named the file by its full path. */
@@ -171,17 +217,12 @@ export function classifyProjectRef(
   )
 }
 
-interface ParsedCandidate {
-  root: string
-  ref: ParsedRef
-  platform: Platform | undefined
-}
-
 /**
- * The reference when it names one of the shown project's (or its added workspace folders') files
- * or folders, else null. `link`: the text is a link's target, which also matches known project
- * folders, gitignored files/folders, explicit `./` paths, or full paths inside the project even
- * when the tracked file list leaves them out (such as freshly generated files or build output).
+ * The reference when it names one of the shown project's (or its added workspace folders', or for
+ * absolute/`file://`/`~/` references, the session Bot's granted) files or folders, else null.
+ * `link`: the text is a link's target, which also matches known project folders, gitignored
+ * files/folders, explicit `./` paths, or full paths inside authorized roots even when the tracked
+ * file list leaves them out (such as freshly generated files or build output).
  */
 export function useFileRef(
   text: string | null,
@@ -189,6 +230,7 @@ export function useFileRef(
 ): (FileRef & { projectPath: string }) | null {
   const projectPath = useContext(ProjectPathContext)
   const workspaceFolders = useContext(WorkspaceFoldersContext)
+  const botGrantedFolders = useContext(BotGrantedFoldersContext)
   const primaryHostId = projectPath ? hostOfPath(projectPath) : null
   const primaryRemotePlatform = useHostPlatformsStore((s) => hostPlatformById(s, primaryHostId))
 
@@ -201,26 +243,28 @@ export function useFileRef(
         ? [projectPath]
         : []
 
-  const candidates: ParsedCandidate[] = []
-  if (text && roots.length > 0) {
-    for (const root of roots) {
-      const rootHostId = hostOfPath(root)
-      const platform =
-        rootHostId === null
-          ? localHostPlatform()
-          : rootHostId === primaryHostId
-            ? primaryRemotePlatform
-            : hostPlatformById(useHostPlatformsStore.getState(), rootHostId)
-      const ref = parseReplyFileRef(text, root, link, platform)
-      if (ref) candidates.push({ root, ref, platform })
-    }
-  }
+  const candidates =
+    text && (roots.length > 0 || (botGrantedFolders && botGrantedFolders.length > 0))
+      ? collectReplyFileCandidates({
+          text,
+          workspaceRoots: roots,
+          grantedRoots: botGrantedFolders ?? undefined,
+          link,
+          platformForRoot: (root) => {
+            const rootHostId = hostOfPath(root)
+            if (rootHostId === null) return localHostPlatform()
+            if (rootHostId === primaryHostId) return primaryRemotePlatform
+            return hostPlatformById(useHostPlatformsStore.getState(), rootHostId)
+          },
+        })
+      : []
 
   // Return a primitive token so Zustand compares by `===` without allocating objects per store tick.
   const matched = useFilesStore((s): string | null => {
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i]!
-      const allowUnindexed = i === 0 && candidate.root === (projectPath ?? roots[0])
+      const allowUnindexed =
+        candidate.source === 'workspace' && i === 0 && candidate.root === (projectPath ?? roots[0])
       const result = classifyReplyProjectRef(
         candidate.ref,
         s.byProject[candidate.root],
@@ -241,6 +285,7 @@ export function useFileRef(
     if (matched !== null || link || candidates.length === 0) return ''
     let out = ''
     for (const candidate of candidates) {
+      if (candidate.source !== 'workspace') continue
       if (!s.byProject[candidate.root]) {
         out = out ? `${out}\0${candidate.root}` : candidate.root
       }
@@ -262,6 +307,7 @@ export function useFileRef(
     if (matched !== null || !link || candidates.length === 0) return ''
     let out = ''
     for (const candidate of candidates) {
+      if (candidate.source !== 'workspace') continue
       if (!shouldVerifyReplyLink(candidate.ref)) continue
       if (
         lookupReplyPathCheck(s.linkChecks[candidate.root], candidate.ref.path, candidate.platform)
@@ -298,13 +344,14 @@ export function useFileRef(
   const resolvedPath = matched.slice(secondSep + 1)
   const candidate = candidates[index]
   if (!candidate) return null
-  const { ref, root } = candidate
+  const { ref, root, source } = candidate
   return {
     path: resolvedPath,
     line: kind === 'folder' ? null : ref.line,
     ...(kind !== 'folder' && ref.endLine != null && { endLine: ref.endLine }),
     ...(kind === 'folder' && { folder: true }),
     ...(root !== projectPath && { root }),
+    ...(source === 'bot_grant' && { granted: true }),
     projectPath,
   }
 }

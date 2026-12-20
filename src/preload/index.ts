@@ -630,8 +630,8 @@ const api: KettuApi = {
   },
   shell: {
     showDataFolder: () => invoke('shell:show-data-folder'),
-    showItem: (path) => invoke('shell:show-item', path),
-    openFile: (path) => invoke('shell:open-file', path),
+    showItem: (path, withinRoot) => invoke('shell:show-item', path, withinRoot),
+    openFile: (path, withinRoot) => invoke('shell:open-file', path, withinRoot),
   },
   editors: {
     list: () => invoke('editors:list'),

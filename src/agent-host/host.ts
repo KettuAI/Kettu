@@ -9720,6 +9720,23 @@ export class AgentHost {
     }
   }
 
+  /**
+   * Allows read-only access inside any open folder, or inside a directory explicitly granted on
+   * this host to the Bot owning `sessionId`. Write/mutation and Git endpoints continue to enforce
+   * `assertOpenFolder` strictly.
+   */
+  private async assertReadableFolder(canonical: string, sessionId?: string): Promise<void> {
+    try {
+      await this.assertOpenFolder(canonical)
+      return
+    } catch (error) {
+      if (sessionId && (await this.bots.isGrantedReadRootForSession(sessionId, canonical))) {
+        return
+      }
+      throw error
+    }
+  }
+
   /** A registered project, a scratch folder or a session's worktree, canonical; git runs nowhere else. */
   private async gitProject(projectPath: string): Promise<string> {
     this.requireGit()
@@ -9735,6 +9752,21 @@ export class AgentHost {
   private async filesCall<T>(projectPath: string, run: (root: string) => Promise<T>): Promise<T> {
     const canonical = await this.projects.resolveDirectory(projectPath)
     await this.assertOpenFolder(canonical)
+    await this.env.ready()
+    return run(canonical)
+  }
+
+  /**
+   * Runs a read-only file request for an open folder or a directory explicitly granted on this host
+   * to the Bot owning `sessionId`.
+   */
+  private async filesReadCall<T>(
+    projectPath: string,
+    sessionId: string | undefined,
+    run: (root: string) => Promise<T>,
+  ): Promise<T> {
+    const canonical = await this.projects.resolveDirectory(projectPath)
+    await this.assertReadableFolder(canonical, sessionId)
     await this.env.ready()
     return run(canonical)
   }
@@ -11569,16 +11601,16 @@ export class AgentHost {
         const root = await projects.resolveDirectory(projectPath).catch(() => projectPath)
         this.fileWatches.remove(root, portId)
       },
-      'files.listFolder': ({ projectPath, path }) =>
-        this.filesCall(projectPath, async (root) => {
+      'files.listFolder': ({ projectPath, path, sessionId }) =>
+        this.filesReadCall(projectPath, sessionId, async (root) => {
           const list = await this.files.listFolder(root, path)
           this.fileWatches.read(root, path)
           return list
         }),
-      'files.stat': ({ projectPath, path }) =>
-        this.filesCall(projectPath, (root) => this.files.stat(root, path)),
-      'files.read': ({ projectPath, path, asText }, { device }) =>
-        this.filesCall(projectPath, async (root) => {
+      'files.stat': ({ projectPath, path, sessionId }) =>
+        this.filesReadCall(projectPath, sessionId, (root) => this.files.stat(root, path)),
+      'files.read': ({ projectPath, path, asText, sessionId }, { device }) =>
+        this.filesReadCall(projectPath, sessionId, async (root) => {
           // A device's media is read through its remote host, never main's media scheme.
           const content = await this.files.read(root, path, asText, device !== null)
           this.fileWatches.opened(root, path)
@@ -11626,16 +11658,16 @@ export class AgentHost {
       'fs.delete': ({ paths, permanently }) => this.hostFs.delete(paths, permanently === true),
       'media.open': async ({ projectPath, path, sessionId }) => {
         const root = await projects.resolveDirectory(projectPath)
-        await this.assertOpenFolder(root)
+        await this.assertReadableFolder(root, sessionId)
         return this.media.open(root, path, sessionId)
       },
-      'media.authorize': async ({ projectPath, path, sessionId }, { device }) => {
+      'media.authorize': async ({ projectPath, path, sessionId, grantSessionId }, { device }) => {
         // A window has the media scheme; only a device's remote host streams from the path.
         if (!device) {
           throw new HostError('forbidden', 'Only a paired device may call "media.authorize"')
         }
         const root = await projects.resolveDirectory(projectPath)
-        await this.assertOpenFolder(root)
+        await this.assertReadableFolder(root, grantSessionId ?? sessionId)
         return this.media.authorize(root, path, sessionId ?? null)
       },
       'usage.summary': ({ dayStarts, from, to, scope, clock, model, project }) =>

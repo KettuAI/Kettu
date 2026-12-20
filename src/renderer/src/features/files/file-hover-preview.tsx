@@ -291,7 +291,11 @@ export function FileHoverPreviewCard({
   const folderSource = useMemo<FolderPreviewSource | null>(
     () =>
       effectiveKind === 'folder' && source?.kind === 'project'
-        ? { projectPath: source.projectPath, path: normalizedPath }
+        ? {
+            projectPath: source.projectPath,
+            path: normalizedPath,
+            ...(source.sessionId && { sessionId: source.sessionId }),
+          }
         : null,
     [effectiveKind, source, normalizedPath],
   )

@@ -8,6 +8,7 @@ import {
   readFile,
   rm,
   stat,
+  symlink,
   truncate,
   writeFile,
   type FileHandle,
@@ -200,6 +201,57 @@ describe('HostFileTransferService (core:file-transfer)', () => {
       destPath: relDest,
     })
     expect(relRes.sha256).toBe(sha256Hex(payload))
+  })
+
+  it('rejects project-relative symlink escapes on pull-file and pull-archive (#7893)', async () => {
+    const env = await setupFileTransferEnv()
+    const outsideDir = path.join(env.dir, 'outside-secret')
+    await mkdir(outsideDir, { recursive: true })
+    const secretPath = path.join(outsideDir, 'secret.txt')
+    await writeFile(secretPath, 'top-secret', 'utf8')
+
+    const insideFile = path.join(env.remoteFilesDir, 'inside.txt')
+    await writeFile(insideFile, 'safe-inside', 'utf8')
+    const safeLink = path.join(env.remoteFilesDir, 'safe-link.txt')
+    const escapeLink = path.join(env.remoteFilesDir, 'escape-link.txt')
+    const escapeDirLink = path.join(env.remoteFilesDir, 'escape-dir')
+    await symlink(insideFile, safeLink)
+    await symlink(secretPath, escapeLink)
+    await symlink(outsideDir, escapeDirLink)
+
+    // Safe symlink staying inside projectPath succeeds
+    const safeDest = path.join(env.localOutDir, 'safe.txt')
+    await pullRemoteFileToPath(env.openDataStream, env.knownHost.id, {
+      projectPath: env.remoteFilesDir,
+      path: 'safe-link.txt',
+      destPath: safeDest,
+    })
+    expect(await readFile(safeDest, 'utf8')).toBe('safe-inside')
+
+    // Escaping file symlink and escaping directory symlink are rejected on pull-file
+    await expect(
+      pullRemoteFileToPath(env.openDataStream, env.knownHost.id, {
+        projectPath: env.remoteFilesDir,
+        path: 'escape-link.txt',
+        destPath: path.join(env.localOutDir, 'escape.txt'),
+      }),
+    ).rejects.toThrow(/escapes/i)
+    await expect(
+      pullRemoteFileToPath(env.openDataStream, env.knownHost.id, {
+        projectPath: env.remoteFilesDir,
+        path: 'escape-dir/secret.txt',
+        destPath: path.join(env.localOutDir, 'escape-dir.txt'),
+      }),
+    ).rejects.toThrow(/escapes/i)
+
+    // Escaping symlinks are rejected on pull-archive too
+    await expect(
+      pullRemoteArchiveToPath(env.openDataStream, env.knownHost.id, {
+        projectPath: env.remoteFilesDir,
+        paths: ['escape-link.txt'],
+        destPath: path.join(env.localOutDir, 'escape.zip'),
+      }),
+    ).rejects.toThrow(/escapes/i)
   })
 
   it('streams directories and multi-file selections as a valid ZIP archive', async () => {

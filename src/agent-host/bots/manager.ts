@@ -3874,6 +3874,77 @@ export class BotManager {
     return false
   }
 
+  /**
+   * Whether `canonical` is a directory explicitly granted on this host to the Bot owning
+   * `sessionId` (project grant, extra folder grant, registered project under a computer grant, or
+   * an active session-scoped temporary grant). Cross-host sessions and grants targeting other
+   * hosts are strictly rejected.
+   */
+  async isGrantedReadRootForSession(sessionId: string, canonical: string): Promise<boolean> {
+    if (!sessionId) return false
+    await this.load()
+    let botId = this.botIdOfChat(sessionId) ?? this.botIdOfMainSession(sessionId)
+    if (!botId) {
+      const botRef = this.deps.sessions.botRefOf?.(sessionId)
+      // Never match a cross-host bot_work session against a local Bot that happens to share a raw botId.
+      if (botRef && (botRef.homeHostId === undefined || botRef.homeHostId === null)) {
+        botId = botRef.botId
+      }
+    }
+    if (!botId) return false
+    const bot = this.bots.get(botId)
+    if (!bot) return false
+
+    const platform = this.deps.platform
+    const candidates = new Set<string>()
+    const localProjects = this.deps.projects().filter((project) => !project.missing)
+    const addProjectRoots = (project: Project): void => {
+      candidates.add(project.path)
+      const missingFolders = new Set(project.missingFolders ?? [])
+      for (const folder of project.folders ?? []) {
+        if (!missingFolders.has(folder)) candidates.add(folder)
+      }
+    }
+    const addMatchingProjectFolders = (rawPath: string): void => {
+      const matched = localProjects.find((project) => samePath(project.path, rawPath, platform))
+      if (matched) addProjectRoots(matched)
+    }
+
+    for (const grant of bot.grants) {
+      if (!isBotPlaceGrant(grant) || grant.hostId !== null) continue
+      if (grant.kind === 'computer') {
+        for (const project of localProjects) addProjectRoots(project)
+      } else {
+        candidates.add(grant.path)
+        if (grant.kind === 'project') addMatchingProjectFolders(grant.path)
+      }
+    }
+    for (const once of this.getTemporaryGrants(botId, sessionId)) {
+      if (once.hostId !== null) continue
+      if (once.projectMode === 'all_projects') {
+        for (const project of localProjects) addProjectRoots(project)
+      } else {
+        for (const projectPath of once.projectPaths) {
+          candidates.add(projectPath)
+          addMatchingProjectFolders(projectPath)
+        }
+      }
+      for (const folderPath of once.folderPaths ?? []) {
+        candidates.add(folderPath)
+      }
+    }
+
+    for (const raw of candidates) {
+      const trimmed = raw.trim()
+      if (!trimmed) continue
+      const resolved = await canonicalizePath(trimmed, platform, realpath).catch(() => null)
+      if (resolved !== null && samePath(canonical, resolved, platform)) {
+        return true
+      }
+    }
+    return false
+  }
+
   /** Lists the folders and files in the Bot's own folder (workspace/). */
   async listWorkspace(botId: string, relPath?: string): Promise<BotWorkspaceList> {
     await this.load()
