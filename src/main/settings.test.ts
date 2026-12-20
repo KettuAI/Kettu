@@ -50,6 +50,7 @@ import {
   withAddedAgent,
   withAgentBinary,
   withAgentColor,
+  withFirstStart,
   withoutAgent,
   withOwnRelay,
   withRenamedAgent,
@@ -5499,6 +5500,36 @@ describe('notifications.botWork setting (#5503)', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('loads persisted settings referencing retired harn without quarantine, clears defaultAgent, and skips it on first start (#7461)', async () => {
+    const retiredDir = await mkdtemp(join(tmpdir(), 'kettu-settings-retired-harn-'))
+    try {
+      await writeFile(
+        join(retiredDir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          agentRegistrationVersion: 1,
+          remoteDirectVersion: 1,
+          startedSessionsLimitsVersion: 1,
+          initialSetup: { done: true },
+          onboarding: { done: true, step: 'welcome' },
+          general: { defaultAgent: 'harn' },
+          agents: { harn: { enabled: true, binaryPath: '/usr/local/bin/harn' } },
+        }),
+        'utf8',
+      )
+      const store = await SettingsStore.load(retiredDir)
+      expect(store.get().general.defaultAgent).toBeNull()
+      expect(store.get().agents.harn).toEqual({ enabled: true, binaryPath: '/usr/local/bin/harn' })
+    } finally {
+      await rm(retiredDir, { recursive: true, force: true })
+    }
+
+    const first = withFirstStart(DEFAULT_SETTINGS, ['harn', 'codex'])
+    expect(first.agents.harn).toBeUndefined()
+    expect(first.agents.codex).toEqual({ enabled: true })
+    expect(first.general.defaultAgent).toBe('codex')
   })
 
   it('scopes bots settings and autoArchiveFinishedBotWork to the remote host (#6429)', () => {

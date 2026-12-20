@@ -52,6 +52,9 @@ export function cutAgent(agent) {
   return { id: agent.id, version: agent.version, distribution }
 }
 
+// Registry ids intentionally excluded from Kettu's bundled catalog (e.g. retired harnesses).
+const EXCLUDED_REGISTRY_IDS = new Set(['harn'])
+
 /**
  * The bundled file from the Registry's listing, the versions Kettu keeps itself and the signed
  * manifest, when there is one.
@@ -62,7 +65,10 @@ export function cutAgent(agent) {
  */
 export function bundle(listing, kettu, manifest = null) {
   const agents = listing.agents
-    .filter((agent) => isObject(agent) && typeof agent.id === 'string')
+    .filter(
+      (agent) =>
+        isObject(agent) && typeof agent.id === 'string' && !EXCLUDED_REGISTRY_IDS.has(agent.id),
+    )
     .map(cutAgent)
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   return { registry: { agents }, kettu, ...(manifest ? { manifest } : {}) }

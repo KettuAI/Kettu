@@ -685,7 +685,6 @@
       "muse": "请从 dev.meta.ai 安装 Muse Code，或在「设置 › Harness」中选择它的程序。",
       "codewhale": "请用 codewhale.net 上的安装程序安装 CodeWhale，或在「设置 › Harness」中选择它的程序。",
       "deepseek": "请从 nodejs.org 安装 Node.js 24.9 或更高版本（自带 npm），然后在设置中点击「重新加载环境」。",
-      "harn": "请安装 Harn，或在「设置 › Harness」中选择它的程序。",
       "kimchi": "请安装 Kimchi，或在「设置 › Harness」中选择它的程序。",
       "archive": "请在「设置 › Harness」中安装。",
       "fakeAgent": "Fake agent 运行仓库中的 tools/fake-agent/main.ts。",

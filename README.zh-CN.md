@@ -10,7 +10,7 @@
 <h3>颜值也是生产力。</h3>
 
 <p>
-  并排运行 <b>Claude Code</b>、<b>Codex</b>、<b>OpenCode</b>、<b>Pi</b> 等 51 款编码 Agent，桌面专注协作，手机与网页随时接力。
+  并排运行 <b>Claude Code</b>、<b>Codex</b>、<b>OpenCode</b>、<b>Pi</b> 等 49 款编码 Agent，桌面专注协作，手机与网页随时接力。
 </p>
 
 <p>
@@ -25,7 +25,7 @@
 <p>
   <a href="https://github.com/KettuAI/Kettu/releases/latest"><img src="https://img.shields.io/github/v/release/KettuAI/Kettu?include_prereleases&label=%E7%89%88%E6%9C%AC&style=flat-square&labelColor=27272a&color=fa5615" alt="最新版本"></a>
   <a href="https://github.com/KettuAI/Kettu/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fdownload.kettu.sh%2Fbadges%2Fdownloads.json&label=%E4%B8%8B%E8%BD%BD%E9%87%8F&style=flat-square&labelColor=27272a&color=52525b" alt="总下载量"></a>
-  <a href="#支持的-agent"><img src="https://img.shields.io/badge/Agent-51-52525b?style=flat-square&labelColor=27272a" alt="支持 51 款 Agent"></a>
+  <a href="#支持的-agent"><img src="https://img.shields.io/badge/Agent-49-52525b?style=flat-square&labelColor=27272a" alt="支持 49 款 Agent"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/KettuAI/Kettu?label=%E8%AE%B8%E5%8F%AF%E8%AF%81&style=flat-square&labelColor=27272a&color=52525b" alt="开源许可证"></a>
   <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 </p>
@@ -104,7 +104,7 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 
 ## 核心体验
 
-- **51 款 Agent 同窗协作**：直接复用本机 CLI、订阅与自定义模型服务商；支持最多九分屏、自动 Git Worktree 隔离、跨 Agent 交接、分叉（Fork）与运行中插话。
+- **49 款 Agent 同窗协作**：直接复用本机 CLI、订阅与自定义模型服务商；支持最多九分屏、自动 Git Worktree 隔离、跨 Agent 交接、分叉（Fork）与运行中插话。
 - **透明审批与结构化决策**：改动前先看语法高亮 Diff 与风险命令标记，一键放行或拒绝；多步提问收纳于选项卡片作答。
 
 ### 就在会话旁的一体化工作台
@@ -161,10 +161,10 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 
 ## 支持的 Agent
 
-原生驱动 **Claude Code、Codex、OpenCode、Pi、Cline、DeepSeek Harness 与 ZCode**，并通过 Agent Client Protocol (ACP) 完整支持其余 **44 款**编码 Agent。
+原生驱动 **Claude Code、Codex、OpenCode、Pi、Cline、DeepSeek Harness 与 ZCode**，并通过 Agent Client Protocol (ACP) 完整支持其余 **42 款**编码 Agent。
 
 <details>
-<summary><b>查看全部 51 款支持的 Agent</b></summary>
+<summary><b>查看全部 49 款支持的 Agent</b></summary>
 
 <br>
 
@@ -180,9 +180,9 @@ curl -fsSL https://kettu.sh/relay/install | sudo sh -s -- --domain relay.example
 | [OMP (Oh My Pi)](https://omp.sh)                                    | [Hermes Agent](https://hermes-agent.nousresearch.com)                       | [Muse Code](https://dev.meta.ai)                          | [Bob](https://bob.ibm.com)                                                          |
 | [fast-agent](https://fast-agent.ai)                                 | [DeepAgents](https://docs.langchain.com/oss/javascript/deepagents/overview) | [Minion Code](https://github.com/femto/minion-code)       | [Autohand Code](https://www.autohand.ai/cli/)                                       |
 | [CodeWhale](https://codewhale.net)                                  | [Corust Agent](https://corust.ai)                                           | [crow-cli](https://github.com/crow-cli/crow-cli)          | [DimCode](https://dimagent.cn/)                                                     |
-| [Dirac](https://dirac.run)                                          | [Harn](https://harnlang.com)                                                | [Kimchi](https://kimchi.dev)                              | [Nova](https://www.compassap.ai/portfolio/nova.html)                                |
-| [Poolside](https://poolside.ai)                                     | [siGit Code](https://github.com/getsigit/sigit)                             | [Stakpak](https://stakpak.dev)                            | [VT Code](https://github.com/vinhnx/VTCode)                                         |
-| [Kiro CLI](https://kiro.dev/docs/cli/)                              | [TRAE CLI](https://docs.trae.cn/cli)                                        |                                                           |                                                                                     |
+| [Dirac](https://dirac.run)                                          | [Kimchi](https://kimchi.dev)                                                | [Nova](https://www.compassap.ai/portfolio/nova.html)      | [Poolside](https://poolside.ai)                                                     |
+| [siGit Code](https://github.com/getsigit/sigit)                     | [Stakpak](https://stakpak.dev)                                              | [VT Code](https://github.com/vinhnx/VTCode)               | [Kiro CLI](https://kiro.dev/docs/cli/)                                              |
+| [TRAE CLI](https://docs.trae.cn/cli)                                |                                                                             |                                                           |                                                                                     |
 
 </details>
 
