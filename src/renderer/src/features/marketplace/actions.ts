@@ -590,7 +590,7 @@ export async function reloadKeptSkill(scope: HostScope, skill: MarketSkill): Pro
   }
 }
 
-/** 将外部 Agent 目录中的技能导入到 Kettu 托管库（支持 check/replace/rename 冲突策略）。 */
+/** Imports a local/external skill folder into Kettu's managed library with conflict handling. */
 export async function importExternalSkillAction(
   scope: HostScope,
   params: {
@@ -599,7 +599,12 @@ export async function importExternalSkillAction(
     conflict?: ExternalSkillConflictStrategy
     newName?: string
   },
-  options?: { silent?: boolean },
+  options?: {
+    silent?: boolean
+    silentError?: boolean
+    /** Reports the error message even when `silentError` suppresses the warning toast. */
+    onError?: (message: string) => void
+  },
 ): Promise<ExternalSkillImportResult | null> {
   const busy = busyKey('skill', `import:${params.path}`)
   const market = scope.useMarketplaceStore
@@ -613,7 +618,11 @@ export async function importExternalSkillAction(
     }
     return res
   } catch (e) {
-    warn(t('toast.skillFailed', { error: errorMessage(e) }))
+    const message = errorMessage(e)
+    options?.onError?.(message)
+    if (!options?.silentError) {
+      warn(t('toast.skillFailed', { error: message }))
+    }
     return null
   } finally {
     setBusy(market, busy, false)
