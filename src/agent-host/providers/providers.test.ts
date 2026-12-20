@@ -26,6 +26,7 @@ import {
 import {
   validateProviderCreate,
   validateProviderRefreshModels,
+  validateProviderTest,
   validateProviderUpdate,
 } from './validate'
 
@@ -4135,6 +4136,373 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     expect(singleBaseRes.protocols?.responses?.status).toBe('unsupported')
     expect(singleBaseRes.detectedEndpoints).toEqual({
       chat: 'https://chat-401-ant.example.com/v1',
+    })
+  })
+
+  it('rejects text/html SPA fallback responses across single-address, per-protocol, and minimal probes (#7915)', async () => {
+    const spaHtml = '<!doctype html><html lang="en"><body><div id="root"></div></body></html>'
+
+    // 1. Single-address detection with a wrong prefix on a SPA fallback gateway must reject all
+    //    three protocols instead of reporting Connected.
+    const spaLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () =>
+        new Response(spaHtml, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        }),
+    })
+    await spaLib.load()
+
+    const singleWrong = await spaLib.test({
+      baseUrl: 'https://spa.example.com/wrongpath',
+      apiKey: 'sk-spa-test',
+      authKind: 'bearer',
+    })
+    expect(singleWrong.outcome).not.toBe('ok')
+    expect(singleWrong.errorKind).toBe('invalid_address')
+    expect(singleWrong.detectedEndpoints).toEqual({})
+    expect(singleWrong.protocols?.anthropic?.status).toBe('unsupported')
+    expect(singleWrong.protocols?.anthropic?.errorKind).toBe('invalid_address')
+    expect(singleWrong.protocols?.chat?.status).toBe('unsupported')
+    expect(singleWrong.protocols?.chat?.errorKind).toBe('invalid_address')
+    expect(singleWrong.protocols?.responses?.status).toBe('unsupported')
+    expect(singleWrong.protocols?.responses?.errorKind).toBe('invalid_address')
+    expect(singleWrong.message).toMatch(/HTML/i)
+
+    // 2. Single-address partial SPA fallback: `/v1/messages` and `/v1/chat/completions` work
+    //    while `/v1/responses` falls through to HTML SPA -> responses stays unsupported.
+    const partialSpaLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://partial-spa.example.com/v1/models') {
+          return new Response(
+            JSON.stringify({ data: [{ id: 'claude-sonnet-4-6' }, { id: 'gpt-5.4' }] }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (
+          url === 'https://partial-spa.example.com/v1/messages' ||
+          url === 'https://partial-spa.example.com/v1/chat/completions'
+        ) {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response(spaHtml, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        })
+      },
+    })
+    await partialSpaLib.load()
+
+    const partialSpaRes = await partialSpaLib.test({
+      baseUrl: 'https://partial-spa.example.com',
+      apiKey: 'sk-partial-spa',
+      authKind: 'bearer',
+    })
+    expect(partialSpaRes.outcome).toBe('ok')
+    expect(partialSpaRes.detectedEndpoints).toEqual({
+      anthropic: 'https://partial-spa.example.com',
+      chat: 'https://partial-spa.example.com/v1',
+    })
+    expect(partialSpaRes.protocols?.responses?.status).toBe('unsupported')
+    expect(partialSpaRes.protocols?.responses?.errorKind).toBe('invalid_address')
+
+    // 3. Per-protocol & minimal_request probes reject HTML on 200 (header or body), 400, and 422,
+    //    and saved provider test status stays `error` (never `connected`).
+    const htmlVariants: Array<{
+      name: string
+      status: number
+      headers?: Record<string, string>
+      body: string
+    }> = [
+      {
+        name: '200 text/html div shell',
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        body: '<div id="root"></div>',
+      },
+      {
+        name: '200 text/plain doctype',
+        status: 200,
+        headers: { 'content-type': 'text/plain' },
+        body: '  <!DOCTYPE html><html><body>SPA</body></html>',
+      },
+      {
+        name: '400 text/html bad request page',
+        status: 400,
+        headers: { 'content-type': 'text/html' },
+        body: '<html><body>400 Bad Request</body></html>',
+      },
+      {
+        name: '400 text/html with auth/quota words',
+        status: 400,
+        headers: { 'content-type': 'text/html' },
+        body: '<html><body>unauthorized quota page</body></html>',
+      },
+      {
+        name: '422 xhtml',
+        status: 422,
+        headers: { 'content-type': 'application/xhtml+xml' },
+        body: '<html><body>bad route</body></html>',
+      },
+    ]
+
+    for (const variant of htmlVariants) {
+      const variantLib = new ProviderLibrary({
+        userDataPath: await makeTempDir(),
+        saveSecretKey: async () => {},
+        fetch: async () =>
+          new Response(variant.body, {
+            status: variant.status,
+            headers: variant.headers,
+          }),
+      })
+      await variantLib.load()
+
+      const saved = await variantLib.create({
+        name: variant.name,
+        endpoints: { responses: 'https://spa.example.com/wrong' },
+        apiKey: 'sk-spa-variant',
+      })
+
+      const defaultRes = await variantLib.test({ providerId: saved.id })
+      expect(defaultRes.outcome, variant.name).not.toBe('ok')
+      expect(defaultRes.errorKind, variant.name).toBe('invalid_address')
+      expect(defaultRes.protocols?.responses?.status, variant.name).toBe('unsupported')
+      expect(defaultRes.protocols?.responses?.errorKind, variant.name).toBe('invalid_address')
+      expect(variantLib.get(saved.id)?.status.state, variant.name).toBe('error')
+      expect(variantLib.get(saved.id)?.status.errorKind, variant.name).toBe('invalid_address')
+
+      const minimalRes = await variantLib.test({
+        endpoints: { responses: 'https://spa.example.com/wrong' },
+        apiKey: 'sk-spa-variant',
+        probeMode: 'minimal_request',
+      })
+      expect(minimalRes.outcome, variant.name).toBe('error')
+      expect(minimalRes.errorKind, variant.name).toBe('invalid_address')
+      expect(minimalRes.protocols?.responses?.status, variant.name).toBe('unsupported')
+      expect(minimalRes.protocols?.responses?.errorKind, variant.name).toBe('invalid_address')
+    }
+
+    // 4. HTML error pages for 502 and 401 keep their server/auth error classifications.
+    const gwErrorLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        if (String(input).includes('auth401')) {
+          return new Response('<html><body>401 Unauthorized</body></html>', {
+            status: 401,
+            headers: { 'content-type': 'text/html' },
+          })
+        }
+        return new Response('<html><body>502 Bad Gateway</body></html>', {
+          status: 502,
+          headers: { 'content-type': 'text/html' },
+        })
+      },
+    })
+    await gwErrorLib.load()
+
+    const r502 = await gwErrorLib.test({
+      endpoints: { responses: 'https://proxy502.example.com/v1' },
+      apiKey: 'sk-502',
+      probeMode: 'minimal_request',
+    })
+    expect(r502.outcome).toBe('error')
+    expect(r502.errorKind).toBe('error')
+    expect(r502.httpStatus).toBe(502)
+
+    const r401Html = await gwErrorLib.test({
+      endpoints: { responses: 'https://auth401.example.com/v1' },
+      apiKey: 'sk-401',
+      probeMode: 'minimal_request',
+    })
+    expect(r401Html.outcome).toBe('auth_error')
+    expect(r401Html.errorKind).toBe('auth_invalid')
+  })
+
+  it('strips trailing endpoint paths consistently for per-protocol endpoints across validation, probing, and persistence (#7915)', async () => {
+    // 1. Validation normalizes pasted operation suffixes across create, update, and test inputs.
+    const createdInput = validateProviderCreate({
+      name: 'Pasted Suffixes',
+      endpoints: {
+        anthropic: 'https://gw.example.com/v1/messages/',
+        chat: 'https://gw.example.com/v1/chat/completions/',
+        responses: 'https://gw.example.com/v1/responses',
+        gemini: 'https://gw.example.com/v1beta/models/gemini-2.5-pro:generateContent',
+      },
+    })
+    expect(createdInput.endpoints).toEqual({
+      anthropic: 'https://gw.example.com',
+      chat: 'https://gw.example.com/v1',
+      responses: 'https://gw.example.com/v1',
+      gemini: 'https://gw.example.com/v1beta',
+    })
+
+    const updatedInput = validateProviderUpdate({
+      providerId: 'pasted-suffixes',
+      patch: {
+        endpoints: {
+          anthropic: 'https://api.siliconflow.cn/v1',
+          responses: 'https://gw.example.com/responses?api-version=2025-01-01',
+        },
+      },
+    })
+    expect(updatedInput.patch.endpoints).toEqual({
+      anthropic: 'https://api.siliconflow.cn/v1',
+      responses: 'https://gw.example.com?api-version=2025-01-01',
+    })
+
+    const testInput = validateProviderTest({
+      endpoints: {
+        anthropic: 'https://gw.example.com/anthropic/messages',
+        chat: 'https://gw.example.com/v1/models',
+        responses: 'https://gw.example.com/responses',
+      },
+    })
+    expect(testInput.endpoints).toEqual({
+      anthropic: 'https://gw.example.com/anthropic',
+      chat: 'https://gw.example.com/v1',
+      responses: 'https://gw.example.com',
+    })
+
+    // 2. Direct probe URL helpers never double-append `/responses`, `/chat/completions`, `/messages`, or `/models`.
+    expect(modelsEndpointUrl('https://gw.example.com/responses', 'responses')).toBe(
+      'https://gw.example.com/v1/models',
+    )
+    expect(inferenceEndpointUrl('https://gw.example.com/responses', 'responses')).toBe(
+      'https://gw.example.com/responses',
+    )
+    expect(modelsEndpointUrl('https://gw.example.com/v1/responses', 'responses')).toBe(
+      'https://gw.example.com/v1/models',
+    )
+    expect(inferenceEndpointUrl('https://gw.example.com/v1/responses', 'responses')).toBe(
+      'https://gw.example.com/v1/responses',
+    )
+    expect(inferenceEndpointUrl('https://gw.example.com/v1/chat/completions', 'chat')).toBe(
+      'https://gw.example.com/v1/chat/completions',
+    )
+    expect(inferenceEndpointUrl('https://gw.example.com/v1/messages', 'anthropic')).toBe(
+      'https://gw.example.com/v1/messages',
+    )
+    expect(modelsEndpointUrl('https://gw.example.com/v1beta/models', 'gemini')).toBe(
+      'https://gw.example.com/v1beta/models?pageSize=1000',
+    )
+
+    // 3. New-API SPA scenario: `GET /v1/models` and `POST /v1/responses` work while unknown paths
+    //    (including `POST /responses`) return `200 text/html`.
+    const seenRequests: Array<{ method: string; url: string }> = []
+    const dir = await makeTempDir()
+    const newApiLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+        seenRequests.push({ method, url })
+        if (method === 'GET' && url === 'https://newapi.example.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (method === 'POST' && url === 'https://newapi.example.com/v1/responses') {
+          return new Response(JSON.stringify({ error: { message: 'missing input' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response('<!doctype html><html><body>New API SPA</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        })
+      },
+    })
+    await newApiLib.load()
+
+    // Missing `/v1` (`https://newapi.example.com/responses`) strips `/responses` -> `https://newapi.example.com`,
+    // never hits `/responses/v1/models` or `/responses/responses`, and verifies `POST /responses` which rejects HTML.
+    const missingV1Provider = await newApiLib.create({
+      name: 'New API Missing v1',
+      endpoints: { responses: 'https://newapi.example.com/responses' },
+      apiKey: 'sk-newapi',
+    })
+    expect(missingV1Provider.endpoints.responses).toBe('https://newapi.example.com')
+
+    const missingV1Res = await newApiLib.test({ providerId: missingV1Provider.id })
+    expect(seenRequests.some((r) => r.url.includes('/responses/'))).toBe(false)
+    expect(seenRequests).toContainEqual({
+      method: 'POST',
+      url: 'https://newapi.example.com/responses',
+    })
+    expect(missingV1Res.outcome).toBe('error')
+    expect(missingV1Res.errorKind).toBe('invalid_address')
+    expect(missingV1Res.protocols?.responses?.status).toBe('unsupported')
+    expect(newApiLib.get(missingV1Provider.id)?.status.state).toBe('error')
+
+    // Full endpoint URL (`https://newapi.example.com/v1/responses`) normalizes to `/v1` and succeeds.
+    const fullUrlProvider = await newApiLib.create({
+      name: 'New API Full URL',
+      endpoints: { responses: 'https://newapi.example.com/v1/responses' },
+      apiKey: 'sk-newapi',
+    })
+    expect(fullUrlProvider.endpoints.responses).toBe('https://newapi.example.com/v1')
+    const fullUrlRes = await newApiLib.test({ providerId: fullUrlProvider.id })
+    expect(fullUrlRes.outcome).toBe('ok')
+    expect(fullUrlRes.protocols?.responses?.status).toBe('ok')
+    expect(newApiLib.get(fullUrlProvider.id)?.status.state).toBe('connected')
+
+    // 4. Reloading legacy persisted providers.json heals stored trailing suffixes.
+    const legacyDir = await makeTempDir()
+    const stateDir = path.join(legacyDir, 'state')
+    await mkdir(stateDir, { recursive: true })
+    await writeFile(
+      path.join(stateDir, 'providers.json'),
+      JSON.stringify({
+        version: 1,
+        providers: [
+          {
+            id: 'legacy-suffix',
+            name: 'Legacy Suffix',
+            icon: 'custom',
+            kind: 'custom',
+            presetId: null,
+            followPresetUpdates: false,
+            endpoints: {
+              anthropic: 'https://legacy.example.com/v1/messages',
+              chat: 'https://legacy.example.com/v1/chat/completions',
+              responses: 'https://legacy.example.com/v1/responses',
+            },
+            authKind: 'bearer',
+            headers: {},
+            currency: null,
+            balanceSpec: null,
+            balance: null,
+            budget: null,
+            status: { state: 'unknown', checkedAt: null, latencyMs: null, error: null },
+            models: [],
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      }),
+    )
+    const healedLib = new ProviderLibrary({
+      userDataPath: legacyDir,
+      saveSecretKey: async () => {},
+    })
+    await healedLib.load()
+    expect(healedLib.get('legacy-suffix')?.endpoints).toEqual({
+      anthropic: 'https://legacy.example.com',
+      chat: 'https://legacy.example.com/v1',
+      responses: 'https://legacy.example.com/v1',
     })
   })
 })
