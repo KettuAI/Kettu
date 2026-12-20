@@ -12581,4 +12581,359 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toMatchObject({ status: 'missing', missingBot: true })
     })
   })
+
+  describe('fleet updates remote channel isolation and update feedback (#7384)', () => {
+    const NOW = 1_700_000_000_000
+
+    beforeEach(() => {
+      // Earlier suites in this file call `vi.doUnmock('@renderer/components/ui/toast')`; re-bind
+      // `toast` to `toastMock` before dynamically importing `fleet-updates`.
+      vi.doMock('@renderer/components/ui/toast', () => ({
+        toast: (...args: unknown[]) => toastMock(...args),
+      }))
+    })
+
+    function makeRemoteHost(
+      id: string,
+      name: string,
+      version: string,
+      extra: { ssh?: { target: string } } = {},
+    ) {
+      return {
+        id,
+        name,
+        platform: 'linux' as const,
+        version,
+        addedAt: NOW - 100_000,
+        connection: { state: 'online' as const, relay: 'self' as const },
+        ...(extra.ssh ? { ssh: extra.ssh } : {}),
+      }
+    }
+
+    function makeHostInfo(name: string, version: string, updates = true) {
+      return {
+        name,
+        version,
+        system: 'Linux 6.8 (x64)',
+        userDataPath: '/home/user/.local/share/kettu',
+        isPackaged: true,
+        sharing: false,
+        updates,
+        remoteSwitch: false,
+        remoteReset: true,
+        thumbnails: false,
+      }
+    }
+
+    function makeUpdateStatus(
+      overrides: Partial<import('@shared/updates').UpdateStatus> = {},
+    ): import('@shared/updates').UpdateStatus {
+      return {
+        current: '0.1.85',
+        channel: 'stable',
+        mode: 'install',
+        readOnly: false,
+        dismissed: null,
+        updatedFrom: null,
+        restartWhenIdle: null,
+        phase: 'idle',
+        state: { kind: 'idle', checkedAt: NOW },
+        ...overrides,
+      }
+    }
+
+    function installKettuBridge(requestMock: ReturnType<typeof vi.fn>) {
+      const kettu = (window as unknown as { kettu: Record<string, unknown> }).kettu
+      kettu.hosts = {
+        request: requestMock,
+        updateSsh: vi.fn(),
+        reconnect: vi.fn(),
+        retry: vi.fn(),
+      }
+      kettu.updates = {
+        check: vi.fn(async () => makeUpdateStatus()),
+        download: vi.fn(async () => undefined),
+        cancel: vi.fn(async () => undefined),
+      }
+    }
+
+    it('keeps a stable remote host on 0.1.85 up to date when local host is on beta with 0.1.86-beta available, and gives feedback if updateFleetNode is triggered', async () => {
+      const requestMock = vi.fn(async (_hostId: string, method: string) => {
+        if (method === 'updates.check') {
+          return makeUpdateStatus({
+            current: '0.1.85',
+            channel: 'stable',
+            phase: 'idle',
+            state: { kind: 'idle', checkedAt: NOW },
+          })
+        }
+        throw new Error(`unexpected RPC ${method}`)
+      })
+      installKettuBridge(requestMock)
+
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { useSettingsStore } = await import('./settings')
+      const { computeFleetSummary, updateFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+
+      useSettingsStore.setState((s) => ({
+        ...s,
+        loaded: true,
+        settings: { ...s.settings, updates: { ...s.settings.updates, channel: 'beta' } },
+      }))
+      useHostsStore.setState({
+        status: {
+          self: {
+            deviceId: 'local-mac',
+            name: 'MacBook',
+            platform: 'darwin',
+            version: '0.1.85',
+          },
+          hosts: [makeRemoteHost('remote-stable', 'Ubuntu Stable', '0.1.85')],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({
+        status: makeUpdateStatus({
+          current: '0.1.85',
+          channel: 'beta',
+          phase: 'available',
+          state: { kind: 'available', version: '0.1.86-beta', mode: 'install' },
+        }),
+      })
+      useFleetUpdatesStore.setState({
+        hostInfos: { 'remote-stable': makeHostInfo('Ubuntu Stable', '0.1.85', true) },
+        remoteStatuses: {
+          'remote-stable': makeUpdateStatus({
+            current: '0.1.85',
+            channel: 'stable',
+            phase: 'idle',
+            state: { kind: 'idle', checkedAt: NOW },
+          }),
+        },
+      })
+
+      const summary = computeFleetSummary(NOW)
+      const localNode = summary.nodes.find((n) => n.isSelf)
+      const remoteNode = summary.nodes.find((n) => n.id === 'remote-stable')
+
+      expect(localNode?.phase).toBe('available')
+      expect(localNode?.targetVersion).toBe('0.1.86-beta')
+      expect(remoteNode?.phase).toBe('uptodate')
+      expect(remoteNode?.targetVersion).toBeNull()
+      expect(remoteNode?.canTrigger).toBe(false)
+      expect(summary.counts.triggerable).toBe(1)
+
+      // Even if updateFleetNode is invoked directly on the stable host, it checks its own channel,
+      // does NOT call updates.download, and surfaces a toast explaining no update exists on Stable.
+      await updateFleetNode('remote-stable')
+      expect(requestMock).toHaveBeenCalledWith('remote-stable', 'updates.check', undefined)
+      expect(requestMock).not.toHaveBeenCalledWith('remote-stable', 'updates.download', undefined)
+      expect(toastMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('shows a beta remote host as updatable to 0.1.86-beta and triggers remote download cleanly', async () => {
+      const requestMock = vi.fn(async (_hostId: string, method: string) => {
+        if (method === 'updates.download') {
+          return makeUpdateStatus({
+            current: '0.1.85',
+            channel: 'beta',
+            phase: 'downloading',
+            progress: 12,
+            state: { kind: 'downloading', version: '0.1.86-beta', percent: 12, manual: true },
+          })
+        }
+        throw new Error(`unexpected RPC ${method}`)
+      })
+      installKettuBridge(requestMock)
+
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { computeFleetSummary, updateFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+
+      useHostsStore.setState({
+        status: {
+          self: {
+            deviceId: 'local-mac',
+            name: 'MacBook',
+            platform: 'darwin',
+            version: '0.1.85',
+          },
+          hosts: [makeRemoteHost('remote-beta', 'Ubuntu Beta', '0.1.85')],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({
+        status: makeUpdateStatus({
+          current: '0.1.85',
+          channel: 'beta',
+          phase: 'available',
+          state: { kind: 'available', version: '0.1.86-beta', mode: 'install' },
+        }),
+      })
+      useFleetUpdatesStore.setState({
+        hostInfos: { 'remote-beta': makeHostInfo('Ubuntu Beta', '0.1.85', true) },
+        remoteStatuses: {
+          'remote-beta': makeUpdateStatus({
+            current: '0.1.85',
+            channel: 'beta',
+            phase: 'available',
+            state: { kind: 'available', version: '0.1.86-beta', mode: 'install' },
+          }),
+        },
+      })
+
+      const before = computeFleetSummary(NOW).nodes.find((n) => n.id === 'remote-beta')
+      expect(before?.phase).toBe('available')
+      expect(before?.targetVersion).toBe('0.1.86-beta')
+      expect(before?.canTrigger).toBe(true)
+
+      await updateFleetNode('remote-beta')
+      expect(requestMock).toHaveBeenCalledWith('remote-beta', 'updates.download', undefined)
+      const after = computeFleetSummary(NOW).nodes.find((n) => n.id === 'remote-beta')
+      expect(after?.phase).toBe('downloading')
+      expect(after?.targetVersion).toBe('0.1.86-beta')
+      expect(useFleetUpdatesStore.getState().localErrors['remote-beta']).toBeUndefined()
+      expect(toastMock).not.toHaveBeenCalled()
+    })
+
+    it('shows 0.1.85 (not 0.1.86-beta) for a stable remote host on 0.1.84 while local is on beta, and downloads cleanly', async () => {
+      const requestMock = vi.fn(async (_hostId: string, method: string) => {
+        if (method === 'updates.download') {
+          return makeUpdateStatus({
+            current: '0.1.84',
+            channel: 'stable',
+            phase: 'accepted',
+            state: { kind: 'available', version: '0.1.85', mode: 'install' },
+          })
+        }
+        throw new Error(`unexpected RPC ${method}`)
+      })
+      installKettuBridge(requestMock)
+
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { computeFleetSummary, updateFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+
+      useHostsStore.setState({
+        status: {
+          self: {
+            deviceId: 'local-mac',
+            name: 'MacBook',
+            platform: 'darwin',
+            version: '0.1.85',
+          },
+          hosts: [makeRemoteHost('remote-stable-84', 'Ubuntu 0.1.84', '0.1.84')],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({
+        status: makeUpdateStatus({
+          current: '0.1.85',
+          channel: 'beta',
+          phase: 'available',
+          state: { kind: 'available', version: '0.1.86-beta', mode: 'install' },
+        }),
+      })
+      useFleetUpdatesStore.setState({
+        hostInfos: { 'remote-stable-84': makeHostInfo('Ubuntu 0.1.84', '0.1.84', true) },
+        remoteStatuses: {
+          'remote-stable-84': makeUpdateStatus({
+            current: '0.1.84',
+            channel: 'stable',
+            phase: 'available',
+            state: { kind: 'available', version: '0.1.85', mode: 'install' },
+          }),
+        },
+      })
+
+      const before = computeFleetSummary(NOW).nodes.find((n) => n.id === 'remote-stable-84')
+      expect(before?.phase).toBe('available')
+      expect(before?.targetVersion).toBe('0.1.85')
+      expect(before?.canTrigger).toBe(true)
+
+      await updateFleetNode('remote-stable-84')
+      expect(requestMock).toHaveBeenCalledWith('remote-stable-84', 'updates.download', undefined)
+      const after = computeFleetSummary(NOW).nodes.find((n) => n.id === 'remote-stable-84')
+      expect(after?.phase).toBe('downloading')
+      expect(after?.targetVersion).toBe('0.1.85')
+    })
+
+    it('surfaces clear feedback when a remote host rejects updates.download or cannot accept a beta SSH fallback', async () => {
+      const requestMock = vi.fn(async (hostId: string, method: string) => {
+        if (hostId === 'remote-stale' && method === 'updates.download') {
+          // Simulates a remote host ignoring updates.download and staying in plain available.
+          return makeUpdateStatus({
+            current: '0.1.84',
+            channel: 'stable',
+            phase: 'available',
+            state: { kind: 'available', version: '0.1.85', mode: 'install' },
+          })
+        }
+        throw new Error(`unexpected RPC ${hostId}:${method}`)
+      })
+      installKettuBridge(requestMock)
+
+      const { FLEET_CHANNEL_MISMATCH_ERROR, FLEET_UPDATE_NOT_STARTED_ERROR } =
+        await import('@shared/fleet-updates')
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { updateFleetNode, useFleetUpdatesStore } = await import('./fleet-updates')
+
+      useHostsStore.setState({
+        status: {
+          self: {
+            deviceId: 'local-mac',
+            name: 'MacBook',
+            platform: 'darwin',
+            version: '0.1.86-beta',
+          },
+          hosts: [
+            makeRemoteHost('remote-stale', 'Stale Box', '0.1.84'),
+            makeRemoteHost('legacy-ssh', 'Legacy SSH', '0.1.84', { ssh: { target: 'dev@box' } }),
+          ],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({
+        status: makeUpdateStatus({
+          current: '0.1.86-beta',
+          channel: 'beta',
+          phase: 'idle',
+          state: { kind: 'idle', checkedAt: NOW },
+        }),
+      })
+      useFleetUpdatesStore.setState({
+        hostInfos: {
+          'remote-stale': makeHostInfo('Stale Box', '0.1.84', true),
+          'legacy-ssh': makeHostInfo('Legacy SSH', '0.1.84', false),
+        },
+        remoteStatuses: {
+          'remote-stale': makeUpdateStatus({
+            current: '0.1.84',
+            channel: 'stable',
+            phase: 'available',
+            state: { kind: 'available', version: '0.1.85', mode: 'install' },
+          }),
+        },
+      })
+
+      await updateFleetNode('remote-stale')
+      expect(useFleetUpdatesStore.getState().localErrors['remote-stale']).toBe(
+        FLEET_UPDATE_NOT_STARTED_ERROR,
+      )
+
+      await updateFleetNode('legacy-ssh')
+      expect(useFleetUpdatesStore.getState().localErrors['legacy-ssh']).toBe(
+        FLEET_CHANNEL_MISMATCH_ERROR,
+      )
+      expect(
+        (window as unknown as { kettu: { hosts: { updateSsh: ReturnType<typeof vi.fn> } } }).kettu
+          .hosts.updateSsh,
+      ).not.toHaveBeenCalled()
+    })
+  })
 })

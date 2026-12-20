@@ -6,8 +6,12 @@ import { ArrowLeft01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import { targetVersionOf } from '@shared/fleet-updates'
-import { compareVersions } from '@shared/market-publish'
+import {
+  canOfferSelfVersionToHost,
+  compareFleetVersions,
+  targetVersionOf,
+} from '@shared/fleet-updates'
+import { isPrereleaseVersion, type UpdateChannel } from '@shared/updates'
 import {
   hostDisplayName,
   type HostStatus,
@@ -41,6 +45,8 @@ import { errorMessage } from '@renderer/lib/host'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import { dismissSshUpdate, updateSshHost, useHostsStore } from '@renderer/stores/hosts'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { useUpdatesStore } from '@renderer/stores/updates'
 import { Log } from './agent-parts'
 import { DangerButton, FindField, SetButton } from './controls'
 import { MachineList, SshAddressFields } from './host-add-ssh'
@@ -175,9 +181,31 @@ export function KettuRow({
   const remoteStatus = useFleetUpdatesStore((s) => s.remoteStatuses[host.id] ?? null)
   const restartSession = useFleetUpdatesStore((s) => s.restartSessions[host.id] ?? null)
   const localError = useFleetUpdatesStore((s) => s.localErrors[host.id] ?? null)
+  const localStatus = useUpdatesStore((s) => s.status)
+  const localBetaStatus = useUpdatesStore((s) => s.beta?.status ?? null)
+  const localChannelSetting = useSettingsStore((s) => s.settings.updates.channel)
   const [asking, setAsking] = useState(false)
   const [confirming, setConfirming] = useState<HostWork | null>(null)
-  const older = compareVersions(host.version, version) < 0
+  const localChannel: UpdateChannel =
+    localStatus?.channel === 'beta' || localStatus?.channel === 'stable'
+      ? localStatus.channel
+      : localChannelSetting === 'beta'
+        ? 'beta'
+        : 'stable'
+  const selfChannel: UpdateChannel =
+    localChannel === 'beta' ||
+    isPrereleaseVersion(version) ||
+    Boolean(
+      localBetaStatus?.isActiveBeta && compareFleetVersions(localBetaStatus.version, version) === 0,
+    )
+      ? 'beta'
+      : 'stable'
+  const older = canOfferSelfVersionToHost({
+    hostVersion: host.version,
+    remoteStatus,
+    selfVersion: version,
+    selfChannel,
+  })
   const updatingSsh = update?.state === 'updating'
   const waitingIdle =
     legacyWaiting !== null ||
